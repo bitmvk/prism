@@ -238,8 +238,8 @@ fn editing(s: &State) -> bool {
     s.pins.editing && panel_view(s) == PanelView::Tools
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct RowGeom {
+#[derive(Clone, Copy, Debug)]
+struct RowGeom {
     x: f32,
     y: f32,
     w: f32,
@@ -292,6 +292,30 @@ pub(crate) struct Pins {
     drag: Option<PinDrag>,
     press_skip: Option<String>,
     landed: bool,
+    pub(crate) row: RowReports,
+}
+
+#[derive(Default)]
+pub(crate) struct RowReports {
+    viewport: [f32; 4],
+    pub(crate) panel_top: Option<f32>,
+    scroll: std::rc::Rc<std::cell::Cell<f32>>,
+}
+
+#[derive(Clone, Copy)]
+struct LeadCells {
+    stack: bool,
+    raw: bool,
+}
+
+impl LeadCells {
+    fn of(s: &State, rec: &EditRecord) -> Self {
+        Self { stack: s.phone(), raw: place(s) == Place::Stack && rec.raw().is_some() }
+    }
+
+    fn len(self) -> usize {
+        usize::from(self.stack) + usize::from(self.raw)
+    }
 }
 
 impl Pins {
@@ -351,7 +375,7 @@ impl PinDrag {
 }
 
 fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n: usize) {
-    let geom = s.row_geom.get();
+    let geom = row_geom(s);
     let finger = d.window_point();
     match d.phase {
         Phase::Down => {
@@ -610,14 +634,12 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         .gap(CELL_GAP)
         .px(ROW_PAD)
         .center_y();
-    let mut lead = Vec::new();
-    if let Some(stack) = stack_cell(s) {
-        lead.push("stack".to_string());
-        bar = bar.child(pulls_up(stack));
+    let lead = LeadCells::of(s, rec);
+    if lead.stack {
+        bar = bar.child(pulls_up(stack_cell(s)));
     }
-    if place == Place::Stack && rec.raw().is_some() {
+    if lead.raw {
         let active = open == PanelView::Raw;
-        lead.push("tool-raw".to_string());
         bar = bar.child(pulls_up(
             tool_cell(
                 s,
@@ -672,13 +694,17 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
             pulls_up(b.on_press(move |s: &mut State| open_cell(s, &id)))
         });
     }
-    if editing {
-        let widen = s.pins.drag.as_ref().is_some_and(PinDrag::widens_row);
-        if widen {
-            bar = bar.child(el().key("pin-gap").size(TOOL_CELL_W, TOOL_CELL_H));
-        }
-        s.row_geom.set(row_geom(&lead, &shown, usize::from(widen)));
+    if editing && s.pins.drag.as_ref().is_some_and(PinDrag::widens_row) {
+        bar = bar.child(el().key("pin-gap").size(TOOL_CELL_W, TOOL_CELL_H));
     }
+    let scroll = s.pins.row.scroll.clone();
+    let bar = bar
+        .on_layout_tx(|s: &mut State, rect, tx| {
+            s.pins.row.viewport = rect;
+            tx.live_only();
+        })
+        .scroll_x()
+        .on_scroll_offset(move |at: rune::ScrollPos| scroll.set(at.offset[0]));
     let all = tool_cell(
         s,
         "tool-all".into(),
@@ -692,35 +718,25 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         .w_full()
         .h(TOOL_ROW_H)
         .center_y()
-        .child(bar.scroll_x())
+        .child(bar)
         .child(pulls_up(all));
     crate::bottom_row("tool-row", cells, bottom)
 }
 
-fn row_geom(lead: &[String], shown: &[String], room: usize) -> RowGeom {
-    let first = lead.first().cloned().or_else(|| {
-        shown.first().map(|id| match id.as_str() {
-            MASKS_CELL => "tool-masks".to_string(),
-            id => format!("tool-{id}"),
-        })
-    });
-    let view = rune::memo::window_layout("tools").unwrap_or_default();
-    let scroll = match first
-        .as_deref()
-        .map(|k| (rune::memo::layout(k), rune::memo::window_layout(k)))
-    {
-        Some((Some(at), Some(shown_at))) => at[0] - shown_at[0],
-        _ => 0.0,
-    };
-    let panel_top = rune::memo::window_layout("panel-shell").map_or(view[1], |r| r[1]);
+fn row_geom(s: &State) -> RowGeom {
+    let reports = &s.pins.row;
+    let lead = s.session.doc.rec().map_or(0, |rec| LeadCells::of(s, rec).len());
+    let shown = s.engine.get().map_or(0, |eng| shown_pins(s, eng).len());
+    let room = usize::from(s.pins.drag.as_ref().is_some_and(PinDrag::widens_row));
+    let [x, y, w, _] = reports.viewport;
     RowGeom {
-        x: view[0],
-        y: view[1],
-        w: view[2],
-        scroll,
-        lead: lead.len(),
-        cells: lead.len() + shown.len() + room,
-        panel_top,
+        x,
+        y,
+        w,
+        scroll: reports.scroll.get(),
+        lead,
+        cells: lead + shown + room,
+        panel_top: reports.panel_top.unwrap_or(y),
     }
 }
 

@@ -306,16 +306,13 @@ pub(crate) fn header(s: &State) -> El {
         .child(export)
 }
 
-pub(crate) fn stack_cell(s: &State) -> Option<El> {
-    if !s.phone() {
-        return None;
-    }
+pub(crate) fn stack_cell(s: &State) -> El {
     let name = match place(s) {
         Place::Stack => "Edit stack",
         Place::Mask(_) => "Adjustments",
     };
     let open = panel_view(s) == PanelView::Stack;
-    Some(tool_cell(s, "stack".into(), UiIcon::Stack, "Stack", name, open).on_press(tap_stack))
+    tool_cell(s, "stack".into(), UiIcon::Stack, "Stack", name, open).on_press(tap_stack)
 }
 
 pub(crate) fn tap_stack(s: &mut State) {
@@ -825,7 +822,11 @@ pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>, shell_h: f32) 
             .h(shell_h)
             .clip_soft(0.0)
             .fill(tok::theme(true).card)
-            .frame_motion(Anim::INSTANT),
+            .frame_motion(Anim::INSTANT)
+            .on_layout_tx(|s: &mut State, rect, tx| {
+                s.pins.row.panel_top = Some(rect[1]);
+                tx.live_only();
+            }),
     )
     .on_any_press(|s: &mut State, _, _: rune::PointerEvent, _: &mut Tx| s.panel_fling.stop());
     if let Some(PanelParts {

@@ -1097,3 +1097,26 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     };
     assert_eq!(rt.state.find_instance(id).unwrap().tool().0, "builtin.tone");
 }
+
+const LAYOUT_REPORT_SLOP_PT: f32 = 0.5;
+
+#[test]
+fn the_row_geometry_is_what_the_row_and_the_panel_reported_and_scrolling_it_runs_no_view() {
+    use crate::test_seam::{Seen::ViewBuilt, count};
+    let mut rt = opened();
+    edit_pins(&mut rt);
+    let geom = super::row_geom(&rt.state);
+    let tools = element_rect(&rt, "tools");
+    assert_eq!([geom.x, geom.y, geom.w], [tools[0], tools[1], tools[2]]);
+    let shell_top = element_rect(&rt, "panel-shell")[1];
+    assert!((geom.panel_top - shell_top).abs() <= LAYOUT_REPORT_SLOP_PT, "{} vs {shell_top}", geom.panel_top);
+    assert_eq!(geom.scroll, 0.0, "scrolled home");
+    let (x, y) = centre(&rt, "tools");
+    let before = count(ViewBuilt);
+    for _ in 0..10 {
+        rt.wheel_xy(x, y, -12.0, 0.0);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(super::row_geom(&rt.state).scroll > 0.0, "the scroll the row reported");
+    assert!(count(ViewBuilt) - before <= 2, "{} view builds over 10 scrolled frames", count(ViewBuilt) - before);
+}
