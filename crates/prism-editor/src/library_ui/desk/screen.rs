@@ -253,7 +253,7 @@ pub(super) fn sidebar(s: &State) -> El {
         let toggle_key = f.clone();
         let mut head = side_row(
             s,
-            format!("desk-lib-folder-{}", folder_name(f)),
+            folder_row_key(f),
             "ui:folder",
             folder_name(f),
             Some(count),
@@ -287,7 +287,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     } else {
                         -std::f32::consts::FRAC_PI_2
                     })
-                    .into_button(format!("desk-lib-folder-toggle-{}", folder_name(f)), if open { "Collapse" } else { "Expand" }, DeskFeel::Plain)
+                    .into_button(folder_toggle_key(f), if open { "Collapse" } else { "Expand" }, DeskFeel::Plain)
                     .el()
                     .child(icon(s, "ui:chevron", 11.0).opacity(0.7).a11y_hidden())
                     .on_press(move |s: &mut State| {
@@ -304,7 +304,7 @@ pub(super) fn sidebar(s: &State) -> El {
                 list = list.child(
                     side_row(
                         s,
-                        format!("desk-lib-folder-{}", folder_name(sub)),
+                        folder_row_key(sub),
                         "ui:folder",
                         folder_name(sub),
                         Some(n.label()),
@@ -724,6 +724,14 @@ pub(super) fn day_head(label: &str, count: usize) -> El {
                 .font(SMALL)
                 .color(t.text_secondary),
         )
+}
+
+pub(crate) fn folder_row_key(folder: &str) -> String {
+    format!("desk-lib-folder-{folder}")
+}
+
+pub(crate) fn folder_toggle_key(folder: &str) -> String {
+    format!("desk-lib-folder-toggle-{folder}")
 }
 
 pub(super) fn selection_bar(s: &State) -> Option<El> {

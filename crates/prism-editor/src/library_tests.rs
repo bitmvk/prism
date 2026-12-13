@@ -1,6 +1,7 @@
 use super::*;
 use crate::library::{PhotoId, THUMB_BUCKETS};
 use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
+use crate::library_ui::desk::screen::folder_row_key;
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::app_tests::{idle, settle, settle_still, tap, toast_text};
 use rune::{Env, Runtime};
@@ -3075,9 +3076,10 @@ fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
         [at(root.clone())],
         "the folder is remembered"
     );
-    assert!(has(&rt, "desk-lib-folder-Trip") && has(&rt, "desk-lib-folder-Day 2"));
+    let (trip, day_2) = (folder_row_key(&at(root.clone())), folder_row_key(&at(root.join("Day 2"))));
+    assert!(has(&rt, &trip) && has(&rt, &day_2));
     assert_eq!(desk_shown(&rt).len(), 2, "the folder holds its subfolder's photos");
-    tap(&mut rt, "desk-lib-folder-Day 2");
+    tap(&mut rt, &day_2);
     assert_eq!(desk_shown(&rt), ["b.png"]);
     tap(&mut rt, "desk-lib-all");
     assert_eq!(desk_shown(&rt).len(), 2);
@@ -3162,10 +3164,33 @@ fn the_empty_state_of_a_folder_whose_photos_are_all_held_says_they_are_being_rea
 }
 
 #[test]
+fn two_linked_folders_with_one_name_each_have_their_own_row() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let folders = [format!("fake:Home{sep}Trip"), format!("fake:Work{sep}Trip")];
+    let photos = folders.clone().map(|f| format!("{f}{sep}a"));
+    let media = FakeMedia::with(photos.iter().map(|u| (item(u, "a.png", "Camera", 0), png(16, 10, 1))).collect());
+    let mut rt = desk_on(media);
+    let found: Vec<(String, String)> = photos.iter().map(|u| (u.clone(), "a.png".to_string())).collect();
+    let linked = folders.clone();
+    rt.update(move |s, _| {
+        s.app_data.set_linked_folders(&linked).unwrap();
+        s.lib.library.import(&found, 0, crate::library::OncePlaced::Nothing);
+    });
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+    rt.frame(1.0 / 60.0);
+    let rows = folders.clone().map(|f| folder_row_key(&f));
+    assert_ne!(rows[0], rows[1]);
+    assert!(rows.iter().all(|row| has(&rt, row)), "both folders named Trip are listed");
+    tap(&mut rt, &rows[1]);
+    assert_eq!(desk_shown(&rt).len(), 1, "a row shows its own folder's photos");
+}
+
+#[test]
 fn a_subfolder_counts_the_photos_being_read_under_it_as_its_folder_does() {
     let sep = std::path::MAIN_SEPARATOR;
     let folder = "fake:Trip".to_string();
     let (placed, held) = (format!("{folder}{sep}a"), format!("{folder}{sep}Day 2{sep}b"));
+    let day_2 = folder_row_key(&format!("{folder}{sep}Day 2"));
     let media = FakeMedia::with([&placed, &held].map(|u| (item(u, "a.png", "Camera", 0), png(16, 10, 1))).to_vec());
     let mut rt = desk_on(media.clone());
     let first = vec![(placed.clone(), "a.png".to_string())];
@@ -3182,7 +3207,7 @@ fn a_subfolder_counts_the_photos_being_read_under_it_as_its_folder_does() {
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     assert!(shows_text(&rt, "1 +1"), "the folder counts what is read under it");
-    assert!(has(&rt, "desk-lib-folder-Day 2") && shows_text(&rt, "0 +1"), "and so does its subfolder");
+    assert!(has(&rt, &day_2) && shows_text(&rt, "0 +1"), "and so does its subfolder");
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
 }
