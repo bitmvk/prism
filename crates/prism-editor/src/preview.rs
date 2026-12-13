@@ -138,6 +138,11 @@ impl Preview {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn asked(&self) -> Option<&Ask> {
+        self.asked.as_ref().map(|(_, ask)| ask)
+    }
+
     pub(crate) fn has_deferred(&self) -> bool {
         self.deferred
     }

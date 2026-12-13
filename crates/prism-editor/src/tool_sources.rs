@@ -1,6 +1,6 @@
 use crate::jobs::Jobs;
 use crate::session::PendingDropped;
-use crate::{Quality, State, ToastKind};
+use crate::{State, ToastKind};
 use prism_core::{DeviceLimits, Engine, Registry};
 use prism_tools::installed::{self, Package, Store};
 use prism_core::package::PackageAge;
@@ -632,12 +632,8 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
             Ok(eng) => {
                 crate::masks::finish_gesture_where_it_is(s);
                 s.end_drags();
-                if let Some(dropped) = s.session.follow_a_tool_reload(&eng.engine) {
+                if let Some(dropped) = s.follow_a_tool_reload(eng) {
                     tell_of_a_dropped_pending_tool(s, dropped);
-                }
-                s.set_engine(eng);
-                if s.session.doc.rec().is_some() {
-                    s.render(Quality::Final);
                 }
             }
             Err(e) => s.toast_what_happened(format!("Couldn't load the tools: {e}"), ToastKind::Error),

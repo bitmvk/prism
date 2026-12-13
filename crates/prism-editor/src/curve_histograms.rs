@@ -164,7 +164,7 @@ mod tests {
         let mut session = Session::none(&crate::jobs::AppWake::default());
         let key = crate::state::ToolInputKey { session_id: session.id(), id: prism_core::edit::InstanceId::for_test(1), prefix_sig: 0, engine_epoch: Default::default() };
         session.jobs.curve_histograms.failed = Some(key);
-        session.follow_a_tool_reload(&eng);
+        session.follow_a_tool_reload_rendering_nothing(&eng);
         assert_eq!(session.jobs.curve_histograms.failed, None, "the reload may have fixed what failed");
     }
 }

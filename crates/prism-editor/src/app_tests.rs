@@ -599,12 +599,16 @@ pub(crate) fn engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Engine {
 }
 
 pub(crate) fn keyed_engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> prism_core::engine::KeyedEngine {
+    prism_core::engine::KeyedEngine::new(prism_core::testing::gpu(), registry_with(extra_or_replacing_builtins))
+}
+
+pub(crate) fn registry_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Registry {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     for def in extra_or_replacing_builtins {
         reg.replace_tool(def).unwrap();
     }
-    prism_core::engine::KeyedEngine::new(prism_core::testing::gpu(), reg)
+    reg
 }
 
 pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {

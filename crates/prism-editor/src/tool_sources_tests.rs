@@ -229,7 +229,7 @@ fn reopen_edited(rt: &mut Rt, change: impl FnOnce(&mut prism_core::edit::RecordE
         let mut rec = s.session.doc.rec().expect("an open photo").clone();
         crate::app_tests::edit_behind_the_apps_back(&mut rec, change);
         s.session.doc.open(rec);
-        s.render(Quality::Final);
+        s.render(crate::Quality::Final);
     });
 }
 

@@ -459,6 +459,13 @@ impl State {
         Some(out)
     }
 
+    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: prism_core::engine::KeyedEngine) -> Option<crate::session::PendingDropped> {
+        let dropped = self.session.follow_a_tool_reload(ByAStateApplier(()), &reloaded.engine);
+        self.set_engine(reloaded);
+        self.render_document();
+        dropped
+    }
+
     pub(crate) fn restore_from_the_history(
         &mut self,
         change: impl FnOnce(&mut crate::session::Session, ByAStateApplier, &prism_core::Engine) -> bool,

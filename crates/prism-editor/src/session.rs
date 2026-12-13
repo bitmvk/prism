@@ -203,7 +203,16 @@ impl Session {
         self.jobs.life.clone()
     }
 
-    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &prism_core::Engine) -> Option<PendingDropped> {
+    pub(crate) fn follow_a_tool_reload(&mut self, _: crate::state::ByAStateApplier, reloaded: &prism_core::Engine) -> Option<PendingDropped> {
+        self.follow_the_reloaded_tools(reloaded)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn follow_a_tool_reload_rendering_nothing(&mut self, reloaded: &prism_core::Engine) -> Option<PendingDropped> {
+        self.follow_the_reloaded_tools(reloaded)
+    }
+
+    fn follow_the_reloaded_tools(&mut self, reloaded: &prism_core::Engine) -> Option<PendingDropped> {
         self.jobs.curve_histograms.forget_failures();
         let after = self.doc.follow_a_tool_reload(reloaded);
         self.follow_the_pending_tool(after)
@@ -371,7 +380,7 @@ mod tests {
         let id = session.doc.mint_pending(&def, prism_core::Place::Stack).expect("an open photo").id();
         session.picks.select_wheel(id, "wheels", 2);
         let without_it = crate::app_tests::engine_with(Vec::new());
-        let dropped = session.follow_a_tool_reload(&without_it);
+        let dropped = session.follow_a_tool_reload_rendering_nothing(&without_it);
         assert!(matches!(dropped, Some(PendingDropped::ItsToolIsGone(ref i)) if i.id() == id), "dropped because its tool is gone: {dropped:?}");
         assert!(session.doc.pending().is_none(), "it can no longer be committed");
         assert_eq!(session.picks.wheel_pick(id, "wheels", 3), 0, "its picks are forgotten");

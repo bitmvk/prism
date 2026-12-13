@@ -460,14 +460,19 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
 }
 
 fn tone_one_version_newer() -> (prism_core::engine::KeyedEngine, u32) {
+    let newer = tone_def_one_version_newer();
+    let version = newer.version;
+    (crate::app_tests::keyed_engine_with(vec![newer]), version)
+}
+
+fn tone_def_one_version_newer() -> prism_core::ToolDef {
     let mut newer = crate::app_tests::builtin_variant("builtin.tone");
     newer.version += 1;
     newer.callbacks.set_migrate(prism_core::tool::Migrations {
         steps_from: (1..newer.version).collect(),
         run: Arc::new(|_, params| Ok(params)),
     });
-    let version = newer.version;
-    (crate::app_tests::keyed_engine_with(vec![newer]), version)
+    newer
 }
 
 fn tone_version(rt: &Rt, id: InstanceId) -> u32 {
@@ -485,6 +490,18 @@ fn undo_after_a_tool_update_brings_its_instances_back_at_the_new_version() {
     undo(&mut rt);
     assert_eq!(tone_version(&rt, id), version, "the step undone to was saved before the update");
     assert!(rt.state.engine.get().unwrap().skipped(rt.state.session.doc.rec().unwrap()).is_empty());
+}
+
+#[test]
+fn a_tool_reload_renders_the_open_photo_with_the_reloaded_engine() {
+    let mut rt = opened();
+    tone(&mut rt, 0.5);
+    let current = rt.state.engine.cloned().expect("an engine");
+    let reloaded = current.with_registry(crate::app_tests::registry_with(vec![tone_def_one_version_newer()]));
+    land_a_tool_reload(&mut rt, reloaded);
+    assert!(rt.state.toasts.shown().is_none(), "the render with the reloaded engine succeeds: {:?}", rt.state.toasts.shown());
+    let asked = rt.state.preview_asks.asked().expect("the reload asked for a render");
+    assert_eq!((asked.engine_epoch, asked.quality), (rt.state.engine.epoch(), crate::Quality::Final));
 }
 
 #[test]
