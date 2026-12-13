@@ -1,6 +1,11 @@
 use serde::Serialize;
 use serde::ser;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::cell::Cell;
+use std::hash::{Hash, Hasher};
+
+type ContentHasher = twox_hash::XxHash64;
+
+const CONTENT_HASH_SEED: u64 = 0;
 
 pub trait ContentHash {
     fn content_hash(&self) -> u64;
@@ -8,11 +13,49 @@ pub trait ContentHash {
 
 impl<T: Serialize + ?Sized> ContentHash for T {
     fn content_hash(&self) -> u64 {
-        let mut h = DefaultHasher::new();
+        let mut h = ContentHasher::with_seed(CONTENT_HASH_SEED);
+        let _feeding = FeedingAContentHash::begin();
         self.serialize(Feed(&mut h))
             .expect("hashing a value never fails: every serializer method writes to the hasher");
         h.finish()
     }
+}
+
+thread_local! {
+    static CONTENT_HASHES_BEING_FED: Cell<u32> = const { Cell::new(0) };
+}
+
+struct FeedingAContentHash;
+
+impl FeedingAContentHash {
+    fn begin() -> Self {
+        CONTENT_HASHES_BEING_FED.with(|fed| fed.set(fed.get() + 1));
+        Self
+    }
+}
+
+impl Drop for FeedingAContentHash {
+    fn drop(&mut self) {
+        CONTENT_HASHES_BEING_FED.with(|fed| fed.set(fed.get() - 1));
+    }
+}
+
+pub(crate) fn is_feeding_a_content_hash() -> bool {
+    CONTENT_HASHES_BEING_FED.with(|fed| fed.get() > 0)
+}
+
+const MEMOIZED_SHARED_VARIANT: u32 = u32::MAX;
+
+pub(crate) fn feed_memoized<S: ser::Serializer>(
+    s: S,
+    memoized_content_hash: u64,
+) -> Result<S::Ok, S::Error> {
+    s.serialize_newtype_variant(
+        "Shared",
+        MEMOIZED_SHARED_VARIANT,
+        "memoized",
+        &memoized_content_hash,
+    )
 }
 
 #[derive(Debug)]
@@ -51,7 +94,7 @@ enum Tag {
     SeqEnd,
 }
 
-struct Feed<'h>(&'h mut DefaultHasher);
+struct Feed<'h>(&'h mut ContentHasher);
 
 impl Feed<'_> {
     fn tag(&mut self, t: Tag) {

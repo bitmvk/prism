@@ -70,8 +70,10 @@ struct PrismJxlParams {
 }
 
 unsafe extern "C" {
+    fn prism_jxl_runner_create() -> *mut c_void;
     fn prism_jxl_encode(
         p: *const PrismJxlParams,
+        runner: *mut c_void,
         pixels: *const c_void,
         pixels_len: usize,
         out: *mut *mut u8,
@@ -80,6 +82,50 @@ unsafe extern "C" {
         err_len: usize,
     ) -> c_int;
     fn prism_jxl_free(out: *mut u8);
+}
+
+struct ParallelRunner(std::ptr::NonNull<c_void>);
+
+unsafe impl Send for ParallelRunner {}
+
+static IDLE_PARALLEL_RUNNERS: std::sync::Mutex<Vec<ParallelRunner>> =
+    std::sync::Mutex::new(Vec::new());
+
+struct BorrowedRunner(Option<ParallelRunner>);
+
+impl BorrowedRunner {
+    fn take() -> Result<Self, String> {
+        let idle = IDLE_PARALLEL_RUNNERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop();
+        let runner = match idle {
+            Some(runner) => runner,
+            None => std::ptr::NonNull::new(unsafe { prism_jxl_runner_create() })
+                .map(ParallelRunner)
+                .ok_or_else(|| "JPEG XL: out of memory for the thread pool".to_string())?,
+        };
+        Ok(Self(Some(runner)))
+    }
+
+    fn as_ptr(&self) -> *mut c_void {
+        self.0
+            .as_ref()
+            .expect("a borrowed runner is held until it is dropped")
+            .0
+            .as_ptr()
+    }
+}
+
+impl Drop for BorrowedRunner {
+    fn drop(&mut self) {
+        if let Some(runner) = self.0.take() {
+            IDLE_PARALLEL_RUNNERS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(runner);
+        }
+    }
 }
 
 pub fn encode(img: &Image, opts: &Options) -> Result<Vec<u8>, String> {
@@ -137,9 +183,11 @@ pub fn encode(img: &Image, opts: &Options) -> Result<Vec<u8>, String> {
     let mut out: *mut u8 = std::ptr::null_mut();
     let mut out_len = 0usize;
     let mut err = [0 as c_char; ERROR_MESSAGE_CAPACITY];
+    let runner = BorrowedRunner::take()?;
     let ok = unsafe {
         prism_jxl_encode(
             &p,
+            runner.as_ptr(),
             ptr,
             len,
             &mut out,
@@ -148,6 +196,7 @@ pub fn encode(img: &Image, opts: &Options) -> Result<Vec<u8>, String> {
             err.len(),
         )
     };
+    drop(runner);
     if ok == 0 || out.is_null() {
         let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) };
         return Err(format!("JPEG XL: {}", msg.to_string_lossy()));
@@ -235,6 +284,29 @@ mod tests {
             &[0xFF, 0x0A],
             "without Exif the file is a bare codestream"
         );
+    }
+
+    #[test]
+    fn encodes_running_at_once_each_borrow_their_own_thread_pool() {
+        let px = gradient(16, 8);
+        let img = Image {
+            width: 16,
+            height: 8,
+            has_alpha: false,
+            samples: Samples::U16NativeEndian(&px),
+        };
+        let opts = Options {
+            quality: Quality::Lossless,
+            effort: 1,
+            colour: Colour::Enum(Primaries::Srgb, Transfer::Srgb),
+            exif_tiff: None,
+        };
+        let alone = encode(&img, &opts).unwrap();
+        let together: Vec<Vec<u8>> = std::thread::scope(|s| {
+            let encodes: Vec<_> = (0..4).map(|_| s.spawn(|| encode(&img, &opts))).collect();
+            encodes.into_iter().map(|e| e.join().unwrap().unwrap()).collect()
+        });
+        assert!(together.iter().all(|jxl| *jxl == alone));
     }
 
     #[test]

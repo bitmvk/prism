@@ -61,10 +61,32 @@ impl<T: GpuField, const N: usize> GpuField for UniformArray<T, N> {
 
 const UNIFORM_BUFFER_SIZE_MULTIPLE: usize = 16;
 
+pub(crate) struct BlockLayout {
+    offsets: Vec<usize>,
+    size: usize,
+}
+
 pub(crate) trait GpuBlock {
     const WGSL_NAME: &'static str;
     fn fields() -> Vec<(&'static str, WTy)>;
     fn write(&self, buf: &mut [u8], offsets: &[usize]);
+    fn layout() -> &'static BlockLayout;
+
+    fn laid_out() -> BlockLayout {
+        let mut off = 0;
+        let offsets = Self::fields()
+            .iter()
+            .map(|(_, t)| {
+                let at = round_up(off, t.align());
+                off = at + t.size();
+                at
+            })
+            .collect();
+        BlockLayout {
+            offsets,
+            size: Self::ty().top_level_size(),
+        }
+    }
 
     fn ty() -> WTy {
         WTy::Struct(
@@ -76,25 +98,17 @@ pub(crate) trait GpuBlock {
         )
     }
 
-    fn offsets() -> Vec<usize> {
-        let mut off = 0;
-        Self::fields()
-            .iter()
-            .map(|(_, t)| {
-                let at = round_up(off, t.align());
-                off = at + t.size();
-                at
-            })
-            .collect()
+    fn offsets() -> &'static [usize] {
+        &Self::layout().offsets
     }
 
     fn size() -> usize {
-        Self::ty().top_level_size()
+        Self::layout().size
     }
 
     fn bytes(&self) -> Vec<u8> {
         let mut buf = vec![0u8; round_up(Self::size(), UNIFORM_BUFFER_SIZE_MULTIPLE)];
-        self.write(&mut buf, &Self::offsets());
+        self.write(&mut buf, Self::offsets());
         buf
     }
 
@@ -127,6 +141,12 @@ macro_rules! gpu_block {
 
             fn fields() -> Vec<(&'static str, $crate::wgsl::WTy)> {
                 vec![$((stringify!($field), <$ty as $crate::wgsl::block::GpuField>::ty())),*]
+            }
+
+            fn layout() -> &'static $crate::wgsl::block::BlockLayout {
+                static LAYOUT: std::sync::OnceLock<$crate::wgsl::block::BlockLayout> =
+                    std::sync::OnceLock::new();
+                LAYOUT.get_or_init(<Self as $crate::wgsl::block::GpuBlock>::laid_out)
             }
 
             fn write(&self, buf: &mut [u8], offsets: &[usize]) {

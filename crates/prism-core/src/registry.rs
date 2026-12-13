@@ -505,13 +505,14 @@ fn zero_the_outputs_of_raw_passes(def: &mut ToolDef) {
 fn reads_frame_placement(def: &ToolDef, units: &[ShaderUnit]) -> bool {
     matches!(def.kind, ToolKind::Geometry(_))
         || units.iter().any(|u| {
-            let info = crate::wgsl::validate_module(&u.module).unwrap_or_else(|e| {
-                panic!(
-                    "{}: an assembled unit validated before it was kept: {e}",
-                    def.id
-                )
-            });
-            ToolFunctions::of_unit(&u.module).read_frame_placement(&info)
+            ToolFunctions::of_unit(&u.module)
+                .read_frame_placement()
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "{}: an assembled unit validated before it was kept, so its types resolve: {e}",
+                        def.id
+                    )
+                })
         })
 }
 

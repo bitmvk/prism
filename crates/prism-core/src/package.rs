@@ -74,11 +74,26 @@ fn refuse_other_package_formats(manifest: &str) -> Result<(), PackageError> {
     }
 }
 
+fn parsed_manifest(manifest: &str) -> Result<Manifest, PackageError> {
+    match toml::from_str::<Manifest>(manifest) {
+        Ok(m) => match age_of_package_format(Some(i64::from(m.package))) {
+            Some(age) => Err(PackageError::OtherFormat {
+                found: Some(i64::from(m.package)),
+                age,
+            }),
+            None => Ok(m),
+        },
+        Err(unreadable) => {
+            refuse_other_package_formats(manifest)?;
+            Err(unreadable.into())
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    #[serde(rename = "package")]
-    _package: u32,
+    package: u32,
     id: String,
     version: u32,
     name: String,
@@ -623,8 +638,7 @@ impl ToolDef {
                 .map_err(|_| PackageError::Invalid(format!("`{name}` is not UTF-8")))
         };
         let manifest = text("tool.toml")?;
-        refuse_other_package_formats(&manifest)?;
-        let mut m: Manifest = toml::from_str(&manifest)?;
+        let mut m = parsed_manifest(&manifest)?;
         let constants = std::mem::take(&mut m.constants).checked()?;
         let wgsl_constants = constants.wgsl_declarations();
         let wgsl =
@@ -745,8 +759,10 @@ impl ToolDef {
         let luau = match read(LUAU_FILE) {
             None if needs.is_empty() => None,
             None => return Err(PackageError::MissingFile(LUAU_FILE.into())),
-            Some(_) => {
-                let script = text(LUAU_FILE)?;
+            Some(bytes) => {
+                let script = String::from_utf8(bytes).map_err(|_| {
+                    PackageError::Invalid(format!("`{LUAU_FILE}` is not UTF-8"))
+                })?;
                 constants.not_declared_again_in_luau(&script)?;
                 Some(LuauScript {
                     needs,
