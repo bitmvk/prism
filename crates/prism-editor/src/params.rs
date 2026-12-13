@@ -100,7 +100,7 @@ pub(crate) fn current_scalar(s: &State, id: InstanceId, field: impl Into<Field>)
     let Field::Param { path, comp } = &field.into() else {
         return masks::layer(s.session.doc.rec()?, id).map(|(_, l)| l.density);
     };
-    s.shown_params(id)?.at(path).and_then(|v| scalar_at(v, *comp))
+    s.shown_value(id, path).and_then(|v| scalar_at(&v, *comp))
 }
 
 pub(crate) fn write_param(

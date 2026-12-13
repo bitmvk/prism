@@ -847,29 +847,23 @@ const WHEEL_VAL_RADIUS: f32 = 0.57;
 const WHEEL_VAL_POWER: f32 = 0.70;
 const WHEEL_TABLE_STEPS: usize = 1024;
 
-#[derive(Clone)]
-pub(crate) struct WheelEntry {
-    pub label: String,
+#[derive(Clone, Copy)]
+pub(crate) struct WheelEntry<'a> {
+    pub label: &'a str,
     pub value: WheelVal,
     pub default: WheelVal,
-    pub path: ParamPath,
+    pub path: &'a ParamPath,
+}
+
+impl WheelEntry<'_> {
+    fn is_global(&self) -> bool {
+        self.label.eq_ignore_ascii_case("global")
+            || matches!(self.path.segments().last(), Some(PathSeg::Key(k)) if k.eq_ignore_ascii_case("global"))
+    }
 }
 
 pub(crate) fn order_wheels(wheels: &mut [WheelEntry]) {
-    let mut non_global = Vec::with_capacity(wheels.len());
-    let mut global = Vec::new();
-    for w in wheels.iter().cloned() {
-        let is_global = w.label.eq_ignore_ascii_case("global")
-            || matches!(w.path.segments().last(), Some(PathSeg::Key(k)) if k.eq_ignore_ascii_case("global"));
-        if is_global {
-            global.push(w);
-        } else {
-            non_global.push(w);
-        }
-    }
-    for (slot, item) in wheels.iter_mut().zip(non_global.into_iter().chain(global)) {
-        *slot = item;
-    }
+    wheels.sort_by_key(WheelEntry::is_global);
 }
 
 pub(crate) struct Param<'a, V> {
@@ -956,7 +950,7 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
             .on_press(move |s: &mut State| s.session.picks.select_wheel(id, &group_key, i))
             .child(disc_el)
             .child(
-                text(entry.label.clone())
+                text(entry.label)
                     .font(type_::LABEL)
                     .color(if selected { t.text } else { t.text_secondary })
                     .nowrap()
@@ -1569,6 +1563,7 @@ pub(crate) struct Bands<'a> {
 pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
     let (state, id, width, scale) = (ctl.state, ctl.id, ctl.width, ctl.scale);
     let Bands { path: parent, names, fields, items } = bands;
+    assert_eq!(names.len(), items.len(), "band_group names every band it shows");
     let fit = if state.phone() {
         SliderFit::TOUCH
     } else {
@@ -1584,7 +1579,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
     let pick = state.session.picks.band_pick(id, &group, n);
     let hues: Vec<f32> = (0..n)
         .map(|i| {
-            let name = names.get(i).map(String::as_str).unwrap_or("");
+            let name = names[i].as_str();
             band_hue_deg(name, i, n)
         })
         .collect();
@@ -1601,10 +1596,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
     }
     for (i, item) in items.iter().enumerate() {
         let selected = i == pick;
-        let name = names
-            .get(i)
-            .cloned()
-            .unwrap_or_else(|| format!("Band {}", i + 1));
+        let name = &names[i];
         let swatch = oklch_vivid(hues[i]);
         let modified = match item {
             ParamValue::Struct(map) => (fields.iter().filter(|f| !f.hidden)).any(|f| {
@@ -1661,10 +1653,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
     }
     let selector = if n > 8 { selector.scroll_x() } else { selector };
 
-    let cur_name = names
-        .get(pick)
-        .cloned()
-        .unwrap_or_else(|| format!("Band {}", pick + 1));
+    let cur_name = names[pick].as_str();
     let cur_hue = hues[pick];
     let prev_hue = hues[(pick + n - 1) % n];
     let next_hue = hues[(pick + 1) % n];
@@ -1698,7 +1687,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
     };
     for f in fields.iter().filter(|f| !f.hidden) {
         let field_path = Field::param(parent.clone().index(pick).field(&f.key));
-        let Some(fv) = map.and_then(|m| m.get(&f.key)).or_else(|| field_default(&f.key)).cloned() else {
+        let Some(fv) = map.and_then(|m| m.get(&f.key)).or_else(|| field_default(&f.key)) else {
             continue;
         };
         if let (
@@ -1710,7 +1699,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
                 ..
             },
             ParamValue::Float(x),
-        ) = (&f.kind, &fv)
+        ) = (&f.kind, fv)
         {
             let track = match hsl_field_kind(&f.key, &f.label) {
                 Some(kind) => SliderTrack::Gradient(hsl_track_pixels(
@@ -1883,14 +1872,14 @@ pub(crate) fn compute_curve_histogram(
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct CurveEntry {
-    pub key: String,
-    pub label: String,
-    pub value: Curve,
-    pub default: Curve,
+#[derive(Clone, Copy)]
+pub(crate) struct CurveEntry<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub value: &'a Curve,
+    pub default: &'a Curve,
     pub periodic: bool,
-    pub path: ParamPath,
+    pub path: &'a ParamPath,
 }
 
 #[derive(Clone, Copy)]
@@ -3221,10 +3210,10 @@ fn aspect_box_shape(
     s
 }
 
-pub(crate) struct KnownOptions {
-    pub(crate) path: ParamPath,
-    pub(crate) options: Vec<EnumOption>,
-    pub(crate) chosen: OptionKey,
+pub(crate) struct KnownOptions<'a> {
+    pub(crate) path: &'a ParamPath,
+    pub(crate) options: &'a [EnumOption],
+    pub(crate) chosen: &'a OptionKey,
 }
 
 pub(crate) fn aspect_picker(
@@ -3233,7 +3222,7 @@ pub(crate) fn aspect_picker(
     aspects: &KnownOptions,
     orientations: &KnownOptions,
 ) -> El {
-    let (aspect_path, orient_path) = (&aspects.path, &orientations.path);
+    let (aspect_path, orient_path) = (aspects.path, orientations.path);
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
 
@@ -3251,7 +3240,7 @@ pub(crate) fn aspect_picker(
         .iter()
         .enumerate()
         .map(|(n, o)| {
-            let selected = orientations.chosen == o.key;
+            let selected = *orientations.chosen == o.key;
             let p = orient_path.clone();
             let key = format!("{}-{n}", param_key(id, orient_path));
             let option = ParamValue::Enum(o.key.clone());
@@ -3279,7 +3268,7 @@ pub(crate) fn aspect_picker(
         let mut r = row().w_full().gap(6.0);
         for (idx, opt) in aspects.options[chunk_start..end].iter().enumerate() {
             let idx = chunk_start + idx;
-            let selected = aspects.chosen == opt.key;
+            let selected = *aspects.chosen == opt.key;
             let shown = framing(&opt.key);
             let ar = shown.and_then(|f| f.width_over_height);
             let landscape_free = shown.is_none_or(|f| f.landscape);

@@ -8,9 +8,10 @@ pub enum Cost {
     StrokeChecked,
     BlobsCopiedOnWrite,
     StrokeContentCompared,
+    ParamValueCopied,
 }
 
-const COSTS: usize = 6;
+const COSTS: usize = 7;
 
 impl Cost {
     fn slot(self) -> usize {
@@ -21,6 +22,7 @@ impl Cost {
             Cost::StrokeChecked => 3,
             Cost::BlobsCopiedOnWrite => 4,
             Cost::StrokeContentCompared => 5,
+            Cost::ParamValueCopied => 6,
         }
     }
 }

@@ -386,7 +386,7 @@ pub enum ParamKind {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamValue {
     Float(f32),
@@ -407,6 +407,33 @@ pub enum ParamValue {
     Text(String),
     Struct(BTreeMap<String, ParamValue>),
     List(Vec<ParamValue>),
+}
+
+impl Clone for ParamValue {
+    fn clone(&self) -> Self {
+        use ParamValue as V;
+        pay(Cost::ParamValueCopied);
+        match self {
+            V::Float(x) => V::Float(*x),
+            V::Int(x) => V::Int(*x),
+            V::Bool(x) => V::Bool(*x),
+            V::Enum(x) => V::Enum(x.clone()),
+            V::UnresolvedEnumIndex(x) => V::UnresolvedEnumIndex(*x),
+            V::Range(x) => V::Range(*x),
+            V::Color(x) => V::Color(*x),
+            V::Wheel(x) => V::Wheel(*x),
+            V::Curve(x) => V::Curve(x.clone()),
+            V::Gradient(x) => V::Gradient(x.clone()),
+            V::Matrix3(x) => V::Matrix3(*x),
+            V::Point(x) => V::Point(*x),
+            V::Rect(x) => V::Rect(*x),
+            V::Strokes(x) => V::Strokes(x.clone()),
+            V::Blob(x) => V::Blob(x.clone()),
+            V::Text(x) => V::Text(x.clone()),
+            V::Struct(x) => V::Struct(x.clone()),
+            V::List(x) => V::List(x.clone()),
+        }
+    }
 }
 
 impl ParamKind {

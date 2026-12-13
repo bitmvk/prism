@@ -404,16 +404,16 @@ impl State {
         self.tool_ctx_cached(inst)
     }
 
-    pub(crate) fn shown_params(&self, id: InstanceId) -> Option<Cow<'_, Params>> {
+    pub(crate) fn shown_value(&self, id: InstanceId, path: &ParamPath) -> Option<Cow<'_, ParamValue>> {
         let inst = self.find_instance(id)?;
-        if !white_balance::is_white_balance(inst.tool()) {
-            return Some(Cow::Borrowed(inst.params()));
+        if white_balance::is_white_balance(inst.tool())
+            && let Some(def) = self.engine.get().and_then(|eng| eng.registry().tool(inst.tool()))
+            && let Some(ctx) = self.instance_ctx(id)
+            && let Some(as_shot) = white_balance::shown_as_shot(def, inst.params(), &ctx, path)
+        {
+            return Some(Cow::Owned(ParamValue::Float(as_shot)));
         }
-        let def = self.engine.get()?.registry().tool(inst.tool())?;
-        Some(match self.instance_ctx(id) {
-            Some(ctx) => Cow::Owned(white_balance::shown(def, inst.params(), &ctx)),
-            None => Cow::Borrowed(inst.params()),
-        })
+        inst.params().at(path).map(Cow::Borrowed)
     }
 
     pub(crate) fn apply<T>(&mut self, change: Change, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {

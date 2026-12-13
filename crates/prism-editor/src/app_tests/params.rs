@@ -175,3 +175,29 @@ fn a_slider_drag_copies_only_the_dragged_tools_params_even_while_a_render_holds_
     let instances = prism_core::cost::paid_by_this_thread(prism_core::cost::Cost::InstanceCopiedOnWrite) - instances_before;
     assert_eq!(instances, DRAG_FRAMES, "one instance copy per frame, of the dragged tone only");
 }
+
+#[test]
+fn building_an_open_tools_panel_copies_no_param_value() {
+    let mut rt = opened();
+    let tools = [
+        "builtin.tone",
+        "builtin.color_grading",
+        "builtin.tone_curve",
+        "builtin.hsl",
+        "builtin.white_balance",
+        "builtin.channel_mixer",
+        "builtin.geometry",
+        "builtin.vignette",
+    ];
+    for tool in tools {
+        rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
+        settle(&mut rt, tool, idle);
+        let id = rt.state.open_committed_tool().expect("the tool just added is open");
+        let eng = rt.state.engine.get().expect("an engine").clone();
+        let before = prism_core::cost::paid_by_this_thread(prism_core::cost::Cost::ParamValueCopied);
+        let panel = crate::tool_panel(&rt.state, &eng, id, &Kit::neutral(true), 350.0, 3.0);
+        let copied = prism_core::cost::paid_by_this_thread(prism_core::cost::Cost::ParamValueCopied) - before;
+        drop(panel);
+        assert_eq!(copied, 0, "building the {tool} panel copies no param value");
+    }
+}

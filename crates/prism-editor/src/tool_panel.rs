@@ -2,6 +2,7 @@ use crate::document::DrawnVersion;
 use crate::value_format::ValueFormat;
 use prism_core::tool::Caller;
 use prism_core::util::ContentHash;
+use std::borrow::Cow;
 use crate::{add_tool, col, Ctx, delete_instance, EditRecord, el, El, Engine, entries_rendered_before, entry_button, entry_name, entry_row, eyedropper, Field, guided_panel, guides_tab_open, HashMap, HasPopup, icon, icon_segment_button, InputKind, Instance, instance_guides, instance_icon_id, InstanceId, instance_name, Kit, leave_guided, mask_path, masks, modal_layers, open_guided, option_icon_id, panel_button, PANEL_HEADER_H, PanelParts, panel_room, panel_view, PanelView, panel_width, param_key, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, PathSeg, pending_guides, pill_button, place, Progress, reset_entry, row, ScrollSpec, SECTION_H, segment_button, segmented_control, set_param_value, siblings, stack_at, STACK_ROW_GAP, STACK_ROW_H, State, switch_instance, takes_presses, text, toggle_entry, tok, ToolDef, ToolId, ToolKind, ToolOutput, Transition, type_, white_balance, widgets};
 
 pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
@@ -71,6 +72,30 @@ impl ToolPicks {
 }
 
 const INT_SLIDER_STEP: f32 = 1.0;
+
+pub(crate) struct ParamItem<'a> {
+    pub(crate) label: Cow<'a, str>,
+    pub(crate) kind: &'a ParamKind,
+    pub(crate) value: Cow<'a, ParamValue>,
+    pub(crate) path: ParamPath,
+    pub(crate) shown_default: Option<f32>,
+}
+
+impl<'a> ParamItem<'a> {
+    pub(crate) fn of_spec(spec: &'a ParamSpec, value: Option<&'a ParamValue>, path: ParamPath) -> Self {
+        Self::shown(spec, value.map(Cow::Borrowed), path)
+    }
+
+    fn shown(spec: &'a ParamSpec, value: Option<Cow<'a, ParamValue>>, path: ParamPath) -> Self {
+        Self {
+            label: Cow::Borrowed(&spec.label),
+            kind: &spec.kind,
+            value: value.unwrap_or_else(|| Cow::Owned(spec.kind.default_value())),
+            path,
+            shown_default: None,
+        }
+    }
+}
 
 pub(crate) struct Ctl<'a> {
     pub(crate) k: &'a Kit,
@@ -179,30 +204,22 @@ impl Ctl<'_> {
         if let Some(tab) = active_tab(self.state, self.id, def)
             && let ParamKind::Struct { fields } = &tab.kind
         {
-            let map = match inst.params().at(&prism_core::ParamPath::key(&tab.key)) {
-                Some(ParamValue::Struct(m)) => m.clone(),
-                _ => Default::default(),
+            let tab_path = ParamPath::key(&tab.key);
+            let map = match inst.params().at(&tab_path) {
+                Some(ParamValue::Struct(m)) => Some(m),
+                _ => None,
             };
             let items = fields
                 .iter()
                 .filter(|f| !f.hidden)
-                .map(|f| {
-                    let v = map
-                        .get(&f.key)
-                        .cloned()
-                        .unwrap_or_else(|| f.kind.default_value());
-                    let path = ParamPath::key(&tab.key).field(&f.key);
-                    (f.label.clone(), f.kind.clone(), v, path)
-                })
+                .map(|f| ParamItem::of_spec(f, map.and_then(|m| m.get(&f.key)), tab_path.clone().field(&f.key)))
                 .collect();
-            let mut out = self.children(Some(&ParamPath::key(&tab.key)), items);
+            let mut out = self.children(Some(&tab_path), items);
             if def.line_guides().is_some_and(|g| g.lines.top_key() == tab.key) {
                 out.insert(0, self.guided_row(inst));
             }
             return out;
         }
-        let shown = self.state.shown_params(self.id);
-        let params = shown.as_deref().unwrap_or(inst.params());
         let wb_ctx = white_balance::is_white_balance(inst.tool())
             .then(|| self.state.instance_ctx(self.id))
             .flatten();
@@ -211,79 +228,62 @@ impl Ctl<'_> {
             .iter()
             .filter(|spec| !spec.hidden)
             .map(|spec| {
-                let v = params
-                    .at(&prism_core::ParamPath::key(&spec.key))
-                    .cloned()
-                    .unwrap_or_else(|| spec.kind.default_value());
-                let mut kind = spec.kind.clone();
-                if let (Some(ctx), ParamKind::Float { default, .. }) = (&wb_ctx, &mut kind)
-                    && let Some(d) = white_balance::slider_default(def, ctx, &spec.key)
-                {
-                    *default = d;
+                let path = ParamPath::key(&spec.key);
+                let mut item = ParamItem::shown(spec, self.state.shown_value(self.id, &path), path);
+                if let Some(ctx) = &wb_ctx {
+                    item.shown_default = white_balance::slider_default(def, ctx, &spec.key);
                 }
-                (
-                    spec.label.clone(),
-                    kind,
-                    v,
-                    ParamPath::key(&spec.key),
-                )
+                item
             })
             .collect();
         self.children(None, items)
     }
 
-    pub(crate) fn children(
-        &self,
-        parent: Option<&ParamPath>,
-        items: Vec<(String, ParamKind, ParamValue, ParamPath)>,
-    ) -> Vec<El> {
+    pub(crate) fn children(&self, parent: Option<&ParamPath>, items: Vec<ParamItem<'_>>) -> Vec<El> {
         let t = tok::theme(true);
         let mut wheels: Vec<widgets::WheelEntry> = items
             .iter()
-            .filter_map(|(label, kind, value, path)| {
-                let ParamKind::Wheel { default } = kind else {
-                    return None;
-                };
-                let ParamValue::Wheel(w) = value else {
+            .filter_map(|item| {
+                let (ParamKind::Wheel { default }, ParamValue::Wheel(w)) = (item.kind, item.value.as_ref()) else {
                     return None;
                 };
                 Some(widgets::WheelEntry {
-                    label: label.clone(),
+                    label: &item.label,
                     value: *w,
                     default: *default,
-                    path: path.clone(),
+                    path: &item.path,
                 })
             })
             .collect();
         widgets::order_wheels(&mut wheels);
         let curves: Vec<widgets::CurveEntry> = items
             .iter()
-            .filter_map(|(label, kind, value, path)| {
-                let ParamKind::Curve { default, periodic } = kind else {
+            .filter_map(|item| {
+                let (ParamKind::Curve { default, periodic }, ParamValue::Curve(c)) = (item.kind, item.value.as_ref())
+                else {
                     return None;
                 };
-                let ParamValue::Curve(c) = value else {
-                    return None;
-                };
-                let key = match path.segments().last() {
-                    Some(PathSeg::Key(k)) => k.clone(),
-                    _ => label.clone(),
+                let key = match item.path.segments().last() {
+                    Some(PathSeg::Key(k)) => k.as_str(),
+                    _ => &item.label,
                 };
                 Some(widgets::CurveEntry {
                     key,
-                    label: label.clone(),
-                    value: c.clone(),
-                    default: default.clone(),
+                    label: &item.label,
+                    value: c,
+                    default,
                     periodic: *periodic,
-                    path: path.clone(),
+                    path: &item.path,
                 })
             })
             .collect();
         let mut out = Vec::new();
-        if wheels.len() >= 2 {
+        let grouped_wheels = wheels.len() >= 2;
+        let grouped_curves = curves.len() >= 2;
+        if grouped_wheels {
             out.push(widgets::wheel_group(self, parent, &wheels));
         }
-        if curves.len() >= 2 {
+        if grouped_curves {
             out.push(widgets::curve_group(self, parent, &curves));
         }
         let crop_aspect_pair = self
@@ -291,42 +291,43 @@ impl Ctl<'_> {
             .cropping_tool(self.id)
             .and_then(|def| def.crop_controls())
             .and_then(|c| known_options_at(&items, &c.aspect).zip(known_options_at(&items, &c.orientation)));
-        for (label, kind, value, path) in items {
-            if wheels.len() >= 2 && matches!(kind, ParamKind::Wheel { .. }) {
+        for item in &items {
+            if grouped_wheels && matches!(item.kind, ParamKind::Wheel { .. }) {
                 continue;
             }
-            if curves.len() >= 2 && matches!(kind, ParamKind::Curve { .. }) {
+            if grouped_curves && matches!(item.kind, ParamKind::Curve { .. }) {
                 continue;
             }
             if let Some((aspects, orientations)) = &crop_aspect_pair {
-                if path == aspects.path {
+                if item.path == *aspects.path {
                     out.push(widgets::aspect_picker(self.state, self.id, aspects, orientations));
                     continue;
                 }
-                if path == orientations.path {
+                if item.path == *orientations.path {
                     continue;
                 }
             }
-            if matches!(kind, ParamKind::Struct { .. }) && !out.is_empty() {
+            if matches!(item.kind, ParamKind::Struct { .. }) && !out.is_empty() {
                 out.push(
-                    el().key(format!("divider-{}-{}", self.id.number(), path))
+                    el().key(format!("divider-{}-{}", self.id.number(), item.path))
                         .w_full()
                         .h(1.0)
                         .fill(t.separator)
                         .a11y_hidden(),
                 );
             }
-            out.push(self.value(&label, &kind, &value, path));
+            out.push(self.value(item));
         }
         out
     }
 
-    pub(crate) fn value(&self, label: &str, kind: &ParamKind, v: &ParamValue, path: ParamPath) -> El {
+    pub(crate) fn value(&self, item: &ParamItem<'_>) -> El {
         use ParamKind as K;
         use ParamValue as V;
         let t = tok::theme(true);
         let id = self.id;
-        match (kind, v) {
+        let (label, kind, path) = (item.label.as_ref(), item.kind, &item.path);
+        match (kind, item.value.as_ref()) {
             (
                 K::Float {
                     default,
@@ -340,16 +341,16 @@ impl Ctl<'_> {
                 path: &Field::param(path.clone()),
                 label,
                 value: *x,
-                default: *default,
+                default: item.shown_default.unwrap_or(*default),
                 range: (*min, *max),
                 step: 0.0,
                 format: ValueFormat::of(*unit, (*min, *max), 0.0),
-                pick: self.eyedropper(label, kind, &path, eyedropper::Size::Label),
+                pick: self.eyedropper(label, kind, path, eyedropper::Size::Label),
             }),
             (K::Int { default, min, max }, V::Int(x)) => {
                 let range = (*min as f32, *max as f32);
                 self.slider(ParamSlider {
-                    path: &Field::param(path),
+                    path: &Field::param(path.clone()),
                     label,
                     value: *x as f32,
                     default: *default as f32,
@@ -360,11 +361,11 @@ impl Ctl<'_> {
                 })
             }
             (K::Bool { .. }, V::Bool(b)) => {
-                if let Some(toggle) = fill_toggle(self.state, id, &path, label)
+                if let Some(toggle) = fill_toggle(self.state, id, path, label)
                 {
                     toggle
                 } else {
-                    widgets::toggle(id, &path, label, *b, false, None)
+                    widgets::toggle(id, path, label, *b, false, None)
                 }
             }
             (K::Enum { options, icons, .. }, V::Enum(chosen)) if !icons.is_empty() => {
@@ -375,7 +376,7 @@ impl Ctl<'_> {
                     .enumerate()
                     .map(|(n, (o, file))| {
                         let p = path.clone();
-                        let key = format!("{}-{n}", param_key(id, &path));
+                        let key = format!("{}-{n}", param_key(id, path));
                         let icon_id = option_icon_id(tool.as_deref().unwrap_or(""), file);
                         let option = ParamValue::Enum(o.key.clone());
                         icon_segment_button(self.state, key, &icon_id, &o.label, o.key == *chosen).on_press(
@@ -394,7 +395,7 @@ impl Ctl<'_> {
                         .enumerate()
                         .map(|(n, o)| {
                             let (id, p) = (self.id, path.clone());
-                            let key = format!("{}-{n}", param_key(self.id, &path));
+                            let key = format!("{}-{n}", param_key(self.id, path));
                             let option = ParamValue::Enum(o.key.clone());
                             segment_button(key, &o.label, o.key == *chosen).on_press(move |s: &mut State| {
                                 set_param_value(s, id, &p, option.clone(), Progress::Completed)
@@ -406,7 +407,7 @@ impl Ctl<'_> {
                     let mut r = row().gap(8.0);
                     for (n, o) in options.iter().enumerate() {
                         let (id, p) = (self.id, path.clone());
-                        let key = format!("{}-{n}", param_key(self.id, &path));
+                        let key = format!("{}-{n}", param_key(self.id, path));
                         let option = ParamValue::Enum(o.key.clone());
                         r = r.child(pill_button(key, &o.label, o.key == *chosen).on_press(move |s: &mut State| {
                             set_param_value(s, id, &p, option.clone(), Progress::Completed)
@@ -417,18 +418,18 @@ impl Ctl<'_> {
                 self.group(label, vec![control])
             }
             (K::Range { default, .. }, V::Range(r)) => {
-                let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Label);
-                widgets::range(self, widgets::Param { path: &path, label, value: *r, default: *default }, pick)
+                let pick = self.eyedropper(label, kind, path, eyedropper::Size::Label);
+                widgets::range(self, widgets::Param { path: path, label, value: *r, default: *default }, pick)
             }
             (K::Wheel { default }, V::Wheel(w)) => {
-                widgets::wheel(self, widgets::Param { path: &path, label, value: *w, default: *default })
+                widgets::wheel(self, widgets::Param { path: path, label, value: *w, default: *default })
             }
             (K::Curve { default, periodic }, V::Curve(c)) => {
-                widgets::curve(self, widgets::Param { path: &path, label, value: c, default }, *periodic)
+                widgets::curve(self, widgets::Param { path: path, label, value: c, default }, *periodic)
             }
             (K::Color { default, .. }, V::Color(c)) => {
-                let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Row);
-                widgets::color(self, widgets::Param { path: &path, label, value: *c, default: *default }, pick)
+                let pick = self.eyedropper(label, kind, path, eyedropper::Size::Row);
+                widgets::color(self, widgets::Param { path: path, label, value: *c, default: *default }, pick)
             }
             (K::Point { .. }, V::Point(_)) | (K::Rect { .. }, V::Rect(_)) => self.group(
                 label,
@@ -441,18 +442,15 @@ impl Ctl<'_> {
                 ],
             ),
             (K::Matrix3 { default }, V::Matrix3(m)) => {
-                widgets::matrix3(self, widgets::Param { path: &path, label, value: *m, default: *default })
+                widgets::matrix3(self, widgets::Param { path: path, label, value: *m, default: *default })
             }
             (K::Struct { fields }, V::Struct(map)) => {
                 let items = fields
                     .iter()
                     .filter(|f| !f.hidden)
-                    .filter_map(|f| {
-                        let fv = map.get(&f.key)?.clone();
-                        Some((f.label.clone(), f.kind.clone(), fv, path.clone().field(&f.key)))
-                    })
+                    .filter_map(|f| Some(ParamItem::of_spec(f, Some(map.get(&f.key)?), path.clone().field(&f.key))))
                     .collect();
-                self.group(label, self.children(Some(&path), items))
+                self.group(label, self.children(Some(path), items))
             }
             (K::List { item, .. }, V::List(items)) => {
                 let names = list_item_names(label, items.len());
@@ -460,16 +458,21 @@ impl Ctl<'_> {
                     && let K::Struct { fields } = item.as_ref()
                     && all_shown_fields_are_floats(fields)
                 {
-                    widgets::band_group(self, widgets::Bands { path: &path, names: &names, fields, items })
+                    widgets::band_group(self, widgets::Bands { path: path, names: &names, fields, items })
                 } else {
-                    let items = items
-                        .iter()
+                    let items = names
+                        .into_iter()
+                        .zip(items)
                         .enumerate()
-                        .map(|(i, iv)| {
-                            (names[i].clone(), (**item).clone(), iv.clone(), path.clone().index(i))
+                        .map(|(i, (name, iv))| ParamItem {
+                            label: Cow::Owned(name),
+                            kind: item,
+                            value: Cow::Borrowed(iv),
+                            path: path.clone().index(i),
+                            shown_default: None,
                         })
                         .collect();
-                    self.group(label, self.children(Some(&path), items))
+                    self.group(label, self.children(Some(path), items))
                 }
             }
             _ => text(format!("{label}: not editable on mobile yet"))
@@ -825,15 +828,12 @@ pub(crate) fn tool_panel(
     PanelParts::new(instance_header(s, def, inst), c.children(packed_tail(s)))
 }
 
-fn known_options_at(
-    items: &[(String, ParamKind, ParamValue, ParamPath)],
-    at: &ParamPath,
-) -> Option<widgets::KnownOptions> {
-    items.iter().find_map(|(_, kind, value, path)| match (kind, value) {
-        (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) if path == at => Some(widgets::KnownOptions {
-            path: path.clone(),
-            options: options.clone(),
-            chosen: chosen.clone(),
+fn known_options_at<'a>(items: &'a [ParamItem<'_>], at: &ParamPath) -> Option<widgets::KnownOptions<'a>> {
+    items.iter().find_map(|item| match (item.kind, item.value.as_ref()) {
+        (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) if item.path == *at => Some(widgets::KnownOptions {
+            path: &item.path,
+            options,
+            chosen,
         }),
         _ => None,
     })

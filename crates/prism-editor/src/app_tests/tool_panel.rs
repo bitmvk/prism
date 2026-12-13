@@ -997,20 +997,20 @@ fn slider_tap_step_clamps_at_the_range_ends_and_ignores_the_thumb() {
 
 #[test]
 fn color_grading_saturation_slider_and_fourth_global_wheel() {
-    let make = |k: &str, l: &str| widgets::WheelEntry {
-        label: l.into(),
-        value: WheelVal::default(),
-        default: WheelVal::default(),
-        path: ParamPath::key(k),
-    };
-    let mut wheels = vec![
-        make("global", "Global"),
-        make("shadows", "Shadows"),
-        make("midtones", "Midtones"),
-        make("highlights", "Highlights"),
-    ];
+    let named = [("global", "Global"), ("shadows", "Shadows"), ("midtones", "Midtones"), ("highlights", "Highlights")];
+    let paths: Vec<ParamPath> = named.iter().map(|(k, _)| ParamPath::key(k)).collect();
+    let mut wheels: Vec<widgets::WheelEntry> = named
+        .iter()
+        .zip(&paths)
+        .map(|((_, label), path)| widgets::WheelEntry {
+            label,
+            value: WheelVal::default(),
+            default: WheelVal::default(),
+            path,
+        })
+        .collect();
     widgets::order_wheels(&mut wheels);
-    let labels: Vec<&str> = wheels.iter().map(|w| w.label.as_str()).collect();
+    let labels: Vec<&str> = wheels.iter().map(|w| w.label).collect();
     assert_eq!(labels, ["Shadows", "Midtones", "Highlights", "Global"]);
 
     let mut rt = opened();

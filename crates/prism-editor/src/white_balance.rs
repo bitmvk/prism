@@ -39,18 +39,11 @@ pub(crate) fn as_shot(def: &ToolDef, ctx: &Ctx) -> (f32, f32) {
         .unwrap_or_else(|| values(&def.default_params()))
 }
 
-pub(crate) fn shown(def: &ToolDef, p: &Params, ctx: &Ctx) -> Params {
-    if !in_as_shot(def, p) {
-        return p.clone();
+pub(crate) fn shown_as_shot(def: &ToolDef, p: &Params, ctx: &Ctx, path: &ParamPath) -> Option<f32> {
+    if !in_as_shot(def, p) || path.segments().len() != 1 {
+        return None;
     }
-    let (temperature, tint) = as_shot(def, ctx);
-    let mut shown = p.clone();
-    for (key, v) in [("temperature", temperature), ("tint", tint)] {
-        def.params
-            .write_computed_value(&mut shown, &ParamPath::key(key), ParamValue::Float(v))
-            .expect("temperature and tint are float params");
-    }
-    shown
+    slider_default(def, ctx, path.top_key())
 }
 
 pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {

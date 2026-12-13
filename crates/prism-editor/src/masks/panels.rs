@@ -897,9 +897,8 @@ pub(crate) fn layer_panel(
     }
     for spec in layer_specs(def) {
         let path = ParamPath::key(&spec.key);
-        let value = l.source.params().at(&prism_core::ParamPath::key(&spec.key)).cloned();
-        let value = value.unwrap_or_else(|| spec.kind.default_value());
-        c = c.child(match (&spec.kind, &value) {
+        let item = crate::ParamItem::of_spec(spec, l.source.params().at(&path), path);
+        c = c.child(match (item.kind, item.value.as_ref()) {
             (
                 ParamKind::Float {
                     default, min, max, ..
@@ -907,7 +906,7 @@ pub(crate) fn layer_panel(
                 ParamValue::Float(x),
             ) if def.callbacks.defines(Hook::Stroke) && spec.key == "size" => {
                 ctl.slider(crate::ParamSlider {
-                    path: &Field::param(path),
+                    path: &Field::param(item.path.clone()),
                     label: &spec.label,
                     value: *x,
                     default: *default,
@@ -917,7 +916,7 @@ pub(crate) fn layer_panel(
                     pick: None,
                 })
             }
-            _ => ctl.value(&spec.label, &spec.kind, &value, path),
+            _ => ctl.value(&item),
         });
     }
     c = c.child(ctl.slider(crate::ParamSlider {
