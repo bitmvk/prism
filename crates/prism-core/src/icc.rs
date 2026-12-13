@@ -136,7 +136,7 @@ pub fn parse(b: &[u8]) -> Result<ColorSpace, IccError> {
                 .transpose()?
                 .map(chroma)
                 .unwrap_or(D50);
-            (bradford(w, D50).inverse().unwrap(), w)
+            (bradford(w, D50).inverse().ok_or(IccError::Malformed)?, w)
         }
     };
     let primaries = Primaries::new(

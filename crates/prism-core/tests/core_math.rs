@@ -118,6 +118,39 @@ fn icc_write_parse_roundtrip() {
     assert!(ColorSpace::from_icc(b"not a profile").is_err());
 }
 
+const ICC_TAG_TABLE_STARTS_AT: usize = 132;
+const ICC_TAG_TABLE_ENTRY_BYTES: usize = 12;
+const ICC_XYZ_TAG_VALUES_START_AT: usize = 8;
+
+fn icc_tag_table_entry(profile: &[u8], signature: &[u8; 4]) -> Option<usize> {
+    let count = u32::from_be_bytes(profile[128..132].try_into().unwrap()) as usize;
+    (0..count)
+        .map(|i| ICC_TAG_TABLE_STARTS_AT + i * ICC_TAG_TABLE_ENTRY_BYTES)
+        .find(|&entry| &profile[entry..entry + 4] == signature)
+}
+
+fn a_profile_whose_white_point_has_almost_no_luminance() -> Vec<u8> {
+    let mut profile = prism_core::icc::write(&ColorSpace::builtin("srgb").unwrap());
+    if let Some(entry) = icc_tag_table_entry(&profile, b"chad") {
+        profile[entry..entry + 4].copy_from_slice(b"none");
+    }
+    let entry = icc_tag_table_entry(&profile, b"wtpt").expect("a written profile has wtpt");
+    let offset = u32::from_be_bytes(profile[entry + 4..entry + 8].try_into().unwrap()) as usize;
+    let values = offset + ICC_XYZ_TAG_VALUES_START_AT;
+    let one = 0x0001_0000_i32.to_be_bytes();
+    let smallest_step = 1_i32.to_be_bytes();
+    profile[values..values + 4].copy_from_slice(&one);
+    profile[values + 4..values + 8].copy_from_slice(&smallest_step);
+    profile[values + 8..values + 12].copy_from_slice(&one);
+    profile
+}
+
+#[test]
+fn a_profile_whose_white_point_cannot_be_adapted_is_an_error_not_a_panic() {
+    let profile = a_profile_whose_white_point_has_almost_no_luminance();
+    assert!(ColorSpace::from_icc(&profile).is_err());
+}
+
 #[test]
 fn planckian_locus() {
     let d = cct_to_xy(6504.0, 0.0);
