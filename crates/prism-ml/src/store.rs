@@ -192,7 +192,6 @@ impl ModelStore {
         let closed_outside_the_lock = lock(&self.sessions).forget_where(|kept| kept == id);
         drop(closed_outside_the_lock);
         lock(&self.unsupported).retain(|(model, _), _| model != id);
-        lock(&self.targets).retain(|file, _| file.id != *id);
     }
 
     pub fn install(
@@ -276,10 +275,12 @@ impl ModelStore {
     }
 
     pub fn remove(&self, id: &ModelId) -> Result<()> {
-        self.change_the_installed_model(id, |folder| match std::fs::remove_dir_all(folder) {
+        let removed = self.change_the_installed_model(id, |folder| match std::fs::remove_dir_all(folder) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
-        })
+        });
+        lock(&self.targets).retain(|file, _| file.id != *id);
+        removed
     }
 
     pub(crate) fn session(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
@@ -1099,6 +1100,24 @@ mod tests {
         assert!(lock(&store.unsupported).is_empty(), "the failure was of the model the install replaced");
         store.note_unsupported((id.clone(), Gpu), &failure, store.sessions_forgotten());
         assert_eq!(lock(&store.unsupported).len(), 1, "a failure of the installed model is noted");
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn adopting_a_rewritten_manifest_keeps_the_accelerators_the_user_left_on() {
+        let (store, [id, _]) = a_store_with_two_subject_models("targets-after-adopt");
+        let installed = store.get(&id).unwrap();
+        store.set_targets(installed.manifest.file(), Vec::new());
+        let renamed = CatalogEntry {
+            manifest: Manifest { name: "Subject, renamed".into(), ..installed.manifest.clone() },
+            url: String::new(),
+            sha256: String::new(),
+            bytes: installed.bytes,
+        };
+        assert!(store.adopt(&[renamed]), "adopt rewrites the manifest");
+        let adopted = store.get(&id).unwrap().manifest;
+        assert!(!adopted.targets().is_empty(), "the file would run somewhere by default");
+        assert_eq!(store.targets_of(&adopted), Vec::<Accelerator>::new(), "the user's choice survives the adopt");
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
