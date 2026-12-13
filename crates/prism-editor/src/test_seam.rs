@@ -36,6 +36,7 @@ pub(crate) enum Seen {
         height: u32,
     },
     PhotoBufferMade,
+    PhotoUniformsWritten,
     ThumbnailEntryTouched,
     LibraryShownComputed,
     DeskReadingCounted,

@@ -557,8 +557,16 @@ struct Pipelines {
 
 struct Slot {
     uniforms: wgpu::Buffer,
+    written: Option<Uniforms>,
     group: wgpu::BindGroup,
     mesh: Option<SlotMesh>,
+}
+
+impl Slot {
+    fn holds(&self, uniforms: &Uniforms) -> bool {
+        self.written
+            .is_some_and(|written| bytemuck::bytes_of(&written) == bytemuck::bytes_of(uniforms))
+    }
 }
 
 struct SlotMesh {
@@ -802,6 +810,7 @@ impl Gpu {
                 drawn_at,
                 Slot {
                     uniforms: buffer,
+                    written: None,
                     group,
                     mesh: None,
                 },
@@ -895,7 +904,12 @@ impl Gpu {
                 0.0,
             ],
         };
-        queue.write_buffer(&slot.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        if !slot.holds(&uniforms) {
+            crate::test_seam::note(crate::test_seam::Seen::PhotoUniformsWritten);
+            queue.write_buffer(&slot.uniforms, 0, bytemuck::bytes_of(&uniforms));
+            self.slots.get_mut(&drawn_at).expect("made above").written = Some(uniforms);
+        }
+        let slot = &self.slots[&drawn_at];
         let group = slot.group.clone();
         let p = self.pipeline(device, site.format);
         let Pipelines {
@@ -1231,6 +1245,44 @@ mod tests {
         assert!(first > 0, "the first frame makes the sites' buffers");
         target.frame(&image, mark, &[LEFT_SITE, RIGHT_SITE]);
         assert_eq!(photo_buffers_made(), first, "the second frame reuses them");
+    }
+
+    fn photo_uniforms_written() -> usize {
+        crate::test_seam::count(crate::test_seam::Seen::PhotoUniformsWritten)
+    }
+
+    #[test]
+    fn a_frame_with_nothing_changed_writes_no_uniforms_but_a_moved_site_does() {
+        let mut target = Target::new();
+        let image = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let mark = image.mark().expect("an uploaded image has a mark");
+        let image = shown(&image, None);
+        target.frame(&image, mark, &[LEFT_SITE, RIGHT_SITE]);
+        let first = photo_uniforms_written();
+        assert_eq!(first, 2, "the first frame writes each site's uniforms");
+        target.frame(&image, mark, &[LEFT_SITE, RIGHT_SITE]);
+        assert_eq!(
+            photo_uniforms_written(),
+            first,
+            "an unchanged frame writes none"
+        );
+        let moved = [
+            RIGHT_SITE[0] + 2.0,
+            RIGHT_SITE[1],
+            RIGHT_SITE[2],
+            RIGHT_SITE[3],
+        ];
+        target.frame(&image, mark, &[LEFT_SITE, moved]);
+        assert_eq!(
+            photo_uniforms_written(),
+            first + 1,
+            "only the moved site writes"
+        );
+        assert_eq!(
+            target.alpha_at(57, 16),
+            255,
+            "the moved site shows where it moved to"
+        );
     }
 
     #[test]

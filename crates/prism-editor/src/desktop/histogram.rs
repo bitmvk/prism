@@ -3,11 +3,13 @@ use super::*;
 use crate::editor::Histogram;
 use crate::kept::{Kept, Versioned};
 use crate::{ButtonFeel, IntoButton};
-use rune::LineCap;
+use rune::{LineCap, Pixels};
 use std::sync::Arc;
 
 const HEIGHT: f32 = 104.0;
 const BINS: usize = 256;
+const DRAWN_COLS: usize = 2 * BINS;
+const DRAWN_ROWS: usize = 2 * HEIGHT as usize;
 const CHANNEL_ALPHA: f32 = 0.55;
 const CONTROL_H: f32 = 22.0;
 const CHIP_W: f32 = 20.0;
@@ -76,13 +78,22 @@ pub(super) fn view(s: &State, width: f32) -> El {
 
 fn graph(sc: &Scopes, shown: &Versioned<Shown>, mode: Mode, width: f32) -> El {
     match mode {
-        Mode::Histogram => {
-            let curves = shown.clone();
-            el().w(width)
-                .h(HEIGHT)
-                .a11y_hidden()
-                .shape_with(move |[w, h], _| curves.curves.shape(w, h))
-        }
+        Mode::Histogram => el()
+            .w(width)
+            .h(HEIGHT)
+            .a11y_hidden()
+            .child(
+                el().w(width)
+                    .h(HEIGHT)
+                    .absolute(0.0, 0.0)
+                    .shape_with(|[w, h], _| quarter_grid(w, h)),
+            )
+            .child(
+                el().w(width)
+                    .h(HEIGHT)
+                    .absolute(0.0, 0.0)
+                    .pixels(shown.curves_drawn()),
+            ),
         Mode::Wave | Mode::Parade => {
             let thirds = mode == Mode::Parade;
             let mut graph = el().w(width).h(HEIGHT).a11y_hidden();
@@ -111,6 +122,13 @@ fn graph(sc: &Scopes, shown: &Versioned<Shown>, mode: Mode, width: f32) -> El {
             )
         }
     }
+}
+
+fn quarter_grid(w: f32, h: f32) -> Shape {
+    (1..4).fold(Shape::new(), |sh, i| {
+        let x = w * i as f32 / 4.0;
+        sh.line([x, 0.0], [x, h], 1.0, LineCap::Butt, GRID)
+    })
 }
 
 fn level_grid(w: f32, h: f32, thirds: bool) -> Shape {
@@ -308,10 +326,35 @@ impl PartialEq for OfLook {
     }
 }
 
-#[derive(PartialEq)]
 pub(crate) struct Shown {
     curves: Curves,
+    curves_drawn: std::cell::OnceCell<Pixels>,
     clipping: Clipping,
+}
+
+impl Shown {
+    fn of(hist: &Histogram, channel: Channel) -> Self {
+        Self {
+            curves: Curves::of(hist, channel),
+            curves_drawn: std::cell::OnceCell::new(),
+            clipping: clipping(hist),
+        }
+    }
+
+    fn curves_drawn(&self) -> &Pixels {
+        self.curves_drawn.get_or_init(|| {
+            let drawn = Pixels::new();
+            drawn.set(DRAWN_COLS as u32, DRAWN_ROWS as u32, self.curves.drawn());
+            drawn
+        })
+    }
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Self) -> bool {
+        let drawn_from_the_curves = self.curves == other.curves;
+        drawn_from_the_curves && self.clipping == other.clipping
+    }
 }
 
 pub(crate) type ShownByLook = Kept<(OfLook, Channel), Shown>;
@@ -323,10 +366,7 @@ pub(crate) fn shown_by_look() -> ShownByLook {
 fn shown(s: &State, hist: &Arc<Histogram>, channel: Channel) -> Versioned<Shown> {
     s.desk
         .histogram
-        .get((OfLook(hist.clone()), channel), || Shown {
-            curves: Curves::of(hist, channel),
-            clipping: clipping(hist),
-        })
+        .get((OfLook(hist.clone()), channel), || Shown::of(hist, channel))
 }
 
 #[derive(PartialEq)]
@@ -356,29 +396,136 @@ impl Curves {
         }
     }
 
-    fn shape(&self, w: f32, h: f32) -> Shape {
-        let step = w / (BINS - 1) as f32;
-        let grid = (1..4).fold(Shape::new(), |sh, i| {
-            let x = w * i as f32 / 4.0;
-            sh.line([x, 0.0], [x, h], 1.0, LineCap::Butt, GRID)
-        });
-        self.channels.iter().fold(grid, |shape, (levels, color)| {
-            let top = levels
-                .iter()
-                .enumerate()
-                .map(|(i, v)| [i as f32 * step, h - v * h]);
-            let outline: Vec<[f32; 2]> = std::iter::once([0.0, h])
-                .chain(top)
-                .chain(std::iter::once([w, h]))
-                .collect();
-            let path = outline
-                .iter()
-                .skip(1)
-                .fold(rune::Path::new().move_to(outline[0]), |p, pt| {
-                    p.line_to(*pt)
-                })
-                .close();
-            shape.fill_path(&path, *color)
-        })
+    fn level_at(levels: &[f32], col: usize) -> f32 {
+        let bin = (col as f32 + 0.5) / DRAWN_COLS as f32 * (BINS - 1) as f32;
+        let below = (bin as usize).min(BINS - 2);
+        let toward_above = bin - below as f32;
+        levels[below] + (levels[below + 1] - levels[below]) * toward_above
+    }
+
+    fn drawn(&self) -> Vec<u8> {
+        let painted: Vec<([f32; 3], f32, Vec<f32>)> = self
+            .channels
+            .iter()
+            .map(|(levels, c)| {
+                let tops = (0..DRAWN_COLS)
+                    .map(|col| (1.0 - Self::level_at(levels, col)) * DRAWN_ROWS as f32)
+                    .collect();
+                ([c.r, c.g, c.b].map(rune::color::srgb_encode), c.a, tops)
+            })
+            .collect();
+        let over = |coverage: &dyn Fn(usize) -> f32| {
+            let under =
+                painted
+                    .iter()
+                    .enumerate()
+                    .fold([0f32; 4], |under, (ch, (rgb, alpha, _))| {
+                        premultiplied_over(*rgb, alpha * coverage(ch), under)
+                    });
+            straight_rgba8(under)
+        };
+        let fully_covered_by: Vec<[u8; 4]> = (0..1usize << painted.len())
+            .map(|channels| over(&|ch| (channels >> ch & 1) as f32))
+            .collect();
+        let highest = painted
+            .iter()
+            .flat_map(|(_, _, tops)| tops.iter().copied())
+            .fold(DRAWN_ROWS as f32, f32::min) as usize;
+        let mut rgba = vec![0u8; DRAWN_COLS * DRAWN_ROWS * 4];
+        for (row, line) in rgba
+            .chunks_exact_mut(DRAWN_COLS * 4)
+            .enumerate()
+            .skip(highest)
+        {
+            let row_top = row as f32;
+            for (col, px) in line.chunks_exact_mut(4).enumerate() {
+                let mut covering = 0;
+                let mut on_an_edge = false;
+                for (ch, (_, _, tops)) in painted.iter().enumerate() {
+                    let top = tops[col];
+                    covering |= usize::from(top <= row_top) << ch;
+                    on_an_edge |= top > row_top && top < row_top + 1.0;
+                }
+                let drawn = match on_an_edge {
+                    false => fully_covered_by[covering],
+                    true => over(&|ch| (row_top + 1.0 - painted[ch].2[col]).clamp(0.0, 1.0)),
+                };
+                px.copy_from_slice(&drawn);
+            }
+        }
+        rgba
+    }
+}
+
+fn premultiplied_over(rgb: [f32; 3], a: f32, under: [f32; 4]) -> [f32; 4] {
+    let keep = 1.0 - a;
+    [
+        rgb[0] * a + under[0] * keep,
+        rgb[1] * a + under[1] * keep,
+        rgb[2] * a + under[2] * keep,
+        a + under[3] * keep,
+    ]
+}
+
+fn straight_rgba8(premultiplied: [f32; 4]) -> [u8; 4] {
+    let a = premultiplied[3];
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let straight = |v: f32| if a > 0.0 { byte(v / a) } else { 0 };
+    [
+        straight(premultiplied[0]),
+        straight(premultiplied[1]),
+        straight(premultiplied[2]),
+        byte(a),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat(level: u32) -> [u32; BINS] {
+        let mut bins = [level; BINS];
+        bins[BINS / 2] = 2 * level;
+        bins
+    }
+
+    fn histogram(red: u32, green: u32, blue: u32, luma: u32) -> Histogram {
+        Histogram {
+            red: flat(red),
+            green: flat(green),
+            blue: flat(blue),
+            luma: flat(luma),
+        }
+    }
+
+    fn pixel(rgba: &[u8], col: usize, row: usize) -> [u8; 4] {
+        let at = (row * DRAWN_COLS + col) * 4;
+        rgba[at..at + 4].try_into().expect("four channels")
+    }
+
+    fn byte(v: f32) -> u8 {
+        (v * 255.0).round() as u8
+    }
+
+    #[test]
+    fn a_drawn_curve_fills_below_its_level_and_leaves_above_it_clear() {
+        let drawn = Curves::of(&histogram(0, 0, 0, 50), Channel::Luma).drawn();
+        let away_from_the_peak = DRAWN_COLS / 8;
+        let half = DRAWN_ROWS / 2;
+        assert_eq!(pixel(&drawn, away_from_the_peak, half - 2)[3], 0);
+        let filled = pixel(&drawn, away_from_the_peak, half + 2);
+        let luma = [LUMA.r, LUMA.g, LUMA.b].map(|v| byte(rune::color::srgb_encode(v)));
+        assert_eq!(filled, [luma[0], luma[1], luma[2], byte(LUMA.a)]);
+    }
+
+    #[test]
+    fn overlapping_channels_are_drawn_as_one_fill_painted_over_the_other() {
+        let drawn = Curves::of(&histogram(50, 50, 0, 0), Channel::All).drawn();
+        let inside_both = pixel(&drawn, DRAWN_COLS / 8, DRAWN_ROWS - 1);
+        let alpha = 1.0 - (1.0 - RED.a) * (1.0 - GREEN.a);
+        assert_eq!(inside_both[3], byte(alpha));
+        let red = rune::color::srgb_encode(RED.r) * RED.a * (1.0 - GREEN.a);
+        let green_over_red = rune::color::srgb_encode(GREEN.r) * GREEN.a + red;
+        assert_eq!(inside_both[0], byte(green_over_red / alpha));
     }
 }
