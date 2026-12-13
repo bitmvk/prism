@@ -618,6 +618,7 @@ impl ParamSchema {
         &self.defaults
     }
 
+    #[cfg(feature = "test-util")]
     pub fn into_specs(self) -> Vec<ParamSpec> {
         self.specs
     }

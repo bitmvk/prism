@@ -22,6 +22,7 @@ pub(crate) enum Original {
 
 #[derive(Clone, Debug)]
 pub(crate) struct OriginalRaw {
+    #[cfg(feature = "test-util")]
     pub(crate) size: Size,
     pub(crate) bin: u32,
     pub(crate) bytes: Arc<Vec<u8>>,
@@ -500,6 +501,7 @@ fn decode_source(
     let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
     attach_metadata(&mut img, &src, bytes.as_slice(), &raw, &dev, true);
     img.original = Some(Original::BinnedRaw(OriginalRaw {
+        #[cfg(feature = "test-util")]
         size: full_size,
         bin,
         bytes,

@@ -3584,6 +3584,7 @@ dependencies = [
  "ort",
  "prism-core",
  "prism-lint",
+ "prism-ml",
  "prism-tools",
  "serde",
  "serde_json",

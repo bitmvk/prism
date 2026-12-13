@@ -233,6 +233,7 @@ impl GpuContext {
         result
     }
 
+    #[cfg(feature = "test-util")]
     pub fn headless() -> Result<Self, GpuError> {
         #[allow(unused_mut)]
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();

@@ -7,7 +7,6 @@ use crate::tool::{
 use crate::wgsl::assemble::{ShaderUnit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::{BlobAccessor, ToolFunctions, blob_texture_named_in_a_tool, list_item_ok};
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
@@ -251,7 +250,8 @@ impl Registry {
         ext.register(self)
     }
 
-    pub fn load_dir(&mut self, dir: &Path) -> Result<ToolId, RegisterError> {
+    #[cfg(feature = "test-util")]
+    pub fn load_dir(&mut self, dir: &std::path::Path) -> Result<ToolId, RegisterError> {
         let def = ToolDef::from_dir(dir)?;
         let id = def.id.clone();
         self.add_tool(def)?;

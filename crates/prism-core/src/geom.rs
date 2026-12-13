@@ -67,6 +67,7 @@ impl Default for Mat3 {
 }
 
 const SINGULAR_DETERMINANT: f64 = 1e-14;
+#[cfg(feature = "test-util")]
 const SINGULAR_PIVOT: f64 = 1e-12;
 
 impl Mat3 {
@@ -103,6 +104,7 @@ impl Mat3 {
         ]
     }
 
+    #[cfg(feature = "test-util")]
     pub fn apply_pt(&self, p: Pt) -> Pt {
         let r = self.apply([p.x as f64, p.y as f64, 1.0]);
         Pt::new((r[0] / r[2]) as f32, (r[1] / r[2]) as f32)
@@ -173,6 +175,7 @@ pub fn rotate(p: Pt, degrees: f32, center: Pt) -> Pt {
     Pt::new(center.x + dx * c - dy * s, center.y + dx * s + dy * c)
 }
 
+#[cfg(feature = "test-util")]
 #[allow(clippy::needless_range_loop)]
 pub fn homography(from: [Pt; 4], to: [Pt; 4]) -> Option<Mat3> {
     let mut augmented_8x9 = [[0.0f64; 9]; 8];

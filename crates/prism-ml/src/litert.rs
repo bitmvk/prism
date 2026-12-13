@@ -567,6 +567,7 @@ impl Model {
         Ok((buf, ty))
     }
 
+    #[cfg(feature = "test-util")]
     pub fn input_shape(&self) -> Vec<usize> {
         self.inputs
             .first()

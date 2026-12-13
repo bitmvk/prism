@@ -29,6 +29,7 @@ pub(crate) struct Persistence {
 }
 
 impl Persistence {
+    #[cfg(test)]
     pub(crate) fn unsaved() -> Self {
         Self { store: Arc::new(Unsaved), library_photo: None }
     }

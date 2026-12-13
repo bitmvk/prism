@@ -184,6 +184,7 @@ impl Engine {
         Ok(self.source(rec)?.size)
     }
 
+    #[cfg(feature = "test-util")]
     pub fn source_original_size(&self, rec: &EditRecord) -> Result<Size> {
         let src = self.source(rec)?;
         Ok(match &src.original {

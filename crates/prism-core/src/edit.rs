@@ -126,11 +126,13 @@ impl Instance {
         self.fields_mut().enabled = enabled;
     }
 
+    #[cfg(feature = "test-util")]
     pub fn set_opacity(&mut self, opacity: f32) {
         assert!(opacity.is_finite(), "an instance's opacity is a finite fraction, not {opacity}");
         self.fields_mut().opacity = opacity.clamp(0.0, 1.0);
     }
 
+    #[cfg(feature = "test-util")]
     pub fn set_blend(&mut self, blend: Blend) {
         self.fields_mut().blend = blend;
     }
@@ -404,6 +406,7 @@ impl MaskStack {
         &self.entries
     }
 
+    #[cfg(feature = "test-util")]
     pub fn with_entries(self, entries: Vec<StackEntry>) -> Self {
         Self { entries, ..self }
     }
@@ -756,6 +759,7 @@ impl RecordEdit<'_> {
         self.rec.source = source;
     }
 
+    #[cfg(feature = "test-util")]
     pub fn set_working(&mut self, working: WorkingSpace) {
         self.rec.working = working;
     }
@@ -852,6 +856,7 @@ impl RecordEdit<'_> {
         self.rec.stack = stack;
     }
 
+    #[cfg(feature = "test-util")]
     pub fn set_entries(&mut self, place: Place, entries: Vec<StackEntry>) -> bool {
         self.entries_mut(place).map(|level| *level = entries).is_some()
     }

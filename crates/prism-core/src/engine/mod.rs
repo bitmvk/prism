@@ -20,8 +20,7 @@ pub(crate) use probes::{ProbeSite, probe_scale_for, probe_sites};
 use crate::color::{OutputTarget, PQ_SIGNAL_ONE_NITS, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
 use crate::export::{ExportDepth, ExportEncoder, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::edit::{
-    Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, Node, RawBlock, Role, Slot,
-    SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
+    EditRecord, Instance, InstanceId, Node, RawBlock, Role, Slot, SourceId, SourceRef, StackEntry, index_holding,
 };
 use crate::exec::{
     CoreRes, EngineConstants, Exec, Switches, ShaderUnitKey, FrameExtent, FramePixels, Region, Stop,
@@ -248,6 +247,7 @@ pub struct Engine {
     every_texel_output_marker: std::sync::Mutex<Option<f32>>,
 }
 
+#[cfg(feature = "test-util")]
 pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
     let mut size = 0usize;
     let mut data = Vec::new();

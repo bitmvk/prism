@@ -254,6 +254,7 @@ const PQ_C1: f64 = 3424.0 / 4096.0;
 const PQ_C2: f64 = 2413.0 / 4096.0 * 32.0;
 const PQ_C3: f64 = 2392.0 / 4096.0 * 32.0;
 pub(crate) const PQ_SIGNAL_ONE_NITS: f64 = 10000.0;
+#[cfg(feature = "test-util")]
 const HLG_SDR_WHITE_SCENE_LIGHT: f64 = 0.264_96;
 const HLG_A: f64 = 0.178_832_77;
 const HLG_B: f64 = 0.284_668_92;
@@ -402,10 +403,6 @@ impl ColorSpace {
     pub fn to_xyz(&self) -> Mat3 {
         self.primaries.to_xyz()
     }
-
-    pub fn matrix_to(&self, other: &ColorSpace) -> Mat3 {
-        rgb_matrix(&self.primaries, &other.primaries)
-    }
 }
 
 const LOCUS_KELVIN_DOMAIN: (f64, f64) = (1667.0, 50000.0);
@@ -538,9 +535,6 @@ impl WorkingSpace {
         };
         adapt.mul(&self.to_xyz())
     }
-    pub fn as_color_space(&self) -> ColorSpace {
-        ColorSpace::new("working", self.primaries, TransferFn::Linear)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -584,6 +578,7 @@ impl Default for OutputTarget {
 }
 
 impl OutputTarget {
+    #[cfg(feature = "test-util")]
     pub fn encode_pixel(&self, working: &WorkingSpace, rgb: [f64; 3]) -> [f64; 3] {
         let m = rgb_matrix(&working.primaries, &self.space.primaries);
         let t = m.apply(rgb);

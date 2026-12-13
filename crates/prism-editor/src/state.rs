@@ -104,7 +104,6 @@ pub struct State {
     pub(crate) icons: crate::Icons,
     pub(crate) layout: Layout,
     pub(crate) shell_shows_the_histogram: bool,
-    pub(crate) expanded: HashSet<String>,
     pub(crate) desk: desktop::DesktopShell,
 }
 
@@ -239,7 +238,6 @@ impl State {
             icons,
             layout: Layout::Phone,
             shell_shows_the_histogram: false,
-            expanded: HashSet::new(),
             desk: desktop::DesktopShell::default(),
         };
         if no_storage {

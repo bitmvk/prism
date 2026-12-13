@@ -1,6 +1,9 @@
 use super::*;
+#[cfg(feature = "test-util")]
+use crate::edit::{Combine, Mask, MaskLayer, index_holding_mask};
 
 impl Engine {
+    #[cfg(feature = "test-util")]
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
         let baked = self.bake(rec, inst, Arc::default())?;
         let def = self.resolve(rec).def(rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?)?.clone();
@@ -80,6 +83,7 @@ impl Engine {
         }
     }
 
+    #[cfg(feature = "test-util")]
     pub fn freeze_mask(&self, rec: &mut EditRecord, stack: InstanceId) -> Result<()> {
         if index_holding_mask(rec.stack(), stack).is_none() {
             return Err(EngineError::UnknownInstance(stack));

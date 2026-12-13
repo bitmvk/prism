@@ -99,6 +99,7 @@ impl Engine {
         Ok(rec)
     }
 
+    #[cfg(feature = "test-util")]
     pub fn insert_index(&self, rec: &EditRecord, tool: &crate::tool::ToolId) -> usize {
         let Some(def) = self.registry.tool(tool) else {
             return rec.stack().len();

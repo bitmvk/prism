@@ -533,12 +533,6 @@ fn shells_build_panels_and_act_through_the_editor_api() {
     });
     settle(&mut rt, "exported", |s| !s.export_running() && idle(s));
     assert_eq!(exported_files(&rt).len(), 1, "{:?}", toast_text(&rt.state));
-
-    assert!(!api::expanded(&rt.state, "tone.tone"));
-    rt.update(|s, _| assert!(api::toggle_expanded(s, "tone.tone")));
-    assert!(api::expanded(&rt.state, "tone.tone"));
-    rt.update(|s, _| api::set_expanded(s, "tone.tone", false));
-    assert!(!api::expanded(&rt.state, "tone.tone"));
 }
 
 #[test]
