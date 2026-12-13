@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use crate::geometry::UvRect;
 use crate::geometry::ImageSize;
@@ -1690,7 +1691,6 @@ pub(crate) fn photo_stage(
                     .nowrap(),
             );
         let reset_btn = el()
-            .key("reset-zoom")
             .pin(Some(12.0), None, None, Some(4.0))
             .min_w(44.0)
             .min_h(44.0)
@@ -1700,8 +1700,7 @@ pub(crate) fn photo_stage(
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.96)
-            .role("button")
-            .label("Reset zoom")
+            .into_button("reset-zoom", "Reset zoom", ButtonFeel::Plain).el()
             .on_press(|s: &mut State, tx: &mut Tx| {
                 s.animate_reset_zoom(tx);
             })

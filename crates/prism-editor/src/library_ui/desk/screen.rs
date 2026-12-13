@@ -1,7 +1,7 @@
 use crate::IconId;
 use crate::UiIcon;
 use crate::chrome::Unavailable;
-use crate::{IntoButton, DeskFeel};
+use crate::{IntoButton, ButtonFeel};
 use super::*;
 use crate::desktop::selected_fill;
 
@@ -125,7 +125,7 @@ pub(super) fn side_row(
         } else {
             Color::TRANSPARENT
         })
-        .into_button(key, label.clone(), DeskFeel::Row)
+        .into_button(key, label.clone(), ButtonFeel::Row)
         .selected(on)
         .el()
         .child(icon(s, icon_id, 14.0).opacity(0.8).a11y_hidden())
@@ -157,7 +157,7 @@ pub(super) fn open_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i
         .radius(6.0)
         .fill(Color::WHITE.alpha(0.05))
         .border(1.0, Color::WHITE.alpha(0.08))
-        .into_button(key, label, DeskFeel::OpenFile)
+        .into_button(key, label, ButtonFeel::OpenFile)
         .help(format!("{label} ({chord})"))
         .el()
         .child(icon(s, icon_id, 15.0).a11y_hidden())
@@ -231,7 +231,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     .mr(6.0)
                     .radius(5.0)
                     .center()
-                    .into_button("desk-lib-add-folder", "Open folder", DeskFeel::Row)
+                    .into_button("desk-lib-add-folder", "Open folder", ButtonFeel::Row)
                     .help("Open folder (Ctrl+Shift+O)")
                     .el()
                     .child(icon(s, UiIcon::Add, 13.0).a11y_hidden())
@@ -289,7 +289,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     } else {
                         -std::f32::consts::FRAC_PI_2
                     })
-                    .into_button(folder_toggle_key(f), if open { "Collapse" } else { "Expand" }, DeskFeel::Plain)
+                    .into_button(folder_toggle_key(f), if open { "Collapse" } else { "Expand" }, ButtonFeel::Plain)
                     .el()
                     .child(icon(s, UiIcon::Chevron, 11.0).opacity(0.7).a11y_hidden())
                     .on_press(move |s: &mut State| {
@@ -380,7 +380,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     .gap(8.0)
                     .center_y()
                     .radius(5.0)
-                    .into_button("library-settings", "Settings", DeskFeel::Row)
+                    .into_button("library-settings", "Settings", ButtonFeel::Row)
                     .el()
                     .child(icon(s, UiIcon::Settings, 14.0).a11y_hidden())
                     .child(text("Settings").font(FONT).color(t.text).a11y_hidden())
@@ -416,7 +416,7 @@ pub(super) fn chip(key: String, label: &str, on: bool) -> El {
         } else {
             Color::WHITE.alpha(0.06)
         })
-        .into_button(key, label, DeskFeel::Chip)
+        .into_button(key, label, ButtonFeel::Chip)
         .selected(on)
         .el()
         .child(
@@ -470,7 +470,7 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
             .px(8.0)
             .center_y()
             .radius(5.0)
-            .into_button(key.to_string(), label.clone(), DeskFeel::Row)
+            .into_button(key.to_string(), label.clone(), ButtonFeel::Row)
             .help(help.to_string())
             .el()
             .child(
@@ -558,7 +558,7 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> 
         .size(w, h)
         .radius(3.0)
         .clip_rounded(3.0)
-        .into_button(ThumbKey::Library(id).cell_key(), image.label_for(&p.name), DeskFeel::Plain)
+        .into_button(ThumbKey::Library(id).cell_key(), image.label_for(&p.name), ButtonFeel::Plain)
         .selected(selected)
         .el()
         .opacity(if missing { 0.45 } else { 1.0 })
@@ -749,7 +749,7 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
             .center()
             .radius(5.0)
             .shown_unavailable(!enabled)
-            .into_button(key.to_string(), label.to_string(), DeskFeel::Row)
+            .into_button(key.to_string(), label.to_string(), ButtonFeel::Row)
             .el()
             .child(
                 text(label.to_string())
@@ -798,7 +798,7 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
                     .size(26.0, 26.0)
                     .center()
                     .radius(5.0)
-                    .into_button("desk-lib-sel-clear", "Clear selection", DeskFeel::Row)
+                    .into_button("desk-lib-sel-clear", "Clear selection", ButtonFeel::Row)
                     .help("Clear selection (Esc)")
                     .el()
                     .child(icon(s, UiIcon::Close, 12.0).a11y_hidden())

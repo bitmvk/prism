@@ -1,4 +1,4 @@
-use crate::{IntoButton, DeskFeel};
+use crate::{IntoButton, ButtonFeel};
 use crate::geometry::UvRect;
 use crate::geometry::UvPt;
 use super::scopes::scopes;
@@ -76,7 +76,7 @@ fn body(s: &State, width: f32) -> El {
                     .center()
                     .radius(4.0)
                     .fill(if on { selected_fill() } else { press_fill() })
-                    .into_button(format!("desk-nav-{}", p.title().trim_end_matches('%')), format!("Zoom to {}", p.title()), DeskFeel::Row)
+                    .into_button(format!("desk-nav-{}", p.title().trim_end_matches('%')), format!("Zoom to {}", p.title()), ButtonFeel::Row)
                     .selected(on)
                     .el()
                     .child(

@@ -1,6 +1,6 @@
 use crate::IconId;
 use crate::UiIcon;
-use crate::{IntoButton, DeskFeel};
+use crate::{IntoButton, ButtonFeel};
 use crate::{Button, ButtonStyle};
 use super::*;
 use crate::masks::{self, AI_LAYER_TYPES, Picker, layer_tools};
@@ -163,7 +163,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .center_y()
         .radius(5.0)
         .expanded(open)
-        .into_button(format!("desk-mask-{}", id.number()), name.clone(), DeskFeel::Row)
+        .into_button(format!("desk-mask-{}", id.number()), name.clone(), ButtonFeel::Row)
         .el()
         .child(chevron(s, open))
         .child(
@@ -305,7 +305,7 @@ fn parts(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .center_y()
         .radius(5.0)
         .expanded(feather_open)
-        .into_button(format!("desk-mask-feather-{}", m.id().number()), "Feather", DeskFeel::Row)
+        .into_button(format!("desk-mask-feather-{}", m.id().number()), "Feather", ButtonFeel::Row)
         .el()
         .child(chevron(s, feather_open))
         .child(
@@ -378,7 +378,7 @@ fn part(
         .center_y()
         .radius(5.0)
         .expanded(open)
-        .into_button(format!("desk-mask-part-{}", id.number()), name.clone(), DeskFeel::Row)
+        .into_button(format!("desk-mask-part-{}", id.number()), name.clone(), ButtonFeel::Row)
         .el()
         .child(chevron(s, open))
         .child(

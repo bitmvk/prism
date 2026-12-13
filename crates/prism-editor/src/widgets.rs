@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use prism_core::tool::Caller;
 use crate::document::{Progress};
 use crate::value_entry::{self, ValueField};
@@ -696,7 +697,6 @@ fn control_head(name: El, value: El) -> El {
 fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
     let t = tok::theme(true);
     row()
-        .key(format!("{}-value", param_key(field.id, &field.path)))
         .min_w(48.0)
         .h(VALUE_HIT_H)
         .mt((CONTROL_LABEL_H - VALUE_HIT_H) * 0.5)
@@ -708,8 +708,7 @@ fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
         .radius(8.0)
         .hover(t.hover)
         .press(t.press)
-        .role("button")
-        .label(format!("{} {value_text}, enter a value", field.label))
+        .into_button(format!("{}-value", param_key(field.id, &field.path)), format!("{} {value_text}, enter a value", field.label), ButtonFeel::Plain).el()
         .child(
             text(value_text.to_string())
                 .font(TextStyle::new(type_::BODY.size, type_::LABEL.weight))
@@ -940,7 +939,6 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
             disc_el = disc_el.child(el().size(6.0, 6.0).radius(3.0).fill(dot));
         }
         let tab = col()
-            .key(el_key)
             .grow(1.0)
             .min_w(48.0)
             .h(WHEEL_TABS_H)
@@ -952,8 +950,7 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.96)
-            .role("button")
-            .label(format!("Select the {} wheel", entry.label))
+            .into_button(el_key, format!("Select the {} wheel", entry.label), ButtonFeel::Plain).el()
             .on_press(move |s: &mut State| s.session.picks.select_wheel(id, &group_key, i))
             .child(disc_el)
             .child(
@@ -1600,7 +1597,6 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         }
         let group_key = group.clone();
         let mut cell = col()
-            .key(band_swatch_key(id, parent, i))
             .h(48.0)
             .radius(12.0)
             .gap(3.0)
@@ -1609,8 +1605,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.94)
-            .role("button")
-            .label(format!("Select {name} band"))
+            .into_button(band_swatch_key(id, parent, i), format!("Select {name} band"), ButtonFeel::Plain).el()
             .on_press(move |s: &mut State| s.session.picks.select_band(id, &group_key, i))
             .child(disc_el);
         cell = if n <= 8 {
@@ -1970,7 +1965,6 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
                     .a11y_hidden(),
             );
         let mut tab = el()
-            .key(curve_tab_key(id, parent, i))
             .min_w(48.0)
             .h(48.0)
             .py(7.0)
@@ -1978,8 +1972,7 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.95)
-            .role("button")
-            .label(format!("Select {} curve", entry.label))
+            .into_button(curve_tab_key(id, parent, i), format!("Select {} curve", entry.label), ButtonFeel::Plain).el()
             .on_press(move |s: &mut State| s.session.picks.select_curve(id, &group_key, i))
             .child(visual);
         if modified {
@@ -2931,7 +2924,7 @@ pub(crate) fn color(ctl: &Ctl, p: Param<[f32; 3]>, pick: Option<El>) -> El {
                 )
                 .children(pick)
                 .child(
-                    el().key(format!("{}-reset", param_key(id, path)))
+                    el()
                         .min_w(64.0)
                         .h(48.0)
                         .px(16.0)
@@ -2942,8 +2935,7 @@ pub(crate) fn color(ctl: &Ctl, p: Param<[f32; 3]>, pick: Option<El>) -> El {
                         .hover(t.hover)
                         .press(t.press)
                         .press_scale(0.96)
-                        .role("button")
-                        .label(format!("Reset {label}"))
+                        .into_button(format!("{}-reset", param_key(id, path)), format!("Reset {label}"), ButtonFeel::Plain).el()
                         .child(text("Reset").font(type_::LABEL).color(t.text))
                         .on_press(move |s: &mut State| {
                             set_param_value(

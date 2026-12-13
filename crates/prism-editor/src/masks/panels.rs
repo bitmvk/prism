@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::IconId;
 use crate::UiIcon;
 use crate::{Button, ButtonStyle};
@@ -125,7 +126,6 @@ const RAIL_GAP: f32 = 4.0;
 fn new_button(s: &State, label: Option<&str>) -> El {
     let t = tok::theme(true);
     row()
-        .key("mask-new")
         .h(THUMB)
         .min_w(THUMB)
         .px(if label.is_some() { 12.0 } else { 0.0 })
@@ -135,9 +135,8 @@ fn new_button(s: &State, label: Option<&str>) -> El {
         .border(1.0, t.card_border)
         .hover(t.hover)
         .press(t.press)
-        .role("button")
+        .into_button("mask-new", "New mask", ButtonFeel::Plain).el()
         .has_popup(HasPopup::Dialog)
-        .label("New mask")
         .child(icon(s, UiIcon::Add, 22.0).a11y_hidden())
         .children(label.map(|l| {
             text(l.to_string())
@@ -255,14 +254,13 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str) -> El {
     let t = tok::theme(true);
     let id = m.id();
     let hidden = if m.enabled { "" } else { ", hidden" };
-    el().key(format!("mask-thumb-{}", id.number()))
+    el()
         .size(THUMB, THUMB)
         .radius(10.0)
         .center()
         .hover(t.hover)
         .press(t.press)
-        .role("button")
-        .label(format!("{name}{hidden}"))
+        .into_button(format!("mask-thumb-{}", id.number()), format!("{name}{hidden}"), ButtonFeel::Plain).el()
         .opacity(if m.enabled { 1.0 } else { 0.5 })
         .child(mask_icon(s, eng, m, 24.0))
         .on_press(move |s: &mut State| press_mask(s, id))
@@ -282,7 +280,6 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
     let mask = m.id();
     let button = |key: &str, ic: UiIcon, label: &str, on: bool| {
         col()
-            .key(key.to_string())
             .h(LAYERS_HEADER_H)
             .min_w(48.0)
             .px(4.0)
@@ -296,8 +293,7 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
             })
             .hover(t.hover)
             .press(t.press)
-            .role("button")
-            .label(label.to_string())
+            .into_button(key.to_string(), label.to_string(), ButtonFeel::Plain).el()
             .child(icon(s, ic, 18.0).a11y_hidden())
             .child(
                 text(label.to_string())
@@ -402,7 +398,6 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
                     missing,
                     id,
                 )
-                .key(format!("mask-layer-open-{}", id.number()))
                 .on_press(open),
             )
             .child(toggle_button(
@@ -432,7 +427,6 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
         list = list.child(reorder_row(drag, crate::DragRow::Entry(id), i, n, r));
     }
     let add = row()
-        .key("mask-add-layer")
         .w_full()
         .h(ADD_ROW_H)
         .px(12.0)
@@ -441,9 +435,8 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .role("button")
+        .into_button("mask-add-layer", "Add a layer", ButtonFeel::Plain).el()
         .has_popup(HasPopup::Dialog)
-        .label("Add a layer")
         .child(icon(s, UiIcon::Add, 20.0).a11y_hidden())
         .child(
             text("Add layer")
@@ -561,12 +554,11 @@ fn pins(s: &State, lay: &StageLayout) -> El {
             .border(2.0, if on { Color::WHITE } else { mask_colour(id) })
             .a11y_hidden();
         host = host.child(
-            el().key(format!("mask-pin-{}", id.number()))
+            el()
                 .absolute(x - PIN_HIT * 0.5, y - PIN_HIT * 0.5)
                 .size(PIN_HIT, PIN_HIT)
                 .center()
-                .role("button")
-                .label(format!("Select {name}"))
+                .into_button(format!("mask-pin-{}", id.number()), format!("Select {name}"), ButtonFeel::Plain).el()
                 .transition(Transition::none())
                 .child(dot)
                 .on_press(move |s: &mut State| press_mask(s, id)),
@@ -755,15 +747,12 @@ fn row_main(
         .gap(2.0)
         .center_y()
         .child(icon(s, icon_id, 20.0).opacity(if missing { 0.4 } else { 1.0 }));
+    let label = if detail.is_empty() { name } else { format!("{name}, {detail}") };
     r.radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .role("button")
-        .label(if detail.is_empty() {
-            name
-        } else {
-            format!("{name}, {detail}")
-        })
+        .into_button(format!("mask-layer-open-{}", renames.number()), label, ButtonFeel::Plain)
+        .el()
         .child(names)
 }
 

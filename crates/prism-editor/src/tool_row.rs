@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::{IconId, UiIcon};
 use crate::{
     PANEL_HEADER_H, PanelParts, PanelView, Place, STACK_ROW_GAP, State, TOOL_CELL_H, TOOL_CELL_W,
@@ -931,16 +932,9 @@ fn unpinned_list(s: &State, eng: &Engine) -> El {
         let id = cell.id();
         let look = tool_cell(s, "look".into(), icon_id, label, name, false);
         let pin = id.to_string();
-        let cell = draggable(
-            s,
-            format!("browse-{id}"),
-            look,
-            format!("Pin {name} to the tool row"),
-            id,
-            Source::List,
-            n,
-        );
-        list = list.child(cell.w_full().role("button").on_press(move |s: &mut State| {
+        let (key, label) = (format!("browse-{id}"), format!("Pin {name} to the tool row"));
+        let cell = draggable(s, key.clone(), look, label.clone(), id, Source::List, n);
+        list = list.child(cell.w_full().into_button(key, label, ButtonFeel::Plain).el().on_press(move |s: &mut State| {
             if s.pins.press_skip.take().as_deref() != Some(pin.as_str()) {
                 pin_at(s, &pin, n);
             }

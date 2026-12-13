@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use super::*;
 
@@ -206,7 +207,6 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
         .and_then(|a| p.albums.iter().find(|x| x.id == *a))
         .map_or("All photos", |a| a.name.as_str());
     let location = row()
-        .key("picker-location")
         .h(44.0)
         .px(10.0)
         .gap(4.0)
@@ -214,8 +214,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
         .center_y()
         .hover(t.hover)
         .press(t.press)
-        .role("button")
-        .label(format!("Location: {location}"))
+        .into_button("picker-location", format!("Location: {location}"), ButtonFeel::Plain).el()
         .child(
             text(location.to_string())
                 .font(TextStyle::new(17.0, 600.0))
@@ -483,7 +482,6 @@ pub(super) fn albums_sheet(s: &State) -> El {
     }
     let t = tok::theme(true);
     let files = row()
-        .key("album-files")
         .w_full()
         .h(56.0)
         .px(12.0)
@@ -492,8 +490,7 @@ pub(super) fn albums_sheet(s: &State) -> El {
         .center_y()
         .hover(t.hover)
         .press(t.press)
-        .role("button")
-        .label("Other files")
+        .into_button("album-files", "Other files", ButtonFeel::Plain).el()
         .child(
             el().size(44.0, 44.0)
                 .radius(8.0)
@@ -577,7 +574,6 @@ pub(super) fn album_row(
         thumb = thumb_in(s, thumb, &image, SurfaceFit::Fill);
     }
     row()
-        .key(key)
         .w_full()
         .h(56.0)
         .px(12.0)
@@ -591,8 +587,7 @@ pub(super) fn album_row(
         })
         .hover(t.hover)
         .press(t.press)
-        .role("button")
-        .label(format!("{name}, {count} photos"))
+        .into_button(key, format!("{name}, {count} photos"), ButtonFeel::Plain).el()
         .child(thumb)
         .child(
             col()

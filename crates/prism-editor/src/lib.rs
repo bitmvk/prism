@@ -240,7 +240,7 @@ mod spinner;
 mod app_data;
 mod bento;
 mod button;
-use button::{IntoButton, Button, DeskFeel, ButtonStyle};
+use button::{IntoButton, Button, ButtonFeel, ButtonStyle};
 mod crop_frame;
 mod exif;
 mod jpeg;

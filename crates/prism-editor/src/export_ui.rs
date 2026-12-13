@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use crate::Unavailable;
 use crate::export::{
@@ -520,14 +521,13 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
                 .grow(1.0),
         )
         .child(
-            el().key("export-close")
+            el()
                 .size(44.0, 44.0)
                 .radius(12.0)
                 .center()
                 .hover(t.hover)
                 .press(t.press)
-                .role("button")
-                .label("Close")
+                .into_button("export-close", "Close", ButtonFeel::Plain).el()
                 .child(icon(s, UiIcon::Close, 20.0))
                 .on_press(|s: &mut State| {
                     close(s);
@@ -574,11 +574,10 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .items_center()
         .child(card)
         .child(
-            el().key("export-outside")
+            el()
                 .w_full()
                 .grow(1.0)
-                .role("button")
-                .label("Close export")
+                .into_button("export-outside", "Close export", ButtonFeel::Plain).el()
                 .on_press(|s: &mut State| {
                     close(s);
                 }),

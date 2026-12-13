@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use prism_core::tool::Caller;
 use super::*;
@@ -169,7 +170,6 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     let full = guides.len() >= at_most;
     let drawing = s.session.guides.armed && !full;
     let add = row()
-        .key(format!("guide-add-{}", id.number()))
         .w_full()
         .h(STACK_ROW_H)
         .px(4.0)
@@ -178,12 +178,11 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .role("button")
-        .label(if full {
+        .into_button(format!("guide-add-{}", id.number()), if full {
             format!("Add guide, at most {at_most}")
         } else {
             "Add guide".to_string()
-        })
+        }, ButtonFeel::Plain).el()
         .opacity(if full { 0.38 } else { 1.0 })
         .child(icon(s, UiIcon::Add, 20.0).a11y_hidden())
         .child(
@@ -245,9 +244,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
             entry_row(format!("guide-row-{i}"), s.session.guides.selected == Some(i))
                 .child(
                     entry_name(name.clone(), guide.enabled)
-                        .key(format!("guide-name-{i}"))
-                        .role("button")
-                        .label(format!("Select {name}"))
+                        .into_button(format!("guide-name-{i}"), format!("Select {name}"), ButtonFeel::Plain).el()
                         .on_press(select),
                 )
                 .child(

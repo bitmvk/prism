@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::IconId;
 use crate::UiIcon;
 use crate::{Button, ButtonStyle};
@@ -425,11 +426,10 @@ pub(crate) fn drag_handle(
 ) -> El {
     let t = tok::theme(true);
     let is_dragged = drag.is_some_and(|d| d.row == row);
-    el().key(row.key())
+    el()
         .size(32.0, 48.0)
         .center()
-        .role("button")
-        .label(format!("Reorder {name}"))
+        .into_button(row.key(), format!("Reorder {name}"), ButtonFeel::Plain).el()
         .touch_drags_at_once()
         .shape_with(move |sz, _| {
             widgets::grip_shape(

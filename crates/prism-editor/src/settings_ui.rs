@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use crate::{Button, ButtonStyle};
 use crate::Unavailable;
@@ -271,15 +272,13 @@ fn category_row(s: &State, c: &'static Category, selected: bool) -> El {
     let summary = (c.summary)(s);
     let id = c.id;
     let mut r = row()
-        .key(format!("settings-cat-{id}"))
         .w_full()
         .min_h(72.0)
         .px(16.0)
         .py(12.0)
         .gap(16.0)
         .center_y()
-        .role("button")
-        .label(c.title)
+        .into_button(format!("settings-cat-{id}"), c.title, ButtonFeel::Plain).el()
         .description(summary.clone())
         .hover(t.hover)
         .press(t.press)
@@ -460,8 +459,8 @@ pub(crate) fn choice_row(
     let t = tok::theme(true);
     let value = value.into();
     base(key)
-        .role("button")
-        .label(title.to_string())
+        .into_button(key, title, ButtonFeel::Plain)
+        .el()
         .description(value.clone())
         .hover(t.hover)
         .press(t.press)
@@ -541,7 +540,7 @@ pub(crate) fn action_row(
         Tone::Plain => tok::accent(0, true),
         Tone::Danger => DANGER,
     };
-    let mut r = base(key).role("button").label(title.to_string());
+    let mut r = base(key).into_button(key, title, ButtonFeel::Plain).el();
     if let Some(d) = &detail {
         r = r.description(d.clone());
     }

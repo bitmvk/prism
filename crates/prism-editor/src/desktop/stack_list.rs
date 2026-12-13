@@ -1,5 +1,5 @@
 use crate::{IconId, UiIcon};
-use crate::{IntoButton, DeskFeel};
+use crate::{IntoButton, ButtonFeel};
 use super::*;
 use rune::PointerPress;
 
@@ -50,7 +50,7 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 } else {
                     Color::TRANSPARENT
                 })
-                .into_button("desk-entry-raw", format!("RAW, {demosaic}"), DeskFeel::Row)
+                .into_button("desk-entry-raw", format!("RAW, {demosaic}"), ButtonFeel::Row)
                 .el()
                 .child(icon(s, UiIcon::Raw, ROW_ICON).opacity(0.7))
                 .child(
@@ -117,7 +117,7 @@ fn entry_row(
         .center()
         .radius(4.0)
         .group_opacity(0.0, 1.0)
-        .into_button(format!("desk-entry-delete-{}", id.number()), format!("Delete {name}"), DeskFeel::Row)
+        .into_button(format!("desk-entry-delete-{}", id.number()), format!("Delete {name}"), ButtonFeel::Row)
         .help("Delete (Del)")
         .el()
         .child(icon(s, UiIcon::Close, 13.0))
@@ -136,7 +136,7 @@ fn entry_row(
             Color::TRANSPARENT
         })
         .hover_group()
-        .into_button(format!("desk-entry-{}", id.number()), name.clone(), DeskFeel::Row)
+        .into_button(format!("desk-entry-{}", id.number()), name.clone(), ButtonFeel::Row)
         .el()
         .child(toggle)
         .child(icon(s, icon_id, ROW_ICON).opacity(if enabled && !missing { 1.0 } else { 0.45 }))

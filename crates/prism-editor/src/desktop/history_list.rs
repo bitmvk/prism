@@ -1,4 +1,4 @@
-use crate::{IntoButton, DeskFeel};
+use crate::{IntoButton, ButtonFeel};
 use super::*;
 
 pub(super) fn list(s: &State) -> El {
@@ -20,7 +20,7 @@ pub(super) fn list(s: &State) -> El {
             } else {
                 Color::TRANSPARENT
             })
-            .into_button(key, label.to_string(), DeskFeel::Plain)
+            .into_button(key, label.to_string(), ButtonFeel::Plain)
             .el()
             .child(
                 text(label)

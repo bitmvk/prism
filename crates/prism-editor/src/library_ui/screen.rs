@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use crate::{Button, ButtonStyle};
 use super::*;
@@ -62,7 +63,6 @@ pub(super) fn cell(s: &State, key: String, cols: usize, image: &TileImage) -> El
         .w_frac(1.0 / cols as f32)
         .aspect_ratio(1.0)
         .padding(GRID_GAP / 2.0)
-        .role("button")
         .child(thumb_in(s, el().w_full().h_full().fill(t.card), image, SurfaceFit::Fill).a11y_hidden())
 }
 
@@ -196,7 +196,6 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
             }))
     };
     let add = row()
-        .key("library-add")
         .pin(Some(16.0), None, Some(16.0), Some(16.0))
         .h(56.0)
         .px(20.0)
@@ -206,8 +205,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
         .fill(tok::accent(0, true))
         .press(t.press)
         .press_scale(0.96)
-        .role("button")
-        .label("Add photos")
+        .into_button("library-add", "Add photos", ButtonFeel::Plain).el()
         .paint_order(20)
         .child(icon(s, UiIcon::Import, 22.0).a11y_hidden())
         .child(
@@ -367,14 +365,12 @@ pub(super) fn action_bar(s: &State) -> El {
     let n = lib.selection.len();
     let action = |key: &str, icon_id: Option<UiIcon>, label: &str, enabled: bool| {
         let mut b = col()
-            .key(key.to_string())
             .grow(1.0)
             .h(56.0)
             .gap(2.0)
             .center()
             .radius(12.0)
-            .role("button")
-            .label(label.to_string())
+            .into_button(key.to_string(), label.to_string(), ButtonFeel::Plain).el()
             .opacity(if enabled { 1.0 } else { 0.4 })
             .press(t.press);
         if let Some(i) = icon_id {
@@ -448,11 +444,9 @@ pub(super) fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32)
     let missing = s.lib.missing.contains(&id);
     let selected = s.lib.selection.contains(id);
     let mut c = el()
-        .key(ThumbKey::Library(id).cell_key())
         .pin(Some(tile.x), Some(tile.y), None, None)
         .size(tile.w, tile.h)
-        .role("button")
-        .label(image.label_for(&p.name))
+        .into_button(ThumbKey::Library(id).cell_key(), image.label_for(&p.name), ButtonFeel::Plain).el()
         .opacity(if missing { 0.45 } else { 1.0 })
         .child(
             thumb_in(s, el().key(format!("lib-image-{id}")).w_full().h_full().fill(t.card), &image, SurfaceFit::Fill)

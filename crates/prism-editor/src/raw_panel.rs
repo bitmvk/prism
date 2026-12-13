@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use prism_core::tool::Caller;
 use super::*;
@@ -112,7 +113,6 @@ pub(crate) fn lens_profiles_row(s: &State) -> El {
         n => format!("{n} files imported"),
     };
     row()
-        .key("raw-lens-profiles")
         .w_full()
         .h(STACK_ROW_H)
         .px(4.0)
@@ -121,8 +121,7 @@ pub(crate) fn lens_profiles_row(s: &State) -> El {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .role("button")
-        .label(format!("Lens profiles, {detail}"))
+        .into_button("raw-lens-profiles", format!("Lens profiles, {detail}"), ButtonFeel::Plain).el()
         .child(icon(s, UiIcon::Open, 20.0).a11y_hidden())
         .child(
             col()

@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use crate::document::{Change};
 use crate::value_entry::{dialog_button, dialog_card, dialog_field};
@@ -217,7 +218,6 @@ pub(crate) fn apply(s: &mut State) {
 pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool) -> El {
     let t = tok::theme(true);
     row()
-        .key(format!("rename-{}", id.number()))
         .shrink()
         .min_w(0.0)
         .gap(6.0)
@@ -226,8 +226,7 @@ pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool
         .radius(8.0)
         .hover(t.hover)
         .press(t.press)
-        .role("button")
-        .label(format!("Rename {name}"))
+        .into_button(format!("rename-{}", id.number()), format!("Rename {name}"), ButtonFeel::Plain).el()
         .child(
             text(name)
                 .font(type_::BODY)

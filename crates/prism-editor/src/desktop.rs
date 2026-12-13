@@ -1,6 +1,6 @@
 use crate::IconId;
 use crate::UiIcon;
-use crate::{IntoButton, DeskFeel};
+use crate::{IntoButton, ButtonFeel};
 use crate::{Button, ButtonStyle};
 use crate::Unavailable;
 use super::*;
@@ -421,7 +421,7 @@ pub(crate) fn section(s: &State, id: SectionId, title: &str, body: impl FnOnce()
         .gap(6.0)
         .center_y()
         .expanded(open)
-        .into_button(format!("{key}-head"), title.to_string(), DeskFeel::Row)
+        .into_button(format!("{key}-head"), title.to_string(), ButtonFeel::Row)
         .el()
         .child(
             icon(

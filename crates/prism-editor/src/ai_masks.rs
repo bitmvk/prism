@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use crate::Unavailable;
 use crate::document::{Change};
@@ -1047,7 +1048,6 @@ fn model_picker(s: &State, id: InstanceId) -> El {
         .map_or_else(|| "No model".to_string(), |m| m.manifest.name.clone());
     let open = s.ai.popup == Some(Popup::Models(id));
     let dropdown = row()
-        .key(format!("ai-model-dropdown-{}", id.number()))
         .h(MODEL_ROW_H)
         .min_w(0.0)
         .shrink()
@@ -1058,10 +1058,9 @@ fn model_picker(s: &State, id: InstanceId) -> El {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .role("button")
+        .into_button(format!("ai-model-dropdown-{}", id.number()), format!("Model: {name}"), ButtonFeel::Plain).el()
         .has_popup(rune::HasPopup::Dialog)
         .expanded(open)
-        .label(format!("Model: {name}"))
         .child(
             text(name)
                 .font(type_::TITLE)

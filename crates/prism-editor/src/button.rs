@@ -21,7 +21,7 @@ pub(crate) enum ButtonStyle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DeskFeel {
+pub(crate) enum ButtonFeel {
     Row,
     Action,
     Plain,
@@ -31,7 +31,7 @@ pub(crate) enum DeskFeel {
 
 enum Drawn {
     Style(ButtonStyle),
-    Around(DeskFeel, El),
+    Around(ButtonFeel, El),
 }
 
 pub(crate) struct Button {
@@ -58,7 +58,7 @@ impl Button {
         Self::of(key.into(), label.into(), Drawn::Style(style))
     }
 
-    pub(crate) fn around(key: impl Into<String>, label: impl Into<String>, feel: DeskFeel, body: El) -> Self {
+    pub(crate) fn around(key: impl Into<String>, label: impl Into<String>, feel: ButtonFeel, body: El) -> Self {
         Self::of(key.into(), label.into(), Drawn::Around(feel, body))
     }
 
@@ -134,14 +134,14 @@ fn style_feel(style: &ButtonStyle, selected: bool) -> Feel {
     }
 }
 
-fn around_feel(feel: DeskFeel, selected: bool) -> Feel {
+fn around_feel(feel: ButtonFeel, selected: bool) -> Feel {
     let hover_only = |c| Feel { hover: Some(c), press: None, press_scale: None };
     match feel {
-        DeskFeel::Row => hover_only(hover_fill()),
-        DeskFeel::Action => Feel { hover: Some(hover_fill()), press: Some(press_fill()), press_scale: None },
-        DeskFeel::Plain => Feel { hover: None, press: None, press_scale: None },
-        DeskFeel::Chip => hover_only(if selected { tok::accent(0, true) } else { hover_fill() }),
-        DeskFeel::OpenFile => hover_only(Color::WHITE.alpha(0.1)),
+        ButtonFeel::Row => hover_only(hover_fill()),
+        ButtonFeel::Action => Feel { hover: Some(hover_fill()), press: Some(press_fill()), press_scale: None },
+        ButtonFeel::Plain => Feel { hover: None, press: None, press_scale: None },
+        ButtonFeel::Chip => hover_only(if selected { tok::accent(0, true) } else { hover_fill() }),
+        ButtonFeel::OpenFile => hover_only(Color::WHITE.alpha(0.1)),
     }
 }
 
@@ -297,11 +297,11 @@ fn draw(style: ButtonStyle, label: &str, icon: Option<El>, selected: bool) -> El
 }
 
 pub(crate) trait IntoButton {
-    fn into_button(self, key: impl Into<String>, label: impl Into<String>, feel: DeskFeel) -> Button;
+    fn into_button(self, key: impl Into<String>, label: impl Into<String>, feel: ButtonFeel) -> Button;
 }
 
 impl IntoButton for El {
-    fn into_button(self, key: impl Into<String>, label: impl Into<String>, feel: DeskFeel) -> Button {
+    fn into_button(self, key: impl Into<String>, label: impl Into<String>, feel: ButtonFeel) -> Button {
         Button::around(key, label, feel, self)
     }
 }

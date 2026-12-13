@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::document::{Progress};
 use super::{Slider, SliderFit, SliderScale, SliderTrack};
 use crate::value_entry::{self, ValueField};
@@ -257,7 +258,6 @@ pub(crate) fn slider(sl: Slider) -> El {
         whole: is_whole_step(step),
     };
     let value_cell = row()
-        .key(format!("{key}-value"))
         .min_w(VALUE_MIN_W)
         .h(LABEL_H)
         .px(4.0)
@@ -267,8 +267,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         .hover(t.hover)
         .press(t.press)
         .cursor(Cursor::Text)
-        .role("button")
-        .label(format!("{label} {value_text}, enter a value"))
+        .into_button(format!("{key}-value"), format!("{label} {value_text}, enter a value"), ButtonFeel::Plain).el()
         .help("Click to type a value")
         .child(
             text(value_text)

@@ -1,5 +1,5 @@
 use crate::UiIcon;
-use crate::{IntoButton, DeskFeel};
+use crate::{IntoButton, ButtonFeel};
 use crate::Unavailable;
 use super::*;
 use crate::tool_row::{CATEGORIES, Cell, offered, open_cell};
@@ -87,7 +87,7 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
         .center_y()
         .radius(5.0)
         .expanded(open)
-        .into_button(format!("desk-add-{id}"), name.to_string(), DeskFeel::Action)
+        .into_button(format!("desk-add-{id}"), name.to_string(), ButtonFeel::Action)
         .help(if open { "Collapse" } else { "Open" })
         .el()
         .child(
@@ -170,7 +170,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
             .size(ACTION, ACTION)
             .radius(5.0)
             .center()
-            .into_button(key, help.clone(), DeskFeel::Action)
+            .into_button(key, help.clone(), ButtonFeel::Action)
             .help(help)
             .el()
             .child(icon(s, icon_id, ACTION_ICON))

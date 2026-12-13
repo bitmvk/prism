@@ -1,4 +1,4 @@
-use crate::{IntoButton, DeskFeel};
+use crate::{IntoButton, ButtonFeel};
 use super::scopes::{Channel, Clipping, Mode, Scopes, clipping, scopes};
 use crate::kept::{Kept, Versioned};
 use std::sync::Arc;
@@ -182,7 +182,7 @@ fn clip_triangle(s: &State, shadows: bool, clipped: bool, width: f32) -> El {
     let key = if shadows { "desk-clip-shadows" } else { "desk-clip-highlights" };
     el().size(TRIANGLE_HIT, TRIANGLE_HIT)
     .absolute(x, 0.0)
-    .into_button(key, format!("Show {what} clipping"), DeskFeel::Plain)
+    .into_button(key, format!("Show {what} clipping"), ButtonFeel::Plain)
     .selected(on)
     .help(format!(
         "{} {what} clipping on the photo (J)",

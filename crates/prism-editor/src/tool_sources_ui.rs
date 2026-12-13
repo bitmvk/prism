@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::Unavailable;
 use crate::settings_ui::{
     Choices, Press, Tone, action_row, group, info_row, note, row_button, section,
@@ -128,12 +129,10 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
     });
     let address = src.address.clone();
     let lines = col()
-        .key(format!("{key}-open"))
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .role("button")
-        .label(src.name())
+        .into_button(format!("{key}-open"), src.name(), ButtonFeel::Plain).el()
         .description(detail.clone())
         .on_press(move |s: &mut State| s.lib.settings.source = Some(address.clone()))
         .child(

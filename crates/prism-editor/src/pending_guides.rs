@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use crate::document::{Progress};
 use std::rc::Rc;
@@ -168,7 +169,6 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
     let t = tok::theme(true);
     Some(
         row()
-            .key(format!("guides-done-{}", id.number()))
             .w_full()
             .h(DONE_H)
             .center()
@@ -176,8 +176,7 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
             .fill(tok::accent(0, true))
             .press(t.press)
             .press_scale(0.98)
-            .role("button")
-            .label("Apply, align the photo to the guides")
+            .into_button(format!("guides-done-{}", id.number()), "Apply, align the photo to the guides", ButtonFeel::Plain).el()
             .child(
                 text("Apply")
                     .font(type_::TITLE)

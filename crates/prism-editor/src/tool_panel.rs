@@ -1,3 +1,4 @@
+use crate::{ButtonFeel, IntoButton};
 use crate::{IconId, UiIcon};
 use crate::document::DrawnVersion;
 use crate::value_format::ValueFormat;
@@ -168,7 +169,6 @@ impl Ctl<'_> {
             (n, m) => format!("{n} guides, {} hidden", n - m),
         };
         row()
-            .key(format!("guides-open-{}", id.number()))
             .w_full()
             .h(STACK_ROW_H)
             .px(4.0)
@@ -177,8 +177,7 @@ impl Ctl<'_> {
             .radius(12.0)
             .hover(t.hover)
             .press(t.press)
-            .role("button")
-            .label(format!("Guided Upright, {detail}"))
+            .into_button(format!("guides-open-{}", id.number()), format!("Guided Upright, {detail}"), ButtonFeel::Plain).el()
             .child(icon(self.state, UiIcon::Edit, 20.0).a11y_hidden())
             .child(
                 col()
@@ -703,7 +702,6 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
         .nowrap();
     let title = if committed > 0 {
         row()
-            .key(format!("instance-dropdown-{}", inst.tool().0))
             .h(PANEL_HEADER_H)
             .min_w(0.0)
             .shrink()
@@ -714,10 +712,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             .radius(12.0)
             .hover(t.hover)
             .press(t.press)
-            .role("button")
-            .has_popup(HasPopup::Dialog)
-            .expanded(s.instance_menu)
-            .label(format!(
+            .into_button(format!("instance-dropdown-{}", inst.tool().0), format!(
                 "{title_text}, {committed} {} in the {}",
                 if committed == 1 {
                     "instance"
@@ -725,7 +720,9 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
                     "instances"
                 },
                 if is_layer { "mask" } else { "stack" }
-            ))
+            ), ButtonFeel::Plain).el()
+            .has_popup(HasPopup::Dialog)
+            .expanded(s.instance_menu)
             .child(title.a11y_hidden())
             .child(icon(s, UiIcon::Chevron, 18.0).a11y_hidden())
             .on_press(|s: &mut State| s.instance_menu = !s.instance_menu)
