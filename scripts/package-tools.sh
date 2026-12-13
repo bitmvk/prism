@@ -28,8 +28,6 @@ VERSION="$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[
 
 TAG="v$VERSION"
 OUT="$ROOT/dist/tools/$VERSION"
-PACKAGE_VERSION="$(sed -n 's/^pub const PACKAGE_VERSION: u32 = \([0-9]*\);/\1/p' "$ROOT/crates/prism-tools/src/sources.rs")"
-[ -n "$PACKAGE_VERSION" ] || { echo "PACKAGE_VERSION not found" >&2; exit 1; }
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -51,10 +49,10 @@ fi
 
 cargo run --quiet --release --manifest-path "$ROOT/Cargo.toml" -p prism-tools --example package_builtins -- "$OUT" > "$WORK/packed.jsonl"
 
-python3 -I - "$WORK/packed.jsonl" "$OUT" "$VERSION" "$TAG" "$PACKAGE_VERSION" "${PREV_INDEX:-}" <<'PY'
+python3 -I - "$WORK/packed.jsonl" "$OUT" "$VERSION" "$TAG" "${PREV_INDEX:-}" <<'PY'
 import json, os, sys, urllib.parse
 
-packed_path, out, version, tag, package_version, prev_path = sys.argv[1:7]
+packed_path, out, version, tag, prev_path = sys.argv[1:6]
 EARLIEST_RELEASE = "0.0.0"
 prev = {}
 if prev_path:
@@ -72,7 +70,7 @@ with open(packed_path) as f:
         unchanged = old is not None and old["sha256"] == tool["sha256"]
         rev = old["rev"] if unchanged else (old["rev"] + 1 if old else 1)
         released = old.get("released", EARLIEST_RELEASE) if unchanged else version
-        requires = {"package": int(package_version), "luau": tool["luau"]}
+        requires = dict(tool["requires"])
         app = (old or {}).get("requires", {}).get("app")
         if app:
             requires["app"] = app
