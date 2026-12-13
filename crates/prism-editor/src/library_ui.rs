@@ -977,11 +977,7 @@ pub(crate) fn owes(s: &State) -> Option<crate::render::InFlight> {
 }
 
 pub(crate) fn develop_the_waiting_thumbnails(s: &mut State) {
-    let developer = match (Develop::of(s), s.engine.is()) {
-        (Some(develop), _) => thumbs::Developer::Ready(develop),
-        (None, crate::state::EngineIs::CannotStart) => thumbs::Developer::Never,
-        (None, _) => thumbs::Developer::NotYet,
-    };
+    let developer = thumbs::Developer::of(Develop::of(s), s.engine.is());
     s.lib.thumbs.queue_develops(developer);
 }
 

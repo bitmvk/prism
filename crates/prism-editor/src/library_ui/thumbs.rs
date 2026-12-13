@@ -29,7 +29,18 @@ pub(crate) enum Loaded {
 pub(crate) enum Developer {
     Ready(Develop),
     NotYet,
-    Never,
+    NoneComing,
+}
+
+impl Developer {
+    pub(crate) fn of(develop: Option<Develop>, engine: crate::state::EngineIs) -> Self {
+        use crate::state::EngineIs;
+        match (develop, engine) {
+            (Some(develop), _) => Developer::Ready(develop),
+            (None, EngineIs::Starting | EngineIs::Running) => Developer::NotYet,
+            (None, EngineIs::LostAndNotBack | EngineIs::CannotStart) => Developer::NoneComing,
+        }
+    }
 }
 
 pub(crate) type DevelopFn = Box<dyn FnOnce(&Develop, u32) -> Result<Option<Thumb>, String> + Send>;
@@ -655,7 +666,7 @@ impl Thumbs {
     }
 
     pub(crate) fn queue_develops(&mut self, developer: Developer) {
-        self.a_developer_may_come = !matches!(developer, Developer::Never);
+        self.a_developer_may_come = !matches!(developer, Developer::NoneComing);
         let Developer::Ready(d) = developer else {
             return;
         };
@@ -1409,6 +1420,16 @@ mod tests {
     }
 
     #[test]
+    fn no_developer_comes_from_an_engine_that_cannot_start_or_a_gpu_lost_and_not_back() {
+        use crate::state::EngineIs;
+        let coming = |engine| !matches!(Developer::of(None, engine), Developer::NoneComing);
+        assert!(coming(EngineIs::Starting));
+        assert!(coming(EngineIs::Running), "a running engine busy with something else");
+        assert!(!coming(EngineIs::LostAndNotBack));
+        assert!(!coming(EngineIs::CannotStart));
+    }
+
+    #[test]
     fn develops_waiting_for_an_engine_that_cannot_start_are_not_owed_work() {
         let mut t = Thumbs::new(&AppWake::default());
         let stand_in = |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
@@ -1422,7 +1443,7 @@ mod tests {
         land_until(&mut t, "the stand-in", |t, _| !t.to_develop.is_empty());
         t.queue_develops(Developer::NotYet);
         assert!(t.in_flight(), "an engine that may still come is waited for");
-        t.queue_develops(Developer::Never);
+        t.queue_develops(Developer::NoneComing);
         assert!(!t.in_flight(), "an engine that cannot start is not");
         assert!(!t.to_develop.is_empty(), "the develop is kept in case a GPU arrives");
     }
