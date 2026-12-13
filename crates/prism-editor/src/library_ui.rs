@@ -233,9 +233,7 @@ pub(crate) struct LibraryUi {
     autosave: Autosave,
     pub(crate) missing: HashSet<PhotoId>,
     unknown: HashSet<PhotoId>,
-    missing_check: Background<Vec<(PhotoId, Exists)>>,
-    placed_check: Background<Vec<(PhotoId, Exists)>>,
-    placed_unchecked: Vec<PhotoId>,
+    originals: OriginalsCheck,
     recheck: Option<f64>,
     recheck_wait: f64,
     checked: (Access, u64),
@@ -284,9 +282,7 @@ impl LibraryUi {
             autosave: Autosave::default(),
             missing: HashSet::new(),
             unknown: HashSet::new(),
-            missing_check: wake.background(),
-            placed_check: wake.background(),
-            placed_unchecked: Vec::new(),
+            originals: OriginalsCheck { answers: wake.background(), waiting: Vec::new() },
             recheck: None,
             recheck_wait: MISSING_RECHECK_FIRST_DELAY_SECS,
             checked,
@@ -472,27 +468,24 @@ impl LibraryUi {
     }
 
     fn check_originals(&mut self) {
-        let photos: Vec<(PhotoId, String)> = self
-            .library
-            .placed()
-            .map(|p| (p.id, p.uri.clone()))
-            .collect();
         self.recheck = None;
-        if !photos.is_empty() {
-            self.missing_check.request(self.originals_check(photos));
-        }
+        self.ask_originals(OriginalsCheck::every_placed_photo);
     }
 
     fn check_the_originals_placed(&mut self) {
-        if self.placed_unchecked.is_empty() || self.placed_check.in_flight() {
-            return;
-        }
-        let photos: Vec<(PhotoId, String)> = std::mem::take(&mut self.placed_unchecked)
-            .into_iter()
-            .filter_map(|id| Some((id, self.library.get(id)?.uri.clone())))
-            .collect();
+        self.ask_originals(OriginalsCheck::the_waiting_pieces);
+    }
+
+    fn ask_originals(&mut self, next: impl FnOnce(&mut OriginalsCheck) -> Option<OriginalsAsked>) {
+        let photos: Vec<(PhotoId, String)> = match next(&mut self.originals) {
+            None => return,
+            Some(OriginalsAsked::EveryPlacedPhoto) => self.library.placed().map(|p| (p.id, p.uri.clone())).collect(),
+            Some(OriginalsAsked::These(ids)) => {
+                ids.into_iter().filter_map(|id| Some((id, self.library.get(id)?.uri.clone()))).collect()
+            }
+        };
         if !photos.is_empty() {
-            self.placed_check.request(self.originals_check(photos));
+            self.originals.answers.request(self.originals_check(photos));
         }
     }
 
@@ -521,9 +514,7 @@ impl LibraryUi {
 
     pub(crate) fn in_flight(&self) -> bool {
         self.library.writing()
-            || self.missing_check.in_flight()
-            || self.placed_check.in_flight()
-            || !self.placed_unchecked.is_empty()
+            || self.originals.in_flight()
             || self.copying.busy()
             || self.batch_jobs.busy()
             || self.aspect_jobs.busy()
@@ -1340,7 +1331,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     changed |= s.lib.place_pieces_read(clock, tx);
     let placed = s.lib.library.take_newly_placed();
     if !placed.is_empty() {
-        s.lib.placed_unchecked.extend(placed);
+        s.lib.originals.waiting.extend(placed);
         keep_the_phone_library_at_its_top_if_it_was(s, tx);
     }
     s.lib.check_the_originals_placed();
@@ -1360,10 +1351,37 @@ fn keep_the_phone_library_at_its_top_if_it_was(s: &State, tx: &mut Tx) {
     }
 }
 
+enum OriginalsAsked {
+    EveryPlacedPhoto,
+    These(Vec<PhotoId>),
+}
+
+struct OriginalsCheck {
+    answers: Background<Vec<(PhotoId, Exists)>>,
+    waiting: Vec<PhotoId>,
+}
+
+impl OriginalsCheck {
+    fn every_placed_photo(&mut self) -> Option<OriginalsAsked> {
+        self.waiting.clear();
+        Some(OriginalsAsked::EveryPlacedPhoto)
+    }
+
+    fn the_waiting_pieces(&mut self) -> Option<OriginalsAsked> {
+        if self.waiting.is_empty() || self.answers.in_flight() {
+            return None;
+        }
+        Some(OriginalsAsked::These(std::mem::take(&mut self.waiting)))
+    }
+
+    fn in_flight(&self) -> bool {
+        self.answers.in_flight() || !self.waiting.is_empty()
+    }
+}
+
 fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    let answers = [s.lib.missing_check.take(), s.lib.placed_check.take()];
-    for found in answers.into_iter().flatten() {
+    if let Some(found) = s.lib.originals.answers.take() {
         let lib = &mut s.lib;
         for (id, e) in found {
             match e {

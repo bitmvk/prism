@@ -29,6 +29,8 @@ struct FakeMedia {
     gate_opened: std::sync::Condvar,
     let_through_once: Mutex<HashSet<String>>,
     held: Mutex<Vec<String>>,
+    exists_calls: AtomicU64,
+    exists_answers_held: Mutex<Vec<u64>>,
     panics: Mutex<HashSet<String>>,
 }
 
@@ -45,6 +47,18 @@ impl FakeMedia {
     fn hold(&self, uris: &[&str]) {
         let mut gate = self.gate.lock().unwrap();
         gate.extend(uris.iter().map(|u| u.to_string()));
+    }
+
+    fn hold_the_answers_of_the_next_exists_calls(&self, calls: u64) -> Vec<String> {
+        let first = self.exists_calls.load(Ordering::SeqCst) + 1;
+        let keys: Vec<String> = (first..first + calls).map(exists_call_gate).collect();
+        self.gate.lock().unwrap().extend(keys.iter().cloned());
+        keys
+    }
+
+    fn release_one(&self, key: &str) {
+        self.gate.lock().unwrap().remove(key);
+        self.gate_opened.notify_all();
     }
 
     fn release(&self) {
@@ -71,6 +85,10 @@ impl FakeMedia {
         let (_, bytes) = items.iter_mut().find(|(i, _)| i.uri == uri).unwrap();
         f(bytes);
     }
+}
+
+fn exists_call_gate(call: u64) -> String {
+    format!("exists-call-{call}")
 }
 
 impl Media for FakeMedia {
@@ -115,7 +133,8 @@ impl Media for FakeMedia {
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
         self.asked_whether_they_exist.fetch_add(uris.len() as u64, Ordering::SeqCst);
         let items = self.items.lock().unwrap();
-        uris.iter()
+        let answers = uris
+            .iter()
             .map(|u| {
                 if self.access() != Access::Full || self.exists_unknown.load(Ordering::SeqCst) {
                     Exists::Unknown
@@ -125,7 +144,18 @@ impl Media for FakeMedia {
                     Exists::Gone
                 }
             })
-            .collect()
+            .collect();
+        drop(items);
+        let call = self.exists_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let key = exists_call_gate(call);
+        let mut gate = self.gate.lock().unwrap();
+        if gate.contains(&key) {
+            self.exists_answers_held.lock().unwrap().push(call);
+            while gate.contains(&key) {
+                gate = self.gate_opened.wait(gate).unwrap();
+            }
+        }
+        answers
     }
     fn open_app_settings(&self) -> bool {
         self.settings_opened.fetch_add(1, Ordering::SeqCst);
@@ -3191,6 +3221,25 @@ fn an_imports_originals_are_checked_once_its_photos_are_placed() {
     media.release();
     settle(&mut rt, "placed and checked", |s| !s.lib.library.holds_any() && idle(s));
     assert!(rt.state.lib.missing.contains(&d), "a photo gone by the time it was placed is found missing");
+}
+
+#[test]
+fn a_photo_found_gone_by_a_whole_library_check_stays_gone_though_an_older_piece_check_answers_present() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    settle(&mut rt, "the empty library", idle);
+    let piece = media.hold_the_answers_of_the_next_exists_calls(1);
+    import(&mut rt, &["fake:c", "fake:d"]);
+    wait_for(&mut rt, "the piece check under way", |_| media.exists_answers_held.lock().unwrap().len() == 1);
+    let d = photo_id(&rt.state, "fake:d");
+    media.remove("fake:d");
+    media.resumes.fetch_add(1, Ordering::SeqCst);
+    for _ in 0..3 {
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+    }
+    media.release_one(&piece[0]);
+    settle(&mut rt, "both checks answered", idle);
+    assert!(rt.state.lib.missing.contains(&d), "the newer whole-library answer says the photo is gone");
 }
 
 #[test]
