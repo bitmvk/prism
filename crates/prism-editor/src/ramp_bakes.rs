@@ -4,6 +4,16 @@ use std::collections::HashMap;
 
 pub(crate) const RAMPS_KEPT_AT_MOST: usize = 48;
 pub(crate) const SIZE_BUCKET_PX: u32 = 32;
+const SIZE_BUCKET_GROWTH: f32 = 1.25;
+
+fn top_of_its_bucket(px: u32) -> u32 {
+    let mut top = SIZE_BUCKET_PX;
+    while top < px {
+        let grown = (top as f32 * SIZE_BUCKET_GROWTH) as u32;
+        top = grown.div_ceil(SIZE_BUCKET_PX).max(top / SIZE_BUCKET_PX + 1) * SIZE_BUCKET_PX;
+    }
+    top
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Ramp {
@@ -32,7 +42,6 @@ struct Bucket {
 
 impl Bucket {
     fn of(ramp: Ramp, [w, h]: [u32; 2]) -> Self {
-        let top_of_its_bucket = |px: u32| px.div_ceil(SIZE_BUCKET_PX).max(1) * SIZE_BUCKET_PX;
         let baked_px = match ramp.is_a_disc() {
             true => [top_of_its_bucket(w.max(h)); 2],
             false => [top_of_its_bucket(w), h],
@@ -106,10 +115,10 @@ mod tests {
 
     #[test]
     fn a_bucket_is_baked_once_at_its_top_edge_whatever_size_asked_first() {
-        for first in [641, 659, 672] {
+        for first in [609, 700, 768] {
             let bakes = RampBakes::default();
             let mut baked = Vec::new();
-            for w in [first, 650, 672, 641] {
+            for w in [first, 650, 768, 609] {
                 bakes.get(Ramp::HueStrip, [w, 12], |w, h| {
                     baked.push([w, h]);
                     blank(w, h)
@@ -117,7 +126,7 @@ mod tests {
             }
             assert_eq!(
                 baked,
-                [[672, 12]],
+                [[768, 12]],
                 "one bake at the bucket's top, never drawn larger than baked"
             );
         }
@@ -133,7 +142,7 @@ mod tests {
                 blank(w, h)
             });
         }
-        assert_eq!(baked, [[320, 8], [320, 30]]);
+        assert_eq!(baked, [[384, 8], [384, 30]]);
     }
 
     #[test]
@@ -150,22 +159,49 @@ mod tests {
     }
 
     #[test]
+    fn buckets_grow_by_a_quarter_so_a_widening_panel_bakes_a_few_times_not_every_step() {
+        let tops: Vec<u32> = (1..=2048).map(top_of_its_bucket).collect();
+        let mut distinct = tops.clone();
+        distinct.dedup();
+        assert_eq!(&distinct[..5], [32, 64, 96, 128, 160]);
+        assert!(
+            distinct.len() < 2048 / SIZE_BUCKET_PX as usize / 3,
+            "{} bakes",
+            distinct.len()
+        );
+        for (px, top) in (1..=2048).zip(tops) {
+            assert!(top >= px, "never drawn larger than baked");
+            assert!(
+                top as f32 <= (px as f32 * SIZE_BUCKET_GROWTH).max(SIZE_BUCKET_PX as f32) + 32.0,
+                "{px} px drawn from a {top} px bake"
+            );
+            assert_eq!(top % SIZE_BUCKET_PX, 0);
+        }
+    }
+
+    #[test]
     fn the_least_recently_used_bake_goes_once_more_than_the_cap_are_kept() {
         let bakes = RampBakes::default();
-        let size = |i: usize| [SIZE_BUCKET_PX * (i as u32 + 1), 12];
+        let track = |i: usize| Ramp::HslTrack {
+            kind: 0,
+            prev_hue: 0,
+            cur_hue: i as i32,
+            next_hue: 0,
+        };
+        let size = [SIZE_BUCKET_PX, 12];
         for i in 0..RAMPS_KEPT_AT_MOST {
-            bakes.get(Ramp::HueStrip, size(i), blank);
+            bakes.get(track(i), size, blank);
         }
-        bakes.get(Ramp::HueStrip, size(0), blank);
-        bakes.get(Ramp::HueStrip, size(RAMPS_KEPT_AT_MOST), blank);
+        bakes.get(track(0), size, blank);
+        bakes.get(track(RAMPS_KEPT_AT_MOST), size, blank);
         assert_eq!(bakes.len(), RAMPS_KEPT_AT_MOST);
         let mut rebaked = false;
-        bakes.get(Ramp::HueStrip, size(0), |w, h| {
+        bakes.get(track(0), size, |w, h| {
             rebaked = true;
             blank(w, h)
         });
         assert!(!rebaked, "the one used again is kept");
-        bakes.get(Ramp::HueStrip, size(1), |w, h| {
+        bakes.get(track(1), size, |w, h| {
             rebaked = true;
             blank(w, h)
         });

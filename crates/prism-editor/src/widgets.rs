@@ -1475,7 +1475,22 @@ fn disc(center: [f32; 2], radius: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
+const OKLCH_VIVID_STEPS_PER_DEGREE: usize = 4;
+
 pub(crate) fn oklch_vivid(h: f32) -> Color {
+    static TABLE: OnceLock<Vec<Color>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let steps = 360 * OKLCH_VIVID_STEPS_PER_DEGREE;
+        (0..steps)
+            .map(|i| oklch_vivid_searched(i as f32 / OKLCH_VIVID_STEPS_PER_DEGREE as f32))
+            .collect()
+    });
+    let x = h.rem_euclid(360.0) * OKLCH_VIVID_STEPS_PER_DEGREE as f32;
+    let i = x.floor() as usize % table.len();
+    table[i].mix(table[(i + 1) % table.len()], x - x.floor())
+}
+
+fn oklch_vivid_searched(h: f32) -> Color {
     let rad = h.to_radians();
     let l = 0.67 + 0.14 * (rad - 1.85).cos();
     let (mut lo, mut hi) = (0.0f32, 0.34f32);
@@ -3538,6 +3553,21 @@ fn group_key(parent: Option<&ParamPath>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_vivid_hue_table_matches_the_gamut_search_it_was_built_from() {
+        for tenth in 0..3600 {
+            let h = tenth as f32 / 10.0;
+            let (looked_up, searched) = (oklch_vivid(h), oklch_vivid_searched(h));
+            for (a, b) in [
+                (looked_up.r, searched.r),
+                (looked_up.g, searched.g),
+                (looked_up.b, searched.b),
+            ] {
+                assert!((a - b).abs() < 0.01, "hue {h}: {a} vs {b}");
+            }
+        }
+    }
 
     #[test]
     fn the_wheel_readout_shows_whole_degrees_and_a_whole_percent() {

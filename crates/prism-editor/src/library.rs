@@ -64,15 +64,31 @@ impl std::fmt::Display for PhotoId {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct Meta {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) taken: Option<i64>,
     pub(crate) modified: i64,
     pub(crate) bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) shot: Option<crate::exif::Shot>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    pub(crate) modified: i64,
+    pub(crate) bytes: u64,
+}
+
 impl Meta {
+    pub(crate) fn stamp(&self) -> FileStamp {
+        FileStamp {
+            modified: self.modified,
+            bytes: self.bytes,
+        }
+    }
+
     pub(crate) fn when(&self) -> Option<i64> {
         self.taken.or((self.modified > 0).then_some(self.modified))
     }
@@ -151,9 +167,19 @@ pub(crate) struct Photo {
     pub(crate) key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) aspect: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) meta: Option<Meta>,
 }
 
 pub(crate) const PHOTOS_PLACED_TOGETHER: usize = 64;
+const META_READ_SAVED_TOGETHER: usize = 256;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MetaToRead {
+    pub(crate) id: PhotoId,
+    pub(crate) uri: String,
+    pub(crate) cached: Option<Meta>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OncePlaced {
@@ -341,7 +367,7 @@ impl Photo {
 struct LibraryFile {
     version: u32,
     next_id: PhotoId,
-    photos: Vec<Photo>,
+    photos: Arc<Vec<Photo>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -756,11 +782,11 @@ fn thumb_file_id(name: &str) -> Option<PhotoId> {
 pub(crate) struct Library {
     dir: Option<PathBuf>,
     next_id: PhotoId,
-    photos: Vec<Photo>,
+    photos: Arc<Vec<Photo>>,
     by_id: HashMap<PhotoId, usize>,
     by_uri: HashMap<String, PhotoId>,
-    meta: HashMap<PhotoId, Meta>,
     meta_to_read: std::collections::VecDeque<PhotoId>,
+    meta_read_since_saved: usize,
     held: HeldUntilTheirImportIsRead,
     revision: LibraryRevision,
     store: Arc<LibraryStore>,
@@ -794,7 +820,13 @@ impl Library {
                 lib
             }
             Ok(Some(f)) if f.version <= LIBRARY_VERSION => {
-                let lib = Self::new(wake, Some(dir), f.next_id, f.photos, None);
+                let lib = Self::new(
+                    wake,
+                    Some(dir),
+                    f.next_id,
+                    Arc::unwrap_or_clone(f.photos),
+                    None,
+                );
                 lib.clean_old_thumbs();
                 lib.sweep();
                 lib
@@ -856,11 +888,11 @@ impl Library {
         let mut lib = Self {
             dir,
             next_id,
-            photos,
+            photos: Arc::new(photos),
             by_id: HashMap::new(),
             by_uri: HashMap::new(),
-            meta: HashMap::new(),
             meta_to_read: std::collections::VecDeque::new(),
+            meta_read_since_saved: 0,
             held: HeldUntilTheirImportIsRead::default(),
             revision: LibraryRevision::default(),
             store: Arc::new(LibraryStore::new(disk)),
@@ -906,26 +938,53 @@ impl Library {
         self.revision.0 += 1;
     }
 
-    pub(crate) fn meta(&self, id: PhotoId) -> Option<&Meta> {
-        self.meta.get(&id)
+    fn photos_mut(&mut self) -> &mut Vec<Photo> {
+        Arc::make_mut(&mut self.photos)
     }
 
-    pub(crate) fn take_meta_to_read(&mut self, at_most: usize) -> Vec<(PhotoId, String)> {
+    pub(crate) fn meta(&self, id: PhotoId) -> Option<&Meta> {
+        self.get(id)?.meta.as_ref()
+    }
+
+    pub(crate) fn has_meta_to_read(&self) -> bool {
+        !self.meta_to_read.is_empty()
+    }
+
+    pub(crate) fn take_meta_to_read(&mut self, at_most: usize) -> Vec<MetaToRead> {
         let mut out = Vec::new();
         while out.len() < at_most
             && let Some(id) = self.meta_to_read.pop_front()
         {
-            out.extend(self.get(id).map(|p| (id, p.uri.clone())));
+            out.extend(self.get(id).map(|p| MetaToRead {
+                id,
+                uri: p.uri.clone(),
+                cached: p.meta.clone(),
+            }));
         }
         out
     }
 
     pub(crate) fn set_meta(&mut self, id: PhotoId, meta: Meta) {
-        if !self.by_id.contains_key(&id) || self.meta.get(&id) == Some(&meta) {
+        let Some(&at) = self.by_id.get(&id) else {
+            return;
+        };
+        if self.photos[at].meta.as_ref() == Some(&meta) {
             return;
         }
-        self.meta.insert(id, meta);
+        self.photos_mut()[at].meta = Some(meta);
+        self.meta_read_since_saved += 1;
         self.photos_changed();
+    }
+
+    pub(crate) fn save_meta_read(&mut self, reading_settled: bool) {
+        let due = match reading_settled {
+            true => self.meta_read_since_saved > 0,
+            false => self.meta_read_since_saved >= META_READ_SAVED_TOGETHER,
+        };
+        if due {
+            self.meta_read_since_saved = 0;
+            self.save();
+        }
     }
 
     pub(crate) fn photos_placed_or_held(&self) -> &[Photo] {
@@ -1040,13 +1099,14 @@ impl Library {
                 opened_as: None,
                 key: None,
                 aspect: None,
+                meta: None,
             });
         }
         if added.is_empty() {
             self.held.hold(ids.clone(), then);
             return ids;
         }
-        self.photos.splice(0..0, added);
+        self.photos_mut().splice(0..0, added);
         self.held.hold(ids.clone(), then);
         for &id in ids.iter().rev() {
             self.meta_to_read.push_front(id);
@@ -1061,9 +1121,8 @@ impl Library {
         let Some(&at) = self.by_id.get(&id) else {
             return;
         };
-        let photo = self.photos.remove(at);
+        let photo = self.photos_mut().remove(at);
         self.reindex();
-        self.meta.remove(&id);
         self.held.read_or_gone(id);
         self.photos_changed();
         if let Some(source) = photo
@@ -1110,7 +1169,7 @@ impl Library {
             return Vec::new();
         }
         for &i in &sharing {
-            self.photos[i].edited = false;
+            self.photos_mut()[i].edited = false;
         }
         self.photos_changed();
         self.save();
@@ -1170,7 +1229,7 @@ impl Library {
                 continue;
             };
             let held = self.held.photos.contains(&id);
-            let p = &mut self.photos[at];
+            let p = &mut self.photos_mut()[at];
             if p.aspect.is_none_or(|old| (a / old - 1.0).abs() > 0.01) {
                 p.aspect = Some(a);
                 aspects_changed = true;
@@ -1197,7 +1256,7 @@ impl Library {
         let Some(&at) = self.by_id.get(&id) else {
             return false;
         };
-        let p = &mut self.photos[at];
+        let p = &mut self.photos_mut()[at];
         let before = (p.source.clone(), p.opened_as.clone(), p.edited);
         let source = p.source.get_or_insert_with(|| opened.0.clone()).clone();
         let last = p.opened_as.clone().unwrap_or_else(|| source.clone());
@@ -1383,13 +1442,13 @@ impl Library {
         let file = LibraryFile {
             version: LIBRARY_VERSION,
             next_id: self.next_id,
-            photos: self.photos.clone(),
+            photos: Arc::clone(&self.photos),
         };
         let path = dir.join(LIBRARY_FILE);
         self.queue_write(
             WriterJob::Library,
             Box::new(move || {
-                let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+                let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
                 write_atomic(&path, &bytes).map_err(|e| format!("can't save the library: {e}"))?;
                 Ok(Written::Library)
             }),
@@ -1850,10 +1909,15 @@ mod tests {
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         let ids = lib.import(&[pair("a"), pair("b"), pair("c")], 0, OncePlaced::Nothing);
         lib.remove(ids[1]);
-        assert_eq!(lib.take_meta_to_read(1), [(ids[0], "a".to_string())]);
+        let unread = |id, uri: &str| MetaToRead {
+            id,
+            uri: uri.to_string(),
+            cached: None,
+        };
+        assert_eq!(lib.take_meta_to_read(1), [unread(ids[0], "a")]);
         assert_eq!(
             lib.take_meta_to_read(8),
-            [(ids[2], "c".to_string())],
+            [unread(ids[2], "c")],
             "a removed photo is not read"
         );
         assert!(
@@ -1871,6 +1935,45 @@ mod tests {
     }
 
     #[test]
+    fn metadata_read_is_saved_and_handed_back_as_cached_on_the_next_launch() {
+        let dir = temp_dir("meta-cached");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let ids = lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
+        let meta = Meta {
+            taken: Some(42),
+            modified: 7,
+            bytes: 1234,
+            shot: Some(crate::exif::Shot {
+                make: Some("Nikon".into()),
+                f_number: Some(2.8),
+                ..crate::exif::Shot::default()
+            }),
+        };
+        lib.set_meta(ids[0], meta.clone());
+        lib.save_meta_read(false);
+        lib.flush();
+        let unsaved = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        assert_eq!(
+            unsaved.meta(ids[0]),
+            None,
+            "a few reads wait for the reading to settle before saving"
+        );
+        unsaved.flush();
+        lib.save_meta_read(true);
+        lib.flush();
+        let mut again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        assert_eq!(again.meta(ids[0]), Some(&meta));
+        let cached: Vec<Option<Meta>> = again
+            .take_meta_to_read(8)
+            .into_iter()
+            .map(|m| m.cached)
+            .collect();
+        assert_eq!(cached, [Some(meta), None]);
+        again.flush();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_new_import_has_its_metadata_read_before_the_photos_already_queued() {
         let mut lib = Library::load(None, &crate::jobs::AppWake::default());
         lib.import(&[pair("old1"), pair("old2")], 0, OncePlaced::Nothing);
@@ -1879,7 +1982,7 @@ mod tests {
         let order: Vec<String> = lib
             .take_meta_to_read(8)
             .into_iter()
-            .map(|(_, uri)| uri)
+            .map(|m| m.uri)
             .collect();
         assert_eq!(
             order,
@@ -2806,7 +2909,7 @@ mod tests {
         let file = LibraryFile {
             version: LIBRARY_VERSION,
             next_id: PhotoId(3),
-            photos: vec![Photo {
+            photos: Arc::new(vec![Photo {
                 id: PhotoId(2),
                 uri: "content://media/1".into(),
                 name: "a.jpg".into(),
@@ -2816,7 +2919,8 @@ mod tests {
                 opened_as: None,
                 key: None,
                 aspect: None,
-            }],
+                meta: None,
+            }]),
         };
         assert_eq!(
             serde_json::to_value(&file).unwrap(),

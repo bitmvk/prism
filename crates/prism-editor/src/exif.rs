@@ -158,16 +158,25 @@ impl<'a> Tiff<'a> {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Shot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) taken: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) make: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) lens: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) exposure: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) f_number: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) iso: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) focal_mm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pixels: Option<(u32, u32)>,
 }
 

@@ -15,6 +15,7 @@ use screen::*;
 
 const RECENT_HOURS: i64 = 7 * 24;
 const META_QUEUED_AT_MOST: usize = 48;
+const META_QUEUED_REFILLED_BELOW: usize = META_QUEUED_AT_MOST / 4;
 const RAW_EXTENSIONS: [&str; 12] = [
     "nef", "cr2", "cr3", "arw", "dng", "raf", "orf", "rw2", "pef", "srw", "nrw", "raw",
 ];
@@ -233,15 +234,31 @@ pub(crate) fn poll(s: &mut State) -> bool {
             changed = true;
         }
     }
+    queue_meta_to_read(s);
+    let reading_settled = !s.lib.library.has_meta_to_read() && !s.lib.desk.meta_jobs.busy();
+    s.lib.library.save_meta_read(reading_settled);
+    changed
+}
+
+fn queue_meta_to_read(s: &mut State) {
+    if !s.lib.library.has_meta_to_read() {
+        return;
+    }
     let queued = s.lib.desk.meta_jobs.with_queue(|q| q.len());
-    let room = META_QUEUED_AT_MOST.saturating_sub(queued);
-    for (id, uri) in s.lib.library.take_meta_to_read(room) {
+    if queued > META_QUEUED_REFILLED_BELOW {
+        return;
+    }
+    for job in s
+        .lib
+        .library
+        .take_meta_to_read(META_QUEUED_AT_MOST - queued)
+    {
+        let id = job.id;
         s.lib
             .desk
             .meta_jobs
-            .push_back(id, Box::new(move || Ok((id, read_meta(&uri)))));
+            .push_back(id, Box::new(move || Ok((id, read_meta(&job)))));
     }
-    changed
 }
 
 fn meta_of<'a>(s: &'a State, p: &Photo) -> Option<&'a Meta> {
@@ -496,6 +513,7 @@ mod tests {
             opened_as: None,
             key: None,
             aspect: Some(0.1),
+            meta: None,
         };
         let (w, h) = info_preview_box(&tall);
         assert_eq!(

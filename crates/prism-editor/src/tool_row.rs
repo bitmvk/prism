@@ -85,7 +85,10 @@ fn default_rank(id: &str) -> usize {
 
 pub(crate) fn tool_order(eng: &Engine) -> Vec<&ToolDef> {
     let mut defs: Vec<&ToolDef> = eng.registry().tools().filter(|d| addable(d)).collect();
-    defs.sort_by_key(|d| (default_rank(&d.id.0), d.placement, d.name.clone()));
+    defs.sort_by(|a, b| {
+        let order = |d: &ToolDef| (default_rank(&d.id.0), d.placement);
+        order(a).cmp(&order(b)).then_with(|| a.name.cmp(&b.name))
+    });
     defs
 }
 
