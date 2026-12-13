@@ -1974,18 +1974,37 @@ fn a_batch_waiting_for_an_engine_that_cannot_start_ends_with_the_photos_not_star
 fn a_photo_whose_job_loses_the_engine_goes_back_to_the_batch_and_is_exported_once_the_engine_returns() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);
-    let its_own = prism_core::GpuContext::headless().expect("a GPU of its own to lose");
-    rt.update(|s, _| {
-        s.engine.lose();
-        s.start_engine(its_own);
-    });
-    settle(&mut rt, "its own engine", |s| s.engine.get().is_some() && idle(s));
+    on_an_engine_of_its_own(&mut rt);
     select_three_and_export(&mut rt, &media);
     rt.state.engine.get().unwrap().gpu().mark_lost();
     media.release();
     settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
     assert_eq!(toast_text(&rt.state), "Exported 3 photos", "the photo under way is not counted failed");
     assert_eq!(media.exports.files.lock().unwrap().len(), 3);
+}
+
+fn on_an_engine_of_its_own(rt: &mut Rt) {
+    let its_own = prism_core::GpuContext::headless().expect("a GPU of its own to lose");
+    rt.update(|s, _| {
+        s.engine.lose();
+        s.start_engine(its_own);
+    });
+    settle(rt, "its own engine", |s| s.engine.get().is_some() && idle(s));
+}
+
+#[test]
+fn a_stopped_batch_whose_running_job_loses_the_engine_finishes_with_it_skipped_and_exports_nothing_more() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    on_an_engine_of_its_own(&mut rt);
+    select_three_and_export(&mut rt, &media);
+    tap(&mut rt, "library-batch-stop");
+    rt.state.engine.get().unwrap().gpu().mark_lost();
+    media.release();
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none());
+    assert_eq!(toast_text(&rt.state), "Exported 0 photos, 3 skipped");
+    settle(&mut rt, "the engine back", |s| s.engine.get().is_some_and(|e| !e.is_gpu_lost()) && idle(s));
+    assert!(media.exports.files.lock().unwrap().is_empty(), "nothing is exported once the engine returns");
 }
 
 #[test]

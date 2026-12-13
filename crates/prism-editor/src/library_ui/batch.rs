@@ -25,6 +25,12 @@ impl NotStarted {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Run {
+    Going,
+    StopPressed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WithoutTheEngine {
     Waits,
     Ends,
@@ -43,6 +49,7 @@ pub(crate) struct Batch {
     pub(super) also_reset: usize,
     pub(super) heic_as_jpeg: bool,
     pub(super) without_the_engine: WithoutTheEngine,
+    pub(super) run: Run,
 }
 
 impl Batch {
@@ -250,6 +257,7 @@ pub(super) fn start_batch(s: &mut State, kind: BatchKind) {
         also_reset: 0,
         heic_as_jpeg: kind == BatchKind::Export && batch_choice(s).1,
         without_the_engine: WithoutTheEngine::Waits,
+        run: Run::Going,
     });
     start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
@@ -272,7 +280,7 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
     let develop = Develop::of(s);
     let (choice, location) = (batch_choice(s).0, s.settings.export_location.clone());
     let lib = &mut s.lib;
-    let Some(b) = lib.batch.as_mut() else {
+    let Some(b) = lib.batch.as_mut().filter(|b| b.run == Run::Going) else {
         return false;
     };
     let Some(&id) = b.todo.front() else {
@@ -355,6 +363,7 @@ pub(super) fn stop_batch(s: &mut State) {
     let Some(b) = s.lib.batch.as_mut() else {
         return;
     };
+    b.run = Run::StopPressed;
     let stopped = b.todo.drain(..).map(|_| NotStarted::StoppedBeforeItsTurn);
     b.skipped.extend(stopped);
     finish_batch_if_done(s);
@@ -437,7 +446,10 @@ fn land_batch(s: &mut State) -> bool {
         assert!(b.in_flight > 0, "a batch job landed that the batch never started");
         b.in_flight -= 1;
         match r {
-            Ok(Done::TheEngineWasLost) => b.todo.push_front(id),
+            Ok(Done::TheEngineWasLost) => match b.run {
+                Run::Going => b.todo.push_front(id),
+                Run::StopPressed => b.skipped.push(NotStarted::StoppedBeforeItsTurn),
+            },
             Ok(Done::Exported { warning }) => {
                 b.done += 1;
                 b.warnings += usize::from(warning);
@@ -613,6 +625,7 @@ mod tests {
             also_reset: 0,
             heic_as_jpeg: false,
             without_the_engine: WithoutTheEngine::Waits,
+            run: Run::Going,
         }
     }
 
