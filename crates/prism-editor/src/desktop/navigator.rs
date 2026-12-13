@@ -50,7 +50,7 @@ impl Preset {
 }
 
 pub(super) fn view(s: &State, width: f32) -> El {
-    section(s, "desk-navigator", "Navigator", true, || body(s, width))
+    section(s, SectionId::Navigator, "Navigator", || body(s, width))
 }
 
 fn body(s: &State, width: f32) -> El {

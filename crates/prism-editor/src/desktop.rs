@@ -381,16 +381,37 @@ fn resizer(side: Side) -> El {
     })
 }
 
-pub(crate) fn section(
-    s: &State,
-    key: &str,
-    title: &str,
-    open_by_default: bool,
-    body: impl FnOnce() -> El,
-) -> El {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SectionId {
+    Navigator,
+    Stack,
+    History,
+}
+
+impl SectionId {
+    fn key(self) -> &'static str {
+        match self {
+            SectionId::Navigator => "desk-section-navigator",
+            SectionId::Stack => "desk-section-stack",
+            SectionId::History => "desk-section-history",
+        }
+    }
+
+    fn open_by_default(self) -> bool {
+        match self {
+            SectionId::Navigator | SectionId::Stack | SectionId::History => true,
+        }
+    }
+
+    fn is_open(self, s: &State) -> bool {
+        s.sections_open.get(&self).copied().unwrap_or(self.open_by_default())
+    }
+}
+
+pub(crate) fn section(s: &State, id: SectionId, title: &str, body: impl FnOnce() -> El) -> El {
     let t = tok::theme(true);
-    let open = section_open(s, key, open_by_default);
-    let toggle_key = key.to_string();
+    let key = id.key();
+    let open = id.is_open(s);
     let head = row()
         .w_full()
         .h(SECTION_H)
@@ -420,8 +441,8 @@ pub(crate) fn section(
                 .a11y_hidden(),
         )
         .on_press(move |s: &mut State| {
-            let was = section_open(s, &toggle_key, open_by_default);
-            set_section_open(s, &toggle_key, !was);
+            let open = !id.is_open(s);
+            s.sections_open.insert(id, open);
         });
     col()
         .key(key.to_string())
@@ -429,21 +450,6 @@ pub(crate) fn section(
         .child(head)
         .children(open.then(|| col().w_full().px(SIDE_PAD).pb(10.0).child(body())))
         .child(el().w_full().h(1.0).fill(t.separator).a11y_hidden())
-}
-
-fn section_open(s: &State, key: &str, open_by_default: bool) -> bool {
-    s.expanded.contains(&format!("{key}:open"))
-        || (open_by_default && !s.expanded.contains(&format!("{key}:closed")))
-}
-
-fn set_section_open(s: &mut State, key: &str, open: bool) {
-    let (add, drop) = if open {
-        ("open", "closed")
-    } else {
-        ("closed", "open")
-    };
-    s.expanded.remove(&format!("{key}:{drop}"));
-    s.expanded.insert(format!("{key}:{add}"));
 }
 
 fn side_column(key: &str, side: Side, w: f32) -> El {
@@ -473,10 +479,10 @@ fn left_panel(s: &State) -> El {
         Place::Mask(_) => "Mask adjustments",
     };
     let body = scroll_body("desk-left-scroll")
-        .child(section(s, "desk-stack", stack_title, true, || {
+        .child(section(s, SectionId::Stack, stack_title, || {
             stack_list::list(s, eng, rec)
         }))
-        .child(section(s, "desk-history", "History", true, || {
+        .child(section(s, SectionId::History, "History", || {
             history_list::list(s)
         }))
         .scroll(ScrollSpec::default());
