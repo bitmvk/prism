@@ -4,7 +4,7 @@ use crate::export::{
 };
 use crate::State;
 use prism_core::host::ModelId;
-use prism_ml::{Accelerator, Format, ModelFile, RunsOn};
+use prism_ml::{Format, ModelFile, RunsOn};
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -294,7 +294,7 @@ pub(crate) fn save(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_ml::Target;
+    use prism_ml::{Accelerator, Target};
 
     #[test]
     fn each_field_has_its_own_key_and_a_bad_one_takes_its_default() {
