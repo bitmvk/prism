@@ -944,7 +944,6 @@ fn unpinned_list(s: &State, eng: &Engine) -> El {
 }
 
 #[cfg(test)]
-#[path = "tool_row_tests.rs"]
 mod tests;
 
 pub(crate) mod keys {

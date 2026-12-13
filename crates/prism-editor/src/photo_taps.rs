@@ -87,5 +87,4 @@ impl Taps {
 }
 
 #[cfg(test)]
-#[path = "photo_taps_tests.rs"]
 mod tests;

@@ -123,5 +123,4 @@ impl PhotoGesture {
 }
 
 #[cfg(test)]
-#[path = "photo_gesture_tests.rs"]
 mod tests;

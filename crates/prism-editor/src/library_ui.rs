@@ -1558,5 +1558,4 @@ pub(crate) mod keys {
 }
 
 #[cfg(test)]
-#[path = "library_ui_tests.rs"]
 mod tests;

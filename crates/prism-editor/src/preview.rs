@@ -230,5 +230,4 @@ impl Preview {
 }
 
 #[cfg(test)]
-#[path = "preview_tests.rs"]
 mod tests;

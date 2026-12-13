@@ -1202,7 +1202,6 @@ pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
 }
 
 #[cfg(test)]
-#[path = "ai_masks_tests.rs"]
 mod tests;
 
 pub(crate) mod keys {

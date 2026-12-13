@@ -509,5 +509,4 @@ pub(crate) fn buttons(s: &State) -> [El; 2] {
 }
 
 #[cfg(test)]
-#[path = "history_tests.rs"]
 mod tests;

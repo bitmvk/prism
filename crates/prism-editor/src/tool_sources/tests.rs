@@ -12,13 +12,13 @@ const ANN_RELEASES: &str = "https://codeberg.org/api/v1/repos/ann/looks/releases
 const ANN_INDEX: &str = "https://x.test/ann/tools.json";
 
 fn grain_as(id: &str, name: &str) -> Files {
-    let toml = include_str!("../../prism-tools/tools/grain/tool.toml")
+    let toml = include_str!("../../../prism-tools/tools/grain/tool.toml")
         .replace("id = \"builtin.grain\"", &format!("id = \"{id}\""))
         .replace("name = \"Grain\"", &format!("name = \"{name}\""));
     Files::from([
         ("tool.toml".into(), toml.into_bytes()),
-        ("icon.svg".into(), include_bytes!("../../prism-tools/tools/grain/icon.svg").to_vec()),
-        ("shader.wgsl".into(), include_bytes!("../../prism-tools/tools/grain/shader.wgsl").to_vec()),
+        ("icon.svg".into(), include_bytes!("../../../prism-tools/tools/grain/icon.svg").to_vec()),
+        ("shader.wgsl".into(), include_bytes!("../../../prism-tools/tools/grain/shader.wgsl").to_vec()),
     ])
 }
 

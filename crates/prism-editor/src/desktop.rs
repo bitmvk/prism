@@ -687,7 +687,6 @@ impl Shortcut {
 }
 
 #[cfg(test)]
-#[path = "desktop_tests.rs"]
 mod tests;
 
 pub(crate) mod keys {

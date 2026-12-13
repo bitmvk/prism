@@ -6,7 +6,7 @@ use prism_core::host::ModelId;
 use prism_ml::{InstallError, Manifest, MlError, Target};
 use rune::{Key, KeyEvent};
 
-const MODEL: &[u8] = include_bytes!("../../prism-ml/tests/fixtures/brightness.onnx");
+const MODEL: &[u8] = include_bytes!("../../../prism-ml/tests/fixtures/brightness.onnx");
 const SHA: &str = "5e162e658f4fc6e3806d5c8b0b8d8d727f95e13c0dd5b52b3f1408c777ed405f";
 const MODEL_ID: &str = "test.brightness";
 

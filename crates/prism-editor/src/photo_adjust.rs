@@ -335,5 +335,4 @@ pub(crate) fn overlay(s: &State) -> Option<El> {
 }
 
 #[cfg(test)]
-#[path = "photo_adjust_tests.rs"]
 mod tests;

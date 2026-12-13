@@ -2314,7 +2314,6 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
 }
 
 #[cfg(test)]
-#[path = "masks_tests.rs"]
 pub(crate) mod tests;
 
 pub(crate) mod keys {

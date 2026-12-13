@@ -574,5 +574,4 @@ fn rebaked_instances(before: &EditRecord, after: &EditRecord) -> Vec<InstanceId>
 }
 
 #[cfg(test)]
-#[path = "document_tests.rs"]
 mod tests;

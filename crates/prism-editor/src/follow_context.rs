@@ -275,5 +275,4 @@ pub(crate) fn follow_and_say_what_was_written(
 }
 
 #[cfg(test)]
-#[path = "follow_context_tests.rs"]
 mod tests;

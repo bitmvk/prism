@@ -282,7 +282,6 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
 }
 
 #[cfg(test)]
-#[path = "rename_tests.rs"]
 mod tests;
 
 pub(crate) mod keys {

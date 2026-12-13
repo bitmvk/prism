@@ -3301,7 +3301,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
 fn the_overlay_toggle_has_its_own_icon() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
-    let svg = include_str!("../assets/ui/mask-overlay.svg");
+    let svg = include_str!("../../assets/ui/mask-overlay.svg");
     assert!(svg.contains(r#"stroke-width="2""#) && svg.contains(r#"viewBox="0 0 24 24""#));
     element_rect(&rt, "mask-overlay-toggle");
 }

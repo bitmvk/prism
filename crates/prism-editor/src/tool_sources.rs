@@ -643,5 +643,4 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
 }
 
 #[cfg(test)]
-#[path = "tool_sources_tests.rs"]
 mod tests;

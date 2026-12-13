@@ -661,7 +661,6 @@ pub(crate) fn scene(s: &mut State) {
 }
 
 #[cfg(test)]
-#[path = "eyedropper_tests.rs"]
 mod tests;
 
 pub(crate) mod keys {

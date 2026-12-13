@@ -682,7 +682,6 @@ pub(crate) fn sidebar(s: &State) -> Option<El> {
 }
 
 #[cfg(test)]
-#[path = "export_ui_tests.rs"]
 mod tests;
 
 pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {

@@ -292,5 +292,4 @@ impl UvRect {
 }
 
 #[cfg(test)]
-#[path = "geometry_tests.rs"]
 mod tests;

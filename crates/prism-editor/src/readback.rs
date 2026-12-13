@@ -236,5 +236,4 @@ impl Published {
 }
 
 #[cfg(test)]
-#[path = "readback_tests.rs"]
 mod tests;

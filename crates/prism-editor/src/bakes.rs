@@ -560,7 +560,6 @@ const ERROR_H: f32 = 54.0;
 const BUTTON_H: f32 = 48.0;
 
 #[cfg(test)]
-#[path = "bakes_tests.rs"]
 pub(crate) mod tests;
 
 pub(crate) mod keys {
