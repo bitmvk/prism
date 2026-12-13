@@ -31,12 +31,15 @@ static int fail(char *err, size_t err_len, const char *what, JxlEncoder *enc) {
 
 void prism_jxl_free(uint8_t *out) { free(out); }
 
-int prism_jxl_encode(const PrismJxlParams *p, const void *pixels, size_t pixels_len,
+void *prism_jxl_runner_create(void) {
+  return JxlThreadParallelRunnerCreate(NULL, JxlThreadParallelRunnerDefaultNumWorkerThreads());
+}
+
+int prism_jxl_encode(const PrismJxlParams *p, void *runner, const void *pixels, size_t pixels_len,
                      uint8_t **out, size_t *out_len, char *err, size_t err_len) {
   int ok = 0;
   uint8_t *buf = NULL;
   JxlEncoder *enc = JxlEncoderCreate(NULL);
-  void *runner = JxlThreadParallelRunnerCreate(NULL, JxlThreadParallelRunnerDefaultNumWorkerThreads());
   *out = NULL;
   *out_len = 0;
   if (!enc || !runner) {
@@ -147,7 +150,6 @@ int prism_jxl_encode(const PrismJxlParams *p, const void *pixels, size_t pixels_
 
 done:
   free(buf);
-  if (runner) JxlThreadParallelRunnerDestroy(runner);
   if (enc) JxlEncoderDestroy(enc);
   return ok;
 }

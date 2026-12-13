@@ -13,14 +13,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         textureStore(core_out, vec2i(id.xy), vec4f(mix(a, b, f.y), 0.0, 0.0, 1.0));
         return;
     }
-    let s = sigma();
-    let r = taps(s);
-    var acc = 0.0;
-    var ws = 0.0;
-    for (var i = -r; i <= r; i++) {
-        let w = exp(-f32(i * i) / (2.0 * s * s));
-        acc += core_load(tex_h, vec2i(id.xy) + vec2i(0, i)).r * w;
-        ws += w;
-    }
-    textureStore(core_out, vec2i(id.xy), vec4f(acc / ws, 0.0, 0.0, 1.0));
+    let px = vec2i(id.xy);
+    textureStore(core_out, px, vec4f(gaussian_1d(tex_h, px, vec2i(0, 1), sigma()), 0.0, 0.0, 1.0));
 }

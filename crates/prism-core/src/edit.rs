@@ -168,6 +168,25 @@ impl Instance {
         Ok(out)
     }
 
+    pub fn apply_param_with(
+        &mut self,
+        def: &ToolDef,
+        caller: crate::tool::Caller,
+        path: &ParamPath,
+        value: ParamValue,
+        ctx_for_on_change: impl FnOnce() -> crate::tool::Ctx,
+    ) -> Result<(), ParamError> {
+        self.assert_is_an_instance_of(def);
+        let checked_by_every_write = &mut self.fields_mut().params;
+        def.apply_param_with(
+            caller,
+            checked_by_every_write,
+            path,
+            value,
+            ctx_for_on_change,
+        )
+    }
+
     pub fn set_params(&mut self, def: &ToolDef, params: Params) -> Result<(), ParamError> {
         self.assert_is_an_instance_of(def);
         def.params.check_changed(&self.0.params, &params)?;
@@ -647,6 +666,18 @@ impl EditRecord {
         changed
     }
 
+    pub fn edit_instance<T>(
+        &mut self,
+        registry: &Registry,
+        id: InstanceId,
+        change: impl FnOnce(&mut Instance) -> T,
+    ) -> Option<T> {
+        let inst = self.find_mut(id)?;
+        let changed = change(inst);
+        self.establish_invariants_an_instance_edit_can_break(registry);
+        Some(changed)
+    }
+
     #[cfg(any(test, feature = "test-util"))]
     pub fn edit_as_an_older_app_saved_it<T>(
         &mut self,
@@ -660,16 +691,25 @@ impl EditRecord {
     }
 
     fn establish_invariants(&mut self, registry: &Registry) {
-        self.walk_mut(|inst, _| {
-            registry.upgrade_instance(inst);
-            ControlFlow::<()>::Continue(())
-        });
+        self.upgrade_instances(registry);
         if let Err(broken) = self.check_ids() {
             panic!(
                 "an edit must leave every instance id minted by the record and used once: {broken}"
             );
         }
         self.drop_unreferenced_blobs();
+    }
+
+    fn establish_invariants_an_instance_edit_can_break(&mut self, registry: &Registry) {
+        self.upgrade_instances(registry);
+        self.drop_unreferenced_blobs();
+    }
+
+    fn upgrade_instances(&mut self, registry: &Registry) {
+        self.walk_mut(|inst, _| {
+            registry.upgrade_instance(inst);
+            ControlFlow::<()>::Continue(())
+        });
     }
 
     pub fn alloc_id(&mut self) -> InstanceId {

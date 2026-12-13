@@ -14,6 +14,7 @@ fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
     var wsum = 0.0;
     for (var i = 0u; i < min(p.bands.count, 8u); i++) {
         let w = max(0.0, 1.0 - hue_dist(lch.z, CENTERS[i]) / 50.0);
+        if (w <= 0.0) { continue; }
         let base = p.bands.offset + i * p.bands.stride;
         hue += w * core_data_at(base);
         sat += w * core_data_at(base + 1u);

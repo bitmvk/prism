@@ -72,18 +72,44 @@ impl Curve {
     }
 
     pub fn eval(&self, x: f32, periodic: bool) -> f32 {
-        let mut pts = self.points.clone();
-        pts.sort_by(|a, b| a.x.total_cmp(&b.x));
+        self.evaluator(periodic).eval(x)
+    }
+
+    pub fn evaluator(&self, periodic: bool) -> CurveEvaluator {
+        let mut knots = self.points.clone();
+        knots.sort_by(|a, b| a.x.total_cmp(&b.x));
+        if periodic && !knots.is_empty() {
+            merge_seam_knots(&mut knots);
+            let (first, last) = (knots[0], knots[knots.len() - 1]);
+            knots.insert(0, Pt::new(last.x - 1.0, last.y));
+            knots.push(Pt::new(first.x + 1.0, first.y));
+        }
+        let tangents = match knots.len() {
+            0 | 1 => Vec::new(),
+            _ => fritsch_carlson_tangents(&knots),
+        };
+        CurveEvaluator {
+            periodic,
+            knots,
+            tangents,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CurveEvaluator {
+    periodic: bool,
+    knots: Vec<Pt>,
+    tangents: Vec<f32>,
+}
+
+impl CurveEvaluator {
+    pub fn eval(&self, x: f32) -> f32 {
+        let pts = &self.knots;
         if pts.is_empty() {
             return x;
         }
-        let x = if periodic { x.rem_euclid(1.0) } else { x };
-        if periodic {
-            merge_seam_knots(&mut pts);
-            let (first, last) = (pts[0], pts[pts.len() - 1]);
-            pts.insert(0, Pt::new(last.x - 1.0, last.y));
-            pts.push(Pt::new(first.x + 1.0, first.y));
-        }
+        let x = if self.periodic { x.rem_euclid(1.0) } else { x };
         if pts.len() == 1 {
             return pts[0].y;
         }
@@ -93,7 +119,7 @@ impl Curve {
         if x >= pts[pts.len() - 1].x {
             return pts[pts.len() - 1].y;
         }
-        fritsch_carlson_monotone_cubic_hermite(&pts, x)
+        cubic_hermite_between_knots(pts, &self.tangents, x)
     }
 }
 
@@ -104,7 +130,7 @@ fn merge_seam_knots(pts: &mut Vec<Pt>) {
     }
 }
 
-fn fritsch_carlson_monotone_cubic_hermite(pts: &[Pt], x: f32) -> f32 {
+fn fritsch_carlson_tangents(pts: &[Pt]) -> Vec<f32> {
     let n = pts.len();
     let d: Vec<f32> = (0..n - 1)
         .map(|i| (pts[i + 1].y - pts[i].y) / (pts[i + 1].x - pts[i].x).max(1e-6))
@@ -133,7 +159,13 @@ fn fritsch_carlson_monotone_cubic_hermite(pts: &[Pt], x: f32) -> f32 {
             }
         }
     }
-    let i = (0..n - 1).find(|&i| x < pts[i + 1].x).unwrap_or(n - 2);
+    m
+}
+
+fn cubic_hermite_between_knots(pts: &[Pt], m: &[f32], x: f32) -> f32 {
+    let n = pts.len();
+    let knots_at_or_before_x = pts[1..].partition_point(|p| p.x <= x);
+    let i = knots_at_or_before_x.min(n - 2);
     let h = pts[i + 1].x - pts[i].x;
     let t = (x - pts[i].x) / h;
     let (t2, t3) = (t * t, t * t * t);
@@ -173,8 +205,24 @@ impl Default for ColorRamp {
 
 impl ColorRamp {
     pub fn eval(&self, t: f32) -> [f32; 3] {
-        let mut s = self.stops.clone();
-        s.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+        self.evaluator().eval(t)
+    }
+
+    pub fn evaluator(&self) -> ColorRampEvaluator {
+        let mut stops = self.stops.clone();
+        stops.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+        ColorRampEvaluator { stops }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ColorRampEvaluator {
+    stops: Vec<RampStop>,
+}
+
+impl ColorRampEvaluator {
+    pub fn eval(&self, t: f32) -> [f32; 3] {
+        let s = &self.stops;
         match s.len() {
             0 => [t; 3],
             1 => s[0].color,
@@ -741,14 +789,16 @@ impl ParamSchema {
             return Ok(());
         }
         after.iter().try_for_each(|(key, value)| {
-            let path = ParamPath::key(key);
             let Some(held) = before.0.get(key) else {
-                return self.check(&path, value);
+                return self.check(&ParamPath::key(key), value);
             };
-            match kind_at(&self.specs, &path) {
-                Some(kind) => check_changed_value(kind, held, value, key),
+            if is_untouched(held, value) {
+                return Ok(());
+            }
+            match self.specs.iter().find(|s| s.key == key) {
+                Some(spec) => check_changed_value(&spec.kind, held, value, key),
                 None if held == value => Ok(()),
-                None => Err(ParamError::UnknownPath(path.to_string())),
+                None => Err(ParamError::UnknownPath(key.to_string())),
             }
         })
     }
@@ -787,12 +837,24 @@ impl ParamSchema {
         params: &mut Params,
         writes: &ParamWrites,
     ) -> Result<(), ParamError> {
-        writes.refuse_overlaps()?;
-        let mut next = params.clone();
-        for (path, value) in writes.iter() {
-            self.write_computed_value(&mut next, path, value.clone())?;
+        if writes.is_empty() {
+            return Ok(());
         }
+        let mut next = params.clone();
+        self.apply_writes_to_scratch(&mut next, writes)?;
         *params = next;
+        Ok(())
+    }
+
+    pub(crate) fn apply_writes_to_scratch(
+        &self,
+        scratch: &mut Params,
+        writes: &ParamWrites,
+    ) -> Result<(), ParamError> {
+        writes.refuse_overlaps()?;
+        for (path, value) in writes.iter() {
+            self.write_computed_value(scratch, path, value.clone())?;
+        }
         Ok(())
     }
 
@@ -1218,6 +1280,9 @@ fn check_changed_value(
 ) -> Result<(), ParamError> {
     use ParamKind as K;
     use ParamValue as V;
+    if is_untouched(held, changed) {
+        return Ok(());
+    }
     match (kind, held, changed) {
         (K::Struct { fields }, V::Struct(held), V::Struct(changed)) => {
             fields.iter().try_for_each(|f| {
@@ -1258,6 +1323,28 @@ fn check_changed_value(
         }
         _ if held == changed => Ok(()),
         _ => check_value(kind, changed, path),
+    }
+}
+
+fn is_untouched(held: &ParamValue, changed: &ParamValue) -> bool {
+    use ParamValue as V;
+    match (held, changed) {
+        (V::Strokes(held), V::Strokes(changed)) => {
+            held.len() == changed.len()
+                && held.iter().zip(changed).all(|(h, c)| Shared::same(h, c))
+        }
+        (V::Struct(held), V::Struct(changed)) => {
+            held.len() == changed.len()
+                && held
+                    .iter()
+                    .zip(changed)
+                    .all(|((hk, hv), (ck, cv))| hk == ck && is_untouched(hv, cv))
+        }
+        (V::List(held), V::List(changed)) => {
+            held.len() == changed.len()
+                && held.iter().zip(changed).all(|(h, c)| is_untouched(h, c))
+        }
+        _ => held == changed,
     }
 }
 

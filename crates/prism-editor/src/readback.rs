@@ -1,5 +1,5 @@
 use crate::CropView;
-use crate::desktop::scopes::{BuiltFromTheLook, ClipSource, LookConsumers};
+use crate::desktop::scopes::{BuiltFromTheLook, LookConsumers};
 use crate::document::DrawnVersion;
 use crate::editor::{Histogram, histogram_of};
 use crate::gpu_image::GpuImage;
@@ -33,32 +33,6 @@ impl OffTheUiThread {
     #[cfg(test)]
     pub(crate) fn checked_by_a_test() -> Self {
         Self(())
-    }
-}
-
-pub(crate) struct PreviewPixels {
-    pub(crate) edit_rev: DrawnVersion,
-    pub(crate) crop_view: Option<CropView>,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) rgba: Vec<u8>,
-}
-
-impl PreviewPixels {
-    pub(crate) fn read(
-        image: &GpuImage,
-        edit_rev: DrawnVersion,
-        crop_view: Option<CropView>,
-        worker: &OffTheUiThread,
-    ) -> Option<Arc<Self>> {
-        let (width, height, rgba) = image.to_rgba(worker)?;
-        Some(Arc::new(Self {
-            edit_rev,
-            crop_view,
-            width,
-            height,
-            rgba,
-        }))
     }
 }
 
@@ -100,36 +74,7 @@ impl PreviewLook {
         ))
     }
 
-    pub(crate) fn sampled_from(pixels: &PreviewPixels) -> Option<Arc<Self>> {
-        let (w, h) = (pixels.width, pixels.height);
-        if w == 0 || h == 0 {
-            return None;
-        }
-        let stride = look_stride(w, h);
-        let (width, height) = (w.div_ceil(stride), h.div_ceil(stride));
-        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-        for y in (0..h).step_by(stride as usize) {
-            for x in (0..w).step_by(stride as usize) {
-                let i = ((y * w + x) * 4) as usize;
-                rgba.extend_from_slice(&[
-                    pixels.rgba[i],
-                    pixels.rgba[i + 1],
-                    pixels.rgba[i + 2],
-                    u8::MAX,
-                ]);
-            }
-        }
-        Some(Self::of_samples(
-            pixels.edit_rev,
-            pixels.crop_view,
-            w.max(h),
-            width,
-            height,
-            rgba,
-        ))
-    }
-
-    fn of_samples(
+    pub(crate) fn of_samples(
         edit_rev: DrawnVersion,
         crop_view: Option<CropView>,
         sampled_from_long_edge: u32,
@@ -170,22 +115,18 @@ impl PreviewLook {
 pub(crate) enum ReadbacksWanted {
     Nothing,
     Look(LookConsumers),
-    PixelsAndTheirLook(LookConsumers),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PreviewConsumers {
     pub(crate) shown: LookConsumers,
     pub(crate) look_once_settled: bool,
-    pub(crate) full_pixels: bool,
 }
 
 impl ReadbacksWanted {
     pub(crate) fn for_a_preview(quality: Quality, consumers: PreviewConsumers) -> Self {
         let settled = quality == Quality::Final;
-        if settled && consumers.full_pixels {
-            Self::PixelsAndTheirLook(consumers.shown)
-        } else if consumers.shown.any() || (settled && consumers.look_once_settled) {
+        if consumers.shown.any() || (settled && consumers.look_once_settled) {
             Self::Look(consumers.shown)
         } else {
             Self::Nothing
@@ -200,7 +141,6 @@ impl ReadbacksWanted {
         match self {
             Self::Nothing => ReadbackDepth::Nothing,
             Self::Look(_) => ReadbackDepth::TheLook,
-            Self::PixelsAndTheirLook(_) => ReadbackDepth::FullPixels,
         }
     }
 }
@@ -209,13 +149,11 @@ impl ReadbacksWanted {
 enum ReadbackDepth {
     Nothing,
     TheLook,
-    FullPixels,
 }
 
 #[derive(Default)]
 pub(crate) struct Readbacks {
     pub(crate) look: Option<Arc<PreviewLook>>,
-    pub(crate) pixels: Option<Arc<PreviewPixels>>,
     pub(crate) built: Option<BuiltFromTheLook>,
 }
 
@@ -228,42 +166,22 @@ impl Readbacks {
         wanted: ReadbacksWanted,
         worker: &OffTheUiThread,
     ) -> Self {
-        let (look, pixels, shown) = match wanted {
+        let shown = match wanted {
             ReadbacksWanted::Nothing => return Self::default(),
-            ReadbacksWanted::Look(shown) => (
-                PreviewLook::read(eng, image, edit_rev, crop_view, worker),
-                None,
-                shown,
-            ),
-            ReadbacksWanted::PixelsAndTheirLook(shown) => {
-                let pixels = PreviewPixels::read(image, edit_rev, crop_view, worker);
-                (
-                    pixels.as_deref().and_then(PreviewLook::sampled_from),
-                    pixels,
-                    shown,
-                )
-            }
+            ReadbacksWanted::Look(shown) => shown,
         };
-        let built = look.as_ref().filter(|_| shown.any()).map(|look| {
-            BuiltFromTheLook::build(
-                ClipSource::of(look, pixels.as_ref()),
-                look.clone(),
-                shown,
-                worker,
-            )
-        });
-        Self {
-            look,
-            pixels,
-            built,
-        }
+        let look = PreviewLook::read(eng, image, edit_rev, crop_view, worker);
+        let built = look
+            .as_ref()
+            .filter(|_| shown.any())
+            .map(|look| BuiltFromTheLook::build(look.clone(), shown, worker));
+        Self { look, built }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Published {
     pub(crate) look: Option<Arc<PreviewLook>>,
-    pub(crate) pixels: Option<Arc<PreviewPixels>>,
     pub(crate) built: Option<BuiltFromTheLook>,
 }
 
@@ -283,10 +201,6 @@ impl Published {
         if let Some(look) = readbacks.look {
             crate::test_seam::note(crate::test_seam::Seen::PreviewLookPublished);
             self.look = Some(look);
-        }
-        if let Some(pixels) = readbacks.pixels {
-            crate::test_seam::note(crate::test_seam::Seen::PreviewPixelsPublished);
-            self.pixels = Some(pixels);
         }
         if let Some(built) = readbacks.built {
             self.built = Some(built);

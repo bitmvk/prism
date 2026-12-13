@@ -4,6 +4,7 @@ use prism_core::tool::ToolDef;
 
 pub struct Package {
     pub dir: &'static str,
+    pub id: &'static str,
     pub files: &'static [(&'static str, &'static [u8])],
 }
 
@@ -67,6 +68,13 @@ mod tests {
                 "tools/{}/tool.toml: PACKAGE_FORMAT is {PACKAGE_FORMAT}; bump `package` in every built-in tool.toml to it",
                 package.dir
             );
+        }
+    }
+
+    #[test]
+    fn every_built_in_package_id_is_the_id_its_definition_loads_with() {
+        for package in PACKAGES {
+            assert_eq!(package.def().unwrap().tool.id.0, package.id, "tools/{}", package.dir);
         }
     }
 }

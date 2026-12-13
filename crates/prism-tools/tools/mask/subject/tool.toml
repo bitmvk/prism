@@ -16,10 +16,17 @@ type = "filter"
 output = "out"
 
 [[kind.passes]]
+name = "guide"
+wgsl = "guide.wgsl"
+raw = "every_texel"
+writes = { name = "guide", format = "rgba16f" }
+
+[[kind.passes]]
 name = "refine"
 wgsl = "refine.wgsl"
 reach = { render_px = 61 }
 raw = "every_texel"
+reads = ["guide"]
 writes = { name = "refined", format = "r32f" }
 
 [[kind.passes]]
@@ -37,15 +44,9 @@ wgsl = "feather_v.wgsl"
 reach = { param = "feather", times = 1.5, render_px = 2, along = "y" }
 raw = "every_texel"
 reads = ["feather_h"]
-writes = { name = "soft", format = "r32f" }
+writes = { name = "out", format = "r32f" }
 when = ["feather"]
 fallback = "refined"
-
-[[kind.passes]]
-name = "out"
-wgsl = "out.wgsl"
-reads = ["soft"]
-writes = { name = "out", format = "r32f" }
 
 [[params]]
 key = "bitmap"

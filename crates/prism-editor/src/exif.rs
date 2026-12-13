@@ -221,6 +221,15 @@ pub(crate) fn shot(tiff: &[u8]) -> Option<Shot> {
     })
 }
 
+pub(crate) fn ifd0_orientation(tiff: &[u8]) -> Option<u16> {
+    let (t, first) = Tiff::new(tiff)?;
+    let (ifd0, _) = t.ifd(first)?;
+    let e = ifd0
+        .iter()
+        .find(|e| e.tag == tag::ORIENTATION && e.typ == field_type::SHORT)?;
+    t.u16(e.value.start)
+}
+
 pub(crate) fn extract(file: &[u8]) -> Option<Vec<u8>> {
     if file.starts_with(&jpeg_marker::SOI) {
         return jpeg_exif(file).map(<[u8]>::to_vec);

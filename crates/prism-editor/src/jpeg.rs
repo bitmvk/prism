@@ -4,6 +4,15 @@ pub(crate) mod marker {
     pub(crate) const EOI_CODE: u8 = 0xD9;
     pub(crate) const SOS_CODE: u8 = 0xDA;
     pub(crate) const APP1_CODE: u8 = 0xE1;
+    pub(crate) const SOF_BASELINE_CODE: u8 = 0xC0;
+    pub(crate) const SOF_PROGRESSIVE_CODE: u8 = 0xC2;
+}
+
+mod frame_header {
+    pub(super) const HEIGHT: std::ops::Range<usize> = 1..3;
+    pub(super) const WIDTH: std::ops::Range<usize> = 3..5;
+    pub(super) const COMPONENTS: usize = 5;
+    pub(super) const COLOUR_COMPONENTS: u8 = 3;
 }
 
 const MARKER_BYTES: usize = 2;
@@ -56,6 +65,18 @@ pub(crate) fn header_segments_before_sos(jpeg: &[u8]) -> impl Iterator<Item = Se
         at = end;
         Some(seg)
     })
+}
+
+pub(crate) fn colour_frame_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+    let frame = header_segments_before_sos(jpeg)
+        .find(|s| (marker::SOF_BASELINE_CODE..=marker::SOF_PROGRESSIVE_CODE).contains(&s.marker))?;
+    let header = frame.payload(jpeg);
+    let be16 = |at: std::ops::Range<usize>| {
+        Some(u16::from_be_bytes(header.get(at)?.try_into().ok()?) as u32)
+    };
+    let (width, height) = (be16(frame_header::WIDTH)?, be16(frame_header::HEIGHT)?);
+    let colour = *header.get(frame_header::COMPONENTS)? == frame_header::COLOUR_COMPONENTS;
+    (width > 0 && height > 0 && colour).then_some((width, height))
 }
 
 pub(crate) fn fits_exif_app1(tiff: &[u8]) -> bool {

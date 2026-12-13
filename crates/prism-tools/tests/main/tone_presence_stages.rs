@@ -574,8 +574,8 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
         .unwrap();
 
     assert_eq!(
-        s_tex.dispatches, 4,
-        "base resample (1) + texture_h + texture_v + texture_combine (3) = 4 dispatches: \
+        s_tex.dispatches, 3,
+        "base resample (1) + texture_h + texture_v with the combine fused in (2) = 3 dispatches: \
          texture-only Presence must skip dehaze, clarity, post and filter_blend: {s_tex:?}"
     );
     assert!(

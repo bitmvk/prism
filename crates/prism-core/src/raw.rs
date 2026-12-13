@@ -10,6 +10,7 @@ use rawler::imgop::xyz::Illuminant;
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
 use rawler::tags::{DngTag, ExifTag};
+use crate::util::fill_rows_in_parallel;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -36,7 +37,11 @@ pub(crate) struct FullRes {
 
 impl FullRes {
     pub(crate) fn texels(&self, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
-        self.dev.texels((&self.data).into(), xs, ys).collect()
+        self.dev.texels((&self.data).into(), xs, ys)
+    }
+
+    pub(crate) fn mosaic_texels(&self, xs: Range<usize>, ys: Range<usize>) -> Vec<f32> {
+        self.dev.mosaic_texels((&self.data).into(), xs, ys)
     }
 }
 
@@ -339,11 +344,10 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
             let cells_x = bin_u / pw;
             let cells_y = bin_u / ph;
             let fast_aligned = bin_u.is_multiple_of(pw) && bin_u.is_multiple_of(ph);
-            for by in 0..bh {
+            fill_rows_in_parallel(&mut out, bw, |by, binned_row| {
                 let y_in_bounds = fast_aligned && (by + 1) * bin_u <= sh;
                 let ys = cfa_window(by, bin_u, sh);
-                let row_off = by * bw;
-                for bx in 0..bw {
+                for (bx, binned) in binned_row.iter_mut().enumerate() {
                     let target = cfa.color_at(bx as u32, by as u32).min(2);
                     if y_in_bounds && (bx + 1) * bin_u <= sw {
                         let x0 = bx * bin_u;
@@ -360,7 +364,7 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                                 }
                             }
                         }
-                        out[row_off + bx] = if cnt > 0.0 { sum / cnt } else { 0.0 };
+                        *binned = if cnt > 0.0 { sum / cnt } else { 0.0 };
                     } else {
                         let xs = cfa_window(bx, bin_u, sw);
                         let mut sum = 0.0f32;
@@ -374,10 +378,10 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                                 }
                             }
                         }
-                        out[row_off + bx] = if cnt > 0 { sum / cnt as f32 } else { 0.0 };
+                        *binned = if cnt > 0 { sum / cnt as f32 } else { 0.0 };
                     }
                 }
-            }
+            });
             SourcePixels::Mosaic(Mosaic {
                 cfa: m.cfa.clone(),
                 data: out,
@@ -387,10 +391,10 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
         }
         SourcePixels::Rgb(d) => {
             let mut out = vec![[0.0f32; 4]; bw * bh];
-            for by in 0..bh {
+            fill_rows_in_parallel(&mut out, bw, |by, binned_row| {
                 let y0 = by * bin_u;
                 let y1 = (y0 + bin_u).min(sh);
-                for bx in 0..bw {
+                for (bx, binned) in binned_row.iter_mut().enumerate() {
                     let x0 = bx * bin_u;
                     let x1 = (x0 + bin_u).min(sw);
                     let mut acc = [0.0f32; 4];
@@ -407,9 +411,9 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                         }
                     }
                     let inv = if cnt > 0 { 1.0 / cnt as f32 } else { 0.0 };
-                    out[by * bw + bx] = [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv];
+                    *binned = [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv];
                 }
-            }
+            });
             SourcePixels::Rgb(out)
         }
     };
@@ -462,20 +466,20 @@ pub(crate) fn decode_full(
     bytes: &Arc<Vec<u8>>,
 ) -> Result<SourceImage, IoError> {
     let src = RawSource::new_from_shared_vec(bytes.clone());
-    let raw = decode_real(&src)?;
-    let Some(raw) = raw else {
+    let opened = decode_real(&src)?;
+    let Some(opened) = opened else {
         return Err(IoError::Decode("not a raw file".into()));
     };
-    let dev = Develop::new(&raw)?;
+    let dev = Develop::new(&opened.raw)?;
     let pixels = match dev.kind {
         DevKind::Cfa => SourcePixels::Mosaic(dev.mosaic(Vec::new())),
         DevKind::LinearRgb | DevKind::Mono => SourcePixels::Rgb(Vec::new()),
     };
     let mut img = SourceImage::new(id, content_hash, dev.size(), dev.primaries(), pixels);
-    attach_metadata(&mut img, &src, bytes.as_slice(), &raw, &dev, false);
+    attach_metadata(&mut img, &src, bytes.as_slice(), &opened, &dev, false);
     img.original = Some(Original::FullRes(Box::new(FullRes {
         dev,
-        data: raw.data,
+        data: opened.raw.data,
     })));
     Ok(img)
 }
@@ -487,20 +491,20 @@ fn decode_source(
     bytes: Arc<Vec<u8>>,
     max_megapixels: u32,
 ) -> Result<Option<SourceImage>, IoError> {
-    let Some(raw) = decode_real(&src)? else {
+    let Some(opened) = decode_real(&src)? else {
         return Ok(None);
     };
-    let dev = Develop::new(&raw)?;
+    let dev = Develop::new(&opened.raw)?;
     let full_size = dev.size();
     if !over_cap(full_size.w, full_size.h, max_megapixels) {
-        let mut img = dev.source((&raw.data).into(), id, content_hash)?;
-        attach_metadata(&mut img, &src, bytes.as_slice(), &raw, &dev, false);
+        let mut img = dev.source((&opened.raw.data).into(), id, content_hash)?;
+        attach_metadata(&mut img, &src, bytes.as_slice(), &opened, &dev, false);
         return Ok(Some(img));
     }
     let bin = bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels);
-    let (pixels, primaries, size) = dev.binned((&raw.data).into(), bin)?;
+    let (pixels, primaries, size) = dev.binned((&opened.raw.data).into(), bin)?;
     let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
-    attach_metadata(&mut img, &src, bytes.as_slice(), &raw, &dev, true);
+    attach_metadata(&mut img, &src, bytes.as_slice(), &opened, &dev, true);
     img.original = Some(Original::BinnedRaw(OriginalRaw {
         #[cfg(feature = "test-util")]
         size: full_size,
@@ -514,18 +518,19 @@ fn attach_metadata(
     img: &mut SourceImage,
     src: &RawSource,
     bytes: &[u8],
-    raw: &RawImage,
+    opened: &OpenedRaw,
     dev: &Develop,
     binned: bool,
 ) {
     img.as_shot = dev.as_shot;
+    let raw = &opened.raw;
     let meta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let decoder = rawler::get_decoder(src).ok()?;
+        let decoder = &opened.decoder;
         let ifd = |wk| decoder.ifd(wk).ok().flatten();
         let exif_ifd = ifd(WellKnownIFD::Exif);
         let root_ifd = ifd(WellKnownIFD::Root);
         let dng_ifd = ifd(WellKnownIFD::VirtualDngRawTags);
-        let meta = decoder.raw_metadata(src, &RawDecodeParams::default()).ok();
+        let meta = opened.metadata(src);
         let lens = meta.map(|m| {
             let exif = &m.exif;
             let (lens_make, lens_model) = match (&exif.lens_model, &m.lens) {
@@ -555,8 +560,8 @@ fn attach_metadata(
                 .map(|e| e.value.force_usize(0) as f32)
                 .filter(|v| *v > 0.0);
             LensInfo {
-                camera_make: m.make,
-                camera_model: m.model,
+                camera_make: m.make.clone(),
+                camera_model: m.model.clone(),
                 lens_make,
                 lens_model,
                 focal_length,
@@ -675,15 +680,52 @@ fn over_cap(w: u32, h: u32, max_megapixels: u32) -> bool {
     max_megapixels > 0 && w as u64 * h as u64 > max_megapixels as u64 * crate::io::PX_PER_MEGAPIXEL
 }
 
-fn decode_real(src: &RawSource) -> Result<Option<RawImage>, IoError> {
+struct OpenedRaw {
+    decoder: Box<dyn rawler::decoders::Decoder>,
+    raw: RawImage,
+    metadata: std::cell::OnceCell<Option<rawler::decoders::RawMetadata>>,
+}
+
+impl OpenedRaw {
+    fn metadata(&self, src: &RawSource) -> Option<&rawler::decoders::RawMetadata> {
+        self.metadata
+            .get_or_init(|| {
+                self.decoder
+                    .raw_metadata(src, &RawDecodeParams::default())
+                    .ok()
+            })
+            .as_ref()
+    }
+}
+
+fn open_decoder_and_image(
+    src: &RawSource,
+) -> Result<(Box<dyn rawler::decoders::Decoder>, RawImage), rawler::RawlerError> {
+    let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let decoder = rawler::get_decoder(src)?;
+        let raw = decoder.raw_image(src, &RawDecodeParams::default(), false)?;
+        Ok((decoder, raw))
+    }));
+    opened.unwrap_or_else(|_| {
+        Err(rawler::RawlerError::DecoderFailed(
+            "the raw decoder panicked while decoding".into(),
+        ))
+    })
+}
+
+fn decode_real(src: &RawSource) -> Result<Option<OpenedRaw>, IoError> {
     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut raw = rawler::decode(src, &RawDecodeParams::default())?;
-        if let Ok(decoder) = rawler::get_decoder(src)
-            && let Some(o) = file_orientation(decoder.as_ref(), src, Some(raw.orientation))
-        {
-            raw.orientation = o;
+        let (decoder, raw) = open_decoder_and_image(src)?;
+        let mut opened = OpenedRaw {
+            decoder,
+            raw,
+            metadata: std::cell::OnceCell::new(),
+        };
+        let exif = || opened.metadata(src).and_then(|m| m.exif.orientation);
+        if let Some(o) = resolve_orientation(Some(opened.raw.orientation), exif) {
+            opened.raw.orientation = o;
         }
-        Ok::<_, rawler::RawlerError>(raw)
+        Ok::<_, rawler::RawlerError>(opened)
     }));
     match decoded {
         Ok(Ok(r)) => Ok(Some(r)),
@@ -846,12 +888,26 @@ impl<'a> From<&'a RawImageData> for DevData<'a> {
     }
 }
 
-impl DevData<'_> {
-    fn get(&self, i: usize) -> f32 {
-        match self {
-            DevData::U16(d) => d[i] as f32,
-            DevData::F32(d) => d[i],
-        }
+trait RawSample: Copy + Sync {
+    fn value(self) -> f32;
+}
+
+impl RawSample for u16 {
+    fn value(self) -> f32 {
+        self as f32
+    }
+}
+
+impl RawSample for f32 {
+    fn value(self) -> f32 {
+        self
+    }
+}
+
+fn wrap_into_period(i: usize, period: usize) -> usize {
+    match period.is_power_of_two() {
+        true => i & (period - 1),
+        false => i % period,
     }
 }
 
@@ -1009,7 +1065,13 @@ impl Develop {
 
     fn color(&self, sx: usize, sy: usize) -> u8 {
         match &self.cfa {
-            Some((_, flat, w, h)) => flat[((self.y0 + sy) % *h) * *w + (self.x0 + sx) % *w].min(2),
+            Some((_, flat, w, h)) => {
+                let (cx, cy) = (
+                    wrap_into_period(self.x0 + sx, *w),
+                    wrap_into_period(self.y0 + sy, *h),
+                );
+                flat[cy * *w + cx].min(2)
+            }
             None => 0,
         }
     }
@@ -1022,15 +1084,16 @@ impl Develop {
         if self.blacklevel.len() == 1 {
             return self.blacklevel[0];
         }
-        let i = ((ay % self.bl_h) * self.bl_w + (ax % self.bl_w)) * self.bl_cpp
+        let i = (wrap_into_period(ay, self.bl_h) * self.bl_w + wrap_into_period(ax, self.bl_w))
+            * self.bl_cpp
             + k.min(self.bl_cpp - 1);
         self.blacklevel.get(i).copied().unwrap_or(0.0)
     }
 
-    fn sample(&self, data: DevData, sx: usize, sy: usize, c: usize) -> f32 {
+    fn sample<S: RawSample>(&self, data: &[S], sx: usize, sy: usize, c: usize) -> f32 {
         let (ax, ay) = (self.x0 + sx, self.y0 + sy);
         normalize(
-            data.get(ay * self.fw + ax),
+            data[ay * self.fw + ax].value(),
             self.black(ax, ay, 0),
             self.whitelevel[c.min(2)],
         )
@@ -1082,61 +1145,108 @@ impl Develop {
             .mul(&self.cam)
     }
 
-    fn camera_rgb(&self, data: DevData, sx: usize, sy: usize) -> [f64; 3] {
+    fn camera_rgb<S: RawSample>(&self, data: &[S], sx: usize, sy: usize) -> [f64; 3] {
         let (ax, ay) = (self.x0 + sx, self.y0 + sy);
         let i = (ay * self.fw + ax) * self.cpp;
         std::array::from_fn(|k| {
-            (normalize(data.get(i + k), self.black(ax, ay, k), self.whitelevel[k]) * self.wb[k])
+            (normalize(data[i + k].value(), self.black(ax, ay, k), self.whitelevel[k]) * self.wb[k])
                 as f64
         })
     }
 
-    fn texels<'a>(
-        &'a self,
-        data: DevData<'a>,
+    fn texels(&self, data: DevData, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
+        match data {
+            DevData::U16(d) => self.texels_of(d, xs, ys),
+            DevData::F32(d) => self.texels_of(d, xs, ys),
+        }
+    }
+
+    fn texels_of<S: RawSample>(
+        &self,
+        data: &[S],
         xs: Range<usize>,
         ys: Range<usize>,
-    ) -> impl Iterator<Item = [f32; 4]> + 'a {
+    ) -> Vec<[f32; 4]> {
         let matrix = self.cam_to_rec2020();
-        ys.flat_map(move |y| xs.clone().map(move |x| (x, y)))
-            .map(move |(x, y)| {
+        let mut out = vec![[0.0f32; 4]; xs.len() * ys.len()];
+        let mapped_row = |row: usize| {
+            let y = ys.start + row;
+            xs.clone().map(move |x| self.map(x, y))
+        };
+        fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
+            let texels = texels.iter_mut().zip(mapped_row(row));
+            match self.kind {
+                DevKind::Cfa => texels.for_each(|(t, (sx, sy))| {
+                    let c = self.color(sx, sy);
+                    *t = [self.sample(data, sx, sy, c as usize), 0.0, 0.0, 1.0];
+                }),
+                DevKind::LinearRgb => texels.for_each(|(t, (sx, sy))| {
+                    let v = matrix.apply(self.camera_rgb(data, sx, sy));
+                    *t = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
+                }),
+                DevKind::Mono => texels.for_each(|(t, (sx, sy))| {
+                    let v = self.sample(data, sx, sy, 0);
+                    *t = [v, v, v, 1.0];
+                }),
+            }
+        });
+        out
+    }
+
+    fn mosaic_texels(&self, data: DevData, xs: Range<usize>, ys: Range<usize>) -> Vec<f32> {
+        assert_eq!(
+            self.kind,
+            DevKind::Cfa,
+            "only a CFA sensor develops to single-channel mosaic texels"
+        );
+        match data {
+            DevData::U16(d) => self.mosaic_texels_of(d, xs, ys),
+            DevData::F32(d) => self.mosaic_texels_of(d, xs, ys),
+        }
+    }
+
+    fn mosaic_texels_of<S: RawSample>(
+        &self,
+        data: &[S],
+        xs: Range<usize>,
+        ys: Range<usize>,
+    ) -> Vec<f32> {
+        let mut out = vec![0.0f32; xs.len() * ys.len()];
+        fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
+            let y = ys.start + row;
+            for (t, x) in texels.iter_mut().zip(xs.clone()) {
                 let (sx, sy) = self.map(x, y);
-                match self.kind {
-                    DevKind::Cfa => {
-                        let c = self.color(sx, sy);
-                        [self.sample(data, sx, sy, c as usize), 0.0, 0.0, 1.0]
-                    }
-                    DevKind::LinearRgb => {
-                        let v = matrix.apply(self.camera_rgb(data, sx, sy));
-                        [v[0] as f32, v[1] as f32, v[2] as f32, 1.0]
-                    }
-                    DevKind::Mono => {
-                        let v = self.sample(data, sx, sy, 0);
-                        [v, v, v, 1.0]
-                    }
-                }
-            })
+                let c = self.color(sx, sy);
+                *t = self.sample(data, sx, sy, c as usize);
+            }
+        });
+        out
     }
 
     fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {
-        let len = self.ow * self.oh;
-        let texels = self.texels(data, 0..self.ow, 0..self.oh);
         let pixels = match self.kind {
             DevKind::Cfa => {
-                let mut out = Vec::with_capacity(len);
-                out.extend(texels.map(|t| t[0]));
-                SourcePixels::Mosaic(self.mosaic(out))
+                SourcePixels::Mosaic(self.mosaic(self.mosaic_texels(data, 0..self.ow, 0..self.oh)))
             }
             DevKind::LinearRgb | DevKind::Mono => {
-                let mut out = Vec::with_capacity(len);
-                out.extend(texels);
-                SourcePixels::Rgb(out)
+                SourcePixels::Rgb(self.texels(data, 0..self.ow, 0..self.oh))
             }
         };
         Ok((pixels, self.primaries()))
     }
 
     fn binned(&self, data: DevData, bin: u32) -> Result<(SourcePixels, Primaries, Size), IoError> {
+        match data {
+            DevData::U16(d) => self.binned_of(d, bin),
+            DevData::F32(d) => self.binned_of(d, bin),
+        }
+    }
+
+    fn binned_of<S: RawSample>(
+        &self,
+        data: &[S],
+        bin: u32,
+    ) -> Result<(SourcePixels, Primaries, Size), IoError> {
         let bin = bin.max(1) as usize;
         let bw = self.ow.div_ceil(bin);
         let bh = self.oh.div_ceil(bin);
@@ -1144,9 +1254,9 @@ impl Develop {
             DevKind::Cfa => {
                 let cfa = self.cfa();
                 let mut out = vec![0.0f32; bw * bh];
-                for by in 0..bh {
+                fill_rows_in_parallel(&mut out, bw, |by, sites| {
                     let ys = cfa_window(by, bin, self.oh);
-                    for bx in 0..bw {
+                    for (bx, site) in sites.iter_mut().enumerate() {
                         let site_colour = cfa.color_at(bx as u32, by as u32);
                         let mut sum = 0.0f32;
                         let mut cnt = 0u32;
@@ -1160,9 +1270,9 @@ impl Develop {
                                 }
                             }
                         }
-                        out[by * bw + bx] = if cnt > 0 { sum / cnt as f32 } else { 0.0 };
+                        *site = if cnt > 0 { sum / cnt as f32 } else { 0.0 };
                     }
-                }
+                });
                 Ok((
                     SourcePixels::Mosaic(self.mosaic(out)),
                     Primaries::REC709,
@@ -1172,10 +1282,10 @@ impl Develop {
             DevKind::LinearRgb => {
                 let to_2020 = self.cam_to_rec2020();
                 let mut out = vec![[0.0f32; 4]; bw * bh];
-                for by in 0..bh {
+                fill_rows_in_parallel(&mut out, bw, |by, sites| {
                     let y0 = by * bin;
                     let y1 = (y0 + bin).min(self.oh);
-                    for bx in 0..bw {
+                    for (bx, site) in sites.iter_mut().enumerate() {
                         let x0 = bx * bin;
                         let x1 = (x0 + bin).min(self.ow);
                         let mut acc = [0.0f64; 3];
@@ -1194,9 +1304,9 @@ impl Develop {
                             [0.0; 3]
                         };
                         let v = to_2020.apply(c);
-                        out[by * bw + bx] = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
+                        *site = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
                     }
-                }
+                });
                 Ok((
                     SourcePixels::Rgb(out),
                     Primaries::REC2020,
@@ -1205,10 +1315,10 @@ impl Develop {
             }
             DevKind::Mono => {
                 let mut out = vec![[0.0f32; 4]; bw * bh];
-                for by in 0..bh {
+                fill_rows_in_parallel(&mut out, bw, |by, sites| {
                     let y0 = by * bin;
                     let y1 = (y0 + bin).min(self.oh);
-                    for bx in 0..bw {
+                    for (bx, site) in sites.iter_mut().enumerate() {
                         let x0 = bx * bin;
                         let x1 = (x0 + bin).min(self.ow);
                         let mut sum = 0.0f32;
@@ -1221,9 +1331,9 @@ impl Develop {
                             }
                         }
                         let v = if cnt > 0 { sum / cnt as f32 } else { 0.0 };
-                        out[by * bw + bx] = [v, v, v, 1.0];
+                        *site = [v, v, v, 1.0];
                     }
-                }
+                });
                 Ok((
                     SourcePixels::Rgb(out),
                     Primaries::REC709,

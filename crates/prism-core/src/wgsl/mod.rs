@@ -858,15 +858,6 @@ enum FunctionAt {
     EntryPoint(usize),
 }
 
-impl FunctionAt {
-    fn info(self, info: &naga::valid::ModuleInfo) -> &naga::valid::FunctionInfo {
-        match self {
-            FunctionAt::Function(h) => &info[h],
-            FunctionAt::EntryPoint(i) => info.get_entry_point(i),
-        }
-    }
-}
-
 pub(crate) struct ToolFunctions<'m> {
     module: &'m naga::Module,
     written_by_tool: fn(&str) -> bool,
@@ -904,16 +895,39 @@ impl<'m> ToolFunctions<'m> {
             .filter(|(_, f)| f.name.as_deref().is_some_and(self.written_by_tool))
     }
 
-    pub(crate) fn read_frame_placement(&self, info: &naga::valid::ModuleInfo) -> bool {
-        FRAME_PLACEMENT_FUNCTIONS.iter().any(|f| self.call(f))
-            || self.functions().any(|(h, f)| {
-                f.expressions.iter().any(|(_, e)| match e {
-                    naga::Expression::AccessIndex { base, index } => self
-                        .pixel_ctx_field(&h.info(info)[*base].ty, *index)
-                        .is_some_and(|field| FRAME_PLACEMENT_CTX_FIELDS.contains(&field)),
-                    _ => false,
-                })
-            })
+    pub(crate) fn read_frame_placement(&self) -> Result<bool, naga::proc::ResolveError> {
+        if FRAME_PLACEMENT_FUNCTIONS.iter().any(|f| self.call(f)) {
+            return Ok(true);
+        }
+        for (_, f) in self.functions() {
+            let types = self.expression_types(f)?;
+            let reads = f.expressions.iter().any(|(_, e)| match e {
+                naga::Expression::AccessIndex { base, index } => self
+                    .pixel_ctx_field(&types[*base], *index)
+                    .is_some_and(|field| FRAME_PLACEMENT_CTX_FIELDS.contains(&field)),
+                _ => false,
+            });
+            if reads {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn expression_types(
+        &self,
+        f: &naga::Function,
+    ) -> Result<naga::proc::Typifier, naga::proc::ResolveError> {
+        let ctx = naga::proc::ResolveContext::with_locals(
+            self.module,
+            &f.local_variables,
+            &f.arguments,
+        );
+        let mut types = naga::proc::Typifier::new();
+        for (h, _) in f.expressions.iter() {
+            types.grow(h, &f.expressions, &ctx)?;
+        }
+        Ok(types)
     }
 
     fn pixel_ctx_field(&self, ty: &naga::proc::TypeResolution, index: u32) -> Option<&'m str> {

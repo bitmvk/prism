@@ -3933,8 +3933,8 @@ fn a_geometry_drag_base_is_not_read_back() {
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().unwrap();
     let rotate = param_path!("geometry.rotate").clone();
-    let pixels = || crate::test_seam::count(crate::test_seam::Seen::PreviewPixelsPublished);
-    let (pixels_before, readbacks_before) = (pixels(), crate::test_seam::readbacks().len());
+    let looks = || crate::test_seam::count(crate::test_seam::Seen::PreviewLookPublished);
+    let (looks_before, readbacks_before) = (looks(), crate::test_seam::readbacks().len());
     rt.update(|s, _| {
         hold_a_pointer_down(s);
         set_param(s, id, &rotate, 1.0, Progress::GestureStep);
@@ -3942,9 +3942,9 @@ fn a_geometry_drag_base_is_not_read_back() {
     assert!(rt.state.session.drags.geometry.is_some());
     settle(&mut rt, "drag base", idle_but(InFlight::CropSettle));
     assert_eq!(
-        pixels(),
-        pixels_before,
-        "the drag base is not the edit, so its pixels are not published"
+        looks(),
+        looks_before,
+        "the drag base is not the edit, so its look is not published"
     );
     assert_eq!(
         crate::test_seam::readbacks().len(),

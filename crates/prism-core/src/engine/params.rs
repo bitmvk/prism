@@ -27,19 +27,18 @@ impl Engine {
         value: ParamValue,
     ) -> Result<()> {
         let inst = rec.find(id).ok_or(EngineError::UnknownInstance(id))?;
-        let def = self.resolve(rec).def(inst)?.clone();
+        let def = (self.registry.tool_arc(inst.tool()))
+            .ok_or_else(|| EngineError::UnknownTool(inst.tool().clone()))?;
         let ctx = match def.callbacks.defines(crate::tool::Hook::OnChange) {
             true => Some(self.tool_ctx(caller, rec, id)?),
             false => None,
         };
-        rec.edit(&self.registry, |rec| {
-            let inst = rec.find_mut(id).expect("found above");
-            inst.change_params(&def, |params| {
-                def.apply_param_with(caller, params, path, value, || {
-                    ctx.expect("set_param builds the context whenever the tool has on_change")
-                })
+        rec.edit_instance(&self.registry, id, |inst| {
+            inst.apply_param_with(&def, caller, path, value, || {
+                ctx.expect("set_param builds the context whenever the tool has on_change")
             })
-        })?;
+        })
+        .expect("found above")?;
         Ok(())
     }
 }

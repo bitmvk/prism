@@ -7,6 +7,8 @@ use prism_core::engine::RenderRequest;
 use prism_core::render::Display;
 use prism_core::{Region, RenderScale};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -971,11 +973,64 @@ impl TileQueue {
 struct TileShared {
     queue: Mutex<TileQueue>,
     work: Condvar,
+    running_is_current: AtomicBool,
 }
 
 impl TileShared {
-    fn lock(&self) -> MutexGuard<'_, TileQueue> {
-        self.queue.lock().unwrap_or_else(|p| p.into_inner())
+    fn lock(&self) -> LockedQueue<'_> {
+        LockedQueue {
+            guard: Some(self.queue.lock().unwrap_or_else(|p| p.into_inner())),
+            running_is_current: &self.running_is_current,
+        }
+    }
+
+    fn running_is_still_current(&self) -> bool {
+        self.running_is_current.load(Ordering::Acquire)
+    }
+}
+
+const THE_QUEUE_IS_HELD: &str = "a locked queue holds its guard until it waits or drops";
+
+struct LockedQueue<'s> {
+    guard: Option<MutexGuard<'s, TileQueue>>,
+    running_is_current: &'s AtomicBool,
+}
+
+impl<'s> LockedQueue<'s> {
+    fn wait(mut self, work: &Condvar) -> Self {
+        let guard = self.guard.take().expect(THE_QUEUE_IS_HELD);
+        Self::mirror_the_running_currency(&guard, self.running_is_current);
+        let guard = work.wait(guard).unwrap_or_else(|p| p.into_inner());
+        Self {
+            guard: Some(guard),
+            running_is_current: self.running_is_current,
+        }
+    }
+
+    fn mirror_the_running_currency(queue: &TileQueue, running_is_current: &AtomicBool) {
+        running_is_current.store(queue.running_is_current(), Ordering::Release);
+    }
+}
+
+impl Deref for LockedQueue<'_> {
+    type Target = TileQueue;
+
+    fn deref(&self) -> &TileQueue {
+        self.guard.as_ref().expect(THE_QUEUE_IS_HELD)
+    }
+}
+
+impl DerefMut for LockedQueue<'_> {
+    fn deref_mut(&mut self) -> &mut TileQueue {
+        self.guard.as_mut().expect(THE_QUEUE_IS_HELD)
+    }
+}
+
+impl Drop for LockedQueue<'_> {
+    fn drop(&mut self) {
+        if let Some(queue) = &self.guard {
+            Self::mirror_the_running_currency(queue, self.running_is_current);
+        }
     }
 }
 
@@ -997,6 +1052,7 @@ impl TileWorker {
                 closed: false,
             }),
             work: Condvar::new(),
+            running_is_current: AtomicBool::new(false),
         });
         let worker_side = shared.clone();
         crate::test_seam::spawn(TILE_WORKER_THREAD, move || run_tile_worker(&worker_side))
@@ -1135,7 +1191,7 @@ fn run_tile_worker(shared: &TileShared) {
                     });
                     break job;
                 }
-                g = shared.work.wait(g).unwrap_or_else(|p| p.into_inner());
+                g = g.wait(&shared.work);
             }
         };
 
@@ -1143,7 +1199,7 @@ fn run_tile_worker(shared: &TileShared) {
         crate::test_seam::reached(crate::test_seam::At::TileBatchStarted);
         let res = guard(
             || {
-                let stale = || job.life.ended() || !shared.lock().running_is_current();
+                let stale = || job.life.ended() || !shared.running_is_still_current();
                 if stale() {
                     return Ok(None);
                 }

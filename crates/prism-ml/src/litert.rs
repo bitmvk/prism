@@ -741,15 +741,28 @@ fn f16_bits(v: f32) -> u16 {
     sign | (((e as u32) << 10 | (man >> 13)) as u16 + round as u16)
 }
 
+const F16_SIGN: u16 = 0x8000;
+const F16_EXPONENT_BITS: u32 = 5;
+const F16_MANTISSA_BITS: u32 = 10;
+const F16_EXPONENT_MAX: u32 = (1 << F16_EXPONENT_BITS) - 1;
+const F16_MANTISSA_MASK: u16 = (1 << F16_MANTISSA_BITS) - 1;
+const F16_EXPONENT_BIAS: u32 = 15;
+const F32_MANTISSA_BITS: u32 = 23;
+const F32_EXPONENT_BIAS: u32 = 127;
+const F32_EXPONENT_ALL_ONES: u32 = 0xff;
+const F16_SUBNORMAL_STEP: f32 = 1.0 / (1u32 << 24) as f32;
+
 fn f16_value(b: u16) -> f32 {
-    let sign = if b & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exp = ((b >> 10) & 0x1f) as i32;
-    let man = (b & 0x3ff) as f32;
-    sign * match exp {
-        0 => man * 2f32.powi(-24),
-        0x1f if man == 0.0 => f32::INFINITY,
-        0x1f => f32::NAN,
-        _ => (1.0 + man / 1024.0) * 2f32.powi(exp - 15),
+    let sign = u32::from(b & F16_SIGN) << 16;
+    let exp = u32::from(b >> F16_MANTISSA_BITS) & F16_EXPONENT_MAX;
+    let man = u32::from(b & F16_MANTISSA_MASK);
+    let widened_mantissa = man << (F32_MANTISSA_BITS - F16_MANTISSA_BITS);
+    match exp {
+        0 => f32::from_bits(sign | (man as f32 * F16_SUBNORMAL_STEP).to_bits()),
+        F16_EXPONENT_MAX => f32::from_bits(sign | F32_EXPONENT_ALL_ONES << F32_MANTISSA_BITS | widened_mantissa),
+        _ => f32::from_bits(
+            sign | (exp + F32_EXPONENT_BIAS - F16_EXPONENT_BIAS) << F32_MANTISSA_BITS | widened_mantissa,
+        ),
     }
 }
 
@@ -819,6 +832,29 @@ mod tests {
             assert!(
                 (back - want).abs() <= want.abs() * 1e-3 + 1e-7 || back == want,
                 "{v} → {back}"
+            );
+        }
+    }
+
+    fn f16_value_by_its_formula(b: u16) -> f32 {
+        let sign = if b & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let exp = ((b >> 10) & 0x1f) as i32;
+        let man = (b & 0x3ff) as f32;
+        sign * match exp {
+            0 => man * 2f32.powi(-24),
+            0x1f if man == 0.0 => f32::INFINITY,
+            0x1f => f32::NAN,
+            _ => (1.0 + man / 1024.0) * 2f32.powi(exp - 15),
+        }
+    }
+
+    #[test]
+    fn every_half_precision_bit_pattern_widens_to_the_value_its_formula_gives() {
+        for b in 0..=u16::MAX {
+            let (got, want) = (f16_value(b), f16_value_by_its_formula(b));
+            assert!(
+                got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
+                "{b:#06x}: {got} is not {want}"
             );
         }
     }

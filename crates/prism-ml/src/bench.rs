@@ -346,7 +346,7 @@ fn run_matting_case(
         let out = store
             .infer_matting(m, &session, &data, t.dist)
             .and_then(|out| {
-                let mut alpha = mask_from_output(m, &out.shape, &out.values)?.values;
+                let mut alpha = mask_from_output(m, &out.shape, out.values)?.values;
                 if !out.fed_distance_maps {
                     matting::guard(&mut alpha, t.coarse);
                 }
@@ -414,7 +414,7 @@ fn run_case(
         let (dims, values) = store.infer(m, &session, to, &data)?;
         times.push(t.elapsed().as_secs_f32());
         if mask.is_none() {
-            mask = Some(mask_from_output(m, &dims, &values)?.values);
+            mask = Some(mask_from_output(m, &dims, values)?.values);
         }
     }
     let first = times[0];

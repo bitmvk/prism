@@ -185,12 +185,8 @@ fn main() {
             st.cache_hits
         );
     }
-    let mut orig = EditRecord::new(rec.source().clone());
-    orig.edit(eng.registry(), |orig| {
-        orig.set_working(rec.working());
-        orig.set_output(rec.output().clone());
-        orig.set_raw(rec.raw().cloned());
-    });
+    let mut orig = rec.clone();
+    orig.edit(eng.registry(), |orig| orig.set_stack(Vec::new()));
     let builds = |what: &str| {
         println!(
             "  proxy builds after {what}: {}",

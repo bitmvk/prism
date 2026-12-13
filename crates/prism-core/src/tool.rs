@@ -1772,7 +1772,7 @@ impl ToolDef {
             HookOutcome::NotDefined => unreachable!("checked above"),
         };
         self.params
-            .apply_writes(&mut chosen, &follow_ups)
+            .apply_writes_to_scratch(&mut chosen, &follow_ups)
             .map_err(|write| ParamError::OnChangeWrote {
                 path: path.to_string(),
                 write: Box::new(write),

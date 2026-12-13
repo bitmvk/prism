@@ -9,6 +9,7 @@ fn hue_srgb(hue: f32) -> vec3f {
 }
 
 fn tint(w: CoreWheel) -> vec2f {
+    if (w.sat == 0.0) { return vec2f(0.0); }
     let lab = core_to_oklab(core_from_srgb_linear(core_decode_srgb(hue_srgb(w.hue))));
     return normalize(lab.yz) * w.sat * 0.1;
 }

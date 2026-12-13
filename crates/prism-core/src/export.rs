@@ -254,7 +254,14 @@ impl Sample for u16 {
     }
 }
 
-fn unsharp<T: Sample>(px: &mut [T], w: usize, h: usize, sigma: f32, amount: f32, max: f32) {
+fn unsharp<T: Sample + Send + Sync>(
+    px: &mut [T],
+    w: usize,
+    h: usize,
+    sigma: f32,
+    amount: f32,
+    max: f32,
+) {
     if w == 0 || h == 0 || amount <= 0.0 {
         return;
     }
@@ -267,46 +274,92 @@ fn unsharp<T: Sample>(px: &mut [T], w: usize, h: usize, sigma: f32, amount: f32,
         .collect();
     let sum: f32 = k.iter().sum();
     k.iter_mut().for_each(|v| *v /= sum);
-    let n = 2 * r + 1;
-    let mut ring = vec![0f32; n * w * 3];
-    let hblur = |px: &[T], y: usize, out: &mut [f32]| {
-        let row = &px[y * w * 3..(y + 1) * w * 3];
-        for x in 0..w {
-            let mut acc = [0f32; 3];
+    let mask = UnsharpMask {
+        kernel: &k,
+        radius: r,
+        w,
+        h,
+        amount,
+        max,
+    };
+    let row_len = w * 3;
+    let bands = crate::util::threads_worth_running(h, px.len());
+    let rows_per_band = h.div_ceil(bands);
+    let halos: Vec<(Vec<T>, Vec<T>)> = (0..h)
+        .step_by(rows_per_band)
+        .map(|y0| {
+            let y1 = (y0 + rows_per_band).min(h);
+            let above = y0.saturating_sub(r)..y0;
+            let below = y1..(y1 + r).min(h);
+            (
+                px[above.start * row_len..above.end * row_len].to_vec(),
+                px[below.start * row_len..below.end * row_len].to_vec(),
+            )
+        })
+        .collect();
+    let bands: Vec<_> = px.chunks_mut(rows_per_band * row_len).zip(halos).collect();
+    crate::util::for_each_row_in_parallel(bands, rows_per_band * row_len, |band, (rows, (above, below))| {
+        mask.sharpen_band(rows, band * rows_per_band, &above, &below);
+    });
+}
+
+struct UnsharpMask<'k> {
+    kernel: &'k [f32],
+    radius: usize,
+    w: usize,
+    h: usize,
+    amount: f32,
+    max: f32,
+}
+
+impl UnsharpMask<'_> {
+    fn sharpen_band<T: Sample>(&self, rows: &mut [T], y0: usize, above: &[T], below: &[T]) {
+        let (w, h, r, k) = (self.w, self.h, self.radius, self.kernel);
+        let row_len = w * 3;
+        let y1 = y0 + rows.len() / row_len;
+        let first_above = y0 - above.len() / row_len;
+        let n = 2 * r + 1;
+        let mut ring = vec![0f32; n * row_len];
+        let hblur = |row: &[T], out: &mut [f32]| {
+            for x in 0..w {
+                let mut acc = [0f32; 3];
+                for (i, kv) in k.iter().enumerate() {
+                    let sx = (x + i).saturating_sub(r).min(w - 1);
+                    for c in 0..3 {
+                        acc[c] += kv * row[sx * 3 + c].get();
+                    }
+                }
+                out[x * 3..x * 3 + 3].copy_from_slice(&acc);
+            }
+        };
+        let mut rows_blurred_into_ring = first_above;
+        let mut out_row = vec![0f32; row_len];
+        for y in y0..y1 {
+            while rows_blurred_into_ring <= (y + r).min(h - 1) {
+                let at = rows_blurred_into_ring;
+                let original = match at {
+                    _ if at < y0 => &above[(at - first_above) * row_len..][..row_len],
+                    _ if at < y1 => &rows[(at - y0) * row_len..][..row_len],
+                    _ => &below[(at - y1) * row_len..][..row_len],
+                };
+                let slot = at % n;
+                hblur(original, &mut ring[slot * row_len..(slot + 1) * row_len]);
+                rows_blurred_into_ring += 1;
+            }
+            out_row.iter_mut().for_each(|v| *v = 0.0);
             for (i, kv) in k.iter().enumerate() {
-                let sx = (x + i).saturating_sub(r).min(w - 1);
-                for c in 0..3 {
-                    acc[c] += kv * row[sx * 3 + c].get();
+                let sy = (y + i).saturating_sub(r).min(h - 1);
+                let slot = sy % n;
+                let src = &ring[slot * row_len..(slot + 1) * row_len];
+                for (o, s) in out_row.iter_mut().zip(src) {
+                    *o += kv * s;
                 }
             }
-            out[x * 3..x * 3 + 3].copy_from_slice(&acc);
-        }
-    };
-    let mut rows_blurred_into_ring = 0;
-    let mut out_row = vec![0f32; w * 3];
-    for y in 0..h {
-        while rows_blurred_into_ring <= (y + r).min(h - 1) {
-            let slot = rows_blurred_into_ring % n;
-            hblur(
-                px,
-                rows_blurred_into_ring,
-                &mut ring[slot * w * 3..(slot + 1) * w * 3],
-            );
-            rows_blurred_into_ring += 1;
-        }
-        out_row.iter_mut().for_each(|v| *v = 0.0);
-        for (i, kv) in k.iter().enumerate() {
-            let sy = (y + i).saturating_sub(r).min(h - 1);
-            let slot = sy % n;
-            let src = &ring[slot * w * 3..(slot + 1) * w * 3];
-            for (o, s) in out_row.iter_mut().zip(src) {
-                *o += kv * s;
+            let row = &mut rows[(y - y0) * row_len..(y - y0 + 1) * row_len];
+            for (v, b) in row.iter_mut().zip(&out_row) {
+                let o = v.get();
+                *v = T::put((o + self.amount * (o - b)).clamp(0.0, self.max));
             }
-        }
-        let row = &mut px[y * w * 3..(y + 1) * w * 3];
-        for (v, b) in row.iter_mut().zip(&out_row) {
-            let o = v.get();
-            *v = T::put((o + amount * (o - b)).clamp(0.0, max));
         }
     }
 }
@@ -621,19 +674,33 @@ pub(crate) fn webp_with_metadata(
     let mut vp8x = vec![flags, 0, 0, 0];
     vp8x.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
     vp8x.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
-    let mut body = b"WEBP".to_vec();
-    chunk(&mut body, b"VP8X", &vp8x);
-    if let Some(icc) = icc {
-        chunk(&mut body, b"ICCP", icc);
-    }
     const RIFF_SIZE_WEBP_HEADER_LEN: usize = 12;
-    body.extend_from_slice(&bitstream[RIFF_SIZE_WEBP_HEADER_LEN..]);
-    if let Some(exif) = exif {
-        chunk(&mut body, b"EXIF", exif);
+    const RIFF_TAG_AND_SIZE_LEN: usize = 8;
+    const CHUNK_TAG_AND_SIZE_LEN: usize = 8;
+    let chunk_len = |data: &[u8]| CHUNK_TAG_AND_SIZE_LEN + data.len() + data.len() % 2;
+    let frames = &bitstream[RIFF_SIZE_WEBP_HEADER_LEN..];
+    let body_len = b"WEBP".len()
+        + chunk_len(&vp8x)
+        + icc.map_or(0, chunk_len)
+        + frames.len()
+        + exif.map_or(0, chunk_len);
+    let mut out = Vec::with_capacity(RIFF_TAG_AND_SIZE_LEN + body_len);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(body_len as u32).to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    chunk(&mut out, b"VP8X", &vp8x);
+    if let Some(icc) = icc {
+        chunk(&mut out, b"ICCP", icc);
     }
-    let mut out = b"RIFF".to_vec();
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
+    out.extend_from_slice(frames);
+    if let Some(exif) = exif {
+        chunk(&mut out, b"EXIF", exif);
+    }
+    assert_eq!(
+        out.len(),
+        RIFF_TAG_AND_SIZE_LEN + body_len,
+        "the RIFF size counts every byte after it"
+    );
     out
 }
 
@@ -928,20 +995,30 @@ fn av1_frame<P: rav1e::Pixel>(
     cfg: &rav1e::Config,
     w: usize,
     h: usize,
-    px: impl Fn(usize) -> [P; 3],
+    px: impl Fn(usize) -> [P; 3] + Sync,
 ) -> std::result::Result<Vec<u8>, rav1e::EncoderStatus> {
     let mut ctx: rav1e::Context<P> = cfg
         .new_context()
         .map_err(|_| rav1e::EncoderStatus::Failure)?;
     let mut frame = ctx.new_frame();
-    for (c, plane) in frame.planes.iter_mut().enumerate() {
-        let mut slice = plane.mut_slice(Default::default());
-        for (y, row) in slice.rows_iter_mut().take(h).enumerate() {
-            for (x, v) in row[..w].iter_mut().enumerate() {
-                *v = px(y * w + x)[c];
-            }
+    let [luma, cb, cr] = &mut frame.planes;
+    let (mut luma, mut cb, mut cr) = (
+        luma.mut_slice(Default::default()),
+        cb.mut_slice(Default::default()),
+        cr.mut_slice(Default::default()),
+    );
+    let rows: Vec<[&mut [P]; 3]> = (luma.rows_iter_mut())
+        .zip(cb.rows_iter_mut())
+        .zip(cr.rows_iter_mut())
+        .take(h)
+        .map(|((y, cb), cr)| [&mut y[..w], &mut cb[..w], &mut cr[..w]])
+        .collect();
+    crate::util::for_each_row_in_parallel(rows, w, |y, [luma, cb, cr]| {
+        for x in 0..w {
+            let [ly, lcb, lcr] = px(y * w + x);
+            (luma[x], cb[x], cr[x]) = (ly, lcb, lcr);
         }
-    }
+    });
     ctx.send_frame(frame)?;
     ctx.flush();
     let mut out = Vec::new();

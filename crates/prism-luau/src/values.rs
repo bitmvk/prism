@@ -25,16 +25,14 @@ fn lua_err(e: mlua::Error) -> String {
     e.to_string()
 }
 
-pub(crate) type Entries<'p> = Box<dyn Iterator<Item = (&'p str, &'p ParamValue)> + 'p>;
-
 pub(crate) fn params_to_lua(lua: &Lua, specs: &[ParamSpec], p: &Params) -> mlua::Result<Table> {
-    entries_to_lua(lua, specs, Box::new(p.iter()))
+    entries_to_lua(lua, specs, p.iter())
 }
 
-pub(crate) fn entries_to_lua(
+pub(crate) fn entries_to_lua<'p>(
     lua: &Lua,
     specs: &[ParamSpec],
-    entries: Entries,
+    entries: impl Iterator<Item = (&'p str, &'p ParamValue)>,
 ) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     for (key, v) in entries {
@@ -50,37 +48,88 @@ fn param_to_lua(lua: &Lua, specs: &[ParamSpec], key: &str, v: &ParamValue) -> ml
     value_to_lua(lua, kind, v)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShownParams {
+    pub(crate) params: Params,
+    pub(crate) hidden: Option<String>,
+}
+
+impl ShownParams {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &ParamValue)> {
+        let hidden = self.hidden.as_deref();
+        (self.params.iter()).filter(move |(k, _)| Some(*k) != hidden)
+    }
+}
+
+const PEEKED: &str = "the entry was just peeked";
+
 pub(crate) fn update_params(
     lua: &Lua,
     specs: &[ParamSpec],
-    old: &mut BTreeMap<String, ParamValue>,
+    old: &mut ShownParams,
     t: &Table,
-    new: Entries,
+    new: ShownParams,
 ) -> mlua::Result<ParamsTable> {
-    let new: Vec<_> = new.collect();
-    if old.len() == new.len() && new.iter().all(|(k, v)| old.get(*k) == Some(*v)) {
+    if *old == new {
+        *old = new;
         return Ok(ParamsTable::Unchanged);
     }
-    t.set_readonly(false);
-    let gone: Vec<String> = old
-        .keys()
-        .filter(|k| !new.iter().any(|(n, _)| n == k))
-        .cloned()
-        .collect();
-    for key in gone {
-        t.raw_set(key.as_str(), Value::Nil)?;
-        old.remove(&key);
-    }
-    for (key, v) in new {
-        if old.get(key) != Some(v) {
-            let lv = param_to_lua(lua, specs, key, v)?;
-            freeze(&lv);
-            t.raw_set(key, lv)?;
-            old.insert(key.to_string(), v.clone());
+    let mut changed = false;
+    let mut write = |key: &str, v: Value| -> mlua::Result<()> {
+        if !changed {
+            t.set_readonly(false);
+            changed = true;
         }
+        t.raw_set(key, v)
+    };
+    let (mut was, mut now) = (old.entries().peekable(), new.entries().peekable());
+    let written = loop {
+        let step = match (was.peek(), now.peek()) {
+            (None, None) => break Ok(()),
+            (Some((a, _)), Some((b, _))) if a == b => {
+                let ((_, before), (key, after)) = (was.next().expect(PEEKED), now.next().expect(PEEKED));
+                match before == after {
+                    true => Ok(()),
+                    false => param_to_lua(lua, specs, key, after).and_then(|lv| {
+                        freeze(&lv);
+                        write(key, lv)
+                    }),
+                }
+            }
+            (Some((a, _)), Some((b, _))) if a > b => {
+                let (key, after) = now.next().expect(PEEKED);
+                param_to_lua(lua, specs, key, after).and_then(|lv| {
+                    freeze(&lv);
+                    write(key, lv)
+                })
+            }
+            (Some(_), _) => {
+                let (key, _) = was.next().expect(PEEKED);
+                write(key, Value::Nil)
+            }
+            (None, Some(_)) => {
+                let (key, after) = now.next().expect(PEEKED);
+                param_to_lua(lua, specs, key, after).and_then(|lv| {
+                    freeze(&lv);
+                    write(key, lv)
+                })
+            }
+        };
+        if step.is_err() {
+            break step;
+        }
+    };
+    drop((was, now));
+    if changed {
+        t.set_readonly(true);
     }
-    t.set_readonly(true);
-    Ok(ParamsTable::Updated)
+    written?;
+    *old = new;
+    Ok(if changed {
+        ParamsTable::Updated
+    } else {
+        ParamsTable::Unchanged
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -532,15 +581,27 @@ pub(crate) fn register_writes(lua: &Lua, prism: &Table, schema: &ParamSchema) ->
     prism.raw_set("clamped", clamped)
 }
 
-fn is_default_sentinel(lua: &Lua, v: &Value) -> Conv<bool> {
-    let Value::Table(t) = v else { return Ok(false) };
-    let sentinel: Table = lua
-        .named_registry_value(DEFAULT_SENTINEL)
-        .map_err(lua_err)?;
-    Ok(*t == sentinel)
+struct DefaultSentinel(Table);
+
+impl DefaultSentinel {
+    fn of(lua: &Lua) -> Conv<Self> {
+        lua.named_registry_value(DEFAULT_SENTINEL)
+            .map(Self)
+            .map_err(lua_err)
+    }
+
+    fn is(&self, v: &Value) -> bool {
+        matches!(v, Value::Table(t) if *t == self.0)
+    }
 }
 
-fn dotted_writes(v: &Value, hook: &str) -> Conv<Vec<(ParamPath, Value)>> {
+struct DottedWrite {
+    path: ParamPath,
+    dotted: String,
+    value: Value,
+}
+
+fn dotted_writes(v: &Value, hook: &str) -> Conv<Vec<DottedWrite>> {
     let t = match v {
         Value::Nil => return Ok(Vec::new()),
         Value::Table(t) => t,
@@ -553,18 +614,23 @@ fn dotted_writes(v: &Value, hook: &str) -> Conv<Vec<(ParamPath, Value)>> {
     };
     let mut out = Vec::new();
     for pair in t.pairs::<Value, Value>() {
-        let (k, v) = pair.map_err(lua_err)?;
-        let Value::String(dotted) = &k else {
+        let (k, value) = pair.map_err(lua_err)?;
+        let Value::String(written) = &k else {
             return Err(format!(
                 "{hook}: a write is keyed by a param path, not a {}",
                 type_of(&k)
             ));
         };
-        let dotted = dotted.to_str().map_err(lua_err)?.to_string();
-        let path = ParamPath::parse(&dotted).map_err(|e| format!("{hook}: `{dotted}`: {e}"))?;
-        out.push((path, v));
+        let written = written.to_str().map_err(lua_err)?;
+        let path = ParamPath::parse(&written).map_err(|e| format!("{hook}: `{}`: {e}", &*written))?;
+        let dotted = path.to_string();
+        out.push(DottedWrite {
+            path,
+            dotted,
+            value,
+        });
     }
-    out.sort_by_cached_key(|(path, _)| path.to_string());
+    out.sort_by(|a, b| a.dotted.cmp(&b.dotted));
     Ok(out)
 }
 
@@ -575,21 +641,25 @@ pub(crate) fn writes_from_lua(
     old: &Params,
     hook: &str,
 ) -> Conv<ParamWrites> {
-    dotted_writes(v, hook)?
+    let writes = dotted_writes(v, hook)?;
+    if writes.is_empty() {
+        return Ok(ParamWrites::default());
+    }
+    let sentinel = DefaultSentinel::of(lua)?;
+    writes
         .into_iter()
-        .map(|(path, v)| {
-            let at = path.to_string();
+        .map(|DottedWrite { path, dotted, value: v }| {
             let kind = schema
                 .kind_at(&path)
-                .ok_or_else(|| format!("{hook}: no parameter at `{at}`"))?;
-            let value = if is_default_sentinel(lua, &v)? {
+                .ok_or_else(|| format!("{hook}: no parameter at `{dotted}`"))?;
+            let value = if sentinel.is(&v) {
                 schema
                     .defaults()
                     .at(&path)
                     .cloned()
                     .unwrap_or_else(|| kind.default_value())
             } else {
-                value_from_lua(kind, v, &at, old.at(&path), Conversion::Write)
+                value_from_lua(kind, v, &dotted, old.at(&path), Conversion::Write)
                     .map_err(|e| format!("{hook}: {e}"))?
             };
             Ok((path, value))
@@ -664,17 +734,18 @@ impl Migrations {
 
 fn write_raw(lua: &Lua, tree: &Table, writes: &Value, step: &str) -> Conv<()> {
     let writes = dotted_writes(writes, step)?;
-    for (i, (a, _)) in writes.iter().enumerate() {
-        if let Some((b, _)) = writes[i + 1..]
+    for (i, DottedWrite { path: a, .. }) in writes.iter().enumerate() {
+        if let Some(DottedWrite { path: b, .. }) = writes[i + 1..]
             .iter()
-            .find(|(b, _)| a.is_under(b) || b.is_under(a))
+            .find(|w| a.is_under(&w.path) || w.path.is_under(a))
         {
             return Err(format!(
                 "{step}: `{a}` and `{b}` are written together, but one holds the other"
             ));
         }
     }
-    for (path, v) in writes {
+    let sentinel = DefaultSentinel::of(lua)?;
+    for DottedWrite { path, value: v, .. } in writes {
         let key_of = |seg: &PathSeg| match seg {
             PathSeg::Key(k) => {
                 Value::String(lua.create_string(k).expect("a key string fits in memory"))
@@ -699,7 +770,7 @@ fn write_raw(lua: &Lua, tree: &Table, writes: &Value, step: &str) -> Conv<()> {
                 }
             }
         }
-        let value = match is_default_sentinel(lua, &v)? {
+        let value = match sentinel.is(&v) {
             true => Value::Nil,
             false => deep_copy(lua, &v, 0)?,
         };
@@ -1306,23 +1377,28 @@ fn fields<const N: usize>(v: &Value, keys: [&str; N], path: &str) -> Conv<[Value
 fn only_keys(t: &Table, keys: &[&str], path: &str, what: &str) -> Conv<()> {
     for pair in t.pairs::<Value, Value>() {
         let (k, _) = pair.map_err(lua_err)?;
+        let known = match &k {
+            Value::String(s) => keys.contains(&&*s.to_str().map_err(lua_err)?),
+            _ => false,
+        };
+        if known {
+            continue;
+        }
         let name = match &k {
             Value::String(s) => s.to_str().map_err(lua_err)?.to_string(),
             _ => String::new(),
         };
-        if !keys.contains(&name.as_str()) {
-            let at = if path.is_empty() {
-                String::new()
-            } else {
-                format!("{path}: ")
-            };
-            let shown = if name.is_empty() {
-                format!("{k:?}")
-            } else {
-                name
-            };
-            return Err(format!("{at}unknown {what} `{shown}`"));
-        }
+        let at = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}: ")
+        };
+        let shown = if name.is_empty() {
+            format!("{k:?}")
+        } else {
+            name
+        };
+        return Err(format!("{at}unknown {what} `{shown}`"));
     }
     Ok(())
 }

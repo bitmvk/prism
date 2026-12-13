@@ -14,6 +14,7 @@ use rune::render::{CLIP_WGSL, EffectSite};
 use rune::{El, ImageFilter};
 use wgpu::util::DeviceExt;
 
+use crate::desktop::scopes::ClipMarks;
 use crate::stage::crop_view;
 use crate::state::State;
 
@@ -32,6 +33,10 @@ static NEXT_MARK: AtomicU32 = AtomicU32::new(RUNE_NO_MARK + 1);
 
 const SITE_DATA_NEAREST: usize = 0;
 const SITE_DATA_FIT: usize = 1;
+const SITE_DATA_MARK_SHADOWS: usize = 2;
+const SITE_DATA_MARK_HIGHLIGHTS: usize = 3;
+const SPARE_UNIFORM_BUFFERS_KEPT: usize = 16;
+const SPARE_MESHES_KEPT: usize = 4;
 
 impl GpuImage {
     pub(crate) fn new() -> Self {
@@ -160,16 +165,34 @@ impl GpuImage {
         self.slot(e, false, false)
     }
 
+    pub(crate) fn paint_clip_marks(&self, e: El, marks: ClipMarks) -> El {
+        let Some(mark) = self.mark() else {
+            return e;
+        };
+        let mut data = [0.0; 4];
+        data[SITE_DATA_NEAREST] = flag(true);
+        data[SITE_DATA_MARK_SHADOWS] = flag(marks.shadows);
+        data[SITE_DATA_MARK_HIGHLIGHTS] = flag(marks.highlights);
+        e.effect(mark).effect_data(data)
+    }
+
     fn slot(&self, e: El, nearest: bool, fit: bool) -> El {
         let Some(mark) = self.mark() else {
             return e;
         };
-        let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let mut data = [0.0; 4];
         data[SITE_DATA_NEAREST] = flag(nearest);
         data[SITE_DATA_FIT] = flag(fit);
         e.effect(mark).effect_data(data)
     }
+}
+
+fn flag(b: bool) -> f32 {
+    if b { 1.0 } else { 0.0 }
+}
+
+fn site_marks_clipping(data: &[f32; 4]) -> bool {
+    data[SITE_DATA_MARK_SHADOWS] > 0.5 || data[SITE_DATA_MARK_HIGHLIGHTS] > 0.5
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -374,9 +397,14 @@ struct U {
     fade_in_opacity: f32,
     paint_white_outside_part: f32,
     part_xywh_of_image_frame: vec4f,
+    clip_marks: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var img: texture_2d<f32>;
+@group(0) @binding(2) var linear_sampler: sampler;
+@group(0) @binding(3) var nearest_sampler: sampler;
+const HIGHLIGHT_MARK: vec4f = vec4f(1.0, 40.0 / 255.0, 40.0 / 255.0, 220.0 / 255.0);
+const SHADOW_MARK: vec4f = vec4f(40.0 / 255.0, 110.0 / 255.0, 1.0, 220.0 / 255.0);
 struct V { @builtin(position) pos: vec4f, @location(0) q: vec2f }
 fn clip_pos(p: vec2f) -> vec4f {
     let l = (p - u.frame.xy) / u.frame.zw;
@@ -416,16 +444,43 @@ fn bilinear_in_blend_space(p: vec2f, size: vec2i) -> vec3f {
         let o = a * u.fade_in_opacity;
         return vec4f(o, o, o, o);
     }
-    let size = vec2i(textureDimensions(img));
-    let p = uv * vec2f(size);
     var rgb: vec3f;
-    if (u.nearest > 0.5) {
-        rgb = texel_in_blend_space(vec2i(floor(p)), size);
+    if (u.srgb_blend > 0.5) {
+        rgb = sampled_in_encoded_space(uv);
     } else {
-        rgb = bilinear_in_blend_space(p, size);
+        let size = vec2i(textureDimensions(img));
+        let p = uv * vec2f(size);
+        if (u.nearest > 0.5) {
+            rgb = texel_in_blend_space(vec2i(floor(p)), size);
+        } else {
+            rgb = bilinear_in_blend_space(p, size);
+        }
     }
     let o = a * u.fade_in_opacity;
     return vec4f(rgb * o, o);
+}
+fn sampled_in_encoded_space(uv: vec2f) -> vec3f {
+    if (u.nearest > 0.5) {
+        return textureSampleLevel(img, nearest_sampler, uv, 0.0).rgb;
+    }
+    return textureSampleLevel(img, linear_sampler, uv, 0.0).rgb;
+}
+@fragment fn fs_clip_marks(v: V) -> @location(0) vec4f {
+    let part = u.part_xywh_of_image_frame;
+    let uv = (v.q - part.xy) / part.zw;
+    let size = vec2i(textureDimensions(img));
+    let p = clamp(vec2i(floor(uv * vec2f(size))), vec2i(0), size - 1);
+    let code = round(textureLoad(img, p, 0).rgb * 255.0);
+    var mark: vec4f;
+    if (u.clip_marks.y > 0.5 && any(code >= vec3f(255.0))) {
+        mark = HIGHLIGHT_MARK;
+    } else if (u.clip_marks.x > 0.5 && any(code <= vec3f(0.0))) {
+        mark = SHADOW_MARK;
+    } else {
+        discard;
+    }
+    let o = clip_alpha(v.pos.xy + u.frame.xy, u.clip, u.fade) * u.fade_in_opacity * mark.a;
+    return vec4f(select(srgb_decode(mark.rgb), mark.rgb, u.srgb_blend > 0.5) * o, o);
 }
 fn premultiplied_in_blend_space(p: vec2i, size: vec2i) -> vec4f {
     let c = textureLoad(img, clamp(p, vec2i(0), size - 1), 0);
@@ -457,6 +512,7 @@ struct Uniforms {
     fade_in_opacity: f32,
     paint_white_outside_part: f32,
     part_xywh_of_image_frame: [f32; 4],
+    clip_marks: [f32; 4],
 }
 
 const UNIFORM_BYTES: u64 = std::mem::size_of::<Uniforms>() as u64;
@@ -483,15 +539,20 @@ struct DrawSite {
 
 struct Gpu {
     layout: wgpu::BindGroupLayout,
+    linear_sampler: wgpu::Sampler,
+    nearest_sampler: wgpu::Sampler,
     pipelines: Vec<(wgpu::TextureFormat, Pipelines)>,
     slots: HashMap<DrawSite, Slot>,
     drawn_this_frame: HashSet<DrawSite>,
+    spare_uniforms: Vec<wgpu::Buffer>,
+    spare_meshes: Vec<SlotMesh>,
 }
 
 struct Pipelines {
     quad: wgpu::RenderPipeline,
     warped: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
+    clip_marks: wgpu::RenderPipeline,
 }
 
 struct Slot {
@@ -506,6 +567,12 @@ struct SlotMesh {
     fill: bool,
     vertices: wgpu::Buffer,
     count: u32,
+}
+
+impl SlotMesh {
+    fn is_of(&self, warp: &Arc<Warp>, uv: UvRect, fill: bool) -> bool {
+        Arc::ptr_eq(&self.warp, warp) && self.uv == uv && self.fill == fill
+    }
 }
 
 impl Gpu {
@@ -530,18 +597,40 @@ impl Gpu {
                 entry(
                     1,
                     wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                 ),
+                entry(
+                    2,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                entry(
+                    3,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
             ],
         });
+        let sampler = |label, filter| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some(label),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            })
+        };
         Self {
             layout,
+            linear_sampler: sampler("photo linear", wgpu::FilterMode::Linear),
+            nearest_sampler: sampler("photo nearest", wgpu::FilterMode::Nearest),
             pipelines: Vec::new(),
             slots: HashMap::new(),
             drawn_this_frame: HashSet::new(),
+            spare_uniforms: Vec::new(),
+            spare_meshes: Vec::new(),
         }
     }
 
@@ -606,6 +695,12 @@ impl Gpu {
                 wgpu::PrimitiveTopology::TriangleList,
             ),
             over: make("vs", "fs_over", &[], wgpu::PrimitiveTopology::TriangleStrip),
+            clip_marks: make(
+                "vs",
+                "fs_clip_marks",
+                &[],
+                wgpu::PrimitiveTopology::TriangleStrip,
+            ),
         };
         self.pipelines.push((format, pipe));
         self.pipelines.len() - 1
@@ -617,7 +712,43 @@ impl Gpu {
 
     fn end_frame(&mut self) {
         let drawn = &self.drawn_this_frame;
-        self.slots.retain(|site, _| drawn.contains(site));
+        let retired: Vec<DrawSite> = self
+            .slots
+            .keys()
+            .filter(|site| !drawn.contains(site))
+            .copied()
+            .collect();
+        for site in retired {
+            let slot = self.slots.remove(&site).expect("a retired slot was listed");
+            if self.spare_uniforms.len() < SPARE_UNIFORM_BUFFERS_KEPT {
+                self.spare_uniforms.push(slot.uniforms);
+            }
+            if let Some(mesh) = slot.mesh {
+                self.spare_meshes.push(mesh);
+            }
+        }
+        let extra = self.spare_meshes.len().saturating_sub(SPARE_MESHES_KEPT);
+        self.spare_meshes.drain(..extra);
+    }
+
+    fn uniform_buffer(&mut self, device: &wgpu::Device) -> wgpu::Buffer {
+        self.spare_uniforms.pop().unwrap_or_else(|| {
+            crate::test_seam::note(crate::test_seam::Seen::PhotoBufferMade);
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("photo"),
+                size: UNIFORM_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        })
+    }
+
+    fn spare_mesh(&mut self, warp: &Arc<Warp>, uv: UvRect, fill: bool) -> Option<SlotMesh> {
+        let at = self
+            .spare_meshes
+            .iter()
+            .position(|m| m.is_of(warp, uv, fill))?;
+        Some(self.spare_meshes.swap_remove(at))
     }
 
     fn next_site_of(&mut self, mark: u32) -> DrawSite {
@@ -642,19 +773,12 @@ impl Gpu {
     ) {
         let tex = &image.tex;
         let drawn_at = self.next_site_of(site.mark);
-        let layout = &self.layout;
-        let slot = self.slots.entry(drawn_at).or_insert_with(|| {
-            crate::test_seam::note(crate::test_seam::Seen::PhotoBufferMade);
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("photo"),
-                size: UNIFORM_BYTES,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+        if !self.slots.contains_key(&drawn_at) {
+            let buffer = self.uniform_buffer(device);
             let view = tex.create_view(&Default::default());
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("photo"),
-                layout,
+                layout: &self.layout,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -664,17 +788,29 @@ impl Gpu {
                         binding: 1,
                         resource: wgpu::BindingResource::TextureView(&view),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
+                    },
                 ],
             });
-            Slot {
-                uniforms: buffer,
-                group,
-                mesh: None,
-            }
-        });
+            self.slots.insert(
+                drawn_at,
+                Slot {
+                    uniforms: buffer,
+                    group,
+                    mesh: None,
+                },
+            );
+        }
         let i = site.instance;
         let fit = site.data[SITE_DATA_FIT] > 0.5;
-        let warp = image.warp.as_ref().and_then(|w| {
+        let marks_clipping = site_marks_clipping(&site.data);
+        let warp = image.warp.as_ref().filter(|_| !marks_clipping).and_then(|w| {
             let [x, y, sw, sh] = i.rect;
             let UvRect { u0, v0, u1, v1 } = image.uv;
             let frame = if fit {
@@ -689,28 +825,38 @@ impl Gpu {
         });
         let fill = fit && image.fills;
         let mesh = warp.map(|(w, frame)| {
-            let cached = slot
+            let cached = self.slots[&drawn_at]
                 .mesh
                 .as_ref()
-                .is_some_and(|m| Arc::ptr_eq(&m.warp, w) && m.uv == image.uv && m.fill == fill);
+                .is_some_and(|m| m.is_of(w, image.uv, fill));
             if !cached {
-                crate::test_seam::note(crate::test_seam::Seen::PhotoBufferMade);
-                let mesh = w.mesh_in_its_frame(image.uv, fill);
-                slot.mesh = Some(SlotMesh {
-                    warp: w.clone(),
-                    uv: image.uv,
-                    fill,
-                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("photo warp"),
-                        contents: bytemuck::cast_slice(&mesh),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-                    count: mesh.len() as u32,
+                let mesh = self.spare_mesh(w, image.uv, fill).unwrap_or_else(|| {
+                    crate::test_seam::note(crate::test_seam::Seen::PhotoBufferMade);
+                    let mesh = w.mesh_in_its_frame(image.uv, fill);
+                    SlotMesh {
+                        warp: w.clone(),
+                        uv: image.uv,
+                        fill,
+                        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("photo warp"),
+                            contents: bytemuck::cast_slice(&mesh),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        }),
+                        count: mesh.len() as u32,
+                    }
                 });
+                let retired = self
+                    .slots
+                    .get_mut(&drawn_at)
+                    .expect("made above")
+                    .mesh
+                    .replace(mesh);
+                self.spare_meshes.extend(retired);
             }
-            let m = slot.mesh.as_ref().expect("set above");
+            let m = self.slots[&drawn_at].mesh.as_ref().expect("set above");
             (m.vertices.clone(), m.count, frame)
         });
+        let slot = &self.slots[&drawn_at];
         let (rect, part) = match &mesh {
             Some((_, _, frame)) => {
                 let UvRect { u0, v0, u1, v1 } = image.uv;
@@ -723,7 +869,6 @@ impl Gpu {
             ),
             None => (i.rect, [0.0, 0.0, 1.0, 1.0]),
         };
-        let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let uniforms = Uniforms {
             rect,
             clip: i.clip,
@@ -739,12 +884,24 @@ impl Gpu {
             fade_in_opacity: opacity,
             paint_white_outside_part: flag(fit && image.fills && mesh.is_some()),
             part_xywh_of_image_frame: part,
+            clip_marks: [
+                site.data[SITE_DATA_MARK_SHADOWS],
+                site.data[SITE_DATA_MARK_HIGHLIGHTS],
+                0.0,
+                0.0,
+            ],
         };
         queue.write_buffer(&slot.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let group = slot.group.clone();
         let p = self.pipeline(device, site.format);
-        let Pipelines { quad, warped, over } = &self.pipelines[p].1;
+        let Pipelines {
+            quad,
+            warped,
+            over,
+            clip_marks,
+        } = &self.pipelines[p].1;
         let quad = match image.drawn {
+            _ if marks_clipping => clip_marks,
             Drawn::Opaque => quad,
             Drawn::OverWhatIsBelow => over,
         };
@@ -920,6 +1077,8 @@ mod tests {
         gpu: GpuContext,
         tex: wgpu::Texture,
         photo: Gpu,
+        site_data: [f32; 4],
+        srgb_blend: bool,
     }
 
     impl Target {
@@ -940,7 +1099,13 @@ mod tests {
                 view_formats: &[],
             });
             let photo = Gpu::new(&gpu.device);
-            Self { gpu, tex, photo }
+            Self {
+                gpu,
+                tex,
+                photo,
+                site_data: [0.0; 4],
+                srgb_blend: false,
+            }
         }
 
         fn frame(&mut self, image: &ShownImage, mark: u32, rects: &[[f32; 4]]) {
@@ -975,7 +1140,7 @@ mod tests {
                         index: index as u32,
                         instance,
                         mark,
-                        data: [0.0; 4],
+                        data: self.site_data,
                         scale: 1.0,
                         opacity: 1.0,
                         slant: 0.0,
@@ -984,7 +1149,7 @@ mod tests {
                         size: [TARGET.0, TARGET.1],
                         scissor: [0, 0, TARGET.0, TARGET.1],
                         in_layer: false,
-                        srgb_blend: false,
+                        srgb_blend: self.srgb_blend,
                         backdrop: None,
                         fade_stops: [0.0, 0.0],
                     };
@@ -1003,9 +1168,14 @@ mod tests {
         }
 
         fn alpha_at(&self, x: u32, y: u32) -> u8 {
+            self.rgba_at(x, y)[3]
+        }
+
+        fn rgba_at(&self, x: u32, y: u32) -> [u8; 4] {
             let rgba = prism_core::gpu::read_texture_raw(&self.gpu, &self.tex)
                 .expect("the target reads back");
-            rgba[((y * TARGET.0 + x) * 4 + 3) as usize]
+            let at = ((y * TARGET.0 + x) * 4) as usize;
+            rgba[at..at + 4].try_into().expect("four channels")
         }
     }
 
@@ -1079,6 +1249,78 @@ mod tests {
             "the mesh is drawn at the new rect"
         );
         assert_eq!(target.alpha_at(8, 8), 0, "and not at the old one");
+    }
+
+    const THREE_TEXELS_WIDE: [f32; 4] = [0.0, 0.0, 48.0, 16.0];
+
+    fn highlight_shadow_and_midtone() -> Vec<u8> {
+        [[255, 10, 10, 255], [0, 50, 50, 255], [120, 120, 120, 255]].concat()
+    }
+
+    fn marking(shadows: bool, highlights: bool) -> [f32; 4] {
+        let mut data = [0.0; 4];
+        data[SITE_DATA_NEAREST] = flag(true);
+        data[SITE_DATA_MARK_SHADOWS] = flag(shadows);
+        data[SITE_DATA_MARK_HIGHLIGHTS] = flag(highlights);
+        data
+    }
+
+    #[test]
+    fn clip_marks_paint_highlights_red_and_shadows_blue_only_when_asked() {
+        let mut target = Target::new();
+        target.srgb_blend = true;
+        let image = GpuImage::upload(&target.gpu, 3, 1, &highlight_shadow_and_midtone());
+        let mark = image.mark().expect("an uploaded image has a mark");
+        let image = shown(&image, None);
+        target.site_data = marking(true, true);
+        target.frame(&image, mark, &[THREE_TEXELS_WIDE]);
+        let [r, _, b, a] = target.rgba_at(8, 8);
+        assert!(a == 220 && r > b, "a highlight is marked red: {r} {b} {a}");
+        let [r, _, b, a] = target.rgba_at(24, 8);
+        assert!(a == 220 && b > r, "a shadow is marked blue: {r} {b} {a}");
+        assert_eq!(target.alpha_at(40, 8), 0, "a midtone stays unmarked");
+        target.site_data = marking(false, true);
+        target.frame(&image, mark, &[THREE_TEXELS_WIDE]);
+        assert_eq!(target.alpha_at(8, 8), 220, "highlights still marked");
+        assert_eq!(target.alpha_at(24, 8), 0, "shadows stay unmarked");
+    }
+
+    #[test]
+    fn a_photo_blended_in_srgb_is_sampled_by_the_hardware_to_its_own_codes() {
+        let mut target = Target::new();
+        target.srgb_blend = true;
+        const CODES: [u8; 4] = [200, 100, 50, 255];
+        let image = GpuImage::upload(&target.gpu, 4, 4, &CODES.repeat(16));
+        let mark = image.mark().expect("an uploaded image has a mark");
+        let image = shown(&image, None);
+        for nearest in [false, true] {
+            target.site_data[SITE_DATA_NEAREST] = flag(nearest);
+            target.frame(&image, mark, &[LEFT_SITE]);
+            let got = target.rgba_at(8, 8);
+            assert!(
+                got.iter().zip(CODES).all(|(&g, c)| g.abs_diff(c) <= 1),
+                "nearest {nearest}: {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_image_at_the_same_site_reuses_the_retired_uniform_buffer() {
+        let mut target = Target::new();
+        let first = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let second = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let (first_mark, second_mark) = (first.mark().unwrap(), second.mark().unwrap());
+        target.frame(&shown(&first, None), first_mark, &[LEFT_SITE]);
+        target.frame(&shown(&second, None), second_mark, &[LEFT_SITE]);
+        let made = photo_buffers_made();
+        let third = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        target.frame(&shown(&third, None), third.mark().unwrap(), &[LEFT_SITE]);
+        assert_eq!(
+            photo_buffers_made(),
+            made,
+            "each slider frame's new preview takes the buffer the last one left"
+        );
+        assert_eq!(target.alpha_at(8, 8), 255, "and is drawn");
     }
 
     #[test]

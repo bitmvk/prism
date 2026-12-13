@@ -349,6 +349,44 @@ fn publish_embedded_preview_unless_edited(
     }
 }
 
+type LoadedRecord = (SourceId, Option<prism_core::edit::SavedRecord>);
+
+struct LoadedOnce<'s> {
+    store: &'s dyn EditStore,
+    loaded: Mutex<Option<LoadedRecord>>,
+}
+
+impl<'s> LoadedOnce<'s> {
+    fn new(store: &'s dyn EditStore) -> Self {
+        Self {
+            store,
+            loaded: Mutex::new(None),
+        }
+    }
+
+    fn remembered(&self) -> std::sync::MutexGuard<'_, Option<LoadedRecord>> {
+        self.loaded.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+impl EditStore for LoadedOnce<'_> {
+    fn load(&self, id: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
+        if let Some((at, saved)) = self.remembered().as_ref()
+            && at == id
+        {
+            return Ok(saved.clone());
+        }
+        let saved = self.store.load(id)?;
+        *self.remembered() = Some((id.clone(), saved.clone()));
+        Ok(saved)
+    }
+
+    fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
+        self.remembered().take();
+        self.store.save(id, rec)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_photo_with(
     eng: &Engine,
@@ -377,6 +415,7 @@ pub(crate) fn open_photo_with(
     }
     let name = handle.name().to_string();
     let key = content_key(&bytes);
+    let store = &LoadedOnce::new(store);
     bail_if_superseded(life)?;
     publish_embedded_preview_unless_edited(
         eng,
