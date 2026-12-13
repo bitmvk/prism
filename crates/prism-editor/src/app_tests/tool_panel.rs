@@ -289,16 +289,11 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
     );
 }
 
-#[test]
-fn double_tap_defaults_come_from_each_param_kind() {
+fn record_of_every_kind(id: InstanceId, point: Pt, rect: Rect) -> EditRecord {
     use ParamValue as V;
-    let id = InstanceId::for_test(1);
     let range = |lo, hi, feather| V::Range(RangeVal { lo, hi, feather });
     let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
-
     let mut rec = record_with(id, "test.every_kind");
-    let point = Pt::new(25.0, 75.0);
-    let rect = Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0));
     edit_behind_the_apps_back(&mut rec, |rec| {
         let i = rec.find_mut(id).unwrap();
         *i = i.with_saved_params(|p| *p = Params::default()
@@ -318,6 +313,19 @@ fn double_tap_defaults_come_from_each_param_kind() {
         .with("point", V::Point(point))
         .with("rect", V::Rect(rect)));
     });
+    rec
+}
+
+#[test]
+fn double_tap_defaults_come_from_each_param_kind() {
+    use ParamValue as V;
+    let id = InstanceId::for_test(1);
+    let range = |lo, hi, feather| V::Range(RangeVal { lo, hi, feather });
+    let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
+
+    let point = Pt::new(25.0, 75.0);
+    let rect = Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0));
+    let rec = record_of_every_kind(id, point, rect);
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -3231,4 +3239,23 @@ fn an_open_tool_whose_tool_left_the_registry_hides_its_panel_instead_of_drawing_
     rt.frame(1.0 / 60.0);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert!(rt.find(crate::chrome::keys::PANEL).is_none(), "no empty panel is drawn");
+}
+
+#[test]
+fn stopping_the_app_trims_the_ramp_bakes_and_coming_back_bakes_the_ones_on_screen_again() {
+    let spec = AppSpec { init: State::new::<PhoneTest>, view: every_kind_view, setup: None, poll: None, ..phone_app() };
+    let mut rt = crate::lifecycle::app_with_lifecycle(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let eng = keyed_engine_with(vec![every_kind_tool()]);
+    rt.update(|s, _| {
+        s.engine.put(eng);
+        s.session.doc.open(record_of_every_kind(InstanceId::for_test(1), Pt::new(25.0, 75.0), Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))));
+    });
+    rt.frame(0.0);
+    let on_screen = rt.state.ramps.len();
+    assert!(on_screen > 0, "the wheel and its tracks bake ramps");
+    rt.update(|s, tx| crate::lifecycle::put_on_disk_and_trim_once_the_app_is_stopped(s, false, tx));
+    assert_eq!(rt.state.ramps.len(), 0, "stopping the app trims the ramp bakes");
+    rt.update(|s, tx| crate::lifecycle::put_on_disk_and_trim_once_the_app_is_stopped(s, true, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.ramps.len(), on_screen, "coming back bakes again the ramps on screen");
 }

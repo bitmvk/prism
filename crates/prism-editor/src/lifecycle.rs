@@ -12,7 +12,7 @@ pub(crate) fn app_with_lifecycle(spec: AppSpec<State>) -> rune::App<State> {
     rune::App::new(spec)
         .on_close(|s, _| s.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT))
         .on_focus(follow_the_app_focus)
-        .on_visibility(put_on_disk_once_the_app_is_stopped)
+        .on_visibility(put_on_disk_and_trim_once_the_app_is_stopped)
         .on_memory_warning(|s, _| {
             s.trim_what_can_be_rebuilt();
             false
@@ -20,9 +20,8 @@ pub(crate) fn app_with_lifecycle(spec: AppSpec<State>) -> rune::App<State> {
 }
 
 fn follow_the_app_focus(s: &mut State, focused: bool, _: &mut rune::Tx) {
-    match focused {
-        false => s.settle_and_put_on_disk_as_the_app_goes_to_the_background(),
-        true => s.forget_the_memory_warnings_told_while_in_the_background(),
+    if !focused {
+        s.settle_and_put_on_disk_as_the_app_goes_to_the_background();
     }
 }
 
@@ -37,9 +36,10 @@ pub(crate) fn trim_once_memory_ran_low(s: &mut State) -> Needs {
     Needs::NOTHING
 }
 
-fn put_on_disk_once_the_app_is_stopped(s: &mut State, visible: bool, _: &mut rune::Tx) {
+pub(crate) fn put_on_disk_and_trim_once_the_app_is_stopped(s: &mut State, visible: bool, _: &mut rune::Tx) {
     if !visible {
         s.settle_and_put_on_disk_as_the_app_goes_to_the_background();
+        s.trim_what_can_be_rebuilt();
     }
 }
 
@@ -50,12 +50,6 @@ impl State {
             [TileNamespace::Edited, TileNamespace::Original].into_iter().flat_map(|ns| self.on_screen_tiles(ns).protected).collect();
         self.session.rendered.tiles.drop_the_unprotected(&on_screen);
         self.ramps.forget_the_bakes();
-    }
-
-    fn forget_the_memory_warnings_told_while_in_the_background(&mut self) {
-        if let Some(warnings) = self.lib.media.memory_warnings() {
-            self.memory_warnings_seen = warnings.told();
-        }
     }
 
     fn settle_and_put_on_disk_as_the_app_goes_to_the_background(&mut self) {
@@ -121,15 +115,5 @@ mod tests {
         bake_a_ramp(&s);
         trim_once_memory_ran_low(&mut s);
         assert_eq!(s.ramps.len(), 1, "one warning trims once");
-    }
-
-    #[test]
-    fn a_memory_warning_told_while_in_the_background_is_forgotten_once_the_app_is_back() {
-        let mut s = State::with_media(None, crate::media::for_tests());
-        bake_a_ramp(&s);
-        memory_runs_low(&s);
-        follow_the_app_focus(&mut s, true, &mut rune::Tx::default());
-        trim_once_memory_ran_low(&mut s);
-        assert_eq!(s.ramps.len(), 1, "nothing the user came back to is trimmed");
     }
 }
