@@ -274,7 +274,7 @@ fn app_on(media: Arc<FakeMedia>, dir: Option<&std::path::Path>) -> Rt {
 }
 
 fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> Rt {
-    let mut rt = crate::lifecycle::app_with_lifecycle(crate::app_tests::phone_app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
+    let mut rt = crate::app_hooks(crate::app_tests::phone_app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
     rt.update(|s, _| {
         if let Some(dir) = dir {
             s.app_data = app_data::AppData::load(Some(dir), &s.wake);

@@ -202,8 +202,7 @@ fn runtime() -> Runtime<State> {
 }
 
 fn runtime_at(size: (f32, f32)) -> Runtime<State> {
-    let mut rt = crate::lifecycle::app_with_lifecycle(phone_app())
-        .on_popup_menu(desktop::on_popup_menu)
+    let mut rt = crate::app_hooks(phone_app())
         .headless_runtime(size, Env::new(true, 3.0));
     rt.state.lib.show(library_ui::Screen::Editor);
     rt

@@ -175,8 +175,11 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 const LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub fn app<S: Shell>() -> rune::App<State> {
-    lifecycle::app_with_lifecycle(app_spec::<S>())
-        .compositor(PhotoCompositor::default())
+    app_hooks(app_spec::<S>()).compositor(PhotoCompositor::default())
+}
+
+pub(crate) fn app_hooks(spec: AppSpec<State>) -> rune::App<State> {
+    lifecycle::follow_the_app_lifecycle(rune::App::new(spec))
         .on_popup_menu(desktop::on_popup_menu)
         .settle_ready(LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE, |s| !s.anything_in_flight())
 }

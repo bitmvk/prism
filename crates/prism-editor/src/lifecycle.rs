@@ -1,16 +1,15 @@
 use crate::media::MemoryWarnings;
 use crate::needs::Needs;
 use crate::tiles::{TileNamespace, TileRef};
-use crate::{AppSpec, State, ToastKind};
+use crate::{State, ToastKind};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT: Duration = Duration::from_secs(5);
 pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_PAUSE: Duration = Duration::from_millis(250);
 
-pub(crate) fn app_with_lifecycle(spec: AppSpec<State>) -> rune::App<State> {
-    rune::App::new(spec)
-        .on_close(|s, _| s.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT))
+pub(crate) fn follow_the_app_lifecycle(app: rune::App<State>) -> rune::App<State> {
+    app.on_close(|s, _| s.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT))
         .on_focus(follow_the_app_focus)
         .on_visibility(put_on_disk_and_trim_once_the_app_is_stopped)
         .on_memory_warning(|s, _| {

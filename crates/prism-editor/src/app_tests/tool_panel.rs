@@ -245,7 +245,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
         poll: None,
         ..phone_app()
     };
-    let mut rt = crate::lifecycle::app_with_lifecycle(spec).headless_runtime((390.0, 400.0), Env::new(true, 1.0));
+    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 400.0), Env::new(true, 1.0));
     let eng = keyed_engine_with(vec![
         canvas_tool("test.canvas_a", &["p1", "p2"]),
         canvas_tool("test.canvas_b", &["p1"]),
@@ -333,7 +333,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         poll: None,
         ..phone_app()
     };
-    let mut rt = crate::lifecycle::app_with_lifecycle(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = keyed_engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine.put(eng);
@@ -1219,7 +1219,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
         poll: None,
         ..phone_app()
     };
-    let mut rt = crate::lifecycle::app_with_lifecycle(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = keyed_engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine.put(eng);
@@ -1271,7 +1271,7 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
         poll: None,
         ..phone_app()
     };
-    let mut rt = crate::lifecycle::app_with_lifecycle(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = keyed_engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine.put(eng);
@@ -1437,7 +1437,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
         poll: None,
         ..phone_app()
     };
-    let mut rt = crate::lifecycle::app_with_lifecycle(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     rt.update(|s, _| {
         s.engine.put(crate::app_tests::keyed_engine_with(vec![every_kind_tool()]));
         s.session.doc.open(rec);
@@ -1564,7 +1564,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         poll: None,
         ..phone_app()
     };
-    let mut rt = crate::lifecycle::app_with_lifecycle(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     rt.update(|s, _| {
         s.engine.put(crate::app_tests::keyed_engine_with(vec![every_kind_tool()]));
         s.session.doc.open(rec);
@@ -2072,7 +2072,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         poll: None,
         ..phone_app()
     };
-    let mut crt = crate::lifecycle::app_with_lifecycle(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
+    let mut crt = crate::app_hooks(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     crt.update(|s, _| {
         s.engine.put(eng);
         s.session.doc.open(rec);
@@ -2184,7 +2184,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         poll: None,
         ..phone_app()
     };
-    let mut brt = crate::lifecycle::app_with_lifecycle(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
+    let mut brt = crate::app_hooks(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     brt.update(|s, _| {
         s.engine.put(eng);
         s.session.doc.open(rec);
@@ -2238,7 +2238,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
         poll: None,
         ..phone_app()
     };
-    let mut crt = crate::lifecycle::app_with_lifecycle(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
+    let mut crt = crate::app_hooks(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     crt.update(|s, _| {
         s.engine.put(eng);
         s.session.doc.open(rec);
@@ -2328,7 +2328,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         poll: None,
         ..phone_app()
     };
-    let mut crt = crate::lifecycle::app_with_lifecycle(app_spec).headless_runtime((390.0, 900.0), Env::new(true, 1.0));
+    let mut crt = crate::app_hooks(app_spec).headless_runtime((390.0, 900.0), Env::new(true, 1.0));
     crt.update(|s, _| {
         s.engine.put(eng);
         s.session.doc.open(rec);
@@ -2879,7 +2879,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
         poll: None,
         ..phone_app()
     };
-    let mut rt = crate::lifecycle::app_with_lifecycle(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
+    let mut rt = crate::app_hooks(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     rt.update(|s, _| {
         s.engine.put(eng);
         s.session.doc.open(rec);
@@ -3244,7 +3244,7 @@ fn an_open_tool_whose_tool_left_the_registry_hides_its_panel_instead_of_drawing_
 #[test]
 fn stopping_the_app_trims_the_ramp_bakes_and_coming_back_bakes_the_ones_on_screen_again() {
     let spec = AppSpec { init: State::new::<PhoneTest>, view: every_kind_view, setup: None, poll: None, ..phone_app() };
-    let mut rt = crate::lifecycle::app_with_lifecycle(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = keyed_engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine.put(eng);
@@ -3258,4 +3258,15 @@ fn stopping_the_app_trims_the_ramp_bakes_and_coming_back_bakes_the_ones_on_scree
     rt.update(|s, tx| crate::lifecycle::put_on_disk_and_trim_once_the_app_is_stopped(s, true, tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.ramps.len(), on_screen, "coming back bakes again the ramps on screen");
+}
+
+#[test]
+fn a_runtime_built_from_a_test_spec_shows_the_popup_menus_the_app_asks_for() {
+    let spec = AppSpec { setup: None, poll: None, ..phone_app() };
+    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 400.0), Env::new(true, 1.0));
+    rt.update(|_, tx| {
+        tx.popup_menu(rune::PopupMenu::new().item(rune::PopupItem::new("only", "Only")), (10.0, 10.0), |_: &mut State, _, _| {});
+    });
+    rt.frame(0.0);
+    assert!(rt.state.desk.popup_request.is_some(), "the popup menu reached the app's popup hook");
 }

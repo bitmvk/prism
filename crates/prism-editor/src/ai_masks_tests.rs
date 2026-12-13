@@ -429,7 +429,7 @@ fn targets_are_saved_per_file() {
 
 #[test]
 fn settings_lists_installed_models_and_removes_one() {
-    let mut rt = crate::lifecycle::app_with_lifecycle(crate::app_tests::phone_app())
+    let mut rt = crate::app_hooks(crate::app_tests::phone_app())
         .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
     with_store(&mut rt, "settings", false);
     rt.state.ai.catalog = CatalogState::Loaded(Catalog {
@@ -494,7 +494,7 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
 
 #[test]
 fn settings_offers_the_performance_test() {
-    let mut rt = crate::lifecycle::app_with_lifecycle(crate::app_tests::phone_app())
+    let mut rt = crate::app_hooks(crate::app_tests::phone_app())
         .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
     with_store(&mut rt, "bench-ui", true);
     rt.state.ai_bench = crate::ai_bench::Bench::new(Some(&std::env::temp_dir()), &rt.state.wake);
@@ -511,7 +511,7 @@ fn settings_offers_the_performance_test() {
 
 #[test]
 fn a_model_this_device_cannot_run_is_dimmed_once_with_its_download_disabled_inside() {
-    let mut rt = crate::lifecycle::app_with_lifecycle(crate::app_tests::phone_app())
+    let mut rt = crate::app_hooks(crate::app_tests::phone_app())
         .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
     with_store(&mut rt, "cannot-run", false);
     let other_format = match prism_ml::Format::NATIVE {
@@ -543,7 +543,7 @@ fn a_model_this_device_cannot_run_is_dimmed_once_with_its_download_disabled_insi
 #[test]
 fn a_model_with_a_newer_catalog_file_offers_update() {
     for (extra, update) in [(1, true), (0, false)] {
-        let mut rt = crate::lifecycle::app_with_lifecycle(crate::app_tests::phone_app())
+        let mut rt = crate::app_hooks(crate::app_tests::phone_app())
             .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
         with_store(&mut rt, &format!("update-{extra}"), false);
         let entry: CatalogEntry = serde_json::from_value(serde_json::json!({
