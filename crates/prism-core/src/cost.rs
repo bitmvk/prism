@@ -58,7 +58,7 @@ mod tests {
 
     #[test]
     fn costs_are_counted_only_in_the_dev_profile_the_tests_run_in() {
-        assert!(cfg!(debug_assertions), "pay compiles to nothing without debug assertions, so cost tests need the dev profile");
+        const { assert!(cfg!(debug_assertions), "pay compiles to nothing without debug assertions, so cost tests need the dev profile") };
         let before = paid_by_this_thread(Cost::ParamValueCopied);
         pay(Cost::ParamValueCopied);
         assert_eq!(paid_by_this_thread(Cost::ParamValueCopied), before + 1);
