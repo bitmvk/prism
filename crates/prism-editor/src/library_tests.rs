@@ -3028,6 +3028,68 @@ fn the_empty_state_of_a_folder_whose_photos_are_all_held_says_they_are_being_rea
 }
 
 #[test]
+fn a_subfolder_counts_the_photos_being_read_under_it_as_its_folder_does() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let folder = "fake:Trip".to_string();
+    let (placed, held) = (format!("{folder}{sep}a"), format!("{folder}{sep}Day 2{sep}b"));
+    let media = FakeMedia::with([&placed, &held].map(|u| (item(u, "a.png", "Camera", 0), png(16, 10, 1))).to_vec());
+    let mut rt = desk_on(media.clone());
+    let first = vec![(placed.clone(), "a.png".to_string())];
+    rt.update(move |s, _| {
+        s.app_data.set_linked_folders(std::slice::from_ref(&folder)).unwrap();
+        s.lib.library.import(&first, 0, crate::library::OncePlaced::Nothing);
+    });
+    settle(&mut rt, "the first photo placed", |s| !s.lib.library.holds_any());
+    media.hold(&[held.as_str()]);
+    let later = vec![(held.clone(), "b.png".to_string())];
+    rt.update(move |s, _| {
+        s.lib.library.import(&later, 0, crate::library::OncePlaced::Nothing);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(shows_text(&rt, "1 +1"), "the folder counts what is read under it");
+    assert!(has(&rt, "desk-lib-folder-Day 2") && shows_text(&rt, "0 +1"), "and so does its subfolder");
+    media.release();
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+}
+
+#[test]
+fn an_import_starting_on_the_desk_re_justifies_nothing() {
+    use crate::test_seam::Seen::DeskRowsLaidOut;
+    let media = phone();
+    let mut rt = desk_on(media.clone());
+    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b"].map(std::path::PathBuf::from).to_vec();
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
+    rt.frame(1.0 / 60.0);
+    let (version, rows) = (crate::library_ui::desk::shown(&rt.state).version(), walks(DeskRowsLaidOut));
+    media.hold(&["fake:c"]);
+    let more: Vec<std::path::PathBuf> = ["fake:c", "fake:d"].map(std::path::PathBuf::from).to_vec();
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &more));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(text_of(&rt, "desk-lib-reading"), "Reading 2 photos…");
+    assert_eq!(crate::library_ui::desk::shown(&rt.state).version(), version, "the shown list is the same one");
+    assert_eq!(walks(DeskRowsLaidOut), rows, "so nothing is justified again");
+    media.release();
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+}
+
+#[test]
+fn an_imports_originals_are_checked_once_its_photos_are_placed() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    media.hold(&["fake:c"]);
+    import(&mut rt, &["fake:c", "fake:d"]);
+    rt.frame(1.0 / 60.0);
+    let d = photo_id(&rt.state, "fake:d");
+    assert!(rt.state.lib.library.is_held(d));
+    media.remove("fake:d");
+    media.release();
+    settle(&mut rt, "placed and checked", |s| !s.lib.library.holds_any() && idle(s));
+    assert!(rt.state.lib.missing.contains(&d), "a photo gone by the time it was placed is found missing");
+}
+
+#[test]
 fn a_first_import_on_the_phone_says_its_photos_are_being_read() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);

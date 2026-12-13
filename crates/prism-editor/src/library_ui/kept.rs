@@ -54,14 +54,14 @@ impl<K: PartialEq, V: PartialEq> Kept<K, V> {
     }
 
     pub(crate) fn get(&self, key: K, compute: impl FnOnce() -> V) -> Versioned<V> {
-        let mut slot = self.slot.borrow_mut();
-        if let Some((kept, value)) = &*slot
+        if let Some((kept, value)) = &*self.slot.borrow()
             && *kept == key
         {
             return value.clone();
         }
         test_seam::note(self.computing);
         let computed = compute();
+        let mut slot = self.slot.borrow_mut();
         let value = match slot.take() {
             Some((_, old)) if *old == computed => old,
             _ => Versioned::new(computed),
@@ -94,5 +94,13 @@ mod tests {
         let first = kept.get(1, || "same").version();
         assert_eq!(kept.get(2, || "same").version(), first, "a new key with the same value is the same version");
         assert_ne!(kept.get(3, || "other").version(), first);
+    }
+
+    #[test]
+    fn a_value_may_be_computed_from_what_the_same_kept_holds() {
+        let kept = Kept::new(Seen::LibraryShownComputed);
+        kept.get(1, || 10);
+        let twice = kept.get(2, || *kept.get(1, || 10) * 2);
+        assert_eq!(*twice, 20, "computing does not hold the kept value borrowed");
     }
 }

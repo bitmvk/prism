@@ -255,11 +255,8 @@ pub(super) fn sidebar(s: &State) -> El {
                 .wrap(),
         );
     }
-    for FolderCount { folder: f, photos: count, reading, subfolders: subs } in &counts.folders {
-        let count = match reading {
-            0 => count.to_string(),
-            reading => format!("{count} +{reading}"),
-        };
+    for FolderCount { folder: f, photos, subfolders: subs } in &counts.folders {
+        let count = photos.label();
         let open = !s.lib.desk.collapsed.contains(f);
         let folder = f.clone();
         let toggle_key = f.clone();
@@ -320,7 +317,7 @@ pub(super) fn sidebar(s: &State) -> El {
                         format!("desk-lib-folder-{}", folder_name(sub)),
                         "ui:folder",
                         folder_name(sub),
-                        Some(n.to_string()),
+                        Some(n.label()),
                         *current == Collection::Folder(sub.clone()),
                         16.0,
                     )
@@ -1084,14 +1081,15 @@ pub(super) fn preview(s: &State) -> Option<[El; 2]> {
 pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
     let t = tok::theme(true);
     let photos = shown(s);
+    let reading = reading_shown(s);
     let body = if photos.photos.is_empty() {
-        empty(s, photos.reading)
+        empty(s, reading)
     } else {
         col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .children((photos.reading > 0).then(|| reading_line("desk-lib-reading", photos.reading).px(GRID_PAD).py(4.0)))
+            .children((reading > 0).then(|| reading_line("desk-lib-reading", reading).px(GRID_PAD).py(4.0)))
             .child(grid(s, &photos, scale))
     };
     let mut centre = el()

@@ -23,6 +23,7 @@ pub(crate) enum Seen {
     PhotoBufferMade,
     ThumbnailEntryTouched,
     LibraryShownComputed,
+    DeskReadingCounted,
     DeskCountsComputed,
     PhoneBandsLaidOut,
     DeskRowsLaidOut,

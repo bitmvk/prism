@@ -989,6 +989,7 @@ impl Library {
         self.held.unread_together_imports_first()
     }
 
+    #[must_use = "aspects that changed are to be saved"]
     pub(crate) fn place_with_aspects_read(&mut self, read: &[(PhotoId, Option<f32>)]) -> bool {
         let mut aspects_changed = false;
         let mut placed_aspects_changed = false;
@@ -1458,10 +1459,10 @@ mod tests {
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         let ids = lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         assert!(ids.iter().all(|&id| lib.is_held(id)), "a new photo waits for its aspect");
-        lib.place_with_aspects_read(&[(ids[0], Some(1.5))]);
+        let _ = lib.place_with_aspects_read(&[(ids[0], Some(1.5))]);
         assert!(ids.iter().all(|&id| lib.is_held(id)), "an import is placed together");
         assert_eq!(lib.held_with_aspect_unread().collect::<Vec<_>>(), [ids[1]]);
-        lib.place_with_aspects_read(&[(ids[1], None)]);
+        let _ = lib.place_with_aspects_read(&[(ids[1], None)]);
         assert!(!lib.holds_any(), "an unreadable aspect places the photo too");
         lib.import(&[pair("c")], 0, OncePlaced::Nothing);
         lib.flush();
@@ -1477,22 +1478,22 @@ mod tests {
         let ids = lib.import(&large, 0, OncePlaced::SayAddedFrom { folder: "Trip".into() });
         let first_piece: Vec<(PhotoId, Option<f32>)> =
             ids[..PHOTOS_PLACED_TOGETHER].iter().map(|&id| (id, Some(1.5))).collect();
-        lib.place_with_aspects_read(&first_piece[1..]);
+        let _ = lib.place_with_aspects_read(&first_piece[1..]);
         lib.place_pieces_read();
         assert!(ids.iter().all(|&id| lib.is_held(id)), "a piece is placed in the import's order");
-        lib.place_with_aspects_read(&first_piece[..1]);
+        let _ = lib.place_with_aspects_read(&first_piece[..1]);
         assert!(lib.has_pieces_read() && lib.is_held(ids[0]), "a piece read waits to be placed");
         lib.place_pieces_read();
         assert_eq!(lib.placed().count(), PHOTOS_PLACED_TOGETHER, "the first piece is placed once it is read");
         assert!(lib.take_placed_imports().is_empty(), "what waits for the whole import still waits");
-        lib.place_with_aspects_read(&[(ids[PHOTOS_PLACED_TOGETHER], None)]);
+        let _ = lib.place_with_aspects_read(&[(ids[PHOTOS_PLACED_TOGETHER], None)]);
         lib.place_pieces_read();
         assert_eq!(
             lib.take_placed_imports(),
             [PlacedImport { added: ids, then: OncePlaced::SayAddedFrom { folder: "Trip".into() } }]
         );
         let small = lib.import(&[pair("s1"), pair("s2")], 0, OncePlaced::Nothing);
-        lib.place_with_aspects_read(&[(small[1], None)]);
+        let _ = lib.place_with_aspects_read(&[(small[1], None)]);
         assert!(small.iter().all(|&id| lib.is_held(id)), "a small import joins at once, not in pieces");
     }
 
@@ -1501,7 +1502,7 @@ mod tests {
         let mut lib = Library::load(None, &crate::jobs::AppWake::default());
         let then = OncePlaced::SayImportedIfNoneSkipped { asked: 1 };
         lib.import(&[pair("a")], 0, OncePlaced::Nothing);
-        lib.place_with_aspects_read(&[(PhotoId(1), None)]);
+        let _ = lib.place_with_aspects_read(&[(PhotoId(1), None)]);
         lib.take_placed_imports();
         assert!(lib.import(&[pair("a")], 0, then.clone()).is_empty());
         assert_eq!(lib.take_placed_imports(), [PlacedImport { added: Vec::new(), then }]);
@@ -1542,13 +1543,13 @@ mod tests {
         };
         lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         advanced(&lib, "an import", true);
-        lib.place_with_aspects_read(&[(PhotoId(1), None), (PhotoId(2), None)]);
+        let _ = lib.place_with_aspects_read(&[(PhotoId(1), None), (PhotoId(2), None)]);
         advanced(&lib, "an import placed though its aspects could not be read", true);
         lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         advanced(&lib, "an import of nothing new", false);
-        lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5))]);
+        let _ = lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5))]);
         advanced(&lib, "an aspect landing", true);
-        lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5))]);
+        let _ = lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5))]);
         advanced(&lib, "the same aspect again", false);
         let meta = Meta { modified: 5, ..Meta::default() };
         lib.set_meta(PhotoId(1), meta.clone());

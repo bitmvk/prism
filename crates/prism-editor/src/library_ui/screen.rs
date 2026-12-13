@@ -112,6 +112,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
     let t = tok::theme(true);
     let lib = &s.lib;
     let shown = lib.shown(ShownQuery::EveryPlacedPhoto);
+    let reading = lib.reading(ShownQuery::EveryPlacedPhoto);
     let mut bar = vec![el().w(12.0), title("Library"), spacer()];
     if lib.selecting {
         bar = vec![
@@ -153,13 +154,13 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
                 .on_press(crate::settings_ui::open),
         );
     }
-    let body = if shown.photos.is_empty() && shown.reading > 0 {
+    let body = if shown.photos.is_empty() && reading > 0 {
         col()
             .key("library-empty")
             .w_full()
             .grow(1.0)
             .center()
-            .child(reading_line(shown.reading))
+            .child(reading_line(reading))
     } else if shown.photos.is_empty() {
         col()
             .key("library-empty")
@@ -183,8 +184,8 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
         el().w_full()
             .h_full()
             .child(bands_view(s, scale))
-            .children((shown.reading > 0).then(|| {
-                reading_line(shown.reading)
+            .children((reading > 0).then(|| {
+                reading_line(reading)
                     .px(16.0)
                     .py(6.0)
                     .fill(t.bg)

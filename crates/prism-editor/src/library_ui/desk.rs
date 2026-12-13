@@ -102,12 +102,33 @@ pub(crate) struct DeskQuery {
     folders: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PlacedAndReading {
+    placed: usize,
+    reading: usize,
+}
+
+impl PlacedAndReading {
+    fn add(&mut self, held: bool) {
+        match held {
+            true => self.reading += 1,
+            false => self.placed += 1,
+        }
+    }
+
+    fn label(self) -> String {
+        match self.reading {
+            0 => self.placed.to_string(),
+            reading => format!("{} +{reading}", self.placed),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 struct FolderCount {
     folder: String,
-    photos: usize,
-    reading: usize,
-    subfolders: Vec<(String, usize)>,
+    photos: PlacedAndReading,
+    subfolders: Vec<(String, PlacedAndReading)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -284,14 +305,19 @@ pub(super) fn select(lib: &Library, q: &DeskQuery, this_hour: HourNumber) -> Sho
         Sort::Name => out.sort_by_cached_key(|p| p.name.to_lowercase()),
     }
     let day_taken = |p: &Photo| (q.sort == Sort::Taken).then(|| DayNumber::of(when_of(lib, p)));
-    Shown {
-        photos: out.into_iter().map(|p| ShownPhoto::of(p, day_taken(p))).collect(),
-        reading: lib.held().filter(|p| matches(lib, q, p, this_hour)).count(),
-    }
+    Shown { photos: out.into_iter().map(|p| ShownPhoto::of(p, day_taken(p))).collect() }
+}
+
+pub(super) fn reading(lib: &Library, q: &DeskQuery, this_hour: HourNumber) -> usize {
+    lib.held().filter(|p| matches(lib, q, p, this_hour)).count()
 }
 
 pub(crate) fn shown(s: &State) -> Versioned<Shown> {
     s.lib.shown(ShownQuery::Desk(query(s)))
+}
+
+fn reading_shown(s: &State) -> usize {
+    s.lib.reading(ShownQuery::Desk(query(s)))
 }
 
 fn count(lib: &Library, folders: &[String], collection: &Collection, this_hour: HourNumber) -> DeskCounts {
@@ -302,27 +328,26 @@ fn count(lib: &Library, folders: &[String], collection: &Collection, this_hour: 
             .collect(),
         ..DeskCounts::default()
     };
-    let mut subfolders: Vec<std::collections::BTreeMap<String, usize>> = vec![Default::default(); folders.len()];
+    let mut subfolders: Vec<std::collections::BTreeMap<String, PlacedAndReading>> = vec![Default::default(); folders.len()];
     let prefixes: Vec<String> = folders.iter().map(|f| folder_prefix(f)).collect();
-    for p in lib.held() {
-        for (f, prefix) in counts.folders.iter_mut().zip(&prefixes) {
-            f.reading += usize::from(p.uri.starts_with(prefix.as_str()));
-        }
-    }
-    for p in lib.placed() {
-        counts.all += 1;
-        counts.edited += usize::from(p.edited);
-        counts.recent += usize::from(recent(p, this_hour));
-        counts.opened += usize::from(!in_linked_folder(p, folders));
+    for p in lib.photos_placed_or_held() {
+        let held = lib.is_held(p.id);
         for (i, prefix) in prefixes.iter().enumerate() {
             let Some(rest) = p.uri.strip_prefix(prefix.as_str()) else {
                 continue;
             };
-            counts.folders[i].photos += 1;
+            counts.folders[i].photos.add(held);
             if let Some((first, _)) = rest.split_once(MAIN_SEPARATOR) {
-                *subfolders[i].entry(format!("{prefix}{first}")).or_default() += 1;
+                subfolders[i].entry(format!("{prefix}{first}")).or_default().add(held);
             }
         }
+        if held {
+            continue;
+        }
+        counts.all += 1;
+        counts.edited += usize::from(p.edited);
+        counts.recent += usize::from(recent(p, this_hour));
+        counts.opened += usize::from(!in_linked_folder(p, folders));
         if in_collection(collection, p, folders, this_hour) {
             for (n, chip) in counts.chips_in_collection.iter_mut().zip(Chip::ALL) {
                 *n += usize::from(chip.keeps(p));

@@ -89,7 +89,6 @@ impl ShownPhoto {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Shown {
     pub(crate) photos: Vec<ShownPhoto>,
-    pub(crate) reading: usize,
 }
 
 impl Shown {
@@ -253,6 +252,7 @@ pub(crate) struct LibraryUi {
     pieces_placed: OncePer,
     aspects_unsaved: bool,
     shown: Kept<(LibraryRevision, HourNumber, ShownQuery), Shown>,
+    desk_reading: Kept<(LibraryRevision, HourNumber, desk::DeskQuery), usize>,
     uses_media: Kept<LibraryRevision, bool>,
     bento: RefCell<Layout>,
     phone_bands: Kept<PhoneBandsKey, PhoneBands>,
@@ -301,6 +301,7 @@ impl LibraryUi {
             aspects_unsaved: false,
             aspect_reading: Vec::new(),
             shown: Kept::new(crate::test_seam::Seen::LibraryShownComputed),
+            desk_reading: Kept::new(crate::test_seam::Seen::DeskReadingCounted),
             uses_media: Kept::new(crate::test_seam::Seen::LibraryMediaUseComputed),
             bento: RefCell::new(Layout::default()),
             phone_bands: Kept::new(crate::test_seam::Seen::PhoneBandsLaidOut),
@@ -439,10 +440,20 @@ impl LibraryUi {
         self.shown.get((lib.revision(), this_hour, query.clone()), || match &query {
             ShownQuery::EveryPlacedPhoto => Shown {
                 photos: lib.placed().map(|p| ShownPhoto::of(p, None)).collect(),
-                reading: lib.held_count(),
             },
             ShownQuery::Desk(q) => desk::select(lib, q, this_hour),
         })
+    }
+
+    pub(crate) fn reading(&self, query: ShownQuery) -> usize {
+        let lib = &self.library;
+        match query {
+            ShownQuery::EveryPlacedPhoto => lib.held_count(),
+            ShownQuery::Desk(q) => {
+                let this_hour = HourNumber::now();
+                *self.desk_reading.get((lib.revision(), this_hour, q.clone()), || desk::reading(lib, &q, this_hour))
+            }
+        }
     }
 
     fn bands(&self, width: f32) -> Versioned<PhoneBands> {
@@ -1306,6 +1317,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     changed |= s.lib.commit_aspects(clock, tx);
     changed |= s.lib.place_pieces_read(clock, tx);
     if s.lib.library.held_count() < held_before {
+        s.lib.check_originals();
         keep_the_phone_library_at_its_top_if_it_was(s, tx);
     }
     s.lib.read_aspects();
