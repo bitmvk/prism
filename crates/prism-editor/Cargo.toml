@@ -35,6 +35,7 @@ rune = { workspace = true, features = ["native-file-dialog"] }
 
 [dev-dependencies]
 prism-core = { path = "../prism-core", features = ["test-util"] }
+rune = { workspace = true, features = ["test-support"] }
 
 [build-dependencies]
 prism-lint = { path = "../prism-lint" }

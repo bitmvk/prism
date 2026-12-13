@@ -174,12 +174,17 @@ impl Entry {
         NextLoad::Bucket(if loaded.is_none() { THUMB_BUCKETS[0] } else { self.bucket() })
     }
 
-    fn starts_a_new_series_if_it_gave_up(&mut self, clock: f64) -> Option<Duration> {
-        if self.failed != Some(Failed::GaveUp) {
-            return None;
+    fn starts_a_new_series_if_it_gave_up(&mut self, clock: f64) {
+        if self.failed == Some(Failed::GaveUp) {
+            self.failed = Some(Failed::WaitsForARetry { tries: 0, due: clock + THUMB_RETRY_FIRST_DELAY.as_secs_f64() });
         }
-        self.failed = Some(Failed::WaitsForARetry { tries: 0, due: clock + THUMB_RETRY_FIRST_DELAY.as_secs_f64() });
-        Some(THUMB_RETRY_FIRST_DELAY)
+    }
+
+    fn next_needs_the_store_in(&self, clock: f64) -> Option<Duration> {
+        match self.failed {
+            Some(Failed::WaitsForARetry { due, .. }) if due > clock => Some(Duration::from_secs_f64(due - clock)),
+            _ => None,
+        }
     }
 
     fn its_retry_is_due(&self, clock: f64) -> bool {
@@ -419,7 +424,11 @@ impl Thumbs {
             *lock(&self.on_screen) = now_on_screen;
             let entries = self.entries.get_mut();
             for key in came {
-                if let Some(wait) = entries.get_mut(&key).and_then(|e| e.starts_a_new_series_if_it_gave_up(clock)) {
+                let Some(entry) = entries.get_mut(&key) else {
+                    continue;
+                };
+                entry.starts_a_new_series_if_it_gave_up(clock);
+                if let Some(wait) = entry.next_needs_the_store_in(clock) {
                     tx.wake_after(wait);
                 }
             }
@@ -683,7 +692,7 @@ impl Thumbs {
         }
         let wait = THUMB_RETRY_FIRST_DELAY.saturating_mul(1 << (tries - 1)).min(THUMB_RETRY_MAX);
         entry.failed = Some(Failed::WaitsForARetry { tries, due: clock + wait.as_secs_f64() });
-        if wanted {
+        if wanted && let Some(wait) = entry.next_needs_the_store_in(clock) {
             tx.wake_after(wait);
         }
     }
@@ -1050,6 +1059,34 @@ mod tests {
         land_until(&mut t, "the failure", |t, _| !t.jobs.busy());
         assert!(t.waits_for_its_retry(&PHOTO), "the failure is recorded off screen");
         assert!(!t.a_retry_is_due(THUMB_RETRY_MAX.as_secs_f64()), "and owes no retry while off screen");
+    }
+
+    #[test]
+    fn a_tile_whose_load_failed_off_screen_coming_back_before_its_retry_wakes_the_app_when_it_is_due() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let job = fails_once_let_go(wait);
+        t.a_view_build_begins();
+        let _ = t.record_demand(&PHOTO, 0.0);
+        t.queue_wanted(0.0, &mut Tx::default(), &job);
+        land_until(&mut t, "the load to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
+        t.a_view_build_begins();
+        let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(2)), 0.0);
+        t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
+        go.send(()).unwrap();
+        land_until(&mut t, "the failure off screen", |t, _| !t.jobs.busy());
+        let back = THUMB_RETRY_FIRST_DELAY.as_secs_f64() * 0.25;
+        t.a_view_build_begins();
+        let _ = t.record_demand(&PHOTO, 0.0);
+        let mut tx = Tx::default();
+        t.queue_wanted(back, &mut tx, &job);
+        let due = THUMB_RETRY_FIRST_DELAY.as_secs_f64();
+        let woken_in = tx.requested().next_wake().expect("coming back asks for a wake").as_secs_f64();
+        assert!((woken_in - (due - back)).abs() < 1e-6, "the wake is at the due time, {woken_in}s away");
+        t.a_view_build_begins();
+        let _ = t.record_demand(&PHOTO, 0.0);
+        t.queue_wanted(due, &mut Tx::default(), &job);
+        land_until(&mut t, "the retry loads it", |t, _| shown(t, &PHOTO) == Some(4));
     }
 
     #[test]
