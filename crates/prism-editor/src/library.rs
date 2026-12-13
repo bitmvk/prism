@@ -559,10 +559,16 @@ impl ThumbWriter {
         let (Some(dir), Some(path)) = (&self.dir, self.path(bucket)) else {
             return Ok(());
         };
+        if !self.current(&lock(&self.live)) {
+            return Ok(());
+        }
         let jpeg = encode_thumb(t.width, t.height, &t.rgba)?;
+        let staged = StagedWrite::beside(&path, &jpeg, Durability::Regenerable)
+            .map_err(|e| e.to_string())?;
         {
             let live = lock(&self.live);
             if !self.current(&live) {
+                staged.discard();
                 return Ok(());
             }
             if only {
@@ -572,7 +578,7 @@ impl ThumbWriter {
             } else {
                 remove_file(&thumb_file(dir, self.id, ThumbFile::LegacySingle));
             }
-            write_atomic(&path, &jpeg).map_err(|e| e.to_string())?;
+            staged.put_in_place().map_err(|e| e.to_string())?;
         }
         if self.written.fetch_add(1, Ordering::Relaxed) % THUMB_WRITES_PER_DISK_CHECK
             == THUMB_WRITES_PER_DISK_CHECK - 1
@@ -642,10 +648,18 @@ fn thumb_file(dir: &Path, id: PhotoId, size: ThumbFile) -> PathBuf {
     }
 }
 
+const A_THUMB_STAYS_RECENTLY_USED_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 fn read_used(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let t = read_thumb(path)?;
-    if let Ok(f) = std::fs::File::options().write(true).open(path) {
-        let _ = f.set_modified(std::time::SystemTime::now());
+    let now = std::time::SystemTime::now();
+    let recently_used = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|used| now.duration_since(used).ok())
+        .is_some_and(|since| since < A_THUMB_STAYS_RECENTLY_USED_FOR);
+    if !recently_used && let Ok(f) = std::fs::File::options().write(true).open(path) {
+        let _ = f.set_modified(now);
     }
     Some(t)
 }
@@ -1508,30 +1522,68 @@ fn remove_file(path: &Path) {
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    static TMP: AtomicU64 = AtomicU64::new(0);
-    let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(
-        ".{}.{}-{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id(),
-        TMP.fetch_add(1, Ordering::SeqCst)
-    ));
-    let r = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    StagedWrite::beside(path, bytes, Durability::SyncedToDisk)?.put_in_place()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Durability {
+    SyncedToDisk,
+    Regenerable,
+}
+
+struct StagedWrite {
+    tmp: PathBuf,
+    path: PathBuf,
+    durability: Durability,
+}
+
+impl StagedWrite {
+    fn beside(path: &Path, bytes: &[u8], durability: Durability) -> std::io::Result<Self> {
+        static TMP: AtomicU64 = AtomicU64::new(0);
+        let dir = path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(
+            ".{}.{}-{}.tmp",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            std::process::id(),
+            TMP.fetch_add(1, Ordering::SeqCst)
+        ));
+        let written = (|| {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(bytes)?;
+            if durability == Durability::SyncedToDisk {
+                f.sync_all()?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Ok(Self {
+            tmp,
+            path: path.to_path_buf(),
+            durability,
+        })
     }
-    r?;
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
+
+    fn put_in_place(self) -> std::io::Result<()> {
+        if let Err(e) = std::fs::rename(&self.tmp, &self.path) {
+            self.discard();
+            return Err(e);
+        }
+        if self.durability == Durability::SyncedToDisk
+            && let Some(dir) = self.path.parent()
+            && let Ok(d) = std::fs::File::open(dir)
+        {
+            let _ = d.sync_all();
+        }
+        Ok(())
     }
-    Ok(())
+
+    fn discard(self) {
+        let _ = std::fs::remove_file(&self.tmp);
+    }
 }
 
 pub(crate) fn copy_originals(
@@ -1582,20 +1634,28 @@ pub(crate) fn copy_originals(
     Ok(out)
 }
 
+const THUMB_JPEG_QUALITY: u8 = 85;
+
 fn encode_thumb(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
-    let rgb = image::DynamicImage::ImageRgba8(
-        image::RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or("bad thumbnail size")?,
-    )
-    .to_rgb8();
+    let texels = (width as usize)
+        .checked_mul(height as usize)
+        .filter(|&n| n > 0 && rgba.len() >= n * 4)
+        .ok_or("bad thumbnail size")?;
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0[..texels]
+        .iter()
+        .flat_map(|&[r, g, b, _]| [r, g, b])
+        .collect();
     let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
-        .encode_image(&rgb)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, THUMB_JPEG_QUALITY)
+        .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
         .map_err(|e| e.to_string())?;
     Ok(jpeg)
 }
 
 pub(crate) fn write_thumb(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
-    write_atomic(path, &encode_thumb(width, height, rgba)?).map_err(|e| e.to_string())
+    StagedWrite::beside(path, &encode_thumb(width, height, rgba)?, Durability::Regenerable)
+        .and_then(StagedWrite::put_in_place)
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn read_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {

@@ -1,4 +1,3 @@
-use super::scopes::scopes;
 use super::*;
 use crate::geometry::UvPt;
 use crate::geometry::UvRect;
@@ -108,12 +107,14 @@ fn body(s: &State, width: f32) -> El {
         .label("Navigator")
         .help("Click or drag to move the view")
         .cursor(Cursor::Pointer);
-    if let Some(thumb) = scopes(s).and_then(|sc| sc.thumb) {
+    if s.has_preview && s.preview.mark().is_some() {
         frame = frame.child(
-            el().size(w, h)
-                .absolute(0.0, 0.0)
-                .pixels(&thumb)
-                .a11y_hidden(),
+            s.preview.paint_fit(
+                el().key(crate::desktop::keys::DESK_NAVIGATOR_PHOTO)
+                    .size(w, h)
+                    .absolute(0.0, 0.0)
+                    .a11y_hidden(),
+            ),
         );
     }
     if s.zoom().is_zoomed() {

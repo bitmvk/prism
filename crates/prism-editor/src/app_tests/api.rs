@@ -190,13 +190,13 @@ fn readbacks_of_a_settled_edit(rt: &mut Runtime<State>) -> Vec<(u32, u32)> {
 #[test]
 fn a_settled_preview_on_the_phone_reads_back_nothing() {
     let mut rt = opened();
-    let (looks, pixels) = (looks_published(), pixels_published());
+    let looks = looks_published();
     assert_eq!(
         readbacks_of_a_settled_edit(&mut rt),
         [],
         "nothing on the phone shows the look"
     );
-    assert_eq!((looks_published(), pixels_published()), (looks, pixels));
+    assert_eq!(looks_published(), looks);
 }
 
 #[test]
@@ -226,7 +226,6 @@ fn the_photo_histogram_is_there_on_either_layout_once_the_shell_shows_it() {
 #[test]
 fn a_settled_preview_on_the_desktop_reads_back_its_look_once() {
     let mut rt = opened_on_the_desktop();
-    let pixels = pixels_published();
     let seen = readbacks_of_a_settled_edit(&mut rt);
     assert_eq!(
         seen.len(),
@@ -237,45 +236,42 @@ fn a_settled_preview_on_the_desktop_reads_back_its_look_once() {
         seen[0].0.max(seen[0].1) <= crate::readback::LOOK_LONG_EDGE_PX,
         "only the small reduction: {seen:?}"
     );
-    assert_eq!(pixels_published(), pixels, "nothing shows full pixels");
 }
 
 #[test]
-fn a_settled_preview_under_the_clipping_overlay_reads_back_its_full_pixels_once_and_makes_the_look_from_them()
- {
+fn a_settled_preview_under_the_clipping_overlay_reads_back_only_the_small_look() {
     let mut rt = opened_on_the_desktop();
     rt.update(|s, _| crate::desktop::scopes::show_clipping(s, true, true));
-    settle(&mut rt, "the overlay's pixels", idle);
+    settle(&mut rt, "the overlay shown", idle);
     assert!(
-        rt.state.session.published.pixels.is_some(),
-        "showing the overlay reads the full pixels of the shown preview"
+        crate::desktop::scopes::clip_marks_shown(&rt.state).is_some(),
+        "the overlay marks the shown preview on the GPU"
     );
     let seen = readbacks_of_a_settled_edit(&mut rt);
-    assert_eq!(seen, [rt.state.preview.size()], "one full-size readback");
-    let (look, full) = (
-        rt.state.session.published.look.clone().unwrap(),
-        rt.state.session.published.pixels.clone().unwrap(),
+    assert!(
+        seen.iter()
+            .all(|&(w, h)| w.max(h) <= crate::readback::LOOK_LONG_EDGE_PX),
+        "no full-size readback for the overlay: {seen:?}"
     );
     let drawn = rt.state.session.doc.drawn_version();
     assert_eq!(
-        (look.edit_rev, full.edit_rev),
-        (drawn, drawn),
-        "the look of the settled edit comes with its pixels"
+        rt.state.session.published.look.clone().unwrap().edit_rev,
+        drawn,
+        "the look of the settled edit"
     );
 }
 
 #[test]
 fn only_what_shows_the_look_is_built_from_it_and_a_new_scope_is_built_without_reading_back_again() {
-    use crate::desktop::scopes::{Mode, clip_overlay, scopes};
+    use crate::desktop::scopes::{Mode, clip_marks_shown, scopes};
     let mut rt = opened_on_the_desktop();
     let shown = scopes(&rt.state).expect("the desktop shows the look");
-    assert!(shown.thumb.is_some(), "the navigator's picture of the look");
     assert!(
         Mode::ALL.iter().all(|&m| shown.graph(m).is_none()),
         "the histogram needs no scope image"
     );
     assert!(
-        clip_overlay(&rt.state).is_none(),
+        clip_marks_shown(&rt.state).is_none(),
         "no overlay while clipping is hidden"
     );
     let readbacks = crate::test_seam::readbacks().len();
@@ -297,33 +293,6 @@ fn only_what_shows_the_look_is_built_from_it_and_a_new_scope_is_built_without_re
         "nothing is read back again"
     );
     assert_eq!(looks_published(), looks, "the same look");
-}
-
-#[test]
-fn a_look_sampled_from_full_pixels_equals_the_look_sampled_on_the_gpu() {
-    let rt = opened();
-    let (w, h) = (515u32, 300u32);
-    assert!(
-        crate::readback::look_stride(w, h) == 3 && w % 3 != 0,
-        "the stride does not divide the width"
-    );
-    let rgba: Vec<u8> = (0..w * h)
-        .flat_map(|i| [(i % 251) as u8, (i % 241) as u8, (i % 239) as u8, 9])
-        .collect();
-    let eng = rt.state.engine.cloned().unwrap();
-    let image = crate::gpu_image::GpuImage::upload(eng.gpu(), w, h, &rgba);
-    let worker = crate::readback::OffTheUiThread::checked_by_a_test();
-    let drawn = rt.state.session.doc.drawn_version();
-    let on_the_gpu =
-        crate::readback::PreviewLook::read(&eng, &image, drawn, None, &worker).unwrap();
-    let pixels = crate::readback::PreviewPixels::read(&image, drawn, None, &worker).unwrap();
-    let on_the_cpu = crate::readback::PreviewLook::sampled_from(&pixels).unwrap();
-    assert_eq!(
-        (on_the_cpu.width, on_the_cpu.height),
-        (on_the_gpu.width, on_the_gpu.height)
-    );
-    assert!(on_the_cpu.rgba == on_the_gpu.rgba, "the same texels");
-    assert_eq!(on_the_cpu.histogram, on_the_gpu.histogram);
 }
 
 fn drag_exposure_for(
@@ -359,10 +328,6 @@ fn looks_published() -> usize {
     crate::test_seam::count(crate::test_seam::Seen::PreviewLookPublished)
 }
 
-fn pixels_published() -> usize {
-    crate::test_seam::count(crate::test_seam::Seen::PreviewPixelsPublished)
-}
-
 #[test]
 fn a_drag_with_the_histogram_shown_publishes_one_per_frame_and_reads_back_only_the_small_reduction()
 {
@@ -374,7 +339,7 @@ fn a_drag_with_the_histogram_shown_publishes_one_per_frame_and_reads_back_only_t
         "the desktop shows the histogram by default"
     );
     let fits = || crate::test_seam::fits_applied().len();
-    let (mut looks, mut pixels, mut readbacks, mut fitted) = (0, 0, 0, 0);
+    let (mut looks, mut readbacks, mut fitted) = (0, 0, 0);
     let mut fitted_during_the_drag = 0;
     let mut last = None;
     drag_exposure_for(&mut rt, DRAG_FRAMES, |rt, frame| {
@@ -393,11 +358,6 @@ fn a_drag_with_the_histogram_shown_publishes_one_per_frame_and_reads_back_only_t
                 landed > 0,
                 "frame {frame}: the histogram follows the drag"
             );
-            assert_eq!(
-                pixels_published(),
-                pixels,
-                "frame {frame}: no full pixels while the slider moves"
-            );
             for &(w, h) in &seen[readbacks..] {
                 assert!(
                     w.max(h) <= crate::readback::LOOK_LONG_EDGE_PX,
@@ -405,8 +365,7 @@ fn a_drag_with_the_histogram_shown_publishes_one_per_frame_and_reads_back_only_t
                 );
             }
         }
-        (looks, pixels, readbacks, fitted) =
-            (looks_published(), pixels_published(), seen.len(), fits());
+        (looks, readbacks, fitted) = (looks_published(), seen.len(), fits());
         last = api::photo_histogram(&rt.state);
     });
     assert!(fitted_during_the_drag > 0, "the drag showed previews");
@@ -466,8 +425,7 @@ fn zoom_to_200_percent(rt: &mut Runtime<State>) {
 }
 
 #[test]
-fn a_settled_zoomed_edit_under_the_clipping_overlay_reads_its_full_fit_pixels_once_and_builds_the_overlay_from_them()
- {
+fn a_settled_zoomed_edit_under_the_clipping_overlay_reads_back_no_full_fit_pixels() {
     let mut rt = crate::app_tests::big_opened();
     rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
     rt.update(|s, _| crate::desktop::scopes::show_clipping(s, true, true));
@@ -475,30 +433,11 @@ fn a_settled_zoomed_edit_under_the_clipping_overlay_reads_its_full_fit_pixels_on
     zoom_to_200_percent(&mut rt);
     let seen = readbacks_of_a_settled_edit(&mut rt);
     let fit = rt.state.preview.size();
-    let full_size: Vec<_> = seen.iter().filter(|&&size| size == fit).collect();
-    assert_eq!(
-        full_size.len(),
-        1,
-        "one whole-photo readback at fit scale for the settled version: {seen:?}"
+    assert!(
+        seen.iter().all(|&size| size != fit),
+        "the overlay marks the fit on the GPU, so the fit is not read back: {seen:?}"
     );
-    let drawn = rt.state.session.doc.drawn_version();
-    let pixels = rt
-        .state
-        .session
-        .published
-        .pixels
-        .clone()
-        .expect("the full pixels of the zoomed photo");
-    assert_eq!(
-        (pixels.edit_rev, (pixels.width, pixels.height)),
-        (drawn, fit),
-        "the settled version's fit-scale pixels"
-    );
-    assert_eq!(
-        crate::desktop::scopes::clip_overlay_source_size(&rt.state),
-        Some(fit),
-        "the overlay over sharp tiles is built from full pixels, not the small look"
-    );
+    assert!(crate::desktop::scopes::clip_marks_shown(&rt.state).is_some());
     let readbacks = crate::test_seam::readbacks().len();
     for _ in 0..30 {
         crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
@@ -511,8 +450,7 @@ fn a_settled_zoomed_edit_under_the_clipping_overlay_reads_its_full_fit_pixels_on
 }
 
 #[test]
-fn turning_the_clipping_overlay_on_while_zoomed_and_settled_builds_it_from_full_fit_pixels_without_an_edit()
- {
+fn turning_the_clipping_overlay_on_while_zoomed_and_settled_reads_nothing_back() {
     let mut rt = crate::app_tests::big_opened();
     rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
     settle(&mut rt, "on the desktop", idle);
@@ -527,13 +465,12 @@ fn turning_the_clipping_overlay_on_while_zoomed_and_settled_builds_it_from_full_
         "a consumer turning on supersedes nothing in flight"
     );
     settle(&mut rt, "the overlay", idle);
-    let fit = rt.state.preview.size();
-    let seen = crate::test_seam::readbacks()[before..].to_vec();
-    assert_eq!(seen, [fit], "one whole-photo readback at fit scale");
     assert_eq!(
-        crate::desktop::scopes::clip_overlay_source_size(&rt.state),
-        Some(fit)
+        crate::test_seam::readbacks()[before..].to_vec(),
+        [],
+        "the overlay reads the shown fit on the GPU"
     );
+    assert!(crate::desktop::scopes::clip_marks_shown(&rt.state).is_some());
 }
 
 #[test]
@@ -760,31 +697,24 @@ fn each_shell_starts_its_app_in_its_own_layout() {
 }
 
 #[test]
-fn closing_a_photo_frees_its_published_pixels_everywhere() {
+fn closing_a_photo_frees_its_published_look_everywhere() {
     let mut rt = opened_on_the_desktop();
     rt.update(|s, _| crate::desktop::scopes::show_clipping(s, false, true));
-    settle(&mut rt, "the clipping overlay's pixels", idle);
+    settle(&mut rt, "the clipping overlay", idle);
     let s = &rt.state;
     assert!(
         crate::desktop::scopes::scopes(s).is_some()
-            && crate::desktop::scopes::clip_overlay(s).is_some()
+            && crate::desktop::scopes::clip_marks_shown(s).is_some()
     );
     let look = Arc::downgrade(s.session.published.look.as_ref().expect("a published look"));
-    let pixels = Arc::downgrade(
-        s.session
-            .published
-            .pixels
-            .as_ref()
-            .expect("published pixels"),
-    );
     rt.update(|s, _| s.end_session());
     assert!(
         look.upgrade().is_none(),
         "no scope or overlay keeps the closed photo's look"
     );
     assert!(
-        pixels.upgrade().is_none(),
-        "no scope or overlay keeps the closed photo's pixels"
+        crate::desktop::scopes::clip_marks_shown(&rt.state).is_none(),
+        "no overlay without a photo"
     );
 }
 
@@ -829,14 +759,13 @@ fn a_photo_opened_in_the_desktop_app_publishes_its_look_and_draws_its_scopes() {
         drawn,
         "the look of the photo as drawn"
     );
-    assert!(
-        crate::desktop::scopes::scopes(&rt.state)
-            .unwrap()
-            .thumb
-            .is_some(),
-        "the navigator's picture of the look"
-    );
     let elements = rt.elements();
+    assert!(
+        elements
+            .iter()
+            .any(|e| e.key.as_deref() == Some(crate::desktop::keys::DESK_NAVIGATOR_PHOTO)),
+        "the navigator draws the shown preview"
+    );
     let histogram = elements
         .iter()
         .find(|e| e.key.as_deref() == Some(crate::desktop::keys::DESK_HISTOGRAM))

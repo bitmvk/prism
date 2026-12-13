@@ -4,7 +4,7 @@ use crate::jobs::Jobs;
 use crate::{State, ToastKind, tok, type_};
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::host::HostData;
-use prism_core::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
+use prism_core::params::{BlobBinding, ParamPath, ParamValue, Params};
 use prism_core::tool::{BakeMode, Blob, ParamReads, Recorded, ToolDef, ValuesABakeRead};
 use rune::{El, Tx, col, el, row, text};
 use std::collections::HashMap;
@@ -82,6 +82,34 @@ pub(crate) struct Bakes {
     session_id: crate::session::SessionId,
     scanned: Option<Scanned>,
     pub(crate) rev: u64,
+    progress_shown: Vec<ShownProgress>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShownProgress {
+    id: InstanceId,
+    whole_percent: Option<u32>,
+    line: String,
+}
+
+const PERCENT: f32 = 100.0;
+
+fn progress_shown(s: &State) -> Vec<ShownProgress> {
+    let mut shown: Vec<ShownProgress> = s
+        .bakes
+        .running
+        .iter()
+        .map(|(&id, req)| {
+            let (progress, line) = estimate(req, s.clock);
+            ShownProgress {
+                id,
+                whole_percent: progress.map(|p| (p * PERCENT).round() as u32),
+                line,
+            }
+        })
+        .collect();
+    shown.sort_by_key(|p| p.id);
+    shown
 }
 
 impl Bakes {
@@ -95,6 +123,7 @@ impl Bakes {
             session_id: crate::session::SessionId::default(),
             scanned: None,
             rev: 0,
+            progress_shown: Vec::new(),
         }
     }
 
@@ -111,13 +140,11 @@ impl Bakes {
     }
 
     pub(crate) fn freshness(&self, def: &ToolDef, inst: &Instance, host: &HostData) -> Freshness {
-        let mut refs: Vec<&BlobRef> = Vec::new();
-        def.params.for_each_blob(inst.params(), &mut |r, binding| {
-            if binding == BlobBinding::Data {
-                refs.push(r);
-            }
+        let mut baked = false;
+        def.params.for_each_blob(inst.params(), &mut |_, binding| {
+            baked |= binding == BlobBinding::Data;
         });
-        if refs.is_empty() {
+        if !baked {
             return Freshness::NotBaked;
         }
         let stale = (inst.bake_read().as_ref())
@@ -273,6 +300,10 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
     changed |= schedule(s, tx);
     if !s.bakes.running.is_empty() {
         tx.wake_after(Duration::from_millis(100));
+    }
+    let progress = progress_shown(s);
+    if progress != s.bakes.progress_shown {
+        s.bakes.progress_shown = progress;
         changed = true;
     }
     crate::needs::Needs::rebuild_if(changed)

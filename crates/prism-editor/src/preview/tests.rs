@@ -383,37 +383,22 @@ fn an_ask_that_reads_back_more_than_the_one_on_record_asks_again_and_one_that_re
         ..ask(quality)
     };
     let look = ReadbacksWanted::Look(LookConsumers::NONE);
-    let pixels = ReadbacksWanted::PixelsAndTheirLook(LookConsumers::NONE);
     let mut p = Preview::default();
-    ticket_of(fit(&mut p, reading(Quality::Final, look)));
-    let with_pixels = p.ask(reading(Quality::Final, pixels), true, rendering(), || {
+    ticket_of(fit(&mut p, reading(Quality::Final, ReadbacksWanted::Nothing)));
+    let with_the_look = p.ask(reading(Quality::Final, look), true, rendering(), || {
         Route::Fit { slow_final: false }
     });
     assert!(
-        matches!(with_pixels, Asking::Fit { .. }),
-        "full pixels are more than the look being rendered: {with_pixels:?}"
+        matches!(with_the_look, Asking::Fit { .. }),
+        "the look is more than the bare preview being rendered: {with_the_look:?}"
     );
-    let asked_twice = p.ask(
-        reading(Quality::Final, pixels),
-        true,
-        rendering(),
-        || unreachable!(),
-    );
+    let asked_twice = p.ask(reading(Quality::Final, look), true, rendering(), || {
+        unreachable!()
+    });
     assert_eq!(
         asked_twice,
         Asking::AlreadyAsked { shown_final: false },
-        "the full pixels are already being read back"
-    );
-    let a_drag_step = p.ask(
-        reading(Quality::Interactive, look),
-        true,
-        rendering(),
-        || unreachable!(),
-    );
-    assert_eq!(
-        a_drag_step,
-        Asking::AlreadyAsked { shown_final: false },
-        "the look comes with the full pixels asked"
+        "the look is already being read back"
     );
     let nothing = p.ask(
         reading(Quality::Final, ReadbacksWanted::Nothing),

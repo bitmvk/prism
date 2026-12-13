@@ -1,7 +1,7 @@
 use super::Side;
 use crate::State;
 use crate::editor::Histogram;
-use crate::readback::{OffTheUiThread, PreviewConsumers, PreviewLook, PreviewPixels};
+use crate::readback::{OffTheUiThread, PreviewConsumers, PreviewLook};
 use crate::state::Layout;
 use rune::Pixels;
 use std::sync::Arc;
@@ -10,7 +10,6 @@ const SCOPE_ROWS: usize = 128;
 const VECTOR_SIZE: usize = 128;
 const VECTOR_REACH: f32 = 1.9;
 const CLIP_SHARE: f32 = 0.0005;
-const OVERLAY_EDGE: u32 = 1024;
 const DENSITY: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,27 +84,18 @@ pub(crate) struct ClipMarks {
 }
 
 impl ClipMarks {
-    fn any(self) -> bool {
+    pub(crate) fn any(self) -> bool {
         self.shadows || self.highlights
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LookConsumers {
-    pub(crate) navigator: bool,
     pub(crate) scope: Option<Mode>,
-    pub(crate) clip: ClipMarks,
 }
 
 impl LookConsumers {
-    pub(crate) const NONE: Self = Self {
-        navigator: false,
-        scope: None,
-        clip: ClipMarks {
-            shadows: false,
-            highlights: false,
-        },
-    };
+    pub(crate) const NONE: Self = Self { scope: None };
 
     pub(crate) fn any(self) -> bool {
         self != Self::NONE
@@ -116,9 +106,7 @@ impl LookConsumers {
     }
 
     fn covered_by(self, built: Self) -> bool {
-        (!self.navigator || built.navigator)
-            && self.graph().is_none_or(|m| built.graph() == Some(m))
-            && (!self.clip.any() || built.clip == self.clip)
+        self.graph().is_none_or(|m| built.graph() == Some(m))
     }
 }
 
@@ -127,107 +115,43 @@ pub(crate) fn look_consumers(s: &State) -> LookConsumers {
         return LookConsumers::NONE;
     }
     LookConsumers {
-        navigator: s.desk.sides.shown(Side::Left),
         scope: s.desk.sides.shown(Side::Right).then_some(s.desk.scope.mode),
-        clip: ClipMarks {
-            shadows: s.desk.scope.show_shadows,
-            highlights: s.desk.scope.show_highlights,
-        },
-    }
-}
-
-#[derive(Clone)]
-pub(crate) enum ClipSource {
-    Look(Arc<PreviewLook>),
-    Pixels(Arc<PreviewPixels>),
-}
-
-impl ClipSource {
-    pub(crate) fn of(look: &Arc<PreviewLook>, pixels: Option<&Arc<PreviewPixels>>) -> Self {
-        match pixels.filter(|p| p.edit_rev == look.edit_rev && p.crop_view == look.crop_view) {
-            Some(p) => Self::Pixels(p.clone()),
-            None => Self::Look(look.clone()),
-        }
-    }
-
-    fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Look(a), Self::Look(b)) => Arc::ptr_eq(a, b),
-            (Self::Pixels(a), Self::Pixels(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
-    }
-
-    fn rgba(&self) -> (u32, u32, &[u8]) {
-        match self {
-            Self::Look(l) => (l.width, l.height, &l.rgba),
-            Self::Pixels(p) => (p.width, p.height, &p.rgba),
-        }
     }
 }
 
 pub(crate) struct BuiltFromTheLook {
     of: Arc<PreviewLook>,
-    clip_source: ClipSource,
     built_for: LookConsumers,
-    thumb: Option<Pixels>,
     graph: Option<Pixels>,
-    clip_overlay: Option<Pixels>,
 }
 
 impl BuiltFromTheLook {
-    pub(crate) fn build(
-        clip_source: ClipSource,
-        of: Arc<PreviewLook>,
-        built_for: LookConsumers,
-        _: &OffTheUiThread,
-    ) -> Self {
+    pub(crate) fn build(of: Arc<PreviewLook>, built_for: LookConsumers, _: &OffTheUiThread) -> Self {
         let image = |iw: usize, ih: usize, data: Vec<u8>| {
             let px = Pixels::new();
             px.set(iw as u32, ih as u32, data);
             px
         };
         let (sw, sh, small) = (of.width as usize, of.height as usize, &of.rgba);
-        let thumb = built_for.navigator.then(|| image(sw, sh, small.clone()));
         let graph = built_for.graph().map(|mode| match mode {
             Mode::Wave => image(sw, SCOPE_ROWS, waveform(small, sw, sh)),
             Mode::Parade => image(sw * 3, SCOPE_ROWS, parade(small, sw, sh)),
             Mode::Vector | Mode::Histogram => image(VECTOR_SIZE, VECTOR_SIZE, vectorscope(small)),
         });
-        let clip_overlay = built_for.clip.any().then(|| {
-            let (w, h, rgba) = clip_source.rgba();
-            let (ow, oh, overlay) = downsample(w, h, rgba, OVERLAY_EDGE);
-            image(
-                ow as usize,
-                oh as usize,
-                clip_map(&overlay, built_for.clip.shadows, built_for.clip.highlights),
-            )
-        });
         Self {
             of,
-            clip_source,
             built_for,
-            thumb,
             graph,
-            clip_overlay,
         }
     }
 
-    fn shows(
-        &self,
-        look: &Arc<PreviewLook>,
-        clip_source: &ClipSource,
-        wanted: LookConsumers,
-    ) -> bool {
-        Arc::ptr_eq(&self.of, look)
-            && wanted.covered_by(self.built_for)
-            && (!wanted.clip.any() || self.clip_source.same(clip_source))
+    fn shows(&self, look: &Arc<PreviewLook>, wanted: LookConsumers) -> bool {
+        Arc::ptr_eq(&self.of, look) && wanted.covered_by(self.built_for)
     }
 }
 
 pub(crate) struct Scopes {
     pub(crate) hist: Arc<Histogram>,
-    pub(crate) thumb: Option<Pixels>,
     graph: Option<(Mode, Pixels)>,
 }
 
@@ -259,7 +183,6 @@ pub(crate) fn preview_consumers(s: &State) -> PreviewConsumers {
     PreviewConsumers {
         shown,
         look_once_settled: desktop || s.shell_shows_the_histogram,
-        full_pixels: desktop && shown.clip.any(),
     }
 }
 
@@ -273,24 +196,16 @@ pub(crate) fn scopes(s: &State) -> Option<Scopes> {
     let built = built(s);
     Some(Scopes {
         hist: look.histogram.clone(),
-        thumb: built.and_then(|b| b.thumb.clone()),
         graph: built.and_then(|b| Some((b.built_for.graph()?, b.graph.clone()?))),
     })
 }
 
-pub(crate) fn clip_overlay(s: &State) -> Option<Pixels> {
-    let wanted = look_consumers(s).clip;
-    let built = built(s)?;
-    (wanted.any() && built.built_for.clip == wanted)
-        .then(|| built.clip_overlay.clone())
-        .flatten()
-}
-
-#[cfg(test)]
-pub(crate) fn clip_overlay_source_size(s: &State) -> Option<(u32, u32)> {
-    let built = built(s).filter(|b| b.clip_overlay.is_some())?;
-    let (w, h, _) = built.clip_source.rgba();
-    Some((w, h))
+pub(crate) fn clip_marks_shown(s: &State) -> Option<ClipMarks> {
+    let wanted = ClipMarks {
+        shadows: s.desk.scope.show_shadows,
+        highlights: s.desk.scope.show_highlights,
+    };
+    (s.layout == Layout::Desktop && s.has_preview && wanted.any()).then_some(wanted)
 }
 
 pub(crate) fn build_what_the_look_shows(s: &mut State) -> crate::Needs {
@@ -307,21 +222,15 @@ pub(crate) fn build_what_the_look_shows(s: &mut State) -> crate::Needs {
         && wanted.any()
         && !s.session.jobs.look_builds.in_flight()
     {
-        let clip_source = ClipSource::of(&look, s.session.published.pixels.as_ref());
         let shows = s
             .session
             .published
             .built
             .as_ref()
-            .is_some_and(|b| b.shows(&look, &clip_source, wanted));
+            .is_some_and(|b| b.shows(&look, wanted));
         if !shows {
             s.session.jobs.look_builds.request(move || {
-                BuiltFromTheLook::build(
-                    clip_source,
-                    look,
-                    wanted,
-                    &OffTheUiThread::on_this_worker(),
-                )
+                BuiltFromTheLook::build(look, wanted, &OffTheUiThread::on_this_worker())
             });
         }
     }
@@ -340,19 +249,6 @@ pub(crate) fn clipping(h: &Histogram) -> Clipping {
         shadows: at(0),
         highlights: at(255),
     }
-}
-
-fn downsample(w: u32, h: u32, rgba: &[u8], edge: u32) -> (u32, u32, Vec<u8>) {
-    let step = w.max(h).div_ceil(edge).max(1);
-    let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
-    let mut out = Vec::with_capacity((sw * sh * 4) as usize);
-    for y in 0..sh {
-        for x in 0..sw {
-            let i = (((y * step).min(h - 1) * w + (x * step).min(w - 1)) * 4) as usize;
-            out.extend_from_slice(&[rgba[i], rgba[i + 1], rgba[i + 2], 255]);
-        }
-    }
-    (sw, sh, out)
 }
 
 fn luma(r: u8, g: u8, b: u8) -> f32 {
@@ -431,24 +327,6 @@ fn vectorscope(small: &[u8]) -> Vec<u8> {
     out
 }
 
-fn clip_map(small: &[u8], shadows: bool, highlights: bool) -> Vec<u8> {
-    small
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|p| {
-            let rgb = [p[0], p[1], p[2]];
-            if highlights && rgb.contains(&255) {
-                [255, 40, 40, 220]
-            } else if shadows && rgb.contains(&0) {
-                [40, 110, 255, 220]
-            } else {
-                [0, 0, 0, 0]
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,15 +377,5 @@ mod tests {
             ry < n / 2 && rx < n / 2,
             "red sits up and to the left: {rx} {ry}"
         );
-    }
-
-    #[test]
-    fn the_clip_map_marks_highlights_red_and_shadows_blue_only_when_asked() {
-        let px = [255, 10, 10, 255, 0, 50, 50, 255, 120, 120, 120, 255];
-        let both = clip_map(&px, true, true);
-        assert_eq!(&both[0..4], &[255, 40, 40, 220]);
-        assert_eq!(&both[4..8], &[40, 110, 255, 220]);
-        assert_eq!(both[11], 0);
-        assert_eq!(clip_map(&px, false, true)[7], 0, "shadows stay unmarked");
     }
 }

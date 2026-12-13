@@ -29,7 +29,6 @@ pub(crate) enum Seen {
     TileNamespaceCleared,
     TileWorkCancelled,
     CropsSubmitted,
-    PreviewPixelsPublished,
     PreviewLookPublished,
     LookOfTheZoomedPhotoPublished,
     ReadBack {

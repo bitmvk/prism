@@ -486,6 +486,35 @@ fn decoder(
 
 const HEADER_READ_BYTES: u64 = 512 * 1024;
 const MIN_ASPECT_PREVIEW_LONG_EDGE_PX: u32 = 320;
+const EMBEDDED_JPEG_START: &[u8] = b"\xFF\xD8\xFF";
+const A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE: usize = 3;
+
+fn upright_aspect(width: u32, height: u32, exif_orientation: u8) -> f32 {
+    use image::metadata::Orientation as O;
+    let (w, h) = match O::from_exif(exif_orientation) {
+        Some(O::Rotate90 | O::Rotate270 | O::Rotate90FlipH | O::Rotate270FlipH) => (height, width),
+        _ => (width, height),
+    };
+    w as f32 / h.max(1) as f32
+}
+
+fn raw_preview_aspect_in_its_head(head: &[u8]) -> Option<f32> {
+    let orientation = u8::try_from(crate::exif::ifd0_orientation(head)?).ok()?;
+    let sizes: Vec<(u32, u32)> = head
+        .windows(EMBEDDED_JPEG_START.len())
+        .enumerate()
+        .filter(|(_, w)| *w == EMBEDDED_JPEG_START)
+        .filter_map(|(at, _)| crate::jpeg::colour_frame_size(&head[at..]))
+        .collect();
+    let repeats = |size: (u32, u32)| sizes.iter().filter(|s| **s == size).count();
+    let (w, h) = sizes
+        .iter()
+        .copied()
+        .filter(|&(w, h)| w.max(h) >= MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
+        .filter(|&size| repeats(size) < A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE)
+        .min_by_key(|&(w, h)| w.max(h))?;
+    Some(upright_aspect(w, h, orientation))
+}
 
 pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     use image::ImageDecoder as _;
@@ -507,6 +536,9 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
         .map_err(|e| e.to_string())?;
     let raw = raw_signature(&head);
     if !raw && let Ok(a) = aspect(&head) {
+        return Ok(a);
+    }
+    if raw && let Some(a) = raw_preview_aspect_in_its_head(&head) {
         return Ok(a);
     }
     let bytes = if (head.len() as u64) < HEADER_READ_BYTES {
@@ -592,7 +624,7 @@ pub(crate) fn fit_thumb(img: image::DynamicImage, long_edge: u32) -> Thumb {
         } else {
             img
         };
-        img.resize(long_edge, long_edge, image::imageops::FilterType::Lanczos3)
+        img.resize(long_edge, long_edge, image::imageops::FilterType::CatmullRom)
     } else {
         img
     };

@@ -14,7 +14,7 @@ use scan::*;
 use screen::*;
 
 const RECENT_HOURS: i64 = 7 * 24;
-const META_BATCH: usize = 48;
+const META_QUEUED_AT_MOST: usize = 48;
 const RAW_EXTENSIONS: [&str; 12] = [
     "nef", "cr2", "cr3", "arw", "dng", "raf", "orf", "rw2", "pef", "srw", "nrw", "raw",
 ];
@@ -233,7 +233,9 @@ pub(crate) fn poll(s: &mut State) -> bool {
             changed = true;
         }
     }
-    for (id, uri) in s.lib.library.take_meta_to_read(META_BATCH) {
+    let queued = s.lib.desk.meta_jobs.with_queue(|q| q.len());
+    let room = META_QUEUED_AT_MOST.saturating_sub(queued);
+    for (id, uri) in s.lib.library.take_meta_to_read(room) {
         s.lib
             .desk
             .meta_jobs

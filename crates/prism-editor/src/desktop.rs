@@ -235,17 +235,18 @@ fn with_clipping(
     canvas: Option<(El, El)>,
     showing_original: bool,
 ) -> Option<(El, El)> {
-    let Some(px) = scopes::clip_overlay(s).filter(|_| !showing_original) else {
+    let Some(marks) = scopes::clip_marks_shown(s).filter(|_| !showing_original) else {
         return canvas;
     };
     let [x, y, w, h] = lay.baked.image_rect(lay.size, lay.aspect).to_xywh();
-    let overlay = el()
-        .key(crate::desktop::keys::DESK_CLIP_OVERLAY)
-        .absolute(x, y)
-        .size(w, h)
-        .pixels(&px)
-        .transition(Transition::none())
-        .a11y_hidden();
+    let overlay = s.preview.paint_clip_marks(
+        el().key(crate::desktop::keys::DESK_CLIP_OVERLAY)
+            .absolute(x, y)
+            .size(w, h)
+            .transition(Transition::none())
+            .a11y_hidden(),
+        marks,
+    );
     Some(match canvas {
         Some((visuals, input)) => (
             el().absolute(0.0, 0.0)
@@ -716,6 +717,7 @@ pub(crate) mod keys {
     pub(crate) const DESK_HISTOGRAM: &str = "desk-histogram";
     pub(crate) const DESK_NAV_VIEWPORT: &str = "desk-nav-viewport";
     pub(crate) const DESK_NAVIGATOR_FRAME: &str = "desk-navigator-frame";
+    pub(crate) const DESK_NAVIGATOR_PHOTO: &str = "desk-navigator-photo";
     pub(crate) const DESK_OPEN_PANEL: &str = "desk-open-panel";
     pub(crate) const DESK_STACK_LIST: &str = "desk-stack-list";
     pub(crate) const DESK_TOOL_LIST: &str = "desk-tool-list";

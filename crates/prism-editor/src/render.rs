@@ -694,8 +694,6 @@ impl State {
             || !(desktop_panels_follow_the_drag || the_shells_histogram_is_owed)
         {
             ReadbacksWanted::Nothing
-        } else if consumers.full_pixels && rendered.last_settled_tiles == drawn {
-            ReadbacksWanted::PixelsAndTheirLook(consumers.shown)
         } else if rendered.last_committed_tile.0 == drawn {
             ReadbacksWanted::Look(consumers.shown)
         } else {
@@ -711,10 +709,6 @@ impl State {
             ReadbacksWanted::Look(_) => {
                 published.look.as_ref().is_some_and(|l| l.edit_rev == drawn)
             }
-            ReadbacksWanted::PixelsAndTheirLook(_) => published
-                .pixels
-                .as_ref()
-                .is_some_and(|p| p.edit_rev == drawn && p.crop_view == crop_view(self)),
         }
     }
 
@@ -722,13 +716,11 @@ impl State {
         let wanted = self.what_the_zoomed_view_owes();
         let drawn = self.session.doc.drawn_version();
         let job = &self.session.jobs.look_while_zoomed;
-        let full_pixels = matches!(wanted, ReadbacksWanted::PixelsAndTheirLook(_));
         if self.published_holds(wanted)
             || job.job.in_flight()
             || job
                 .asked_for
                 .is_some_and(|(v, asked)| v == drawn && asked.reads_at_least(wanted))
-            || (full_pixels && self.session.jobs.rendered.is_pending())
         {
             return;
         }
@@ -736,7 +728,6 @@ impl State {
             return;
         };
         let crop_view = crop_view(self);
-        let binned = self.session.shown.uses_binned_stage;
         let life = self.session.life();
         let drawn_now = self.session.doc.drawn_version_watch();
         self.session.jobs.look_while_zoomed.asked_for = Some((drawn, wanted));
@@ -747,31 +738,23 @@ impl State {
                     if no_longer_owed() {
                         return Ok(crate::readback::Readbacks::default());
                     }
-                    let image = match full_pixels {
-                        true => {
-                            render_the_fit_in_the_background(&eng, &rec, binned, &no_longer_owed)?
-                        }
-                        false => {
-                            let small = render_preview_with(
-                                &eng,
-                                &rec,
-                                Shown::Edit,
-                                0,
-                                Quality::Interactive,
-                                crop_view,
-                                drawn,
-                                false,
-                                &no_longer_owed,
-                                None,
-                                crate::readback::LOOK_LONG_EDGE_PX as f32,
-                            )?;
-                            let abandoned = small.image.size() == (0, 0);
-                            (!abandoned).then_some(small.image)
-                        }
-                    };
-                    let Some(image) = image else {
+                    let small = render_preview_with(
+                        &eng,
+                        &rec,
+                        Shown::Edit,
+                        0,
+                        Quality::Interactive,
+                        crop_view,
+                        drawn,
+                        false,
+                        &no_longer_owed,
+                        None,
+                        crate::readback::LOOK_LONG_EDGE_PX as f32,
+                    )?;
+                    let image = small.image;
+                    if image.size() == (0, 0) {
                         return Ok(crate::readback::Readbacks::default());
-                    };
+                    }
                     let worker = crate::readback::OffTheUiThread::on_this_worker();
                     Ok(crate::readback::Readbacks::of_a_preview(
                         &eng, &image, drawn, crop_view, wanted, &worker,
@@ -1687,27 +1670,6 @@ fn whole_photo_request(
         if binned { req.binned() } else { req },
         ImageSize::new(frame.w, frame.h),
     ))
-}
-
-fn render_the_fit_in_the_background(
-    eng: &Engine,
-    rec: &EditRecord,
-    binned: bool,
-    stale: Cancel,
-) -> Result<Option<GpuImage>, String> {
-    let (req, _) = whole_photo_request(
-        eng,
-        rec,
-        Shown::Edit,
-        Quality::Final,
-        binned,
-        PREVIEW_LONG_EDGE,
-    )?;
-    match eng.render(rec, &Render::final_render(req).cancel_when(stale), Display) {
-        Ok((tex, _)) => Ok(Some(GpuImage::of(eng.gpu(), tex, None))),
-        Err(prism_core::EngineError::Abandoned) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 pub(crate) fn preview_with<'a>(
