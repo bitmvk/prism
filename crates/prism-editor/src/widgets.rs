@@ -3,7 +3,7 @@ use crate::document::{Progress};
 use crate::value_entry::{self, ValueField};
 use crate::value_format::{ValueFormat, is_whole_step};
 use crate::{
-    CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Field, State, current_bool,
+    CanvasDrag, Ctl, DOUBLE_TAP_WINDOW_SECS, Field, State, current_bool,
     current_scalar, current_value, param_key, set_param, set_param_value,
 };
 use prism_core::edit::{Instance, InstanceId};
@@ -19,7 +19,7 @@ use rune::{
     Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Phase, Pixels, Shadow,
     Live, Shape, Spring, TextStyle, Tx, canvas_with, col, el, row, text, tok, tok::type_,
 };
-use rune_kit::{ColorPicker, Hsv, Kit};
+use rune_kit::{ColorPicker, Hsv};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::sync::{Mutex, OnceLock};
@@ -872,17 +872,16 @@ pub(crate) fn order_wheels(wheels: &mut [WheelEntry]) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn wheel(
-    id: InstanceId,
-    path: &ParamPath,
-    label: &str,
-    value: WheelVal,
-    default: WheelVal,
-    width: f32,
-    scale: f32,
-    fit: SliderFit,
-) -> El {
+pub(crate) struct Param<'a, V> {
+    pub(crate) path: &'a ParamPath,
+    pub(crate) label: &'a str,
+    pub(crate) value: V,
+    pub(crate) default: V,
+}
+
+pub(crate) fn wheel(ctl: &Ctl, p: Param<WheelVal>) -> El {
+    let (id, width, scale, fit) = (ctl.id, ctl.width, ctl.scale, ctl.fit);
+    let Param { path, label, value, default } = p;
     let t = tok::theme(true);
     let size = wheel_size(width);
     col()
@@ -905,16 +904,9 @@ pub(crate) fn wheel(
         .children(wheel_sliders(id, path, value, default, width, scale, fit))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn wheel_group(
-    state: &State,
-    id: InstanceId,
-    parent: Option<&ParamPath>,
-    wheels: &[WheelEntry],
-    width: f32,
-    scale: f32,
-    room: f32,
-) -> El {
+pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[WheelEntry]) -> El {
+    let (state, id, width, scale) = (ctl.state, ctl.id, ctl.width, ctl.scale);
+    let room = crate::panel_room(state);
     let t = tok::theme(true);
     let group = group_key(parent);
     let pick = state.session.picks.wheel_pick(id, &group, wheels.len());
@@ -1567,17 +1559,16 @@ fn hsl_field_kind(key: &str, label: &str) -> Option<HslTrackKind> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn band_group(
-    state: &State,
-    id: InstanceId,
-    parent: &ParamPath,
-    names: &[String],
-    fields: &[ParamSpec],
-    items: &[ParamValue],
-    width: f32,
-    scale: f32,
-) -> El {
+pub(crate) struct Bands<'a> {
+    pub(crate) path: &'a ParamPath,
+    pub(crate) names: &'a [String],
+    pub(crate) fields: &'a [ParamSpec],
+    pub(crate) items: &'a [ParamValue],
+}
+
+pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
+    let (state, id, width, scale) = (ctl.state, ctl.id, ctl.width, ctl.scale);
+    let Bands { path: parent, names, fields, items } = bands;
     let fit = if state.phone() {
         SliderFit::TOUCH
     } else {
@@ -1962,15 +1953,9 @@ pub(crate) fn curve_modified_key(id: InstanceId, parent: Option<&ParamPath>, ind
     format!("curve-modified-{}-{group}-{index}", id.number())
 }
 
-pub(crate) fn curve_group(
-    state: &State,
-    id: InstanceId,
-    parent: Option<&ParamPath>,
-    curves: &[CurveEntry],
-    width: f32,
-    scale: f32,
-    room: f32,
-) -> El {
+pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[CurveEntry]) -> El {
+    let (state, id, width) = (ctl.state, ctl.id, ctl.width);
+    let room = crate::panel_room(state);
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let group = group_key(parent);
@@ -2064,20 +2049,17 @@ pub(crate) fn curve_group(
         .gap(4.0)
         .child(selector.scroll_x())
         .child(curve_with_style(
-            id,
-            &entry.path,
-            &entry.label,
-            &entry.value,
-            &entry.default,
+            ctl,
+            Param { path: &entry.path, label: &entry.label, value: &entry.value, default: &entry.default },
             entry.periodic,
-            width,
-            scale,
-            stroke,
-            hist,
-            hist_kind,
-            CurveFrame {
-                height: graph_h,
-                heading: false,
+            CurveLook {
+                stroke,
+                histogram: hist,
+                hist_kind,
+                frame: CurveFrame {
+                    height: graph_h,
+                    heading: false,
+                },
             },
         ))
 }
@@ -2085,6 +2067,13 @@ pub(crate) fn curve_group(
 struct CurveFrame {
     height: f32,
     heading: bool,
+}
+
+struct CurveLook<'a> {
+    stroke: Color,
+    histogram: Option<&'a CurveHistogram>,
+    hist_kind: CurveHistKind,
+    frame: CurveFrame,
 }
 
 pub(crate) fn flat_neutral_y(default: &Curve) -> Option<f32> {
@@ -2132,18 +2121,9 @@ pub(crate) fn default_point(c: &Curve, default: &Curve, i: usize) -> Option<Pt> 
     (holds(dl, cl) && holds(dr, cr)).then_some(p)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn curve(
-    state: &State,
-    id: InstanceId,
-    path: &ParamPath,
-    label: &str,
-    value: &Curve,
-    default: &Curve,
-    periodic: bool,
-    width: f32,
-    scale: f32,
-) -> El {
+pub(crate) fn curve(ctl: &Ctl, p: Param<&Curve>, periodic: bool) -> El {
+    let (state, id, width) = (ctl.state, ctl.id, ctl.width);
+    let (path, label) = (p.path, p.label);
     let t = tok::theme(true);
     let key_name = match path.segments().last() {
         Some(PathSeg::Key(k)) => k.as_str(),
@@ -2152,39 +2132,25 @@ pub(crate) fn curve(
     let hist_kind = curve_hist_kind(key_name, label, periodic);
     let hist = state.curve_histogram_for(id);
     curve_with_style(
-        id,
-        path,
-        label,
-        value,
-        default,
+        ctl,
+        p,
         periodic,
-        width,
-        scale,
-        t.text,
-        hist,
-        hist_kind,
-        CurveFrame {
-            height: curve_graph_h(width),
-            heading: true,
+        CurveLook {
+            stroke: t.text,
+            histogram: hist,
+            hist_kind,
+            frame: CurveFrame {
+                height: curve_graph_h(width),
+                heading: true,
+            },
         },
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn curve_with_style(
-    id: InstanceId,
-    path: &ParamPath,
-    label: &str,
-    value: &Curve,
-    default: &Curve,
-    periodic: bool,
-    width: f32,
-    scale: f32,
-    stroke: Color,
-    histogram: Option<&CurveHistogram>,
-    hist_kind: CurveHistKind,
-    frame: CurveFrame,
-) -> El {
+fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook) -> El {
+    let (id, width, scale) = (ctl.id, ctl.width, ctl.scale);
+    let Param { path, label, value, default } = p;
+    let CurveLook { stroke, histogram, hist_kind, frame } = look;
     let t = tok::theme(true);
     let height = frame.height;
     let path = path.clone();
@@ -2698,17 +2664,9 @@ fn curve_shape(
 
 pub(crate) const RANGE_H: f32 = SLIDER_ROW_H * 2.0;
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn range(
-    id: InstanceId,
-    path: &ParamPath,
-    label: &str,
-    value: RangeVal,
-    default: RangeVal,
-    width: f32,
-    pick: Option<El>,
-    fit: SliderFit,
-) -> El {
+pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
+    let (id, width, fit) = (ctl.id, ctl.width, ctl.fit);
+    let Param { path, label, value, default } = p;
     let t = tok::theme(true);
     let key = param_key(id, path);
     let bar_path = path.clone();
@@ -2959,17 +2917,9 @@ fn color_picker_height(width: f32) -> f32 {
     (width * 0.55).clamp(120.0, 180.0)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn color(
-    k: &Kit,
-    id: InstanceId,
-    path: &ParamPath,
-    label: &str,
-    value: [f32; 3],
-    default: [f32; 3],
-    width: f32,
-    pick: Option<El>,
-) -> El {
+pub(crate) fn color(ctl: &Ctl, p: Param<[f32; 3]>, pick: Option<El>) -> El {
+    let (k, id, width) = (ctl.k, ctl.id, ctl.width);
+    let Param { path, label, value, default } = p;
     let t = tok::theme(true);
     let linear = Color {
         r: value[0],
@@ -3055,14 +3005,9 @@ const MATRIX_GAP: f32 = 6.0;
 const MATRIX_ROW_LABEL_W: f32 = 14.0;
 pub(crate) const MATRIX_H: f32 = CONTROL_LABEL_H + (MATRIX_GAP + MATRIX_CELL_H) * 3.0;
 
-pub(crate) fn matrix3(
-    id: InstanceId,
-    path: &ParamPath,
-    label: &str,
-    value: Mat3,
-    default: Mat3,
-    width: f32,
-) -> El {
+pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
+    let (id, width) = (ctl.id, ctl.width);
+    let Param { path, label, value, default } = p;
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let gap = MATRIX_GAP;

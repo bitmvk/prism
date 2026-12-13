@@ -81,7 +81,35 @@ pub(crate) struct Ctl<'a> {
     pub(crate) state: &'a State,
 }
 
+pub(crate) struct ParamSlider<'a> {
+    pub(crate) path: &'a Field,
+    pub(crate) label: &'a str,
+    pub(crate) value: f32,
+    pub(crate) default: f32,
+    pub(crate) range: (f32, f32),
+    pub(crate) step: f32,
+    pub(crate) format: ValueFormat,
+    pub(crate) pick: Option<El>,
+}
+
 impl Ctl<'_> {
+    pub(crate) fn slider(&self, p: ParamSlider) -> El {
+        widgets::slider(widgets::Slider {
+            id: self.id,
+            path: p.path,
+            label: p.label,
+            value: p.value,
+            default: p.default,
+            range: p.range,
+            step: p.step,
+            format: p.format,
+            width: self.width,
+            track: widgets::SliderTrack::Standard,
+            pick: p.pick,
+            fit: self.fit,
+        })
+    }
+
     pub(crate) fn group(&self, label: &str, items: Vec<El>) -> El {
         let t = tok::theme(true);
         let mut c = col().w_full().child(
@@ -253,26 +281,10 @@ impl Ctl<'_> {
             .collect();
         let mut out = Vec::new();
         if wheels.len() >= 2 {
-            out.push(widgets::wheel_group(
-                self.state,
-                self.id,
-                parent,
-                &wheels,
-                self.width,
-                self.scale,
-                panel_room(self.state),
-            ));
+            out.push(widgets::wheel_group(self, parent, &wheels));
         }
         if curves.len() >= 2 {
-            out.push(widgets::curve_group(
-                self.state,
-                self.id,
-                parent,
-                &curves,
-                self.width,
-                self.scale,
-                panel_room(self.state),
-            ));
+            out.push(widgets::curve_group(self, parent, &curves));
         }
         let crop_aspect_pair = self
             .state
@@ -324,8 +336,7 @@ impl Ctl<'_> {
                     ..
                 },
                 V::Float(x),
-            ) => widgets::slider(widgets::Slider {
-                id,
+            ) => self.slider(ParamSlider {
                 path: &Field::param(path.clone()),
                 label,
                 value: *x,
@@ -333,15 +344,11 @@ impl Ctl<'_> {
                 range: (*min, *max),
                 step: 0.0,
                 format: ValueFormat::of(*unit, (*min, *max), 0.0),
-                width: self.width,
-                track: widgets::SliderTrack::Standard,
                 pick: self.eyedropper(label, kind, &path, eyedropper::Size::Label),
-                fit: self.fit,
             }),
             (K::Int { default, min, max }, V::Int(x)) => {
                 let range = (*min as f32, *max as f32);
-                widgets::slider(widgets::Slider {
-                    id,
+                self.slider(ParamSlider {
                     path: &Field::param(path),
                     label,
                     value: *x as f32,
@@ -349,10 +356,7 @@ impl Ctl<'_> {
                     range,
                     step: INT_SLIDER_STEP,
                     format: ValueFormat::of(ParamUnit::Plain, range, INT_SLIDER_STEP),
-                    width: self.width,
-                    track: widgets::SliderTrack::Standard,
                     pick: None,
-                    fit: self.fit,
                 })
             }
             (K::Bool { .. }, V::Bool(b)) => {
@@ -414,17 +418,17 @@ impl Ctl<'_> {
             }
             (K::Range { default, .. }, V::Range(r)) => {
                 let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Label);
-                widgets::range(id, &path, label, *r, *default, self.width, pick, self.fit)
+                widgets::range(self, widgets::Param { path: &path, label, value: *r, default: *default }, pick)
             }
-            (K::Wheel { default }, V::Wheel(w)) => widgets::wheel(
-                id, &path, label, *w, *default, self.width, self.scale, self.fit,
-            ),
-            (K::Curve { default, periodic }, V::Curve(c)) => widgets::curve(
-                self.state, id, &path, label, c, default, *periodic, self.width, self.scale,
-            ),
+            (K::Wheel { default }, V::Wheel(w)) => {
+                widgets::wheel(self, widgets::Param { path: &path, label, value: *w, default: *default })
+            }
+            (K::Curve { default, periodic }, V::Curve(c)) => {
+                widgets::curve(self, widgets::Param { path: &path, label, value: c, default }, *periodic)
+            }
             (K::Color { default, .. }, V::Color(c)) => {
                 let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Row);
-                widgets::color(self.k, id, &path, label, *c, *default, self.width, pick)
+                widgets::color(self, widgets::Param { path: &path, label, value: *c, default: *default }, pick)
             }
             (K::Point { .. }, V::Point(_)) | (K::Rect { .. }, V::Rect(_)) => self.group(
                 label,
@@ -437,7 +441,7 @@ impl Ctl<'_> {
                 ],
             ),
             (K::Matrix3 { default }, V::Matrix3(m)) => {
-                widgets::matrix3(id, &path, label, *m, *default, self.width)
+                widgets::matrix3(self, widgets::Param { path: &path, label, value: *m, default: *default })
             }
             (K::Struct { fields }, V::Struct(map)) => {
                 let items = fields
@@ -456,9 +460,7 @@ impl Ctl<'_> {
                     && let K::Struct { fields } = item.as_ref()
                     && all_shown_fields_are_floats(fields)
                 {
-                    widgets::band_group(
-                        self.state, id, &path, &names, fields, items, self.width, self.scale,
-                    )
+                    widgets::band_group(self, widgets::Bands { path: &path, names: &names, fields, items })
                 } else {
                     let items = items
                         .iter()

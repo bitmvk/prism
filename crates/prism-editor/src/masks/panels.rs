@@ -905,8 +905,7 @@ pub(crate) fn layer_panel(
                 },
                 ParamValue::Float(x),
             ) if def.callbacks.defines(Hook::Stroke) && spec.key == "size" => {
-                widgets::slider(widgets::Slider {
-                    id,
+                ctl.slider(crate::ParamSlider {
                     path: &Field::param(path),
                     label: &spec.label,
                     value: *x,
@@ -914,17 +913,13 @@ pub(crate) fn layer_panel(
                     range: (*min, *max),
                     step: 0.0,
                     format: crate::value_format::ValueFormat::TENTH_PERCENT_OF_ONE,
-                    width,
-                    track: widgets::SliderTrack::Standard,
                     pick: None,
-                    fit: ctl.fit,
                 })
             }
             _ => ctl.value(&spec.label, &spec.kind, &value, path),
         });
     }
-    c = c.child(widgets::slider(widgets::Slider {
-        id,
+    c = c.child(ctl.slider(crate::ParamSlider {
         path: &Field::Density,
         label: "Layer strength",
         value: l.density,
@@ -932,10 +927,7 @@ pub(crate) fn layer_panel(
         range: (0.0, FULL_LAYER_STRENGTH),
         step: 0.0,
         format: crate::value_format::ValueFormat::WHOLE_PERCENT_OF_ONE,
-        width,
-        track: widgets::SliderTrack::Standard,
         pick: None,
-        fit: ctl.fit,
     }));
     PanelParts::new(header, c.children(crate::packed_tail(s)))
 }
