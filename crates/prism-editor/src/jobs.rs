@@ -2,6 +2,7 @@ use rune::{Latest, Waker};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Instant;
 
 pub(crate) type Job<T> = Box<dyn FnOnce() -> Result<T, String> + Send>;
 
@@ -71,6 +72,7 @@ impl<T: Send + 'static> Background<T> {
 struct Shared<K, T> {
     queue: Mutex<VecDeque<(K, Job<T>)>>,
     work: Condvar,
+    settled: Condvar,
     done: Mutex<Vec<(K, Result<T, String>)>>,
     wake: AppWake,
     running: AtomicUsize,
@@ -94,6 +96,7 @@ impl<K: PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
             shared: Arc::new(Shared {
                 queue: Mutex::new(VecDeque::new()),
                 work: Condvar::new(),
+                settled: Condvar::new(),
                 done: Mutex::new(Vec::new()),
                 wake,
                 running: AtomicUsize::new(0),
@@ -135,6 +138,20 @@ impl<K: PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
             || !lock(&self.shared.done).is_empty()
     }
 
+    pub(crate) fn wait_until_idle(&self, deadline: Instant) -> bool {
+        let mut q = lock(&self.shared.queue);
+        loop {
+            if q.is_empty() && self.shared.running.load(Ordering::SeqCst) == 0 {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            q = self.shared.settled.wait_timeout(q, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    }
+
     fn wake_worker(&self) {
         let queued = lock(&self.shared.queue).len();
         let spawned = self.spawned.load(Ordering::SeqCst);
@@ -173,7 +190,10 @@ fn run<K, T>(shared: &Shared<K, T>) {
         };
         let r = crate::guard(job, |p| p);
         lock(&shared.done).push((key, r));
+        let q = lock(&shared.queue);
         shared.running.fetch_sub(1, Ordering::SeqCst);
+        drop(q);
+        shared.settled.notify_all();
         shared.wake.wake();
     }
 }
@@ -190,15 +210,8 @@ mod tests {
     use super::*;
 
     fn wait_idle<T: Send + 'static>(j: &Jobs<String, T>) -> Vec<(String, Result<T, String>)> {
-        let mut out = Vec::new();
-        for _ in 0..500 {
-            out.extend(j.take_done());
-            if !j.busy() {
-                return out;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        panic!("jobs never finished");
+        assert!(j.wait_until_idle(Instant::now() + std::time::Duration::from_secs(5)), "jobs never finished");
+        j.take_done()
     }
 
     #[test]
@@ -229,6 +242,25 @@ mod tests {
             done,
             [("first".into(), 0), ("a".into(), 3), ("b".into(), 2)]
         );
+    }
+
+    #[test]
+    fn waiting_until_idle_returns_once_the_last_job_ran_and_gives_up_at_its_deadline() {
+        let jobs: Jobs<String, u32> = AppWake::default().pool("test-jobs", 1);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        jobs.push_back("held".into(), Box::new(move || {
+            let _ = held.recv();
+            Ok(1)
+        }));
+        jobs.push_back("after".into(), Box::new(|| Ok(2)));
+        let short = std::time::Duration::from_millis(20);
+        let started = Instant::now();
+        assert!(!jobs.wait_until_idle(started + short), "a held job keeps the pool busy");
+        assert!(started.elapsed() >= short, "the wait lasts until its deadline");
+        drop(release);
+        assert!(jobs.wait_until_idle(Instant::now() + std::time::Duration::from_secs(5)));
+        let done: Vec<u32> = jobs.take_done().into_iter().map(|(_, r)| r.unwrap()).collect();
+        assert_eq!(done, [1, 2]);
     }
 
     #[test]

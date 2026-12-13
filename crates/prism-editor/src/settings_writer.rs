@@ -2,11 +2,11 @@ use crate::jobs::{AppWake, Jobs};
 use crate::library::{FailureCause, RETRY_A_FAILED_SAVE_AFTER_SECS};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) const SETTINGS_WRITER_THREAD: &str = "prism-settings-writer";
 
-const LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT: Duration = Duration::from_secs(5);
+pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsFile {
@@ -130,16 +130,23 @@ impl SettingsWriter {
         next_retry_in.map(Duration::from_secs_f64)
     }
 
-    pub(crate) fn finish_the_writes_before_exit(&mut self) {
-        let started = std::time::Instant::now();
-        while self.writer.busy() && started.elapsed() < LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT {
-            self.take_the_finished_writes(0.0);
-            std::thread::sleep(Duration::from_millis(1));
+    pub(crate) fn finish_the_writes_before_exit(&mut self, at_most: Duration) {
+        self.retry_the_failed_writes_now();
+        self.writer.wait_until_idle(Instant::now() + at_most);
+        for message in self.take_the_finished_writes(0.0) {
+            eprintln!("prism: {message}");
         }
-        self.take_the_finished_writes(0.0);
-        for (file, held) in std::mem::take(&mut self.not_on_disk_yet) {
-            if let Err(why) = (held.write)() {
-                eprintln!("prism: {}", file.failure_message(&why));
+        for file in self.not_on_disk_yet.keys() {
+            eprintln!("prism: {}", file.failure_message(&format!("not written within {at_most:?}, given up")));
+        }
+    }
+
+    fn retry_the_failed_writes_now(&mut self) {
+        for (file, failed) in &mut self.failed {
+            if failed.retry_at.take().is_some()
+                && let Some(held) = self.not_on_disk_yet.get(file)
+            {
+                queue(&self.writer, *file, held);
             }
         }
     }
@@ -159,15 +166,9 @@ impl SettingsWriter {
 
     #[cfg(test)]
     pub(crate) fn flush(&mut self, clock: f64) -> Vec<String> {
-        let mut failed_for_the_first_time = Vec::new();
-        for _ in 0..2000 {
-            failed_for_the_first_time.extend(self.take_the_finished_writes(clock));
-            if !self.writer.busy() {
-                return failed_for_the_first_time;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        panic!("settings writes never finished");
+        let landed = self.writer.wait_until_idle(Instant::now() + Duration::from_secs(2));
+        assert!(landed, "settings writes never finished");
+        self.take_the_finished_writes(clock)
     }
 }
 
@@ -201,6 +202,7 @@ pub(crate) fn poll(s: &mut crate::State, clock: f64, tx: &mut rune::Tx) -> crate
 mod tests {
     use super::*;
     use crate::State;
+    use crate::app_data::AppData;
     use crate::jobs::AppWake;
     use crate::test_seam::{self, Seen};
 
@@ -297,6 +299,30 @@ mod tests {
         tool_sources_fail.store(true, Ordering::SeqCst);
         writer.write(SettingsFile::ToolSources, a_write_that_fails_while(&tool_sources_fail));
         assert_eq!(writer.flush(0.0), told(SettingsFile::ToolSources));
+    }
+
+    #[test]
+    fn exit_retries_a_failed_write_on_the_writer_thread_never_its_own_and_gives_up_at_the_bound() {
+        let dir = app_dir("exit");
+        let mut s = State::with_data_in(&dir);
+        let blocked = dir.join("settings.json");
+        std::fs::create_dir_all(&blocked).unwrap();
+        toggle_keep_location(&mut s);
+        assert_eq!(s.app_data.writer.flush(0.0).len(), 1);
+        std::fs::remove_dir(&blocked).unwrap();
+
+        let release = s.app_data.writer.hold_the_writer_until_dropped();
+        let bound = Duration::from_millis(30);
+        let started = Instant::now();
+        s.app_data.writer.finish_the_writes_before_exit(bound);
+        assert!(started.elapsed() >= bound, "exit waited for the busy writer up to its bound");
+        assert_eq!(settings_writes(), [true], "the retry was not run on the exiting thread");
+
+        drop(release);
+        assert!(s.app_data.writer.flush(0.0).is_empty());
+        assert_eq!(settings_writes(), [true, true], "the retry ran on the writer thread");
+        assert_eq!(AppData::load(Some(&dir), &AppWake::default()).settings().keep_location, s.settings.keep_location);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
