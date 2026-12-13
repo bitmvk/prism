@@ -375,7 +375,7 @@ impl Ctl<'_> {
                 }
             }
             (K::Enum { options, icons, .. }, V::Enum(chosen)) if !icons.is_empty() => {
-                let tool = self.state.find_instance(id).map(|inst| inst.tool());
+                let tool = self.state.find_instance(id).map(|inst| inst.tool()).expect("a param row is drawn only for an instance the panel found");
                 let buttons = options
                     .iter()
                     .zip(icons)
@@ -384,7 +384,7 @@ impl Ctl<'_> {
                         let p = path.clone();
                         let key = format!("{}-{n}", param_key(id, path));
                         let option = ParamValue::Enum(o.key.clone());
-                        icon_segment_button(self.state, key, tool_option_icon(tool, file), &o.label, o.key == *chosen).on_press(
+                        icon_segment_button(self.state, key, IconId::ToolOption(tool, file), &o.label, o.key == *chosen).on_press(
                             move |s: &mut State| set_param_value(s, id, &p, option.clone(), Progress::Completed),
                         )
                     })
@@ -1131,12 +1131,7 @@ impl State {
     }
 }
 
-fn tool_option_icon<'a>(tool: Option<&'a ToolId>, file: &'a str) -> IconId<'a> {
-    match tool {
-        Some(tool) => IconId::ToolOption(tool, file),
-        None => IconId::Ui(crate::icons::A_TOOL_WITHOUT_ITS_ICON),
-    }
-}
+
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;

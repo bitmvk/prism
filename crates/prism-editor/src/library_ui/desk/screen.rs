@@ -543,6 +543,20 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
         )
 }
 
+const REMOVED_PHOTO: &str = "Removed";
+
+fn tile_of_a_photo_removed_since_the_grid_was_laid_out(x: f32, w: f32, h: f32) -> El {
+    let t = tok::theme(true);
+    el().pin(Some(x), Some(0.0), None, None)
+        .size(w, h)
+        .radius(3.0)
+        .fill(t.card)
+        .center()
+        .role("img")
+        .label(REMOVED_PHOTO)
+        .child(text(REMOVED_PHOTO).font(SMALL).color(t.text_secondary))
+}
+
 pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> El {
     let t = tok::theme(true);
     let id = p.id;
@@ -700,9 +714,10 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
                         Some(Item::Row { h, tiles }) => {
                             let mut r = el().w_full().h(h + GAP);
                             for &(id, x, w) in tiles {
-                                if let Some(p) = s.lib.library.get(id) {
-                                    r = r.child(tile(s, p, x, w, *h, scale));
-                                }
+                                r = r.child(match s.lib.library.get(id) {
+                                    Some(p) => tile(s, p, x, w, *h, scale),
+                                    None => tile_of_a_photo_removed_since_the_grid_was_laid_out(x, w, *h),
+                                });
                             }
                             r
                         }

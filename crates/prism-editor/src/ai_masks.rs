@@ -599,7 +599,7 @@ fn model_row(
         }
         (None, None, Some(e)) => row_button(key("download"), "Download", Some(Tone::Plain))
             .on_press(move |s: &mut State| download(s, e.clone())),
-        (None, None, None) => el(),
+        (None, None, None) => unreachable!("a model row is built only for a model that is installed or in the catalog, as its manifest above shows"),
     };
     Some(
         row()
