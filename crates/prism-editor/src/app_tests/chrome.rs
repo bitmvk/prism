@@ -535,3 +535,21 @@ fn the_photo_keeps_one_margin_from_every_edge() {
     rt.update(|s, _| s.close_panels());
     check(&mut rt, "mask mode");
 }
+
+#[test]
+fn back_closes_an_open_tool_whose_tool_left_the_registry_and_stays_in_the_editor() {
+    let mut rt = opened_with((390.0, 844.0), vec![test_tool("test.leaving", vec![])]);
+    rt.update(|s, _| add_tool(s, &ToolId::new("test.leaving")));
+    settle(&mut rt, "the tool is in", idle);
+    assert!(rt.state.open_tool_id().is_some(), "the tool is open");
+    let open = rt.state.engine.cloned().expect("an engine");
+    let mut builtins_only = prism_core::registry::Registry::new(open.registry().limits());
+    builtins_only.install(&prism_tools::Builtins).unwrap();
+    land_a_tool_reload(&mut rt, open.with_registry(builtins_only));
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden, "its panel is hidden");
+    assert!(rt.state.open_tool_id().is_some(), "but the tool is still open");
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.open_tool_id(), None, "Back closes the tool");
+    assert_eq!(rt.state.lib.screen(), library_ui::Screen::Editor, "and stays in the editor");
+}

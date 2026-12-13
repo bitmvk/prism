@@ -347,11 +347,15 @@ impl State {
         if self.masks.open() {
             return masks::back(self);
         }
-        if panel_view(self) == PanelView::Hidden {
+        if !self.a_tool_or_panel_is_open() {
             return false;
         }
         self.close_panels();
         true
+    }
+
+    fn a_tool_or_panel_is_open(&self) -> bool {
+        self.session.doc.open_tool().id().is_some() || self.panel != EditorPanel::Closed
     }
 
     pub(crate) fn close_the_panels_beside_the_tool(&mut self) {
