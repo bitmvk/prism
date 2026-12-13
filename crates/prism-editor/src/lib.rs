@@ -261,6 +261,7 @@ mod pending_guides;
 mod photo_gesture;
 mod photo_taps;
 mod photo_adjust;
+mod ramp_bakes;
 mod rename;
 mod settings;
 mod settings_ui;

@@ -14,15 +14,15 @@ use prism_core::params::{
 };
 use prism_core::tool::{Ctx, HandleShape, Hook, ToolDef};
 use std::sync::Arc;
+use crate::ramp_bakes::{Ramp, RampBakes};
 use prism_core::Params;
 use rune::{
     Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Phase, Pixels, Shadow,
     Live, Shape, Spring, TextStyle, Tx, canvas_with, col, el, row, text, tok, tok::type_,
 };
 use rune_kit::{ColorPicker, Hsv};
-use std::collections::HashMap;
 use std::f32::consts::TAU;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 mod canvas;
 pub(crate) mod pointer_slider;
@@ -893,9 +893,9 @@ pub(crate) fn wheel(ctl: &Ctl, p: Param<WheelVal>) -> El {
                 .w_full()
                 .py(4.0)
                 .justify_center()
-                .child(wheel_disc(id, path, label, value, default, size, scale)),
+                .child(wheel_disc(&ctl.state.ramps, id, path, label, value, default, size, scale)),
         )
-        .children(wheel_sliders(id, path, value, default, width, scale, fit))
+        .children(wheel_sliders(&ctl.state.ramps, id, path, value, default, width, scale, fit))
 }
 
 pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[WheelEntry]) -> El {
@@ -959,9 +959,10 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
         selector = selector.child(tab);
     }
     let entry = &wheels[pick];
-    let sliders = |width: f32, fit: SliderFit| wheel_sliders(id, &entry.path, entry.value, entry.default, width, scale, fit);
+    let sliders = |width: f32, fit: SliderFit| wheel_sliders(&state.ramps, id, entry.path, entry.value, entry.default, width, scale, fit);
     let disc = |size: f32| {
         wheel_disc(
+            &state.ramps,
             id,
             &entry.path,
             &entry.label,
@@ -1011,7 +1012,7 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
 const HUE_RANGE: (f32, f32) = (0.0, 360.0);
 const LUMINANCE_RANGE: (f32, f32) = (-1.0, 1.0);
 
-fn wheel_sliders(id: InstanceId, path: &ParamPath, value: WheelVal, default: WheelVal, width: f32, scale: f32, fit: SliderFit) -> [El; 3] {
+fn wheel_sliders(ramps: &RampBakes, id: InstanceId, path: &ParamPath, value: WheelVal, default: WheelVal, width: f32, scale: f32, fit: SliderFit) -> [El; 3] {
     let hue_dim = if value.sat == 0.0 { HUE_IDLE_OPACITY } else { 1.0 };
     [
         slider(Slider {
@@ -1024,7 +1025,7 @@ fn wheel_sliders(id: InstanceId, path: &ParamPath, value: WheelVal, default: Whe
             step: 0.0,
             format: ValueFormat::of(ParamUnit::Degrees, HUE_RANGE, 0.0),
             width,
-            track: SliderTrack::Gradient(wheel_hue_track(width, scale)),
+            track: SliderTrack::Gradient(wheel_hue_track(ramps, width, scale)),
             pick: None,
             fit,
         })
@@ -1062,19 +1063,13 @@ fn wheel_sliders(id: InstanceId, path: &ParamPath, value: WheelVal, default: Whe
 
 pub(crate) const HUE_IDLE_OPACITY: f32 = 0.5;
 
-fn wheel_hue_track(width: f32, scale: f32) -> Pixels {
-    static CACHE: OnceLock<Mutex<HashMap<(u32, u32), Pixels>>> = OnceLock::new();
+fn wheel_hue_track(ramps: &RampBakes, width: f32, scale: f32) -> Pixels {
     let scale = scale.clamp(0.5, 4.0);
-    let key = (
+    let size = [
         ((width * scale).round() as u32).clamp(32, 2048),
         ((GRADIENT_BAR_H * scale).round() as u32).clamp(4, 48),
-    );
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
-    cache
-        .entry(key)
-        .or_insert_with(|| bake_horizontal_gradient(key.0, key.1, |t| wheel_color(t * 360.0, 1.0)))
-        .clone()
+    ];
+    ramps.get(Ramp::WheelHueTrack, size, |w, h| bake_horizontal_gradient(w, h, |t| wheel_color(t * 360.0, 1.0)))
 }
 
 pub(crate) fn wheel_swatch_key(id: InstanceId, parent: Option<&ParamPath>, index: usize) -> String {
@@ -1087,6 +1082,7 @@ fn wheel_size(width: f32) -> f32 {
 }
 
 fn wheel_disc(
+    ramps: &RampBakes,
     id: InstanceId,
     path: &ParamPath,
     label: &str,
@@ -1106,7 +1102,7 @@ fn wheel_disc(
     el().key(format!("{key}-disc"))
         .size(size, size)
         .radius(size * 0.5)
-        .pixels(&wheel_pixels(px))
+        .pixels(&wheel_pixels(ramps, px))
         .role("slider")
         .label(format!("{label} hue and saturation"))
         .child(puck)
@@ -1255,16 +1251,8 @@ fn wheel_puck(w: WheelVal, [width, height]: [f32; 2]) -> Shape {
         .fill(circle(at, PUCK_DOT_R_PT), PUCK_DOT)
 }
 
-fn wheel_pixels(size_px: u32) -> Pixels {
-    static CACHE: OnceLock<Mutex<HashMap<u32, Pixels>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(p) = cache.get(&size_px) {
-        return p.clone();
-    }
-    let p = bake_wheel(size_px);
-    cache.insert(size_px, p.clone());
-    p
+fn wheel_pixels(ramps: &RampBakes, size_px: u32) -> Pixels {
+    ramps.get(Ramp::Wheel, [size_px, size_px], |side, _| bake_wheel(side))
 }
 
 pub(crate) fn bake_wheel(n: u32) -> Pixels {
@@ -1437,17 +1425,9 @@ fn bake_horizontal_gradient(w: u32, h: u32, sample: impl Fn(f32) -> Color) -> Pi
     px
 }
 
-fn hue_strip_pixels(w_px: u32, h_px: u32) -> Pixels {
-    static CACHE: OnceLock<Mutex<HashMap<(u32, u32), Pixels>>> = OnceLock::new();
-    let key = (w_px.clamp(32, 2048), h_px.clamp(4, 64));
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(p) = cache.get(&key) {
-        return p.clone();
-    }
-    let p = bake_horizontal_gradient(key.0, key.1, |t| oklch_vivid(t * 360.0));
-    cache.insert(key, p.clone());
-    p
+fn hue_strip_pixels(ramps: &RampBakes, w_px: u32, h_px: u32) -> Pixels {
+    let size = [w_px.clamp(32, 2048), h_px.clamp(4, 64)];
+    ramps.get(Ramp::HueStrip, size, |w, h| bake_horizontal_gradient(w, h, |t| oklch_vivid(t * 360.0)))
 }
 
 fn hue_delta(a: f32, b: f32) -> f32 {
@@ -1461,53 +1441,46 @@ enum HslTrackKind {
     Lum,
 }
 
-type HslTrackCacheKey = (HslTrackKind, i32, i32, i32, u32, u32);
-
 fn hsl_track_pixels(
+    ramps: &RampBakes,
     kind: HslTrackKind,
-    prev_hue: f32,
-    cur_hue: f32,
-    next_hue: f32,
+    [prev_hue, cur_hue, next_hue]: [f32; 3],
     w_px: u32,
     h_px: u32,
 ) -> Pixels {
-    static CACHE: OnceLock<Mutex<HashMap<HslTrackCacheKey, Pixels>>> = OnceLock::new();
-    let key = (
-        kind,
-        prev_hue.round() as i32,
-        cur_hue.round() as i32,
-        next_hue.round() as i32,
-        w_px.clamp(32, 2048),
-        h_px.clamp(4, 48),
-    );
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(p) = cache.get(&key) {
-        return p.clone();
-    }
+    let ramp = Ramp::HslTrack {
+        kind: kind as u8,
+        prev_hue: prev_hue.round() as i32,
+        cur_hue: cur_hue.round() as i32,
+        next_hue: next_hue.round() as i32,
+    };
+    ramps.get(ramp, [w_px.clamp(32, 2048), h_px.clamp(4, 48)], |w, h| bake_hsl_track(kind, [prev_hue, cur_hue, next_hue], w, h))
+}
+
+fn bake_hsl_track(kind: HslTrackKind, [prev_hue, cur_hue, next_hue]: [f32; 3], w: u32, h: u32) -> Pixels {
     let band = oklch_vivid(cur_hue);
-    let p = match kind {
+    match kind {
         HslTrackKind::Hue => {
             let d_prev = hue_delta(cur_hue, prev_hue);
             let d_next = hue_delta(cur_hue, next_hue);
-            bake_horizontal_gradient(key.4, key.5, |t| {
-                let h = if t < 0.5 {
+            bake_horizontal_gradient(w, h, |t| {
+                let hue = if t < 0.5 {
                     cur_hue + d_prev * (1.0 - t * 2.0)
                 } else {
                     cur_hue + d_next * ((t - 0.5) * 2.0)
                 };
-                oklch_vivid(h.rem_euclid(360.0))
+                oklch_vivid(hue.rem_euclid(360.0))
             })
         }
         HslTrackKind::Sat => {
             let [l, _, _, _] = band.to_oklab();
             let grey = rune::color::oklch(l.clamp(0.45, 0.65), 0.0, 0.0);
-            bake_horizontal_gradient(key.4, key.5, |t| grey.mix(band, t))
+            bake_horizontal_gradient(w, h, |t| grey.mix(band, t))
         }
         HslTrackKind::Lum => {
             let dark = rune::color::oklch(0.16, 0.03, cur_hue);
             let light = rune::color::oklch(0.95, 0.03, cur_hue);
-            bake_horizontal_gradient(key.4, key.5, |t| {
+            bake_horizontal_gradient(w, h, |t| {
                 if t < 0.5 {
                     dark.mix(band, t * 2.0)
                 } else {
@@ -1515,9 +1488,7 @@ fn hsl_track_pixels(
                 }
             })
         }
-    };
-    cache.insert(key, p.clone());
-    p
+    }
 }
 
 pub(crate) fn band_hue_deg(name: &str, index: usize, count: usize) -> f32 {
@@ -1703,7 +1674,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         {
             let track = match hsl_field_kind(&f.key, &f.label) {
                 Some(kind) => SliderTrack::Gradient(hsl_track_pixels(
-                    kind, prev_hue, cur_hue, next_hue, track_w_px, track_h_px,
+                    &state.ramps, kind, [prev_hue, cur_hue, next_hue], track_w_px, track_h_px,
                 )),
                 None => SliderTrack::Standard,
             };
@@ -1974,7 +1945,7 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
             CurveStyle::Hue => el()
                 .size(12.0, 12.0)
                 .radius(6.0)
-                .pixels(&hue_strip_pixels(48, 48))
+                .pixels(&hue_strip_pixels(&state.ramps, 48, 48))
                 .a11y_hidden(),
         };
 
@@ -2301,7 +2272,7 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
                 el().key(format!("{key}-hue-strip"))
                     .size(strip_w, strip_h)
                     .radius(6.0)
-                    .pixels(&hue_strip_pixels(px_w, px_h))
+                    .pixels(&hue_strip_pixels(&ctl.state.ramps, px_w, px_h))
                     .border(0.75, Color::WHITE.alpha(0.16))
                     .a11y_hidden(),
             ),
