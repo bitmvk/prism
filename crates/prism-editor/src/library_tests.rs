@@ -2001,7 +2001,7 @@ fn a_batch_started_while_the_engine_cannot_start_ends_at_once_with_its_photos_sk
 }
 
 #[test]
-fn a_batch_waits_for_a_gpu_that_does_not_come_at_most_its_limit_by_the_app_clock() {
+fn a_batch_waits_for_a_gpu_that_does_not_come_at_most_its_limit_while_the_app_runs() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);
     export_three_and_wait_for_a_lost_engine(&mut rt, &media);

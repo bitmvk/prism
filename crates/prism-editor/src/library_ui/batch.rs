@@ -31,6 +31,33 @@ pub(crate) enum Run {
 }
 
 pub(crate) const A_BATCH_WAITS_FOR_THE_GPU_AT_MOST: Duration = Duration::from_secs(30);
+pub(crate) const LONGEST_POLL_GAP_COUNTED: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct GpuWait {
+    waited_secs: f64,
+    last_poll: f64,
+}
+
+impl GpuWait {
+    fn begins(clock: f64) -> Self {
+        Self { waited_secs: 0.0, last_poll: clock }
+    }
+
+    fn polled(&mut self, clock: f64) {
+        let gap = (clock - self.last_poll).clamp(0.0, LONGEST_POLL_GAP_COUNTED.as_secs_f64());
+        self.waited_secs += gap;
+        self.last_poll = clock;
+    }
+
+    fn left(self) -> Duration {
+        A_BATCH_WAITS_FOR_THE_GPU_AT_MOST.saturating_sub(Duration::from_secs_f64(self.waited_secs))
+    }
+
+    fn next_poll_in(self) -> Duration {
+        self.left().min(LONGEST_POLL_GAP_COUNTED)
+    }
+}
 pub(crate) const THE_GPU_RESET_ON_IT_TWICE: &str = "the GPU reset twice while it was worked on";
 
 pub(crate) struct Batch {
@@ -45,7 +72,7 @@ pub(crate) struct Batch {
     pub(super) copied: Option<Arc<Copied>>,
     pub(super) also_reset: usize,
     pub(super) heic_as_jpeg: bool,
-    pub(super) waits_for_the_gpu_since: Option<f64>,
+    pub(super) gpu_wait: Option<GpuWait>,
     pub(super) run: Run,
     pub(super) put_back_once_the_gpu_reset: HashSet<PhotoId>,
 }
@@ -254,7 +281,7 @@ pub(super) fn start_batch(s: &mut State, kind: BatchKind) {
         copied,
         also_reset: 0,
         heic_as_jpeg: kind == BatchKind::Export && batch_choice(s).1,
-        waits_for_the_gpu_since: None,
+        gpu_wait: None,
         run: Run::Going,
         put_back_once_the_gpu_reset: HashSet::new(),
     });
@@ -309,9 +336,9 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
             library_batch::paste_job(ctx, id, handle, store, copied)
         }
         (BatchKind::Export | BatchKind::Paste, None) => {
-            let since = *b.waits_for_the_gpu_since.get_or_insert(clock);
-            let waited_long_enough = clock - since >= A_BATCH_WAITS_FOR_THE_GPU_AT_MOST.as_secs_f64();
-            if !engine_cannot_start && !waited_long_enough {
+            let wait = b.gpu_wait.get_or_insert(GpuWait::begins(clock));
+            wait.polled(clock);
+            if !engine_cannot_start && !wait.left().is_zero() {
                 return false;
             }
             b.todo.pop_front();
@@ -332,7 +359,7 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
     };
     b.todo.pop_front();
     b.in_flight += 1;
-    b.waits_for_the_gpu_since = None;
+    b.gpu_wait = None;
     lib.batch_jobs.push_back(id, job);
     true
 }
@@ -429,9 +456,8 @@ pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
     let landed = land_batch(s);
     let moved_on = start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
-    if let Some(since) = s.lib.batch.as_ref().and_then(|b| b.waits_for_the_gpu_since) {
-        let waited = Duration::from_secs_f64((s.clock - since).max(0.0));
-        tx.wake_after(A_BATCH_WAITS_FOR_THE_GPU_AT_MOST.saturating_sub(waited));
+    if let Some(wait) = s.lib.batch.as_ref().and_then(|b| b.gpu_wait) {
+        tx.wake_after(wait.next_poll_in());
     }
     landed || moved_on
 }
@@ -628,10 +654,31 @@ mod tests {
             copied: None,
             also_reset: 0,
             heic_as_jpeg: false,
-            waits_for_the_gpu_since: None,
+            gpu_wait: None,
             run: Run::Going,
             put_back_once_the_gpu_reset: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn the_wait_for_the_gpu_counts_only_the_time_between_polls_while_the_app_runs() {
+        let mut wait = GpuWait::begins(0.0);
+        let mut clock = 60.0;
+        wait.polled(clock);
+        assert!(!wait.left().is_zero(), "a minute without polls, as in the background, counts one gap");
+        let step = LONGEST_POLL_GAP_COUNTED.as_secs_f64() * 0.5;
+        let limit = A_BATCH_WAITS_FOR_THE_GPU_AT_MOST.as_secs_f64();
+        while clock < 60.0 + limit - 2.0 {
+            clock += step;
+            wait.polled(clock);
+        }
+        assert!(!wait.left().is_zero(), "it still waits within the limit");
+        for _ in 0..4 {
+            clock += step;
+            wait.polled(clock);
+        }
+        assert!(wait.left().is_zero(), "thirty seconds of polling end it");
+        assert!(wait.next_poll_in() <= LONGEST_POLL_GAP_COUNTED);
     }
 
     #[test]
