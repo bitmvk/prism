@@ -65,14 +65,7 @@ fn runnable_entry(
 }
 
 pub fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
-    let mut resp = ureq::get(url)
-        .call()
-        .map_err(|e| MlError::Http(e.to_string()))?;
-    resp.body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()
-        .map_err(|e| MlError::Http(e.to_string()))
+    crate::http::read_whole(&mut crate::http::get(url)?, limit)
 }
 
 fn is_sha256(s: &str) -> bool {

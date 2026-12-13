@@ -180,7 +180,7 @@ fn run_model(s: &mut State, model: &str) {
 }
 
 fn cancel(s: &mut State) {
-    s.ai_bench.cancel.store(true, Ordering::Relaxed);
+    prism_ml::cancel_now(&s.ai_bench.cancel);
 }
 
 fn remove_files(s: &mut State) {

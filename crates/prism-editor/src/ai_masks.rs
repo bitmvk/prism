@@ -267,7 +267,7 @@ fn download(s: &mut State, entry: CatalogEntry) {
 
 fn cancel_download(s: &mut State, id: &ModelId) {
     if let Some(c) = s.ai.cancels.get(id) {
-        c.store(true, Ordering::Relaxed);
+        prism_ml::cancel_now(c);
     }
 }
 

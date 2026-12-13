@@ -2,7 +2,7 @@ use crate::{MlError, Result};
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -360,7 +360,7 @@ type CancelSlot = Mutex<Option<Arc<AtomicBool>>>;
 unsafe extern "C" fn is_cancelled(cancel_slot_boxed_in_owning_model: *mut c_void) -> bool {
     let slot = unsafe { &*(cancel_slot_boxed_in_owning_model as *const CancelSlot) };
     let slot = slot.lock().unwrap_or_else(|p| p.into_inner());
-    slot.as_ref().is_some_and(|t| t.load(Ordering::Relaxed))
+    slot.as_deref().is_some_and(crate::store::is_cancelled)
 }
 
 pub struct Model {
@@ -580,7 +580,7 @@ impl Model {
 
     fn cancelled(&self) -> bool {
         let slot = self.cancel.lock().unwrap_or_else(|p| p.into_inner());
-        slot.as_ref().is_some_and(|t| t.load(Ordering::Relaxed))
+        slot.as_deref().is_some_and(crate::store::is_cancelled)
     }
 
     pub fn input_names(&self) -> &[String] {

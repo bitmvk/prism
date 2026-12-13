@@ -129,7 +129,7 @@ impl ModelStore {
     }
 
     pub fn cancel(&self, token: &Arc<AtomicBool>) {
-        token.store(true, Ordering::SeqCst);
+        cancel_now(token);
         #[cfg(not(target_os = "android"))]
         {
             let r = lock(&self.running);
@@ -149,9 +149,6 @@ impl ModelStore {
         self.dir.join(id.as_str())
     }
 
-    fn download_file(&self, id: &ModelId) -> PathBuf {
-        self.dir.join(format!(".{id}{DOWNLOAD_SUFFIX}"))
-    }
 
     fn unfinished_folder(&self, id: &ModelId) -> PathBuf {
         self.dir.join(format!(".{id}{UNFINISHED_FOLDER_SUFFIX}"))
@@ -191,9 +188,7 @@ impl ModelStore {
     ) -> std::result::Result<(), InstallError> {
         let untouched = InstallError::BeforeTheInstalledModelWasTouched;
         entry.manifest.validate().map_err(untouched)?;
-        let mut resp = ureq::get(&entry.url)
-            .call()
-            .map_err(|e| untouched(MlError::Http(e.to_string())))?;
+        let mut resp = crate::http::get(&entry.url).map_err(untouched)?;
         let total = resp
             .headers()
             .get("content-length")
@@ -243,38 +238,8 @@ impl ModelStore {
         manifest.validate()?;
         std::fs::create_dir_all(&self.dir)?;
         check_space(&self.dir, total)?;
-        let part = self.download_file(&manifest.id);
-        let result = (|| {
-            let mut file = std::fs::File::create(&part)?;
-            let mut hash = Sha256::new();
-            let mut buf = vec![0u8; 1 << 16];
-            let mut done = 0u64;
-            loop {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(MlError::Cancelled);
-                }
-                let n = src
-                    .read(&mut buf)
-                    .map_err(|e| MlError::Http(e.to_string()))?;
-                if n == 0 {
-                    break;
-                }
-                hash.update(&buf[..n]);
-                file.write_all(&buf[..n])?;
-                done += n as u64;
-                progress(done, total);
-            }
-            file.sync_all()?;
-            let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            if !got.eq_ignore_ascii_case(sha256) {
-                return Err(MlError::Checksum);
-            }
-            Ok(())
-        })();
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&part);
-            return Err(e);
-        }
+        let part = download_part_of(&self.dir, manifest.id.as_str());
+        download_to_part(&part, src, sha256, &|done| progress(done, total), cancel)?;
         let complete = self.unfinished_folder(&manifest.id);
         let built = Self::build_model_folder(&complete, &part, manifest);
         let _ = std::fs::remove_file(&part);
@@ -558,7 +523,7 @@ impl ModelStore {
         };
         let opts = Arc::new(ort::session::RunOptions::new()?);
         let token = self.register_options_then_read_token(&opts);
-        let cancelled = || token.as_ref().is_some_and(|t| t.load(Ordering::SeqCst));
+        let cancelled = || token.as_deref().is_some_and(is_cancelled);
         let outputs = if cancelled() {
             Err(MlError::Cancelled)
         } else {
@@ -827,12 +792,54 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
     }
 }
 
-pub(crate) fn sha256_matches(bytes: &[u8], sha: &str) -> bool {
-    let got: String = Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    got.eq_ignore_ascii_case(sha)
+pub(crate) fn download_part_of(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!(".{name}{DOWNLOAD_SUFFIX}"))
+}
+
+pub(crate) fn download_to_part(
+    part: &Path,
+    src: &mut dyn Read,
+    sha256: &str,
+    progress: &dyn Fn(u64),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let written = (|| {
+        let mut file = std::fs::File::create(part)?;
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        let mut done = 0u64;
+        loop {
+            if is_cancelled(cancel) {
+                return Err(MlError::Cancelled);
+            }
+            let n = src.read(&mut buf).map_err(|e| MlError::Http(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+            file.write_all(&buf[..n])?;
+            done += n as u64;
+            progress(done);
+        }
+        file.sync_all()?;
+        let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        match got.eq_ignore_ascii_case(sha256) {
+            true => Ok(()),
+            false => Err(MlError::Checksum),
+        }
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(part);
+    }
+    written
+}
+
+pub fn cancel_now(flag: &AtomicBool) {
+    flag.store(true, Ordering::SeqCst);
+}
+
+pub fn is_cancelled(flag: &AtomicBool) -> bool {
+    flag.load(Ordering::SeqCst)
 }
 
 fn read_what_is_installed(dir: &Path) -> Vec<Installed> {

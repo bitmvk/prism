@@ -1,5 +1,6 @@
 pub mod bench;
 mod catalog;
+mod http;
 mod image;
 pub mod litert;
 mod manifest;
@@ -14,7 +15,7 @@ pub use manifest::{
     Manifest, ModelFile, Normalize, OutputSpec, RunsOn,
 };
 use prism_core::host::ModelId;
-pub use store::{Installed, ModelStore, Progress, free_bytes, mask_models_in, matting_files_gpu_ones_first};
+pub use store::{Installed, ModelStore, Progress, cancel_now, free_bytes, is_cancelled, mask_models_in, matting_files_gpu_ones_first};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MlError {

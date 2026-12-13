@@ -100,16 +100,7 @@ impl BenchSpec {
     }
 
     pub fn fetch(url: &str) -> Result<Self> {
-        let mut resp = ureq::get(url)
-            .call()
-            .map_err(|e| MlError::Http(e.to_string()))?;
-        let body = resp
-            .body_mut()
-            .with_config()
-            .limit(MAX_SPEC_BYTES)
-            .read_to_vec()
-            .map_err(|e| MlError::Http(e.to_string()))?;
-        Self::parse(&body)
+        Self::parse(&crate::http::read_whole(&mut crate::http::get(url)?, MAX_SPEC_BYTES)?)
     }
 
     pub fn groups(&self) -> Vec<&str> {
@@ -170,19 +161,12 @@ impl BenchSpec {
             if path.exists() {
                 continue;
             }
-            let mut resp = ureq::get(&file.url)
-                .call()
-                .map_err(|e| MlError::Http(e.to_string()))?;
-            let body = resp
-                .body_mut()
-                .with_config()
-                .limit(MAX_EXTRA_FILE_BYTES)
-                .read_to_vec()
-                .map_err(|e| MlError::Http(e.to_string()))?;
-            if !crate::store::sha256_matches(&body, &file.sha256) {
-                return Err(MlError::Checksum);
-            }
-            std::fs::write(&path, &body)?;
+            let mut resp = crate::http::get(&file.url)?;
+            let mut body = resp.body_mut().with_config().limit(MAX_EXTRA_FILE_BYTES).reader();
+            let base = done;
+            let part = crate::store::download_part_of(store.dir(), name);
+            crate::store::download_to_part(&part, &mut body, &file.sha256, &|d| progress(base + d, total), cancel)?;
+            std::fs::rename(&part, &path)?;
             done += file.bytes;
             progress(done, total);
         }
@@ -446,4 +430,55 @@ fn compare(a: &[f32], b: &[f32]) -> (Option<f32>, Option<f32>) {
         inter as f32 / union as f32
     };
     (Some(iou), Some((diff / a.len() as f64) as f32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+
+    const PHOTO_BYTES: &[u8] = b"the bench photo";
+
+    fn serve_once(body: &'static [u8]) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/photo", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = connection.read(&mut request);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            connection.write_all(head.as_bytes()).unwrap();
+            connection.write_all(body).unwrap();
+        });
+        url
+    }
+
+    fn spec_with_the_photo_at(url: &str, sha256: &str) -> BenchSpec {
+        let json = format!(r#"{{"version":1,"photo":{{"url":"{url}","sha256":"{sha256}","bytes":{}}},"cases":[]}}"#, PHOTO_BYTES.len());
+        BenchSpec::parse(json.as_bytes()).unwrap()
+    }
+
+    fn a_bench_folder(name: &str) -> ModelStore {
+        let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ModelStore::new(dir)
+    }
+
+    #[test]
+    fn the_bench_photo_lands_whole_through_a_part_file_or_not_at_all() {
+        let store = a_bench_folder("bench-photo");
+        let wrong = spec_with_the_photo_at(&serve_once(PHOTO_BYTES), &"0".repeat(64));
+        let failed = wrong.download(&store, "none", &|_, _| {}, &AtomicBool::new(false));
+        assert!(matches!(failed, Err(MlError::Checksum)), "{failed:?}");
+        let left: Vec<_> = std::fs::read_dir(store.dir()).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert!(left.is_empty(), "a photo that failed its checksum leaves nothing: {left:?}");
+
+        let sha: String = Sha256::digest(PHOTO_BYTES).iter().map(|b| format!("{b:02x}")).collect();
+        let right = spec_with_the_photo_at(&serve_once(PHOTO_BYTES), &sha);
+        right.download(&store, "none", &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read(store.dir().join(PHOTO)).unwrap(), PHOTO_BYTES);
+        assert!(!crate::store::download_part_of(store.dir(), PHOTO).exists(), "the part file was renamed");
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
 }
