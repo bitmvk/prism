@@ -1,6 +1,7 @@
 use super::*;
 
-fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, Vec<u8>) {
+fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, std::borrow::Cow<'_, [u8]>) {
+    use std::borrow::Cow;
     use wgpu::TextureFormat as F;
     assert!(
         (1..=4).contains(&b.channels),
@@ -14,20 +15,20 @@ fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, Vec<u8>) {
             .collect()
     }
     match &b.data {
-        BlobData::F32(values) => {
-            let (format, texels) = match b.channels {
-                1 => (F::R32Float, values.clone()),
-                2 => (F::Rg32Float, values.clone()),
-                3 => (F::Rgba32Float, opaque_alpha(values, 1.0)),
-                _ => (F::Rgba32Float, values.clone()),
-            };
-            (format, bytemuck::cast_slice(&texels).to_vec())
-        }
+        BlobData::F32(values) => match b.channels {
+            1 => (F::R32Float, Cow::Borrowed(bytemuck::cast_slice(values))),
+            2 => (F::Rg32Float, Cow::Borrowed(bytemuck::cast_slice(values))),
+            3 => (
+                F::Rgba32Float,
+                Cow::Owned(bytemuck::cast_slice(&opaque_alpha(values, 1.0)).to_vec()),
+            ),
+            _ => (F::Rgba32Float, Cow::Borrowed(bytemuck::cast_slice(values))),
+        },
         BlobData::U8(codes) => match b.channels {
-            1 => (F::R8Unorm, codes.clone()),
-            2 => (F::Rg8Unorm, codes.clone()),
-            3 => (F::Rgba8Unorm, opaque_alpha(codes, u8::MAX)),
-            _ => (F::Rgba8Unorm, codes.clone()),
+            1 => (F::R8Unorm, Cow::Borrowed(codes.as_slice())),
+            2 => (F::Rg8Unorm, Cow::Borrowed(codes.as_slice())),
+            3 => (F::Rgba8Unorm, Cow::Owned(opaque_alpha(codes, u8::MAX))),
+            _ => (F::Rgba8Unorm, Cow::Borrowed(codes.as_slice())),
         },
     }
 }

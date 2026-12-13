@@ -77,19 +77,23 @@ fn core_internal_cubic_w(t: f32) -> vec4f {
     return vec4f(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
 }
 
+fn core_internal_bicubic_row(t: texture_2d<f32>, i: vec2i, dy: i32, wx: vec4f) -> vec4f {
+    var row = core_load(t, i + vec2i(-1, dy)) * wx.x;
+    row += core_load(t, i + vec2i(0, dy)) * wx.y;
+    row += core_load(t, i + vec2i(1, dy)) * wx.z;
+    row += core_load(t, i + vec2i(2, dy)) * wx.w;
+    return row;
+}
+
 fn core_internal_sample_bicubic_texel(t: texture_2d<f32>, p: vec2f) -> vec4f {
     let i = vec2i(floor(p));
     let f = p - floor(p);
     let wx = core_internal_cubic_w(f.x);
     let wy = core_internal_cubic_w(f.y);
-    var acc = vec4f(0.0);
-    for (var y = 0; y < 4; y++) {
-        var row = vec4f(0.0);
-        for (var x = 0; x < 4; x++) {
-            row += core_load(t, i + vec2i(x - 1, y - 1)) * wx[x];
-        }
-        acc += row * wy[y];
-    }
+    var acc = core_internal_bicubic_row(t, i, -1, wx) * wy.x;
+    acc += core_internal_bicubic_row(t, i, 0, wx) * wy.y;
+    acc += core_internal_bicubic_row(t, i, 1, wx) * wy.z;
+    acc += core_internal_bicubic_row(t, i, 2, wx) * wy.w;
     return acc;
 }
 
@@ -110,21 +114,26 @@ fn core_curve(c: CoreCurve, x: f32) -> f32 {
 
 fn core_gradient(g: CoreGradient, t: f32) -> vec3f { return core_internal_atlas_row(g.row, t).rgb; }
 
+fn core_internal_lut_corner(l: CoreLut3d, i: vec3i, corner: vec3i) -> vec3f {
+    let q = min(i + corner, vec3i(i32(l.size) - 1));
+    return textureLoad(core_luts, vec3i(q.x, q.y, i32(l.slot * l.size) + q.z), 0).rgb;
+}
+
 fn core_lut3d(l: CoreLut3d, rgb: vec3f) -> vec3f {
     if (l.present == 0u) { return rgb; }
     let n = f32(l.size - 1u);
     let p = clamp(rgb, vec3f(0.0), vec3f(1.0)) * n;
     let i = vec3i(floor(p));
     let f = p - floor(p);
-    let z0 = i32(l.slot * l.size);
-    let m = i32(l.size) - 1;
-    var acc = vec3f(0.0);
-    for (var k = 0; k < 8; k++) {
-        let o = vec3i(k & 1, (k >> 1) & 1, (k >> 2) & 1);
-        let q = min(i + o, vec3i(m));
-        let w = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1) * select(1.0 - f.z, f.z, o.z == 1);
-        acc += textureLoad(core_luts, vec3i(q.x, q.y, z0 + q.z), 0).rgb * w;
-    }
+    let g = 1.0 - f;
+    var acc = core_internal_lut_corner(l, i, vec3i(0, 0, 0)) * (g.x * g.y * g.z);
+    acc += core_internal_lut_corner(l, i, vec3i(1, 0, 0)) * (f.x * g.y * g.z);
+    acc += core_internal_lut_corner(l, i, vec3i(0, 1, 0)) * (g.x * f.y * g.z);
+    acc += core_internal_lut_corner(l, i, vec3i(1, 1, 0)) * (f.x * f.y * g.z);
+    acc += core_internal_lut_corner(l, i, vec3i(0, 0, 1)) * (g.x * g.y * f.z);
+    acc += core_internal_lut_corner(l, i, vec3i(1, 0, 1)) * (f.x * g.y * f.z);
+    acc += core_internal_lut_corner(l, i, vec3i(0, 1, 1)) * (g.x * f.y * f.z);
+    acc += core_internal_lut_corner(l, i, vec3i(1, 1, 1)) * (f.x * f.y * f.z);
     return acc;
 }
 

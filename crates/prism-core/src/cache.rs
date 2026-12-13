@@ -1,7 +1,7 @@
 use crate::edit::BlobContent;
 use crate::error::{ToolFailure, ToolFailures};
 use crate::exec::{CachedFramePixels, LayerRaster, RangeInput};
-use crate::gpu::{Img, LutVolume, ScratchPool};
+use crate::gpu::{Img, LutVolume, RecordingKit, ScratchPool};
 use crate::io::SourceImage;
 use crate::lock::Leaf;
 use crate::params::Params;
@@ -309,8 +309,26 @@ pub(crate) struct ProxyEntry {
 
 pub(crate) struct AnalysisBase {
     pub(crate) key: Key<AnalysisBaseKey>,
+    pub(crate) reader: AnalysisReader,
     pub(crate) img: Img,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub(crate) enum AnalysisReader {
+    RangeMasks,
+    Probes,
+}
+
+impl AnalysisReader {
+    pub(crate) fn format(self) -> wgpu::TextureFormat {
+        match self {
+            AnalysisReader::RangeMasks => wgpu::TextureFormat::Rgba16Float,
+            AnalysisReader::Probes => crate::wgsl::WORKING,
+        }
+    }
+}
+
+type AnalysisSlot = (Arc<str>, AnalysisReader);
 
 pub(crate) type ProxySlot = (Arc<str>, bool);
 
@@ -476,6 +494,12 @@ impl OfSource for ProxySlot {
     }
 }
 
+impl OfSource for AnalysisSlot {
+    fn of_source(&self, id: &str) -> bool {
+        &*self.0 == id
+    }
+}
+
 impl OfSource for Arc<str> {
     fn of_source(&self, id: &str) -> bool {
         &**self == id
@@ -591,11 +615,12 @@ pub(crate) struct Caches {
     uploads: Leaf<Lru<Key<UploadKey>, Img>>,
     blob_textures: Leaf<Lru<BlobContent, Img>>,
     proxies: Leaf<Lru<ProxySlot, ProxyEntry>>,
-    analysis_bases: Leaf<Lru<Arc<str>, AnalysisBase>>,
+    analysis_bases: Leaf<Lru<AnalysisSlot, AnalysisBase>>,
     atlases: Leaf<Lru<Key<AtlasKey>, Img>>,
     luts: Leaf<Lru<Key<LutKey>, LutVolume>>,
     data_buffers: Leaf<Lru<Key<DataKey>, wgpu::Buffer>>,
     scratch: Leaf<ScratchPool>,
+    recording_kits: Leaf<Vec<RecordingKit>>,
     pub(crate) tool_failures: ToolFailures,
 }
 
@@ -622,6 +647,7 @@ impl Caches {
             luts: lru(Store::Luts, total),
             data_buffers: lru(Store::DataBuffers, total),
             scratch: Leaf::new(ScratchPool::new(Store::Scratch.share_of(total))),
+            recording_kits: Leaf::default(),
             tool_failures: ToolFailures::default(),
         }
     }
@@ -750,6 +776,18 @@ impl Caches {
         self.scratch.lock().lend_new(img);
     }
 
+    pub(crate) fn take_recording_kit(&self) -> RecordingKit {
+        self.recording_kits.lock().pop().unwrap_or_default()
+    }
+
+    pub(crate) fn give_back_recording_kit(&self, kit: RecordingKit) {
+        const RECORDINGS_LIVE_AT_ONCE: usize = 4;
+        let mut kits = self.recording_kits.lock();
+        if kits.len() < RECORDINGS_LIVE_AT_ONCE {
+            kits.push(kit);
+        }
+    }
+
     pub(crate) fn scratch_kept_elsewhere(&self, img: &Img) {
         self.scratch.lock().kept_elsewhere(img);
     }
@@ -788,17 +826,22 @@ impl Caches {
         }
     }
 
-    pub(crate) fn analysis_base(&self, key: &Key<AnalysisBaseKey>, hold: &Hold) -> Option<Img> {
-        let hit = self.analysis_bases.lock().get(&key.source)?;
+    pub(crate) fn analysis_base(
+        &self,
+        key: &Key<AnalysisBaseKey>,
+        reader: AnalysisReader,
+        hold: &Hold,
+    ) -> Option<Img> {
+        let hit = self.analysis_bases.lock().get(&(key.source.clone(), reader))?;
         let hit = hold.keep(hit);
         (hit.key == *key).then(|| hit.img.clone())
     }
 
     pub(crate) fn keep_analysis_base(&self, base: AnalysisBase, hold: &Hold) {
         let bytes = crate::exec::img_bytes(&base.img);
-        let source = base.key.source.clone();
+        let slot = (base.key.source.clone(), base.reader);
         let base = hold.keep(Arc::new(base));
-        self.analysis_bases.lock().put(source, base, bytes);
+        self.analysis_bases.lock().put(slot, base, bytes);
     }
 
     #[cfg(any(test, feature = "test-util"))]

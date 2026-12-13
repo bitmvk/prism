@@ -57,7 +57,7 @@ impl Engine {
             let ctx = ex.ctx;
             sink(&mut ex.work, frame_px, rect, &ctx.hold)
         })?;
-        self.gpu.wait()?;
+        self.gpu.end_frame_keeping_one_in_flight()?;
         Ok(ex.pass.stats)
     }
 

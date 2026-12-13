@@ -64,12 +64,19 @@ pub enum GpuError {
     Format(wgpu::TextureFormat),
 }
 
+#[derive(Debug, Default)]
+struct FramesInFlight {
+    latest_submit: Option<wgpu::SubmissionIndex>,
+    end_of_the_frame_before: Option<wgpu::SubmissionIndex>,
+}
+
 #[derive(Clone, Debug)]
 pub struct GpuContext {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     device_lost: Arc<std::sync::atomic::AtomicBool>,
     counters: Arc<GpuCounters>,
+    frames_in_flight: Arc<Leaf<FramesInFlight>>,
     shared_by_every_test_of_the_process: bool,
 }
 
@@ -89,6 +96,7 @@ impl GpuContext {
             queue,
             device_lost: lost,
             counters: Arc::default(),
+            frames_in_flight: Arc::default(),
             shared_by_every_test_of_the_process: false,
         }
     }
@@ -99,6 +107,7 @@ impl GpuContext {
             queue,
             device_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             counters: Arc::default(),
+            frames_in_flight: Arc::default(),
             shared_by_every_test_of_the_process: false,
         }
     }
@@ -202,9 +211,14 @@ impl GpuContext {
         self.queue.write_buffer(buffer, offset, data);
     }
 
-    pub(crate) fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(&self, commands: I) {
+    pub(crate) fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(
+        &self,
+        commands: I,
+    ) -> wgpu::SubmissionIndex {
         self.counters.submits.fetch_add(1, Ordering::Relaxed);
-        self.queue.submit(commands);
+        let submitted = self.queue.submit(commands);
+        self.frames_in_flight.lock().latest_submit = Some(submitted.clone());
+        submitted
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -294,6 +308,32 @@ impl GpuContext {
             .poll(wgpu::PollType::wait_indefinitely())
             .map(|_| ())
             .map_err(|e| GpuError::Poll(e.to_string()))
+    }
+
+    fn wait_for(&self, submitted: wgpu::SubmissionIndex) -> Result<(), GpuError> {
+        self.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submitted),
+                timeout: None,
+            })
+            .map(|_| ())
+            .map_err(|e| GpuError::Poll(e.to_string()))
+    }
+
+    pub(crate) fn end_frame_keeping_one_in_flight(&self) -> Result<(), GpuError> {
+        let the_frame_before = {
+            let mut frames = self.frames_in_flight.lock();
+            let ended = frames.latest_submit.clone();
+            std::mem::replace(&mut frames.end_of_the_frame_before, ended)
+        };
+        match the_frame_before {
+            Some(end) => self.wait_for(end),
+            None => self
+                .device
+                .poll(wgpu::PollType::Poll)
+                .map(|_| ())
+                .map_err(|e| GpuError::Poll(e.to_string())),
+        }
     }
 }
 
@@ -543,17 +583,67 @@ pub fn texel_bytes(format: wgpu::TextureFormat) -> u32 {
 
 const COPY_ROW_ALIGNMENT: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
+const STAGING_BUFFERS_IN_TURN: usize = 2;
+
 pub(crate) struct Readback {
-    staging: Option<wgpu::Buffer>,
+    staging: [Option<wgpu::Buffer>; STAGING_BUFFERS_IN_TURN],
+}
+
+#[derive(Clone, Copy)]
+struct Band {
+    y0: u32,
+    rows: u32,
+}
+
+struct BandLayout<'t> {
+    tex: &'t wgpu::Texture,
+    area: Region,
+    padded_row: u32,
+}
+
+impl BandLayout<'_> {
+    fn copy(&self, enc: &mut wgpu::CommandEncoder, band: Band, staging: &wgpu::Buffer) {
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: self.tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: self.area.x as u32,
+                    y: self.area.y as u32 + band.y0,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.padded_row),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: self.area.w as u32,
+                height: band.rows,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    fn bytes(&self, band: Band) -> u64 {
+        (self.padded_row * band.rows) as u64
+    }
 }
 
 impl Readback {
     pub(crate) fn new() -> Self {
-        Self { staging: None }
+        Self {
+            staging: Default::default(),
+        }
     }
 
-    fn staging(&mut self, gpu: &GpuContext, bytes: u64) -> wgpu::Buffer {
-        match &self.staging {
+    fn staging(&mut self, gpu: &GpuContext, turn: usize, bytes: u64) -> wgpu::Buffer {
+        match &self.staging[turn] {
             Some(b) if b.size() >= bytes => b.clone(),
             _ => {
                 let b = gpu.create_buffer(&wgpu::BufferDescriptor {
@@ -562,7 +652,7 @@ impl Readback {
                     usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                     mapped_at_creation: false,
                 });
-                self.staging = Some(b.clone());
+                self.staging[turn] = Some(b.clone());
                 b
             }
         }
@@ -573,56 +663,75 @@ impl Readback {
         gpu: &GpuContext,
         tex: &wgpu::Texture,
         area: Region,
+        row: impl FnMut(usize, &[u8]),
+    ) -> Result<(), GpuError> {
+        self.rows_after(gpu, None, tex, area, row)
+    }
+
+    fn rows_after(
+        &mut self,
+        gpu: &GpuContext,
+        mut work: Option<&mut Recording>,
+        tex: &wgpu::Texture,
+        area: Region,
         mut row: impl FnMut(usize, &[u8]),
     ) -> Result<(), GpuError> {
         let (w, h) = (area.w as u32, area.h as u32);
         let row_bytes = w * texel_bytes(tex.format());
         let padded_row = row_bytes.div_ceil(COPY_ROW_ALIGNMENT) * COPY_ROW_ALIGNMENT;
-        let band = chunk_rows(padded_row as u64).min(h.max(1));
-        let staging = self.staging(gpu, (padded_row * band) as u64);
-        let mut y0 = 0;
-        while y0 < h {
-            let rows = band.min(h - y0);
-            let mut enc = gpu.device.create_command_encoder(&Default::default());
-            enc.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo {
-                    texture: tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: area.x as u32,
-                        y: area.y as u32 + y0,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &staging,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(padded_row),
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: rows,
-                    depth_or_array_layers: 1,
-                },
-            );
-            gpu.submit([enc.finish()]);
-            let slice = staging.slice(..(padded_row * rows) as u64);
-            slice.map_async(wgpu::MapMode::Read, |_| {});
-            gpu.wait()?;
+        let band_rows = chunk_rows(padded_row as u64).min(h.max(1));
+        let layout = BandLayout {
+            tex,
+            area,
+            padded_row,
+        };
+        let bands: Vec<Band> = (0..h)
+            .step_by(band_rows as usize)
+            .map(|y0| Band {
+                y0,
+                rows: band_rows.min(h - y0),
+            })
+            .collect();
+        let turns = bands.len().min(STAGING_BUFFERS_IN_TURN);
+        let stagings: Vec<wgpu::Buffer> = (0..turns)
+            .map(|turn| self.staging(gpu, turn, (padded_row * band_rows) as u64))
+            .collect();
+        let mut submit_band = |k: usize| -> wgpu::SubmissionIndex {
+            let staging = &stagings[k % turns];
+            let submitted = match work.take() {
+                Some(work) => {
+                    layout.copy(work.encoder_outside_any_pass(), bands[k], staging);
+                    work.submit_returning_its_index()
+                }
+                None => {
+                    let mut enc = gpu.device.create_command_encoder(&Default::default());
+                    layout.copy(&mut enc, bands[k], staging);
+                    Some(gpu.submit([enc.finish()]))
+                }
+            };
+            staging
+                .slice(..layout.bytes(bands[k]))
+                .map_async(wgpu::MapMode::Read, |_| {});
+            submitted.expect("a band copy was recorded and submitted")
+        };
+        let mut next = bands.first().map(|_| submit_band(0));
+        for (k, band) in bands.iter().enumerate() {
+            let this = next.take().expect("each band is submitted before it is read");
+            if k + 1 < bands.len() {
+                next = Some(submit_band(k + 1));
+            }
+            gpu.wait_for(this)?;
+            let staging = &stagings[k % turns];
+            let slice = staging.slice(..layout.bytes(*band));
             {
                 let data = slice
                     .get_mapped_range()
                     .map_err(|e| GpuError::Poll(format!("map: {e:?}")))?;
                 for (y, padded) in data.chunks_exact(padded_row as usize).enumerate() {
-                    row((y0 as usize) + y, &padded[..row_bytes as usize]);
+                    row((band.y0 as usize) + y, &padded[..row_bytes as usize]);
                 }
             }
             staging.unmap();
-            y0 += rows;
         }
         Ok(())
     }
@@ -652,7 +761,6 @@ impl<P: Copy + Default> Stitcher<P> {
         rect: Region,
         texel: impl Fn(&[u8]) -> P,
     ) -> Result<(), GpuError> {
-        work.submit();
         let gpu = work.gpu;
         let in_tex = Region::new(
             rect.x - tex_origin[0],
@@ -667,7 +775,7 @@ impl<P: Copy + Default> Stitcher<P> {
         );
         let bytes = texel_bytes(tex.format()) as usize;
         let px = &mut self.px;
-        self.readback.rows(gpu, tex, in_tex, |y, row| {
+        self.readback.rows_after(gpu, Some(work), tex, in_tex, |y, row| {
             let dst = &mut px[(oy + y) * stride + ox..][..rect.w as usize];
             dst.iter_mut()
                 .zip(row.chunks_exact(bytes))
@@ -796,6 +904,7 @@ impl Bound {
 struct ReusedGroup {
     group: wgpu::BindGroup,
     textures: Vec<std::sync::Weak<GpuTexture>>,
+    used_by_this_recording: bool,
 }
 
 impl ReusedGroup {
@@ -824,28 +933,64 @@ impl BindGroups {
                     _ => None,
                 })
                 .collect(),
+            used_by_this_recording: true,
         };
         let entry = self.0.entry(key).or_insert_with(fresh);
         if !entry.textures_alive() {
             *entry = fresh();
         }
+        entry.used_by_this_recording = true;
         entry.group.clone()
     }
 
     fn forget_dead_textures(&mut self) {
         self.0.retain(|_, g| g.textures_alive());
     }
+
+    fn keep_only_what_this_recording_used(&mut self) {
+        self.0.retain(|_, g| {
+            let used = std::mem::replace(&mut g.used_by_this_recording, false);
+            used && g.textures_alive()
+        });
+    }
 }
 
-fn dynamic_offsets(res: &[Res]) -> Vec<u32> {
-    res.iter()
-        .filter_map(|r| match r {
-            Res::Ring(_, range) => Some(
-                u32::try_from(range.offset).expect("a ring offset fits the dynamic offset type"),
-            ),
-            _ => None,
-        })
-        .collect()
+#[derive(Default)]
+pub(crate) struct RecordingKit {
+    ring_buffer: Option<wgpu::Buffer>,
+    groups: BindGroups,
+}
+
+const MOST_DYNAMIC_OFFSETS_IN_A_GROUP: usize = 4;
+
+struct DynamicOffsets {
+    offsets: [u32; MOST_DYNAMIC_OFFSETS_IN_A_GROUP],
+    len: usize,
+}
+
+impl DynamicOffsets {
+    fn of(res: &[Res]) -> Self {
+        let mut out = Self {
+            offsets: [0; MOST_DYNAMIC_OFFSETS_IN_A_GROUP],
+            len: 0,
+        };
+        for r in res {
+            if let Res::Ring(_, range) = r {
+                assert!(
+                    out.len < MOST_DYNAMIC_OFFSETS_IN_A_GROUP,
+                    "a bind group holds at most {MOST_DYNAMIC_OFFSETS_IN_A_GROUP} ring uniforms"
+                );
+                out.offsets[out.len] = u32::try_from(range.offset)
+                    .expect("a ring offset fits the dynamic offset type");
+                out.len += 1;
+            }
+        }
+        out
+    }
+
+    fn as_slice(&self) -> &[u32] {
+        &self.offsets[..self.len]
+    }
 }
 
 struct UniformRing {
@@ -857,8 +1002,12 @@ impl UniformRing {
     const BYTES: u64 = 256 << 10;
 
     fn new() -> Self {
+        Self::on(None)
+    }
+
+    fn on(buffer: Option<wgpu::Buffer>) -> Self {
         Self {
-            buffer: None,
+            buffer,
             staged: Vec::new(),
         }
     }
@@ -1224,6 +1373,7 @@ pub(crate) struct Recording<'a> {
     pool: &'a Caches,
     in_flight: &'a Arc<InFlight>,
     rec: &'a EditRecord,
+    compute_pass: Option<wgpu::ComputePass<'static>>,
     encoder: Option<wgpu::CommandEncoder>,
     ring: UniformRing,
     reused_groups: BindGroups,
@@ -1231,6 +1381,7 @@ pub(crate) struct Recording<'a> {
     retained_targets: Vec<wgpu::Texture>,
     retained_lent_bytes: u64,
     lent: Vec<Img>,
+    lent_identities: std::collections::HashSet<usize>,
     tools: Vec<InstanceId>,
 }
 
@@ -1241,26 +1392,38 @@ impl<'a> Recording<'a> {
         in_flight: &'a Arc<InFlight>,
         rec: &'a EditRecord,
     ) -> Self {
+        let RecordingKit {
+            ring_buffer,
+            mut groups,
+        } = pool.take_recording_kit();
+        groups.forget_dead_textures();
         Self {
             gpu,
             pool,
             in_flight,
             rec,
+            compute_pass: None,
             encoder: None,
-            ring: UniformRing::new(),
-            reused_groups: BindGroups::default(),
+            ring: UniformRing::on(ring_buffer),
+            reused_groups: groups,
             retained: HashMap::new(),
             retained_targets: Vec::new(),
             retained_lent_bytes: 0,
             lent: Vec::new(),
+            lent_identities: std::collections::HashSet::new(),
             tools: Vec::new(),
         }
+    }
+
+    fn keep_lent(&mut self, img: Img) {
+        self.lent_identities.insert(img.identity());
+        self.lent.push(img);
     }
 
     pub(crate) fn lend(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
         match self.pool.scratch_texture(size, format) {
             Some(img) => {
-                self.lent.push(img.clone());
+                self.keep_lent(img.clone());
                 img
             }
             None => self.lend_zeroed(size, format, label),
@@ -1275,7 +1438,7 @@ impl<'a> Recording<'a> {
     ) -> Img {
         let img = Img::new(self.gpu, size, format, label);
         self.pool.lend_new_scratch(&img);
-        self.lent.push(img.clone());
+        self.keep_lent(img.clone());
         img
     }
 
@@ -1297,19 +1460,34 @@ impl<'a> Recording<'a> {
         tools: impl IntoIterator<Item = InstanceId>,
     ) {
         let res = [g0, g1, g2];
-        let groups: Vec<_> = (compiled.layouts.iter().zip(res))
-            .map(|(layout, res)| self.group(layout, res))
-            .collect();
+        let groups: [wgpu::BindGroup; 3] =
+            std::array::from_fn(|i| self.group(&compiled.layouts[i], res[i]));
         self.tools.extend(tools);
-        {
-            let mut pass = self.encoder().begin_compute_pass(&Default::default());
-            pass.set_pipeline(&compiled.pipeline);
-            for (i, (g, res)) in groups.iter().zip(res).enumerate() {
-                pass.set_bind_group(i as u32, g, &dynamic_offsets(res));
-            }
-            pass.dispatch_workgroups(workgroups[0], workgroups[1], 1);
+        let pass = self.compute_pass();
+        pass.set_pipeline(&compiled.pipeline);
+        for (i, (g, res)) in groups.iter().zip(res).enumerate() {
+            pass.set_bind_group(i as u32, g, DynamicOffsets::of(res).as_slice());
         }
+        pass.dispatch_workgroups(workgroups[0], workgroups[1], 1);
         self.passed();
+    }
+
+    fn compute_pass(&mut self) -> &mut wgpu::ComputePass<'static> {
+        if self.compute_pass.is_none() {
+            let pass = self
+                .encoder()
+                .begin_compute_pass(&Default::default())
+                .forget_lifetime();
+            self.compute_pass = Some(pass);
+        }
+        self.compute_pass
+            .as_mut()
+            .expect("the compute pass was just begun")
+    }
+
+    fn encoder_outside_any_pass(&mut self) -> &mut wgpu::CommandEncoder {
+        drop(self.compute_pass.take());
+        self.encoder()
     }
 
     pub(crate) fn draw(
@@ -1325,7 +1503,7 @@ impl<'a> Recording<'a> {
         let groups = [self.group(&layouts[0], g0), self.group(&layouts[1], g1)];
         {
             let mut pass = self
-                .encoder()
+                .encoder_outside_any_pass()
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("encode"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1347,7 +1525,7 @@ impl<'a> Recording<'a> {
                 scissor.h as u32,
             );
             for (i, (g, res)) in groups.iter().zip(res).enumerate() {
-                pass.set_bind_group(i as u32, g, &dynamic_offsets(res));
+                pass.set_bind_group(i as u32, g, DynamicOffsets::of(res).as_slice());
             }
             pass.draw(0..3, 0..1);
         }
@@ -1357,7 +1535,7 @@ impl<'a> Recording<'a> {
     pub(crate) fn copy(&mut self, from: &Img, to: &Img, at: [i32; 2]) {
         self.retain(from);
         self.retain(to);
-        self.encoder().copy_texture_to_texture(
+        self.encoder_outside_any_pass().copy_texture_to_texture(
             from.tex.as_image_copy(),
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d {
@@ -1400,17 +1578,24 @@ impl<'a> Recording<'a> {
     }
 
     pub(crate) fn submit(&mut self) {
-        if let Some(enc) = self.encoder.take() {
+        self.submit_returning_its_index();
+    }
+
+    fn submit_returning_its_index(&mut self) -> Option<wgpu::SubmissionIndex> {
+        drop(self.compute_pass.take());
+        let submitted = self.encoder.take().map(|enc| {
             self.ring.write_out(self.gpu);
-            self.gpu.submit([enc.finish()]);
+            let submitted = self.gpu.submit([enc.finish()]);
             let suspects = self.suspects();
             self.in_flight.submitted(self.gpu, suspects);
-        }
+            submitted
+        });
         self.retained.clear();
         self.retained_targets.clear();
         self.retained_lent_bytes = 0;
         self.recycle_lent();
         self.reused_groups.forget_dead_textures();
+        submitted
     }
 
     fn passed(&mut self) {
@@ -1427,7 +1612,7 @@ impl<'a> Recording<'a> {
 
     fn retain(&mut self, img: &Img) {
         if let std::collections::hash_map::Entry::Vacant(v) = self.retained.entry(img.identity()) {
-            if self.lent.iter().any(|l| l.same_texture(img)) {
+            if self.lent_identities.contains(&img.identity()) {
                 self.retained_lent_bytes += img.bytes();
             }
             v.insert(img.clone());
@@ -1456,6 +1641,7 @@ impl<'a> Recording<'a> {
             .into_iter()
             .partition(Img::only_holder_is_the_caller);
         for img in free {
+            self.lent_identities.remove(&img.identity());
             self.pool.return_scratch(img);
         }
         self.lent = held;
@@ -1486,9 +1672,16 @@ impl<'a> Recording<'a> {
 impl Drop for Recording<'_> {
     fn drop(&mut self) {
         self.submit();
+        self.lent_identities.clear();
         for img in self.lent.drain(..) {
             self.pool.scratch_kept_elsewhere(&img);
         }
+        let mut groups = std::mem::take(&mut self.reused_groups);
+        groups.keep_only_what_this_recording_used();
+        self.pool.give_back_recording_kit(RecordingKit {
+            ring_buffer: self.ring.buffer.take(),
+            groups,
+        });
     }
 }
 

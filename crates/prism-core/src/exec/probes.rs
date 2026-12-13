@@ -148,7 +148,12 @@ impl<'a> Exec<'a> {
     fn render_probe_input(&mut self, input: Stop) -> Result<(CpuImage, u64)> {
         self.eng.probe_inputs.fetch_add(1, Ordering::Relaxed);
         let src = self.pass.src.clone();
-        let pass = self.sub_pass(src.clone(), probe_scale_for(&src), input, None)?;
+        let scale = probe_scale_for(&src);
+        let developed = match input {
+            Stop::BeforeStack { .. } => None,
+            _ => Some((self.analysis_base(&src, scale, AnalysisReader::Probes)?, scale)),
+        };
+        let pass = self.sub_pass(src.clone(), scale, input, developed)?;
         let stopped = self.in_sub_pass(pass, Self::read_whole)?;
         let bytes =
             stopped.size.w as u64 * stopped.size.h as u64 * std::mem::size_of::<[f32; 4]>() as u64;

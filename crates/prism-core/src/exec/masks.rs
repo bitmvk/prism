@@ -128,19 +128,19 @@ impl<'a> Exec<'a> {
             .eng
             .unit(ShaderUnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
         let (bufs, blobs) = self.tool_binds(&defs);
+        let mut chunk_uniforms = uniform_bytes.clone();
         while done < dabs.len() {
             let n = dab_chunk(&dabs[done..]);
             let chunk = &dabs[done..done + n];
             let r = dab_bounds(chunk, self.pass.scale.render_px_per_pt(self.pass.long_edge))
                 .intersect(region);
             if !r.is_empty() {
-                let mut u = uniform_bytes.clone();
                 let chunk_of_the_stroke = CoreDataRef {
                     offset: (first + done * DAB_LEN) as u32,
                     count: n as u32,
                     ..whole_stroke
                 };
-                chunk_of_the_stroke.write_at(&mut u, at);
+                chunk_of_the_stroke.write_at(&mut chunk_uniforms, at);
                 let g1 = Self::g1(&defs, &bufs, &blobs);
                 let out = self.texture(r.size(), acc.format(), "dab chunk");
                 let site = self.site_of(input, self.pass.scale);
@@ -153,7 +153,7 @@ impl<'a> Exec<'a> {
                     },
                     site,
                     Binds {
-                        staged_params: Some(&u),
+                        staged_params: Some(&chunk_uniforms),
                         g1: &g1[1..],
                         g2: &[Res::Tex(&acc), Res::Tex(&out)],
                     },

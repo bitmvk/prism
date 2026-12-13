@@ -28,13 +28,18 @@ impl<'a> Exec<'a> {
         source.max(analysis.max(1))
     }
 
-    fn analysis_base(&mut self, canon: &Arc<SourceImage>, scale: ReadScale) -> Result<Img> {
+    pub(super) fn analysis_base(
+        &mut self,
+        src: &Arc<SourceImage>,
+        scale: ReadScale,
+        reader: AnalysisReader,
+    ) -> Result<Img> {
         self.submit();
         let developed = Stop::BeforeStack {
             raw_tools: self.res.raw_tool_count(),
         };
-        let pass = self.sub_pass(canon.clone(), scale, developed, None)?;
-        self.in_sub_pass(pass, |ex| ex.get_or_build_analysis_base())
+        let pass = self.sub_pass(src.clone(), scale, developed, None)?;
+        self.in_sub_pass(pass, |ex| ex.get_or_build_analysis_base(reader))
     }
 
     fn range_input_parts(&self, ms: &MaskStack) -> (Key<RangeInputKey>, FrameExtent, ReadScale) {
@@ -68,7 +73,7 @@ impl<'a> Exec<'a> {
             (*i).clone()
         } else {
             self.eng.range_inputs.fetch_add(1, Ordering::Relaxed);
-            let base = self.analysis_base(&canon, scale)?;
+            let base = self.analysis_base(&canon, scale, AnalysisReader::RangeMasks)?;
             let size = padded(frame.px(canon.size.long_edge() as f32, scale)).size();
             let dst =
                 self.texture_a_cache_keeps(size, wgpu::TextureFormat::Rgba16Float, "range input");
@@ -83,8 +88,7 @@ impl<'a> Exec<'a> {
                 let out = ex.whole_out();
                 ex.each_tile(out, |ex, frame_px, rect| {
                     ex.stamp_into(frame_px, &dst, rect)
-                })?;
-                Ok(ex.eng.gpu().wait()?)
+                })
             })?;
             let input = RangeInput {
                 img: dst,
@@ -269,23 +273,20 @@ impl<'a> Exec<'a> {
         Ok(out)
     }
 
-    fn get_or_build_analysis_base(&mut self) -> Result<Img> {
+    fn get_or_build_analysis_base(&mut self, reader: AnalysisReader) -> Result<Img> {
         let scale = self.pass.scale;
-        let key: Key<AnalysisBaseKey> = self.proxy_content().derive(scale.bits());
-        if let Some(img) = self.eng.caches.analysis_base(&key, &self.ctx.hold) {
+        let key: Key<AnalysisBaseKey> = self.proxy_content().derive((scale.bits(), reader));
+        if let Some(img) = self.eng.caches.analysis_base(&key, reader, &self.ctx.hold) {
             return Ok(img);
         }
         let frame = source_frame(self.pass.src.size);
         let full = self.padded_px(frame, scale);
-        let base = self.texture_a_cache_keeps(
-            full.size(),
-            wgpu::TextureFormat::Rgba16Float,
-            "analysis base",
-        );
+        let base = self.texture_a_cache_keeps(full.size(), reader.format(), "analysis base");
         self.develop_into(&base, full, scale)?;
         self.eng.caches.keep_analysis_base(
             AnalysisBase {
                 key,
+                reader,
                 img: base.clone(),
             },
             &self.ctx.hold,

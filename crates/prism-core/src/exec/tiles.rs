@@ -25,18 +25,23 @@ pub(crate) fn plan_tiles<C>(
     loop {
         let mut tiles = Vec::new();
         let mut most = 0;
-        for y in (y0..y1).step_by(side.max(1) as usize) {
+        let smallest_side = side <= 2 * a;
+        'planning: for y in (y0..y1).step_by(side.max(1) as usize) {
             for x in (x0..x1).step_by(side.max(1) as usize) {
                 let tile = Region::new(x, y, side.min(x1 - x), side.min(y1 - y));
                 let planned = plan(tile)?;
                 most = most.max(need(&planned));
                 tiles.push((tile, planned));
+                let a_smaller_side_follows = most > limit && !smallest_side;
+                if a_smaller_side_follows {
+                    break 'planning;
+                }
             }
         }
         if most <= limit {
             return Ok(tiles);
         }
-        if side <= 2 * a {
+        if smallest_side {
             return Err(EngineError::TooLargeToTile(TooLargeToTile {
                 bound,
                 limit_px: limit,

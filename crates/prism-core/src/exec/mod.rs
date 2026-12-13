@@ -19,7 +19,7 @@ pub(crate) use reqs::*;
 pub(crate) use tiles::*;
 
 use crate::cache::{
-    AnalysisBase, AnalysisBaseKey, DevelopInputs, FrameKey, Key, MaskLayerKey, ProbeOutcome,
+    AnalysisBase, AnalysisBaseKey, AnalysisReader, DevelopInputs, FrameKey, Key, MaskLayerKey, ProbeOutcome,
     ProxyContentKey, ProxyEntry, ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store,
     UploadKey, WorkingInputs,
 };

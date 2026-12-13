@@ -25,6 +25,24 @@ fn source_px_footprint_through_warp_jacobian(d: vec2f, rho: f32, k: f32, dk: f32
     return vec2f(abs(j00) * p.src_px_per_render_px.x + abs(j01) * p.src_px_per_render_px.y, abs(j01) * p.src_px_per_render_px.x + abs(j11) * p.src_px_per_render_px.y);
 }
 
+struct FourTexels { left: vec4f, at: vec4f, right: vec4f, far_right: vec4f }
+
+fn source_row_around(x: i32, y: i32) -> FourTexels {
+    return FourTexels(
+        source_texel_clamped_to_frame(x - 1, y),
+        source_texel_clamped_to_frame(x, y),
+        source_texel_clamped_to_frame(x + 1, y),
+        source_texel_clamped_to_frame(x + 2, y));
+}
+
+fn weighted_row(r: FourTexels, w: vec4f) -> vec4f {
+    var row = r.left * w.x;
+    row += r.at * w.y;
+    row += r.right * w.z;
+    row += r.far_right * w.w;
+    return row;
+}
+
 fn sample_source_over_footprint(q: vec2f, fp: vec2f) -> vec4f {
     if (max(fp.x, fp.y) <= 1.0) {
         let t = q - 0.5;
@@ -32,19 +50,17 @@ fn sample_source_over_footprint(q: vec2f, fp: vec2f) -> vec4f {
         let f = t - floor(t);
         let wx = core_internal_cubic_w(f.x);
         let wy = core_internal_cubic_w(f.y);
-        var acc = vec4f(0.0);
-        for (var y = 0; y < 4; y++) {
-            var row = vec4f(0.0);
-            for (var x = 0; x < 4; x++) {
-                row += source_texel_clamped_to_frame(i.x + x - 1, i.y + y - 1) * wx[x];
-            }
-            acc += row * wy[y];
-        }
-        let n0 = source_texel_clamped_to_frame(i.x, i.y);
-        let n1 = source_texel_clamped_to_frame(i.x + 1, i.y);
-        let n2 = source_texel_clamped_to_frame(i.x, i.y + 1);
-        let n3 = source_texel_clamped_to_frame(i.x + 1, i.y + 1);
-        return clamp(acc, min(min(n0, n1), min(n2, n3)), max(max(n0, n1), max(n2, n3)));
+        let above = source_row_around(i.x, i.y - 1);
+        let top = source_row_around(i.x, i.y);
+        let bottom = source_row_around(i.x, i.y + 1);
+        let below = source_row_around(i.x, i.y + 2);
+        var acc = weighted_row(above, wx) * wy.x;
+        acc += weighted_row(top, wx) * wy.y;
+        acc += weighted_row(bottom, wx) * wy.z;
+        acc += weighted_row(below, wx) * wy.w;
+        let lo = min(min(top.at, top.right), min(bottom.at, bottom.right));
+        let hi = max(max(top.at, top.right), max(bottom.at, bottom.right));
+        return clamp(acc, lo, hi);
     }
     let half = 0.5 * max(fp, vec2f(1.0));
     let x0 = q - half;
