@@ -579,3 +579,25 @@ fn the_histogram_shown_before_the_first_render_lands_gets_its_look_without_an_ed
     assert_eq!(rt.state.session.doc.content_version(), content, "no edit");
     assert!(api::photo_histogram(&rt.state).is_some(), "the look is published for the shown histogram");
 }
+
+#[test]
+fn a_photo_opened_in_the_desktop_app_publishes_its_look_and_draws_its_scopes() {
+    let mut rt = App::new(crate::app_tests::desktop_app())
+        .on_popup_menu(desktop::on_popup_menu)
+        .headless_runtime((1200.0, 800.0), Env::new(true, 2.0));
+    assert_eq!(api::layout(&rt.state), Layout::Desktop, "the desktop app starts on the desktop");
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(&mut rt, "test.png", photo_png());
+    settle(&mut rt, "opened on the desktop", |s| {
+        s.has_preview && crate::desktop::scopes::scopes(s).is_some() && idle(s)
+    });
+    assert_eq!(rt.state.lib.screen(), library_ui::Screen::Editor);
+    let drawn = rt.state.session.doc.drawn_version();
+    assert_eq!(rt.state.session.published.look.as_ref().unwrap().edit_rev, drawn, "the look of the photo as drawn");
+    assert!(crate::desktop::scopes::scopes(&rt.state).unwrap().thumb.is_some(), "the navigator's picture of the look");
+    let elements = rt.elements();
+    let histogram = elements.iter().find(|e| e.key.as_deref() == Some("desk-histogram")).expect("the histogram's frame");
+    let inside = format!("{}/", histogram.path);
+    assert!(elements.iter().any(|e| e.path.starts_with(&inside)), "the histogram draws its graph");
+}

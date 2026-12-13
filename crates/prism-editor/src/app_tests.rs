@@ -51,6 +51,10 @@ pub(crate) fn phone_app() -> AppSpec<State> {
     AppSpec { setup: Some(setup_woken_for_the_harness), ..app_spec::<PhoneTest>() }
 }
 
+pub(crate) fn desktop_app() -> AppSpec<State> {
+    AppSpec { setup: Some(setup_woken_for_the_harness), ..app_spec::<DesktopTest>() }
+}
+
 #[derive(Default)]
 struct AppWakes {
     rung: std::sync::Mutex<u64>,
