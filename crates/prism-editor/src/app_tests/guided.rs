@@ -1133,3 +1133,26 @@ fn scale_written_as_exactly_100_with_constrain_on_refits_even_mid_drag() {
     let manual = rt.state.find_instance(id).unwrap().params().at_as::<bool>(param_path!("geometry.scale_manual"));
     assert_eq!(manual, Some(false));
 }
+
+#[test]
+fn losing_the_window_focus_mid_guide_drag_leaves_no_unsettled_pending_guide_and_no_half_gesture() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    open_guided_panel(&mut rt, id);
+    sketch_guide_from(&mut rt, id, 0.2, 0.3);
+    settle(&mut rt, "a guide sketched and pending", idle);
+    assert!(rt.state.session.guides.edits.pending().is_some(), "the sketched guide waits for Done");
+    tap(&mut rt, &crate::guided::keys::guide_add(id));
+    rt.frame(0.0);
+    let r = element_rect(&rt, &crate::guided::keys::guide_canvas(id));
+    rt.pointer_down(r[0] + r[2] * 0.6, r[1] + r[3] * 0.4);
+    rt.pointer_move(r[0] + r[2] * 0.7, r[1] + r[3] * 0.6);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.session.guides.drag().is_some(), "a second guide is being drawn");
+    rt.window_focus(false);
+    rt.frame(0.0);
+    assert!(rt.state.session.guides.edits.pending().is_none(), "no pending guide is left unsettled");
+    assert!(rt.state.session.guides.drag().is_none(), "no half guide drag is left");
+    assert!(!rt.state.session.doc.gesture_running(), "no half gesture is left");
+    assert_eq!(guide_count(&rt, id), 1, "the sketched guide was applied and the half drawn one dropped");
+}
