@@ -48,7 +48,7 @@ BUILD_TOOLS="$(ls -1d "$SDK"/build-tools/* | sort -V | tail -n 1)"
 ANDROID_JAR="$PLATFORM_DIR/android.jar"
 KOTLINC="$(command -v kotlinc || echo "$HOME/.local/share/kotlinc/bin/kotlinc")"
 KOTLIN_STDLIB="$(cd "$(dirname "$KOTLINC")/.." && pwd)/lib/kotlin-stdlib.jar"
-for f in "$ANDROID_JAR" "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/d8" "$KOTLINC" "$KOTLIN_STDLIB"; do
+for f in "$ANDROID_JAR" "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/lib/d8.jar" "$KOTLINC" "$KOTLIN_STDLIB"; do
   [ -e "$f" ] || { echo "missing: $f" >&2; exit 1; }
 done
 
@@ -62,11 +62,13 @@ export "CXXSTDLIB_${TARGET_ENV}=c++_static"
 export "AR_${TARGET_ENV}=$NDK_BIN/llvm-ar"
 export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$CC_PATH"
 COMPILER_RT_BUILTINS="$(ls -1 "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*/lib/linux/libclang_rt.builtins-"${TARGET%%-*}"-android.a | tail -n 1)"
-export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-C link-arg=$COMPILER_RT_BUILTINS"
+SHARED_LIBRARY_SIZE_LINK_ARGS="-C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=safe"
+export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-C link-arg=$COMPILER_RT_BUILTINS $SHARED_LIBRARY_SIZE_LINK_ARGS"
 
-echo "Building prism-android $VERSION ($TARGET, release)..."
-cargo build --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" -p prism-android --lib --release
-SO="${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/release/libprism_android.so"
+PROFILE="release-android"
+echo "Building prism-android $VERSION ($TARGET, $PROFILE)..."
+cargo rustc --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" -p prism-android --lib --profile "$PROFILE" --crate-type cdylib
+SO="${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/$PROFILE/libprism_android.so"
 
 STUBS="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$TARGET/$MIN_ANDROID_API"
 NM="$NDK_BIN/llvm-nm"
@@ -88,20 +90,21 @@ echo "Compiling Rune's Kotlin host and Prism's activity..."
 shopt -s globstar
 "$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "$RUNE_DIR"/android/src/main/java/dev/rune/**/*.kt \
   "$ROOT"/crates/prism-android/android/app/prism/editor/**/*.kt
-"$BUILD_TOOLS/d8" --release --lib "$ANDROID_JAR" --min-api "$MIN_ANDROID_API" --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
+java -cp "$BUILD_TOOLS/lib/d8.jar" com.android.tools.r8.R8 --release --lib "$ANDROID_JAR" --min-api "$MIN_ANDROID_API" \
+  --pg-conf "$ROOT/crates/prism-android/android/r8-keep.pro" --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
 
 echo "Packaging..."
 "$BUILD_TOOLS/aapt2" compile --dir "$ROOT/crates/prism-android/res" -o "$OUT/res.zip"
 "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" \
   -R "$OUT/res.zip" --auto-add-overlay -o "$OUT/unaligned.apk"
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
-cp "$SO" "$OUT/apk/lib/$ABI/libprism_android.so"
+"$NDK_BIN/llvm-strip" --strip-all -o "$OUT/apk/lib/$ABI/libprism_android.so" "$SO"
 cp "$LITERT_DIR"/*.so "$OUT/apk/lib/$ABI/"
 mapfile -t LIBS < <(cd "$OUT/apk" && ls lib/"$ABI"/*.so)
 python3 -I - "$OUT/unaligned.apk" "$OUT/apk" "${LIBS[@]}" <<'PY'
 import sys, zipfile
 apk, base, *libs = sys.argv[1:]
-with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED) as z:
+with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
     for name in ("classes.dex", *libs):
         z.write(f"{base}/{name}", name)
 PY
