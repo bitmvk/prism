@@ -3185,8 +3185,18 @@ fn a_metadata_change_that_does_not_move_a_photo_re_justifies_nothing() {
     assert_eq!(walks(DeskRowsLaidOut), before.1, "so nothing is justified again");
 }
 
+fn land_aspect_jobs_while_the_clock_stands_still(rt: &mut Rt) {
+    for _ in 0..3000 {
+        if rt.state.lib.library.held_with_aspect_unread().next().is_none() {
+            return;
+        }
+        crate::app_tests::frame_and_let_jobs_land(rt, 0.0);
+    }
+    panic!("the aspect jobs never landed");
+}
+
 #[test]
-fn pieces_placed_together_rewrite_the_library_once_per_aspect_commit_interval() {
+fn aspects_read_in_several_jobs_rewrite_the_library_once_per_aspect_commit_interval() {
     use crate::test_seam::Seen::LibrarySaveQueued;
     let dir = temp_dir("aspect-saves");
     let (media, uris) = numbered_photos(2 * crate::library::PHOTOS_PLACED_TOGETHER + 1);
@@ -3195,19 +3205,42 @@ fn pieces_placed_together_rewrite_the_library_once_per_aspect_commit_interval() 
     pick_and_import(&mut rt, &uris);
     let before = walks(LibrarySaveQueued);
     media.release();
-    for _ in 0..3000 {
-        if !rt.state.lib.library.holds_any() {
-            break;
-        }
-        crate::app_tests::frame_and_let_jobs_land(&mut rt, 0.0);
-    }
-    assert!(!rt.state.lib.library.holds_any(), "every piece placed while the clock stood still");
-    assert_eq!(walks(LibrarySaveQueued), before + 1, "three pieces, one rewrite");
+    land_aspect_jobs_while_the_clock_stands_still(&mut rt);
+    assert_eq!(walks(LibrarySaveQueued), before + 1, "three jobs, one rewrite");
     settle(&mut rt, "the rest saved", idle);
     assert_eq!(walks(LibrarySaveQueued), before + 2, "the aspects read since are saved once the interval passes");
     rt.state.lib.library.flush();
     let again = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default());
     assert!(again.photos_placed_or_held().iter().all(|p| p.aspect.is_some()), "every aspect reached the disk");
+}
+
+#[test]
+fn pieces_read_within_the_interval_after_the_first_are_placed_together_once_it_passes() {
+    let per_job = crate::library::PHOTOS_PLACED_TOGETHER;
+    let (media, uris) = numbered_photos(4 * per_job);
+    let mut rt = app_on(media.clone(), None);
+    media.hold(&[uris[0].as_str()]);
+    pick_and_import(&mut rt, &uris);
+    wait_for(&mut rt, "the first job running", |_| !media.held.lock().unwrap().is_empty());
+    media.release();
+    let placed = |rt: &Rt| rt.state.lib.library.placed().count();
+    for _ in 0..3000 {
+        if placed(&rt) > 0 {
+            break;
+        }
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 0.0);
+    }
+    assert_eq!(placed(&rt), per_job, "the first piece is placed at once");
+    let after_the_first = rt.state.lib.library.revision();
+    land_aspect_jobs_while_the_clock_stands_still(&mut rt);
+    assert_eq!(placed(&rt), per_job, "three more jobs landed within the interval");
+    assert_eq!(rt.state.lib.library.revision(), after_the_first, "and the library did not change");
+    rt.frame(crate::library_ui::PIECES_PLACED_EVERY.as_secs_f64());
+    assert_eq!(placed(&rt), 4 * per_job, "once the interval passes they are placed together");
+    let once_placed = rt.state.lib.library.revision();
+    assert_ne!(once_placed, after_the_first);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.lib.library.revision(), once_placed, "in one change");
 }
 
 #[test]

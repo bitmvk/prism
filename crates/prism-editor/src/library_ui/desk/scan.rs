@@ -139,6 +139,7 @@ pub(crate) fn scene(s: &mut State, folder: &str) {
         .filter_map(|id| Some((id, media::header_aspect(&FileHandle::from_path(&library.get(id)?.uri)).ok())))
         .collect();
     s.lib.library.place_with_aspects_read(&read);
+    s.lib.library.place_pieces_read();
     if let Err(e) = s.app_data.set_linked_folders(&[folder.to_string()]) {
         s.toast_what_happened(e, ToastKind::Error);
     }

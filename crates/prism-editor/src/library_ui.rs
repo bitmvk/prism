@@ -51,6 +51,7 @@ pub(crate) enum Screen {
 
 const PHOTOS_PER_ASPECT_JOB: usize = library::PHOTOS_PLACED_TOGETHER;
 const ASPECT_COMMIT_INTERVAL: Duration = Duration::from_millis(300);
+pub(crate) const PIECES_PLACED_EVERY: Duration = Duration::from_secs(1);
 const ACCESS_RECHECK_INTERVAL: Duration = Duration::from_millis(600);
 const MISSING_RECHECK_FIRST_DELAY_SECS: f64 = 5.0;
 const MISSING_RECHECK_MAX_DELAY_SECS: f64 = 120.0;
@@ -186,19 +187,23 @@ impl SelectionMade {
     }
 }
 
-#[derive(Default)]
-struct OncePerAspectCommitInterval {
+struct OncePer {
+    every: Duration,
     last: Option<f64>,
 }
 
-impl OncePerAspectCommitInterval {
+impl OncePer {
+    fn new(every: Duration) -> Self {
+        Self { every, last: None }
+    }
+
     fn is_due(&self, clock: f64, tx: &mut Tx) -> bool {
         let Some(at) = self.last else {
             return true;
         };
         let since = Duration::from_secs_f64((clock - at).max(0.0));
-        if since < ASPECT_COMMIT_INTERVAL {
-            tx.wake_after(ASPECT_COMMIT_INTERVAL - since);
+        if since < self.every {
+            tx.wake_after(self.every - since);
             return false;
         }
         true
@@ -243,8 +248,9 @@ pub(crate) struct LibraryUi {
     aspect_jobs: Jobs<String, Vec<(PhotoId, Option<f32>)>>,
     aspect_reading: Vec<PhotoId>,
     aspect_found: Vec<(PhotoId, Option<f32>)>,
-    aspect_commits: OncePerAspectCommitInterval,
-    aspect_saves: OncePerAspectCommitInterval,
+    aspect_commits: OncePer,
+    aspect_saves: OncePer,
+    pieces_placed: OncePer,
     aspects_unsaved: bool,
     shown: Kept<(LibraryRevision, DayNumber, ShownQuery), Shown>,
     uses_media: Kept<LibraryRevision, bool>,
@@ -289,8 +295,9 @@ impl LibraryUi {
             aspect_todo: VecDeque::new(),
             aspect_jobs: wake.pool("prism-aspects", 1),
             aspect_found: Vec::new(),
-            aspect_commits: OncePerAspectCommitInterval::default(),
-            aspect_saves: OncePerAspectCommitInterval::default(),
+            aspect_commits: OncePer::new(ASPECT_COMMIT_INTERVAL),
+            aspect_saves: OncePer::new(ASPECT_COMMIT_INTERVAL),
+            pieces_placed: OncePer::new(PIECES_PLACED_EVERY),
             aspects_unsaved: false,
             aspect_reading: Vec::new(),
             shown: Kept::new(crate::test_seam::Seen::LibraryShownComputed),
@@ -414,6 +421,15 @@ impl LibraryUi {
         self.aspects_unsaved |= self
             .library
             .place_with_aspects_read(&std::mem::take(&mut self.aspect_found));
+        true
+    }
+
+    fn place_pieces_read(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        if !self.library.has_pieces_read() || !self.pieces_placed.is_due(clock, tx) {
+            return false;
+        }
+        self.pieces_placed.took_its_turn(clock);
+        self.library.place_pieces_read();
         true
     }
 
@@ -1276,6 +1292,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     }
     changed |= crate::settings_ui::land_folder_pick(s, tx);
     changed |= s.lib.commit_aspects(clock, tx);
+    changed |= s.lib.place_pieces_read(clock, tx);
     s.lib.read_aspects();
     for placed in s.lib.library.take_placed_imports() {
         changed = true;

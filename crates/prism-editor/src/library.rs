@@ -187,24 +187,29 @@ struct HeldImport {
 }
 
 impl HeldImport {
-    fn release_what_is_read(&mut self, photos: &mut HashSet<PhotoId>) -> bool {
-        let released = match self.placing {
-            Placing::Together if self.unread.is_empty() => self.still_held.drain(..).collect(),
-            Placing::Together => Vec::new(),
-            Placing::PieceByPieceInOrder => {
-                let mut out = Vec::new();
-                while let Some(&front) = self.still_held.front()
-                    && !self.unread.contains(&front)
-                {
-                    out.extend(self.still_held.pop_front());
-                }
-                out
-            }
-        };
-        for p in &released {
-            photos.remove(p);
+    fn release_together_once_read(&mut self, photos: &mut HashSet<PhotoId>) -> bool {
+        match self.placing {
+            Placing::Together if self.unread.is_empty() => self.release(self.still_held.len(), photos),
+            Placing::Together | Placing::PieceByPieceInOrder => false,
         }
-        !released.is_empty()
+    }
+
+    fn release_pieces_read(&mut self, photos: &mut HashSet<PhotoId>) -> bool {
+        match self.placing {
+            Placing::PieceByPieceInOrder => self.release(self.pieces_read(), photos),
+            Placing::Together => false,
+        }
+    }
+
+    fn pieces_read(&self) -> usize {
+        self.still_held.iter().take_while(|p| !self.unread.contains(p)).count()
+    }
+
+    fn release(&mut self, first: usize, photos: &mut HashSet<PhotoId>) -> bool {
+        for p in self.still_held.drain(..first) {
+            photos.remove(&p);
+        }
+        first > 0
     }
 }
 
@@ -231,15 +236,32 @@ impl HeldUntilTheirImportIsRead {
         let mut released = false;
         for import in &mut self.imports {
             if import.unread.remove(&id) {
-                released |= import.release_what_is_read(&mut self.photos);
+                released |= import.release_together_once_read(&mut self.photos);
             }
         }
+        self.move_out_what_is_placed();
+        released
+    }
+
+    fn has_pieces_read(&self) -> bool {
+        self.imports.iter().any(|import| import.placing == Placing::PieceByPieceInOrder && import.pieces_read() > 0)
+    }
+
+    fn release_pieces_read(&mut self) -> bool {
+        let mut released = false;
+        for import in &mut self.imports {
+            released |= import.release_pieces_read(&mut self.photos);
+        }
+        self.move_out_what_is_placed();
+        released
+    }
+
+    fn move_out_what_is_placed(&mut self) {
         let (done, held): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.imports).into_iter().partition(|import| import.still_held.is_empty());
         self.imports = held;
         self.placed
             .extend(done.into_iter().map(|import| PlacedImport { added: import.added, then: import.then }));
-        released
     }
 
     fn unread_together_imports_first(&self) -> impl Iterator<Item = PhotoId> + '_ {
@@ -965,6 +987,7 @@ impl Library {
 
     pub(crate) fn place_with_aspects_read(&mut self, read: &[(PhotoId, Option<f32>)]) -> bool {
         let mut aspects_changed = false;
+        let mut placed_aspects_changed = false;
         let mut released = false;
         for &(id, read) in read {
             released |= self.held.read_or_gone(id);
@@ -974,16 +997,28 @@ impl Library {
             let Some(a) = read.filter(|a| a.is_finite() && *a > 0.0) else {
                 continue;
             };
+            let held = self.held.photos.contains(&id);
             let p = &mut self.photos[at];
             if p.aspect.is_none_or(|old| (a / old - 1.0).abs() > 0.01) {
                 p.aspect = Some(a);
                 aspects_changed = true;
+                placed_aspects_changed |= !held;
             }
         }
-        if aspects_changed || released {
+        if placed_aspects_changed || released {
             self.photos_changed();
         }
         aspects_changed
+    }
+
+    pub(crate) fn has_pieces_read(&self) -> bool {
+        self.held.has_pieces_read()
+    }
+
+    pub(crate) fn place_pieces_read(&mut self) {
+        if self.held.release_pieces_read() {
+            self.photos_changed();
+        }
     }
 
     pub(crate) fn note_opened(&mut self, id: PhotoId, opened: &SourceId, edited: bool) -> bool {
@@ -1439,11 +1474,15 @@ mod tests {
         let first_piece: Vec<(PhotoId, Option<f32>)> =
             ids[..PHOTOS_PLACED_TOGETHER].iter().map(|&id| (id, Some(1.5))).collect();
         lib.place_with_aspects_read(&first_piece[1..]);
+        lib.place_pieces_read();
         assert!(ids.iter().all(|&id| lib.is_held(id)), "a piece is placed in the import's order");
         lib.place_with_aspects_read(&first_piece[..1]);
+        assert!(lib.has_pieces_read() && lib.is_held(ids[0]), "a piece read waits to be placed");
+        lib.place_pieces_read();
         assert_eq!(lib.placed().count(), PHOTOS_PLACED_TOGETHER, "the first piece is placed once it is read");
         assert!(lib.take_placed_imports().is_empty(), "what waits for the whole import still waits");
         lib.place_with_aspects_read(&[(ids[PHOTOS_PLACED_TOGETHER], None)]);
+        lib.place_pieces_read();
         assert_eq!(
             lib.take_placed_imports(),
             [PlacedImport { added: ids, then: OncePlaced::SayAddedFrom { folder: "Trip".into() } }]
