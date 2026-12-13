@@ -31,8 +31,7 @@ pub(super) struct Site {
 
 impl<'a> Exec<'a> {
     fn globals(&self, site: Site, input_origin: [i32; 2], grid: Size) -> Vec<u8> {
-        let to = self.rec().working().to_xyz();
-        let from = to.inverse().unwrap();
+        let m = WorkingMatrices::of(self.rec().working().to_xyz());
         const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
         let focal_per_sensor_diagonal = self
             .pass
@@ -58,8 +57,12 @@ impl<'a> Exec<'a> {
         let (stat, len) = probe.map_or(([0.0; 4], 0), |p| (p.value.stat, p.value.data.len()));
         let as_shot = self.pass.src.as_shot.unwrap_or(Cct::NEUTRAL);
         let globals = CoreGlobals {
-            to_xyz: to,
-            from_xyz: from,
+            to_xyz: m.to_xyz,
+            from_xyz: m.from_xyz,
+            to_oklab_lms: m.to_oklab_lms,
+            from_oklab_lms: m.from_oklab_lms,
+            to_srgb_linear: m.to_srgb_linear,
+            from_srgb_linear: m.from_srgb_linear,
             frame: site.frame.pt,
             scale: site.scale.get(),
             long_edge: self.pass.long_edge,

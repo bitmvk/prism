@@ -585,6 +585,7 @@ const COPY_ROW_ALIGNMENT: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
 const STAGING_BUFFERS_IN_TURN: usize = 2;
 
+#[derive(Default)]
 pub(crate) struct Readback {
     staging: [Option<wgpu::Buffer>; STAGING_BUFFERS_IN_TURN],
 }
@@ -636,12 +637,6 @@ impl BandLayout<'_> {
 }
 
 impl Readback {
-    pub(crate) fn new() -> Self {
-        Self {
-            staging: Default::default(),
-        }
-    }
-
     fn staging(&mut self, gpu: &GpuContext, turn: usize, bytes: u64) -> wgpu::Buffer {
         match &self.staging[turn] {
             Some(b) if b.size() >= bytes => b.clone(),
@@ -716,7 +711,9 @@ impl Readback {
         };
         let mut next = bands.first().map(|_| submit_band(0));
         for (k, band) in bands.iter().enumerate() {
-            let this = next.take().expect("each band is submitted before it is read");
+            let this = next
+                .take()
+                .expect("each band is submitted before it is read");
             if k + 1 < bands.len() {
                 next = Some(submit_band(k + 1));
             }
@@ -740,7 +737,6 @@ impl Readback {
 pub(crate) struct Stitcher<P> {
     out: Region,
     px: Vec<P>,
-    readback: Readback,
 }
 
 impl<P: Copy + Default> Stitcher<P> {
@@ -749,7 +745,6 @@ impl<P: Copy + Default> Stitcher<P> {
         Self {
             out,
             px: vec![P::default(); size.w as usize * size.h as usize],
-            readback: Readback::new(),
         }
     }
 
@@ -775,12 +770,16 @@ impl<P: Copy + Default> Stitcher<P> {
         );
         let bytes = texel_bytes(tex.format()) as usize;
         let px = &mut self.px;
-        self.readback.rows_after(gpu, Some(work), tex, in_tex, |y, row| {
+        let pool = work.pool;
+        let mut readback = pool.take_readback();
+        let read = readback.rows_after(gpu, Some(work), tex, in_tex, |y, row| {
             let dst = &mut px[(oy + y) * stride + ox..][..rect.w as usize];
             dst.iter_mut()
                 .zip(row.chunks_exact(bytes))
                 .for_each(|(d, b)| *d = texel(b));
-        })
+        });
+        pool.give_back_readback(readback);
+        read
     }
 
     pub(crate) fn finish(self) -> (Size, Vec<P>) {
@@ -852,7 +851,7 @@ pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4
     let decode = rgba_f32(tex.format())?;
     let bytes = texel_bytes(tex.format()) as usize;
     let mut out = Vec::with_capacity(tex.width() as usize * tex.height() as usize);
-    Readback::new().rows(gpu, tex, whole(tex), |_, row| {
+    Readback::default().rows(gpu, tex, whole(tex), |_, row| {
         out.extend(row.chunks_exact(bytes).map(decode))
     })?;
     Ok(out)
@@ -862,7 +861,7 @@ pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>
     let mut out = Vec::with_capacity(
         tex.width() as usize * tex.height() as usize * texel_bytes(tex.format()) as usize,
     );
-    Readback::new().rows(gpu, tex, whole(tex), |_, row| out.extend_from_slice(row))?;
+    Readback::default().rows(gpu, tex, whole(tex), |_, row| out.extend_from_slice(row))?;
     Ok(out)
 }
 
@@ -1001,10 +1000,6 @@ struct UniformRing {
 impl UniformRing {
     const BYTES: u64 = 256 << 10;
 
-    fn new() -> Self {
-        Self::on(None)
-    }
-
     fn on(buffer: Option<wgpu::Buffer>) -> Self {
         Self {
             buffer,
@@ -1083,6 +1078,11 @@ fn entry(binding: u32, b: &Bind) -> wgpu::BindGroupLayoutEntry {
         },
         Bind::StorageTex(f) => wgpu::BindingType::StorageTexture {
             access: wgpu::StorageTextureAccess::WriteOnly,
+            format: *f,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        },
+        Bind::StorageTexReadWrite(f) => wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::ReadWrite,
             format: *f,
             view_dimension: wgpu::TextureViewDimension::D2,
         },
@@ -1502,21 +1502,21 @@ impl<'a> Recording<'a> {
         let res = [g0, g1];
         let groups = [self.group(&layouts[0], g0), self.group(&layouts[1], g1)];
         {
-            let mut pass = self
-                .encoder_outside_any_pass()
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("encode"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
+            let mut pass =
+                self.encoder_outside_any_pass()
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("encode"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    });
             pass.set_pipeline(pipeline);
             pass.set_scissor_rect(
                 scissor.x as u32,
@@ -1707,7 +1707,7 @@ mod tests {
     fn a_dispatch_reserves_its_parameters_and_globals_together() {
         let gpu = crate::testing::gpu();
         let align = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
-        let mut ring = UniformRing::new();
+        let mut ring = UniformRing::on(None);
         let room = UniformRing::BYTES as usize;
         let (params, globals) = (align / 2, align);
         ring.stage(&gpu, &vec![0; room - 2 * align + 1]);

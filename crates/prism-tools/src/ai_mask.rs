@@ -370,7 +370,8 @@ fn refine_edges(
         crop.data.clear();
         for y in t.y..t.y + t.size {
             let row = y as usize * w + t.x as usize;
-            crop.data.extend_from_slice(&input.data[row..row + t.size as usize]);
+            crop.data
+                .extend_from_slice(&input.data[row..row + t.size as usize]);
         }
         let mut out = runner.run_matting(&model.id, &crop, working, t.dist)?;
         if !out.trimap {

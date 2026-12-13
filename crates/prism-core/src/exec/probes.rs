@@ -151,7 +151,10 @@ impl<'a> Exec<'a> {
         let scale = probe_scale_for(&src);
         let developed = match input {
             Stop::BeforeStack { .. } => None,
-            _ => Some((self.analysis_base(&src, scale, AnalysisReader::Probes)?, scale)),
+            _ => Some((
+                self.analysis_base(&src, scale, AnalysisReader::Probes)?,
+                scale,
+            )),
         };
         let pass = self.sub_pass(src.clone(), scale, input, developed)?;
         let stopped = self.in_sub_pass(pass, Self::read_whole)?;

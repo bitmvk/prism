@@ -14,6 +14,7 @@ pub enum Bind {
     RingUniform,
     Texture,
     StorageTex(wgpu::TextureFormat),
+    StorageTexReadWrite(wgpu::TextureFormat),
     StorageRead,
 }
 
@@ -136,6 +137,9 @@ impl Bind {
         match self {
             Bind::Texture => "texture_2d<f32>".into(),
             Bind::StorageTex(f) => format!("texture_storage_2d<{}, write>", wgsl_format(*f)),
+            Bind::StorageTexReadWrite(f) => {
+                format!("texture_storage_2d<{}, read_write>", wgsl_format(*f))
+            }
             Bind::Uniform | Bind::RingUniform | Bind::StorageRead => {
                 panic!("an output group binds textures only, not {self:?}")
             }
@@ -342,19 +346,18 @@ pub(crate) fn dab_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
     };
     let (block, mut g1) = tool_block(def, 0, 0, &brush.wgsl)?;
     g1[0] = Bind::RingUniform;
-    let outputs = [
-        ("core_prior", Bind::Texture),
-        ("core_out", Bind::StorageTex(wgpu::TextureFormat::R32Float)),
-    ];
+    let outputs = [(
+        "core_coverage",
+        Bind::StorageTexReadWrite(wgpu::TextureFormat::R32Float),
+    )];
     let src = format!(
         "{}\n{}\n{block}\n{}\n{}\
          @compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
-         \x20   let dims = textureDimensions(core_out);\n\
-         \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
+         \x20   if (id.x >= core_globals.render_size.x || id.y >= core_globals.render_size.y) {{ return; }}\n\
          \x20   let px = vec2i(id.xy) + core_globals.input_origin - core_globals.origin;\n\
-         \x20   core_internal_dab_base_value = textureLoad(core_prior, px, 0).r;\n\
+         \x20   core_internal_dab_base_value = textureLoad(core_coverage, px).r;\n\
          \x20   let m = t0_apply(vec4f(0.0), core_internal_ctx(px, t0_params.core_frame), t0_params);\n\
-         \x20   textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));\n}}\n",
+         \x20   textureStore(core_coverage, px, vec4f(m, 0.0, 0.0, 1.0));\n}}\n",
         line_marker(1, "<prelude>"),
         prelude(),
         generated_code_marker(),

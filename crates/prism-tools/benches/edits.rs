@@ -58,6 +58,13 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
     id
 }
 
+fn set_field(p: &mut prism_core::Params, group: &str, key: &str, v: f32) {
+    let Some(prism_core::ParamValue::Struct(fields)) = p.value_mut(group) else {
+        panic!("missing struct param `{group}`");
+    };
+    fields.insert(key.into(), prism_core::ParamValue::Float(v));
+}
+
 fn reset(eng: &Engine, rec: &mut EditRecord, id: InstanceId) {
     rec.edit(eng.registry(), |rec| {
         if let Some(i) = rec.find_mut(id)
@@ -79,7 +86,7 @@ fn main() {
     );
     let tile = env_u32("BENCH_TILE", 2048);
     let tools: Vec<String> = std::env::var("BENCH_TOOLS")
-        .unwrap_or_else(|_| "exposure,tone,presence,sharpen".into())
+        .unwrap_or_else(|_| "tone,presence,sharpen".into())
         .split(',')
         .filter(|s| !s.is_empty())
         .map(str::to_string)
@@ -161,12 +168,18 @@ fn main() {
         rec.edit(eng.registry(), |rec| {
             let inst = rec.find_mut(*id).unwrap();
             match name.as_str() {
-                "tone" => inst
-                    .params_checked_on_drop(eng.registry())
-                    .set("contrast", 25.0f32),
-                "presence" => inst
-                    .params_checked_on_drop(eng.registry())
-                    .set("saturation", 40.0f32),
+                "tone" => set_field(
+                    &mut inst.params_checked_on_drop(eng.registry()),
+                    "tone",
+                    "contrast",
+                    25.0,
+                ),
+                "presence" => set_field(
+                    &mut inst.params_checked_on_drop(eng.registry()),
+                    "presence",
+                    "saturation",
+                    40.0,
+                ),
                 "sharpen" => inst
                     .params_checked_on_drop(eng.registry())
                     .set("amount", 120.0f32),
@@ -208,9 +221,9 @@ fn main() {
     }
     let exposure = ids
         .iter()
-        .find(|(n, _)| n == "exposure")
+        .find(|(n, _)| n == "tone")
         .map(|(_, id)| *id)
-        .expect("exposure tool required");
+        .expect("the tone tool, which holds exposure, is required");
 
     let full = eng
         .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
@@ -238,10 +251,15 @@ fn main() {
         let iu = i as usize;
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
         rec.edit(eng.registry(), |rec| {
-            rec.find_mut(exposure)
-                .unwrap()
-                .params_checked_on_drop(eng.registry())
-                .set("exposure", v)
+            set_field(
+                &mut rec
+                    .find_mut(exposure)
+                    .unwrap()
+                    .params_checked_on_drop(eng.registry()),
+                "tone",
+                "exposure",
+                v,
+            )
         });
         let _full = eng
             .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))

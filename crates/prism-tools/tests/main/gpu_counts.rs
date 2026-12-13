@@ -105,9 +105,9 @@ fn what_a_second_render_of_an_unchanged_record_creates_and_uploads() {
     preview(&eng, &rec);
     let want = GpuCounts {
         textures_created: 1,
-        buffers_created: 2,
-        bind_groups_created: 13,
-        submits: 24,
+        buffers_created: 0,
+        bind_groups_created: 0,
+        submits: 12,
         uploaded_bytes: 1152,
     };
     assert_eq!(counts(&eng) - before, want);
@@ -134,10 +134,10 @@ fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
     preview(&eng, &rec);
     let want = GpuCounts {
         textures_created: 12,
-        buffers_created: 3,
-        bind_groups_created: 38,
-        submits: 24,
-        uploaded_bytes: 6944,
+        buffers_created: 1,
+        bind_groups_created: 24,
+        submits: 12,
+        uploaded_bytes: 9248,
     };
     assert_eq!(counts(&eng) - before, want);
 }
@@ -158,10 +158,10 @@ fn what_a_tiled_export_creates_and_uploads() {
     .unwrap();
     let want = GpuCounts {
         textures_created: 17,
-        buffers_created: 2,
-        bind_groups_created: 58,
-        submits: 24,
-        uploaded_bytes: 39040,
+        buffers_created: 0,
+        bind_groups_created: 39,
+        submits: 12,
+        uploaded_bytes: 54400,
     };
     assert_eq!(counts(&eng) - before, want);
 }

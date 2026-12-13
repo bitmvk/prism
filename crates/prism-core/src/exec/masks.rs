@@ -142,7 +142,6 @@ impl<'a> Exec<'a> {
                 };
                 chunk_of_the_stroke.write_at(&mut chunk_uniforms, at);
                 let g1 = Self::g1(&defs, &bufs, &blobs);
-                let out = self.texture(r.size(), acc.format(), "dab chunk");
                 let site = self.site_of(input, self.pass.scale);
                 self.dispatch(
                     &unit,
@@ -155,11 +154,10 @@ impl<'a> Exec<'a> {
                     Binds {
                         staged_params: Some(&chunk_uniforms),
                         g1: &g1[1..],
-                        g2: &[Res::Tex(&acc), Res::Tex(&out)],
+                        g2: &[Res::Tex(&acc)],
                     },
-                    out.size,
+                    r.size(),
                 );
-                self.work.copy(&out, &acc, [r.x - region.x, r.y - region.y]);
             }
             done += n;
         }

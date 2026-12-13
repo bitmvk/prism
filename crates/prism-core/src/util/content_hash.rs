@@ -21,6 +21,12 @@ impl<T: Serialize + ?Sized> ContentHash for T {
     }
 }
 
+pub(crate) fn content_hash_of_bytes(bytes: &[u8]) -> u64 {
+    let mut h = ContentHasher::with_seed(CONTENT_HASH_SEED);
+    h.write(bytes);
+    h.finish()
+}
+
 thread_local! {
     static CONTENT_HASHES_BEING_FED: Cell<u32> = const { Cell::new(0) };
 }

@@ -506,13 +506,13 @@ fn reads_frame_placement(def: &ToolDef, units: &[ShaderUnit]) -> bool {
     matches!(def.kind, ToolKind::Geometry(_))
         || units.iter().any(|u| {
             ToolFunctions::of_unit(&u.module)
-                .read_frame_placement()
-                .unwrap_or_else(|e| {
-                    panic!(
-                        "{}: an assembled unit validated before it was kept, so its types resolve: {e}",
-                        def.id
-                    )
-                })
+            .read_frame_placement()
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{}: an assembled unit validated before it was kept, so its types resolve: {e}",
+                    def.id
+                )
+            })
         })
 }
 
