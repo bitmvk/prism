@@ -1470,7 +1470,7 @@ pub(crate) fn photo_stage(
                             p = p.child(
                                 tile.pixels
                                     .paint(el(), filter)
-                                    .key(format!("tile-{lvl}-{tx}-{ty}"))
+                                    .key(keys::tile(&slot))
                                     .absolute(x0, y0)
                                     .size((x1 - x0).max(0.0), (y1 - y0).max(0.0))
                                     .transition(Transition::none())
@@ -1815,4 +1815,12 @@ pub(crate) fn poll_stage_motion(s: &mut State, clock: f64) -> Needs {
     }
     s.publish_live_transform();
     Needs::REBUILD.and(Needs::redraw_if(!done && !anim.held))
+}
+
+pub(crate) mod keys {
+    use crate::tiles::TileRef;
+
+    pub(crate) fn tile(slot: &TileRef) -> String {
+        format!("tile-{}-{}-{}", slot.level, slot.tx, slot.ty)
+    }
 }

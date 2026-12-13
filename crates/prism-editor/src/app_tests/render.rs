@@ -1153,7 +1153,7 @@ fn pyramid_pan_by_half_tile_shows_ready_tiles_immediately_with_no_blank_frames()
     let vis = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     let els = rt.elements();
     for slot in &vis {
-        let key = format!("tile-{}-{}-{}", slot.level, slot.tx, slot.ty);
+        let key = crate::stage::keys::tile(slot);
         assert!(
             els.iter()
                 .any(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting && e.opacity >= 0.99),
@@ -1282,7 +1282,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
         for slot in &vis_slots {
             let cached = rt.state.session.rendered.tiles.get(slot).expect("old tile retained");
             assert_eq!(cached.edit_rev, old_rev, "old tile stays until new lands");
-            let key = format!("tile-{}-{}-{}", slot.level, slot.tx, slot.ty);
+            let key = crate::stage::keys::tile(slot);
             assert!(
                 els.iter().any(|e| e.key.as_deref() == Some(key.as_str())
                     && !e.exiting
