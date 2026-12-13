@@ -1,3 +1,5 @@
+use crate::{IntoButton, DeskFeel};
+use crate::{Button, ButtonStyle};
 use super::*;
 use crate::masks::{self, AI_LAYER_TYPES, Picker, layer_tools};
 use prism_core::edit::{Combine, MaskStack};
@@ -110,16 +112,7 @@ fn adjustments(s: &State, k: &Kit, mask: InstanceId, width: f32, scale: f32) -> 
 }
 
 fn icon_button(s: &State, key: &str, icon_id: &str, help: &str) -> El {
-    el().key(key.to_string())
-        .size(ICON_BUTTON, ICON_BUTTON)
-        .radius(5.0)
-        .center()
-        .hover(hover_fill())
-        .press(press_fill())
-        .role("button")
-        .label(help.to_string())
-        .help(help.to_string())
-        .child(icon(s, icon_id, ICON))
+    Button::new(key, help, ButtonStyle::DeskIcon { size: ICON_BUTTON, radius: 5.0, icon: ICON }).icon(s, icon_id).help(help).el()
 }
 
 fn chevron(s: &State, open: bool) -> El {
@@ -169,17 +162,15 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .unwrap_or_default();
     let enabled = m.enabled;
     let head = row()
-        .key(format!("desk-mask-{}", id.number()))
         .w_full()
         .h(MASK_ROW_H)
         .px(6.0)
         .gap(8.0)
         .center_y()
         .radius(5.0)
-        .hover(hover_fill())
-        .role("button")
         .expanded(open)
-        .label(name.clone())
+        .into_button(format!("desk-mask-{}", id.number()), name.clone(), DeskFeel::Row)
+        .el()
         .child(chevron(s, open))
         .child(
             el().size(SWATCH, SWATCH)
@@ -313,17 +304,15 @@ fn parts(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
     let mask = m.id();
     let feather_open = masks::feather_open(s);
     let feather = row()
-        .key(format!("desk-mask-feather-{}", m.id().number()))
         .w_full()
         .h(ROW_H)
         .px(6.0)
         .gap(8.0)
         .center_y()
         .radius(5.0)
-        .hover(hover_fill())
-        .role("button")
         .expanded(feather_open)
-        .label("Feather")
+        .into_button(format!("desk-mask-feather-{}", m.id().number()), "Feather", DeskFeel::Row)
+        .el()
         .child(chevron(s, feather_open))
         .child(
             text("Feather")
@@ -386,17 +375,15 @@ fn part(
         Combine::Intersect => ("∩", "Intersects"),
     };
     let head = row()
-        .key(format!("desk-mask-part-{}", id.number()))
         .w_full()
         .h(ROW_H)
         .px(6.0)
         .gap(8.0)
         .center_y()
         .radius(5.0)
-        .hover(hover_fill())
-        .role("button")
         .expanded(open)
-        .label(name.clone())
+        .into_button(format!("desk-mask-part-{}", id.number()), name.clone(), DeskFeel::Row)
+        .el()
         .child(chevron(s, open))
         .child(
             el().size(16.0, 16.0)

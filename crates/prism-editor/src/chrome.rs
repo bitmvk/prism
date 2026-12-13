@@ -1,5 +1,6 @@
+use crate::{Button, ButtonStyle};
 use crate::frame_metrics::{Measured, WindowRect};
-use crate::{Anim, chrome_target, close_open_panel, col, Color, crop_view, Drag, Easing, el, El, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history, Instance, InstanceId, Kit, library_ui, masks, MotionCurve, panel_rows, pending_guides, Phase, Pixels, place, Place, raw_panel, row, ScrollSpec, Shadow, shown_kinds, stack_panel, StageAnim, StageTarget, State, tabbed, tap_tool, text, TextStyle, tok, ToolDef, tool_panel, tool_row, Transition, Tx, type_, visible_specs, wheel_group};
+use crate::{Anim, chrome_target, close_open_panel, col, Color, crop_view, Drag, Easing, el, El, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history, Instance, InstanceId, Kit, library_ui, masks, MotionCurve, panel_rows, pending_guides, Phase, Pixels, place, Place, raw_panel, row, ScrollSpec, Shadow, shown_kinds, stack_panel, StageAnim, StageTarget, State, tabbed, tap_tool, text, tok, ToolDef, tool_panel, tool_row, Transition, Tx, type_, visible_specs, wheel_group};
 
 pub(crate) const PANEL_ANIM_SECS: f64 = 0.22;
 
@@ -309,79 +310,19 @@ pub(crate) fn icon(s: &State, id: &str, size: f32) -> El {
 }
 
 pub(crate) fn header_button(s: &State, key: &str, icon_id: &str, label: &str, active: bool) -> El {
-    let t = tok::theme(true);
-    el().key(key.to_string())
-        .size(HEADER_H, HEADER_H)
-        .radius(12.0)
-        .center()
-        .fill(if active {
-            t.control_off
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(t.hover)
-        .press(t.press)
-        .press_scale(0.94)
-        .role("button")
-        .label(label.to_string())
-        .child(icon(s, icon_id, 22.0))
+    Button::new(key, label, ButtonStyle::Header).icon(s, icon_id).selected(active).el()
 }
 
 pub(crate) fn tool_cell(s: &State, key: String, icon_id: &str, label: &str, name: &str, active: bool) -> El {
     tool_cell_w(s, key, icon_id, label, name, active, TOOL_CELL_W)
 }
 
-pub(crate) fn tool_cell_w(
-    s: &State,
-    key: String,
-    icon_id: &str,
-    label: &str,
-    name: &str,
-    active: bool,
-    w: f32,
-) -> El {
-    let t = tok::theme(true);
-    col()
-        .key(key)
-        .size(w, TOOL_CELL_H)
-        .px(2.0)
-        .gap(3.0)
-        .radius(10.0)
-        .items_center()
-        .justify_center()
-        .fill(if active {
-            t.control_off
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(t.hover)
-        .press(t.press)
-        .press_scale(0.96)
-        .role("button")
-        .label(name.to_string())
-        .child(icon(s, icon_id, TOOL_ICON))
-        .child(
-            text(label.to_string())
-                .font(TextStyle::new(TOOL_LABEL, 500.0))
-                .color(if active { t.text } else { t.text_secondary })
-                .truncate()
-                .max_w(w - 4.0)
-                .a11y_hidden(),
-        )
+pub(crate) fn tool_cell_w(s: &State, key: String, icon_id: &str, label: &str, name: &str, active: bool, w: f32) -> El {
+    Button::new(key, name, ButtonStyle::ToolCell { caption: label.to_string(), width: w }).icon(s, icon_id).selected(active).el()
 }
 
 pub(crate) fn panel_button(s: &State, key: String, icon_id: &str, label: &str) -> El {
-    let t = tok::theme(true);
-    el().key(key)
-        .size(PANEL_HEADER_H, PANEL_HEADER_H)
-        .radius(12.0)
-        .center()
-        .hover(t.hover)
-        .press(t.press)
-        .press_scale(0.94)
-        .role("button")
-        .label(label.to_string())
-        .child(icon(s, icon_id, PANEL_ICON))
+    Button::new(key, label, ButtonStyle::Panel).icon(s, icon_id).el()
 }
 
 pub(crate) fn segmented_control(buttons: Vec<El>) -> El {
@@ -401,123 +342,16 @@ pub(crate) fn segmented_control(buttons: Vec<El>) -> El {
     el().w_full().h(SEGMENTED_H).child(trough).child(r)
 }
 
-pub(crate) fn icon_segment_button(
-    s: &State,
-    key: String,
-    icon_id: &str,
-    label: &str,
-    selected: bool,
-) -> El {
-    let t = tok::theme(true);
-    let visual = el()
-        .w_full()
-        .h_full()
-        .radius(8.0)
-        .center()
-        .fill(if selected {
-            tok::accent(0, true)
-        } else {
-            Color::TRANSPARENT
-        })
-        .a11y_hidden()
-        .child(icon(s, icon_id, 20.0).opacity(if selected { 1.0 } else { 0.7 }));
-    el().key(key)
-        .grow(1.0)
-        .min_w(44.0)
-        .h(48.0)
-        .py(9.0)
-        .center()
-        .hover(if selected { Color::TRANSPARENT } else { t.hover })
-        .press(t.press)
-        .press_scale(0.97)
-        .role("button")
-        .label(label.to_string())
-        .child(visual)
+pub(crate) fn icon_segment_button(s: &State, key: String, icon_id: &str, label: &str, selected: bool) -> El {
+    Button::new(key, label, ButtonStyle::IconSegment).icon(s, icon_id).selected(selected).el()
 }
 
 pub(crate) fn segment_button(key: String, label: &str, selected: bool) -> El {
-    let t = tok::theme(true);
-    let accent = tok::accent(0, true);
-    let visual = el()
-        .w_full()
-        .h_full()
-        .px(10.0)
-        .radius(8.0)
-        .center()
-        .fill(if selected { accent } else { Color::TRANSPARENT })
-        .a11y_hidden()
-        .child(
-            text(label.to_string())
-                .font(if selected {
-                    TextStyle::new(12.0, 600.0)
-                } else {
-                    type_::LABEL
-                })
-                .color(if selected {
-                    Color::WHITE
-                } else {
-                    t.text_secondary
-                })
-                .nowrap(),
-        );
-    el().key(key)
-        .grow(1.0)
-        .min_w(44.0)
-        .h(48.0)
-        .py(9.0)
-        .center()
-        .hover(if selected {
-            Color::TRANSPARENT
-        } else {
-            t.hover
-        })
-        .press(t.press)
-        .press_scale(0.97)
-        .role("button")
-        .label(label.to_string())
-        .child(visual)
+    Button::new(key, label, ButtonStyle::Segment).selected(selected).el()
 }
 
 pub(crate) fn pill_button(key: String, label: &str, selected: bool) -> El {
-    let t = tok::theme(true);
-    let accent = tok::accent(0, true);
-    let visual = el()
-        .h(34.0)
-        .px(14.0)
-        .radius(17.0)
-        .center()
-        .fill(if selected { accent } else { t.bg })
-        .border(1.0, if selected { accent } else { t.card_border })
-        .a11y_hidden()
-        .child(
-            text(label.to_string())
-                .font(if selected {
-                    TextStyle::new(12.0, 600.0)
-                } else {
-                    type_::LABEL
-                })
-                .color(if selected {
-                    Color::WHITE
-                } else {
-                    t.text_secondary
-                })
-                .nowrap(),
-        );
-    el().key(key)
-        .min_w(48.0)
-        .h(48.0)
-        .py(7.0)
-        .center()
-        .hover(if selected {
-            Color::TRANSPARENT
-        } else {
-            t.hover
-        })
-        .press(t.press)
-        .press_scale(0.96)
-        .role("button")
-        .label(label.to_string())
-        .child(visual)
+    Button::new(key, label, ButtonStyle::Pill).selected(selected).el()
 }
 
 pub(crate) fn header(s: &State) -> El {

@@ -729,3 +729,20 @@ fn an_unavailable_control_has_one_look_on_the_desktop_and_the_phone() {
     let phone = crate::app_tests::opened();
     assert_eq!(opacity_of(&phone, "undo"), crate::UNAVAILABLE_OPACITY, "the phone's undo with nothing to undo");
 }
+
+#[test]
+fn every_button_on_the_desktop_and_the_phone_has_a_key_and_a_label() {
+    let unnamed = |rt: &Rt| -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.role == "button" && !e.exiting)
+            .filter(|e| e.key.is_none() || e.label.as_deref().is_none_or(str::is_empty))
+            .map(|e| e.path)
+            .collect()
+    };
+    let mut rt = desk();
+    open_tone(&mut rt);
+    assert_eq!(unnamed(&rt), Vec::<String>::new(), "desktop");
+    let phone = crate::app_tests::opened();
+    assert_eq!(unnamed(&phone), Vec::<String>::new(), "phone");
+}

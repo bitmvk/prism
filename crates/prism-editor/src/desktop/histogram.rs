@@ -1,3 +1,4 @@
+use crate::{IntoButton, DeskFeel};
 use super::scopes::{Channel, Mode, Scopes, scopes};
 use super::*;
 use crate::editor::Histogram;
@@ -175,20 +176,16 @@ fn clip_triangle(s: &State, shadows: bool, clipped: bool, width: f32) -> El {
     };
     let what = if shadows { "shadow" } else { "highlight" };
     let x = if shadows { 0.0 } else { width - TRIANGLE_HIT };
-    el().key(if shadows {
-        "desk-clip-shadows"
-    } else {
-        "desk-clip-highlights"
-    })
-    .size(TRIANGLE_HIT, TRIANGLE_HIT)
+    let key = if shadows { "desk-clip-shadows" } else { "desk-clip-highlights" };
+    el().size(TRIANGLE_HIT, TRIANGLE_HIT)
     .absolute(x, 0.0)
-    .role("button")
-    .checked(on)
-    .label(format!("Show {what} clipping"))
+    .into_button(key, format!("Show {what} clipping"), DeskFeel::Plain)
+    .selected(on)
     .help(format!(
         "{} {what} clipping on the photo (J)",
         if on { "Hide" } else { "Show" }
     ))
+    .el()
     .cursor(Cursor::Pointer)
     .child(
         el().size(TRIANGLE, TRIANGLE)

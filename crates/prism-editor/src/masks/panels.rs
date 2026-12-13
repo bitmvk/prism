@@ -1,3 +1,4 @@
+use crate::{Button, ButtonStyle};
 use crate::document::{Progress};
 use super::*;
 
@@ -1198,26 +1199,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
 pub(crate) const MENU_W: f32 = 360.0;
 
 pub(crate) fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El {
-    let t = tok::theme(true);
-    row()
-        .key(key.to_string())
-        .w_full()
-        .h(48.0)
-        .px(8.0)
-        .gap(12.0)
-        .center_y()
-        .radius(12.0)
-        .hover(t.hover)
-        .press(t.press)
-        .role("button")
-        .label(label.to_string())
-        .child(icon(s, icon_id, 22.0).a11y_hidden())
-        .child(
-            text(label.to_string())
-                .font(type_::BODY)
-                .color(t.text)
-                .a11y_hidden(),
-        )
+    Button::new(key, label, ButtonStyle::MenuItem).icon(s, icon_id).el()
 }
 
 pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {

@@ -1,3 +1,4 @@
+use crate::{IntoButton, DeskFeel};
 use crate::Unavailable;
 use super::*;
 use crate::tool_row::{CATEGORIES, Cell, offered, open_cell};
@@ -78,19 +79,16 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
         .unwrap_or_else(|| name.to_string());
     let press_id = id.clone();
     let head = row()
-        .key(format!("desk-add-{id}"))
         .w_full()
         .h(ROW_H)
         .px(4.0)
         .gap(8.0)
         .center_y()
         .radius(5.0)
-        .hover(hover_fill())
-        .press(press_fill())
-        .role("button")
         .expanded(open)
-        .label(name.to_string())
+        .into_button(format!("desk-add-{id}"), name.to_string(), DeskFeel::Action)
         .help(if open { "Collapse" } else { "Open" })
+        .el()
         .child(
             el().key(format!("desk-chevron-{id}"))
                 .size(CHEVRON, CHEVRON)
@@ -167,15 +165,13 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     let committed = siblings(rec, place(s), inst).len();
     let tool_id = inst.tool().clone();
     let action = |key: String, icon_id: &str, help: String| {
-        el().key(key)
+        el()
             .size(ACTION, ACTION)
             .radius(5.0)
             .center()
-            .hover(hover_fill())
-            .press(press_fill())
-            .role("button")
-            .label(help.clone())
+            .into_button(key, help.clone(), DeskFeel::Action)
             .help(help)
+            .el()
             .child(icon(s, icon_id, ACTION_ICON))
     };
     let live = |e: El| {

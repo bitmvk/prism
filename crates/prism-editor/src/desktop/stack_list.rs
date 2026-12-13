@@ -1,3 +1,4 @@
+use crate::{IntoButton, DeskFeel};
 use super::*;
 use rune::PointerPress;
 
@@ -37,7 +38,6 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
             .map_or_else(|| raw.demosaic.tool().0.clone(), |d| d.name.clone());
         c = c.child(
             row()
-                .key("desk-entry-raw")
                 .w_full()
                 .h(ROW_H)
                 .pl(TOGGLE_W + 4.0)
@@ -49,9 +49,8 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover(hover_fill())
-                .role("button")
-                .label(format!("RAW, {demosaic}"))
+                .into_button("desk-entry-raw", format!("RAW, {demosaic}"), DeskFeel::Row)
+                .el()
                 .child(icon(s, "ui:raw", ROW_ICON).opacity(0.7))
                 .child(
                     text(format!("RAW · {demosaic}"))
@@ -112,21 +111,18 @@ fn entry_row(
         )
         .on_press(move |s: &mut State| toggle_entry(s, id));
     let delete = row()
-        .key(format!("desk-entry-delete-{}", id.number()))
         .w(TOGGLE_W)
         .h(ROW_H)
         .center()
         .radius(4.0)
-        .hover(hover_fill())
         .group_opacity(0.0, 1.0)
-        .role("button")
-        .label(format!("Delete {name}"))
+        .into_button(format!("desk-entry-delete-{}", id.number()), format!("Delete {name}"), DeskFeel::Row)
         .help("Delete (Del)")
+        .el()
         .child(icon(s, "ui:close", 13.0))
         .on_press(move |s: &mut State| remove_entry(s, id));
     let menu_name = name.clone();
     row()
-        .key(format!("desk-entry-{}", id.number()))
         .w_full()
         .h(ROW_H)
         .pl(f32::from(depth) * DEPTH_INDENT)
@@ -138,10 +134,9 @@ fn entry_row(
         } else {
             Color::TRANSPARENT
         })
-        .hover(hover_fill())
         .hover_group()
-        .role("button")
-        .label(name.clone())
+        .into_button(format!("desk-entry-{}", id.number()), name.clone(), DeskFeel::Row)
+        .el()
         .child(toggle)
         .child(icon(s, icon_id, ROW_ICON).opacity(if enabled && !missing { 1.0 } else { 0.45 }))
         .child(

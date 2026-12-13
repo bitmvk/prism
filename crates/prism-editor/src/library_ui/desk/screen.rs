@@ -1,5 +1,6 @@
+use crate::{IntoButton, DeskFeel};
 use super::*;
-use crate::desktop::{hover_fill, selected_fill};
+use crate::desktop::selected_fill;
 
 pub(super) const SIDEBAR_W: f32 = 236.0;
 pub(super) const INFO_W: f32 = 284.0;
@@ -109,7 +110,6 @@ pub(super) fn side_row(
 ) -> El {
     let t = tok::theme(true);
     row()
-        .key(key)
         .w_full()
         .h(SIDE_ROW_H)
         .pl(SIDE_PAD + indent)
@@ -122,10 +122,9 @@ pub(super) fn side_row(
         } else {
             Color::TRANSPARENT
         })
-        .hover(hover_fill())
-        .role("button")
-        .checked(on)
-        .label(label.clone())
+        .into_button(key, label.clone(), DeskFeel::Row)
+        .selected(on)
+        .el()
         .child(icon(s, icon_id, 14.0).opacity(0.8).a11y_hidden())
         .child(
             text(label)
@@ -147,7 +146,6 @@ pub(super) fn side_row(
 pub(super) fn open_button(s: &State, key: &str, icon_id: &str, label: &str, chord: &str) -> El {
     let t = tok::theme(true);
     row()
-        .key(key.to_string())
         .w_full()
         .h(30.0)
         .px(10.0)
@@ -156,10 +154,9 @@ pub(super) fn open_button(s: &State, key: &str, icon_id: &str, label: &str, chor
         .radius(6.0)
         .fill(Color::WHITE.alpha(0.05))
         .border(1.0, Color::WHITE.alpha(0.08))
-        .hover(Color::WHITE.alpha(0.1))
-        .role("button")
-        .label(label.to_string())
+        .into_button(key, label, DeskFeel::OpenFile)
         .help(format!("{label} ({chord})"))
+        .el()
         .child(icon(s, icon_id, 15.0).a11y_hidden())
         .child(
             text(label.to_string())
@@ -226,15 +223,14 @@ pub(super) fn sidebar(s: &State) -> El {
         )
         .child(
             row().w_full().child(section("FOLDERS").grow(1.0)).child(
-                el().key("desk-lib-add-folder")
+                el()
                     .size(22.0, 22.0)
                     .mr(6.0)
                     .radius(5.0)
                     .center()
-                    .hover(hover_fill())
-                    .role("button")
-                    .label("Open folder")
+                    .into_button("desk-lib-add-folder", "Open folder", DeskFeel::Row)
                     .help("Open folder (Ctrl+Shift+O)")
+                    .el()
                     .child(icon(s, "ui:add", 13.0).a11y_hidden())
                     .on_press(open_folder),
             ),
@@ -283,16 +279,15 @@ pub(super) fn sidebar(s: &State) -> El {
         });
         if !subs.is_empty() {
             head = head.child(
-                el().key(format!("desk-lib-folder-toggle-{}", folder_name(f)))
-                    .size(18.0, 18.0)
+                el().size(18.0, 18.0)
                     .center()
                     .rotate(if open {
                         0.0
                     } else {
                         -std::f32::consts::FRAC_PI_2
                     })
-                    .role("button")
-                    .label(if open { "Collapse" } else { "Expand" })
+                    .into_button(format!("desk-lib-folder-toggle-{}", folder_name(f)), if open { "Collapse" } else { "Expand" }, DeskFeel::Plain)
+                    .el()
                     .child(icon(s, "ui:chevron", 11.0).opacity(0.7).a11y_hidden())
                     .on_press(move |s: &mut State| {
                         let c = &mut s.lib.desk.collapsed;
@@ -377,15 +372,13 @@ pub(super) fn sidebar(s: &State) -> El {
         .child(
             row().w_full().h(36.0).px(10.0).center_y().child(
                 row()
-                    .key("library-settings")
                     .h(28.0)
                     .px(8.0)
                     .gap(8.0)
                     .center_y()
                     .radius(5.0)
-                    .hover(hover_fill())
-                    .role("button")
-                    .label("Settings")
+                    .into_button("library-settings", "Settings", DeskFeel::Row)
+                    .el()
                     .child(icon(s, "ui:settings", 14.0).a11y_hidden())
                     .child(text("Settings").font(FONT).color(t.text).a11y_hidden())
                     .on_press(crate::settings_ui::open),
@@ -411,8 +404,7 @@ pub(super) fn collection_title(s: &State) -> String {
 
 pub(super) fn chip(key: String, label: &str, on: bool) -> El {
     let t = tok::theme(true);
-    el().key(key)
-        .h(24.0)
+    el().h(24.0)
         .px(10.0)
         .center()
         .radius(12.0)
@@ -421,14 +413,9 @@ pub(super) fn chip(key: String, label: &str, on: bool) -> El {
         } else {
             Color::WHITE.alpha(0.06)
         })
-        .hover(if on {
-            tok::accent(0, true)
-        } else {
-            hover_fill()
-        })
-        .role("button")
-        .checked(on)
-        .label(label.to_string())
+        .into_button(key, label, DeskFeel::Chip)
+        .selected(on)
+        .el()
         .child(
             text(label.to_string())
                 .font(SMALL)
@@ -476,15 +463,13 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
     let sort = s.lib.desk.sort;
     let toggle = |key: &str, label: String, help: &str| {
         row()
-            .key(key.to_string())
             .h(26.0)
             .px(8.0)
             .center_y()
             .radius(5.0)
-            .hover(hover_fill())
-            .role("button")
-            .label(label.clone())
+            .into_button(key.to_string(), label.clone(), DeskFeel::Row)
             .help(help.to_string())
+            .el()
             .child(
                 text(label)
                     .font(SMALL)
@@ -566,14 +551,13 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> 
     let focused = s.lib.desk.focus == Some(id);
     let missing = s.lib.missing.contains(&id);
     let mut c = el()
-        .key(ThumbKey::Library(id).cell_key())
         .pin(Some(x), Some(0.0), None, None)
         .size(w, h)
         .radius(3.0)
         .clip_rounded(3.0)
-        .role("button")
-        .checked(selected)
-        .label(image.label_for(&p.name))
+        .into_button(ThumbKey::Library(id).cell_key(), image.label_for(&p.name), DeskFeel::Plain)
+        .selected(selected)
+        .el()
         .opacity(if missing { 0.45 } else { 1.0 })
         .child(thumb_in(s, el().w_full().h_full().fill(t.card), &image, SurfaceFit::Fill).a11y_hidden())
         .on_press(move |s: &mut State, tx: &mut Tx| press_photo(s, id, tx.mods()))
@@ -748,15 +732,14 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
     }
     let t = tok::theme(true);
     let action = |key: &str, label: &str, enabled: bool| {
-        el().key(key.to_string())
+        el()
             .h(28.0)
             .px(10.0)
             .center()
             .radius(5.0)
-            .hover(hover_fill())
             .opacity(if enabled { 1.0 } else { 0.4 })
-            .role("button")
-            .label(label.to_string())
+            .into_button(key.to_string(), label.to_string(), DeskFeel::Row)
+            .el()
             .child(
                 text(label.to_string())
                     .font(FONT)
@@ -800,14 +783,13 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
                 }),
             )
             .child(
-                el().key("desk-lib-sel-clear")
+                el()
                     .size(26.0, 26.0)
                     .center()
                     .radius(5.0)
-                    .hover(hover_fill())
-                    .role("button")
-                    .label("Clear selection")
+                    .into_button("desk-lib-sel-clear", "Clear selection", DeskFeel::Row)
                     .help("Clear selection (Esc)")
+                    .el()
                     .child(icon(s, "ui:close", 12.0).a11y_hidden())
                     .on_press(|s: &mut State| s.lib.selection.clear()),
             ),

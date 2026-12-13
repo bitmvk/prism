@@ -1,3 +1,4 @@
+use crate::{IntoButton, DeskFeel};
 use super::*;
 
 pub(super) fn list(s: &State) -> El {
@@ -8,7 +9,6 @@ pub(super) fn list(s: &State) -> El {
     let item = |key: String, label: String, at: usize, step: Option<(Dir, usize)>| {
         let is_current = at == current;
         let mut r = row()
-            .key(key)
             .w_full()
             .h(ROW_H)
             .px(8.0)
@@ -19,8 +19,8 @@ pub(super) fn list(s: &State) -> El {
             } else {
                 Color::TRANSPARENT
             })
-            .role("button")
-            .label(label.clone())
+            .into_button(key, label.clone(), DeskFeel::Plain)
+            .el()
             .child(
                 text(label)
                     .font(ROW_FONT)

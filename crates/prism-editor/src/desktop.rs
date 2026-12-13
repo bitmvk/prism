@@ -1,3 +1,5 @@
+use crate::{IntoButton, DeskFeel};
+use crate::{Button, ButtonStyle};
 use crate::Unavailable;
 use super::*;
 use crate::history::Dir;
@@ -236,16 +238,7 @@ fn with_clipping(
 }
 
 pub(crate) fn bar_button(s: &State, key: &str, icon_id: &str, help: &str) -> El {
-    el().key(key.to_string())
-        .size(BAR_BUTTON, BAR_BUTTON)
-        .radius(6.0)
-        .center()
-        .hover(hover_fill())
-        .press(press_fill())
-        .role("button")
-        .label(help.to_string())
-        .help(help.to_string())
-        .child(icon(s, icon_id, BAR_ICON))
+    Button::new(key, help, ButtonStyle::DeskIcon { size: BAR_BUTTON, radius: 6.0, icon: BAR_ICON }).icon(s, icon_id).help(help).el()
 }
 
 fn top_bar(s: &State) -> El {
@@ -399,16 +392,14 @@ pub(crate) fn section(
     let open = section_open(s, key, open_by_default);
     let toggle_key = key.to_string();
     let head = row()
-        .key(format!("{key}-head"))
         .w_full()
         .h(SECTION_H)
         .px(SIDE_PAD)
         .gap(6.0)
         .center_y()
-        .hover(hover_fill())
-        .role("button")
         .expanded(open)
-        .label(title.to_string())
+        .into_button(format!("{key}-head"), title.to_string(), DeskFeel::Row)
+        .el()
         .child(
             icon(
                 s,

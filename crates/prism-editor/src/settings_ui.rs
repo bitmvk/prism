@@ -1,3 +1,4 @@
+use crate::{Button, ButtonStyle};
 use crate::Unavailable;
 use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality,
@@ -554,31 +555,7 @@ pub(crate) fn action_row(
 }
 
 pub(crate) fn row_button(key: String, label: &str, tone: Option<Tone>) -> El {
-    let t = tok::theme(true);
-    let (fill, color) = match tone {
-        Some(Tone::Plain) => (tok::accent(0, true), Color::WHITE),
-        Some(Tone::Danger) => (t.control_off, DANGER),
-        None => (t.control_off, t.text),
-    };
-    el().key(key)
-        .h(36.0)
-        .min_w(72.0)
-        .px(14.0)
-        .radius(18.0)
-        .center()
-        .fill(fill)
-        .hover(t.hover)
-        .press(t.press)
-        .press_scale(0.96)
-        .role("button")
-        .label(label.to_string())
-        .child(
-            text(label.to_string())
-                .font(TextStyle::new(14.0, 600.0))
-                .color(color)
-                .nowrap()
-                .a11y_hidden(),
-        )
+    Button::new(key, label, ButtonStyle::Row(tone)).el()
 }
 
 pub(crate) fn radio_row(key: String, label: &str, detail: Option<&str>, on: bool) -> El {

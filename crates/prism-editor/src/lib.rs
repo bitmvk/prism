@@ -236,6 +236,8 @@ mod bakes;
 mod spinner;
 mod app_data;
 mod bento;
+mod button;
+use button::{IntoButton, Button, DeskFeel, ButtonStyle};
 mod crop_frame;
 mod exif;
 mod jpeg;

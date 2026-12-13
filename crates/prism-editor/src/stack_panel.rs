@@ -1,3 +1,4 @@
+use crate::{Button, ButtonStyle};
 use super::*;
 
 pub(crate) const STACK_DRAG_ANIM_SECS: f32 = 0.18;
@@ -584,15 +585,5 @@ pub(crate) fn entry_name(name: String, enabled: bool) -> El {
 }
 
 pub(crate) fn entry_button(s: &State, key: String, ic: &str, label: &str) -> El {
-    let t = tok::theme(true);
-    el().key(key)
-        .size(48.0, 48.0)
-        .radius(12.0)
-        .center()
-        .hover(t.hover)
-        .press(t.press)
-        .press_scale(0.94)
-        .role("button")
-        .label(label.to_string())
-        .child(icon(s, ic, 19.0))
+    Button::new(key, label, ButtonStyle::Entry).icon(s, ic).el()
 }

@@ -1,3 +1,4 @@
+use crate::{Button, ButtonStyle};
 use crate::Unavailable;
 use crate::document::{Progress};
 use crate::{DANGER, Field, Look, State, current_value, set_at, set_param};
@@ -6,7 +7,7 @@ use prism_core::edit::InstanceId;
 use crate::value_format::ValueFormat;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
-    Align, Color, El, InputMode, Key, KeyEvent, ScrollSpec, Side, TextEdit, col, el, row, text,
+    Align, El, InputMode, Key, KeyEvent, ScrollSpec, Side, TextEdit, col, el, row, text,
     text_input,
 };
 
@@ -261,36 +262,7 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
 }
 
 pub(crate) fn dialog_button(look: Look, key: &str, label: &str, primary: bool) -> El {
-    let t = tok::theme(true);
-    let (h, radius, min_w, font) = if look.pointer() {
-        (30.0, 6.0, 80.0, TextStyle::new(13.0, 600.0))
-    } else {
-        (48.0, 24.0, 88.0, TextStyle::new(15.0, 600.0))
-    };
-    el().key(key.to_string())
-        .min_w(min_w)
-        .h(h)
-        .px(if look.pointer() { 14.0 } else { 16.0 })
-        .radius(radius)
-        .center()
-        .role("button")
-        .label(label.to_string())
-        .fill(if primary {
-            tok::accent(0, true)
-        } else if look.pointer() {
-            Color::WHITE.alpha(0.08)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(t.hover)
-        .press(t.press)
-        .press_scale(if look.pointer() { 1.0 } else { 0.96 })
-        .child(
-            text(label.to_string())
-                .font(font)
-                .color(if primary { Color::WHITE } else { t.text })
-                .a11y_hidden(),
-        )
+    Button::new(key, label, ButtonStyle::Dialog { look, primary }).el()
 }
 
 pub(crate) fn dialog_field(look: Look, input: El, valid: bool) -> El {

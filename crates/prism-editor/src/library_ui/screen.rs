@@ -1,3 +1,4 @@
+use crate::{Button, ButtonStyle};
 use super::*;
 
 pub(super) const INITIAL_LIBRARY_WIDTH: f32 = 390.0;
@@ -356,21 +357,7 @@ pub(super) fn bands_view(s: &State, scale: f32) -> El {
 }
 
 pub(super) fn text_button(key: &str, label: &str) -> El {
-    let t = tok::theme(true);
-    el().key(key.to_string())
-        .h(crate::HEADER_H)
-        .px(12.0)
-        .center()
-        .role("button")
-        .label(label.to_string())
-        .press(t.press)
-        .child(
-            text(label.to_string())
-                .font(TextStyle::new(14.0, 600.0))
-                .color(tok::accent(0, true))
-                .a11y_hidden()
-                .nowrap(),
-        )
+    Button::new(key, label, ButtonStyle::Text).el()
 }
 
 pub(super) fn action_bar(s: &State) -> El {
