@@ -1,6 +1,6 @@
 """IS-Net int8 on the MediaTek NPU: builds the study's candidate files and checks them on the host CPU.
 
-Files (docs/research/ai-mask-models.md, section 12; hosted on the pre-release models-isnet-npu-1):
+Files (hosted on the pre-release models-isnet-npu-1):
   isnet-int8-zp.tflite         isnet-int8 + edit zp
   isnet-int8-zp-dq.tflite      isnet-int8 + edits zp, dq
   isnet-int8-zp-norq.tflite    isnet-int8 + edits zp, norq
@@ -34,9 +34,8 @@ from ai_edge_litert import schema_py_generated as S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import isnet_litert as il  # noqa: E402
+import isnet_litert as il
 
-# ---------------------------------------------------------------- graph edits
 
 OPS = {v: k for k, v in S.BuiltinOperator.__dict__.items() if not k.startswith("_")}
 SAME_SCALE = {"CONCATENATION", "MAX_POOL_2D", "RESIZE_BILINEAR", "PAD", "TRANSPOSE", "RESHAPE"}
@@ -44,7 +43,7 @@ SAME_SCALE = {"CONCATENATION", "MAX_POOL_2D", "RESIZE_BILINEAR", "PAD", "TRANSPO
 def load(path):
     buf = open(path, "rb").read()
     m = S.ModelT.InitFromObj(S.Model.GetRootAsModel(buf, 0))
-    for b in m.buffers:  # inline the quantizer's external buffers
+    for b in m.buffers:
         if b.size:
             b.data = np.frombuffer(buf, np.uint8, int(b.size), int(b.offset)); b.offset = b.size = 0
     return m
@@ -99,12 +98,11 @@ def norq(m):
         lo, hi = min(lo, 0.0), max(hi, 0.0)
         s = (hi - lo) / 255.0
         z = int(np.clip(round(-128 - lo / s), -128, 127))
-        if z == 0: z = -1  # keep clear of the plugin's QUANT8_SYMM mapping (edit zp)
+        if z == 0: z = -1
         for i in members:
             q = g.tensors[i].quantization
             if (float(q.scale[0]), int(q.zeroPoint[0])) != (s, z): changed += 1
             q.scale = np.array([s], np.float32); q.zeroPoint = np.array([z], np.int64)
-    # a conv's int32 bias has scale s_in * s_w, so a conv whose input scale changed needs its bias rescaled
     nb = 0
     for op in g.operators:
         if opname(m, op) not in ("CONV_2D", "DEPTHWISE_CONV_2D") or len(op.inputs) < 3 or op.inputs[2] < 0: continue
@@ -119,7 +117,6 @@ def norq(m):
         bt.quantization.scale = (np.asarray(bt.quantization.scale, np.float64) / f).astype(np.float32)
         nb += 1
     print(f"norq: rescaled {nb} conv biases")
-    # drop the requantize ops; their consumers read the input instead
     alias = {g.operators[k].outputs[0]: g.operators[k].inputs[0] for k in rq}
     g.operators = [op for k, op in enumerate(g.operators) if k not in set(rq)]
     for op in g.operators: op.inputs = [alias.get(i, i) for i in op.inputs]
@@ -173,7 +170,6 @@ def edit(a):
     save(m, a.dst)
 
 
-# ---------------------------------------------------------------- quantize
 
 def recipe(act_bits, act_sym, w_gran):
     """Static recipe as in isnet_litert.static_recipe, with the activation bits/symmetry and weight granularity
@@ -186,8 +182,6 @@ def recipe(act_bits, act_sym, w_gran):
     return r + [{"regex": ".*", "operation": op, "algorithm_key": "no_quantize"} for op in ("INPUT", "OUTPUT")]
 
 
-# int8pt: per-tensor int8 weights (input to the uint8 edit). a16w8: int16 activations (symmetric, the quantizer
-# requires it), per-channel int8 weights.
 RECIPES = {"int8pt": recipe(8, False, "TENSORWISE"), "a16w8": recipe(16, True, "CHANNELWISE")}
 
 
@@ -217,7 +211,6 @@ def quantize(a):
         print("wrote", p, os.path.getsize(p), flush=True)
 
 
-# ---------------------------------------------------------------- eval
 
 def evaluate(a):
     """IoU at 0.5 and MAE against isnet-fp32.tflite (cached in `cache`) on the first n eval photos."""

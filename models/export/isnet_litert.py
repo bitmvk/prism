@@ -20,7 +20,7 @@ sha256 60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a):
   python models/export/isnet_litert.py fetch  photos/                 # COCO val2017 photos, ids in isnet_litert_photos.json
   python models/export/isnet_litert.py convert isnet-general-use.onnx photos/   # ~10 min, mostly int8 calibration
   python models/export/isnet_litert.py eval    isnet-general-use.onnx photos/   # accuracy study, needs convert first
-Photos are never committed. Study: docs/research/ai-mask-models.md, section 9.
+Photos are never committed.
 """
 import argparse, glob, json, os, sys, time, urllib.request
 import numpy as np
@@ -30,8 +30,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PHOTOS = json.load(open(os.path.join(HERE, "isnet_litert_photos.json")))
 SIZE = 1024
 SIGNATURE = "serving_default"
-# onnx2tf names tensors after ONNX nodes, so these regexes pick the final side conv, its resize to 1024 and the
-# sigmoid (head), and every tensor of the last decoder stage (stage1d, runs at 512x512 with 64 channels).
 HEAD = ["wa/side1.*", "wa/Resize_5.*", "output_image"]
 LAST_STAGE = ["wa/stage1d/.*"]
 
@@ -46,7 +44,6 @@ def photo_files(photo_dir, ids):
     return [os.path.join(photo_dir, f"{i:012d}.jpg") for i in ids]
 
 
-# ---------------------------------------------------------------- fetch
 
 def fetch(args):
     os.makedirs(args.photo_dir, exist_ok=True)
@@ -58,17 +55,15 @@ def fetch(args):
     print(f"{len(ids)} photos in {args.photo_dir}")
 
 
-# ---------------------------------------------------------------- convert
 
 def to_float_tflite(onnx_path, work):
     """ONNX -> float32 TFLite via onnx2tf. Keeps the NCHW input (one transpose in the graph); the output comes
     out NHWC [1,1024,1024,1], which `nchw_output` turns back into [1,1,1024,1024]."""
     import onnx, subprocess
     main = os.path.join(work, "isnet-main.onnx")
-    # the ONNX has 12 outputs; only output_image (the final map) is used, which drops the other side maps
     onnx.utils.extract_model(onnx_path, main, ["input_image"], ["output_image"])
     env = dict(os.environ, PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"],
-               CUDA_VISIBLE_DEVICES="-1", TF_CPP_MIN_LOG_LEVEL="2")  # onnx2tf shells out to the onnxsim binary
+               CUDA_VISIBLE_DEVICES="-1", TF_CPP_MIN_LOG_LEVEL="2")
     subprocess.run([sys.executable, "-m", "onnx2tf", "-i", main, "-o", os.path.join(work, "onnx2tf"), "-b", "1",
                     "-kat", "input_image"], check=True, env=env)
     return os.path.join(work, "onnx2tf", "isnet-main_float32.tflite")
@@ -81,7 +76,7 @@ def nchw_output(src, dst, name="output_image"):
     from ai_edge_litert import schema_py_generated as S
     buf = bytearray(open(src, "rb").read())
     m = S.ModelT.InitFromObj(S.Model.GetRootAsModel(buf, 0))
-    for b in m.buffers:  # the quantizer stores big constants after the flatbuffer; inline them before repacking
+    for b in m.buffers:
         if b.size:
             b.data = np.frombuffer(buf, np.uint8, int(b.size), int(b.offset))
             b.offset = b.size = 0
@@ -154,7 +149,6 @@ def convert(args):
     write(quantizer.Quantizer(float_model, fp16.get_quantization_recipe()), "isnet-fp16.tflite")
     write(quantizer.Quantizer(float_model, recipe.dynamic_wi8_afp32()), "isnet-int8-dynamic.tflite")
 
-    # one calibration pass serves both static recipes; min/max over the photos, ~3.5 s per photo on 4 threads
     files = photo_files(args.photo_dir, PHOTOS["calib"])
     q = quantizer.Quantizer(float_model, static_recipe())
     cal = q.calibrate({SIGNATURE: [{"input_image": load_photo(f)} for f in files]}, num_threads=4)
@@ -162,7 +156,6 @@ def convert(args):
     write(quantizer.Quantizer(float_model, static_recipe(HEAD + LAST_STAGE)), "isnet-int8-mixed.tflite", cal)
 
 
-# ---------------------------------------------------------------- eval
 
 def reference(onnx_path, files):
     """ONNX Runtime on CPU, output 0, min-max normalised to 0..1 as the app does."""

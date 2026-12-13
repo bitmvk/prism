@@ -70,6 +70,7 @@ pub enum Syntax {
     CLike,
     Toml,
     Shell,
+    Python,
     Xml,
     Luau,
 }
@@ -83,7 +84,8 @@ impl Syntax {
         match extension {
             "rs" | "wgsl" | "kt" | "c" | "h" => Some(Self::CLike),
             "toml" => Some(Self::Toml),
-            "sh" | "py" => Some(Self::Shell),
+            "sh" => Some(Self::Shell),
+            "py" => Some(Self::Python),
             "xml" => Some(Self::Xml),
             "luau" | "lua" => Some(Self::Luau),
             _ => None,
@@ -96,6 +98,7 @@ pub fn comment_lines(source: &str, syntax: Syntax) -> Vec<usize> {
         Syntax::CLike => slash_comment_lines(source),
         Syntax::Toml => hash_comment_lines(source, HashRule::Anywhere),
         Syntax::Shell => hash_comment_lines(source, HashRule::WordStart),
+        Syntax::Python => hash_comment_lines(source, HashRule::Anywhere),
         Syntax::Xml => xml_comment_lines(source),
         Syntax::Luau => dash_comment_lines(source),
     };
@@ -476,6 +479,24 @@ mod tests {
     fn a_backtick_inside_an_interpolation_does_not_end_the_string() {
         let source = "local s = `a {f(`--{b}`, { k = \"}\" })} --c`\nlocal t = 1 -- d\n";
         assert_eq!(comment_lines(source, Syntax::Luau), vec![2]);
+    }
+
+    #[test]
+    fn python_hash_outside_strings_is_a_comment_anywhere_on_its_line() {
+        let source = "x = 1# c\n# d\ny = \"#not\" + '#not'\nz = f\"{d['#']}\"  # e\n";
+        assert_eq!(comment_lines(source, Syntax::Python), vec![1, 2, 4]);
+    }
+
+    #[test]
+    fn a_python_shebang_is_allowed_on_the_first_line_only() {
+        let source = "#!/usr/bin/env python3\nx = 1\n#!/not/a/shebang\n";
+        assert_eq!(comment_lines(source, Syntax::Python), vec![3]);
+    }
+
+    #[test]
+    fn a_python_docstring_is_a_string_and_a_hash_inside_it_is_not_a_comment() {
+        let source = "\"\"\"Usage:\n  run it  # with flags\n\"\"\"\ndef f():\n    '''one # line'''\n    return 1  # c\n";
+        assert_eq!(comment_lines(source, Syntax::Python), vec![6]);
     }
 
     #[test]

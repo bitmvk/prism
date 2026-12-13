@@ -3559,6 +3559,9 @@ dependencies = [
 [[package]]
 name = "prism-lint"
 version = "0.10.147+arm64-fix"
+dependencies = [
+ "toml 0.9.12+spec-1.1.0",
+]
 
 [[package]]
 name = "prism-luau"

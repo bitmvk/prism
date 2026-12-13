@@ -25,7 +25,7 @@ x/255 then ImageNet mean/std, BEN2.py `img_transform32`), output `mask` [1,1,102
 postprocess then min-max normalises it).
   ben2-fp32.tflite   reference
   ben2-fp16.tflite   fp16 weights (GPU)
-  ben2-a16w8.tflite  int16 activations, int8 weights (MediaTek NPU, docs/research/ai-mask-models.md section 5).
+  ben2-a16w8.tflite  int16 activations, int8 weights (MediaTek NPU).
                      Converts and runs, but its masks are wrong (IoU ~0.3 vs PyTorch on the CPU): not shipped.
 The MT6991 NPU file is ben2-fp16.tflite compiled with models/export/litert_aot_mediatek.sh.
 
@@ -43,28 +43,26 @@ Run:
   python models/export/ben2_litert.py eval    ben2/ photos/   # IoU / MAD vs the PyTorch original, CPU times
   python models/export/ben2_litert.py eval    ben2/ photos/ --gpu   # the same on this machine's GPU (WebGPU)
 Run one at a time: fp32 conversion and eval each take several GB.
-Photos are COCO val2017 (models/export/isnet_litert_photos.json). Study: docs/research/ai-mask-models.md, section 8.
+Photos are COCO val2017 (models/export/isnet_litert_photos.json).
 """
 import argparse, glob, hashlib, importlib.util, json, math, os, sys, time, urllib.request
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import isnet_litert as il  # noqa: E402  (photo list, fetch, flatbuffer helpers)
+import isnet_litert as il
 
-REV = "e48a20765fb421d19dcdb0bf3cc61e802ca5ec8f"  # huggingface.co/PramaLLC/BEN2 commit
-FILES = {  # name -> sha256 at REV
+REV = "e48a20765fb421d19dcdb0bf3cc61e802ca5ec8f"
+FILES = {
     "BEN2.py": "16e6132faefc112ea97072b93df40c847a33aad7c04a2e578b417e9ebb6094a7",
     "model.safetensors": "ea8b7907176a09667c86343dc7d00de6a6d871076cb90bb5f753618fd6fb3ebb",
 }
-ONNX = ("BEN2_Base.onnx", "22cea62108ff53b7ccc20f7a008bf30494228d84b1687f29ecbe76936a998101")  # optional cross-check
+ONNX = ("BEN2_Base.onnx", "22cea62108ff53b7ccc20f7a008bf30494228d84b1687f29ecbe76936a998101")
 SIZE = 1024
 MEAN, STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
 SIGNATURE = "serving_default"
-# Every LayerNorm / InstanceNorm runs on x / NORM_SCALE (eps / NORM_SCALE^2): exact in real arithmetic, and keeps
-# fp16 squared deviations finite. Largest |x - mean| seen: 2954 (upsample1's InstanceNorm), ~970 (Swin stage 3).
 NORM_SCALE = 32.0
-PROBE = None  # `ranges` sets a list here to record every norm's input
+PROBE = None
 
 
 def sha256(path):
@@ -87,7 +85,6 @@ def eval_files(photo_dir, n=None):
     return il.photo_files(photo_dir, [e["id"] for e in il.PHOTOS["eval"]][:n])
 
 
-# ---------------------------------------------------------------- fetch
 
 def fetch(a):
     os.makedirs(a.ben2, exist_ok=True)
@@ -101,7 +98,6 @@ def fetch(a):
     il.fetch(argparse.Namespace(photo_dir=a.photo_dir))
 
 
-# ---------------------------------------------------------------- models
 
 def original(ben2_dir):
     """BEN2.py's BEN_Base with the pinned weights, in eval mode (fp32, CPU)."""
@@ -203,7 +199,6 @@ def _lite_class():
             self.m = m
             self.s = norm_scale
             bb = m.backbone
-            # per stage: (H, W, padded H, padded W) of the token grid; 512x512 backbone input, patch 4
             self.grid, h = [], SIZE // 2 // 4
             for layer in bb.layers:
                 ws = layer.window_size
@@ -213,7 +208,6 @@ def _lite_class():
             for i, layer in enumerate(bb.layers):
                 H, W, Hp, Wp = self.grid[i]
                 ws, s = layer.window_size, layer.shift_size
-                # shifted-window mask, built as BasicLayer.forward does, laid out (1, nW, 1, N*N)
                 img = torch.zeros((1, Hp, Wp, 1))
                 cnt = 0
                 for hs in (slice(0, -ws), slice(-ws, -s), slice(-s, None)):
@@ -232,13 +226,11 @@ def _lite_class():
             self.mclm_attn = nn.ModuleList(Attn1(x) for x in m.multifieldcrossatt.attention)
             self.mcrm_attn = nn.ModuleList(nn.ModuleList(Attn1(x) for x in d.attention)
                                       for d in (m.dec_blk1, m.dec_blk2, m.dec_blk3, m.dec_blk4))
-            # MCLM position embeddings (constants: they depend on shapes only)
             pe, h = m.multifieldcrossatt.positional_encoding, self.grid[-1][0]
             self.register_buffer("g_pos", tokens(pe(1, h, h)))
             self.register_buffer("p_pos", torch.cat(
                 [tokens(pe(1, round(h / r), round(h / r))) for r in m.multifieldcrossatt.pool_ratios], 1))
 
-        # ---- Swin backbone
 
         def window_attention(self, a, x, bias, mask, B):
             B_, N, C = x.shape
@@ -290,7 +282,6 @@ def _lite_class():
                     x = d.reduction(ln(d.norm, x.reshape(B, (H // 2) * (W // 2), -1), self.s))
             return outs
 
-        # ---- decoder
 
         def mclm(self, l, g):
             """MCLM: l (4, C, h, w) local patches, g (1, C, h, w) global -> (5, C, h, w)."""
@@ -302,7 +293,6 @@ def _lite_class():
             gt = gt + self.mclm_attn[0](gt + self.g_pos, pools + self.p_pos, pools)
             gt = ln(mm.norm1, gt, self.s)
             gt = ln(mm.norm2, gt + mm.linear2(F.gelu(mm.linear1(gt))), self.s)
-            # each local patch attends to its quadrant of the refreshed global map
             gq = quadrants(gt.transpose(1, 2).reshape(1, C, h, w))
             lt = tokens(l)
             out = torch.cat([self.mclm_attn[i + 1](lt[i:i + 1], tokens(gq[i:i + 1]), tokens(gq[i:i + 1])) for i in range(4)], 0)
@@ -318,15 +308,12 @@ def _lite_class():
             tam = torch.sigmoid(d.sal_conv(glb))
             tam = F.interpolate(tam, size=(2 * h, 2 * w), mode="nearest")
             loc = loc * quadrants(tam)
-            # adaptive_avg_pool2d to round(h / r) from h / 2: an exact r/2 x r/2 average (r >= 2)
             pools = torch.cat([tokens(pg if r == 2 else F.avg_pool2d(pg, r // 2)) for r in d.pool_ratios], 1)
             lt = tokens(loc)
             out = torch.cat([attn[i](lt[i:i + 1], pools[i:i + 1], pools[i:i + 1]) for i in range(4)], 0)
             src = ln(d.norm1, lt + out, self.s)
             src = ln(d.norm2, src + d.linear4(F.gelu(d.linear3(src))), self.s)
             src = src.transpose(1, 2).reshape(4, C, h, w)
-            # nearest 2x downsample = the even pixels (a stride-2 slice; TFLite's half-pixel nearest would take
-            # the odd ones)
             glb = glb + unquadrants(src)[:, :, ::2, ::2]
             return torch.cat([src, glb], 0)
 
@@ -356,7 +343,6 @@ def _lite_class():
     return Ben2Lite
 
 
-# ---------------------------------------------------------------- check
 
 def check(a):
     """Original vs rewrite on photos (fp32). With --half, the rewrite also runs with fp16 weights and
@@ -410,7 +396,6 @@ def ranges(a):
         print(f"{i:4d} {kind:4} {str(shape):24} {dev:12.1f} {var:12.1f} {dev * dev / (s * s):22.1f}{flag}")
 
 
-# ---------------------------------------------------------------- convert
 
 def convert(a):
     os.makedirs(a.out, exist_ok=True)
@@ -434,13 +419,11 @@ def convert(a):
     if "a16w8" in a.files:
         import pickle
         q = quantizer.Quantizer(fp32, a16w8_recipe())
-        cache = os.path.join(a.work, f"ben2-calib-{a.calib}.pkl")  # min/max per tensor of ben2-fp32.tflite
+        cache = os.path.join(a.work, f"ben2-calib-{a.calib}.pkl")
         if os.path.exists(cache) and os.path.getmtime(cache) > os.path.getmtime(fp32):
             cal = pickle.load(open(cache, "rb"))
         else:
             files = il.photo_files(a.photo_dir, il.PHOTOS["calib"][:a.calib])
-            # Profiler-based: min/max tracked in C++ while the graph runs. The default mode keeps every intermediate
-            # tensor alive, ~55 GB per 1024x1024 run for BEN2, which does not fit in 31 GB of RAM.
             cal = q.calibrate({SIGNATURE: Photos(files)}, num_threads=a.threads,
                               mode=calibrator.CalibrationMode.CALIBRATION_PROFILER_BASED)
             pickle.dump(cal, open(cache, "wb"))
@@ -454,7 +437,7 @@ class Photos:
     def __iter__(self): return ({"image": load_photo(f)} for f in self.files)
 
 
-A16W8_FLOAT = ("RSQRT",)  # ops a16w8 leaves in float (also floating MEAN and SUB, the rest of the norms, did not help)
+A16W8_FLOAT = ("RSQRT",)
 
 
 def a16w8_recipe():
@@ -501,7 +484,6 @@ def rename_io(src, dst):
     open(dst, "wb").write(b.Output())
 
 
-# ---------------------------------------------------------------- eval
 
 def minmax(y):
     y = y.reshape(SIZE, SIZE).astype(np.float32)
@@ -566,7 +548,7 @@ def run_gpu(path, files, refs, threads):
         ins[0].write(load_photo(f))
         t = time.perf_counter()
         m.run_by_index(0, ins, outs)
-        y = outs[0].read(SIZE * SIZE, np.float32)  # read waits for the GPU
+        y = outs[0].read(SIZE * SIZE, np.float32)
         ts.append(time.perf_counter() - t)
         iou, mae = compare(minmax(y), ref)
         ious.append(iou); maes.append(mae)
