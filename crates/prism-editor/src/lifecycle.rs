@@ -11,7 +11,7 @@ pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_PAUSE: Duration = Duration::from
 pub(crate) fn follow_the_app_lifecycle(app: rune::App<State>) -> rune::App<State> {
     app.on_close(|s, _| s.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT))
         .on_focus(follow_the_app_focus)
-        .on_visibility(put_on_disk_and_trim_once_the_app_is_stopped)
+        .on_visibility(|s, visible, _| follow_the_app_visibility(s, visible))
         .on_memory_warning(|s, _| {
             s.trim_what_can_be_rebuilt();
             false
@@ -24,18 +24,48 @@ fn follow_the_app_focus(s: &mut State, focused: bool, _: &mut rune::Tx) {
     }
 }
 
+pub(crate) struct MemoryWarningAnswers {
+    answered_up_to: u64,
+    app_is_visible: bool,
+}
+
+impl Default for MemoryWarningAnswers {
+    fn default() -> Self {
+        Self { answered_up_to: 0, app_is_visible: true }
+    }
+}
+
+impl MemoryWarningAnswers {
+    fn a_trim_is_owed(&mut self, told: u64) -> bool {
+        let unanswered = told != self.answered_up_to;
+        self.answered_up_to = told;
+        unanswered && self.app_is_visible
+    }
+
+    fn the_app_became(&mut self, visible: bool, told: u64) {
+        self.app_is_visible = visible;
+        self.answered_up_to = told;
+    }
+}
+
+fn memory_warnings_told(s: &State) -> Option<u64> {
+    s.lib.media.memory_warnings().map(MemoryWarnings::told)
+}
+
 pub(crate) fn trim_once_memory_ran_low(s: &mut State) -> Needs {
-    let Some(told) = s.lib.media.memory_warnings().map(MemoryWarnings::told) else {
+    let Some(told) = memory_warnings_told(s) else {
         return Needs::NOTHING;
     };
-    if told != s.memory_warnings_seen {
-        s.memory_warnings_seen = told;
+    if s.memory_warning_answers.a_trim_is_owed(told) {
         s.trim_what_can_be_rebuilt();
     }
     Needs::NOTHING
 }
 
-pub(crate) fn put_on_disk_and_trim_once_the_app_is_stopped(s: &mut State, visible: bool, _: &mut rune::Tx) {
+pub(crate) fn follow_the_app_visibility(s: &mut State, visible: bool) {
+    if let Some(told) = memory_warnings_told(s) {
+        s.memory_warning_answers.the_app_became(visible, told);
+    }
     if !visible {
         s.settle_and_put_on_disk_as_the_app_goes_to_the_background();
         s.trim_what_can_be_rebuilt();
@@ -115,5 +145,32 @@ mod tests {
         bake_a_ramp(&s);
         trim_once_memory_ran_low(&mut s);
         assert_eq!(s.ramps.len(), 1, "one warning trims once");
+    }
+
+    #[test]
+    fn a_memory_warning_told_while_the_app_is_stopped_is_not_acted_on_when_it_comes_back() {
+        let mut s = State::with_media(None, crate::media::for_tests());
+        follow_the_app_visibility(&mut s, false);
+        memory_runs_low(&s);
+        trim_once_memory_ran_low(&mut s);
+        memory_runs_low(&s);
+        follow_the_app_visibility(&mut s, true);
+        bake_a_ramp(&s);
+        trim_once_memory_ran_low(&mut s);
+        assert_eq!(s.ramps.len(), 1, "what the return rebuilt is kept");
+    }
+
+    #[test]
+    fn a_memory_warning_told_while_the_app_is_visible_still_trims_once_after_a_stop_and_return() {
+        let mut s = State::with_media(None, crate::media::for_tests());
+        follow_the_app_visibility(&mut s, false);
+        follow_the_app_visibility(&mut s, true);
+        bake_a_ramp(&s);
+        memory_runs_low(&s);
+        trim_once_memory_ran_low(&mut s);
+        assert_eq!(s.ramps.len(), 0, "the warning told while visible trims");
+        bake_a_ramp(&s);
+        trim_once_memory_ran_low(&mut s);
+        assert_eq!(s.ramps.len(), 1, "and trims once");
     }
 }

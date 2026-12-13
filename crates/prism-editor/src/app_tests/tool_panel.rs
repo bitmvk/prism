@@ -3253,9 +3253,9 @@ fn stopping_the_app_trims_the_ramp_bakes_and_coming_back_bakes_the_ones_on_scree
     rt.frame(0.0);
     let on_screen = rt.state.ramps.len();
     assert!(on_screen > 0, "the wheel and its tracks bake ramps");
-    rt.update(|s, tx| crate::lifecycle::put_on_disk_and_trim_once_the_app_is_stopped(s, false, tx));
+    rt.update(|s, _| crate::lifecycle::follow_the_app_visibility(s, false));
     assert_eq!(rt.state.ramps.len(), 0, "stopping the app trims the ramp bakes");
-    rt.update(|s, tx| crate::lifecycle::put_on_disk_and_trim_once_the_app_is_stopped(s, true, tx));
+    rt.update(|s, _| crate::lifecycle::follow_the_app_visibility(s, true));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.ramps.len(), on_screen, "coming back bakes again the ramps on screen");
 }
