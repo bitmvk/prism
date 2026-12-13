@@ -2,6 +2,8 @@ use prism_core::engine::HostDataKey;
 use crate::document::DrawnVersion;
 use super::*;
 
+pub(crate) struct ByAStateApplier(());
+
 pub(crate) struct ExportOut {
     pub(crate) name: String,
     pub(crate) location: String,
@@ -413,7 +415,7 @@ impl State {
     pub(crate) fn apply<T>(&mut self, change: Change, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
         let eng = self.engine.cloned()?;
         self.matrix_taps.forget();
-        let out = self.session.apply(&eng, change, f)?;
+        let out = self.session.apply(ByAStateApplier(()), &eng, change, f)?;
         self.report_contexts_not_followed(Vec::new());
         self.after_document_change();
         Some(out)
@@ -422,7 +424,7 @@ impl State {
     pub(crate) fn apply_outside_undo_rendering_only_what_it_redrew<T>(&mut self, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
         let eng = self.engine.cloned()?;
         let drawn_before = self.session.doc.drawn_version();
-        let out = self.session.apply(&eng, Change::OUTSIDE_UNDO, f)?;
+        let out = self.session.apply(ByAStateApplier(()), &eng, Change::OUTSIDE_UNDO, f)?;
         self.report_contexts_not_followed(Vec::new());
         if self.session.doc.drawn_version() != drawn_before {
             self.render_document();
@@ -432,14 +434,14 @@ impl State {
 
     pub(crate) fn apply_a_step_the_mask_overlay_draws_without_rendering_the_photo<T>(&mut self, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
         let eng = self.engine.cloned()?;
-        self.session.apply(&eng, Change::recorded(crate::Progress::GestureStepDrawnByAnOverlay), f)
+        self.session.apply(ByAStateApplier(()), &eng, Change::recorded(crate::Progress::GestureStepDrawnByAnOverlay), f)
     }
 
     pub(crate) fn follow_the_changed_host_before_the_engine_redraws(&mut self, seen: &crate::follow_context::ContextsSeen) {
         let Some(eng) = self.engine.cloned() else {
             return;
         };
-        self.session.apply_since(&eng, Change::OUTSIDE_UNDO, seen, |_| {});
+        self.session.apply_since(ByAStateApplier(()), &eng, Change::OUTSIDE_UNDO, seen, |_| {});
         self.report_contexts_not_followed(Vec::new());
     }
 

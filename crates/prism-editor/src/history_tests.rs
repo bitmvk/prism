@@ -190,7 +190,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
         session.doc.open(s.session.doc.rec().expect("an open photo").clone());
         for i in 0..6 {
             let strokes = ParamValue::from(vec![stroke.clone()]);
-            session.apply(&eng, Change::COMPLETED, |rec| {
+            session.apply_rendering_nothing(&eng, Change::COMPLETED, |rec| {
                 let params = &mut rec.find_mut(brush).unwrap().params_checked_on_drop(eng.registry());
                 params.set("strokes", strokes);
                 params.set("feather", i as f32 * 0.1);

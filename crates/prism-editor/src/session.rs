@@ -211,6 +211,26 @@ impl Session {
 
     pub(crate) fn apply<T>(
         &mut self,
+        _: crate::state::ByAStateApplier,
+        eng: &prism_core::Engine,
+        change: document::Change,
+        f: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) -> T,
+    ) -> Option<T> {
+        self.apply_and_follow_the_pending_tool(eng, change, f)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_rendering_nothing<T>(
+        &mut self,
+        eng: &prism_core::Engine,
+        change: document::Change,
+        f: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) -> T,
+    ) -> Option<T> {
+        self.apply_and_follow_the_pending_tool(eng, change, f)
+    }
+
+    fn apply_and_follow_the_pending_tool<T>(
+        &mut self,
         eng: &prism_core::Engine,
         change: document::Change,
         f: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) -> T,
@@ -222,6 +242,7 @@ impl Session {
 
     pub(crate) fn apply_since<T>(
         &mut self,
+        _: crate::state::ByAStateApplier,
         eng: &prism_core::Engine,
         change: document::Change,
         seen: &crate::follow_context::ContextsSeen,
