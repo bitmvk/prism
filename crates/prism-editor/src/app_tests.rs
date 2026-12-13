@@ -418,7 +418,7 @@ fn scroll_that_reveals(elements: &[rune::ElementInfo], key: &str) -> Option<((f3
         let off_axis = |axis: usize| {
             let (start, len, r_start, r_len) = (p[axis], p[axis + 2], r[axis], r[axis + 2]);
             let outside = r_start < start || r_start + r_len > start + len;
-            (scroller.scroll_axes[axis] && outside && r_len <= len).then(|| (start + len * 0.5) - (r_start + r_len * 0.5))
+            (scroller.scroll_axes[axis] && outside && r_len <= len).then_some((start + len * 0.5) - (r_start + r_len * 0.5))
         };
         let (dx, dy) = (off_axis(0), off_axis(1));
         if dx.is_some() || dy.is_some() {
