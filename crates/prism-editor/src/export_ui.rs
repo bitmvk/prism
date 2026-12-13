@@ -226,14 +226,60 @@ fn segments(buttons: Vec<El>, per_row: usize) -> El {
     col().w_full().gap(4.0).children(rows)
 }
 
+pub(crate) struct Qualities {
+    pub(crate) offered: Vec<ExportQuality>,
+    pub(crate) shown: ExportQuality,
+}
+
+pub(crate) struct ExportRules {
+    pub(crate) formats: Vec<FileFormat>,
+    pub(crate) quality: Result<Qualities, String>,
+    pub(crate) high_depth: Result<&'static str, String>,
+    pub(crate) space: Result<(), &'static str>,
+    pub(crate) sharpening: Option<(Medium, Amount)>,
+}
+
+pub(crate) const HEIC_IS_SRGB: &str = "HEIC is exported in sRGB.";
+pub(crate) const SHARPENING_IS_OFF: &str = "Output sharpening is off.";
+
+impl ExportRules {
+    pub(crate) fn of(c: &ExportChoice, heic_supported: bool) -> Self {
+        let fmt = c.format;
+        let quality = match fmt.lossy() {
+            true => Ok(Qualities {
+                offered: ExportQuality::ALL.into_iter().filter(|&q| q != ExportQuality::Lossless || fmt.has_lossless()).collect(),
+                shown: match c.quality {
+                    ExportQuality::Lossless if !fmt.has_lossless() => ExportQuality::Maximum,
+                    q => q,
+                },
+            }),
+            false => Err(format!("{} is lossless: quality doesn't apply.", fmt.label())),
+        };
+        Self {
+            formats: FileFormat::ALL.into_iter().filter(|&f| f != FileFormat::Heic || heic_supported).collect(),
+            quality,
+            high_depth: fmt.high_depth().ok_or_else(|| format!("{} is 8-bit only.", fmt.label())),
+            space: match fmt {
+                FileFormat::Heic => Err(HEIC_IS_SRGB),
+                _ => Ok(()),
+            },
+            sharpening: match c.sharpen {
+                SharpenChoice::Off => None,
+                SharpenChoice::On(m, a) => Some((m, a)),
+            },
+        }
+    }
+}
+
 pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, apply: Apply) -> Vec<El> {
     let k = |name: &str| format!("{prefix}-{name}");
     let fmt = c.format;
+    let rules = ExportRules::of(c, heic);
 
-    let formats = FileFormat::ALL
-        .into_iter()
-        .filter(|&f| f != FileFormat::Heic || heic)
-        .map(|f| {
+    let formats = rules
+        .formats
+        .iter()
+        .map(|&f| {
             segment_button(k(&format!("format-{}", f.extension())), f.label(), fmt == f)
                 .on_press(move |s: &mut State| apply(s, &|c| c.format = f))
         })
@@ -245,34 +291,27 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
         Ok(segments(formats, 4)),
     );
 
-    let quality = if fmt.lossy() {
-        let shown = match c.quality {
-            ExportQuality::Lossless if !fmt.has_lossless() => ExportQuality::Maximum,
-            q => q,
-        };
-        let buttons = ExportQuality::ALL
-            .into_iter()
-            .filter(|&q| q != ExportQuality::Lossless || fmt.has_lossless())
-            .map(|q| {
-                segment_button(k(&format!("quality-{}", quality_key(q))), q.label(), shown == q)
-                    .on_press(move |s: &mut State| apply(s, &|c| c.quality = q))
+    let quality = rules.quality.map(|q| {
+        let buttons = q
+            .offered
+            .iter()
+            .map(|&quality| {
+                segment_button(k(&format!("quality-{}", quality_key(quality))), quality.label(), q.shown == quality)
+                    .on_press(move |s: &mut State| apply(s, &|c| c.quality = quality))
             })
             .collect();
-        Ok(segmented_control(buttons))
-    } else {
-        Err(format!("{} is lossless: quality doesn't apply.", fmt.label()))
-    };
+        segmented_control(buttons)
+    });
     let quality = group(k("quality"), "Quality", None, quality);
 
-    let depth = match fmt.high_depth() {
-        Some(high) => Ok(segmented_control(vec![
+    let depth = rules.high_depth.map(|high| {
+        segmented_control(vec![
             segment_button(k("depth-8"), "8-bit", c.depth == BitDepthChoice::Eight)
                 .on_press(move |s: &mut State| apply(s, &|c| c.depth = BitDepthChoice::Eight)),
             segment_button(k("depth-high"), high, c.depth == BitDepthChoice::High)
                 .on_press(move |s: &mut State| apply(s, &|c| c.depth = BitDepthChoice::High)),
-        ])),
-        None => Err(format!("{} is 8-bit only.", fmt.label())),
-    };
+        ])
+    });
     let depth = group(k("depth"), "Bit depth", None, depth);
 
     let size = group(
@@ -282,10 +321,8 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
         Ok(size_control(s, c, prefix, apply)),
     );
 
-    let space = if fmt == FileFormat::Heic {
-        Err("HEIC is exported in sRGB.".into())
-    } else {
-        Ok(segmented_control(
+    let space = rules.space.map_err(String::from).map(|()| {
+        segmented_control(
             ColorSpaceChoice::ALL
                 .into_iter()
                 .map(|sp| {
@@ -293,18 +330,12 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
                         .on_press(move |s: &mut State| apply(s, &|c| c.space = sp))
                 })
                 .collect(),
-        ))
-    };
+        )
+    });
     let space = group(k("space"), "Colour space", None, space);
 
-    let medium = match c.sharpen {
-        SharpenChoice::Off => None,
-        SharpenChoice::On(m, _) => Some(m),
-    };
-    let amount = match c.sharpen {
-        SharpenChoice::Off => Amount::Standard,
-        SharpenChoice::On(_, a) => a,
-    };
+    let medium = rules.sharpening.map(|(m, _)| m);
+    let amount = rules.sharpening.map_or(Amount::Standard, |(_, a)| a);
     let mut mediums = vec![
         segment_button(k("sharpen-off"), "Off", medium.is_none())
             .on_press(move |s: &mut State| apply(s, &|c| c.sharpen = SharpenChoice::Off)),

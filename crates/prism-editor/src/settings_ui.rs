@@ -1,8 +1,8 @@
 use crate::{Button, ButtonStyle};
 use crate::Unavailable;
 use crate::export::{
-    Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality,
-    FileFormat, SharpenChoice, SizeChoice,
+    Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation,
+    SharpenChoice, SizeChoice,
 };
 use crate::export_ui::{self, EdgeEntry, amount_key, medium_key, quality_key, space_key};
 use crate::library_ui::{self, Screen};
@@ -707,19 +707,13 @@ fn raw_page(s: &State) -> Vec<El> {
 fn export_summary(s: &State) -> String {
     let c = s.settings.export_choice();
     let mut parts = vec![c.format.label().to_string()];
-    if c.format.lossy() {
-        parts.push(shown_quality(&c).label().to_string());
+    if let Ok(q) = export_rules(s).quality {
+        parts.push(q.shown.label().to_string());
     }
     parts.push(size_label(c.size));
     parts.join(" · ")
 }
 
-fn shown_quality(c: &ExportChoice) -> ExportQuality {
-    match c.quality {
-        ExportQuality::Lossless if !c.format.has_lossless() => ExportQuality::Maximum,
-        q => q,
-    }
-}
 
 fn size_label(size: SizeChoice) -> String {
     match size {
@@ -742,31 +736,25 @@ fn export_page(s: &State) -> Vec<El> {
         ExportLocation::PrismAlbum => "Prism album (Pictures/Prism)".to_string(),
         ExportLocation::Folder { name, .. } => name.clone(),
     };
-    let quality = if fmt.lossy() {
-        choice_row("setting-export-quality", "Quality", shown_quality(&c).label(), quality_choices)
-    } else {
-        let why = format!("{} is lossless: quality doesn't apply.", fmt.label());
-        unavailable_row("setting-export-quality", "Quality", why)
+    let rules = export_rules(s);
+    let quality = match rules.quality {
+        Ok(q) => choice_row("setting-export-quality", "Quality", q.shown.label(), quality_choices),
+        Err(why) => unavailable_row("setting-export-quality", "Quality", why),
     };
-    let depth = match fmt.high_depth() {
-        Some(high) => {
+    let depth = match rules.high_depth {
+        Ok(high) => {
             let v = if c.depth == BitDepthChoice::High { high } else { "8-bit" };
             choice_row("setting-export-depth", "Bit depth", v, depth_choices)
         }
-        None => unavailable_row("setting-export-depth", "Bit depth", format!("{} is 8-bit only.", fmt.label())),
+        Err(why) => unavailable_row("setting-export-depth", "Bit depth", why),
     };
-    let space = if fmt == FileFormat::Heic {
-        unavailable_row("setting-export-space", "Colour space", "HEIC is exported in sRGB.")
-    } else {
-        choice_row("setting-export-space", "Colour space", c.space.label(), space_choices)
+    let space = match rules.space {
+        Ok(()) => choice_row("setting-export-space", "Colour space", c.space.label(), space_choices),
+        Err(why) => unavailable_row("setting-export-space", "Colour space", why),
     };
-    let amount = match c.sharpen {
-        SharpenChoice::On(_, a) => {
-            choice_row("setting-export-amount", "Sharpening amount", a.label(), amount_choices)
-        }
-        SharpenChoice::Off => {
-            unavailable_row("setting-export-amount", "Sharpening amount", "Output sharpening is off.")
-        }
+    let amount = match rules.sharpening {
+        Some((_, a)) => choice_row("setting-export-amount", "Sharpening amount", a.label(), amount_choices),
+        None => unavailable_row("setting-export-amount", "Sharpening amount", export_ui::SHARPENING_IS_OFF),
     };
     vec![
         note("Every export starts from these; the export panel changes only its own export. Library exports use them as they are."),
@@ -833,11 +821,12 @@ fn export_choices<T: Copy + PartialEq + 'static>(
     }
 }
 
+fn export_rules(s: &State) -> export_ui::ExportRules {
+    export_ui::ExportRules::of(&s.settings.export_choice(), s.lib.media.heic_supported())
+}
+
 fn format_choices(s: &State) -> Choices {
-    let heic = s.lib.media.heic_supported();
-    let formats: Vec<FileFormat> = (FileFormat::ALL.into_iter())
-        .filter(|&f| f != FileFormat::Heic || heic)
-        .collect();
+    let formats = export_rules(s).formats;
     let mut c = export_choices(
         "Format",
         "setting-export-format",
@@ -852,20 +841,18 @@ fn format_choices(s: &State) -> Choices {
 }
 
 fn quality_choices(s: &State) -> Choices {
-    let c = s.settings.export_choice();
+    let qualities = export_rules(s).quality.unwrap_or_else(|_| export_ui::Qualities { offered: Vec::new(), shown: s.settings.export_choice().quality });
     export_choices(
         "Quality",
         "setting-export-quality",
-        (ExportQuality::ALL.into_iter())
-            .filter(|&q| q != ExportQuality::Lossless || c.format.has_lossless())
-            .map(|q| (q, quality_key(q).to_string(), q.label())),
-        shown_quality(&c),
+        qualities.offered.into_iter().map(|q| (q, quality_key(q).to_string(), q.label())),
+        qualities.shown,
         |c, q| c.quality = q,
     )
 }
 
 fn depth_choices(s: &State) -> Choices {
-    let high = s.settings.export_format.high_depth().unwrap_or("16-bit");
+    let high = export_rules(s).high_depth.unwrap_or("16-bit");
     export_choices(
         "Bit depth",
         "setting-export-depth",

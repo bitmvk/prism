@@ -261,3 +261,28 @@ fn a_jpeg_export_carries_the_originals_exif() {
     assert!(crate::exif::jpeg_exif(&f.bytes).is_some());
     assert_eq!(toast_text(&rt.state), "Exported camera.jpg to Prism album");
 }
+
+#[test]
+fn the_export_rules_say_per_format_what_applies_and_why_not() {
+    use crate::export::{ExportChoice, ExportQuality};
+    use crate::export_ui::ExportRules;
+    for format in FileFormat::ALL {
+        let c = ExportChoice { format, quality: ExportQuality::Lossless, ..Default::default() };
+        let rules = ExportRules::of(&c, true);
+        match &rules.quality {
+            Ok(q) => {
+                assert!(format.lossy());
+                assert_eq!(q.offered.contains(&ExportQuality::Lossless), format.has_lossless());
+                assert_eq!(q.shown == ExportQuality::Lossless, format.has_lossless(), "{format:?}: a lossless quality it lacks is shown as maximum");
+            }
+            Err(why) => assert!(!format.lossy() && why.contains("lossless"), "{format:?}: {why}"),
+        }
+        assert_eq!(rules.high_depth.is_ok(), format.high_depth().is_some());
+        assert_eq!(rules.space.is_err(), format == FileFormat::Heic, "only HEIC is sRGB only");
+        assert_eq!(rules.sharpening, None, "sharpening amounts apply only once sharpening is on");
+    }
+    let without_heic = ExportRules::of(&ExportChoice::default(), false);
+    assert!(!without_heic.formats.contains(&FileFormat::Heic), "HEIC only where it can be written");
+    let sharpened = ExportChoice { sharpen: SharpenChoice::On(Medium::ALL[0], Amount::Standard), ..Default::default() };
+    assert_eq!(ExportRules::of(&sharpened, true).sharpening, Some((Medium::ALL[0], Amount::Standard)));
+}
