@@ -392,7 +392,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
         let m = mask_of(s);
         assert_eq!(m.name, None, "a new mask is unnamed");
         assert_eq!(
-            mask_title(s.session.doc.rec().unwrap(), m.id()),
+            s.mask_names().title(m.id()).to_string(),
             format!("Mask {}", i + 1)
         );
         assert_eq!(m.mask.layers.len(), 1);
@@ -2462,7 +2462,7 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
             for w in rects.windows(2) {
                 assert!(w[1][0] >= w[0][0] + w[0][2] - 0.5, "{size:?}: {rects:?}");
             }
-            let name = mask_title(rt.state.session.doc.rec().unwrap(), id);
+            let name = rt.state.mask_names().title(id).to_string();
             assert_eq!(thumb_label(&rt, CURRENT), format!("{name}, layers"));
             let rail = element_rect(&rt, "mask-rail");
             let item = element_rect(&rt, &format!("mask-thumb-{}", id.number()));
@@ -2486,7 +2486,7 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
                 );
                 assert!((t[1] - item[1]).abs() < 0.5, "{size:?}: level with the selected");
                 assert!(!has(&rt, &format!("mask-current-name-{}", other.number())));
-                let name = mask_title(rt.state.session.doc.rec().unwrap(), other);
+                let name = rt.state.mask_names().title(other).to_string();
                 assert_eq!(thumb_label(&rt, &format!("mask-thumb-{}", other.number())), name);
                 let icon = element_rect(&rt, &format!("mask-thumb-icon-{}", other.number()));
                 let (l, r) = (icon[0] - t[0], t[0] + t[2] - icon[0] - icon[2]);

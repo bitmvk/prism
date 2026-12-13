@@ -1,7 +1,7 @@
 use super::*;
 use crate::history::{self, Dir};
 use crate::masks::tests::{add, adjust, done, new_mask, settled, tap_off_name};
-use crate::masks::mask_title;
+use crate::masks::MaskNames;
 use crate::app_tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
 use crate::{PanelView, Field, add_tool, value_entry};
 use prism_core::edit::{EditRecord, Mask, StackEntry};
@@ -280,8 +280,8 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     toggle_stack(&mut rt);
     settled(&mut rt);
     assert_eq!((mask_name(&rt, a), mask_name(&rt, b)), (None, None));
-    assert_eq!(mask_title(rec(&rt), a), "Mask 1");
-    assert_eq!(mask_title(rec(&rt), b), "Mask 2");
+    assert_eq!(rt.state.mask_names().title(a), "Mask 1");
+    assert_eq!(rt.state.mask_names().title(b), "Mask 2");
     open_rename(&mut rt, a);
     assert_eq!(
         rt.state.rename.typed(), "",
@@ -295,12 +295,12 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
         shown_text(&rt, &format!("rename-{}", a.number())).as_deref(),
         Some("Sky")
     );
-    assert_eq!(mask_title(rec(&rt), b), "Mask 2", "the other keeps its own");
+    assert_eq!(rt.state.mask_names().title(b), "Mask 2", "the other keeps its own");
 
     open_rename(&mut rt, a);
     rename_to(&mut rt, "");
     assert_eq!(mask_name(&rt, a), None);
-    assert_eq!(mask_title(rec(&rt), a), "Mask 1");
+    assert_eq!(rt.state.mask_names().title(a), "Mask 1");
     let before = steps(&rt);
     open_rename(&mut rt, a);
     rename_to(&mut rt, "");
@@ -334,7 +334,7 @@ fn default_mask_names_are_unique_across_nested_masks() {
     crate::app_tests::edit_behind_the_apps_back(&mut rec, |rec| {
         rec.set_stack([outer, named, after].map(StackEntry::Masked).to_vec())
     });
-    let titles = [ids.0, ids.1, ids.2, ids.3].map(|id| mask_title(&rec, id));
+    let titles = [ids.0, ids.1, ids.2, ids.3].map(|id| MaskNames::of(&rec).title(id).to_string());
     assert_eq!(titles, ["Mask 1", "Mask 3", "Mask 2", "Mask 4"]);
 }
 

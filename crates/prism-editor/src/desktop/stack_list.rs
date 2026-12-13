@@ -83,7 +83,7 @@ fn entry_row(
         StackEntry::Masked(_) => None,
     };
     let missing = flag.as_ref().is_some_and(crate::tool_sources_ui::RowFlag::skipped);
-    let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(eng, rec, entry));
+    let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(s, eng, rec, entry));
     let (icon_id, enabled) = match entry {
         StackEntry::Tool(inst) => (inst.tool().0.as_str(), inst.enabled()),
         StackEntry::Masked(m) => ("ui:mask", m.enabled),

@@ -56,13 +56,8 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
     let v = s.masks.view.as_ref()?;
     let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
     let t = tok::theme(true);
-    let names = shown_names(rec, None);
-    let name_of = |id: InstanceId| {
-        names
-            .iter()
-            .find_map(|(m, n)| (*m == id).then_some(n.as_str()))
-            .unwrap_or_default()
-    };
+    let names = s.mask_names();
+    let name_of = |id: InstanceId| names.title(id);
     let mut r = row()
         .key("mask-rail")
         .w_full()
@@ -548,14 +543,11 @@ fn pins(s: &State, lay: &StageLayout) -> El {
     }
     let img = lay.baked.image_rect(lay.size, lay.aspect);
     let selected = s.masks.open_mask();
-    let names = shown_names(rec, None);
+    let names = s.mask_names();
     for m in top_masks(rec) {
         let id = m.id();
         let Some(at) = pin_at(s, id) else { continue };
-        let name = names
-            .iter()
-            .find_map(|(m, n)| (*m == id).then_some(n.as_str()))
-            .unwrap_or_default();
+        let name = names.title(id);
         let crate::geometry::StagePt { x, y } = img.at_uv(at);
         let on = selected == Some(id);
         let dot = el()
@@ -976,11 +968,11 @@ pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate:
 
 pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
     let picker = s.masks.view.as_ref()?.picker()?;
-    let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
+    let eng = s.engine.get()?;
     let t = tok::theme(true);
     let title = match picker {
         Picker::Create => "New mask".to_string(),
-        Picker::Join => format!("Add to {}", mask_title(rec, current(s)?.id())),
+        Picker::Join => format!("Add to {}", s.mask_names().title(current(s)?.id())),
     };
     const GAP: f32 = 4.0;
     const PER_ROW: usize = 4;
@@ -1135,7 +1127,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let rec = s.session.doc.rec()?;
     rec.find_mask_stack(id)?;
     let t = tok::theme(true);
-    let title = mask_title(rec, id);
+    let title = s.mask_names().title(id).to_string();
     let close = |s: &mut State| {
         close_menu(s);
     };

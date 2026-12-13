@@ -78,11 +78,7 @@ pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
 
 fn adjustments(s: &State, k: &Kit, mask: InstanceId, width: f32, scale: f32) -> El {
     let t = tok::theme(true);
-    let name = s
-        .session.doc
-        .rec()
-        .map(|rec| masks::mask_title(rec, mask))
-        .unwrap_or_default();
+    let name = s.mask_names().title(mask).to_string();
     col()
         .key("desk-mask-adjustments")
         .w_full()
@@ -155,11 +151,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
     let t = tok::theme(true);
     let id = m.id();
     let open = s.masks.open_mask() == Some(id);
-    let name = s
-        .session.doc
-        .rec()
-        .map(|rec| masks::mask_title(rec, id))
-        .unwrap_or_default();
+    let name = s.mask_names().title(id).to_string();
     let enabled = m.enabled;
     let head = row()
         .w_full()

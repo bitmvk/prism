@@ -746,3 +746,26 @@ fn every_button_on_the_desktop_and_the_phone_has_a_key_and_a_label() {
     let phone = crate::app_tests::opened();
     assert_eq!(unnamed(&phone), Vec::<String>::new(), "phone");
 }
+
+#[test]
+fn a_frame_with_several_masks_names_them_once_and_a_second_frame_not_at_all() {
+    use crate::test_seam::{Seen::MaskNamesComputed, count};
+    let mut rt = desk();
+    const MASKS: usize = 3;
+    for _ in 0..MASKS {
+        rt.update(|s, _| {
+            crate::masks::create_empty_mask(s);
+        });
+    }
+    settle(&mut rt, "the masks made", crate::app_tests::idle);
+    let before = count(MaskNamesComputed);
+    rt.update(|s, _| {
+        crate::masks::create_empty_mask(s);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(masks_of(&rt).len(), MASKS + 1);
+    assert_eq!(count(MaskNamesComputed), before + 1, "every row, title and panel of the frame reads one naming");
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert_eq!(count(MaskNamesComputed), before + 1, "a second frame reads the names it kept");
+}

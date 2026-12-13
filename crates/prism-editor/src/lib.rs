@@ -248,6 +248,7 @@ mod follow_context;
 mod history;
 mod hook_failures;
 mod jobs;
+mod kept;
 mod library;
 mod library_batch;
 mod library_ui;

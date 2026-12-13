@@ -376,7 +376,7 @@ fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
     let find = |list: &[(InstanceId, Item<'_>)], id| list.iter().position(|(i, _)| *i == id);
     let name = |rec: &EditRecord, it: &Item<'_>| match (it.tool, it.mask) {
         (Some(i), _) => crate::instance_name(eng, rec, i),
-        (_, Some(m)) => masks::mask_title(rec, m.id()),
+        (_, Some(m)) => masks::MaskNames::of(rec).title(m.id()).to_string(),
         _ => String::new(),
     };
     for (id, b) in &old {
@@ -384,7 +384,7 @@ fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
             && new[i].1.parent != b.parent
         {
             return match new[i].1.parent {
-                Parent::Mask(m) => format!("Move to {}", masks::mask_title(after, m)),
+                Parent::Mask(m) => format!("Move to {}", masks::MaskNames::of(after).title(m)),
                 _ => "Move to the stack".into(),
             };
         }
@@ -404,10 +404,10 @@ fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
         match (b.tool, a.tool, b.mask, a.mask) {
             (Some(x), Some(y), ..) if x != y => return instance_label(eng, after, x, y),
             (.., Some(x), Some(y)) if x.mask != y.mask || x.opacity != y.opacity => {
-                return format!("Edit {}", masks::mask_title(after, y.id()));
+                return format!("Edit {}", masks::MaskNames::of(after).title(y.id()));
             }
             (.., Some(x), Some(y)) if x.name != y.name => {
-                return format!("Rename {}", masks::mask_title(after, y.id()));
+                return format!("Rename {}", masks::MaskNames::of(after).title(y.id()));
             }
             _ => {}
         }

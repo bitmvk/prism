@@ -26,7 +26,6 @@ use std::time::Duration;
 
 pub(crate) mod batch;
 pub(crate) mod desk;
-mod kept;
 pub(crate) mod picker;
 pub(crate) mod screen;
 mod thumbs;
@@ -35,7 +34,7 @@ use batch::*;
 use picker::*;
 use screen::*;
 
-pub(crate) use kept::{Kept, Versioned};
+pub(crate) use crate::kept::{self, Kept, Versioned};
 pub(crate) use thumbs::ThumbKey;
 #[cfg(test)]
 pub(crate) use thumbs::THUMB_RETRY_FIRST_DELAY;

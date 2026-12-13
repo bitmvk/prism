@@ -1,6 +1,8 @@
 use crate::geometry::{StagePt, StageRect, StageSize, UvPt};
 use crate::document::DrawnVersion;
 use crate::jobs::{AppWake, Background};
+use crate::document::ContentVersion;
+use crate::kept::{Kept, Versioned};
 use prism_core::tool::Caller;
 use crate::document::{Change, Progress};
 use prism_core::render::{Cancel, Coverage, MaskOverlay, Render};
@@ -117,6 +119,7 @@ pub(crate) struct Masks {
     pin_keys_of: Option<(DrawnVersion, u64, crate::session::SessionId)>,
     pin_req: Background<Result<Pin, String>>,
     pin_asked: Option<PinKey>,
+    names: Kept<ContentVersion, MaskNames>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +179,7 @@ impl Masks {
             pin_keys: Vec::new(),
             pin_keys_of: None,
             pin_req: wake.background(),
+            names: Kept::new(crate::test_seam::Seen::MaskNamesComputed),
             pin_asked: None,
         }
     }
@@ -472,54 +476,63 @@ fn all_masks(rec: &EditRecord) -> Vec<&MaskStack> {
     out
 }
 
-fn shown_names(rec: &EditRecord, plain: Option<InstanceId>) -> Vec<(InstanceId, String)> {
-    let own = |m: &MaskStack| {
-        m.name
-            .as_deref()
-            .filter(|n| !n.trim().is_empty() && Some(m.id()) != plain)
-            .map(str::to_string)
-    };
-    let masks = all_masks(rec);
-    let mut taken: std::collections::HashSet<String> =
-        masks.iter().filter_map(|m| own(m)).collect();
-    masks
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            let name = own(m).unwrap_or_else(|| {
-                let n = (i + 1..)
-                    .map(|n| format!("Mask {n}"))
-                    .find(|n| !taken.contains(n))
-                    .unwrap_or_default();
-                taken.insert(n.clone());
-                n
-            });
-            (m.id(), name)
-        })
-        .collect()
+#[derive(Debug, PartialEq)]
+pub(crate) struct MaskNames(Vec<(InstanceId, String)>);
+
+impl MaskNames {
+    pub(crate) fn of(rec: &EditRecord) -> Self {
+        Self::with_the_own_name_of(rec, None)
+    }
+
+    pub(crate) fn default_for(rec: &EditRecord, id: InstanceId) -> String {
+        Self::with_the_own_name_of(rec, Some(id)).title(id).to_string()
+    }
+
+    fn with_the_own_name_of(rec: &EditRecord, plain: Option<InstanceId>) -> Self {
+        let own = |m: &MaskStack| {
+            m.name
+                .as_deref()
+                .filter(|n| !n.trim().is_empty() && Some(m.id()) != plain)
+                .map(str::to_string)
+        };
+        let masks = all_masks(rec);
+        let mut taken: std::collections::HashSet<String> = masks.iter().filter_map(|m| own(m)).collect();
+        Self(
+            masks
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let name = own(m).unwrap_or_else(|| {
+                        let n = (i + 1..)
+                            .map(|n| format!("Mask {n}"))
+                            .find(|n| !taken.contains(n))
+                            .unwrap_or_default();
+                        taken.insert(n.clone());
+                        n
+                    });
+                    (m.id(), name)
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn title(&self, id: InstanceId) -> &str {
+        self.0.iter().find_map(|(m, n)| (*m == id).then_some(n.as_str())).unwrap_or_default()
+    }
+
+    fn first_free(&self, base: &str) -> String {
+        (1..)
+            .map(|n| format!("{base} {n}"))
+            .find(|name| self.0.iter().all(|(_, n)| n != name))
+            .unwrap_or_default()
+    }
 }
 
-pub(crate) fn mask_title(rec: &EditRecord, id: InstanceId) -> String {
-    let names = shown_names(rec, None);
-    names
-        .into_iter()
-        .find_map(|(m, n)| (m == id).then_some(n))
-        .unwrap_or_default()
-}
-
-pub(crate) fn default_mask_name(rec: &EditRecord, id: InstanceId) -> String {
-    shown_names(rec, Some(id))
-        .into_iter()
-        .find_map(|(m, n)| (m == id).then_some(n))
-        .unwrap_or_default()
-}
-
-fn mask_name(rec: &EditRecord, base: &str) -> String {
-    let shown = shown_names(rec, None);
-    (1..)
-        .map(|n| format!("{base} {n}"))
-        .find(|name| shown.iter().all(|(_, n)| n != name))
-        .unwrap_or_default()
+impl State {
+    pub(crate) fn mask_names(&self) -> Versioned<MaskNames> {
+        let content = self.session.doc.content_version();
+        self.masks.names.get(content, || self.session.doc.rec().map(MaskNames::of).unwrap_or(MaskNames(Vec::new())))
+    }
 }
 
 fn new_layer(rec: &mut RecordEdit<'_>, def: &ToolDef, combine: Combine) -> MaskLayer {
@@ -720,7 +733,7 @@ fn duplicate_mask(s: &mut State, id: InstanceId) {
         };
         if let Some(name) = m.name.as_deref().filter(|n| !n.trim().is_empty()) {
             let base = name.split(" copy").next().unwrap_or_default();
-            m.name = Some(mask_name(rec, &format!("{base} copy")));
+            m.name = Some(MaskNames::of(rec).first_free(&format!("{base} copy")));
         }
         copied = Some(m.id());
         rec.insert(Place::Stack, at + 1, StackEntry::Masked(m));

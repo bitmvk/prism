@@ -66,7 +66,7 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
             id,
             is_mask: true,
             custom_at_open: own_name(m.name.as_deref()),
-            default_placeholder: masks::default_mask_name(rec, id),
+            default_placeholder: masks::MaskNames::default_for(rec, id),
             opened_at_clock: now,
             inline: None,
         }

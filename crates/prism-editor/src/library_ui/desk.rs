@@ -143,7 +143,7 @@ struct DeskCounts {
 
 type CountsKey = (LibraryRevision, HourNumber, Vec<String>, Collection);
 
-type RowsKey = (super::kept::Version, u32, Group);
+type RowsKey = (crate::kept::Version, u32, Group);
 
 pub(crate) struct Desk {
     pub(crate) collection: Collection,

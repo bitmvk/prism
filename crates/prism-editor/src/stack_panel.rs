@@ -173,7 +173,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
             display_idx,
             max_drag,
             pitches.clone(),
-            &entry_label(eng, rec, entry),
+            &entry_label(s, eng, rec, entry),
             Some(cross_fn(id)),
             move |s, d| drop_stack_row(s, place, id, d, n, has_raw),
         );
@@ -209,7 +209,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
                 i,
                 m - 1,
                 uniform_pitches(m),
-                &entry_label(eng, rec, e),
+                &entry_label(s, eng, rec, e),
                 Some(cross_fn(sub_id)),
                 move |s, d| match d.cross {
                     Some(c) => drop_across(s, place, sub_id, c),
@@ -296,10 +296,10 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
 
 pub(crate) const SUB_STACK_INDENT: f32 = 28.0;
 
-pub(crate) fn entry_label(eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> String {
+pub(crate) fn entry_label(s: &State, eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> String {
     match entry {
         StackEntry::Tool(inst) => instance_name(eng, rec, inst),
-        StackEntry::Masked(m) => masks::mask_title(rec, m.id()),
+        StackEntry::Masked(m) => s.mask_names().title(m.id()).to_string(),
     }
 }
 
@@ -317,7 +317,7 @@ pub(crate) fn stack_row(
         StackEntry::Masked(_) => None,
     };
     let missing = flag.as_ref().is_some_and(crate::tool_sources_ui::RowFlag::skipped);
-    let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(eng, rec, entry));
+    let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(s, eng, rec, entry));
     let delete_label = format!("Delete {name}");
     let (icon_id, enabled, edit_icon, edit_label) = match entry {
         StackEntry::Tool(inst) => (inst.tool().0.as_str(), inst.enabled(), "ui:raw", "Edit tool"),

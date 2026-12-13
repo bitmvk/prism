@@ -42,9 +42,9 @@ fn history_steps_are_named_by_what_they_changed() {
     });
     settle(&mut rt, "moved into a new mask", idle);
     let rec = rt.state.session.doc.rec().unwrap();
-    let title = masks::mask_title(rec, mask);
+    let title = masks::MaskNames::of(rec).title(mask).to_string();
     let new_title = match rec.stack().last() {
-        Some(StackEntry::Masked(m)) => masks::mask_title(rec, m.id()),
+        Some(StackEntry::Masked(m)) => masks::MaskNames::of(rec).title(m.id()).to_string(),
         e => panic!("{e:?}"),
     };
     let h = api::history(&rt.state);
