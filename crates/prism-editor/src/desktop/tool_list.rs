@@ -17,11 +17,6 @@ fn open_tool(s: &State) -> Option<ToolId> {
     }
 }
 
-pub(super) fn crops(s: &State, id: InstanceId) -> bool {
-    s.find_instance(id)
-        .is_some_and(|i| crate::editor::cropping_tool_id(s).as_ref() == Some(i.tool()))
-}
-
 fn listed(cell: &Cell) -> bool {
     matches!(cell, Cell::Tool(def) if def.crop_controls().is_none())
 }

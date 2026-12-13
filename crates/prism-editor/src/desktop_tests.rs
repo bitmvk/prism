@@ -826,3 +826,17 @@ fn scrolling_the_desktop_stack_list_does_not_rebuild_the_view_for_the_name_rows_
     assert!(row_after[1] < row_before[1], "the list scrolled: {row_before:?} -> {row_after:?}");
     assert!(count(ViewBuilt) - before <= 2, "{} view builds over 20 scrolled frames", count(ViewBuilt) - before);
 }
+
+#[test]
+fn the_geometry_tab_and_the_phones_crop_view_name_the_same_open_crop_tool() {
+    let mut rt = desk();
+    tap(&mut rt, "desk-tab-geometry");
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    assert_eq!(tabs::Tab::of(&rt.state), tabs::Tab::Geometry);
+    let (open, _) = crate::stage::the_open_crop_tool(&rt.state).expect("the crop tool is open");
+    assert_eq!(crate::crop_view(&rt.state), Some(crate::CropView::Crop(open)), "the stage crops with the tool the tab opened");
+    tap(&mut rt, "desk-tab-edit");
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    assert!(crate::stage::the_open_crop_tool(&rt.state).is_none());
+    assert_eq!((tabs::Tab::of(&rt.state), crate::crop_view(&rt.state)), (tabs::Tab::Edit, None));
+}

@@ -24,16 +24,9 @@ impl Tab {
         } else if s.masks.open() {
             Tab::Masks
         } else {
-            match panel_view(s) {
-                PanelView::Tool(id) if tool_list::crops(s, id) => Tab::Geometry,
-                PanelView::Hidden
-                | PanelView::Tool(_)
-                | PanelView::Stack
-                | PanelView::Raw
-                | PanelView::Layer(_)
-                | PanelView::MaskFeather(_)
-                | PanelView::MaskLayers(_)
-                | PanelView::Tools => Tab::Edit,
+            match crate::stage::the_open_crop_tool(s) {
+                Some(_) => Tab::Geometry,
+                None => Tab::Edit,
             }
         }
     }

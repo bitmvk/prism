@@ -884,15 +884,18 @@ impl State {
     }
 }
 
-pub(crate) fn crop_view(s: &State) -> Option<CropView> {
+pub(crate) fn the_open_crop_tool(s: &State) -> Option<(InstanceId, &ToolDef)> {
     let PanelView::Tool(id) = panel_view(s) else {
         return None;
     };
-    let inst = s.find_instance(id)?;
-    if !inst.enabled() {
+    Some((id, s.cropping_tool(id)?))
+}
+
+pub(crate) fn crop_view(s: &State) -> Option<CropView> {
+    let (id, def) = the_open_crop_tool(s)?;
+    if !s.find_instance(id)?.enabled() {
         return None;
     }
-    let def = s.cropping_tool(id)?;
     let shows_rect = visible_specs(s, id, def)
         .iter()
         .any(|p| !p.hidden && kind_has_rect(&p.kind));
