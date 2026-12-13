@@ -102,12 +102,7 @@ pub struct State {
     pub(crate) layout: Layout,
     pub(crate) shell_shows_the_histogram: bool,
     pub(crate) expanded: HashSet<String>,
-    pub(crate) sections_open: HashMap<desktop::SectionId, bool>,
-    pub(crate) pointer_nudge: Option<widgets::pointer_slider::Nudge>,
-    pub(crate) sides: desktop::Sides,
-    pub(crate) scope: desktop::scopes::ScopeView,
-    pub(crate) desk_histogram: desktop::histogram::ShownByLook,
-    pub(crate) popup_request: Option<rune::PopupMenuRequest>,
+    pub(crate) desk: desktop::DesktopShell,
 }
 
 impl State {
@@ -241,12 +236,7 @@ impl State {
             layout: Layout::Phone,
             shell_shows_the_histogram: false,
             expanded: HashSet::new(),
-            sections_open: HashMap::new(),
-            pointer_nudge: None,
-            sides: desktop::Sides::default(),
-            scope: desktop::scopes::ScopeView::default(),
-            desk_histogram: desktop::histogram::shown_by_look(),
-            popup_request: None,
+            desk: desktop::DesktopShell::default(),
         };
         if no_storage {
             s.toast_what_happened(

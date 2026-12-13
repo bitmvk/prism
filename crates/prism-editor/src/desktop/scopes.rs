@@ -120,9 +120,9 @@ pub(crate) fn look_consumers(s: &State) -> LookConsumers {
         return LookConsumers::NONE;
     }
     LookConsumers {
-        navigator: s.sides.shown(Side::Left),
-        scope: s.sides.shown(Side::Right).then_some(s.scope.mode),
-        clip: ClipMarks { shadows: s.scope.show_shadows, highlights: s.scope.show_highlights },
+        navigator: s.desk.sides.shown(Side::Left),
+        scope: s.desk.sides.shown(Side::Right).then_some(s.desk.scope.mode),
+        clip: ClipMarks { shadows: s.desk.scope.show_shadows, highlights: s.desk.scope.show_highlights },
     }
 }
 
@@ -226,8 +226,8 @@ pub(crate) fn preview_consumers(s: &State) -> PreviewConsumers {
 }
 
 pub(crate) fn show_clipping(s: &mut State, shadows: bool, highlights: bool) {
-    s.scope.show_shadows = shadows;
-    s.scope.show_highlights = highlights;
+    s.desk.scope.show_shadows = shadows;
+    s.desk.scope.show_highlights = highlights;
 }
 
 pub(crate) fn scopes(s: &State) -> Option<Scopes> {

@@ -553,3 +553,14 @@ fn back_closes_an_open_tool_whose_tool_left_the_registry_and_stays_in_the_editor
     assert_eq!(rt.state.open_tool_id(), None, "Back closes the tool");
     assert_eq!(rt.state.lib.screen(), library_ui::Screen::Editor, "and stays in the editor");
 }
+
+#[test]
+fn the_desktop_shells_state_stays_inert_while_the_phone_edits() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.tone");
+    settle(&mut rt, "the tool is open", idle);
+    let desk = &rt.state.desk;
+    assert_eq!(desk.sides, crate::desktop::Sides::default());
+    assert_eq!(desk.scope, crate::desktop::scopes::ScopeView::default());
+    assert!(desk.sections_open.is_empty() && desk.pointer_nudge.is_none() && desk.popup_request.is_none());
+}

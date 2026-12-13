@@ -1614,7 +1614,7 @@ const POLLED: &[Polled] = &[
     },
     Polled {
         poll: |s, p| widgets::pointer_slider::settle_nudge(s, p.tx),
-        owes: |s| s.pointer_nudge.is_some().then_some(InFlight::PointerNudge),
+        owes: |s| s.desk.pointer_nudge.is_some().then_some(InFlight::PointerNudge),
     },
     Polled { poll: |s, p| poll_panel_fling(s, p.clock, p.tx), owes: |s| s.panel_fling.running().then_some(InFlight::PanelFling) },
     Polled { poll: |s, p| library_ui::poll(s, p.clock, p.tx), owes: library_ui::owes },

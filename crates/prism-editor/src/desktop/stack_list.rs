@@ -166,7 +166,7 @@ fn entry_row(
 }
 
 pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
-    if !s.sides.shown(Side::Left) {
+    if !s.desk.sides.shown(Side::Left) {
         return None;
     }
     rename::InlineAt::over(s, id, crate::desktop::keys::desk_entry_name(id))

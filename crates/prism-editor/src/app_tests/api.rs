@@ -216,7 +216,7 @@ fn only_what_shows_the_look_is_built_from_it_and_a_new_scope_is_built_without_re
     assert!(clip_overlay(&rt.state).is_none(), "no overlay while clipping is hidden");
     let readbacks = crate::test_seam::readbacks().len();
     let looks = looks_published();
-    rt.update(|s, _| s.scope.mode = Mode::Parade);
+    rt.update(|s, _| s.desk.scope.mode = Mode::Parade);
     settle(&mut rt, "the parade is built", idle);
     let shown = scopes(&rt.state).unwrap();
     assert!(shown.graph(Mode::Parade).is_some(), "the shown scope is built from the published look");
@@ -440,7 +440,7 @@ fn a_drag_with_the_histogram_hidden_publishes_none() {
     let mut rt = opened();
     rt.update(|s, _| {
         crate::editor::set_layout(s, crate::state::Layout::Desktop);
-        s.sides.toggle_all();
+        s.desk.sides.toggle_all();
     });
     assert!(!crate::desktop::scopes::look_consumers(&rt.state).any());
     let mut at_first_frame = None;

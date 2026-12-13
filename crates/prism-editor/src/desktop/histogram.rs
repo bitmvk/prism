@@ -45,7 +45,7 @@ const LUMA: Color = Color {
 };
 
 pub(super) fn view(s: &State, width: f32) -> El {
-    let v = s.scope;
+    let v = s.desk.scope;
     let mut frame = el()
         .key("desk-histogram")
         .w_full()
@@ -153,9 +153,9 @@ fn vector_grid(w: f32, h: f32) -> Shape {
 
 fn clip_triangle(s: &State, shadows: bool, clipped: bool, width: f32) -> El {
     let on = if shadows {
-        s.scope.show_shadows
+        s.desk.scope.show_shadows
     } else {
-        s.scope.show_highlights
+        s.desk.scope.show_highlights
     };
     let lit = if shadows {
         Color {
@@ -211,7 +211,7 @@ fn clip_triangle(s: &State, shadows: bool, clipped: bool, width: f32) -> El {
             }),
     )
     .on_press(move |s: &mut State| {
-        let v = s.scope;
+        let v = s.desk.scope;
         match shadows {
             true => super::scopes::show_clipping(s, !v.show_shadows, v.show_highlights),
             false => super::scopes::show_clipping(s, v.show_shadows, !v.show_highlights),
@@ -221,7 +221,7 @@ fn clip_triangle(s: &State, shadows: bool, clipped: bool, width: f32) -> El {
 
 fn controls(s: &State) -> El {
     let t = tok::theme(true);
-    let v = s.scope;
+    let v = s.desk.scope;
     let modes = Mode::ALL.into_iter().fold(
         row()
             .key("desk-scope-modes")
@@ -252,7 +252,7 @@ fn controls(s: &State) -> El {
                             .color(if on { t.text } else { t.text_secondary })
                             .a11y_hidden(),
                     )
-                    .on_press(move |s: &mut State| s.scope.mode = m),
+                    .on_press(move |s: &mut State| s.desk.scope.mode = m),
             )
         },
     );
@@ -268,7 +268,7 @@ fn channels(s: &State) -> El {
     Channel::ALL
         .into_iter()
         .fold(row().h(CONTROL_H).gap(1.0), |r, c| {
-            let on = s.scope.channel == c;
+            let on = s.desk.scope.channel == c;
             let (label, color, help) = match c {
                 Channel::All => ("•", t.text, "All channels"),
                 Channel::Luma => ("L", LUMA.alpha(1.0), "Luminance"),
@@ -293,7 +293,7 @@ fn channels(s: &State) -> El {
                             .color(if on { color } else { color.alpha(0.55) })
                             .a11y_hidden(),
                     )
-                    .on_press(move |s: &mut State| s.scope.channel = c),
+                    .on_press(move |s: &mut State| s.desk.scope.channel = c),
             )
         })
 }
@@ -319,7 +319,7 @@ pub(crate) fn shown_by_look() -> ShownByLook {
 }
 
 fn shown(s: &State, hist: &Arc<Histogram>, channel: Channel) -> Versioned<Shown> {
-    s.desk_histogram.get((OfLook(hist.clone()), channel), || Shown { curves: Curves::of(hist, channel), clipping: clipping(hist) })
+    s.desk.histogram.get((OfLook(hist.clone()), channel), || Shown { curves: Curves::of(hist, channel), clipping: clipping(hist) })
 }
 
 #[derive(PartialEq)]

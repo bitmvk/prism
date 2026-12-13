@@ -67,7 +67,7 @@ pub(crate) struct Nudge {
 
 pub(crate) fn settle_nudge(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
     use crate::needs::Needs;
-    let Some(n) = &s.pointer_nudge else {
+    let Some(n) = &s.desk.pointer_nudge else {
         return Needs::NOTHING;
     };
     let quiet = s.clock - n.last_clock;
@@ -75,7 +75,7 @@ pub(crate) fn settle_nudge(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
         tx.wake_after(NUDGE_SETTLE.saturating_sub(Duration::from_secs_f64(quiet)));
         return Needs::NOTHING;
     }
-    let Some(n) = s.pointer_nudge.take() else {
+    let Some(n) = s.desk.pointer_nudge.take() else {
         return Needs::NOTHING;
     };
     if let Some(v) = current_scalar(s, n.id, &n.path) {
@@ -229,7 +229,7 @@ pub(crate) fn slider(sl: Slider) -> El {
                 tx.instant();
                 set_param(s, id, &wheel_path, next, Progress::GestureStep);
             }
-            s.pointer_nudge = Some(Nudge {
+            s.desk.pointer_nudge = Some(Nudge {
                 id,
                 path: wheel_path.clone(),
                 last_clock: tx.clock(),

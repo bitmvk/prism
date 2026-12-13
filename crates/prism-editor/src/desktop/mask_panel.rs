@@ -435,7 +435,7 @@ pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
         .session.doc
         .rec()
         .is_some_and(|rec| masks::top_masks(rec).any(|m| m.id() == id));
-    if !is_mask || !s.sides.shown(Side::Right) || tabs::Tab::of(s) != tabs::Tab::Masks {
+    if !is_mask || !s.desk.sides.shown(Side::Right) || tabs::Tab::of(s) != tabs::Tab::Masks {
         return None;
     }
     rename::InlineAt::over(s, id, mask_name_key(id))

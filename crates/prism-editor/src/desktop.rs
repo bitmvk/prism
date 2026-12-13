@@ -70,6 +70,28 @@ enum SidesShown {
     AllHidden { left: bool, right: bool },
 }
 
+pub(crate) struct DesktopShell {
+    pub(crate) sides: Sides,
+    pub(crate) scope: scopes::ScopeView,
+    pub(crate) histogram: histogram::ShownByLook,
+    pub(crate) sections_open: std::collections::HashMap<SectionId, bool>,
+    pub(crate) pointer_nudge: Option<crate::widgets::pointer_slider::Nudge>,
+    pub(crate) popup_request: Option<rune::PopupMenuRequest>,
+}
+
+impl Default for DesktopShell {
+    fn default() -> Self {
+        Self {
+            sides: Sides::default(),
+            scope: scopes::ScopeView::default(),
+            histogram: histogram::shown_by_look(),
+            sections_open: std::collections::HashMap::new(),
+            pointer_nudge: None,
+            popup_request: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sides {
     left_w: f32,
@@ -161,11 +183,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(canvas_fill())
         .child(photo);
     let mut main = row().key("desk-main").w_full().grow(1.0).min_h(0.0);
-    if s.sides.shown(Side::Left) {
+    if s.desk.sides.shown(Side::Left) {
         main = main.child(left_panel(s)).child(resizer(Side::Left));
     }
     main = main.child(center);
-    if s.sides.shown(Side::Right) {
+    if s.desk.sides.shown(Side::Right) {
         main = main
             .child(resizer(Side::Right))
             .child(right_panel(s, &k, scale));
@@ -185,14 +207,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 const NOTHING_TO_AVOID_ON_A_DESKTOP: layers::Avoid = [0.0, 0.0];
 
 pub(crate) fn on_popup_menu(s: &mut State, req: PopupMenuRequest, _: &mut Tx) {
-    s.popup_request = Some(req);
+    s.desk.popup_request = Some(req);
 }
 
 pub(crate) fn popup_menu(s: &State) -> Vec<El> {
     let mut menu_layer = Vec::new();
-    if let Some(req) = &s.popup_request {
+    if let Some(req) = &s.desk.popup_request {
         rune_kit::Menu::from_popup_menu("desk-popup", req, |s: &mut State, picked, tx: &mut Tx| {
-            s.popup_request = None;
+            s.desk.popup_request = None;
             tx.resolve_popup_menu(picked);
         })
         .build(&Kit::neutral(true), &mut menu_layer);
@@ -201,7 +223,7 @@ pub(crate) fn popup_menu(s: &State) -> Vec<El> {
 }
 
 pub(crate) fn dismiss_popup_menu(s: &mut State, tx: &mut Tx) -> bool {
-    if s.popup_request.take().is_none() {
+    if s.desk.popup_request.take().is_none() {
         return false;
     }
     tx.resolve_popup_menu(None);
@@ -262,7 +284,7 @@ fn top_bar(s: &State) -> El {
         }
     };
     let side_button = |side: Side, key: &str, icon_id: UiIcon, help: &str| {
-        let on = s.sides.shown(side);
+        let on = s.desk.sides.shown(side);
         bar_button(s, key, icon_id, help)
             .fill(if on {
                 Color::WHITE.alpha(0.07)
@@ -271,7 +293,7 @@ fn top_bar(s: &State) -> El {
             })
             .role("switch")
             .checked(on)
-            .on_press(move |s: &mut State| s.sides.toggle(side))
+            .on_press(move |s: &mut State| s.desk.sides.toggle(side))
     };
     let before_after = bar_button(
         s,
@@ -372,14 +394,14 @@ fn resizer(side: Side) -> El {
             Side::Right => -d.dx,
         };
         if d.phase == Phase::Down {
-            d.data = s.sides.width(side);
+            d.data = s.desk.sides.width(side);
         }
         if d.phase == Phase::Up && d.cancelled() {
-            s.sides.resize(side, d.data);
+            s.desk.sides.resize(side, d.data);
             return;
         }
         tx.instant();
-        s.sides.resize(side, d.data + grow);
+        s.desk.sides.resize(side, d.data + grow);
     })
 }
 
@@ -406,7 +428,7 @@ impl SectionId {
     }
 
     fn is_open(self, s: &State) -> bool {
-        s.sections_open.get(&self).copied().unwrap_or(self.open_by_default())
+        s.desk.sections_open.get(&self).copied().unwrap_or(self.open_by_default())
     }
 }
 
@@ -444,7 +466,7 @@ pub(crate) fn section(s: &State, id: SectionId, title: &str, body: impl FnOnce()
         )
         .on_press(move |s: &mut State| {
             let open = !id.is_open(s);
-            s.sections_open.insert(id, open);
+            s.desk.sections_open.insert(id, open);
         });
     col()
         .key(key.to_string())
@@ -472,7 +494,7 @@ fn scroll_body(key: &str) -> El {
 }
 
 fn left_panel(s: &State) -> El {
-    let w = s.sides.width(Side::Left);
+    let w = s.desk.sides.width(Side::Left);
     let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return side_column("desk-left", Side::Left, w);
     };
@@ -489,13 +511,13 @@ fn left_panel(s: &State) -> El {
         }))
         .scroll(ScrollSpec::default());
     side_column("desk-left", Side::Left, w)
-        .child(navigator::view(s, s.sides.content_w(Side::Left)))
+        .child(navigator::view(s, s.desk.sides.content_w(Side::Left)))
         .child(body)
 }
 
 fn right_panel(s: &State, k: &Kit, scale: f32) -> El {
-    let w = s.sides.width(Side::Right);
-    let content_w = s.sides.content_w(Side::Right);
+    let w = s.desk.sides.width(Side::Right);
+    let content_w = s.desk.sides.content_w(Side::Right);
     let tab = tabs::Tab::of(s);
     let mut body = scroll_body("panel");
     if s.engine.get().is_some() && s.session.doc.rec().is_some() {
@@ -581,7 +603,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Shortcut::Export if editing => tabs::Tab::Export.go(s),
         Shortcut::Tab(tab) if editing && s.engine.get().is_some() => tab.go(s),
         Shortcut::Clipping => {
-            let on = !(s.scope.show_shadows || s.scope.show_highlights);
+            let on = !(s.desk.scope.show_shadows || s.desk.scope.show_highlights);
             scopes::show_clipping(s, on, on);
         }
         Shortcut::Rename if editing => {
@@ -593,8 +615,8 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 None => rename::open(s, id, tx.clock().max(s.clock)),
             }
         }
-        Shortcut::Panels => s.sides.toggle_all(),
-        Shortcut::Panel(side) => s.sides.toggle(side),
+        Shortcut::Panels => s.desk.sides.toggle_all(),
+        Shortcut::Panel(side) => s.desk.sides.toggle(side),
         Shortcut::DeleteSelected if editing => {
             let Some(id) = s.open_committed_tool() else {
                 return false;

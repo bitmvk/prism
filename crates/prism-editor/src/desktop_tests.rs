@@ -184,7 +184,7 @@ fn ctrl_z_takes_back_an_added_tool_and_delete_removes_the_selected_one() {
 #[test]
 fn a_panel_edge_follows_the_pointer_for_the_whole_drag() {
     let mut rt = desk();
-    let start = rt.state.sides.width(Side::Right);
+    let start = rt.state.desk.sides.width(Side::Right);
     let edge = crate::app_tests::element_rect(&rt, "desk-resize-right");
     let (x, y) = (edge[0] + edge[2] * 0.5, edge[1] + edge[3] * 0.5);
     rt.pointer_down(x, y);
@@ -194,7 +194,7 @@ fn a_panel_edge_follows_the_pointer_for_the_whole_drag() {
     }
     rt.pointer_up(x - 80.0, y);
     rt.frame(1.0);
-    assert_eq!(rt.state.sides.width(Side::Right), start + 80.0);
+    assert_eq!(rt.state.desk.sides.width(Side::Right), start + 80.0);
 }
 
 #[test]
@@ -361,18 +361,18 @@ fn the_scope_switches_views_and_j_paints_clipping_on_the_photo() {
     );
     tap(&mut rt, "desk-scope-mode-wave");
     rt.frame(1.0);
-    assert_eq!(rt.state.scope.mode, scopes::Mode::Wave);
+    assert_eq!(rt.state.desk.scope.mode, scopes::Mode::Wave);
     assert!(
         !shown(&rt, "desk-scope-channel-luminance"),
         "no channels for a waveform"
     );
     tap(&mut rt, "desk-scope-mode-rgb");
     tap(&mut rt, "desk-scope-channel-red");
-    assert_eq!(rt.state.scope.channel, scopes::Channel::Red);
+    assert_eq!(rt.state.desk.scope.channel, scopes::Channel::Red);
 
     assert!(!shown(&rt, "desk-clip-overlay"));
     press(&mut rt, Key::Text("j".into()), Mods::default());
-    assert!(rt.state.scope.show_shadows && rt.state.scope.show_highlights);
+    assert!(rt.state.desk.scope.show_shadows && rt.state.desk.scope.show_highlights);
     settle(&mut rt, "the overlay is built off the UI thread", crate::app_tests::idle);
     rt.frame(1.0);
     assert!(shown(&rt, "desk-clip-overlay"));
@@ -639,7 +639,7 @@ fn a_menu_item_takes_a_click_held_across_frames() {
     let rec = rt.state.session.doc.rec().unwrap();
     let m = rec.find_mask_stack(id).unwrap();
     assert_eq!(m.mask.layers.len(), 1, "the held click picked the item");
-    assert!(rt.state.popup_request.is_none(), "the menu closed");
+    assert!(rt.state.desk.popup_request.is_none(), "the menu closed");
 }
 
 #[test]
@@ -797,7 +797,7 @@ fn a_side_section_closes_and_opens_from_its_head_and_remembers_it_by_its_id() {
     assert!(shown(&rt, "desk-history-list"), "history starts open");
     tap(&mut rt, "desk-section-history-head");
     assert!(!shown(&rt, "desk-history-list"));
-    assert_eq!(rt.state.sections_open.get(&crate::desktop::SectionId::History), Some(&false));
+    assert_eq!(rt.state.desk.sections_open.get(&crate::desktop::SectionId::History), Some(&false));
     assert!(shown(&rt, "desk-stack-list"), "the other sections stay as they were");
     tap(&mut rt, "desk-section-history-head");
     assert!(shown(&rt, "desk-history-list"));
