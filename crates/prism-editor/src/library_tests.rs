@@ -312,7 +312,7 @@ fn escape(rt: &mut Rt) {
 }
 
 fn open_picker(rt: &mut Rt) {
-    tap(rt, "library-add");
+    tap(rt, crate::library_ui::keys::LIBRARY_ADD);
     assert_eq!(rt.state.lib.screen(), Screen::Picker);
     settle(rt, "photos listed", |s| s.lib.picker.items.is_some());
     rt.frame(1.0 / 60.0);
@@ -355,9 +355,9 @@ fn import(rt: &mut Rt, uris: &[&str]) {
 fn the_app_starts_on_an_empty_library_with_add_and_settings() {
     let rt = app_on(phone(), None);
     assert_eq!(rt.state.lib.screen(), Screen::Library);
-    assert!(has(&rt, "library-empty"));
-    assert!(has(&rt, "library-add"));
-    assert!(has(&rt, "library-settings"));
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_EMPTY));
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_ADD));
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_SETTINGS));
     assert!(!has(&rt, "library"), "no editor header");
 }
 
@@ -370,8 +370,8 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     }
     assert_eq!(rt.state.lib.picker.albums.len(), 3);
 
-    tap(&mut rt, "picker-location");
-    assert!(has(&rt, "album-all") && has(&rt, "album-raw") && has(&rt, "album-files"));
+    tap(&mut rt, crate::library_ui::keys::PICKER_LOCATION);
+    assert!(has(&rt, "album-all") && has(&rt, "album-raw") && has(&rt, crate::library_ui::keys::ALBUM_FILES));
     let camera = rt
         .state
         .lib
@@ -384,7 +384,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     tap(&mut rt, "album-camera");
     assert_eq!(rt.state.lib.picker.sheet, None);
     assert_eq!(visible_uris(&rt.state), ["fake:a", "fake:d"]);
-    tap(&mut rt, "picker-location");
+    tap(&mut rt, crate::library_ui::keys::PICKER_LOCATION);
     tap(&mut rt, "album-all");
     assert_eq!(visible_uris(&rt.state).len(), 4);
 
@@ -664,12 +664,12 @@ fn access_is_asked_for_and_a_refusal_offers_the_settings() {
         ..Default::default()
     });
     let mut rt = app_on(media.clone(), None);
-    tap(&mut rt, "library-add");
-    assert!(has(&rt, "picker-access"));
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_ADD);
+    assert!(has(&rt, crate::library_ui::keys::PICKER_ACCESS));
     assert!(!has(&rt, "picker-settings"));
     tap(&mut rt, "picker-allow");
     assert_eq!(media.asked.load(Ordering::SeqCst), 1);
-    assert!(has(&rt, "picker-access"), "refused: still asking");
+    assert!(has(&rt, crate::library_ui::keys::PICKER_ACCESS), "refused: still asking");
     tap(&mut rt, "picker-settings");
     assert_eq!(media.settings_opened.load(Ordering::SeqCst), 1);
     media.set_access(Access::Full);
@@ -686,7 +686,7 @@ fn library_photos_are_selected_and_removed_without_touching_the_originals() {
     settle(&mut rt, "imported", idle);
     let ids: Vec<PhotoId> = rt.state.lib.library.photos_placed_or_held().iter().map(|p| p.id).collect();
     tap(&mut rt, "library-select");
-    assert!(!has(&rt, "library-add"));
+    assert!(!has(&rt, crate::library_ui::keys::LIBRARY_ADD));
     tap(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
     tap(&mut rt, &ThumbKey::Library(ids[2]).cell_key());
     assert_eq!(rt.state.session.doc.rec().cloned(), None, "selecting doesn't open");
@@ -705,18 +705,18 @@ fn library_photos_are_selected_and_removed_without_touching_the_originals() {
 fn settings_change_and_are_kept() {
     let dir = temp_dir("settings");
     let mut rt = app_on(phone(), Some(&dir));
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     assert_eq!(rt.state.lib.screen(), Screen::Settings);
     tap(&mut rt, "settings-cat-export");
-    choose(&mut rt, "setting-export-quality", "maximum");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_QUALITY, "maximum");
     assert!(!rt.state.settings.keep_location);
-    tap(&mut rt, "setting-export-location");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_LOCATION);
     escape(&mut rt);
     tap(&mut rt, "settings-cat-general");
-    choose(&mut rt, "setting-gesture", "1");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_GESTURE, "1");
     escape(&mut rt);
     tap(&mut rt, "settings-cat-raw");
-    tap(&mut rt, "setting-vignette");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_VIGNETTE);
     escape(&mut rt);
     tap(&mut rt, "settings-cat-editing");
     assert_eq!(
@@ -724,7 +724,7 @@ fn settings_change_and_are_kept() {
         settings::UnappliedGuides::Ask,
         "unapplied guides ask by default"
     );
-    choose(&mut rt, "setting-guides", "2");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_GUIDES, "2");
     let st = &rt.state.settings;
     assert_eq!(st.unapplied_guides, settings::UnappliedGuides::Discard);
     assert_eq!(st.export_quality, crate::export::ExportQuality::Maximum);
@@ -910,7 +910,7 @@ fn import_two_whose_thumbnails_never_load(rt: &mut Rt, media: &FakeMedia) {
 
 fn retry_until_a_tile_could_not_load(rt: &mut Rt) {
     for _ in 0..100 {
-        if has(rt, "could-not-load") {
+        if has(rt, crate::library_ui::keys::COULD_NOT_LOAD) {
             return;
         }
         let wake = rt.next_wake().expect("a retry is due");
@@ -925,7 +925,7 @@ fn a_tile_whose_thumbnail_gave_up_shows_that_it_could_not_load() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);
     import_two_whose_thumbnails_never_load(&mut rt, &media);
-    assert!(!has(&rt, "could-not-load"), "a tile still retrying looks like one loading");
+    assert!(!has(&rt, crate::library_ui::keys::COULD_NOT_LOAD), "a tile still retrying looks like one loading");
     retry_until_a_tile_could_not_load(&mut rt);
 }
 
@@ -956,9 +956,9 @@ fn with_the_access_banner_showing_the_phone_librarys_toast_sits_below_it() {
     for _ in 0..3 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(has(&rt, "library-no-access"));
-    let banner = crate::app_tests::element_rect(&rt, "library-no-access");
-    let toast = crate::app_tests::element_rect(&rt, "toast");
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS));
+    let banner = crate::app_tests::element_rect(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS);
+    let toast = crate::app_tests::element_rect(&rt, crate::chrome::keys::TOAST);
     assert!(toast[1] >= banner[1] + banner[3], "toast {toast:?} under the banner {banner:?}");
 }
 
@@ -977,7 +977,7 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     });
     assert!(rt.state.lib.missing.is_empty());
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "library-no-access"));
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS));
     tap(&mut rt, &ThumbKey::Library(c).cell_key());
     assert!(rt.state.session.doc.rec().is_none(), "no access: not opened");
 
@@ -989,7 +989,7 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     }
     assert_eq!(rt.state.lib.unknown().len(), 2);
     assert!(rt.state.lib.missing.is_empty());
-    assert!(!has(&rt, "library-no-access"));
+    assert!(!has(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS));
 
     media.exists_unknown.store(false, Ordering::SeqCst);
     wait_for(&mut rt, "a found missing", |rt| rt.state.lib.missing.contains(&a));
@@ -1300,7 +1300,7 @@ fn the_library_lays_photos_out_uncropped_at_their_own_aspect() {
         ids.iter().all(|id| aspect(rt, *id).is_some())
     });
     rt.frame(1.0 / 60.0);
-    let width = rect_of(&rt, "library-scroll")[2];
+    let width = rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[2];
     let want = [
         ("fake:a", 1.6),
         ("fake:b", 120.0 / 90.0),
@@ -1339,7 +1339,7 @@ fn a_long_press_starts_selecting_and_select_all_and_back_end_it() {
     assert!(rt.state.lib.selecting);
     assert_eq!(rt.state.lib.selection.ids(), [ids[1]]);
     assert_eq!(rt.state.session.doc.rec().cloned(), None, "a long press doesn't open");
-    assert!(has(&rt, "library-actions") && !has(&rt, "library-add"));
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_ACTIONS) && !has(&rt, crate::library_ui::keys::LIBRARY_ADD));
     tap(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
     tap(&mut rt, &ThumbKey::Library(ids[1]).cell_key());
     assert_eq!(rt.state.lib.selection.ids(), [ids[0]]);
@@ -1347,7 +1347,7 @@ fn a_long_press_starts_selecting_and_select_all_and_back_end_it() {
     assert_eq!(rt.state.lib.selection.len(), 3);
     escape(&mut rt);
     assert!(!rt.state.lib.selecting && rt.state.lib.selection.is_empty());
-    assert!(has(&rt, "library-add"));
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_ADD));
 }
 
 #[test]
@@ -1397,7 +1397,7 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
     tap(&mut rt, &ThumbKey::Library(d).cell_key());
     tap(&mut rt, "library-paste");
     assert!(rt.state.lib.batch.is_some() && !rt.state.lib.selecting);
-    assert!(has(&rt, "library-batch"));
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_BATCH));
     settle(&mut rt, "pasted", |s| s.lib.batch.is_none() && idle(s));
     assert!(
         toast_text(&rt.state).starts_with("Pasted edits onto 2 photos"),
@@ -1463,11 +1463,11 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
-    choose(&mut rt, "setting-export-format", "tif");
-    choose(&mut rt, "setting-export-depth", "high");
-    choose(&mut rt, "setting-export-size", "custom");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_FORMAT, "tif");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_DEPTH, "high");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SIZE, "custom");
     rt.update(|s, _| crate::export_ui::EdgeEntry::SettingsSizeDialog.type_into(s, "80"));
     tap(&mut rt, "setting-export-size-ok");
     assert_eq!(
@@ -1482,7 +1482,7 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     long_press(&mut rt, &ThumbKey::Library(a).cell_key());
     tap(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-export");
-    assert!(has(&rt, "library-batch"));
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_BATCH));
     settle(&mut rt, "exported", |s| s.lib.batch.is_none() && idle(s));
     assert!(rt.file_dialog().is_none(), "no save dialog");
     assert_eq!(toast_text(&rt.state), "Exported 2 photos");
@@ -1542,9 +1542,9 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
     *media.exports.folder.lock().unwrap() = Some(Some(folder.clone()));
     let dir = temp_dir("export-folder");
     let mut rt = app_on(media.clone(), Some(&dir));
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
-    tap(&mut rt, "setting-export-where");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_WHERE);
     assert!(!has(&rt, "setting-export-where-current"), "the album, no folder yet");
     tap(&mut rt, "setting-export-where-folder");
     assert!(!has(&rt, "settings-dialog"), "the dialog gives way to the picker");
@@ -1555,7 +1555,7 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
     assert_eq!(text_of(&rt, "setting-export-where-detail"), "Exports");
     let reloaded = app_on(phone(), Some(&dir));
     assert_eq!(reloaded.state.settings.export_location, folder);
-    choose(&mut rt, "setting-export-where", "album");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_WHERE, "album");
     assert_eq!(
         rt.state.settings.export_location,
         crate::export::ExportLocation::PrismAlbum
@@ -1571,17 +1571,17 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
 #[test]
 fn settings_hold_the_export_defaults() {
     let mut rt = app_on(phone(), None);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
     assert!(has(&rt, "setting-export-amount-na"), "no amount while sharpening is off");
-    choose(&mut rt, "setting-export-format", "jxl");
-    choose(&mut rt, "setting-export-quality", "lossless");
-    choose(&mut rt, "setting-export-depth", "high");
-    choose(&mut rt, "setting-export-size", "2048");
-    choose(&mut rt, "setting-export-space", "rec2020");
-    choose(&mut rt, "setting-export-sharpen", "glossy");
-    choose(&mut rt, "setting-export-amount", "low");
-    tap(&mut rt, "setting-export-location");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_FORMAT, "jxl");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_QUALITY, "lossless");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_DEPTH, "high");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SIZE, "2048");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SPACE, "rec2020");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SHARPEN, "glossy");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_AMOUNT, "low");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_LOCATION);
     use crate::export::*;
     let st = &rt.state.settings;
     assert_eq!(st.export_format, FileFormat::Jxl);
@@ -1601,9 +1601,9 @@ fn settings_hold_the_export_defaults() {
 fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
     use crate::export::SizeChoice;
     let mut rt = app_on(phone(), None);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
-    choose(&mut rt, "setting-export-size", "custom");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SIZE, "custom");
     assert!(has(&rt, "settings-dialog"), "Custom keeps the dialog open");
     assert!(has(&rt, "setting-export-size-field"));
     rt.update(|s, _| crate::export_ui::EdgeEntry::SettingsSizeDialog.type_into(s, "3000"));
@@ -1613,7 +1613,7 @@ fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
     assert_eq!(rt.state.settings.export_size, SizeChoice::Original);
     assert!(rt.state.lib.settings.size_edge.is_none(), "the field doesn't come back");
 
-    choose(&mut rt, "setting-export-size", "custom");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SIZE, "custom");
     rt.update(|s, _| crate::export_ui::EdgeEntry::SettingsSizeDialog.type_into(s, "12"));
     rt.frame(0.0);
     assert!(has(&rt, "setting-export-size-error"), "too small");
@@ -1628,15 +1628,15 @@ fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
 #[test]
 fn settings_open_a_category_page_and_back_goes_to_the_list_then_the_library() {
     let mut rt = app_on(phone(), None);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     for id in ["general", "editing", "export", "raw", "ai", "about"] {
         assert!(has(&rt, &crate::settings_ui::keys::settings_cat(id)), "{id} listed");
     }
-    assert_eq!(text_of(&rt, "settings-title"), "Settings");
+    assert_eq!(text_of(&rt, crate::settings_ui::keys::SETTINGS_TITLE), "Settings");
     tap(&mut rt, "settings-cat-raw");
     assert!(has(&rt, "settings-page-raw"));
     assert!(!has(&rt, "settings-cat-raw"), "the page replaces the list on a phone");
-    assert_eq!(text_of(&rt, "settings-title"), "RAW");
+    assert_eq!(text_of(&rt, crate::settings_ui::keys::SETTINGS_TITLE), "RAW");
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen(), Screen::Settings);
     assert!(has(&rt, "settings-cat-raw") && !has(&rt, "settings-page-raw"));
@@ -1649,14 +1649,14 @@ fn settings_open_a_category_page_and_back_goes_to_the_list_then_the_library() {
     assert!(has(&rt, "settings-cat-about"));
     tap(&mut rt, "settings-back");
     assert_eq!(rt.state.lib.screen(), Screen::Library);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     assert!(has(&rt, "settings-cat-raw"));
 }
 
 #[test]
 fn settings_summaries_follow_the_values() {
     let mut rt = app_on(phone(), None);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     assert_eq!(
         text_of(&rt, "settings-cat-export-summary"),
         "JPEG · High · Original size"
@@ -1668,12 +1668,12 @@ fn settings_summaries_follow_the_values() {
     );
     assert_eq!(text_of(&rt, "settings-cat-ai-summary"), "No models downloaded");
     tap(&mut rt, "settings-cat-export");
-    choose(&mut rt, "setting-export-format", "png");
-    choose(&mut rt, "setting-export-size", "1080");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_FORMAT, "png");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SIZE, "1080");
     escape(&mut rt);
     assert_eq!(text_of(&rt, "settings-cat-export-summary"), "PNG · 1080 px");
     tap(&mut rt, "settings-cat-raw");
-    tap(&mut rt, "setting-vignette");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_VIGNETTE);
     escape(&mut rt);
     assert_eq!(text_of(&rt, "settings-cat-raw-summary"), "Vignette correction off");
 }
@@ -1681,10 +1681,10 @@ fn settings_summaries_follow_the_values() {
 #[test]
 fn a_choice_dialog_shows_the_value_and_picks_one() {
     let mut rt = app_on(phone(), None);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-editing");
     assert_eq!(text_of(&rt, &crate::settings_ui::keys::detail(crate::settings_ui::keys::SETTING_GUIDES)), "Ask");
-    tap(&mut rt, "setting-guides");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_GUIDES);
     assert!(has(&rt, "settings-dialog") && has(&rt, &crate::settings_ui::keys::list(crate::settings_ui::keys::SETTING_GUIDES)));
     fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
         if v["key"] == key {
@@ -1708,17 +1708,17 @@ fn a_choice_dialog_shows_the_value_and_picks_one() {
     assert_eq!(checked(&rt), [true, false, false]);
     tap(&mut rt, "settings-dialog-cancel");
     assert!(!has(&rt, "settings-dialog"));
-    tap(&mut rt, "setting-guides");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_GUIDES);
     escape(&mut rt);
     assert!(!has(&rt, "settings-dialog"));
     assert!(has(&rt, "settings-page-editing"), "Back closed only the dialog");
     assert_eq!(rt.state.settings.unapplied_guides, settings::UnappliedGuides::Ask);
-    tap(&mut rt, "setting-guides");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_GUIDES);
     tap(&mut rt, &crate::settings_ui::keys::setting_guides(1));
     assert!(!has(&rt, "settings-dialog"));
     assert_eq!(rt.state.settings.unapplied_guides, settings::UnappliedGuides::Apply);
     assert_eq!(text_of(&rt, &crate::settings_ui::keys::detail(crate::settings_ui::keys::SETTING_GUIDES)), "Apply");
-    tap(&mut rt, "setting-guides");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_GUIDES);
     assert_eq!(checked(&rt), [false, true, false]);
 }
 
@@ -1728,13 +1728,13 @@ fn a_desktop_layout_shows_the_list_beside_the_page() {
     rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
     rt.set_viewport((1200.0, 800.0), 3.0);
     rt.frame(0.0);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     assert!(has(&rt, "settings-cat-general") && has(&rt, "settings-page-general"));
     tap(&mut rt, "settings-cat-export");
     assert!(has(&rt, "settings-cat-general") && has(&rt, "settings-page-export"));
     assert!(!has(&rt, "settings-page-general"));
     let list = crate::app_tests::element_rect(&rt, crate::settings_ui::keys::SETTINGS_LIST);
-    let page = crate::app_tests::element_rect(&rt, "settings-body");
+    let page = crate::app_tests::element_rect(&rt, crate::settings_ui::keys::SETTINGS_BODY);
     assert!(page[0] >= list[0] + list[2] - 0.5, "the page is beside the list");
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen(), Screen::Library);
@@ -1743,9 +1743,9 @@ fn a_desktop_layout_shows_the_list_beside_the_page() {
 #[test]
 fn about_links_open_the_source() {
     let mut rt = app_on(phone(), None);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-about");
-    tap(&mut rt, "settings-about-source");
+    tap(&mut rt, crate::settings_ui::keys::SETTINGS_ABOUT_SOURCE);
     let asked = rt.take_url_requests();
     assert_eq!(asked, ["https://github.com/bitmvk/prism"]);
 }
@@ -1797,9 +1797,9 @@ fn a_heic_default_exports_as_jpeg_where_the_phone_cant_write_heic() {
 fn without_a_platform_picker_the_export_folder_is_asked_with_a_folder_dialog() {
     let media = phone();
     let mut rt = app_on(media, None);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
-    choose(&mut rt, "setting-export-where", "folder");
+    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_WHERE, "folder");
     rt.frame(0.0);
     assert!(matches!(
         rt.file_dialog(),
@@ -1837,7 +1837,7 @@ fn removing_from_the_library_asks_once_and_keeps_the_files() {
     tap(&mut rt, "delete-ok");
     assert!(library_uris(&rt.state).is_empty());
     assert_eq!(media.items().unwrap().len(), 4, "the files stay");
-    assert!(has(&rt, "library-empty"));
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_EMPTY));
 }
 
 fn tools(st: &[prism_core::edit::StackEntry]) -> Vec<String> {
@@ -1989,7 +1989,7 @@ fn a_batch_waiting_for_the_engine_says_so_and_starts_as_the_engine_is_set() {
     let mut rt = app_on(media.clone(), None);
     export_three_and_wait_for_a_lost_engine(&mut rt, &media);
     rt.frame(1.0 / 60.0);
-    assert_eq!(element(&rt, "library-batch").label.as_deref(), Some("Waiting for the GPU"));
+    assert_eq!(element(&rt, crate::library_ui::keys::LIBRARY_BATCH).label.as_deref(), Some("Waiting for the GPU"));
     let keyed = crate::render::make_engine(crate::render::own_gpu().unwrap()).unwrap();
     rt.state.set_engine(keyed);
     assert_eq!(rt.state.lib.batch.as_ref().map(|b| b.jobs_built()), Some(1), "the engine starts the waiting batch at once");
@@ -2437,7 +2437,7 @@ fn assert_near(a: [f32; 4], b: [f32; 4], what: &str) {
 }
 
 fn stage_fit_rect(rt: &Rt, aspect: crate::geometry::Aspect) -> [f32; 4] {
-    let [x, y, w, h] = rect_of(rt, "preview");
+    let [x, y, w, h] = rect_of(rt, crate::stage::keys::PREVIEW);
     let target = rt.state.session.stage.target;
     let stage = target.stage().expect("the stage's target, once laid out");
     assert_near([0.0, 0.0, stage.width, stage.height], [0.0, 0.0, w, h], "the stage at its target");
@@ -2496,13 +2496,13 @@ fn photos_fly_between_their_tile_and_the_stage() {
 
     press_still(&mut rt, &tile_key);
     assert_eq!(rt.state.lib.screen(), Screen::Editor);
-    let start = element(&rt, "stage-photo");
+    let start = element(&rt, crate::library_ui::keys::STAGE_PHOTO);
     assert_near(start.rect, tile, "flies from its tile");
-    assert!(element(&rt, "header").opacity < 0.5, "the header fades in");
+    assert!(element(&rt, crate::chrome::keys::HEADER).opacity < 0.5, "the header fades in");
     assert!(has(&rt, crate::tool_row::keys::TOOL_ROW), "the tool row's place");
     rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
     let (mid, to) = {
-        let e = element(&rt, "stage-photo");
+        let e = element(&rt, crate::library_ui::keys::STAGE_PHOTO);
         (e.rect, e.target)
     };
     assert!(
@@ -2510,11 +2510,11 @@ fn photos_fly_between_their_tile_and_the_stage() {
         "half way, it is between the two: {mid:?}"
     );
     frames(&mut rt, 30);
-    let landed = element(&rt, "stage-photo").rect;
+    let landed = element(&rt, crate::library_ui::keys::STAGE_PHOTO).rect;
     assert_near(landed, to, "lands where it is laid out");
     let fit = opened_at_fit(&mut rt);
-    assert!(element(&rt, "header").opacity > 0.99);
-    assert_near(element(&rt, "stage-photo").rect, fit, "the photo's place at fit");
+    assert!(element(&rt, crate::chrome::keys::HEADER).opacity > 0.99);
+    assert_near(element(&rt, crate::library_ui::keys::STAGE_PHOTO).rect, fit, "the photo's place at fit");
     assert_near(landed, fit, "where it landed: the stage keeps its size as the photo shows");
 
     press_still(&mut rt, "library");
@@ -2541,7 +2541,7 @@ fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
     let tile = shown_tile(&mut rt, id);
 
     press_still(&mut rt, &tile_key);
-    assert_near(element(&rt, "stage-photo").rect, tile, "it still flies open from its tile");
+    assert_near(element(&rt, crate::library_ui::keys::STAGE_PHOTO).rect, tile, "it still flies open from its tile");
     opened_at_fit(&mut rt);
 
     press_still(&mut rt, "library");
@@ -2549,7 +2549,7 @@ fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
     let back = element(&rt, &image_key);
     assert!(!back.flying, "no flight back from the stage");
     assert_near(back.rect, tile, "shows in its tile at the restored scroll");
-    let stage = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("stage-photo"));
+    let stage = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(crate::library_ui::keys::STAGE_PHOTO));
     assert!(stage.is_none_or(|e| e.exiting), "the stage photo leaves");
     frames(&mut rt, 30);
     assert_near(element(&rt, &image_key).rect, tile, "stays in its tile");
@@ -3053,7 +3053,7 @@ fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
     std::fs::write(root.join("Day 2").join("b.png"), png(100, 160, 90)).unwrap();
     std::fs::write(root.join("notes.txt"), b"not a photo").unwrap();
     let mut rt = desk_on(phone());
-    assert!(has(&rt, "desk-lib-empty"), "{:?}", desk_shown(&rt));
+    assert!(has(&rt, crate::library_ui::keys::DESK_LIB_EMPTY), "{:?}", desk_shown(&rt));
     assert!(has(&rt, "desk-lib-open-folder") && has(&rt, "desk-lib-open-files"));
 
     let r = root.clone();
@@ -3150,7 +3150,7 @@ fn the_empty_state_of_a_folder_whose_photos_are_all_held_says_they_are_being_rea
     });
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "desk-lib-empty"));
+    assert!(has(&rt, crate::library_ui::keys::DESK_LIB_EMPTY));
     assert_eq!(text_of(&rt, "desk-lib-reading"), "Reading 2 photos…");
     assert!(!shows_text(&rt, "Nothing here matches. Try another collection, chip or search."));
     assert!(shows_text(&rt, "0 +2"), "the folder counts what is being read");
@@ -3293,11 +3293,11 @@ fn a_first_import_on_the_phone_says_its_photos_are_being_read() {
     import(&mut rt, &["fake:a", "fake:c"]);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.lib.library.holds_any());
-    assert_eq!(text_of(&rt, "library-reading"), "Reading 2 photos…");
+    assert_eq!(text_of(&rt, crate::library_ui::keys::LIBRARY_READING), "Reading 2 photos…");
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "library-reading"));
+    assert!(!has(&rt, crate::library_ui::keys::LIBRARY_READING));
 }
 
 #[test]
@@ -3307,17 +3307,17 @@ fn the_reading_line_on_the_phone_is_drawn_over_the_grid_and_moves_nothing() {
     import(&mut rt, &["fake:a", "fake:b"]);
     settle(&mut rt, "imported", idle);
     rt.frame(1.0 / 60.0);
-    let grid = rect_of(&rt, "library-scroll");
+    let grid = rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL);
     media.hold(&["fake:c"]);
     import(&mut rt, &["fake:c", "fake:d"]);
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "library-reading"));
-    assert_eq!(rect_of(&rt, "library-scroll"), grid, "the grid keeps its viewport while photos are read");
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_READING));
+    assert_eq!(rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL), grid, "the grid keeps its viewport while photos are read");
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "library-reading"));
-    assert_eq!(rect_of(&rt, "library-scroll"), grid);
+    assert!(!has(&rt, crate::library_ui::keys::LIBRARY_READING));
+    assert_eq!(rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL), grid);
 }
 
 #[test]
@@ -3328,9 +3328,9 @@ fn photos_placed_while_the_phone_library_is_at_its_top_are_what_the_reader_sees(
     pick_and_import(&mut rt, older);
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
     rt.frame(1.0 / 60.0);
-    let top = rect_of(&rt, "library-scroll")[1];
+    let top = rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[1];
     let last = tile_of(&rt, older.last().unwrap()).map(|r| r[1] + r[3]);
-    assert!(last.is_none_or(|bottom| bottom > rect_of(&rt, "library-scroll")[3] + top), "the grid scrolls");
+    assert!(last.is_none_or(|bottom| bottom > rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[3] + top), "the grid scrolls");
     pick_and_import(&mut rt, newer);
     settle(&mut rt, "the newer photos placed", |s| !s.lib.library.holds_any() && idle(s));
     rt.frame(1.0 / 60.0);
@@ -3426,7 +3426,7 @@ fn a_photo_leaves_recent_in_the_hour_after_its_168th_and_recent_is_kept_within_a
     assert_eq!(at(&mut rt, (added_in + 168) * HOUR + HOUR - 1), 2, "still recent through its 168th hour");
     assert_eq!(at(&mut rt, (added_in + 169) * HOUR), 0, "gone in the hour after it");
     assert!(walks(DeskCountsComputed) > before.1, "the counts are recomputed for the new hour");
-    assert!(has(&rt, "desk-lib-empty"));
+    assert!(has(&rt, crate::library_ui::keys::DESK_LIB_EMPTY));
 }
 
 fn desk_shown_ids(s: &State) -> Vec<PhotoId> {
@@ -3574,7 +3574,7 @@ fn whether_the_library_uses_media_is_kept_while_the_access_banner_shows() {
     media.set_access(Access::None);
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "library-no-access"), "the banner shows");
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS), "the banner shows");
     let before = walks(LibraryMediaUseComputed);
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
@@ -3620,15 +3620,15 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     assert_eq!(rt.state.lib.selection.len(), 4, "the opened files come selected");
     assert!(has(&rt, "desk-lib-opened"));
-    assert!(has(&rt, "desk-lib-selection-bar"));
+    assert!(has(&rt, crate::library_ui::keys::DESK_LIB_SELECTION_BAR));
     let paste = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("desk-lib-sel-paste")).expect("the paste button");
     assert_eq!(paste.opacity, crate::UNAVAILABLE_OPACITY, "with no edits copied, paste has the one unavailable look");
 
     let order = crate::library_ui::desk::shown(&rt.state).ids();
     tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
     assert_eq!(rt.state.lib.selection.ids(), [order[0]], "a click selects one");
-    assert!(!has(&rt, "desk-lib-selection-bar"));
-    assert_eq!(text_of(&rt, "desk-lib-info-name"), rt.state.lib.library.get(order[0]).unwrap().name);
+    assert!(!has(&rt, crate::library_ui::keys::DESK_LIB_SELECTION_BAR));
+    assert_eq!(text_of(&rt, crate::library_ui::keys::DESK_LIB_INFO_NAME), rt.state.lib.library.get(order[0]).unwrap().name);
 
     holding(&mut rt, rune::Mods { shift: true, ..Default::default() });
     tap(&mut rt, &ThumbKey::Library(order[2]).cell_key());

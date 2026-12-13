@@ -873,7 +873,7 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
         None => crate::geometry::Aspect::of_ratio(s.lib.library.get(id)?.aspect_or_assumed()),
     };
     let mut photo = el()
-        .key("stage-photo")
+        .key(crate::library_ui::keys::STAGE_PHOTO)
         .matched(flight_id(id))
         .matched_motion(flight_curve())
         .transition(rune::Transition::none())
@@ -902,7 +902,7 @@ fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(y) = s.lib.restore_scroll.take()
         && s.lib.screen() == Screen::Library
     {
-        tx.scroll_to_y("library-scroll", y);
+        tx.scroll_to_y(crate::library_ui::keys::LIBRARY_SCROLL, y);
     }
     let Some(f) = &s.lib.flight else {
         return false;
@@ -1342,7 +1342,7 @@ const SCROLLED_LESS_THAN_THIS_IS_AT_THE_TOP: f32 = 0.5;
 
 fn keep_the_phone_library_at_its_top_if_it_was(s: &State, tx: &mut Tx) {
     if s.phone() && s.lib.screen() == Screen::Library && s.lib.scroll_y.get() < SCROLLED_LESS_THAN_THIS_IS_AT_THE_TOP {
-        tx.scroll_to_y("library-scroll", 0.0);
+        tx.scroll_to_y(crate::library_ui::keys::LIBRARY_SCROLL, 0.0);
     }
 }
 
@@ -1495,6 +1495,24 @@ pub(crate) fn source_of(s: &State, id: PhotoId) -> Option<prism_core::edit::Sour
 
 pub(crate) mod keys {
     use crate::library::PhotoId;
+
+    pub(crate) const ALBUM_FILES: &str = "album-files";
+    pub(crate) const COULD_NOT_LOAD: &str = "could-not-load";
+    pub(crate) const DESK_LIB_EMPTY: &str = "desk-lib-empty";
+    pub(crate) const DESK_LIB_INFO_NAME: &str = "desk-lib-info-name";
+    pub(crate) const DESK_LIB_SELECTION_BAR: &str = "desk-lib-selection-bar";
+    pub(crate) const LIBRARY_ACTIONS: &str = "library-actions";
+    pub(crate) const LIBRARY_ADD: &str = "library-add";
+    pub(crate) const LIBRARY_BATCH: &str = "library-batch";
+    pub(crate) const LIBRARY_EMPTY: &str = "library-empty";
+    pub(crate) const LIBRARY_NO_ACCESS: &str = "library-no-access";
+    pub(crate) const LIBRARY_READING: &str = "library-reading";
+    pub(crate) const LIBRARY_SCROLL: &str = "library-scroll";
+    pub(crate) const LIBRARY_SETTINGS: &str = "library-settings";
+    pub(crate) const LIBRARY_SETTINGS_DOT: &str = "library-settings-dot";
+    pub(crate) const PICKER_ACCESS: &str = "picker-access";
+    pub(crate) const PICKER_LOCATION: &str = "picker-location";
+    pub(crate) const STAGE_PHOTO: &str = "stage-photo";
 
     pub(crate) fn lib_image(id: PhotoId) -> String {
         format!("lib-image-{id}")

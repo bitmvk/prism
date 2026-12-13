@@ -15,7 +15,7 @@ fn has(rt: &Rt, key: &str) -> bool {
 }
 
 fn row_keys(rt: &Runtime<State>) -> Vec<String> {
-    let row = element_rect(rt, "tools");
+    let row = element_rect(rt, crate::tool_row::keys::TOOLS);
     let mut cells: Vec<(f32, String)> = rt
         .elements()
         .into_iter()
@@ -83,7 +83,7 @@ fn selected_tab(rt: &Rt) -> String {
     let line = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("tools-tab-line") && !e.exiting)
+        .find(|e| e.key.as_deref() == Some(crate::tool_row::keys::TOOLS_TAB_LINE) && !e.exiting)
         .expect("an underline");
     let tab = rt
         .elements()
@@ -92,7 +92,7 @@ fn selected_tab(rt: &Rt) -> String {
         .find(|e| {
             e.key
                 .as_deref()
-                .is_some_and(|k| k.starts_with("tools-tab-") && k != "tools-tab-line")
+                .is_some_and(|k| k.starts_with("tools-tab-") && k != crate::tool_row::keys::TOOLS_TAB_LINE)
                 && line.path.starts_with(&format!("{}/", e.path))
         })
         .expect("the underlined tab");
@@ -178,14 +178,14 @@ fn the_selected_tabs_underline_slides_to_the_next_tab() {
     let mut rt = opened();
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
-    let from = element_rect(&rt, "tools-tab-line");
+    let from = element_rect(&rt, crate::tool_row::keys::TOOLS_TAB_LINE);
     tap(&mut rt, "tools-tab-Effects");
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     let line = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("tools-tab-line") && !e.exiting)
+        .find(|e| e.key.as_deref() == Some(crate::tool_row::keys::TOOLS_TAB_LINE) && !e.exiting)
         .unwrap();
     assert!(
         line.rect[0] > from[0] + 0.5 && line.rect[0] < line.target[0] - 0.5,
@@ -202,7 +202,7 @@ fn the_browsers_cells_fill_the_panels_width_evenly() {
     let mut rt = opened();
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
-    let panel = element_rect(&rt, "panel-tools");
+    let panel = element_rect(&rt, crate::tool_row::keys::PANEL_TOOLS);
     let cells: Vec<[f32; 4]> = grid_keys(&rt)
         .iter()
         .map(|id| element_rect(&rt, &crate::tool_row::keys::browse(&id)))
@@ -245,7 +245,7 @@ fn centre(rt: &Rt, key: &str) -> (f32, f32) {
 }
 
 fn scroll_row_home(rt: &mut Rt) {
-    let (x, y) = centre(rt, "tools");
+    let (x, y) = centre(rt, crate::tool_row::keys::TOOLS);
     rt.wheel_xy(x, y, 2000.0, 0.0);
     rt.frame(1.0);
 }
@@ -298,7 +298,7 @@ fn lift(rt: &mut Rt, key: &str) -> (f32, f32) {
     assert!(
         !rt.elements()
             .iter()
-            .any(|e| !e.exiting && e.path.starts_with(&inside) && e.key.as_deref() == Some("look")),
+            .any(|e| !e.exiting && e.path.starts_with(&inside) && e.key.as_deref() == Some(crate::tool_row::keys::LOOK)),
         "{key} left its slot empty"
     );
     (x, y)
@@ -340,7 +340,7 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
 
     tap(&mut rt, "pins-edit");
     settled(&mut rt);
-    assert!(!has(&rt, "tools-tabs"));
+    assert!(!has(&rt, crate::tool_row::keys::TOOLS_TABS));
     assert_eq!(
         grid_keys(&rt),
         ["builtin.grain", "builtin.tone", "builtin.vignette"]
@@ -372,7 +372,7 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     tap(&mut rt, "pins-edit");
     calm(&mut rt);
     assert!(!rt.state.pins.editing);
-    assert!(has(&rt, "tools-tabs"));
+    assert!(has(&rt, crate::tool_row::keys::TOOLS_TABS));
     assert!(!wiggles(&mut rt, "tool-builtin.hsl"));
     tap(&mut rt, "pins-edit");
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
@@ -387,7 +387,7 @@ fn with_every_tool_pinned_the_list_says_how_to_unpin() {
     let mut rt = opened();
     edit_pins(&mut rt);
     assert!(grid_keys(&rt).is_empty());
-    assert!(has(&rt, "tools-all-pinned"));
+    assert!(has(&rt, crate::tool_row::keys::TOOLS_ALL_PINNED));
 }
 
 #[test]
@@ -453,7 +453,7 @@ fn a_dropped_cell_slides_into_its_slot() {
         .into_iter()
         .find(|e| {
             !e.exiting
-                && e.key.as_deref() == Some("look")
+                && e.key.as_deref() == Some(crate::tool_row::keys::LOOK)
                 && e.path.starts_with(&format!("{}/", cell.path))
         })
         .expect("its look");
@@ -472,7 +472,7 @@ fn a_dropped_cell_slides_into_its_slot() {
         .into_iter()
         .find(|e| {
             !e.exiting
-                && e.key.as_deref() == Some("look")
+                && e.key.as_deref() == Some(crate::tool_row::keys::LOOK)
                 && e.path.starts_with(&format!("{}/", cell.path))
         })
         .unwrap();
@@ -488,11 +488,11 @@ fn a_pinned_cell_dragged_into_the_browser_is_unpinned() {
     edit_pins(&mut rt);
     let wb = element_rect(&rt, "tool-builtin.white_balance");
     let (x, y) = lift(&mut rt, "tool-builtin.geometry");
-    let panel = element_rect(&rt, "panel-tools");
+    let panel = element_rect(&rt, crate::tool_row::keys::PANEL_TOOLS);
     let to = (x + 40.0, panel[1] + 40.0);
     glide(&mut rt, (x, y), to, 10);
     assert_eq!(over(&rt), Some(Over::Panel));
-    assert!(has(&rt, "tools-header"));
+    assert!(has(&rt, crate::tool_row::keys::TOOLS_HEADER));
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -586,7 +586,7 @@ fn a_quick_drag_on_a_pinned_cell_pans_the_row_instead() {
 fn a_lifted_cell_near_an_end_scrolls_the_hidden_cells_into_view() {
     let mut rt = opened();
     edit_pins(&mut rt);
-    let tools = element_rect(&rt, "tools");
+    let tools = element_rect(&rt, crate::tool_row::keys::TOOLS);
     let last = crate::tool_row::keys::tool(&DEFAULT_PINS[DEFAULT_PINS.len() - 1]);
     let hidden = |rt: &Rt, key: &str| {
         let r = element_rect(rt, key);
@@ -630,7 +630,7 @@ fn the_edge_scroll_keeps_its_pace_however_often_the_finger_reports() {
     let scrolled = |jitter: usize| {
         let mut rt = opened();
         edit_pins(&mut rt);
-        let tools = element_rect(&rt, "tools");
+        let tools = element_rect(&rt, crate::tool_row::keys::TOOLS);
         let (x, y) = lift(&mut rt, "tool-builtin.geometry");
         let edge = tools[0] + tools[2] - 10.0;
         rt.pointer_move(edge, y);
@@ -728,7 +728,7 @@ fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() 
         tap(&mut rt, key);
         settled(&mut rt);
         assert_ne!(panel_view(&rt.state), PanelView::Hidden, "{key} opened");
-        let shell = element_rect(&rt, "panel-shell");
+        let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
         assert!(
             shell[3] <= (last_layout_window_h / 3.0_f32).floor() + 0.5,
             "{key}: panel {} tall",
@@ -957,14 +957,14 @@ fn a_listed_tool_over_the_rows_end_opens_a_slot_there() {
     glide(&mut rt, (x, y), at, 12);
     assert_eq!(over(&rt), Some(Over::Row(2)));
     calm(&mut rt);
-    let gap = element_rect(&rt, "pin-gap");
+    let gap = element_rect(&rt, crate::tool_row::keys::PIN_GAP);
     assert!(
         gap[0] >= last[0] + last[2] && gap[2] >= super::TOOL_CELL_W,
         "after HSL: {gap:?}"
     );
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0);
-    assert!(!has(&rt, "pin-gap"));
+    assert!(!has(&rt, crate::tool_row::keys::PIN_GAP));
     assert_eq!(row_keys(&rt)[2], "tool-builtin.grain");
 }
 
@@ -1011,7 +1011,7 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
         (element(&rt, "tool-builtin.tone_curve").rect[0] - curve).abs() < 3.0,
         "not moved yet: {curve}"
     );
-    let panel = element_rect(&rt, "panel-tools");
+    let panel = element_rect(&rt, crate::tool_row::keys::PANEL_TOOLS);
     rt.pointer_move(x + 40.0, panel[1] + 40.0);
     let path = xs(&mut rt, "tool-builtin.tone_curve", 30);
     assert_eq!(over(&rt), Some(Over::Panel));
@@ -1050,7 +1050,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
         _ => false,
     };
     assert!(shows_tone(&rt), "Tone opens");
-    let open = element_rect(&rt, "panel-frame");
+    let open = element_rect(&rt, crate::chrome::keys::PANEL_FRAME);
     close_panel(&mut rt);
     settled(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
@@ -1065,7 +1065,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     }
     assert!(rt.state.panel_swipe.is_some(), "mid-pull");
     assert!(shows_tone(&rt), "the last tool used reopens");
-    let shell = element_rect(&rt, "panel-shell");
+    let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
     assert!((shell[3] - 30.0).abs() < 9.0, "follows: {shell:?}");
     rt.frame(0.3);
     rt.pointer_up(x, y - 30.0);
@@ -1079,7 +1079,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     assert!(shows_tone(&rt), "the last tool used reopens");
     settled(&mut rt);
     rt.frame(1.0);
-    let frame = element_rect(&rt, "panel-frame");
+    let frame = element_rect(&rt, crate::chrome::keys::PANEL_FRAME);
     assert!((frame[1] - open[1]).abs() < 0.5, "{frame:?} as {open:?}");
     close_panel(&mut rt);
     settled(&mut rt);
@@ -1107,12 +1107,12 @@ fn the_row_geometry_is_what_the_row_and_the_panel_reported_and_scrolling_it_runs
     let mut rt = opened();
     edit_pins(&mut rt);
     let geom = super::row_geom(&rt.state);
-    let tools = element_rect(&rt, "tools");
+    let tools = element_rect(&rt, crate::tool_row::keys::TOOLS);
     assert_eq!([geom.x, geom.y, geom.w], [tools[0], tools[1], tools[2]]);
-    let shell_top = element_rect(&rt, "panel-shell")[1];
+    let shell_top = element_rect(&rt, crate::chrome::keys::PANEL_SHELL)[1];
     assert!((geom.panel_top - shell_top).abs() <= LAYOUT_REPORT_SLOP_PT, "{} vs {shell_top}", geom.panel_top);
     assert_eq!(geom.scroll, 0.0, "scrolled home");
-    let (x, y) = centre(&rt, "tools");
+    let (x, y) = centre(&rt, crate::tool_row::keys::TOOLS);
     let before = count(ViewBuilt);
     for _ in 0..10 {
         rt.wheel_xy(x, y, -12.0, 0.0);

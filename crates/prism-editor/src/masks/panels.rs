@@ -18,7 +18,7 @@ pub(crate) fn header(s: &State) -> El {
     let t = tok::theme(true);
     let overlay = overlay_pinned(s);
     let r = row()
-        .key("mask-header")
+        .key(crate::masks::keys::MASK_HEADER)
         .w_full()
         .px(4.0)
         .h(HEADER_H)
@@ -26,7 +26,7 @@ pub(crate) fn header(s: &State) -> El {
         .fill(tok::accent(0, true).alpha(0.32))
         .child(
             text("Masks")
-                .key("mask-title")
+                .key(crate::masks::keys::MASK_TITLE)
                 .font(type_::TITLE)
                 .color(t.text)
                 .grow(1.0)
@@ -62,7 +62,7 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
     let names = s.mask_names();
     let name_of = |id: InstanceId| names.title(id);
     let mut r = row()
-        .key("mask-rail")
+        .key(crate::masks::keys::MASK_RAIL)
         .w_full()
         .h(RAIL_H)
         .px(BAR_PAD)
@@ -104,7 +104,7 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
     }
     Some(
         crate::takes_presses(col())
-            .key("mask-rail-host")
+            .key(crate::masks::keys::MASK_RAIL_HOST)
             .w_full()
             .h(RAIL_H + bottom)
             .pb(bottom)
@@ -135,7 +135,7 @@ fn new_button(s: &State, label: Option<&str>) -> El {
         .border(1.0, t.card_border)
         .hover(t.hover)
         .press(t.press)
-        .into_button("mask-new", "New mask", ButtonFeel::Plain).el()
+        .into_button(crate::masks::keys::MASK_NEW, "New mask", ButtonFeel::Plain).el()
         .has_popup(HasPopup::Dialog)
         .child(icon(s, UiIcon::Add, 22.0).a11y_hidden())
         .children(label.map(|l| {
@@ -310,7 +310,7 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
     };
     let feather = feather_of(m).is_some_and(|f| f.enabled());
     row()
-        .key("mask-layers-header")
+        .key(crate::masks::keys::MASK_LAYERS_HEADER)
         .w_full()
         .h(LAYERS_HEADER_H)
         .gap(2.0)
@@ -341,13 +341,13 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
 }
 
 fn feather_switch(on: bool) -> El {
-    el().key("mask-feather-switch")
+    el().key(crate::masks::keys::MASK_FEATHER_SWITCH)
         .size(56.0, 48.0)
         .center()
         .role("switch")
         .label("Feather")
         .checked(on)
-        .child(widgets::switch_track("mask-feather-switch", on))
+        .child(widgets::switch_track(crate::masks::keys::MASK_FEATHER_SWITCH, on))
 }
 
 const LAYERS_HEADER_H: f32 = 48.0;
@@ -435,7 +435,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button("mask-add-layer", "Add a layer", ButtonFeel::Plain).el()
+        .into_button(crate::masks::keys::MASK_ADD_LAYER, "Add a layer", ButtonFeel::Plain).el()
         .has_popup(HasPopup::Dialog)
         .child(icon(s, UiIcon::Add, 20.0).a11y_hidden())
         .child(
@@ -456,7 +456,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
             .gap(STACK_ROW_GAP)
             .child(
                 col()
-                    .key("mask-layers")
+                    .key(crate::masks::keys::MASK_LAYERS)
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
@@ -600,7 +600,7 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
     let [x, y, w, h] = lay.baked.image_rect(lay.size, lay.aspect).to_xywh();
     host.child(
         px.paint_over(
-            el().key("mask-overlay")
+            el().key(crate::masks::keys::MASK_OVERLAY)
                 .absolute(x, y)
                 .size(w, h)
                 .transition(Transition::none())
@@ -659,7 +659,7 @@ fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
         )
     });
     let circle = el()
-        .key("brush-circle")
+        .key(crate::masks::keys::BRUSH_CIRCLE)
         .absolute(0.0, 0.0)
         .size(r * 2.0, r * 2.0)
         .shape_with(move |_, _| {
@@ -990,7 +990,7 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
         grid = grid.child(row().w_full().gap(GAP).children(cells.by_ref().take(PER_ROW)));
     }
     let card = col()
-        .key("mask-picker")
+        .key(crate::masks::keys::MASK_PICKER)
         .role("dialog")
         .label(title.clone())
         .w_full()
@@ -1006,14 +1006,14 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
         })
         .child(
             text(title)
-                .key("mask-picker-title")
+                .key(crate::masks::keys::MASK_PICKER_TITLE)
                 .font(type_::SECTION)
                 .color(t.text_secondary)
                 .px(4.0)
                 .truncate(),
         )
         .child(grid);
-    Some(above_rail(s, "mask-picker", card, 0.0))
+    Some(above_rail(s, crate::masks::keys::MASK_PICKER, card, 0.0))
 }
 
 fn above_rail(s: &State, key: &str, card: El, gap: f32) -> [El; 2] {
@@ -1078,7 +1078,7 @@ pub(crate) fn feather_panel(
         );
     let ctl = Ctl::new(k, id, width, scale, s);
     Some(PanelParts::new(
-        header.key("mask-feather-header"),
+        header.key(crate::masks::keys::MASK_FEATHER_HEADER),
         col()
             .key(format!("panel-mask-feather-{}", id.number()))
             .w_full()
@@ -1126,7 +1126,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     ));
     let body = col().w_full().gap(2.0).children(items);
     let card = col()
-        .key("mask-menu")
+        .key(crate::masks::keys::MASK_MENU)
         .role("dialog")
         .label(title.clone())
         .w_full()
@@ -1155,7 +1155,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
                 }),
         );
     let card = col().w_full().px(8.0).items_center().child(card);
-    Some(above_rail(s, "mask-menu", card, 8.0))
+    Some(above_rail(s, crate::masks::keys::MASK_MENU, card, 8.0))
 }
 
 pub(crate) const MENU_W: f32 = 360.0;
@@ -1193,7 +1193,7 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
         .children(c.dont_show.then(|| icon(s, UiIcon::Check, 16.0)))
         .a11y_hidden();
     let checkbox = row()
-        .key("first-layer-dont-show")
+        .key(crate::masks::keys::FIRST_LAYER_DONT_SHOW)
         .h(48.0)
         .px(4.0)
         .gap(12.0)
@@ -1217,7 +1217,7 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
             }
         });
     let card = col()
-        .key("first-layer-dialog")
+        .key(crate::masks::keys::FIRST_LAYER_DIALOG)
         .role("dialog")
         .label(title)
         .w_full()
@@ -1233,7 +1233,7 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
         .child(text(title).font(type_::TITLE).color(t.text).role("heading"))
         .child(
             text(message)
-                .key("first-layer-message")
+                .key(crate::masks::keys::FIRST_LAYER_MESSAGE)
                 .font(type_::BODY)
                 .color(t.text_secondary)
                 .wrap(),

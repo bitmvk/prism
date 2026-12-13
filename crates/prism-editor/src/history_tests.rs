@@ -275,7 +275,7 @@ fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
         "the pending Geometry keeps its id"
     );
     assert_eq!(rt.state.session.guides.open_instance(), Some(geometry), "the Guided panel stays open");
-    assert!(rt.find("guided-title").is_some(), "the Guided panel is shown");
+    assert!(rt.find(crate::guided::keys::GUIDED_TITLE).is_some(), "the Guided panel is shown");
 }
 
 #[test]

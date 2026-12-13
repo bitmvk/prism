@@ -14,7 +14,7 @@ fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, Sta
     let params = inst.params().clone();
     let crop = def.callbacks.bounds(Caller::Gesture, &params, &ctx, ctx.frame).defined().unwrap().unwrap();
     let out_frame = Rect::from_size(crop.width(), crop.height());
-    let preview = element_rect(rt, "preview");
+    let preview = element_rect(rt, crate::stage::keys::PREVIEW);
     let img = rt
         .state
         .zoom()
@@ -36,7 +36,7 @@ fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 
         def.callbacks.forward(Caller::Gesture, &params, &ctx, at).defined().unwrap()
     });
     let (a, b) = segments[0].expect("guide 0 is shown");
-    let preview = element_rect(rt, "preview");
+    let preview = element_rect(rt, crate::stage::keys::PREVIEW);
     (
         [preview[0] + a.x, preview[1] + a.y],
         [preview[0] + b.x, preview[1] + b.y],
@@ -48,7 +48,7 @@ fn guide_segment_on_photo(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f3
     let eng = rt.state.engine.get().unwrap();
     let inst = rt.state.find_instance(id).unwrap();
     let def = eng.registry().tool(inst.tool()).unwrap();
-    let preview = element_rect(rt, "preview");
+    let preview = element_rect(rt, crate::stage::keys::PREVIEW);
     let segments = guide_screen_segments(&instance_guides(&rt.state, inst), out_frame, img, |at| {
         def.callbacks.forward(Caller::Gesture, &params, &ctx, at).defined().unwrap()
     });
@@ -135,7 +135,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     settle(&mut rt, "guided panel", idle);
     let before = rt.state.find_instance(id).map(|i| instance_guides(&rt.state, i)).unwrap();
     let (params_before, ctx, out_frame, img) = guide_mapping(&rt, id);
-    let preview = element_rect(&rt, "preview");
+    let preview = element_rect(&rt, crate::stage::keys::PREVIEW);
     let a = handle_centre(&rt, &crate::guided::keys::guide_handle(0));
     let target = [a[0] + 16.0, a[1] + 10.0];
     let local = [target[0] - preview[0], target[1] - preview[1]];
@@ -330,7 +330,7 @@ fn guided_upright_armed_blocks_the_tap_toggle() {
         "the tap toggle is suppressed while guide drawing is armed"
     );
 
-    let preview = element_rect(&rt, "preview");
+    let preview = element_rect(&rt, crate::stage::keys::PREVIEW);
     let (cx, cy) = (preview[0] + preview[2] * 0.5, preview[1] + preview[3] * 0.5);
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
@@ -362,7 +362,7 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
     open_guided_panel(&mut rt, id);
     tap(&mut rt, &crate::guided::keys::guide_add(id));
     assert!(rt.state.session.guides.armed());
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
 
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
     rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
@@ -650,7 +650,7 @@ fn guide_handles_stay_on_their_endpoints() {
     let id = open_geometry_tab(&mut rt);
     open_guided_panel(&mut rt, id);
     let (_, _, _, img) = guide_mapping(&rt, id);
-    let preview = element_rect(&rt, "preview");
+    let preview = element_rect(&rt, crate::stage::keys::PREVIEW);
     let (x0, x1) = (img.origin.x + img.size.width * 0.3, img.origin.x + img.size.width * 0.38);
     let (y0, y1) = (img.origin.y + 1.0, img.origin.y + img.size.height - 1.0);
     tap(&mut rt, &crate::guided::keys::guide_add(id));
@@ -740,7 +740,7 @@ fn add_guide_arms_one_guide_per_tap() {
 
 fn input_under(rt: &Runtime<State>, id: InstanceId, at: [f32; 2]) -> Pt {
     let (params, ctx, out_frame, img) = guide_mapping(rt, id);
-    let preview = element_rect(rt, "preview");
+    let preview = element_rect(rt, crate::stage::keys::PREVIEW);
     let out = screen_to_output(at[0] - preview[0], at[1] - preview[1], img, out_frame).unwrap();
     let eng = rt.state.engine.cloned().unwrap();
     let def = eng
@@ -790,7 +790,7 @@ fn added_and_moved_guides_wait_for_done() {
     assert_eq!(shown_guides(&rt, id).len(), 1, "the panel shows the new guide");
     assert!(rt.find("guide-row-0").is_some());
     let done = element_rect(&rt, &done_key(id));
-    let shell = element_rect(&rt, "panel-shell");
+    let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
     let rows = element_rect(&rt, &crate::guided::keys::panel_guided(id));
     assert!(
         done[2] > shell[2] * 0.8 && done[1] + done[3] <= shell[1] + shell[3] + 0.5,
@@ -898,19 +898,19 @@ fn leaving_with_unapplied_guides_asks() {
 
         leave(&mut rt, id, how);
         rt.frame(0.0);
-        assert!(rt.find("guides-leave-dialog").is_some(), "{how:?} asks");
+        assert!(rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG).is_some(), "{how:?} asks");
         assert_eq!(rt.state.session.guides.open_instance(), Some(id), "{how:?}: still in the panel");
         assert!(!rt.state.export_form.is_open(), "{how:?}: nothing else opened");
         tap(&mut rt, "guides-leave-cancel");
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
-        assert!(rt.find("guides-leave-dialog").is_none());
+        assert!(rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG).is_none());
         assert_eq!(rt.state.session.guides.open_instance(), Some(id), "{how:?}: Cancel stays");
         assert_eq!(shown_guides(&rt, id).len(), 2, "{how:?}: still pending");
         if matches!(how, Leave::Swipe) {
-            let shell = element_rect(&rt, "panel-shell");
-            let frame = element_rect(&rt, "panel-frame");
+            let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
+            let frame = element_rect(&rt, crate::chrome::keys::PANEL_FRAME);
             assert!((frame[1] - shell[1]).abs() < 0.5, "{frame:?} back in {shell:?}");
         }
 
@@ -954,7 +954,7 @@ fn remember_my_choice_sets_the_setting() {
         sketch_guide_from(&mut rt, id, 0.2, 0.32);
         settle(&mut rt, "sketched", idle);
         leave(&mut rt, id, Leave::Back);
-        tap(&mut rt, "guides-leave-remember");
+        tap(&mut rt, crate::pending_guides::keys::GUIDES_LEAVE_REMEMBER);
         tap(&mut rt, answer);
         settle(&mut rt, "answered", idle);
         assert_eq!(rt.state.settings.unapplied_guides, want);
@@ -967,7 +967,7 @@ fn remember_my_choice_sets_the_setting() {
         leave(&mut rt, id, Leave::Back);
         settle(&mut rt, "left", idle);
         rt.frame(0.0);
-        assert!(rt.find("guides-leave-dialog").is_none(), "{want:?}: no dialog");
+        assert!(rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG).is_none(), "{want:?}: no dialog");
         assert!(rt.state.session.guides.open_instance().is_none());
         let after = guide_count(&rt, id);
         match want {
@@ -989,7 +989,7 @@ fn unapplied_guides_setting_decides_leaving() {
         settle(&mut rt, "sketched", idle);
         leave(&mut rt, id, Leave::ToolRow);
         rt.frame(0.0);
-        let asked = rt.find("guides-leave-dialog").is_some();
+        let asked = rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG).is_some();
         assert_eq!(asked, want == settings::UnappliedGuides::Ask, "{want:?}");
         if asked {
             tap(&mut rt, "guides-leave-cancel");
@@ -1017,7 +1017,7 @@ fn a_photo_tap_keeps_the_guided_panel_and_its_guides() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(rt.state.session.guides.open_instance(), Some(id));
-    assert!(rt.find("guides-leave-dialog").is_none());
+    assert!(rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG).is_none());
     assert_eq!(shown_guides(&rt, id).len(), 1, "still pending");
 }
 
@@ -1077,13 +1077,13 @@ fn the_done_footer_leaves_the_guided_rows_their_room_in_landscape() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let rows = element_rect(&rt, "panel");
+    let rows = element_rect(&rt, crate::chrome::keys::PANEL);
     sketch_guide_from(&mut rt, id, 0.2, 0.32);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.find(&done_key(id)).is_some());
-    let with_done = element_rect(&rt, "panel");
+    let with_done = element_rect(&rt, crate::chrome::keys::PANEL);
     assert!(
         (with_done[3] - rows[3]).abs() < 1.0,
         "the rows keep {rows:?}, not {with_done:?}"

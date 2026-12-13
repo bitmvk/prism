@@ -73,7 +73,7 @@ pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<Pan
     let vignette = raw_vignette_row(s, rec);
     let warp = raw_lens_warp_rows(s, rec);
     let header = row()
-        .key("raw-header")
+        .key(crate::raw_panel::keys::RAW_HEADER)
         .w_full()
         .h(PANEL_HEADER_H)
         .center_y()
@@ -120,7 +120,7 @@ pub(crate) fn lens_profiles_row(s: &State) -> El {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button("raw-lens-profiles", format!("Lens profiles, {detail}"), ButtonFeel::Plain).el()
+        .into_button(crate::raw_panel::keys::RAW_LENS_PROFILES, format!("Lens profiles, {detail}"), ButtonFeel::Plain).el()
         .child(icon(s, UiIcon::Open, 20.0).a11y_hidden())
         .child(
             col()
@@ -174,7 +174,7 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
         },
     );
     let header = row()
-        .key("lens-profiles-header")
+        .key(crate::raw_panel::keys::LENS_PROFILES_HEADER)
         .w_full()
         .h(PANEL_HEADER_H)
         .center_y()
@@ -208,7 +208,7 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
     if files.is_empty() {
         list = list.child(
             text("Add lensfun XML files to correct lenses the built-in profiles don't know. They take priority over the built-in ones.")
-                .key("lens-profiles-empty")
+                .key(crate::raw_panel::keys::LENS_PROFILES_EMPTY)
                 .font(type_::BODY)
                 .color(t.text_secondary)
                 .wrap(),
@@ -468,7 +468,7 @@ pub(crate) fn raw_vignette_row(s: &State, rec: &EditRecord) -> Option<El> {
     let source = failed.map_or(source, |failure| failure.to_string());
     Some(
         widgets::switch_row(
-            "raw-vignette".into(),
+            crate::raw_panel::keys::RAW_VIGNETTE.into(),
             "Vignetting",
             on,
             false,
@@ -476,4 +476,12 @@ pub(crate) fn raw_vignette_row(s: &State, rec: &EditRecord) -> Option<El> {
         )
         .on_press(|s: &mut State| toggle_lens_switch(s, "vignetting")),
     )
+}
+
+pub(crate) mod keys {
+    pub(crate) const LENS_PROFILES_EMPTY: &str = "lens-profiles-empty";
+    pub(crate) const LENS_PROFILES_HEADER: &str = "lens-profiles-header";
+    pub(crate) const RAW_HEADER: &str = "raw-header";
+    pub(crate) const RAW_LENS_PROFILES: &str = "raw-lens-profiles";
+    pub(crate) const RAW_VIGNETTE: &str = "raw-vignette";
 }

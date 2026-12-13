@@ -509,7 +509,7 @@ fn the_first_open_shows_opening_instead_of_the_empty_state() {
     let shown = texts(&rt);
     assert!(shown.iter().any(|t| t == "Opening…"), "{shown:?}");
     assert!(!shown.iter().any(|t| t == "No photo yet"), "{shown:?}");
-    assert!(rt.find("opening-loader").is_some());
+    assert!(rt.find(crate::stage::keys::OPENING_LOADER).is_some());
     drop(release);
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     assert!(!texts(&rt).iter().any(|t| t == "Opening…"));
@@ -519,7 +519,7 @@ fn the_first_open_shows_opening_instead_of_the_empty_state() {
 fn an_export_shows_progress_until_its_bytes_land() {
     let mut rt = opened();
     rt.frame(0.0);
-    assert!(rt.find("render-indicator").is_none(), "idle: no indicator");
+    assert!(rt.find(crate::stage::keys::RENDER_INDICATOR).is_none(), "idle: no indicator");
     let held = rt.state.engine.get().unwrap().hold_renders();
     export_now(&mut rt);
     for _ in 0..5 {
@@ -527,7 +527,7 @@ fn an_export_shows_progress_until_its_bytes_land() {
     }
     assert!(rt.state.exporting.in_flight());
     assert!(
-        rt.find("render-indicator").is_some(),
+        rt.find(crate::stage::keys::RENDER_INDICATOR).is_some(),
         "the export shows the corner loader"
     );
     assert_eq!(toast_text(&rt.state), "Exporting…");
@@ -535,7 +535,7 @@ fn an_export_shows_progress_until_its_bytes_land() {
     settle(&mut rt, "exported", |s| !s.exporting.in_flight());
     rt.frame(0.0);
     assert!(
-        rt.find("render-indicator").is_none(),
+        rt.find(crate::stage::keys::RENDER_INDICATOR).is_none(),
         "the loader goes once the file is written"
     );
 }
@@ -571,7 +571,7 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     assert_eq!(role, "button");
     assert!(st.contains(&"collapsed".to_string()), "{st:?}");
     tap(&mut rt, "instance-dropdown-builtin.tone");
-    let (role, _) = states(&rt, "instance-list");
+    let (role, _) = states(&rt, crate::tool_panel::keys::INSTANCE_LIST);
     assert_eq!(role, "radio-group");
 
     let (role, st2) = states(&rt, &crate::tool_panel::keys::instance_option(id2));
@@ -608,18 +608,18 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     assert_eq!(field.label, "Exposure");
     assert_eq!(rt.state.value_entry.typed(), "+0.00");
     assert!(rt.find("value-entry-dialog").is_some());
-    assert!(rt.find("value-entry-field").is_some());
+    assert!(rt.find(crate::value_entry::keys::VALUE_ENTRY_FIELD).is_some());
     let range = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("value-entry-range"))
+        .find(|e| e.key.as_deref() == Some(crate::value_entry::keys::VALUE_ENTRY_RANGE))
         .expect("range text");
     assert_eq!(range.text.as_deref(), Some("-5.00 to +5.00 EV"));
 
     let error = |rt: &Runtime<State>| {
         rt.elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("value-entry-error"))
+            .find(|e| e.key.as_deref() == Some(crate::value_entry::keys::VALUE_ENTRY_ERROR))
             .and_then(|e| e.text)
     };
     type_value(&mut rt, "abc");
@@ -718,12 +718,12 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
                 row,
                 "{what}, frame {frame}: the tool row moved"
             );
-            let shell = element_rect(rt, "panel-shell");
+            let shell = element_rect(rt, crate::chrome::keys::PANEL_SHELL);
             assert!(
                 (shell[1] + shell[3] - row[1]).abs() < 0.5,
                 "{what}, frame {frame}: the panel ends at the tool row: {shell:?}"
             );
-            let stage = element_rect(rt, "preview-stage");
+            let stage = element_rect(rt, crate::stage::keys::PREVIEW_STAGE);
             assert!(
                 (stage[1] + stage[3] - shell[1]).abs() < 0.5,
                 "{what}, frame {frame}: the photo ends at the panel: {stage:?} {shell:?}"
@@ -731,7 +731,7 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
         }
         assert!(animated, "{what}: the stage resize animates");
         assert!(
-            (element_rect(rt, "panel-shell")[3] - panel_h).abs() < 0.5,
+            (element_rect(rt, crate::chrome::keys::PANEL_SHELL)[3] - panel_h).abs() < 0.5,
             "{what}"
         );
     };

@@ -597,7 +597,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
     let t = tok::theme(true);
     let current = (s.session.doc.pending().is_none()).then_some(open);
     let mut list = col()
-        .key("instance-list")
+        .key(crate::tool_panel::keys::INSTANCE_LIST)
         .w_full()
         .gap(STACK_ROW_GAP)
         .role("radiogroup")
@@ -648,7 +648,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
         );
     }
     let card = takes_presses(col())
-        .key("instance-menu")
+        .key(crate::tool_panel::keys::INSTANCE_MENU)
         .role("dialog")
         .label(format!("{} instances", def.name))
         .w_full()
@@ -676,7 +676,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers(crate::Look::of(s), "instance-menu", crate::Scrim::Sheet, card, [0.0; 2]))
+    Some(modal_layers(crate::Look::of(s), crate::tool_panel::keys::INSTANCE_MENU, crate::Scrim::Sheet, card, [0.0; 2]))
 }
 
 pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
@@ -1135,6 +1135,9 @@ impl State {
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
+
+    pub(crate) const INSTANCE_LIST: &str = "instance-list";
+    pub(crate) const INSTANCE_MENU: &str = "instance-menu";
 
     pub(crate) fn instance_dropdown(tool: &impl std::fmt::Display) -> String {
         format!("instance-dropdown-{tool}")

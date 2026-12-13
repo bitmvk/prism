@@ -116,7 +116,7 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
 
     rt.update(|s, _| s.toast_what_happened("Exported test.jpg", ToastKind::Info));
     rt.frame(1.0 / 60.0);
-    assert!(rt.find("toast").is_some(), "toast appears over photo");
+    assert!(rt.find(crate::chrome::keys::TOAST).is_some(), "toast appears over photo");
     rt.frame(1.5);
     assert!(rt.state.toasts.shown().is_some(), "toast still visible at 1.5 s");
     rt.frame(2.0);
@@ -131,12 +131,12 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     let fit_hit = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("reset-zoom") && !e.exiting)
+        .find(|e| e.key.as_deref() == Some(crate::stage::keys::RESET_ZOOM) && !e.exiting)
         .expect("reset-zoom hit element");
     let fit_pill = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("reset-zoom-pill") && !e.exiting)
+        .find(|e| e.key.as_deref() == Some(crate::stage::keys::RESET_ZOOM_PILL) && !e.exiting)
         .expect("reset-zoom visual pill");
     assert!(
         fit_hit.rect[3] >= 44.0 && fit_hit.rect[2] >= 44.0,
@@ -186,7 +186,7 @@ fn toasts_are_live_regions_alert_for_errors_status_for_info() {
     let role = |rt: &Runtime<State>| {
         rt.elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("toast") && !e.exiting)
+            .find(|e| e.key.as_deref() == Some(crate::chrome::keys::TOAST) && !e.exiting)
             .expect("toast shown")
             .role
     };
@@ -237,7 +237,7 @@ fn switching_tools_moves_the_photo_smoothly() {
             .map(|(r, _)| r.map(|v| v / sc))
             .expect("the photo is drawn")
     };
-    let panel = |rt: &Runtime<State>| element_rect(rt, "panel-shell")[3];
+    let panel = |rt: &Runtime<State>| element_rect(rt, crate::chrome::keys::PANEL_SHELL)[3];
     let (start, wb_panel) = (photo(&rt), panel(&rt));
     tap(&mut rt, "tool-builtin.tone");
     let mut last = start;
@@ -353,7 +353,7 @@ fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
         let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
-        let rail = element_rect(&rt, "mask-rail-host");
+        let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL_HOST);
         assert!((row[1] + row[3] - rail[1]).abs() < 0.5, "the rail rides under the row");
         frames.push((drawn_photo(&rt), row[1]));
     }
@@ -378,7 +378,7 @@ fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
 }
 
 fn shell_h(rt: &Runtime<State>) -> f32 {
-    element_rect(rt, "panel-shell")[3]
+    element_rect(rt, crate::chrome::keys::PANEL_SHELL)[3]
 }
 
 #[test]
@@ -413,7 +413,7 @@ fn a_panel_closed_while_opening_carries_on_before_turning_back() {
 }
 
 fn pull(rt: &mut Runtime<State>, moves: &[f32]) -> (f32, f32, Vec<(f32, [f32; 4])>) {
-    let h = element_rect(rt, "panel-header");
+    let h = element_rect(rt, crate::chrome::keys::PANEL_HEADER);
     let (x, y) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -511,7 +511,7 @@ fn the_photo_keeps_one_margin_from_every_edge() {
         settled(rt);
         rt.frame(0.5);
         let r = drawn_photo(rt);
-        let st = element_rect(rt, "preview");
+        let st = element_rect(rt, crate::stage::keys::PREVIEW);
         let top = st[1];
         let gaps = [
             r[0] - st[0],

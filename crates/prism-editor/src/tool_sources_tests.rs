@@ -96,17 +96,17 @@ fn a_check_offers_an_update_that_installs_and_reverts() {
     settle(&mut rt, "checked", no_check_install_or_reload_running);
     assert!(has_updates(&rt.state));
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "library-settings-dot"), "a dot on Settings");
+    assert!(has(&rt, crate::library_ui::keys::LIBRARY_SETTINGS_DOT), "a dot on Settings");
     rt.update(|s, _| check_due(s));
     assert!(rt.state.sources.checking.is_empty(), "a check that ran just now is not due again");
 
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     assert!(texts(&rt).iter().any(|t| t.contains("1 update")), "{:?}", texts(&rt));
     tap(&mut rt, "settings-cat-tools");
     assert!(has(&rt, "settings-source-0-updates"));
     tap(&mut rt, "settings-source-0-open");
     assert!(texts(&rt).iter().any(|t| t == "Finer grain."), "notes under an update");
-    assert!(has(&rt, "settings-source-update-all"));
+    assert!(has(&rt, crate::tool_sources_ui::keys::SETTINGS_SOURCE_UPDATE_ALL));
     tap(&mut rt, "settings-tool-update-builtin.grain");
     settle(&mut rt, "installed", |s| {
         no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
@@ -127,7 +127,7 @@ fn a_check_offers_an_update_that_installs_and_reverts() {
         no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
     });
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "settings-source-remove"));
+    assert!(!has(&rt, crate::tool_sources_ui::keys::SETTINGS_SOURCE_REMOVE));
     rt.update(|s, _| remove(s, DEFAULT_SOURCE));
     assert!(rt.state.sources.source(DEFAULT_SOURCE).is_some());
     tap(&mut rt, "settings-source-on");
@@ -156,10 +156,10 @@ fn a_bad_download_is_refused_and_shown_on_its_row() {
 fn adding_a_source_shows_its_tools_and_asks_once() {
     let mut rt = app();
     let dir = with_sources(&mut rt, "add", web());
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-tools");
-    tap(&mut rt, "settings-sources-add");
-    assert!(has(&rt, "settings-sources-field"));
+    tap(&mut rt, crate::tool_sources_ui::keys::SETTINGS_SOURCES_ADD);
+    assert!(has(&rt, crate::tool_sources_ui::keys::SETTINGS_SOURCES_FIELD));
     rt.update(|s, _| s.sources.field = TextEdit::new("https://codeberg.org/ann/looks"));
     tap(&mut rt, "settings-sources-look");
     settle(&mut rt, "looked up", |s| matches!(s.sources.adding, Some(Adding::Found(..))));
@@ -204,7 +204,7 @@ fn adding_a_source_shows_its_tools_and_asks_once() {
     rt.update(|s, _| set_on(s, added, true));
     settle(&mut rt, "on", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some());
     rt.frame(1.0 / 60.0);
-    tap(&mut rt, "settings-source-remove");
+    tap(&mut rt, crate::tool_sources_ui::keys::SETTINGS_SOURCE_REMOVE);
     settle(&mut rt, "removed", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_none());
     assert!(rt.state.sources.source(added).is_none());
     assert!(!dir.join("tools/ann").exists());
@@ -218,7 +218,7 @@ fn an_index_this_app_cant_read_is_listed_greyed() {
     with_sources(&mut rt, "future", w);
     rt.update(|s, _| check_due(s));
     settle(&mut rt, "checked", no_check_install_or_reload_running);
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-tools");
     let detail = texts(&rt).into_iter().find(|t| t.contains("bitmvk/prism")).unwrap();
     assert!(detail.contains(crate::tool_sources_ui::NEEDS_NEWER), "{detail}");

@@ -295,7 +295,7 @@ pub(crate) fn header(s: &State) -> El {
         .shown_unavailable(!has_photo)
         .on_press(|s: &mut State| s.open_export_panel());
     takes_presses(row())
-        .key("header")
+        .key(crate::chrome::keys::HEADER)
         .w_full()
         .px(4.0)
         .h(HEADER_H)
@@ -645,7 +645,7 @@ pub(crate) fn can_toggle_chrome(s: &State) -> bool {
 }
 
 pub(crate) fn panel_width() -> f32 {
-    rune::memo::layout_size("panel")
+    rune::memo::layout_size(crate::chrome::keys::PANEL)
         .map(|s| s[0] - PANEL_PAD_X * 2.0)
         .unwrap_or(330.0)
         .max(200.0)
@@ -817,7 +817,7 @@ pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>, shell_h: f32) 
     let scroll = s.panel_scroll.clone();
     let mut shell = takes_presses(
         col()
-            .key("panel-shell")
+            .key(crate::chrome::keys::PANEL_SHELL)
             .w_full()
             .h(shell_h)
             .clip_soft(0.0)
@@ -837,7 +837,7 @@ pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>, shell_h: f32) 
     {
         let header = header.map(|h| {
             col()
-                .key("panel-header")
+                .key(crate::chrome::keys::PANEL_HEADER)
                 .w_full()
                 .px(PANEL_PAD_X)
                 .child(h)
@@ -853,7 +853,7 @@ pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>, shell_h: f32) 
         });
         shell = shell.child(
             col()
-                .key("panel-frame")
+                .key(crate::chrome::keys::PANEL_FRAME)
                 .w_full()
                 .h(panel_h)
                 .transition(Transition::asymmetric(
@@ -867,7 +867,7 @@ pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>, shell_h: f32) 
                 .children(header)
                 .child(
                     col()
-                        .key("panel")
+                        .key(crate::chrome::keys::PANEL)
                         .w_full()
                         .grow(1.0)
                         .min_h(0.0)
@@ -1006,7 +1006,7 @@ pub(crate) fn toast_host(s: &State, safe_top: f32) -> Option<El> {
         ToastKind::Error => "alert",
     };
     let pill = takes_presses(row())
-        .key("toast")
+        .key(crate::chrome::keys::TOAST)
         .role(role)
         .max_w(330.0)
         .px(14.0)
@@ -1040,7 +1040,7 @@ pub(crate) fn toast_host(s: &State, safe_top: f32) -> Option<El> {
                 .wrap(),
         );
     Some(
-        place_toast_host(s, row().key("toast-host"), safe_top)
+        place_toast_host(s, row().key(crate::chrome::keys::TOAST_HOST), safe_top)
             .justify_center()
             .paint_order(25)
             .child(pill),
@@ -1068,6 +1068,14 @@ impl Unavailable for El {
 }
 
 pub(crate) mod keys {
+    pub(crate) const HEADER: &str = "header";
+    pub(crate) const PANEL: &str = "panel";
+    pub(crate) const PANEL_FRAME: &str = "panel-frame";
+    pub(crate) const PANEL_HEADER: &str = "panel-header";
+    pub(crate) const PANEL_SHELL: &str = "panel-shell";
+    pub(crate) const TOAST: &str = "toast";
+    pub(crate) const TOAST_HOST: &str = "toast-host";
+
     pub(crate) fn layer(key: &str) -> String {
         format!("{key}-layer")
     }

@@ -167,7 +167,7 @@ fn inline(s: &State, font: TextStyle) -> Option<El> {
         });
     Some(
         row()
-            .key("rename-inline")
+            .key(crate::rename::keys::RENAME_INLINE)
             .role("dialog")
             .label("Rename")
             .w(at.rect[2])
@@ -248,7 +248,7 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let t = tok::theme(true);
     let title = if r.is_mask { "Rename mask" } else { "Rename" };
     let input = text_input(&s.rename.text, TextStyle::new(17.0, 500.0))
-        .key("rename-field")
+        .key(crate::rename::keys::RENAME_FIELD)
         .single_line()
         .label("Name")
         .placeholder(r.default_placeholder.clone(), t.text_secondary)
@@ -287,6 +287,9 @@ mod tests;
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
+
+    pub(crate) const RENAME_FIELD: &str = "rename-field";
+    pub(crate) const RENAME_INLINE: &str = "rename-inline";
 
     pub(crate) fn rename(id: InstanceId) -> String {
         format!("rename-{}", id.number())

@@ -159,7 +159,7 @@ fn inline(s: &State) -> Option<El> {
     let result = check(s, f, &s.value_entry.text.text);
     let valid = result.is_ok();
     let input = text_input(&s.value_entry.text, TextStyle::new(12.5, 500.0))
-        .key("value-entry-field")
+        .key(crate::value_entry::keys::VALUE_ENTRY_FIELD)
         .single_line()
         .input_mode(keyboard_for(f))
         .label(format!("{} value", f.label))
@@ -176,7 +176,7 @@ fn inline(s: &State) -> Option<El> {
     };
     Some(
         row()
-            .key("value-entry-inline")
+            .key(crate::value_entry::keys::VALUE_ENTRY_INLINE)
             .role("dialog")
             .label(format!("Enter {}", f.label))
             .w(INLINE_W)
@@ -286,7 +286,7 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let valid = result.is_ok();
     let range = f.format.range_text(f.range);
     let input = text_input(&s.value_entry.text, TextStyle::new(17.0, 500.0))
-        .key("value-entry-field")
+        .key(crate::value_entry::keys::VALUE_ENTRY_FIELD)
         .single_line()
         .input_mode(keyboard_for(f))
         .label(format!("{} value", f.label))
@@ -298,7 +298,7 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let field = dialog_field(crate::Look::of(s), input, valid);
     let error = match &result {
         Err(msg) => text(msg.clone())
-            .key("value-entry-error")
+            .key(crate::value_entry::keys::VALUE_ENTRY_ERROR)
             .font(type_::LABEL)
             .color(DANGER)
             .role("alert")
@@ -314,7 +314,7 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     };
     let body = vec![
         text(range)
-            .key("value-entry-range")
+            .key(crate::value_entry::keys::VALUE_ENTRY_RANGE)
             .font(type_::LABEL)
             .color(t.text_secondary),
         field,
@@ -428,4 +428,11 @@ mod tests {
         assert_eq!(keyboard_for(&field((0.0, 1.0), false)), InputMode::Decimal);
         assert_eq!(keyboard_for(&field((0.0, 100.0), true)), InputMode::Numeric);
     }
+}
+
+pub(crate) mod keys {
+    pub(crate) const VALUE_ENTRY_ERROR: &str = "value-entry-error";
+    pub(crate) const VALUE_ENTRY_FIELD: &str = "value-entry-field";
+    pub(crate) const VALUE_ENTRY_INLINE: &str = "value-entry-inline";
+    pub(crate) const VALUE_ENTRY_RANGE: &str = "value-entry-range";
 }

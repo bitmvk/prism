@@ -109,10 +109,10 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
     let initial_proxies = eng.debug_stats().proxy_builds;
     rt.frame(0.0);
     assert!(
-        rt.find("reset-zoom").is_none(),
+        rt.find(crate::stage::keys::RESET_ZOOM).is_none(),
         "reset-zoom button hidden at fit"
     );
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
 
     let gen_before_pinch = rt.state.preview_asks.current().0;
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
@@ -131,7 +131,7 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         "no engine/tile render scheduled mid-pinch"
     );
     assert!(
-        rt.find("reset-zoom").is_some(),
+        rt.find(crate::stage::keys::RESET_ZOOM).is_some(),
         "reset-zoom button visible while zoomed"
     );
     rt.touch(2, TouchPhase::Ended, px + 75.0, py, 0.04);
@@ -182,11 +182,11 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         uv_after
     );
 
-    tap(&mut rt, "reset-zoom");
+    tap(&mut rt, crate::stage::keys::RESET_ZOOM);
     settle(&mut rt, "reset zoom", idle);
     assert!(!rt.state.zoom().is_zoomed());
     rt.frame(0.0);
-    assert!(rt.find("reset-zoom").is_none());
+    assert!(rt.find(crate::stage::keys::RESET_ZOOM).is_none());
     assert!(
         !rt.elements()
             .iter()
@@ -563,7 +563,7 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     settle(&mut rt, "zoomed geometry", idle);
     rt.frame(0.0);
 
-    let (pcx, pcy) = rt.find("preview").expect("preview centre");
+    let (pcx, pcy) = rt.find(crate::stage::keys::PREVIEW).expect("preview centre");
     let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), aspect);
@@ -606,7 +606,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     let rot90_path = param_path!("crop.rotate90").clone();
 
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
-    let (pcx, pcy) = rt.find("preview").expect("preview centre");
+    let (pcx, pcy) = rt.find(crate::stage::keys::PREVIEW).expect("preview centre");
     let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
@@ -739,7 +739,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     let scale = param_path!("geometry.scale").clone();
 
     assert!(rt.find(&param_key(id, &rotate)).is_none(), "crop & Rotate is the first tab: its Straighten slider shows, Geometry's sliders don't");
-    let panel = element_rect(&rt, "panel");
+    let panel = element_rect(&rt, crate::chrome::keys::PANEL);
     let slider = element_rect(&rt, &param_key(id, &straighten));
     let (px, py) = (panel[0] + panel[2] * 0.5, panel[1] + panel[3] * 0.5);
     rt.wheel_xy(
@@ -828,7 +828,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)), "crop & Rotate open: the preview is the straightened photo without the crop");
     assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
-    let (pcx, pcy) = rt.find("preview").expect("preview");
+    let (pcx, pcy) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
@@ -922,7 +922,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
         check_clean(rt, &format!("final frame {i}"));
     });
 
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
     rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
     rt.touch(1, TouchPhase::Moved, px - 80.0, py, 0.02);
@@ -945,7 +945,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
         check_clean(rt, &format!("pan frame {i}"));
     });
 
-    tap(&mut rt, "reset-zoom");
+    tap(&mut rt, crate::stage::keys::RESET_ZOOM);
     check_clean(&rt, "after reset-zoom");
     settle_checking(&mut rt, "reset-zoom final", idle, |rt, i| {
         check_clean(rt, &format!("reset-zoom frame {i}"));
@@ -992,7 +992,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     }
 
     rt.frame(1.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -1026,7 +1026,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         assert_photo_visible_this_frame(&rt, "zoomed hold warmup");
     }
     assert!(rt.state.session.original.holding());
-    assert!(rt.find("original-badge").is_some());
+    assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_some());
     assert!(rt.state.toasts.shown().is_none());
 
     settle_checking(
@@ -1068,7 +1068,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
             .any(|(slot, _)| slot.namespace == tiles::TileNamespace::Original),
         "original zoomed tiles cleared on release"
     );
-    assert!(rt.find("original-badge").is_none());
+    assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     assert_photo_visible_this_frame(&rt, "immediately after zoomed hold release");
     assert_eq!(
         rt.state.preview_asks.current().0,
@@ -1114,7 +1114,7 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
     rt.frame(1.0 / 60.0);
 
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
-    let (pcx, pcy) = rt.find("preview").expect("preview");
+    let (pcx, pcy) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
@@ -1130,7 +1130,7 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
             "holding a crop handle must never trigger show-original"
         );
     }
-    assert!(rt.find("original-badge").is_none());
+    assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     rt.pointer_move(hx + 20.0, hy + 10.0);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.original.holding());
@@ -1145,7 +1145,7 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
     );
 
     settle(&mut rt, "reframed", idle);
-    let (pcx, pcy) = rt.find("preview").expect("preview");
+    let (pcx, pcy) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     rt.pointer_down(pcx, pcy);
     for _ in 0..25 {
@@ -1156,7 +1156,7 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
         !rt.state.session.original.holding(),
         "a hold in the crop view does nothing"
     );
-    assert!(rt.find("original-badge").is_none());
+    assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     rt.pointer_up(pcx, pcy);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.original.holding());
@@ -1185,7 +1185,7 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
         "reset pill must show real 1600% zoom"
     );
 
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     for round in 0..4 {
         let t0 = 1.0 + round as f64;
         let id1 = (round * 2 + 1) as u64;
@@ -1242,13 +1242,13 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
         );
     }
 
-    tap(&mut rt, "reset-zoom");
+    tap(&mut rt, crate::stage::keys::RESET_ZOOM);
     settle(&mut rt, "reset from 3200%", idle);
     assert!(!rt.state.zoom().is_zoomed());
     assert_photo_visible_this_frame(&rt, "after reset from 3200%");
 
     rt.frame(1.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -1292,13 +1292,13 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         let els = rt.elements();
         let preview_el = els
             .iter()
-            .find(|e| e.key.as_deref() == Some("preview") && !e.exiting)
+            .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW) && !e.exiting)
             .expect("preview element");
         let s = rt.window_scale();
         let pr = preview_el.rect.map(|v| v * s);
         let fit_el = els
             .iter()
-            .find(|e| e.key.as_deref() == Some("preview-fit") && !e.exiting)
+            .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW_FIT) && !e.exiting)
             .expect("preview-fit element");
         let fr = fit_el.rect.map(|v| v * s);
         let frame = crate::gpu_image::FrameFacts::of(&rt.state);
@@ -1395,7 +1395,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         "tile requests must never exceed level 1:1"
     );
 
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let jobs_before_hold = crate::test_seam::tile_batches_submitted();
     rt.frame(1.0);
     rt.pointer_down(px, py);
@@ -1442,7 +1442,7 @@ fn high_zoom_draws_no_pixel_grid() {
         settle(&mut rt, "zoom settle", idle);
         rt.frame(1.0 / 60.0);
         let ws = rt.window_scale();
-        let pr = element_rect(&rt, "preview").map(|v| v * ws);
+        let pr = element_rect(&rt, crate::stage::keys::PREVIEW).map(|v| v * ws);
         let lines = rt
             .instances
             .iter()
@@ -1508,7 +1508,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let pct = rt.state.zoom().display_percent(rt.state.session.shown.frame_px);
     assert!((1590..=1610).contains(&pct), "framed at {pct}%");
 
-    let (pcx, pcy) = rt.find("preview").expect("preview");
+    let (pcx, pcy) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), aspect);
@@ -1545,7 +1545,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
     rt.frame(1.0 / 60.0);
     rt.frame(1.0);
 
-    let (pcx, pcy) = rt.find("preview").expect("preview");
+    let (pcx, pcy) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let stage = rt.state.zoom().stage_size();
     let mut touch_id: u64 = 100;
     let mut touch_t: f64 = 1.0;
@@ -1673,7 +1673,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
             "round {round}: double-tap must never trigger press-and-hold Original"
         );
         assert!(
-            rt.find("original-badge").is_none(),
+            rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none(),
             "round {round}: original-badge must not appear on double-tap"
         );
         if expect_zoomed {
@@ -1700,7 +1700,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
     let prev_rect = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("preview"))
+        .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW))
         .expect("preview")
         .rect;
     let px = prev_rect[0] + prev_rect[2] * 0.5;
@@ -1782,7 +1782,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
     settle(&mut rt, "re-zoomed to 100%", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    let (rx, ry) = rt.find("reset-zoom").expect("reset-zoom pill");
+    let (rx, ry) = rt.find(crate::stage::keys::RESET_ZOOM).expect("reset-zoom pill");
     rt.pointer_down(rx, ry);
     rt.pointer_up(rx, ry);
     rt.frame(1.0 / 60.0);
@@ -1791,7 +1791,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
         "reset-zoom pill triggers smooth ease-out animation"
     );
     assert!(
-        rt.find("reset-zoom").is_none(),
+        rt.find(crate::stage::keys::RESET_ZOOM).is_none(),
         "reset-zoom pill hides once animating back to fit"
     );
     settle(&mut rt, "reset-zoom anim done", idle);
@@ -1810,7 +1810,7 @@ fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
     let pr = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("preview"))
+        .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW))
         .expect("preview")
         .rect;
     let anchor = [pr[0] + pr[2] * 0.5 + 120.0, pr[1] + pr[3] * 0.5 - 80.0];
@@ -1859,8 +1859,8 @@ fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
 fn double_tap_drag_zooms_about_the_tap_point() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let stage = element_rect(&rt, "preview");
-    let (px, py) = rt.find("preview").expect("preview");
+    let stage = element_rect(&rt, crate::stage::keys::PREVIEW);
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let anchor = [px + 40.0, py - 50.0];
     let under = |rt: &Runtime<State>| {
         let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
@@ -1932,8 +1932,8 @@ fn double_tap_drag_zooms_about_the_tap_point() {
 fn a_double_tap_zooms_about_the_tap_point_without_stopping_at_an_edge() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let stage = element_rect(&rt, "preview");
-    let (px, py) = rt.find("preview").expect("preview");
+    let stage = element_rect(&rt, crate::stage::keys::PREVIEW);
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let anchor = [px + 40.0, py - 50.0];
     let under = |rt: &Runtime<State>| {
         let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
@@ -1976,7 +1976,7 @@ fn a_double_tap_zooms_about_the_tap_point_without_stopping_at_an_edge() {
 fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let anchor = [px + 40.0, py - 50.0];
     rt.frame(1.0);
     rt.pointer_down(anchor[0], anchor[1]);
@@ -2016,7 +2016,7 @@ fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
 fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestures() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let anchor = [px + 25.0, py - 15.0];
 
     rt.frame(1.0);
@@ -2138,7 +2138,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
     use rune::TouchPhase;
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
 
     let gen0 = rt.state.preview_asks.current().0;
     let jobs0 = crate::test_seam::tile_batches_submitted();
@@ -2222,7 +2222,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
 fn two_gesture_ends_render_tiles_on_the_tile_worker_that_is_already_running() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(px, py);
@@ -2259,7 +2259,7 @@ fn two_gesture_ends_render_tiles_on_the_tile_worker_that_is_already_running() {
 fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let at = [px + 60.0, py + 40.0];
 
     let jobs0 = crate::test_seam::tile_batches_submitted();
@@ -2315,7 +2315,7 @@ fn tile_clears_and_cancels() -> (usize, usize) {
 fn a_touch_wheel_end_without_movement_during_an_animated_reset_still_reaches_fit() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     let double_tap = |rt: &mut Runtime<State>| {
         for _ in 0..2 {
@@ -2342,7 +2342,7 @@ fn a_touch_wheel_end_without_movement_during_an_animated_reset_still_reaches_fit
 fn touch_wheel_fingers_that_land_and_lift_without_moving_cancel_no_tile_work() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(px, py);
@@ -2365,7 +2365,7 @@ fn touch_wheel_fingers_that_land_and_lift_without_moving_cancel_no_tile_work() {
 fn a_zoomed_pan_cancels_tile_work_once_and_clears_original_tiles_only_when_a_press_armed_a_hold() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(px, py);
@@ -2491,7 +2491,7 @@ fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
 fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let prev_rect = element_rect(&rt, "preview");
+    let prev_rect = element_rect(&rt, crate::stage::keys::PREVIEW);
     let cx = prev_rect[0] + prev_rect[2] * 0.5;
     let cy = prev_rect[1] + prev_rect[3] * 0.5;
     let shown = |rt: &Runtime<State>, key: &str| rt.find(key).is_some();
@@ -2508,11 +2508,11 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(rt.state.session.stage.chrome_hidden, "the tap hid the controls");
     settle(&mut rt, "controls hidden", idle);
-    for key in ["library", "tools", crate::tool_row::keys::TOOL_ROW, "undo"] {
+    for key in ["library", crate::tool_row::keys::TOOLS, crate::tool_row::keys::TOOL_ROW, "undo"] {
         assert!(!shown(&rt, key), "`{key}` hidden");
     }
     assert!(!rt.state.zoom().is_zoomed(), "hiding never zooms");
-    let hidden_stage = element_rect(&rt, "preview");
+    let hidden_stage = element_rect(&rt, crate::stage::keys::PREVIEW);
     assert!(
         hidden_stage[3] > prev_rect[3] + HEADER_H,
         "the photo takes the room: {hidden_stage:?} vs {prev_rect:?}"
@@ -2527,7 +2527,7 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     settle(&mut rt, "double-tap zoom in", idle);
     assert!(rt.state.zoom().is_zoomed(), "double-tap zoomed in");
     assert!(rt.state.session.stage.chrome_hidden, "a double-tap is not a toggle");
-    assert!(!shown(&rt, "reset-zoom"), "no zoom pill while hidden");
+    assert!(!shown(&rt, crate::stage::keys::RESET_ZOOM), "no zoom pill while hidden");
 
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
@@ -2542,7 +2542,7 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(!rt.state.session.stage.chrome_hidden, "the tap showed the controls");
     settle(&mut rt, "controls shown", idle);
-    for key in ["library", "tools", "undo"] {
+    for key in ["library", crate::tool_row::keys::TOOLS, "undo"] {
         assert!(shown(&rt, key), "`{key}` shown");
     }
     assert_eq!(rt.state.zoom().zoom, zoom, "zoom kept");
@@ -2567,7 +2567,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
         let r = rt
             .elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("preview"))
+            .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW))
             .expect("preview")
             .rect;
         (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
@@ -2640,7 +2640,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
         });
         rt.frame(0.0);
         assert!(rt.find(&crate::widgets::keys::on_canvas(id)).is_some());
-        let stage = element_rect(&rt, "preview");
+        let stage = element_rect(&rt, crate::stage::keys::PREVIEW);
         let img = rt
             .state
             .zoom()
@@ -2657,14 +2657,14 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
                 "{size:?}: handle at {x},{y} must be inside the stage {stage:?}"
             );
         }
-        let fit = element_rect(&rt, "preview-fit");
+        let fit = element_rect(&rt, crate::stage::keys::PREVIEW_FIT);
         assert!(
             (fit[0] - (stage[0] + img.origin.x)).abs() < 0.5 && (fit[2] - img.size.width).abs() < 0.5,
             "{size:?}: photo {fit:?} vs inset fit {img:?}"
         );
         tap(&mut rt, &crate::tool_panel::keys::tab(id, "geometry"));
         rt.frame(0.0);
-        let stage = element_rect(&rt, "preview");
+        let stage = element_rect(&rt, crate::stage::keys::PREVIEW);
         let img = rt
             .state
             .zoom()
@@ -2804,7 +2804,7 @@ fn pinching_in_the_crop_view_runs_the_cropping_hook_only_when_the_crop_changes()
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     open_crop(&mut rt, crop);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let runs_before = rt.state.session.view.cropping.hook_runs();
     let content_before = rt.state.session.doc.content_version();
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 20.0);
@@ -2893,7 +2893,7 @@ fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     assert_framed(&rt, id, "after the move");
 
     rt.frame(0.0);
-    let stage = element_rect(&rt, "preview");
+    let stage = element_rect(&rt, crate::stage::keys::PREVIEW);
     let img = rt
         .state
         .zoom()
@@ -2957,7 +2957,7 @@ fn a_pinch_in_the_crop_view_resizes_the_crop() {
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
     let view_before = (rt.state.zoom().zoom, rt.state.zoom().pan);
-    let (x, y) = rt.find("preview").expect("preview");
+    let (x, y) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let pinch = |rt: &mut Runtime<State>, delta: f32| {
         rt.frame(1.0);
         rt.magnify_event(MagnifyEvent::new(delta).at(x, y).phase(GesturePhase::Began));
@@ -2995,7 +2995,7 @@ fn a_crop_view_pinch_zooms_about_the_fingers() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.8, 0.5));
     let (id, _, _) = open_crop(&mut rt, crop);
-    let stage = element_rect(&rt, "preview");
+    let stage = element_rect(&rt, crate::stage::keys::PREVIEW);
     let under = |rt: &Runtime<State>, x: f32, y: f32| {
         let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
         widgets::local_to_image(x - stage[0], y - stage[1], test_frame(), img)
@@ -3030,7 +3030,7 @@ fn a_crop_view_pinch_zooms_about_the_fingers() {
 fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
     let mut rt = opened();
     let (id, _, _) = open_crop(&mut rt, test_frame());
-    let (x, y) = rt.find("preview").expect("preview");
+    let (x, y) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     let pinch = |rt: &mut Runtime<State>, deltas: &[f32]| -> bool {
         let mut rendered = false;
         rt.frame(1.0);
@@ -3108,7 +3108,7 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     let constrain = |rt: &Runtime<State>| {
         rt.state.find_instance(id).unwrap().params().at_as::<bool>(param_path!("geometry.constrain")).unwrap()
     };
-    let (x, y) = rt.find("preview").expect("preview");
+    let (x, y) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     rt.magnify_event(MagnifyEvent::new(0.3).at(x, y).phase(GesturePhase::Began));
     rt.frame(1.0 / 60.0);
@@ -3182,7 +3182,7 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
     let check = |rt: &mut Runtime<State>, handle: &str, lines: &str, at: (f32, f32), what: &str| {
         let stage = drawn_w(rt, lines);
         assert!((drawn_w(rt, handle) - size).abs() < 0.5, "{what}: at rest");
-        let photo = drawn_w(rt, "preview-fit");
+        let photo = drawn_w(rt, crate::stage::keys::PREVIEW_FIT);
         rt.frame(1.0);
         rt.magnify_event(MagnifyEvent::new(0.3).at(at.0, at.1).phase(GesturePhase::Began));
         rt.frame(1.0 / 60.0);
@@ -3191,7 +3191,7 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
         let k = rt.state.zoom_live_scale.get();
         assert!(k > 1.2, "{what}: the photo scales live ({k})");
         assert!(
-            drawn_w(rt, "preview-fit") > photo * 1.2,
+            drawn_w(rt, crate::stage::keys::PREVIEW_FIT) > photo * 1.2,
             "{what}: the drawn sizes include the live scale"
         );
         let w = drawn_w(rt, handle);
@@ -3216,7 +3216,7 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
-    let at = rt.find("preview").expect("preview");
+    let at = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     check(
         &mut rt,
         &format!("handle-{}-0", id.number()),
@@ -3232,7 +3232,7 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
     settle(&mut rt, "guide", idle);
     rt.frame(0.0);
     assert_eq!(guide_count(&rt, id), 1, "the guide was drawn");
-    let at = rt.find("preview").expect("preview");
+    let at = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     check(
         &mut rt,
         &crate::guided::keys::guide_handle(0),
@@ -3422,7 +3422,7 @@ fn a_crop_move_under_constrain_holds_scale_and_writes_the_box_at_100() {
     assert!(scale > 100.0, "Constrain zoomed in for the tilt: {scale}");
     let before = crop_rect_of(&rt, id);
 
-    let (x, y) = rt.find("preview").expect("preview");
+    let (x, y) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     rt.pointer_down(x, y);
     for step in 1..=4 {
@@ -3447,7 +3447,7 @@ fn a_crop_move_under_constrain_holds_scale_and_writes_the_box_at_100() {
 }
 
 fn crop_point_on_screen(rt: &Runtime<State>, pt: Pt) -> [f32; 2] {
-    let stage = element_rect(rt, "preview");
+    let stage = element_rect(rt, crate::stage::keys::PREVIEW);
     let img = rt
         .state
         .zoom()
@@ -3516,7 +3516,7 @@ fn a_second_finger_keeps_a_crop_move_and_pinches() {
         resized.min.x > resized_from.min.x + 0.005,
         "the handle moved the corner: {resized_from:?} -> {resized:?}"
     );
-    let (cx, cy) = rt.find("preview").expect("preview");
+    let (cx, cy) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.touch(4, TouchPhase::Started, cx + 60.0, cy + 60.0, 2.06);
     rt.frame(1.0 / 60.0);
     rt.touch(3, TouchPhase::Moved, hx, hy, 2.08);
@@ -3537,7 +3537,7 @@ fn a_crop_moved_to_the_photo_edge_stays_centred() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.275, 0.16), Pt::new(0.725, 0.46));
     let (id, origin, img) = open_crop(&mut rt, crop);
-    let stage = element_rect(&rt, "preview");
+    let stage = element_rect(&rt, crate::stage::keys::PREVIEW);
     let centre = [stage[0] + stage[2] * 0.5, stage[1] + stage[3] * 0.5];
     let (x, y) = crop_centre_on_screen(origin, img, crop);
     rt.frame(1.0);
@@ -3568,7 +3568,7 @@ fn the_crop_view_has_no_reset_zoom_and_its_bottom_right_corner_drags() {
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.8, 0.5));
     let (id, _, _) = open_crop(&mut rt, crop);
     assert!(rt.state.zoom().is_zoomed());
-    assert!(rt.find("reset-zoom").is_none(), "no reset-zoom pill");
+    assert!(rt.find(crate::stage::keys::RESET_ZOOM).is_none(), "no reset-zoom pill");
     let [x, y] = crop_point_on_screen(&rt, crop.max);
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -3629,7 +3629,7 @@ fn growing_the_crop_with_a_corner_keeps_the_handle_on_screen() {
     let crop = Rect::new(Pt::new(0.4, 0.25), Pt::new(0.6, 0.375));
     let (id, _, _) = open_crop(&mut rt, crop);
     let zoom_before = rt.state.zoom().zoom;
-    let stage = element_rect(&rt, "preview");
+    let stage = element_rect(&rt, crate::stage::keys::PREVIEW);
     let [x, y] = crop_point_on_screen(&rt, crop.min);
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -3689,7 +3689,7 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     rt.frame(0.0);
     let before = crop_rect_of(&rt, id);
     let undo = rt.state.session.doc.history().len(history::Dir::Undo);
-    let (x, y) = rt.find("preview").expect("preview");
+    let (x, y) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     rt.pointer_down(x, y);
     rt.pointer_move(x + 20.0, y + 10.0);
@@ -3998,7 +3998,7 @@ fn every_route_that_ends_a_hold_leaves_no_hold_anywhere() {
         let mut rt = opened();
         rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
         settle(&mut rt, "a step to undo", idle);
-        let at = rt.find("preview").expect("preview");
+        let at = rt.find(crate::stage::keys::PREVIEW).expect("preview");
         rt.frame(1.0);
         rt.pointer_down(at.0, at.1);
         for _ in 0..25 {
@@ -4019,7 +4019,7 @@ fn every_route_that_ends_a_hold_leaves_no_hold_anywhere() {
 #[test]
 fn releasing_a_press_spent_by_a_pinch_before_the_pinch_ends_leaves_no_view_gesture_open() {
     let mut rt = opened();
-    let at = rt.find("preview").expect("preview");
+    let at = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     rt.pointer_down(at.0, at.1);
     for _ in 0..25 {
@@ -4040,7 +4040,7 @@ fn releasing_a_press_spent_by_a_pinch_before_the_pinch_ends_leaves_no_view_gestu
 fn a_photo_gesture_ends_when_the_preview_it_acts_on_goes_away() {
     use crate::photo_gesture::PhotoGesture;
     let mut rt = opened();
-    let at = rt.find("preview").expect("preview");
+    let at = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     rt.pointer_down(at.0, at.1);
     rt.frame(1.0 / 60.0);
@@ -4059,7 +4059,7 @@ fn a_photo_gesture_ends_when_the_preview_it_acts_on_goes_away() {
 #[test]
 fn a_hold_ended_by_selecting_a_tool_spends_the_rest_of_its_press() {
     let mut rt = opened();
-    let at = rt.find("preview").expect("preview");
+    let at = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
     rt.pointer_down(at.0, at.1);
     for _ in 0..25 {

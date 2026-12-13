@@ -346,7 +346,7 @@ pub(crate) fn settings_page(s: &State) -> Vec<El> {
     }
     if !default_candidates(s).is_empty() {
         let name = model_name(s, &default_model(s));
-        masks.push(choice_row("settings-ai-default", "Default model", name, default_choices));
+        masks.push(choice_row(crate::ai_masks::keys::SETTINGS_AI_DEFAULT, "Default model", name, default_choices));
     }
     out.push(section("Masks"));
     out.push(group(masks));
@@ -405,7 +405,7 @@ fn default_choices(s: &State) -> crate::settings_ui::Choices {
     crate::settings_ui::Choices {
         title: "Default model",
         message: Some("The model new Subject and Background masks use.".into()),
-        key: "settings-ai-default",
+        key: crate::ai_masks::keys::SETTINGS_AI_DEFAULT,
         options: (default_candidates(s).into_iter())
             .map(|m| {
                 let id = m.manifest.id.clone();
@@ -1230,6 +1230,8 @@ mod tests;
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
+
+    pub(crate) const SETTINGS_AI_DEFAULT: &str = "settings-ai-default";
 
     pub(crate) fn ai_make(id: InstanceId) -> String {
         format!("ai-make-{}", id.number())

@@ -539,7 +539,7 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         footer,
     } = form(s, p);
     let body = col()
-        .key("export-options")
+        .key(crate::export_ui::keys::EXPORT_OPTIONS)
         .w_full()
         .shrink()
         .min_h(0.0)
@@ -549,7 +549,7 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
             stick_bottom: false,
         });
     let card = takes_presses(col())
-        .key("export-panel")
+        .key(crate::export_ui::keys::EXPORT_PANEL)
         .role("dialog")
         .label("Export")
         .w_full()
@@ -673,7 +673,7 @@ pub(crate) fn sidebar(s: &State) -> Option<El> {
     } = form(s, p);
     Some(
         col()
-            .key("export-options")
+            .key(crate::export_ui::keys::EXPORT_OPTIONS)
             .w_full()
             .children(options)
             .child(name)
@@ -706,4 +706,9 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
         }
     }
     crate::needs::Needs::REBUILD
+}
+
+pub(crate) mod keys {
+    pub(crate) const EXPORT_OPTIONS: &str = "export-options";
+    pub(crate) const EXPORT_PANEL: &str = "export-panel";
 }

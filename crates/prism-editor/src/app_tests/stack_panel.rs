@@ -338,7 +338,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
 
     toggle_stack(&mut rt);
     rt.frame(0.0);
-    assert!(rt.find("entry-raw").is_some(), "RAW block shown at bottom");
+    assert!(rt.find(crate::stack_panel::keys::ENTRY_RAW).is_some(), "RAW block shown at bottom");
     let (hx, hy) = rt.find(&crate::stack_panel::keys::drag(exp_id)).expect("exp handle");
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy + STACK_ROW_PITCH * 2.0);

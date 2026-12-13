@@ -45,7 +45,7 @@ pub(super) fn list(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         .flat_map(|category| cells.iter().filter(move |c| c.category() == category))
         .filter(|c| listed(c));
     let mut c = col()
-        .key("desk-tool-list")
+        .key(crate::desktop::keys::DESK_TOOL_LIST)
         .w_full()
         .px(SIDE_PAD)
         .py(6.0)

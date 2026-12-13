@@ -9,7 +9,7 @@ const TOGGLE_W: f32 = 22.0;
 pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let t = tok::theme(true);
     let place = place(s);
-    let mut c = col().key("desk-stack-list").w_full().gap(1.0);
+    let mut c = col().key(crate::desktop::keys::DESK_STACK_LIST).w_full().gap(1.0);
     let top_first: Vec<&StackEntry> = rec.entries_at(place).iter().rev().collect();
     let raw = rec.raw().filter(|_| place == Place::Stack);
     if top_first.is_empty() && raw.is_none() {

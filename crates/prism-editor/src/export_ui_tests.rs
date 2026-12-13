@@ -31,15 +31,15 @@ fn the_panel_hangs_from_the_top_with_the_defaults_and_the_photos_name() {
     let p = rt.state.export_form.panel.as_ref().expect("open");
     assert_eq!(p.choice, rt.state.settings.export_choice());
     assert_eq!(rt.state.export_form.name.text, "test");
-    let panel = element_rect(&rt, "export-panel");
-    let header = element_rect(&rt, "header");
+    let panel = element_rect(&rt, crate::export_ui::keys::EXPORT_PANEL);
+    let header = element_rect(&rt, crate::chrome::keys::HEADER);
     assert!(panel[1] <= header[1] + 1.0, "anchored at the top: {panel:?}");
     assert!(panel[3] <= 844.0, "no taller than the window");
     tap(&mut rt, "export-location");
     rt.key(rune::KeyEvent::from(rune::Key::Escape));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.export_form.panel.is_none());
-    assert!(!shown(&rt, "export-panel"));
+    assert!(!shown(&rt, crate::export_ui::keys::EXPORT_PANEL));
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn the_panel_fits_a_320_point_window() {
     let panel = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("export-panel"))
+        .find(|e| e.key.as_deref() == Some(crate::export_ui::keys::EXPORT_PANEL))
         .unwrap();
     assert!(panel.rect[0] >= 0.0 && panel.rect[0] + panel.rect[2] <= 320.0, "{:?}", panel.rect);
     for e in rt.elements() {

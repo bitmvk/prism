@@ -2320,6 +2320,25 @@ pub(crate) mod tests;
 pub(crate) mod keys {
     use prism_core::edit::{Combine, InstanceId};
 
+    pub(crate) const BRUSH_CIRCLE: &str = "brush-circle";
+    pub(crate) const FIRST_LAYER_DIALOG: &str = "first-layer-dialog";
+    pub(crate) const FIRST_LAYER_DONT_SHOW: &str = "first-layer-dont-show";
+    pub(crate) const FIRST_LAYER_MESSAGE: &str = "first-layer-message";
+    pub(crate) const MASK_ADD_LAYER: &str = "mask-add-layer";
+    pub(crate) const MASK_FEATHER_HEADER: &str = "mask-feather-header";
+    pub(crate) const MASK_FEATHER_SWITCH: &str = "mask-feather-switch";
+    pub(crate) const MASK_HEADER: &str = "mask-header";
+    pub(crate) const MASK_LAYERS: &str = "mask-layers";
+    pub(crate) const MASK_LAYERS_HEADER: &str = "mask-layers-header";
+    pub(crate) const MASK_MENU: &str = "mask-menu";
+    pub(crate) const MASK_NEW: &str = "mask-new";
+    pub(crate) const MASK_OVERLAY: &str = "mask-overlay";
+    pub(crate) const MASK_PICKER: &str = "mask-picker";
+    pub(crate) const MASK_PICKER_TITLE: &str = "mask-picker-title";
+    pub(crate) const MASK_RAIL: &str = "mask-rail";
+    pub(crate) const MASK_RAIL_HOST: &str = "mask-rail-host";
+    pub(crate) const MASK_TITLE: &str = "mask-title";
+
     pub(crate) fn mask_type(kind: &impl std::fmt::Display) -> String {
         format!("mask-type-{kind}")
     }

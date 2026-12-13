@@ -121,7 +121,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
     tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
-    let p = element_rect(&rt, "preview");
+    let p = element_rect(&rt, crate::stage::keys::PREVIEW);
     let c = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
     let (zoom, pan) = (rt.state.zoom().zoom, rt.state.zoom().pan);
 
@@ -179,7 +179,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
         "picks never hide the controls"
     );
     settled(&mut rt);
-    let p = element_rect(&rt, "preview");
+    let p = element_rect(&rt, crate::stage::keys::PREVIEW);
     let outside = (p[0] + 2.0, p[1] + 2.0);
     assert_eq!(rt.state.zoom().zoom, zoom);
     rt.update(|s, _| {
@@ -363,7 +363,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         rt.frame(1.0 / 60.0);
         previewed(&mut rt);
         let preview = masks::overlay_rgba(&rt.state).unwrap();
-        assert!(has_key(&rt, "mask-overlay"));
+        assert!(has_key(&rt, crate::masks::keys::MASK_OVERLAY));
         assert!(
             overlay_diff(&preview, &before) > 10.0,
             "{tool}: the preview shows the pick"
@@ -399,7 +399,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         );
         let params = rt.state.find_instance(id).unwrap().params().clone();
         let outside = {
-            let p = element_rect(&rt, "preview");
+            let p = element_rect(&rt, crate::stage::keys::PREVIEW);
             (p[0] + 2.0, p[1] + 2.0)
         };
         let back = on_photo(&rt, [0.2, 0.2]);
@@ -447,7 +447,7 @@ fn the_pick_preview_shows_in_place_of_the_overlay() {
         masks::overlay_rgba(&rt.state).is_some(),
         "the preview shows anyway"
     );
-    assert!(has_key(&rt, "mask-overlay"));
+    assert!(has_key(&rt, crate::masks::keys::MASK_OVERLAY));
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
@@ -582,7 +582,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, StagePt::new(150.0, 150.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
-    let p = element_rect(&rt, "preview");
+    let p = element_rect(&rt, crate::stage::keys::PREVIEW);
     let at = (p[0] + p[2] * 0.55, p[1] + p[3] * 0.5);
     let pos = mapping(&rt.state, id)
         .unwrap()

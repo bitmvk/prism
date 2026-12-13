@@ -58,7 +58,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
         Place::Mask(_) => ("Adjustments", "No adjustments yet. Tap a tool icon below."),
     };
     let header = row()
-        .key("stack-header")
+        .key(crate::stack_panel::keys::STACK_HEADER)
         .w_full()
         .h(PANEL_HEADER_H)
         .center_y()
@@ -265,7 +265,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
             .map(|d| d.name.clone())
             .unwrap_or_else(|| raw.demosaic.tool().0.clone());
         let raw_row = row()
-            .key("entry-raw")
+            .key(crate::stack_panel::keys::ENTRY_RAW)
             .w_full()
             .h(STACK_ROW_H)
             .px(12.0)
@@ -591,6 +591,9 @@ pub(crate) fn entry_button<'i>(s: &State, key: String, ic: impl Into<IconId<'i>>
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
+
+    pub(crate) const ENTRY_RAW: &str = "entry-raw";
+    pub(crate) const STACK_HEADER: &str = "stack-header";
 
     pub(crate) fn entry(id: InstanceId) -> String {
         format!("entry-{}", id.number())

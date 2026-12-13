@@ -138,7 +138,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     let id = inst.id();
     let guides = pending_guides::shown(s, inst);
     let header = row()
-        .key("guided-header")
+        .key(crate::guided::keys::GUIDED_HEADER)
         .w_full()
         .h(PANEL_HEADER_H)
         .center_y()
@@ -157,7 +157,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         )
         .child(
             text("Guided Upright")
-                .key("guided-title")
+                .key(crate::guided::keys::GUIDED_TITLE)
                 .font(type_::TITLE)
                 .color(t.text)
                 .grow(1.0)
@@ -855,6 +855,9 @@ pub(crate) fn poll_guide_selection(s: &mut State, clock: f64) -> Needs {
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
+
+    pub(crate) const GUIDED_HEADER: &str = "guided-header";
+    pub(crate) const GUIDED_TITLE: &str = "guided-title";
 
     pub(crate) fn guide_handle(index: usize) -> String {
         format!("guide-handle-{index}")

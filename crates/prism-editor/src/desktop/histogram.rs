@@ -47,7 +47,7 @@ const LUMA: Color = Color {
 pub(super) fn view(s: &State, width: f32) -> El {
     let v = s.desk.scope;
     let mut frame = el()
-        .key("desk-histogram")
+        .key(crate::desktop::keys::DESK_HISTOGRAM)
         .w_full()
         .h(HEIGHT)
         .radius(6.0)

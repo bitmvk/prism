@@ -307,7 +307,7 @@ pub(super) fn come_to_rest(rt: &mut Runtime<State>, key: &str) {
 
 pub(super) fn toggle_stack(rt: &mut Runtime<State>) {
     rt.frame(0.0);
-    if let Some((x, y)) = rt.find("tools") {
+    if let Some((x, y)) = rt.find(crate::tool_row::keys::TOOLS) {
         rt.wheel_xy(x, y, 2000.0, 0.0);
         rt.frame(1.0);
     }
@@ -361,7 +361,7 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
 pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
     const LAYERS_KEYS: [&str; 8] = [
         "mask-layer-",
-        "mask-add-layer",
+        crate::masks::keys::MASK_ADD_LAYER,
         "mask-hide",
         "mask-invert",
         "mask-feather",
@@ -448,7 +448,7 @@ fn uncover_tool_row(rt: &mut Runtime<State>, key: &str) {
 
 pub(super) fn reveal_panel_row(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
-    let panel = element_rect(rt, "panel");
+    let panel = element_rect(rt, crate::chrome::keys::PANEL);
     let row = element_rect(rt, key);
     if row[1] >= panel[1] && row[1] + row[3] <= panel[1] + panel[3] {
         return;
@@ -686,7 +686,7 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
     let els = rt.elements();
     let preview_el = els
         .iter()
-        .find(|e| e.key.as_deref() == Some("preview") && !e.exiting)
+        .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW) && !e.exiting)
         .unwrap_or_else(|| panic!("{context}: missing live preview element"));
     let scale = rt.window_scale();
     let pr = [
@@ -700,7 +700,7 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         let Some(key) = e.key.as_deref() else {
             continue;
         };
-        if !matches!(key, "preview" | "preview-clip" | "preview-fit") && !key.starts_with("tile-") {
+        if !matches!(key, crate::stage::keys::PREVIEW | crate::stage::keys::PREVIEW_CLIP | crate::stage::keys::PREVIEW_FIT) && !key.starts_with("tile-") {
             continue;
         }
         assert!(
@@ -851,7 +851,7 @@ fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], crat
         idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
     });
     rt.frame(0.0);
-    let stage = element_rect(rt, "preview");
+    let stage = element_rect(rt, crate::stage::keys::PREVIEW);
     let img = rt
         .state
         .zoom()
@@ -869,7 +869,7 @@ fn switch_on(rt: &mut Runtime<State>, key: &str) -> bool {
 pub(super) fn panel_fits(rt: &Runtime<State>, content: &str, sliders: &[String], cap: f32) -> bool {
     let s = &rt.state;
     let view = panel_view(s);
-    let shell = element_rect(rt, "panel-shell");
+    let shell = element_rect(rt, crate::chrome::keys::PANEL_SHELL);
     let natural = content_height(s, view);
     assert!(
         (shell[3] - natural.min(cap)).abs() < 0.5,
@@ -881,7 +881,7 @@ pub(super) fn panel_fits(rt: &Runtime<State>, content: &str, sliders: &[String],
         let r = element_rect(rt, key);
         assert!(r[3] >= widgets::SLIDER_HIT_H - 0.5, "{key} is {r:?}");
     }
-    let panel = element_rect(rt, "panel");
+    let panel = element_rect(rt, crate::chrome::keys::PANEL);
     let c = element_rect(rt, content);
     assert!(c[1] >= panel[1] - 0.5, "{content} {c:?} in {panel:?}");
     let fits = c[1] + c[3] <= panel[1] + panel[3] - PANEL_PAD_B + 0.5;
@@ -949,7 +949,7 @@ fn leave(rt: &mut Runtime<State>, id: InstanceId, how: Leave) {
         }
         Leave::ToolRow => tap(rt, crate::tool_row::keys::ALL_TOOLS),
         Leave::Swipe => {
-            let h = element_rect(rt, "panel-header");
+            let h = element_rect(rt, crate::chrome::keys::PANEL_HEADER);
             let (x, y) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
             rt.frame(1.0);
             rt.pointer_down(x, y);

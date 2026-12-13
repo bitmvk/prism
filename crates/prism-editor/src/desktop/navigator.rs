@@ -96,7 +96,7 @@ fn body(s: &State, width: f32) -> El {
             .color(t.text_secondary),
     );
     let mut frame = el()
-        .key("desk-navigator-frame")
+        .key(crate::desktop::keys::DESK_NAVIGATOR_FRAME)
         .size(w, h)
         .radius(3.0)
         .clip_rounded(3.0)
@@ -123,7 +123,7 @@ fn body(s: &State, width: f32) -> El {
             .child(el().absolute(0.0, y0).size(x0, y1 - y0).fill(shade))
             .child(el().absolute(x1, y0).size(w - x1, y1 - y0).fill(shade))
             .child(
-                el().key("desk-nav-viewport")
+                el().key(crate::desktop::keys::DESK_NAV_VIEWPORT)
                     .absolute(x0, y0)
                     .size(x1 - x0, y1 - y0)
                     .border(VIEWPORT_BORDER, Color::WHITE)

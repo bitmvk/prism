@@ -86,7 +86,7 @@ fn list_page(s: &State) -> Vec<El> {
         section("Manage"),
         group(vec![
             action_row(
-                "settings-sources-add",
+                crate::tool_sources_ui::keys::SETTINGS_SOURCES_ADD,
                 "Add source",
                 Some("A GitHub owner/repo, a GitLab, Codeberg or Forgejo address, or a tools.json URL".into()),
                 Tone::Plain,
@@ -200,7 +200,7 @@ fn source_page(s: &State, src: &Source) -> Vec<El> {
     if updates > 0 {
         let a = address.clone();
         out.push(group(vec![action_row(
-            "settings-source-update-all",
+            crate::tool_sources_ui::keys::SETTINGS_SOURCE_UPDATE_ALL,
             &format!("Update all ({updates})"),
             None,
             Tone::Plain,
@@ -222,7 +222,7 @@ fn source_page(s: &State, src: &Source) -> Vec<El> {
         let a = address.clone();
         out.push(section("Remove"));
         out.push(group(vec![action_row(
-            "settings-source-remove",
+            crate::tool_sources_ui::keys::SETTINGS_SOURCE_REMOVE,
             "Remove source",
             Some("Deletes its tools; edits that use them keep them, left out".into()),
             Tone::Danger,
@@ -321,7 +321,7 @@ pub(crate) fn add_choices(s: &State) -> Choices {
     let confirm = matches!(adding, Adding::Confirm(..));
     if !confirm {
         let input = text_input(&s.sources.field, TextStyle::new(17.0, 500.0))
-            .key("settings-sources-field")
+            .key(crate::tool_sources_ui::keys::SETTINGS_SOURCES_FIELD)
             .single_line()
             .label("Address")
             .placeholder("owner/repo".to_string(), t.text_secondary)
@@ -401,7 +401,7 @@ pub(crate) fn add_choices(s: &State) -> Choices {
         } else {
             "Type where its tools are published.".into()
         }),
-        key: "settings-sources-add",
+        key: crate::tool_sources_ui::keys::SETTINGS_SOURCES_ADD,
         options: Vec::new(),
         extra,
         ok: Some(ok),
@@ -520,4 +520,11 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
                 close_missing(s);
             });
     Some(crate::modal_layers(crate::Look::of(s), "missing", crate::Scrim::Dialog, card, [0.0; 2]))
+}
+
+pub(crate) mod keys {
+    pub(crate) const SETTINGS_SOURCE_REMOVE: &str = "settings-source-remove";
+    pub(crate) const SETTINGS_SOURCE_UPDATE_ALL: &str = "settings-source-update-all";
+    pub(crate) const SETTINGS_SOURCES_ADD: &str = "settings-sources-add";
+    pub(crate) const SETTINGS_SOURCES_FIELD: &str = "settings-sources-field";
 }

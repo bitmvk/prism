@@ -84,7 +84,7 @@ fn picker(s: &State) -> Option<Picker> {
 pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
     enter_mode(rt);
     if picker(&rt.state) != Some(Picker::Create) {
-        tap(rt, "mask-new");
+        tap(rt, crate::masks::keys::MASK_NEW);
         settled(rt);
     }
     tap(rt, &crate::masks::keys::mask_type(&tool));
@@ -107,7 +107,7 @@ pub(crate) fn new_mask(rt: &mut Rt) -> InstanceId {
 
 pub(crate) fn add_layer_of(rt: &mut Rt, tool: &str) -> InstanceId {
     settled(rt);
-    tap(rt, "mask-add-layer");
+    tap(rt, crate::masks::keys::MASK_ADD_LAYER);
     settled(rt);
     tap(rt, &crate::masks::keys::mask_type(&tool));
     settled(rt);
@@ -155,7 +155,7 @@ fn mapping_of(s: &State) -> Mapping {
 }
 
 pub(crate) fn photo_rect(rt: &Rt) -> [f32; 4] {
-    let [x, y, w, h] = element_rect(rt, "preview");
+    let [x, y, w, h] = element_rect(rt, crate::stage::keys::PREVIEW);
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(w, h), rt.state.preview_aspect());
     [x + img.origin.x, y + img.origin.y, img.size.width, img.size.height]
 }
@@ -283,18 +283,18 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
         "mask-row-hint",
         "mask-expand",
         "mask-card",
-        "mask-picker",
+        crate::masks::keys::MASK_PICKER,
         "panel-inset",
     ] {
         assert!(!has(&rt, key), "{key}");
     }
-    element_rect(&rt, "mask-new");
+    element_rect(&rt, crate::masks::keys::MASK_NEW);
     assert_eq!(steps(&rt.state), 0);
     assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
 
-    tap(&mut rt, "mask-new");
+    tap(&mut rt, crate::masks::keys::MASK_NEW);
     assert_eq!(picker(&rt.state), Some(Picker::Create));
-    element_rect(&rt, "mask-picker");
+    element_rect(&rt, crate::masks::keys::MASK_PICKER);
     for tool in layer_tool_ids(&rt.state) {
         element_rect(&rt, &crate::masks::keys::mask_type(&tool));
     }
@@ -303,10 +303,10 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     assert!(rt.state.masks.open(), "Back closed only the dialog");
     assert_eq!(steps(&rt.state), 0);
 
-    tap(&mut rt, "mask-new");
+    tap(&mut rt, crate::masks::keys::MASK_NEW);
     tap(&mut rt, "mask-type-builtin.mask.brush");
     settled(&mut rt);
-    assert!(!has(&rt, "mask-picker"));
+    assert!(!has(&rt, crate::masks::keys::MASK_PICKER));
     let rec = rt.state.session.doc.rec().unwrap();
     let m = top_masks(rec).last().expect("a mask");
     assert_eq!(m.mask.layers.len(), 1, "made with its first layer");
@@ -372,7 +372,7 @@ fn the_layer_types_come_from_the_manifests() {
     let eng = rt.state.engine.cloned().unwrap();
     assert!(eng.registry().tool(&ToolId::new(prism_core::registry::BITMAP_MASK)).is_some());
     enter_mode(&mut rt);
-    tap(&mut rt, "mask-new");
+    tap(&mut rt, crate::masks::keys::MASK_NEW);
     element_rect(&rt, "mask-type-test.aardvark");
     assert!(!has(&rt, "mask-type-test.hidden"));
     assert_eq!(crate::tool_label(eng.registry().tool(&ToolId::new("test.spot")).unwrap()), "Spot");
@@ -405,7 +405,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
         );
         rt.frame(1.0 / 60.0);
         settled(&mut rt);
-        element_rect(&rt, "mask-overlay");
+        element_rect(&rt, crate::masks::keys::MASK_OVERLAY);
     }
     let rec = rt.state.session.doc.rec().unwrap();
     let first = rec.stack().first().unwrap();
@@ -427,13 +427,13 @@ fn plus_adds_a_layer_from_the_dialog_and_the_layer_panel_changes_its_combine() {
     let mut rt = opened();
     let first = add(&mut rt, "builtin.mask.radial");
     let before = steps(&rt.state);
-    reveal_in_layers(&mut rt, "mask-add-layer");
+    reveal_in_layers(&mut rt, crate::masks::keys::MASK_ADD_LAYER);
     assert!(!has(&rt, "mask-join-add") && !has(&rt, "mask-join-subtract"));
-    tap(&mut rt, "mask-add-layer");
+    tap(&mut rt, crate::masks::keys::MASK_ADD_LAYER);
     let title = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("mask-picker-title"))
+        .find(|e| e.key.as_deref() == Some(crate::masks::keys::MASK_PICKER_TITLE))
         .and_then(|e| e.text);
     assert_eq!(title.as_deref(), Some("Add to Mask 1"));
     assert_eq!(picker(&rt.state), Some(Picker::Join));
@@ -553,8 +553,8 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     long_press(&mut rt, CURRENT);
     assert_eq!(view_of(&rt.state).menu(), Some(original));
     settled(&mut rt);
-    let card = element_rect(&rt, "mask-menu");
-    let rail = element_rect(&rt, "mask-rail");
+    let card = element_rect(&rt, crate::masks::keys::MASK_MENU);
+    let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL);
     let gap = rail[1] - (card[1] + card[3]);
     assert!((0.0..=16.0).contains(&gap), "the card sits on the rail: {card:?} {rail:?}");
     assert!(rt.state.masks.layer_selected(), "the long press didn't toggle Layers");
@@ -581,7 +581,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     let menu = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("mask-menu") && !e.exiting)
+        .find(|e| e.key.as_deref() == Some(crate::masks::keys::MASK_MENU) && !e.exiting)
         .expect("the menu");
     let items: Vec<String> = rt
         .elements()
@@ -632,7 +632,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     assert_eq!(rt.state.masks.open_mask(), None);
     assert_eq!(picker(&rt.state), None, "no dialog opens by itself");
     assert!(rt.state.masks.open(), "still in the mode");
-    assert!(has(&rt, "mask-new"));
+    assert!(has(&rt, crate::masks::keys::MASK_NEW));
 }
 
 #[test]
@@ -647,7 +647,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
         rt.pointer_move(a.0 + (b.0 - a.0) * i as f32 / 20.0, a.1);
         crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
-    element_rect(&rt, "brush-circle");
+    element_rect(&rt, crate::masks::keys::BRUSH_CIRCLE);
     assert!(
         !strokes(&rt.state).is_empty(),
         "the stroke shows while painting"
@@ -696,7 +696,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     assert!(rt.state.zoom().is_zoomed(), "the two fingers zoomed");
 
     let z = rt.state.zoom().zoom;
-    let p = element_rect(&rt, "preview");
+    let p = element_rect(&rt, crate::stage::keys::PREVIEW);
     tap_at(&mut rt, (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5));
     settled(&mut rt);
     let r = strokes(&rt.state)[2].radius;
@@ -945,7 +945,7 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
         { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, StagePt::new(150.0, 160.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
-    let p = element_rect(&rt, "preview");
+    let p = element_rect(&rt, crate::stage::keys::PREVIEW);
     let at = [p[2] * 0.4, p[3] * 0.45];
     tap_at(&mut rt, (p[0] + at[0], p[1] + at[1]));
     settled(&mut rt);
@@ -1018,7 +1018,7 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     assert_eq!(inst.params().at_as::<f32>(param_path!("feather")), Some(100.0));
 
     let pan = rt.state.zoom().pan;
-    let p = element_rect(&rt, "preview");
+    let p = element_rect(&rt, crate::stage::keys::PREVIEW);
     let from = (p[0] + p[2] - 12.0, p[1] + p[3] - 12.0);
     drag(&mut rt, from, (from.0 - 30.0, from.1 - 20.0));
     settled(&mut rt);
@@ -1124,22 +1124,22 @@ fn overlay_landed(rt: &mut Rt) {
 fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_adjusting_it() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
-    assert!(has(&rt, "mask-overlay"), "on while a layer is selected");
+    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "on while a layer is selected");
     rt.frame(FLASH_SECS + 0.5);
-    assert!(has(&rt, "mask-overlay"), "and it stays");
+    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "and it stays");
 
     escape(&mut rt);
     settled(&mut rt);
     let mask = rt.state.masks.adjusted().expect("the mask is selected");
     overlay_landed(&mut rt);
-    assert!(has(&rt, "mask-overlay"), "it flashes");
+    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "it flashes");
     rt.frame(FLASH_SECS + 0.05);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "mask-overlay"), "then fades");
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "then fades");
 
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
-    assert!(!has(&rt, "mask-overlay"), "opening a tool is no edit");
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "opening a tool is no edit");
     let id = rt.state.session.doc.pending().unwrap().id();
     let key = crate::param_key(id, &exposure());
     let k = element_rect(&rt, &key);
@@ -1149,11 +1149,11 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     rt.pointer_move(k[0] + k[2] * 0.7, y);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "mask-overlay"), "not during the drag");
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "not during the drag");
     rt.pointer_up(k[0] + k[2] * 0.7, y);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
-    assert!(!has(&rt, "mask-overlay"), "nor after it");
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "nor after it");
     assert_eq!(
         rt.state.session.doc.rec().unwrap().find_mask_stack(mask)
             .unwrap()
@@ -1164,13 +1164,13 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 0.7, Progress::Completed));
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
-    assert!(!has(&rt, "mask-overlay"));
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY));
     let before = crate::current_scalar(&rt.state, id, &exposure());
     let p = on_photo(&rt, [0.3, 0.75]);
     drag(&mut rt, p, (p.0 + 80.0, p.1));
     assert_ne!(crate::current_scalar(&rt.state, id, &exposure()), before);
     settled(&mut rt);
-    assert!(!has(&rt, "mask-overlay"), "nor after a drag on the photo");
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "nor after a drag on the photo");
 
     let layer = layer_ids(&rt.state)[0];
     for key in [
@@ -1183,10 +1183,10 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     ] {
         tap(&mut rt, &key);
         overlay_landed(&mut rt);
-        assert!(has(&rt, "mask-overlay"), "{key} flashes it");
+        assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "{key} flashes it");
         rt.frame(FLASH_SECS + 0.05);
         rt.frame(1.0 / 60.0);
-        assert!(!has(&rt, "mask-overlay"), "{key}: then it fades");
+        assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "{key}: then it fades");
     }
 
     tap(&mut rt, "tool-builtin.tone");
@@ -1196,21 +1196,21 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     tap(&mut rt, "mask-overlay-toggle");
     settled(&mut rt);
     rt.frame(FLASH_SECS + 0.5);
-    assert!(has(&rt, "mask-overlay"));
+    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY));
     rt.pointer_down(k[0] + k[2] * 0.5, y);
     rt.frame(1.0 / 60.0);
     rt.pointer_move(k[0] + k[2] * 0.3, y);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "mask-overlay"), "hidden during the drag");
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "hidden during the drag");
     rt.pointer_up(k[0] + k[2] * 0.3, y);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
     rt.frame(FLASH_SECS + 0.5);
-    assert!(has(&rt, "mask-overlay"), "pinned");
+    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "pinned");
     tap(&mut rt, "mask-overlay-toggle");
     rt.frame(FLASH_SECS + 0.5);
-    assert!(!has(&rt, "mask-overlay"));
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY));
 
     let previous = rt.state.masks.shown.unwrap();
     assert_eq!(previous.mask, mask);
@@ -1311,7 +1311,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
 
     let before = crate::current_scalar(&rt.state, id, &exposure()).unwrap();
-    let p = element_rect(&rt, "preview");
+    let p = element_rect(&rt, crate::stage::keys::PREVIEW);
     let c = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.85);
     drag(&mut rt, c, (c.0 + 60.0, c.1));
     settled(&mut rt);
@@ -1341,14 +1341,14 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.session.stage.chrome_hidden);
-    assert!(!has(&rt, "mask-rail") && !has(&rt, "mask-header"));
+    assert!(!has(&rt, crate::masks::keys::MASK_RAIL) && !has(&rt, crate::masks::keys::MASK_HEADER));
     assert!(!has(&rt, &crate::masks::keys::mask_pin(mask)));
     rt.frame(1.0);
     tap_at(&mut rt, c);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.stage.chrome_hidden);
-    element_rect(&rt, "mask-rail");
+    element_rect(&rt, crate::masks::keys::MASK_RAIL);
 
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
@@ -1403,7 +1403,7 @@ fn the_overlay_toggle_turns_a_selected_layers_overlay_off_and_on() {
     let layer = add(&mut rt, "builtin.mask.radial");
     rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
     settled(&mut rt);
-    assert!(overlay_pinned(&rt.state) && has(&rt, "mask-overlay"));
+    assert!(overlay_pinned(&rt.state) && has(&rt, crate::masks::keys::MASK_OVERLAY));
     let toggle = |rt: &mut Rt| {
         tap(rt, "mask-overlay-toggle");
         settled(rt);
@@ -1412,21 +1412,21 @@ fn the_overlay_toggle_turns_a_selected_layers_overlay_off_and_on() {
     toggle(&mut rt);
     assert_eq!(rt.state.masks.open_layer(), Some(layer), "the layer stays selected");
     assert!(!overlay_pinned(&rt.state) && !overlay_on(&rt.state));
-    assert!(!has(&rt, "mask-overlay"), "off");
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "off");
     toggle(&mut rt);
-    assert!(overlay_pinned(&rt.state) && has(&rt, "mask-overlay"), "on again");
+    assert!(overlay_pinned(&rt.state) && has(&rt, crate::masks::keys::MASK_OVERLAY), "on again");
     toggle(&mut rt);
-    assert!(!has(&rt, "mask-overlay"));
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY));
 
     adjust(&mut rt);
     rt.frame(FLASH_SECS + 0.5);
     settled(&mut rt);
-    assert!(!overlay_pinned(&rt.state) && !has(&rt, "mask-overlay"));
+    assert!(!overlay_pinned(&rt.state) && !has(&rt, crate::masks::keys::MASK_OVERLAY));
     toggle(&mut rt);
     assert!(view_of(&rt.state).overlay);
     rt.update(|s, _| select_layer(s, layer));
     settled(&mut rt);
-    assert!(overlay_pinned(&rt.state) && has(&rt, "mask-overlay"));
+    assert!(overlay_pinned(&rt.state) && has(&rt, crate::masks::keys::MASK_OVERLAY));
     rt.update(|s, _| toggle_overlay(s));
     assert!(!overlay_pinned(&rt.state));
     adjust(&mut rt);
@@ -2059,7 +2059,7 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
     let before = combines(&rt.state);
     assert_eq!(before[1].2, Combine::Subtract);
     let steps_before = steps(&rt.state);
-    let dialog = |rt: &Rt| has(rt, "first-layer-dialog");
+    let dialog = |rt: &Rt| has(rt, crate::masks::keys::FIRST_LAYER_DIALOG);
 
     tap(&mut rt, &crate::stack_panel::keys::toggle(ids[1]));
     assert!(!dialog(&rt));
@@ -2095,7 +2095,7 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
         let message = rt
             .elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("first-layer-message"))
+            .find(|e| e.key.as_deref() == Some(crate::masks::keys::FIRST_LAYER_MESSAGE))
             .and_then(|e| e.text)
             .unwrap();
         assert_eq!(
@@ -2111,8 +2111,8 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
                 .unwrap()
                 .role
         };
-        assert_eq!(role("first-layer-dialog"), "dialog");
-        assert_eq!(role("first-layer-dont-show"), "checkbox");
+        assert_eq!(role(crate::masks::keys::FIRST_LAYER_DIALOG), "dialog");
+        assert_eq!(role(crate::masks::keys::FIRST_LAYER_DONT_SHOW), "checkbox");
         assert_eq!(role("first-layer-ok"), "button");
         assert_eq!(role("first-layer-cancel"), "button");
         tap(&mut rt, "first-layer-cancel");
@@ -2162,11 +2162,11 @@ fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
 
     tap(&mut rt, &crate::stack_panel::keys::toggle(ids[0]));
     assert_eq!(checked(&rt), Some(false));
-    tap(&mut rt, "first-layer-dont-show");
+    tap(&mut rt, crate::masks::keys::FIRST_LAYER_DONT_SHOW);
     assert_eq!(checked(&rt), Some(true));
-    tap(&mut rt, "first-layer-dont-show");
+    tap(&mut rt, crate::masks::keys::FIRST_LAYER_DONT_SHOW);
     assert_eq!(checked(&rt), Some(false), "it toggles");
-    tap(&mut rt, "first-layer-dont-show");
+    tap(&mut rt, crate::masks::keys::FIRST_LAYER_DONT_SHOW);
     tap(&mut rt, "first-layer-cancel");
     assert_eq!(combines(&rt.state), before);
     assert!(
@@ -2176,7 +2176,7 @@ fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
 
     tap(&mut rt, &crate::stack_panel::keys::toggle(ids[0]));
     assert_eq!(checked(&rt), Some(false), "the box starts unchecked");
-    tap(&mut rt, "first-layer-dont-show");
+    tap(&mut rt, crate::masks::keys::FIRST_LAYER_DONT_SHOW);
     tap(&mut rt, "first-layer-ok");
     settled(&mut rt);
     assert!(!mask_of(&rt.state).mask.layers[0].source.enabled());
@@ -2219,7 +2219,7 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     rt.update(|s, _| delete_layer(s, ids[1]));
     rt.frame(1.0 / 60.0);
     assert!(
-        !has(&rt, "first-layer-dialog"),
+        !has(&rt, crate::masks::keys::FIRST_LAYER_DIALOG),
         "next visible is already Add"
     );
     assert_eq!(layer_ids(&rt.state), [ids[0], ids[2]]);
@@ -2236,7 +2236,7 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     );
     rt.update(|s, _| delete_layer(s, ids[1]));
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "first-layer-dialog"));
+    assert!(has(&rt, crate::masks::keys::FIRST_LAYER_DIALOG));
     assert_eq!(
         confirm_of(&rt.state).map(|c| c.layer.as_str()),
         Some("Linear Gradient")
@@ -2262,7 +2262,7 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     rt.update(|s, _| delete_layer(s, ids[1]));
     rt.frame(1.0 / 60.0);
     assert!(
-        !has(&rt, "first-layer-dialog"),
+        !has(&rt, crate::masks::keys::FIRST_LAYER_DIALOG),
         "first enabled layer did not change"
     );
 
@@ -2289,7 +2289,7 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     let title = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("mask-title"))
+        .find(|e| e.key.as_deref() == Some(crate::masks::keys::MASK_TITLE))
         .and_then(|e| e.text);
     assert_eq!(title.as_deref(), Some("Masks"));
     let check = |rt: &Rt, keys: &[&str]| {
@@ -2300,7 +2300,7 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
                 x >= right - 0.5,
                 "{key} overlaps the one before: {x} < {right}"
             );
-            if *key != "mask-title" {
+            if *key != crate::masks::keys::MASK_TITLE {
                 assert!(w >= 48.0 && h >= 48.0, "{key} {w}×{h}");
             }
             right = x + w;
@@ -2308,7 +2308,7 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
         assert!(right <= 320.5, "{keys:?} end at {right}");
     };
     let keys = [
-        "mask-title",
+        crate::masks::keys::MASK_TITLE,
         "undo",
         "redo",
         "mask-overlay-toggle",
@@ -2320,7 +2320,7 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     check(
         &rt,
         &[
-            "mask-title",
+            crate::masks::keys::MASK_TITLE,
             "undo",
             "redo",
             "mask-overlay-toggle",
@@ -2330,7 +2330,7 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     let b = element_rect(&rt, "stack");
     let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
     assert!(b[1] >= row[1] && b[0] >= 0.0 && b[0] + b[2] <= 320.5, "{b:?} in {row:?}");
-    assert!(element_rect(&rt, "mask-header")[1] < 0.5, "the header stays at the top; the rail spans the window under the tool row");
+    assert!(element_rect(&rt, crate::masks::keys::MASK_HEADER)[1] < 0.5, "the header stays at the top; the rail spans the window under the tool row");
     assert_rail_spans_the_window(&rt);
 }
 
@@ -2338,7 +2338,7 @@ fn rail_rects(rt: &Rt, masks: &[InstanceId]) -> Vec<[f32; 4]> {
     masks
         .iter()
         .map(|m| crate::masks::keys::mask_thumb(*m))
-        .chain(["mask-new".to_string()])
+        .chain([crate::masks::keys::MASK_NEW.to_string()])
         .map(|k| element_rect(rt, &k))
         .collect()
 }
@@ -2371,7 +2371,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         adjust(&mut rt);
         settled(&mut rt);
         rt.frame(1.0);
-        let rail = element_rect(&rt, "mask-rail-host");
+        let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL_HOST);
         let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
         assert!((rail[3] - RAIL_H).abs() < 0.5, "{size:?}: {rail:?}");
         assert!((row[1] + row[3] - rail[1]).abs() < 0.5, "{size:?}: {row:?} on {rail:?}");
@@ -2380,7 +2380,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         assert!(!has(&rt, "mask-layers-button") && !has(&rt, "mask-layer-count"), "left to right: the selected mask, then +. No Layers button");
         let item = element_rect(&rt, &crate::masks::keys::mask_thumb(mask));
         let body = element_rect(&rt, CURRENT);
-        let new = element_rect(&rt, "mask-new");
+        let new = element_rect(&rt, crate::masks::keys::MASK_NEW);
         let mut right = rail[0];
         for r in [body, new] {
             assert!(r[0] >= right - 0.5, "{size:?}: {r:?} overlaps");
@@ -2409,13 +2409,13 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         tap(&mut rt, CURRENT);
         settled(&mut rt);
         rt.frame(1.0);
-        assert!(layers_open(&rt.state) && has(&rt, "mask-layers-header"));
+        assert!(layers_open(&rt.state) && has(&rt, crate::masks::keys::MASK_LAYERS_HEADER));
         assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW) && !has(&rt, "tool-builtin.tone"), "{size:?}");
-        assert_eq!(element_rect(&rt, "mask-rail-host"), rail, "{size:?}");
-        let shell = element_rect(&rt, "panel-shell");
+        assert_eq!(element_rect(&rt, crate::masks::keys::MASK_RAIL_HOST), rail, "{size:?}");
+        let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
         assert!((shell[1] + shell[3] - rail[1]).abs() < 0.5, "{size:?}: {shell:?}");
         assert!(shell[3] <= (size.1 / 3.0).floor() + crate::TOOL_ROW_H + 0.5, "it may take the tool row's room on top of a panel's third of the window");
-        let panel = element_rect(&rt, "panel");
+        let panel = element_rect(&rt, crate::chrome::keys::PANEL);
         let first = layer_ids(&rt.state)[0];
         let name = element_rect(&rt, &crate::rename::keys::rename(first));
         assert!(name[2] >= NAME_MIN_W - 0.5, "{size:?}: {name:?}");
@@ -2450,7 +2450,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
             right <= panel[0] + panel[2] + 0.5,
             "{size:?}: buttons end at {right}"
         );
-        let add_row = element_rect(&rt, "mask-add-layer");
+        let add_row = element_rect(&rt, crate::masks::keys::MASK_ADD_LAYER);
         assert!(add_row[3] >= 48.0, "{size:?}: {add_row:?}");
 
         tap(&mut rt, CURRENT);
@@ -2466,8 +2466,8 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
     settled(&mut rt);
     rt.frame(1.0);
     let strip = element_rect(&rt, RAIL_LIST);
-    let rail = element_rect(&rt, "mask-rail");
-    let new = element_rect(&rt, "mask-new");
+    let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL);
+    let new = element_rect(&rt, crate::masks::keys::MASK_NEW);
     assert!((new[0] + new[2] - (rail[0] + rail[2] - BAR_PAD)).abs() < 0.5, "{new:?}");
     until_in_strip(&mut rt, masks[5]);
     let first = element_rect(&rt, &crate::masks::keys::mask_thumb(masks[0]));
@@ -2476,7 +2476,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
     rt.frame(1.0);
     let scrolled = element_rect(&rt, &crate::masks::keys::mask_thumb(masks[0]));
     assert!(scrolled[0] > first[0] + 10.0, "the strip scrolled: {first:?} {scrolled:?}");
-    assert_eq!(element_rect(&rt, "mask-new"), new);
+    assert_eq!(element_rect(&rt, crate::masks::keys::MASK_NEW), new);
 
     let before = rail_rects(&rt, &masks[..1]);
     tap(&mut rt, &crate::masks::keys::mask_thumb(masks[0]));
@@ -2508,7 +2508,7 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
             }
             let name = rt.state.mask_names().title(id).to_string();
             assert_eq!(thumb_label(&rt, CURRENT), format!("{name}, layers"));
-            let rail = element_rect(&rt, "mask-rail");
+            let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL);
             let item = element_rect(&rt, &crate::masks::keys::mask_thumb(id));
             assert!((item[3] - THUMB).abs() < 0.5, "{item:?}");
             assert!(item[2] > THUMB, "{size:?}: expanded: {item:?}");
@@ -2683,7 +2683,7 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
 fn the_type_dialog_fits_a_narrow_phone() {
     let mut rt = opened_at((320.0, 700.0));
     enter_mode(&mut rt);
-    tap(&mut rt, "mask-new");
+    tap(&mut rt, crate::masks::keys::MASK_NEW);
     assert_eq!(picker(&rt.state), Some(Picker::Create));
     rt.frame(1.0);
     let keys = (layer_tool_ids(&rt.state).into_iter())
@@ -2788,8 +2788,8 @@ fn a_selected_layers_panel_covers_the_tool_row_and_back_returns_to_its_mask() {
     assert_rail_spans_the_window(&rt);
     let id = layer_of(&rt.state);
     let panel = element_rect(&rt, &crate::masks::keys::panel_layer(id));
-    let shell = element_rect(&rt, "panel-shell");
-    let rail = element_rect(&rt, "mask-rail-host");
+    let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
+    let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL_HOST);
     assert!(
         shell[3] <= (844.0_f32 / 3.0).floor() + crate::TOOL_ROW_H + 0.5,
         "{shell:?}"
@@ -2846,14 +2846,14 @@ fn back_in_mask_mode_closes_what_is_open_before_leaving() {
     open_layers(&mut rt);
     rt.update(|s, _| open_menu(s, mask));
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "mask-menu"));
+    assert!(has(&rt, crate::masks::keys::MASK_MENU));
     back(&mut rt, "menu");
     assert!(view_of(&rt.state).menu().is_none());
     assert!(layers_open(&rt.state), "the menu only");
     back(&mut rt, "Layers");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 
-    tap(&mut rt, "mask-new");
+    tap(&mut rt, crate::masks::keys::MASK_NEW);
     settled(&mut rt);
     assert!(view_of(&rt.state).picker().is_some());
     back(&mut rt, "type dialog");
@@ -3010,7 +3010,7 @@ fn thumb_label(rt: &Rt, key: &str) -> String {
 
 fn assert_rail_spans_the_window(rt: &Rt) {
     let app = element_rect(rt, "app");
-    let rail = element_rect(rt, "mask-rail-host");
+    let rail = element_rect(rt, crate::masks::keys::MASK_RAIL_HOST);
     assert!(
         (rail[0] - app[0]).abs() < 0.5
             && (app[0] + app[2] - rail[0] - rail[2]).abs() < 0.5
@@ -3038,9 +3038,9 @@ fn the_rail_runs_through_the_bottom_inset_under_the_tool_row() {
     settled(&mut rt);
     rt.frame(1.0);
     assert!(rt.state.masks.layer_selected());
-    let host = element_rect(&rt, "mask-rail-host");
-    let rail = element_rect(&rt, "mask-rail");
-    let shell = element_rect(&rt, "panel-shell");
+    let host = element_rect(&rt, crate::masks::keys::MASK_RAIL_HOST);
+    let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL);
+    let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
     assert!((host[1] + host[3] - 844.0).abs() < 0.5, "{host:?}");
     assert!((rail[1] + rail[3] - (844.0 - inset)).abs() < 0.5, "{rail:?}");
     assert!((shell[1] + shell[3] - host[1]).abs() < 0.5, "{shell:?} {host:?}");
@@ -3101,7 +3101,7 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     tap(&mut rt, "mask-invert");
     assert!(!mask_of(&rt.state).mask.invert);
 
-    assert!(!has(&rt, "mask-feather-switch"), "the switch is the feather panel's");
+    assert!(!has(&rt, crate::masks::keys::MASK_FEATHER_SWITCH), "the switch is the feather panel's");
     let before = steps(&rt.state);
     tap(&mut rt, "mask-feather");
     settled(&mut rt);
@@ -3139,15 +3139,15 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     };
     rt.frame(1.0);
     assert!(switch_on(&rt));
-    tap(&mut rt, "mask-feather-switch");
+    tap(&mut rt, crate::masks::keys::MASK_FEATHER_SWITCH);
     rt.frame(1.0);
     assert!(!switch_on(&rt));
     assert_eq!(amount(&rt), (false, params.clone()), "its amount kept");
-    tap(&mut rt, "mask-feather-switch");
+    tap(&mut rt, crate::masks::keys::MASK_FEATHER_SWITCH);
     assert_eq!(amount(&rt), (true, params.clone()));
     tap(&mut rt, "mask-feather-back");
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
-    assert!(!has(&rt, "mask-feather-switch"));
+    assert!(!has(&rt, crate::masks::keys::MASK_FEATHER_SWITCH));
     tap(&mut rt, "mask-feather");
     assert_eq!(
         crate::panel_view(&rt.state),
@@ -3249,7 +3249,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
         .filter(|e| e.text.is_some())
         .any(|e| e.text.as_deref() == Some("Mask off"));
     assert!(badge, "the pill says the mask is off");
-    assert!(!has(&rt, "mask-overlay"), "no overlay over it");
+    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "no overlay over it");
     rt.pointer_up(p.0, p.1);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.original.holding());
@@ -3326,7 +3326,7 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
         "nothing to render"
     );
     assert_eq!(rt.state.masks.shown, wanted_overlay(&rt.state));
-    assert!(has(&rt, "mask-overlay"));
+    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY));
     rt.frame(FLASH_SECS + 0.1);
     settled(&mut rt);
     for key in ["undo", "redo", "undo"] {
@@ -3336,7 +3336,7 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
             !rt.state.masks.overlay_req.is_pending(),
             "{key}: nothing to render"
         );
-        assert!(has(&rt, "mask-overlay"), "{key}");
+        assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "{key}");
         settled(&mut rt);
         rt.frame(FLASH_SECS + 0.1);
         settled(&mut rt);
@@ -3389,22 +3389,22 @@ fn a_flash_never_shows_the_mask_as_it_was() {
         "mask-invert".to_string(),
         "mask-invert".to_string(),
         "mask-feather".to_string(),
-        "mask-feather-switch".to_string(),
-        "mask-feather-switch".to_string(),
+        crate::masks::keys::MASK_FEATHER_SWITCH.to_string(),
+        crate::masks::keys::MASK_FEATHER_SWITCH.to_string(),
     ] {
         assert!(
             rt.state.masks.shown.is_some(),
             "{key}: an old image is stored"
         );
         tap(&mut rt, &key);
-        assert!(!has(&rt, "mask-overlay"), "{key}: not the old mask");
+        assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "{key}: not the old mask");
         settle(&mut rt, "the new mask's overlay", |s| {
             s.masks
                 .shown
                 .is_some_and(|k| Some(k.content) == content_of(s, mask))
         });
         rt.frame(1.0 / 60.0);
-        assert!(has(&rt, "mask-overlay"), "{key}: then the new one");
+        assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "{key}: then the new one");
         settled(&mut rt);
         rt.frame(FLASH_SECS + 0.1);
         settled(&mut rt);
@@ -3463,7 +3463,7 @@ fn dragging_the_feather_keeps_the_pinned_overlay() {
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.session.doc.history().in_gesture());
-    assert!(has(&rt, "mask-overlay"), "up during the drag");
+    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "up during the drag");
     rt.pointer_up(k[0] + k[2] * 0.8, y);
     rt.frame(1.0 / 60.0);
 }
@@ -3525,7 +3525,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     settled(&mut rt);
     tiles(&mut rt, TileNamespace::Edited);
 
-    let p = element_rect(&rt, "preview");
+    let p = element_rect(&rt, crate::stage::keys::PREVIEW);
     let at = (p[0] + 30.0, p[1] + p[3] - 90.0);
     rt.frame(1.0);
     rt.pointer_down(at.0, at.1);
@@ -3591,7 +3591,7 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
-    assert!(!layers_open(&rt.state) && !has(&rt, "mask-layers-header"));
+    assert!(!layers_open(&rt.state) && !has(&rt, crate::masks::keys::MASK_LAYERS_HEADER));
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     assert!(rt.state.session.doc.pending().is_none() && rt.state.open_committed_tool().is_none());
@@ -3635,7 +3635,7 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.05);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.session.stage.chrome_hidden);
-    assert!(!has(&rt, "mask-layers-header") && !has(&rt, "mask-rail"));
+    assert!(!has(&rt, crate::masks::keys::MASK_LAYERS_HEADER) && !has(&rt, crate::masks::keys::MASK_RAIL));
 }
 
 #[test]
@@ -3650,7 +3650,7 @@ fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(first));
     assert_eq!(rt.state.masks.open_layer(), Some(first));
     assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "the layer's panel covers the tool row");
-    assert!(has(&rt, "mask-rail"), "over the rail");
+    assert!(has(&rt, crate::masks::keys::MASK_RAIL), "over the rail");
     escape(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     tap(&mut rt, &crate::masks::keys::mask_layer_edit(second));
@@ -3678,13 +3678,13 @@ fn add_layer_stays_in_view_under_a_long_layer_list() {
     adjust(&mut rt);
     open_layers(&mut rt);
     rt.frame(1.0);
-    let panel = element_rect(&rt, "panel");
-    let add_row = element_rect(&rt, "mask-add-layer");
+    let panel = element_rect(&rt, crate::chrome::keys::PANEL);
+    let add_row = element_rect(&rt, crate::masks::keys::MASK_ADD_LAYER);
     assert!(
         add_row[1] >= panel[1] - 0.5 && add_row[1] + add_row[3] <= panel[1] + panel[3] + 0.5,
         "{add_row:?} in {panel:?}"
     );
-    let list = element_rect(&rt, "mask-layers");
+    let list = element_rect(&rt, crate::masks::keys::MASK_LAYERS);
     assert!(
         list[1] + list[3] <= add_row[1] + 0.5,
         "{list:?} above {add_row:?}"
@@ -3694,15 +3694,15 @@ fn add_layer_stays_in_view_under_a_long_layer_list() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(last));
     escape(&mut rt);
     rt.frame(1.0);
-    assert_eq!(element_rect(&rt, "mask-add-layer"), add_row);
+    assert_eq!(element_rect(&rt, crate::masks::keys::MASK_ADD_LAYER), add_row);
 
     let mut rt = opened_at((390.0, 844.0));
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     open_layers(&mut rt);
     rt.frame(1.0);
-    let shell = element_rect(&rt, "panel-shell");
-    let add_row = element_rect(&rt, "mask-add-layer");
+    let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
+    let add_row = element_rect(&rt, crate::masks::keys::MASK_ADD_LAYER);
     assert!(
         (shell[1] + shell[3] - crate::PANEL_PAD_B - (add_row[1] + add_row[3])).abs() < 0.5,
         "{add_row:?} ends the {shell:?}"
@@ -3845,7 +3845,7 @@ fn the_overlay_is_a_gpu_texture_the_compositor_draws_over_the_photo() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
     overlay_landed(&mut rt);
-    assert!(has(&rt, "mask-overlay"));
+    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY));
     let shown = overlay_shown(&rt.state).expect("the overlay shows");
     assert!(crate::gpu_image::drawn_over_what_is_below(&rt.state, shown));
     assert!(

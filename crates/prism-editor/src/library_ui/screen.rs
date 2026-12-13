@@ -16,7 +16,7 @@ pub(super) fn thumb_in(s: &State, frame: El, image: &TileImage, fit: SurfaceFit)
     }
     framed.center().child(
         icon(s, UiIcon::Alert, COULD_NOT_LOAD_ICON_PX)
-            .key("could-not-load")
+            .key(crate::library_ui::keys::COULD_NOT_LOAD)
             .opacity(COULD_NOT_LOAD_ICON_OPACITY),
     )
 }
@@ -144,9 +144,9 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
         let updates = crate::tool_sources::has_updates(s);
         let label = if updates { "Settings, tool updates available" } else { "Settings" };
         bar.push(
-            header_button(s, "library-settings", UiIcon::Settings, label, false)
+            header_button(s, crate::library_ui::keys::LIBRARY_SETTINGS, UiIcon::Settings, label, false)
                 .children(updates.then(|| {
-                    el().key("library-settings-dot")
+                    el().key(crate::library_ui::keys::LIBRARY_SETTINGS_DOT)
                         .size(9.0, 9.0)
                         .radius(4.5)
                         .absolute(crate::HEADER_H - 16.0, 9.0)
@@ -158,14 +158,14 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
     }
     let body = if shown.photos.is_empty() && reading > 0 {
         col()
-            .key("library-empty")
+            .key(crate::library_ui::keys::LIBRARY_EMPTY)
             .w_full()
             .grow(1.0)
             .center()
             .child(reading_line(reading))
     } else if shown.photos.is_empty() {
         col()
-            .key("library-empty")
+            .key(crate::library_ui::keys::LIBRARY_EMPTY)
             .w_full()
             .grow(1.0)
             .center()
@@ -205,7 +205,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
         .fill(tok::accent(0, true))
         .press(t.press)
         .press_scale(0.96)
-        .into_button("library-add", "Add photos", ButtonFeel::Plain).el()
+        .into_button(crate::library_ui::keys::LIBRARY_ADD, "Add photos", ButtonFeel::Plain).el()
         .paint_order(20)
         .child(icon(s, UiIcon::Import, 22.0).a11y_hidden())
         .child(
@@ -237,7 +237,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
 fn reading_line(reading: usize) -> El {
     let t = tok::theme(true);
     text(format!("Reading {reading} photo{}…", plural(reading)))
-        .key("library-reading")
+        .key(crate::library_ui::keys::LIBRARY_READING)
         .font(type_::BODY)
         .color(t.text_secondary)
 }
@@ -306,7 +306,7 @@ pub(super) fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
 }
 
 pub(super) fn bands_view(s: &State, scale: f32) -> El {
-    let width = rune::memo::layout_size("library-scroll")
+    let width = rune::memo::layout_size(crate::library_ui::keys::LIBRARY_SCROLL)
         .map(|sz| sz[0])
         .filter(|w| *w > 1.0)
         .unwrap_or(INITIAL_LIBRARY_WIDTH);
@@ -314,7 +314,7 @@ pub(super) fn bands_view(s: &State, scale: f32) -> El {
     let (key_bands, build_bands) = (bands.clone(), bands.clone());
     let scroll_y = s.lib.scroll_y.clone();
     col()
-        .key("library-scroll")
+        .key(crate::library_ui::keys::LIBRARY_SCROLL)
         .w_full()
         .h_full()
         .scroll(ScrollSpec {
@@ -385,7 +385,7 @@ pub(super) fn action_bar(s: &State) -> El {
         )
     };
     row()
-        .key("library-actions")
+        .key(crate::library_ui::keys::LIBRARY_ACTIONS)
         .pin(Some(12.0), None, Some(12.0), Some(16.0))
         .px(4.0)
         .py(4.0)
@@ -601,7 +601,7 @@ pub(crate) fn access_banner_shown(s: &State) -> bool {
 pub(super) fn no_access_banner(s: &State) -> El {
     let t = tok::theme(true);
     row()
-        .key("library-no-access")
+        .key(crate::library_ui::keys::LIBRARY_NO_ACCESS)
         .w_full()
         .px(16.0)
         .py(10.0)

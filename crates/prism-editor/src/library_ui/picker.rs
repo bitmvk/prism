@@ -214,7 +214,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
         .center_y()
         .hover(t.hover)
         .press(t.press)
-        .into_button("picker-location", format!("Location: {location}"), ButtonFeel::Plain).el()
+        .into_button(crate::library_ui::keys::PICKER_LOCATION, format!("Location: {location}"), ButtonFeel::Plain).el()
         .child(
             text(location.to_string())
                 .font(TextStyle::new(17.0, 600.0))
@@ -367,7 +367,7 @@ pub(super) fn access_card(s: &State) -> El {
     let t = tok::theme(true);
     let asked = s.lib.picker.asked;
     col()
-        .key("picker-access")
+        .key(crate::library_ui::keys::PICKER_ACCESS)
         .w_full()
         .grow(1.0)
         .center()
@@ -490,7 +490,7 @@ pub(super) fn albums_sheet(s: &State) -> El {
         .center_y()
         .hover(t.hover)
         .press(t.press)
-        .into_button("album-files", "Other files", ButtonFeel::Plain).el()
+        .into_button(crate::library_ui::keys::ALBUM_FILES, "Other files", ButtonFeel::Plain).el()
         .child(
             el().size(44.0, 44.0)
                 .radius(8.0)

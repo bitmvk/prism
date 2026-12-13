@@ -401,7 +401,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
     rt.frame(1.0 / 60.0);
     assert_photo_visible_this_frame(&rt, "initial fit");
 
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
 
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
     rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
@@ -425,7 +425,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
     let els = rt.elements();
     assert!(
         els.iter()
-            .any(|e| e.key.as_deref() == Some("preview-fit") && !e.exiting && e.opacity >= 0.99),
+            .any(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW_FIT) && !e.exiting && e.opacity >= 0.99),
         "fit base stays visible under the pyramid tiles"
     );
     assert!(
@@ -491,7 +491,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
     let fit_el = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("preview-fit") && !e.exiting)
+        .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW_FIT) && !e.exiting)
         .expect("fit base immediately present on unzoom");
     assert!(fit_el.opacity >= 0.99);
 
@@ -510,7 +510,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
     );
     assert!(rt.state.zoom().is_zoomed());
 
-    let (rx, ry) = rt.find("reset-zoom").expect("reset-zoom pill");
+    let (rx, ry) = rt.find(crate::stage::keys::RESET_ZOOM).expect("reset-zoom pill");
     rt.pointer_down(rx, ry);
     rt.pointer_up(rx, ry);
     rt.frame(1.0 / 60.0);
@@ -526,7 +526,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     let mut rt = opened();
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.shown.show_render_indicator);
-    assert!(rt.find("render-indicator").is_none());
+    assert!(rt.find(crate::stage::keys::RENDER_INDICATOR).is_none());
 
     let fast_start = rt.clock();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
@@ -539,7 +539,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
         }
     });
     assert!(!rt.state.session.shown.show_render_indicator);
-    assert!(rt.find("render-indicator").is_none());
+    assert!(rt.find(crate::stage::keys::RENDER_INDICATOR).is_none());
 
     let eng = rt.state.engine.cloned().unwrap();
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
@@ -566,7 +566,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
         !rt.state.session.shown.show_render_indicator,
         "indicator stays hidden before SLOW_RENDER_MS"
     );
-    assert!(rt.find("render-indicator").is_none());
+    assert!(rt.find(crate::stage::keys::RENDER_INDICATOR).is_none());
     assert!(rt.state.toasts.shown().is_none());
 
     settle(&mut rt, "slow render indicator appears", |s| {
@@ -574,7 +574,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     });
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.find("render-indicator").is_some(),
+        rt.find(crate::stage::keys::RENDER_INDICATOR).is_some(),
         "corner indicator appears for slow renders"
     );
     assert!(
@@ -587,7 +587,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     settle(&mut rt, "slow render completes", idle);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.shown.show_render_indicator);
-    assert!(rt.find("render-indicator").is_none());
+    assert!(rt.find(crate::stage::keys::RENDER_INDICATOR).is_none());
 }
 
 #[test]
@@ -663,7 +663,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(80, 120), "edited view is rotated 90°");
 
     rt.frame(1.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.pointer_down(px, py);
     for _ in 0..25 {
         rt.frame(1.0 / 60.0);
@@ -674,7 +674,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         "300ms hold activated original view"
     );
     assert!(
-        rt.find("original-badge").is_some(),
+        rt.find(crate::stage::keys::ORIGINAL_BADGE).is_some(),
         "Original label is visible"
     );
     assert!(rt.state.toasts.shown().is_none());
@@ -709,7 +709,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.original.holding());
-    assert!(rt.find("original-badge").is_none());
+    assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     assert_photo_visible_this_frame(&rt, "immediately after release at fit");
     assert_eq!(
         rt.state.preview_asks.current().0,
@@ -845,7 +845,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
-    tap(&mut rt, "raw-vignette");
+    tap(&mut rt, crate::raw_panel::keys::RAW_VIGNETTE);
     assert!(!rt.state.original_fit_fresh());
     settle(&mut rt, "new original", |s| {
         idle(s) && s.original_fit_fresh()
@@ -1128,7 +1128,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
 fn pyramid_pan_by_half_tile_shows_ready_tiles_immediately_with_no_blank_frames() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
 
     rt.frame(1.0);
     for _ in 0..2 {
@@ -1244,7 +1244,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     rt.frame(1.0 / 60.0);
 
     rt.frame(1.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -1651,7 +1651,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     rt.frame(1.0 / 60.0);
 
     rt.frame(1.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -1862,7 +1862,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     rt.frame(1.0 / 60.0);
 
     rt.frame(1.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -1965,7 +1965,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
         "original fit must be pre-rendered right after opening a photo"
     );
     let orig_gen_before = rt.state.session.original.generation();
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
 
     rt.frame(1.0);
     rt.pointer_down(px, py);
@@ -1976,11 +1976,11 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
         if rt.state.session.original.holding() {
             activated_frame = Some(step);
             assert!(
-                rt.find("original-badge").is_some(),
+                rt.find(crate::stage::keys::ORIGINAL_BADGE).is_some(),
                 "Original pill appears on the activation frame"
             );
             assert!(
-                rt.find("original-badge-loading").is_none(),
+                rt.find(crate::stage::keys::ORIGINAL_BADGE_LOADING).is_none(),
                 "Original pill must NOT be in loading state when pre-rendered fit is ready"
             );
             assert_eq!(
@@ -2000,7 +2000,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.original.holding());
-    assert!(rt.find("original-badge").is_none());
+    assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
 }
 
 #[test]
@@ -2022,7 +2022,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     rt.frame(1.0 / 60.0);
 
     rt.frame(1.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -2041,7 +2041,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
         !rt.state.session.original.holding(),
         "Original is not displayed yet at 16 ms after press-down"
     );
-    assert!(rt.find("original-badge").is_none());
+    assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     assert_eq!(
         crate::test_seam::tile_batches_submitted() - jobs_before,
         1,
@@ -2058,9 +2058,9 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
                 rt.state.visible_tiles_fresh(tiles::TileNamespace::Original),
                 "speculative Original visible tiles must already be ready on the hold-threshold frame"
             );
-            assert!(rt.find("original-badge").is_some());
+            assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_some());
             assert!(
-                rt.find("original-badge-loading").is_none(),
+                rt.find(crate::stage::keys::ORIGINAL_BADGE_LOADING).is_none(),
                 "pill must be in ready state (not loading) when speculative tiles landed in time"
             );
             assert_eq!(
@@ -2080,7 +2080,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.original.holding());
-    assert!(rt.find("original-badge").is_none());
+    assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
 
     let held = rt.state.engine.get().unwrap().hold_renders();
     rt.frame(1.0);
@@ -2093,9 +2093,9 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
         !rt.state.visible_tiles_fresh(tiles::TileNamespace::Original),
         "Original tiles are still waiting for the held render turn"
     );
-    assert!(rt.find("original-badge").is_some());
+    assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_some());
     assert!(
-        rt.find("original-badge-loading").is_some(),
+        rt.find(crate::stage::keys::ORIGINAL_BADGE_LOADING).is_some(),
         "pill shows subtle loading state while Original tiles are still rendering"
     );
 
@@ -2107,9 +2107,9 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
         |rt, f| assert_photo_visible_this_frame(rt, &format!("blocked original settle {f}")),
     );
     rt.frame(1.0 / 60.0);
-    assert!(rt.find("original-badge").is_some());
+    assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_some());
     assert!(
-        rt.find("original-badge-loading").is_none(),
+        rt.find(crate::stage::keys::ORIGINAL_BADGE_LOADING).is_none(),
         "loading state clears on the frame Original tiles swap in"
     );
     rt.pointer_up(px, py);
@@ -2138,7 +2138,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     rt.frame(1.0 / 60.0);
 
     rt.frame(1.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     for _ in 0..2 {
         rt.pointer_down(px, py);
         rt.pointer_up(px, py);
@@ -2162,7 +2162,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
             !rt.state.session.original.holding(),
             "panning must never activate Original"
         );
-        assert!(rt.find("original-badge").is_none());
+        assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     }
     rt.pointer_up(px + 50.0, py + 20.0);
     settle(&mut rt, "pan settled", |s| {
@@ -2193,7 +2193,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
             !rt.state.session.original.holding(),
             "pinching must never activate Original"
         );
-        assert!(rt.find("original-badge").is_none());
+        assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     }
     rt.touch(11, TouchPhase::Ended, px + 60.0, py, 10.5);
     rt.touch(10, TouchPhase::Ended, px - 60.0, py, 10.52);
@@ -2936,7 +2936,7 @@ fn measure_zoom_and_geometry_latency() {
     });
     settle(&mut rt, "50mp initial fit", |s| s.has_preview && idle(s));
     rt.frame(1.0 / 60.0);
-    let (px, py) = rt.find("preview").expect("preview");
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
 
     let stats_ms = |mut v: Vec<f64>| -> (f64, f64, f64) {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());

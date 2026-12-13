@@ -136,7 +136,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
-    let [_, y, _, h] = element_rect(&rt, "raw-vignette");
+    let [_, y, _, h] = element_rect(&rt, crate::raw_panel::keys::RAW_VIGNETTE);
     assert!(y + h <= 844.0, "the switch fits on screen: {y} + {h}");
     assert!(
         texts(&rt)
@@ -155,7 +155,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
         0,
         "not in a record made by the engine (the app adds it on open)"
     );
-    tap(&mut rt, "raw-vignette");
+    tap(&mut rt, crate::raw_panel::keys::RAW_VIGNETTE);
     settle(&mut rt, "corrected render", idle);
     assert_eq!(on(&rt), 1);
     assert!(
@@ -163,7 +163,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
         "{:?}",
         rt.state.toasts.shown()
     );
-    tap(&mut rt, "raw-vignette");
+    tap(&mut rt, crate::raw_panel::keys::RAW_VIGNETTE);
     settle(&mut rt, "uncorrected render", idle);
     assert_eq!(on(&rt), 0);
     tap(&mut rt, "undo");
@@ -214,7 +214,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
         "{:?}",
         texts(&rt)
     );
-    tap(&mut rt, "raw-vignette");
+    tap(&mut rt, crate::raw_panel::keys::RAW_VIGNETTE);
     settle(&mut rt, "corrected render", idle);
     rt.frame(1.0 / 60.0);
     assert!(
@@ -266,11 +266,11 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     settle(&mut rt, "unavailable", idle);
     assert_eq!(switch(&rt, "distortion"), Some(true), "nothing to press");
     assert_eq!(rt.state.session.doc.history().len(history::Dir::Undo), 0);
-    reveal_panel_row(&mut rt, "raw-vignette");
-    tap(&mut rt, "raw-vignette");
+    reveal_panel_row(&mut rt, crate::raw_panel::keys::RAW_VIGNETTE);
+    tap(&mut rt, crate::raw_panel::keys::RAW_VIGNETTE);
     settle(&mut rt, "uncorrected", idle);
     assert_eq!(vignette(&rt), 0, "the last switch removes the tool");
-    tap(&mut rt, "raw-vignette");
+    tap(&mut rt, crate::raw_panel::keys::RAW_VIGNETTE);
     settle(&mut rt, "corrected", idle);
     assert_eq!(vignette(&rt), 1);
     assert_eq!(switch(&rt, "vignetting"), Some(true));
@@ -406,7 +406,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
             .filter(|t| t.tool().0 == VIGNETTE_CORRECTION)
             .count()
     };
-    press(&mut rt, "raw-vignette");
+    press(&mut rt, crate::raw_panel::keys::RAW_VIGNETTE);
     assert_eq!(count(&rt), 0, "the last switch removes the tool");
     press(&mut rt, "raw-chromatic-aberration");
     assert_eq!(count(&rt), 1);
@@ -557,9 +557,9 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         "{:?}",
         texts(&rt)
     );
-    reveal_panel_row(&mut rt, "raw-lens-profiles");
-    tap(&mut rt, "raw-lens-profiles");
-    assert!(rt.find("lens-profiles-empty").is_some());
+    reveal_panel_row(&mut rt, crate::raw_panel::keys::RAW_LENS_PROFILES);
+    tap(&mut rt, crate::raw_panel::keys::RAW_LENS_PROFILES);
+    assert!(rt.find(crate::raw_panel::keys::LENS_PROFILES_EMPTY).is_some());
 
     let pick = |rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>| {
         tap(rt, "lens-profile-add");
@@ -582,7 +582,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         toast_text(&rt.state).starts_with("notes.xml is not a usable lens profile: not valid XML")
     );
     assert!(rt.state.app_data.lens_profiles().is_empty());
-    assert!(rt.find("lens-profiles-empty").is_some());
+    assert!(rt.find(crate::raw_panel::keys::LENS_PROFILES_EMPTY).is_some());
 
     pick(&mut rt, "testmaker.xml", lens_xml(-0.3).into_bytes());
     assert_eq!(toast_text(&rt.state), "Imported lens profile testmaker.xml");
@@ -636,8 +636,8 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     );
     rt.update(|s, _| s.set_engine(eng.with_registry(eng.registry().clone())));
 
-    reveal_panel_row(&mut rt, "raw-lens-profiles");
-    tap(&mut rt, "raw-lens-profiles");
+    reveal_panel_row(&mut rt, crate::raw_panel::keys::RAW_LENS_PROFILES);
+    tap(&mut rt, crate::raw_panel::keys::RAW_LENS_PROFILES);
     tap(&mut rt, "lens-profile-delete-0");
     assert!(rt.state.app_data.lens_profiles().is_empty());
     assert!(!dir.join("lens-profiles/testmaker.xml").exists());

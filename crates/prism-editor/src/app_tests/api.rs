@@ -597,7 +597,7 @@ fn a_photo_opened_in_the_desktop_app_publishes_its_look_and_draws_its_scopes() {
     assert_eq!(rt.state.session.published.look.as_ref().unwrap().edit_rev, drawn, "the look of the photo as drawn");
     assert!(crate::desktop::scopes::scopes(&rt.state).unwrap().thumb.is_some(), "the navigator's picture of the look");
     let elements = rt.elements();
-    let histogram = elements.iter().find(|e| e.key.as_deref() == Some("desk-histogram")).expect("the histogram's frame");
+    let histogram = elements.iter().find(|e| e.key.as_deref() == Some(crate::desktop::keys::DESK_HISTOGRAM)).expect("the histogram's frame");
     let inside = format!("{}/", histogram.path);
     assert!(elements.iter().any(|e| e.path.starts_with(&inside)), "the histogram draws its graph");
 }

@@ -2021,7 +2021,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
 
     close_panel(&mut rt);
     rt.frame(0.0);
-    let (tx, ty) = rt.find("tools").expect("tool row");
+    let (tx, ty) = rt.find(crate::tool_row::keys::TOOLS).expect("tool row");
     rt.wheel_xy(tx, ty, -1000.0, 0.0);
     rt.frame(1.0);
     tap(&mut rt, "tool-builtin.tone_curve");
@@ -2951,7 +2951,7 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
         let mut rt = opened_at(size);
         let cap = (size.1 / 3.0).floor() + 0.5;
         let inside = |rt: &Runtime<State>, what: &str, top: f32, bottom: f32| {
-            let shell = element_rect(rt, "panel-shell");
+            let shell = element_rect(rt, crate::chrome::keys::PANEL_SHELL);
             assert!(shell[3] <= cap, "{size:?}: panel {} tall", shell[3]);
             assert!(
                 top >= shell[1] - 0.5 && bottom <= shell[1] + shell[3] + 0.5,
@@ -3230,5 +3230,5 @@ fn an_open_tool_whose_tool_left_the_registry_hides_its_panel_instead_of_drawing_
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    assert!(rt.find("panel").is_none(), "no empty panel is drawn");
+    assert!(rt.find(crate::chrome::keys::PANEL).is_none(), "no empty panel is drawn");
 }

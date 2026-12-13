@@ -195,7 +195,7 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
             ),
             None => (
                 "Settings".to_string(),
-                scroller("settings-body", bottom).child(list(s, None)),
+                scroller(crate::settings_ui::keys::SETTINGS_BODY, bottom).child(list(s, None)),
             ),
         }
     } else {
@@ -217,7 +217,7 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
         .child(back)
         .child(
             text(heading)
-                .key("settings-title")
+                .key(crate::settings_ui::keys::SETTINGS_TITLE)
                 .font(TextStyle::new(18.0, 600.0))
                 .color(t.text)
                 .role("heading")
@@ -327,7 +327,7 @@ fn page_body(s: &State, c: &Category, bottom: f32, heading: bool) -> El {
                 .px(4.0)
         }))
         .children((c.page)(s));
-    scroller("settings-body", bottom).child(content)
+    scroller(crate::settings_ui::keys::SETTINGS_BODY, bottom).child(content)
 }
 
 fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
@@ -622,7 +622,7 @@ fn general_page(s: &State) -> Vec<El> {
     vec![
         section("Touch"),
         group(vec![choice_row(
-            "setting-gesture",
+            crate::settings_ui::keys::SETTING_GESTURE,
             "Drag on the photo",
             s.settings.photo_drag.label(),
             photo_drag_choices,
@@ -634,7 +634,7 @@ fn photo_drag_choices(s: &State) -> Choices {
     Choices {
         title: "Drag on the photo",
         message: Some("With a tool open, one finger on the photo adjusts its sliders and two fingers pan. Choose whether one finger still adjusts once zoomed in, or pans.".into()),
-        key: "setting-gesture",
+        key: crate::settings_ui::keys::SETTING_GESTURE,
         options: (PhotoDrag::ALL.iter().enumerate())
             .map(|(i, &g)| {
                 Choice::new(
@@ -658,7 +658,7 @@ fn editing_page(s: &State) -> Vec<El> {
     vec![
         section("Guided Upright"),
         group(vec![choice_row(
-            "setting-guides",
+            crate::settings_ui::keys::SETTING_GUIDES,
             "Unapplied guides when leaving",
             s.settings.unapplied_guides.label(),
             guides_choices,
@@ -695,7 +695,7 @@ fn raw_page(s: &State) -> Vec<El> {
     vec![
         section("New RAW photos"),
         group(vec![switch_row(
-            "setting-vignette",
+            crate::settings_ui::keys::SETTING_VIGNETTE,
             "Vignette correction",
             "Turns on lens vignette correction when a RAW photo is opened for the first time.",
             s.settings.raw_vignette_correction,
@@ -738,40 +738,40 @@ fn export_page(s: &State) -> Vec<El> {
     };
     let rules = export_rules(s);
     let quality = match rules.quality {
-        Ok(q) => choice_row("setting-export-quality", "Quality", q.shown.label(), quality_choices),
-        Err(why) => unavailable_row("setting-export-quality", "Quality", why),
+        Ok(q) => choice_row(crate::settings_ui::keys::SETTING_EXPORT_QUALITY, "Quality", q.shown.label(), quality_choices),
+        Err(why) => unavailable_row(crate::settings_ui::keys::SETTING_EXPORT_QUALITY, "Quality", why),
     };
     let depth = match rules.high_depth {
         Ok(high) => {
             let v = if c.depth == BitDepthChoice::High { high } else { "8-bit" };
-            choice_row("setting-export-depth", "Bit depth", v, depth_choices)
+            choice_row(crate::settings_ui::keys::SETTING_EXPORT_DEPTH, "Bit depth", v, depth_choices)
         }
-        Err(why) => unavailable_row("setting-export-depth", "Bit depth", why),
+        Err(why) => unavailable_row(crate::settings_ui::keys::SETTING_EXPORT_DEPTH, "Bit depth", why),
     };
     let space = match rules.space {
-        Ok(()) => choice_row("setting-export-space", "Colour space", c.space.label(), space_choices),
-        Err(why) => unavailable_row("setting-export-space", "Colour space", why),
+        Ok(()) => choice_row(crate::settings_ui::keys::SETTING_EXPORT_SPACE, "Colour space", c.space.label(), space_choices),
+        Err(why) => unavailable_row(crate::settings_ui::keys::SETTING_EXPORT_SPACE, "Colour space", why),
     };
     let amount = match rules.sharpening {
-        Some((_, a)) => choice_row("setting-export-amount", "Sharpening amount", a.label(), amount_choices),
-        None => unavailable_row("setting-export-amount", "Sharpening amount", export_ui::SHARPENING_IS_OFF),
+        Some((_, a)) => choice_row(crate::settings_ui::keys::SETTING_EXPORT_AMOUNT, "Sharpening amount", a.label(), amount_choices),
+        None => unavailable_row(crate::settings_ui::keys::SETTING_EXPORT_AMOUNT, "Sharpening amount", export_ui::SHARPENING_IS_OFF),
     };
     vec![
         note("Every export starts from these; the export panel changes only its own export. Library exports use them as they are."),
         section("Saving"),
-        group(vec![choice_row("setting-export-where", "Export location", location, location_choices)]),
+        group(vec![choice_row(crate::settings_ui::keys::SETTING_EXPORT_WHERE, "Export location", location, location_choices)]),
         section("File"),
         group(vec![
-            choice_row("setting-export-format", "Format", fmt.label(), format_choices),
+            choice_row(crate::settings_ui::keys::SETTING_EXPORT_FORMAT, "Format", fmt.label(), format_choices),
             quality,
             depth,
             space,
         ]),
         section("Size and sharpening"),
         group(vec![
-            choice_row("setting-export-size", "Size", size_label(c.size), size_choices),
+            choice_row(crate::settings_ui::keys::SETTING_EXPORT_SIZE, "Size", size_label(c.size), size_choices),
             choice_row(
-                "setting-export-sharpen",
+                crate::settings_ui::keys::SETTING_EXPORT_SHARPEN,
                 "Output sharpening",
                 sharpen_label(c.sharpen),
                 sharpen_choices,
@@ -781,7 +781,7 @@ fn export_page(s: &State) -> Vec<El> {
         section("Metadata"),
         group(vec![
             switch_row(
-                "setting-export-location",
+                crate::settings_ui::keys::SETTING_EXPORT_LOCATION,
                 "Keep location",
                 "Keep the original's GPS position in the file.",
                 c.keep_location,
@@ -829,7 +829,7 @@ fn format_choices(s: &State) -> Choices {
     let formats = export_rules(s).formats;
     let mut c = export_choices(
         "Format",
-        "setting-export-format",
+        crate::settings_ui::keys::SETTING_EXPORT_FORMAT,
         formats.iter().map(|&f| (f, f.extension().to_string(), f.label())),
         s.settings.export_format,
         |c, f| c.format = f,
@@ -844,7 +844,7 @@ fn quality_choices(s: &State) -> Choices {
     let qualities = export_rules(s).quality.unwrap_or_else(|_| export_ui::Qualities { offered: Vec::new(), shown: s.settings.export_choice().quality });
     export_choices(
         "Quality",
-        "setting-export-quality",
+        crate::settings_ui::keys::SETTING_EXPORT_QUALITY,
         qualities.offered.into_iter().map(|q| (q, quality_key(q).to_string(), q.label())),
         qualities.shown,
         |c, q| c.quality = q,
@@ -855,7 +855,7 @@ fn depth_choices(s: &State) -> Choices {
     let high = export_rules(s).high_depth.unwrap_or("16-bit");
     export_choices(
         "Bit depth",
-        "setting-export-depth",
+        crate::settings_ui::keys::SETTING_EXPORT_DEPTH,
         [
             (BitDepthChoice::Eight, "8".to_string(), "8-bit"),
             (BitDepthChoice::High, "high".to_string(), high),
@@ -868,7 +868,7 @@ fn depth_choices(s: &State) -> Choices {
 fn space_choices(s: &State) -> Choices {
     export_choices(
         "Colour space",
-        "setting-export-space",
+        crate::settings_ui::keys::SETTING_EXPORT_SPACE,
         (ColorSpaceChoice::ALL.into_iter()).map(|sp| (sp, space_key(sp).to_string(), sp.label())),
         s.settings.export_color_space,
         |c, sp| c.space = sp,
@@ -882,7 +882,7 @@ fn sharpen_choices(s: &State) -> Choices {
     };
     let mut c = export_choices(
         "Output sharpening",
-        "setting-export-sharpen",
+        crate::settings_ui::keys::SETTING_EXPORT_SHARPEN,
         std::iter::once((None, "off".to_string(), "Off")).chain(
             (crate::export::Medium::ALL.into_iter())
                 .map(|m| (Some(m), medium_key(m).to_string(), m.label())),
@@ -909,7 +909,7 @@ fn amount_choices(s: &State) -> Choices {
     };
     export_choices(
         "Sharpening amount",
-        "setting-export-amount",
+        crate::settings_ui::keys::SETTING_EXPORT_AMOUNT,
         (Amount::ALL.into_iter()).map(|a| (a, amount_key(a).to_string(), a.label())),
         amount,
         |c, a| {
@@ -969,7 +969,7 @@ fn size_choices(s: &State) -> Choices {
     Choices {
         title: "Size",
         message: Some("Long edge in pixels.".into()),
-        key: "setting-export-size",
+        key: crate::settings_ui::keys::SETTING_EXPORT_SIZE,
         options,
         extra: export_ui::edge_field(s, "setting-export", EdgeEntry::SettingsSizeDialog, |s, f| {
             apply_export(s, f);
@@ -1016,7 +1016,7 @@ fn location_choices(s: &State) -> Choices {
     Choices {
         title: "Export location",
         message: Some("A name already there gets a number added.".into()),
-        key: "setting-export-where",
+        key: crate::settings_ui::keys::SETTING_EXPORT_WHERE,
         options,
         extra: Vec::new(),
         ok: None,
@@ -1095,7 +1095,7 @@ fn about_page(_: &State) -> Vec<El> {
         section("Links"),
         group(vec![
             action_row(
-                "settings-about-source",
+                crate::settings_ui::keys::SETTINGS_ABOUT_SOURCE,
                 "Source code",
                 Some("github.com/bitmvk/prism".into()),
                 Tone::Plain,
@@ -1114,6 +1114,21 @@ fn about_page(_: &State) -> Vec<El> {
 }
 
 pub(crate) mod keys {
+    pub(crate) const SETTING_EXPORT_AMOUNT: &str = "setting-export-amount";
+    pub(crate) const SETTING_EXPORT_DEPTH: &str = "setting-export-depth";
+    pub(crate) const SETTING_EXPORT_FORMAT: &str = "setting-export-format";
+    pub(crate) const SETTING_EXPORT_LOCATION: &str = "setting-export-location";
+    pub(crate) const SETTING_EXPORT_QUALITY: &str = "setting-export-quality";
+    pub(crate) const SETTING_EXPORT_SHARPEN: &str = "setting-export-sharpen";
+    pub(crate) const SETTING_EXPORT_SIZE: &str = "setting-export-size";
+    pub(crate) const SETTING_EXPORT_SPACE: &str = "setting-export-space";
+    pub(crate) const SETTING_EXPORT_WHERE: &str = "setting-export-where";
+    pub(crate) const SETTING_GESTURE: &str = "setting-gesture";
+    pub(crate) const SETTING_VIGNETTE: &str = "setting-vignette";
+    pub(crate) const SETTINGS_ABOUT_SOURCE: &str = "settings-about-source";
+    pub(crate) const SETTINGS_BODY: &str = "settings-body";
+    pub(crate) const SETTINGS_TITLE: &str = "settings-title";
+
     pub(crate) const SETTINGS_LIST: &str = "settings-list";
     pub(crate) const SETTING_GUIDES: &str = "setting-guides";
 

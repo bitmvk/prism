@@ -602,7 +602,7 @@ pub(super) fn batch_bar(b: &Batch) -> El {
     };
     let frac = b.handled() as f32 / b.total.max(1) as f32;
     col()
-        .key("library-batch")
+        .key(crate::library_ui::keys::LIBRARY_BATCH)
         .pin(Some(16.0), None, Some(16.0), Some(20.0))
         .padding(12.0)
         .gap(8.0)

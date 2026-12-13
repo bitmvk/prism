@@ -99,19 +99,19 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     rt.state.close_panels();
     zoom_in(&mut rt, 2.0);
     assert!(can_toggle_chrome(&rt.state));
-    tap_background(&mut rt, "header");
+    tap_background(&mut rt, crate::chrome::keys::HEADER);
     tap_background(&mut rt, crate::tool_row::keys::TOOL_ROW);
 
     toggle_stack(&mut rt);
     settled(&mut rt);
-    tap_background(&mut rt, "panel-shell");
+    tap_background(&mut rt, crate::chrome::keys::PANEL_SHELL);
 
     tap(&mut rt, "tool-builtin.vignette");
     settled(&mut rt);
-    tap_background(&mut rt, "panel-shell");
+    tap_background(&mut rt, crate::chrome::keys::PANEL_SHELL);
     tap(&mut rt, "instance-dropdown-builtin.vignette");
     assert!(rt.state.instance_menu);
-    let menu = element_rect(&rt, "instance-menu");
+    let menu = element_rect(&rt, crate::tool_panel::keys::INSTANCE_MENU);
     rt.pointer_down(menu[0] + 6.0, menu[1] + 6.0);
     rt.pointer_up(menu[0] + 6.0, menu[1] + 6.0);
     rt.frame(1.0 / 60.0);
@@ -120,14 +120,14 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
 
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
-    tap_background(&mut rt, "panel-shell");
+    tap_background(&mut rt, crate::chrome::keys::PANEL_SHELL);
 
     rt.state.close_panels();
     settled(&mut rt);
     rt.update(|s, _| s.toast_what_happened("Saved", ToastKind::Info));
     rt.frame(1.0 / 60.0);
     rt.state.toasts.keep_shown();
-    tap_background(&mut rt, "toast");
+    tap_background(&mut rt, crate::chrome::keys::TOAST);
     rt.state.toasts.dismiss_all();
 
     toggle_stack(&mut rt);
@@ -159,7 +159,7 @@ fn a_tap_on_the_mask_rail_or_layers_panel_never_reaches_the_photo() {
     tap(&mut rt, crate::masks::CURRENT);
     settled(&mut rt);
     for key in [
-        "mask-add-layer",
+        crate::masks::keys::MASK_ADD_LAYER,
         "mask-hide",
         "mask-invert",
         "mask-feather",
@@ -167,10 +167,10 @@ fn a_tap_on_the_mask_rail_or_layers_panel_never_reaches_the_photo() {
     ] {
         assert!(has(&rt, key), "{key}");
     }
-    tap_background(&mut rt, "mask-rail-host");
-    tap_background(&mut rt, "panel-shell");
+    tap_background(&mut rt, crate::masks::keys::MASK_RAIL_HOST);
+    tap_background(&mut rt, crate::chrome::keys::PANEL_SHELL);
 
-    for (open, card) in [("mask-new", "mask-picker"), ("mask-actions", "mask-menu")] {
+    for (open, card) in [(crate::masks::keys::MASK_NEW, crate::masks::keys::MASK_PICKER), ("mask-actions", crate::masks::keys::MASK_MENU)] {
         tap(&mut rt, open);
         settled(&mut rt);
         crate::app_tests::come_to_rest(&mut rt, card);
@@ -197,13 +197,13 @@ fn a_tap_on_the_mask_rail_or_layers_panel_never_reaches_the_photo() {
 fn a_tap_on_the_stack_panel_while_it_opens_over_a_zoomed_photo_stays_on_it() {
     let mut rt = opened();
     zoom_in(&mut rt, 2.5);
-    assert!(has(&rt, "reset-zoom"));
+    assert!(has(&rt, crate::stage::keys::RESET_ZOOM));
     rt.frame(1.0);
     tap(&mut rt, "stack");
     let mut at = None;
     for _ in 0..15 {
-        let shell = element_rect(&rt, "panel-shell");
-        let pill = element_rect(&rt, "reset-zoom");
+        let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
+        let pill = element_rect(&rt, crate::stage::keys::RESET_ZOOM);
         assert!(pill[1] + pill[3] <= shell[1] + 0.5, "{pill:?} over {shell:?}");
         if rt.state.session.stage.anim.is_some() && shell[3] > 40.0 {
             at = Some((shell[0] + shell[2] * 0.5, shell[1] + 20.0));
@@ -317,7 +317,7 @@ fn on_photo_is_the_drawn_photo() {
 fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
     let mut rt = opened();
     rt.frame(1.0);
-    let stage = element_rect(&rt, "preview");
+    let stage = element_rect(&rt, crate::stage::keys::PREVIEW);
     let aspect = rt.state.preview_aspect();
     let photo = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), aspect);
     assert!(
@@ -353,7 +353,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
         "a tap on the photo hides the controls"
     );
     settle(&mut rt, "hidden", idle);
-    let stage = element_rect(&rt, "preview");
+    let stage = element_rect(&rt, crate::stage::keys::PREVIEW);
     let photo = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), aspect);
     rt.frame(1.0);
     tap_at(&mut rt, stage[1] + photo.origin.y * 0.5);
@@ -367,7 +367,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
 
 fn photo_rect(rt: &mut Rt) -> ([f32; 4], [f32; 4]) {
     rt.frame(1.0);
-    let stage = element_rect(rt, "preview");
+    let stage = element_rect(rt, crate::stage::keys::PREVIEW);
     let aspect = rt.state.preview_aspect();
     let photo = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), aspect);
     ([stage[0] + photo.origin.x, stage[1] + photo.origin.y, photo.size.width, photo.size.height], stage)
@@ -509,10 +509,10 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
         v => panic!("Tone's panel, not {v:?}"),
     };
     let header_key = crate::tool_panel::keys::tool_header(id);
-    let shell = element_rect(&rt, "panel-shell");
+    let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
     let header = element_rect(&rt, &header_key);
     let rows = element_rect(&rt, &crate::tool_panel::keys::panel_tool(id));
-    let panel = element_rect(&rt, "panel");
+    let panel = element_rect(&rt, crate::chrome::keys::PANEL);
     assert!(
         rows[3] > panel[3],
         "the rows overflow: {rows:?} in {panel:?}"
@@ -530,7 +530,7 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
         assert!(
             element(&rt, &key)
                 .path
-                .starts_with(&element(&rt, "panel-header").path),
+                .starts_with(&element(&rt, crate::chrome::keys::PANEL_HEADER).path),
             "{key} is in the pinned header"
         );
     }
@@ -561,13 +561,13 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
 
 fn assert_pinned_header(rt: &mut Rt, header: &str) {
     settled(rt);
-    let pinned = element(rt, "panel-header");
+    let pinned = element(rt, crate::chrome::keys::PANEL_HEADER);
     assert!(
         element(rt, header).path.starts_with(&pinned.path),
         "`{header}` is in the pinned header"
     );
     let at = element_rect(rt, header);
-    let panel = element_rect(rt, "panel");
+    let panel = element_rect(rt, crate::chrome::keys::PANEL);
     assert!(panel[1] >= at[1] + at[3] - 0.5, "{panel:?} under {at:?}");
     rt.wheel_xy(
         panel[0] + panel[2] * 0.5,
@@ -585,22 +585,22 @@ fn assert_pinned_header(rt: &mut Rt, header: &str) {
 fn every_panel_pins_its_header() {
     let mut rt = opened_at((390.0, 600.0));
     toggle_stack(&mut rt);
-    assert_pinned_header(&mut rt, "stack-header");
+    assert_pinned_header(&mut rt, crate::stack_panel::keys::STACK_HEADER);
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
-    assert_pinned_header(&mut rt, "tools-header");
+    assert_pinned_header(&mut rt, crate::tool_row::keys::TOOLS_HEADER);
 
     let id = crate::app_tests::open_geometry_tab(&mut rt);
     crate::app_tests::open_guided_panel(&mut rt, id);
-    assert_pinned_header(&mut rt, "guided-header");
+    assert_pinned_header(&mut rt, crate::guided::keys::GUIDED_HEADER);
 
     let mut rt = opened_at((390.0, 600.0));
     crate::app_tests::open_via(&mut rt, "raw.dng", crate::app_tests::synthetic_dng(96, 64));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     assert_eq!(panel_view(&rt.state), PanelView::Raw);
-    assert_pinned_header(&mut rt, "raw-header");
-    tap(&mut rt, "raw-lens-profiles");
-    assert_pinned_header(&mut rt, "lens-profiles-header");
+    assert_pinned_header(&mut rt, crate::raw_panel::keys::RAW_HEADER);
+    tap(&mut rt, crate::raw_panel::keys::RAW_LENS_PROFILES);
+    assert_pinned_header(&mut rt, crate::raw_panel::keys::LENS_PROFILES_HEADER);
 }
 
 #[test]
@@ -612,10 +612,10 @@ fn mask_layer_and_feather_panels_pin_their_headers() {
     rt.key(rune::KeyEvent::from(rune::Key::Escape));
     rt.frame(1.0 / 60.0);
     assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)));
-    assert_pinned_header(&mut rt, "mask-layers-header");
+    assert_pinned_header(&mut rt, crate::masks::keys::MASK_LAYERS_HEADER);
     tap(&mut rt, "mask-feather");
     assert!(matches!(panel_view(&rt.state), PanelView::MaskFeather(_)));
-    assert_pinned_header(&mut rt, "mask-feather-header");
+    assert_pinned_header(&mut rt, crate::masks::keys::MASK_FEATHER_HEADER);
 }
 
 #[test]
@@ -625,7 +625,7 @@ fn the_raw_entry_has_no_delete() {
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     toggle_stack(&mut rt);
     settled(&mut rt);
-    let raw = element(&rt, "entry-raw");
+    let raw = element(&rt, crate::stack_panel::keys::ENTRY_RAW);
     let inside = format!("{}/", raw.path);
     let buttons: Vec<String> = rt
         .elements()
@@ -1005,7 +1005,7 @@ fn the_stack_cell_leads_the_tool_row_and_scrolls_with_it() {
     assert_eq!(first(&rt).as_deref(), Some("stack"), "{:?}", row_cells(&rt));
     let b = element(&rt, "stack");
     assert_eq!((b.role, b.label.as_deref()), ("button", Some("Edit stack")));
-    let tools = element_rect(&rt, "tools");
+    let tools = element_rect(&rt, crate::tool_row::keys::TOOLS);
     let tone = element_rect(&rt, "tool-builtin.tone");
     assert!(b.rect[0] >= tools[0] && b.rect[0] + b.rect[2] <= tools[0] + tools[2], "{b:?}");
     assert!((b.rect[1] - tone[1]).abs() < 0.5 && (b.rect[3] - tone[3]).abs() < 0.5);
@@ -1165,8 +1165,8 @@ fn a_mask_layers_panel_covers_the_tool_row_down_to_the_rail() {
         settled(&mut rt);
         assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
         assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "{tool}: no tool row under it");
-        let shell = element_rect(&rt, "panel-shell");
-        let rail = element_rect(&rt, "mask-rail-host");
+        let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
+        let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL_HOST);
         assert!(
             (shell[1] + shell[3] - rail[1]).abs() < 1.0,
             "{tool}: the panel {shell:?} ends where the rail {rail:?} starts"
@@ -1248,7 +1248,7 @@ fn a_row_dragged_into_a_mask_eases_to_its_indent() {
 }
 
 fn pull_header(rt: &mut Rt, moves: &[f32]) {
-    let h = element_rect(rt, "panel-header");
+    let h = element_rect(rt, crate::chrome::keys::PANEL_HEADER);
     let (x, y) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -1301,8 +1301,8 @@ fn a_panel_swiped_down_by_its_header_closes() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
-    let frame = element_rect(&rt, "panel-frame");
-    let h = element_rect(&rt, "panel-header");
+    let frame = element_rect(&rt, crate::chrome::keys::PANEL_FRAME);
+    let h = element_rect(&rt, crate::chrome::keys::PANEL_HEADER);
     let (x, y) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -1311,7 +1311,7 @@ fn a_panel_swiped_down_by_its_header_closes() {
         rt.pointer_move(x, y + 3.0 * i as f32);
         rt.frame(1.0 / 60.0);
     }
-    let pulled = element_rect(&rt, "panel-frame");
+    let pulled = element_rect(&rt, crate::chrome::keys::PANEL_FRAME);
     assert!(
         (pulled[1] - frame[1] - 30.0).abs() < 9.0,
         "follows: {pulled:?} from {frame:?}"
@@ -1322,7 +1322,7 @@ fn a_panel_swiped_down_by_its_header_closes() {
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "stays");
     settled(&mut rt);
     rt.frame(1.0);
-    assert!((element_rect(&rt, "panel-frame")[1] - frame[1]).abs() < 0.5);
+    assert!((element_rect(&rt, crate::chrome::keys::PANEL_FRAME)[1] - frame[1]).abs() < 0.5);
 
     let far: Vec<f32> = (1..=20).map(|i| 8.0 * i as f32).collect();
     pull_header(&mut rt, &far);
@@ -1333,7 +1333,7 @@ fn a_panel_swiped_down_by_its_header_closes() {
         if let Some(e) = rt
             .elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("panel-frame") && e.exiting)
+            .find(|e| e.key.as_deref() == Some(crate::chrome::keys::PANEL_FRAME) && e.exiting)
         {
             ys.push(e.rect[1]);
         }
@@ -1549,7 +1549,7 @@ fn in_mask_mode_the_photo_fits_between_the_header_and_the_tool_row() {
     crate::masks::tests::adjust(&mut rt);
     rt.state.close_panels();
     settled(&mut rt);
-    let header = element_rect(&rt, "mask-header");
+    let header = element_rect(&rt, crate::masks::keys::MASK_HEADER);
     let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
     let (photo, _) = photo_rect(&mut rt);
     assert!(photo[1] >= header[1] + header[3] - 0.5, "{photo:?} under {header:?}");
@@ -1585,7 +1585,7 @@ fn the_desktop_layout_swaps_the_phone_chrome_for_side_panels_and_pointer_control
         "both side panels"
     );
 
-    let p = element_rect(&rt, "preview");
+    let p = element_rect(&rt, crate::stage::keys::PREVIEW);
     let (cx, cy) = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
     let tap_photo = |rt: &mut Rt| {
         rt.frame(1.0);
@@ -1640,7 +1640,7 @@ fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
     settled(&mut rt);
     let set = |rt: &mut Rt, layout| rt.update(|s, _| crate::editor::set_layout(s, layout));
     let photo_centre = |rt: &Rt| {
-        let p = element_rect(rt, "preview");
+        let p = element_rect(rt, crate::stage::keys::PREVIEW);
         (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5)
     };
 
@@ -1662,7 +1662,7 @@ fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("Tone opens")
     };
-    let h = element_rect(&rt, "panel-header");
+    let h = element_rect(&rt, crate::chrome::keys::PANEL_HEADER);
     let (hx, hy) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
@@ -1861,13 +1861,13 @@ fn a_toast_raised_while_the_chrome_is_hidden_waits_unseen_until_it_comes_back() 
         s.toast_what_happened("Saved", ToastKind::Info);
     });
     frames_for(&mut rt, 2.0 * crate::TOAST_DURATION_SECS);
-    assert!(!has(&rt, "toast"), "hidden with the chrome");
+    assert!(!has(&rt, crate::chrome::keys::TOAST), "hidden with the chrome");
     assert_eq!(shown_toast(&rt), "Saved", "its time does not run unseen");
     rt.update(|s, _| s.session.stage.chrome_hidden = false);
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "toast"), "shown when the chrome comes back");
+    assert!(has(&rt, crate::chrome::keys::TOAST), "shown when the chrome comes back");
     frames_for(&mut rt, crate::TOAST_DURATION_SECS + 0.5);
-    assert!(!has(&rt, "toast"), "and gone after its time on screen");
+    assert!(!has(&rt, crate::chrome::keys::TOAST), "and gone after its time on screen");
 }
 
 #[test]
@@ -1885,7 +1885,7 @@ fn every_screen_shows_a_toast_without_placing_it() {
             s.toasts.keep_shown();
         });
         rt.frame(1.0 / 60.0);
-        assert!(has(&rt, "toast"), "{screen:?} shows the toast");
+        assert!(has(&rt, crate::chrome::keys::TOAST), "{screen:?} shows the toast");
         rt.state.toasts.dismiss_all();
     }
 }

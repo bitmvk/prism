@@ -203,7 +203,7 @@ pub(crate) fn section(s: &State) -> Vec<El> {
     let mut out = vec![section("Performance test")];
     let Some(store) = &b.store else {
         out.push(group(vec![action_row(
-            "settings-ai-bench-run",
+            crate::ai_bench::keys::SETTINGS_AI_BENCH_RUN,
             "Run performance test",
             Some(about.into()),
             Tone::Plain,
@@ -218,7 +218,7 @@ pub(crate) fn section(s: &State) -> Vec<El> {
     );
     let downloading = matches!(shared.phase, Phase::Downloading(..));
     let mut rows = vec![action_row(
-        "settings-ai-bench-run",
+        crate::ai_bench::keys::SETTINGS_AI_BENCH_RUN,
         "Run performance test",
         Some(about.into()),
         Tone::Plain,
@@ -279,7 +279,7 @@ pub(crate) fn section(s: &State) -> Vec<El> {
     } else if !busy {
         out.push(el().h(12.0));
         out.push(group(vec![action_row(
-            "settings-ai-bench-remove",
+            crate::ai_bench::keys::SETTINGS_AI_BENCH_REMOVE,
             "Remove test files",
             Some("Frees the space the test's downloads take.".into()),
             Tone::Danger,
@@ -338,4 +338,9 @@ fn result_row(i: usize, r: &BenchRow) -> El {
                 .color(t.text_secondary)
                 .wrap(),
         )
+}
+
+pub(crate) mod keys {
+    pub(crate) const SETTINGS_AI_BENCH_REMOVE: &str = "settings-ai-bench-remove";
+    pub(crate) const SETTINGS_AI_BENCH_RUN: &str = "settings-ai-bench-run";
 }

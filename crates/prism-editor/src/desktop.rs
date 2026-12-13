@@ -176,7 +176,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         with_clipping(s, &lay, canvas, showing_original)
     });
     let center = col()
-        .key("desk-center")
+        .key(crate::desktop::keys::DESK_CENTER)
         .grow(1.0)
         .min_w(0.0)
         .h_full()
@@ -241,7 +241,7 @@ fn with_clipping(
     };
     let [x, y, w, h] = lay.baked.image_rect(lay.size, lay.aspect).to_xywh();
     let overlay = el()
-        .key("desk-clip-overlay")
+        .key(crate::desktop::keys::DESK_CLIP_OVERLAY)
         .absolute(x, y)
         .size(w, h)
         .pixels(&px)
@@ -519,7 +519,7 @@ fn right_panel(s: &State, k: &Kit, scale: f32) -> El {
     let w = s.desk.sides.width(Side::Right);
     let content_w = s.desk.sides.content_w(Side::Right);
     let tab = tabs::Tab::of(s);
-    let mut body = scroll_body("panel");
+    let mut body = scroll_body(crate::chrome::keys::PANEL);
     if s.engine.get().is_some() && s.session.doc.rec().is_some() {
         body = match tab {
             tabs::Tab::Export => {
@@ -562,7 +562,7 @@ fn open_panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         footer,
     } = panel(s, k, width, scale);
     col()
-        .key("desk-open-panel")
+        .key(crate::desktop::keys::DESK_OPEN_PANEL)
         .w_full()
         .px(SIDE_PAD)
         .pb(12.0)
@@ -693,6 +693,15 @@ mod tests;
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
+
+    pub(crate) const DESK_CENTER: &str = "desk-center";
+    pub(crate) const DESK_CLIP_OVERLAY: &str = "desk-clip-overlay";
+    pub(crate) const DESK_HISTOGRAM: &str = "desk-histogram";
+    pub(crate) const DESK_NAV_VIEWPORT: &str = "desk-nav-viewport";
+    pub(crate) const DESK_NAVIGATOR_FRAME: &str = "desk-navigator-frame";
+    pub(crate) const DESK_OPEN_PANEL: &str = "desk-open-panel";
+    pub(crate) const DESK_STACK_LIST: &str = "desk-stack-list";
+    pub(crate) const DESK_TOOL_LIST: &str = "desk-tool-list";
 
     pub(crate) const DESK_HISTORY_LIST: &str = "desk-history-list";
 

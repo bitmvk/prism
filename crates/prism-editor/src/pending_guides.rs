@@ -205,7 +205,7 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
         .children(d.remember.then(|| icon(s, UiIcon::Check, 16.0)))
         .a11y_hidden();
     let remember = row()
-        .key("guides-leave-remember")
+        .key(crate::pending_guides::keys::GUIDES_LEAVE_REMEMBER)
         .h(48.0)
         .px(4.0)
         .gap(12.0)
@@ -229,7 +229,7 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
             }
         });
     let card = col()
-        .key("guides-leave-dialog")
+        .key(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG)
         .role("dialog")
         .label(title)
         .w_full()
@@ -274,4 +274,9 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
                 ),
         );
     Some(modal_layers(crate::Look::of(s), "guides-leave", crate::Scrim::Dialog, card, [0.0; 2]))
+}
+
+pub(crate) mod keys {
+    pub(crate) const GUIDES_LEAVE_DIALOG: &str = "guides-leave-dialog";
+    pub(crate) const GUIDES_LEAVE_REMEMBER: &str = "guides-leave-remember";
 }

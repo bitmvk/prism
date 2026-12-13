@@ -33,7 +33,7 @@ fn undo_steps(rt: &Rt) -> usize {
 }
 
 fn stage(rt: &Rt) -> ((f32, f32), f32) {
-    let [x, y, w, h] = element_rect(rt, "preview");
+    let [x, y, w, h] = element_rect(rt, crate::stage::keys::PREVIEW);
     ((x + w * 0.5, y + h * 0.5), w)
 }
 
@@ -146,7 +146,7 @@ fn zoomed_drags_adjust_or_pan_by_the_setting() {
         s.lib.settings.page = Some("general");
     });
     rt.frame(1.0 / 60.0);
-    tap(&mut rt, "setting-gesture");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_GESTURE);
     tap(&mut rt, "setting-gesture-1");
     assert_eq!(rt.state.settings.photo_drag, PhotoDrag::AdjustWhenNotZoomed);
     rt.update(|s, _| s.lib.show(crate::library_ui::Screen::Editor));

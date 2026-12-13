@@ -373,7 +373,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     rt.frame(1.0 / 60.0);
     assert_clear_of(
         &rt,
-        &["value-entry-dialog", "value-entry-field", "value-entry-ok"],
+        &["value-entry-dialog", crate::value_entry::keys::VALUE_ENTRY_FIELD, "value-entry-ok"],
         last_layout_window_h,
         keyboard,
     );
@@ -383,7 +383,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     open_rename(&mut rt, id);
     assert_clear_of(
         &rt,
-        &["rename-dialog", "rename-field", "rename-ok"],
+        &["rename-dialog", crate::rename::keys::RENAME_FIELD, "rename-ok"],
         last_layout_window_h,
         keyboard,
     );

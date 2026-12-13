@@ -85,7 +85,7 @@ fn the_editors_toast_is_centred_on_the_stage_not_the_window() {
     let crate::frame_metrics::Measured::Measured([x, y, w, _]) = rt.state.lib.toast_areas.stage() else {
         panic!("the stage was measured");
     };
-    let toast = crate::app_tests::element_rect(&rt, "toast");
+    let toast = crate::app_tests::element_rect(&rt, crate::chrome::keys::TOAST);
     let centre = toast[0] + toast[2] / 2.0;
     assert!((centre - (x + w / 2.0)).abs() < 1.0, "toast {toast:?} on the stage {x} {w}");
     assert!((centre - 720.0).abs() > 1.0, "not on the window's centre");
@@ -110,7 +110,7 @@ fn after_leaving_and_reentering_the_editor_in_a_smaller_window_the_toast_stays_i
     rt.update(|s, _| s.lib.show(crate::library_ui::Screen::Editor));
     for _ in 0..4 {
         rt.frame(1.0 / 60.0);
-        let [x, _, w, _] = crate::app_tests::element_rect(&rt, "toast-host");
+        let [x, _, w, _] = crate::app_tests::element_rect(&rt, crate::chrome::keys::TOAST_HOST);
         assert!(x >= 0.0 && x + w <= narrower.0, "toast host {x} {w} inside a window {} wide", narrower.0);
     }
 }
@@ -133,19 +133,19 @@ fn tab_hides_both_panels_and_brings_back_the_ones_that_were_open() {
     let mut rt = desk();
     press(&mut rt, Key::Function(7), Mods::default());
     assert!(!shown(&rt, "desk-left-scroll"), "F7 closes the left panel");
-    assert!(shown(&rt, "panel"), "the right one stays");
+    assert!(shown(&rt, crate::chrome::keys::PANEL), "the right one stays");
 
     press(&mut rt, Key::Tab, Mods::default());
-    assert!(!shown(&rt, "panel"), "Tab hides the right panel too");
-    let photo_hidden = crate::app_tests::element_rect(&rt, "desk-center")[2];
+    assert!(!shown(&rt, crate::chrome::keys::PANEL), "Tab hides the right panel too");
+    let photo_hidden = crate::app_tests::element_rect(&rt, crate::desktop::keys::DESK_CENTER)[2];
 
     press(&mut rt, Key::Tab, Mods::default());
-    assert!(shown(&rt, "panel"));
+    assert!(shown(&rt, crate::chrome::keys::PANEL));
     assert!(
         !shown(&rt, "desk-left-scroll"),
         "the left panel stays as it was"
     );
-    let back = crate::app_tests::element_rect(&rt, "desk-center")[2];
+    let back = crate::app_tests::element_rect(&rt, crate::desktop::keys::DESK_CENTER)[2];
     assert!(back < photo_hidden, "{back} {photo_hidden}");
 }
 
@@ -224,7 +224,7 @@ fn an_opened_tool_grows_open_under_its_row_and_its_row_collapses_it() {
         "the next tool sits below it"
     );
     assert!(
-        !shown(&rt, "desk-open-panel"),
+        !shown(&rt, crate::desktop::keys::DESK_OPEN_PANEL),
         "nothing opens above the list"
     );
 
@@ -243,7 +243,7 @@ fn the_tabs_switch_between_geometry_edit_masks_and_export() {
         tabs::Tab::of(&rt.state)
     };
     assert_eq!(tabs::Tab::of(&rt.state), tabs::Tab::Edit);
-    assert!(shown(&rt, "desk-tool-list"));
+    assert!(shown(&rt, crate::desktop::keys::DESK_TOOL_LIST));
     assert!(
         !shown(&rt, "desk-tool-builtin.geometry"),
         "geometry has its own tab"
@@ -251,10 +251,10 @@ fn the_tabs_switch_between_geometry_edit_masks_and_export() {
 
     assert_eq!(tab(&mut rt, "desk-tab-export"), tabs::Tab::Export);
     assert!(
-        shown(&rt, "export-options"),
+        shown(&rt, crate::export_ui::keys::EXPORT_OPTIONS),
         "the export form sits in the panel"
     );
-    assert!(!shown(&rt, "export-panel"), "not as a dialog");
+    assert!(!shown(&rt, crate::export_ui::keys::EXPORT_PANEL), "not as a dialog");
 
     assert_eq!(tab(&mut rt, "desk-tab-geometry"), tabs::Tab::Geometry);
     assert!(!rt.state.export_form.is_open());
@@ -284,7 +284,7 @@ fn a_slider_shows_its_label_and_number_above_the_track() {
 }
 
 fn photo_centre(rt: &Rt) -> (f32, f32) {
-    let p = crate::app_tests::element_rect(rt, "preview");
+    let p = crate::app_tests::element_rect(rt, crate::stage::keys::PREVIEW);
     (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5)
 }
 
@@ -324,7 +324,7 @@ fn scrolling_over_the_photo_zooms_and_ctrl_scrolling_moves_it() {
 #[test]
 fn the_navigator_zooms_to_presets_and_its_frame_moves_the_view() {
     let mut rt = desk();
-    assert!(!shown(&rt, "desk-nav-viewport"), "no viewport at fit");
+    assert!(!shown(&rt, crate::desktop::keys::DESK_NAV_VIEWPORT), "no viewport at fit");
     tap(&mut rt, "desk-nav-100");
     settled_view(&mut rt);
     let one = rt.state.zoom().one_to_one_zoom(rt.state.session.shown.frame_px);
@@ -332,9 +332,9 @@ fn the_navigator_zooms_to_presets_and_its_frame_moves_the_view() {
         (rt.state.zoom().zoom - one).abs() < 0.01,
         "100% is one to one"
     );
-    assert!(shown(&rt, "desk-nav-viewport"));
+    assert!(shown(&rt, crate::desktop::keys::DESK_NAV_VIEWPORT));
 
-    let f = crate::app_tests::element_rect(&rt, "desk-navigator-frame");
+    let f = crate::app_tests::element_rect(&rt, crate::desktop::keys::DESK_NAVIGATOR_FRAME);
     rt.pointer_down(f[0] + f[2] * 0.5, f[1] + f[3] * 0.5);
     rt.pointer_move(f[0] + 1.0, f[1] + 1.0);
     rt.frame(1.0 / 60.0);
@@ -370,17 +370,17 @@ fn the_scope_switches_views_and_j_paints_clipping_on_the_photo() {
     tap(&mut rt, "desk-scope-channel-red");
     assert_eq!(rt.state.desk.scope.channel, scopes::Channel::Red);
 
-    assert!(!shown(&rt, "desk-clip-overlay"));
+    assert!(!shown(&rt, crate::desktop::keys::DESK_CLIP_OVERLAY));
     press(&mut rt, Key::Text("j".into()), Mods::default());
     assert!(rt.state.desk.scope.show_shadows && rt.state.desk.scope.show_highlights);
     settle(&mut rt, "the overlay is built off the UI thread", crate::app_tests::idle);
     rt.frame(1.0);
-    assert!(shown(&rt, "desk-clip-overlay"));
+    assert!(shown(&rt, crate::desktop::keys::DESK_CLIP_OVERLAY));
     tap(&mut rt, "desk-clip-highlights");
     tap(&mut rt, "desk-clip-shadows");
     rt.frame(1.0);
     assert!(
-        !shown(&rt, "desk-clip-overlay"),
+        !shown(&rt, crate::desktop::keys::DESK_CLIP_OVERLAY),
         "both triangles off clears it"
     );
 }
@@ -495,7 +495,7 @@ fn the_plus_inside_a_mask_adds_a_part_and_a_part_opens_to_its_settings() {
         "the part's settings open under its row"
     );
     assert!(
-        shown(&rt, "desk-tool-list"),
+        shown(&rt, crate::desktop::keys::DESK_TOOL_LIST),
         "the mask's adjustments sit below its parts"
     );
     step(&mut rt, &first_key);
@@ -514,10 +514,10 @@ fn a_slider_number_turns_into_a_field_in_place_that_steps_applies_and_cancels() 
     let contrast = |rt: &Rt| crate::current_scalar(&rt.state, id, path).unwrap();
 
     step(&mut rt, &cell);
-    assert!(shown(&rt, "value-entry-inline"));
+    assert!(shown(&rt, crate::value_entry::keys::VALUE_ENTRY_INLINE));
     assert!(!shown(&rt, "value-entry-dialog"), "no modal dialog");
     let at = crate::app_tests::element_rect(&rt, &cell);
-    let field = crate::app_tests::element_rect(&rt, "value-entry-inline");
+    let field = crate::app_tests::element_rect(&rt, crate::value_entry::keys::VALUE_ENTRY_INLINE);
     assert!(
         (field[1] - at[1]).abs() < 4.0 && (field[0] + field[2] - at[0] - at[2]).abs() < 1.0,
         "the field sits on the number: {field:?} over {at:?}"
@@ -525,7 +525,7 @@ fn a_slider_number_turns_into_a_field_in_place_that_steps_applies_and_cancels() 
     crate::app_tests::type_value(&mut rt, "25");
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(contrast(&rt), 25.0, "Enter applies");
-    assert!(!shown(&rt, "value-entry-inline"));
+    assert!(!shown(&rt, crate::value_entry::keys::VALUE_ENTRY_INLINE));
 
     step(&mut rt, &cell);
     press(&mut rt, Key::Up, Mods::default());
@@ -545,7 +545,7 @@ fn a_slider_number_turns_into_a_field_in_place_that_steps_applies_and_cancels() 
     assert_eq!(contrast(&rt), 47.0, "shift steps ten notches");
     press(&mut rt, Key::Escape, Mods::default());
     assert_eq!(contrast(&rt), 25.0, "Esc puts it back");
-    assert!(!shown(&rt, "value-entry-inline"));
+    assert!(!shown(&rt, crate::value_entry::keys::VALUE_ENTRY_INLINE));
 
     step(&mut rt, &cell);
     crate::app_tests::type_value(&mut rt, "-40");
@@ -555,7 +555,7 @@ fn a_slider_number_turns_into_a_field_in_place_that_steps_applies_and_cancels() 
     rt.pointer_up(x, y);
     settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(contrast(&rt), -40.0, "clicking away applies");
-    assert!(!shown(&rt, "value-entry-inline"));
+    assert!(!shown(&rt, crate::value_entry::keys::VALUE_ENTRY_INLINE));
 }
 
 #[test]
@@ -583,9 +583,9 @@ fn f2_and_double_click_rename_a_stack_row_in_place_over_the_name_it_reported() {
     let name = |rt: &Rt| rt.state.find_instance(id).unwrap().name().map(str::to_string);
 
     press(&mut rt, Key::Function(2), Mods::default());
-    assert!(shown(&rt, "rename-inline"));
+    assert!(shown(&rt, crate::rename::keys::RENAME_INLINE));
     assert!(!shown(&rt, "rename-dialog"), "no modal dialog");
-    let field = crate::app_tests::element_rect(&rt, "rename-inline");
+    let field = crate::app_tests::element_rect(&rt, crate::rename::keys::RENAME_INLINE);
     let at = crate::app_tests::element_rect(&rt, &row);
     let centre = |r: [f32; 4]| r[1] + r[3] * 0.5;
     assert!(
@@ -599,12 +599,12 @@ fn f2_and_double_click_rename_a_stack_row_in_place_over_the_name_it_reported() {
     rt.update(|s, _| s.rename.type_name("Warm look"));
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(name(&rt).as_deref(), Some("Warm look"), "Enter saves");
-    assert!(!shown(&rt, "rename-inline"));
+    assert!(!shown(&rt, crate::rename::keys::RENAME_INLINE));
 
     tap(&mut rt, &row);
     tap(&mut rt, &row);
     rt.frame(1.0);
-    assert!(shown(&rt, "rename-inline"), "a double-click renames");
+    assert!(shown(&rt, crate::rename::keys::RENAME_INLINE), "a double-click renames");
     rt.update(|s, _| s.rename.type_name("Other"));
     press(&mut rt, Key::Escape, Mods::default());
     assert_eq!(
@@ -612,7 +612,7 @@ fn f2_and_double_click_rename_a_stack_row_in_place_over_the_name_it_reported() {
         Some("Warm look"),
         "Esc keeps the old name"
     );
-    assert!(!shown(&rt, "rename-inline"));
+    assert!(!shown(&rt, crate::rename::keys::RENAME_INLINE));
 }
 
 fn click_held(rt: &mut Rt, key: &str) {
@@ -711,13 +711,13 @@ fn letters_typed_into_a_focused_name_field_are_not_tab_shortcuts() {
     rt.update(|s, _| crate::add_tool(s, &crate::ToolId::new("builtin.tone")));
     settle(&mut rt, "idle", crate::app_tests::idle);
     press(&mut rt, Key::Function(2), Mods::default());
-    assert!(shown(&rt, "rename-inline"));
+    assert!(shown(&rt, crate::rename::keys::RENAME_INLINE));
     let before = tabs::Tab::of(&rt.state);
     for letter in ["r", "m", "j", "z"] {
         press(&mut rt, Key::Text(letter.into()), Mods::default());
     }
     assert_eq!(tabs::Tab::of(&rt.state), before, "no tab switched");
-    assert!(shown(&rt, "rename-inline"), "the field stays open");
+    assert!(shown(&rt, crate::rename::keys::RENAME_INLINE), "the field stays open");
     assert!(rt.state.rename.typed().ends_with("rmjz"), "the field took the letters: {:?}", rt.state.rename.typed());
 }
 
@@ -798,7 +798,7 @@ fn a_side_section_closes_and_opens_from_its_head_and_remembers_it_by_its_id() {
     tap(&mut rt, "desk-section-history-head");
     assert!(!shown(&rt, crate::desktop::keys::DESK_HISTORY_LIST));
     assert_eq!(rt.state.desk.sections_open.get(&crate::desktop::SectionId::History), Some(&false));
-    assert!(shown(&rt, "desk-stack-list"), "the other sections stay as they were");
+    assert!(shown(&rt, crate::desktop::keys::DESK_STACK_LIST), "the other sections stay as they were");
     tap(&mut rt, "desk-section-history-head");
     assert!(shown(&rt, crate::desktop::keys::DESK_HISTORY_LIST));
 }

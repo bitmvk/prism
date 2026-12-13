@@ -86,7 +86,7 @@ fn bakes_land(rt: &mut Rt) {
 
 fn add_ai(rt: &mut Rt, key: &str) -> InstanceId {
     crate::masks::tests::enter_mode(rt);
-    tap(rt, "mask-new");
+    tap(rt, crate::masks::keys::MASK_NEW);
     settled(rt);
     tap(rt, &crate::masks::keys::mask_type(&key));
     settled(rt);
@@ -166,11 +166,11 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
     set_default(&mut rt.state, OTHER_ID);
     crate::masks::tests::enter_mode(&mut rt);
     let before = steps(&rt);
-    tap(&mut rt, "mask-new");
+    tap(&mut rt, crate::masks::keys::MASK_NEW);
     settled(&mut rt);
     tap(&mut rt, "mask-type-subject");
     settled(&mut rt);
-    assert!(rt.find("mask-picker").is_none(), "the type sheet closed");
+    assert!(rt.find(crate::masks::keys::MASK_PICKER).is_none(), "the type sheet closed");
     assert!(
         rt.elements()
             .iter()
@@ -435,9 +435,9 @@ fn settings_lists_installed_models_and_removes_one() {
         version: 1,
         models: Vec::new(),
     });
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-ai");
-    tap(&mut rt, "settings-ai-default");
+    tap(&mut rt, crate::ai_masks::keys::SETTINGS_AI_DEFAULT);
     tap(&mut rt, &crate::ai_masks::keys::settings_ai_default(MODEL_ID));
     assert_eq!(rt.state.settings.default_model.as_deref(), Some(MODEL_ID));
     tap(&mut rt, &crate::ai_masks::keys::settings_ai_remove(MODEL_ID));
@@ -501,10 +501,10 @@ fn settings_offers_the_performance_test() {
         version: 1,
         models: Vec::new(),
     });
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-ai");
-    assert!(rt.find("settings-ai-bench-run").is_some());
-    assert!(rt.find("settings-ai-bench-remove").is_some(), "its files can be removed");
+    assert!(rt.find(crate::ai_bench::keys::SETTINGS_AI_BENCH_RUN).is_some());
+    assert!(rt.find(crate::ai_bench::keys::SETTINGS_AI_BENCH_REMOVE).is_some(), "its files can be removed");
     assert!(!rt.state.ai_bench.busy());
 }
 
@@ -524,7 +524,7 @@ fn a_model_this_device_cannot_run_is_dimmed_once_with_its_download_disabled_insi
     }))
     .unwrap();
     rt.state.ai.catalog = CatalogState::Loaded(Catalog { version: 1, models: vec![entry] });
-    tap(&mut rt, "library-settings");
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-ai");
     crate::app_tests::settle(&mut rt, "the page shown", crate::app_tests::idle);
     rt.frame(1.0);
@@ -555,7 +555,7 @@ fn a_model_with_a_newer_catalog_file_offers_update() {
             version: 1,
             models: vec![entry],
         });
-        tap(&mut rt, "library-settings");
+        tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
         tap(&mut rt, "settings-cat-ai");
         assert_eq!(
             rt.find(&crate::ai_masks::keys::settings_ai_update(MODEL_ID)).is_some(),

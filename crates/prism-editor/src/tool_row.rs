@@ -418,10 +418,10 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
                 if p.panning || dx.abs() >= LIFT_SLOP_PT || dy.abs() >= LIFT_SLOP_PT {
                     p.panning = true;
                     let (scroll, view) = match from {
-                        Source::Row(_) => ((p.scroll_at_press - dx).clamp(0.0, geom.max_scroll()), "tools"),
+                        Source::Row(_) => ((p.scroll_at_press - dx).clamp(0.0, geom.max_scroll()), crate::tool_row::keys::TOOLS),
                         Source::List => {
                             let max = s.panel_scroll.get().max;
-                            ((p.scroll_at_press - dy).clamp(0.0, max), "panel")
+                            ((p.scroll_at_press - dy).clamp(0.0, max), crate::chrome::keys::PANEL)
                         }
                     };
                     if scroll != p.scroll {
@@ -459,7 +459,7 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
                 let scroll = next(p.scroll);
                 if scroll != p.scroll {
                     p.scroll = scroll;
-                    tx.scroll_to_x("tools", scroll);
+                    tx.scroll_to_x(crate::tool_row::keys::TOOLS, scroll);
                     p.over = geom.over(left, p.finger_window_pt[1], scroll, slots);
                 }
             }
@@ -517,7 +517,7 @@ fn draggable(
     if lifted {
         cell
     } else {
-        cell.child(look.key("look").matched(flight_id(id)).a11y_hidden())
+        cell.child(look.key(crate::tool_row::keys::LOOK).matched(flight_id(id)).a11y_hidden())
     }
 }
 
@@ -628,7 +628,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         _ => None,
     };
     let mut bar = row()
-        .key("tools")
+        .key(crate::tool_row::keys::TOOLS)
         .grow(1.0)
         .min_w(0.0)
         .h(TOOL_ROW_H)
@@ -696,7 +696,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         });
     }
     if editing && s.pins.drag.as_ref().is_some_and(PinDrag::widens_row) {
-        bar = bar.child(el().key("pin-gap").size(TOOL_CELL_W, TOOL_CELL_H));
+        bar = bar.child(el().key(crate::tool_row::keys::PIN_GAP).size(TOOL_CELL_W, TOOL_CELL_H));
     }
     let scroll = s.pins.row.scroll.clone();
     let bar = bar
@@ -763,7 +763,7 @@ pub(crate) fn tools_panel(s: &State, eng: &Engine) -> PanelParts {
         (false, false) => "Tools",
     };
     let mut header = row()
-        .key("tools-header")
+        .key(crate::tool_row::keys::TOOLS_HEADER)
         .w_full()
         .h(PANEL_HEADER_H)
         .center_y()
@@ -801,7 +801,7 @@ pub(crate) fn tools_panel(s: &State, eng: &Engine) -> PanelParts {
     } else {
         browser(s, eng)
     };
-    PanelParts::new(header, body.key("panel-tools"))
+    PanelParts::new(header, body.key(crate::tool_row::keys::PANEL_TOOLS))
 }
 
 const GRID_GAP: f32 = 4.0;
@@ -818,7 +818,7 @@ fn browser(s: &State, eng: &Engine) -> El {
     let tab = s
         .tools_tab
         .filter(|c| offered.iter().any(|x| x.category() == Some(*c)));
-    let mut tabs = row().key("tools-tabs").h(TAB_H).child(category_tab(
+    let mut tabs = row().key(crate::tool_row::keys::TOOLS_TABS).h(TAB_H).child(category_tab(
         "tools-tab-all".into(),
         "All",
         tab.is_none(),
@@ -892,12 +892,12 @@ fn category_tab(key: String, label: &str, selected: bool, category: Option<Categ
         .on_press(move |s: &mut State| s.tools_tab = category);
     if selected {
         tab = tab.child(
-            el().key("tools-tab-line")
+            el().key(crate::tool_row::keys::TOOLS_TAB_LINE)
                 .pin(Some(8.0), None, Some(8.0), Some(0.0))
                 .h(TAB_LINE_H)
                 .radius(TAB_LINE_H * 0.5)
                 .fill(tok::accent(0, true))
-                .matched("tools-tab-line")
+                .matched(crate::tool_row::keys::TOOLS_TAB_LINE)
                 .matched_in_place()
                 .matched_motion(MotionCurve::tween(0.2, Easing::EASE_OUT))
                 .a11y_hidden(),
@@ -921,7 +921,7 @@ fn unpinned_list(s: &State, eng: &Engine) -> El {
     if cells.is_empty() {
         return col().w_full().pt(STACK_ROW_GAP).child(
             text("Every tool is pinned. Drag one up here to unpin it.")
-                .key("tools-all-pinned")
+                .key(crate::tool_row::keys::TOOLS_ALL_PINNED)
                 .font(type_::BODY)
                 .color(t.text_secondary),
         );
@@ -930,7 +930,7 @@ fn unpinned_list(s: &State, eng: &Engine) -> El {
     for cell in cells {
         let (icon_id, label, name) = cell.look();
         let id = cell.id();
-        let look = tool_cell(s, "look".into(), icon_id, label, name, false);
+        let look = tool_cell(s, crate::tool_row::keys::LOOK.into(), icon_id, label, name, false);
         let pin = id.to_string();
         let (key, label) = (keys::browse(&id), format!("Pin {name} to the tool row"));
         let cell = draggable(s, key.clone(), look, label.clone(), id, Source::List, n);
@@ -948,6 +948,15 @@ fn unpinned_list(s: &State, eng: &Engine) -> El {
 mod tests;
 
 pub(crate) mod keys {
+    pub(crate) const LOOK: &str = "look";
+    pub(crate) const PANEL_TOOLS: &str = "panel-tools";
+    pub(crate) const PIN_GAP: &str = "pin-gap";
+    pub(crate) const TOOLS: &str = "tools";
+    pub(crate) const TOOLS_ALL_PINNED: &str = "tools-all-pinned";
+    pub(crate) const TOOLS_HEADER: &str = "tools-header";
+    pub(crate) const TOOLS_TAB_LINE: &str = "tools-tab-line";
+    pub(crate) const TOOLS_TABS: &str = "tools-tabs";
+
     pub(crate) const TOOL_ROW: &str = "tool-row";
     pub(crate) const ALL_TOOLS: &str = "tool-all";
     pub(crate) const MASKS_TOOL: &str = "tool-masks";

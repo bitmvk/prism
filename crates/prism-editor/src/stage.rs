@@ -1361,7 +1361,7 @@ pub(crate) fn photo_stage(
     } = *lay;
     let preview = if s.has_preview {
         let mut p = el()
-            .key("preview")
+            .key(crate::stage::keys::PREVIEW)
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -1403,7 +1403,7 @@ pub(crate) fn photo_stage(
             scale_layer = scale_layer.child(
                 s.preview
                     .paint(el(), ImageFilter::Linear)
-                    .key("preview-fit")
+                    .key(crate::stage::keys::PREVIEW_FIT)
                     .absolute(ix, iy)
                     .size(iw, ih)
                     .transition(Transition::none())
@@ -1522,7 +1522,7 @@ pub(crate) fn photo_stage(
             let fit = el().pin(Some(x), Some(y), Some(r), Some(b));
             scale_layer = scale_layer.child(
                 fit_pixels
-                    .paint_fit(fit.key("preview-fit"))
+                    .paint_fit(fit.key(crate::stage::keys::PREVIEW_FIT))
                     .transition(Transition::none())
                     .a11y_hidden(),
             );
@@ -1542,7 +1542,7 @@ pub(crate) fn photo_stage(
             .a11y_hidden()
             .child(scale_layer);
         let clipped = el()
-            .key("preview-clip")
+            .key(crate::stage::keys::PREVIEW_CLIP)
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
@@ -1565,7 +1565,7 @@ pub(crate) fn photo_stage(
             ("No photo yet", "Go back to the Library to pick one.")
         };
         let mut c = col()
-            .key("preview")
+            .key(crate::stage::keys::PREVIEW)
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -1574,7 +1574,7 @@ pub(crate) fn photo_stage(
             .center();
         if opening {
             c = c.child(
-                el().key("opening-loader")
+                el().key(crate::stage::keys::OPENING_LOADER)
                     .center()
                     .a11y_hidden()
                     .child(Loader::new().size(20.0).color(t.text_secondary).build(k)),
@@ -1603,7 +1603,7 @@ pub(crate) fn photo_stage(
             "Original"
         };
         let badge = if original_pixels_ready {
-            el().key("original-badge")
+            el().key(crate::stage::keys::ORIGINAL_BADGE)
                 .pin(Some(20.0), Some(10.0), None, None)
                 .h(28.0)
                 .px(10.0)
@@ -1614,7 +1614,7 @@ pub(crate) fn photo_stage(
                 .transition(Transition::none())
                 .child(text(held).font(type_::LABEL).color(t.text).nowrap())
         } else {
-            el().key("original-badge")
+            el().key(crate::stage::keys::ORIGINAL_BADGE)
                 .pin(Some(20.0), Some(10.0), None, None)
                 .h(28.0)
                 .px(10.0)
@@ -1628,7 +1628,7 @@ pub(crate) fn photo_stage(
                         .gap(6.0)
                         .center_y()
                         .child(
-                            el().key("original-badge-loading")
+                            el().key(crate::stage::keys::ORIGINAL_BADGE_LOADING)
                                 .center()
                                 .child(Loader::new().size(12.0).color(t.text_secondary).build(k)),
                         )
@@ -1648,7 +1648,7 @@ pub(crate) fn photo_stage(
         && (s.session.shown.show_render_indicator || s.waiting_on_open_or_export())
     {
         let indicator = takes_presses(el())
-            .key("render-indicator")
+            .key(crate::stage::keys::RENDER_INDICATOR)
             .pin(None, Some(10.0), Some(20.0), None)
             .size(24.0, 24.0)
             .radius(12.0)
@@ -1671,7 +1671,7 @@ pub(crate) fn photo_stage(
             "Fit".into()
         };
         let pill = row()
-            .key("reset-zoom-pill")
+            .key(crate::stage::keys::RESET_ZOOM_PILL)
             .h(28.0)
             .px(10.0)
             .gap(5.0)
@@ -1703,7 +1703,7 @@ pub(crate) fn photo_stage(
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.96)
-            .into_button("reset-zoom", "Reset zoom", ButtonFeel::Plain).el()
+            .into_button(crate::stage::keys::RESET_ZOOM, "Reset zoom", ButtonFeel::Plain).el()
             .on_press(|s: &mut State, tx: &mut Tx| {
                 s.animate_reset_zoom(tx);
             })
@@ -1712,7 +1712,7 @@ pub(crate) fn photo_stage(
     }
     if s.has_preview {
         preview = col()
-            .key("preview-stage")
+            .key(crate::stage::keys::PREVIEW_STAGE)
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -1726,7 +1726,7 @@ pub(crate) fn poll_panel_fling(s: &mut State, clock: f64, tx: &mut Tx) -> Needs 
     let Some(to) = s.panel_fling.step(clock, panel_view(s)) else {
         return Needs::NOTHING;
     };
-    tx.scroll_to_y("panel", to);
+    tx.scroll_to_y(crate::chrome::keys::PANEL, to);
     Needs::redraw_if(s.panel_fling.running())
 }
 
@@ -1819,6 +1819,17 @@ pub(crate) fn poll_stage_motion(s: &mut State, clock: f64) -> Needs {
 
 pub(crate) mod keys {
     use crate::tiles::TileRef;
+
+    pub(crate) const OPENING_LOADER: &str = "opening-loader";
+    pub(crate) const ORIGINAL_BADGE: &str = "original-badge";
+    pub(crate) const ORIGINAL_BADGE_LOADING: &str = "original-badge-loading";
+    pub(crate) const PREVIEW: &str = "preview";
+    pub(crate) const PREVIEW_CLIP: &str = "preview-clip";
+    pub(crate) const PREVIEW_FIT: &str = "preview-fit";
+    pub(crate) const PREVIEW_STAGE: &str = "preview-stage";
+    pub(crate) const RENDER_INDICATOR: &str = "render-indicator";
+    pub(crate) const RESET_ZOOM: &str = "reset-zoom";
+    pub(crate) const RESET_ZOOM_PILL: &str = "reset-zoom-pill";
 
     pub(crate) fn tile(slot: &TileRef) -> String {
         format!("tile-{}-{}-{}", slot.level, slot.tx, slot.ty)

@@ -73,7 +73,7 @@ pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -
         AxisLock::Pan { from, dy0 } => {
             let max = s.panel_scroll.get().max;
             let to = (from - (d.dy - dy0)).clamp(0.0, max);
-            tx.scroll_to_y("panel", to);
+            tx.scroll_to_y(crate::chrome::keys::PANEL, to);
             s.panel_fling.track(tx.clock(), to);
         }
         AxisLock::Undecided => {}

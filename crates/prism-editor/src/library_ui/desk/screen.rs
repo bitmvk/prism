@@ -380,7 +380,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     .gap(8.0)
                     .center_y()
                     .radius(5.0)
-                    .into_button("library-settings", "Settings", ButtonFeel::Row)
+                    .into_button(crate::library_ui::keys::LIBRARY_SETTINGS, "Settings", ButtonFeel::Row)
                     .el()
                     .child(icon(s, UiIcon::Settings, 14.0).a11y_hidden())
                     .child(text("Settings").font(FONT).color(t.text).a11y_hidden())
@@ -775,7 +775,7 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
     };
     Some(
         row()
-            .key("desk-lib-selection-bar")
+            .key(crate::library_ui::keys::DESK_LIB_SELECTION_BAR)
             .h(40.0)
             .px(10.0)
             .gap(2.0)
@@ -920,7 +920,7 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
         ))
         .child(
             text(p.name.clone())
-                .key("desk-lib-info-name")
+                .key(crate::library_ui::keys::DESK_LIB_INFO_NAME)
                 .font(FONT_STRONG)
                 .color(t.text)
                 .truncate(),
@@ -993,14 +993,14 @@ pub(super) fn empty(s: &State, reading: usize) -> El {
     let t = tok::theme(true);
     if reading > 0 {
         return col()
-            .key("desk-lib-empty")
+            .key(crate::library_ui::keys::DESK_LIB_EMPTY)
             .w_full()
             .grow(1.0)
             .center()
             .child(reading_line("desk-lib-reading", reading));
     }
     col()
-        .key("desk-lib-empty")
+        .key(crate::library_ui::keys::DESK_LIB_EMPTY)
         .w_full()
         .grow(1.0)
         .center()
