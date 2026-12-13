@@ -526,6 +526,9 @@ fn a_model_this_device_cannot_run_is_dimmed_once_with_its_download_disabled_insi
     rt.state.ai.catalog = CatalogState::Loaded(Catalog { version: 1, models: vec![entry] });
     tap(&mut rt, "library-settings");
     tap(&mut rt, "settings-cat-ai");
+    crate::app_tests::settle(&mut rt, "the page shown", crate::app_tests::idle);
+    rt.frame(1.0);
+    rt.frame(1.0);
     let opacity_of = |key: &str| {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.opacity).expect(key)
     };
