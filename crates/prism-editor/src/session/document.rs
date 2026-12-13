@@ -218,7 +218,7 @@ impl Document {
     #[cfg(test)]
     pub(crate) fn record_behind_the_apps_back(&mut self) -> &mut EditRecord {
         self.with_pending = OnceCell::new();
-        Arc::make_mut(self.rec.as_mut().expect("an open photo"))
+        EditRecord::copy_on_write(self.rec.as_mut().expect("an open photo"))
     }
 
     pub(crate) fn snapshot(&self) -> Option<Arc<EditRecord>> {
@@ -300,7 +300,7 @@ impl Document {
                 None
             }
         };
-        let (out, followed) = Arc::make_mut(rec).edit(eng.registry(), |rec| {
+        let (out, followed) = EditRecord::copy_on_write(rec).edit(eng.registry(), |rec| {
             let out = f(rec);
             (out, follow_and_say_what_was_written(eng, Caller::Gesture, rec, seen))
         });
@@ -342,7 +342,7 @@ impl Document {
         assert_eq!(change.progress, Progress::Completed, "a change outside undo is never a step of a gesture");
         let Some(rec) = self.rec.as_mut() else { return Applied::nothing_applied() };
         let before = rec.clone();
-        let (out, not_followed) = Arc::make_mut(rec).edit(eng.registry(), |rec| {
+        let (out, not_followed) = EditRecord::copy_on_write(rec).edit(eng.registry(), |rec| {
             let out = f(rec);
             (out, follow_a_changed_context(eng, Caller::Gesture, rec, seen))
         });
@@ -407,7 +407,7 @@ impl Document {
         let now = rec.clone();
         let host = eng.host_data();
         let baked_outside_undo = &self.baked_outside_undo;
-        let not_followed = Arc::make_mut(rec).edit(eng.registry(), |rec| {
+        let not_followed = EditRecord::copy_on_write(rec).edit(eng.registry(), |rec| {
             rec.set_raw(to.raw().cloned());
             rec.set_stack(to.stack().to_vec());
             rec.merge_blobs(to.blobs());
@@ -479,7 +479,7 @@ impl Document {
     }
 
     pub(crate) fn mint_pending(&mut self, def: &prism_core::tool::ToolDef, place: Place) -> Option<&Instance> {
-        let instance = Arc::make_mut(self.rec.as_mut()?).instance(def);
+        let instance = EditRecord::copy_on_write(self.rec.as_mut()?).instance(def);
         self.with_pending = OnceCell::new();
         self.open = OpenTool::Pending(PendingTool { instance, place });
         self.pending()

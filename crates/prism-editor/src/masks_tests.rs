@@ -741,6 +741,43 @@ fn a_brush_layer_holding(strokes: usize, saved: impl FnOnce(&mut Params)) -> (Rt
 }
 
 #[cfg(debug_assertions)]
+#[test]
+fn a_completed_edit_beside_brush_masks_copies_the_record_once_and_none_of_its_layers_or_strokes() {
+    const MASKS: usize = 3;
+    const STROKES: usize = 40;
+    let mut rt = opened();
+    for _ in 0..MASKS {
+        let layer = add(&mut rt, "builtin.mask.brush");
+        let held: Vec<Stroke> = (0..STROKES)
+            .map(|k| Stroke {
+                points: (0..20).map(|i| prism_core::params::StrokePoint { at: Pt::new(i as f32 / 20.0, k as f32 / STROKES as f32), pressure: 1.0 }).collect(),
+                radius: 0.01,
+                hardness: 0.5,
+                flow: 1.0,
+                erase: false,
+            })
+            .collect();
+        rt.update(|s, _| {
+            crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
+                let inst = rec.find_mut(layer).unwrap();
+                *inst = inst.with_saved_params(|p| p.set("strokes", held));
+            })
+        });
+        settled(&mut rt);
+    }
+    let stacks: Vec<InstanceId> = top_masks(rt.state.session.doc.rec().unwrap()).map(|m| m.id()).collect();
+    assert_eq!(stacks.len(), MASKS);
+    let costs = [Cost::RecordCopiedOnWrite, Cost::InstanceCopiedOnWrite, Cost::ParamsCopiedOnWrite, Cost::StrokeCopiedOnWrite, Cost::BlobsCopiedOnWrite];
+    let before = costs.map(paid);
+    rt.update(|s, _| {
+        s.apply(Change::COMPLETED, |rec| rec.find_mask_stack_mut(stacks[0]).unwrap().opacity = 0.5);
+    });
+    let copied = std::array::from_fn::<u64, 5, _>(|i| paid(costs[i]) - before[i]);
+    assert_eq!(copied, [1, 0, 0, 0, 0], "one shallow copy of the record: its layers, strokes and blobs stay shared");
+    settled(&mut rt);
+}
+
+#[cfg(debug_assertions)]
 fn paint_across(rt: &mut Rt, moves: usize, mut each_move: impl FnMut(&mut State)) {
     let (a, b) = (on_photo(rt, [0.3, 0.5]), on_photo(rt, [0.7, 0.5]));
     rt.pointer_down(a.0, a.1);

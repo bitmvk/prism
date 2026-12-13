@@ -10,10 +10,11 @@ pub enum Cost {
     BlobsCopiedOnWrite,
     StrokeContentCompared,
     ParamValueCopied,
+    RecordCopiedOnWrite,
 }
 
 #[cfg(debug_assertions)]
-const COSTS: usize = 7;
+const COSTS: usize = 8;
 
 #[cfg(debug_assertions)]
 impl Cost {
@@ -26,6 +27,7 @@ impl Cost {
             Cost::BlobsCopiedOnWrite => 4,
             Cost::StrokeContentCompared => 5,
             Cost::ParamValueCopied => 6,
+            Cost::RecordCopiedOnWrite => 7,
         }
     }
 }

@@ -527,6 +527,13 @@ impl EditRecord {
         })
     }
 
+    pub fn copy_on_write(rec: &mut std::sync::Arc<EditRecord>) -> &mut EditRecord {
+        if std::sync::Arc::strong_count(rec) > 1 {
+            crate::cost::pay(crate::cost::Cost::RecordCopiedOnWrite);
+        }
+        std::sync::Arc::make_mut(rec)
+    }
+
     pub fn new(source: SourceRef) -> Self {
         Self {
             source,
