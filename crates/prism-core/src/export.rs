@@ -298,9 +298,13 @@ fn unsharp<T: Sample + Send + Sync>(
         })
         .collect();
     let bands: Vec<_> = px.chunks_mut(rows_per_band * row_len).zip(halos).collect();
-    crate::util::for_each_row_in_parallel(bands, rows_per_band * row_len, |band, (rows, (above, below))| {
-        mask.sharpen_band(rows, band * rows_per_band, &above, &below);
-    });
+    crate::util::for_each_row_in_parallel(
+        bands,
+        rows_per_band * row_len,
+        |band, (rows, (above, below))| {
+            mask.sharpen_band(rows, band * rows_per_band, &above, &below);
+        },
+    );
 }
 
 struct UnsharpMask<'k> {

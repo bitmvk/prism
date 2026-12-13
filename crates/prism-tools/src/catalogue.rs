@@ -74,7 +74,12 @@ mod tests {
     #[test]
     fn every_built_in_package_id_is_the_id_its_definition_loads_with() {
         for package in PACKAGES {
-            assert_eq!(package.def().unwrap().tool.id.0, package.id, "tools/{}", package.dir);
+            assert_eq!(
+                package.def().unwrap().tool.id.0,
+                package.id,
+                "tools/{}",
+                package.dir
+            );
         }
     }
 }

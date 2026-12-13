@@ -760,9 +760,8 @@ impl ToolDef {
             None if needs.is_empty() => None,
             None => return Err(PackageError::MissingFile(LUAU_FILE.into())),
             Some(bytes) => {
-                let script = String::from_utf8(bytes).map_err(|_| {
-                    PackageError::Invalid(format!("`{LUAU_FILE}` is not UTF-8"))
-                })?;
+                let script = String::from_utf8(bytes)
+                    .map_err(|_| PackageError::Invalid(format!("`{LUAU_FILE}` is not UTF-8")))?;
                 constants.not_declared_again_in_luau(&script)?;
                 Some(LuauScript {
                     needs,

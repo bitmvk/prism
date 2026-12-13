@@ -3,8 +3,8 @@
 fn channel(v: f32, c: CoreCurve, m: CoreCurve) -> f32 {
     let outside_0_1 = v > 1.0 || v < 0.0;
     if (outside_0_1) { return v; }
-    let srgb_encoded = core_encode_srgb(vec3f(v)).x;
-    return core_decode_srgb(vec3f(core_curve(c, core_curve(m, srgb_encoded)))).x;
+    let srgb_encoded = core_encode_srgb_f32(v);
+    return core_decode_srgb_f32(core_curve(c, core_curve(m, srgb_encoded)));
 }
 
 fn hue_x_oklch_turns(lch: vec3f) -> f32 { return fract(lch.z / 360.0); }

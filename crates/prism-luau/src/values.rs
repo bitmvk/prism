@@ -87,7 +87,8 @@ pub(crate) fn update_params(
         let step = match (was.peek(), now.peek()) {
             (None, None) => break Ok(()),
             (Some((a, _)), Some((b, _))) if a == b => {
-                let ((_, before), (key, after)) = (was.next().expect(PEEKED), now.next().expect(PEEKED));
+                let ((_, before), (key, after)) =
+                    (was.next().expect(PEEKED), now.next().expect(PEEKED));
                 match before == after {
                     true => Ok(()),
                     false => param_to_lua(lua, specs, key, after).and_then(|lv| {
@@ -622,7 +623,8 @@ fn dotted_writes(v: &Value, hook: &str) -> Conv<Vec<DottedWrite>> {
             ));
         };
         let written = written.to_str().map_err(lua_err)?;
-        let path = ParamPath::parse(&written).map_err(|e| format!("{hook}: `{}`: {e}", &*written))?;
+        let path =
+            ParamPath::parse(&written).map_err(|e| format!("{hook}: `{}`: {e}", &*written))?;
         let dotted = path.to_string();
         out.push(DottedWrite {
             path,
@@ -648,22 +650,28 @@ pub(crate) fn writes_from_lua(
     let sentinel = DefaultSentinel::of(lua)?;
     writes
         .into_iter()
-        .map(|DottedWrite { path, dotted, value: v }| {
-            let kind = schema
-                .kind_at(&path)
-                .ok_or_else(|| format!("{hook}: no parameter at `{dotted}`"))?;
-            let value = if sentinel.is(&v) {
-                schema
-                    .defaults()
-                    .at(&path)
-                    .cloned()
-                    .unwrap_or_else(|| kind.default_value())
-            } else {
-                value_from_lua(kind, v, &dotted, old.at(&path), Conversion::Write)
-                    .map_err(|e| format!("{hook}: {e}"))?
-            };
-            Ok((path, value))
-        })
+        .map(
+            |DottedWrite {
+                 path,
+                 dotted,
+                 value: v,
+             }| {
+                let kind = schema
+                    .kind_at(&path)
+                    .ok_or_else(|| format!("{hook}: no parameter at `{dotted}`"))?;
+                let value = if sentinel.is(&v) {
+                    schema
+                        .defaults()
+                        .at(&path)
+                        .cloned()
+                        .unwrap_or_else(|| kind.default_value())
+                } else {
+                    value_from_lua(kind, v, &dotted, old.at(&path), Conversion::Write)
+                        .map_err(|e| format!("{hook}: {e}"))?
+                };
+                Ok((path, value))
+            },
+        )
         .collect()
 }
 

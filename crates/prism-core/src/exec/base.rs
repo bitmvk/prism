@@ -92,7 +92,7 @@ impl<'a> Exec<'a> {
                 )
             }
             (Some(Original::FullRes(full_res)), SourcePixels::Mosaic(_)) => {
-                let texels: Vec<f32> = full_res.texels(x, y).iter().map(|t| t[0]).collect();
+                let texels = full_res.mosaic_texels(x, y);
                 Img::upload_pod(
                     self.gpu(),
                     region.size(),
@@ -297,7 +297,7 @@ impl<'a> Exec<'a> {
             self.texture_a_cache_keeps(full.size(), wgpu::TextureFormat::Rgba16Float, "proxy");
         let developed = denser.is_none();
         if let Some((img, scale)) = denser {
-            self.downsample_proxy(&img, scale, &proxy, full)?;
+            self.downsample_proxy(&img, scale, &proxy, full, self.pass.proxy_scale)?;
         } else {
             self.develop_into(&proxy, full, self.pass.proxy_scale)?;
         }
@@ -322,17 +322,25 @@ impl<'a> Exec<'a> {
         Ok(proxy)
     }
 
-    fn downsample_proxy(
+    pub(super) fn cached_proxy_at_least(&self, scale: ReadScale) -> Option<(Img, ReadScale)> {
+        let slot: ProxySlot = (self.pass.inputs.working.source().id(), self.pass.is_binned);
+        let entry = self.eng.caches.proxy(&slot, &self.ctx.hold)?;
+        (entry.content_key == *self.proxy_content() && entry.scale >= scale)
+            .then(|| (entry.img.clone(), entry.scale))
+    }
+
+    pub(super) fn downsample_proxy(
         &mut self,
         src: &Img,
         src_scale: ReadScale,
         dst: &Img,
         full: Region,
+        dst_scale: ReadScale,
     ) -> Result<()> {
         let frame = source_frame(self.pass.src.size);
         let site = Site {
             frame,
-            scale: self.pass.proxy_scale,
+            scale: dst_scale,
             region: full,
             probe: None,
         };
@@ -343,7 +351,7 @@ impl<'a> Exec<'a> {
         };
         let params = ProxyDownsampleParams {
             proxy_texel_under_tile_top_left: [0.0, 0.0],
-            proxy_px_per_output_px: src_scale.per(self.pass.proxy_scale),
+            proxy_px_per_output_px: src_scale.per(dst_scale),
         };
         self.internal(params, &input, site, &[Res::Tex(dst)], full.size())
     }

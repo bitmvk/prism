@@ -9,7 +9,7 @@ fn dehaze_guide_radius() -> i32 {
 
 fn dehaze_guide(rgb: vec3f) -> f32 {
     let l = clamp(core_luminance(rgb), 0.0, 1.0);
-    return core_encode_srgb(vec3f(l)).r;
+    return core_encode_srgb_f32(l);
 }
 
 fn dehaze_box_1d(src: texture_2d<f32>, px: vec2i, dir: vec2i, r: i32) -> vec4f {

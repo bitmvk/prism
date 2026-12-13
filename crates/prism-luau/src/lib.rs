@@ -12,13 +12,13 @@ use prism_core::color::Cct;
 use prism_core::geom::{Rect, Size};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::params::{
-    ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, ParamWrites, Params, StrokeEdit,
+    ParamKind, ParamPath, ParamSchema, ParamSpec, ParamWrites, Params, StrokeEdit,
 };
 use prism_core::tool::{
     BakeCtx, Baked, Blob, Caller, Ctx, FrameProbe, Handle, Hook, HookError, HookFault, HookResult,
     HostCapability, LuauScript, ProbeCtx, ProbeValue, Recorded, ToolDef,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::ThreadId;
@@ -198,8 +198,12 @@ impl Meter {
     }
 
     fn cancelled(&self) -> bool {
-        (self.cancel.lock().unwrap_or_else(|e| e.into_inner()).as_ref())
-            .is_some_and(|c| c.load(Ordering::Relaxed))
+        (self
+            .cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref())
+        .is_some_and(|c| c.load(Ordering::Relaxed))
     }
 
     fn metered<R>(&self, budget: Steps, stop_after: Duration, f: impl FnOnce() -> R) -> R {

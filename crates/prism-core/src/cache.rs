@@ -1,7 +1,7 @@
 use crate::edit::BlobContent;
 use crate::error::{ToolFailure, ToolFailures};
 use crate::exec::{CachedFramePixels, LayerRaster, RangeInput};
-use crate::gpu::{Img, LutVolume, RecordingKit, ScratchPool};
+use crate::gpu::{Img, LutVolume, Readback, RecordingKit, ScratchPool};
 use crate::io::SourceImage;
 use crate::lock::Leaf;
 use crate::params::Params;
@@ -319,15 +319,6 @@ pub(crate) enum AnalysisReader {
     Probes,
 }
 
-impl AnalysisReader {
-    pub(crate) fn format(self) -> wgpu::TextureFormat {
-        match self {
-            AnalysisReader::RangeMasks => wgpu::TextureFormat::Rgba16Float,
-            AnalysisReader::Probes => crate::wgsl::WORKING,
-        }
-    }
-}
-
 type AnalysisSlot = (Arc<str>, AnalysisReader);
 
 pub(crate) type ProxySlot = (Arc<str>, bool);
@@ -621,6 +612,7 @@ pub(crate) struct Caches {
     data_buffers: Leaf<Lru<Key<DataKey>, wgpu::Buffer>>,
     scratch: Leaf<ScratchPool>,
     recording_kits: Leaf<Vec<RecordingKit>>,
+    readback: Leaf<Readback>,
     pub(crate) tool_failures: ToolFailures,
 }
 
@@ -648,6 +640,7 @@ impl Caches {
             data_buffers: lru(Store::DataBuffers, total),
             scratch: Leaf::new(ScratchPool::new(Store::Scratch.share_of(total))),
             recording_kits: Leaf::default(),
+            readback: Leaf::default(),
             tool_failures: ToolFailures::default(),
         }
     }
@@ -776,6 +769,14 @@ impl Caches {
         self.scratch.lock().lend_new(img);
     }
 
+    pub(crate) fn take_readback(&self) -> Readback {
+        std::mem::take(&mut *self.readback.lock())
+    }
+
+    pub(crate) fn give_back_readback(&self, readback: Readback) {
+        *self.readback.lock() = readback;
+    }
+
     pub(crate) fn take_recording_kit(&self) -> RecordingKit {
         self.recording_kits.lock().pop().unwrap_or_default()
     }
@@ -832,7 +833,10 @@ impl Caches {
         reader: AnalysisReader,
         hold: &Hold,
     ) -> Option<Img> {
-        let hit = self.analysis_bases.lock().get(&(key.source.clone(), reader))?;
+        let hit = self
+            .analysis_bases
+            .lock()
+            .get(&(key.source.clone(), reader))?;
         let hit = hold.keep(hit);
         (hit.key == *key).then(|| hit.img.clone())
     }

@@ -59,8 +59,8 @@ fn main() {
 }
 
 fn manifest_id(manifest: &Path) -> String {
-    let text = std::fs::read_to_string(manifest)
-        .unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
+    let text =
+        std::fs::read_to_string(manifest).unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
     let table: toml::Table = text
         .parse()
         .unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));

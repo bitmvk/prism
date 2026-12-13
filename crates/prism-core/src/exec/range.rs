@@ -8,6 +8,8 @@ pub(crate) struct RangeInput {
     pub key: Key<RangeInputKey>,
 }
 
+const ANALYSIS_BASE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
 impl<'a> Exec<'a> {
     pub(super) fn range_guided(&self) -> bool {
         let canon = self.canonical();
@@ -281,8 +283,13 @@ impl<'a> Exec<'a> {
         }
         let frame = source_frame(self.pass.src.size);
         let full = self.padded_px(frame, scale);
-        let base = self.texture_a_cache_keeps(full.size(), reader.format(), "analysis base");
-        self.develop_into(&base, full, scale)?;
+        let base = self.texture_a_cache_keeps(full.size(), ANALYSIS_BASE_FORMAT, "analysis base");
+        match self.cached_proxy_at_least(scale) {
+            Some((proxy, proxy_scale)) => {
+                self.downsample_proxy(&proxy, proxy_scale, &base, full, scale)?
+            }
+            None => self.develop_into(&base, full, scale)?,
+        }
         self.eng.caches.keep_analysis_base(
             AnalysisBase {
                 key,

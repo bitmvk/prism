@@ -18,6 +18,10 @@ gpu_block! {
     pub(crate) struct CoreGlobals as "CoreGlobals" {
         to_xyz: Mat3,
         from_xyz: Mat3,
+        to_oklab_lms: Mat3,
+        from_oklab_lms: Mat3,
+        to_srgb_linear: Mat3,
+        from_srgb_linear: Mat3,
         frame: [f32; 2],
         scale: f32,
         long_edge: f32,
@@ -32,6 +36,52 @@ gpu_block! {
         probe: [f32; 4],
         lens_focal: f32,
         as_shot: [f32; 2],
+    }
+}
+
+const XYZ_TO_OKLAB_LMS: Mat3 = Mat3([
+    [0.8189330101, 0.3618667424, -0.1288597137],
+    [0.0329845436, 0.9293118715, 0.0361456387],
+    [0.0482003018, 0.2643662691, 0.6338517070],
+]);
+const OKLAB_LMS_TO_XYZ: Mat3 = Mat3([
+    [1.2270138511, -0.5577999807, 0.2812561490],
+    [-0.0405801784, 1.1122568696, -0.0716766787],
+    [-0.0763812845, -0.4214819784, 1.5861632204],
+]);
+const XYZ_TO_SRGB_LINEAR: Mat3 = Mat3([
+    [3.2404542, -1.5371385, -0.4985314],
+    [-0.9692660, 1.8760108, 0.0415560],
+    [0.0556434, -0.2040259, 1.0572252],
+]);
+const SRGB_LINEAR_TO_XYZ: Mat3 = Mat3([
+    [0.4124564, 0.3575761, 0.1804375],
+    [0.2126729, 0.7151522, 0.0721750],
+    [0.0193339, 0.1191920, 0.9503041],
+]);
+
+pub(crate) struct WorkingMatrices {
+    pub(crate) to_xyz: Mat3,
+    pub(crate) from_xyz: Mat3,
+    pub(crate) to_oklab_lms: Mat3,
+    pub(crate) from_oklab_lms: Mat3,
+    pub(crate) to_srgb_linear: Mat3,
+    pub(crate) from_srgb_linear: Mat3,
+}
+
+impl WorkingMatrices {
+    pub(crate) fn of(to_xyz: Mat3) -> Self {
+        let from_xyz = to_xyz
+            .inverse()
+            .expect("a working space's primaries span XYZ");
+        Self {
+            to_xyz,
+            from_xyz,
+            to_oklab_lms: XYZ_TO_OKLAB_LMS.mul(&to_xyz),
+            from_oklab_lms: from_xyz.mul(&OKLAB_LMS_TO_XYZ),
+            to_srgb_linear: XYZ_TO_SRGB_LINEAR.mul(&to_xyz),
+            from_srgb_linear: from_xyz.mul(&SRGB_LINEAR_TO_XYZ),
+        }
     }
 }
 

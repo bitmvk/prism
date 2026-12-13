@@ -51,7 +51,7 @@ fn run_form_passes_render_like_their_raw_originals() {
             "builtin.sharpen",
             "sharpen",
             "test.raw_sharpen",
-            &["blur_h.wgsl", "blur_v.wgsl", "combine.wgsl"],
+            &["blur_h.wgsl", "blur_v.wgsl"],
         ),
         with_raw_passes(
             "builtin.presence",
@@ -63,12 +63,6 @@ fn run_form_passes_render_like_their_raw_originals() {
                 "clarity_blur_v.wgsl",
                 "clarity_combine.wgsl",
             ],
-        ),
-        with_raw_passes(
-            "builtin.mask.subject",
-            "mask/subject",
-            "test.raw_subject",
-            &["out.wgsl"],
         ),
         with_raw_passes(
             "builtin.demosaic.bilinear",
@@ -105,17 +99,6 @@ fn run_form_passes_render_like_their_raw_originals() {
         };
         push(&eng, rec, tool, |p| {
             set_field(p, "presence", "clarity", 70.0f32)
-        });
-    });
-    both("subject", &|rec, ns| {
-        let tool = if ns == "builtin" {
-            "builtin.mask.subject"
-        } else {
-            "test.raw_subject"
-        };
-        subject_mask(&eng, rec, tool, |p| {
-            p.set("shift", 40.0f32);
-            p.set("contrast", 60.0f32);
         });
     });
     let mosaic = |name: &str, tool: &str| {

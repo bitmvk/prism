@@ -1330,8 +1330,7 @@ fn is_untouched(held: &ParamValue, changed: &ParamValue) -> bool {
     use ParamValue as V;
     match (held, changed) {
         (V::Strokes(held), V::Strokes(changed)) => {
-            held.len() == changed.len()
-                && held.iter().zip(changed).all(|(h, c)| Shared::same(h, c))
+            held.len() == changed.len() && held.iter().zip(changed).all(|(h, c)| Shared::same(h, c))
         }
         (V::Struct(held), V::Struct(changed)) => {
             held.len() == changed.len()
@@ -1341,8 +1340,7 @@ fn is_untouched(held: &ParamValue, changed: &ParamValue) -> bool {
                     .all(|((hk, hv), (ck, cv))| hk == ck && is_untouched(hv, cv))
         }
         (V::List(held), V::List(changed)) => {
-            held.len() == changed.len()
-                && held.iter().zip(changed).all(|(h, c)| is_untouched(h, c))
+            held.len() == changed.len() && held.iter().zip(changed).all(|(h, c)| is_untouched(h, c))
         }
         _ => held == changed,
     }

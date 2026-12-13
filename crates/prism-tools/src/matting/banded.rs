@@ -309,7 +309,12 @@ impl ColumnDistances {
                 scope.spawn(move || {
                     let mut scratch = RowScratch::of(self.rows.w);
                     for (j, out) in out.chunks_mut(columns.w).enumerate() {
-                        self.row_distances(first_row + chunk * per_worker + j, columns, &mut scratch, out);
+                        self.row_distances(
+                            first_row + chunk * per_worker + j,
+                            columns,
+                            &mut scratch,
+                            out,
+                        );
                     }
                 });
             }
@@ -449,13 +454,13 @@ pub fn matte(
                 continue;
             }
             tiles_on_this_row.clear();
-            tiles_on_this_row.extend(
-                (blended.iter()).filter(|b| y >= b.area.y && y < b.area.y + t),
-            );
+            tiles_on_this_row
+                .extend((blended.iter()).filter(|b| y >= b.area.y && y < b.area.y + t));
             for (x, o) in row.iter_mut().enumerate() {
                 *o = match band.at(&c, x, y) {
-                    UNKNOWN => (*o / blend_weight_at(&tiles_on_this_row, x, y).max(1e-6))
-                        .clamp(0.0, 1.0),
+                    UNKNOWN => {
+                        (*o / blend_weight_at(&tiles_on_this_row, x, y).max(1e-6)).clamp(0.0, 1.0)
+                    }
                     sure => sure_value(sure),
                 };
             }

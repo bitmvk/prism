@@ -2,6 +2,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub(crate) mod content_hash;
 pub use content_hash::ContentHash;
+pub(crate) use content_hash::content_hash_of_bytes;
 
 pub fn hash_bytes(b: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();

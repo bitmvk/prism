@@ -1353,12 +1353,14 @@ fn a_mask_overlay_is_its_coverage_coloured_on_the_gpu_at_any_tiling() {
         let size = eng.render_size(Caller::Plan, &rec, FULL).unwrap();
         assert_eq!((tex.width(), tex.height()), (size.w, size.h));
         let rgba = prism_core::gpu::read_texture_raw(eng.gpu(), &tex).unwrap();
+        const ONE_CODE_GPUS_LOSE_EXPORTING_FRAGMENTS_AS_F16: u8 = 1;
         for (i, (px, c)) in rgba.as_chunks::<4>().0.iter().zip(&coverage).enumerate() {
             let alpha = (c.clamp(0.0, 1.0) * OPACITY * u8::MAX as f32).round() as u8;
-            assert_eq!(
-                *px,
-                [COLOR[0], COLOR[1], COLOR[2], alpha],
-                "px {i} for coverage {c}"
+            assert_eq!(px[..3], COLOR, "px {i} for coverage {c}");
+            assert!(
+                px[3].abs_diff(alpha) <= ONE_CODE_GPUS_LOSE_EXPORTING_FRAGMENTS_AS_F16,
+                "px {i} for coverage {c}: alpha {} for {alpha}",
+                px[3]
             );
         }
         assert!(coverage.iter().any(|c| *c > 0.5) && coverage.iter().any(|c| *c < 0.01));

@@ -97,7 +97,11 @@ impl Image {
         let n = size.w as usize * size.h as usize * channels;
         let lease = lease_collecting_dropped_images(lua, &budget(lua)?, n * size_of::<f32>())?;
         let data = values();
-        assert_eq!(data.len(), n, "an image holds one value per channel of every pixel");
+        assert_eq!(
+            data.len(),
+            n,
+            "an image holds one value per channel of every pixel"
+        );
         Ok(Self {
             size,
             channels,
@@ -649,8 +653,12 @@ fn gaussian(data: &mut [f32], size: Size, ch: usize, sigma: f64) {
         if r == 0 {
             continue;
         }
-        filter_lines(data, size, ch, Along::Rows, |line, out, _| box_line(line, r, out));
-        filter_lines(data, size, ch, Along::Columns, |line, out, _| box_line(line, r, out));
+        filter_lines(data, size, ch, Along::Rows, |line, out, _| {
+            box_line(line, r, out)
+        });
+        filter_lines(data, size, ch, Along::Columns, |line, out, _| {
+            box_line(line, r, out)
+        });
     }
 }
 

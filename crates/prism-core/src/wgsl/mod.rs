@@ -533,7 +533,7 @@ impl Resources {
     pub(crate) fn data_content(&self) -> Option<u64> {
         *self.data_content.get_or_init(|| {
             (!self.data.is_empty())
-                .then(|| bytemuck::cast_slice::<f32, u8>(&self.data).content_hash())
+                .then(|| crate::util::content_hash_of_bytes(bytemuck::cast_slice(&self.data)))
         })
     }
 }
@@ -852,12 +852,6 @@ impl From<String> for ShaderError {
     }
 }
 
-#[derive(Clone, Copy)]
-enum FunctionAt {
-    Function(naga::Handle<naga::Function>),
-    EntryPoint(usize),
-}
-
 pub(crate) struct ToolFunctions<'m> {
     module: &'m naga::Module,
     written_by_tool: fn(&str) -> bool,
@@ -886,20 +880,19 @@ impl<'m> ToolFunctions<'m> {
         }
     }
 
-    fn functions(&self) -> impl Iterator<Item = (FunctionAt, &'m naga::Function)> + '_ {
-        let functions = (self.module.functions.iter()).map(|(h, f)| (FunctionAt::Function(h), f));
-        let entry_points = (self.module.entry_points.iter().enumerate())
-            .map(|(i, e)| (FunctionAt::EntryPoint(i), &e.function));
+    fn functions(&self) -> impl Iterator<Item = &'m naga::Function> + '_ {
+        let functions = self.module.functions.iter().map(|(_, f)| f);
+        let entry_points = self.module.entry_points.iter().map(|e| &e.function);
         functions
             .chain(entry_points)
-            .filter(|(_, f)| f.name.as_deref().is_some_and(self.written_by_tool))
+            .filter(|f| f.name.as_deref().is_some_and(self.written_by_tool))
     }
 
     pub(crate) fn read_frame_placement(&self) -> Result<bool, naga::proc::ResolveError> {
         if FRAME_PLACEMENT_FUNCTIONS.iter().any(|f| self.call(f)) {
             return Ok(true);
         }
-        for (_, f) in self.functions() {
+        for f in self.functions() {
             let types = self.expression_types(f)?;
             let reads = f.expressions.iter().any(|(_, e)| match e {
                 naga::Expression::AccessIndex { base, index } => self
@@ -918,11 +911,8 @@ impl<'m> ToolFunctions<'m> {
         &self,
         f: &naga::Function,
     ) -> Result<naga::front::Typifier, naga::proc::ResolveError> {
-        let ctx = naga::proc::ResolveContext::with_locals(
-            self.module,
-            &f.local_variables,
-            &f.arguments,
-        );
+        let ctx =
+            naga::proc::ResolveContext::with_locals(self.module, &f.local_variables, &f.arguments);
         let mut types = naga::front::Typifier::new();
         for (h, _) in f.expressions.iter() {
             types.grow(h, &f.expressions, &ctx)?;
@@ -953,7 +943,7 @@ impl<'m> ToolFunctions<'m> {
         let named = |h: naga::Handle<naga::GlobalVariable>| {
             self.module.global_variables[h].name.as_deref() == Some(global)
         };
-        self.functions().any(|(_, f)| {
+        self.functions().any(|f| {
             f.expressions
                 .iter()
                 .any(|(_, e)| matches!(e, naga::Expression::GlobalVariable(h) if named(*h)))
@@ -964,7 +954,7 @@ impl<'m> ToolFunctions<'m> {
         let named = |h: naga::Handle<naga::Function>| {
             self.module.functions[h].name.as_deref() == Some(callee)
         };
-        self.functions().any(|(_, f)| {
+        self.functions().any(|f| {
             f.expressions
                 .iter()
                 .any(|(_, e)| matches!(e, naga::Expression::CallResult(h) if named(*h)))

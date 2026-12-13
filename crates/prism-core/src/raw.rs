@@ -3,6 +3,7 @@ use crate::dng::{Layout, Stage};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
 use crate::io::{Cfa, GainMap, IoError, LensInfo, LensWarp, Mosaic, SourceImage, SourcePixels};
+use crate::util::fill_rows_in_parallel;
 use rawler::RawImage;
 use rawler::decoders::{Orientation, RawDecodeParams, WellKnownIFD};
 use rawler::formats::tiff::Value;
@@ -10,7 +11,6 @@ use rawler::imgop::xyz::Illuminant;
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
 use rawler::tags::{DngTag, ExifTag};
-use crate::util::fill_rows_in_parallel;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -1149,8 +1149,11 @@ impl Develop {
         let (ax, ay) = (self.x0 + sx, self.y0 + sy);
         let i = (ay * self.fw + ax) * self.cpp;
         std::array::from_fn(|k| {
-            (normalize(data[i + k].value(), self.black(ax, ay, k), self.whitelevel[k]) * self.wb[k])
-                as f64
+            (normalize(
+                data[i + k].value(),
+                self.black(ax, ay, k),
+                self.whitelevel[k],
+            ) * self.wb[k]) as f64
         })
     }
 

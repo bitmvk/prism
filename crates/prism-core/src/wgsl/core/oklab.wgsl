@@ -1,9 +1,5 @@
 fn core_to_oklab(rgb: vec3f) -> vec3f {
-    let xyz = core_to_xyz(rgb);
-    let lms = xyz * mat3x3f(
-        vec3f(0.8189330101, 0.3618667424, -0.1288597137),
-        vec3f(0.0329845436, 0.9293118715, 0.0361456387),
-        vec3f(0.0482003018, 0.2643662691, 0.6338517070));
+    let lms = core_globals.to_oklab_lms * rgb;
     let l = sign(lms) * pow(abs(lms), vec3f(1.0 / 3.0));
     return l * mat3x3f(
         vec3f(0.2104542553, 0.7936177850, -0.0040720468),
@@ -16,12 +12,7 @@ fn core_from_oklab(lab: vec3f) -> vec3f {
         vec3f(1.0, 0.3963377774, 0.2158037573),
         vec3f(1.0, -0.1055613458, -0.0638541728),
         vec3f(1.0, -0.0894841775, -1.2914855480));
-    let lms = l * l * l;
-    let xyz = lms * mat3x3f(
-        vec3f(1.2270138511, -0.5577999807, 0.2812561490),
-        vec3f(-0.0405801784, 1.1122568696, -0.0716766787),
-        vec3f(-0.0763812845, -0.4214819784, 1.5861632204));
-    return core_from_xyz(xyz);
+    return core_globals.from_oklab_lms * (l * l * l);
 }
 
 fn core_to_oklch(rgb: vec3f) -> vec3f {
