@@ -27,6 +27,8 @@ pub(crate) const DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING: f32 = 140.0;
 
 pub(crate) const MAX_ZOOM_PIXEL_SCALE: f32 = 32.0;
 
+pub(crate) const ZOOMED_PAST_FIT: f32 = 1.001;
+
 pub(crate) const FIT_MARGIN: f32 = widgets::HIT_R / 2.0;
 
 pub(crate) const STAGE_BEFORE_THE_FIRST_LAYOUT: StageSize = StageSize::new(370.0, 500.0);
@@ -98,7 +100,7 @@ impl ZoomView {
     }
 
     pub(crate) fn is_zoomed(&self) -> bool {
-        self.zoom > 1.001
+        self.zoom > ZOOMED_PAST_FIT
     }
 
     pub(crate) fn double_tap_returns_to_fit(&self) -> bool {
@@ -436,9 +438,24 @@ impl StageTarget {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) struct StageMove {
+    pub(crate) photo_from: StageRect,
+    pub(crate) photo_slide: StagePt,
+}
+
+impl StageMove {
+    pub(crate) fn slides(&self) -> bool {
+        self.photo_slide.x.abs() + self.photo_slide.y.abs() > PHOTO_SLIDE_SEEN_PT
+    }
+}
+
+const PHOTO_SLIDE_SEEN_PT: f32 = 0.5;
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct StageAnim {
     pub(crate) from_chrome: StageChrome,
     pub(crate) from_fit: StageRect,
+    pub(crate) photo_slide: StagePt,
     pub(crate) p0: f32,
     pub(crate) start: f64,
     pub(crate) duration: f64,
@@ -471,6 +488,7 @@ impl StageAnim {
         Self {
             from_chrome,
             from_fit,
+            photo_slide: StagePt::ORIGIN,
             p0,
             start: now,
             duration: duration.max(1.0 / 120.0),
@@ -489,6 +507,17 @@ impl StageAnim {
             Some(m) => m * (u - 2.0 * u * u + u * u * u) + 3.0 * u * u - 2.0 * u * u * u,
         };
         self.p0 + (1.0 - self.p0) * h
+    }
+
+    pub(crate) fn sliding_the_photo(self, photo_slide: StagePt) -> Self {
+        Self {
+            photo_slide,
+            ..self
+        }
+    }
+
+    pub(crate) fn photo_slide_at(&self, now: f64) -> StagePt {
+        self.photo_slide * (1.0 - self.progress(now))
     }
 
     pub(crate) fn speed(&self, now: f64) -> f32 {
@@ -707,6 +736,8 @@ impl State {
             return;
         }
         let (chrome, fit, vel) = self.stage_now(now);
+        let moved = self.move_the_stage_under_the_photo(target, fit, now);
+        let fit = moved.photo_from;
         let to = stacked(
             target.chrome,
             target.fit(self.preview_aspect()).unwrap_or(fit),
@@ -715,13 +746,105 @@ impl State {
         let d: [f32; 6] = std::array::from_fn(|i| to[i] - from[i]);
         let dd: f32 = d.iter().map(|d| d * d).sum();
         let vv: f32 = vel.iter().map(|v| v * v).sum();
-        self.session.stage.target = target;
-        self.session.stage.anim = (dd > 0.01).then(|| {
-            let speed =
-                (vv > 1.0).then(|| vel.iter().zip(&d).map(|(v, d)| v * d).sum::<f32>() / dd);
-            StageAnim::run(chrome, fit, 0.0, speed, now)
+        self.session.stage.anim = (dd > 0.01 || moved.slides()).then(|| {
+            let speed = (vv > 1.0 && dd > 0.01)
+                .then(|| vel.iter().zip(&d).map(|(v, d)| v * d).sum::<f32>() / dd);
+            StageAnim::run(chrome, fit, 0.0, speed, now).sliding_the_photo(moved.photo_slide)
         });
+        self.publish_live_transform();
+    }
+
+    pub(crate) fn move_the_stage_under_the_photo(
+        &mut self,
+        target: StageTarget,
+        photo_now: StageRect,
+        now: f64,
+    ) -> StageMove {
+        let was = self.session.stage.target;
+        let sliding = self.photo_slide_now(now);
+        let held = self.zoomed_photo_held_still(&was, &target, sliding);
+        let back_to_fit = held.filter(|v| v.zoom <= ZOOMED_PAST_FIT).map(|_| {
+            let aspect = self.preview_aspect();
+            let photo = self.zoom().image_rect(self.zoom().stage_size(), aspect);
+            StageRect::new(photo.origin + sliding, photo.size)
+        });
+        self.session.stage.target = target;
         self.sync_stage_target();
+        let unmoved = StageMove {
+            photo_from: photo_now,
+            photo_slide: StagePt::ORIGIN,
+        };
+        match (held, back_to_fit) {
+            (_, Some(photo)) => {
+                self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
+                StageMove {
+                    photo_from: photo,
+                    ..unmoved
+                }
+            }
+            (Some(view), None) => StageMove {
+                photo_slide: self.lay_out_the_held_photo(view),
+                ..unmoved
+            },
+            (None, None) => unmoved,
+        }
+    }
+
+    fn photo_slide_now(&self, now: f64) -> StagePt {
+        self.session
+            .stage
+            .anim
+            .map_or(StagePt::ORIGIN, |a| a.photo_slide_at(now))
+    }
+
+    fn zoomed_photo_held_still(
+        &self,
+        was: &StageTarget,
+        to: &StageTarget,
+        sliding: StagePt,
+    ) -> Option<ViewTransform> {
+        let z = self.zoom();
+        let crops = |view: Option<CropView>| matches!(view, Some(CropView::Crop(_)));
+        if !z.is_zoomed()
+            || crops(crop_view(self))
+            || crops(self.session.shown.fit.asked_crop_view())
+        {
+            return None;
+        }
+        let (old, new) = (was.stage()?, to.stage()?);
+        let aspect = self.preview_aspect();
+        let (old_fit, new_fit) = (
+            fit_in(old, was.covers, aspect),
+            fit_in(new, to.covers, aspect),
+        );
+        if old_fit.size.width <= 0.0 || new_fit.size.width <= 0.0 {
+            return None;
+        }
+        let zoom = z.zoom * old_fit.size.width / new_fit.size.width;
+        let centre_moved_by = StagePt::new(
+            (old.width - new.width) * 0.5,
+            was.chrome.above - to.chrome.above + (old.height - new.height) * 0.5,
+        );
+        Some(ViewTransform {
+            zoom,
+            pan: z.clamped_pan(aspect) + sliding + centre_moved_by,
+        })
+    }
+
+    fn lay_out_the_held_photo(&mut self, held: ViewTransform) -> StagePt {
+        let aspect = self.preview_aspect();
+        let clamped = self
+            .zoom()
+            .with_zoom_pan(held.zoom, held.pan)
+            .clamped_pan(aspect);
+        self.set_view(
+            ViewTransform {
+                zoom: held.zoom,
+                pan: clamped,
+            },
+            self.view_how_now(),
+        );
+        held.pan - clamped
     }
 
     pub(crate) fn stage_size(&self) -> Measured<StageSize> {
@@ -742,8 +865,11 @@ impl State {
     }
 
     pub(crate) fn stage_anim_transform(&self) -> (f32, StagePt) {
-        if self.session.stage.anim.is_none() {
+        let Some(anim) = self.session.stage.anim else {
             return (1.0, StagePt::ORIGIN);
+        };
+        if self.laid_out_zoom().is_zoomed() {
+            return (1.0, anim.photo_slide_at(self.clock));
         }
         let aspect = self.preview_aspect();
         let Some(stage) = self.session.stage.target.stage() else {
@@ -2108,6 +2234,12 @@ pub(crate) fn poll_stage_motion(s: &mut State, clock: f64) -> Needs {
         s.session.stage.anim = None;
         let aspect = s.preview_aspect();
         s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
+        if s.zoom().is_zoomed()
+            && !s.session.view.is_live()
+            && !s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+        {
+            s.render_what_the_view_shows();
+        }
     }
     s.publish_live_transform();
     Needs::REBUILD.and(Needs::redraw_if(!done && !anim.held))

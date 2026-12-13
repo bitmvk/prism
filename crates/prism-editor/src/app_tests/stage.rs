@@ -4996,3 +4996,175 @@ fn a_hold_ended_by_selecting_a_tool_spends_the_rest_of_its_press() {
         "the release returned the slot to rest"
     );
 }
+
+fn presented_photo(rt: &Runtime<State>) -> [f32; 4] {
+    rt.presented(crate::stage::keys::PREVIEW_FIT)
+        .expect("the photo is drawn")
+        .0
+}
+
+fn zoom_into_the_middle(rt: &mut Runtime<State>, zoom: f32) {
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let frame_px = s.session.shown.frame_px;
+        let middle = s.zoom().stage_size().centre();
+        s.change_view(crate::session::view::How::ComesToRestAndRenders, |z| {
+            z.zoom_at(zoom, middle, aspect, frame_px)
+        });
+    });
+    settle(rt, "zoomed tiles", idle);
+}
+
+fn panel_below(rt: &Runtime<State>) -> f32 {
+    rt.state.session.stage.target.chrome.below
+}
+
+const PRESENCE: &str = "tool-builtin.presence";
+const TONE_CURVE: &str = "tool-builtin.tone_curve";
+
+#[test]
+fn switching_tools_of_other_panel_heights_while_zoomed_leaves_the_photo_where_it_is() {
+    for photo_size in [ImageSize::new(1800, 900), ImageSize::new(900, 1800)] {
+        switch_tools_while_zoomed_on(photo_size);
+    }
+}
+
+fn switch_tools_while_zoomed_on(photo_size: ImageSize) {
+    let mut rt = big_opened_at(photo_size);
+    tap(&mut rt, PRESENCE);
+    settle(&mut rt, "presence", idle);
+    zoom_into_the_middle(&mut rt, 6.0);
+    for (to, way) in [
+        (TONE_CURVE, "to Tone Curve"),
+        (PRESENCE, "back to Presence"),
+    ] {
+        let what = format!("{photo_size:?} {way}");
+        past_stage_motion(&mut rt);
+        rt.frame(1.0 / 60.0);
+        let (photo, below) = (presented_photo(&rt), panel_below(&rt));
+        let percent = rt
+            .state
+            .zoom()
+            .display_percent(rt.state.session.shown.frame_px);
+        tap(&mut rt, to);
+        assert!(
+            (panel_below(&rt) - below).abs() > 1.0,
+            "{what}: the panels differ in height"
+        );
+        assert!(
+            rt.state.session.stage.anim.is_some(),
+            "{what}: the panel animates"
+        );
+        for frame in 0..40 {
+            let now = presented_photo(&rt);
+            assert!(
+                now.iter().zip(photo).all(|(a, b)| (a - b).abs() < 0.5),
+                "{what}, frame {frame}: the photo moved from {photo:?} to {now:?}"
+            );
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(stage_settled(&rt.state), "{what}: the panel settled");
+        assert_eq!(
+            rt.state
+                .zoom()
+                .display_percent(rt.state.session.shown.frame_px),
+            percent,
+            "{what}: the zoom keeps its pixel scale"
+        );
+    }
+}
+
+#[test]
+fn a_zoomed_photo_slides_to_fill_the_stage_a_shorter_panel_uncovers() {
+    let mut rt = big_opened();
+    tap(&mut rt, PRESENCE);
+    settle(&mut rt, "presence", idle);
+    let presence_below = panel_below(&rt);
+    tap(&mut rt, TONE_CURVE);
+    past_stage_motion(&mut rt);
+    let (taller, shorter) = match panel_below(&rt) > presence_below {
+        true => (TONE_CURVE, PRESENCE),
+        false => (PRESENCE, TONE_CURVE),
+    };
+    if taller == PRESENCE {
+        tap(&mut rt, PRESENCE);
+        past_stage_motion(&mut rt);
+    }
+    zoom_into_the_middle(&mut rt, 6.0);
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        s.change_view(crate::session::view::How::ComesToRestAndRenders, |z| {
+            z.set_pan(StagePt::new(0.0, -1e5), aspect)
+        });
+    });
+    settle(&mut rt, "panned to the photo's bottom edge", idle);
+    rt.frame(1.0 / 60.0);
+    let photo = presented_photo(&rt);
+    let stage_before = rt.state.zoom().stage_size();
+    tap(&mut rt, shorter);
+    let grew = rt.state.zoom().stage_size().height - stage_before.height;
+    assert!(grew > 1.0, "the shorter panel uncovers more stage");
+    let mut last = photo;
+    for frame in 0..40 {
+        let now = presented_photo(&rt);
+        assert!(
+            (now[2] - photo[2]).abs() < 0.5 && (now[3] - photo[3]).abs() < 0.5,
+            "frame {frame}: the photo keeps its size, {photo:?} then {now:?}"
+        );
+        assert!(
+            (now[1] - last[1]).abs() < grew * 0.5,
+            "frame {frame}: the photo slides, it does not jump: {last:?} then {now:?}"
+        );
+        last = now;
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        (last[1] - photo[1] - grew).abs() < 0.5,
+        "the photo's bottom edge follows the stage's down by {grew}: {photo:?} then {last:?}"
+    );
+    settle(&mut rt, "tiles for the uncovered strip", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+}
+
+#[test]
+fn a_photo_zoomed_just_past_fit_eases_to_the_fit_of_a_stage_a_shorter_panel_grows() {
+    let mut rt = big_opened_at(ImageSize::new(900, 1800));
+    tap(&mut rt, PRESENCE);
+    settle(&mut rt, "presence", idle);
+    let presence_below = panel_below(&rt);
+    tap(&mut rt, TONE_CURVE);
+    past_stage_motion(&mut rt);
+    let (taller, shorter) = match panel_below(&rt) > presence_below {
+        true => (TONE_CURVE, PRESENCE),
+        false => (PRESENCE, TONE_CURVE),
+    };
+    if taller == PRESENCE {
+        tap(&mut rt, PRESENCE);
+        past_stage_motion(&mut rt);
+    }
+    zoom_into_the_middle(&mut rt, 1.02);
+    assert!(rt.state.zoom().is_zoomed());
+    rt.frame(1.0 / 60.0);
+    let photo = presented_photo(&rt);
+    tap(&mut rt, shorter);
+    assert!(
+        !rt.state.zoom().is_zoomed(),
+        "held at its pixel scale the photo would be smaller than the new fit"
+    );
+    let mut last = photo;
+    for frame in 0..40 {
+        let now = presented_photo(&rt);
+        assert!(
+            (now[3] - last[3]).abs() < 10.0,
+            "frame {frame}: the photo eases to the fit, it does not jump: {last:?} then {now:?}"
+        );
+        last = now;
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(stage_settled(&rt.state));
+    assert!(
+        last[3] > photo[3],
+        "the photo grew to the taller stage's fit"
+    );
+}

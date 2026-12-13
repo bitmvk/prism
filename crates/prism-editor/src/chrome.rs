@@ -906,11 +906,15 @@ fn hold_opened_panel(s: &mut State, now: f64) -> f32 {
         ..s.session.stage.target
     };
     let from_fit = from.fit(s.preview_aspect()).unwrap_or(fit);
-    s.session.stage.target.chrome = chrome;
-    s.sync_stage_target();
+    let pulled_from = StageTarget {
+        chrome,
+        ..s.session.stage.target
+    };
+    let moved = s.move_the_stage_under_the_photo(pulled_from, from_fit, now);
     s.session.stage.anim = Some(StageAnim {
         held: true,
-        ..StageAnim::run(open, from_fit, 1.0, None, now)
+        ..StageAnim::run(open, moved.photo_from, 1.0, None, now)
+            .sliding_the_photo(moved.photo_slide)
     });
     (open.below - chrome.below).max(0.0)
 }
@@ -922,12 +926,15 @@ fn hold_panel(s: &mut State, now: f64) {
     if let Some(p) = &mut s.panel_swipe {
         p.panel_h_at_start = span;
     }
-    s.session.stage.target.chrome =
-        crate::geometry::StageChrome::new(chrome.above, chrome.below - span);
-    s.sync_stage_target();
+    let closed = StageTarget {
+        chrome: crate::geometry::StageChrome::new(chrome.above, chrome.below - span),
+        ..s.session.stage.target
+    };
+    let moved = s.move_the_stage_under_the_photo(closed, fit, now);
     s.session.stage.anim = Some(StageAnim {
         held: true,
-        ..StageAnim::run(chrome, fit, 0.0, None, now)
+        ..StageAnim::run(chrome, moved.photo_from, 0.0, None, now)
+            .sliding_the_photo(moved.photo_slide)
     });
 }
 
@@ -936,13 +943,10 @@ pub(crate) fn release_panel(s: &mut State, now: f64, speed: f32, span: f32) -> f
         return 0.0;
     };
     let v = if span > 0.0 { speed / span } else { 0.0 };
-    s.session.stage.anim = Some(StageAnim::run(
-        a.from_chrome,
-        a.from_fit,
-        a.p0,
-        Some(v),
-        now,
-    ));
+    s.session.stage.anim = Some(
+        StageAnim::run(a.from_chrome, a.from_fit, a.p0, Some(v), now)
+            .sliding_the_photo(a.photo_slide),
+    );
     a.p0
 }
 

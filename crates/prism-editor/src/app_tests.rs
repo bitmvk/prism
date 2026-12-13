@@ -586,7 +586,11 @@ fn is_drag_frame(s: &State) -> bool {
 }
 
 pub(super) fn big_opened() -> Runtime<State> {
-    let (w, h) = (1800u32, 900u32);
+    big_opened_at(ImageSize::new(1800, 900))
+}
+
+pub(super) fn big_opened_at(size: ImageSize) -> Runtime<State> {
+    let (w, h) = (size.width, size.height);
     let img = image::RgbImage::from_fn(w, h, |x, y| {
         let fx = x as f32 / w as f32;
         let fy = y as f32 / h as f32;

@@ -93,6 +93,7 @@ pub(crate) struct Preview {
     wanted: Wanted,
     asked: Option<(Ticket, Ask)>,
     shown: (Ticket, Quality),
+    shown_at: Option<EngineEpoch>,
     deferred: bool,
     settle: ClockDebounce<Ticket>,
 }
@@ -103,6 +104,7 @@ impl Default for Preview {
             wanted: Wanted::default(),
             asked: None,
             shown: (Ticket::default(), Quality::Quick),
+            shown_at: None,
             deferred: false,
             settle: ClockDebounce::after(Duration::from_millis(SETTLE_MS)),
         }
@@ -127,6 +129,7 @@ impl Preview {
     pub(crate) fn forget(&mut self) {
         self.asked = None;
         self.shown = (Ticket::default(), Quality::Quick);
+        self.shown_at = None;
         self.deferred = false;
     }
 
@@ -147,6 +150,10 @@ impl Preview {
     #[cfg(test)]
     pub(crate) fn asked(&self) -> Option<&Ask> {
         self.asked.as_ref().map(|(_, ask)| ask)
+    }
+
+    pub(crate) fn shows_a_final_of(&self, epoch: EngineEpoch) -> bool {
+        self.shown.1 == Quality::Final && self.shown_at == Some(epoch)
     }
 
     pub(crate) fn has_deferred(&self) -> bool {
@@ -234,6 +241,11 @@ impl Preview {
         let shown = !behind_tiles();
         if shown {
             self.shown = (ticket, quality);
+            self.shown_at = self
+                .asked
+                .as_ref()
+                .filter(|(asked, _)| *asked == ticket)
+                .map(|(_, ask)| ask.engine_epoch);
         }
         if quality == Quality::Interactive && !at.zoomed && !at.fit_rendering {
             self.settle.request(ticket);

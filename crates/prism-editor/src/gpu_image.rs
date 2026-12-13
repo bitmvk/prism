@@ -56,6 +56,10 @@ impl GpuImage {
         })))
     }
 
+    pub(crate) fn placed(&self) -> Option<Arc<EditRecord>> {
+        self.0.as_ref()?.placed.clone()
+    }
+
     pub(crate) fn upload(gpu: &GpuContext, w: u32, h: u32, rgba: &[u8]) -> Self {
         if w == 0 || h == 0 {
             return Self::new();
@@ -310,6 +314,19 @@ pub(crate) fn preview_fills(s: &State) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn preview_paints_white_beyond_its_frame(s: &State) -> bool {
+    s.preview
+        .mark()
+        .and_then(|mark| shown_image(s, &FrameFacts::of(s), mark))
+        .is_some_and(|i| {
+            i.fills
+                && i.warp
+                    .as_ref()
+                    .is_some_and(|w| w.paints_white_beyond_its_frame())
+        })
+}
+
+#[cfg(test)]
 pub(crate) fn original_fit_warped(s: &State) -> bool {
     let Some(o) = s.session.original.fit() else {
         return false;
@@ -322,9 +339,59 @@ pub(crate) fn original_fit_warped(s: &State) -> bool {
 
 pub(crate) const WARP_CELLS: usize = 24;
 
+const SOURCE_EDGE_SAMPLES: usize = WARP_CELLS;
+
+const FRAME_EDGE_SLACK: f32 = 1e-3;
+
+fn frame_holds_the_whole_source(eng: &prism_core::Engine, placed: &EditRecord) -> bool {
+    let registry = eng.registry();
+    let geometry: Vec<_> = placed
+        .stack()
+        .iter()
+        .filter_map(|e| match e {
+            prism_core::StackEntry::Tool(i) => registry
+                .tool(i.tool())
+                .filter(|def| def.is_geometry())
+                .map(|def| (i.id(), def.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut source = placed.clone();
+    let reset = source.edit(registry, |rec| {
+        geometry.iter().all(|(id, def)| {
+            rec.find_mut(*id)
+                .is_some_and(|i| i.set_params(def, def.default_params()).is_ok())
+        })
+    });
+    let Some(map) = reset
+        .then(|| {
+            eng.output_map(Caller::Gesture, placed, &source)
+                .ok()
+                .flatten()
+        })
+        .flatten()
+    else {
+        return false;
+    };
+    if map.is_identity() {
+        return true;
+    }
+    let n = SOURCE_EDGE_SAMPLES;
+    let inside =
+        |v: f32| v.is_finite() && (-FRAME_EDGE_SLACK..=1.0 + FRAME_EDGE_SLACK).contains(&v);
+    (0..=n)
+        .map(|k| k as f32 / n as f32)
+        .flat_map(|t| [[t, 0.0], [t, 1.0], [0.0, t], [1.0, t]])
+        .all(|uv| {
+            map.to_from(Caller::Gesture, uv)
+                .is_ok_and(|q| inside(q[0]) && inside(q[1]))
+        })
+}
+
 pub(crate) struct Warp {
     aspect: crate::geometry::Aspect,
     from: Vec<[f32; 2]>,
+    beyond_its_frame_is_beyond_the_source: bool,
 }
 
 impl Warp {
@@ -341,7 +408,19 @@ impl Warp {
         Some(Self {
             aspect: crate::geometry::Aspect::of_ratio(map.to_aspect()),
             from,
+            beyond_its_frame_is_beyond_the_source: false,
         })
+    }
+
+    pub(crate) fn from_a_frame_holding_the_whole_source(self, holds: bool) -> Self {
+        Self {
+            beyond_its_frame_is_beyond_the_source: holds,
+            ..self
+        }
+    }
+
+    pub(crate) fn paints_white_beyond_its_frame(&self) -> bool {
+        self.beyond_its_frame_is_beyond_the_source
     }
 
     #[cfg(test)]
@@ -836,6 +915,8 @@ impl Gpu {
                 Some((w, frame))
             });
         let fill = fit && image.fills;
+        let white_beyond_the_frame =
+            fill && warp.is_some_and(|(w, _)| w.paints_white_beyond_its_frame());
         let mesh = warp.map(|(w, frame)| {
             let cached = self.slots[&drawn_at]
                 .mesh
@@ -894,7 +975,7 @@ impl Gpu {
             srgb_blend: flag(site.srgb_blend),
             nearest: site.data[SITE_DATA_NEAREST],
             fade_in_opacity: opacity,
-            paint_white_outside_part: flag(fit && image.fills && mesh.is_some()),
+            paint_white_outside_part: flag(white_beyond_the_frame),
             part_xywh_of_image_frame: part,
             clip_marks: [
                 site.data[SITE_DATA_MARK_SHADOWS],
@@ -1062,9 +1143,10 @@ impl State {
             (_, Some(now)) if Arc::ptr_eq(now, placed) || now == placed => Placement::Same,
             (Some(eng), Some(now)) => {
                 match eng.output_map(Caller::Gesture, placed, now).ok().flatten() {
-                    Some(map) => {
-                        Warp::new(&map).map_or(Placement::Same, |w| Placement::Warped(Arc::new(w)))
-                    }
+                    Some(map) => Warp::new(&map).map_or(Placement::Same, |w| {
+                        let holds = frame_holds_the_whole_source(eng, placed);
+                        Placement::Warped(Arc::new(w.from_a_frame_holding_the_whole_source(holds)))
+                    }),
                     None => Placement::Unknown,
                 }
             }
@@ -1215,6 +1297,7 @@ mod tests {
         Arc::new(Warp {
             aspect: crate::geometry::Aspect::SQUARE,
             from,
+            beyond_its_frame_is_beyond_the_source: false,
         })
     }
 

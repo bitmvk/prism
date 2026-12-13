@@ -5120,3 +5120,150 @@ fn a_change_outside_undo_renders_only_when_it_changed_what_is_drawn() {
     );
     settle(&mut rt, "rendered", idle);
 }
+
+fn geometry_opened_pending_on_its_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
+    tap(rt, "tool-builtin.geometry");
+    settle(rt, "geometry opened", idle);
+    let id = rt
+        .state
+        .session
+        .doc
+        .pending()
+        .expect("the tool row opens Geometry pending")
+        .id();
+    tap(rt, &crate::tool_panel::keys::tab(id, "geometry"));
+    settle(rt, "geometry tab preview", |s| {
+        idle(s) && s.session.shown.fit.crop_view() == crop_view(s)
+    });
+    id
+}
+
+fn committed_geometry_with_distortion(rt: &mut Runtime<State>, distortion: f32) -> InstanceId {
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(rt, "geometry added", idle);
+    let id = rt.state.open_committed_tool().expect("geometry selected");
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            param_path!("geometry.distortion"),
+            distortion,
+            Progress::Completed,
+        )
+    });
+    settle(rt, "distorted render", idle);
+    id
+}
+
+#[test]
+fn dragging_a_pending_geometry_slider_warps_the_shown_preview_instead_of_rendering_a_base() {
+    use crate::gpu_image::preview_warp;
+    let mut rt = opened();
+    let id = geometry_opened_pending_on_its_geometry_tab(&mut rt);
+    let generation = |s: &State| s.preview_asks.current().0;
+    let before = generation(&rt.state);
+    let shown_before = rt.state.preview.mark();
+    let distortion = param_path!("geometry.distortion").clone();
+
+    rt.update(|s, _| {
+        hold_a_pointer_down(s);
+        set_param(s, id, &distortion, 69.0, Progress::GestureStep);
+    });
+    assert!(
+        rt.state.session.doc.pending().is_none(),
+        "the drag commits the tool"
+    );
+    assert!(
+        rt.state.session.drags.geometry.is_some(),
+        "the drag has a base"
+    );
+    for step in [50.0, 20.0, 69.0] {
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, _| set_param(s, id, &distortion, step, Progress::GestureStep));
+        assert_eq!(
+            generation(&rt.state),
+            before,
+            "step {step}: the shown preview already draws the base, so nothing renders"
+        );
+    }
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.preview.mark(),
+        shown_before,
+        "no interactive render replaced the preview"
+    );
+    assert!(
+        preview_warp(&rt.state).is_some(),
+        "the shown preview is warped to the drag"
+    );
+    assert!(
+        crate::gpu_image::preview_paints_white_beyond_its_frame(&rt.state),
+        "the undistorted preview holds the whole photo, so beyond it is beyond the photo"
+    );
+}
+
+#[test]
+fn dragging_distortion_back_never_paints_white_around_a_stale_distorted_preview() {
+    let mut rt = opened();
+    let id = committed_geometry_with_distortion(&mut rt, 69.0);
+    let distortion = param_path!("geometry.distortion").clone();
+    rt.update(|s, _| {
+        hold_a_pointer_down(s);
+        set_param(s, id, &distortion, 0.0, Progress::GestureStep);
+    });
+    let base = rt
+        .state
+        .session
+        .drags
+        .geometry
+        .clone()
+        .expect("the drag base renders")
+        .rec;
+    assert_ne!(
+        rt.state.session.shown.fit.rec(),
+        Some(&base),
+        "the distorted preview shows until the base lands"
+    );
+    assert!(
+        crate::gpu_image::preview_warp(&rt.state).is_some()
+            && crate::gpu_image::preview_fills(&rt.state),
+        "the distorted preview is warped to fill the undistorted frame"
+    );
+    assert!(
+        !crate::gpu_image::preview_paints_white_beyond_its_frame(&rt.state),
+        "the distorted preview lost the photo's border: beyond it is photo, not white"
+    );
+    rt.update(|s, _| set_param(s, id, &distortion, 30.0, Progress::GestureStep));
+    settle(&mut rt, "drag base", idle_but(InFlight::CropSettle));
+    assert!(
+        crate::gpu_image::preview_paints_white_beyond_its_frame(&rt.state),
+        "the landed undistorted base holds the whole photo"
+    );
+}
+
+#[test]
+fn releasing_a_slow_geometry_drag_goes_from_the_warped_preview_straight_to_the_final() {
+    let mut rt = big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.open_committed_tool().expect("geometry selected");
+    let distortion = param_path!("geometry.distortion").clone();
+    rt.update(|s, _| {
+        hold_a_pointer_down(s);
+        set_param(s, id, &distortion, 20.0, Progress::GestureStep);
+    });
+    settle(&mut rt, "drag base", idle_but(InFlight::CropSettle));
+    rt.update(|s, _| {
+        s.session.rendered.last_fit_final_ms = PROGRESSIVE_THRESHOLD_MS + 120;
+        crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::FitApplied { .. }));
+        let_the_pointer_go(s);
+        set_param(s, id, &distortion, 30.0, Progress::Completed);
+    });
+    let released = rt.state.preview_asks.current().0;
+    settle(&mut rt, "release", idle);
+    assert_eq!(
+        crate::test_seam::fits_applied(),
+        vec![(released, Quality::Final, PREVIEW_LONG_EDGE as u32)],
+        "the release shows no 400 px quick render over the warped preview"
+    );
+}

@@ -1027,7 +1027,13 @@ impl State {
                 rec: base.clone(),
                 engine_epoch,
             };
-            if self.session.drags.geometry.as_ref() != Some(&drag_base) {
+            if self.session.drags.geometry.as_ref() == Some(&drag_base) {
+                return;
+            }
+            if self.the_shown_fit_draws(&eng, &base, next_crop_view) {
+                self.tile_worker.cancel();
+                self.session.drags.geometry = Some(drag_base);
+            } else {
                 let ask = Ask {
                     rec: base.clone(),
                     engine_epoch,
@@ -1054,9 +1060,10 @@ impl State {
         }
         let zoomed = self.effective_tile_zoom().is_zoomed();
         let view_unchanged = allow_zoom
-            && next_crop_view.is_some()
             && self.has_preview
-            && self.session.shown.fit.crop_view() == next_crop_view;
+            && self.session.shown.fit.crop_view() == next_crop_view
+            && (next_crop_view.is_some()
+                || (quality == Quality::Final && self.session.shown.fit.rec() == Some(&rec)));
         let current = self.preview_asks.current();
         if view_unchanged
             && zoomed
@@ -1093,7 +1100,8 @@ impl State {
             && self.has_preview
             && self.session.shown.open_stage >= OpenStage::Binned
             && self.session.rendered.last_fit_final_ms > PROGRESSIVE_THRESHOLD_MS
-            && long_edge > QUICK_LONG_EDGE as u32;
+            && long_edge > QUICK_LONG_EDGE as u32
+            && !self.the_preview_warps_onto(&eng, &rec);
         let readbacks = self.readbacks_of_the_preview(quality);
         let ask = Ask {
             rec: rec.clone(),
@@ -1157,6 +1165,38 @@ impl State {
                 );
             }
         }
+    }
+
+    fn the_shown_fit_draws(
+        &self,
+        eng: &Engine,
+        rec: &EditRecord,
+        crop_view: Option<CropView>,
+    ) -> bool {
+        let Some(shown) = self.session.shown.fit.rec() else {
+            return false;
+        };
+        self.has_preview
+            && self.session.shown.fit.crop_view() == crop_view
+            && self.preview_asks.shows_a_final_of(self.engine.epoch())
+            && (**shown == *rec
+                || only_geometry_differs(eng, shown, rec).is_some()
+                    && eng
+                        .output_map(Caller::Gesture, shown, rec)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|map| map.is_identity()))
+    }
+
+    fn the_preview_warps_onto(&self, eng: &Engine, rec: &Arc<EditRecord>) -> bool {
+        let Some(placed) = self.preview.placed() else {
+            return false;
+        };
+        (placed == *rec || only_geometry_differs(eng, &placed, rec).is_some())
+            && !matches!(
+                self.placement(&placed),
+                crate::gpu_image::Placement::Unknown
+            )
     }
 
     fn geometry_drag_base(&self, eng: &Engine, rec: &EditRecord) -> Option<EditRecord> {
@@ -2753,10 +2793,31 @@ fn only_geometry_differs(eng: &Engine, a: &EditRecord, b: &EditRecord) -> Option
         || a.raw() != b.raw()
         || a.working() != b.working()
         || a.output() != b.output()
-        || a.stack().len() != b.stack().len()
     {
         return None;
     }
+    match b.stack().len().checked_sub(a.stack().len())? {
+        0 => the_one_geometry_tool_whose_params_differ(eng, a, b),
+        1 => the_one_geometry_tool_added(eng, a, b),
+        _ => None,
+    }
+}
+
+fn the_one_geometry_tool_added(eng: &Engine, a: &EditRecord, b: &EditRecord) -> Option<InstanceId> {
+    let (a, b) = (a.stack(), b.stack());
+    let at = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let StackEntry::Tool(added) = &b[at] else {
+        return None;
+    };
+    (a[at..] == b[at + 1..] && eng.registry().tool(added.tool())?.is_geometry())
+        .then_some(added.id())
+}
+
+fn the_one_geometry_tool_whose_params_differ(
+    eng: &Engine,
+    a: &EditRecord,
+    b: &EditRecord,
+) -> Option<InstanceId> {
     let mut diff = a.stack().iter().zip(b.stack()).filter(|(x, y)| x != y);
     let (StackEntry::Tool(x), StackEntry::Tool(y)) = diff.next()? else {
         return None;

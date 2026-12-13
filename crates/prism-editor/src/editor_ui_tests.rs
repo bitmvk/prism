@@ -464,10 +464,11 @@ fn photo_taps_hide_and_show(rt: &mut Rt, what: &str) {
         "{what}: shown again from off the photo"
     );
     settle(rt, "shown", idle);
-    assert_eq!(
-        (rt.state.zoom().zoom, rt.state.zoom().pan),
-        view,
-        "{what}: the view stayed"
+    let now = (rt.state.zoom().zoom, rt.state.zoom().pan);
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    assert!(
+        near(now.0, view.0) && near(now.1.x, view.1.x) && near(now.1.y, view.1.y),
+        "{what}: the view stayed, {view:?} then {now:?}"
     );
 }
 
