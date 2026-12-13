@@ -732,7 +732,7 @@ impl Thumbs {
         let entry = self.entry(key);
         let held = entry.held.take();
         entry.forget_its_failures();
-        entry.pixels.set(0, 0, Vec::new());
+        entry.pixels = Pixels::default();
         if let Some(held) = held {
             self.bytes -= held.bytes;
         }
@@ -894,6 +894,18 @@ mod tests {
         }
         land_until(&mut t, "the rewrite", |t, _| !t.jobs.busy());
         assert!(t.entries.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_clone_of_the_pixels_taken_before_a_blank_still_holds_the_image() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let _ = t.record_demand(&PHOTO, 0.0);
+        t.queue_wanted(0.0, |_, _, _| None);
+        t.show_now(&PHOTO, thumb(6));
+        let flight = t.shown(&PHOTO).expect("the tile shows its image");
+        t.blank(&PHOTO);
+        assert_eq!(flight.with_rgba(|_, _, rgba| rgba[0]), Some(6), "the clone still holds the image");
+        assert_eq!(t.pixels_of(&PHOTO).map(|p| p.size()), Some((0, 0)), "the blanked slot holds no pixels");
     }
 
     #[test]
