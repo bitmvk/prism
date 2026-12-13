@@ -428,6 +428,7 @@
       "name": "IS-Net a16w8",
       "kind": "subject",
       "format": "tflite",
+      "runs_on": "npu",
       "description": "16-bit activations, 8-bit weights",
       "input": {
         "sizes": [

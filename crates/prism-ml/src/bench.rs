@@ -465,6 +465,34 @@ mod tests {
         ModelStore::new(dir)
     }
 
+    fn how_the_file_runs(m: &crate::Manifest) -> crate::Manifest {
+        crate::Manifest { id: "listing".into(), name: String::new(), description: String::new(), license: String::new(), ..m.clone() }
+    }
+
+    #[test]
+    fn a_bench_case_of_a_catalog_file_runs_it_as_the_catalog_says() {
+        let bench: serde_json::Value = serde_json::from_str(include_str!("../../../models/bench.json")).unwrap();
+        let catalog: serde_json::Value = serde_json::from_str(include_str!("../../../models/catalog.json")).unwrap();
+        let catalog: Vec<CatalogEntry> = (catalog["models"].as_array().unwrap().iter())
+            .map(|e| serde_json::from_value(e.clone()).unwrap())
+            .collect();
+        let mut compared = 0;
+        for case in bench["cases"].as_array().unwrap() {
+            let case: BenchCase = serde_json::from_value(case.clone()).unwrap();
+            let Some(listed) = catalog.iter().find(|e| e.sha256 == case.entry.sha256) else { continue };
+            assert_eq!(
+                how_the_file_runs(&case.entry.manifest),
+                how_the_file_runs(&listed.manifest),
+                "{} benches the file the catalog lists as {}",
+                case.entry.manifest.id,
+                listed.manifest.id
+            );
+            assert_eq!((&case.entry.url, case.entry.bytes), (&listed.url, listed.bytes), "{}", case.entry.manifest.id);
+            compared += 1;
+        }
+        assert!(compared > 0, "some bench cases run catalog files");
+    }
+
     #[test]
     fn the_bench_photo_lands_whole_through_a_part_file_or_not_at_all() {
         let store = a_bench_folder("bench-photo");
