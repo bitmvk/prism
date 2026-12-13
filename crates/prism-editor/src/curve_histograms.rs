@@ -6,10 +6,11 @@ use crate::{PanelView, State, guard, panel_view};
 use prism_core::edit::InstanceId;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 struct Cached {
     key: ToolInputKey,
-    hist: CurveHistogram,
+    hist: Arc<CurveHistogram>,
 }
 
 struct Rendered {
@@ -35,12 +36,12 @@ impl CurveHistograms {
         }
     }
 
-    pub(crate) fn of(&self, session_id: SessionId, id: InstanceId, is_pending: bool) -> Option<&CurveHistogram> {
+    pub(crate) fn of(&self, session_id: SessionId, id: InstanceId, is_pending: bool) -> Option<&Arc<CurveHistogram>> {
         self.cached.get(&(id, is_pending)).filter(|c| c.key.session_id == session_id).map(|c| &c.hist)
     }
 
     pub(crate) fn keep(&mut self, key: ToolInputKey, is_pending: bool, hist: CurveHistogram) {
-        self.cached.insert((key.id, is_pending), Cached { key, hist });
+        self.cached.insert((key.id, is_pending), Cached { key, hist: Arc::new(hist) });
     }
 
     pub(crate) fn promote_pending(&mut self, id: InstanceId) {
@@ -72,7 +73,7 @@ impl CurveHistograms {
 }
 
 impl State {
-    pub(crate) fn curve_histogram_for(&self, id: InstanceId) -> Option<&CurveHistogram> {
+    pub(crate) fn curve_histogram_for(&self, id: InstanceId) -> Option<&Arc<CurveHistogram>> {
         let is_pending = self.session.doc.is_pending(id);
         self.session.jobs.curve_histograms.of(self.session.id(), id, is_pending)
     }

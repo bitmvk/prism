@@ -201,3 +201,17 @@ fn building_an_open_tools_panel_copies_no_param_value() {
         assert_eq!(copied, 0, "building the {tool} panel copies no param value");
     }
 }
+
+#[test]
+fn the_curve_panel_shares_the_kept_histogram_with_its_graph() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
+    let id = rt.state.open_committed_tool().expect("the curve tool just added");
+    settle(&mut rt, "its histogram", |s| s.curve_histogram_for(id).is_some() && idle(s));
+    let eng = rt.state.engine.get().expect("an engine").clone();
+    let kept = std::sync::Arc::strong_count(rt.state.curve_histogram_for(id).unwrap());
+    let panel = crate::tool_panel(&rt.state, &eng, id, &Kit::neutral(true), 350.0, 3.0);
+    let shared = std::sync::Arc::strong_count(rt.state.curve_histogram_for(id).unwrap());
+    drop(panel);
+    assert!(shared > kept, "the graph holds the kept histogram, not a copy");
+}

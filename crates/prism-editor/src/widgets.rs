@@ -1737,7 +1737,7 @@ fn curve_graph_h(width: f32) -> f32 {
 
 pub(crate) const CURVE_HIST_BINS: usize = 128;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct CurveHistogram {
     pub r: Vec<f32>,
     pub g: Vec<f32>,
@@ -2060,7 +2060,7 @@ struct CurveFrame {
 
 struct CurveLook<'a> {
     stroke: Color,
-    histogram: Option<&'a CurveHistogram>,
+    histogram: Option<&'a Arc<CurveHistogram>>,
     hist_kind: CurveHistKind,
     frame: CurveFrame,
 }
@@ -2154,7 +2154,7 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
             periodic,
             neutral_y,
             stroke,
-            draw_hist.as_ref(),
+            draw_hist.as_deref(),
             hist_kind,
             [w, h],
         )
