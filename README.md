@@ -36,7 +36,7 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 |---|---|
 | `crates/prism-core` | Color management, ICC, parameter schema → WGSL codegen, tool registry (naga-validated), edit record with masked ministacks, tiled GPU executor (wgpu), raw decoding (rawler), export |
 | `crates/prism-tools` | Built-in tools as packages under `tools/` (tone, color, curves, HSL, grading, LUT, sharpen, clarity, geometry (crop & rotate, perspective, distortion), masks, demosaic: Malvar-He-Cutler and bilinear) |
-| `crates/prism-editor` | The editor app (Rune UI) shared by every platform: library, editor, masks, export, and the `prism_editor::editor` API desktop shells lay it out with; `cargo run -p prism-editor --bin prism-phone` runs the phone layout on desktop |
+| `crates/prism-editor` | The editor app (Rune UI) shared by every platform: library, editor, masks, export, and the `prism_editor::{Layout, Shell, app}` API each binary starts it with in its layout; `cargo run -p prism-editor --bin prism-phone` runs the phone layout on desktop |
 | `crates/prism-android` | The Android app: a thin shell over `prism-editor` (entry point, MediaStore and HEIC bridge, Kotlin activity, manifest and resources) |
 
 ## Design highlights
