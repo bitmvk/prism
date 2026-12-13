@@ -136,7 +136,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     let before = rt.state.find_instance(id).map(|i| instance_guides(&rt.state, i)).unwrap();
     let (params_before, ctx, out_frame, img) = guide_mapping(&rt, id);
     let preview = element_rect(&rt, "preview");
-    let a = handle_centre(&rt, "guide-handle-0");
+    let a = handle_centre(&rt, &crate::guided::keys::guide_handle(0));
     let target = [a[0] + 16.0, a[1] + 10.0];
     let local = [target[0] - preview[0], target[1] - preview[1]];
     let out = screen_to_output(local[0], local[1], img, out_frame).unwrap();
@@ -665,12 +665,12 @@ fn guide_handles_stay_on_their_endpoints() {
     let handles = |rt: &Runtime<State>| -> Vec<[f32; 2]> {
         (0..4)
             .filter(|i| {
-                let key = format!("guide-handle-{i}");
+                let key = crate::guided::keys::guide_handle(*i);
                 rt.elements()
                     .iter()
                     .any(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
             })
-            .map(|i| handle_centre(rt, &format!("guide-handle-{i}")))
+            .map(|i| handle_centre(rt, &crate::guided::keys::guide_handle(i)))
             .collect()
     };
     let near = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 0.5;
@@ -832,7 +832,7 @@ fn added_and_moved_guides_wait_for_done() {
     assert_eq!(solved(&rt, id), aligned, "still the last applied alignment");
 
     let before = guides_of(&rt, id);
-    let h = handle_centre(&rt, "guide-handle-0");
+    let h = handle_centre(&rt, &crate::guided::keys::guide_handle(0));
     rt.frame(1.0);
     rt.pointer_down(h[0], h[1]);
     rt.pointer_move(h[0] + 10.0, h[1] + 30.0);
@@ -1056,7 +1056,7 @@ fn undo_during_a_guide_drag_keeps_the_guides_dropped() {
     open_guided_panel(&mut rt, id);
     sketch_guide_from(&mut rt, id, 0.2, 0.32);
     settle(&mut rt, "sketched", idle);
-    let h = handle_centre(&rt, "guide-handle-0");
+    let h = handle_centre(&rt, &crate::guided::keys::guide_handle(0));
     rt.frame(1.0);
     rt.pointer_down(h[0], h[1]);
     rt.pointer_move(h[0] + 10.0, h[1] + 30.0);

@@ -51,7 +51,7 @@ pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
     let mode = s.find_instance(id).and_then(|i| i.params().at_as::<OptionKey>(param_path!("mode")));
     let buttons = options.iter().enumerate().map(|(n, o)| {
         let chosen = mode.as_ref() == Some(&o.key);
-        let mut b = crate::segment_button(format!("wb-mode-{}-{n}", id.number()), &o.label, chosen);
+        let mut b = crate::segment_button(crate::white_balance::keys::wb_mode_option(id, n), &o.label, chosen);
         if !chosen {
             let key = o.key.clone();
             b = b.on_press(move |s: &mut State| {
@@ -62,7 +62,7 @@ pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
         b
     });
     let mut rows = col().w_full().child(
-        el().key(format!("wb-mode-{}", id.number()))
+        el().key(crate::white_balance::keys::wb_mode(id))
             .w(width)
             .h(MODE_ROW_H)
             .child(crate::segmented_control(buttons.collect())),
@@ -106,6 +106,14 @@ pub(crate) fn slider_default(def: &ToolDef, ctx: &Ctx, key: &str) -> Option<f32>
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
+
+    pub(crate) fn wb_mode(id: InstanceId) -> String {
+        format!("wb-mode-{}", id.number())
+    }
+
+    pub(crate) fn wb_mode_option(id: InstanceId, option: usize) -> String {
+        format!("{}-{option}", wb_mode(id))
+    }
 
     pub(crate) fn wb_relative(id: InstanceId) -> String {
         format!("wb-relative-{}", id.number())

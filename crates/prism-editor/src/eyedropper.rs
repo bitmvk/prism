@@ -522,14 +522,14 @@ pub(crate) fn button(
 ) -> El {
     let t = tok::theme(true);
     let active = is_armed(s, id, &pick);
-    let key = format!("eyedropper-{}-{key}", id.number());
+    let key = keys::button(id, key);
     let (w, h, radius, icon) = match size {
         Size::Row => (48.0, 48.0, 12.0, 19.0),
         Size::Label => (36.0, 26.0, 8.0, 15.0),
     };
     let accent = tok::accent(0, true);
     let face = el()
-        .key(format!("{key}-face"))
+        .key(keys::face(&key))
         .size(w, h)
         .radius(radius)
         .center()
@@ -576,7 +576,7 @@ impl Ctl<'_> {
         let key = path.to_string();
         let label = format!("Pick {label} from the photo");
         if def.callbacks.defines(prism_core::tool::Hook::Pick) && def.pick.as_ref() == Some(path) {
-            return Some(button(s, self.id, "#pick", &label, Pick::Hook, size));
+            return Some(button(s, self.id, keys::HOOK_PICK, &label, Pick::Hook, size));
         }
         samples(kind).then(|| button(s, self.id, &key, &label, Pick::Param(path.clone()), size))
     }
@@ -588,7 +588,7 @@ pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
         return None;
     }
     let aspect = lay.aspect;
-    let mut input = full(el().key("eyedropper-input"))
+    let mut input = full(el().key(keys::INPUT))
         .a11y_hidden()
         .touch_drags_at_once()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| drag(s, d, aspect, tx));
@@ -615,7 +615,7 @@ fn loupe(sample: &Sample, working: &WorkingSpace) -> El {
     });
     let StagePt { x, y } = sample.at_stage_pt;
     let up = y > LOUPE_OFFSET_FROM_FINGER_PT + LOUPE_RADIUS_PT;
-    full(el().key("eyedropper-loupe"))
+    full(el().key(keys::LOUPE))
         .shape_with(move |_, _| {
             let disc = [x, if up { y - LOUPE_OFFSET_FROM_FINGER_PT } else { y + LOUPE_OFFSET_FROM_FINGER_PT }];
             let ring = |s: Shape, at, r: f32| {
@@ -663,3 +663,19 @@ pub(crate) fn scene(s: &mut State) {
 #[cfg(test)]
 #[path = "eyedropper_tests.rs"]
 mod tests;
+
+pub(crate) mod keys {
+    use prism_core::edit::InstanceId;
+
+    pub(crate) const INPUT: &str = "eyedropper-input";
+    pub(crate) const LOUPE: &str = "eyedropper-loupe";
+    pub(crate) const HOOK_PICK: &str = "#pick";
+
+    pub(crate) fn button(id: InstanceId, pick: &str) -> String {
+        format!("eyedropper-{}-{pick}", id.number())
+    }
+
+    pub(crate) fn face(button: &str) -> String {
+        format!("{button}-face")
+    }
+}

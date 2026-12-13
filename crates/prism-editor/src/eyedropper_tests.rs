@@ -73,14 +73,14 @@ fn it_arms_and_disarms() {
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
-    let button = format!("eyedropper-{}-#pick", id.number());
+    let button = crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK);
     let r = element_rect(&rt, &button);
     assert!(r[2] >= 48.0 && r[3] >= 48.0, "a 48 dp touch area: {r:?}");
-    assert!(!has_key(&rt, "eyedropper-input"));
+    assert!(!has_key(&rt, crate::eyedropper::keys::INPUT));
     let is_on = |rt: &Rt| armed(&rt.state).is_some();
     tap(&mut rt, &button);
     assert!(is_on(&rt));
-    element_rect(&rt, "eyedropper-input");
+    element_rect(&rt, crate::eyedropper::keys::INPUT);
     tap(&mut rt, &button);
     assert!(!is_on(&rt), "its button again");
     tap(&mut rt, &button);
@@ -94,7 +94,7 @@ fn it_arms_and_disarms() {
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt));
     let reopened = rt.state.session.doc.pending().unwrap().id();
-    let button = format!("eyedropper-{}-#pick", reopened.number());
+    let button = crate::eyedropper::keys::button(reopened, crate::eyedropper::keys::HOOK_PICK);
     tap(&mut rt, &button);
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
@@ -120,7 +120,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     });
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
-    tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
+    tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
     let p = element_rect(&rt, "preview");
     let c = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
     let (zoom, pan) = (rt.state.zoom().zoom, rt.state.zoom().pan);
@@ -129,7 +129,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     rt.frame(1.0 / 60.0);
     rt.touch(1, TouchPhase::Moved, c.0 + 12.0, c.1, 0.02);
     rt.frame(1.0 / 60.0);
-    element_rect(&rt, "eyedropper-loupe");
+    element_rect(&rt, crate::eyedropper::keys::LOUPE);
     assert_eq!(
         (rt.state.zoom().zoom, rt.state.zoom().pan),
         (zoom, pan),
@@ -171,7 +171,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     assert!(armed(&rt.state).is_none(), "one pick per arming");
 
     for _ in 0..2 {
-        tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
+        tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
         tap_at(&mut rt, c);
     }
     assert!(
@@ -187,7 +187,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     });
     settled(&mut rt);
     let before = steps(&rt);
-    tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
+    tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
     tap_at(&mut rt, outside);
     settled(&mut rt);
     assert!(armed(&rt.state).is_some());
@@ -239,7 +239,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     settled(&mut rt);
 
     let id = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.luminance");
-    tap(&mut rt, &format!("eyedropper-{}-range", id.number()));
+    tap(&mut rt, &crate::eyedropper::keys::button(id, "range"));
     assert!(armed(&rt.state).is_some());
     rt.frame(1.0);
     let at = on_photo(&rt, uv);
@@ -262,7 +262,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
         assert!((r.hi - r.lo - width).abs() < 1e-5, "{r:?}");
         assert!(r.lo >= 0.0 && r.hi <= 1.0 + 1e-6, "{r:?}");
     }
-    let key = format!("eyedropper-{}-range", id.number());
+    let key = crate::eyedropper::keys::button(id, "range");
     let b = element_rect(&rt, &key);
     assert!(
         b[0] + b[2] <= 390.0 && b[2] >= 48.0 && b[3] >= 48.0,
@@ -391,15 +391,11 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
 
         tap(
             &mut rt,
-            &format!(
-                "eyedropper-{}-{}",
-                id.number(),
-                if tool.ends_with("color") {
+            &crate::eyedropper::keys::button(id, &if tool.ends_with("color") {
                     "color"
                 } else {
                     "range"
-                }
-            ),
+                }),
         );
         let params = rt.state.find_instance(id).unwrap().params().clone();
         let outside = {
@@ -519,7 +515,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         tap(&mut rt, "tool-builtin.white_balance");
         settled(&mut rt);
         let id = rt.state.session.doc.pending().unwrap().id();
-        tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
+        tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
         let uv = [0.5, 0.5];
         let pos = frame_pos(&rt, id, uv);
         tap_photo(&mut rt, uv);
@@ -540,7 +536,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
-    tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
+    tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
     tap_photo(&mut rt, [0.5, 0.5]);
     settled(&mut rt);
     let tint = crate::current_scalar(&rt.state, id, param_path!("tint"));
@@ -550,7 +546,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         tap(&mut rt, "tool-builtin.white_balance");
         settled(&mut rt);
         let id = rt.state.session.doc.pending().unwrap().id();
-        tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
+        tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
         tap_photo(&mut rt, [0.5, 0.5]);
         settle(&mut rt, "its answer", |s| !s.eyedropper.in_flight() && s.toasts.shown().is_some());
         assert!(
@@ -596,7 +592,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
             StageRect::of_xywh(photo_rect(&rt)),
         )
         .unwrap();
-    tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
+    tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
     tap_at(&mut rt, at);
     settled(&mut rt);
     let out = sample(&rt, Stage::After(id), pos);
@@ -639,7 +635,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     );
     assert!(before.iter().all(|e| e.id() != mask));
     assert_eq!(before.len(), 3, "{before:?}");
-    tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
+    tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
     tap_photo(&mut rt, [0.5, 0.5]);
     settled(&mut rt);
     let entries = &rt.state.session.doc.rec().unwrap().find_mask_stack(mask)
@@ -684,7 +680,7 @@ fn answers_for_what_is_gone_are_dropped() {
     settled(&mut rt);
     tap(&mut rt, "tool-builtin.white_balance");
     let id = rt.state.session.doc.pending().unwrap().id();
-    tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
+    tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
     tap_at(&mut rt, at);
     open_via(&mut rt, "other.png", photo_png2());
     settle(&mut rt, "second photo", |s| {
@@ -782,19 +778,19 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
             Progress::Completed,
         )
     });
-    tap(&mut rt, &format!("wb-mode-{}-0", id.number()));
+    tap(&mut rt, &crate::white_balance::keys::wb_mode_option(id, 0));
     settled(&mut rt);
     assert_eq!(wb_params(&rt, id), defaults, "As Shot stores nothing");
     assert_eq!(shown(&rt, "temperature"), Some(5210.0));
 
-    tap(&mut rt, &format!("wb-mode-{}-1", id.number()));
+    tap(&mut rt, &crate::white_balance::keys::wb_mode_option(id, 1));
     settled(&mut rt);
     let p = wb_params(&rt, id);
     assert_eq!(p.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some("custom".into()));
     assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(5210.0));
     assert_eq!(p.at_as::<f32>(param_path!("tint")), Some(12.0));
     rt.update(|s, _| set_param(s, id, param_path!("tint"), 30.0, Progress::Completed));
-    tap(&mut rt, &format!("wb-mode-{}-1", id.number()));
+    tap(&mut rt, &crate::white_balance::keys::wb_mode_option(id, 1));
     settled(&mut rt);
     assert_eq!(wb_params(&rt, id).at_as::<f32>(param_path!("tint")), Some(30.0));
 }
@@ -808,7 +804,7 @@ fn white_balance_notes_a_file_without_an_as_shot_white() {
     assert!(has_key(&rt, &crate::white_balance::keys::wb_relative(id)));
     let temp = param_path!("temperature").clone();
     assert_eq!(crate::current_scalar(&rt.state, id, &temp), Some(6500.0));
-    tap(&mut rt, &format!("wb-mode-{}-1", id.number()));
+    tap(&mut rt, &crate::white_balance::keys::wb_mode_option(id, 1));
     settled(&mut rt);
     let p = wb_params(&rt, id);
     assert_eq!(p.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some("custom".into()));
@@ -829,9 +825,6 @@ fn fill_of(rt: &Rt, key: &str) -> Color {
         .fill
 }
 
-fn face(key: &str) -> String {
-    format!("{key}-face")
-}
 
 #[test]
 fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
@@ -841,11 +834,11 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
-    let key = format!("eyedropper-{}-#pick", id.number());
+    let key = crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK);
     let temp = crate::widgets::keys::value(&crate::param_key(id, param_path!("temperature")));
-    let (b, v) = (element_rect(&rt, &face(&key)), element_rect(&rt, &temp));
+    let (b, v) = (element_rect(&rt, &crate::eyedropper::keys::face(&key)), element_rect(&rt, &temp));
     assert!(
-        (mid_y(&rt, &face(&key)) - mid_y(&rt, &temp)).abs() < 1.0,
+        (mid_y(&rt, &crate::eyedropper::keys::face(&key)) - mid_y(&rt, &temp)).abs() < 1.0,
         "{b:?} {v:?}"
     );
     assert!(b[0] >= v[0] + v[2], "after the value: {b:?} {v:?}");
@@ -858,7 +851,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         "no row of its own"
     );
     assert_eq!(
-        fill_of(&rt, &face(&key)),
+        fill_of(&rt, &crate::eyedropper::keys::face(&key)),
         t.control_off,
         "filled like a button"
     );
@@ -876,7 +869,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        fill_of(&rt, &face(&key)),
+        fill_of(&rt, &crate::eyedropper::keys::face(&key)),
         tok::accent(0, true),
         "the accent while armed"
     );
@@ -889,9 +882,9 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         disarm(s);
     });
     rt.frame(1.0 / 60.0);
-    let key = format!("eyedropper-{}-range", lum.number());
+    let key = crate::eyedropper::keys::button(lum, "range");
     let bar = crate::widgets::keys::bar(&crate::param_key(lum, param_path!("range")));
-    let (b, track) = (element_rect(&rt, &face(&key)), element_rect(&rt, &bar));
+    let (b, track) = (element_rect(&rt, &crate::eyedropper::keys::face(&key)), element_rect(&rt, &bar));
     let track_top = track[1] + 8.0;
     let bottom = b[1] + b[3];
     assert!(
@@ -918,7 +911,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         disarm(s);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(fill_of(&rt, &face(&key)), t.control_off);
+    assert_eq!(fill_of(&rt, &crate::eyedropper::keys::face(&key)), t.control_off);
 
     let color = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.color");
     rt.update(|s, _| {
@@ -926,10 +919,10 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     });
     rt.frame(1.0 / 60.0);
     let path = param_path!("color").clone();
-    let key = format!("eyedropper-{}-{}", color.number(), path);
+    let key = crate::eyedropper::keys::button(color, &path.to_string());
     let reset = crate::widgets::keys::reset(&crate::param_key(color, &path));
     assert!((mid_y(&rt, &key) - mid_y(&rt, &reset)).abs() < 1.0);
     let b = element_rect(&rt, &key);
     assert!(b[2] >= 48.0 && b[3] >= 48.0, "{b:?}");
-    assert_eq!(fill_of(&rt, &face(&key)), t.control_off);
+    assert_eq!(fill_of(&rt, &crate::eyedropper::keys::face(&key)), t.control_off);
 }

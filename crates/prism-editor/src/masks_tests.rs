@@ -95,7 +95,7 @@ pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
 pub(crate) fn add_picking(rt: &mut Rt, tool: &str) -> InstanceId {
     let id = add(rt, tool);
     let key = if tool.ends_with("color") { "color" } else { "range" };
-    tap(rt, &format!("eyedropper-{}-{key}", id.number()));
+    tap(rt, &crate::eyedropper::keys::button(id, &key));
     assert!(eyedropper::any_armed(&rt.state), "{tool}: its button arms the eyedropper");
     id
 }
@@ -2008,11 +2008,11 @@ fn a_disabled_gradients_handles_are_not_draggable() {
 fn losing_the_engine_leaves_mask_mode_and_its_history() {
     let mut rt = opened();
     add_picking(&mut rt, "builtin.mask.color");
-    assert!(has(&rt, "eyedropper-input") && steps(&rt.state) == 1, "the mask with its layer, as one step");
+    assert!(has(&rt, crate::eyedropper::keys::INPUT) && steps(&rt.state) == 1, "the mask with its layer, as one step");
     rt.update(|s, _| s.engine_lost());
     rt.frame(1.0 / 60.0);
     assert!(rt.state.masks.view.is_none());
-    assert!(!has(&rt, "eyedropper-input"));
+    assert!(!has(&rt, crate::eyedropper::keys::INPUT));
     assert_eq!(steps(&rt.state), 0);
     settle(&mut rt, "a new engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "other.png", photo_png2());

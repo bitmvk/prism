@@ -3342,6 +3342,8 @@ mod tests {
 }
 
 pub(crate) mod keys {
+    use prism_core::edit::InstanceId;
+
     pub(crate) const VALUE_SUFFIX: &str = "-value";
     pub(crate) const GRAPH_SUFFIX: &str = "-graph";
 
@@ -3387,5 +3389,13 @@ pub(crate) mod keys {
 
     pub(crate) fn track(key: &str) -> String {
         format!("{key}-track")
+    }
+
+    pub(crate) fn on_canvas(id: InstanceId) -> String {
+        format!("on-canvas-{}", id.number())
+    }
+
+    pub(crate) fn on_canvas_lines(id: InstanceId) -> String {
+        format!("on-canvas-lines-{}", id.number())
     }
 }

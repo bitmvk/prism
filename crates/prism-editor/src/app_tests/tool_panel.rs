@@ -258,7 +258,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
     rt.frame(0.0);
 
     let (cx, cy) = rt
-        .find(&format!("on-canvas-{}", a.number()))
+        .find(&crate::widgets::keys::on_canvas(a))
         .expect("tool A overlay");
     let (ox, oy) = (cx - 100.0, cy - 100.0);
     let (hx, hy) = (ox + 140.0, oy + 140.0);
@@ -463,13 +463,13 @@ fn double_tap_defaults_come_from_each_param_kind() {
     );
     let handle = |p: Pt| [p.x * 2.0 - 100.0, p.y * 2.0 - 100.0];
     resets(
-        format!("on-canvas-{}", id.number()),
+        crate::widgets::keys::on_canvas(id),
         handle(point),
         &Field::from(param_path!("point")),
         V::Point(Pt::new(50.0, 50.0)),
     );
     resets(
-        format!("on-canvas-{}", id.number()),
+        crate::widgets::keys::on_canvas(id),
         handle(rect.min),
         &Field::from(param_path!("rect")),
         V::Rect(Rect::new(Pt::new(60.0, 60.0), Pt::new(90.0, 90.0))),

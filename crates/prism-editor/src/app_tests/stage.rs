@@ -418,7 +418,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
     );
     rt.frame(0.0);
     assert!(
-        rt.find(&format!("on-canvas-{}", id.number())).is_some(),
+        rt.find(&crate::widgets::keys::on_canvas(id)).is_some(),
         "the crop overlay must appear after the pan won the race"
     );
 }
@@ -431,14 +431,14 @@ fn disabling_geometry_hides_its_crop_view_and_overlay() {
     let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.frame(0.0);
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
-    assert!(rt.find(&format!("on-canvas-{}", id.number())).is_some());
+    assert!(rt.find(&crate::widgets::keys::on_canvas(id)).is_some());
 
     rt.update(|s, _| toggle_entry(s, id));
     settle(&mut rt, "geometry disabled", idle);
     assert_eq!(crop_view(&rt.state), None, "a disabled crop has no overlay");
     rt.frame(0.0);
     assert!(
-        rt.find(&format!("on-canvas-{}", id.number())).is_none(),
+        rt.find(&crate::widgets::keys::on_canvas(id)).is_none(),
         "the on-canvas box is hidden with the disabled tool"
     );
 }
@@ -2097,7 +2097,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
     let ov_rect = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some(&format!("on-canvas-{}", gid.number())))
+        .find(|e| e.key.as_deref() == Some(&crate::widgets::keys::on_canvas(gid)))
         .unwrap()
         .rect;
     let img = rt
@@ -2595,7 +2595,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     settle(&mut rt, "wb open", idle);
     zoom_in(&mut rt);
     let wb_id = rt.state.open_committed_tool().expect("wb selected");
-    tap(&mut rt, &format!("eyedropper-{}-#pick", wb_id.number()));
+    tap(&mut rt, &crate::eyedropper::keys::button(wb_id, crate::eyedropper::keys::HOOK_PICK));
     rt.frame(1.0 / 60.0);
     assert!(eyedropper::any_armed(&rt.state), "eyedropper armed");
     let (cx, cy) = preview_center(&rt);
@@ -2639,7 +2639,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
             idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
         });
         rt.frame(0.0);
-        assert!(rt.find(&format!("on-canvas-{}", id.number())).is_some());
+        assert!(rt.find(&crate::widgets::keys::on_canvas(id)).is_some());
         let stage = element_rect(&rt, "preview");
         let img = rt
             .state
@@ -3220,7 +3220,7 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
     check(
         &mut rt,
         &format!("handle-{}-0", id.number()),
-        &format!("on-canvas-lines-{}", id.number()),
+        &crate::widgets::keys::on_canvas_lines(id),
         at,
         "crop corner",
     );
@@ -3235,7 +3235,7 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
     let at = rt.find("preview").expect("preview");
     check(
         &mut rt,
-        "guide-handle-0",
+        &crate::guided::keys::guide_handle(0),
         &crate::guided::keys::guide_lines(id),
         at,
         "guide endpoint",

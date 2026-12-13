@@ -423,7 +423,7 @@ pub(crate) fn modal_layers(
 ) -> [El; 2] {
     let scrim = scrim(look, key, strength);
     let layer = col()
-        .key(format!("{key}-layer"))
+        .key(crate::chrome::keys::layer(key))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -1064,5 +1064,11 @@ impl Unavailable for El {
             true => self.opacity(UNAVAILABLE_OPACITY),
             false => self,
         }
+    }
+}
+
+pub(crate) mod keys {
+    pub(crate) fn layer(key: &str) -> String {
+        format!("{key}-layer")
     }
 }

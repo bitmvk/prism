@@ -643,7 +643,7 @@ pub(crate) fn guide_canvas(
         .child(guide_lines);
     for (i, at) in handles.into_iter().enumerate() {
         visuals = visuals.child(widgets::handle_el(
-            format!("guide-handle-{i}"),
+            crate::guided::keys::guide_handle(i),
             at,
             &lines.counter,
         ));
@@ -855,6 +855,10 @@ pub(crate) fn poll_guide_selection(s: &mut State, clock: f64) -> Needs {
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
+
+    pub(crate) fn guide_handle(index: usize) -> String {
+        format!("guide-handle-{index}")
+    }
 
     pub(crate) fn guide_add(id: InstanceId) -> String {
         format!("guide-add-{}", id.number())

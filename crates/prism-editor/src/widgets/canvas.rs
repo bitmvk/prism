@@ -146,7 +146,7 @@ pub(crate) fn on_canvas(
     if !hide_visuals {
         let handles = target_handle_points(&draw, lines.img, display_frame);
         visuals = visuals.child(photo_lines(
-            format!("on-canvas-lines-{}", id.number()),
+            crate::widgets::keys::on_canvas_lines(id),
             lines,
             move |img, _, _| targets_shape(&draw, img, display_frame, is_geom_crop),
         ));
@@ -159,7 +159,7 @@ pub(crate) fn on_canvas(
         }
     }
     let input = el()
-        .key(format!("on-canvas-{}", id.number()))
+        .key(crate::widgets::keys::on_canvas(id))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()

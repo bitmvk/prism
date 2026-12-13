@@ -1019,7 +1019,7 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
 fn above_rail(s: &State, key: &str, card: El, gap: f32) -> [El; 2] {
     let scrim = crate::scrim(crate::Look::of(s), key, crate::Scrim::Sheet);
     let layer = col()
-        .key(format!("{key}-layer"))
+        .key(crate::chrome::keys::layer(key))
         .pin(
             Some(0.0),
             Some(8.0),

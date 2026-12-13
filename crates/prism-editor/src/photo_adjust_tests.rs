@@ -179,7 +179,7 @@ fn no_adjustment_without_a_slider_panel_or_while_the_photo_takes_input() {
 
     tap(&mut rt, "tool-builtin.white_balance");
     let id = open_id(&rt);
-    tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
+    tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
     assert!(eyedropper::any_armed(&rt.state));
     assert!(!start(&mut rt.state));
 }
