@@ -40,13 +40,13 @@ fn a_second_and_later_gesture_step_edits_the_record_without_copying_it() {
 struct NoModels;
 
 impl prism_tools::ai_mask::MaskRunner for NoModels {
-    fn input_size(&self, _: &str, _: prism_tools::ai_mask::Quality) -> Option<u32> {
+    fn input_size(&self, _: &prism_core::host::ModelId, _: prism_tools::ai_mask::Quality) -> Option<u32> {
         None
     }
 
     fn run(
         &self,
-        model: &str,
+        model: &prism_core::host::ModelId,
         _: prism_tools::ai_mask::Quality,
         _: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,

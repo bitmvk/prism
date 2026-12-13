@@ -959,7 +959,7 @@ fn pick(s: &mut State, tool: &ToolId) {
     }
 }
 
-pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, model: String) {
+pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, model: Option<prism_core::host::ModelId>) {
     let tool = ToolId::new(ty.tool);
     let mut chosen = None;
     let init = |eng: &Engine, rec: &mut RecordEdit<'_>, id: InstanceId| {
@@ -967,7 +967,7 @@ pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, 
             l.invert = ty.invert;
             l.source.set_name(Some(ty.name.to_string()));
         }
-        let model = ParamValue::Text(model);
+        let model = prism_tools::ai_mask::model_param(model.as_ref());
         chosen = Some((id, choose_in_record(eng, rec, id, param_path!("model"), model)));
     };
     match join {

@@ -80,17 +80,17 @@ fn without_models_the_bake_fails_with_why() {
 struct KeepsInput(Mutex<Option<prism_core::tool::CpuImage>>);
 
 impl prism_tools::ai_mask::MaskRunner for KeepsInput {
-    fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
+    fn input_size(&self, _: &prism_core::host::ModelId, _: Quality) -> Option<u32> {
         Some(MODEL_INPUT)
     }
 
-    fn subject_models(&self) -> Vec<String> {
+    fn subject_models(&self) -> Vec<prism_core::host::ModelId> {
         vec!["test.keeps_input".into()]
     }
 
     fn run(
         &self,
-        _: &str,
+        _: &prism_core::host::ModelId,
         _: Quality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
@@ -154,16 +154,16 @@ fn a_bake_whose_render_raises_a_gpu_error_returns_it_and_writes_no_blob() {
 
 #[derive(Default)]
 struct Installable {
-    subject: Mutex<Vec<String>>,
+    subject: Mutex<Vec<prism_core::host::ModelId>>,
     matting: Mutex<Vec<prism_tools::ai_mask::MattingModel>>,
 }
 
 impl prism_tools::ai_mask::MaskRunner for Installable {
-    fn input_size(&self, model: &str, _: Quality) -> Option<u32> {
-        self.subject.lock().unwrap().iter().any(|m| m == model).then_some(MODEL_INPUT)
+    fn input_size(&self, model: &prism_core::host::ModelId, _: Quality) -> Option<u32> {
+        self.subject.lock().unwrap().contains(model).then_some(MODEL_INPUT)
     }
 
-    fn subject_models(&self) -> Vec<String> {
+    fn subject_models(&self) -> Vec<prism_core::host::ModelId> {
         self.subject.lock().unwrap().clone()
     }
 
@@ -173,7 +173,7 @@ impl prism_tools::ai_mask::MaskRunner for Installable {
 
     fn run(
         &self,
-        _: &str,
+        _: &prism_core::host::ModelId,
         _: Quality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,

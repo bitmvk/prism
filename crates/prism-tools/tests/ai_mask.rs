@@ -271,17 +271,17 @@ fn upsampling_follows_an_edge_in_colour_alone() {
 struct Shrinking(Mutex<Vec<Size>>);
 
 impl MaskRunner for Shrinking {
-    fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
+    fn input_size(&self, _: &prism_core::host::ModelId, _: Quality) -> Option<u32> {
         Some(MODEL_INPUT)
     }
 
-    fn subject_models(&self) -> Vec<String> {
+    fn subject_models(&self) -> Vec<prism_core::host::ModelId> {
         vec![THRESHOLD_MODEL.into()]
     }
 
     fn run(
         &self,
-        _: &str,
+        _: &prism_core::host::ModelId,
         _: Quality,
         image: &CpuImage,
         _: &WorkingSpace,
@@ -368,17 +368,17 @@ impl WithMatting {
 }
 
 impl MaskRunner for WithMatting {
-    fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
+    fn input_size(&self, _: &prism_core::host::ModelId, _: Quality) -> Option<u32> {
         Some(self.input)
     }
 
-    fn subject_models(&self) -> Vec<String> {
+    fn subject_models(&self) -> Vec<prism_core::host::ModelId> {
         vec![THRESHOLD_MODEL.into()]
     }
 
     fn run(
         &self,
-        _: &str,
+        _: &prism_core::host::ModelId,
         _: Quality,
         image: &CpuImage,
         _: &WorkingSpace,
@@ -404,7 +404,7 @@ impl MaskRunner for WithMatting {
     fn matting_models(&self) -> Vec<MattingModel> {
         (self.models.iter())
             .map(|(id, tile)| MattingModel {
-                id: id.to_string(),
+                id: (*id).into(),
                 tile: *tile,
             })
             .collect()
@@ -412,7 +412,7 @@ impl MaskRunner for WithMatting {
 
     fn run_matting(
         &self,
-        model: &str,
+        model: &prism_core::host::ModelId,
         image: &CpuImage,
         _: &WorkingSpace,
         dist: &[f32],
@@ -436,7 +436,7 @@ fn bake_matting(
 ) -> (Size, Vec<u8>) {
     let (w, h) = (1200u32, 800u32);
     let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = keyed_engine();
-    let settings = MlSettings { matting_model: matting_model.map(String::from), ..stages(second_pass, true) };
+    let settings = MlSettings { matting_model: matting_model.map(prism_core::host::ModelId::from), ..stages(second_pass, true) };
     eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner).with_settings(settings))), &key);
     let scene = |x: u32, y: u32| {
         let d = ((x as f32 + 0.5 - 600.0).powi(2) + (y as f32 + 0.5 - 400.0).powi(2)).sqrt();

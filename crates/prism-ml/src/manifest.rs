@@ -1,11 +1,12 @@
 use crate::litert::Accelerator;
 use crate::{MlError, Result};
+use prism_core::host::ModelId;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    pub id: String,
+    pub id: ModelId,
     pub name: String,
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Format::is_onnx")]
@@ -48,7 +49,7 @@ pub struct InputSpec {
     pub scale: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     #[default]
@@ -79,7 +80,7 @@ impl Format {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunsOn {
     #[default]
@@ -150,6 +151,13 @@ fn one() -> f32 {
     1.0
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModelFile {
+    pub id: ModelId,
+    pub format: Format,
+    pub runs_on: RunsOn,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Device {
     pub format: Format,
@@ -202,26 +210,13 @@ impl Manifest {
         }
     }
 
-    pub fn file_key(&self) -> String {
-        let format = match self.format {
-            Format::Onnx => "onnx",
-            Format::Tflite => "tflite",
-        };
-        let runs_on = match self.runs_on {
-            RunsOn::Gpu => "gpu",
-            RunsOn::Npu => "npu",
-        };
-        format!("{}:{format}:{runs_on}", self.id)
+    pub fn file(&self) -> ModelFile {
+        ModelFile { id: self.id.clone(), format: self.format, runs_on: self.runs_on }
     }
 
     pub fn validate(&self) -> Result<()> {
         let bad = |m: &str| Err(MlError::Manifest(format!("`{}`: {m}", self.id)));
-        let id_ok = !self.id.is_empty()
-            && self
-                .id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
-        if !id_ok {
+        if !self.id.is_well_formed() {
             return bad("ids use letters, digits, `.`, `-` and `_`");
         }
         if self.input.sizes.is_empty() || self.input.sizes.iter().any(|s| !(32..=4096).contains(s))

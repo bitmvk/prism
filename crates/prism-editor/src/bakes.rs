@@ -14,8 +14,27 @@ use std::time::Duration;
 
 pub(crate) const AUTO_BAKE_HOLD_STILL_SECS: f64 = 0.4;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BakeTiming {
+    Tool(prism_core::ToolId),
+    Mask { model: prism_core::host::ModelId, two_pass: bool, matting: Option<prism_core::host::ModelId> },
+}
+
+impl BakeTiming {
+    pub(crate) fn prefs_key(&self) -> String {
+        match self {
+            Self::Tool(tool) => format!("bake:{tool}"),
+            Self::Mask { model, two_pass, matting } => {
+                let two_pass = if *two_pass { "+two_pass" } else { "" };
+                let matting = matting.as_ref().map(|m| format!("+matting:{m}")).unwrap_or_default();
+                format!("{model}{two_pass}{matting}")
+            }
+        }
+    }
+}
+
 pub(crate) struct Ask {
-    pub(crate) timing_key: String,
+    pub(crate) timing: BakeTiming,
     pub(crate) params_to_set: Vec<(ParamPath, ParamValue)>,
     pub(crate) own_undo_step: bool,
     pub(crate) failure_toast_prefix: Option<&'static str>,
@@ -113,8 +132,8 @@ fn signature(inst: &Instance) -> u64 {
     ParamReads::Everything.values_in_where(inst.params(), |v| !matches!(v, ParamValue::Blob(_)))
 }
 
-fn timing_key(def: &ToolDef) -> String {
-    format!("bake:{}", def.id)
+fn timing_of(def: &ToolDef) -> BakeTiming {
+    BakeTiming::Tool(def.id.clone())
 }
 
 pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
@@ -146,7 +165,7 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
             sig,
             params,
             started_clock: s.clock,
-            expected_secs: s.app_data.model_secs(&ask.timing_key),
+            expected_secs: s.app_data.model_secs(&ask.timing),
             token: token.clone(),
             ask,
         },
@@ -190,7 +209,7 @@ fn bake_now(s: &mut State, id: InstanceId) {
         return;
     };
     let ask = Ask {
-        timing_key: timing_key(def),
+        timing: timing_of(def),
         params_to_set: Vec::new(),
         own_undo_step: def.bake_mode() == Some(BakeMode::Manual),
         failure_toast_prefix: None,
@@ -268,7 +287,7 @@ fn land(s: &mut State, b: Landed) {
     if b.blobs.is_ok() {
         let secs = (s.clock - req.started_clock) as f32;
         if secs > 0.0 {
-            s.app_data.set_model_secs(&req.ask.timing_key, secs);
+            s.app_data.set_model_secs(&req.ask.timing, secs);
         }
     }
     if b.session_id != s.session.id() {
@@ -334,19 +353,19 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
     let Some(rec) = s.session.doc.rec() else {
         return false;
     };
-    let wanted: Vec<(InstanceId, u64, String)> = (rec.instances().into_iter())
+    let wanted: Vec<(InstanceId, u64, BakeTiming)> = (rec.instances().into_iter())
         .filter_map(|inst| {
             let def = eng.registry().tool(inst.tool())?;
             let stale = def.bake_mode() == Some(BakeMode::Auto)
                 && s.bakes.freshness(def, inst, &host) != Freshness::Current;
-            stale.then(|| (inst.id(), signature(inst), timing_key(def)))
+            stale.then(|| (inst.id(), signature(inst), timing_of(def)))
         })
         .collect();
     s.bakes.due.retain(|id, _| wanted.iter().any(|w| w.0 == *id));
     let live = crate::history::gesture_live(s);
     let mut changed = false;
     let mut next: Option<f64> = None;
-    for (id, sig, timing_key) in wanted {
+    for (id, sig, timing) in wanted {
         let b = &s.bakes;
         if b.running.get(&id).is_some_and(|r| r.sig == sig)
             || b.errors.get(&id).is_some_and(|f| f.sig == sig)
@@ -365,7 +384,7 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
         };
         if !live || s.clock >= due {
             let ask = Ask {
-                timing_key,
+                timing,
                 params_to_set: Vec::new(),
                 own_undo_step: false,
                 failure_toast_prefix: None,

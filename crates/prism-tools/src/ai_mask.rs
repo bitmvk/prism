@@ -1,7 +1,7 @@
 use prism_core::Params;
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
-use prism_core::host::{MattingChoice, Ml, MlChoice, MlKind, MlQuality, MlRequest, MlSettings};
+use prism_core::host::{MattingChoice, Ml, MlChoice, MlKind, MlQuality, MlRequest, MlSettings, ModelId};
 pub use prism_core::host::MlMask;
 use crate::matting::{MaskValues, Upsampled};
 use prism_core::tool::CpuImage;
@@ -32,17 +32,17 @@ impl From<MlQuality> for Quality {
 }
 
 pub trait MaskRunner: Send + Sync {
-    fn input_size(&self, model: &str, quality: Quality) -> Option<u32>;
+    fn input_size(&self, model: &ModelId, quality: Quality) -> Option<u32>;
 
     fn run(
         &self,
-        model: &str,
+        model: &ModelId,
         quality: Quality,
         image: &CpuImage,
         working: &WorkingSpace,
     ) -> Result<MlMask, String>;
 
-    fn subject_models(&self) -> Vec<String> {
+    fn subject_models(&self) -> Vec<ModelId> {
         Vec::new()
     }
 
@@ -52,7 +52,7 @@ pub trait MaskRunner: Send + Sync {
 
     fn run_matting(
         &self,
-        model: &str,
+        model: &ModelId,
         image: &CpuImage,
         working: &WorkingSpace,
         dist: &[f32],
@@ -64,7 +64,7 @@ pub trait MaskRunner: Send + Sync {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MattingModel {
-    pub id: String,
+    pub id: ModelId,
     pub tile: u32,
 }
 
@@ -76,13 +76,13 @@ pub struct MattedTile {
 
 pub fn matting_for<'a>(
     models: &'a [MattingModel],
-    preferred: Option<&str>,
+    preferred: Option<&ModelId>,
     size: Size,
 ) -> Option<&'a MattingModel> {
     let tiles: Vec<u32> = models.iter().map(|m| m.tile).collect();
     let fits = |m: &&MattingModel| crate::matting::tile_for(size, &[m.tile]).is_some();
     (models.iter().filter(fits))
-        .find(|m| Some(m.id.as_str()) == preferred)
+        .find(|m| Some(&m.id) == preferred)
         .or_else(|| {
             let tile = crate::matting::tile_for(size, &tiles)?;
             models.iter().find(|m| m.tile == tile)
@@ -91,7 +91,7 @@ pub fn matting_for<'a>(
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InstalledModels {
-    pub subject: Vec<String>,
+    pub subject: Vec<ModelId>,
     pub matting: Vec<MattingModel>,
 }
 
@@ -122,11 +122,11 @@ impl MaskModels {
         Self { settings, ..self }
     }
 
-    fn subject_model(&self, asked: Option<&str>) -> Result<String, String> {
+    fn subject_model(&self, asked: Option<&ModelId>) -> Result<ModelId, String> {
         let installed = &self.installed.subject;
         if let Some(id) = asked {
-            return match installed.iter().any(|m| m == id) {
-                true => Ok(id.to_string()),
+            return match installed.contains(id) {
+                true => Ok(id.clone()),
                 false => Err(format!("subject model `{id}` is not installed")),
             };
         }
@@ -136,7 +136,7 @@ impl MaskModels {
 }
 
 impl Ml for MaskModels {
-    fn models(&self, kind: MlKind) -> Vec<String> {
+    fn models(&self, kind: MlKind) -> Vec<ModelId> {
         match kind {
             MlKind::Subject => self.installed.subject.clone(),
             MlKind::Matting => (self.installed.matting.iter()).map(|m| m.id.clone()).collect(),
@@ -148,10 +148,10 @@ impl Ml for MaskModels {
     }
 
     fn choose(&self, request: &MlRequest, input: Size) -> Result<MlChoice, String> {
-        let model = self.subject_model(request.model.as_deref())?;
+        let model = self.subject_model(request.model.as_ref())?;
         let matting = match &request.matting {
             None => MattingChoice::NotAsked,
-            Some(stage) => match matting_for(&self.installed.matting, stage.preferred.as_deref(), input) {
+            Some(stage) => match matting_for(&self.installed.matting, stage.preferred.as_ref(), input) {
                 Some(fits) => MattingChoice::Runs(fits.id.clone()),
                 None => MattingChoice::Skipped(format!("no installed matting model fits a {}×{} input", input.w, input.h)),
             },
@@ -186,7 +186,7 @@ impl Ml for MaskModels {
     }
 
     fn input_size(&self, request: &MlRequest) -> Option<u32> {
-        let model = self.subject_model(request.model.as_deref()).ok()?;
+        let model = self.subject_model(request.model.as_ref()).ok()?;
         let size = self.runner.input_size(&model, request.quality.into())?;
         let coarse = if request.second_pass { size * TWO_PASS_INPUT } else { size };
         let matting_runs = request.matting.is_some() && !self.installed.matting.is_empty();
@@ -201,10 +201,14 @@ const PAD_TEXELS: f32 = 2.0;
 const MIN_RESOLUTION_GAIN_FOR_A_SECOND_PASS: f32 = 1.2;
 const MATTING_INPUT: u32 = 2;
 
-pub fn model_of(p: &Params) -> String {
+pub fn model_param(model: Option<&ModelId>) -> prism_core::ParamValue {
+    prism_core::ParamValue::Text(model.map(|m| m.as_str().to_string()).unwrap_or_default())
+}
+
+pub fn model_of(p: &Params) -> Option<ModelId> {
     match p.at(param_path!("model")) {
-        Some(prism_core::ParamValue::Text(t)) => t.clone(),
-        _ => String::new(),
+        Some(prism_core::ParamValue::Text(t)) if !t.is_empty() => Some(ModelId::new(t.as_str())),
+        _ => None,
     }
 }
 

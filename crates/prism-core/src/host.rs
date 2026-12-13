@@ -4,8 +4,38 @@ use crate::io::LensInfo;
 use crate::tool::CpuImage;
 use std::sync::Arc;
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ModelId(String);
+
+impl ModelId {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_well_formed(&self) -> bool {
+        !self.0.is_empty() && self.0.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    }
+}
+
+impl From<&str> for ModelId {
+    fn from(id: &str) -> Self {
+        Self::new(id)
+    }
+}
+
+impl std::fmt::Display for ModelId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 pub trait Ml: Send + Sync {
-    fn models(&self, kind: MlKind) -> Vec<String>;
+    fn models(&self, kind: MlKind) -> Vec<ModelId>;
 
     fn settings(&self) -> &MlSettings;
 
@@ -18,7 +48,7 @@ pub trait Ml: Send + Sync {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MlRequest {
-    pub model: Option<String>,
+    pub model: Option<ModelId>,
     pub quality: MlQuality,
     pub second_pass: bool,
     pub matting: Option<MattingStage>,
@@ -26,12 +56,12 @@ pub struct MlRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MattingStage {
-    pub preferred: Option<String>,
+    pub preferred: Option<ModelId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MlChoice {
-    pub model: String,
+    pub model: ModelId,
     pub matting: MattingChoice,
 }
 
@@ -39,7 +69,7 @@ pub struct MlChoice {
 #[serde(rename_all = "snake_case")]
 pub enum MattingChoice {
     NotAsked,
-    Runs(String),
+    Runs(ModelId),
     Skipped(String),
 }
 
@@ -77,10 +107,10 @@ pub struct MlMask {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MlSettings {
-    pub subject_model: Option<String>,
+    pub subject_model: Option<ModelId>,
     pub second_pass: bool,
     pub matting: bool,
-    pub matting_model: Option<String>,
+    pub matting_model: Option<ModelId>,
 }
 
 impl MlSettings {
@@ -120,7 +150,7 @@ impl MlSetting {
 #[serde(untagged)]
 pub enum MlSettingValue {
     Flag(bool),
-    Model(Option<String>),
+    Model(Option<ModelId>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,5 +234,19 @@ impl std::fmt::Debug for HostData {
             self.lens_profiles.is_some(),
             self.generation
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bake_record_an_older_build_wrote_reads_and_writes_back_byte_for_byte() {
+        let old = r#"{"request":{"model":"isnet-general","quality":"best","second_pass":true,"matting":{"preferred":"modnet-512"}},"input":{"w":640,"h":480},"chose":{"model":"isnet-general","matting":{"runs":"modnet-512"}}}"#;
+        let run: MlRun = serde_json::from_str(old).unwrap();
+        assert_eq!(run.chose.model, ModelId::new("isnet-general"));
+        assert_eq!(run.chose.matting, MattingChoice::Runs(ModelId::new("modnet-512")));
+        assert_eq!(serde_json::to_string(&run).unwrap(), old);
     }
 }

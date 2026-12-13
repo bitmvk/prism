@@ -1,10 +1,15 @@
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
+use prism_core::host::ModelId;
 use prism_core::tool::CpuImage;
 use prism_ml::litert::{Accelerator, Model};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+
+fn installed_file(s: &prism_ml::ModelStore, id: &str) -> prism_ml::ModelFile {
+    s.get(&ModelId::new(id)).expect("the model is installed").manifest.file()
+}
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.tflite")
@@ -89,7 +94,7 @@ fn the_store_runs_a_tflite_model() {
     )
     .unwrap();
     assert_eq!(s.installed().len(), 1);
-    s.set_targets("test.brightness", vec![Accelerator::Cpu]);
+    s.set_targets(installed_file(&s, "test.brightness"), vec![Accelerator::Cpu]);
     let size = Size::new(64, 64);
     let image = CpuImage {
         size,
@@ -106,7 +111,7 @@ fn the_store_runs_a_tflite_model() {
     {
         let mask = s
             .run(
-                "test.brightness",
+                &ModelId::new("test.brightness"),
                 Quality::Best,
                 &image,
                 &WorkingSpace::default(),
@@ -390,8 +395,8 @@ fn the_store_runs_a_matting_tile() {
         data: vec![[0.2, 0.2, 0.2, 1.0]; T * T],
     };
     let ws = WorkingSpace::default();
-    s.set_targets("test.matting", vec![Accelerator::Cpu]);
-    let out = s.run_matting("test.matting", &image, &ws, &dist(3.0, 1.0)).unwrap();
+    s.set_targets(installed_file(&s, "test.matting"), vec![Accelerator::Cpu]);
+    let out = s.run_matting(&ModelId::new("test.matting"), &image, &ws, &dist(3.0, 1.0)).unwrap();
     assert_eq!(out.alpha.len(), T * T);
     assert!(
         (out.alpha[0] - 0.75).abs() < 1e-4,
@@ -399,7 +404,7 @@ fn the_store_runs_a_matting_tile() {
         out.alpha[0]
     );
     assert!(out.trimap, "the file reads the distance maps");
-    assert!(s.run_matting("test.other", &image, &ws, &dist(3.0, 1.0)).is_err());
+    assert!(s.run_matting(&ModelId::new("test.other"), &image, &ws, &dist(3.0, 1.0)).is_err());
 
     let bytes = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting-image.tflite"),
@@ -415,8 +420,8 @@ fn the_store_runs_a_matting_tile() {
         &AtomicBool::new(false),
     )
     .unwrap();
-    s.set_targets("test.image-only", vec![Accelerator::Cpu]);
-    let out = s.run_matting("test.image-only", &image, &ws, &dist(3.0, 1.0)).unwrap();
+    s.set_targets(installed_file(&s, "test.image-only"), vec![Accelerator::Cpu]);
+    let out = s.run_matting(&ModelId::new("test.image-only"), &image, &ws, &dist(3.0, 1.0)).unwrap();
     assert!(!out.trimap);
     assert!(
         (out.alpha[0] - 0.4845).abs() < 1e-3,

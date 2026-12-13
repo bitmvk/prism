@@ -94,7 +94,7 @@ fn start(s: &mut State) {
             let mut sh = lock(&shared);
             sh.phase = match result {
                 Ok(spec) => {
-                    let models = (spec.models().into_iter())
+                    let models = (spec.groups().into_iter())
                         .map(|m| (m.to_string(), spec.missing_bytes(&store, m)))
                         .collect();
                     sh.spec = Some(Arc::new(spec));

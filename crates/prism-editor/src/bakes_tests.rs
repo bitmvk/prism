@@ -384,17 +384,17 @@ fn only_params_the_bake_read_make_it_stale() {
 struct Threshold;
 
 impl MaskRunner for Threshold {
-    fn input_size(&self, model: &str, _: ModelQuality) -> Option<u32> {
-        (model == "test.threshold").then_some(64)
+    fn input_size(&self, model: &prism_core::host::ModelId, _: ModelQuality) -> Option<u32> {
+        (model.as_str() == "test.threshold").then_some(64)
     }
 
-    fn subject_models(&self) -> Vec<String> {
+    fn subject_models(&self) -> Vec<prism_core::host::ModelId> {
         vec!["test.threshold".into()]
     }
 
     fn run(
         &self,
-        _: &str,
+        _: &prism_core::host::ModelId,
         _: ModelQuality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
@@ -412,17 +412,17 @@ impl MaskRunner for Threshold {
 struct NoModels;
 
 impl MaskRunner for NoModels {
-    fn input_size(&self, _: &str, _: ModelQuality) -> Option<u32> {
+    fn input_size(&self, _: &prism_core::host::ModelId, _: ModelQuality) -> Option<u32> {
         None
     }
 
-    fn subject_models(&self) -> Vec<String> {
+    fn subject_models(&self) -> Vec<prism_core::host::ModelId> {
         Vec::new()
     }
 
     fn run(
         &self,
-        model: &str,
+        model: &prism_core::host::ModelId,
         _: ModelQuality,
         _: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
@@ -631,4 +631,13 @@ fn a_bake_in_flight_lands_on_the_open_photo_when_another_photo_fails_to_open() {
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(amount(&rt, id)), "the bake lands on the photo it was made for");
     assert!(rt.state.bakes.errors.is_empty());
+}
+
+#[test]
+fn a_bake_timing_keeps_the_prefs_key_older_builds_saved_its_seconds_under() {
+    let mask = |two_pass, matting: Option<&str>| BakeTiming::Mask { model: "isnet-general".into(), two_pass, matting: matting.map(Into::into) };
+    assert_eq!(mask(false, None).prefs_key(), "isnet-general");
+    assert_eq!(mask(true, Some("modnet-512")).prefs_key(), "isnet-general+two_pass+matting:modnet-512");
+    assert_eq!(mask(false, Some("fba-512")).prefs_key(), "isnet-general+matting:fba-512");
+    assert_eq!(BakeTiming::Tool(prism_core::ToolId::new("builtin.mask.subject")).prefs_key(), "bake:builtin.mask.subject");
 }

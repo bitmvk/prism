@@ -239,17 +239,17 @@ pub const MODEL_INPUT: u32 = 64;
 pub struct Threshold(pub std::sync::Mutex<Vec<(String, prism_tools::ai_mask::Quality, prism_core::Size)>>);
 
 impl prism_tools::ai_mask::MaskRunner for Threshold {
-    fn input_size(&self, model: &str, _: prism_tools::ai_mask::Quality) -> Option<u32> {
-        (model == "test.threshold").then_some(MODEL_INPUT)
+    fn input_size(&self, model: &prism_core::host::ModelId, _: prism_tools::ai_mask::Quality) -> Option<u32> {
+        (model.as_str() == "test.threshold").then_some(MODEL_INPUT)
     }
 
-    fn subject_models(&self) -> Vec<String> {
+    fn subject_models(&self) -> Vec<prism_core::host::ModelId> {
         vec!["test.threshold".into()]
     }
 
     fn run(
         &self,
-        model: &str,
+        model: &prism_core::host::ModelId,
         quality: prism_tools::ai_mask::Quality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
@@ -257,7 +257,7 @@ impl prism_tools::ai_mask::MaskRunner for Threshold {
         self.0
             .lock()
             .unwrap()
-            .push((model.into(), quality, image.size));
+            .push((model.to_string(), quality, image.size));
         Ok(prism_tools::ai_mask::MlMask {
             size: image.size,
             values: image

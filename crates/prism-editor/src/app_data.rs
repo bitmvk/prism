@@ -158,12 +158,12 @@ impl AppData {
         self.write_the_kept_settings();
     }
 
-    pub(crate) fn model_secs(&self, id: &str) -> Option<f32> {
-        self.kept.model_secs.get(id).copied()
+    pub(crate) fn model_secs(&self, timing: &crate::bakes::BakeTiming) -> Option<f32> {
+        self.kept.model_secs.get(&timing.prefs_key()).copied()
     }
 
-    pub(crate) fn set_model_secs(&mut self, id: &str, secs: f32) {
-        self.kept.model_secs.insert(id.to_string(), secs);
+    pub(crate) fn set_model_secs(&mut self, timing: &crate::bakes::BakeTiming, secs: f32) {
+        self.kept.model_secs.insert(timing.prefs_key(), secs);
         self.write_the_kept_settings();
     }
 
@@ -357,7 +357,7 @@ mod tests {
             |k| k.settings.default_model = Some("isnet".into()),
             |k| k.settings.ai_refine = Refine::TwoPass,
             |k| k.settings.ai_matting = Some("modnet".into()),
-            |k| k.settings.ai_targets = [("isnet".to_string(), vec![(prism_ml::Accelerator::Gpu, true)])].into(),
+            |k| k.settings.ai_targets = [(prism_ml::ModelFile { id: "isnet".into(), format: prism_ml::Format::Tflite, runs_on: prism_ml::RunsOn::Gpu }, vec![(prism_ml::Accelerator::Gpu, true)])].into(),
             |k| k.hide_first_layer_warning = true,
             |k| k.model_secs = [("isnet".to_string(), 1.5)].into(),
             |k| k.linked_folders = vec!["content://linked".into()],

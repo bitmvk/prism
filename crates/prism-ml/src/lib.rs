@@ -11,8 +11,9 @@ pub use catalog::{CATALOG_URL, Catalog, CatalogEntry, fetch};
 pub use litert::Accelerator;
 pub use manifest::{
     Activation, Aspect, Device, Format, InputSpec, Kind, Layout, MATTING_DIST, MATTING_IMAGE,
-    Manifest, Normalize, OutputSpec, RunsOn,
+    Manifest, ModelFile, Normalize, OutputSpec, RunsOn,
 };
+use prism_core::host::ModelId;
 pub use store::{Installed, ModelStore, Progress, free_bytes, mask_models_in};
 
 #[derive(Debug, thiserror::Error)]
@@ -28,7 +29,7 @@ pub enum MlError {
     #[error("the download was cancelled")]
     Cancelled,
     #[error("model `{0}` is not installed")]
-    NotInstalled(String),
+    NotInstalled(ModelId),
     #[error("bad manifest: {0}")]
     Manifest(String),
     #[error("the model failed to run: {0}")]

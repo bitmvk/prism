@@ -1039,7 +1039,7 @@ fn stages_of(request: &MlRequest) -> Vec<f32> {
 }
 
 impl Ml for FakeMl {
-    fn models(&self, kind: MlKind) -> Vec<String> {
+    fn models(&self, kind: MlKind) -> Vec<prism_core::host::ModelId> {
         match kind {
             MlKind::Subject => vec!["fake.subject".into()],
             MlKind::Matting => vec!["fake.matting".into()],
@@ -1069,7 +1069,7 @@ impl Ml for FakeMl {
 
     fn input_size(&self, request: &MlRequest) -> Option<u32> {
         let size = FAKE_INPUT_PX[request.quality as usize] * if request.second_pass { FAKE_SECOND_PASS_INPUT } else { 1 };
-        request.model.as_deref().is_none_or(|m| m == "fake.subject").then_some(size)
+        request.model.as_ref().is_none_or(|m| m.as_str() == "fake.subject").then_some(size)
     }
 }
 

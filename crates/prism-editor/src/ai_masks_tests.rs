@@ -2,6 +2,7 @@ use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
 use crate::app_tests::{opened, settle, tap};
+use prism_core::host::ModelId;
 use prism_ml::{InstallError, Manifest, MlError};
 use rune::{Key, KeyEvent};
 
@@ -44,7 +45,7 @@ fn with_store(rt: &mut Rt, name: &str, empty: bool) {
 }
 
 fn manifest_of(rt: &Rt, id: &str) -> Manifest {
-    rt.state.ai.installed_model(id).unwrap().manifest.clone()
+    rt.state.ai.installed_model(&ModelId::new(id)).unwrap().manifest.clone()
 }
 
 fn layer(rt: &Rt) -> prism_core::edit::Instance {
@@ -107,7 +108,7 @@ fn background_waits_for_make_mask_then_runs_its_model() {
     let l = mask_layer(&rt);
     assert!(l.invert, "Background is the inverted subject");
     assert_eq!(l.source.name(), Some("Background"));
-    assert_eq!(ai_mask::model_of(l.source.params()), MODEL_ID);
+    assert_eq!(ai_mask::model_of(l.source.params()).as_ref().map(ModelId::as_str), Some(MODEL_ID));
     assert!(
         rt.state.bakes.running.is_empty() && rt.state.ai.run.is_none(),
         "nothing runs yet"
@@ -131,7 +132,7 @@ fn background_waits_for_make_mask_then_runs_its_model() {
         "the new layer, then its mask as its own step"
     );
     assert!(
-        rt.state.app_data.model_secs(MODEL_ID).is_some(),
+        rt.state.app_data.model_secs(&crate::bakes::BakeTiming::Mask { model: MODEL_ID.into(), two_pass: false, matting: None }).is_some(),
         "the run is timed"
     );
 
@@ -163,7 +164,7 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
     let mut rt = opened();
     with_store(&mut rt, "no-dialog", false);
     install(&mut rt.state, OTHER_ID, "Other");
-    set_default(&mut rt.state, OTHER_ID);
+    set_default(&mut rt.state, &ModelId::new(OTHER_ID));
     crate::masks::tests::enter_mode(&mut rt);
     let before = steps(&rt);
     tap(&mut rt, crate::masks::keys::MASK_NEW);
@@ -178,10 +179,10 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
         "no dialog asks which model"
     );
     assert_eq!(steps(&rt), before + 1, "the layer is made at once");
-    assert_eq!(ai_mask::model_of(layer(&rt).params()), OTHER_ID);
+    assert_eq!(ai_mask::model_of(layer(&rt).params()).as_ref().map(ModelId::as_str), Some(OTHER_ID));
 
     add_ai(&mut rt, "background");
-    assert_eq!(ai_mask::model_of(layer(&rt).params()), OTHER_ID);
+    assert_eq!(ai_mask::model_of(layer(&rt).params()).as_ref().map(ModelId::as_str), Some(OTHER_ID));
     assert_eq!(steps(&rt), before + 2);
 
     crate::masks::add_layer(
@@ -190,7 +191,7 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
         prism_core::edit::Combine::Add,
     );
     settled(&mut rt);
-    assert_eq!(ai_mask::model_of(layer(&rt).params()), OTHER_ID);
+    assert_eq!(ai_mask::model_of(layer(&rt).params()).as_ref().map(ModelId::as_str), Some(OTHER_ID));
     assert_eq!(mask_layer(&rt).source.name(), Some("Subject"));
 }
 
@@ -199,7 +200,7 @@ fn without_a_model_the_layer_says_to_download_one() {
     let mut rt = opened();
     with_store(&mut rt, "none", true);
     let id = add_ai(&mut rt, "subject");
-    assert_eq!(ai_mask::model_of(layer(&rt).params()), "");
+    assert_eq!(ai_mask::model_of(layer(&rt).params()), None);
     assert!(rt.state.bakes.running.is_empty());
     assert!(status_note(&rt.state, id).unwrap().contains("download"));
     assert!(!baked(&rt));
@@ -324,14 +325,14 @@ fn the_model_dropdown_switches_the_layers_model() {
     with_store(&mut rt, "dropdown", false);
     install(&mut rt.state, OTHER_ID, "Other");
     let id = add_ai(&mut rt, "subject");
-    assert_eq!(ai_mask::model_of(layer(&rt).params()), MODEL_ID);
+    assert_eq!(ai_mask::model_of(layer(&rt).params()).as_ref().map(ModelId::as_str), Some(MODEL_ID));
     let dropdown = crate::ai_masks::keys::ai_model_dropdown(id);
     tap(&mut rt, &dropdown);
     assert_eq!(rt.state.ai.popup, Some(Popup::Models(id)));
     assert!(rt.find("ai-models-menu").is_some());
-    assert!(rt.find(&crate::ai_masks::keys::ai_model_option(MODEL_ID)).is_some());
-    tap(&mut rt, &crate::ai_masks::keys::ai_model_option(OTHER_ID));
-    assert_eq!(ai_mask::model_of(layer(&rt).params()), OTHER_ID);
+    assert!(rt.find(&crate::ai_masks::keys::ai_model_option(&ModelId::new(MODEL_ID))).is_some());
+    tap(&mut rt, &crate::ai_masks::keys::ai_model_option(&ModelId::new(OTHER_ID)));
+    assert_eq!(ai_mask::model_of(layer(&rt).params()).as_ref().map(ModelId::as_str), Some(OTHER_ID));
     assert_eq!(rt.state.ai.popup, None, "choosing closes the list");
     assert!(
         rt.state.bakes.running.is_empty(),
@@ -353,17 +354,17 @@ fn the_model_menu_makes_default_and_opens_infer_on() {
     let id = add_ai(&mut rt, "subject");
     let more = |rt: &mut Rt| {
         tap(rt, &crate::ai_masks::keys::ai_model_dropdown(id));
-        tap(rt, &crate::ai_masks::keys::ai_model_more(OTHER_ID));
+        tap(rt, &crate::ai_masks::keys::ai_model_more(&ModelId::new(OTHER_ID)));
         assert_eq!(rt.state.ai.popup, Some(Popup::More(id, OTHER_ID.into())));
     };
     more(&mut rt);
     assert!(rt.find("ai-infer-on").is_some());
     tap(&mut rt, "ai-make-default");
-    assert_eq!(rt.state.settings.default_model.as_deref(), Some(OTHER_ID));
+    assert_eq!(rt.state.settings.default_model.as_ref().map(ModelId::as_str), Some(OTHER_ID));
     assert_eq!(rt.state.ai.popup, None);
     assert_eq!(
         ai_mask::model_of(layer(&rt).params()),
-        MODEL_ID,
+        Some(MODEL_ID.into()),
         "the layer keeps its own model"
     );
 
@@ -414,13 +415,13 @@ fn targets_keep_the_users_order_and_one_stays_on() {
 fn targets_are_saved_per_file() {
     let mut rt = opened();
     with_store(&mut rt, "targets-saved", false);
-    edit_targets(&mut rt.state, MODEL_ID, |t| {
+    edit_targets(&mut rt.state, &ModelId::new(MODEL_ID), |t| {
         t.push((Accelerator::Npu, false))
     });
     let m = manifest_of(&rt, MODEL_ID);
     let saved = rt.state.app_data.settings();
     assert_eq!(
-        saved.ai_targets.get(&m.file_key()),
+        saved.ai_targets.get(&m.file()),
         Some(&vec![(Accelerator::Cpu, true), (Accelerator::Npu, false)])
     );
     assert_eq!(targets(&rt.state, &m), [(Accelerator::Cpu, true)]);
@@ -438,9 +439,9 @@ fn settings_lists_installed_models_and_removes_one() {
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-ai");
     tap(&mut rt, crate::ai_masks::keys::SETTINGS_AI_DEFAULT);
-    tap(&mut rt, &crate::ai_masks::keys::settings_ai_default(MODEL_ID));
-    assert_eq!(rt.state.settings.default_model.as_deref(), Some(MODEL_ID));
-    tap(&mut rt, &crate::ai_masks::keys::settings_ai_remove(MODEL_ID));
+    tap(&mut rt, &crate::ai_masks::keys::settings_ai_default(&ModelId::new(MODEL_ID)));
+    assert_eq!(rt.state.settings.default_model.as_ref().map(ModelId::as_str), Some(MODEL_ID));
+    tap(&mut rt, &crate::ai_masks::keys::settings_ai_remove(&ModelId::new(MODEL_ID)));
     assert!(rt.state.ai.subject_models().is_empty());
     assert!(rt.state.ai.store.as_ref().unwrap().installed().is_empty());
 }
@@ -469,11 +470,11 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
     with_store(&mut rt, "default", false);
     assert_eq!(
         default_model(&rt.state),
-        MODEL_ID,
+        Some(MODEL_ID.into()),
         "the only installed model"
     );
-    set_default(&mut rt.state, MODEL_ID);
-    assert_eq!(rt.state.settings.default_model.as_deref(), Some(MODEL_ID));
+    set_default(&mut rt.state, &ModelId::new(MODEL_ID));
+    assert_eq!(rt.state.settings.default_model.as_ref().map(ModelId::as_str), Some(MODEL_ID));
     let id = enter_mode_with_subject(&mut rt);
     let eng = rt.state.engine.cloned().unwrap();
     rt.state.apply(Change::COMPLETED, |rec| {
@@ -484,7 +485,7 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
     assert!(rt.state.bakes.running.contains_key(&id), "it runs the default");
     bakes_land(&mut rt);
     let inst = rt.state.find_instance(id).unwrap();
-    assert_eq!(ai_mask::model_of(inst.params()), MODEL_ID);
+    assert_eq!(ai_mask::model_of(inst.params()).as_ref().map(ModelId::as_str), Some(MODEL_ID));
     assert!(matches!(
         inst.params().at(param_path!("bitmap")),
         Some(ParamValue::Blob(Some(_)))
@@ -534,9 +535,9 @@ fn a_model_this_device_cannot_run_is_dimmed_once_with_its_download_disabled_insi
     };
     assert_eq!(opacity_of("settings-ai-model-elsewhere"), crate::UNAVAILABLE_OPACITY, "the row is dimmed");
     assert_eq!(opacity_of("settings-ai-download-elsewhere"), crate::UNAVAILABLE_OPACITY, "the button inside, not twice");
-    let before = rt.state.ai.download_progress("elsewhere").is_some();
+    let before = rt.state.ai.download_progress(&ModelId::new("elsewhere")).is_some();
     tap(&mut rt, "settings-ai-download-elsewhere");
-    assert_eq!(rt.state.ai.download_progress("elsewhere").is_some(), before, "and it does not download");
+    assert_eq!(rt.state.ai.download_progress(&ModelId::new("elsewhere")).is_some(), before, "and it does not download");
 }
 
 #[test]
@@ -558,10 +559,10 @@ fn a_model_with_a_newer_catalog_file_offers_update() {
         tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
         tap(&mut rt, "settings-cat-ai");
         assert_eq!(
-            rt.find(&crate::ai_masks::keys::settings_ai_update(MODEL_ID)).is_some(),
+            rt.find(&crate::ai_masks::keys::settings_ai_update(&ModelId::new(MODEL_ID))).is_some(),
             update
         );
-        assert!(rt.find(&crate::ai_masks::keys::settings_ai_remove(MODEL_ID)).is_some());
+        assert!(rt.find(&crate::ai_masks::keys::settings_ai_remove(&ModelId::new(MODEL_ID))).is_some());
     }
 }
 
@@ -577,7 +578,7 @@ fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
         toast.contains("No matting model") && toast.contains("Settings"),
         "{toast}"
     );
-    assert_eq!(rt.state.bakes.running[&id].ask.timing_key, MODEL_ID);
+    assert_eq!(rt.state.bakes.running[&id].ask.timing, crate::bakes::BakeTiming::Mask { model: MODEL_ID.into(), two_pass: false, matting: None });
     bakes_land(&mut rt);
     assert!(baked(&rt), "the mask is made without matting");
 }
@@ -601,7 +602,7 @@ fn a_made_mask_goes_stale_when_a_setting_its_bake_read_changes_and_not_otherwise
         s.bakes.freshness(eng.registry().tool(inst.tool()).unwrap(), inst, &eng.host_data())
     };
     assert_eq!(freshness(&rt), crate::bakes::Freshness::Current);
-    set_matting(&mut rt.state, "modnet");
+    set_matting(&mut rt.state, &ModelId::new("modnet"));
     assert_eq!(freshness(&rt), crate::bakes::Freshness::Current, "matting is off, so the bake never read its model");
     set_refine(&mut rt.state, Refine::TwoPass);
     assert_eq!(freshness(&rt), crate::bakes::Freshness::Stale, "the bake read the second pass setting");
@@ -656,9 +657,9 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
     }
     tap(&mut rt, "ai-matting-modnet");
     rt.frame(1.0);
-    assert_eq!(rt.state.settings.ai_matting.as_deref(), Some("modnet"));
+    assert_eq!(rt.state.settings.ai_matting.as_ref().map(ModelId::as_str), Some("modnet"));
     assert!(checked(&rt, "ai-matting-modnet") && !checked(&rt, "ai-matting-fba"));
-    assert_eq!(engine_ml_settings(&rt).matting_model.as_deref(), Some("modnet"));
+    assert_eq!(engine_ml_settings(&rt).matting_model.as_ref().map(ModelId::as_str), Some("modnet"));
 
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(1.0 / 60.0);
@@ -678,8 +679,8 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
     assert!(checked(&rt, "settings-ai-matting-modnet"));
     tap(&mut rt, "settings-ai-matting-fba");
     rt.frame(1.0);
-    assert_eq!(rt.state.settings.ai_matting.as_deref(), Some("fba"));
-    assert_eq!(engine_ml_settings(&rt).matting_model.as_deref(), Some("fba"));
+    assert_eq!(rt.state.settings.ai_matting.as_ref().map(ModelId::as_str), Some("fba"));
+    assert_eq!(engine_ml_settings(&rt).matting_model.as_ref().map(ModelId::as_str), Some("fba"));
 }
 
 fn freshness_of(rt: &Rt, id: InstanceId) -> crate::bakes::Freshness {
@@ -720,7 +721,7 @@ fn removing_the_subject_model_a_mask_was_made_with_makes_the_mask_stale() {
     bakes_land(&mut rt);
     assert!(baked(&rt));
     assert_eq!(freshness_of(&rt, id), crate::bakes::Freshness::Current);
-    remove_model(&mut rt.state, MODEL_ID);
+    remove_model(&mut rt.state, &ModelId::new(MODEL_ID));
     assert_eq!(freshness_of(&rt, id), crate::bakes::Freshness::Stale, "its model is gone while another remains");
 }
 
@@ -730,13 +731,13 @@ struct ListsCounted {
 }
 
 impl ai_mask::MaskRunner for ListsCounted {
-    fn input_size(&self, model: &str, quality: ModelQuality) -> Option<u32> {
+    fn input_size(&self, model: &ModelId, quality: ModelQuality) -> Option<u32> {
         self.store.input_size(model, quality)
     }
 
     fn run(
         &self,
-        model: &str,
+        model: &ModelId,
         quality: ModelQuality,
         image: &prism_core::tool::CpuImage,
         working: &prism_core::color::WorkingSpace,
@@ -744,7 +745,7 @@ impl ai_mask::MaskRunner for ListsCounted {
         ai_mask::MaskRunner::run(&*self.store, model, quality, image, working)
     }
 
-    fn subject_models(&self) -> Vec<String> {
+    fn subject_models(&self) -> Vec<ModelId> {
         self.lists.fetch_add(1, Ordering::SeqCst);
         ai_mask::MaskRunner::subject_models(&*self.store)
     }
@@ -783,7 +784,7 @@ fn a_change_to_the_installed_models_or_their_settings_moves_the_engine_epoch() {
     with_store(&mut rt, "epoch", false);
     let installed = rt.state.engine.epoch();
     assert_ne!(installed, before, "installing a model changes what the engine draws");
-    set_default(&mut rt.state, MODEL_ID);
+    set_default(&mut rt.state, &ModelId::new(MODEL_ID));
     assert_ne!(rt.state.engine.epoch(), installed, "a new default model changes what the engine draws");
 }
 
@@ -796,7 +797,7 @@ fn a_cancelled_download_or_a_removal_that_changes_nothing_moves_no_epoch_and_ren
     let drawn = rt.state.session.doc.drawn_version();
     rt.state.ai.downloads.push_back(OTHER_ID.into(), Box::new(|| Ok(Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::Cancelled)))));
     settle(&mut rt, "cancelled download", |s| !s.ai.downloads.busy());
-    remove_model(&mut rt.state, OTHER_ID);
+    remove_model(&mut rt.state, &ModelId::new(OTHER_ID));
     assert_eq!(rt.state.engine.epoch(), epoch, "the engine was given the models it already runs");
     assert_eq!(rt.state.session.doc.drawn_version(), drawn, "nothing is drawn again");
 }
@@ -837,7 +838,7 @@ fn a_download_that_fails_its_checksum_moves_no_epoch_and_renders_nothing() {
         Box::new(|| Ok(Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::Checksum)))),
     );
     settle(&mut rt, "failed download", |s| !s.ai.downloads.busy());
-    assert!(rt.state.ai.installed_model(MODEL_ID).is_some(), "the installed model stays listed");
+    assert!(rt.state.ai.installed_model(&ModelId::new(MODEL_ID)).is_some(), "the installed model stays listed");
     assert_eq!(host_data_generation(&rt), generation, "the engine is not handed its models again");
     assert_eq!(rt.state.engine.epoch(), epoch);
     assert_eq!(rt.state.session.doc.drawn_version(), drawn, "nothing is drawn again");
@@ -852,15 +853,15 @@ fn an_install_that_fails_after_the_old_model_is_gone_leaves_neither_the_app_nor_
         let eng = rt.state.engine.get().expect("an engine");
         let host_data = eng.host_data();
         let ml = host_data.ml().expect("the engine was given the models");
-        prism_core::host::MlKind::ALL.into_iter().any(|kind| ml.models(kind).iter().any(|m| m == MODEL_ID))
+        prism_core::host::MlKind::ALL.into_iter().any(|kind| ml.models(kind).iter().any(|m| m.as_str() == MODEL_ID))
     };
     assert!(has_it(&rt), "the engine runs the installed model");
     let store = rt.state.ai.store.clone().unwrap();
-    store.remove(MODEL_ID).unwrap();
+    store.remove(&ModelId::new(MODEL_ID)).unwrap();
     rt.state.ai.downloads.push_back(MODEL_ID.into(), Box::new(|| {
         Ok(Err(InstallError::AfterTheInstalledModelWasRemoved(MlError::Io(std::io::Error::other("No space left on device")))))
     }));
     settle(&mut rt, "failed download", |s| !s.ai.downloads.busy());
-    assert!(rt.state.ai.installed_model(MODEL_ID).is_none(), "the app no longer lists a model whose files are gone");
+    assert!(rt.state.ai.installed_model(&ModelId::new(MODEL_ID)).is_none(), "the app no longer lists a model whose files are gone");
     assert!(!has_it(&rt), "the engine is handed what the store holds");
 }

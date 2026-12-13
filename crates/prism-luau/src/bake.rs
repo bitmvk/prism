@@ -2,7 +2,7 @@ use mlua::{AnyUserData, Lua, Table, UserData, UserDataMethods, UserDataRef, Valu
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::params::{ParamKind, ParamSpec};
-use prism_core::host::{MattingStage, Ml, MlKind, MlMask, MlRun, MlQuality, MlRequest, MlSetting, MlSettingValue, MlSettings};
+use prism_core::host::{MattingStage, Ml, ModelId, MlKind, MlMask, MlRun, MlQuality, MlRequest, MlSetting, MlSettingValue, MlSettings};
 use prism_core::tool::HostValuesRead;
 use prism_core::tool::{Blob, BlobData, CpuImage, Ctx};
 use std::sync::Arc;
@@ -416,7 +416,7 @@ fn ml_models(lua: &Lua, kind: String) -> mlua::Result<Table> {
         k => return Err(mlua::Error::runtime(format!("prism.ml.models: kind must be \"subject\" or \"matting\", not {k:?}"))),
     };
     let ids = ml.map(|ml| ml.models(kind)).unwrap_or_default();
-    lua.create_sequence_from(ids)
+    lua.create_sequence_from(ids.iter().map(ModelId::as_str))
 }
 
 fn ml_settings_view(lua: &Lua) -> mlua::Result<Table> {
@@ -431,7 +431,7 @@ fn ml_settings_view(lua: &Lua) -> mlua::Result<Table> {
             match read_setting(lua, setting, WHAT)? {
                 MlSettingValue::Flag(on) => Ok(Value::Boolean(on)),
                 MlSettingValue::Model(None) => Ok(Value::Nil),
-                MlSettingValue::Model(Some(id)) => Ok(Value::String(lua.create_string(id)?)),
+                MlSettingValue::Model(Some(id)) => Ok(Value::String(lua.create_string(id.as_str())?)),
             }
         })?,
     )?;
@@ -461,13 +461,13 @@ fn ml_request(lua: &Lua, opts: Option<Table>, what: &str) -> mlua::Result<MlRequ
         v => Err(mlua::Error::runtime(format!("{what}: {name} must be a boolean, not {}", crate::values::type_of(&v)))),
     };
     let model = match opt_string(model, "model")? {
-        Some(id) => Some(id),
+        Some(id) => Some(ModelId::new(id)),
         None => {
             read_setting(lua, MlSetting::SubjectModel, what)?;
             None
         }
     };
-    let matting_model = opt_string(matting_model, "matting_model")?;
+    let matting_model = opt_string(matting_model, "matting_model")?.map(ModelId::new);
     let matting = flag(matting, "matting")?.then_some(MattingStage { preferred: matting_model });
     Ok(MlRequest { model, quality, second_pass: flag(second_pass, "second_pass")?, matting })
 }

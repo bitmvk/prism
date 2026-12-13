@@ -29,7 +29,8 @@ pub struct Download {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BenchCase {
-    pub model: String,
+    #[serde(rename = "model")]
+    pub group: String,
     #[serde(flatten)]
     pub entry: CatalogEntry,
     pub accelerators: Vec<BenchAccelerator>,
@@ -111,26 +112,26 @@ impl BenchSpec {
         Self::parse(&body)
     }
 
-    pub fn models(&self) -> Vec<&str> {
-        let mut models: Vec<&str> = Vec::new();
+    pub fn groups(&self) -> Vec<&str> {
+        let mut groups: Vec<&str> = Vec::new();
         for c in self.cases.iter().filter(|c| runs_here(c)) {
-            if !models.contains(&c.model.as_str()) {
-                models.push(&c.model);
+            if !groups.contains(&c.group.as_str()) {
+                groups.push(&c.group);
             }
         }
-        models
+        groups
     }
 
-    pub fn runnable(&self, model: &str) -> Vec<&BenchCase> {
+    pub fn runnable(&self, group: &str) -> Vec<&BenchCase> {
         let mut cases: Vec<&BenchCase> = (self.cases.iter())
-            .filter(|c| c.model == model && runs_here(c))
+            .filter(|c| c.group == group && runs_here(c))
             .collect();
         cases.sort_by_key(|c| !c.reference);
         cases
     }
 
-    fn extras(&self, model: &str) -> Vec<(&'static str, &Download)> {
-        let matting = (self.runnable(model).iter())
+    fn extras(&self, group: &str) -> Vec<(&'static str, &Download)> {
+        let matting = (self.runnable(group).iter())
             .any(|c| c.entry.manifest.kind == crate::Kind::Matting);
         match &self.mask {
             Some(m) if matting => vec![(MASK, m)],
@@ -138,13 +139,13 @@ impl BenchSpec {
         }
     }
 
-    pub fn missing_bytes(&self, store: &ModelStore, model: &str) -> u64 {
-        let files = std::iter::once((PHOTO, &self.photo)).chain(self.extras(model));
+    pub fn missing_bytes(&self, store: &ModelStore, group: &str) -> u64 {
+        let files = std::iter::once((PHOTO, &self.photo)).chain(self.extras(group));
         files
             .filter(|(name, _)| !store.dir().join(name).exists())
             .map(|(_, d)| d.bytes)
             .sum::<u64>()
-            + (self.runnable(model).iter())
+            + (self.runnable(group).iter())
                 .filter(|c| store.get(&c.entry.manifest.id).is_none())
                 .map(|c| c.entry.bytes)
                 .sum::<u64>()
@@ -153,18 +154,18 @@ impl BenchSpec {
     pub fn download(
         &self,
         store: &ModelStore,
-        model: &str,
+        group: &str,
         progress: &dyn Fn(u64, u64),
         cancel: &AtomicBool,
     ) -> Result<()> {
-        let total = self.missing_bytes(store, model);
+        let total = self.missing_bytes(store, group);
         std::fs::create_dir_all(store.dir())?;
         crate::store::check_space(
             store.dir(),
             total,
         )?;
         let mut done = 0u64;
-        for (name, file) in std::iter::once((PHOTO, &self.photo)).chain(self.extras(model)) {
+        for (name, file) in std::iter::once((PHOTO, &self.photo)).chain(self.extras(group)) {
             let path = store.dir().join(name);
             if path.exists() {
                 continue;
@@ -185,7 +186,7 @@ impl BenchSpec {
             done += file.bytes;
             progress(done, total);
         }
-        for c in self.runnable(model) {
+        for c in self.runnable(group) {
             if store.get(&c.entry.manifest.id).is_some() {
                 continue;
             }
@@ -199,7 +200,7 @@ impl BenchSpec {
     pub fn run(
         &self,
         store: &ModelStore,
-        model: &str,
+        group: &str,
         row: &mut dyn FnMut(BenchRow),
     ) -> Result<()> {
         let photo = std::fs::read(store.dir().join(PHOTO))?;
@@ -212,7 +213,7 @@ impl BenchSpec {
             .collect();
         let mut reference: Option<Vec<f32>> = None;
         let mut matting_inputs: Option<Result<MattingInput>> = None;
-        for c in self.runnable(model) {
+        for c in self.runnable(group) {
             let m = &c.entry.manifest;
             let accels: Vec<Accelerator> = match m.format {
                 crate::Format::Onnx => vec![Accelerator::Cpu],

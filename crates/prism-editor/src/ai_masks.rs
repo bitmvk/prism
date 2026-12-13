@@ -12,7 +12,7 @@ use prism_core::params::ParamValue;
 use prism_ml::{Accelerator, Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
 use crate::settings::Refine;
-use prism_core::host::MlSettings;
+use prism_core::host::{MlSettings, ModelId};
 use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality};
 use rune::{El, col, el, row, text};
 use std::collections::HashMap;
@@ -33,14 +33,14 @@ pub(crate) enum CatalogState {
 pub(crate) struct Run {
     pub(crate) layer: InstanceId,
     seq: u64,
-    model: String,
+    model: ModelId,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Popup {
     Models(InstanceId),
-    More(InstanceId, String),
-    InferOn(InstanceId, String),
+    More(InstanceId, ModelId),
+    InferOn(InstanceId, ModelId),
     Settings(InstanceId),
 }
 
@@ -60,9 +60,9 @@ pub(crate) struct AiMasks {
     models: Option<MaskModels>,
     catalog_req: crate::jobs::Background<Result<Catalog, String>>,
     pub(crate) catalog: CatalogState,
-    downloads: Jobs<String, Download>,
-    progress: Arc<Mutex<HashMap<String, (u64, u64)>>>,
-    cancels: HashMap<String, Arc<AtomicBool>>,
+    downloads: Jobs<ModelId, Download>,
+    progress: Arc<Mutex<HashMap<ModelId, (u64, u64)>>>,
+    cancels: HashMap<ModelId, Arc<AtomicBool>>,
     pub(crate) run: Option<Run>,
     pub(crate) popup: Option<Popup>,
     wake: crate::jobs::AppWake,
@@ -101,11 +101,11 @@ impl AiMasks {
         (self.installed.iter()).any(|m| m.manifest.kind == Kind::Matting && m.manifest.can_run())
     }
 
-    fn installed_model(&self, id: &str) -> Option<&Installed> {
-        self.installed.iter().find(|m| m.manifest.id == id)
+    fn installed_model(&self, id: &ModelId) -> Option<&Installed> {
+        self.installed.iter().find(|m| m.manifest.id == *id)
     }
 
-    pub(crate) fn download_progress(&self, id: &str) -> Option<Option<f32>> {
+    pub(crate) fn download_progress(&self, id: &ModelId) -> Option<Option<f32>> {
         if !self.cancels.contains_key(id) {
             return None;
         }
@@ -118,23 +118,18 @@ impl AiMasks {
     }
 }
 
-pub(crate) fn default_model(s: &State) -> String {
+pub(crate) fn default_model(s: &State) -> Option<ModelId> {
     let ai = &s.ai;
-    let chosen = s.settings.default_model.as_deref();
+    let chosen = s.settings.default_model.as_ref();
     chosen
         .filter(|id| ai.installed_model(id).is_some())
-        .map(str::to_string)
+        .cloned()
         .or_else(|| ai.subject_models().first().map(|m| m.manifest.id.clone()))
-        .unwrap_or_default()
 }
 
-fn layer_model(s: &State, inst: &prism_core::edit::Instance) -> String {
-    let own = ai_mask::model_of(inst.params());
-    if s.ai.installed_model(&own).is_some() {
-        own
-    } else {
-        default_model(s)
-    }
+fn layer_model(s: &State, inst: &prism_core::edit::Instance) -> Option<ModelId> {
+    let own = ai_mask::model_of(inst.params()).filter(|own| s.ai.installed_model(own).is_some());
+    own.or_else(|| default_model(s))
 }
 
 pub(crate) fn bake(s: &mut State, id: InstanceId) {
@@ -144,17 +139,16 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     let Some(inst) = s.session.doc.find_committed(id) else {
         return;
     };
-    let model = layer_model(s, inst);
-    if model.is_empty() {
+    let Some(model) = layer_model(s, inst) else {
         s.toast_what_happened(
             "Download a subject model in Settings first",
             ToastKind::Error,
         );
         return;
-    }
+    };
     let matting = s.ai.installed.iter().filter(|m| m.manifest.kind == prism_ml::Kind::Matting);
     for m in s.ai.installed_model(&model).into_iter().chain(matting) {
-        store.set_targets(&m.manifest.id, enabled(&targets(s, &m.manifest)));
+        store.set_targets(m.manifest.file(), enabled(&targets(s, &m.manifest)));
     }
     let refine = s.settings.ai_refine;
     let matting = refine.matting() && s.ai.has_matting();
@@ -164,16 +158,14 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
             ToastKind::Info,
         );
     }
-    let mut timing_key = model.clone();
-    if refine.two_pass() {
-        timing_key += "+two_pass";
-    }
-    if let Some(file) = matting.then(|| matting_choice(s)).flatten() {
-        timing_key += &format!("+matting:{file}");
-    }
+    let timing = crate::bakes::BakeTiming::Mask {
+        model: model.clone(),
+        two_pass: refine.two_pass(),
+        matting: matting.then(|| matting_choice(s)).flatten(),
+    };
     let ask = crate::bakes::Ask {
-        timing_key,
-        params_to_set: vec![(param_path!("model").clone(), ParamValue::Text(model.clone()))],
+        timing,
+        params_to_set: vec![(param_path!("model").clone(), ai_mask::model_param(Some(&model)))],
         own_undo_step: true,
         failure_toast_prefix: Some("Couldn't make the mask"),
     };
@@ -273,13 +265,13 @@ fn download(s: &mut State, entry: CatalogEntry) {
     );
 }
 
-fn cancel_download(s: &mut State, id: &str) {
+fn cancel_download(s: &mut State, id: &ModelId) {
     if let Some(c) = s.ai.cancels.get(id) {
         c.store(true, Ordering::Relaxed);
     }
 }
 
-fn remove_model(s: &mut State, id: &str) {
+fn remove_model(s: &mut State, id: &ModelId) {
     let Some(store) = s.ai.store.clone() else {
         return;
     };
@@ -311,7 +303,7 @@ fn refine_label(r: Refine) -> &'static str {
     REFINES.iter().find(|x| x.0 == r).map_or("Off", |x| x.1)
 }
 
-fn model_name(s: &State, id: &str) -> String {
+fn model_name(s: &State, id: &ModelId) -> String {
     s.ai
         .installed_model(id)
         .map_or_else(|| id.to_string(), |m| m.manifest.name.clone())
@@ -324,10 +316,9 @@ fn default_candidates(s: &State) -> Vec<&Installed> {
 }
 
 pub(crate) fn settings_summary(s: &State) -> String {
-    let default = default_model(s);
-    if default.is_empty() {
+    let Some(default) = default_model(s) else {
         return "No models downloaded".into();
-    }
+    };
     format!(
         "{} · Edge refinement: {}",
         model_name(s, &default),
@@ -344,8 +335,8 @@ pub(crate) fn settings_page(s: &State) -> Vec<El> {
     if let Some(matting) = EdgeChoice::matting_if_offered(s) {
         masks.push(matting.settings_row(|s| EdgeChoice::matting(s).settings_dialog()));
     }
-    if !default_candidates(s).is_empty() {
-        let name = model_name(s, &default_model(s));
+    if let Some(default) = default_model(s).filter(|_| !default_candidates(s).is_empty()) {
+        let name = model_name(s, &default);
         masks.push(choice_row(crate::ai_masks::keys::SETTINGS_AI_DEFAULT, "Default model", name, default_choices));
     }
     out.push(section("Masks"));
@@ -362,7 +353,7 @@ pub(crate) fn settings_page(s: &State) -> Vec<El> {
             CatalogState::Loaded(c) => c.models.clone(),
             _ => Vec::new(),
         };
-        let mut ids: Vec<String> = catalog.iter().map(|e| e.manifest.id.clone()).collect();
+        let mut ids: Vec<ModelId> = catalog.iter().map(|e| e.manifest.id.clone()).collect();
         for m in &s.ai.installed {
             if !ids.contains(&m.manifest.id) {
                 ids.push(m.manifest.id.clone());
@@ -412,7 +403,7 @@ fn default_choices(s: &State) -> crate::settings_ui::Choices {
                 crate::settings_ui::Choice::new(
                     keys::settings_ai_default(&id),
                     m.manifest.name.clone(),
-                    current == id,
+                    current.as_ref() == Some(&id),
                     move |s| set_default(s, &id),
                 )
             })
@@ -425,7 +416,7 @@ fn default_choices(s: &State) -> crate::settings_ui::Choices {
 #[derive(Clone)]
 enum EdgePick {
     Refine(Refine),
-    Matting(String),
+    Matting(ModelId),
 }
 
 impl EdgePick {
@@ -471,8 +462,8 @@ impl EdgeChoice {
         let options = (files.into_iter())
             .map(|m| {
                 let id = m.manifest.id.clone();
-                let on = chosen.as_deref() == Some(id.as_str());
-                EdgeOption { key: id.clone(), label: m.manifest.name.clone(), on, pick: EdgePick::Matting(id) }
+                let on = chosen.as_ref() == Some(&id);
+                EdgeOption { key: id.to_string(), label: m.manifest.name.clone(), on, pick: EdgePick::Matting(id) }
             })
             .collect();
         Self { title: "Matting model", about: MATTING_ABOUT, settings_key: "settings-ai-matting", card_key: "ai-matting", options }
@@ -519,7 +510,7 @@ const CANT_RUN: &str = "This phone's NPU can't run this model.";
 
 fn model_row(
     s: &State,
-    id: &str,
+    id: &ModelId,
     entry: Option<CatalogEntry>,
     installed: Option<&Installed>,
 ) -> Option<El> {
@@ -568,8 +559,8 @@ fn model_row(
                 .wrap(),
         );
     }
-    let owned = id.to_string();
-    let remove = |owned: String| {
+    let owned = id.clone();
+    let remove = |owned: ModelId| {
         row_button(keys::settings_ai_remove(id), "Remove", Some(Tone::Danger))
             .on_press(move |s: &mut State| remove_model(s, &owned))
     };
@@ -675,7 +666,7 @@ fn matting_files(s: &State) -> Vec<&Installed> {
     files
 }
 
-pub(crate) fn matting_choice(s: &State) -> Option<String> {
+pub(crate) fn matting_choice(s: &State) -> Option<ModelId> {
     let models: Vec<ai_mask::MattingModel> = (matting_files(s).into_iter())
         .map(|m| ai_mask::MattingModel {
             id: m.manifest.id.clone(),
@@ -683,23 +674,23 @@ pub(crate) fn matting_choice(s: &State) -> Option<String> {
         })
         .collect();
     let any = prism_core::geom::Size::new(u32::MAX, u32::MAX);
-    ai_mask::matting_for(&models, s.settings.ai_matting.as_deref(), any).map(|m| m.id.clone())
+    ai_mask::matting_for(&models, s.settings.ai_matting.as_ref(), any).map(|m| m.id.clone())
 }
 
-fn set_matting(s: &mut State, id: &str) {
-    change_ml_settings(s, |settings| settings.ai_matting = Some(id.to_string()));
+fn set_matting(s: &mut State, id: &ModelId) {
+    change_ml_settings(s, |settings| settings.ai_matting = Some(id.clone()));
 }
 
 fn set_refine(s: &mut State, r: Refine) {
     change_ml_settings(s, |settings| settings.ai_refine = r);
 }
 
-fn set_default(s: &mut State, id: &str) {
-    change_ml_settings(s, |settings| settings.default_model = Some(id.to_string()));
+fn set_default(s: &mut State, id: &ModelId) {
+    change_ml_settings(s, |settings| settings.default_model = Some(id.clone()));
 }
 
 pub(crate) fn targets(s: &State, m: &prism_ml::Manifest) -> Targets {
-    resolve(s.settings.ai_targets.get(&m.file_key()), m.targets())
+    resolve(s.settings.ai_targets.get(&m.file()), m.targets())
 }
 
 fn resolve(stored: Option<&Targets>, defaults: Targets) -> Targets {
@@ -741,13 +732,13 @@ fn move_target(t: &mut Targets, from: usize, to: usize) {
     }
 }
 
-fn edit_targets(s: &mut State, id: &str, f: impl FnOnce(&mut Targets)) {
+fn edit_targets(s: &mut State, id: &ModelId, f: impl FnOnce(&mut Targets)) {
     let Some(m) = s.ai.installed_model(id).map(|m| m.manifest.clone()) else {
         return;
     };
     let mut t = targets(s, &m);
     f(&mut t);
-    s.settings.ai_targets.insert(m.file_key(), t);
+    s.settings.ai_targets.insert(m.file(), t);
     crate::settings::save(s);
 }
 
@@ -759,10 +750,10 @@ pub(crate) fn close_dialog(s: &mut State) -> bool {
     s.ai.popup.take().is_some()
 }
 
-fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<ModelQuality>) {
+fn choose(s: &mut State, id: InstanceId, model: Option<ModelId>, quality: Option<ModelQuality>) {
     let Some(eng) = s.engine.cloned() else { return };
     let choices = [
-        model.map(|m| (param_path!("model"), ParamValue::Text(m))),
+        model.map(|m| (param_path!("model"), ai_mask::model_param(Some(&m)))),
         quality.map(|q| (param_path!("quality"), ParamValue::Enum(q.key().into()))),
     ];
     let mut chosen = Ok(());
@@ -844,9 +835,9 @@ fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
     for m in installed {
         let mid = m.manifest.id.clone();
         let name = m.manifest.name.clone();
-        let is_current = mid == current;
+        let is_current = current.as_ref() == Some(&mid);
         let runs = m.manifest.can_run();
-        let is_default = mid == default;
+        let is_default = default.as_ref() == Some(&mid);
         let mut option = row()
             .key(keys::ai_model_option(&mid))
             .grow(1.0)
@@ -910,10 +901,10 @@ fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
     Some(card(crate::Look::of(s), "ai-models-menu", "Model".into(), body))
 }
 
-fn model_menu(s: &State, layer: InstanceId, model: &str) -> Option<[El; 2]> {
+fn model_menu(s: &State, layer: InstanceId, model: &ModelId) -> Option<[El; 2]> {
     let m = s.ai.installed_model(model)?;
-    let is_default = default_model(s) == model;
-    let owned = model.to_string();
+    let is_default = default_model(s).as_ref() == Some(model);
+    let owned = model.clone();
     let make_default = if is_default {
         crate::masks::menu_item(s, "ai-make-default", UiIcon::Check, "Default model")
             .checked(true)
@@ -926,7 +917,7 @@ fn model_menu(s: &State, layer: InstanceId, model: &str) -> Option<[El; 2]> {
             },
         )
     };
-    let owned = model.to_string();
+    let owned = model.clone();
     let infer_on = crate::masks::menu_item(s, "ai-infer-on", UiIcon::Settings, "Infer on")
         .has_popup(rune::HasPopup::Dialog)
         .on_press(move |s: &mut State| s.ai.popup = Some(Popup::InferOn(layer, owned.clone())));
@@ -934,7 +925,7 @@ fn model_menu(s: &State, layer: InstanceId, model: &str) -> Option<[El; 2]> {
     Some(card(crate::Look::of(s), "ai-model-menu", m.manifest.name.clone(), body))
 }
 
-fn targets_card(s: &State, model: &str) -> Option<[El; 2]> {
+fn targets_card(s: &State, model: &ModelId) -> Option<[El; 2]> {
     let m = s.ai.installed_model(model)?;
     let list = targets(s, &m.manifest);
     let n = list.len();
@@ -948,7 +939,7 @@ fn targets_card(s: &State, model: &str) -> Option<[El; 2]> {
     for (i, &(a, on)) in list.iter().enumerate() {
         let did = crate::DragRow::AiTarget(a);
         let key = target_key(a);
-        let owned = model.to_string();
+        let owned = model.clone();
         let handle = crate::reorder_handle(
             drag,
             did,
@@ -969,7 +960,7 @@ fn targets_card(s: &State, model: &str) -> Option<[El; 2]> {
                 &format!("ai-target-track-{key}"),
                 on,
             ));
-        let owned = model.to_string();
+        let owned = model.clone();
         let last_target_on = on && on_count == 1;
         let switch = if last_target_on {
             switch.unavailable()
@@ -1009,8 +1000,7 @@ fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
     let mut sections: Vec<El> = EdgeChoice::refine(s).card_section().into();
     sections.extend(EdgeChoice::matting_if_offered(s).into_iter().flat_map(EdgeChoice::card_section));
     let current = layer_model(s, inst);
-    if s.ai
-        .installed_model(&current)
+    if (current.as_ref().and_then(|m| s.ai.installed_model(m)))
         .is_some_and(|m| m.manifest.has_quality())
     {
         let quality = ModelQuality::of(inst.params());
@@ -1039,11 +1029,8 @@ fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
 
 fn model_picker(s: &State, id: InstanceId) -> El {
     let t = tok::theme(true);
-    let model = s
-        .find_instance(id)
-        .map(|i| layer_model(s, i))
-        .unwrap_or_default();
-    let name = (s.ai.installed_model(&model))
+    let model = s.find_instance(id).and_then(|i| layer_model(s, i));
+    let name = (model.as_ref().and_then(|m| s.ai.installed_model(m)))
         .map_or_else(|| "No model".to_string(), |m| m.manifest.name.clone());
     let open = s.ai.popup == Some(Popup::Models(id));
     let dropdown = row()
@@ -1093,11 +1080,8 @@ fn model_picker(s: &State, id: InstanceId) -> El {
 }
 
 fn status_note(s: &State, id: InstanceId) -> Option<&'static str> {
-    let model = s
-        .find_instance(id)
-        .map(|i| layer_model(s, i))
-        .unwrap_or_default();
-    if model.is_empty() {
+    let model = s.find_instance(id).and_then(|i| layer_model(s, i));
+    if model.is_none() {
         Some("No model: download one in Settings")
     } else if failed(s, id) {
         Some("Couldn't make the mask")
@@ -1178,7 +1162,7 @@ pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
     let req = (s.bakes.running.get(&run.layer)).filter(|q| q.seq == run.seq)?;
     let t = tok::theme(true);
     let name =
-        (s.ai.installed_model(&run.model)).map_or(run.model.clone(), |m| m.manifest.name.clone());
+        (s.ai.installed_model(&run.model)).map_or_else(|| run.model.to_string(), |m| m.manifest.name.clone());
     let (progress, line) = crate::bakes::estimate(req, s.clock);
     let detail = format!("{name} · {line}");
     let mut card = col()
@@ -1249,31 +1233,31 @@ pub(crate) mod keys {
         format!("ai-status-{}", id.number())
     }
 
-    pub(crate) fn ai_model_option(model: &str) -> String {
+    pub(crate) fn ai_model_option(model: &prism_core::host::ModelId) -> String {
         format!("ai-model-option-{model}")
     }
 
-    pub(crate) fn ai_model_more(model: &str) -> String {
+    pub(crate) fn ai_model_more(model: &prism_core::host::ModelId) -> String {
         format!("ai-model-more-{model}")
     }
 
-    pub(crate) fn settings_ai_default(model: &str) -> String {
+    pub(crate) fn settings_ai_default(model: &prism_core::host::ModelId) -> String {
         format!("settings-ai-default-{model}")
     }
 
-    pub(crate) fn settings_ai_remove(model: &str) -> String {
+    pub(crate) fn settings_ai_remove(model: &prism_core::host::ModelId) -> String {
         format!("settings-ai-remove-{model}")
     }
 
-    pub(crate) fn settings_ai_cancel(model: &str) -> String {
+    pub(crate) fn settings_ai_cancel(model: &prism_core::host::ModelId) -> String {
         format!("settings-ai-cancel-{model}")
     }
 
-    pub(crate) fn settings_ai_update(model: &str) -> String {
+    pub(crate) fn settings_ai_update(model: &prism_core::host::ModelId) -> String {
         format!("settings-ai-update-{model}")
     }
 
-    pub(crate) fn settings_ai_download(model: &str) -> String {
+    pub(crate) fn settings_ai_download(model: &prism_core::host::ModelId) -> String {
         format!("settings-ai-download-{model}")
     }
 }

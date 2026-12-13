@@ -2,11 +2,12 @@ use crate::catalog::CatalogEntry;
 use crate::image;
 use crate::litert::{self, Accelerator};
 use crate::manifest::{
-    Activation, Format, Kind, MATTING_DIST, MATTING_IMAGE, Manifest, Normalize, RunsOn,
+    Activation, Format, Kind, MATTING_DIST, MATTING_IMAGE, Manifest, ModelFile, Normalize, RunsOn,
 };
 use crate::{InstallError, MlError, Result};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
+use prism_core::host::ModelId;
 use prism_core::tool::CpuImage;
 use prism_tools::ai_mask::{InstalledModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality};
 use sha2::{Digest, Sha256};
@@ -37,10 +38,10 @@ pub type Progress<'a> = &'a dyn Fn(u64, u64);
 
 pub struct ModelStore {
     dir: PathBuf,
-    session: Mutex<Option<(String, Accelerator, Session)>>,
+    session: Mutex<Option<(ModelId, Accelerator, Session)>>,
     running: Mutex<Running>,
-    unsupported: Mutex<HashMap<(String, Accelerator), String>>,
-    targets: Mutex<HashMap<String, Vec<Accelerator>>>,
+    unsupported: Mutex<HashMap<(ModelId, Accelerator), String>>,
+    targets: Mutex<HashMap<ModelFile, Vec<Accelerator>>>,
 }
 
 #[derive(Clone)]
@@ -70,8 +71,8 @@ impl ModelStore {
         }
     }
 
-    pub fn set_targets(&self, id: &str, targets: Vec<Accelerator>) {
-        lock(&self.targets).insert(id.to_string(), targets);
+    pub fn set_targets(&self, file: ModelFile, targets: Vec<Accelerator>) {
+        lock(&self.targets).insert(file, targets);
     }
 
     pub fn set_cancel(&self, token: Arc<AtomicBool>) {
@@ -95,15 +96,15 @@ impl ModelStore {
         &self.dir
     }
 
-    fn folder(&self, id: &str) -> PathBuf {
-        self.dir.join(id)
+    fn folder(&self, id: &ModelId) -> PathBuf {
+        self.dir.join(id.as_str())
     }
 
-    fn download_file(&self, id: &str) -> PathBuf {
+    fn download_file(&self, id: &ModelId) -> PathBuf {
         self.dir.join(format!(".{id}{DOWNLOAD_SUFFIX}"))
     }
 
-    fn unfinished_folder(&self, id: &str) -> PathBuf {
+    fn unfinished_folder(&self, id: &ModelId) -> PathBuf {
         self.dir.join(format!(".{id}{UNFINISHED_FOLDER_SUFFIX}"))
     }
 
@@ -113,24 +114,24 @@ impl ModelStore {
         };
         let mut out: Vec<Installed> = entries
             .filter_map(|e| e.ok())
-            .filter_map(|e| self.read(&e.file_name().to_string_lossy()))
+            .filter_map(|e| self.read(&ModelId::new(e.file_name().to_string_lossy())))
             .collect();
         out.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
         out
     }
 
-    pub fn get(&self, id: &str) -> Option<Installed> {
+    pub fn get(&self, id: &ModelId) -> Option<Installed> {
         self.read(id)
     }
 
-    fn read(&self, id: &str) -> Option<Installed> {
+    fn read(&self, id: &ModelId) -> Option<Installed> {
         let dir = self.folder(id);
         let manifest: Manifest =
             serde_json::from_slice(&std::fs::read(dir.join(MANIFEST_FILE)).ok()?).ok()?;
         let bytes = std::fs::metadata(dir.join(manifest.format.file_name()))
             .ok()?
             .len();
-        (manifest.id == id && manifest.validate().is_ok()).then_some(Installed { manifest, bytes })
+        (manifest.id == *id && manifest.validate().is_ok()).then_some(Installed { manifest, bytes })
     }
 
     pub fn install(
@@ -245,7 +246,7 @@ impl ModelStore {
         Ok(())
     }
 
-    pub fn remove(&self, id: &str) -> Result<()> {
+    pub fn remove(&self, id: &ModelId) -> Result<()> {
         self.drop_session(id);
         match std::fs::remove_dir_all(self.folder(id)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
@@ -253,7 +254,7 @@ impl ModelStore {
         }
     }
 
-    fn drop_session(&self, id: &str) {
+    fn drop_session(&self, id: &ModelId) {
         let mut s = lock(&self.session);
         if s.as_ref().is_some_and(|(k, _, _)| k == id) {
             *s = None;
@@ -304,7 +305,7 @@ impl ModelStore {
 
     pub fn run_model(
         &self,
-        id: &str,
+        id: &ModelId,
         quality: Quality,
         targets: &[Accelerator],
         image: &CpuImage,
@@ -312,7 +313,7 @@ impl ModelStore {
     ) -> Result<MlMask> {
         let m = self
             .get(id)
-            .ok_or_else(|| MlError::NotInstalled(id.into()))?
+            .ok_or_else(|| MlError::NotInstalled(id.clone()))?
             .manifest;
         if targets.is_empty() {
             return Err(MlError::Runtime(match m.runs_on {
@@ -346,7 +347,7 @@ impl ModelStore {
     }
 
     fn targets_of(&self, m: &Manifest) -> Vec<Accelerator> {
-        if let Some(t) = lock(&self.targets).get(&m.id) {
+        if let Some(t) = lock(&self.targets).get(&m.file()) {
             return t.clone();
         }
         (m.targets().into_iter())
@@ -363,15 +364,15 @@ impl ModelStore {
 
     pub fn run_matting(
         &self,
-        id: &str,
+        id: &ModelId,
         image: &CpuImage,
         working: &WorkingSpace,
         dist: &[f32],
     ) -> Result<MattedTile> {
         let m = (self.matting_models())
             .into_iter()
-            .find(|m| m.id == id)
-            .ok_or_else(|| MlError::NotInstalled(format!("matting model `{id}`")))?;
+            .find(|m| m.id == *id)
+            .ok_or_else(|| MlError::NotInstalled(id.clone()))?;
         let tile = m.input.sizes[0];
         let size = Size::new(tile, tile);
         if image.size != size {
@@ -698,19 +699,19 @@ pub fn mask_models_in(installed: &[Installed]) -> InstalledModels {
 }
 
 impl MaskRunner for ModelStore {
-    fn input_size(&self, model: &str, quality: Quality) -> Option<u32> {
+    fn input_size(&self, model: &ModelId, quality: Quality) -> Option<u32> {
         Some(self.get(model)?.manifest.size_for(quality))
     }
 
     fn run(
         &self,
-        model: &str,
+        model: &ModelId,
         quality: Quality,
         image: &CpuImage,
         working: &WorkingSpace,
     ) -> std::result::Result<MlMask, String> {
         let m = (self.get(model))
-            .ok_or_else(|| MlError::NotInstalled(model.into()).to_string())?
+            .ok_or_else(|| MlError::NotInstalled(model.clone()).to_string())?
             .manifest;
         let targets = self.targets_of(&m);
         let mask = self
@@ -719,7 +720,7 @@ impl MaskRunner for ModelStore {
         Ok(unsqueeze_to_frame_aspect_at_model_resolution(mask, image.size))
     }
 
-    fn subject_models(&self) -> Vec<String> {
+    fn subject_models(&self) -> Vec<ModelId> {
         mask_models_in(&self.installed()).subject
     }
 
@@ -729,7 +730,7 @@ impl MaskRunner for ModelStore {
 
     fn run_matting(
         &self,
-        model: &str,
+        model: &ModelId,
         image: &CpuImage,
         working: &WorkingSpace,
         dist: &[f32],

@@ -1027,7 +1027,7 @@ wgsl = "main.wgsl"
     struct SettingsOnly(MlSettings);
 
     impl Ml for SettingsOnly {
-        fn models(&self, _: crate::host::MlKind) -> Vec<String> {
+        fn models(&self, _: crate::host::MlKind) -> Vec<crate::host::ModelId> {
             Vec::new()
         }
 

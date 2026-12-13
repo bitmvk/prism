@@ -2,7 +2,7 @@ use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
 use prism_ml::{Manifest, ModelStore};
-use prism_core::host::{MattingStage, Ml, MlQuality, MlRequest};
+use prism_core::host::{MattingStage, Ml, MlQuality, MlRequest, ModelId};
 use prism_tools::ai_mask::{MaskModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality};
 use prism_tools::matting;
 use std::path::{Path, PathBuf};
@@ -93,23 +93,23 @@ fn manifest(tile: u32, file: &str) -> Manifest {
     let mut m: Manifest = serde_json::from_value::<prism_ml::CatalogEntry>(m.clone())
         .unwrap()
         .manifest;
-    m.id = format!("test.{file}");
+    m.id = ModelId::new(format!("test.{file}"));
     m
 }
 
 struct Matting {
     store: Arc<ModelStore>,
-    model: String,
+    model: ModelId,
     tile: u32,
     coarse: MlMask,
 }
 
 impl MaskRunner for Matting {
-    fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
+    fn input_size(&self, _: &ModelId, _: Quality) -> Option<u32> {
         None
     }
 
-    fn run(&self, _: &str, _: Quality, _: &CpuImage, _: &WorkingSpace) -> Result<MlMask, String> {
+    fn run(&self, _: &ModelId, _: Quality, _: &CpuImage, _: &WorkingSpace) -> Result<MlMask, String> {
         Ok(self.coarse.clone())
     }
 
@@ -122,7 +122,7 @@ impl MaskRunner for Matting {
 
     fn run_matting(
         &self,
-        model: &str,
+        model: &ModelId,
         image: &CpuImage,
         working: &WorkingSpace,
         dist: &[f32],
@@ -215,7 +215,7 @@ fn fba_files_match_the_pytorch_references() {
         let mut src = bytes.as_slice();
         (store.install_from(&m, &sha, &mut src, bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)))
             .unwrap();
-        store.set_targets(&m.id, vec![prism_ml::Accelerator::Cpu]);
+        store.set_targets(m.file(), vec![prism_ml::Accelerator::Cpu]);
         drop(bytes);
         let (mut tiled, mut whole) = (Diff::default(), Diff::default());
         let (mut worst_photo, mut worst_mad) = (String::new(), 0.0);
@@ -274,7 +274,7 @@ fn real_matting_bench() {
     }
     let mut spec = BenchSpec::parse(include_bytes!("../../../models/bench.json")).unwrap();
     let is_eight_bit =
-        |c: &prism_ml::bench::BenchCase| c.entry.manifest.id.contains("a16w8");
+        |c: &prism_ml::bench::BenchCase| c.entry.manifest.id.as_str().contains("a16w8");
     spec.cases.retain(|c| !is_eight_bit(c));
     for c in &mut spec.cases {
         c.accelerators = vec![BenchAccelerator::Cpu];

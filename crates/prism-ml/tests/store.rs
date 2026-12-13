@@ -11,6 +11,7 @@ use prism_core::{
 use prism_ml::{
     Accelerator, Catalog, CatalogEntry, Device, Format, InstallError, Manifest, MlError, ModelStore, RunsOn,
 };
+use prism_core::host::ModelId;
 use prism_tools::ai_mask::{MaskModels, MaskRunner, Quality, SUBJECT};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -18,6 +19,48 @@ use std::sync::atomic::AtomicBool;
 const MODEL: &[u8] = include_bytes!("fixtures/brightness.onnx");
 const SHA: &str = "5e162e658f4fc6e3806d5c8b0b8d8d727f95e13c0dd5b52b3f1408c777ed405f";
 const CPU: &[Accelerator] = &[Accelerator::Cpu];
+const OLDER_BUILDS_SIDECAR: &str = concat!(
+    "{\n",
+    "  \"id\": \"test.brightness\",\n",
+    "  \"name\": \"Brightness\",\n",
+    "  \"kind\": \"subject\",\n",
+    "  \"description\": \"\",\n",
+    "  \"license\": \"\",\n",
+    "  \"input\": {\n",
+    "    \"name\": \"input\",\n",
+    "    \"sizes\": [\n",
+    "      32,\n",
+    "      64\n",
+    "    ],\n",
+    "    \"aspect\": {\n",
+    "      \"type\": \"stretch\"\n",
+    "    },\n",
+    "    \"layout\": \"nchw\",\n",
+    "    \"mean\": [\n",
+    "      0.0,\n",
+    "      0.0,\n",
+    "      0.0\n",
+    "    ],\n",
+    "    \"std\": [\n",
+    "      1.0,\n",
+    "      1.0,\n",
+    "      1.0\n",
+    "    ],\n",
+    "    \"scale\": 1.0\n",
+    "  },\n",
+    "  \"output\": {\n",
+    "    \"name\": null,\n",
+    "    \"index\": 0,\n",
+    "    \"channel\": 0,\n",
+    "    \"activation\": \"sigmoid\",\n",
+    "    \"normalize\": \"none\"\n",
+    "  }\n",
+    "}",
+);
+
+fn installed_file(s: &prism_ml::ModelStore, id: &str) -> prism_ml::ModelFile {
+    s.get(&ModelId::new(id)).expect("the model is installed").manifest.file()
+}
 
 fn manifest(aspect: &str) -> Manifest {
     serde_json::from_str(&format!(
@@ -60,7 +103,7 @@ fn install_checks_the_sha256_and_remove_deletes() {
         (got[0].manifest.clone(), got[0].bytes),
         (m, MODEL.len() as u64)
     );
-    s.remove("test.brightness").unwrap();
+    s.remove(&ModelId::new("test.brightness")).unwrap();
     assert!(s.installed().is_empty());
 }
 
@@ -115,11 +158,11 @@ fn runs_the_model_at_the_quality_size() {
             })
             .collect(),
     };
-    assert_eq!(s.input_size("test.brightness", Quality::Fast), Some(32));
-    assert_eq!(s.input_size("test.brightness", Quality::Best), Some(64));
+    assert_eq!(s.input_size(&ModelId::new("test.brightness"), Quality::Fast), Some(32));
+    assert_eq!(s.input_size(&ModelId::new("test.brightness"), Quality::Best), Some(64));
     let mask = s
         .run(
-            "test.brightness",
+            &ModelId::new("test.brightness"),
             Quality::Best,
             &image,
             &WorkingSpace::default(),
@@ -144,7 +187,7 @@ fn runs_the_model_at_the_quality_size() {
     install(&k, &m, SHA).unwrap();
     let mask = k
         .run_model(
-            "test.brightness",
+            &ModelId::new("test.brightness"),
             Quality::Balanced,
             CPU,
             &image,
@@ -157,7 +200,7 @@ fn runs_the_model_at_the_quality_size() {
         "a model keeping the frame's aspect gets a 2:1 input directly"
     );
     assert!(
-        s.run("missing", Quality::Fast, &image, &WorkingSpace::default())
+        s.run(&ModelId::new("missing"), Quality::Fast, &image, &WorkingSpace::default())
             .is_err()
     );
 }
@@ -175,12 +218,12 @@ fn a_cancelled_run_answers_cancelled() {
     s.set_cancel(token.clone());
     s.cancel(&token);
     assert!(matches!(
-        s.run_model("test.brightness", Quality::Fast, CPU, &image, &ws),
+        s.run_model(&ModelId::new("test.brightness"), Quality::Fast, CPU, &image, &ws),
         Err(MlError::Cancelled)
     ));
     s.set_cancel(Arc::new(AtomicBool::new(false)));
     assert!(
-        s.run_model("test.brightness", Quality::Fast, CPU, &image, &ws)
+        s.run_model(&ModelId::new("test.brightness"), Quality::Fast, CPU, &image, &ws)
             .is_ok()
     );
 }
@@ -347,6 +390,26 @@ fn real_model() {
 }
 
 #[test]
+fn every_catalog_entry_reads_back_the_same_from_what_it_writes() {
+    let raw: serde_json::Value = serde_json::from_slice(include_bytes!("../../../models/catalog.json")).unwrap();
+    for entry in raw["models"].as_array().unwrap() {
+        let read: CatalogEntry = serde_json::from_value(entry.clone()).unwrap();
+        let written = serde_json::to_value(&read).unwrap();
+        assert_eq!(written["id"], entry["id"], "the id is written as the bare string it was");
+        assert_eq!(serde_json::from_value::<CatalogEntry>(written).unwrap(), read);
+    }
+}
+
+#[test]
+fn an_installed_model_s_manifest_is_written_as_older_builds_wrote_it() {
+    let s = store("sidecar-bytes");
+    install(&s, &manifest(r#"{"type":"stretch"}"#), SHA).unwrap();
+    let written = std::fs::read_to_string(s.dir().join("test.brightness").join("manifest.json")).unwrap();
+    assert_eq!(written, OLDER_BUILDS_SIDECAR);
+    let _ = std::fs::remove_dir_all(s.dir());
+}
+
+#[test]
 fn the_published_catalog_is_valid() {
     let json = include_bytes!("../../../models/catalog.json");
     let all: serde_json::Value = serde_json::from_slice(json).unwrap();
@@ -379,12 +442,12 @@ fn a_download_larger_than_the_free_space_is_refused() {
 fn the_published_bench_spec_is_valid() {
     let spec =
         prism_ml::bench::BenchSpec::parse(include_bytes!("../../../models/bench.json")).unwrap();
-    let mut models: Vec<&str> = spec.cases.iter().map(|c| c.model.as_str()).collect();
+    let mut models: Vec<&str> = spec.cases.iter().map(|c| c.group.as_str()).collect();
     models.dedup();
     for model in models {
         for format in [prism_ml::Format::Onnx, prism_ml::Format::Tflite] {
             let refs = (spec.cases.iter())
-                .filter(|c| c.model == model && c.reference && c.entry.manifest.format == format)
+                .filter(|c| c.group == model && c.reference && c.entry.manifest.format == format)
                 .count();
             assert!(refs <= 1, "{model} {format:?}");
             if format == prism_ml::Format::Tflite {
@@ -419,7 +482,7 @@ fn the_performance_test_runs_one_model_against_its_own_reference() {
         .as_bytes(),
     )
     .unwrap();
-    assert_eq!(spec.models(), ["A", "B"]);
+    assert_eq!(spec.groups(), ["A", "B"]);
     let s = store("bench-models");
     assert_eq!(spec.missing_bytes(&s, "A"), 7 + 100 + 200);
     assert_eq!(spec.missing_bytes(&s, "B"), 7 + 4000);
@@ -570,10 +633,9 @@ fn each_file_lists_the_targets_it_runs_on() {
     assert_eq!(npu.targets_on(phone(true, true)), [(Npu, true)]);
     assert!(npu.targets_on(phone(true, false)).is_empty());
     assert!(npu.targets_on(phone(false, false)).is_empty());
-    let keys = [onnx.file_key(), gpu.file_key(), npu.file_key()];
-    assert_eq!(keys[0], "test.brightness:onnx:gpu");
+    let files = [onnx.file(), gpu.file(), npu.file()];
     assert!(
-        keys[0] != keys[1] && keys[1] != keys[2],
+        files[0] != files[1] && files[1] != files[2],
         "each file has its own key"
     );
 }
@@ -587,12 +649,12 @@ fn a_model_runs_on_the_targets_it_is_given() {
         data: vec![[0.5, 0.5, 0.5, 1.0]; 64],
     };
     let ws = WorkingSpace::default();
-    let e = (s.run_model("test.brightness", Quality::Fast, &[], &image, &ws)).unwrap_err();
+    let e = (s.run_model(&ModelId::new("test.brightness"), Quality::Fast, &[], &image, &ws)).unwrap_err();
     assert!(e.to_string().contains("can't run Brightness"), "{e}");
-    assert!(s.run("test.brightness", Quality::Fast, &image, &ws).is_ok());
-    s.set_targets("test.brightness", Vec::new());
+    assert!(s.run(&ModelId::new("test.brightness"), Quality::Fast, &image, &ws).is_ok());
+    s.set_targets(installed_file(&s, "test.brightness"), Vec::new());
     assert!(
-        s.run("test.brightness", Quality::Fast, &image, &ws)
+        s.run(&ModelId::new("test.brightness"), Quality::Fast, &image, &ws)
             .is_err()
     );
 }
