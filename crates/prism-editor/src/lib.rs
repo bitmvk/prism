@@ -85,7 +85,6 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     let content = open.then(|| panel(s, &k, panel_width(), scale));
     let mut body = col()
         .key("app")
-        .on_window_focus(pending_guides::on_window_focus)
         .w_full()
         .h_full()
         .pt(top)

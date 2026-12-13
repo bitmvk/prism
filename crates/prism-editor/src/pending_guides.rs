@@ -146,12 +146,6 @@ pub(crate) fn settle(s: &mut State) -> bool {
     true
 }
 
-pub(crate) fn on_window_focus(s: &mut State, focused: bool, _: &mut Tx) {
-    if !focused && settle(s) {
-        crate::library_ui::save_now(s);
-    }
-}
-
 pub(crate) fn footer_height(s: &State, id: InstanceId) -> f32 {
     if s.session.guides.open_instance() == Some(id) && pending(s, id) {
         DONE_H + crate::PANEL_PAD_B

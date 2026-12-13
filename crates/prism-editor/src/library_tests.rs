@@ -3796,3 +3796,37 @@ fn closing_puts_an_edit_inside_the_autosave_delay_a_failed_record_and_a_failed_s
     assert_eq!(settings.keep_location, kept_location, "the setting whose save failed");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pausing_or_stopping_the_app_puts_a_drag_step_younger_than_the_autosave_delay_on_disk() {
+    let lifecycle: [(&str, fn(&mut Rt)); 2] = [
+        ("pause", |rt| rt.window_focus(false)),
+        ("stop", |rt| rt.set_live_visible(false)),
+    ];
+    for (event, happens) in lifecycle {
+        let dir = temp_dir(&format!("{event}-flushes"));
+        let mut rt = app_on(phone(), Some(&dir));
+        import(&mut rt, &["fake:a", "fake:b"]);
+        settle(&mut rt, "imported", idle);
+        open_from_library(&mut rt, "fake:a");
+        let a = photo_id(&rt.state, "fake:a");
+        tap(&mut rt, "tool-builtin.tone");
+        let tool = rt.state.session.doc.pending().unwrap().id();
+        rt.update(|s, _| set_param(s, tool, param_path!("tone.exposure"), 0.7, Progress::GestureStep));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.session.doc.history().in_gesture(), "{event}: the drag is still on");
+        let source = rt.state.session.doc.rec().unwrap().source().id.clone();
+        let dragged = rt.state.session.doc.rec().cloned();
+        let eng = rt.state.engine.cloned().unwrap();
+        let on_disk = || {
+            let disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default());
+            disk.store_for(a).load(&source).unwrap().and_then(|saved| eng.admit(saved).ok())
+        };
+        assert_ne!(on_disk(), dragged, "{event}: the drag step waits for the autosave delay");
+
+        happens(&mut rt);
+
+        assert_eq!(on_disk(), dragged, "{event}: the drag step is on disk");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

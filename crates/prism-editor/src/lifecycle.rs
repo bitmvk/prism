@@ -2,12 +2,33 @@ use crate::{AppSpec, State, ToastKind};
 use std::time::{Duration, Instant};
 
 pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT: Duration = Duration::from_secs(5);
+pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_PAUSE: Duration = Duration::from_millis(250);
 
 pub(crate) fn app_with_lifecycle(spec: AppSpec<State>) -> rune::App<State> {
-    rune::App::new(spec).on_close(|s, _| s.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT))
+    rune::App::new(spec)
+        .on_close(|s, _| s.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT))
+        .on_focus(put_on_disk_once_the_app_is_paused)
+        .on_visibility(put_on_disk_once_the_app_is_stopped)
+}
+
+fn put_on_disk_once_the_app_is_paused(s: &mut State, focused: bool, _: &mut rune::Tx) {
+    if !focused {
+        s.settle_and_put_on_disk_as_the_app_goes_to_the_background();
+    }
+}
+
+fn put_on_disk_once_the_app_is_stopped(s: &mut State, visible: bool, _: &mut rune::Tx) {
+    if !visible {
+        s.settle_and_put_on_disk_as_the_app_goes_to_the_background();
+    }
 }
 
 impl State {
+    fn settle_and_put_on_disk_as_the_app_goes_to_the_background(&mut self) {
+        crate::pending_guides::settle(self);
+        self.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_PAUSE);
+    }
+
     pub(crate) fn put_on_disk_what_is_not_there_yet(&mut self, at_most: Duration) {
         let deadline = Instant::now() + at_most;
         crate::library_ui::save_now(self);

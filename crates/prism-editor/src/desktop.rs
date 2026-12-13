@@ -195,7 +195,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let bar = top_bar(s);
     let body = col()
         .key("app")
-        .on_window_focus(pending_guides::on_window_focus)
         .w_full()
         .h_full()
         .fill(t.bg)
