@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 const MANIFEST_FILE: &str = "manifest.json";
 const COMPILER_CACHE: &str = ".litert-cache";
@@ -38,6 +38,7 @@ pub type Progress<'a> = &'a dyn Fn(u64, u64);
 
 pub struct ModelStore {
     dir: PathBuf,
+    installed: RwLock<Vec<Installed>>,
     session: Mutex<Option<(ModelId, Accelerator, Session)>>,
     running: Mutex<Running>,
     unsupported: Mutex<HashMap<(ModelId, Accelerator), String>>,
@@ -63,6 +64,7 @@ impl ModelStore {
         let dir = dir.into();
         remove_what_an_interrupted_install_left(&dir);
         Self {
+            installed: RwLock::new(read_what_is_installed(&dir)),
             dir,
             session: Mutex::new(None),
             running: Mutex::default(),
@@ -109,29 +111,32 @@ impl ModelStore {
     }
 
     pub fn installed(&self) -> Vec<Installed> {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        let mut out: Vec<Installed> = entries
-            .filter_map(|e| e.ok())
-            .filter_map(|e| self.read(&ModelId::new(e.file_name().to_string_lossy())))
-            .collect();
-        out.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
-        out
+        read(&self.installed).clone()
     }
 
     pub fn get(&self, id: &ModelId) -> Option<Installed> {
-        self.read(id)
+        read(&self.installed).iter().find(|i| i.manifest.id == *id).cloned()
     }
 
-    fn read(&self, id: &ModelId) -> Option<Installed> {
-        let dir = self.folder(id);
-        let manifest: Manifest =
-            serde_json::from_slice(&std::fs::read(dir.join(MANIFEST_FILE)).ok()?).ok()?;
-        let bytes = std::fs::metadata(dir.join(manifest.format.file_name()))
-            .ok()?
-            .len();
-        (manifest.id == *id && manifest.validate().is_ok()).then_some(Installed { manifest, bytes })
+    fn change_the_installed_model<T>(&self, id: &ModelId, change_on_disk: impl FnOnce(&Path) -> T) -> T {
+        let mut installed = write(&self.installed);
+        let folder = self.folder(id);
+        let changed = change_on_disk(&folder);
+        installed.retain(|i| i.manifest.id != *id);
+        installed.extend(read_the_model_folder(&folder, id));
+        installed.sort_by(by_name);
+        self.forget_what_was_known_of(id);
+        changed
+    }
+
+    fn forget_what_was_known_of(&self, id: &ModelId) {
+        let mut s = lock(&self.session);
+        if s.as_ref().is_some_and(|(k, _, _)| k == id) {
+            *s = None;
+        }
+        drop(s);
+        lock(&self.unsupported).retain(|(model, _), _| model != id);
+        lock(&self.targets).retain(|file, _| file.id != *id);
     }
 
     pub fn install(
@@ -173,12 +178,12 @@ impl ModelStore {
         let complete = self
             .build_the_new_model_folder(manifest, sha256, src, total, progress, cancel)
             .map_err(InstallError::BeforeTheInstalledModelWasTouched)?;
-        self.drop_session(&manifest.id);
-        let dir = self.folder(&manifest.id);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::rename(&complete, &dir).map_err(|e| {
-            let _ = std::fs::remove_dir_all(&complete);
-            InstallError::AfterTheInstalledModelWasRemoved(e.into())
+        self.change_the_installed_model(&manifest.id, |folder| {
+            let _ = std::fs::remove_dir_all(folder);
+            std::fs::rename(&complete, folder).map_err(|e| {
+                let _ = std::fs::remove_dir_all(&complete);
+                InstallError::AfterTheInstalledModelWasRemoved(e.into())
+            })
         })
     }
 
@@ -247,18 +252,10 @@ impl ModelStore {
     }
 
     pub fn remove(&self, id: &ModelId) -> Result<()> {
-        self.drop_session(id);
-        match std::fs::remove_dir_all(self.folder(id)) {
+        self.change_the_installed_model(id, |folder| match std::fs::remove_dir_all(folder) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
-        }
-    }
-
-    fn drop_session(&self, id: &ModelId) {
-        let mut s = lock(&self.session);
-        if s.as_ref().is_some_and(|(k, _, _)| k == id) {
-            *s = None;
-        }
+        })
     }
 
     fn session(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
@@ -446,7 +443,7 @@ impl ModelStore {
     pub fn adopt(&self, entries: &[CatalogEntry]) -> bool {
         let mut changed = false;
         for e in entries {
-            let Some(i) = self.read(&e.manifest.id) else {
+            let Some(i) = self.get(&e.manifest.id) else {
                 continue;
             };
             if i.manifest == e.manifest
@@ -459,10 +456,9 @@ impl ModelStore {
             let Ok(json) = serde_json::to_vec_pretty(&e.manifest) else {
                 continue;
             };
-            if std::fs::write(self.folder(&e.manifest.id).join(MANIFEST_FILE), json).is_ok() {
-                self.drop_session(&e.manifest.id);
-                changed = true;
-            }
+            changed |= self.change_the_installed_model(&e.manifest.id, |folder| {
+                std::fs::write(folder.join(MANIFEST_FILE), json).is_ok()
+            });
         }
         changed
     }
@@ -785,8 +781,40 @@ pub(crate) fn sha256_matches(bytes: &[u8], sha: &str) -> bool {
     got.eq_ignore_ascii_case(sha)
 }
 
+fn read_what_is_installed(dir: &Path) -> Vec<Installed> {
+    let Ok(entries) = read_the_directory(dir) else {
+        return Vec::new();
+    };
+    let mut installed: Vec<Installed> = (entries.filter_map(|e| e.ok()))
+        .filter_map(|e| read_the_model_folder(&e.path(), &ModelId::new(e.file_name().to_string_lossy())))
+        .collect();
+    installed.sort_by(by_name);
+    installed
+}
+
+fn by_name(a: &Installed, b: &Installed) -> std::cmp::Ordering {
+    a.manifest.name.cmp(&b.manifest.name)
+}
+
+fn read_the_model_folder(folder: &Path, id: &ModelId) -> Option<Installed> {
+    let manifest: Manifest = serde_json::from_slice(&std::fs::read(folder.join(MANIFEST_FILE)).ok()?).ok()?;
+    let bytes = std::fs::metadata(folder.join(manifest.format.file_name())).ok()?.len();
+    (manifest.id == *id && manifest.validate().is_ok()).then_some(Installed { manifest, bytes })
+}
+
+#[cfg(test)]
+thread_local! {
+    static DIRECTORY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn read_the_directory(dir: &Path) -> std::io::Result<std::fs::ReadDir> {
+    #[cfg(test)]
+    DIRECTORY_READS.with(|reads| reads.set(reads.get() + 1));
+    std::fs::read_dir(dir)
+}
+
 fn remove_what_an_interrupted_install_left(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = read_the_directory(dir) else { return };
     for entry in entries.filter_map(|e| e.ok()) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.starts_with('.') {
@@ -805,10 +833,69 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+fn read<T>(m: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    m.read().unwrap_or_else(|p| p.into_inner())
+}
+
+fn write<T>(m: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    m.write().unwrap_or_else(|p| p.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use Accelerator::*;
+
+    const TILES_OF_A_MATTING_BAKE: usize = 12;
+
+    fn a_store_with_a_matting_model(name: &str) -> (ModelStore, ModelId) {
+        let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ModelStore::new(&dir);
+        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite")).unwrap();
+        let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let manifest: Manifest = serde_json::from_str(
+            r#"{"id":"test.matting","name":"Matting","kind":"matting","format":"tflite",
+                "input":{"name":"image","sizes":[64]},"output":{"channel":0}}"#,
+        )
+        .unwrap();
+        let mut src = bytes.as_slice();
+        store.install_from(&manifest, &sha, &mut src, bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        (store, manifest.id)
+    }
+
+    fn directory_reads() -> usize {
+        DIRECTORY_READS.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn a_matting_bake_of_many_tiles_reads_no_directory() {
+        let (store, id) = a_store_with_a_matting_model("no-directory-reads");
+        let tile = CpuImage { size: Size::new(64, 64), data: vec![[0.2, 0.2, 0.2, 1.0]; 64 * 64] };
+        let dist = vec![0.0; 64 * 64 * 2];
+        let before = directory_reads();
+        assert!(store.get(&id).is_some(), "the matting model is installed");
+        for _ in 0..TILES_OF_A_MATTING_BAKE {
+            let _ = MaskRunner::matting_models(&store);
+            let _ = MaskRunner::subject_models(&store);
+            let _ = MaskRunner::input_size(&store, &id, Quality::Balanced);
+            let _ = MaskRunner::run_matting(&store, &id, &tile, &WorkingSpace::default(), &dist);
+        }
+        assert_eq!(directory_reads(), before, "no query and no tile scans the models folder");
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn install_and_remove_change_the_list_kept_in_memory() {
+        let (store, id) = a_store_with_a_matting_model("list-in-memory");
+        let reads = directory_reads();
+        assert_eq!(store.get(&id).map(|i| i.manifest.id), Some(id.clone()), "the install is listed");
+        store.remove(&id).unwrap();
+        assert!(store.get(&id).is_none() && store.installed().is_empty(), "the removal is listed");
+        assert_eq!(directory_reads(), reads);
+        assert!(ModelStore::new(store.dir()).installed().is_empty(), "the disk agrees with the list");
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
 
     #[test]
     fn targets_are_tried_in_order_until_one_works() {
