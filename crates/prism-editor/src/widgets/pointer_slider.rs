@@ -118,7 +118,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         .a11y_hidden();
     let reset_path = path.clone();
     let label_cell = row()
-        .key(format!("{key}-label"))
+        .key(crate::widgets::keys::label(&key))
         .grow(1.0)
         .min_w(0.0)
         .h(LABEL_H)
@@ -267,7 +267,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         .hover(t.hover)
         .press(t.press)
         .cursor(Cursor::Text)
-        .into_button(format!("{key}-value"), format!("{label} {value_text}, enter a value"), ButtonFeel::Plain).el()
+        .into_button(crate::widgets::keys::value(&key), format!("{label} {value_text}, enter a value"), ButtonFeel::Plain).el()
         .help("Click to type a value")
         .child(
             text(value_text)

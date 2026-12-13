@@ -276,8 +276,8 @@ fn a_slider_shows_its_label_and_number_above_the_track() {
     };
     let key = crate::param_key(id, param_path!("tone.contrast"));
     let track = crate::app_tests::element_rect(&rt, &key);
-    let value = crate::app_tests::element_rect(&rt, &format!("{key}-value"));
-    let label = crate::app_tests::element_rect(&rt, &format!("{key}-label"));
+    let value = crate::app_tests::element_rect(&rt, &crate::widgets::keys::value(&key));
+    let label = crate::app_tests::element_rect(&rt, &crate::widgets::keys::label(&key));
     assert!(value[1] + value[3] <= track[1] + 0.5);
     assert!((label[1] - value[1]).abs() < 1.0, "on one line");
     assert!(value[0] > label[0], "the number at the end");
@@ -510,7 +510,7 @@ fn a_slider_number_turns_into_a_field_in_place_that_steps_applies_and_cancels() 
         panic!("Tone opens")
     };
     let path = param_path!("tone.contrast");
-    let cell = format!("{}-value", crate::param_key(id, path));
+    let cell = crate::widgets::keys::value(&crate::param_key(id, path));
     let contrast = |rt: &Rt| crate::current_scalar(&rt.state, id, path).unwrap();
 
     step(&mut rt, &cell);

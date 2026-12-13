@@ -603,7 +603,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.5);
     let id = rt.state.session.doc.pending().expect("pending Tone").id();
-    tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
+    tap(&mut rt, &crate::widgets::keys::value(&param_key(id, &exp_path)));
     let field = rt.state.value_entry.field().cloned().expect("dialog open");
     assert_eq!(field.label, "Exposure");
     assert_eq!(rt.state.value_entry.typed(), "+0.00");
@@ -649,7 +649,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
 
     rt.update(|s, _| set_param(s, id, &exp_path, 1.504, Progress::Completed));
     settle(&mut rt, "fine exposure", idle);
-    tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
+    tap(&mut rt, &crate::widgets::keys::value(&param_key(id, &exp_path)));
     assert_eq!(rt.state.value_entry.typed(), "+1.50");
     let field = rt.state.value_entry.field().cloned().unwrap();
     assert!(value_entry::check(&rt.state, &field, "1.5 abc").is_err());
@@ -664,7 +664,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     rt.update(|s, _| set_param(s, id, &exp_path, 1.5, Progress::Completed));
     settle(&mut rt, "exposure restored", idle);
 
-    tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
+    tap(&mut rt, &crate::widgets::keys::value(&param_key(id, &exp_path)));
     assert_eq!(rt.state.value_entry.typed(), "+1.50");
     type_value(&mut rt, "-2");
     tap(&mut rt, "value-entry-cancel");
@@ -675,7 +675,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     rt.frame(0.5);
     let wb = rt.state.session.doc.pending().expect("pending White Balance").id();
     let temp = param_path!("temperature").clone();
-    tap(&mut rt, &format!("{}-value", param_key(wb, &temp)));
+    tap(&mut rt, &crate::widgets::keys::value(&param_key(wb, &temp)));
     assert_eq!(rt.state.value_entry.typed(), "6500");
     type_value(&mut rt, "60000");
     assert_eq!(

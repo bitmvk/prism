@@ -161,7 +161,7 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
         .role("switch")
         .label(format!("{} on", src.name()))
         .checked(on)
-        .child(crate::widgets::switch_track(&format!("{key}-track"), on))
+        .child(crate::widgets::switch_track(&crate::widgets::keys::track(&key), on))
         .on_press(move |s: &mut State| ts::set_on(s, &address, !on));
     row()
         .key(key)

@@ -399,7 +399,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         resets_at(&mut rt, &k, thumb_x, cy, &path, want);
     }
     let path = Field::from(param_path!("range"));
-    let bar_k = format!("{}-bar", at(&path));
+    let bar_k = crate::widgets::keys::bar(&at(&path));
     let bar_r = elem_rect(&rt, &bar_k);
     let lo_x = bar_r[0] + 16.0 + 0.4 * (bar_r[2] - 32.0);
     resets_at(
@@ -411,7 +411,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         range(0.2, 0.8, 0.1),
     );
     let path = Field::from(param_path!("wheel"));
-    let disc_k = format!("{}-disc", at(&path));
+    let disc_k = crate::widgets::keys::disc(&at(&path));
     let disc_r = elem_rect(&rt, &disc_k);
     let radius = disc_r[2].min(disc_r[3]) * 0.5;
     let angle = 10.0f32.to_radians();
@@ -426,7 +426,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         wheel(120.0, 0.4, -0.2),
     );
     let path = Field::from(param_path!("curve"));
-    let graph_k = format!("{}-graph", at(&path));
+    let graph_k = crate::widgets::keys::graph(&at(&path));
     let (gx, gy) = rt.find(&graph_k).unwrap();
     resets_at(
         &mut rt,
@@ -456,7 +456,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let centre = [0.0, 0.0];
     let path = Field::from(param_path!("color"));
     resets(
-        format!("{}-reset", at(&path)),
+        crate::widgets::keys::reset(&at(&path)),
         centre,
         &path,
         V::Color([0.25, 0.5, 0.75]),
@@ -784,7 +784,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     };
 
     let h = element_rect(&rt, &param_key(id, &hue));
-    let disc = element_rect(&rt, &format!("p{}-shadows-disc", id.number()));
+    let disc = element_rect(&rt, &crate::widgets::keys::disc(&crate::param_key(id, param_path!("shadows"))));
     assert!(h[0] > disc[0] + disc[2], "beside the wheel: {h:?} {disc:?}");
 
     rt.update(|s, _| {
@@ -796,7 +796,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
             Progress::Completed,
         )
     });
-    tap(&mut rt, &format!("{}-value", param_key(id, &hue)));
+    tap(&mut rt, &crate::widgets::keys::value(&param_key(id, &hue)));
     let field = rt.state.value_entry.field().cloned().expect("dialog open");
     assert_eq!(field.label, "Hue");
     assert_eq!(field.range, (0.0, 360.0));
@@ -819,7 +819,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     assert!(wheel(&rt).hue > 200.0, "{:?}", wheel(&rt));
 
     rt.frame(1.0);
-    tap(&mut rt, &format!("{}-value", param_key(id, &hue)));
+    tap(&mut rt, &crate::widgets::keys::value(&param_key(id, &hue)));
     type_value(&mut rt, "360");
     tap(&mut rt, "value-entry-ok");
     settle(&mut rt, "hue 360", idle);
@@ -863,7 +863,7 @@ fn wheel_double_tap_resets_to_default() {
     let id = rt.state.open_committed_tool().expect("color grading selected");
     rt.frame(0.0);
     let (cx, cy) = rt
-        .find(&format!("p{}-shadows-disc", id.number()))
+        .find(&crate::widgets::keys::disc(&crate::param_key(id, param_path!("shadows"))))
         .expect("shadows disc");
     let path = param_path!("shadows").clone();
     let (tx, ty) = (cx + 50.0, cy - 30.0);
@@ -1029,11 +1029,11 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     let global_path = param_path!("global").clone();
     let sat_path = Field::from(param_path!("global")).comp(1);
     let lum_path = Field::from(param_path!("global")).comp(2);
-    assert!(rt.find(&format!("p{}-global-disc", id.number())).is_some());
+    assert!(rt.find(&crate::widgets::keys::disc(&crate::param_key(id, param_path!("global")))).is_some());
     assert!(rt.find(&param_key(id, &sat_path)).is_some());
     assert!(rt.find(&param_key(id, &lum_path)).is_some());
 
-    let (cx, cy) = rt.find(&format!("p{}-global-disc", id.number())).unwrap();
+    let (cx, cy) = rt.find(&crate::widgets::keys::disc(&crate::param_key(id, param_path!("global")))).unwrap();
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_move(cx + 35.0, cy - 20.0);
@@ -1218,7 +1218,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
         s.session.doc.open(rec);
     });
     rt.frame(0.0);
-    let key = format!("{}-bar", param_key(id, &path));
+    let key = crate::widgets::keys::bar(&param_key(id, &path));
     let (cx, cy) = rt.find(&key).expect("range bar");
     let hi_x = cx + 91.0 + 20.0;
 
@@ -1270,7 +1270,7 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
         s.session.doc.open(rec);
     });
     rt.frame(0.0);
-    let key = format!("{}-bar", param_key(id, &path));
+    let key = crate::widgets::keys::bar(&param_key(id, &path));
     let (cx, cy) = rt.find(&key).expect("range bar");
     let before = current_value(&rt.state, id, &path).cloned();
     let (x, y) = (cx + 91.0, cy);
@@ -1316,11 +1316,11 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
         "levels.white_point",
     ] {
         assert!(
-            rt.find(&format!("p{}-{k}", id.number())).is_some(),
+            rt.find(&crate::param_key(id, &k)).is_some(),
             "Tone's list must mount {k}"
         );
     }
-    assert!(rt.find(&format!("p{}-presence.texture", id.number())).is_none());
+    assert!(rt.find(&crate::param_key(id, param_path!("presence.texture"))).is_none());
 
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     rt.update(|s, _| {
@@ -1339,7 +1339,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(after, before, "Tone's exposure changed the preview");
 
-    let exp_key = format!("p{}-tone.exposure", id.number());
+    let exp_key = crate::param_key(id, param_path!("tone.exposure"));
     let exp_rect = rt
         .elements()
         .into_iter()
@@ -1378,7 +1378,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
         "presence.saturation",
     ] {
         assert!(
-            rt.find(&format!("p{}-{k}", pid.number())).is_some(),
+            rt.find(&crate::param_key(pid, &k)).is_some(),
             "Presence's list must mount {k}"
         );
     }
@@ -1620,7 +1620,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     );
 
     let rp = param_path!("range").clone();
-    let rk = format!("{}-bar", param_key(id, &rp));
+    let rk = crate::widgets::keys::bar(&param_key(id, &rp));
     let rr = elem_rect(&rt, &rk);
     let rcy = rr[1] + rr[3] * 0.5;
     let span = rr[2] - 32.0;
@@ -1653,7 +1653,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     );
 
     let wp = param_path!("wheel").clone();
-    let wk = format!("{}-disc", param_key(id, &wp));
+    let wk = crate::widgets::keys::disc(&param_key(id, &wp));
     let wr = elem_rect(&rt, &wk);
     let radius = wr[2].min(wr[3]) * 0.5;
     let cx = wr[0] + wr[2] * 0.5;
@@ -1707,7 +1707,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
         )
     });
     settle(&mut rt, "master interior point", idle);
-    let gk = format!("{}-graph", param_key(id, &master_path));
+    let gk = crate::widgets::keys::graph(&param_key(id, &master_path));
     scroll_into_every_scroller_around(&mut rt, &gk);
     let gr = rt
         .elements()
@@ -1804,7 +1804,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
         )
     });
     settle(&mut rt, "periodic hue_hue points", idle);
-    let hgk = format!("{}-graph", param_key(id, &hh_path));
+    let hgk = crate::widgets::keys::graph(&param_key(id, &hh_path));
     let hgr = rt
         .elements()
         .into_iter()
@@ -1895,7 +1895,7 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
         other => panic!("expected curve, got {other:?}"),
     };
     let graph = |rt: &mut Runtime<State>, path: &ParamPath| {
-        let gk = format!("{}-graph", param_key(id, path));
+        let gk = crate::widgets::keys::graph(&param_key(id, path));
         scroll_into_every_scroller_around(rt, &gk);
         element_rect(rt, &gk)
     };
@@ -1992,7 +1992,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let graphs_at_start = rt
         .elements()
         .into_iter()
-        .filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with("-graph")))
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with(crate::widgets::keys::GRAPH_SUFFIX)))
         .count();
     assert_eq!(graphs_at_start, 1, "only one curve editor shown at a time");
 
@@ -2000,7 +2000,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     rt.frame(0.0);
     let red_path = param_path!("red").clone();
     assert!(
-        rt.find(&format!("{}-graph", param_key(id, &red_path)))
+        rt.find(&crate::widgets::keys::graph(&param_key(id, &red_path)))
             .is_some(),
         "Red graph shown after tapping R tab"
     );
@@ -2009,12 +2009,12 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     rt.frame(0.0);
     let hs_path = param_path!("hue_sat").clone();
     assert!(
-        rt.find(&format!("{}-graph", param_key(id, &hs_path)))
+        rt.find(&crate::widgets::keys::graph(&param_key(id, &hs_path)))
             .is_some(),
         "Hue vs Sat graph shown"
     );
     assert!(
-        rt.find(&format!("{}-hue-strip", param_key(id, &hs_path)))
+        rt.find(&crate::widgets::keys::hue_strip(&param_key(id, &hs_path)))
             .is_some(),
         "periodic hue curve draws hue gradient strip underneath"
     );
@@ -2027,7 +2027,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     tap(&mut rt, "tool-builtin.tone_curve");
     rt.frame(0.0);
     assert!(
-        rt.find(&format!("{}-graph", param_key(id, &hs_path)))
+        rt.find(&crate::widgets::keys::graph(&param_key(id, &hs_path)))
             .is_some(),
         "curve tab selection remembered per instance"
     );
@@ -2430,7 +2430,7 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     settle(&mut rt, "color grading", idle);
     let cg = rt.state.open_committed_tool().expect("color grading");
     let sat = Field::from(param_path!("shadows")).comp(1);
-    tap(&mut rt, &format!("{}-value", param_key(cg, &sat)));
+    tap(&mut rt, &crate::widgets::keys::value(&param_key(cg, &sat)));
     assert_eq!(rt.state.value_entry.typed(), "0");
     type_value(&mut rt, "140");
     assert!(
@@ -2487,7 +2487,7 @@ fn check_slider_heads(rt: &Runtime<State>) -> usize {
     let els = rt.elements();
     let mut checked = 0;
     for value in els.iter().filter(|e| !e.exiting) {
-        let Some(key) = value.key.as_deref().and_then(|k| k.strip_suffix("-value")) else {
+        let Some(key) = value.key.as_deref().and_then(|k| k.strip_suffix(crate::widgets::keys::VALUE_SUFFIX)) else {
             continue;
         };
         let track = element_rect(rt, key);
@@ -2593,7 +2593,7 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
     };
 
     for (path, name) in [(&exposure, "Exposure"), (&contrast, "Contrast")] {
-        let label = element_rect(&rt, &format!("{}-value", param_key(id, path)));
+        let label = element_rect(&rt, &crate::widgets::keys::value(&param_key(id, path)));
         assert!((label[3] - widgets::VALUE_HIT_H).abs() < 0.1, "{label:?}");
         for dy in [1.0, label[3] * 0.5, label[3] - 1.0] {
             tap_at(&mut rt, thumb_x, label[1] + dy);
@@ -2722,11 +2722,11 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
         (role, label, states)
     };
 
-    let (grid_role, grid_label, _) = a11y_node(&rt, &format!("{aspect_base}-grid"));
+    let (grid_role, grid_label, _) = a11y_node(&rt, &crate::widgets::keys::grid(&aspect_base));
     assert_eq!(grid_role, "radio-group");
     assert_eq!(grid_label.as_deref(), Some("Aspect"));
 
-    let (og_role, og_label, _) = a11y_node(&rt, &format!("{orient_base}-group"));
+    let (og_role, og_label, _) = a11y_node(&rt, &crate::widgets::keys::group(&orient_base));
     assert_eq!(og_role, "radio-group");
     assert_eq!(og_label.as_deref(), Some("Orientation"));
 
@@ -2976,7 +2976,7 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
             inside(&rt, "a swatch", r[1], r[1] + r[3]);
         }
         let shadows = param_path!("shadows").clone();
-        let disc = element_rect(&rt, &format!("{}-disc", param_key(id, &shadows)));
+        let disc = element_rect(&rt, &crate::widgets::keys::disc(&param_key(id, &shadows)));
         inside(&rt, "the disc", disc[1], disc[1] + disc[3]);
         for c in 0..3 {
             let key = param_key(id, &Field::param(shadows.clone()).comp(c));
@@ -2984,7 +2984,7 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
             let mid = r[1] + r[3] * 0.5;
             let knob = widgets::SLIDER_KNOB_D * 0.5;
             inside(&rt, &key, mid - knob, mid + knob);
-            let label = element_rect(&rt, &format!("{key}-value"));
+            let label = element_rect(&rt, &crate::widgets::keys::value(&key));
             inside(
                 &rt,
                 "a value label",
@@ -3001,7 +3001,7 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
         inside(&rt, "a curve tab", r[1], r[1] + r[3]);
         let graph = element_rect(
             &rt,
-            &format!("{}-graph", param_key(id, param_path!("master"))),
+            &crate::widgets::keys::graph(&param_key(id, param_path!("master"))),
         );
         assert!(graph[3] >= 79.5, "{size:?}: graph {graph:?}");
         inside(&rt, "the graph", graph[1], graph[1] + graph[3]);
@@ -3136,7 +3136,7 @@ fn opened_with_engine(eng: prism_core::engine::KeyedEngine) -> Runtime<State> {
 }
 
 fn aspect_grid_shown(rt: &Runtime<State>, id: InstanceId) -> bool {
-    rt.find(&format!("{}-grid", param_key(id, param_path!("crop.aspect")))).is_some()
+    rt.find(&crate::widgets::keys::grid(&param_key(id, param_path!("crop.aspect")))).is_some()
 }
 
 #[test]

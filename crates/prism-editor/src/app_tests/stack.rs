@@ -75,17 +75,17 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     );
 
     rt.frame(0.0);
-    assert!(rt.find(&format!("p{}-shadows-disc", first.number())).is_some());
-    assert!(rt.find(&format!("p{}-midtones-disc", first.number())).is_none());
+    assert!(rt.find(&crate::widgets::keys::disc(&crate::param_key(first, param_path!("shadows")))).is_some());
+    assert!(rt.find(&crate::widgets::keys::disc(&crate::param_key(first, param_path!("midtones")))).is_none());
 
     tap(&mut rt, &widgets::wheel_swatch_key(first, None, 1));
     assert_eq!(rt.state.session.picks.wheel_pick(first, "", 3), 1);
     rt.frame(0.0);
     assert!(
-        rt.find(&format!("p{}-shadows-disc", first.number())).is_none(),
+        rt.find(&crate::widgets::keys::disc(&crate::param_key(first, param_path!("shadows")))).is_none(),
         "the previously shown wheel is replaced, not stacked"
     );
-    assert!(rt.find(&format!("p{}-midtones-disc", first.number())).is_some());
+    assert!(rt.find(&crate::widgets::keys::disc(&crate::param_key(first, param_path!("midtones")))).is_some());
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "second color grading", idle);

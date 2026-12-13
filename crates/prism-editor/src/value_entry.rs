@@ -169,7 +169,7 @@ fn inline(s: &State) -> Option<El> {
         .on_edit(|s: &mut State| &mut s.value_entry.text)
         .on_submit(|s: &mut State, _| apply(s))
         .on_input_key(|s: &mut State, ev: &KeyEvent, _: &mut rune::Tx| inline_key(s, ev));
-    let anchor = format!("{}-value", crate::param_key(f.id, &f.path));
+    let anchor = crate::widgets::keys::value(&crate::param_key(f.id, &f.path));
     let help = match result {
         Ok(_) => format!("{} · ↑/↓ to step, Shift for ×10", f.format.range_text(f.range)),
         Err(msg) => msg,

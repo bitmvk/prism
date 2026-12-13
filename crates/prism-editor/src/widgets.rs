@@ -708,7 +708,7 @@ fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
         .radius(8.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(format!("{}-value", param_key(field.id, &field.path)), format!("{} {value_text}, enter a value", field.label), ButtonFeel::Plain).el()
+        .into_button(keys::value(&param_key(field.id, &field.path)), format!("{} {value_text}, enter a value", field.label), ButtonFeel::Plain).el()
         .child(
             text(value_text.to_string())
                 .font(TextStyle::new(type_::BODY.size, type_::LABEL.weight))
@@ -758,7 +758,7 @@ pub(crate) fn switch_track(key: &str, checked: bool) -> El {
         inset
     };
     let knob = el()
-        .key(format!("{key}-knob"))
+        .key(keys::knob(&key))
         .size(knob_d, knob_d)
         .absolute(knob_x, inset)
         .radius(knob_d * 0.5)
@@ -775,7 +775,7 @@ pub(crate) fn switch_track(key: &str, checked: bool) -> El {
         })
         .frame_motion(MotionCurve::tween(0.18, Easing::EASE_OUT))
         .a11y_hidden();
-    el().key(format!("{key}-track"))
+    el().key(keys::track(&key))
         .size(track_w, track_h)
         .radius(track_h * 0.5)
         .fill(if checked { accent } else { t.control_off })
@@ -1101,7 +1101,7 @@ fn wheel_disc(
         .size(size, size)
         .a11y_hidden()
         .shape_with(move |[w, h], _| wheel_puck(value, [w, h]));
-    el().key(format!("{key}-disc"))
+    el().key(keys::disc(&key))
         .size(size, size)
         .radius(size * 0.5)
         .pixels(&wheel_pixels(ramps, px))
@@ -2124,7 +2124,7 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
             [w, h],
         )
     })
-    .key(format!("{key}-graph"))
+    .key(keys::graph(&key))
     .size(width, height)
     .role("application")
     .label(format!("{label} curve"))
@@ -2263,7 +2263,7 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
         let px_h = (strip_h * scale.clamp(0.5, 4.0)).round() as u32;
         out = out.child(
             row().w_full().px(pad).child(
-                el().key(format!("{key}-hue-strip"))
+                el().key(keys::hue_strip(&key))
                     .size(strip_w, strip_h)
                     .radius(6.0)
                     .pixels(&hue_strip_pixels(&ctl.state.ramps, px_w, px_h))
@@ -2625,7 +2625,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
     let key = param_key(id, path);
     let bar_path = path.clone();
     let bar = el()
-        .key(format!("{key}-bar"))
+        .key(keys::bar(&key))
         .size(width, SLIDER_HIT_H)
         .mt(-SLIDER_HIT_OVERHANG)
         .mb(-SLIDER_HIT_OVERHANG)
@@ -2935,7 +2935,7 @@ pub(crate) fn color(ctl: &Ctl, p: Param<[f32; 3]>, pick: Option<El>) -> El {
                         .hover(t.hover)
                         .press(t.press)
                         .press_scale(0.96)
-                        .into_button(format!("{}-reset", param_key(id, path)), format!("Reset {label}"), ButtonFeel::Plain).el()
+                        .into_button(keys::reset(&param_key(id, path)), format!("Reset {label}"), ButtonFeel::Plain).el()
                         .child(text("Reset").font(type_::LABEL).color(t.text))
                         .on_press(move |s: &mut State| {
                             set_param_value(
@@ -3216,12 +3216,12 @@ pub(crate) fn aspect_picker(
         })
         .collect();
     let orient_bar = crate::segmented_control(orient_buttons)
-        .key(format!("{}-group", param_key(id, orient_path)))
+        .key(keys::group(&param_key(id, orient_path)))
         .role("radiogroup")
         .label("Orientation");
 
     let mut grid = col()
-        .key(format!("{}-grid", param_key(id, aspect_path)))
+        .key(keys::grid(&param_key(id, aspect_path)))
         .w_full()
         .gap(6.0)
         .role("radiogroup")
@@ -3338,5 +3338,54 @@ mod tests {
             }
         }
         assert_eq!(RangeHandleDrag::from_drag_data(f32::NAN), None, "NaN marks a touch on a neighbouring label line");
+    }
+}
+
+pub(crate) mod keys {
+    pub(crate) const VALUE_SUFFIX: &str = "-value";
+    pub(crate) const GRAPH_SUFFIX: &str = "-graph";
+
+    pub(crate) fn value(key: &str) -> String {
+        format!("{key}{VALUE_SUFFIX}")
+    }
+
+    pub(crate) fn graph(key: &str) -> String {
+        format!("{key}{GRAPH_SUFFIX}")
+    }
+
+    pub(crate) fn disc(key: &str) -> String {
+        format!("{key}-disc")
+    }
+
+    pub(crate) fn bar(key: &str) -> String {
+        format!("{key}-bar")
+    }
+
+    pub(crate) fn reset(key: &str) -> String {
+        format!("{key}-reset")
+    }
+
+    pub(crate) fn grid(key: &str) -> String {
+        format!("{key}-grid")
+    }
+
+    pub(crate) fn group(key: &str) -> String {
+        format!("{key}-group")
+    }
+
+    pub(crate) fn hue_strip(key: &str) -> String {
+        format!("{key}-hue-strip")
+    }
+
+    pub(crate) fn knob(key: &str) -> String {
+        format!("{key}-knob")
+    }
+
+    pub(crate) fn label(key: &str) -> String {
+        format!("{key}-label")
+    }
+
+    pub(crate) fn track(key: &str) -> String {
+        format!("{key}-track")
     }
 }

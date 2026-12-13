@@ -842,10 +842,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
     let key = format!("eyedropper-{}-#pick", id.number());
-    let temp = format!(
-        "{}-value",
-        crate::param_key(id, param_path!("temperature"))
-    );
+    let temp = crate::widgets::keys::value(&crate::param_key(id, param_path!("temperature")));
     let (b, v) = (element_rect(&rt, &face(&key)), element_rect(&rt, &temp));
     assert!(
         (mid_y(&rt, &face(&key)) - mid_y(&rt, &temp)).abs() < 1.0,
@@ -893,7 +890,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     });
     rt.frame(1.0 / 60.0);
     let key = format!("eyedropper-{}-range", lum.number());
-    let bar = format!("{}-bar", crate::param_key(lum, param_path!("range")));
+    let bar = crate::widgets::keys::bar(&crate::param_key(lum, param_path!("range")));
     let (b, track) = (element_rect(&rt, &face(&key)), element_rect(&rt, &bar));
     let track_top = track[1] + 8.0;
     let bottom = b[1] + b[3];
@@ -930,7 +927,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     rt.frame(1.0 / 60.0);
     let path = param_path!("color").clone();
     let key = format!("eyedropper-{}-{}", color.number(), path);
-    let reset = format!("{}-reset", crate::param_key(color, &path));
+    let reset = crate::widgets::keys::reset(&crate::param_key(color, &path));
     assert!((mid_y(&rt, &key) - mid_y(&rt, &reset)).abs() < 1.0);
     let b = element_rect(&rt, &key);
     assert!(b[2] >= 48.0 && b[3] >= 48.0, "{b:?}");
