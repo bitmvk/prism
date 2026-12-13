@@ -4,7 +4,7 @@ use crate::photo_gesture::PhotoGesture;
 use crate::settings::PhotoDrag;
 use crate::{
     PanelView, Field, State, child, guides_tab_open, crop_view, current_scalar, eyedropper,
-    has_canvas_targets, panel_view, set_param, slider_text,
+    has_canvas_targets, panel_view, set_param,
     visible_specs,
 };
 use prism_core::edit::InstanceId;
@@ -246,7 +246,7 @@ pub(crate) fn overlay(s: &State) -> Option<El> {
     let accent = tok::accent(0, true);
     let value_text = |i: usize| {
         let sl = &g.sliders[i];
-        slider_text(current_value(s, g.id, sl), sl.unit, sl.range, 0.0)
+        crate::value_format::ValueFormat::of(sl.unit, sl.range, 0.0).label(current_value(s, g.id, sl))
     };
     let card = |key: &str| {
         col()

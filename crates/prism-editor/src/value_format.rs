@@ -1,0 +1,214 @@
+use prism_core::params::ParamUnit;
+
+pub(crate) const WHOLE_NUMBER_RANGE_MIN_SPAN: f32 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sign {
+    OnlyWhenNegative,
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ValueFormat {
+    unit: ParamUnit,
+    shown_per_stored: f32,
+    decimals: usize,
+    sign: Sign,
+}
+
+pub(crate) fn is_whole_step(step: f32) -> bool {
+    step >= 1.0 && step.fract() == 0.0
+}
+
+fn is_whole_range(range: (f32, f32)) -> bool {
+    range.1 - range.0 >= WHOLE_NUMBER_RANGE_MIN_SPAN && range.0.fract() == 0.0 && range.1.fract() == 0.0
+}
+
+impl ValueFormat {
+    pub(crate) fn of(unit: ParamUnit, range: (f32, f32), step: f32) -> Self {
+        let whole = is_whole_step(step) || is_whole_range(range);
+        let decimals = match unit {
+            ParamUnit::Stops => 2,
+            ParamUnit::Kelvin | ParamUnit::Percent => 0,
+            ParamUnit::Degrees | ParamUnit::SourcePixels => 1,
+            ParamUnit::Plain
+            | ParamUnit::Strength
+            | ParamUnit::LongEdgeFraction
+            | ParamUnit::FrameFraction => {
+                if whole {
+                    0
+                } else {
+                    2
+                }
+            }
+        };
+        let sign = match unit {
+            ParamUnit::Stops => Sign::Always,
+            _ => Sign::OnlyWhenNegative,
+        };
+        Self {
+            unit,
+            shown_per_stored: 1.0,
+            decimals,
+            sign,
+        }
+    }
+
+    pub(crate) const WHOLE_PERCENT_OF_ONE: Self = Self::percent_of_one(0);
+
+    pub(crate) const TENTH_PERCENT_OF_ONE: Self = Self::percent_of_one(1);
+
+    const fn percent_of_one(decimals: usize) -> Self {
+        Self {
+            unit: ParamUnit::Percent,
+            shown_per_stored: 100.0,
+            decimals,
+            sign: Sign::OnlyWhenNegative,
+        }
+    }
+
+    pub(crate) fn label(self, stored: f32) -> String {
+        format!("{}{}", self.entry(stored), self.suffix())
+    }
+
+    pub(crate) fn entry(self, stored: f32) -> String {
+        let shown = stored * self.shown_per_stored;
+        let rounded = format!("{:.*}", self.decimals, shown);
+        let rounds_to_zero = rounded.trim_start_matches('-').chars().all(|c| c == '0' || c == '.');
+        let number = if rounds_to_zero {
+            format!("{:.*}", self.decimals, 0.0)
+        } else {
+            rounded
+        };
+        match self.sign {
+            Sign::Always if !number.starts_with('-') => format!("+{number}"),
+            _ => number,
+        }
+    }
+
+    pub(crate) fn range_text(self, range: (f32, f32)) -> String {
+        format!("{} to {}", self.entry(range.0), self.label(range.1))
+    }
+
+    pub(crate) fn between_text(self, lo: f32, hi: f32) -> String {
+        format!("Must be between {} and {}", self.entry(lo), self.label(hi))
+    }
+
+    pub(crate) fn shown(self, stored: f32) -> f32 {
+        self.entry(stored).parse().unwrap_or(stored * self.shown_per_stored)
+    }
+
+    pub(crate) fn stored(self, shown: f32) -> f32 {
+        shown / self.shown_per_stored
+    }
+
+    pub(crate) fn parse(self, typed: &str) -> Option<f32> {
+        let t = typed.trim().to_lowercase().replace('\u{2212}', "-");
+        let suffix = self.suffix().trim().to_lowercase();
+        let t = t.strip_suffix(suffix.as_str()).unwrap_or(&t).trim();
+        let t = if self.decimals > 0 && !t.contains('.') {
+            t.replacen(',', ".", 1)
+        } else {
+            t.to_string()
+        };
+        t.parse().ok().filter(|x: &f32| x.is_finite())
+    }
+
+    fn suffix(self) -> &'static str {
+        match self.unit {
+            ParamUnit::Stops => " EV",
+            ParamUnit::Kelvin => " K",
+            ParamUnit::Degrees => "°",
+            ParamUnit::Percent => "%",
+            ParamUnit::SourcePixels => " px",
+            ParamUnit::Plain
+            | ParamUnit::Strength
+            | ParamUnit::LongEdgeFraction
+            | ParamUnit::FrameFraction => "",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EVERY_UNIT: [ParamUnit; 9] = [
+        ParamUnit::Plain,
+        ParamUnit::Strength,
+        ParamUnit::Stops,
+        ParamUnit::Kelvin,
+        ParamUnit::Degrees,
+        ParamUnit::Percent,
+        ParamUnit::SourcePixels,
+        ParamUnit::LongEdgeFraction,
+        ParamUnit::FrameFraction,
+    ];
+
+    const WHOLE_RANGE: (f32, f32) = (-100.0, 100.0);
+    const FRACTIONAL_RANGE: (f32, f32) = (0.0, 1.0);
+
+    fn expected_label(unit: ParamUnit, whole_range: bool) -> &'static str {
+        match (unit, whole_range) {
+            (ParamUnit::Plain | ParamUnit::Strength | ParamUnit::LongEdgeFraction | ParamUnit::FrameFraction, true) => "-22",
+            (ParamUnit::Plain | ParamUnit::Strength | ParamUnit::LongEdgeFraction | ParamUnit::FrameFraction, false) => "-22.35",
+            (ParamUnit::Stops, _) => "-22.35 EV",
+            (ParamUnit::Kelvin, _) => "-22 K",
+            (ParamUnit::Degrees, _) => "-22.4°",
+            (ParamUnit::Percent, _) => "-22%",
+            (ParamUnit::SourcePixels, _) => "-22.4 px",
+        }
+    }
+
+    #[test]
+    fn the_entry_text_is_the_label_without_its_unit_and_both_parse_back_for_every_unit() {
+        let value = -22.351;
+        for unit in EVERY_UNIT {
+            for (range, whole) in [(WHOLE_RANGE, true), (FRACTIONAL_RANGE, false)] {
+                let f = ValueFormat::of(unit, range, 0.0);
+                let label = f.label(value);
+                let entry = f.entry(value);
+                assert_eq!(label, expected_label(unit, whole), "{unit:?} {range:?}");
+                assert_eq!(label, format!("{entry}{}", f.suffix()), "{unit:?} {range:?}");
+                let shown = f.shown(value);
+                assert_eq!(f.parse(&label), Some(shown), "{unit:?} {range:?} label {label:?}");
+                assert_eq!(f.parse(&entry), Some(shown), "{unit:?} {range:?} entry {entry:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn exposure_always_shows_its_sign_and_accepts_typing_without_it() {
+        let ev = ValueFormat::of(ParamUnit::Stops, (-5.0, 5.0), 0.0);
+        assert_eq!(ev.label(0.35), "+0.35 EV");
+        assert_eq!(ev.entry(0.35), "+0.35");
+        assert_eq!(ev.entry(-0.001), "+0.00", "a value that rounds to zero is not negative");
+        assert_eq!(ev.parse("0.35"), Some(0.35));
+        assert_eq!(ev.parse("+0.35 ev"), Some(0.35));
+        assert_eq!(ev.parse("\u{2212}1,5"), Some(-1.5));
+    }
+
+    #[test]
+    fn a_whole_step_or_a_wide_whole_range_shows_no_decimals() {
+        assert_eq!(ValueFormat::of(ParamUnit::Plain, (0.0, 3.0), 1.0).label(2.0), "2");
+        assert_eq!(ValueFormat::of(ParamUnit::Plain, (1.0, 64.0), 0.0).label(4.0), "4");
+        assert_eq!(ValueFormat::of(ParamUnit::Plain, (0.5, 10.0), 0.0).label(1.5), "1.50");
+        assert_eq!(ValueFormat::of(ParamUnit::Plain, (0.0, 9.0), 0.0).label(1.0), "1.00", "a span under the threshold keeps decimals");
+        assert_eq!(ValueFormat::of(ParamUnit::Plain, (-100.0, 100.0), 0.0).entry(-0.4), "0");
+    }
+
+    #[test]
+    fn a_fraction_shown_as_percent_scales_both_ways() {
+        assert_eq!(ValueFormat::WHOLE_PERCENT_OF_ONE.label(0.42), "42%");
+        assert_eq!(ValueFormat::TENTH_PERCENT_OF_ONE.label(0.4242), "42.4%");
+        let typed = ValueFormat::WHOLE_PERCENT_OF_ONE.parse("40%").unwrap();
+        assert_eq!(ValueFormat::WHOLE_PERCENT_OF_ONE.stored(typed), 0.4);
+    }
+
+    #[test]
+    fn a_whole_number_keeps_a_comma_as_a_thousands_mark_so_it_does_not_parse() {
+        let kelvin = ValueFormat::of(ParamUnit::Kelvin, (2000.0, 50000.0), 0.0);
+        assert_eq!(kelvin.parse("6,500"), None);
+        assert_eq!(kelvin.parse("4800 K"), Some(4800.0));
+    }
+}

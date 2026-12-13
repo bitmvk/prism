@@ -913,12 +913,7 @@ pub(crate) fn layer_panel(
                     *default,
                     (*min, *max),
                     0.0,
-                    format!("{:.1}%", x * 100.0),
-                    value_entry::Units {
-                        unit: ParamUnit::Percent,
-                        scale: 100.0,
-                        decimals: 1,
-                    },
+                    crate::value_format::ValueFormat::TENTH_PERCENT_OF_ONE,
                     width,
                     widgets::SliderTrack::Standard,
                     None,

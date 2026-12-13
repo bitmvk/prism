@@ -23,7 +23,7 @@ use std::ops::ControlFlow;
 use prism_core::engine::RenderRequest;
 use prism_core::RenderScale;
 use prism_core::geom::{Pt, Rect};
-use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, StrokeEdit, ParamUnit};
+use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, StrokeEdit};
 use crate::params::ChoiceRefused;
 use prism_core::tool::{
     Category, Ctx, Hook, HookFailure, InputKind, StrokeEvent, ToolDef, ToolId, ToolOutput,

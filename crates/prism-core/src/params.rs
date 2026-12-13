@@ -18,12 +18,6 @@ pub enum ParamUnit {
     FrameFraction,
 }
 
-impl ParamUnit {
-    pub const fn shown_as_a_plain_number(self) -> bool {
-        matches!(self, Self::Plain | Self::Strength | Self::LongEdgeFraction | Self::FrameFraction)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpec {

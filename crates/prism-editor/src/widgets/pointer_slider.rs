@@ -1,6 +1,7 @@
 use crate::document::{Progress};
 use super::{SliderScale, SliderTrack};
-use crate::value_entry::{self, Units, ValueField};
+use crate::value_entry::{self, ValueField};
+use crate::value_format::{ValueFormat, is_whole_step};
 use crate::{Field, State, current_scalar, param_key, set_param};
 use prism_core::edit::InstanceId;
 use rune::{
@@ -31,8 +32,7 @@ pub(crate) struct Slider<'a> {
     pub(crate) default: f32,
     pub(crate) range: (f32, f32),
     pub(crate) step: f32,
-    pub(crate) value_text: String,
-    pub(crate) units: Units,
+    pub(crate) format: ValueFormat,
     pub(crate) width: f32,
     pub(crate) track: SliderTrack,
     pub(crate) pick: Option<El>,
@@ -107,12 +107,12 @@ pub(crate) fn slider(sl: Slider) -> El {
         default,
         range,
         step,
-        value_text,
-        units,
+        format,
         width,
         track,
         pick,
     } = sl;
+    let value_text = format.label(value);
     let scale = SliderScale::new(range, step);
     let modified = scale.differs(value, default);
     let bipolar = scale.is_bipolar(default);
@@ -264,8 +264,8 @@ pub(crate) fn slider(sl: Slider) -> El {
         path: path.clone(),
         label: label.to_string(),
         range: (scale.lo, scale.hi),
-        units,
-        whole: step >= 1.0 && step.fract() == 0.0,
+        format,
+        whole: is_whole_step(step),
     };
     let value_cell = row()
         .key(format!("{key}-value"))

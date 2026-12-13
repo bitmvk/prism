@@ -1294,30 +1294,6 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
 }
 
 #[test]
-fn slider_labels_are_whole_for_whole_unitless_ranges() {
-    assert_eq!(slider_text(22.0, ParamUnit::Plain, (-100.0, 100.0), 0.0), "22", "lightroom-style: unitless -100..100 and 0..100 sliders show an integer, not \"22.00\"");
-    assert_eq!(slider_text(-5.0, ParamUnit::Plain, (0.0, 100.0), 0.0), "-5");
-    assert_eq!(slider_text(4.0, ParamUnit::Plain, (1.0, 64.0), 0.0), "4");
-    assert_eq!(slider_text(2.0, ParamUnit::Plain, (0.0, 3.0), 1.0), "2", "an integral step is whole even in a narrow range (Int sliders pass step 1)");
-    assert_eq!(slider_text(0.25, ParamUnit::Plain, (0.0, 1.0), 0.0), "0.25", "narrow continuous ranges keep decimals (0..1 blends, 0.5..10 radii)");
-    assert_eq!(slider_text(1.5, ParamUnit::Plain, (0.5, 10.0), 0.0), "1.50");
-    assert_eq!(slider_text(0.35, ParamUnit::Stops, (-5.0, 5.0), 0.0), "+0.35 EV", "units keep their own precision");
-    assert_eq!(
-        slider_text(12.0, ParamUnit::Degrees, (-45.0, 45.0), 0.0),
-        "12.0°"
-    );
-    assert_eq!(
-        slider_text(6500.0, ParamUnit::Kelvin, (2000.0, 12000.0), 0.0),
-        "6500 K"
-    );
-    assert_eq!(slider_text(100.0, ParamUnit::Percent, (0.0, 100.0), 0.0), "100%");
-    assert_eq!(
-        slider_text(20.0, ParamUnit::SourcePixels, (1.0, 64.0), 0.0),
-        "20.0 px"
-    );
-}
-
-#[test]
 fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     let mut rt = opened();
 
@@ -2479,7 +2455,7 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
         path: Field::from(&sat),
         label: "Saturation".into(),
         range: (0.0, 1.0),
-        units: value_entry::Units::PERCENT_OF_ONE,
+        format: crate::value_format::ValueFormat::WHOLE_PERCENT_OF_ONE,
         whole: true,
     };
     assert_eq!(
@@ -2501,7 +2477,7 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     rt.frame(1.0 / 60.0);
     let field = rt.state.value_entry.field().cloned().expect("matrix cell dialog");
     assert_eq!(field.label, "Red from green");
-    assert_eq!(rt.state.value_entry.typed(), "0");
+    assert_eq!(rt.state.value_entry.typed(), "0.00");
     type_value(&mut rt, "-0.35");
     tap(&mut rt, "value-entry-ok");
     settle(&mut rt, "typed matrix cell", idle);

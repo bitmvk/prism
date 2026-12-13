@@ -1729,7 +1729,7 @@ fn escape_closes_the_tool_menu_the_value_and_rename_dialogs_and_the_missing_tool
             path: Field::from(param_path!("tone.exposure")),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
-            units: value_entry::Units::of_slider(ParamUnit::Stops, (-5.0, 5.0), 0.0),
+            format: crate::value_format::ValueFormat::of(ParamUnit::Stops, (-5.0, 5.0), 0.0),
             whole: false,
         };
         value_entry::open(s, field, s.clock);

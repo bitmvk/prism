@@ -299,7 +299,7 @@ fn what_is_open_follows_what_is_there() {
             path: Field::from(&exposure()),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
-            units: value_entry::Units::PERCENT_OF_ONE,
+            format: crate::value_format::ValueFormat::WHOLE_PERCENT_OF_ONE,
             whole: false,
         };
         value_entry::open(s, field, now);

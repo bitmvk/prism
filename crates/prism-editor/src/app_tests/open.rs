@@ -601,7 +601,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
     let field = rt.state.value_entry.field().cloned().expect("dialog open");
     assert_eq!(field.label, "Exposure");
-    assert_eq!(rt.state.value_entry.typed(), "0");
+    assert_eq!(rt.state.value_entry.typed(), "+0.00");
     assert!(rt.find("value-entry-dialog").is_some());
     assert!(rt.find("value-entry-field").is_some());
     let range = rt
@@ -609,7 +609,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
         .into_iter()
         .find(|e| e.key.as_deref() == Some("value-entry-range"))
         .expect("range text");
-    assert_eq!(range.text.as_deref(), Some("-5 to 5 EV"));
+    assert_eq!(range.text.as_deref(), Some("-5.00 to +5.00 EV"));
 
     let error = |rt: &Runtime<State>| {
         rt.elements()
@@ -625,7 +625,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
         "an invalid value keeps the dialog open"
     );
     type_value(&mut rt, "9");
-    assert_eq!(error(&rt).as_deref(), Some("Must be between -5 and 5 EV"));
+    assert_eq!(error(&rt).as_deref(), Some("Must be between -5.00 and +5.00 EV"));
     tap(&mut rt, "value-entry-ok");
     assert!(rt.state.value_entry.is_open());
     assert!(rt.state.session.doc.pending().is_some(), "nothing was written");
@@ -645,15 +645,12 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     rt.update(|s, _| set_param(s, id, &exp_path, 1.504, Progress::Completed));
     settle(&mut rt, "fine exposure", idle);
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
-    assert_eq!(rt.state.value_entry.typed(), "1.5");
+    assert_eq!(rt.state.value_entry.typed(), "+1.50");
     let field = rt.state.value_entry.field().cloned().unwrap();
     assert!(value_entry::check(&rt.state, &field, "1.5 abc").is_err());
     assert_eq!(value_entry::check(&rt.state, &field, "1,5"), Ok(1.5));
     let whole = value_entry::ValueField {
-        units: value_entry::Units {
-            decimals: 0,
-            ..field.units
-        },
+        format: crate::value_format::ValueFormat::of(ParamUnit::Kelvin, (2000.0, 50000.0), 0.0),
         ..field
     };
     assert!(value_entry::check(&rt.state, &whole, "6,500").is_err());
@@ -663,7 +660,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     settle(&mut rt, "exposure restored", idle);
 
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
-    assert_eq!(rt.state.value_entry.typed(), "1.5");
+    assert_eq!(rt.state.value_entry.typed(), "+1.50");
     type_value(&mut rt, "-2");
     tap(&mut rt, "value-entry-cancel");
     assert!(!rt.state.value_entry.is_open());

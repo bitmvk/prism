@@ -2,7 +2,7 @@ use crate::document::{Progress};
 use crate::{DANGER, Field, Look, State, current_value, set_at, set_param};
 use prism_core::ParamError;
 use prism_core::edit::InstanceId;
-use prism_core::params::ParamUnit;
+use crate::value_format::ValueFormat;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
     Align, Color, El, InputMode, Key, KeyEvent, ScrollSpec, Side, TextEdit, col, el, row, text,
@@ -12,67 +12,13 @@ use rune::{
 const INLINE_W: f32 = 76.0;
 const INLINE_H: f32 = 22.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Units {
-    pub unit: ParamUnit,
-    pub scale: f32,
-    pub decimals: usize,
-}
-
-impl Units {
-    pub(crate) fn of_slider(unit: ParamUnit, range: (f32, f32), step: f32) -> Self {
-        let whole_step = step >= 1.0 && step.fract() == 0.0;
-        let whole_range =
-            (range.1 - range.0) >= 10.0 && range.0.fract() == 0.0 && range.1.fract() == 0.0;
-        let decimals = match unit {
-            ParamUnit::Stops => 2,
-            ParamUnit::Kelvin | ParamUnit::Percent => 0,
-            ParamUnit::Degrees | ParamUnit::SourcePixels => 1,
-            u if u.shown_as_a_plain_number() && (whole_step || whole_range) => 0,
-            _ => 2,
-        };
-        Self {
-            unit,
-            scale: 1.0,
-            decimals,
-        }
-    }
-
-    pub(crate) const PERCENT_OF_ONE: Self = Self {
-        unit: ParamUnit::Percent,
-        scale: 100.0,
-        decimals: 0,
-    };
-
-    fn suffix(self) -> &'static str {
-        match self.unit {
-            ParamUnit::Stops => " EV",
-            ParamUnit::Kelvin => " K",
-            ParamUnit::Degrees => "°",
-            ParamUnit::Percent => "%",
-            ParamUnit::SourcePixels => " px",
-            _ => "",
-        }
-    }
-
-    fn number(self, v: f32) -> String {
-        let s = format!("{:.*}", self.decimals, v * self.scale);
-        let s = if s.contains('.') {
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
-        } else {
-            s
-        };
-        if s == "-0" { "0".into() } else { s }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct ValueField {
     pub id: InstanceId,
     pub path: Field,
     pub label: String,
     pub range: (f32, f32),
-    pub units: Units,
+    pub format: ValueFormat,
     pub whole: bool,
 }
 
@@ -80,7 +26,7 @@ pub(crate) fn open(s: &mut State, field: ValueField, now: f64) {
     let Some(v) = crate::current_scalar(s, field.id, &field.path) else {
         return;
     };
-    let mut edit = TextEdit::new(field.units.number(v));
+    let mut edit = TextEdit::new(field.format.entry(v));
     edit.anchor = 0;
     edit.focus = edit.text.len();
     s.value_entry.text = edit;
@@ -170,7 +116,7 @@ fn step(s: &mut State, notches: f32) {
     let next = (now + notches * inline.step).clamp(f.range.0, f.range.1);
     set_param(s, f.id, &f.path, next, Progress::Completed);
     let shown = crate::current_scalar(s, f.id, &f.path).unwrap_or(next);
-    let mut edit = TextEdit::new(f.units.number(shown));
+    let mut edit = TextEdit::new(f.format.entry(shown));
     edit.anchor = 0;
     edit.focus = edit.text.len();
     s.value_entry.text = edit;
@@ -223,12 +169,7 @@ fn inline(s: &State) -> Option<El> {
         .on_input_key(|s: &mut State, ev: &KeyEvent, _: &mut rune::Tx| inline_key(s, ev));
     let anchor = format!("{}-value", crate::param_key(f.id, &f.path));
     let help = match result {
-        Ok(_) => format!(
-            "{} to {}{} · ↑/↓ to step, Shift for ×10",
-            f.units.number(f.range.0),
-            f.units.number(f.range.1),
-            f.units.suffix()
-        ),
+        Ok(_) => format!("{} · ↑/↓ to step, Shift for ×10", f.format.range_text(f.range)),
         Err(msg) => msg,
     };
     Some(
@@ -267,7 +208,7 @@ pub(crate) fn apply(s: &mut State) {
         return;
     };
     let current = crate::current_scalar(s, field.id, &field.path);
-    let text_is_the_unedited_label = current.map(|c| field.units.number(c)).as_deref() == Some(s.value_entry.text.text.trim());
+    let text_is_the_unedited_label = current.map(|c| field.format.entry(c)).as_deref() == Some(s.value_entry.text.text.trim());
     if !text_is_the_unedited_label {
         let comps = field.path.component();
         let normalised_by_set_at = (field.path.path())
@@ -289,40 +230,14 @@ pub(crate) fn apply(s: &mut State) {
 }
 
 pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, String> {
-    let t = input.trim().to_lowercase().replace('\u{2212}', "-");
-    let suffix = f.units.suffix().trim().to_lowercase();
-    let t = t.strip_suffix(suffix.as_str()).unwrap_or(&t).trim();
-    let t = if f.units.decimals > 0 && !t.contains('.') {
-        t.replacen(',', ".", 1)
-    } else {
-        t.to_string()
-    };
-    let x: f32 = t
-        .parse()
-        .ok()
-        .filter(|x: &f32| x.is_finite())
-        .ok_or_else(|| "Enter a number".to_string())?;
+    let x = f.format.parse(input).ok_or_else(|| "Enter a number".to_string())?;
     if f.whole && x.fract() != 0.0 {
         return Err("Enter a whole number".into());
     }
-    let v = x / f.units.scale;
-    let between = |lo: f32, hi: f32| {
-        format!(
-            "Must be between {} and {}{}",
-            f.units.number(lo),
-            f.units.number(hi),
-            f.units.suffix()
-        )
-    };
-    let at_display_precision = |v: f32| {
-        f.units
-            .number(v)
-            .parse::<f32>()
-            .unwrap_or(v * f.units.scale)
-    };
-    if x < at_display_precision(f.range.0) || x > at_display_precision(f.range.1) {
-        return Err(between(f.range.0, f.range.1));
+    if x < f.format.shown(f.range.0) || x > f.format.shown(f.range.1) {
+        return Err(f.format.between_text(f.range.0, f.range.1));
     }
+    let v = f.format.stored(x);
     let v = v.clamp(f.range.0, f.range.1);
     let Field::Param { path: schema, comp: comps } = &f.path else {
         return Ok(v);
@@ -338,7 +253,7 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
     set_at(&mut value, comps, v);
     match def.check_param(schema, &value) {
         Ok(()) => Ok(v),
-        Err(ParamError::OutOfRange { min, max, .. }) => Err(between(min, max)),
+        Err(ParamError::OutOfRange { min, max, .. }) => Err(f.format.between_text(min, max)),
         Err(ParamError::NotFinite { .. }) => Err("Enter a number".into()),
         Err(e) => Err(e.to_string()),
     }
@@ -396,12 +311,7 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let t = tok::theme(true);
     let result = check(s, f, &s.value_entry.text.text);
     let valid = result.is_ok();
-    let range = format!(
-        "{} to {}{}",
-        f.units.number(f.range.0),
-        f.units.number(f.range.1),
-        f.units.suffix()
-    );
+    let range = f.format.range_text(f.range);
     let input = text_input(&s.value_entry.text, TextStyle::new(17.0, 500.0))
         .key("value-entry-field")
         .single_line()
@@ -531,25 +441,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_use_the_label_precision_and_scale() {
-        let k = Units::of_slider(ParamUnit::Kelvin, (2000.0, 12000.0), 0.0);
-        assert_eq!(k.number(6500.4), "6500");
-        let ev = Units::of_slider(ParamUnit::Stops, (-5.0, 5.0), 0.0);
-        assert_eq!(ev.number(0.35), "0.35");
-        assert_eq!(ev.number(-0.001), "0");
-        assert_eq!(Units::PERCENT_OF_ONE.number(0.42), "42");
-        let plain = Units::of_slider(ParamUnit::Plain, (-100.0, 100.0), 0.0);
-        assert_eq!(plain.number(-20.0), "-20");
-    }
-
-    #[test]
     fn signed_ranges_get_the_text_keyboard_because_the_decimal_keypad_has_no_minus() {
         let field = |range, whole| ValueField {
             id: InstanceId::for_test(0),
             path: Field::Density,
             label: String::new(),
             range,
-            units: Units::PERCENT_OF_ONE,
+            format: ValueFormat::WHOLE_PERCENT_OF_ONE,
             whole,
         };
         assert_eq!(keyboard_for(&field((-1.0, 1.0), false)), InputMode::Text);

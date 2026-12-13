@@ -268,6 +268,7 @@ mod tool_row;
 mod tool_sources;
 mod tool_sources_ui;
 mod value_entry;
+mod value_format;
 mod white_balance;
 mod widgets;
 

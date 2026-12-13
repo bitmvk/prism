@@ -1,9 +1,10 @@
 use prism_core::tool::Caller;
 use crate::document::{Progress};
-use crate::value_entry::{self, Units, ValueField};
+use crate::value_entry::{self, ValueField};
+use crate::value_format::{ValueFormat, is_whole_step};
 use crate::{
     CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Field, State, current_bool,
-    current_scalar, current_value, param_key, set_param, set_param_value, slider_text,
+    current_scalar, current_value, param_key, set_param, set_param_value,
 };
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::geom::{Mat3, Pt, Rect, Size};
@@ -428,8 +429,7 @@ pub(crate) fn slider_picking(
         default,
         range,
         step,
-        slider_text(value, unit, range, step),
-        Units::of_slider(unit, range, step),
+        ValueFormat::of(unit, range, step),
         width,
         SliderTrack::Standard,
         pick,
@@ -454,8 +454,7 @@ pub(crate) fn percent_slider(
         default,
         (0.0, 1.0),
         0.0,
-        format!("{:.0}%", value * 100.0),
-        Units::PERCENT_OF_ONE,
+        ValueFormat::WHOLE_PERCENT_OF_ONE,
         width,
         SliderTrack::Standard,
         None,
@@ -472,8 +471,7 @@ pub(crate) fn slider_with_track(
     default: f32,
     range: (f32, f32),
     step: f32,
-    value_text: String,
-    units: Units,
+    format: ValueFormat,
     width: f32,
     track_style: SliderTrack,
     pick: Option<El>,
@@ -490,8 +488,7 @@ pub(crate) fn slider_with_track(
                 default,
                 range,
                 step,
-                value_text,
-                units,
+                format,
                 width,
                 track: track_style,
                 pick,
@@ -499,6 +496,7 @@ pub(crate) fn slider_with_track(
         }
     };
     let overhang = (SLIDER_HIT_H - track_h) * 0.5;
+    let value_text = format.label(value);
     let scale = SliderScale::new(range, step);
     let (lo, hi, span) = (scale.lo, scale.hi, scale.span());
     let clamped = scale.clamp(value);
@@ -728,8 +726,8 @@ pub(crate) fn slider_with_track(
                             path: path.clone(),
                             label: label.to_string(),
                             range: (lo, hi),
-                            units,
-                            whole: step >= 1.0 && step.fract() == 0.0,
+                            format,
+                            whole: is_whole_step(step),
                         },
                         &value_text,
                         if modified { accent } else { t.text_secondary },
@@ -1101,8 +1099,7 @@ pub(crate) fn wheel_group(
                 entry.default.sat,
                 (0.0, 1.0),
                 0.0,
-                format!("{:.0}%", entry.value.sat * 100.0),
-                Units::PERCENT_OF_ONE,
+                ValueFormat::WHOLE_PERCENT_OF_ONE,
                 width,
                 SliderTrack::Standard,
                 None,
@@ -1116,8 +1113,7 @@ pub(crate) fn wheel_group(
                 entry.default.lum,
                 (-1.0, 1.0),
                 0.0,
-                slider_text(entry.value.lum, ParamUnit::Plain, (-1.0, 1.0), 0.0),
-                Units::of_slider(ParamUnit::Plain, (-1.0, 1.0), 0.0),
+                ValueFormat::of(ParamUnit::Plain, (-1.0, 1.0), 0.0),
                 width,
                 SliderTrack::Standard,
                 None,
@@ -1197,8 +1193,7 @@ fn hue_slider(
         default,
         range,
         0.0,
-        slider_text(hue, ParamUnit::Degrees, range, 0.0),
-        Units::of_slider(ParamUnit::Degrees, range, 0.0),
+        ValueFormat::of(ParamUnit::Degrees, range, 0.0),
         width,
         SliderTrack::Gradient(wheel_hue_track(width, scale)),
         None,
@@ -1868,8 +1863,7 @@ pub(crate) fn band_group(
                 *default,
                 (*min, *max),
                 0.0,
-                slider_text(*x, *unit, (*min, *max), 0.0),
-                Units::of_slider(*unit, (*min, *max), 0.0),
+                ValueFormat::of(*unit, (*min, *max), 0.0),
                 width,
                 track,
                 None,
@@ -3312,7 +3306,7 @@ pub(crate) fn matrix3(
                                     path: cell,
                                     label: name.clone(),
                                     range: MATRIX_RANGE,
-                                    units: Units::of_slider(ParamUnit::Plain, MATRIX_RANGE, 0.0),
+                                    format: ValueFormat::of(ParamUnit::Plain, MATRIX_RANGE, 0.0),
                                     whole: false,
                                 };
                                 s.matrix_taps.tapped(&cell_key, now, field);

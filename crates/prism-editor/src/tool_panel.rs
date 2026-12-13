@@ -69,29 +69,6 @@ impl ToolPicks {
     }
 }
 
-pub(crate) fn unit_text(v: f32, unit: ParamUnit) -> String {
-    match unit {
-        ParamUnit::Stops => format!("{v:+.2} EV"),
-        ParamUnit::Kelvin => format!("{v:.0} K"),
-        ParamUnit::Degrees => format!("{v:.1}°"),
-        ParamUnit::Percent => format!("{v:.0}%"),
-        ParamUnit::SourcePixels => format!("{v:.1} px"),
-        _ => format!("{v:.2}"),
-    }
-}
-
-const WHOLE_NUMBER_RANGE_MIN_SPAN: f32 = 10.0;
-
-pub(crate) fn slider_text(v: f32, unit: ParamUnit, range: (f32, f32), step: f32) -> String {
-    let whole_step = step >= 1.0 && step.fract() == 0.0;
-    let whole_range = (range.1 - range.0) >= WHOLE_NUMBER_RANGE_MIN_SPAN
-        && range.0.fract() == 0.0 && range.1.fract() == 0.0;
-    match unit {
-        u if u.shown_as_a_plain_number() && (whole_step || whole_range) => format!("{v:.0}"),
-        _ => unit_text(v, unit),
-    }
-}
-
 pub(crate) struct Ctl<'a> {
     pub(crate) k: &'a Kit,
     pub(crate) id: InstanceId,

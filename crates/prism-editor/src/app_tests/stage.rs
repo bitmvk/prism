@@ -789,8 +789,8 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     );
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     for want in [
-        unit_text(angle, ParamUnit::Degrees),
-        unit_text(zoom, ParamUnit::Percent),
+        crate::value_format::ValueFormat::of(ParamUnit::Degrees, (-45.0, 45.0), 0.0).label(angle),
+        crate::value_format::ValueFormat::of(ParamUnit::Percent, (0.0, 100.0), 0.0).label(zoom),
     ] {
         assert!(
             texts.contains(&want),
