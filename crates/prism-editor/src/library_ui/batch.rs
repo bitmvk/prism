@@ -54,8 +54,9 @@ impl GpuWait {
         A_BATCH_WAITS_FOR_THE_GPU_AT_MOST.saturating_sub(Duration::from_secs_f64(self.waited_secs))
     }
 
-    fn next_poll_in(self) -> Duration {
-        self.left().min(LONGEST_POLL_GAP_COUNTED)
+    fn next_poll_in(self) -> Option<Duration> {
+        let left = self.left();
+        (!left.is_zero()).then(|| left.min(LONGEST_POLL_GAP_COUNTED))
     }
 }
 pub(crate) const THE_GPU_RESET_ON_IT_TWICE: &str = "the GPU reset twice while it was worked on";
@@ -457,8 +458,8 @@ pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
     let landed = land_batch(s);
     let moved_on = start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
-    if let Some(wait) = s.lib.batch.as_ref().and_then(|b| b.gpu_wait) {
-        tx.wake_after(wait.next_poll_in());
+    if let Some(next_poll) = s.lib.batch.as_ref().and_then(|b| b.gpu_wait).and_then(GpuWait::next_poll_in) {
+        tx.wake_after(next_poll);
     }
     landed || moved_on
 }
@@ -662,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wait_for_the_gpu_counts_only_the_time_between_polls_while_the_app_runs() {
+    fn the_wait_for_the_gpu_counts_only_the_time_between_polls_while_the_app_runs_and_once_run_out_asks_for_no_wake() {
         let mut wait = GpuWait::begins(0.0);
         let mut clock = 60.0;
         wait.polled(clock);
@@ -679,7 +680,7 @@ mod tests {
             wait.polled(clock);
         }
         assert!(wait.left().is_zero(), "thirty seconds of polling end it");
-        assert!(wait.next_poll_in() <= LONGEST_POLL_GAP_COUNTED);
+        assert_eq!(wait.next_poll_in(), None, "a wait that has run out asks for no wake");
     }
 
     #[test]
