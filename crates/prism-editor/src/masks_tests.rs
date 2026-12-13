@@ -523,7 +523,7 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     settled(&mut rt);
     tap(&mut rt, "instance-dropdown-builtin.mask.radial");
     settled(&mut rt);
-    tap(&mut rt, &format!("instance-delete-{}", ids[0].number()));
+    tap(&mut rt, &crate::tool_panel::keys::instance_delete(ids[0]));
     settled(&mut rt);
     assert_eq!(layer_ids(&rt.state), [ids[1]]);
     assert_eq!(mask_of(&rt.state).mask.layers[0].combine, Combine::Add);
@@ -1226,9 +1226,9 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
             .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains('▸'))),
         "no breadcrumb"
     );
-    element_rect(&rt, &format!("tool-header-{}", id.number()));
+    element_rect(&rt, &crate::tool_panel::keys::tool_header(id));
 
-    tap(&mut rt, &format!("add-instance-{}", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::add_instance(id));
     settled(&mut rt);
     let second = rt.state.open_committed_tool().unwrap();
     assert_eq!(entries(&rt).len(), 2);
@@ -1242,7 +1242,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     );
     tap(&mut rt, "instance-dropdown-builtin.tone");
     settled(&mut rt);
-    tap(&mut rt, &format!("instance-option-{}", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::instance_option(id));
     assert_eq!(rt.state.open_committed_tool(), Some(id));
 
     settled(&mut rt);
@@ -1940,7 +1940,7 @@ fn a_disabled_gradients_handles_are_not_draggable() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
     let id = layer_of(&rt.state);
-    tap(&mut rt, &format!("toggle-tool-{}", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::toggle_tool(id));
     settled(&mut rt);
     let center = |rt: &Rt| -> Pt {
         rt.state
@@ -2005,7 +2005,7 @@ fn delete_from_dropdown(rt: &mut Rt, id: InstanceId) {
     let tool = rt.state.find_instance(id).unwrap().tool().0.clone();
     tap(rt, &format!("instance-dropdown-{tool}"));
     settled(rt);
-    tap(rt, &format!("instance-delete-{}", id.number()));
+    tap(rt, &crate::tool_panel::keys::instance_delete(id));
 }
 
 #[test]
@@ -2373,7 +2373,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         assert!(shell[3] <= (size.1 / 3.0).floor() + crate::TOOL_ROW_H + 0.5, "it may take the tool row's room on top of a panel's third of the window");
         let panel = element_rect(&rt, "panel");
         let first = layer_ids(&rt.state)[0];
-        let name = element_rect(&rt, &format!("rename-{}", first.number()));
+        let name = element_rect(&rt, &crate::rename::keys::rename(first));
         assert!(name[2] >= NAME_MIN_W - 0.5, "{size:?}: {name:?}");
         let mut right = name[0] + name[2];
         for key in [

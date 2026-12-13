@@ -41,7 +41,7 @@ fn tapping_icons_adds_selects_and_edits() {
         mean(&after) > mean(&before) + 10.0,
         "exposure brightened the preview"
     );
-    tap(&mut rt, &format!("reset-{}", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::reset(id));
     assert_eq!(
         instances(&rt.state).len(),
         1,
@@ -58,7 +58,7 @@ fn tapping_icons_adds_selects_and_edits() {
             .at_as::<f32>(param_path!("tone.exposure")),
         Some(0.0)
     );
-    tap(&mut rt, &format!("toggle-tool-{}", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::toggle_tool(id));
     assert!(!instances(&rt.state)[0].1);
 }
 
@@ -120,7 +120,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     rt.frame(0.0);
     assert!(rt.find("instance-dropdown-builtin.tone").is_some());
 
-    tap(&mut rt, &format!("add-instance-{}", id1.number()));
+    tap(&mut rt, &crate::tool_panel::keys::add_instance(id1));
     settle(&mut rt, "tone 2 added", idle);
     assert!(
         rt.state.session.doc.pending().is_none(),
@@ -140,7 +140,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     tap(&mut rt, "instance-dropdown-builtin.tone");
     assert!(rt.state.instance_menu);
     let y = |rt: &Runtime<State>, id: InstanceId| {
-        rt.find(&format!("instance-option-{}", id.number()))
+        rt.find(&crate::tool_panel::keys::instance_option(id))
             .expect("option")
             .1
     };
@@ -148,7 +148,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
         y(&rt, id2) < y(&rt, id1),
         "list runs bottom to top like the stack"
     );
-    tap(&mut rt, &format!("instance-option-{}", id1.number()));
+    tap(&mut rt, &crate::tool_panel::keys::instance_option(id1));
     assert!(
         !rt.state.instance_menu,
         "picking an instance closes the list"
@@ -164,7 +164,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     );
     assert!(tool_ids(&rt.state, "builtin.vignette").is_empty());
     let pending = rt.state.session.doc.pending().unwrap().id();
-    tap(&mut rt, &format!("add-instance-{}", pending.number()));
+    tap(&mut rt, &crate::tool_panel::keys::add_instance(pending));
     settle(&mut rt, "vignette added", idle);
     assert!(rt.state.session.doc.pending().is_none());
     assert_eq!(tool_ids(&rt.state, "builtin.vignette").len(), 1);
@@ -203,7 +203,7 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     rt.frame(0.5);
 
     tap(&mut rt, "instance-dropdown-builtin.tone");
-    tap(&mut rt, &format!("instance-delete-{}", b.number()));
+    tap(&mut rt, &crate::tool_panel::keys::instance_delete(b));
     settle(&mut rt, "b deleted", idle);
     assert_eq!(tool_ids(&rt.state, "builtin.tone"), [a, c]);
     assert_eq!(rt.state.open_committed_tool(), Some(a));
@@ -212,13 +212,13 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
         "the list stays open while instances remain"
     );
 
-    tap(&mut rt, &format!("instance-delete-{}", c.number()));
+    tap(&mut rt, &crate::tool_panel::keys::instance_delete(c));
     settle(&mut rt, "c deleted", idle);
     assert_eq!(tool_ids(&rt.state, "builtin.tone"), [a]);
     assert_eq!(rt.state.open_committed_tool(), Some(a));
 
     assert!(rt.find("instance-dropdown-builtin.tone").is_some(), "deleting the last one leaves the tool open on a fresh pending instance");
-    tap(&mut rt, &format!("instance-delete-{}", a.number()));
+    tap(&mut rt, &crate::tool_panel::keys::instance_delete(a));
     settle(&mut rt, "a deleted", idle);
     assert!(tool_ids(&rt.state, "builtin.tone").is_empty());
     let pending = rt.state.session.doc.pending().expect("a fresh pending Tone");

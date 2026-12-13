@@ -226,7 +226,7 @@ pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool
         .radius(8.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(format!("rename-{}", id.number()), format!("Rename {name}"), ButtonFeel::Plain).el()
+        .into_button(crate::rename::keys::rename(id), format!("Rename {name}"), ButtonFeel::Plain).el()
         .child(
             text(name)
                 .font(type_::BODY)
@@ -284,3 +284,11 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
 #[cfg(test)]
 #[path = "rename_tests.rs"]
 mod tests;
+
+pub(crate) mod keys {
+    use prism_core::edit::InstanceId;
+
+    pub(crate) fn rename(id: InstanceId) -> String {
+        format!("rename-{}", id.number())
+    }
+}

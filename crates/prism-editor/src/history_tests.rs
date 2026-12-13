@@ -69,14 +69,14 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     };
     let id = tone(&mut rt, 1.0);
     note(&mut rt, &mut states);
-    tap(&mut rt, &format!("toggle-tool-{}", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::toggle_tool(id));
     note(&mut rt, &mut states);
-    tap(&mut rt, &format!("add-instance-{}", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::add_instance(id));
     let second = rt.state.open_committed_tool().unwrap();
     note(&mut rt, &mut states);
     rt.update(|s, _| set_param(s, second, &exposure(), -0.5, Progress::Completed));
     note(&mut rt, &mut states);
-    tap(&mut rt, &format!("reset-{}", second.number()));
+    tap(&mut rt, &crate::tool_panel::keys::reset(second));
     note(&mut rt, &mut states);
     rt.update(|s, _| {
         crate::reorder_entry(s, crate::Place::Stack, second, 0);
@@ -265,7 +265,7 @@ fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
     let geometry = rt.state.session.doc.pending().expect("a pending Geometry").id();
     tap(&mut rt, &format!("tab-{}-geometry", geometry.number()));
     settled(&mut rt);
-    tap(&mut rt, &format!("guides-open-{}", geometry.number()));
+    tap(&mut rt, &crate::tool_panel::keys::guides_open(geometry));
     settled(&mut rt);
     assert_eq!(rt.state.session.guides.open_instance(), Some(geometry), "the Guided panel opened");
     undo(&mut rt);

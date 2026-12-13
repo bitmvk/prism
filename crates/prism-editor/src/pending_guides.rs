@@ -176,7 +176,7 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
             .fill(tok::accent(0, true))
             .press(t.press)
             .press_scale(0.98)
-            .into_button(format!("guides-done-{}", id.number()), "Apply, align the photo to the guides", ButtonFeel::Plain).el()
+            .into_button(crate::guided::keys::guides_done(id), "Apply, align the photo to the guides", ButtonFeel::Plain).el()
             .child(
                 text("Apply")
                     .font(type_::TITLE)

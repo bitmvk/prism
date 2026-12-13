@@ -3046,7 +3046,7 @@ fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
             let PanelView::Tool(id) = panel_view(&rt.state) else {
                 panic!("{tool}: {:?}", panel_view(&rt.state));
             };
-            let content = format!("panel-tool-{}", id.number());
+            let content = crate::tool_panel::keys::panel_tool(id);
             let keys = slider_keys(&rt.state, id);
             let fits = panel_fits(&rt, &content, &keys, cap);
             assert_eq!(fits, tool != "builtin.tone", "{size:?}: {tool}");

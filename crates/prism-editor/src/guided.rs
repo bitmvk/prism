@@ -145,7 +145,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .child(
             panel_button(
                 s,
-                format!("guided-back-{}", id.number()),
+                crate::guided::keys::guided_back(id),
                 UiIcon::Back,
                 "Back to Geometry",
             )
@@ -178,7 +178,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(format!("guide-add-{}", id.number()), if full {
+        .into_button(crate::guided::keys::guide_add(id), if full {
             format!("Add guide, at most {at_most}")
         } else {
             "Add guide".to_string()
@@ -209,7 +209,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         add
     };
     let mut list = col()
-        .key(format!("panel-guided-{}", id.number()))
+        .key(crate::guided::keys::panel_guided(id))
         .w_full()
         .gap(STACK_ROW_GAP)
         .pt(STACK_ROW_GAP)
@@ -583,7 +583,7 @@ pub(crate) fn guide_canvas(
             .collect()
     };
     let guide_lines = widgets::photo_lines(
-        format!("guide-lines-{}", id.number()),
+        crate::guided::keys::guide_lines(id),
         &lines,
         move |img, [w, h], _| {
             if hide_visuals || w <= 0.0 || h <= 0.0 {
@@ -656,7 +656,7 @@ pub(crate) fn guide_canvas(
     };
     let forward_at = move |s: &State, params: &Params, at: Pt| s.hook_value(&def, def.callbacks.forward(Caller::Gesture, params, &ctx, at));
     let input = el()
-        .key(format!("guide-canvas-{}", id.number()))
+        .key(crate::guided::keys::guide_canvas(id))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -851,4 +851,32 @@ pub(crate) fn poll_guide_selection(s: &mut State, clock: f64) -> Needs {
         needs = Needs::REBUILD.and(Needs::redraw_if(flashing));
     }
     needs
+}
+
+pub(crate) mod keys {
+    use prism_core::edit::InstanceId;
+
+    pub(crate) fn guide_add(id: InstanceId) -> String {
+        format!("guide-add-{}", id.number())
+    }
+
+    pub(crate) fn guide_canvas(id: InstanceId) -> String {
+        format!("guide-canvas-{}", id.number())
+    }
+
+    pub(crate) fn guided_back(id: InstanceId) -> String {
+        format!("guided-back-{}", id.number())
+    }
+
+    pub(crate) fn panel_guided(id: InstanceId) -> String {
+        format!("panel-guided-{}", id.number())
+    }
+
+    pub(crate) fn guide_lines(id: InstanceId) -> String {
+        format!("guide-lines-{}", id.number())
+    }
+
+    pub(crate) fn guides_done(id: InstanceId) -> String {
+        format!("guides-done-{}", id.number())
+    }
 }

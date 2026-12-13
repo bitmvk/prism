@@ -44,7 +44,7 @@ fn shown_text(rt: &Rt, key: &str) -> Option<String> {
 
 fn open_rename(rt: &mut Rt, id: InstanceId) {
     rt.frame(1.0);
-    tap(rt, &format!("rename-{}", id.number()));
+    tap(rt, &crate::rename::keys::rename(id));
     assert_eq!(renaming(rt), Some(id));
 }
 
@@ -67,7 +67,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     let id = rec(&rt).stack()[0].id();
     toggle_stack(&mut rt);
     assert_eq!(
-        shown_text(&rt, &format!("rename-{}", id.number())).as_deref(),
+        shown_text(&rt, &crate::rename::keys::rename(id)).as_deref(),
         Some("Tone")
     );
 
@@ -80,7 +80,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     assert_eq!(steps(&rt), before + 1, "one undo step");
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        shown_text(&rt, &format!("rename-{}", id.number())).as_deref(),
+        shown_text(&rt, &crate::rename::keys::rename(id)).as_deref(),
         Some("Warm look")
     );
 
@@ -148,7 +148,7 @@ fn the_blank_part_of_a_stack_row_opens_the_tool() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let name = element_rect(&rt, &format!("rename-{}", tone.number()));
+    let name = element_rect(&rt, &crate::rename::keys::rename(tone));
     let blank = element_rect(&rt, &crate::stack_panel::keys::entry_open(tone));
     assert!(blank[0] >= name[0] + name[2] - 0.5, "{name:?} {blank:?}");
     assert!(blank[2] > 48.0, "the rest of the row: {blank:?}");
@@ -165,7 +165,7 @@ fn a_double_tap_on_a_name_leaves_the_dialog_open() {
     let id = rec(&rt).stack()[0].id();
     toggle_stack(&mut rt);
     rt.frame(1.0);
-    let (x, y) = rt.find(&format!("rename-{}", id.number())).unwrap();
+    let (x, y) = rt.find(&crate::rename::keys::rename(id)).unwrap();
     for _ in 0..2 {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -230,7 +230,7 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     settled(&mut rt);
     assert_eq!(name_of(&rt, first).as_deref(), Some("Face"));
     assert_eq!(name_of(&rt, second), None);
-    let other = shown_text(&rt, &format!("rename-{}", second.number())).unwrap_or_default();
+    let other = shown_text(&rt, &crate::rename::keys::rename(second)).unwrap_or_default();
     assert!(other.starts_with("Radial Gradient"), "{other}");
 
     tap_off_name(&mut rt, &crate::masks::keys::mask_layer_open(second));
@@ -266,7 +266,7 @@ fn an_adjustment_inside_a_mask_renames_from_the_stack() {
     settled(&mut rt);
     assert_eq!(name_of(&rt, inner).as_deref(), Some("Brighter sky"));
     assert_eq!(
-        shown_text(&rt, &format!("rename-{}", inner.number())).as_deref(),
+        shown_text(&rt, &crate::rename::keys::rename(inner)).as_deref(),
         Some("Brighter sky")
     );
 }
@@ -292,7 +292,7 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     settled(&mut rt);
     assert_eq!(mask_name(&rt, a).as_deref(), Some("Sky"));
     assert_eq!(
-        shown_text(&rt, &format!("rename-{}", a.number())).as_deref(),
+        shown_text(&rt, &crate::rename::keys::rename(a)).as_deref(),
         Some("Sky")
     );
     assert_eq!(rt.state.mask_names().title(b), "Mask 2", "the other keeps its own");

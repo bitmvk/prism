@@ -3236,7 +3236,7 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
     check(
         &mut rt,
         "guide-handle-0",
-        &format!("guide-lines-{}", id.number()),
+        &crate::guided::keys::guide_lines(id),
         at,
         "guide endpoint",
     );

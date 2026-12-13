@@ -196,7 +196,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     }
     out.push(
         action(
-            format!("add-instance-{}", id.number()),
+            crate::tool_panel::keys::add_instance(id),
             UiIcon::Add,
             format!("Add another {}", def.name),
         )
@@ -206,12 +206,12 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
         }),
     );
     out.push(live(
-        action(format!("reset-{}", id.number()), UiIcon::Reset, "Reset".into())
+        action(crate::tool_panel::keys::reset(id), UiIcon::Reset, "Reset".into())
             .on_press(move |s: &mut State| reset_entry(s, id)),
     ));
     out.push(live(
         action(
-            format!("toggle-tool-{}", id.number()),
+            crate::tool_panel::keys::toggle_tool(id),
             if inst.enabled() { UiIcon::On } else { UiIcon::Off },
             if inst.enabled() {
                 "Hide this tool"

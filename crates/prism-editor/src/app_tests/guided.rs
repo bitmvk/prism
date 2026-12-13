@@ -93,7 +93,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     open_guided_panel(&mut rt, id);
     assert_eq!(rt.state.session.guides.open_instance(), Some(id), "Guided panel open");
     assert!(
-        rt.find(&format!("guide-canvas-{}", id.number())).is_some(),
+        rt.find(&crate::guided::keys::guide_canvas(id)).is_some(),
         "the guide input layer mounts while armed"
     );
 
@@ -345,7 +345,7 @@ fn guided_upright_armed_blocks_the_tap_toggle() {
 
     draw_guide(&mut rt, id, 0);
     assert_eq!(guide_count(&rt, id), 1);
-    tap(&mut rt, &format!("guided-back-{}", id.number()));
+    tap(&mut rt, &crate::guided::keys::guided_back(id));
     rt.frame(0.0);
     assert_eq!(rt.state.session.guides.open_instance(), None);
     assert!(
@@ -360,7 +360,7 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     open_guided_panel(&mut rt, id);
-    tap(&mut rt, &format!("guide-add-{}", id.number()));
+    tap(&mut rt, &crate::guided::keys::guide_add(id));
     assert!(rt.state.session.guides.armed());
     let (px, py) = rt.find("preview").expect("preview");
 
@@ -406,8 +406,8 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     rt.frame(0.0);
-    let entry = element_rect(&rt, &format!("guides-open-{}", id.number()));
-    let panel = element_rect(&rt, &format!("panel-tool-{}", id.number()));
+    let entry = element_rect(&rt, &crate::tool_panel::keys::guides_open(id));
+    let panel = element_rect(&rt, &crate::tool_panel::keys::panel_tool(id));
     assert!(
         (entry[0] - panel[0]).abs() < 0.5 && (entry[2] - panel[2]).abs() < 0.5,
         "Guided row {entry:?} spans the panel {panel:?}"
@@ -415,23 +415,23 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
 
     open_guided_panel(&mut rt, id);
     assert_eq!(rt.state.session.guides.open_instance(), Some(id));
-    assert!(rt.find(&format!("guided-back-{}", id.number())).is_some());
+    assert!(rt.find(&crate::guided::keys::guided_back(id)).is_some());
     assert!(
-        rt.find(&format!("guides-open-{}", id.number())).is_none(),
+        rt.find(&crate::tool_panel::keys::guides_open(id)).is_none(),
         "the Guided panel replaces the Geometry controls"
     );
-    let add = element_rect(&rt, &format!("guide-add-{}", id.number()));
+    let add = element_rect(&rt, &crate::guided::keys::guide_add(id));
     assert!((add[2] - panel[2]).abs() < 0.5, "Add guide is full width");
 
-    tap(&mut rt, &format!("guide-add-{}", id.number()));
+    tap(&mut rt, &crate::guided::keys::guide_add(id));
     assert!(rt.state.session.guides.armed(), "Add guide arms drawing");
     assert!(
         guides_of(&rt, id).is_empty(),
         "no guide is dropped on the photo"
     );
-    tap(&mut rt, &format!("guide-add-{}", id.number()));
+    tap(&mut rt, &crate::guided::keys::guide_add(id));
     assert!(!rt.state.session.guides.armed(), "a second press disarms");
-    let r = element_rect(&rt, &format!("guide-canvas-{}", id.number()));
+    let r = element_rect(&rt, &crate::guided::keys::guide_canvas(id));
     rt.frame(1.0);
     rt.pointer_down(r[0] + r[2] * 0.5, r[1] + r[3] * 0.2);
     rt.pointer_move(r[0] + r[2] * 0.5, r[1] + r[3] * 0.8);
@@ -491,10 +491,10 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
         "the selection follows its guide"
     );
 
-    tap(&mut rt, &format!("guided-back-{}", id.number()));
+    tap(&mut rt, &crate::guided::keys::guided_back(id));
     rt.frame(0.0);
     assert_eq!(rt.state.session.guides.open_instance(), None);
-    assert!(rt.find(&format!("guides-open-{}", id.number())).is_some());
+    assert!(rt.find(&crate::tool_panel::keys::guides_open(id)).is_some());
 }
 
 #[test]
@@ -537,7 +537,7 @@ fn guided_selection_clears_on_undo_back_and_tab_change() {
 
     draw_guide(&mut rt, id, 0);
     assert!(rt.state.session.guides.selected().is_some());
-    tap(&mut rt, &format!("guide-add-{}", id.number()));
+    tap(&mut rt, &crate::guided::keys::guide_add(id));
     assert!(rt.state.session.guides.armed());
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(0.0);
@@ -552,7 +552,7 @@ fn guided_selection_clears_on_undo_back_and_tab_change() {
     assert_eq!(rt.state.session.guides.open_instance(), None, "Back left the Guided panel");
     assert_eq!(rt.state.session.guides.selected(), None);
     assert_eq!(rt.state.session.guides.flash_until_secs(), 0.0);
-    assert!(rt.find(&format!("guides-open-{}", id.number())).is_some());
+    assert!(rt.find(&crate::tool_panel::keys::guides_open(id)).is_some());
 
     open_guided_panel(&mut rt, id);
     tap(&mut rt, "guide-name-0");
@@ -576,7 +576,7 @@ fn add_guide_hint_at_four_guides_after_redo() {
     tap(&mut rt, "undo");
     settle(&mut rt, "undo", idle);
     assert_eq!(guide_count(&rt, id), GUIDE_MAX - 1);
-    tap(&mut rt, &format!("guide-add-{}", id.number()));
+    tap(&mut rt, &crate::guided::keys::guide_add(id));
     assert!(rt.state.session.guides.armed());
     tap(&mut rt, "redo");
     settle(&mut rt, "redo", idle);
@@ -616,7 +616,7 @@ fn guided_panel_constrain_crop_toggle() {
     let t = element_rect(&rt, &toggle);
     let last_row = element_rect(&rt, "guide-row-0");
     assert!(t[1] > last_row[1], "the switch {t:?} follows the guides {last_row:?}");
-    let panel = element_rect(&rt, &format!("panel-guided-{}", id.number()));
+    let panel = element_rect(&rt, &crate::guided::keys::panel_guided(id));
     assert!(
         (t[1] + t[3] - (panel[1] + panel[3])).abs() < 1.0,
         "the switch {t:?} ends the panel {panel:?}"
@@ -636,7 +636,7 @@ fn guided_panel_constrain_crop_toggle() {
     settle(&mut rt, "constrain on again", idle);
     assert_eq!(get(&rt), (true, fit), "on again: the same fit");
 
-    tap(&mut rt, &format!("guided-back-{}", id.number()));
+    tap(&mut rt, &crate::guided::keys::guided_back(id));
     settle(&mut rt, "geometry tab", idle);
     assert!(switch_on(&mut rt, &toggle));
     tap(&mut rt, &toggle);
@@ -653,7 +653,7 @@ fn guide_handles_stay_on_their_endpoints() {
     let preview = element_rect(&rt, "preview");
     let (x0, x1) = (img.origin.x + img.size.width * 0.3, img.origin.x + img.size.width * 0.38);
     let (y0, y1) = (img.origin.y + 1.0, img.origin.y + img.size.height - 1.0);
-    tap(&mut rt, &format!("guide-add-{}", id.number()));
+    tap(&mut rt, &crate::guided::keys::guide_add(id));
     rt.frame(1.0);
     rt.pointer_down(preview[0] + x0, preview[1] + y0);
     rt.pointer_move(preview[0] + x1, preview[1] + y1);
@@ -717,9 +717,9 @@ fn add_guide_arms_one_guide_per_tap() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     open_guided_panel(&mut rt, id);
-    let add = format!("guide-add-{}", id.number());
+    let add = crate::guided::keys::guide_add(id);
     let drag = |rt: &mut Runtime<State>, x: f32| {
-        let r = element_rect(rt, &format!("guide-canvas-{}", id.number()));
+        let r = element_rect(rt, &crate::guided::keys::guide_canvas(id));
         rt.frame(1.0);
         rt.pointer_down(r[0] + r[2] * x, r[1] + r[3] * 0.2);
         rt.pointer_move(r[0] + r[2] * (x + 0.02), r[1] + r[3] * 0.8);
@@ -759,16 +759,16 @@ fn shown_guides(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {
 fn guided_upright_row_shows_a_dot_while_there_are_guides() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
-    let dot = format!("guides-dot-{}", id.number());
+    let dot = crate::tool_panel::keys::guides_dot(id);
     assert!(rt.find(&dot).is_none(), "no guides: no dot");
     open_guided_panel(&mut rt, id);
     draw_guide(&mut rt, id, 0);
     settle(&mut rt, "guide", idle);
-    tap(&mut rt, &format!("guided-back-{}", id.number()));
+    tap(&mut rt, &crate::guided::keys::guided_back(id));
     settle(&mut rt, "geometry tab", idle);
     rt.frame(0.0);
     let d = element_rect(&rt, &dot);
-    let row = element_rect(&rt, &format!("guides-open-{}", id.number()));
+    let row = element_rect(&rt, &crate::tool_panel::keys::guides_open(id));
     assert!(
         d[2] > 0.0 && d[1] >= row[1] && d[1] + d[3] <= row[1] + row[3],
         "the dot {d:?} sits in the row {row:?}"
@@ -791,7 +791,7 @@ fn added_and_moved_guides_wait_for_done() {
     assert!(rt.find("guide-row-0").is_some());
     let done = element_rect(&rt, &done_key(id));
     let shell = element_rect(&rt, "panel-shell");
-    let rows = element_rect(&rt, &format!("panel-guided-{}", id.number()));
+    let rows = element_rect(&rt, &crate::guided::keys::panel_guided(id));
     assert!(
         done[2] > shell[2] * 0.8 && done[1] + done[3] <= shell[1] + shell[3] + 0.5,
         "Done {done:?} is full width inside the panel {shell:?}"
@@ -815,7 +815,7 @@ fn added_and_moved_guides_wait_for_done() {
         "Done is one undo step"
     );
 
-    let r = element_rect(&rt, &format!("guide-canvas-{}", id.number()));
+    let r = element_rect(&rt, &crate::guided::keys::guide_canvas(id));
     let down = [r[0] + r[2] * 0.6, r[1] + r[3] * 0.2];
     let up = [r[0] + r[2] * 0.66, r[1] + r[3] * 0.8];
     let (want_a, want_b) = (input_under(&rt, id, down), input_under(&rt, id, up));
@@ -1009,7 +1009,7 @@ fn a_photo_tap_keeps_the_guided_panel_and_its_guides() {
     open_guided_panel(&mut rt, id);
     sketch_guide_from(&mut rt, id, 0.2, 0.32);
     settle(&mut rt, "sketched", idle);
-    let r = element_rect(&rt, &format!("guide-canvas-{}", id.number()));
+    let r = element_rect(&rt, &crate::guided::keys::guide_canvas(id));
     rt.frame(1.0);
     rt.pointer_down(r[0] + r[2] * 0.8, r[1] + r[3] * 0.5);
     rt.pointer_up(r[0] + r[2] * 0.8, r[1] + r[3] * 0.5);
@@ -1101,7 +1101,7 @@ fn a_drag_off_the_guides_adjusts_the_sliders() {
     assert!(!rt.state.session.guides.armed(), "drawing disarms Add guide");
     let before = rt.state.find_instance(id).unwrap().params().clone();
 
-    let r = element_rect(&rt, &format!("guide-canvas-{}", id.number()));
+    let r = element_rect(&rt, &crate::guided::keys::guide_canvas(id));
     let (x, y) = (r[0] + r[2] * 0.6, r[1] + r[3] * 0.5);
     rt.frame(1.0);
     rt.pointer_down(x, y);

@@ -134,7 +134,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     settled(&mut rt);
     let id = rt.state.session.doc.rec().unwrap().stack()[0].id();
     rt.frame(1.0);
-    tap(&mut rt, &format!("rename-{}", id.number()));
+    tap(&mut rt, &crate::rename::keys::rename(id));
     assert!(rt.state.rename.is_open());
     rt.frame(1.0);
     let card = element_rect(&rt, "rename-dialog");
@@ -508,10 +508,10 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
         PanelView::Tool(id) => id,
         v => panic!("Tone's panel, not {v:?}"),
     };
-    let header_key = format!("tool-header-{}", id.number());
+    let header_key = crate::tool_panel::keys::tool_header(id);
     let shell = element_rect(&rt, "panel-shell");
     let header = element_rect(&rt, &header_key);
-    let rows = element_rect(&rt, &format!("panel-tool-{}", id.number()));
+    let rows = element_rect(&rt, &crate::tool_panel::keys::panel_tool(id));
     let panel = element_rect(&rt, "panel");
     assert!(
         rows[3] > panel[3],
@@ -523,9 +523,9 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
         "{panel:?} {header:?}"
     );
     for key in [
-        format!("add-instance-{}", id.number()),
-        format!("reset-{}", id.number()),
-        format!("toggle-tool-{}", id.number()),
+        crate::tool_panel::keys::add_instance(id),
+        crate::tool_panel::keys::reset(id),
+        crate::tool_panel::keys::toggle_tool(id),
     ] {
         assert!(
             element(&rt, &key)
@@ -544,7 +544,7 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let scrolled = element_rect(&rt, &format!("panel-tool-{}", id.number()));
+    let scrolled = element_rect(&rt, &crate::tool_panel::keys::panel_tool(id));
     assert!(
         scrolled[1] < rows[1] - 10.0,
         "the rows scrolled: {scrolled:?}"
@@ -553,7 +553,7 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
     let (hx, hy) = (header[0] + header[2] * 0.4, header[1] + header[3] * 0.5);
     let hit = rt.element_at(hx, hy).expect("something under the header");
     assert!(
-        !hit.path().contains(&format!("panel-tool-{}", id.number())),
+        !hit.path().contains(&crate::tool_panel::keys::panel_tool(id)),
         "a row shows over the header: {}",
         hit.path()
     );
@@ -608,7 +608,7 @@ fn mask_layer_and_feather_panels_pin_their_headers() {
     let mut rt = opened_at((390.0, 600.0));
     let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
-    assert_pinned_header(&mut rt, &format!("tool-header-{}", layer.number()));
+    assert_pinned_header(&mut rt, &crate::tool_panel::keys::tool_header(layer));
     rt.key(rune::KeyEvent::from(rune::Key::Escape));
     rt.frame(1.0 / 60.0);
     assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)));
@@ -1288,10 +1288,10 @@ fn a_touch_swipe_on_a_header_button_never_presses_it() {
     };
     let stack = rt.state.session.doc.rec().unwrap().stack().len();
     let mut t = 10.0;
-    touch_flick_down(&mut rt, &format!("add-instance-{}", id.number()), &mut t);
+    touch_flick_down(&mut rt, &crate::tool_panel::keys::add_instance(id), &mut t);
     assert_eq!(rt.state.session.doc.rec().unwrap().stack().len(), stack, "no instance added");
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
-    touch_flick_down(&mut rt, &format!("tool-header-title-{}", id.number()), &mut t);
+    touch_flick_down(&mut rt, &crate::tool_panel::keys::tool_header_title(id), &mut t);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "the swipe closed it");
     assert_eq!(rt.state.session.doc.rec().unwrap().stack().len(), stack);
 }

@@ -563,7 +563,7 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     rt.update(|s, _| add_tool(s, &tone));
     settle(&mut rt, "tone 1 added", idle);
     let id1 = rt.state.open_committed_tool().expect("tone 1");
-    tap(&mut rt, &format!("add-instance-{}", id1.number()));
+    tap(&mut rt, &crate::tool_panel::keys::add_instance(id1));
     settle(&mut rt, "tone 2 added", idle);
     let id2 = rt.state.open_committed_tool().expect("tone 2");
 
@@ -574,12 +574,12 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     let (role, _) = states(&rt, "instance-list");
     assert_eq!(role, "radio-group");
 
-    let (role, st2) = states(&rt, &format!("instance-option-{}", id2.number()));
-    let (_, st1) = states(&rt, &format!("instance-option-{}", id1.number()));
+    let (role, st2) = states(&rt, &crate::tool_panel::keys::instance_option(id2));
+    let (_, st1) = states(&rt, &crate::tool_panel::keys::instance_option(id1));
     assert_eq!(role, "radio-button");
     assert!(st2.contains(&"checked".to_string()), "{st2:?}");
     assert!(st1.contains(&"unchecked".to_string()), "{st1:?}");
-    let (role, _) = states(&rt, &format!("instance-delete-{}", id1.number()));
+    let (role, _) = states(&rt, &crate::tool_panel::keys::instance_delete(id1));
     assert_eq!(role, "button");
 
     for (key, min_h) in [
@@ -587,8 +587,8 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
             "instance-dropdown-builtin.tone".to_string(),
             PANEL_HEADER_H,
         ),
-        (format!("instance-option-{}", id1.number()), 48.0),
-        (format!("instance-delete-{}", id1.number()), 48.0),
+        (crate::tool_panel::keys::instance_option(id1), 48.0),
+        (crate::tool_panel::keys::instance_delete(id1), 48.0),
     ] {
         let rect = element_rect(&rt, &key);
         assert!(rect[2] >= 48.0 && rect[3] >= min_h, "{key}: {rect:?}");

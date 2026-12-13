@@ -13,7 +13,7 @@ fn the_panel_appears_and_disappears_from_real_taps() {
         .expect("exposure opened pending")
         .id();
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
-    tap(&mut rt, &format!("reset-{}", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::reset(id));
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "icon closes");
     tap(&mut rt, "tool-builtin.tone");
@@ -92,7 +92,7 @@ fn panel_header_icon_does_not_morph_when_switching_from_stack_to_tone() {
     settle(&mut rt, "stack open", idle);
     tap(&mut rt, &crate::stack_panel::keys::stack_edit(tone_id));
 
-    let icon_key = format!("tool-header-icon-{}", tone_id.number());
+    let icon_key = crate::tool_panel::keys::tool_header_icon(tone_id);
     for frame in 0..20 {
         rt.frame(1.0 / 60.0);
         if let Some(el) = rt
