@@ -357,14 +357,26 @@ impl ModelStore {
         if let Some(e) = lock(&self.unsupported).get(&key) {
             return Err(MlError::Runtime(e.clone()));
         }
+        let forgotten_before_the_open = self.sessions_forgotten();
         match self.session(m, accel) {
             Err(MlError::Cancelled) => Err(MlError::Cancelled),
             Err(e) => {
                 eprintln!("prism: {} does not load on the {}: {e}", m.name, accel.name());
-                lock(&self.unsupported).insert(key, reason(&e));
+                self.note_unsupported(key, &e, forgotten_before_the_open);
                 Err(e)
             }
             Ok(session) => Ok(session),
+        }
+    }
+
+    fn sessions_forgotten(&self) -> u64 {
+        lock(&self.sessions).forgotten
+    }
+
+    fn note_unsupported(&self, key: (ModelId, Accelerator), e: &MlError, forgotten_before_the_open: u64) {
+        let mut unsupported = lock(&self.unsupported);
+        if self.sessions_forgotten() == forgotten_before_the_open {
+            unsupported.insert(key, reason(e));
         }
     }
 
@@ -1071,6 +1083,22 @@ mod tests {
         drop(sessions);
         store.session(&second, Cpu).unwrap();
         assert_eq!(store.sessions_kept(), 1, "an open after the close is kept");
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn a_failed_open_that_began_before_an_install_of_its_model_is_not_noted_as_unsupported() {
+        let (store, id) = a_store_with_a_matting_model("unsupported-after-install");
+        let failure = MlError::Runtime("the open failed".into());
+        let forgotten_before_the_open = store.sessions_forgotten();
+        let entry = store.get(&id).unwrap();
+        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite")).unwrap();
+        let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        store.install_from(&entry.manifest, &sha, &mut bytes.as_slice(), entry.bytes, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        store.note_unsupported((id.clone(), Gpu), &failure, forgotten_before_the_open);
+        assert!(lock(&store.unsupported).is_empty(), "the failure was of the model the install replaced");
+        store.note_unsupported((id.clone(), Gpu), &failure, store.sessions_forgotten());
+        assert_eq!(lock(&store.unsupported).len(), 1, "a failure of the installed model is noted");
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
