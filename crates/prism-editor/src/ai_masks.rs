@@ -410,7 +410,7 @@ fn default_choices(s: &State) -> crate::settings_ui::Choices {
             .map(|m| {
                 let id = m.manifest.id.clone();
                 crate::settings_ui::Choice::new(
-                    format!("settings-ai-default-{id}"),
+                    keys::settings_ai_default(&id),
                     m.manifest.name.clone(),
                     current == id,
                     move |s| set_default(s, &id),
@@ -510,7 +510,7 @@ impl EdgeChoice {
         [
             text(self.title).font(type_::TITLE).color(t.text).pt(8.0),
             text(self.about).font(type_::LABEL).color(t.text_secondary).wrap(),
-            col().key(format!("{key}-list")).w_full().role("radiogroup").label(self.title).children(rows),
+            col().key(crate::settings_ui::keys::list(&key)).w_full().role("radiogroup").label(self.title).children(rows),
         ]
     }
 }
@@ -568,16 +568,15 @@ fn model_row(
                 .wrap(),
         );
     }
-    let key = |what: &str| format!("settings-ai-{what}-{id}");
     let owned = id.to_string();
     let remove = |owned: String| {
-        row_button(key("remove"), "Remove", Some(Tone::Danger))
+        row_button(keys::settings_ai_remove(id), "Remove", Some(Tone::Danger))
             .on_press(move |s: &mut State| remove_model(s, &owned))
     };
     let action = match (s.ai.download_progress(id), installed, entry) {
         (Some(p), _, _) => {
             let pct = p.map_or("…".to_string(), |p| format!("{:.0}%", p * 100.0));
-            row_button(key("cancel"), &format!("Cancel {pct}"), None)
+            row_button(keys::settings_ai_cancel(id), &format!("Cancel {pct}"), None)
                 .on_press(move |s: &mut State| cancel_download(s, &owned))
         }
         (None, Some(i), Some(e))
@@ -587,17 +586,17 @@ fn model_row(
                 .gap(8.0)
                 .items_end()
                 .child(
-                    row_button(key("update"), "Update", Some(Tone::Plain))
+                    row_button(keys::settings_ai_update(id), "Update", Some(Tone::Plain))
                         .on_press(move |s: &mut State| download(s, e.clone())),
                 )
                 .child(remove(owned))
         }
         (None, Some(_), _) => remove(owned),
         (None, None, Some(_)) if !runs => {
-            row_button(key("download"), "Download", Some(Tone::Plain))
+            row_button(keys::settings_ai_download(id), "Download", Some(Tone::Plain))
                 .disabled(true)
         }
-        (None, None, Some(e)) => row_button(key("download"), "Download", Some(Tone::Plain))
+        (None, None, Some(e)) => row_button(keys::settings_ai_download(id), "Download", Some(Tone::Plain))
             .on_press(move |s: &mut State| download(s, e.clone())),
         (None, None, None) => unreachable!("a model row is built only for a model that is installed or in the catalog, as its manifest above shows"),
     };
@@ -1246,5 +1245,25 @@ pub(crate) mod keys {
 
     pub(crate) fn ai_status(id: InstanceId) -> String {
         format!("ai-status-{}", id.number())
+    }
+
+    pub(crate) fn settings_ai_default(model: &str) -> String {
+        format!("settings-ai-default-{model}")
+    }
+
+    pub(crate) fn settings_ai_remove(model: &str) -> String {
+        format!("settings-ai-remove-{model}")
+    }
+
+    pub(crate) fn settings_ai_cancel(model: &str) -> String {
+        format!("settings-ai-cancel-{model}")
+    }
+
+    pub(crate) fn settings_ai_update(model: &str) -> String {
+        format!("settings-ai-update-{model}")
+    }
+
+    pub(crate) fn settings_ai_download(model: &str) -> String {
+        format!("settings-ai-download-{model}")
     }
 }

@@ -200,7 +200,7 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
         }
     } else {
         let c = open.unwrap_or(&CATEGORIES[0]);
-        let list = (scroller("settings-list", bottom).w(LIST_W).min_w(LIST_W).grow(0.0))
+        let list = (scroller(keys::SETTINGS_LIST, bottom).w(LIST_W).min_w(LIST_W).grow(0.0))
             .child(list(s, Some(c.id)));
         let detail = page_body(s, c, bottom, true).w(0.0).min_w(0.0).grow(1.0);
         (
@@ -278,7 +278,7 @@ fn category_row(s: &State, c: &'static Category, selected: bool) -> El {
         .py(12.0)
         .gap(16.0)
         .center_y()
-        .into_button(format!("settings-cat-{id}"), c.title, ButtonFeel::Plain).el()
+        .into_button(keys::settings_cat(id), c.title, ButtonFeel::Plain).el()
         .description(summary.clone())
         .hover(t.hover)
         .press(t.press)
@@ -297,7 +297,7 @@ fn category_row(s: &State, c: &'static Category, selected: bool) -> El {
                 )
                 .child(
                     text(summary)
-                        .key(format!("settings-cat-{id}-summary"))
+                        .key(keys::settings_cat_summary(id))
                         .font(ROW_DETAIL)
                         .color(t.text_secondary)
                         .truncate()
@@ -354,7 +354,7 @@ fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
     }
     body.push(
         col()
-            .key(format!("{}-list", c.key))
+            .key(keys::list(c.key))
             .w_full()
             .role("radiogroup")
             .label(c.title)
@@ -423,7 +423,7 @@ fn lines(key: &str, title: &str, detail: Option<String>, color: Color) -> El {
         )
         .children(detail.map(|d| {
             text(d)
-                .key(format!("{key}-detail"))
+                .key(keys::detail(&key))
                 .font(ROW_DETAIL)
                 .color(t.text_secondary)
                 .wrap()
@@ -483,7 +483,7 @@ pub(crate) fn unavailable_row(key: &str, title: &str, why: impl Into<String>) ->
                 .child(text(title.to_string()).font(ROW_TITLE).color(t.text).a11y_hidden())
                 .child(
                     text(why)
-                        .key(format!("{key}-na"))
+                        .key(keys::na(&key))
                         .font(ROW_DETAIL)
                         .color(t.text_secondary)
                         .role("note")
@@ -670,11 +670,11 @@ fn guides_choices(s: &State) -> Choices {
     Choices {
         title: "Unapplied guides",
         message: Some("Guided Upright aligns the photo when you tap Done. Leaving its panel before that can ask, or always apply or discard the new guides.".into()),
-        key: "setting-guides",
+        key: keys::SETTING_GUIDES,
         options: (UnappliedGuides::ALL.iter().enumerate())
             .map(|(i, &g)| {
                 Choice::new(
-                    format!("setting-guides-{i}"),
+                    keys::setting_guides(i),
                     g.label(),
                     s.settings.unapplied_guides == g,
                     move |s| set(s, |st| st.unapplied_guides = g),
@@ -1111,6 +1111,35 @@ fn about_page(_: &State) -> Vec<El> {
         ]),
         note("Each AI model's licence is listed with it in AI masks."),
     ]
+}
+
+pub(crate) mod keys {
+    pub(crate) const SETTINGS_LIST: &str = "settings-list";
+    pub(crate) const SETTING_GUIDES: &str = "setting-guides";
+
+    pub(crate) fn settings_cat(id: &str) -> String {
+        format!("settings-cat-{id}")
+    }
+
+    pub(crate) fn settings_cat_summary(id: &str) -> String {
+        format!("settings-cat-{id}-summary")
+    }
+
+    pub(crate) fn setting_guides(index: usize) -> String {
+        format!("{SETTING_GUIDES}-{index}")
+    }
+
+    pub(crate) fn list(key: &str) -> String {
+        format!("{key}-list")
+    }
+
+    pub(crate) fn detail(key: &str) -> String {
+        format!("{key}-detail")
+    }
+
+    pub(crate) fn na(key: &str) -> String {
+        format!("{key}-na")
+    }
 }
 
 #[cfg(test)]

@@ -150,7 +150,7 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
         )
         .child(
             text(detail)
-                .key(format!("{key}-detail"))
+                .key(crate::settings_ui::keys::detail(&key))
                 .font(TextStyle::new(13.5, 400.0))
                 .color(t.text_secondary)
                 .wrap(),

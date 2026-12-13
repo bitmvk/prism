@@ -1630,7 +1630,7 @@ fn settings_open_a_category_page_and_back_goes_to_the_list_then_the_library() {
     let mut rt = app_on(phone(), None);
     tap(&mut rt, "library-settings");
     for id in ["general", "editing", "export", "raw", "ai", "about"] {
-        assert!(has(&rt, &format!("settings-cat-{id}")), "{id} listed");
+        assert!(has(&rt, &crate::settings_ui::keys::settings_cat(id)), "{id} listed");
     }
     assert_eq!(text_of(&rt, "settings-title"), "Settings");
     tap(&mut rt, "settings-cat-raw");
@@ -1683,9 +1683,9 @@ fn a_choice_dialog_shows_the_value_and_picks_one() {
     let mut rt = app_on(phone(), None);
     tap(&mut rt, "library-settings");
     tap(&mut rt, "settings-cat-editing");
-    assert_eq!(text_of(&rt, "setting-guides-detail"), "Ask");
+    assert_eq!(text_of(&rt, &crate::settings_ui::keys::detail(crate::settings_ui::keys::SETTING_GUIDES)), "Ask");
     tap(&mut rt, "setting-guides");
-    assert!(has(&rt, "settings-dialog") && has(&rt, "setting-guides-list"));
+    assert!(has(&rt, "settings-dialog") && has(&rt, &crate::settings_ui::keys::list(crate::settings_ui::keys::SETTING_GUIDES)));
     fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
         if v["key"] == key {
             return Some(v);
@@ -1696,7 +1696,7 @@ fn a_choice_dialog_shows_the_value_and_picks_one() {
         let json = rt.accessibility_json();
         (0..3)
             .map(|i| {
-                let key = format!("setting-guides-{i}");
+                let key = crate::settings_ui::keys::setting_guides(i);
                 let node = find(&json, &key).unwrap_or_else(|| panic!("no a11y node {key}"));
                 assert_eq!(node["role"], "radio-button", "{key}");
                 node["states"]
@@ -1714,10 +1714,10 @@ fn a_choice_dialog_shows_the_value_and_picks_one() {
     assert!(has(&rt, "settings-page-editing"), "Back closed only the dialog");
     assert_eq!(rt.state.settings.unapplied_guides, settings::UnappliedGuides::Ask);
     tap(&mut rt, "setting-guides");
-    tap(&mut rt, "setting-guides-1");
+    tap(&mut rt, &crate::settings_ui::keys::setting_guides(1));
     assert!(!has(&rt, "settings-dialog"));
     assert_eq!(rt.state.settings.unapplied_guides, settings::UnappliedGuides::Apply);
-    assert_eq!(text_of(&rt, "setting-guides-detail"), "Apply");
+    assert_eq!(text_of(&rt, &crate::settings_ui::keys::detail(crate::settings_ui::keys::SETTING_GUIDES)), "Apply");
     tap(&mut rt, "setting-guides");
     assert_eq!(checked(&rt), [false, true, false]);
 }
@@ -1733,7 +1733,7 @@ fn a_desktop_layout_shows_the_list_beside_the_page() {
     tap(&mut rt, "settings-cat-export");
     assert!(has(&rt, "settings-cat-general") && has(&rt, "settings-page-export"));
     assert!(!has(&rt, "settings-page-general"));
-    let list = crate::app_tests::element_rect(&rt, "settings-list");
+    let list = crate::app_tests::element_rect(&rt, crate::settings_ui::keys::SETTINGS_LIST);
     let page = crate::app_tests::element_rect(&rt, "settings-body");
     assert!(page[0] >= list[0] + list[2] - 0.5, "the page is beside the list");
     escape(&mut rt);

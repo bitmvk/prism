@@ -248,9 +248,9 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
         v["children"].as_array()?.iter().find_map(|c| find(c, key))
     }
     let check = |rt: &Rt, prefix: &str, chosen: Refine| {
-        let list = crate::app_tests::element_rect(rt, &format!("{prefix}-list"));
+        let list = crate::app_tests::element_rect(rt, &crate::settings_ui::keys::list(&prefix));
         let json = rt.accessibility_json();
-        let group = find(&json, &format!("{prefix}-list")).expect("the list's a11y node");
+        let group = find(&json, &crate::settings_ui::keys::list(&prefix)).expect("the list's a11y node");
         assert_eq!(group["role"], "radio-group");
         let mut bottom = list[1];
         for (k, label, r) in ROWS {
@@ -438,9 +438,9 @@ fn settings_lists_installed_models_and_removes_one() {
     tap(&mut rt, "library-settings");
     tap(&mut rt, "settings-cat-ai");
     tap(&mut rt, "settings-ai-default");
-    tap(&mut rt, &format!("settings-ai-default-{MODEL_ID}"));
+    tap(&mut rt, &crate::ai_masks::keys::settings_ai_default(MODEL_ID));
     assert_eq!(rt.state.settings.default_model.as_deref(), Some(MODEL_ID));
-    tap(&mut rt, &format!("settings-ai-remove-{MODEL_ID}"));
+    tap(&mut rt, &crate::ai_masks::keys::settings_ai_remove(MODEL_ID));
     assert!(rt.state.ai.subject_models().is_empty());
     assert!(rt.state.ai.store.as_ref().unwrap().installed().is_empty());
 }
@@ -558,10 +558,10 @@ fn a_model_with_a_newer_catalog_file_offers_update() {
         tap(&mut rt, "library-settings");
         tap(&mut rt, "settings-cat-ai");
         assert_eq!(
-            rt.find(&format!("settings-ai-update-{MODEL_ID}")).is_some(),
+            rt.find(&crate::ai_masks::keys::settings_ai_update(MODEL_ID)).is_some(),
             update
         );
-        assert!(rt.find(&format!("settings-ai-remove-{MODEL_ID}")).is_some());
+        assert!(rt.find(&crate::ai_masks::keys::settings_ai_remove(MODEL_ID)).is_some());
     }
 }
 

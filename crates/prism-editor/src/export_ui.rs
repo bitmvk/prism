@@ -209,7 +209,7 @@ fn group(key: String, title: &str, hint: Option<String>, control: Result<El, Str
         }))
         .children(why.map(|w| {
             text(w)
-                .key(format!("{key}-na"))
+                .key(crate::settings_ui::keys::na(&key))
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .role("note")
