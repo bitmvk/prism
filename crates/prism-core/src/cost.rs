@@ -52,13 +52,25 @@ pub fn paid_by_this_thread(cost: Cost) -> u64 {
     PAID_BY_THIS_THREAD.with(|paid| paid[cost.slot()].get())
 }
 
+#[cfg(all(not(debug_assertions), any(test, feature = "test-util")))]
+pub fn paid_by_this_thread(_: Cost) -> u64 {
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(not(debug_assertions))]
     #[test]
-    fn costs_are_counted_only_in_the_dev_profile_the_tests_run_in() {
-        const { assert!(cfg!(debug_assertions), "pay compiles to nothing without debug assertions, so cost tests need the dev profile") };
+    fn without_debug_assertions_nothing_is_counted() {
+        pay(Cost::ParamValueCopied);
+        assert_eq!(paid_by_this_thread(Cost::ParamValueCopied), 0);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_paid_cost_is_counted_in_a_build_with_debug_assertions() {
         let before = paid_by_this_thread(Cost::ParamValueCopied);
         pay(Cost::ParamValueCopied);
         assert_eq!(paid_by_this_thread(Cost::ParamValueCopied), before + 1);

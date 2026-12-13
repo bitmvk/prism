@@ -3,144 +3,68 @@ use prism_core::Instance;
 use prism_core::tool::{Icon, ToolDef, ToolId};
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum UiIcon {
-    Open,
-    Export,
-    Stack,
-    On,
-    Off,
-    Remove,
-    Reset,
-    Edit,
-    Add,
-    Close,
-    Raw,
-    Chevron,
-    ChevronUp,
-    Mask,
-    Back,
-    Undo,
-    Redo,
-    Pipette,
-    Invert,
-    MaskBackground,
-    MaskOverlay,
-    MaskLayers,
-    More,
-    Check,
-    Settings,
-    Import,
-    Filter,
-    Alert,
-    Select,
-    Grid,
-    Pin,
-    PinOff,
-    Info,
-    ChevronRight,
-    Adjust,
-    Search,
-    Image,
-    History,
-    Folder,
-    PanelLeft,
-    PanelRight,
-    Compare,
+macro_rules! ui_icons {
+    ($($icon:ident => $file:literal,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub(crate) enum UiIcon {
+            $($icon,)*
+        }
+
+        impl UiIcon {
+            pub(crate) const ALL: &[UiIcon] = &[$(UiIcon::$icon,)*];
+
+            fn svg(self) -> &'static str {
+                match self {
+                    $(UiIcon::$icon => include_str!(concat!("../assets/ui/", $file)),)*
+                }
+            }
+        }
+    };
 }
 
-impl UiIcon {
-    pub(crate) const ALL: [UiIcon; 42] = [
-        UiIcon::Open,
-        UiIcon::Export,
-        UiIcon::Stack,
-        UiIcon::On,
-        UiIcon::Off,
-        UiIcon::Remove,
-        UiIcon::Reset,
-        UiIcon::Edit,
-        UiIcon::Add,
-        UiIcon::Close,
-        UiIcon::Raw,
-        UiIcon::Chevron,
-        UiIcon::ChevronUp,
-        UiIcon::Mask,
-        UiIcon::Back,
-        UiIcon::Undo,
-        UiIcon::Redo,
-        UiIcon::Pipette,
-        UiIcon::Invert,
-        UiIcon::MaskBackground,
-        UiIcon::MaskOverlay,
-        UiIcon::MaskLayers,
-        UiIcon::More,
-        UiIcon::Check,
-        UiIcon::Settings,
-        UiIcon::Import,
-        UiIcon::Filter,
-        UiIcon::Alert,
-        UiIcon::Select,
-        UiIcon::Grid,
-        UiIcon::Pin,
-        UiIcon::PinOff,
-        UiIcon::Info,
-        UiIcon::ChevronRight,
-        UiIcon::Adjust,
-        UiIcon::Search,
-        UiIcon::Image,
-        UiIcon::History,
-        UiIcon::Folder,
-        UiIcon::PanelLeft,
-        UiIcon::PanelRight,
-        UiIcon::Compare,
-    ];
-
-    fn svg(self) -> &'static str {
-        match self {
-            UiIcon::Open => include_str!("../assets/ui/folder-open.svg"),
-            UiIcon::Export => include_str!("../assets/ui/download.svg"),
-            UiIcon::Stack => include_str!("../assets/ui/layers.svg"),
-            UiIcon::On => include_str!("../assets/ui/eye.svg"),
-            UiIcon::Off => include_str!("../assets/ui/eye-off.svg"),
-            UiIcon::Remove => include_str!("../assets/ui/trash-2.svg"),
-            UiIcon::Reset => include_str!("../assets/ui/rotate-ccw.svg"),
-            UiIcon::Edit => include_str!("../assets/ui/pencil.svg"),
-            UiIcon::Add => include_str!("../assets/ui/plus.svg"),
-            UiIcon::Close => include_str!("../assets/ui/x.svg"),
-            UiIcon::Raw => include_str!("../assets/ui/sliders-horizontal.svg"),
-            UiIcon::Chevron => include_str!("../assets/ui/chevron-down.svg"),
-            UiIcon::ChevronUp => include_str!("../assets/ui/chevron-up.svg"),
-            UiIcon::Mask => include_str!("../assets/ui/circle-dashed.svg"),
-            UiIcon::Back => include_str!("../assets/ui/arrow-left.svg"),
-            UiIcon::Undo => include_str!("../assets/ui/undo-2.svg"),
-            UiIcon::Redo => include_str!("../assets/ui/redo-2.svg"),
-            UiIcon::Pipette => include_str!("../assets/ui/pipette.svg"),
-            UiIcon::Invert => include_str!("../assets/ui/contrast.svg"),
-            UiIcon::MaskBackground => include_str!("../assets/ui/mask-background.svg"),
-            UiIcon::MaskOverlay => include_str!("../assets/ui/mask-overlay.svg"),
-            UiIcon::MaskLayers => include_str!("../assets/ui/mask-layers.svg"),
-            UiIcon::More => include_str!("../assets/ui/ellipsis-vertical.svg"),
-            UiIcon::Check => include_str!("../assets/ui/check.svg"),
-            UiIcon::Settings => include_str!("../assets/ui/settings.svg"),
-            UiIcon::Import => include_str!("../assets/ui/image-plus.svg"),
-            UiIcon::Filter => include_str!("../assets/ui/funnel.svg"),
-            UiIcon::Alert => include_str!("../assets/ui/circle-alert.svg"),
-            UiIcon::Select => include_str!("../assets/ui/list-checks.svg"),
-            UiIcon::Grid => include_str!("../assets/ui/layout-grid.svg"),
-            UiIcon::Pin => include_str!("../assets/ui/pin.svg"),
-            UiIcon::PinOff => include_str!("../assets/ui/pin-off.svg"),
-            UiIcon::Info => include_str!("../assets/ui/info.svg"),
-            UiIcon::ChevronRight => include_str!("../assets/ui/chevron-right.svg"),
-            UiIcon::Adjust => include_str!("../assets/ui/sliders-horizontal.svg"),
-            UiIcon::Search => include_str!("../assets/ui/search.svg"),
-            UiIcon::Image => include_str!("../assets/ui/image.svg"),
-            UiIcon::History => include_str!("../assets/ui/clock.svg"),
-            UiIcon::Folder => include_str!("../assets/ui/folder.svg"),
-            UiIcon::PanelLeft => include_str!("../assets/ui/panel-left.svg"),
-            UiIcon::PanelRight => include_str!("../assets/ui/panel-right.svg"),
-            UiIcon::Compare => include_str!("../assets/ui/square-split-horizontal.svg"),
-        }
-    }
+ui_icons! {
+    Open => "folder-open.svg",
+    Export => "download.svg",
+    Stack => "layers.svg",
+    On => "eye.svg",
+    Off => "eye-off.svg",
+    Remove => "trash-2.svg",
+    Reset => "rotate-ccw.svg",
+    Edit => "pencil.svg",
+    Add => "plus.svg",
+    Close => "x.svg",
+    Raw => "sliders-horizontal.svg",
+    Chevron => "chevron-down.svg",
+    ChevronUp => "chevron-up.svg",
+    Mask => "circle-dashed.svg",
+    Back => "arrow-left.svg",
+    Undo => "undo-2.svg",
+    Redo => "redo-2.svg",
+    Pipette => "pipette.svg",
+    Invert => "contrast.svg",
+    MaskBackground => "mask-background.svg",
+    MaskOverlay => "mask-overlay.svg",
+    MaskLayers => "mask-layers.svg",
+    More => "ellipsis-vertical.svg",
+    Check => "check.svg",
+    Settings => "settings.svg",
+    Import => "image-plus.svg",
+    Filter => "funnel.svg",
+    Alert => "circle-alert.svg",
+    Select => "list-checks.svg",
+    Grid => "layout-grid.svg",
+    Pin => "pin.svg",
+    PinOff => "pin-off.svg",
+    Info => "info.svg",
+    ChevronRight => "chevron-right.svg",
+    Adjust => "sliders-horizontal.svg",
+    Search => "search.svg",
+    Image => "image.svg",
+    History => "clock.svg",
+    Folder => "folder.svg",
+    PanelLeft => "panel-left.svg",
+    PanelRight => "panel-right.svg",
+    Compare => "square-split-horizontal.svg",
 }
 
 pub(crate) const A_TOOL_WITHOUT_ITS_ICON: UiIcon = UiIcon::Adjust;
@@ -182,8 +106,8 @@ pub(crate) struct Icons {
 impl Icons {
     pub(crate) fn with_the_built_in_ones() -> Self {
         let ui = UiIcon::ALL
-            .into_iter()
-            .map(|icon| {
+            .iter()
+            .map(|&icon| {
                 let pixels = svg_pixels(icon.svg()).unwrap_or_else(|| panic!("the built-in icon {icon:?} is a drawable svg"));
                 (icon, pixels)
             })
@@ -213,7 +137,9 @@ impl Icons {
         let tools = match id {
             IconId::Ui(icon) => return &self.ui[&icon],
             IconId::Tool(tool) => self.tools.get(tool),
-            IconId::ToolOption(tool, file) => self.tool_options.get(tool).and_then(|o| o.get(file)),
+            IconId::ToolOption(tool, file) => {
+                (self.tool_options.get(tool).and_then(|o| o.get(file))).or_else(|| self.tools.get(tool))
+            }
         };
         tools.unwrap_or(&self.ui[&A_TOOL_WITHOUT_ITS_ICON])
     }
@@ -235,5 +161,24 @@ mod tests {
         let placeholder = icons.pixels(A_TOOL_WITHOUT_ITS_ICON.into());
         assert!(std::ptr::eq(icons.pixels(IconId::Tool(&unknown)), placeholder));
         assert!(std::ptr::eq(icons.pixels(IconId::ToolOption(&unknown, "a.svg")), placeholder));
+    }
+
+    #[test]
+    fn a_tool_option_without_its_own_icon_draws_its_tools_icon() {
+        let mut icons = Icons::with_the_built_in_ones();
+        let mut def = crate::app_tests::test_tool("test.with_options", vec![]);
+        def.icon = Icon::Svg(UiIcon::Folder.svg().into());
+        icons.learn_the_icons_of([&def]);
+        let tools_icon = icons.pixels(IconId::Tool(&def.id));
+        assert!(!std::ptr::eq(tools_icon, icons.pixels(A_TOOL_WITHOUT_ITS_ICON.into())), "the tool's icon loaded");
+        assert!(std::ptr::eq(icons.pixels(IconId::ToolOption(&def.id, "missing.svg")), tools_icon));
+    }
+
+    #[test]
+    fn every_ui_icon_is_listed_once_so_each_is_rasterised_at_load() {
+        let listed: std::collections::HashSet<UiIcon> = UiIcon::ALL.iter().copied().collect();
+        assert_eq!(listed.len(), UiIcon::ALL.len());
+        let icons = Icons::with_the_built_in_ones();
+        assert_eq!(icons.ui.len(), UiIcon::ALL.len());
     }
 }

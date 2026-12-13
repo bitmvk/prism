@@ -149,6 +149,7 @@ fn choices_land_together_or_not_at_all() {
     assert_eq!((params.at_as::<f32>(param_path!("a")), params.at_as::<f32>(param_path!("b"))), (Some(0.5), Some(0.25)));
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn a_slider_drag_copies_only_the_dragged_tools_params_even_while_a_render_holds_the_record() {
     let mut rt = opened();
@@ -176,6 +177,7 @@ fn a_slider_drag_copies_only_the_dragged_tools_params_even_while_a_render_holds_
     assert_eq!(instances, DRAG_FRAMES, "one instance copy per frame, of the dragged tone only");
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn building_an_open_tools_panel_copies_no_param_value() {
     let mut rt = opened();

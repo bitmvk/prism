@@ -710,8 +710,10 @@ pub(crate) fn tap_at(rt: &mut Rt, p: (f32, f32)) {
     rt.frame(1.0 / 60.0);
 }
 
+#[cfg(debug_assertions)]
 use prism_core::cost::{Cost, paid_by_this_thread as paid};
 
+#[cfg(debug_assertions)]
 fn a_brush_layer_holding(strokes: usize, saved: impl FnOnce(&mut Params)) -> (Rt, InstanceId) {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.brush");
@@ -738,6 +740,7 @@ fn a_brush_layer_holding(strokes: usize, saved: impl FnOnce(&mut Params)) -> (Rt
     (rt, layer)
 }
 
+#[cfg(debug_assertions)]
 fn paint_across(rt: &mut Rt, moves: usize, mut each_move: impl FnMut(&mut State)) {
     let (a, b) = (on_photo(rt, [0.3, 0.5]), on_photo(rt, [0.7, 0.5]));
     rt.pointer_down(a.0, a.1);
@@ -752,6 +755,7 @@ fn paint_across(rt: &mut Rt, moves: usize, mut each_move: impl FnMut(&mut State)
     settled(rt);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn a_brush_step_copies_only_the_stroke_being_drawn_while_renders_hold_snapshots() {
     const HELD_STROKES: usize = 200;
@@ -769,6 +773,7 @@ fn a_brush_step_copies_only_the_stroke_being_drawn_while_renders_hold_snapshots(
     drop(held_by_renders);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn a_brush_step_copies_only_the_brushed_layer_while_renders_hold_snapshots() {
     const STEPS: u64 = 10;
@@ -854,6 +859,7 @@ fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back
     assert_eq!(rt.state.session.doc.history().len(Dir::Undo), steps_before, "a refused stroke leaves no undo step");
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn a_slider_drag_on_a_brush_layer_copies_none_of_its_strokes() {
     const HELD_STROKES: usize = 200;
@@ -872,6 +878,7 @@ fn a_slider_drag_on_a_brush_layer_copies_none_of_its_strokes() {
     assert_eq!(paid(Cost::ParamsCopiedOnWrite) - params_before, u64::from(DRAG_FRAMES), "one params copy a frame: a list of stroke pointers");
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn a_brush_layer_holding_an_out_of_range_size_paints_and_checks_only_its_live_stroke() {
     const HELD_STROKES: usize = 200;

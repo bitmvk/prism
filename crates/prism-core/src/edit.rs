@@ -1096,9 +1096,12 @@ wgsl = "main.wgsl"
 #[cfg(test)]
 mod held_value_tests {
     use super::*;
+    #[cfg(debug_assertions)]
     use crate::cost::{Cost, paid_by_this_thread};
     use crate::geom::Pt;
-    use crate::params::{ParamValue, Stroke, StrokeEdit, StrokePoint};
+    #[cfg(debug_assertions)]
+    use crate::params::StrokeEdit;
+    use crate::params::{ParamValue, Stroke, StrokePoint};
 
     const HELD_STROKES: usize = 50;
 
@@ -1187,6 +1190,7 @@ wgsl = "main.wgsl"
         assert!(matches!(inst.set_params(&def, another_held), Err(ParamError::OutOfRange { .. })), "a new out-of-range value is a change");
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn comparing_two_snapshots_of_a_layer_compares_only_the_strokes_they_do_not_share() {
         const STROKES: usize = 200;
@@ -1202,6 +1206,7 @@ wgsl = "main.wgsl"
         assert_eq!(paid_by_this_thread(Cost::StrokeContentCompared) - compared, 1, "only the last stroke differs in pointer, so only it is compared");
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn a_brush_flush_on_a_layer_with_many_strokes_checks_and_copies_only_the_live_stroke() {
         let def = tool_with_two_amounts_and_strokes();
