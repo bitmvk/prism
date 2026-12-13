@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "android", test))]
+mod kotlin_bridge;
 #[cfg(target_os = "android")]
 mod media_android;
 

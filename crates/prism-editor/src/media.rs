@@ -113,14 +113,14 @@ pub(crate) fn albums(items: &[MediaItem]) -> Vec<Album> {
     out
 }
 
-const MEDIA_STORE_FIELD_END: char = '\u{1f}';
-const MEDIA_STORE_RECORD_END: char = '\u{1e}';
+pub const PLATFORM_FIELD_END: char = '\u{1f}';
+pub const PLATFORM_RECORD_END: char = '\u{1e}';
 const STORAGE_ROOT_ALBUM: &str = "Other";
 
 pub fn parse_media_store(text: &str) -> Vec<MediaItem> {
-    text.split(MEDIA_STORE_RECORD_END)
+    text.split(PLATFORM_RECORD_END)
         .filter_map(|rec| {
-            let mut f = rec.split(MEDIA_STORE_FIELD_END);
+            let mut f = rec.split(PLATFORM_FIELD_END);
             let (uri, name, album_id, album, mime, date) = (
                 f.next()?,
                 f.next()?,

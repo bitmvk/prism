@@ -3,7 +3,12 @@
 use jni::objects::{
     GlobalRef, JByteArray, JByteBuffer, JClass, JLongArray, JObject, JObjectArray, JString, JValue,
 };
+use jni::objects::JValueOwned;
 use jni::{JNIEnv, JavaVM};
+use crate::kotlin_bridge::{
+    self, ACCESS_FULL, ACCESS_NONE, ACCESS_SELECTED_PHOTOS, ERROR_PREFIX, FD_FAILED, FD_PHOTO_GONE, KotlinMethod,
+    PLATFORM_FIELD_END, SIZE_AND_ROW_BYTES_HEADER_BYTES, SIZE_HEADER_BYTES,
+};
 use prism_editor::editor::platform::{
     Access, Exists, ExportImage, ExportLocation, Media, MediaItem, MemoryWarnings, Thumb, i420, media_store_id,
     parse_media_store, sort_newest_first, unique_name,
@@ -22,16 +27,7 @@ static MEMORY_WARNINGS: MemoryWarnings = MemoryWarnings::new();
 
 const ANDROID_UIDS_PER_USER: u32 = 100_000;
 
-const ACCESS_FULL: i32 = 2;
-const ACCESS_SELECTED_PHOTOS: i32 = 1;
-
-const FD_PHOTO_GONE: i32 = -1;
-
-const BRIDGE_ERROR_PREFIX: char = '!';
-
-const PICKED_FOLDER_FIELD_SEPARATOR: char = '\u{1f}';
-
-const PIXEL_ROWS_HEADER_BYTES: usize = 12;
+const HEIC_ENCODER_OUTPUT_FILE: &str = "export.heic.tmp";
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeAttach<'local>(
@@ -62,6 +58,15 @@ pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeMemoryRanLow<'loca
     _class: JClass<'local>,
 ) {
     MEMORY_WARNINGS.memory_ran_low();
+}
+
+fn call_kotlin<'local>(
+    env: &mut JNIEnv<'local>,
+    class: &JClass,
+    method: KotlinMethod,
+    args: &[JValue],
+) -> jni::errors::Result<JValueOwned<'local>> {
+    env.call_static_method(class, method.name, method.jvm_signature, args)
 }
 
 fn with_bridge<R>(
@@ -104,8 +109,7 @@ fn proc_files_dir() -> Option<PathBuf> {
 
 fn bridge_files_dir() -> Option<PathBuf> {
     with_bridge(|env, c| {
-        let obj = env
-            .call_static_method(c, "filesDir", "()Ljava/lang/String;", &[])?
+        let obj = call_kotlin(env, c, kotlin_bridge::FILES_DIR, &[])?
             .l()?;
         if obj.is_null() {
             return Ok(None);
@@ -129,7 +133,7 @@ fn straight_rgba_from_premultiplied_rows(b: &[u8]) -> Result<Thumb, String> {
         be(4).ok_or_else(bad)?,
         be(8).ok_or_else(bad)?,
     );
-    let rows = b.get(PIXEL_ROWS_HEADER_BYTES..).ok_or_else(bad)?;
+    let rows = b.get(SIZE_AND_ROW_BYTES_HEADER_BYTES..).ok_or_else(bad)?;
     if stride < width * 4 || rows.len() < stride * height {
         return Err(bad());
     }
@@ -153,7 +157,7 @@ fn straight_rgba_from_premultiplied_rows(b: &[u8]) -> Result<Thumb, String> {
 }
 
 fn straight_rgba_after_size_header(b: &[u8]) -> Result<Thumb, String> {
-    let (Some(w), Some(h), Some(rgba)) = (b.get(0..4), b.get(4..8), b.get(8..)) else {
+    let (Some(w), Some(h), Some(rgba)) = (b.get(0..4), b.get(4..SIZE_HEADER_BYTES), b.get(SIZE_HEADER_BYTES..)) else {
         return Err("bad image from the platform".into());
     };
     let width = u32::from_be_bytes(w.try_into().expect("4 bytes"));
@@ -170,23 +174,27 @@ fn straight_rgba_after_size_header(b: &[u8]) -> Result<Thumb, String> {
 
 impl Media for MediaStore {
     fn access(&self) -> Access {
-        match with_bridge(|env, c| env.call_static_method(c, "access", "()I", &[])?.i()) {
+        match with_bridge(|env, c| call_kotlin(env, c, kotlin_bridge::ACCESS, &[])?.i()) {
             Ok(ACCESS_FULL) => Access::Full,
             Ok(ACCESS_SELECTED_PHOTOS) => Access::Partial,
-            _ => Access::None,
+            Ok(ACCESS_NONE) | Err(_) => Access::None,
+            Ok(unknown) => {
+                eprintln!("prism: the platform answered the unknown access code {unknown}");
+                Access::None
+            }
         }
     }
 
     fn request_access(&self) {
         let _ = with_bridge(|env, c| {
-            env.call_static_method(c, "requestAccess", "()V", &[])
+            call_kotlin(env, c, kotlin_bridge::REQUEST_ACCESS, &[])
                 .map(|_| ())
         });
     }
 
     fn open_app_settings(&self) -> bool {
         with_bridge(|env, c| {
-            env.call_static_method(c, "openAppSettings", "()Z", &[])?
+            call_kotlin(env, c, kotlin_bridge::OPEN_APP_SETTINGS, &[])?
                 .z()
         })
         .unwrap_or(false)
@@ -206,7 +214,7 @@ impl Media for MediaStore {
 
     fn items(&self) -> Result<Vec<MediaItem>, String> {
         let bytes = with_bridge(|env, c| {
-            let obj = env.call_static_method(c, "query", "()[B", &[])?.l()?;
+            let obj = call_kotlin(env, c, kotlin_bridge::QUERY, &[])?.l()?;
             if obj.is_null() {
                 return Ok(None);
             }
@@ -230,12 +238,7 @@ impl Media for MediaStore {
     fn thumbnail(&self, uri: &str, long_edge: u32) -> Result<Option<Thumb>, String> {
         let bytes = with_bridge(|env, c| {
             let juri = env.new_string(uri)?;
-            let obj = env
-                .call_static_method(
-                    c,
-                    "thumbnail",
-                    "(Ljava/lang/String;I)[B",
-                    &[
+            let obj = call_kotlin(env, c, kotlin_bridge::THUMBNAIL, &[
                         JValue::Object(&JObject::from(juri)),
                         JValue::Int(long_edge as i32),
                     ],
@@ -258,12 +261,7 @@ impl Media for MediaStore {
         with_bridge(|env, c| {
             let file =
                 unsafe { env.new_direct_byte_buffer(bytes.as_ptr().cast_mut(), bytes.len()) }?;
-            let obj = env
-                .call_static_method(
-                    c,
-                    "decodeImage",
-                    "(Ljava/nio/ByteBuffer;IJ)Ljava/nio/ByteBuffer;",
-                    &[
+            let obj = call_kotlin(env, c, kotlin_bridge::DECODE_IMAGE, &[
                         JValue::Object(&file),
                         JValue::Int(long_edge.map_or(0, |l| l.min(i32::MAX as u32) as i32)),
                         JValue::Long(max_pixels.min(i64::MAX as u64) as i64),
@@ -304,12 +302,7 @@ impl Media for MediaStore {
                 None => JObject::null(),
             };
             let (jname, jmime) = (env.new_string(&name)?, env.new_string(mime)?);
-            let obj = env
-                .call_static_method(
-                    c,
-                    "createExport",
-                    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-                    &[
+            let obj = call_kotlin(env, c, kotlin_bridge::CREATE_EXPORT, &[
                         JValue::Object(&jtree),
                         JValue::Object(&JObject::from(jname)),
                         JValue::Object(&JObject::from(jmime)),
@@ -318,7 +311,7 @@ impl Media for MediaStore {
                 .l()?;
             Ok(String::from(env.get_string(&JString::from(obj))?))
         })?;
-        if let Some(e) = uri.strip_prefix(BRIDGE_ERROR_PREFIX) {
+        if let Some(e) = uri.strip_prefix(ERROR_PREFIX) {
             return Err(e.to_string());
         }
         let written = write_fd(&uri, bytes);
@@ -332,7 +325,7 @@ impl Media for MediaStore {
 
     fn pick_export_folder(&self) -> bool {
         with_bridge(|env, c| {
-            env.call_static_method(c, "pickExportFolder", "()Z", &[])?
+            call_kotlin(env, c, kotlin_bridge::PICK_EXPORT_FOLDER, &[])?
                 .z()
         })
         .unwrap_or(false)
@@ -340,8 +333,7 @@ impl Media for MediaStore {
 
     fn picked_export_folder(&self) -> Option<Option<ExportLocation>> {
         let answer = with_bridge(|env, c| {
-            let obj = env
-                .call_static_method(c, "takePickedFolder", "()Ljava/lang/String;", &[])?
+            let obj = call_kotlin(env, c, kotlin_bridge::TAKE_PICKED_FOLDER, &[])?
                 .l()?;
             if obj.is_null() {
                 return Ok(None);
@@ -351,7 +343,7 @@ impl Media for MediaStore {
         .ok()??;
         Some(
             answer
-                .split_once(PICKED_FOLDER_FIELD_SEPARATOR)
+                .split_once(PLATFORM_FIELD_END)
                 .map(|(uri, name)| ExportLocation::Folder {
                     uri: uri.to_string(),
                     name: name.to_string(),
@@ -362,7 +354,7 @@ impl Media for MediaStore {
     fn heic_supported(&self) -> bool {
         static HEIC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *HEIC.get_or_init(|| {
-            with_bridge(|env, c| env.call_static_method(c, "heicSupported", "()Z", &[])?.z())
+            with_bridge(|env, c| call_kotlin(env, c, kotlin_bridge::HEIC_SUPPORTED, &[])?.z())
                 .unwrap_or(false)
         })
     }
@@ -373,11 +365,7 @@ impl Media for MediaStore {
         };
         let _ = with_bridge(|env, c| {
             let juri = env.new_string(uri)?;
-            env.call_static_method(
-                c,
-                "releaseExportFolder",
-                "(Ljava/lang/String;)V",
-                &[JValue::Object(&JObject::from(juri))],
+            call_kotlin(env, c, kotlin_bridge::RELEASE_EXPORT_FOLDER, &[JValue::Object(&JObject::from(juri))],
             )?;
             Ok(())
         });
@@ -390,7 +378,7 @@ impl Media for MediaStore {
         exif: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
         let dir = files_dir().ok_or("no app folder for the HEIC encoder")?;
-        let path = dir.join("export.heic.tmp");
+        let path = dir.join(HEIC_ENCODER_OUTPUT_FILE);
         let yuv = i420(img);
         let (w, h) = (img.size.w as i32, img.size.h as i32);
         let path_s = path.to_string_lossy().into_owned();
@@ -401,12 +389,7 @@ impl Media for MediaStore {
                 None => JObject::null(),
             };
             let jpath = env.new_string(&path_s)?;
-            let obj = env
-                .call_static_method(
-                    c,
-                    "encodeHeic",
-                    "([BIII[BLjava/lang/String;)Ljava/lang/String;",
-                    &[
+            let obj = call_kotlin(env, c, kotlin_bridge::ENCODE_HEIC, &[
                         JValue::Object(&JObject::from(jyuv)),
                         JValue::Int(w),
                         JValue::Int(h),
@@ -434,7 +417,7 @@ impl Media for MediaStore {
             return vec![Exists::Unknown; uris.len()];
         }
         let ids = with_bridge(|env, c| {
-            let obj = env.call_static_method(c, "existingIds", "()[J", &[])?.l()?;
+            let obj = call_kotlin(env, c, kotlin_bridge::EXISTING_IDS, &[])?.l()?;
             if obj.is_null() {
                 return Ok(None);
             }
@@ -470,12 +453,7 @@ fn export_names(tree: Option<&str>) -> Result<Vec<String>, String> {
             Some(t) => JObject::from(env.new_string(t)?),
             None => JObject::null(),
         };
-        let obj = env
-            .call_static_method(
-                c,
-                "exportNames",
-                "(Ljava/lang/String;)[Ljava/lang/String;",
-                &[JValue::Object(&jtree)],
+        let obj = call_kotlin(env, c, kotlin_bridge::EXPORT_NAMES, &[JValue::Object(&jtree)],
             )?
             .l()?;
         if obj.is_null() {
@@ -496,17 +474,13 @@ fn export_names(tree: Option<&str>) -> Result<Vec<String>, String> {
 fn write_fd(uri: &str, bytes: &[u8]) -> Result<(), String> {
     let fd = with_bridge(|env, c| {
         let juri = env.new_string(uri)?;
-        env.call_static_method(
-            c,
-            "openExportFd",
-            "(Ljava/lang/String;)I",
-            &[JValue::Object(&JObject::from(juri))],
+        call_kotlin(env, c, kotlin_bridge::OPEN_EXPORT_FD, &[JValue::Object(&JObject::from(juri))],
         )?
         .i()
     })?;
-    if fd < 0 {
+    let Ok(fd) = fd_from_the_bridge(fd) else {
         return Err("the export file can't be opened".into());
-    }
+    };
     use std::io::Write;
     let mut f = file_from_detached_fd(fd);
     f.write_all(bytes)
@@ -517,12 +491,7 @@ fn write_fd(uri: &str, bytes: &[u8]) -> Result<(), String> {
 fn finish_export(uri: &str, mime: &str, ok: bool) -> Result<Option<String>, String> {
     with_bridge(|env, c| {
         let (juri, jmime) = (env.new_string(uri)?, env.new_string(mime)?);
-        let obj = env
-            .call_static_method(
-                c,
-                "finishExport",
-                "(Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;",
-                &[
+        let obj = call_kotlin(env, c, kotlin_bridge::FINISH_EXPORT, &[
                     JValue::Object(&JObject::from(juri)),
                     JValue::Object(&JObject::from(jmime)),
                     JValue::Bool(ok as u8),
@@ -534,7 +503,7 @@ fn finish_export(uri: &str, mime: &str, ok: bool) -> Result<Option<String>, Stri
         }
         Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
     })?
-    .map_or(Ok(None), |n| match n.strip_prefix(BRIDGE_ERROR_PREFIX) {
+    .map_or(Ok(None), |n| match n.strip_prefix(ERROR_PREFIX) {
         Some(e) => Err(e.to_string()),
         None => Ok(Some(n)),
     })
@@ -557,19 +526,32 @@ impl From<OpenFdError> for String {
 fn open_fd(uri: &str) -> Result<std::fs::File, OpenFdError> {
     let fd = with_bridge(|env, c| {
         let juri = env.new_string(uri)?;
-        env.call_static_method(
-            c,
-            "openFd",
-            "(Ljava/lang/String;)I",
-            &[JValue::Object(&JObject::from(juri))],
+        call_kotlin(env, c, kotlin_bridge::OPEN_FD, &[JValue::Object(&JObject::from(juri))],
         )?
         .i()
     })
     .map_err(OpenFdError::Unavailable)?;
-    match fd {
-        FD_PHOTO_GONE => Err(OpenFdError::Gone),
-        fd if fd < 0 => Err(OpenFdError::Unavailable("the photo can't be opened now".into())),
-        fd => Ok(file_from_detached_fd(fd)),
+    match fd_from_the_bridge(fd) {
+        Ok(fd) => Ok(file_from_detached_fd(fd)),
+        Err(FdRefusal::PhotoGone) => Err(OpenFdError::Gone),
+        Err(FdRefusal::Failed) => Err(OpenFdError::Unavailable("the photo can't be opened now".into())),
+    }
+}
+
+enum FdRefusal {
+    PhotoGone,
+    Failed,
+}
+
+fn fd_from_the_bridge(code: i32) -> Result<i32, FdRefusal> {
+    match code {
+        FD_PHOTO_GONE => Err(FdRefusal::PhotoGone),
+        FD_FAILED => Err(FdRefusal::Failed),
+        fd if fd >= 0 => Ok(fd),
+        unknown => {
+            eprintln!("prism: the platform answered the unknown fd code {unknown}");
+            Err(FdRefusal::Failed)
+        }
     }
 }
 
