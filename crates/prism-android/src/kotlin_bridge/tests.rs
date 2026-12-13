@@ -4,6 +4,7 @@ use std::collections::HashMap;
 const PRISM_MEDIA_KT: &str = include_str!("../../android/app/prism/editor/PrismMedia.kt");
 const PRISM_ACTIVITY_KT: &str = include_str!("../../android/app/prism/editor/PrismActivity.kt");
 const MEDIA_ANDROID_RS: &str = include_str!("../media_android.rs");
+const PRISM_MEDIA_OBJECT: &str = "PrismMedia";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum KotlinValue {
@@ -67,10 +68,14 @@ fn jvm_static_function(declaration: &str) -> (String, JvmStaticFunction) {
         .filter(|p| !p.is_empty())
         .map(|p| jvm_type(p.split_once(": ").expect("a parameter has a type").1))
         .collect();
-    let return_type = after_parameters
-        .trim_start()
-        .strip_prefix(':')
-        .map_or("Unit", |r| r.split_whitespace().next().expect("a return type follows its colon"));
+    let after_parameters = after_parameters.trim_start();
+    let return_type = match after_parameters.strip_prefix(':') {
+        Some(r) => r.split_whitespace().next().expect("a return type follows its colon"),
+        None if after_parameters.starts_with('=') => {
+            panic!("fun {name} has an expression body and no return type: declare its return type so this test reads it")
+        }
+        None => "Unit",
+    };
     let function = JvmStaticFunction {
         jvm_signature: format!("({parameter_descriptors}){}", jvm_type(return_type)),
         external: modifiers.split_whitespace().any(|m| m == "external"),
@@ -78,8 +83,35 @@ fn jvm_static_function(declaration: &str) -> (String, JvmStaticFunction) {
     (name.to_string(), function)
 }
 
+fn body_of_kotlin_object<'a>(kotlin: &'a str, object: &str) -> &'a str {
+    let opening = format!("\nobject {object} {{");
+    let start = kotlin.find(&opening).unwrap_or_else(|| panic!("the Kotlin source declares object {object}")) + opening.len();
+    let mut depth = 1;
+    let mut in_text = None;
+    let mut chars = kotlin[start..].char_indices();
+    while let Some((at, c)) = chars.next() {
+        match (in_text, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(quote), c) if c == quote => in_text = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => in_text = Some(c),
+            (None, '{') => depth += 1,
+            (None, '}') if depth == 1 => return &kotlin[start..start + at],
+            (None, '}') => depth -= 1,
+            (None, _) => {}
+        }
+    }
+    panic!("object {object} closes its braces")
+}
+
 fn jvm_static_functions_of_prism_media() -> HashMap<String, JvmStaticFunction> {
-    let mut lines = PRISM_MEDIA_KT.lines().map(str::trim);
+    jvm_static_functions_of(body_of_kotlin_object(PRISM_MEDIA_KT, PRISM_MEDIA_OBJECT))
+}
+
+fn jvm_static_functions_of(object_body: &str) -> HashMap<String, JvmStaticFunction> {
+    let mut lines = object_body.lines().map(str::trim);
     let mut functions = HashMap::new();
     while let Some(line) = lines.next() {
         if line == "@JvmStatic" {
@@ -116,7 +148,11 @@ fn kotlin_value(literal: &str) -> KotlinValue {
 }
 
 fn constant_literals_of_prism_media() -> HashMap<&'static str, &'static str> {
-    PRISM_MEDIA_KT
+    constant_literals_of(body_of_kotlin_object(PRISM_MEDIA_KT, PRISM_MEDIA_OBJECT))
+}
+
+fn constant_literals_of(object_body: &str) -> HashMap<&str, &str> {
+    object_body
         .lines()
         .filter_map(|line| line.trim().split_once("const val "))
         .map(|(_, assignment)| {
@@ -175,4 +211,31 @@ fn every_constant_shared_with_kotlin_has_the_same_value_in_prism_media() {
     for (name, value) in every_constant_shared_with_kotlin() {
         assert_eq!(kotlin.get(name).map(|l| kotlin_value(l)), Some(value), "PrismMedia.{name} as Rust reads it");
     }
+}
+
+#[test]
+#[should_panic(expected = "fun later has an expression body and no return type: declare its return type")]
+fn a_jvm_static_fun_with_an_expression_body_and_no_return_type_panics_asking_to_declare_it() {
+    let kotlin = "\nobject PrismMedia {\n    @JvmStatic\n    fun later(id: Long) = schedule(id)\n}\n";
+    jvm_static_functions_of(body_of_kotlin_object(kotlin, PRISM_MEDIA_OBJECT));
+}
+
+#[test]
+fn only_declarations_inside_the_braces_of_object_prism_media_are_collected() {
+    let kotlin = concat!(
+        "const val OUTSIDE_BEFORE = 1\n",
+        "@JvmStatic\nfun before(): Int = 1\n",
+        "\nobject PrismMedia {\n",
+        "    const val INSIDE = 2\n",
+        "    private val brace = \"}\"\n",
+        "    @JvmStatic\n    fun inside(n: Int): Long {\n        return n.toLong()\n    }\n",
+        "}\n",
+        "const val OUTSIDE_AFTER = 3\n",
+        "object Other {\n    @JvmStatic\n    fun after() {}\n}\n",
+    );
+    let object = body_of_kotlin_object(kotlin, PRISM_MEDIA_OBJECT);
+    let functions: Vec<String> = jvm_static_functions_of(object).into_keys().collect();
+    assert_eq!(functions, ["inside"]);
+    let constants: Vec<&str> = constant_literals_of(object).into_keys().collect();
+    assert_eq!(constants, ["INSIDE"]);
 }
