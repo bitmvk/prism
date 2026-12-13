@@ -648,7 +648,8 @@ fn thumb_file(dir: &Path, id: PhotoId, size: ThumbFile) -> PathBuf {
     }
 }
 
-const A_THUMB_STAYS_RECENTLY_USED_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const A_THUMB_STAYS_RECENTLY_USED_FOR: std::time::Duration =
+    std::time::Duration::from_secs(60 * 60);
 
 fn read_used(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let t = read_thumb(path)?;
@@ -1653,9 +1654,13 @@ fn encode_thumb(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String>
 }
 
 pub(crate) fn write_thumb(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
-    StagedWrite::beside(path, &encode_thumb(width, height, rgba)?, Durability::Regenerable)
-        .and_then(StagedWrite::put_in_place)
-        .map_err(|e| e.to_string())
+    StagedWrite::beside(
+        path,
+        &encode_thumb(width, height, rgba)?,
+        Durability::Regenerable,
+    )
+    .and_then(StagedWrite::put_in_place)
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn read_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
@@ -2133,7 +2138,9 @@ mod tests {
         let (a, b) = (lib.thumb_writer(PhotoId(1)), lib.thumb_writer(PhotoId(2)));
         a.write(&t, 1024).unwrap();
         b.write(&t, 1024).unwrap();
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
+        let old = std::time::SystemTime::now()
+            - A_THUMB_STAYS_RECENTLY_USED_FOR
+            - std::time::Duration::from_secs(1000);
         for id in [1, 2] {
             let p = lib.thumb_path(PhotoId(id), 1024).unwrap();
             std::fs::File::options()

@@ -1033,19 +1033,19 @@ fn leave_editor(s: &mut State) {
             let key = ThumbKey::Library(id);
             let bucket = s.lib.thumbs.bucket(&key);
             let drawn = s.session.doc.drawn_version();
-            let published = s
+            if let Some(look) = s
                 .session
                 .published
-                .pixels
-                .clone()
-                .filter(|p| p.edit_rev == drawn && p.crop_view.is_none());
-            if let Some(p) = &published {
+                .look
+                .as_ref()
+                .filter(|l| l.edit_rev == drawn && l.crop_view.is_none())
+            {
                 s.lib.thumbs.show_now(
                     &key,
                     Thumb {
-                        width: p.width,
-                        height: p.height,
-                        rgba: p.rgba.clone(),
+                        width: look.width,
+                        height: look.height,
+                        rgba: look.rgba.clone(),
                     },
                 );
             }
@@ -1054,12 +1054,9 @@ fn leave_editor(s: &mut State) {
                 key,
                 bucket,
                 Box::new(move || {
-                    let (width, height, rgba) = match published {
-                        Some(p) => (p.width, p.height, p.rgba.clone()),
-                        None => preview
-                            .to_rgba(&crate::readback::OffTheUiThread::on_this_worker())
-                            .ok_or("the preview could not be read")?,
-                    };
+                    let (width, height, rgba) = preview
+                        .to_rgba(&crate::readback::OffTheUiThread::on_this_worker())
+                        .ok_or("the preview could not be read")?;
                     let img =
                         image::RgbaImage::from_raw(width, height, rgba).ok_or("bad preview")?;
                     let full = media::fit_thumb(image::DynamicImage::ImageRgba8(img), u32::MAX);

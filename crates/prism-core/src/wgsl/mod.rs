@@ -917,13 +917,13 @@ impl<'m> ToolFunctions<'m> {
     fn expression_types(
         &self,
         f: &naga::Function,
-    ) -> Result<naga::proc::Typifier, naga::proc::ResolveError> {
+    ) -> Result<naga::front::Typifier, naga::proc::ResolveError> {
         let ctx = naga::proc::ResolveContext::with_locals(
             self.module,
             &f.local_variables,
             &f.arguments,
         );
-        let mut types = naga::proc::Typifier::new();
+        let mut types = naga::front::Typifier::new();
         for (h, _) in f.expressions.iter() {
             types.grow(h, &f.expressions, &ctx)?;
         }

@@ -624,7 +624,11 @@ pub(crate) fn fit_thumb(img: image::DynamicImage, long_edge: u32) -> Thumb {
         } else {
             img
         };
-        img.resize(long_edge, long_edge, image::imageops::FilterType::CatmullRom)
+        img.resize(
+            long_edge,
+            long_edge,
+            image::imageops::FilterType::CatmullRom,
+        )
     } else {
         img
     };

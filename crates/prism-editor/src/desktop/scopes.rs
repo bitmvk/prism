@@ -126,7 +126,11 @@ pub(crate) struct BuiltFromTheLook {
 }
 
 impl BuiltFromTheLook {
-    pub(crate) fn build(of: Arc<PreviewLook>, built_for: LookConsumers, _: &OffTheUiThread) -> Self {
+    pub(crate) fn build(
+        of: Arc<PreviewLook>,
+        built_for: LookConsumers,
+        _: &OffTheUiThread,
+    ) -> Self {
         let image = |iw: usize, ih: usize, data: Vec<u8>| {
             let px = Pixels::new();
             px.set(iw as u32, ih as u32, data);

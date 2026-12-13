@@ -611,7 +611,7 @@ fn a_final_superseded_while_it_renders_is_not_read_back() {
         }
     });
     let readbacks_before = crate::test_seam::readbacks().len();
-    let pixels_before = pixels_published();
+    let looks_before = looks_published();
     rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::Completed));
     settle(&mut rt, "the superseded final landed", |s| {
         !s.session.jobs.rendered.is_pending()
@@ -621,7 +621,11 @@ fn a_final_superseded_while_it_renders_is_not_read_back() {
         readbacks_before,
         "a superseded frame is not read back"
     );
-    assert_eq!(pixels_published(), pixels_before);
+    assert_eq!(
+        looks_published(),
+        looks_before,
+        "a superseded frame publishes no look"
+    );
 }
 
 #[test]

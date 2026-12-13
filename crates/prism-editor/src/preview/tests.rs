@@ -384,7 +384,10 @@ fn an_ask_that_reads_back_more_than_the_one_on_record_asks_again_and_one_that_re
     };
     let look = ReadbacksWanted::Look(LookConsumers::NONE);
     let mut p = Preview::default();
-    ticket_of(fit(&mut p, reading(Quality::Final, ReadbacksWanted::Nothing)));
+    ticket_of(fit(
+        &mut p,
+        reading(Quality::Final, ReadbacksWanted::Nothing),
+    ));
     let with_the_look = p.ask(reading(Quality::Final, look), true, rendering(), || {
         Route::Fit { slow_final: false }
     });
@@ -392,9 +395,12 @@ fn an_ask_that_reads_back_more_than_the_one_on_record_asks_again_and_one_that_re
         matches!(with_the_look, Asking::Fit { .. }),
         "the look is more than the bare preview being rendered: {with_the_look:?}"
     );
-    let asked_twice = p.ask(reading(Quality::Final, look), true, rendering(), || {
-        unreachable!()
-    });
+    let asked_twice = p.ask(
+        reading(Quality::Final, look),
+        true,
+        rendering(),
+        || unreachable!(),
+    );
     assert_eq!(
         asked_twice,
         Asking::AlreadyAsked { shown_final: false },

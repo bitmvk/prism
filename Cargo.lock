@@ -3567,6 +3567,7 @@ dependencies = [
 name = "prism-luau"
 version = "0.10.148+overhaul"
 dependencies = [
+ "bytemuck",
  "mlua",
  "pollster 0.4.0",
  "prism-core",

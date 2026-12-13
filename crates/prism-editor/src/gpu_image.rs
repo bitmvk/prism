@@ -810,19 +810,23 @@ impl Gpu {
         let i = site.instance;
         let fit = site.data[SITE_DATA_FIT] > 0.5;
         let marks_clipping = site_marks_clipping(&site.data);
-        let warp = image.warp.as_ref().filter(|_| !marks_clipping).and_then(|w| {
-            let [x, y, sw, sh] = i.rect;
-            let UvRect { u0, v0, u1, v1 } = image.uv;
-            let frame = if fit {
-                w.aspect.fitted_in_device_px(i.rect)
-            } else if u1 > u0 && v1 > v0 {
-                let (fw, fh) = (sw / (u1 - u0), sh / (v1 - v0));
-                [x - u0 * fw, y - v0 * fh, fw, fh]
-            } else {
-                return None;
-            };
-            Some((w, frame))
-        });
+        let warp = image
+            .warp
+            .as_ref()
+            .filter(|_| !marks_clipping)
+            .and_then(|w| {
+                let [x, y, sw, sh] = i.rect;
+                let UvRect { u0, v0, u1, v1 } = image.uv;
+                let frame = if fit {
+                    w.aspect.fitted_in_device_px(i.rect)
+                } else if u1 > u0 && v1 > v0 {
+                    let (fw, fh) = (sw / (u1 - u0), sh / (v1 - v0));
+                    [x - u0 * fw, y - v0 * fh, fw, fh]
+                } else {
+                    return None;
+                };
+                Some((w, frame))
+            });
         let fill = fit && image.fills;
         let mesh = warp.map(|(w, frame)| {
             let cached = self.slots[&drawn_at]
