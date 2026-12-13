@@ -339,15 +339,9 @@ pub(crate) fn settings_page(s: &State) -> Vec<El> {
     let mut out = vec![note(
         "Subject and Background masks run a model on this device. Download the models you want to use; they stay on the device and work offline.",
     )];
-    let mut masks = vec![choice_row(
-        "settings-ai-refine",
-        "Edge refinement",
-        refine_label(s.settings.ai_refine),
-        refine_choices,
-    )];
-    if s.settings.ai_refine.matting() && !matting_files(s).is_empty() {
-        let name = matting_choice(s).map(|id| model_name(s, &id)).unwrap_or_default();
-        masks.push(choice_row("settings-ai-matting", "Matting model", name, matting_choices));
+    let mut masks = vec![EdgeChoice::refine(s).settings_row(|s| EdgeChoice::refine(s).settings_dialog())];
+    if let Some(matting) = EdgeChoice::matting_if_offered(s) {
+        masks.push(matting.settings_row(|s| EdgeChoice::matting(s).settings_dialog()));
     }
     if !default_candidates(s).is_empty() {
         let name = model_name(s, &default_model(s));
@@ -405,49 +399,6 @@ pub(crate) fn settings_page(s: &State) -> Vec<El> {
     out
 }
 
-fn refine_choices(s: &State) -> crate::settings_ui::Choices {
-    crate::settings_ui::Choices {
-        title: "Edge refinement",
-        message: Some(REFINE_ABOUT.into()),
-        key: "settings-ai-refine",
-        options: (REFINES.into_iter())
-            .map(|(r, label, k)| {
-                crate::settings_ui::Choice::new(
-                    format!("settings-ai-refine-{k}"),
-                    label,
-                    s.settings.ai_refine == r,
-                    move |s| set_refine(s, r),
-                )
-            })
-            .collect(),
-        extra: Vec::new(),
-        ok: None,
-    }
-}
-
-fn matting_choices(s: &State) -> crate::settings_ui::Choices {
-    let chosen = matting_choice(s);
-    crate::settings_ui::Choices {
-        title: "Matting model",
-        message: Some(MATTING_ABOUT.into()),
-        key: "settings-ai-matting",
-        options: (matting_files(s).into_iter())
-            .map(|m| {
-                let id = m.manifest.id.clone();
-                let on = chosen.as_deref() == Some(id.as_str());
-                crate::settings_ui::Choice::new(
-                    format!("settings-ai-matting-{id}"),
-                    m.manifest.name.clone(),
-                    on,
-                    move |s| set_matting(s, &id),
-                )
-            })
-            .collect(),
-        extra: Vec::new(),
-        ok: None,
-    }
-}
-
 fn default_choices(s: &State) -> crate::settings_ui::Choices {
     let current = default_model(s);
     crate::settings_ui::Choices {
@@ -470,59 +421,97 @@ fn default_choices(s: &State) -> crate::settings_ui::Choices {
     }
 }
 
-fn edge_refinement(s: &State, key: &str) -> [El; 3] {
-    let t = tok::theme(true);
-    let rows = REFINES.into_iter().map(|(r, label, k)| {
-        radio_row(format!("{key}-{k}"), label, None, s.settings.ai_refine == r)
-            .on_press(move |s: &mut State| set_refine(s, r))
-    });
-    [
-        text("Edge refinement")
-            .font(type_::TITLE)
-            .color(t.text)
-            .pt(8.0),
-        text(REFINE_ABOUT)
-            .font(type_::LABEL)
-            .color(t.text_secondary)
-            .wrap(),
-        col()
-            .key(format!("{key}-list"))
-            .w_full()
-            .role("radiogroup")
-            .label("Edge refinement")
-            .children(rows),
-    ]
+#[derive(Clone)]
+enum EdgePick {
+    Refine(Refine),
+    Matting(String),
 }
 
-fn matting_model(s: &State, key: &str) -> Option<[El; 3]> {
-    let t = tok::theme(true);
-    let files = matting_files(s);
-    if !s.settings.ai_refine.matting() || files.is_empty() {
-        return None;
+impl EdgePick {
+    fn apply(&self, s: &mut State) {
+        match self {
+            EdgePick::Refine(r) => set_refine(s, *r),
+            EdgePick::Matting(id) => set_matting(s, id),
+        }
     }
-    let chosen = matting_choice(s);
-    let rows = files.into_iter().map(|m| {
-        let id = m.manifest.id.clone();
-        let on = chosen.as_deref() == Some(id.as_str());
-        radio_row(format!("{key}-{id}"), &m.manifest.name, None, on)
-            .on_press(move |s: &mut State| set_matting(s, &id))
-    });
-    Some([
-        text("Matting model")
-            .font(type_::TITLE)
-            .color(t.text)
-            .pt(8.0),
-        text(MATTING_ABOUT)
-            .font(type_::LABEL)
-            .color(t.text_secondary)
-            .wrap(),
-        col()
-            .key(format!("{key}-list"))
-            .w_full()
-            .role("radiogroup")
-            .label("Matting model")
-            .children(rows),
-    ])
+}
+
+struct EdgeOption {
+    key: String,
+    label: String,
+    on: bool,
+    pick: EdgePick,
+}
+
+struct EdgeChoice {
+    title: &'static str,
+    about: &'static str,
+    settings_key: &'static str,
+    card_key: &'static str,
+    options: Vec<EdgeOption>,
+}
+
+impl EdgeChoice {
+    fn refine(s: &State) -> Self {
+        let options = (REFINES.into_iter())
+            .map(|(r, label, k)| EdgeOption { key: k.into(), label: label.into(), on: s.settings.ai_refine == r, pick: EdgePick::Refine(r) })
+            .collect();
+        Self { title: "Edge refinement", about: REFINE_ABOUT, settings_key: "settings-ai-refine", card_key: "ai-refine", options }
+    }
+
+    fn matting_if_offered(s: &State) -> Option<Self> {
+        let offered = s.settings.ai_refine.matting() && !matting_files(s).is_empty();
+        offered.then(|| Self::matting(s))
+    }
+
+    fn matting(s: &State) -> Self {
+        let files = matting_files(s);
+        let chosen = matting_choice(s);
+        let options = (files.into_iter())
+            .map(|m| {
+                let id = m.manifest.id.clone();
+                let on = chosen.as_deref() == Some(id.as_str());
+                EdgeOption { key: id.clone(), label: m.manifest.name.clone(), on, pick: EdgePick::Matting(id) }
+            })
+            .collect();
+        Self { title: "Matting model", about: MATTING_ABOUT, settings_key: "settings-ai-matting", card_key: "ai-matting", options }
+    }
+
+    fn chosen_label(&self) -> String {
+        self.options.iter().find(|o| o.on).map(|o| o.label.clone()).unwrap_or_default()
+    }
+
+    fn settings_row(&self, build: fn(&State) -> crate::settings_ui::Choices) -> El {
+        crate::settings_ui::choice_row(self.settings_key, self.title, self.chosen_label(), build)
+    }
+
+    fn settings_dialog(self) -> crate::settings_ui::Choices {
+        let key = self.settings_key;
+        crate::settings_ui::Choices {
+            title: self.title,
+            message: Some(self.about.into()),
+            key,
+            options: (self.options.into_iter())
+                .map(|o| crate::settings_ui::Choice::new(format!("{key}-{}", o.key), o.label, o.on, move |s| o.pick.apply(s)))
+                .collect(),
+            extra: Vec::new(),
+            ok: None,
+        }
+    }
+
+    fn card_section(self) -> [El; 3] {
+        let t = tok::theme(true);
+        let key = self.card_key;
+        let rows = self.options.into_iter().map(|o| {
+            let pick = o.pick;
+            radio_row(format!("{key}-{}", o.key), &o.label, None, o.on).on_press(move |s: &mut State| pick.apply(s))
+        });
+        [
+            text(self.title).font(type_::TITLE).color(t.text).pt(8.0),
+            text(self.about).font(type_::LABEL).color(t.text_secondary).wrap(),
+            col().key(format!("{key}-list")).w_full().role("radiogroup").label(self.title).children(rows),
+        ]
+    }
 }
 
 const CANT_RUN: &str = "This phone's NPU can't run this model.";
@@ -1017,8 +1006,8 @@ fn targets_card(s: &State, model: &str) -> Option<[El; 2]> {
 fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
     let inst = s.find_instance(id)?;
     let t = tok::theme(true);
-    let mut sections: Vec<El> = edge_refinement(s, "ai-refine").into();
-    sections.extend(matting_model(s, "ai-matting").into_iter().flatten());
+    let mut sections: Vec<El> = EdgeChoice::refine(s).card_section().into();
+    sections.extend(EdgeChoice::matting_if_offered(s).into_iter().flat_map(EdgeChoice::card_section));
     let current = layer_model(s, inst);
     if s.ai
         .installed_model(&current)
