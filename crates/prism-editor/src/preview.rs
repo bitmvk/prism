@@ -130,6 +130,14 @@ impl Preview {
         self.asked = None;
     }
 
+    pub(crate) fn readbacks_the_current_final_ask_reads(&self) -> Option<ReadbacksWanted> {
+        let current = self.current();
+        match &self.asked {
+            Some((ticket, ask)) if *ticket == current && ask.quality == Quality::Final => Some(ask.readbacks),
+            _ => None,
+        }
+    }
+
     pub(crate) fn has_deferred(&self) -> bool {
         self.deferred
     }

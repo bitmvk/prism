@@ -2246,9 +2246,14 @@ fn render_once_the_geometry_drag_ends(s: &mut State) -> Needs {
 }
 
 fn render_once_the_settled_preview_owes_more_readbacks(s: &mut State) -> Needs {
-    let owed = s.readbacks_of_the_preview(Quality::Final);
-    let owed_before = std::mem::replace(&mut s.readbacks_a_settled_preview_owes, owed);
-    if owed_before.reads_at_least(owed) || !s.has_preview || s.zoom().is_zoomed() {
+    let settled = !s.session.doc.gesture_running() && s.session.drags.geometry.is_none();
+    if !settled || !s.has_preview || s.zoom().is_zoomed() {
+        return Needs::NOTHING;
+    }
+    let Some(asked) = s.preview_asks.readbacks_the_current_final_ask_reads() else {
+        return Needs::NOTHING;
+    };
+    if asked.reads_at_least(s.readbacks_of_the_preview(Quality::Final)) {
         return Needs::NOTHING;
     }
     s.render_document();

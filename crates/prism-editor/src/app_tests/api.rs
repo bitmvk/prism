@@ -565,3 +565,17 @@ fn closing_a_photo_frees_its_published_pixels_everywhere() {
     assert!(look.upgrade().is_none(), "no scope or overlay keeps the closed photo's look");
     assert!(pixels.upgrade().is_none(), "no scope or overlay keeps the closed photo's pixels");
 }
+
+#[test]
+fn the_histogram_shown_before_the_first_render_lands_gets_its_look_without_an_edit() {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(&mut rt, "test.png", photo_png());
+    settle(&mut rt, "the first render is asked", |s| s.session.jobs.rendered.in_flight() && !s.has_preview);
+    let content = rt.state.session.doc.content_version();
+    rt.update(|s, _| api::show_the_photo_histogram(s, true));
+    settle(&mut rt, "open + first render", |s| s.has_preview && idle(s));
+    assert_eq!(rt.state.session.doc.content_version(), content, "no edit");
+    assert!(api::photo_histogram(&rt.state).is_some(), "the look is published for the shown histogram");
+}
