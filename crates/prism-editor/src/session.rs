@@ -115,6 +115,7 @@ pub(crate) struct Session {
     pub(crate) drags: Drags,
     pub(crate) taps: crate::photo_taps::Taps,
     pub(crate) shown: ShownPreview,
+    pub(crate) name_rects: crate::rename::NameRects,
 }
 
 #[derive(Default)]
@@ -195,6 +196,7 @@ impl Session {
             drags: Default::default(),
             taps: Default::default(),
             shown: Default::default(),
+            name_rects: Default::default(),
         }
     }
 
@@ -248,6 +250,9 @@ impl Session {
     }
 
     fn follow_the_pending_tool(&mut self, after: document::PendingAfterChange) -> Option<PendingDropped> {
+        if let Some(rec) = self.doc.rec() {
+            self.name_rects.keep_only_the_rows_of(rec);
+        }
         match after {
             document::PendingAfterChange::Kept => None,
             document::PendingAfterChange::ItsPlaceIsGone => self.drop_pending().map(|_| PendingDropped::ItsPlaceIsGone),

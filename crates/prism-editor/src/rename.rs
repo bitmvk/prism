@@ -98,7 +98,7 @@ pub(crate) struct InlineAt {
 
 impl InlineAt {
     pub(crate) fn over(s: &State, id: InstanceId, anchor: String) -> Option<Self> {
-        Some(Self { anchor, rect: s.name_rects.of(id)? })
+        Some(Self { anchor, rect: s.session.name_rects.of(id)? })
     }
 }
 
@@ -109,13 +109,16 @@ impl NameRects {
     fn of(&self, id: InstanceId) -> Option<[f32; 4]> {
         self.0.get(&id).copied()
     }
+
+    pub(crate) fn keep_only_the_rows_of(&mut self, rec: &prism_core::EditRecord) {
+        self.0.retain(|id, _| rec.find(*id).is_some() || rec.find_mask_stack(*id).is_some());
+    }
 }
 
 pub(crate) fn reports_its_name_rect(name: El, id: InstanceId) -> El {
     name.on_layout_tx(move |s: &mut State, rect, tx| {
-        if s.name_rects.0.insert(id, rect) == Some(rect) {
-            tx.live_only();
-        }
+        s.session.name_rects.0.insert(id, rect);
+        tx.live_only();
     })
 }
 

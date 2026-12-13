@@ -51,6 +51,7 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     library_ui::a_view_build_begins(s);
+    test_seam::note(test_seam::Seen::ViewBuilt);
     let safe_area = cx.safe_area();
     let root = screen(s, cx).children(toast_host(s, safe_area[0]));
     frame_metrics::measures(root, Part::Window, Some(safe_area))

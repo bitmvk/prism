@@ -172,7 +172,7 @@ pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
     rename::InlineAt::over(s, id, entry_name_key(id))
 }
 
-fn entry_name_key(id: InstanceId) -> String {
+pub(super) fn entry_name_key(id: InstanceId) -> String {
     format!("desk-entry-name-{}", id.number())
 }
 

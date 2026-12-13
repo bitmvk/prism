@@ -802,3 +802,27 @@ fn a_side_section_closes_and_opens_from_its_head_and_remembers_it_by_its_id() {
     tap(&mut rt, "desk-section-history-head");
     assert!(shown(&rt, "desk-history-list"));
 }
+
+#[test]
+fn scrolling_the_desktop_stack_list_does_not_rebuild_the_view_for_the_name_rows_it_moves() {
+    use crate::test_seam::{Seen::ViewBuilt, count};
+    let mut rt = desk();
+    rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
+    let first = rt.state.open_committed_tool().expect("the first tool is open");
+    for _ in 0..24 {
+        rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
+    }
+    settle(&mut rt, "the tools are in", crate::app_tests::idle);
+    rt.frame(1.0);
+    let list = crate::app_tests::element_rect(&rt, "desk-left-scroll");
+    let (x, y) = (list[0] + list[2] * 0.5, list[1] + list[3] * 0.5);
+    let row_before = crate::app_tests::element_rect(&rt, &stack_list::entry_name_key(first));
+    let before = count(ViewBuilt);
+    for _ in 0..20 {
+        rt.wheel_xy(x, y, 0.0, -12.0);
+        rt.frame(1.0 / 60.0);
+    }
+    let row_after = crate::app_tests::element_rect(&rt, &stack_list::entry_name_key(first));
+    assert!(row_after[1] < row_before[1], "the list scrolled: {row_before:?} -> {row_after:?}");
+    assert!(count(ViewBuilt) - before <= 2, "{} view builds over 20 scrolled frames", count(ViewBuilt) - before);
+}

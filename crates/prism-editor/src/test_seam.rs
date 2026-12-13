@@ -33,6 +33,7 @@ pub(crate) enum Seen {
     HistoryLabelsListed,
     DeskHistogramShaped,
     RampBaked,
+    ViewBuilt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
