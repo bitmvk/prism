@@ -148,7 +148,7 @@ impl TileImage {
 
 impl Entry {
     fn image(&self) -> TileImage {
-        TileImage { pixels: self.pixels.clone(), could_not_load: self.its_last_series_gave_up }
+        TileImage { pixels: self.pixels.clone(), could_not_load: self.its_last_series_gave_up && self.held.is_none() }
     }
 
     fn forget_its_failures(&mut self) {
@@ -1242,6 +1242,46 @@ mod tests {
         let _ = look(&mut t);
         t.queue_wanted(clock + THUMB_RETRY_FIRST_DELAY.as_secs_f64(), &mut Tx::default(), &failing);
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), tries + 1, "scrolled away and back it is asked for again");
+    }
+
+    #[test]
+    fn a_tile_that_gave_up_does_not_say_it_could_not_load_over_a_stand_in_image() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let stands_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let job = {
+            let stands_in = stands_in.clone();
+            move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+                let stands_in = stands_in.load(std::sync::atomic::Ordering::SeqCst);
+                Some(Box::new(move || {
+                    let develop: DevelopFn = Box::new(|_, _| Err("no engine".into()));
+                    if stands_in { Ok(Loaded::Develop(Some(thumb(3)), develop)) } else { Err("never".into()) }
+                }))
+            }
+        };
+        let look = |t: &mut Thumbs| {
+            t.a_view_build_begins();
+            t.record_demand(&PHOTO, 0.0).could_not_load
+        };
+        const TRIES: usize = 20;
+        let mut clock = 0.0;
+        for _ in 0..TRIES {
+            if look(&mut t) {
+                break;
+            }
+            t.queue_wanted(clock, &mut Tx::default(), &job);
+            land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
+            clock += THUMB_RETRY_MAX.as_secs_f64();
+        }
+        assert!(look(&mut t), "blank, the tile that gave up says it could not load");
+        stands_in.store(true, std::sync::atomic::Ordering::SeqCst);
+        t.a_view_build_begins();
+        t.queue_wanted(clock, &mut Tx::default(), &job);
+        assert!(look(&mut t), "scrolled back, it starts a new series");
+        t.queue_wanted(clock, &mut Tx::default(), &job);
+        clock += THUMB_RETRY_FIRST_DELAY.as_secs_f64();
+        t.queue_wanted(clock, &mut Tx::default(), &job);
+        land_until(&mut t, "the stand-in", |t, _| shown(t, &PHOTO) == Some(3));
+        assert!(!look(&mut t), "the stand-in is shown without the could-not-load alert");
     }
 
     #[test]
