@@ -529,6 +529,11 @@ impl LibraryUi {
         &self.unknown
     }
 
+    #[cfg(test)]
+    pub(crate) fn wait_until_the_batch_and_copy_jobs_ran(&self, deadline: std::time::Instant) -> bool {
+        self.batch_jobs.wait_until_idle(deadline) && self.copying.wait_until_idle(deadline)
+    }
+
     pub(crate) fn in_flight(&self) -> bool {
         self.library.writing()
             || self.originals.in_flight()
@@ -1265,17 +1270,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     if !s.phone() {
         changed |= desk::poll(s);
     }
-    for (_, r) in s.lib.copying.take_done() {
-        match r {
-            Ok(picked) if s.lib.screen() == Screen::Picker => {
-                s.lib.picker.copied.extend(picked);
-                import_picked(s);
-            }
-            Ok(picked) => import(s, &picked, false),
-            Err(e) => s.toast_what_happened(format!("Import failed: {e}"), ToastKind::Error),
-        }
-        changed = true;
-    }
+    changed |= land_the_import_copies(s);
     if s.lib.screen() == Screen::Picker && s.lib.picker.items.is_none() {
         if s.lib.media.access().any() {
             if !s.lib.picker.loading.is_pending() && s.lib.picker.error.is_none() {
@@ -1434,6 +1429,27 @@ fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     changed
+}
+
+fn land_the_import_copies(s: &mut State) -> bool {
+    let copied = s.lib.copying.take_done();
+    let landed = !copied.is_empty();
+    for (_, r) in copied {
+        match r {
+            Ok(picked) if s.lib.screen() == Screen::Picker => {
+                s.lib.picker.copied.extend(picked);
+                import_picked(s);
+            }
+            Ok(picked) => import(s, &picked, false),
+            Err(e) => s.toast_what_happened(format!("Import failed: {e}"), ToastKind::Error),
+        }
+    }
+    landed
+}
+
+pub(crate) fn land_what_finished_but_was_not_taken(s: &mut State) {
+    batch::land_batch(s);
+    land_the_import_copies(s);
 }
 
 pub(crate) fn land_writes(s: &mut State, clock: f64) -> bool {

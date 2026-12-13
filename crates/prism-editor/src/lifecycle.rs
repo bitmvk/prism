@@ -59,6 +59,7 @@ impl State {
 
     pub(crate) fn put_on_disk_what_is_not_there_yet(&mut self, at_most: Duration) {
         let deadline = Instant::now() + at_most;
+        crate::library_ui::land_what_finished_but_was_not_taken(self);
         crate::library_ui::save_now(self);
         self.lib.put_the_read_aspects_on_disk(self.clock);
         self.lib.library.write_the_held_records_now();

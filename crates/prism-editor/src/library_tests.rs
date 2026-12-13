@@ -3831,3 +3831,61 @@ fn pausing_or_stopping_the_app_puts_a_drag_step_younger_than_the_autosave_delay_
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+fn let_the_batch_and_copy_jobs_run(rt: &Rt) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    assert!(rt.state.lib.wait_until_the_batch_and_copy_jobs_ran(deadline), "the jobs never finished");
+}
+
+fn on_disk(dir: &std::path::Path) -> crate::library::Library {
+    crate::library::Library::load(Some(dir), &crate::jobs::AppWake::default())
+}
+
+fn record_on_disk(dir: &std::path::Path, id: PhotoId) -> bool {
+    let disk = on_disk(dir);
+    let Some(key) = disk.get(id).and_then(crate::library::Library::record_of).map(str::to_string) else {
+        return false;
+    };
+    disk.store().load(&SourceId(key)).unwrap().is_some()
+}
+
+#[test]
+fn pausing_puts_on_disk_a_batch_paste_that_finished_but_was_not_taken_yet() {
+    let dir = temp_dir("pause-lands-a-paste");
+    let (mut rt, [a, c, _]) = edited_library(&dir);
+    copy_and_select(&mut rt, a, &[c]);
+    rt.update(|s, _| crate::library_ui::batch::start_batch(s, crate::library_ui::batch::BatchKind::Paste));
+    let_the_batch_and_copy_jobs_run(&rt);
+    assert!(!record_on_disk(&dir, c), "the pasted record waits to be taken");
+    rt.window_focus(false);
+    assert!(record_on_disk(&dir, c), "the pause took the paste and put its record on disk");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pausing_puts_on_disk_a_batch_reset_that_finished_but_was_not_taken_yet() {
+    let dir = temp_dir("pause-lands-a-reset");
+    let (mut rt, [a, _, _]) = edited_library(&dir);
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
+    rt.update(|s, _| crate::library_ui::batch::start_batch(s, crate::library_ui::batch::BatchKind::Reset));
+    let_the_batch_and_copy_jobs_run(&rt);
+    assert!(on_disk(&dir).get(a).unwrap().edited, "the reset waits to be taken");
+    rt.window_focus(false);
+    assert!(!on_disk(&dir).get(a).unwrap().edited, "the pause took the reset and the index on disk says unedited");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pausing_puts_on_disk_an_import_copy_that_finished_but_was_not_taken_yet() {
+    let dir = temp_dir("pause-lands-a-copy");
+    let mut rt = app_on(phone(), Some(&dir));
+    rt.update(|s, _| {
+        crate::library_ui::picker::copy_picked(s, vec![FileHandle::from_bytes("x.png".to_string(), png(20, 20, 3))])
+    });
+    let_the_batch_and_copy_jobs_run(&rt);
+    let copied = || on_disk(&dir).photos_placed_or_held().iter().any(|p| p.uri.starts_with("copy:"));
+    assert!(!copied(), "the copied photo waits to be taken");
+    rt.window_focus(false);
+    assert!(copied(), "the pause took the copy and the index on disk lists it");
+    let _ = std::fs::remove_dir_all(&dir);
+}

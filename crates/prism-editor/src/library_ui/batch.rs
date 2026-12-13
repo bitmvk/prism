@@ -218,7 +218,7 @@ pub(crate) fn exporting(s: &State) -> bool {
     s.lib.batch.as_ref().is_some_and(|b| b.kind == BatchKind::Export)
 }
 
-pub(super) fn start_batch(s: &mut State, kind: BatchKind) {
+pub(crate) fn start_batch(s: &mut State, kind: BatchKind) {
     s.lib.confirm = None;
     if s.lib.batch.is_some() {
         return;
@@ -410,9 +410,6 @@ pub(super) fn finish_batch_if_done(s: &mut State) {
         return;
     }
     let b = s.lib.batch.take().expect("checked");
-    if b.kind == BatchKind::Reset {
-        s.lib.library.save();
-    }
     let (msg, kind) = finish_message(&b, b.copied.as_ref().map(|c| c.left_out));
     s.toast_what_happened(msg, kind);
 }
@@ -464,7 +461,7 @@ pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
     landed || moved_on
 }
 
-fn land_batch(s: &mut State) -> bool {
+pub(super) fn land_batch(s: &mut State) -> bool {
     let done = s.lib.batch_jobs.take_done();
     let landed = !done.is_empty();
     for (id, r) in done {

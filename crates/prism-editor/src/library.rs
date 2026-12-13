@@ -972,6 +972,7 @@ impl Library {
             self.photos[i].edited = false;
         }
         self.photos_changed();
+        self.save();
         self.store.forget(&key);
         if let Some(dir) = self.store.disk.as_ref().map(|d| d.dir.clone()) {
             let path = CatalogStore { dir }.path_for(&SourceId(key.clone()));
