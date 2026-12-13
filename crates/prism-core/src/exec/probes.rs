@@ -41,25 +41,6 @@ impl PlannedProbe {
     }
 }
 
-pub(super) fn rows_of<T: Copy>(
-    pixels: &[T],
-    width: usize,
-    x: std::ops::Range<usize>,
-    y: std::ops::Range<usize>,
-) -> std::borrow::Cow<'_, [T]> {
-    if x.start == 0 && x.end == width {
-        return std::borrow::Cow::Borrowed(&pixels[y.start * width..y.end * width]);
-    }
-    std::borrow::Cow::Owned(
-        y.flat_map(|r| {
-            pixels[r * width + x.start..r * width + x.end]
-                .iter()
-                .copied()
-        })
-        .collect(),
-    )
-}
-
 impl<'a> Exec<'a> {
     pub(crate) fn plan_probes(&mut self) -> Result<()> {
         let pass = &self.pass;

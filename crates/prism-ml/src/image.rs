@@ -1,8 +1,8 @@
 use crate::manifest::{Aspect, InputSpec, Layout};
+use crate::parallel::{for_each_row_band, for_each_row_band_of_planes};
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
-use crate::parallel::{for_each_row_band, for_each_row_band_of_planes};
 
 pub fn input_size(spec: &InputSpec, size: Size, edge: u32) -> Size {
     match spec.aspect {
@@ -43,7 +43,11 @@ pub fn srgb_tensor(srgb: &[[f32; 3]], size: Size, spec: &InputSpec, to: Size) ->
     normalized_tensor(to, spec, |i| px[i])
 }
 
-fn normalized_tensor(size: Size, spec: &InputSpec, srgb_at: impl Fn(usize) -> [f32; 3] + Sync) -> Vec<f32> {
+fn normalized_tensor(
+    size: Size,
+    spec: &InputSpec,
+    srgb_at: impl Fn(usize) -> [f32; 3] + Sync,
+) -> Vec<f32> {
     let (w, n) = (size.w as usize, (size.w * size.h) as usize);
     let normalized = |p: [f32; 3]| -> [f32; 3] {
         std::array::from_fn(|c| (p[c] * spec.scale - spec.mean[c]) / spec.std[c])
@@ -62,7 +66,8 @@ fn normalized_tensor(size: Size, spec: &InputSpec, srgb_at: impl Fn(usize) -> [f
             let planes = [r, g, b];
             for_each_row_band_of_planes(planes, w, |first_row, [r, g, b]| {
                 let start = first_row * w;
-                for (i, ((r, g), b)) in r.iter_mut().zip(g.iter_mut()).zip(b.iter_mut()).enumerate() {
+                for (i, ((r, g), b)) in r.iter_mut().zip(g.iter_mut()).zip(b.iter_mut()).enumerate()
+                {
                     [*r, *g, *b] = normalized(srgb_at(start + i));
                 }
             });

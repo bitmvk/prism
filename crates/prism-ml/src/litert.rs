@@ -759,9 +759,12 @@ fn f16_value(b: u16) -> f32 {
     let widened_mantissa = man << (F32_MANTISSA_BITS - F16_MANTISSA_BITS);
     match exp {
         0 => f32::from_bits(sign | (man as f32 * F16_SUBNORMAL_STEP).to_bits()),
-        F16_EXPONENT_MAX => f32::from_bits(sign | F32_EXPONENT_ALL_ONES << F32_MANTISSA_BITS | widened_mantissa),
+        F16_EXPONENT_MAX => {
+            f32::from_bits(sign | F32_EXPONENT_ALL_ONES << F32_MANTISSA_BITS | widened_mantissa)
+        }
         _ => f32::from_bits(
-            sign | (exp + F32_EXPONENT_BIAS - F16_EXPONENT_BIAS) << F32_MANTISSA_BITS | widened_mantissa,
+            sign | (exp + F32_EXPONENT_BIAS - F16_EXPONENT_BIAS) << F32_MANTISSA_BITS
+                | widened_mantissa,
         ),
     }
 }

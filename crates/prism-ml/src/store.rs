@@ -718,7 +718,13 @@ pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: Vec<f32>) -
     };
     let sigmoid = m.output.activation == Activation::Sigmoid;
     let activated = |x: f32| if sigmoid { 1.0 / (1.0 + (-x).exp()) } else { x };
-    let in_unit_range = |x: f32| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
+    let in_unit_range = |x: f32| {
+        if x.is_finite() {
+            x.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
     if m.output.normalize == Normalize::MinMax {
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         for x in v.iter_mut() {
@@ -726,7 +732,8 @@ pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: Vec<f32>) -
             (lo, hi) = (lo.min(*x), hi.max(*x));
         }
         let span = (hi - lo).max(1e-6);
-        v.iter_mut().for_each(|x| *x = in_unit_range((*x - lo) / span));
+        v.iter_mut()
+            .for_each(|x| *x = in_unit_range((*x - lo) / span));
     } else {
         v.iter_mut().for_each(|x| *x = in_unit_range(activated(*x)));
     }

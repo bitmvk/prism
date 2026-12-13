@@ -16,7 +16,7 @@ output = "out"
 name = "blur_h"
 wgsl = "blur_h.wgsl"
 reach = { param = "radius", times = 3.0, render_px = 2, along = "x" }
-writes = { name = "h", format = "rgba16f" }
+writes = { name = "h", format = "r32f" }
 
 [[kind.passes]]
 name = "blur_v"

@@ -24,6 +24,8 @@ fn writes_codes(format: wgpu::TextureFormat) -> bool {
     format.sample_type(None, None) == Some(wgpu::TextureSampleType::Uint)
 }
 
+const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
     gpu.create_texture(&wgpu::TextureDescriptor {
         label: Some("display"),
@@ -35,12 +37,12 @@ pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
+        format: DISPLAY_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
+        view_formats: crate::gpu::srgb_view_of(DISPLAY_FORMAT),
     })
     .handed_to_the_caller()
 }

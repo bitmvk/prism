@@ -378,6 +378,8 @@ pub struct SourceImage {
     pub(crate) original: Option<Original>,
 }
 
+const CONTENT_HASH_SET_ONCE_HASHED: u64 = 0;
+
 impl SourceImage {
     pub const DEFAULT_MAX_MEGAPIXELS: u32 = 64;
 
@@ -435,10 +437,21 @@ impl SourceImage {
                 std::sync::Arc::new(v)
             }
         };
-        let content_hash = hash_bytes(&bytes);
-        if let Some(img) =
-            crate::raw::decode_with_limit(id.clone(), content_hash, bytes.clone(), max_megapixels)?
-        {
+        let (content_hash, raw) = std::thread::scope(|s| {
+            let hashing = s.spawn(|| hash_bytes(&bytes));
+            let raw = crate::raw::decode_with_limit(
+                id.clone(),
+                CONTENT_HASH_SET_ONCE_HASHED,
+                bytes.clone(),
+                max_megapixels,
+            );
+            let hash = hashing
+                .join()
+                .expect("hashing a file's bytes does not panic");
+            (hash, raw)
+        });
+        if let Some(mut img) = raw? {
+            img.content_hash = content_hash;
             return Ok(img);
         }
         let reader = image::ImageReader::new(Cursor::new(bytes.as_slice()))

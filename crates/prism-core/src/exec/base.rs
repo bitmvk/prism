@@ -22,6 +22,7 @@ pub(super) fn largest_proxy_scale(size: Size, want: f32, max_side: u32, cap: u64
 }
 
 const PROXY_UPSAMPLE_MIN: f32 = 0.5;
+const CHUNKS_PAY_FROM_SRC_PX_PER_RENDER_PX: f32 = 2.0;
 
 const NO_PROXY_SCALE: f32 = 0.0;
 
@@ -101,26 +102,22 @@ impl<'a> Exec<'a> {
                     "mosaic",
                 )
             }
-            (_, SourcePixels::Rgb(d)) => {
-                let texels = rows_of(d, src.size.w as usize, x, y);
-                Img::upload_pod(
-                    self.gpu(),
-                    region.size(),
-                    wgpu::TextureFormat::Rgba32Float,
-                    &texels,
-                    "source",
-                )
-            }
-            (_, SourcePixels::Mosaic(m)) => {
-                let texels = rows_of(&m.data, src.size.w as usize, x, y);
-                Img::upload_pod(
-                    self.gpu(),
-                    region.size(),
-                    wgpu::TextureFormat::R32Float,
-                    &texels,
-                    "mosaic",
-                )
-            }
+            (_, SourcePixels::Rgb(d)) => Img::upload_pod_region(
+                self.gpu(),
+                region.size(),
+                wgpu::TextureFormat::Rgba32Float,
+                &d[y.start * src.size.w as usize + x.start..],
+                src.size.w as usize,
+                "source",
+            ),
+            (_, SourcePixels::Mosaic(m)) => Img::upload_pod_region(
+                self.gpu(),
+                region.size(),
+                wgpu::TextureFormat::R32Float,
+                &m.data[y.start * src.size.w as usize + x.start..],
+                src.size.w as usize,
+                "mosaic",
+            ),
         };
         if self.pass.switches.caching {
             let bytes = img_bytes(&img);
@@ -209,6 +206,18 @@ impl<'a> Exec<'a> {
                     centre_src_px: [w.centre[0] * size[0], w.centre[1] * size[1]],
                     radius_normalisation_src_px: w.max_radius(size),
                     t: UniformArray(t),
+                };
+                self.internal(params, &linear, site, &outputs, out.size)?;
+            }
+            None if self.gpu().workgroup_barriers_are_cheap()
+                && inv
+                    .iter()
+                    .all(|&r| r >= CHUNKS_PAY_FROM_SRC_PX_PER_RENDER_PX) =>
+            {
+                let params = ResampleInChunksParams {
+                    source_to_working: matrix,
+                    src_px_per_render_px: inv,
+                    src_size_full_res_px: size,
                 };
                 self.internal(params, &linear, site, &outputs, out.size)?;
             }

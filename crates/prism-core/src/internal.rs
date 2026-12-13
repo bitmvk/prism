@@ -36,6 +36,11 @@ internal_params! {
         src_px_per_render_px: [f32; 2],
         src_size_full_res_px: [f32; 2],
     }
+    ResampleInChunks => ResampleInChunksParams {
+        source_to_working: Mat3,
+        src_px_per_render_px: [f32; 2],
+        src_size_full_res_px: [f32; 2],
+    }
     ResampleWarp => ResampleWarpParams {
         source_to_working: Mat3,
         src_px_per_render_px: [f32; 2],
@@ -58,15 +63,19 @@ internal_params! {
     MaskFinish => MaskFinishParams { invert: u32 }
     MaskMix => MaskMixParams { opacity: f32, invert: u32 }
     RangeSample => RangeSampleParams { analysis_px_per_render_px: f32 }
-    GuidedInit => GuidedInitParams { analysis_px_per_render_px: f32 }
-    GuidedBoxH => GuidedBoxHParams { radius: i32 }
+    GuidedMomentsH => GuidedMomentsHParams { analysis_px_per_render_px: f32, radius: i32 }
     GuidedMomentsV => GuidedMomentsVParams { radius: i32, eps: f32 }
+    GuidedAbH => GuidedAbHParams { radius: i32 }
     GuidedAbV => GuidedAbVParams { radius: i32 }
     FilterBlend => FilterBlendParams { opacity: f32, blend: u32 }
 }
 
-const INTERNAL_WGSL: [(&str, &str); 17] = [
+const INTERNAL_WGSL: [(&str, &str); 18] = [
     ("resample.wgsl", include_str!("wgsl/internal/resample.wgsl")),
+    (
+        "resample_in_chunks.wgsl",
+        include_str!("wgsl/internal/resample_in_chunks.wgsl"),
+    ),
     (
         "resample_warp.wgsl",
         include_str!("wgsl/internal/resample_warp.wgsl"),
@@ -98,12 +107,12 @@ const INTERNAL_WGSL: [(&str, &str); 17] = [
         include_str!("wgsl/internal/range_sample.wgsl"),
     ),
     (
-        "guided_init.wgsl",
-        include_str!("wgsl/internal/guided_init.wgsl"),
+        "guided_moments_h.wgsl",
+        include_str!("wgsl/internal/guided_moments_h.wgsl"),
     ),
     (
-        "guided_box_h.wgsl",
-        include_str!("wgsl/internal/guided_box_h.wgsl"),
+        "guided_ab_h.wgsl",
+        include_str!("wgsl/internal/guided_ab_h.wgsl"),
     ),
     (
         "guided_moments_v.wgsl",
@@ -166,6 +175,7 @@ fn unit<P: InternalParams>(file: &str, outputs: &[(&str, Bind)]) -> ShaderUnit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Internal {
     Resample,
+    ResampleInChunks,
     ResampleWarp,
     WbScale,
     StampInto,
@@ -175,17 +185,18 @@ pub(crate) enum Internal {
     MaskFinish,
     MaskMix,
     RangeSample,
-    GuidedInit,
-    GuidedBoxH,
+    GuidedMomentsH,
     GuidedMomentsV,
+    GuidedAbH,
     GuidedAbV,
     FilterBlend,
 }
 
 impl Internal {
     #[cfg(test)]
-    const ALL: [Internal; 15] = [
+    const ALL: [Internal; 16] = [
         Internal::Resample,
+        Internal::ResampleInChunks,
         Internal::ResampleWarp,
         Internal::WbScale,
         Internal::StampInto,
@@ -195,9 +206,9 @@ impl Internal {
         Internal::MaskFinish,
         Internal::MaskMix,
         Internal::RangeSample,
-        Internal::GuidedInit,
-        Internal::GuidedBoxH,
+        Internal::GuidedMomentsH,
         Internal::GuidedMomentsV,
+        Internal::GuidedAbH,
         Internal::GuidedAbV,
         Internal::FilterBlend,
     ];
@@ -206,6 +217,9 @@ impl Internal {
         match self {
             Internal::Resample => {
                 unit::<ResampleParams>("resample.wgsl", &[("core_out", WORK_OUT)])
+            }
+            Internal::ResampleInChunks => {
+                unit::<ResampleInChunksParams>("resample_in_chunks.wgsl", &[("core_out", WORK_OUT)])
             }
             Internal::ResampleWarp => {
                 unit::<ResampleWarpParams>("resample_warp.wgsl", &[("core_out", WORK_OUT)])
@@ -242,15 +256,15 @@ impl Internal {
             Internal::RangeSample => {
                 unit::<RangeSampleParams>("range_sample.wgsl", &[("core_out", R32)])
             }
-            Internal::GuidedInit => unit::<GuidedInitParams>(
-                "guided_init.wgsl",
+            Internal::GuidedMomentsH => unit::<GuidedMomentsHParams>(
+                "guided_moments_h.wgsl",
                 &[("tex_mask", Bind::Texture), ("core_out", WORK_OUT)],
             ),
-            Internal::GuidedBoxH => {
-                unit::<GuidedBoxHParams>("guided_box_h.wgsl", &[("core_out", WORK_OUT)])
-            }
             Internal::GuidedMomentsV => {
-                unit::<GuidedMomentsVParams>("guided_moments_v.wgsl", &[("core_out", WORK_OUT)])
+                unit::<GuidedMomentsVParams>("guided_moments_v.wgsl", &[("core_out", RG32)])
+            }
+            Internal::GuidedAbH => {
+                unit::<GuidedAbHParams>("guided_ab_h.wgsl", &[("core_out", RG32)])
             }
             Internal::GuidedAbV => unit::<GuidedAbVParams>(
                 "guided_ab_v.wgsl",
@@ -267,6 +281,8 @@ impl Internal {
 const WORK_OUT: Bind = Bind::StorageTex(WORKING);
 const RGBA16_OUT: Bind = Bind::StorageTex(wgpu::TextureFormat::Rgba16Float);
 const R32: Bind = Bind::StorageTex(wgpu::TextureFormat::R32Float);
+const RG32: Bind = Bind::StorageTex(GUIDED_AB_FORMAT);
+pub(crate) const GUIDED_AB_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 pub const WARP_TABLE: usize = crate::warp::SAMPLES;
 

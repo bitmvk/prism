@@ -8,6 +8,13 @@ pub(crate) struct RangeInput {
     pub key: Key<RangeInputKey>,
 }
 
+#[derive(Clone)]
+pub(crate) struct GuidedScratch {
+    moments_h: Img,
+    ab: Img,
+    ab_h: Img,
+}
+
 const ANALYSIS_BASE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 impl<'a> Exec<'a> {
@@ -190,15 +197,18 @@ impl<'a> Exec<'a> {
         Ok(out)
     }
 
-    fn guided_scratch(&mut self, size: crate::geom::Size) -> (Img, Img) {
+    fn guided_scratch(&mut self, size: crate::geom::Size) -> GuidedScratch {
         let key = (size.w, size.h);
-        if let Some((a, b)) = self.range_scratch.get(&key) {
-            return (a.clone(), b.clone());
+        if let Some(scratch) = self.range_scratch.get(&key) {
+            return scratch.clone();
         }
-        let a = self.texture(size, crate::wgsl::WORKING, "range moments");
-        let b = self.texture(size, crate::wgsl::WORKING, "range moments");
-        self.range_scratch.insert(key, (a.clone(), b.clone()));
-        (a, b)
+        let scratch = GuidedScratch {
+            moments_h: self.texture(size, crate::wgsl::WORKING, "range moments"),
+            ab: self.texture(size, GUIDED_AB_FORMAT, "range guided a b"),
+            ab_h: self.texture(size, GUIDED_AB_FORMAT, "range guided a b"),
+        };
+        self.range_scratch.insert(key, scratch.clone());
+        scratch
     }
 
     fn guided_range_mask(
@@ -210,64 +220,43 @@ impl<'a> Exec<'a> {
         r: i32,
     ) -> Result<Img> {
         let site = self.site_of(guide, self.pass.scale);
-        let (moments, blurred) = self.guided_scratch(guide.img.size);
+        let scratch = self.guided_scratch(guide.img.size);
+        let over_the_guide = |img: &Img| FramePixels {
+            img: img.clone(),
+            frame: guide.frame,
+            origin: guide.origin,
+        };
         self.internal(
-            GuidedInitParams {
+            GuidedMomentsHParams {
                 analysis_px_per_render_px: ratio,
+                radius: r,
             },
             response,
             site,
-            &[Res::Tex(mask), Res::Tex(&moments)],
-            moments.size,
+            &[Res::Tex(mask), Res::Tex(&scratch.moments_h)],
+            scratch.moments_h.size,
         )?;
-        let a = FramePixels {
-            img: moments.clone(),
-            frame: guide.frame,
-            origin: guide.origin,
-        };
-        self.internal(
-            GuidedBoxHParams { radius: r },
-            &a,
-            site,
-            &[Res::Tex(&blurred)],
-            blurred.size,
-        )?;
-        let b = FramePixels {
-            img: blurred.clone(),
-            frame: guide.frame,
-            origin: guide.origin,
-        };
         self.internal(
             GuidedMomentsVParams {
                 radius: r,
                 eps: RANGE_GUIDE_EPS,
             },
-            &b,
+            &over_the_guide(&scratch.moments_h),
             site,
-            &[Res::Tex(&moments)],
-            moments.size,
+            &[Res::Tex(&scratch.ab)],
+            scratch.ab.size,
         )?;
-        let c = FramePixels {
-            img: moments.clone(),
-            frame: guide.frame,
-            origin: guide.origin,
-        };
         self.internal(
-            GuidedBoxHParams { radius: r },
-            &c,
+            GuidedAbHParams { radius: r },
+            &over_the_guide(&scratch.ab),
             site,
-            &[Res::Tex(&blurred)],
-            blurred.size,
+            &[Res::Tex(&scratch.ab_h)],
+            scratch.ab_h.size,
         )?;
         let out = self.texture(guide.img.size, wgpu::TextureFormat::R32Float, "range mask");
-        let d = FramePixels {
-            img: blurred.clone(),
-            frame: guide.frame,
-            origin: guide.origin,
-        };
         self.internal(
             GuidedAbVParams { radius: r },
-            &d,
+            &over_the_guide(&scratch.ab_h),
             site,
             &[Res::Tex(&response.img), Res::Tex(&out)],
             out.size,
