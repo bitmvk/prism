@@ -9,6 +9,37 @@ use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(crate) struct EveryChangeTried<'p> {
+    prefs: &'p mut Prefs,
+    first_failure: Result<(), PrefsError>,
+}
+
+impl<'p> EveryChangeTried<'p> {
+    pub(crate) fn on(prefs: &'p mut Prefs) -> Self {
+        Self { prefs, first_failure: Ok(()) }
+    }
+
+    pub(crate) fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) {
+        let tried = self.prefs.set(key, value);
+        self.note(tried);
+    }
+
+    pub(crate) fn remove(&mut self, key: &str) {
+        let tried = self.prefs.remove(key);
+        self.note(tried);
+    }
+
+    pub(crate) fn note(&mut self, tried: Result<(), PrefsError>) {
+        if self.first_failure.is_ok() {
+            self.first_failure = tried;
+        }
+    }
+
+    pub(crate) fn first_failure(self) -> Result<(), PrefsError> {
+        self.first_failure
+    }
+}
+
 pub(crate) const PHOTO_DRAG: &str = "settings.photo_drag";
 const PINNED_TOOLS: &str = "settings.pinned_tools";
 const EXPORT_QUALITY: &str = "settings.export_quality";
@@ -134,64 +165,65 @@ impl Settings {
     }
 
     pub(crate) fn store_changed_fields(&self, stored: &Self, p: &mut Prefs) -> Result<(), PrefsError> {
+        let mut w = EveryChangeTried::on(p);
         if self.photo_drag != stored.photo_drag {
-            p.set(PHOTO_DRAG, &self.photo_drag)?;
+            w.set(PHOTO_DRAG, &self.photo_drag);
         }
         if self.export_format != stored.export_format {
-            p.set(EXPORT_FORMAT, &self.export_format)?;
+            w.set(EXPORT_FORMAT, &self.export_format);
         }
         if self.export_quality != stored.export_quality {
-            p.set(EXPORT_QUALITY, &self.export_quality)?;
+            w.set(EXPORT_QUALITY, &self.export_quality);
         }
         if self.export_bit_depth != stored.export_bit_depth {
-            p.set(EXPORT_BIT_DEPTH, &self.export_bit_depth)?;
+            w.set(EXPORT_BIT_DEPTH, &self.export_bit_depth);
         }
         if self.export_size != stored.export_size {
-            p.set(EXPORT_SIZE, &self.export_size)?;
+            w.set(EXPORT_SIZE, &self.export_size);
         }
         if self.export_color_space != stored.export_color_space {
-            p.set(EXPORT_COLOR_SPACE, &self.export_color_space)?;
+            w.set(EXPORT_COLOR_SPACE, &self.export_color_space);
         }
         if self.export_sharpening != stored.export_sharpening {
-            p.set(EXPORT_SHARPENING, &self.export_sharpening)?;
+            w.set(EXPORT_SHARPENING, &self.export_sharpening);
         }
         if self.export_location != stored.export_location {
-            p.set(EXPORT_LOCATION, &self.export_location)?;
+            w.set(EXPORT_LOCATION, &self.export_location);
         }
         if self.raw_vignette_correction != stored.raw_vignette_correction {
-            p.set(RAW_VIGNETTE_CORRECTION, &self.raw_vignette_correction)?;
+            w.set(RAW_VIGNETTE_CORRECTION, &self.raw_vignette_correction);
         }
         if self.keep_location != stored.keep_location {
-            p.set(KEEP_LOCATION, &self.keep_location)?;
+            w.set(KEEP_LOCATION, &self.keep_location);
         }
         if self.unapplied_guides != stored.unapplied_guides {
-            p.set(UNAPPLIED_GUIDES, &self.unapplied_guides)?;
+            w.set(UNAPPLIED_GUIDES, &self.unapplied_guides);
         }
         if self.pinned_tools != stored.pinned_tools {
             match &self.pinned_tools {
-                Some(pins) => p.set(PINNED_TOOLS, pins)?,
-                None => p.remove(PINNED_TOOLS)?,
+                Some(pins) => w.set(PINNED_TOOLS, pins),
+                None => w.remove(PINNED_TOOLS),
             }
         }
         if self.ai_refine != stored.ai_refine {
-            p.set(AI_REFINE, &refine_key(self.ai_refine).to_string())?;
+            w.set(AI_REFINE, &refine_key(self.ai_refine).to_string());
         }
         if self.ai_targets != stored.ai_targets {
-            p.set(AI_TARGETS, &targets_by_prefs_key(&self.ai_targets))?;
+            w.set(AI_TARGETS, &targets_by_prefs_key(&self.ai_targets));
         }
         if self.ai_matting != stored.ai_matting {
             match &self.ai_matting {
-                Some(id) => p.set(AI_MATTING, id)?,
-                None => p.remove(AI_MATTING)?,
+                Some(id) => w.set(AI_MATTING, id),
+                None => w.remove(AI_MATTING),
             }
         }
         if self.default_model != stored.default_model {
             match &self.default_model {
-                Some(id) => p.set(DEFAULT_MODEL, id)?,
-                None => p.remove(DEFAULT_MODEL)?,
+                Some(id) => w.set(DEFAULT_MODEL, id),
+                None => w.remove(DEFAULT_MODEL),
             }
         }
-        Ok(())
+        w.first_failure()
     }
 
     pub(crate) fn export_choice(&self) -> ExportChoice {

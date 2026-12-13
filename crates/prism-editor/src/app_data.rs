@@ -55,17 +55,19 @@ impl KeptSettings {
     }
 
     fn store_changed_fields(&self, stored: &Self, p: &mut Prefs) -> Result<(), PrefsError> {
-        self.settings.store_changed_fields(&stored.settings, p)?;
+        let settings = self.settings.store_changed_fields(&stored.settings, p);
+        let mut w = crate::settings::EveryChangeTried::on(p);
+        w.note(settings);
         if self.hide_first_layer_warning != stored.hide_first_layer_warning {
-            p.set(HIDE_FIRST_LAYER_WARNING_KEY, &self.hide_first_layer_warning)?;
+            w.set(HIDE_FIRST_LAYER_WARNING_KEY, &self.hide_first_layer_warning);
         }
         if self.model_secs != stored.model_secs {
-            p.set(AI_MODEL_SECS_KEY, &self.model_secs)?;
+            w.set(AI_MODEL_SECS_KEY, &self.model_secs);
         }
         if self.linked_folders != stored.linked_folders {
-            p.set(LINKED_FOLDERS_KEY, &self.linked_folders)?;
+            w.set(LINKED_FOLDERS_KEY, &self.linked_folders);
         }
-        Ok(())
+        w.first_failure()
     }
 }
 
@@ -483,6 +485,35 @@ mod tests {
         changes[0](&mut wanted);
         changes[1](&mut wanted);
         assert_eq!(KeptSettings::load(&Prefs::at(&file)), wanted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_revert_after_a_failed_save_onto_an_unreadable_file_undoes_every_field_it_tried() {
+        let dir = std::env::temp_dir().join(format!("prism-appdata-revert-every-field-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join(SETTINGS_FILE);
+        std::fs::create_dir_all(&file).unwrap();
+        let mut on_disk = SettingsOnDisk { prefs: Prefs::at(&file) };
+        let believed_on_disk = KeptSettings::load(&on_disk.prefs);
+        let changes = a_change_to_each_kept_field();
+        let mut tried = believed_on_disk.clone();
+        changes[0](&mut tried);
+        changes[1](&mut tried);
+        let one_at_a_time = |field: &dyn Fn(&mut KeptSettings)| {
+            let mut one = believed_on_disk.clone();
+            field(&mut one);
+            one
+        };
+        let (first, second) = (one_at_a_time(&changes[0]), one_at_a_time(&changes[1]));
+        assert!(first.store_changed_fields(&believed_on_disk, &mut on_disk.prefs).is_err(), "the file is a folder");
+        assert!(second.store_changed_fields(&believed_on_disk, &mut on_disk.prefs).is_err());
+        assert_eq!(KeptSettings::load(&on_disk.prefs), tried, "both tried values are in memory, as when the disk fails between them");
+        on_disk.forget_the_values_that_did_not_reach_the_disk(&tried, &believed_on_disk);
+        assert_eq!(KeptSettings::load(&on_disk.prefs), believed_on_disk, "memory keeps no value the disk did not get");
+        std::fs::remove_dir(&file).unwrap();
+        on_disk.write(&tried).unwrap();
+        assert_eq!(KeptSettings::load(&Prefs::at(&file)), tried, "after recovery both fields reach the file");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
