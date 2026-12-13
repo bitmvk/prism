@@ -442,20 +442,20 @@ pub(crate) fn modal_layers(
 
 
 pub(crate) fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
-    let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
-        return PanelParts::body(col());
-    };
     let view = panel_view(s);
-    match view {
-        PanelView::Stack => stack_panel(s, eng, rec),
+    let eng = s.engine.get().unwrap_or_else(|| panic!("panel_view shows {view:?} only with an engine"));
+    let rec = s.session.doc.rec().unwrap_or_else(|| panic!("panel_view shows {view:?} only with a photo open"));
+    let built = match view {
+        PanelView::Stack => Some(stack_panel(s, eng, rec)),
         PanelView::Tool(id) => tool_panel(s, eng, id, k, width, scale),
-        PanelView::Raw => raw_panel(s, eng, rec).unwrap_or_else(|| PanelParts::body(col())),
+        PanelView::Raw => raw_panel(s, eng, rec),
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
         PanelView::MaskFeather(id) => masks::feather_panel(s, id, k, width, scale),
         PanelView::MaskLayers(id) => masks::layers_panel(s, id),
-        PanelView::Tools => tool_row::tools_panel(s, eng),
-        PanelView::Hidden => PanelParts::body(col()),
-    }
+        PanelView::Tools => Some(tool_row::tools_panel(s, eng)),
+        PanelView::Hidden => None,
+    };
+    built.unwrap_or_else(|| panic!("panel_view shows {view:?} only when its panel can be built; callers skip a hidden one"))
 }
 
 pub(crate) struct PanelParts {
@@ -476,14 +476,6 @@ impl PanelParts {
     pub(crate) fn with_footer(mut self, footer: Option<El>) -> Self {
         self.footer = footer;
         self
-    }
-
-    pub(crate) fn body(body: El) -> Self {
-        Self {
-            header: None,
-            body,
-            footer: None,
-        }
     }
 
     #[cfg(test)]
@@ -600,7 +592,17 @@ pub(crate) enum PanelView {
 }
 
 pub(crate) fn panel_view(s: &State) -> PanelView {
-    masks::panel_view(s, editor_panel_view(s))
+    let (Some(eng), Some(_)) = (s.engine.get(), s.session.doc.rec()) else {
+        return PanelView::Hidden;
+    };
+    match masks::panel_view(s, editor_panel_view(s)) {
+        PanelView::Tool(id) | PanelView::Layer(id) if !its_tool_is_registered(s, eng, id) => PanelView::Hidden,
+        view => view,
+    }
+}
+
+fn its_tool_is_registered(s: &State, eng: &prism_core::Engine, id: InstanceId) -> bool {
+    s.find_instance(id).is_some_and(|inst| eng.registry().tool(inst.tool()).is_some())
 }
 
 fn editor_panel_view(s: &State) -> PanelView {

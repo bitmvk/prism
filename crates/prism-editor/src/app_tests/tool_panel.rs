@@ -2065,7 +2065,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).whole()
+            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
         },
         setup: None,
         poll: None,
@@ -2177,7 +2177,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(10), &k, 350.0, cx.env().scale).whole()
+            tool_panel(s, eng, InstanceId::for_test(10), &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
         },
         setup: None,
         poll: None,
@@ -2231,7 +2231,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).whole()
+            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
         },
         setup: None,
         poll: None,
@@ -2321,7 +2321,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).whole()
+            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
         },
         setup: None,
         poll: None,
@@ -2872,7 +2872,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(11), &k, 350.0, cx.env().scale).whole()
+            tool_panel(s, eng, InstanceId::for_test(11), &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
         },
         setup: None,
         poll: None,
@@ -3224,4 +3224,18 @@ fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_ope
         "validation reports the key the schema lacks"
     );
     assert!(aspect_grid_shown(&rt, id), "the picker still draws the options it knows");
+}
+
+#[test]
+fn an_open_tool_whose_tool_left_the_registry_hides_its_panel_instead_of_drawing_it_empty() {
+    let mut rt = opened_with((390.0, 844.0), vec![test_tool("test.leaves", vec![])]);
+    rt.update(|s, _| add_tool(s, &ToolId::new("test.leaves")));
+    settle(&mut rt, "the tool is in", idle);
+    let id = rt.state.open_committed_tool().expect("the added tool is open");
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
+    rt.state.engine.put(keyed_engine_with(vec![]));
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
+    assert!(rt.find("panel").is_none(), "no empty panel is drawn");
 }

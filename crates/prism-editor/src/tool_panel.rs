@@ -778,15 +778,15 @@ pub(crate) fn tool_panel(
     k: &Kit,
     width: f32,
     scale: f32,
-) -> PanelParts {
+) -> Option<PanelParts> {
     let Some(inst) = s.find_instance(id) else {
-        return PanelParts::body(col());
+        return None;
     };
     let Some(def) = eng.registry().tool(inst.tool()) else {
-        return PanelParts::body(col());
+        return None;
     };
     if s.session.guides.open_instance() == Some(id) && guides_tab_open(s, id, def) {
-        return guided_panel(s, inst);
+        return Some(guided_panel(s, inst));
     }
     let ctl = Ctl {
         k,
@@ -825,7 +825,7 @@ pub(crate) fn tool_panel(
     for child in ctl.tool_params(def, inst) {
         c = c.child(child);
     }
-    PanelParts::new(instance_header(s, def, inst), c.children(packed_tail(s)))
+    Some(PanelParts::new(instance_header(s, def, inst), c.children(packed_tail(s))))
 }
 
 fn known_options_at<'a>(items: &'a [ParamItem<'_>], at: &ParamPath) -> Option<widgets::KnownOptions<'a>> {

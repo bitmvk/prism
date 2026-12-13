@@ -357,12 +357,12 @@ fn feather_switch(on: bool) -> El {
 const LAYERS_HEADER_H: f32 = 48.0;
 const ADD_ROW_H: f32 = 48.0;
 
-pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
+pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
     let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
-        return PanelParts::body(col());
+        return None;
     };
     let Some(m) = current(s).filter(|m| m.id() == id) else {
-        return PanelParts::body(col());
+        return None;
     };
     let t = tok::theme(true);
     let drag = s.session.drags.stack;
@@ -456,7 +456,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
         .on_press(|s: &mut State| open_picker(s, Picker::Join));
     let room =
         crate::panel_height(s, PanelView::MaskLayers(m.id())) - LAYERS_HEADER_H - crate::PANEL_PAD_B;
-    PanelParts::new(
+    Some(PanelParts::new(
         layers_header(s, m),
         col()
             .key("mask-layers-body")
@@ -475,7 +475,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
                     }),
             )
             .child(add),
-    )
+    ))
 }
 
 pub(crate) fn layers_height(s: &State) -> f32 {
@@ -847,9 +847,9 @@ pub(crate) fn layer_panel(
     k: &Kit,
     width: f32,
     scale: f32,
-) -> PanelParts {
+) -> Option<PanelParts> {
     let Some((m, l, def)) = current_layer(s).filter(|(_, l, _)| l.source.id() == id) else {
-        return PanelParts::body(col());
+        return None;
     };
     let first = is_first(m, id);
     let ctl = Ctl {
@@ -923,7 +923,7 @@ pub(crate) fn layer_panel(
         format: crate::value_format::ValueFormat::WHOLE_PERCENT_OF_ONE,
         pick: None,
     }));
-    PanelParts::new(header, c.children(crate::packed_tail(s)))
+    Some(PanelParts::new(header, c.children(crate::packed_tail(s))))
 }
 
 const HINT_H: f32 = 20.0;
@@ -1063,12 +1063,12 @@ pub(crate) fn feather_panel(
     k: &Kit,
     width: f32,
     scale: f32,
-) -> PanelParts {
+) -> Option<PanelParts> {
     let (Some(inst), Some(eng)) = (s.find_instance(id), s.engine.get()) else {
-        return PanelParts::body(col());
+        return None;
     };
     let Some(def) = eng.registry().tool(inst.tool()) else {
-        return PanelParts::body(col());
+        return None;
     };
     let t = tok::theme(true);
     let header = row()
@@ -1108,14 +1108,14 @@ pub(crate) fn feather_panel(
         fit: crate::slider_fit(s),
         state: s,
     };
-    PanelParts::new(
+    Some(PanelParts::new(
         header.key("mask-feather-header"),
         col()
             .key(format!("panel-mask-feather-{}", id.number()))
             .w_full()
             .children(ctl.tool_params(def, inst))
             .children(crate::packed_tail(s)),
-    )
+    ))
 }
 
 pub(super) fn open_menu(s: &mut State, mask: InstanceId) {

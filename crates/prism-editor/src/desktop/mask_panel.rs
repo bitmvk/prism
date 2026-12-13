@@ -327,8 +327,10 @@ fn parts(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .w_full()
         .clip_rounded(0.0)
         .child(feather);
-    if feather_open && let Some(f) = masks::feather_of(m) {
-        let PanelParts { body, footer, .. } = masks::feather_panel(s, f.id(), k, width, scale);
+    if feather_open
+        && let Some(f) = masks::feather_of(m)
+        && let Some(PanelParts { body, footer, .. }) = masks::feather_panel(s, f.id(), k, width, scale)
+    {
         fb = fb.child(reveal(body, footer));
     }
     c.child(fb)
@@ -422,8 +424,7 @@ fn part(
         .w_full()
         .clip_rounded(0.0)
         .child(head);
-    if open {
-        let PanelParts { body, footer, .. } = masks::layer_panel(s, id, k, width - 12.0, scale);
+    if open && let Some(PanelParts { body, footer, .. }) = masks::layer_panel(s, id, k, width - 12.0, scale) {
         c = c.child(reveal(body, footer));
     }
     c

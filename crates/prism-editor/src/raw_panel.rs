@@ -57,9 +57,9 @@ pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<Pan
     if s.panel() == (EditorPanel::Raw { lens_profiles: true }) {
         return Some(lens_profiles_view(s));
     }
-    let cfa = eng.source_cfa(rec)?;
+    let cfa = eng.source_cfa(rec);
     let mut r = row().w_full().gap(4.0).flex_wrap();
-    for def in eng.demosaic_tools(&cfa) {
+    for def in cfa.iter().flat_map(|cfa| eng.demosaic_tools(cfa)) {
         let id = def.id.clone();
         let current = raw.demosaic.tool() == &def.id;
         r = r.child(
@@ -91,11 +91,11 @@ pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<Pan
             .w_full()
             .gap(4.0)
             .pt(4.0)
-            .child(
+            .children(cfa.map(|cfa| {
                 text(format!("{}×{} sensor pattern", cfa.width, cfa.height))
                     .font(type_::SECTION)
-                    .color(t.text_secondary),
-            )
+                    .color(t.text_secondary)
+            }))
             .child(r)
             .children(vignette)
             .children(warp)

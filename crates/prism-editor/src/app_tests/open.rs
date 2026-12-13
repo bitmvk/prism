@@ -258,6 +258,10 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     let mut s = State::new::<PhoneTest>();
     assert_eq!(panel_view(&s), PanelView::Hidden, "nothing to show");
     s.session.doc.open(record_with(id, "builtin.tone"));
+    s.open_the_committed_tool(id);
+    assert_eq!(panel_view(&s), PanelView::Hidden, "no panel without the engine that draws it");
+    s.close_panels();
+    s.engine.put(keyed_engine_with(vec![]));
     assert_eq!(
         panel_view(&s),
         PanelView::Hidden,
@@ -308,6 +312,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
 fn opening_a_panel_closes_the_open_tool_and_the_panel_open_before_it() {
     let id = InstanceId::for_test(7);
     let mut s = State::new::<PhoneTest>();
+    s.engine.put(keyed_engine_with(vec![]));
     s.session.doc.open(record_with(id, "builtin.tone"));
     s.open_the_committed_tool(id);
     s.open_panel(EditorPanel::Tools);
