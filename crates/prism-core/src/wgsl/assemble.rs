@@ -163,6 +163,7 @@ pub fn wgsl_format(f: wgpu::TextureFormat) -> &'static str {
         wgpu::TextureFormat::Rgba16Float => "rgba16float",
         wgpu::TextureFormat::Rgba32Float => "rgba32float",
         wgpu::TextureFormat::R32Float => "r32float",
+        wgpu::TextureFormat::Rg32Float => "rg32float",
         _ => panic!("unsupported storage format {f:?}"),
     }
 }
@@ -181,12 +182,28 @@ fn generated_code_marker() -> String {
     line_marker(1, "<generated>")
 }
 
+const WORKGROUP_STORAGE_BYTES: u32 = 16384;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkgroupMemory {
+    Refused,
+    UpToTheWebGpuMinimum,
+}
+
+fn workgroup_bytes(module: &naga::Module) -> u32 {
+    (module.global_variables.iter())
+        .filter(|(_, g)| g.space == naga::AddressSpace::WorkGroup)
+        .map(|(_, g)| module.types[g.ty].inner.size(module.to_ctx()))
+        .sum()
+}
+
 fn validate_tool_unit(
     src: String,
     g1: Vec<Bind>,
     g2: Vec<Bind>,
     entry: &str,
     tools: &[&Tool],
+    workgroup_memory: WorkgroupMemory,
 ) -> Result<ShaderUnit, ShaderError> {
     let module = validate(&src)?;
     let bound = module
@@ -201,12 +218,25 @@ fn validate_tool_unit(
                 .to_string(),
         ));
     }
-    if let Some((_, g)) = (module.global_variables.iter())
-        .find(|(_, g)| g.binding.is_none() && g.space != naga::AddressSpace::Private)
+    let declarable = |space: naga::AddressSpace| match (space, workgroup_memory) {
+        (naga::AddressSpace::Private, _) => true,
+        (naga::AddressSpace::WorkGroup, WorkgroupMemory::UpToTheWebGpuMinimum) => true,
+        _ => false,
+    };
+    if let Some((_, g)) =
+        (module.global_variables.iter()).find(|(_, g)| g.binding.is_none() && !declarable(g.space))
     {
         return Err(ShaderError::from(format!(
-            "`{}`: tool shaders may only declare `var<private>` module variables",
+            "`{}`: tool shaders may only declare `var<private>` module variables, and a raw \
+             pass `var<workgroup>` ones too",
             g.name.as_deref().unwrap_or("?")
+        )));
+    }
+    let shared = workgroup_bytes(&module);
+    if shared > WORKGROUP_STORAGE_BYTES {
+        return Err(ShaderError::from(format!(
+            "`var<workgroup>` variables take {shared} bytes, over the {WORKGROUP_STORAGE_BYTES} \
+             every WebGPU device has"
         )));
     }
     let [ep] = module.entry_points.as_slice() else {
@@ -337,6 +367,7 @@ pub fn pixel_unit(
         outputs.map(|(_, b)| b).to_vec(),
         "core_main",
         tools,
+        WorkgroupMemory::Refused,
     )
 }
 
@@ -369,6 +400,7 @@ pub(crate) fn dab_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
         outputs.map(|(_, b)| b).to_vec(),
         "core_main",
         &[def],
+        WorkgroupMemory::Refused,
     )
 }
 
@@ -417,6 +449,7 @@ pub fn geometry_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
         outputs.map(|(_, b)| b).to_vec(),
         "core_main",
         tools,
+        WorkgroupMemory::Refused,
     )
 }
 
@@ -509,7 +542,11 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
             "core_main"
         }
     };
-    let unit = validate_tool_unit(src, g1, g2, entry, &[def])?;
+    let workgroup_memory = match form {
+        PassForm::Raw(_) => WorkgroupMemory::UpToTheWebGpuMinimum,
+        PassForm::Run => WorkgroupMemory::Refused,
+    };
+    let unit = validate_tool_unit(src, g1, g2, entry, &[def], workgroup_memory)?;
     let generated_names = ["core_out", "core_mask", "core_main"];
     let names = super::declared_names(&unit.module);
     check_tool_names(

@@ -101,6 +101,10 @@ impl GpuContext {
         }
     }
 
+    pub(crate) fn workgroup_barriers_are_cheap(&self) -> bool {
+        self.device.adapter_info().device_type != wgpu::DeviceType::Cpu
+    }
+
     pub fn shared(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         Self {
             device,
@@ -425,6 +429,13 @@ impl LutVolume {
     }
 }
 
+pub(crate) fn srgb_view_of(format: wgpu::TextureFormat) -> &'static [wgpu::TextureFormat] {
+    match format {
+        wgpu::TextureFormat::Rgba8Unorm => &[wgpu::TextureFormat::Rgba8UnormSrgb],
+        _ => &[],
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Img {
     tex: Arc<GpuTexture>,
@@ -468,7 +479,7 @@ impl Img {
             dimension: wgpu::TextureDimension::D2,
             format,
             usage,
-            view_formats: &[],
+            view_formats: srgb_view_of(format),
         });
         let view = tex.create_view(&Default::default());
         Img {
@@ -512,6 +523,29 @@ impl Img {
         img
     }
 
+    pub(crate) fn upload_pod_region<T: bytemuck::Pod>(
+        gpu: &GpuContext,
+        size: Size,
+        format: wgpu::TextureFormat,
+        texels_of_rows: &[T],
+        row_stride: usize,
+        label: &str,
+    ) -> Img {
+        assert_eq!(
+            format.block_copy_size(None),
+            Some(std::mem::size_of::<T>() as u32),
+            "one {} per {format:?} texel",
+            std::any::type_name::<T>()
+        );
+        let img = Img::new(gpu, size, format, label);
+        img.write_rows(
+            gpu,
+            bytemuck::cast_slice(texels_of_rows),
+            row_stride * std::mem::size_of::<T>(),
+        );
+        img
+    }
+
     pub(crate) fn upload_read_only(
         gpu: &GpuContext,
         size: Size,
@@ -526,21 +560,31 @@ impl Img {
     }
 
     fn write(&self, gpu: &GpuContext, bytes: &[u8]) {
-        let size = self.size;
-        let bpp = self
-            .format()
+        let row_bytes = self.size.w as usize * self.texel_bytes();
+        self.write_rows(gpu, bytes, row_bytes);
+    }
+
+    fn texel_bytes(&self) -> usize {
+        self.format()
             .block_copy_size(None)
-            .expect("uploaded textures have one aspect and a fixed texel size");
-        assert_eq!(
-            bytes.len(),
-            (size.w * size.h * bpp) as usize,
+            .expect("uploaded textures have one aspect and a fixed texel size") as usize
+    }
+
+    fn write_rows(&self, gpu: &GpuContext, bytes: &[u8], row_stride_bytes: usize) {
+        let size = self.size;
+        let row_bytes = size.w as usize * self.texel_bytes();
+        assert!(
+            row_stride_bytes >= row_bytes
+                && bytes.len()
+                    >= (size.h as usize).saturating_sub(1) * row_stride_bytes + row_bytes,
             "an upload fills the whole texture"
         );
-        let row_bytes = (size.w * bpp) as usize;
         let band = chunk_rows(row_bytes as u64);
         let mut y0 = 0;
         while y0 < size.h {
             let rows = band.min(size.h - y0);
+            let start = y0 as usize * row_stride_bytes;
+            let end = (y0 + rows - 1) as usize * row_stride_bytes + row_bytes;
             gpu.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.tex,
@@ -548,10 +592,10 @@ impl Img {
                     origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &bytes[y0 as usize * row_bytes..(y0 + rows) as usize * row_bytes],
+                &bytes[start..end],
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(size.w * bpp),
+                    bytes_per_row: Some(row_stride_bytes as u32),
                     rows_per_image: None,
                 },
                 wgpu::Extent3d {

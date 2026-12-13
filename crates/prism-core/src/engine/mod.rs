@@ -303,6 +303,7 @@ pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
 
 impl Engine {
     fn without_its_key(gpu: GpuContext, registry: Registry) -> Self {
+        crate::raw::parse_the_camera_catalog_in_the_background();
         let gpu = gpu.counted_separately();
         let constants = engine_constants(&gpu);
         let max_tile = gpu.device.limits().max_texture_dimension_2d;

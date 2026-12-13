@@ -51,7 +51,8 @@ pub(crate) fn for_each_row_band_of_planes<T: Send, const P: usize>(
             if next.iter().any(Option::is_none) {
                 break;
             }
-            let slices = std::array::from_fn(|i| next[i].take().expect("every plane has this band"));
+            let slices =
+                std::array::from_fn(|i| next[i].take().expect("every plane has this band"));
             scope.spawn(move || fill(band * (band_len / row_len), slices));
         }
     });

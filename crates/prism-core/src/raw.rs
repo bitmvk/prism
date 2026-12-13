@@ -96,6 +96,16 @@ impl Orient {
     }
 }
 
+pub(crate) fn parse_the_camera_catalog_in_the_background() {
+    static PARSING: std::sync::Once = std::sync::Once::new();
+    PARSING.call_once(|| {
+        let parsed_by_the_first_decode_without_a_thread = std::thread::Builder::new()
+            .name("rawler camera catalog".into())
+            .spawn(rawler::force_initialization);
+        drop(parsed_by_the_first_decode_without_a_thread);
+    });
+}
+
 pub(crate) fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Option<(Size, Vec<u8>)>, IoError> {
     embedded_preview_at_least(bytes, u32::MAX)
 }
@@ -1215,8 +1225,13 @@ impl Develop {
         ys: Range<usize>,
     ) -> Vec<f32> {
         let mut out = vec![0.0f32; xs.len() * ys.len()];
+        let sensor_order = self.orientation == Orient::Normal && self.blacklevel.len() == 1;
         fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
             let y = ys.start + row;
+            if sensor_order {
+                self.sensor_order_mosaic_row(data, xs.clone(), y, texels);
+                return;
+            }
             for (t, x) in texels.iter_mut().zip(xs.clone()) {
                 let (sx, sy) = self.map(x, y);
                 let c = self.color(sx, sy);
@@ -1224,6 +1239,28 @@ impl Develop {
             }
         });
         out
+    }
+
+    fn sensor_order_mosaic_row<S: RawSample>(
+        &self,
+        data: &[S],
+        xs: Range<usize>,
+        y: usize,
+        texels: &mut [f32],
+    ) {
+        let (_, _, period, _) = self.cfa.as_ref().expect("a mosaic source has a CFA");
+        let black = self.blacklevel[0];
+        let range_of_colour = self.whitelevel.map(|white| (white - black).max(1.0));
+        let range_at_phase: Vec<f32> = (0..*period)
+            .map(|k| range_of_colour[self.color(xs.start + k, y) as usize])
+            .collect();
+        let ay = self.y0 + y;
+        let row = &data[ay * self.fw + self.x0 + xs.start..][..xs.len()];
+        for (out, raw) in texels.chunks_mut(*period).zip(row.chunks(*period)) {
+            for ((t, v), range) in out.iter_mut().zip(raw).zip(&range_at_phase) {
+                *t = ((v.value() - black) / range).max(0.0);
+            }
+        }
     }
 
     fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {

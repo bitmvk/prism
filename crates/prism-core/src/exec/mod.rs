@@ -36,10 +36,11 @@ use crate::error::{EngineError, Result, TileBound, TooLargeToTile, ToolFailure};
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{BufferRange, GpuContext, Img, LutVolume, Recording, Res, Stitcher, rgba_f32};
 use crate::internal::{
-    FilterBlendParams, GuidedAbVParams, GuidedBoxHParams, GuidedInitParams, GuidedMomentsVParams,
-    Internal, InternalParams, MaskCombineParams, MaskFinishParams, MaskMixParams,
-    ProxyDownsampleParams, RangeSampleParams, ResampleParams, ResampleWarpParams,
-    StampFromProxyParams, StampIntoParams, WARP_TABLE, WbScaleParams,
+    FilterBlendParams, GUIDED_AB_FORMAT, GuidedAbHParams, GuidedAbVParams, GuidedMomentsHParams,
+    GuidedMomentsVParams, Internal, InternalParams, MaskCombineParams, MaskFinishParams,
+    MaskMixParams, ProxyDownsampleParams, RangeSampleParams, ResampleInChunksParams,
+    ResampleParams, ResampleWarpParams, StampFromProxyParams, StampIntoParams, WARP_TABLE,
+    WbScaleParams,
 };
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, ParamPath};
@@ -258,7 +259,7 @@ pub(crate) struct Exec<'a> {
     pub pass: Pass,
     range_inputs: HashMap<InstanceId, RangeInput>,
     range_masks: HashMap<InstanceId, Img>,
-    range_scratch: HashMap<(u32, u32), (Img, Img)>,
+    range_scratch: HashMap<(u32, u32), range::GuidedScratch>,
     canonical: OnceLock<Arc<SourceImage>>,
     pub work: Recording<'a>,
 }

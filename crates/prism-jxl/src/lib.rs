@@ -304,7 +304,10 @@ mod tests {
         let alone = encode(&img, &opts).unwrap();
         let together: Vec<Vec<u8>> = std::thread::scope(|s| {
             let encodes: Vec<_> = (0..4).map(|_| s.spawn(|| encode(&img, &opts))).collect();
-            encodes.into_iter().map(|e| e.join().unwrap().unwrap()).collect()
+            encodes
+                .into_iter()
+                .map(|e| e.join().unwrap().unwrap())
+                .collect()
         });
         assert!(together.iter().all(|jxl| *jxl == alone));
     }
