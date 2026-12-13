@@ -30,6 +30,8 @@ pub(crate) enum Seen {
     LibraryMediaUseComputed,
     LibrarySaveQueued,
     MaskNamesComputed,
+    HistoryLabelsListed,
+    DeskHistogramShaped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

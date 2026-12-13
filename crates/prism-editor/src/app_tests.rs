@@ -483,6 +483,16 @@ pub(super) fn open_via(rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>) {
     rt.update(|s, _| s.open(FileHandle::from_bytes(name, bytes)));
 }
 
+pub(crate) fn opened_with_the_layout_first(size: (f32, f32), layout: crate::state::Layout) -> Runtime<State> {
+    let mut rt = runtime_at(size);
+    rt.update(|s, _| crate::editor::set_layout(s, layout));
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(&mut rt, "test.png", photo_png());
+    settle(&mut rt, "open + first render", |s| s.has_preview && idle(s));
+    rt
+}
+
 pub(super) fn opened() -> Runtime<State> {
     opened_at((390.0, 844.0))
 }

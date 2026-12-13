@@ -3,10 +3,11 @@ use super::*;
 
 pub(super) fn list(s: &State) -> El {
     let t = tok::theme(true);
-    let (done, undone) = history::labels(s);
+    let labels = history::labels(s);
+    let (done, undone) = (&labels.done, &labels.undone);
     let jumps = !history::gesture_live(s) && !s.session.doc.history().in_gesture() && s.session.guides.edits.pending().is_none();
     let current = done.len();
-    let item = |key: String, label: String, at: usize, step: Option<(Dir, usize)>| {
+    let item = |key: String, label: &str, at: usize, step: Option<(Dir, usize)>| {
         let is_current = at == current;
         let mut r = row()
             .w_full()
@@ -19,7 +20,7 @@ pub(super) fn list(s: &State) -> El {
             } else {
                 Color::TRANSPARENT
             })
-            .into_button(key, label.clone(), DeskFeel::Plain)
+            .into_button(key, label.to_string(), DeskFeel::Plain)
             .el()
             .child(
                 text(label)
@@ -44,15 +45,15 @@ pub(super) fn list(s: &State) -> El {
     let undo_to = |at: usize| Some((Dir::Undo, current - at));
     let mut c = col().key("desk-history-list").w_full().gap(1.0).child(item(
         "desk-history-0".into(),
-        "Opened".into(),
+        "Opened",
         0,
         undo_to(0),
     ));
-    for (i, label) in done.into_iter().enumerate() {
+    for (i, label) in done.iter().enumerate() {
         let at = i + 1;
         c = c.child(item(format!("desk-history-{at}"), label, at, undo_to(at)));
     }
-    for (j, label) in undone.into_iter().enumerate() {
+    for (j, label) in undone.iter().enumerate() {
         let at = current + j + 1;
         c = c.child(item(
             format!("desk-history-{at}"),

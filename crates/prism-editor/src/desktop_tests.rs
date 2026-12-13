@@ -769,3 +769,22 @@ fn a_frame_with_several_masks_names_them_once_and_a_second_frame_not_at_all() {
     rt.frame(1.0 / 60.0);
     assert_eq!(count(MaskNamesComputed), before + 1, "a second frame reads the names it kept");
 }
+
+#[test]
+fn the_side_panels_list_history_and_shape_the_histogram_only_when_their_input_changes() {
+    use crate::test_seam::{Seen::{DeskHistogramShaped, HistoryLabelsListed}, count};
+    let mut rt = crate::app_tests::opened_with_the_layout_first((1440.0, 900.0), crate::Layout::Desktop);
+    settle(&mut rt, "the look published", |s| scopes::scopes(s).is_some() && crate::app_tests::idle(s));
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert!(count(HistoryLabelsListed) > 0 && count(DeskHistogramShaped) > 0, "both panels are shown");
+    let before = (count(HistoryLabelsListed), count(DeskHistogramShaped));
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert_eq!((count(HistoryLabelsListed), count(DeskHistogramShaped)), before, "a second frame reads what was kept");
+    rt.update(|s, _| {
+        crate::masks::create_empty_mask(s);
+    });
+    settle(&mut rt, "the mask made", crate::app_tests::idle);
+    assert!(count(HistoryLabelsListed) > before.0, "a new step lists the history again");
+}

@@ -1,5 +1,7 @@
 use crate::{IntoButton, DeskFeel};
-use super::scopes::{Channel, Mode, Scopes, scopes};
+use super::scopes::{Channel, Clipping, Mode, Scopes, clipping, scopes};
+use crate::kept::{Kept, Versioned};
+use std::sync::Arc;
 use super::*;
 use crate::editor::Histogram;
 use rune::LineCap;
@@ -54,11 +56,12 @@ pub(super) fn view(s: &State, width: f32) -> El {
         .role("img")
         .label(v.mode.help());
     if let Some(sc) = scopes(s) {
-        frame = frame.child(graph(&sc, v.mode, v.channel, width));
+        let shown = shown(s, &sc.hist, v.channel);
+        frame = frame.child(graph(&sc, &shown, v.mode, width));
         if v.mode == Mode::Histogram {
             frame = frame
-                .child(clip_triangle(s, true, sc.clipping.shadows, width))
-                .child(clip_triangle(s, false, sc.clipping.highlights, width));
+                .child(clip_triangle(s, true, shown.clipping.shadows, width))
+                .child(clip_triangle(s, false, shown.clipping.highlights, width));
         }
     }
     col()
@@ -71,14 +74,14 @@ pub(super) fn view(s: &State, width: f32) -> El {
         .child(controls(s))
 }
 
-fn graph(sc: &Scopes, mode: Mode, channel: Channel, width: f32) -> El {
+fn graph(sc: &Scopes, shown: &Versioned<Shown>, mode: Mode, width: f32) -> El {
     match mode {
         Mode::Histogram => {
-            let curves = Curves::of(&sc.hist, channel);
+            let curves = shown.clone();
             el().w(width)
                 .h(HEIGHT)
                 .a11y_hidden()
-                .shape_with(move |[w, h], _| curves.shape(w, h))
+                .shape_with(move |[w, h], _| curves.curves.shape(w, h))
         }
         Mode::Wave | Mode::Parade => {
             let thirds = mode == Mode::Parade;
@@ -295,7 +298,31 @@ fn channels(s: &State) -> El {
         })
 }
 
-#[derive(Clone)]
+pub(crate) struct OfLook(Arc<Histogram>);
+
+impl PartialEq for OfLook {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(PartialEq)]
+pub(crate) struct Shown {
+    curves: Curves,
+    clipping: Clipping,
+}
+
+pub(crate) type ShownByLook = Kept<(OfLook, Channel), Shown>;
+
+pub(crate) fn shown_by_look() -> ShownByLook {
+    Kept::new(crate::test_seam::Seen::DeskHistogramShaped)
+}
+
+fn shown(s: &State, hist: &Arc<Histogram>, channel: Channel) -> Versioned<Shown> {
+    s.desk_histogram.get((OfLook(hist.clone()), channel), || Shown { curves: Curves::of(hist, channel), clipping: clipping(hist) })
+}
+
+#[derive(PartialEq)]
 struct Curves {
     channels: Vec<(Vec<f32>, Color)>,
 }

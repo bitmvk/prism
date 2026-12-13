@@ -134,13 +134,7 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
 }
 
 fn opened_on_the_desktop() -> Runtime<State> {
-    let mut rt = runtime_at((390.0, 844.0));
-    rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
-    rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.get().is_some());
-    open_via(&mut rt, "test.png", photo_png());
-    settle(&mut rt, "open + first render", |s| s.has_preview && idle(s));
-    rt
+    opened_with_the_layout_first((390.0, 844.0), crate::state::Layout::Desktop)
 }
 
 fn readbacks_of_a_settled_edit(rt: &mut Runtime<State>) -> Vec<(u32, u32)> {

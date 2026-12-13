@@ -105,6 +105,7 @@ pub struct State {
     pub(crate) pointer_nudge: Option<widgets::pointer_slider::Nudge>,
     pub(crate) sides: desktop::Sides,
     pub(crate) scope: desktop::scopes::ScopeView,
+    pub(crate) desk_histogram: desktop::histogram::ShownByLook,
     pub(crate) popup_request: Option<rune::PopupMenuRequest>,
 }
 
@@ -246,6 +247,7 @@ impl State {
             pointer_nudge: None,
             sides: desktop::Sides::default(),
             scope: desktop::scopes::ScopeView::default(),
+            desk_histogram: desktop::histogram::shown_by_look(),
             popup_request: None,
         };
         if no_storage {

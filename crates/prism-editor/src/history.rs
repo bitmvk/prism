@@ -1,6 +1,8 @@
 use crate::Unavailable;
 use crate::follow_context::ContextsAt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use crate::kept::{Kept, Versioned};
 use crate::needs::Needs;
 use crate::{State, eyedropper, header_button, masks, open_tool, value_entry};
 use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, StackEntry, walk_entries};
@@ -44,14 +46,46 @@ pub(crate) enum Dir {
     Redo,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StepsVersion(u64);
+
+impl StepsVersion {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Labels {
+    pub(crate) done: Vec<String>,
+    pub(crate) undone: Vec<String>,
+}
+
 pub(crate) struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
+    steps_version: StepsVersion,
+    labels: Kept<(StepsVersion, bool), Labels>,
     in_gesture: bool,
     quiet_since: Option<f64>,
     waiting: Option<(Dir, u8)>,
     pending_stand_in: Option<(InstanceId, InstanceId)>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            steps_version: StepsVersion::next(),
+            labels: Kept::new(crate::test_seam::Seen::HistoryLabelsListed),
+            in_gesture: false,
+            quiet_since: None,
+            waiting: None,
+            pending_stand_in: None,
+        }
+    }
 }
 
 impl History {
@@ -90,6 +124,7 @@ impl History {
         self.quiet_since = None;
         if !self.in_gesture {
             self.undo.push(Step::of(rec, its_contexts()));
+            self.steps_version = StepsVersion::next();
             self.in_gesture = true;
         }
     }
@@ -101,6 +136,7 @@ impl History {
         if !std::mem::take(&mut self.in_gesture) {
             return;
         }
+        self.steps_version = StepsVersion::next();
         let Some(step) = self.undo.last_mut() else {
             return;
         };
@@ -128,6 +164,7 @@ impl History {
         if steps == 0 {
             return None;
         }
+        self.steps_version = StepsVersion::next();
         let mut at = (now.clone(), now_contexts());
         for step in from.drain(from.len() - steps..).rev() {
             let (before, its_contexts) = std::mem::replace(&mut at, (step.before, step.its_contexts));
@@ -140,6 +177,7 @@ impl History {
         if !std::mem::take(&mut self.in_gesture) {
             return None;
         }
+        self.steps_version = StepsVersion::next();
         let step = self.undo.pop()?;
         Some((step.before, step.its_contexts))
     }
@@ -305,19 +343,17 @@ pub(crate) fn jump(s: &mut State, dir: Dir, steps: usize, tx: &mut Tx) {
     tx.instant();
 }
 
-pub(crate) fn labels(s: &State) -> (Vec<String>, Vec<String>) {
+pub(crate) fn labels(s: &State) -> Versioned<Labels> {
     let h = s.session.doc.history();
-    let mut done: Vec<String> = h.undo.iter().filter_map(|st| st.label.clone()).collect();
-    if s.session.guides.edits.pending().is_some() {
-        done.push("Guides".into());
-    }
-    let undone = h
-        .redo
-        .iter()
-        .rev()
-        .filter_map(|st| st.label.clone())
-        .collect();
-    (done, undone)
+    let guides_pending = s.session.guides.edits.pending().is_some();
+    h.labels.get((h.steps_version, guides_pending), || {
+        let mut done: Vec<String> = h.undo.iter().filter_map(|st| st.label.clone()).collect();
+        if guides_pending {
+            done.push("Guides".into());
+        }
+        let undone = h.redo.iter().rev().filter_map(|st| st.label.clone()).collect();
+        Labels { done, undone }
+    })
 }
 
 fn name_step(eng: &Engine, step: &Step, after: &EditRecord) -> String {

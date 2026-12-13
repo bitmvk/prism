@@ -133,8 +133,8 @@ pub struct History {
 }
 
 pub fn history(s: &State) -> History {
-    let (done, undone) = crate::history::labels(s);
-    History { done, undone }
+    let labels = crate::history::labels(s);
+    History { done: labels.done.clone(), undone: labels.undone.clone() }
 }
 
 #[derive(Clone, Debug, PartialEq)]

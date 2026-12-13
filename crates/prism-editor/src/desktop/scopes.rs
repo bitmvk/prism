@@ -196,7 +196,6 @@ impl BuiltFromTheLook {
 
 pub(crate) struct Scopes {
     pub(crate) hist: Arc<Histogram>,
-    pub(crate) clipping: Clipping,
     pub(crate) thumb: Option<Pixels>,
     graph: Option<(Mode, Pixels)>,
 }
@@ -236,7 +235,6 @@ pub(crate) fn scopes(s: &State) -> Option<Scopes> {
     let look = published(s)?;
     let built = built(s);
     Some(Scopes {
-        clipping: clipping(&look.histogram),
         hist: look.histogram.clone(),
         thumb: built.and_then(|b| b.thumb.clone()),
         graph: built.and_then(|b| Some((b.built_for.graph()?, b.graph.clone()?))),

@@ -6,7 +6,7 @@ use crate::history::Dir;
 use prism_core::edit::StackEntry;
 use rune::{Cursor, PopupItem, PopupMenu, PopupMenuRequest, Shape};
 
-mod histogram;
+pub(crate) mod histogram;
 mod history_list;
 mod mask_panel;
 mod navigator;
