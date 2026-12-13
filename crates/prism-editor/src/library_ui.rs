@@ -1268,7 +1268,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     develop_the_waiting_thumbnails(s);
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
     let ready = lib.thumbs_ready();
-    s.lib.thumbs.queue_wanted(clock, |key, bucket, need| {
+    s.lib.thumbs.queue_wanted(clock, tx, |key, bucket, need| {
         if !ready {
             return None;
         }
