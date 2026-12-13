@@ -252,7 +252,7 @@ pub(crate) struct LibraryUi {
     aspect_saves: OncePer,
     pieces_placed: OncePer,
     aspects_unsaved: bool,
-    shown: Kept<(LibraryRevision, DayNumber, ShownQuery), Shown>,
+    shown: Kept<(LibraryRevision, HourNumber, ShownQuery), Shown>,
     uses_media: Kept<LibraryRevision, bool>,
     bento: RefCell<Layout>,
     phone_bands: Kept<PhoneBandsKey, PhoneBands>,
@@ -435,13 +435,13 @@ impl LibraryUi {
 
     pub(crate) fn shown(&self, query: ShownQuery) -> Versioned<Shown> {
         let lib = &self.library;
-        let today = DayNumber::today();
-        self.shown.get((lib.revision(), today, query.clone()), || match &query {
+        let this_hour = HourNumber::now();
+        self.shown.get((lib.revision(), this_hour, query.clone()), || match &query {
             ShownQuery::EveryPlacedPhoto => Shown {
                 photos: lib.placed().map(|p| ShownPhoto::of(p, None)).collect(),
                 reading: lib.held_count(),
             },
-            ShownQuery::Desk(q) => desk::select(lib, q, today),
+            ShownQuery::Desk(q) => desk::select(lib, q, this_hour),
         })
     }
 
@@ -589,16 +589,27 @@ impl DayNumber {
         Self(secs.div_euclid(SECS_PER_DAY))
     }
 
-    fn today() -> Self {
-        Self::of(now_secs())
+    fn first_second(self) -> i64 {
+        self.0 * SECS_PER_DAY
+    }
+}
+
+const SECS_PER_HOUR: i64 = 3_600;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct HourNumber(i64);
+
+impl HourNumber {
+    fn now() -> Self {
+        Self(now_secs().div_euclid(SECS_PER_HOUR))
     }
 
-    fn days_before(self, days: i64) -> Self {
-        Self(self.0 - days)
+    fn hours_before(self, hours: i64) -> Self {
+        Self(self.0 - hours)
     }
 
     fn first_second(self) -> i64 {
-        self.0 * SECS_PER_DAY
+        self.0 * SECS_PER_HOUR
     }
 }
 

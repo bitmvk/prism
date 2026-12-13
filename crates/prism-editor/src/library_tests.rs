@@ -3140,11 +3140,12 @@ fn opened_files_whose_placement_finishes_after_the_user_selected_another_photo_l
 }
 
 #[test]
-fn the_recent_collection_and_its_count_are_kept_for_the_day_and_change_with_it() {
+fn a_photo_leaves_recent_in_the_hour_after_its_168th_and_recent_is_kept_within_an_hour() {
     use crate::test_seam::Seen::{DeskCountsComputed, LibraryShownComputed};
-    const DAY: i64 = 86_400;
-    let noon = 20_000 * DAY + DAY / 2;
-    crate::test_seam::set_wall_clock_secs(noon);
+    const HOUR: i64 = 3_600;
+    let added_in = 480_000;
+    let added = added_in * HOUR + HOUR / 2;
+    crate::test_seam::set_wall_clock_secs(added);
     let mut rt = desk_on(phone());
     let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:c"].map(std::path::PathBuf::from).to_vec();
     rt.update(move |s, _| {
@@ -3152,18 +3153,21 @@ fn the_recent_collection_and_its_count_are_kept_for_the_day_and_change_with_it()
         s.lib.desk.collection = crate::library_ui::desk::Collection::Recent;
     });
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
+    crate::test_seam::set_wall_clock_secs(added + HOUR / 4);
     rt.frame(1.0 / 60.0);
-    assert_eq!(desk_shown_ids(&rt.state).len(), 2, "added today is recent");
+    assert_eq!(desk_shown_ids(&rt.state).len(), 2, "added this hour is recent");
+    let at = |rt: &mut Rt, secs: i64| {
+        crate::test_seam::set_wall_clock_secs(secs);
+        rt.update(|_, _| {});
+        rt.frame(1.0 / 60.0);
+        desk_shown_ids(&rt.state).len()
+    };
     let before = (walks(LibraryShownComputed), walks(DeskCountsComputed));
-    crate::test_seam::set_wall_clock_secs(noon + DAY / 4);
-    rt.update(|_, _| {});
-    rt.frame(1.0 / 60.0);
-    assert_eq!((walks(LibraryShownComputed), walks(DeskCountsComputed)), before, "the same day is kept");
-    crate::test_seam::set_wall_clock_secs(noon + 7 * DAY);
-    rt.update(|_, _| {});
-    rt.frame(1.0 / 60.0);
-    assert!(desk_shown_ids(&rt.state).is_empty(), "a week later it is no longer recent");
-    assert!(walks(DeskCountsComputed) > before.1, "the counts are recomputed for the new day");
+    at(&mut rt, added + HOUR / 2 - 1);
+    assert_eq!((walks(LibraryShownComputed), walks(DeskCountsComputed)), before, "the same hour is kept");
+    assert_eq!(at(&mut rt, (added_in + 168) * HOUR + HOUR - 1), 2, "still recent through its 168th hour");
+    assert_eq!(at(&mut rt, (added_in + 169) * HOUR), 0, "gone in the hour after it");
+    assert!(walks(DeskCountsComputed) > before.1, "the counts are recomputed for the new hour");
     assert!(has(&rt, "desk-lib-empty"));
 }
 
