@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::document::{Change};
 use crate::value_entry::{dialog_button, dialog_card, dialog_field};
 use crate::{State, default_instance_name, icon, masks};
@@ -233,7 +234,7 @@ pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool
                 .truncate()
                 .a11y_hidden(),
         )
-        .child(icon(s, "ui:edit", 14.0).opacity(0.6).a11y_hidden())
+        .child(icon(s, UiIcon::Edit, 14.0).opacity(0.6).a11y_hidden())
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let now = tx.clock().max(s.clock);
             open(s, id, now);

@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::{IntoButton, DeskFeel};
 use crate::Unavailable;
 use super::*;
@@ -99,7 +100,7 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
                     -std::f32::consts::FRAC_PI_2
                 })
                 .opacity(0.7)
-                .child(icon(s, "ui:chevron", CHEVRON))
+                .child(icon(s, UiIcon::Chevron, CHEVRON))
                 .a11y_hidden(),
         )
         .child(icon(s, icon_id, ROW_ICON).key(format!("desk-icon-{id}")))
@@ -164,7 +165,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     let pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
     let committed = siblings(rec, place(s), inst).len();
     let tool_id = inst.tool().clone();
-    let action = |key: String, icon_id: &str, help: String| {
+    let action = |key: String, icon_id: UiIcon, help: String| {
         el()
             .size(ACTION, ACTION)
             .radius(5.0)
@@ -186,7 +187,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
         out.push(
             action(
                 format!("instance-dropdown-{}", inst.tool().0),
-                "ui:chevron",
+                UiIcon::Chevron,
                 format!("Switch between {committed} {}", def.name),
             )
             .expanded(s.instance_menu)
@@ -196,7 +197,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     out.push(
         action(
             format!("add-instance-{}", id.number()),
-            "ui:add",
+            UiIcon::Add,
             format!("Add another {}", def.name),
         )
         .on_press(move |s: &mut State| {
@@ -205,13 +206,13 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
         }),
     );
     out.push(live(
-        action(format!("reset-{}", id.number()), "ui:reset", "Reset".into())
+        action(format!("reset-{}", id.number()), UiIcon::Reset, "Reset".into())
             .on_press(move |s: &mut State| reset_entry(s, id)),
     ));
     out.push(live(
         action(
             format!("toggle-tool-{}", id.number()),
-            if inst.enabled() { "ui:on" } else { "ui:off" },
+            if inst.enabled() { UiIcon::On } else { UiIcon::Off },
             if inst.enabled() {
                 "Hide this tool"
             } else {

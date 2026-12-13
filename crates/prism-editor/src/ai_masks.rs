@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::Unavailable;
 use crate::document::{Change};
 use crate::{choose_in_record, report_refusal_of};
@@ -902,7 +903,7 @@ fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
             crate::entry_button(
                 s,
                 format!("ai-model-more-{mid}"),
-                "ui:more",
+                UiIcon::More,
                 &format!("More for {name}"),
             )
             .has_popup(rune::HasPopup::Menu)
@@ -925,11 +926,11 @@ fn model_menu(s: &State, layer: InstanceId, model: &str) -> Option<[El; 2]> {
     let is_default = default_model(s) == model;
     let owned = model.to_string();
     let make_default = if is_default {
-        crate::masks::menu_item(s, "ai-make-default", "ui:check", "Default model")
+        crate::masks::menu_item(s, "ai-make-default", UiIcon::Check, "Default model")
             .checked(true)
             .unavailable()
     } else {
-        crate::masks::menu_item(s, "ai-make-default", "ui:check", "Make default").on_press(
+        crate::masks::menu_item(s, "ai-make-default", UiIcon::Check, "Make default").on_press(
             move |s: &mut State| {
                 s.ai.popup = None;
                 set_default(s, &owned);
@@ -937,7 +938,7 @@ fn model_menu(s: &State, layer: InstanceId, model: &str) -> Option<[El; 2]> {
         )
     };
     let owned = model.to_string();
-    let infer_on = crate::masks::menu_item(s, "ai-infer-on", "ui:settings", "Infer on")
+    let infer_on = crate::masks::menu_item(s, "ai-infer-on", UiIcon::Settings, "Infer on")
         .has_popup(rune::HasPopup::Dialog)
         .on_press(move |s: &mut State| s.ai.popup = Some(Popup::InferOn(layer, owned.clone())));
     let body = col().w_full().gap(2.0).child(make_default).child(infer_on);
@@ -1081,7 +1082,7 @@ fn model_picker(s: &State, id: InstanceId) -> El {
                 .nowrap()
                 .a11y_hidden(),
         )
-        .child(crate::icon(s, "ui:chevron", 18.0).a11y_hidden())
+        .child(crate::icon(s, UiIcon::Chevron, 18.0).a11y_hidden())
         .on_press(move |s: &mut State| {
             s.ai.popup = (!open).then_some(Popup::Models(id));
         });
@@ -1096,7 +1097,7 @@ fn model_picker(s: &State, id: InstanceId) -> El {
             crate::panel_button(
                 s,
                 format!("ai-settings-{}", id.number()),
-                "ui:settings",
+                UiIcon::Settings,
                 "Mask settings",
             )
             .has_popup(rune::HasPopup::Dialog)

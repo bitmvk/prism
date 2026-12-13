@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::geometry::UvRect;
 use crate::geometry::ImageSize;
 use crate::document::DrawnVersion;
@@ -1681,7 +1682,7 @@ pub(crate) fn photo_stage(
                 ..Shadow::default()
             })
             .a11y_hidden()
-            .child(icon(s, "ui:reset", 13.0))
+            .child(icon(s, UiIcon::Reset, 13.0))
             .child(
                 text(reset_label)
                     .font(TextStyle::new(11.0, 500.0))

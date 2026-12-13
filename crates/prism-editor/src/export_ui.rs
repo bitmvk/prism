@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::Unavailable;
 use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportQuality, FileFormat, Medium,
@@ -527,7 +528,7 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
                 .press(t.press)
                 .role("button")
                 .label("Close")
-                .child(icon(s, "ui:close", 20.0))
+                .child(icon(s, UiIcon::Close, 20.0))
                 .on_press(|s: &mut State| {
                     close(s);
                 }),

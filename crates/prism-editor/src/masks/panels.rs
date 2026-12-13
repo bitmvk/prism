@@ -1,3 +1,5 @@
+use crate::IconId;
+use crate::UiIcon;
 use crate::{Button, ButtonStyle};
 use crate::document::{Progress};
 use super::*;
@@ -37,7 +39,7 @@ pub(crate) fn header(s: &State) -> El {
             header_button(
                 s,
                 "mask-overlay-toggle",
-                "ui:mask-overlay",
+                UiIcon::MaskOverlay,
                 "Show the mask overlay",
                 overlay,
             )
@@ -46,7 +48,7 @@ pub(crate) fn header(s: &State) -> El {
             .on_press(toggle_overlay),
         );
     r.child(
-        header_button(s, "mask-done", "ui:check", "Done", false).on_press(|s: &mut State| {
+        header_button(s, "mask-done", UiIcon::Check, "Done", false).on_press(|s: &mut State| {
             leave(s);
         }),
     )
@@ -136,7 +138,7 @@ fn new_button(s: &State, label: Option<&str>) -> El {
         .role("button")
         .has_popup(HasPopup::Dialog)
         .label("New mask")
-        .child(icon(s, "ui:add", 22.0).a11y_hidden())
+        .child(icon(s, UiIcon::Add, 22.0).a11y_hidden())
         .children(label.map(|l| {
             text(l.to_string())
                 .font(type_::BODY)
@@ -153,12 +155,12 @@ pub(super) const BAR_PAD: f32 = 4.0;
 pub(crate) const RAIL_H: f32 = THUMB + 2.0 * BAR_PAD;
 const CURRENT_NAME_W: f32 = 96.0;
 
-fn first_icon(eng: &Engine, m: &MaskStack) -> String {
+fn first_icon<'a>(eng: &'a Engine, m: &MaskStack) -> IconId<'a> {
     m.mask
         .layers
         .first()
         .and_then(|l| eng.registry().tool(l.source.tool()))
-        .map_or_else(|| "ui:mask".to_string(), |d| d.id.0.clone())
+        .map_or(IconId::Ui(UiIcon::Mask), |d| IconId::Tool(&d.id))
 }
 
 fn mask_icon(s: &State, eng: &Engine, m: &MaskStack, size: f32) -> El {
@@ -172,7 +174,7 @@ fn mask_icon(s: &State, eng: &Engine, m: &MaskStack, size: f32) -> El {
     el().key(format!("mask-thumb-icon-{}", m.id().number()))
         .size(size, size)
         .a11y_hidden()
-        .child(icon(s, &first_icon(eng, m), size))
+        .child(icon(s, first_icon(eng, m), size))
         .child(dot)
 }
 
@@ -278,7 +280,7 @@ pub(crate) fn bottom_bar(s: &State, row_: Option<El>, bottom: f32) -> El {
 fn layers_header(s: &State, m: &MaskStack) -> El {
     let t = tok::theme(true);
     let mask = m.id();
-    let button = |key: &str, ic: &str, label: &str, on: bool| {
+    let button = |key: &str, ic: UiIcon, label: &str, on: bool| {
         col()
             .key(key.to_string())
             .h(LAYERS_HEADER_H)
@@ -306,9 +308,9 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
             )
     };
     let (hide_icon, hide_label) = if m.enabled {
-        ("ui:on", "Hide")
+        (UiIcon::On, "Hide")
     } else {
-        ("ui:off", "Show")
+        (UiIcon::Off, "Show")
     };
     let feather = feather_of(m).is_some_and(|f| f.enabled());
     row()
@@ -322,7 +324,7 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
                 .on_press(move |s: &mut State| crate::toggle_entry(s, mask)),
         )
         .child(
-            button("mask-invert", "ui:invert", "Invert", m.mask.invert)
+            button("mask-invert", UiIcon::Invert, "Invert", m.mask.invert)
                 .role("switch")
                 .checked(m.mask.invert)
                 .on_press(move |s: &mut State| {
@@ -330,13 +332,13 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
                 }),
         )
         .child(
-            button("mask-feather", "ui:mask", "Feather", feather)
+            button("mask-feather", UiIcon::Mask, "Feather", feather)
                 .has_popup(HasPopup::Dialog)
                 .on_press(move |s: &mut State| open_feather(s, mask)),
         )
         .child(el().grow(1.0))
         .child(
-            entry_button(s, "mask-actions".into(), "ui:more", "Mask actions")
+            entry_button(s, "mask-actions".into(), UiIcon::More, "Mask actions")
                 .has_popup(HasPopup::Menu)
                 .on_press(move |s: &mut State| open_menu(s, mask)),
         )
@@ -395,7 +397,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
             .child(
                 row_main(
                     s,
-                    &l.source.tool().0,
+                    IconId::Tool(l.source.tool()),
                     name.clone(),
                     combine_name(l.combine),
                     l.source.enabled() && !missing,
@@ -415,7 +417,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
                 entry_button(
                     s,
                     format!("mask-layer-edit-{}", id.number()),
-                    "ui:raw",
+                    UiIcon::Raw,
                     &format!("Edit {name}"),
                 )
                 .on_press(open),
@@ -424,7 +426,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
                 entry_button(
                     s,
                     format!("mask-layer-delete-{}", id.number()),
-                    "ui:close",
+                    UiIcon::Close,
                     &format!("Delete {name}"),
                 )
                 .on_press(move |s: &mut State| delete_layer_now(s, id)),
@@ -444,7 +446,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
         .role("button")
         .has_popup(HasPopup::Dialog)
         .label("Add a layer")
-        .child(icon(s, "ui:add", 20.0).a11y_hidden())
+        .child(icon(s, UiIcon::Add, 20.0).a11y_hidden())
         .child(
             text("Add layer")
                 .font(type_::BODY)
@@ -726,7 +728,7 @@ fn dab_shape(r: f32, hardness: f32, strength: f32) -> Shape {
 
 fn row_main(
     s: &State,
-    icon_id: &str,
+    icon_id: IconId,
     name: String,
     detail: &str,
     enabled: bool,
@@ -771,7 +773,7 @@ pub(super) const NAME_MIN_W: f32 = 72.0;
 
 const NAME_LINE_H: f32 = 26.0;
 
-fn switch_button(s: &State, key: String, icon_id: &str, label: &str, on: bool) -> El {
+fn switch_button<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, label: &str, on: bool) -> El {
     entry_button(s, key, icon_id, label)
         .role("switch")
         .checked(on)
@@ -786,7 +788,7 @@ fn toggle_button(s: &State, id: InstanceId, enabled: bool, label: &str) -> El {
     entry_button(
         s,
         format!("toggle-{}", id.number()),
-        if enabled { "ui:on" } else { "ui:off" },
+        if enabled { UiIcon::On } else { UiIcon::Off },
         label,
     )
     .on_press(move |s: &mut State| crate::toggle_entry(s, id))
@@ -830,7 +832,7 @@ fn invert_button(s: &State, l: &MaskLayer, name: &str) -> El {
     switch_button(
         s,
         format!("layer-invert-{}", id.number()),
-        "ui:invert",
+        UiIcon::Invert,
         &label,
         l.invert,
     )
@@ -986,7 +988,7 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
             crate::tool_cell_w(
                 s,
                 format!("mask-type-{}", def.id),
-                &def.id.0,
+                &def.id,
                 tool_label(def),
                 &def.name,
                 false,
@@ -996,11 +998,11 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
         );
     }
     for ty in AI_LAYER_TYPES {
-        if eng.registry().tool(&ToolId::new(ty.tool)).is_none() {
+        let Some(def) = eng.registry().tool(&ToolId::new(ty.tool)) else {
             continue;
-        }
+        };
         cells.push(
-            crate::tool_cell_w(s, format!("mask-type-{}", ty.key), ty.icon, ty.name, ty.name, false, cell_w)
+            crate::tool_cell_w(s, format!("mask-type-{}", ty.key), ty.icon(&def.id), ty.name, ty.name, false, cell_w)
                 .on_press(move |s: &mut State| pick_ai(s, ty)),
         );
     }
@@ -1075,11 +1077,11 @@ pub(crate) fn feather_panel(
         .gap(2.0)
         .center_y()
         .child(
-            entry_button(s, "mask-feather-back".into(), "ui:back", "Back to layers")
+            entry_button(s, "mask-feather-back".into(), UiIcon::Back, "Back to layers")
                 .h(PANEL_HEADER_H)
                 .on_press(feather_back),
         )
-        .child(icon(s, &inst.tool().0, 24.0))
+        .child(icon(s, inst.tool(), 24.0))
         .child(
             text(def.name.clone())
                 .font(type_::TITLE)
@@ -1133,7 +1135,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     };
     let top = rec.stack().iter().any(|e| e.id() == id);
     let mut items = vec![
-        menu_item(s, "mask-rename", "ui:edit", "Rename").on_press(move |s: &mut State, tx: &mut Tx| {
+        menu_item(s, "mask-rename", UiIcon::Edit, "Rename").on_press(move |s: &mut State, tx: &mut Tx| {
             close(s);
             let now = tx.clock().max(s.clock);
             crate::rename::open(s, id, now);
@@ -1141,13 +1143,13 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     ];
     if top {
         items.push(
-            menu_item(s, "mask-duplicate", "ui:add", "Duplicate").on_press(move |s: &mut State| {
+            menu_item(s, "mask-duplicate", UiIcon::Add, "Duplicate").on_press(move |s: &mut State| {
                 close(s);
                 duplicate_mask(s, id);
             }),
         );
     }
-    items.push(menu_item(s, "mask-delete", "ui:remove", "Delete").on_press(
+    items.push(menu_item(s, "mask-delete", UiIcon::Remove, "Delete").on_press(
         move |s: &mut State| {
             close(s);
             delete_mask(s, id);
@@ -1189,7 +1191,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
 
 pub(crate) const MENU_W: f32 = 360.0;
 
-pub(crate) fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El {
+pub(crate) fn menu_item<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, label: &str) -> El {
     Button::new(key, label, ButtonStyle::MenuItem).icon(s, icon_id).el()
 }
 
@@ -1219,7 +1221,7 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
                 t.text_secondary
             },
         )
-        .children(c.dont_show.then(|| icon(s, "ui:check", 16.0)))
+        .children(c.dont_show.then(|| icon(s, UiIcon::Check, 16.0)))
         .a11y_hidden();
     let checkbox = row()
         .key("first-layer-dont-show")

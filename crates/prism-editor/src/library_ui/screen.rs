@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::{Button, ButtonStyle};
 use super::*;
 
@@ -13,7 +14,7 @@ pub(super) fn thumb_in(s: &State, frame: El, image: &TileImage, fit: SurfaceFit)
         return framed;
     }
     framed.center().child(
-        icon(s, "ui:alert", COULD_NOT_LOAD_ICON_PX)
+        icon(s, UiIcon::Alert, COULD_NOT_LOAD_ICON_PX)
             .key("could-not-load")
             .opacity(COULD_NOT_LOAD_ICON_OPACITY),
     )
@@ -120,7 +121,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
             header_button(
                 s,
                 "library-select-done",
-                "ui:close",
+                UiIcon::Close,
                 "Stop selecting",
                 false,
             )
@@ -132,7 +133,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
     } else {
         if !shown.photos.is_empty() && lib.batch.is_none() {
             bar.push(
-                header_button(s, "library-select", "ui:select", "Select photos", false).on_press(
+                header_button(s, "library-select", UiIcon::Select, "Select photos", false).on_press(
                     |s: &mut State| {
                         s.lib.selecting = true;
                         s.lib.selection.clear();
@@ -143,7 +144,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
         let updates = crate::tool_sources::has_updates(s);
         let label = if updates { "Settings, tool updates available" } else { "Settings" };
         bar.push(
-            header_button(s, "library-settings", "ui:settings", label, false)
+            header_button(s, "library-settings", UiIcon::Settings, label, false)
                 .children(updates.then(|| {
                     el().key("library-settings-dot")
                         .size(9.0, 9.0)
@@ -208,7 +209,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
         .role("button")
         .label("Add photos")
         .paint_order(20)
-        .child(icon(s, "ui:import", 22.0).a11y_hidden())
+        .child(icon(s, UiIcon::Import, 22.0).a11y_hidden())
         .child(
             text("Add photos")
                 .font(TextStyle::new(15.0, 600.0))
@@ -364,7 +365,7 @@ pub(super) fn action_bar(s: &State) -> El {
     let t = tok::theme(true);
     let lib = &s.lib;
     let n = lib.selection.len();
-    let action = |key: &str, icon_id: Option<&str>, label: &str, enabled: bool| {
+    let action = |key: &str, icon_id: Option<UiIcon>, label: &str, enabled: bool| {
         let mut b = col()
             .key(key.to_string())
             .grow(1.0)
@@ -400,7 +401,7 @@ pub(super) fn action_bar(s: &State) -> El {
         .child(
             action(
                 "library-export",
-                Some("ui:export"),
+                Some(UiIcon::Export),
                 "Export",
                 n > 0 && !s.export_running(),
             )
@@ -417,14 +418,14 @@ pub(super) fn action_bar(s: &State) -> El {
             .on_press(ask_paste),
         )
         .child(
-            action("library-reset", Some("ui:reset"), "Reset", n > 0).on_press(|s: &mut State| {
+            action("library-reset", Some(UiIcon::Reset), "Reset", n > 0).on_press(|s: &mut State| {
                 if !s.lib.selection.is_empty() {
                     s.lib.confirm = Some(LibraryConfirm::Reset);
                 }
             }),
         )
         .child(
-            action("library-delete", Some("ui:remove"), "Remove", n > 0).on_press(
+            action("library-delete", Some(UiIcon::Remove), "Remove", n > 0).on_press(
                 |s: &mut State| {
                     if !s.lib.selection.is_empty() {
                         s.lib.confirm = Some(LibraryConfirm::Delete);
@@ -477,7 +478,7 @@ pub(super) fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32)
                 .radius(8.0)
                 .center_y()
                 .fill(Color::BLACK.alpha(0.7))
-                .child(icon(s, "ui:alert", 12.0))
+                .child(icon(s, UiIcon::Alert, 12.0))
                 .child(text("Missing").font(type_::LABEL).color(t.text)),
         );
     } else if p.edited {
@@ -520,7 +521,7 @@ pub(super) fn check_mark(s: &State, selected: bool, order: Option<usize>) -> El 
             Some(n) => text(n.to_string())
                 .font(TextStyle::new(12.0, 700.0))
                 .color(Color::WHITE),
-            None => icon(s, "ui:check", 14.0),
+            None => icon(s, UiIcon::Check, 14.0),
         });
     }
     m
@@ -613,7 +614,7 @@ pub(super) fn no_access_banner(s: &State) -> El {
         .gap(12.0)
         .center_y()
         .fill(t.card)
-        .child(icon(s, "ui:alert", 18.0).a11y_hidden())
+        .child(icon(s, UiIcon::Alert, 18.0).a11y_hidden())
         .child(
             text("Prism can't see your photos, so it can't open them.")
                 .font(type_::LABEL)

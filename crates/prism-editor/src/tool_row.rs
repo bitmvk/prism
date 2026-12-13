@@ -1,3 +1,4 @@
+use crate::{IconId, UiIcon};
 use crate::{
     PANEL_HEADER_H, PanelParts, PanelView, Place, STACK_ROW_GAP, State, TOOL_CELL_H, TOOL_CELL_W,
     TOOL_ICON, TOOL_ROW_H, addable, panel_button, panel_view, place, pulls_up,
@@ -123,10 +124,10 @@ impl Cell<'_> {
         }
     }
 
-    pub(crate) fn look(&self) -> (&str, &str, &str) {
+    pub(crate) fn look(&self) -> (IconId<'_>, &str, &str) {
         match self {
-            Cell::Masks => ("ui:mask", "Masks", "Masks"),
-            Cell::Tool(def) => (&def.id.0, tool_label(def), &def.name),
+            Cell::Masks => (IconId::Ui(UiIcon::Mask), "Masks", "Masks"),
+            Cell::Tool(def) => (IconId::Tool(&def.id), tool_label(def), &def.name),
         }
     }
 }
@@ -621,7 +622,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
             tool_cell(
                 s,
                 "tool-raw".into(),
-                "ui:raw",
+                UiIcon::Raw,
                 "RAW",
                 "RAW settings",
                 active,
@@ -681,7 +682,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
     let all = tool_cell(
         s,
         "tool-all".into(),
-        "ui:grid",
+        UiIcon::Grid,
         "All",
         "All tools",
         s.panel() == crate::EditorPanel::Tools || unpinned_tool_open(s),
@@ -766,7 +767,7 @@ pub(crate) fn tools_panel(s: &State, eng: &Engine) -> PanelParts {
             panel_button(
                 s,
                 "pins-edit".into(),
-                if editing { "ui:check" } else { "ui:edit" },
+                if editing { UiIcon::Check } else { UiIcon::Edit },
                 if editing { "Done" } else { "Edit pinned tools" },
             )
             .on_press(|s: &mut State| {

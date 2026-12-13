@@ -1,3 +1,5 @@
+use crate::IconId;
+use crate::UiIcon;
 use crate::{IntoButton, DeskFeel};
 use crate::{Button, ButtonStyle};
 use crate::Unavailable;
@@ -237,7 +239,7 @@ fn with_clipping(
     })
 }
 
-pub(crate) fn bar_button(s: &State, key: &str, icon_id: &str, help: &str) -> El {
+pub(crate) fn bar_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, help: &str) -> El {
     Button::new(key, help, ButtonStyle::DeskIcon { size: BAR_BUTTON, radius: 6.0, icon: BAR_ICON }).icon(s, icon_id).help(help).el()
 }
 
@@ -251,7 +253,7 @@ fn top_bar(s: &State) -> El {
             e.unavailable()
         }
     };
-    let history_button = |key: &str, icon_id: &str, help: &str, dir: Dir| {
+    let history_button = |key: &str, icon_id: UiIcon, help: &str, dir: Dir| {
         let b = bar_button(s, key, icon_id, help);
         if history::can_step(s, dir) {
             b.on_press(move |s: &mut State, tx: &mut Tx| history::step(s, dir, tx))
@@ -259,7 +261,7 @@ fn top_bar(s: &State) -> El {
             dimmed(b, false)
         }
     };
-    let side_button = |side: Side, key: &str, icon_id: &str, help: &str| {
+    let side_button = |side: Side, key: &str, icon_id: UiIcon, help: &str| {
         let on = s.sides.shown(side);
         bar_button(s, key, icon_id, help)
             .fill(if on {
@@ -274,7 +276,7 @@ fn top_bar(s: &State) -> El {
     let before_after = bar_button(
         s,
         "desk-before-after",
-        "ui:compare",
+        UiIcon::Compare,
         "Show the original (\\)",
     )
     .fill(if s.session.original.holding() {
@@ -284,7 +286,7 @@ fn top_bar(s: &State) -> El {
     })
     .on_press(toggle_original);
     let export = dimmed(
-        bar_button(s, "export", "ui:export", "Export (Ctrl+E)")
+        bar_button(s, "export", UiIcon::Export, "Export (Ctrl+E)")
             .on_press(|s: &mut State| s.open_export_panel()),
         has_photo,
     );
@@ -296,11 +298,11 @@ fn top_bar(s: &State) -> El {
         .gap(2.0)
         .center_y()
         .fill(t.bg)
-        .child(bar_button(s, "library", "ui:back", "Library").on_press(library_ui::show_library))
+        .child(bar_button(s, "library", UiIcon::Back, "Library").on_press(library_ui::show_library))
         .child(side_button(
             Side::Left,
             "desk-toggle-left",
-            "ui:panel-left",
+            UiIcon::PanelLeft,
             "Show the stack panel (F7)",
         ))
         .child(
@@ -315,13 +317,13 @@ fn top_bar(s: &State) -> El {
         )
         .child(history_button(
             "undo",
-            "ui:undo",
+            UiIcon::Undo,
             "Undo (Ctrl+Z)",
             Dir::Undo,
         ))
         .child(history_button(
             "redo",
-            "ui:redo",
+            UiIcon::Redo,
             "Redo (Ctrl+Shift+Z)",
             Dir::Redo,
         ))
@@ -331,7 +333,7 @@ fn top_bar(s: &State) -> El {
         .child(side_button(
             Side::Right,
             "desk-toggle-right",
-            "ui:panel-right",
+            UiIcon::PanelRight,
             "Show the adjustments panel (F8)",
         ))
         .child(
@@ -425,9 +427,9 @@ pub(crate) fn section(s: &State, id: SectionId, title: &str, body: impl FnOnce()
             icon(
                 s,
                 if open {
-                    "ui:chevron"
+                    UiIcon::Chevron
                 } else {
-                    "ui:chevron-right"
+                    UiIcon::ChevronRight
                 },
                 12.0,
             )

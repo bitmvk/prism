@@ -1200,20 +1200,7 @@ impl State {
         crate::gpu_loss::engine_ready(self, eng);
         self.app_data.apply_lens_profiles(eng, &keyed.host_data);
         crate::tool_sources::learn_tools(self, eng);
-        let raster = |icon: &Icon| match icon {
-            Icon::Svg(svg) => svg_pixels(svg),
-            Icon::Raster(png) => png_pixels(png),
-        };
-        for def in eng.registry().tools() {
-            if let Some(p) = raster(&def.icon) {
-                self.icons.insert(def.id.0.clone(), p);
-            }
-            for (file, icon) in &def.option_icons {
-                if let Some(p) = raster(icon) {
-                    self.icons.insert(option_icon_id(&def.id.0, file), p);
-                }
-            }
-        }
+        self.icons.learn_the_icons_of(eng.registry().tools());
         if let Some(before) = self.engine.get() {
             self.hook_failures.borrow_mut().forget_tools_redefined(before.registry(), eng.registry());
         }

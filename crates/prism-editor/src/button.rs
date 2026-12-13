@@ -1,3 +1,4 @@
+use crate::IconId;
 use crate::desktop::{hover_fill, press_fill};
 use crate::settings_ui::Tone;
 use crate::{DANGER, HEADER_H, Look, PANEL_HEADER_H, PANEL_ICON, State, TOOL_CELL_H, TOOL_ICON, TOOL_LABEL, icon};
@@ -65,7 +66,7 @@ impl Button {
         Self { key, label, drawn, icon: None, selected: None, help: None }
     }
 
-    pub(crate) fn icon(mut self, s: &State, icon_id: &str) -> Self {
+    pub(crate) fn icon<'i>(mut self, s: &State, icon_id: impl Into<IconId<'i>>) -> Self {
         let Drawn::Style(style) = &self.drawn else {
             panic!("a button drawn around a body draws its own icon");
         };

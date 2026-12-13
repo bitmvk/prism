@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use prism_core::tool::Caller;
 use super::*;
 
@@ -122,7 +123,7 @@ pub(crate) fn lens_profiles_row(s: &State) -> El {
         .press(t.press)
         .role("button")
         .label(format!("Lens profiles, {detail}"))
-        .child(icon(s, "ui:open", 20.0).a11y_hidden())
+        .child(icon(s, UiIcon::Open, 20.0).a11y_hidden())
         .child(
             col()
                 .grow(1.0)
@@ -141,7 +142,7 @@ pub(crate) fn lens_profiles_row(s: &State) -> El {
 
 pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
     let t = tok::theme(true);
-    let add = panel_button(s, "lens-profile-add".into(), "ui:add", "Add lens profile").on_press(
+    let add = panel_button(s, "lens-profile-add".into(), UiIcon::Add, "Add lens profile").on_press(
         |_: &mut State, tx: &mut Tx| {
             let options = FileDialogOptions {
                 title: "Add lens profile".into(),
@@ -183,7 +184,7 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
             panel_button(
                 s,
                 "lens-profiles-back".into(),
-                "ui:back",
+                UiIcon::Back,
                 "Back to RAW settings",
             )
             .on_press(|s: &mut State| s.show_lens_profiles(false)),
@@ -247,7 +248,7 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
                     entry_button(
                         s,
                         format!("lens-profile-delete-{i}"),
-                        "ui:remove",
+                        UiIcon::Remove,
                         &format!("Delete {}", f.name),
                     )
                     .on_press(move |s: &mut State| s.remove_lens_profile(&name)),

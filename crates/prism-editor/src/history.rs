@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::Unavailable;
 use crate::follow_context::ContextsAt;
 use std::sync::Arc;
@@ -497,8 +498,8 @@ pub(crate) fn buttons(s: &State) -> [El; 2] {
         }
     };
     [
-        button("undo", "ui:undo", "Undo", Dir::Undo),
-        button("redo", "ui:redo", "Redo", Dir::Redo),
+        button("undo", UiIcon::Undo, "Undo", Dir::Undo),
+        button("redo", UiIcon::Redo, "Redo", Dir::Redo),
     ]
 }
 

@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::geometry::{StagePt, StageRect, StageSize, UvPt};
 use crate::document::DrawnVersion;
 use crate::jobs::{AppWake, Background};
@@ -70,24 +71,39 @@ pub(crate) const AI_LAYER_TYPES: [LayerType; 2] = [
     LayerType {
         key: "subject",
         tool: crate::ai_masks::SUBJECT,
-        icon: crate::ai_masks::SUBJECT,
+        icon: LayerIcon::TheToolsOwn,
         name: "Subject",
         invert: false,
     },
     LayerType {
         key: "background",
         tool: crate::ai_masks::SUBJECT,
-        icon: "ui:mask-background",
+        icon: LayerIcon::Ui(UiIcon::MaskBackground),
         name: "Background",
         invert: true,
     },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LayerIcon {
+    TheToolsOwn,
+    Ui(UiIcon),
+}
+
+impl LayerType {
+    pub(crate) fn icon<'a>(&self, tool: &'a ToolId) -> crate::IconId<'a> {
+        match self.icon {
+            LayerIcon::TheToolsOwn => crate::IconId::Tool(tool),
+            LayerIcon::Ui(icon) => icon.into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LayerType {
     pub(crate) key: &'static str,
     pub(crate) tool: &'static str,
-    pub(crate) icon: &'static str,
+    pub(crate) icon: LayerIcon,
     pub(crate) name: &'static str,
     pub(crate) invert: bool,
 }

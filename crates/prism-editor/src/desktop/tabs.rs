@@ -1,3 +1,4 @@
+use crate::{IconId, UiIcon};
 use crate::Unavailable;
 use super::*;
 use crate::tool_row::open_cell;
@@ -46,12 +47,16 @@ impl Tab {
         }
     }
 
-    fn icon(self, s: &State) -> String {
+    fn icon(self, s: &State) -> El {
+        let icon = |id| crate::icon(s, id, TAB_ICON);
         match self {
-            Tab::Geometry => crate::editor::cropping_tool_id(s).map(|t| t.0).unwrap_or_default(),
-            Tab::Edit => "ui:adjust".into(),
-            Tab::Masks => "ui:mask".into(),
-            Tab::Export => "ui:export".into(),
+            Tab::Geometry => match crate::editor::cropping_tool_id(s) {
+                Some(tool) => icon(IconId::Tool(&tool)),
+                None => icon(IconId::Ui(crate::icons::A_TOOL_WITHOUT_ITS_ICON)),
+            },
+            Tab::Edit => icon(UiIcon::Adjust.into()),
+            Tab::Masks => icon(UiIcon::Mask.into()),
+            Tab::Export => icon(UiIcon::Export.into()),
         }
     }
 
@@ -130,7 +135,7 @@ pub(super) fn bar(s: &State) -> El {
                 .label(tab.title())
                 .help(format!("{} ({})", tab.title(), tab.shortcut()))
                 .child(
-                    icon(s, &tab.icon(s), TAB_ICON)
+                    tab.icon(s)
                         .opacity(if on { 1.0 } else { 0.55 })
                         .a11y_hidden(),
                 )

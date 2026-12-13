@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::{Button, ButtonStyle};
 use crate::Unavailable;
 use crate::export::{
@@ -20,7 +21,7 @@ use std::time::Duration;
 struct Category {
     id: &'static str,
     title: &'static str,
-    icon: &'static str,
+    icon: UiIcon,
     hue: usize,
     summary: fn(&State) -> String,
     page: fn(&State) -> Vec<El>,
@@ -30,7 +31,7 @@ const CATEGORIES: &[Category] = &[
     Category {
         id: "general",
         title: "General",
-        icon: "ui:settings",
+        icon: UiIcon::Settings,
         hue: 5,
         summary: general_summary,
         page: general_page,
@@ -38,7 +39,7 @@ const CATEGORIES: &[Category] = &[
     Category {
         id: "editing",
         title: "Editing",
-        icon: "ui:edit",
+        icon: UiIcon::Edit,
         hue: 0,
         summary: editing_summary,
         page: editing_page,
@@ -46,7 +47,7 @@ const CATEGORIES: &[Category] = &[
     Category {
         id: "export",
         title: "Export",
-        icon: "ui:export",
+        icon: UiIcon::Export,
         hue: 4,
         summary: export_summary,
         page: export_page,
@@ -54,7 +55,7 @@ const CATEGORIES: &[Category] = &[
     Category {
         id: "raw",
         title: "RAW",
-        icon: "ui:raw",
+        icon: UiIcon::Raw,
         hue: 3,
         summary: raw_summary,
         page: raw_page,
@@ -62,7 +63,7 @@ const CATEGORIES: &[Category] = &[
     Category {
         id: "ai",
         title: "AI masks",
-        icon: "ui:mask",
+        icon: UiIcon::Mask,
         hue: 1,
         summary: crate::ai_masks::settings_summary,
         page: crate::ai_masks::settings_page,
@@ -70,7 +71,7 @@ const CATEGORIES: &[Category] = &[
     Category {
         id: "tools",
         title: "Tool sources",
-        icon: "ui:import",
+        icon: UiIcon::Import,
         hue: 2,
         summary: crate::tool_sources_ui::settings_summary,
         page: crate::tool_sources_ui::settings_page,
@@ -78,7 +79,7 @@ const CATEGORIES: &[Category] = &[
     Category {
         id: "about",
         title: "About",
-        icon: "ui:info",
+        icon: UiIcon::Info,
         hue: 5,
         summary: about_summary,
         page: about_page,
@@ -183,7 +184,7 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
     let open = nav
         .page
         .and_then(|id| CATEGORIES.iter().find(|c| c.id == id));
-    let back = header_button(s, "settings-back", "ui:back", "Back", false).on_press(back);
+    let back = header_button(s, "settings-back", UiIcon::Back, "Back", false).on_press(back);
     let [top, right, bottom, left] = area;
     let (heading, body) = if s.phone() {
         match open {

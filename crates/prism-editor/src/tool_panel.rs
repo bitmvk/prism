@@ -1,9 +1,10 @@
+use crate::{IconId, UiIcon};
 use crate::document::DrawnVersion;
 use crate::value_format::ValueFormat;
 use prism_core::tool::Caller;
 use prism_core::util::ContentHash;
 use std::borrow::Cow;
-use crate::{add_tool, col, Ctx, delete_instance, EditRecord, el, El, Engine, entries_rendered_before, entry_button, entry_name, entry_row, eyedropper, Field, guided_panel, guides_tab_open, HashMap, HasPopup, icon, icon_segment_button, InputKind, Instance, instance_guides, instance_icon_id, InstanceId, instance_name, Kit, leave_guided, mask_path, masks, modal_layers, open_guided, option_icon_id, panel_button, PANEL_HEADER_H, PanelParts, panel_room, panel_view, PanelView, panel_width, param_key, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, PathSeg, pending_guides, pill_button, place, Progress, reset_entry, row, ScrollSpec, SECTION_H, segment_button, segmented_control, set_param_value, siblings, stack_at, STACK_ROW_GAP, STACK_ROW_H, State, switch_instance, takes_presses, text, toggle_entry, tok, ToolDef, ToolId, ToolKind, ToolOutput, Transition, type_, white_balance, widgets};
+use crate::{add_tool, col, Ctx, delete_instance, EditRecord, el, El, Engine, entries_rendered_before, entry_button, entry_name, entry_row, eyedropper, Field, guided_panel, guides_tab_open, HashMap, HasPopup, icon, icon_segment_button, InputKind, Instance, instance_guides, InstanceId, instance_name, Kit, leave_guided, mask_path, masks, modal_layers, open_guided, panel_button, PANEL_HEADER_H, PanelParts, panel_room, panel_view, PanelView, panel_width, param_key, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, PathSeg, pending_guides, pill_button, place, Progress, reset_entry, row, ScrollSpec, SECTION_H, segment_button, segmented_control, set_param_value, siblings, stack_at, STACK_ROW_GAP, STACK_ROW_H, State, switch_instance, takes_presses, text, toggle_entry, tok, ToolDef, ToolId, ToolKind, ToolOutput, Transition, type_, white_balance, widgets};
 
 pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
 
@@ -172,7 +173,7 @@ impl Ctl<'_> {
             .press(t.press)
             .role("button")
             .label(format!("Guided Upright, {detail}"))
-            .child(icon(self.state, "ui:edit", 20.0).a11y_hidden())
+            .child(icon(self.state, UiIcon::Edit, 20.0).a11y_hidden())
             .child(
                 col()
                     .grow(1.0)
@@ -369,7 +370,7 @@ impl Ctl<'_> {
                 }
             }
             (K::Enum { options, icons, .. }, V::Enum(chosen)) if !icons.is_empty() => {
-                let tool = self.state.find_instance(id).map(|inst| inst.tool().0.clone());
+                let tool = self.state.find_instance(id).map(|inst| inst.tool());
                 let buttons = options
                     .iter()
                     .zip(icons)
@@ -377,9 +378,8 @@ impl Ctl<'_> {
                     .map(|(n, (o, file))| {
                         let p = path.clone();
                         let key = format!("{}-{n}", param_key(id, path));
-                        let icon_id = option_icon_id(tool.as_deref().unwrap_or(""), file);
                         let option = ParamValue::Enum(o.key.clone());
-                        icon_segment_button(self.state, key, &icon_id, &o.label, o.key == *chosen).on_press(
+                        icon_segment_button(self.state, key, tool_option_icon(tool, file), &o.label, o.key == *chosen).on_press(
                             move |s: &mut State| set_param_value(s, id, &p, option.clone(), Progress::Completed),
                         )
                     })
@@ -618,7 +618,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
                 "{name}, position {pos} in the {holder}{}",
                 if inst.enabled() { "" } else { ", disabled" }
             ))
-            .child(icon(s, &inst.tool().0, 20.0).a11y_hidden())
+            .child(icon(s, inst.tool(), 20.0).a11y_hidden())
             .child(entry_name(name.clone(), inst.enabled()).a11y_hidden())
             .child(
                 text(format!("#{pos}"))
@@ -635,7 +635,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
                     entry_button(
                         s,
                         format!("instance-delete-{}", id.number()),
-                        "ui:remove",
+                        UiIcon::Remove,
                         &format!("Delete {name}"),
                     )
                     .on_press(move |s: &mut State| delete_instance(s, id)),
@@ -721,7 +721,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
                 if is_layer { "mask" } else { "stack" }
             ))
             .child(title.a11y_hidden())
-            .child(icon(s, "ui:chevron", 18.0).a11y_hidden())
+            .child(icon(s, UiIcon::Chevron, 18.0).a11y_hidden())
             .on_press(|s: &mut State| s.instance_menu = !s.instance_menu)
     } else {
         title.pl(6.0)
@@ -733,7 +733,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
         .gap(2.0)
         .center_y()
         .child(
-            icon(s, &instance_icon_id(def, inst), 24.0)
+            icon(s, IconId::of_instance(def, inst), 24.0)
                 .key(format!("tool-header-icon-{}", id.number()))
                 .transition(Transition::none()),
         )
@@ -742,7 +742,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             panel_button(
                 s,
                 format!("add-instance-{}", id.number()),
-                "ui:add",
+                UiIcon::Add,
                 &format!("Add another {}", def.name),
             )
             .on_press(move |s: &mut State| {
@@ -755,7 +755,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             }),
         )
         .child(
-            panel_button(s, format!("reset-{}", id.number()), "ui:reset", "Reset")
+            panel_button(s, format!("reset-{}", id.number()), UiIcon::Reset, "Reset")
                 .opacity(if is_pending { 0.38 } else { 1.0 })
                 .on_press(move |s: &mut State| reset_entry(s, id)),
         )
@@ -763,7 +763,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             panel_button(
                 s,
                 format!("toggle-tool-{}", id.number()),
-                if inst.enabled() { "ui:on" } else { "ui:off" },
+                if inst.enabled() { UiIcon::On } else { UiIcon::Off },
                 "Enable or disable",
             )
             .opacity(if is_pending { 0.38 } else { 1.0 })
@@ -1136,5 +1136,12 @@ impl State {
         let ctx = tool_ctx_for(eng, rec, inst)?;
         self.session.tool_ctx.replace(Some((key, ctx.clone())));
         Some(ctx)
+    }
+}
+
+fn tool_option_icon<'a>(tool: Option<&'a ToolId>, file: &'a str) -> IconId<'a> {
+    match tool {
+        Some(tool) => IconId::ToolOption(tool, file),
+        None => IconId::Ui(crate::icons::A_TOOL_WITHOUT_ITS_ICON),
     }
 }

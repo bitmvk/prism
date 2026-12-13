@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::document::{Progress};
 use std::rc::Rc;
 
@@ -202,7 +203,7 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
             Color::TRANSPARENT
         })
         .border(2.0, if d.remember { accent } else { t.text_secondary })
-        .children(d.remember.then(|| icon(s, "ui:check", 16.0)))
+        .children(d.remember.then(|| icon(s, UiIcon::Check, 16.0)))
         .a11y_hidden();
     let remember = row()
         .key("guides-leave-remember")

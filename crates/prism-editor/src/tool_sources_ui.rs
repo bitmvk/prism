@@ -310,7 +310,7 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
         .py(12.0)
         .gap(16.0)
         .center_y()
-        .child(icon(s, &e.id, 24.0).a11y_hidden())
+        .child(icon(s, &prism_core::tool::ToolId::new(&e.id), 24.0).a11y_hidden())
         .child(info)
         .child(col().gap(8.0).items_end().children(buttons))
 }

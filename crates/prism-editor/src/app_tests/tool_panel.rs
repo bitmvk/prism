@@ -15,7 +15,7 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
     assert!(tools.contains(&ToolId::new("builtin.white_balance")));
     for t in &tools {
         assert!(
-            rt.state.icons.contains_key(&t.0),
+            rt.state.icons.knows_the_tool(t),
             "{t} has no rasterized icon"
         );
     }

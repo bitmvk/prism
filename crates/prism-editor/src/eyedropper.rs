@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use crate::geometry::StagePt;
 use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
@@ -535,7 +536,7 @@ pub(crate) fn button(
         .fill(if active { accent } else { t.control_off })
         .border(1.0, if active { accent } else { t.card_border })
         .a11y_hidden()
-        .child(crate::icon(s, "ui:pipette", icon));
+        .child(crate::icon(s, UiIcon::Pipette, icon));
     let hit = el()
         .key(key)
         .size(BUTTON_TOUCH_AREA_PT, BUTTON_TOUCH_AREA_PT)

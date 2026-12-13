@@ -1,6 +1,7 @@
-use crate::{Button, ButtonStyle};
+use crate::UiIcon;
+use crate::{Button, ButtonStyle, IconId};
 use crate::frame_metrics::{Measured, WindowRect};
-use crate::{Anim, chrome_target, close_open_panel, col, Color, crop_view, Drag, Easing, el, El, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history, Instance, InstanceId, Kit, library_ui, masks, MotionCurve, panel_rows, pending_guides, Phase, Pixels, place, Place, raw_panel, row, ScrollSpec, Shadow, shown_kinds, stack_panel, StageAnim, StageTarget, State, tabbed, tap_tool, text, tok, ToolDef, tool_panel, tool_row, Transition, Tx, type_, visible_specs, wheel_group};
+use crate::{Anim, chrome_target, close_open_panel, col, Color, crop_view, Drag, Easing, el, El, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history, InstanceId, Kit, library_ui, masks, MotionCurve, panel_rows, pending_guides, Phase, Pixels, place, Place, raw_panel, row, ScrollSpec, Shadow, shown_kinds, stack_panel, StageAnim, StageTarget, State, tabbed, tap_tool, text, tok, tool_panel, tool_row, Transition, Tx, type_, visible_specs, wheel_group};
 
 pub(crate) const PANEL_ANIM_SECS: f64 = 0.22;
 
@@ -48,59 +49,6 @@ pub(crate) const TABBED_PANEL_H: f32 = 300.0;
 
 pub(crate) const SEGMENTED_H: f32 = 48.0;
 
-pub(crate) const UI_ICONS: &[(&str, &str)] = &[
-    ("open", include_str!("../assets/ui/folder-open.svg")),
-    ("export", include_str!("../assets/ui/download.svg")),
-    ("stack", include_str!("../assets/ui/layers.svg")),
-    ("on", include_str!("../assets/ui/eye.svg")),
-    ("off", include_str!("../assets/ui/eye-off.svg")),
-    ("remove", include_str!("../assets/ui/trash-2.svg")),
-    ("reset", include_str!("../assets/ui/rotate-ccw.svg")),
-    ("edit", include_str!("../assets/ui/pencil.svg")),
-    ("add", include_str!("../assets/ui/plus.svg")),
-    ("close", include_str!("../assets/ui/x.svg")),
-    ("raw", include_str!("../assets/ui/sliders-horizontal.svg")),
-    ("chevron", include_str!("../assets/ui/chevron-down.svg")),
-    ("chevron-up", include_str!("../assets/ui/chevron-up.svg")),
-    ("mask", include_str!("../assets/ui/circle-dashed.svg")),
-    ("back", include_str!("../assets/ui/arrow-left.svg")),
-    ("undo", include_str!("../assets/ui/undo-2.svg")),
-    ("redo", include_str!("../assets/ui/redo-2.svg")),
-    ("pipette", include_str!("../assets/ui/pipette.svg")),
-    ("invert", include_str!("../assets/ui/contrast.svg")),
-    ("mask-background", include_str!("../assets/ui/mask-background.svg")),
-    (
-        "mask-overlay",
-        include_str!("../assets/ui/mask-overlay.svg"),
-    ),
-    ("mask-layers", include_str!("../assets/ui/mask-layers.svg")),
-    ("more", include_str!("../assets/ui/ellipsis-vertical.svg")),
-    ("check", include_str!("../assets/ui/check.svg")),
-    ("settings", include_str!("../assets/ui/settings.svg")),
-    ("import", include_str!("../assets/ui/image-plus.svg")),
-    ("filter", include_str!("../assets/ui/funnel.svg")),
-    ("alert", include_str!("../assets/ui/circle-alert.svg")),
-    ("select", include_str!("../assets/ui/list-checks.svg")),
-    ("grid", include_str!("../assets/ui/layout-grid.svg")),
-    ("pin", include_str!("../assets/ui/pin.svg")),
-    ("pin-off", include_str!("../assets/ui/pin-off.svg")),
-    ("info", include_str!("../assets/ui/info.svg")),
-    (
-        "chevron-right",
-        include_str!("../assets/ui/chevron-right.svg"),
-    ),
-    ("adjust", include_str!("../assets/ui/sliders-horizontal.svg")),
-    ("search", include_str!("../assets/ui/search.svg")),
-    ("image", include_str!("../assets/ui/image.svg")),
-    ("history", include_str!("../assets/ui/clock.svg")),
-    ("folder", include_str!("../assets/ui/folder.svg")),
-    ("panel-left", include_str!("../assets/ui/panel-left.svg")),
-    ("panel-right", include_str!("../assets/ui/panel-right.svg")),
-    (
-        "compare",
-        include_str!("../assets/ui/square-split-horizontal.svg"),
-    ),
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ToastKind {
@@ -290,38 +238,23 @@ pub(crate) fn png_pixels(png: &[u8]) -> Option<Pixels> {
     Some(px)
 }
 
-pub(crate) fn option_icon_id(tool: &str, file: &str) -> String {
-    format!("{tool}/{file}")
+pub(crate) fn icon<'a>(s: &State, id: impl Into<IconId<'a>>, size: f32) -> El {
+    el().size(size, size).pixels(s.icons.pixels(id.into()))
 }
 
-pub(crate) fn instance_icon_id(def: &ToolDef, inst: &Instance) -> String {
-    match def.icon_file(inst.params()) {
-        Some(file) => option_icon_id(&def.id.0, file),
-        None => def.id.0.clone(),
-    }
-}
-
-pub(crate) fn icon(s: &State, id: &str, size: f32) -> El {
-    let e = el().size(size, size);
-    match s.icons.get(id) {
-        Some(px) => e.pixels(px),
-        None => e,
-    }
-}
-
-pub(crate) fn header_button(s: &State, key: &str, icon_id: &str, label: &str, active: bool) -> El {
+pub(crate) fn header_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, label: &str, active: bool) -> El {
     Button::new(key, label, ButtonStyle::Header).icon(s, icon_id).selected(active).el()
 }
 
-pub(crate) fn tool_cell(s: &State, key: String, icon_id: &str, label: &str, name: &str, active: bool) -> El {
+pub(crate) fn tool_cell<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, label: &str, name: &str, active: bool) -> El {
     tool_cell_w(s, key, icon_id, label, name, active, TOOL_CELL_W)
 }
 
-pub(crate) fn tool_cell_w(s: &State, key: String, icon_id: &str, label: &str, name: &str, active: bool, w: f32) -> El {
+pub(crate) fn tool_cell_w<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, label: &str, name: &str, active: bool, w: f32) -> El {
     Button::new(key, name, ButtonStyle::ToolCell { caption: label.to_string(), width: w }).icon(s, icon_id).selected(active).el()
 }
 
-pub(crate) fn panel_button(s: &State, key: String, icon_id: &str, label: &str) -> El {
+pub(crate) fn panel_button<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, label: &str) -> El {
     Button::new(key, label, ButtonStyle::Panel).icon(s, icon_id).el()
 }
 
@@ -342,7 +275,7 @@ pub(crate) fn segmented_control(buttons: Vec<El>) -> El {
     el().w_full().h(SEGMENTED_H).child(trough).child(r)
 }
 
-pub(crate) fn icon_segment_button(s: &State, key: String, icon_id: &str, label: &str, selected: bool) -> El {
+pub(crate) fn icon_segment_button<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, label: &str, selected: bool) -> El {
     Button::new(key, label, ButtonStyle::IconSegment).icon(s, icon_id).selected(selected).el()
 }
 
@@ -357,8 +290,8 @@ pub(crate) fn pill_button(key: String, label: &str, selected: bool) -> El {
 pub(crate) fn header(s: &State) -> El {
     let has_photo = s.session.doc.rec().is_some();
     let open =
-        header_button(s, "library", "ui:back", "Library", false).on_press(library_ui::show_library);
-    let export = header_button(s, "export", "ui:export", "Export", false)
+        header_button(s, "library", UiIcon::Back, "Library", false).on_press(library_ui::show_library);
+    let export = header_button(s, "export", UiIcon::Export, "Export", false)
         .shown_unavailable(!has_photo)
         .on_press(|s: &mut State| s.open_export_panel());
     takes_presses(row())
@@ -382,7 +315,7 @@ pub(crate) fn stack_cell(s: &State) -> Option<El> {
         Place::Mask(_) => "Adjustments",
     };
     let open = panel_view(s) == PanelView::Stack;
-    Some(tool_cell(s, "stack".into(), "ui:stack", "Stack", name, open).on_press(tap_stack))
+    Some(tool_cell(s, "stack".into(), UiIcon::Stack, "Stack", name, open).on_press(tap_stack))
 }
 
 pub(crate) fn tap_stack(s: &mut State) {

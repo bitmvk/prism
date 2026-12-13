@@ -1,3 +1,5 @@
+use crate::IconId;
+use crate::UiIcon;
 use crate::{IntoButton, DeskFeel};
 use crate::{Button, ButtonStyle};
 use super::*;
@@ -33,7 +35,7 @@ pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
             icon_button(
                 s,
                 "desk-mask-overlay",
-                "ui:mask-overlay",
+                UiIcon::MaskOverlay,
                 "Show overlay (O)",
             )
             .checked(masks::overlay_pinned(s))
@@ -41,7 +43,7 @@ pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
             .on_press(masks::toggle_overlay),
         )
         .child(
-            icon_button(s, "desk-mask-new", "ui:add", "New mask").on_press(|s: &mut State| {
+            icon_button(s, "desk-mask-new", UiIcon::Add, "New mask").on_press(|s: &mut State| {
                 masks::create_empty_mask(s);
             }),
         );
@@ -107,7 +109,7 @@ fn adjustments(s: &State, k: &Kit, mask: InstanceId, width: f32, scale: f32) -> 
         .child(tool_list::list(s, k, width, scale))
 }
 
-fn icon_button(s: &State, key: &str, icon_id: &str, help: &str) -> El {
+fn icon_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, help: &str) -> El {
     Button::new(key, help, ButtonStyle::DeskIcon { size: ICON_BUTTON, radius: 5.0, icon: ICON }).icon(s, icon_id).help(help).el()
 }
 
@@ -120,7 +122,7 @@ fn chevron(s: &State, open: bool) -> El {
             -std::f32::consts::FRAC_PI_2
         })
         .opacity(0.7)
-        .child(icon(s, "ui:chevron", CHEVRON))
+        .child(icon(s, UiIcon::Chevron, CHEVRON))
         .a11y_hidden()
 }
 
@@ -195,7 +197,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
             icon_button(
                 s,
                 &format!("desk-mask-eye-{}", id.number()),
-                if enabled { "ui:on" } else { "ui:off" },
+                if enabled { UiIcon::On } else { UiIcon::Off },
                 if enabled {
                     "Hide this mask"
                 } else {
@@ -236,7 +238,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
                         icon_button(
                             s,
                             &format!("desk-mask-add-{}", id.number()),
-                            "ui:add",
+                            UiIcon::Add,
                             "Add a part",
                         )
                         .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -360,7 +362,7 @@ fn part(
     let icon_id = AI_LAYER_TYPES
         .iter()
         .find(|ty| l.source.name() == Some(ty.name))
-        .map_or(l.source.tool().0.clone(), |ty| ty.icon.to_string());
+        .map_or(IconId::Tool(l.source.tool()), |ty| ty.icon(l.source.tool()));
     let (glyph, how) = match l.combine {
         Combine::Add => ("+", "Adds"),
         Combine::Subtract => ("−", "Subtracts"),
@@ -385,7 +387,7 @@ fn part(
                 .help(how)
                 .child(text(glyph).font(SECTION_FONT).color(t.text).a11y_hidden()),
         )
-        .child(icon(s, &icon_id, ROW_ICON))
+        .child(icon(s, icon_id, ROW_ICON))
         .child(
             text(name)
                 .font(ROW_FONT)
@@ -403,7 +405,7 @@ fn part(
             icon_button(
                 s,
                 &format!("desk-mask-part-delete-{}", id.number()),
-                "ui:remove",
+                UiIcon::Remove,
                 "Delete this part",
             )
             .on_press(move |s: &mut State| masks::delete_layer(s, id))

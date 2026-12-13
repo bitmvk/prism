@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use prism_core::tool::Caller;
 use super::*;
 use crate::geometry::{StagePt, StageRect, StageSize};
@@ -144,7 +145,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
             panel_button(
                 s,
                 format!("guided-back-{}", id.number()),
-                "ui:back",
+                UiIcon::Back,
                 "Back to Geometry",
             )
             .on_press(|s: &mut State| {
@@ -184,7 +185,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
             "Add guide".to_string()
         })
         .opacity(if full { 0.38 } else { 1.0 })
-        .child(icon(s, "ui:add", 20.0).a11y_hidden())
+        .child(icon(s, UiIcon::Add, 20.0).a11y_hidden())
         .child(
             col()
                 .grow(1.0)
@@ -253,7 +254,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                     entry_button(
                         s,
                         format!("guide-toggle-{i}"),
-                        if guide.enabled { "ui:on" } else { "ui:off" },
+                        if guide.enabled { UiIcon::On } else { UiIcon::Off },
                         if guide.enabled {
                             "Hide guide"
                         } else {
@@ -273,7 +274,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                     }),
                 )
                 .child(
-                    entry_button(s, format!("guide-delete-{i}"), "ui:remove", "Delete guide")
+                    entry_button(s, format!("guide-delete-{i}"), UiIcon::Remove, "Delete guide")
                         .on_press(move |s: &mut State| {
                             let Some(mut guides) =
                                 s.find_instance(id).map(|i| pending_guides::shown(s, i))

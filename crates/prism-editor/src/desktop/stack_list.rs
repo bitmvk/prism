@@ -1,3 +1,4 @@
+use crate::{IconId, UiIcon};
 use crate::{IntoButton, DeskFeel};
 use super::*;
 use rune::PointerPress;
@@ -51,7 +52,7 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 })
                 .into_button("desk-entry-raw", format!("RAW, {demosaic}"), DeskFeel::Row)
                 .el()
-                .child(icon(s, "ui:raw", ROW_ICON).opacity(0.7))
+                .child(icon(s, UiIcon::Raw, ROW_ICON).opacity(0.7))
                 .child(
                     text(format!("RAW · {demosaic}"))
                         .font(ROW_FONT)
@@ -85,8 +86,8 @@ fn entry_row(
     let missing = flag.as_ref().is_some_and(crate::tool_sources_ui::RowFlag::skipped);
     let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(s, eng, rec, entry));
     let (icon_id, enabled) = match entry {
-        StackEntry::Tool(inst) => (inst.tool().0.as_str(), inst.enabled()),
-        StackEntry::Masked(m) => ("ui:mask", m.enabled),
+        StackEntry::Tool(inst) => (IconId::Tool(inst.tool()), inst.enabled()),
+        StackEntry::Masked(m) => (IconId::Ui(UiIcon::Mask), m.enabled),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
     let selected = s.open_committed_tool() == Some(id) || s.masks.open_mask() == Some(id);
@@ -103,7 +104,7 @@ fn entry_row(
         .label(format!("Show {name}"))
         .help(if enabled { "Hide" } else { "Show" })
         .child(
-            icon(s, if enabled { "ui:on" } else { "ui:off" }, 14.0).opacity(if enabled {
+            icon(s, if enabled { UiIcon::On } else { UiIcon::Off }, 14.0).opacity(if enabled {
                 0.75
             } else {
                 0.45
@@ -119,7 +120,7 @@ fn entry_row(
         .into_button(format!("desk-entry-delete-{}", id.number()), format!("Delete {name}"), DeskFeel::Row)
         .help("Delete (Del)")
         .el()
-        .child(icon(s, "ui:close", 13.0))
+        .child(icon(s, UiIcon::Close, 13.0))
         .on_press(move |s: &mut State| remove_entry(s, id));
     let menu_name = name.clone();
     row()

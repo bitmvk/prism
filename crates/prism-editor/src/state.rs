@@ -100,7 +100,7 @@ pub struct State {
     pub(crate) lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, EngineEpoch, [bool; 2])>>,
     pub(crate) prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
     pub(crate) preview_asks: crate::preview::Preview,
-    pub(crate) icons: HashMap<String, Pixels>,
+    pub(crate) icons: crate::Icons,
     pub(crate) layout: Layout,
     pub(crate) shell_shows_the_histogram: bool,
     pub(crate) readbacks_a_settled_preview_owes: crate::readback::ReadbacksWanted,
@@ -177,12 +177,7 @@ impl State {
 
     pub(crate) fn with_media(app_data: app_data::AppData, media: Arc<dyn media::Media>) -> Self {
         crate::readback::mark_this_as_the_ui_thread();
-        let mut icons = HashMap::new();
-        for (name, svg) in UI_ICONS {
-            if let Some(p) = svg_pixels(svg) {
-                icons.insert(format!("ui:{name}"), p);
-            }
-        }
+        let icons = crate::Icons::with_the_built_in_ones();
         let no_storage = !cfg!(test) && app_data.dir().is_none();
         let wake = crate::jobs::AppWake::default();
         let mut s = Self {

@@ -1,3 +1,4 @@
+use crate::UiIcon;
 use super::*;
 
 pub(super) const PICKER_COLS: usize = 4;
@@ -224,16 +225,16 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
                 .max_w(200.0)
                 .a11y_hidden(),
         )
-        .child(icon(s, "ui:chevron", 18.0).a11y_hidden())
+        .child(icon(s, UiIcon::Chevron, 18.0).a11y_hidden())
         .on_press(|s: &mut State| s.lib.picker.toggle_sheet(PickerSheet::Albums));
     let bar = top_bar(vec![
-        header_button(s, "picker-close", "ui:close", "Close", false).on_press(show_library),
+        header_button(s, "picker-close", UiIcon::Close, "Close", false).on_press(show_library),
         location,
         spacer(),
         header_button(
             s,
             "picker-filter",
-            "ui:filter",
+            UiIcon::Filter,
             "Filter",
             p.filter.is_active() || p.sheet == Some(PickerSheet::Filter),
         )
@@ -498,7 +499,7 @@ pub(super) fn albums_sheet(s: &State) -> El {
                 .radius(8.0)
                 .center()
                 .fill(t.bg)
-                .child(icon(s, "ui:open", 20.0))
+                .child(icon(s, UiIcon::Open, 20.0))
                 .a11y_hidden(),
         )
         .child(

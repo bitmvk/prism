@@ -1,3 +1,5 @@
+use crate::IconId;
+use crate::UiIcon;
 use crate::{Button, ButtonStyle};
 use super::*;
 
@@ -273,7 +275,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
             .hover(t.hover)
             .press(t.press)
             .opacity(0.85)
-            .child(icon(s, "ui:raw", 18.0))
+            .child(icon(s, UiIcon::Raw, 18.0))
             .child(
                 text(format!("RAW · {demosaic_name}"))
                     .font(type_::LABEL)
@@ -320,8 +322,8 @@ pub(crate) fn stack_row(
     let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(s, eng, rec, entry));
     let delete_label = format!("Delete {name}");
     let (icon_id, enabled, edit_icon, edit_label) = match entry {
-        StackEntry::Tool(inst) => (inst.tool().0.as_str(), inst.enabled(), "ui:raw", "Edit tool"),
-        StackEntry::Masked(m) => ("ui:mask", m.enabled, "ui:mask", "Edit mask"),
+        StackEntry::Tool(inst) => (IconId::Tool(inst.tool()), inst.enabled(), UiIcon::Raw, "Edit tool"),
+        StackEntry::Masked(m) => (IconId::Ui(UiIcon::Mask), m.enabled, UiIcon::Mask, "Edit mask"),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
     let mask = match place {
@@ -329,7 +331,7 @@ pub(crate) fn stack_row(
         _ => None,
     };
     let row_btn =
-        |key: &str, ic: &str, label: &str| entry_button(s, format!("{key}-{}", id.number()), ic, label);
+        |key: &str, ic: UiIcon, label: &str| entry_button(s, format!("{key}-{}", id.number()), ic, label);
     let edit = move |s: &mut State| {
         s.session.drags.stack = None;
         if missing {
@@ -358,13 +360,13 @@ pub(crate) fn stack_row(
         .child(
             row_btn(
                 "toggle",
-                if enabled { "ui:on" } else { "ui:off" },
+                if enabled { UiIcon::On } else { UiIcon::Off },
                 "Enable or disable",
             )
             .on_press(move |s: &mut State| toggle_entry(s, id)),
         )
         .child(
-            row_btn("remove", "ui:close", &delete_label)
+            row_btn("remove", UiIcon::Close, &delete_label)
                 .on_press(move |s: &mut State| remove_entry(s, id)),
         )
 }
@@ -584,6 +586,6 @@ pub(crate) fn entry_name(name: String, enabled: bool) -> El {
         .truncate()
 }
 
-pub(crate) fn entry_button(s: &State, key: String, ic: &str, label: &str) -> El {
+pub(crate) fn entry_button<'i>(s: &State, key: String, ic: impl Into<IconId<'i>>, label: &str) -> El {
     Button::new(key, label, ButtonStyle::Entry).icon(s, ic).el()
 }

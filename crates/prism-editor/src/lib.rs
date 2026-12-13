@@ -12,7 +12,7 @@ use prism_core::params::{
     Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, ParamUnit, WheelVal,
 };
 use prism_core::tool::{
-    Category, Ctx, HookOutcome, Icon, InputKind, Hook, LineGuides, ToolDef, ToolId, ToolKind, ToolOutput,
+    Category, Ctx, HookOutcome, InputKind, Hook, LineGuides, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use prism_core::{Engine, GpuContext, Instance, Registry};
 #[cfg(test)]
@@ -191,6 +191,8 @@ pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
 pub mod editor;
 
 mod chrome;
+mod icons;
+use icons::{IconId, Icons, UiIcon};
 mod clock_debounce;
 mod frame_metrics;
 use frame_metrics::Part;

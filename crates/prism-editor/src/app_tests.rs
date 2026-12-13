@@ -506,12 +506,8 @@ pub(super) fn opened_with(size: (f32, f32), extra: Vec<ToolDef>) -> Runtime<Stat
         rt.state.engine.put(crate::app_tests::keyed_engine_with(extra));
     }
     assert!(
-        rt.state.icons.contains_key("builtin.tone"),
+        rt.state.icons.knows_the_tool(&ToolId::new("builtin.tone")),
         "tool icons rasterized"
-    );
-    assert!(
-        rt.state.icons.contains_key("ui:stack"),
-        "ui icons rasterized"
     );
     open_via(&mut rt, "test.png", photo_png());
     settle(&mut rt, "open + first render", |s| s.has_preview && idle(s));

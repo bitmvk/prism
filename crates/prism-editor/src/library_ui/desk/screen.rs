@@ -1,3 +1,5 @@
+use crate::IconId;
+use crate::UiIcon;
 use crate::chrome::Unavailable;
 use crate::{IntoButton, DeskFeel};
 use super::*;
@@ -103,7 +105,7 @@ pub(super) fn section(title: &str) -> El {
 pub(super) fn side_row(
     s: &State,
     key: String,
-    icon_id: &str,
+    icon_id: UiIcon,
     label: String,
     count: Option<String>,
     on: bool,
@@ -144,7 +146,7 @@ pub(super) fn side_row(
         }))
 }
 
-pub(super) fn open_button(s: &State, key: &str, icon_id: &str, label: &str, chord: &str) -> El {
+pub(super) fn open_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, label: &str, chord: &str) -> El {
     let t = tok::theme(true);
     row()
         .w_full()
@@ -190,7 +192,7 @@ pub(super) fn sidebar(s: &State) -> El {
             side_row(
                 s,
                 "desk-lib-all".into(),
-                "ui:grid",
+                UiIcon::Grid,
                 "All photos".into(),
                 Some(counts.all.to_string()),
                 *current == Collection::All,
@@ -202,7 +204,7 @@ pub(super) fn sidebar(s: &State) -> El {
             side_row(
                 s,
                 "desk-lib-edited".into(),
-                "ui:edit",
+                UiIcon::Edit,
                 "Edited".into(),
                 Some(counts.edited.to_string()),
                 *current == Collection::Edited,
@@ -214,7 +216,7 @@ pub(super) fn sidebar(s: &State) -> El {
             side_row(
                 s,
                 "desk-lib-recent".into(),
-                "ui:history",
+                UiIcon::History,
                 "Recently added".into(),
                 Some(counts.recent.to_string()),
                 *current == Collection::Recent,
@@ -232,7 +234,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     .into_button("desk-lib-add-folder", "Open folder", DeskFeel::Row)
                     .help("Open folder (Ctrl+Shift+O)")
                     .el()
-                    .child(icon(s, "ui:add", 13.0).a11y_hidden())
+                    .child(icon(s, UiIcon::Add, 13.0).a11y_hidden())
                     .on_press(open_folder),
             ),
         );
@@ -254,7 +256,7 @@ pub(super) fn sidebar(s: &State) -> El {
         let mut head = side_row(
             s,
             folder_row_key(f),
-            "ui:folder",
+            UiIcon::Folder,
             folder_name(f),
             Some(count),
             *current == Collection::Folder(f.clone()),
@@ -289,7 +291,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     })
                     .into_button(folder_toggle_key(f), if open { "Collapse" } else { "Expand" }, DeskFeel::Plain)
                     .el()
-                    .child(icon(s, "ui:chevron", 11.0).opacity(0.7).a11y_hidden())
+                    .child(icon(s, UiIcon::Chevron, 11.0).opacity(0.7).a11y_hidden())
                     .on_press(move |s: &mut State| {
                         let c = &mut s.lib.desk.collapsed;
                         if !c.remove(&toggle_key) {
@@ -305,7 +307,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     side_row(
                         s,
                         folder_row_key(sub),
-                        "ui:folder",
+                        UiIcon::Folder,
                         folder_name(sub),
                         Some(n.label()),
                         *current == Collection::Folder(sub.clone()),
@@ -321,7 +323,7 @@ pub(super) fn sidebar(s: &State) -> El {
             side_row(
                 s,
                 "desk-lib-opened".into(),
-                "ui:image",
+                UiIcon::Image,
                 "Opened files".into(),
                 Some(counts.opened.to_string()),
                 *current == Collection::Opened,
@@ -344,7 +346,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     open_button(
                         s,
                         "desk-lib-open-folder",
-                        "ui:folder",
+                        UiIcon::Folder,
                         "Open folder…",
                         "Ctrl+Shift+O",
                     )
@@ -354,7 +356,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     open_button(
                         s,
                         "desk-lib-open-files",
-                        "ui:image",
+                        UiIcon::Image,
                         "Open files…",
                         "Ctrl+O",
                     )
@@ -380,7 +382,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     .radius(5.0)
                     .into_button("library-settings", "Settings", DeskFeel::Row)
                     .el()
-                    .child(icon(s, "ui:settings", 14.0).a11y_hidden())
+                    .child(icon(s, UiIcon::Settings, 14.0).a11y_hidden())
                     .child(text("Settings").font(FONT).color(t.text).a11y_hidden())
                     .on_press(crate::settings_ui::open),
             ),
@@ -437,7 +439,7 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
         .radius(6.0)
         .fill(t.bg)
         .border(1.0, Color::WHITE.alpha(0.1))
-        .child(icon(s, "ui:search", 13.0).opacity(0.6).a11y_hidden())
+        .child(icon(s, UiIcon::Search, 13.0).opacity(0.6).a11y_hidden())
         .child(
             text_input(&s.lib.desk.query, FONT)
                 .key("desk-lib-search")
@@ -588,7 +590,7 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> 
                 .radius(9.0)
                 .center()
                 .fill(Color::BLACK.alpha(0.6))
-                .child(icon(s, "ui:edit", 11.0))
+                .child(icon(s, UiIcon::Edit, 11.0))
                 .a11y_hidden(),
         );
     }
@@ -799,7 +801,7 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
                     .into_button("desk-lib-sel-clear", "Clear selection", DeskFeel::Row)
                     .help("Clear selection (Esc)")
                     .el()
-                    .child(icon(s, "ui:close", 12.0).a11y_hidden())
+                    .child(icon(s, UiIcon::Close, 12.0).a11y_hidden())
                     .on_press(|s: &mut State| s.lib.selection.clear()),
             ),
     )
