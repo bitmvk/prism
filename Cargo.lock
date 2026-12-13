@@ -3490,7 +3490,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "prism-android"
-version = "0.10.148+overhaul"
+version = "0.10.149+perf"
 dependencies = [
  "jni 0.21.1",
  "prism-editor",
@@ -3501,7 +3501,7 @@ dependencies = [
 
 [[package]]
 name = "prism-core"
-version = "0.10.148+overhaul"
+version = "0.10.149+perf"
 dependencies = [
  "avif-serialize",
  "base64 0.22.1",
@@ -3530,7 +3530,7 @@ dependencies = [
 
 [[package]]
 name = "prism-editor"
-version = "0.10.148+overhaul"
+version = "0.10.149+perf"
 dependencies = [
  "bytemuck",
  "image",
@@ -3550,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "prism-jxl"
-version = "0.10.148+overhaul"
+version = "0.10.149+perf"
 dependencies = [
  "prism-lint",
  "toml 0.9.12+spec-1.1.0",
@@ -3558,14 +3558,14 @@ dependencies = [
 
 [[package]]
 name = "prism-lint"
-version = "0.10.148+overhaul"
+version = "0.10.149+perf"
 dependencies = [
  "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
 name = "prism-luau"
-version = "0.10.148+overhaul"
+version = "0.10.149+perf"
 dependencies = [
  "bytemuck",
  "mlua",
@@ -3577,7 +3577,7 @@ dependencies = [
 
 [[package]]
 name = "prism-ml"
-version = "0.10.148+overhaul"
+version = "0.10.149+perf"
 dependencies = [
  "image",
  "libc",
@@ -3597,7 +3597,7 @@ dependencies = [
 
 [[package]]
 name = "prism-tools"
-version = "0.10.148+overhaul"
+version = "0.10.149+perf"
 dependencies = [
  "half",
  "image",
