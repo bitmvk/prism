@@ -98,6 +98,7 @@ impl State {
 
     pub(crate) fn put_on_disk_and_clean_up_before_exit(&mut self) {
         let deadline = Instant::now() + LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT;
+        crate::pending_guides::settle(self);
         self.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT);
         if !self.lib.library.wait_until_cleaned_up(deadline) {
             eprintln!(

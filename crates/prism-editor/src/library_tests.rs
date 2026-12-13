@@ -3418,13 +3418,21 @@ fn only_heif_photos_are_opened_by_the_platform_within_the_size_limit() {
 }
 
 #[test]
-fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
+fn unapplied_guides_are_settled_before_pause_gpu_loss_and_exit_saves() {
     use crate::settings::UnappliedGuides;
-    for (setting, gpu_lost) in [
-        (UnappliedGuides::Ask, false),
-        (UnappliedGuides::Discard, false),
-        (UnappliedGuides::Ask, true),
-        (UnappliedGuides::Discard, true),
+    #[derive(Debug, Clone, Copy)]
+    enum SavedWhen {
+        WindowLosesFocus,
+        GpuIsLost,
+        WindowCloses,
+    }
+    for (setting, saves) in [
+        (UnappliedGuides::Ask, SavedWhen::WindowLosesFocus),
+        (UnappliedGuides::Discard, SavedWhen::WindowLosesFocus),
+        (UnappliedGuides::Ask, SavedWhen::GpuIsLost),
+        (UnappliedGuides::Discard, SavedWhen::GpuIsLost),
+        (UnappliedGuides::Ask, SavedWhen::WindowCloses),
+        (UnappliedGuides::Discard, SavedWhen::WindowCloses),
     ] {
         let mut rt = app_on(phone(), None);
         import(&mut rt, &["fake:a"]);
@@ -3453,10 +3461,12 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
             );
         });
         assert!(rt.state.session.guides.edits.pending().is_some());
-        if gpu_lost {
-            rt.update(|s, _| s.engine_lost());
-        } else {
-            rt.window_focus(false);
+        match saves {
+            SavedWhen::GpuIsLost => rt.update(|s, _| s.engine_lost()),
+            SavedWhen::WindowLosesFocus => rt.window_focus(false),
+            SavedWhen::WindowCloses => {
+                assert_eq!(rt.request_close(), rune::CloseResponse::Close);
+            }
         }
         settle(&mut rt, "saved", idle);
         assert!(rt.state.session.guides.edits.pending().is_none());
@@ -3480,7 +3490,7 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
             })
             .unwrap_or(0);
         let want = usize::from(setting == UnappliedGuides::Ask);
-        assert_eq!(guides, want, "{setting:?}, GPU lost {gpu_lost}");
+        assert_eq!(guides, want, "{setting:?}, {saves:?}");
     }
 }
 
