@@ -176,6 +176,7 @@ struct HeldUntilTheirImportIsRead {
     photos: HashSet<PhotoId>,
     imports: Vec<HeldImport>,
     placed: Vec<PlacedImport>,
+    newly_placed: Vec<PhotoId>,
 }
 
 struct HeldImport {
@@ -187,16 +188,16 @@ struct HeldImport {
 }
 
 impl HeldImport {
-    fn release_together_once_read(&mut self, photos: &mut HashSet<PhotoId>) -> bool {
+    fn release_together_once_read(&mut self, photos: &mut HashSet<PhotoId>, newly_placed: &mut Vec<PhotoId>) -> bool {
         match self.placing {
-            Placing::Together if self.unread.is_empty() => self.release(self.still_held.len(), photos),
+            Placing::Together if self.unread.is_empty() => self.release(self.still_held.len(), photos, newly_placed),
             Placing::Together | Placing::PieceByPieceInOrder => false,
         }
     }
 
-    fn release_pieces_read(&mut self, photos: &mut HashSet<PhotoId>) -> bool {
+    fn release_pieces_read(&mut self, photos: &mut HashSet<PhotoId>, newly_placed: &mut Vec<PhotoId>) -> bool {
         match self.placing {
-            Placing::PieceByPieceInOrder => self.release(self.pieces_read(), photos),
+            Placing::PieceByPieceInOrder => self.release(self.pieces_read(), photos, newly_placed),
             Placing::Together => false,
         }
     }
@@ -205,9 +206,10 @@ impl HeldImport {
         self.still_held.iter().take_while(|p| !self.unread.contains(p)).count()
     }
 
-    fn release(&mut self, first: usize, photos: &mut HashSet<PhotoId>) -> bool {
+    fn release(&mut self, first: usize, photos: &mut HashSet<PhotoId>, newly_placed: &mut Vec<PhotoId>) -> bool {
         for p in self.still_held.drain(..first) {
             photos.remove(&p);
+            newly_placed.push(p);
         }
         first > 0
     }
@@ -236,7 +238,7 @@ impl HeldUntilTheirImportIsRead {
         let mut released = false;
         for import in &mut self.imports {
             if import.unread.remove(&id) {
-                released |= import.release_together_once_read(&mut self.photos);
+                released |= import.release_together_once_read(&mut self.photos, &mut self.newly_placed);
             }
         }
         self.move_out_what_is_placed();
@@ -250,7 +252,7 @@ impl HeldUntilTheirImportIsRead {
     fn release_pieces_read(&mut self) -> bool {
         let mut released = false;
         for import in &mut self.imports {
-            released |= import.release_pieces_read(&mut self.photos);
+            released |= import.release_pieces_read(&mut self.photos, &mut self.newly_placed);
         }
         self.move_out_what_is_placed();
         released
@@ -795,6 +797,10 @@ impl Library {
 
     pub(crate) fn take_placed_imports(&mut self) -> Vec<PlacedImport> {
         std::mem::take(&mut self.held.placed)
+    }
+
+    pub(crate) fn take_newly_placed(&mut self) -> Vec<PhotoId> {
+        std::mem::take(&mut self.held.newly_placed)
     }
 
     pub(crate) fn get(&self, id: PhotoId) -> Option<&Photo> {

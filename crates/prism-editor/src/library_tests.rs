@@ -18,6 +18,7 @@ struct FakeMedia {
     resumes: AtomicU64,
     thumb_failures: AtomicU64,
     exists_unknown: AtomicBool,
+    asked_whether_they_exist: AtomicU64,
     files: Option<std::path::PathBuf>,
     system_thumbs: AtomicBool,
     system_cap: std::sync::atomic::AtomicU32,
@@ -112,6 +113,7 @@ impl Media for FakeMedia {
         Ok(Some(crate::media::fit_thumb(img, long_edge)))
     }
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
+        self.asked_whether_they_exist.fetch_add(uris.len() as u64, Ordering::SeqCst);
         let items = self.items.lock().unwrap();
         uris.iter()
             .map(|u| {
@@ -3172,6 +3174,27 @@ fn an_imports_originals_are_checked_once_its_photos_are_placed() {
     media.release();
     settle(&mut rt, "placed and checked", |s| !s.lib.library.holds_any() && idle(s));
     assert!(rt.state.lib.missing.contains(&d), "a photo gone by the time it was placed is found missing");
+}
+
+#[test]
+fn placing_a_piece_of_a_large_import_checks_the_originals_of_that_piece_only() {
+    let per_piece = crate::library::PHOTOS_PLACED_TOGETHER;
+    let already = 10;
+    let (media, uris) = numbered_photos(already + per_piece + 1);
+    let mut rt = app_on(media.clone(), None);
+    pick_and_import(&mut rt, &uris[..already]);
+    settle(&mut rt, "the library of ten", idle);
+    let asked = || media.asked_whether_they_exist.load(Ordering::SeqCst);
+    let before = asked();
+    media.hold(&[uris.last().unwrap().as_str()]);
+    pick_and_import(&mut rt, &uris[already..]);
+    wait_for(&mut rt, "the first piece checked", |_| asked() >= before + per_piece as u64);
+    for _ in 0..10 {
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+    }
+    assert_eq!(rt.state.lib.library.placed().count(), already + per_piece);
+    assert_eq!(asked() - before, per_piece as u64, "only the piece placed is checked");
+    media.release();
 }
 
 #[test]

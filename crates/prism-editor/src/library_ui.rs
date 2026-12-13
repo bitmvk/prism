@@ -234,6 +234,8 @@ pub(crate) struct LibraryUi {
     pub(crate) missing: HashSet<PhotoId>,
     unknown: HashSet<PhotoId>,
     missing_check: Background<Vec<(PhotoId, Exists)>>,
+    placed_check: Background<Vec<(PhotoId, Exists)>>,
+    placed_unchecked: Vec<PhotoId>,
     recheck: Option<f64>,
     recheck_wait: f64,
     checked: (Access, u64),
@@ -283,6 +285,8 @@ impl LibraryUi {
             missing: HashSet::new(),
             unknown: HashSet::new(),
             missing_check: wake.background(),
+            placed_check: wake.background(),
+            placed_unchecked: Vec::new(),
             recheck: None,
             recheck_wait: MISSING_RECHECK_FIRST_DELAY_SECS,
             checked,
@@ -474,12 +478,28 @@ impl LibraryUi {
             .map(|p| (p.id, p.uri.clone()))
             .collect();
         self.recheck = None;
-        if photos.is_empty() {
+        if !photos.is_empty() {
+            self.missing_check.request(self.originals_check(photos));
+        }
+    }
+
+    fn check_the_originals_placed(&mut self) {
+        if self.placed_unchecked.is_empty() || self.placed_check.in_flight() {
             return;
         }
+        let photos: Vec<(PhotoId, String)> = std::mem::take(&mut self.placed_unchecked)
+            .into_iter()
+            .filter_map(|id| Some((id, self.library.get(id)?.uri.clone())))
+            .collect();
+        if !photos.is_empty() {
+            self.placed_check.request(self.originals_check(photos));
+        }
+    }
+
+    fn originals_check(&self, photos: Vec<(PhotoId, String)>) -> impl FnOnce() -> Vec<(PhotoId, Exists)> + Send + 'static {
         let media = self.media.clone();
         let originals = self.library.originals_dir();
-        self.missing_check.request(move || {
+        move || {
             crate::guard(
                 move || {
                     Ok::<_, String>(originals_exist(
@@ -491,7 +511,7 @@ impl LibraryUi {
                 |p| p,
             )
             .unwrap_or_default()
-        });
+        }
     }
 
     #[cfg(test)]
@@ -502,6 +522,8 @@ impl LibraryUi {
     pub(crate) fn in_flight(&self) -> bool {
         self.library.writing()
             || self.missing_check.in_flight()
+            || self.placed_check.in_flight()
+            || !self.placed_unchecked.is_empty()
             || self.copying.busy()
             || self.batch_jobs.busy()
             || self.aspect_jobs.busy()
@@ -1313,13 +1335,14 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         }
     }
     changed |= crate::settings_ui::land_folder_pick(s, tx);
-    let held_before = s.lib.library.held_count();
     changed |= s.lib.commit_aspects(clock, tx);
     changed |= s.lib.place_pieces_read(clock, tx);
-    if s.lib.library.held_count() < held_before {
-        s.lib.check_originals();
+    let placed = s.lib.library.take_newly_placed();
+    if !placed.is_empty() {
+        s.lib.placed_unchecked.extend(placed);
         keep_the_phone_library_at_its_top_if_it_was(s, tx);
     }
+    s.lib.check_the_originals_placed();
     s.lib.read_aspects();
     for placed in s.lib.library.take_placed_imports() {
         changed = true;
@@ -1338,7 +1361,8 @@ fn keep_the_phone_library_at_its_top_if_it_was(s: &State, tx: &mut Tx) {
 
 fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if let Some(found) = s.lib.missing_check.take() {
+    let answers = [s.lib.missing_check.take(), s.lib.placed_check.take()];
+    for found in answers.into_iter().flatten() {
         let lib = &mut s.lib;
         for (id, e) in found {
             match e {
@@ -1363,6 +1387,7 @@ fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    s.lib.check_the_originals_placed();
     let now = (s.lib.media.access(), s.lib.media.resumes());
     if now != s.lib.checked {
         s.lib.checked = now;
