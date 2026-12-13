@@ -2015,6 +2015,23 @@ fn a_batch_waits_for_a_gpu_that_does_not_come_at_most_its_limit_while_the_app_ru
 }
 
 #[test]
+fn opening_or_exporting_after_a_gpu_loss_with_no_new_device_says_the_gpu_has_not_come_back() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    rt.update(|s, _| s.engine.lose());
+    let a = photo_id(&rt.state, "fake:a");
+    tap(&mut rt, &ThumbKey::Library(a).cell_key());
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
+    assert_eq!(toast_text(&rt.state), crate::state::THE_GPU_HAS_NOT_COME_BACK);
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
+    tap(&mut rt, "library-export");
+    assert!(rt.state.lib.batch.is_none());
+    assert_eq!(toast_text(&rt.state), crate::state::THE_GPU_HAS_NOT_COME_BACK);
+}
+
+#[test]
 fn a_photo_whose_job_loses_the_engine_goes_back_to_the_batch_and_is_exported_once_the_engine_returns() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);

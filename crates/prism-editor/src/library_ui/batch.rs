@@ -222,11 +222,12 @@ pub(super) fn start_batch(s: &mut State, kind: BatchKind) {
     if s.lib.batch.is_some() {
         return;
     }
-    if s.engine.is() == crate::state::EngineIs::Starting && kind != BatchKind::Reset {
-        s.toast_what_happened(
-            "Prism is still starting, try again in a moment",
-            ToastKind::Info,
-        );
+    let the_engine_may_come = matches!(s.engine.is(), crate::state::EngineIs::Starting | crate::state::EngineIs::LostAndNotBack);
+    if the_engine_may_come
+        && kind != BatchKind::Reset
+        && let Some((why, kind)) = s.engine.why_there_is_none()
+    {
+        s.toast_what_happened(why, kind);
         return;
     }
     if kind == BatchKind::Export && s.export_running() {

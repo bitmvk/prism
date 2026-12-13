@@ -514,6 +514,7 @@ pub(crate) struct EngineAtEpoch<'a> {
 pub(crate) enum EngineIs {
     Starting,
     Running,
+    LostAndNotBack,
     CannotStart,
 }
 
@@ -522,8 +523,13 @@ enum EngineState {
     #[default]
     Starting,
     Running(HeldEngine),
+    LostAndNotBack,
     CannotStart,
 }
+
+pub(crate) const PRISM_IS_STILL_STARTING: &str = "Prism is still starting, try again in a moment";
+pub(crate) const THE_GPU_HAS_NOT_COME_BACK: &str = "The GPU stopped and hasn't come back yet, try again in a moment";
+pub(crate) const THE_GPU_IS_UNAVAILABLE: &str = "The GPU is unavailable";
 
 #[derive(Default)]
 pub(crate) struct EngineSlot {
@@ -540,7 +546,7 @@ impl EngineSlot {
     fn held(&self) -> Option<&HeldEngine> {
         match &self.state {
             EngineState::Running(held) => Some(held),
-            EngineState::Starting | EngineState::CannotStart => None,
+            EngineState::Starting | EngineState::LostAndNotBack | EngineState::CannotStart => None,
         }
     }
 
@@ -552,7 +558,17 @@ impl EngineSlot {
         match self.state {
             EngineState::Starting => EngineIs::Starting,
             EngineState::Running(_) => EngineIs::Running,
+            EngineState::LostAndNotBack => EngineIs::LostAndNotBack,
             EngineState::CannotStart => EngineIs::CannotStart,
+        }
+    }
+
+    pub(crate) fn why_there_is_none(&self) -> Option<(&'static str, crate::ToastKind)> {
+        match self.is() {
+            EngineIs::Running => None,
+            EngineIs::Starting => Some((PRISM_IS_STILL_STARTING, crate::ToastKind::Info)),
+            EngineIs::LostAndNotBack => Some((THE_GPU_HAS_NOT_COME_BACK, crate::ToastKind::Info)),
+            EngineIs::CannotStart => Some((THE_GPU_IS_UNAVAILABLE, crate::ToastKind::Error)),
         }
     }
 
@@ -586,7 +602,7 @@ impl EngineSlot {
     }
 
     pub(crate) fn lose(&mut self) {
-        self.state = EngineState::Starting;
+        self.state = EngineState::LostAndNotBack;
         self.its_output_changed();
     }
 
@@ -611,5 +627,22 @@ impl State {
             self.session.doc.redraw();
             self.render_document();
         }
+    }
+}
+
+#[cfg(test)]
+mod engine_slot_tests {
+    use super::*;
+
+    #[test]
+    fn the_engine_slot_says_why_there_is_no_engine_in_one_of_three_ways() {
+        let mut slot = EngineSlot::default();
+        assert_eq!(slot.why_there_is_none(), Some((PRISM_IS_STILL_STARTING, crate::ToastKind::Info)));
+        slot.lose();
+        assert_eq!(slot.why_there_is_none(), Some((THE_GPU_HAS_NOT_COME_BACK, crate::ToastKind::Info)), "a loss with no new device yet is not starting");
+        slot.starting();
+        assert_eq!(slot.why_there_is_none(), Some((PRISM_IS_STILL_STARTING, crate::ToastKind::Info)));
+        slot.cannot_start();
+        assert_eq!(slot.why_there_is_none(), Some((THE_GPU_IS_UNAVAILABLE, crate::ToastKind::Error)));
     }
 }

@@ -1030,11 +1030,8 @@ pub(crate) fn open_photo(s: &mut State, id: PhotoId) {
         );
         return;
     }
-    if s.engine.get().is_none() {
-        s.toast_what_happened(
-            "Prism is still starting, try again in a moment",
-            ToastKind::Info,
-        );
+    if let Some((why, kind)) = s.engine.why_there_is_none() {
+        s.toast_what_happened(why, kind);
         return;
     }
     if Library::copy_name(&photo.uri).is_none() && !s.lib.media.access().any() {
