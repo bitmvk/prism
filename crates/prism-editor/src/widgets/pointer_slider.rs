@@ -1,7 +1,7 @@
 use crate::document::{Progress};
-use super::{SliderScale, SliderTrack};
+use super::{Slider, SliderFit, SliderScale, SliderTrack};
 use crate::value_entry::{self, ValueField};
-use crate::value_format::{ValueFormat, is_whole_step};
+use crate::value_format::is_whole_step;
 use crate::{Field, State, current_scalar, param_key, set_param};
 use prism_core::edit::InstanceId;
 use rune::{
@@ -24,19 +24,6 @@ const VALUE_FONT: TextStyle = TextStyle::new(12.5, 500.0);
 const NOTCHES_PER_RANGE: f32 = 100.0;
 pub(crate) const NUDGE_SETTLE: Duration = Duration::from_millis(350);
 
-pub(crate) struct Slider<'a> {
-    pub(crate) id: InstanceId,
-    pub(crate) path: &'a Field,
-    pub(crate) label: &'a str,
-    pub(crate) value: f32,
-    pub(crate) default: f32,
-    pub(crate) range: (f32, f32),
-    pub(crate) step: f32,
-    pub(crate) format: ValueFormat,
-    pub(crate) width: f32,
-    pub(crate) track: SliderTrack,
-    pub(crate) pick: Option<El>,
-}
 
 impl SliderScale {
     fn knob_centre(self, v: f32, track_w: f32) -> f32 {
@@ -111,7 +98,9 @@ pub(crate) fn slider(sl: Slider) -> El {
         width,
         track,
         pick,
+        fit,
     } = sl;
+    assert_eq!(fit, SliderFit::Pointer, "a touch slider is drawn by widgets::slider");
     let value_text = format.label(value);
     let scale = SliderScale::new(range, step);
     let modified = scale.differs(value, default);

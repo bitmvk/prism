@@ -389,39 +389,27 @@ impl SliderFit {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn slider(
-    id: InstanceId,
-    path: &Field,
-    label: &str,
-    value: f32,
-    default: f32,
-    range: (f32, f32),
-    step: f32,
-    unit: ParamUnit,
-    width: f32,
-    fit: SliderFit,
-) -> El {
-    slider_picking(
-        id, path, label, value, default, range, step, unit, width, None, fit,
-    )
+pub(crate) struct Slider<'a> {
+    pub(crate) id: InstanceId,
+    pub(crate) path: &'a Field,
+    pub(crate) label: &'a str,
+    pub(crate) value: f32,
+    pub(crate) default: f32,
+    pub(crate) range: (f32, f32),
+    pub(crate) step: f32,
+    pub(crate) format: ValueFormat,
+    pub(crate) width: f32,
+    pub(crate) track: SliderTrack,
+    pub(crate) pick: Option<El>,
+    pub(crate) fit: SliderFit,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn slider_picking(
-    id: InstanceId,
-    path: &Field,
-    label: &str,
-    value: f32,
-    default: f32,
-    range: (f32, f32),
-    step: f32,
-    unit: ParamUnit,
-    width: f32,
-    pick: Option<El>,
-    fit: SliderFit,
-) -> El {
-    slider_with_track(
+pub(crate) fn slider(sl: Slider) -> El {
+    let SliderFit::Touch { track_h } = sl.fit else {
+        return pointer_slider::slider(sl);
+    };
+    let track_h = track_h.clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
+    let Slider {
         id,
         path,
         label,
@@ -429,72 +417,12 @@ pub(crate) fn slider_picking(
         default,
         range,
         step,
-        ValueFormat::of(unit, range, step),
+        format,
         width,
-        SliderTrack::Standard,
+        track: track_style,
         pick,
-        fit,
-    )
-}
-
-pub(crate) fn percent_slider(
-    id: InstanceId,
-    path: &Field,
-    label: &str,
-    value: f32,
-    default: f32,
-    width: f32,
-    fit: SliderFit,
-) -> El {
-    slider_with_track(
-        id,
-        path,
-        label,
-        value,
-        default,
-        (0.0, 1.0),
-        0.0,
-        ValueFormat::WHOLE_PERCENT_OF_ONE,
-        width,
-        SliderTrack::Standard,
-        None,
-        fit,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn slider_with_track(
-    id: InstanceId,
-    path: &Field,
-    label: &str,
-    value: f32,
-    default: f32,
-    range: (f32, f32),
-    step: f32,
-    format: ValueFormat,
-    width: f32,
-    track_style: SliderTrack,
-    pick: Option<El>,
-    fit: SliderFit,
-) -> El {
-    let track_h = match fit {
-        SliderFit::Touch { track_h } => track_h.clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H),
-        SliderFit::Pointer => {
-            return pointer_slider::slider(pointer_slider::Slider {
-                id,
-                path,
-                label,
-                value,
-                default,
-                range,
-                step,
-                format,
-                width,
-                track: track_style,
-                pick,
-            });
-        }
-    };
+        fit: _,
+    } = sl;
     let overhang = (SLIDER_HIT_H - track_h) * 0.5;
     let value_text = format.label(value);
     let scale = SliderScale::new(range, step);
@@ -957,9 +885,6 @@ pub(crate) fn wheel(
 ) -> El {
     let t = tok::theme(true);
     let size = wheel_size(width);
-    let hue_path = Field::param(path.clone()).comp(0);
-    let sat_path = Field::param(path.clone()).comp(1);
-    let lum_path = Field::param(path.clone()).comp(2);
     col()
         .w_full()
         .child(control_head(
@@ -977,36 +902,7 @@ pub(crate) fn wheel(
                 .justify_center()
                 .child(wheel_disc(id, path, label, value, default, size, scale)),
         )
-        .child(hue_slider(
-            id,
-            &hue_path,
-            value,
-            default.hue,
-            width,
-            scale,
-            fit,
-        ))
-        .child(percent_slider(
-            id,
-            &sat_path,
-            "Saturation",
-            value.sat,
-            default.sat,
-            width,
-            fit,
-        ))
-        .child(slider(
-            id,
-            &lum_path,
-            "Luminance",
-            value.lum,
-            default.lum,
-            (-1.0, 1.0),
-            0.0,
-            ParamUnit::Plain,
-            width,
-            fit,
-        ))
+        .children(wheel_sliders(id, path, value, default, width, scale, fit))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1077,50 +973,7 @@ pub(crate) fn wheel_group(
         selector = selector.child(tab);
     }
     let entry = &wheels[pick];
-    let hue_path = Field::param(entry.path.clone()).comp(0);
-    let sat_path = Field::param(entry.path.clone()).comp(1);
-    let lum_path = Field::param(entry.path.clone()).comp(2);
-    let sliders = |width: f32, fit: SliderFit| {
-        [
-            hue_slider(
-                id,
-                &hue_path,
-                entry.value,
-                entry.default.hue,
-                width,
-                scale,
-                fit,
-            ),
-            slider_with_track(
-                id,
-                &sat_path,
-                "Saturation",
-                entry.value.sat,
-                entry.default.sat,
-                (0.0, 1.0),
-                0.0,
-                ValueFormat::WHOLE_PERCENT_OF_ONE,
-                width,
-                SliderTrack::Standard,
-                None,
-                fit,
-            ),
-            slider_with_track(
-                id,
-                &lum_path,
-                "Luminance",
-                entry.value.lum,
-                entry.default.lum,
-                (-1.0, 1.0),
-                0.0,
-                ValueFormat::of(ParamUnit::Plain, (-1.0, 1.0), 0.0),
-                width,
-                SliderTrack::Standard,
-                None,
-                fit,
-            ),
-        ]
-    };
+    let sliders = |width: f32, fit: SliderFit| wheel_sliders(id, &entry.path, entry.value, entry.default, width, scale, fit);
     let disc = |size: f32| {
         wheel_disc(
             id,
@@ -1169,37 +1022,56 @@ pub(crate) fn wheel_group(
     )
 }
 
-fn hue_slider(
-    id: InstanceId,
-    path: &Field,
-    value: WheelVal,
-    default: f32,
-    width: f32,
-    scale: f32,
-    fit: SliderFit,
-) -> El {
-    let range = (0.0, 360.0);
-    let hue = value.hue;
-    let dim = if value.sat == 0.0 {
-        HUE_IDLE_OPACITY
-    } else {
-        1.0
-    };
-    slider_with_track(
-        id,
-        path,
-        "Hue",
-        hue,
-        default,
-        range,
-        0.0,
-        ValueFormat::of(ParamUnit::Degrees, range, 0.0),
-        width,
-        SliderTrack::Gradient(wheel_hue_track(width, scale)),
-        None,
-        fit,
-    )
-    .opacity(dim)
+const HUE_RANGE: (f32, f32) = (0.0, 360.0);
+const LUMINANCE_RANGE: (f32, f32) = (-1.0, 1.0);
+
+fn wheel_sliders(id: InstanceId, path: &ParamPath, value: WheelVal, default: WheelVal, width: f32, scale: f32, fit: SliderFit) -> [El; 3] {
+    let hue_dim = if value.sat == 0.0 { HUE_IDLE_OPACITY } else { 1.0 };
+    [
+        slider(Slider {
+            id,
+            path: &Field::param(path.clone()).comp(0),
+            label: "Hue",
+            value: value.hue,
+            default: default.hue,
+            range: HUE_RANGE,
+            step: 0.0,
+            format: ValueFormat::of(ParamUnit::Degrees, HUE_RANGE, 0.0),
+            width,
+            track: SliderTrack::Gradient(wheel_hue_track(width, scale)),
+            pick: None,
+            fit,
+        })
+        .opacity(hue_dim),
+        slider(Slider {
+            id,
+            path: &Field::param(path.clone()).comp(1),
+            label: "Saturation",
+            value: value.sat,
+            default: default.sat,
+            range: (0.0, 1.0),
+            step: 0.0,
+            format: ValueFormat::WHOLE_PERCENT_OF_ONE,
+            width,
+            track: SliderTrack::Standard,
+            pick: None,
+            fit,
+        }),
+        slider(Slider {
+            id,
+            path: &Field::param(path.clone()).comp(2),
+            label: "Luminance",
+            value: value.lum,
+            default: default.lum,
+            range: LUMINANCE_RANGE,
+            step: 0.0,
+            format: ValueFormat::of(ParamUnit::Plain, LUMINANCE_RANGE, 0.0),
+            width,
+            track: SliderTrack::Standard,
+            pick: None,
+            fit,
+        }),
+    ]
 }
 
 pub(crate) const HUE_IDLE_OPACITY: f32 = 0.5;
@@ -1855,20 +1727,20 @@ pub(crate) fn band_group(
                 )),
                 None => SliderTrack::Standard,
             };
-            body = body.child(slider_with_track(
+            body = body.child(slider(Slider {
                 id,
-                &field_path,
-                &f.label,
-                *x,
-                *default,
-                (*min, *max),
-                0.0,
-                ValueFormat::of(*unit, (*min, *max), 0.0),
+                path: &field_path,
+                label: &f.label,
+                value: *x,
+                default: *default,
+                range: (*min, *max),
+                step: 0.0,
+                format: ValueFormat::of(*unit, (*min, *max), 0.0),
                 width,
                 track,
-                None,
+                pick: None,
                 fit,
-            ));
+            }));
         }
     }
     body
@@ -2967,19 +2839,23 @@ pub(crate) fn range(
             .paint_order(1),
         )
         .child(bar)
-        .child(slider(
+        .child(slider(Slider {
             id,
-            &feather_path,
-            "Feather",
-            value.feather,
-            default.feather,
-            (0.0, 0.5),
-            0.0,
-            ParamUnit::Plain,
+            path: &feather_path,
+            label: "Feather",
+            value: value.feather,
+            default: default.feather,
+            range: FEATHER_RANGE,
+            step: 0.0,
+            format: ValueFormat::of(ParamUnit::Plain, FEATHER_RANGE, 0.0),
             width,
+            track: SliderTrack::Standard,
+            pick: None,
             fit,
-        ))
+        }))
 }
+
+const FEATHER_RANGE: (f32, f32) = (0.0, 0.5);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum RangeHandleDrag {

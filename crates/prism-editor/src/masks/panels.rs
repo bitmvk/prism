@@ -905,37 +905,43 @@ pub(crate) fn layer_panel(
                 },
                 ParamValue::Float(x),
             ) if def.callbacks.defines(Hook::Stroke) && spec.key == "size" => {
-                widgets::slider_with_track(
+                widgets::slider(widgets::Slider {
                     id,
-                    &Field::param(path),
-                    &spec.label,
-                    *x,
-                    *default,
-                    (*min, *max),
-                    0.0,
-                    crate::value_format::ValueFormat::TENTH_PERCENT_OF_ONE,
+                    path: &Field::param(path),
+                    label: &spec.label,
+                    value: *x,
+                    default: *default,
+                    range: (*min, *max),
+                    step: 0.0,
+                    format: crate::value_format::ValueFormat::TENTH_PERCENT_OF_ONE,
                     width,
-                    widgets::SliderTrack::Standard,
-                    None,
-                    ctl.fit,
-                )
+                    track: widgets::SliderTrack::Standard,
+                    pick: None,
+                    fit: ctl.fit,
+                })
             }
             _ => ctl.value(&spec.label, &spec.kind, &value, path),
         });
     }
-    c = c.child(widgets::percent_slider(
+    c = c.child(widgets::slider(widgets::Slider {
         id,
-        &Field::Density,
-        "Layer strength",
-        l.density,
-        1.0,
+        path: &Field::Density,
+        label: "Layer strength",
+        value: l.density,
+        default: FULL_LAYER_STRENGTH,
+        range: (0.0, FULL_LAYER_STRENGTH),
+        step: 0.0,
+        format: crate::value_format::ValueFormat::WHOLE_PERCENT_OF_ONE,
         width,
-        ctl.fit,
-    ));
+        track: widgets::SliderTrack::Standard,
+        pick: None,
+        fit: ctl.fit,
+    }));
     PanelParts::new(header, c.children(crate::packed_tail(s)))
 }
 
 const HINT_H: f32 = 20.0;
+const FULL_LAYER_STRENGTH: f32 = 1.0;
 
 fn is_first(m: &MaskStack, id: InstanceId) -> bool {
     let layers = &m.mask.layers;

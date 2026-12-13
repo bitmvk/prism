@@ -1,4 +1,5 @@
 use crate::document::DrawnVersion;
+use crate::value_format::ValueFormat;
 use prism_core::tool::Caller;
 use prism_core::util::ContentHash;
 use crate::{add_tool, col, Ctx, delete_instance, EditRecord, el, El, Engine, entries_rendered_before, entry_button, entry_name, entry_row, eyedropper, Field, guided_panel, guides_tab_open, HashMap, HasPopup, icon, icon_segment_button, InputKind, Instance, instance_guides, instance_icon_id, InstanceId, instance_name, Kit, leave_guided, mask_path, masks, modal_layers, open_guided, option_icon_id, panel_button, PANEL_HEADER_H, PanelParts, panel_room, panel_view, PanelView, panel_width, param_key, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, PathSeg, pending_guides, pill_button, place, Progress, reset_entry, row, ScrollSpec, SECTION_H, segment_button, segmented_control, set_param_value, siblings, stack_at, STACK_ROW_GAP, STACK_ROW_H, State, switch_instance, takes_presses, text, toggle_entry, tok, ToolDef, ToolId, ToolKind, ToolOutput, Transition, type_, white_balance, widgets};
@@ -68,6 +69,8 @@ impl ToolPicks {
         self.wheels.is_empty() && self.curves.is_empty() && self.bands.is_empty() && self.tabs.is_empty()
     }
 }
+
+const INT_SLIDER_STEP: f32 = 1.0;
 
 pub(crate) struct Ctl<'a> {
     pub(crate) k: &'a Kit,
@@ -321,31 +324,37 @@ impl Ctl<'_> {
                     ..
                 },
                 V::Float(x),
-            ) => widgets::slider_picking(
+            ) => widgets::slider(widgets::Slider {
                 id,
-                &Field::param(path.clone()),
+                path: &Field::param(path.clone()),
                 label,
-                *x,
-                *default,
-                (*min, *max),
-                0.0,
-                *unit,
-                self.width,
-                self.eyedropper(label, kind, &path, eyedropper::Size::Label),
-                self.fit,
-            ),
-            (K::Int { default, min, max }, V::Int(x)) => widgets::slider(
-                id,
-                &Field::param(path),
-                label,
-                *x as f32,
-                *default as f32,
-                (*min as f32, *max as f32),
-                1.0,
-                ParamUnit::Plain,
-                self.width,
-                self.fit,
-            ),
+                value: *x,
+                default: *default,
+                range: (*min, *max),
+                step: 0.0,
+                format: ValueFormat::of(*unit, (*min, *max), 0.0),
+                width: self.width,
+                track: widgets::SliderTrack::Standard,
+                pick: self.eyedropper(label, kind, &path, eyedropper::Size::Label),
+                fit: self.fit,
+            }),
+            (K::Int { default, min, max }, V::Int(x)) => {
+                let range = (*min as f32, *max as f32);
+                widgets::slider(widgets::Slider {
+                    id,
+                    path: &Field::param(path),
+                    label,
+                    value: *x as f32,
+                    default: *default as f32,
+                    range,
+                    step: INT_SLIDER_STEP,
+                    format: ValueFormat::of(ParamUnit::Plain, range, INT_SLIDER_STEP),
+                    width: self.width,
+                    track: widgets::SliderTrack::Standard,
+                    pick: None,
+                    fit: self.fit,
+                })
+            }
             (K::Bool { .. }, V::Bool(b)) => {
                 if let Some(toggle) = fill_toggle(self.state, id, &path, label)
                 {
