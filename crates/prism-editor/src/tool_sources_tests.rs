@@ -66,7 +66,7 @@ fn with_sources(rt: &mut Rt, name: &str, web: HashMap<String, Vec<u8>>) -> std::
 }
 
 fn app() -> Rt {
-    let mut rt = rune::App::new(crate::app_tests::phone_app())
+    let mut rt = crate::lifecycle::app_with_lifecycle(crate::app_tests::phone_app())
         .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());

@@ -402,11 +402,25 @@ impl LibraryUi {
     fn commit_aspects(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let committed = self.place_found_aspects(clock, tx);
         if self.aspects_unsaved && self.aspect_saves.is_due(clock, tx) {
-            self.aspect_saves.took_its_turn(clock);
-            self.aspects_unsaved = false;
-            self.library.save();
+            self.save_the_placed_aspects(clock);
         }
         committed
+    }
+
+    pub(crate) fn put_the_read_aspects_on_disk(&mut self, clock: f64) {
+        if !self.aspect_found.is_empty() {
+            self.aspect_commits.took_its_turn(clock);
+            self.aspects_unsaved |= self.library.place_with_aspects_read(&std::mem::take(&mut self.aspect_found));
+        }
+        if self.aspects_unsaved {
+            self.save_the_placed_aspects(clock);
+        }
+    }
+
+    fn save_the_placed_aspects(&mut self, clock: f64) {
+        self.aspect_saves.took_its_turn(clock);
+        self.aspects_unsaved = false;
+        self.library.save();
     }
 
     fn place_found_aspects(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -1418,7 +1432,7 @@ fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn land_writes(s: &mut State, clock: f64) -> bool {
+pub(crate) fn land_writes(s: &mut State, clock: f64) -> bool {
     let mut changed = false;
     for (_, r) in s.lib.library.take_written() {
         match r {
@@ -1522,3 +1536,7 @@ pub(crate) mod keys {
         format!("desk-lib-item-{index}")
     }
 }
+
+#[cfg(test)]
+#[path = "library_ui_tests.rs"]
+mod tests;

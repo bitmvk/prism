@@ -274,7 +274,7 @@ fn app_on(media: Arc<FakeMedia>, dir: Option<&std::path::Path>) -> Rt {
 }
 
 fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> Rt {
-    let mut rt = rune::App::new(crate::app_tests::phone_app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
+    let mut rt = crate::lifecycle::app_with_lifecycle(crate::app_tests::phone_app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
     rt.update(|s, _| {
         if let Some(dir) = dir {
             s.app_data = app_data::AppData::load(Some(dir), &s.wake);
@@ -3737,5 +3737,62 @@ fn an_edit_made_while_another_photo_opens_is_on_disk_once_that_photo_lands() {
         Some(1.0),
         "the edit made on a while c loaded was saved before c replaced it"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn closing_puts_an_edit_inside_the_autosave_delay_a_failed_record_and_a_failed_setting_on_disk() {
+    let dir = temp_dir("close-flushes");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:b"]);
+    settle(&mut rt, "imported", idle);
+    let (a, b) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:b"));
+
+    open_from_library(&mut rt, "fake:b");
+    let edits = dir.join("library").join("edits");
+    let _ = std::fs::remove_dir_all(&edits);
+    std::fs::write(&edits, b"a file where the edits folder goes").unwrap();
+    edit_exposure(&mut rt, 1.0);
+    settle(&mut rt, "the failed save", |s| toast_text(s).contains("Edits not saved"));
+    let b_source = rt.state.session.doc.rec().unwrap().source().id.clone();
+    let b_record = rt.state.session.doc.rec().cloned();
+    leave_editor(&mut rt);
+
+    let settings_file = dir.join("settings.json");
+    std::fs::create_dir_all(&settings_file).unwrap();
+    rt.update(|s, _| {
+        s.settings.keep_location = !s.settings.keep_location;
+        crate::settings::save(s);
+    });
+    settle(&mut rt, "the failed settings save", |s| toast_text(s).contains("Couldn't save settings"));
+    let kept_location = rt.state.settings.keep_location;
+
+    std::fs::remove_file(&edits).unwrap();
+    let a_key = ThumbKey::Library(a).cell_key();
+    wait_for(&mut rt, &a_key, |rt| rt.find(&a_key).is_some());
+    tap(&mut rt, &a_key);
+    settle(&mut rt, "a opens", |s| s.has_preview && s.lib.editing == Some(a));
+    tap(&mut rt, "tool-builtin.tone");
+    let tool = rt.state.session.doc.pending().unwrap().id();
+    rt.update(|s, _| set_param(s, tool, param_path!("tone.exposure"), 0.7, Progress::GestureStep));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.session.doc.history().in_gesture(), "the drag is still on");
+    let a_source = rt.state.session.doc.rec().unwrap().source().id.clone();
+    let a_record = rt.state.session.doc.rec().cloned();
+
+    std::fs::remove_dir(&settings_file).unwrap();
+    assert_eq!(rt.state.lib.library.records_not_on_disk_yet(), 1, "b's record waits for its retry");
+    assert_eq!(rt.request_close(), rune::CloseResponse::Close);
+
+    let on_disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default());
+    let eng = rt.state.engine.cloned().unwrap();
+    let saved = |photo, source| {
+        let saved = on_disk.store_for(photo).load(source).unwrap().expect("a record on disk");
+        eng.admit(saved).ok()
+    };
+    assert_eq!(saved(a, &a_source), a_record, "the drag step younger than the autosave delay");
+    assert_eq!(saved(b, &b_source), b_record, "the record whose save failed");
+    let settings = app_data::AppData::load(Some(&dir), &crate::jobs::AppWake::default()).settings();
+    assert_eq!(settings.keep_location, kept_location, "the setting whose save failed");
     let _ = std::fs::remove_dir_all(&dir);
 }

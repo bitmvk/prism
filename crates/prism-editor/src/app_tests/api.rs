@@ -545,9 +545,9 @@ fn shells_build_panels_and_act_through_the_editor_api() {
 fn each_shell_starts_its_app_in_its_own_layout() {
     for _ in 0..2 {
         let rt =
-            App::new(app_spec::<DesktopTest>()).headless_runtime((1200.0, 800.0), Env::new(true, 2.0));
+            crate::lifecycle::app_with_lifecycle(app_spec::<DesktopTest>()).headless_runtime((1200.0, 800.0), Env::new(true, 2.0));
         assert_eq!(api::layout(&rt.state), Layout::Desktop);
-        let rt = App::new(app_spec::<PhoneTest>()).headless_runtime((390.0, 844.0), Env::new(true, 3.0));
+        let rt = crate::lifecycle::app_with_lifecycle(app_spec::<PhoneTest>()).headless_runtime((390.0, 844.0), Env::new(true, 3.0));
         assert_eq!(api::layout(&rt.state), Layout::Phone);
     }
 }
@@ -582,7 +582,7 @@ fn the_histogram_shown_before_the_first_render_lands_gets_its_look_without_an_ed
 
 #[test]
 fn a_photo_opened_in_the_desktop_app_publishes_its_look_and_draws_its_scopes() {
-    let mut rt = App::new(crate::app_tests::desktop_app())
+    let mut rt = crate::lifecycle::app_with_lifecycle(crate::app_tests::desktop_app())
         .on_popup_menu(desktop::on_popup_menu)
         .headless_runtime((1200.0, 800.0), Env::new(true, 2.0));
     assert_eq!(api::layout(&rt.state), Layout::Desktop, "the desktop app starts on the desktop");

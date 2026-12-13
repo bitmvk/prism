@@ -1123,6 +1123,21 @@ impl Library {
         None
     }
 
+    pub(crate) fn write_the_held_records_now(&mut self) {
+        if let Some(failed) = &mut self.failed_write {
+            failed.retry_at = None;
+        }
+        self.write_held_records_again();
+    }
+
+    pub(crate) fn wait_until_written(&self, deadline: std::time::Instant) -> bool {
+        self.writer.wait_until_idle(deadline)
+    }
+
+    pub(crate) fn records_not_on_disk_yet(&self) -> usize {
+        lock(&self.store.not_on_disk_yet).len()
+    }
+
     fn write_held_records_again(&self) {
         for (key, rec, queued_by) in self.store.held() {
             self.queue_record_write(key, &rec, queued_by);

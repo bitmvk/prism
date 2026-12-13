@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 
 pub(crate) const SETTINGS_WRITER_THREAD: &str = "prism-settings-writer";
 
-pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT: Duration = Duration::from_secs(5);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsFile {
     Settings,
@@ -130,18 +128,15 @@ impl SettingsWriter {
         next_retry_in.map(Duration::from_secs_f64)
     }
 
-    pub(crate) fn finish_the_writes_before_exit(&mut self, at_most: Duration) {
-        self.retry_the_failed_writes_now();
-        self.writer.wait_until_idle(Instant::now() + at_most);
-        for message in self.take_the_finished_writes(0.0) {
-            eprintln!("prism: {message}");
-        }
-        for file in self.not_on_disk_yet.keys() {
-            eprintln!("prism: {}", file.failure_message(&format!("not written within {at_most:?}, given up")));
-        }
+    pub(crate) fn wait_until_written(&self, deadline: Instant) -> bool {
+        self.writer.wait_until_idle(deadline)
     }
 
-    fn retry_the_failed_writes_now(&mut self) {
+    pub(crate) fn files_not_on_disk_yet(&self) -> Vec<SettingsFile> {
+        self.not_on_disk_yet.keys().copied().collect()
+    }
+
+    pub(crate) fn retry_the_failed_writes_now(&mut self) {
         for (file, failed) in &mut self.failed {
             if failed.retry_at.take().is_some()
                 && let Some(held) = self.not_on_disk_yet.get(file)
@@ -314,7 +309,7 @@ mod tests {
         let release = s.app_data.writer.hold_the_writer_until_dropped();
         let bound = Duration::from_millis(30);
         let started = Instant::now();
-        s.app_data.writer.finish_the_writes_before_exit(bound);
+        s.put_on_disk_what_is_not_there_yet(bound);
         assert!(started.elapsed() >= bound, "exit waited for the busy writer up to its bound");
         assert_eq!(settings_writes(), [true], "the retry was not run on the exiting thread");
 

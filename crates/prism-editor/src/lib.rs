@@ -173,10 +173,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 const LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub fn app<S: Shell>() -> rune::App<State> {
-    rune::App::new(app_spec::<S>())
+    lifecycle::app_with_lifecycle(app_spec::<S>())
         .compositor(PhotoCompositor::default())
         .on_popup_menu(desktop::on_popup_menu)
-        .on_close(|s, _| s.app_data.writer.finish_the_writes_before_exit(settings_writer::LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT))
         .settle_ready(LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE, |s| !s.anything_in_flight())
 }
 
@@ -194,6 +193,7 @@ pub mod editor;
 
 mod chrome;
 mod icons;
+mod lifecycle;
 use icons::{IconId, Icons, UiIcon};
 mod clock_debounce;
 mod frame_metrics;

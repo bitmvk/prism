@@ -7,7 +7,7 @@ use prism_core::params::ParamSpec;
 use prism_core::params::{Curve, RangeVal, WheelVal};
 use prism_core::util::hash_bytes;
 use prism_core::{Params};
-use rune::{App, Env, Runtime};
+use rune::{Env, Runtime};
 use std::sync::atomic::Ordering;
 
 pub(super) fn gpu_image(w: u32, h: u32, rgba: &[u8]) -> GpuImage {
@@ -202,7 +202,7 @@ fn runtime() -> Runtime<State> {
 }
 
 fn runtime_at(size: (f32, f32)) -> Runtime<State> {
-    let mut rt = App::new(phone_app())
+    let mut rt = crate::lifecycle::app_with_lifecycle(phone_app())
         .on_popup_menu(desktop::on_popup_menu)
         .headless_runtime(size, Env::new(true, 3.0));
     rt.state.lib.show(library_ui::Screen::Editor);
