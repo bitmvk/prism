@@ -149,10 +149,10 @@ fn the_blank_part_of_a_stack_row_opens_the_tool() {
         rt.frame(1.0 / 60.0);
     }
     let name = element_rect(&rt, &format!("rename-{}", tone.number()));
-    let blank = element_rect(&rt, &format!("entry-open-{}", tone.number()));
+    let blank = element_rect(&rt, &crate::stack_panel::keys::entry_open(tone));
     assert!(blank[0] >= name[0] + name[2] - 0.5, "{name:?} {blank:?}");
     assert!(blank[2] > 48.0, "the rest of the row: {blank:?}");
-    tap(&mut rt, &format!("entry-open-{}", tone.number()));
+    tap(&mut rt, &crate::stack_panel::keys::entry_open(tone));
     assert_eq!(renaming(&rt), None);
     assert_eq!(rt.state.open_committed_tool(), Some(tone), "it opened the tool");
 }
@@ -223,7 +223,7 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     tap(&mut rt, crate::masks::CURRENT);
     settled(&mut rt);
     rt.frame(1.0);
-    assert!(rt.find(&format!("mask-layer-open-{}", first.number())).is_some());
+    assert!(rt.find(&crate::masks::keys::mask_layer_open(first)).is_some());
 
     open_rename(&mut rt, first);
     rename_to(&mut rt, "Face");
@@ -233,7 +233,7 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     let other = shown_text(&rt, &format!("rename-{}", second.number())).unwrap_or_default();
     assert!(other.starts_with("Radial Gradient"), "{other}");
 
-    tap_off_name(&mut rt, &format!("mask-layer-open-{}", second.number()));
+    tap_off_name(&mut rt, &crate::masks::keys::mask_layer_open(second));
     settled(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(second));
     assert_eq!(
@@ -309,7 +309,7 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     assert_eq!(mask_name(&rt, a), None, "its default typed out");
     assert_eq!(steps(&rt), before);
 
-    tap(&mut rt, &format!("stack-edit-{}", b.number()));
+    tap(&mut rt, &crate::stack_panel::keys::stack_edit(b));
     settled(&mut rt);
     tap(&mut rt, "mask-actions");
     tap(&mut rt, "mask-rename");

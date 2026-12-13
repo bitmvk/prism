@@ -21,7 +21,7 @@ pub(crate) enum DragRow {
 impl DragRow {
     fn key(self) -> String {
         match self {
-            DragRow::Entry(id) => format!("drag-{}", id.number()),
+            DragRow::Entry(id) => crate::stack_panel::keys::drag(id),
             DragRow::AiTarget(a) => format!("drag-ai-target-{}", a.name().to_ascii_lowercase()),
         }
     }
@@ -331,8 +331,7 @@ pub(crate) fn stack_row(
         Place::Mask(mask) if s.masks.open_mask() != Some(mask) => Some(mask),
         _ => None,
     };
-    let row_btn =
-        |key: &str, ic: UiIcon, label: &str| entry_button(s, format!("{key}-{}", id.number()), ic, label);
+    let row_btn = |key: String, ic: UiIcon, label: &str| entry_button(s, key, ic, label);
     let edit = move |s: &mut State| {
         s.session.drags.stack = None;
         if missing {
@@ -346,28 +345,28 @@ pub(crate) fn stack_row(
             switch_instance(s, id);
         }
     };
-    entry_row(format!("entry-{}", id.number()), s.open_committed_tool() == Some(id))
+    entry_row(crate::stack_panel::keys::entry(id), s.open_committed_tool() == Some(id))
         .child(handle)
         .child(icon(s, icon_id, 20.0).opacity(if missing { 0.4 } else { 1.0 }))
         .child(rename::name_button(s, id, name, enabled && !missing).h(48.0))
         .child(
-            el().key(format!("entry-open-{}", id.number()))
+            el().key(crate::stack_panel::keys::entry_open(id))
                 .grow(1.0)
                 .h(48.0)
                 .a11y_hidden()
                 .on_press(edit),
         )
-        .child(row_btn("stack-edit", edit_icon, edit_label).on_press(edit))
+        .child(row_btn(keys::stack_edit(id), edit_icon, edit_label).on_press(edit))
         .child(
             row_btn(
-                "toggle",
+                keys::toggle(id),
                 if enabled { UiIcon::On } else { UiIcon::Off },
                 "Enable or disable",
             )
             .on_press(move |s: &mut State| toggle_entry(s, id)),
         )
         .child(
-            row_btn("remove", UiIcon::Close, &delete_label)
+            row_btn(keys::remove(id), UiIcon::Close, &delete_label)
                 .on_press(move |s: &mut State| remove_entry(s, id)),
         )
 }
@@ -588,4 +587,32 @@ pub(crate) fn entry_name(name: String, enabled: bool) -> El {
 
 pub(crate) fn entry_button<'i>(s: &State, key: String, ic: impl Into<IconId<'i>>, label: &str) -> El {
     Button::new(key, label, ButtonStyle::Entry).icon(s, ic).el()
+}
+
+pub(crate) mod keys {
+    use prism_core::edit::InstanceId;
+
+    pub(crate) fn entry(id: InstanceId) -> String {
+        format!("entry-{}", id.number())
+    }
+
+    pub(crate) fn drag(id: InstanceId) -> String {
+        format!("drag-{}", id.number())
+    }
+
+    pub(crate) fn entry_open(id: InstanceId) -> String {
+        format!("entry-open-{}", id.number())
+    }
+
+    pub(crate) fn stack_edit(id: InstanceId) -> String {
+        format!("stack-edit-{}", id.number())
+    }
+
+    pub(crate) fn remove(id: InstanceId) -> String {
+        format!("remove-{}", id.number())
+    }
+
+    pub(crate) fn toggle(id: InstanceId) -> String {
+        format!("toggle-{}", id.number())
+    }
 }

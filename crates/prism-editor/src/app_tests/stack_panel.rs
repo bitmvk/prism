@@ -19,17 +19,17 @@ fn stack_panel_reorders_hides_and_removes() {
     let exposure = rt.state.session.doc.rec().unwrap().stack()[0].id();
     let vignette = rt.state.session.doc.rec().unwrap().stack()[1].id();
     let (_, ey) = rt
-        .find(&format!("entry-{}", exposure.number()))
+        .find(&crate::stack_panel::keys::entry(exposure))
         .expect("exposure row");
     let (_, vy) = rt
-        .find(&format!("entry-{}", vignette.number()))
+        .find(&crate::stack_panel::keys::entry(vignette))
         .expect("vignette row");
     assert!(
         vy < ey,
         "stack displays bottom-to-top: vignette (y={vy}) must appear above exposure (y={ey})"
     );
     let (hx, hy) = rt
-        .find(&format!("drag-{}", vignette.number()))
+        .find(&crate::stack_panel::keys::drag(vignette))
         .expect("drag handle");
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy + STACK_ROW_PITCH);
@@ -49,9 +49,9 @@ fn stack_panel_reorders_hides_and_removes() {
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
     }
-    tap(&mut rt, &format!("toggle-{}", vignette.number()));
+    tap(&mut rt, &crate::stack_panel::keys::toggle(vignette));
     assert!(!instances(&rt.state)[0].1, "hidden");
-    tap(&mut rt, &format!("remove-{}", vignette.number()));
+    tap(&mut rt, &crate::stack_panel::keys::remove(vignette));
     assert_eq!(instances(&rt.state).len(), 1, "removed");
     settle(&mut rt, "render", idle);
     assert!(
@@ -220,16 +220,16 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
 
     toggle_stack(&mut rt);
     rt.frame(0.0);
-    let (_, y_vig) = rt.find(&format!("entry-{}", vig_id.number())).expect("vig");
-    let (_, y_cg) = rt.find(&format!("entry-{}", cg_id.number())).expect("cg");
-    let (_, y_exp) = rt.find(&format!("entry-{}", exp_id.number())).expect("exp");
+    let (_, y_vig) = rt.find(&crate::stack_panel::keys::entry(vig_id)).expect("vig");
+    let (_, y_cg) = rt.find(&crate::stack_panel::keys::entry(cg_id)).expect("cg");
+    let (_, y_exp) = rt.find(&crate::stack_panel::keys::entry(exp_id)).expect("exp");
     assert!(y_vig < y_cg && y_cg < y_exp, "{y_vig} < {y_cg} < {y_exp}");
 
     assert!(
         rt.find(&format!("stack-reset-{}", exp_id.number())).is_none(),
         "stack rows no longer have reset buttons"
     );
-    tap(&mut rt, &format!("stack-edit-{}", exp_id.number()));
+    tap(&mut rt, &crate::stack_panel::keys::stack_edit(exp_id));
     assert_ne!(rt.state.panel(), EditorPanel::Stack);
     assert_eq!(rt.state.open_committed_tool(), Some(exp_id));
     assert_eq!(instances(&rt.state).len(), 3);
@@ -238,7 +238,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     settle(&mut rt, "stack reopened", idle);
 
     let gen_before = rt.state.preview_asks.current().0;
-    let (hx, hy) = rt.find(&format!("drag-{}", exp_id.number())).expect("exp handle");
+    let (hx, hy) = rt.find(&crate::stack_panel::keys::drag(exp_id)).expect("exp handle");
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy - STACK_ROW_PITCH * 2.0);
     rt.frame(1.0 / 60.0);
@@ -339,7 +339,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     toggle_stack(&mut rt);
     rt.frame(0.0);
     assert!(rt.find("entry-raw").is_some(), "RAW block shown at bottom");
-    let (hx, hy) = rt.find(&format!("drag-{}", exp_id.number())).expect("exp handle");
+    let (hx, hy) = rt.find(&crate::stack_panel::keys::drag(exp_id)).expect("exp handle");
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy + STACK_ROW_PITCH * 2.0);
     rt.frame(1.0 / 60.0);
@@ -369,14 +369,14 @@ fn stack_drag_animates_siblings_and_glides_on_drop() {
     let row_y = |rt: &Runtime<State>, id: InstanceId| -> f32 {
         rt.elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some(format!("entry-{}", id.number()).as_str()) && !e.exiting)
+            .find(|e| e.key.as_deref() == Some(crate::stack_panel::keys::entry(id).as_str()) && !e.exiting)
             .expect("stack row")
             .rect[1]
     };
     let cg_y0 = row_y(&rt, cg_id);
     let vig_y0 = row_y(&rt, vig_id);
 
-    let (hx, hy) = rt.find(&format!("drag-{}", vig_id.number())).expect("drag handle");
+    let (hx, hy) = rt.find(&crate::stack_panel::keys::drag(vig_id)).expect("drag handle");
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy + STACK_ROW_PITCH * 1.35);
     rt.frame(1.0 / 60.0);

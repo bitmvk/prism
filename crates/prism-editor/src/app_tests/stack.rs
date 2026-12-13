@@ -178,7 +178,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     );
     toggle_stack(&mut rt);
     rt.frame(0.5);
-    tap(&mut rt, &format!("stack-edit-{}", id1.number()));
+    tap(&mut rt, &crate::stack_panel::keys::stack_edit(id1));
     rt.frame(0.5);
     assert_ne!(rt.state.panel(), EditorPanel::Stack);
     assert_eq!(

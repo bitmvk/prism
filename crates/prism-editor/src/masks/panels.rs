@@ -170,7 +170,7 @@ fn mask_icon(s: &State, eng: &Engine, m: &MaskStack, size: f32) -> El {
         .radius(4.0)
         .fill(mask_colour(m.id()))
         .a11y_hidden();
-    el().key(format!("mask-thumb-icon-{}", m.id().number()))
+    el().key(crate::masks::keys::mask_thumb_icon(m.id()))
         .size(size, size)
         .a11y_hidden()
         .child(icon(s, first_icon(eng, m), size))
@@ -203,7 +203,7 @@ fn current_item(s: &State, eng: &Engine, m: &MaskStack, name: &str, index: usize
         .child(mask_icon(s, eng, m, 20.0))
         .child(
             text(name.to_string())
-                .key(format!("mask-current-name-{}", id.number()))
+                .key(crate::masks::keys::mask_current_name(id))
                 .font(type_::BODY)
                 .color(t.text)
                 .max_w(CURRENT_NAME_W)
@@ -213,7 +213,7 @@ fn current_item(s: &State, eng: &Engine, m: &MaskStack, name: &str, index: usize
         .on_press(tap_layers)
         .on_secondary_press(move |s: &mut State, _, _| open_menu(s, id));
     row()
-        .key(format!("mask-thumb-{}", id.number()))
+        .key(crate::masks::keys::mask_thumb(id))
         .h(THUMB)
         .radius(10.0)
         .center_y()
@@ -260,7 +260,7 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str) -> El {
         .center()
         .hover(t.hover)
         .press(t.press)
-        .into_button(format!("mask-thumb-{}", id.number()), format!("{name}{hidden}"), ButtonFeel::Plain).el()
+        .into_button(crate::masks::keys::mask_thumb(id), format!("{name}{hidden}"), ButtonFeel::Plain).el()
         .opacity(if m.enabled { 1.0 } else { 0.5 })
         .child(mask_icon(s, eng, m, 24.0))
         .on_press(move |s: &mut State| press_mask(s, id))
@@ -409,7 +409,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
             .child(
                 entry_button(
                     s,
-                    format!("mask-layer-edit-{}", id.number()),
+                    crate::masks::keys::mask_layer_edit(id),
                     UiIcon::Raw,
                     &format!("Edit {name}"),
                 )
@@ -418,7 +418,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
             .child(
                 entry_button(
                     s,
-                    format!("mask-layer-delete-{}", id.number()),
+                    crate::masks::keys::mask_layer_delete(id),
                     UiIcon::Close,
                     &format!("Delete {name}"),
                 )
@@ -558,7 +558,7 @@ fn pins(s: &State, lay: &StageLayout) -> El {
                 .absolute(x - PIN_HIT * 0.5, y - PIN_HIT * 0.5)
                 .size(PIN_HIT, PIN_HIT)
                 .center()
-                .into_button(format!("mask-pin-{}", id.number()), format!("Select {name}"), ButtonFeel::Plain).el()
+                .into_button(crate::masks::keys::mask_pin(id), format!("Select {name}"), ButtonFeel::Plain).el()
                 .transition(Transition::none())
                 .child(dot)
                 .on_press(move |s: &mut State| press_mask(s, id)),
@@ -751,7 +751,7 @@ fn row_main(
     r.radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(format!("mask-layer-open-{}", renames.number()), label, ButtonFeel::Plain)
+        .into_button(crate::masks::keys::mask_layer_open(renames), label, ButtonFeel::Plain)
         .el()
         .child(names)
 }
@@ -774,7 +774,7 @@ fn switch_button<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, lab
 fn toggle_button(s: &State, id: InstanceId, enabled: bool, label: &str) -> El {
     entry_button(
         s,
-        format!("toggle-{}", id.number()),
+        crate::stack_panel::keys::toggle(id),
         if enabled { UiIcon::On } else { UiIcon::Off },
         label,
     )
@@ -818,7 +818,7 @@ fn invert_button(s: &State, l: &MaskLayer, name: &str) -> El {
     let label = format!("Invert {name}");
     switch_button(
         s,
-        format!("layer-invert-{}", id.number()),
+        crate::masks::keys::layer_invert(id),
         UiIcon::Invert,
         &label,
         l.invert,
@@ -839,7 +839,7 @@ pub(crate) fn layer_panel(
     let first = is_first(m, id);
     let ctl = Ctl::new(k, id, width, scale, s);
     let header = instance_header(s, def, &l.source);
-    let mut c = col().key(format!("panel-layer-{}", id.number())).w_full().child(
+    let mut c = col().key(crate::masks::keys::panel_layer(id)).w_full().child(
         row()
             .w_full()
             .gap(4.0)

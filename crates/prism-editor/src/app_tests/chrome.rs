@@ -90,7 +90,7 @@ fn panel_header_icon_does_not_morph_when_switching_from_stack_to_tone() {
 
     toggle_stack(&mut rt);
     settle(&mut rt, "stack open", idle);
-    tap(&mut rt, &format!("stack-edit-{}", tone_id.number()));
+    tap(&mut rt, &crate::stack_panel::keys::stack_edit(tone_id));
 
     let icon_key = format!("tool-header-icon-{}", tone_id.number());
     for frame in 0..20 {

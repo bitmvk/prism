@@ -2326,3 +2326,43 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
 #[cfg(test)]
 #[path = "masks_tests.rs"]
 pub(crate) mod tests;
+
+pub(crate) mod keys {
+    use prism_core::edit::InstanceId;
+
+    pub(crate) fn mask_thumb(id: InstanceId) -> String {
+        format!("mask-thumb-{}", id.number())
+    }
+
+    pub(crate) fn mask_thumb_icon(id: InstanceId) -> String {
+        format!("mask-thumb-icon-{}", id.number())
+    }
+
+    pub(crate) fn mask_layer_open(id: InstanceId) -> String {
+        format!("mask-layer-open-{}", id.number())
+    }
+
+    pub(crate) fn mask_layer_edit(id: InstanceId) -> String {
+        format!("mask-layer-edit-{}", id.number())
+    }
+
+    pub(crate) fn mask_current_name(id: InstanceId) -> String {
+        format!("mask-current-name-{}", id.number())
+    }
+
+    pub(crate) fn mask_layer_delete(id: InstanceId) -> String {
+        format!("mask-layer-delete-{}", id.number())
+    }
+
+    pub(crate) fn panel_layer(id: InstanceId) -> String {
+        format!("panel-layer-{}", id.number())
+    }
+
+    pub(crate) fn mask_pin(id: InstanceId) -> String {
+        format!("mask-pin-{}", id.number())
+    }
+
+    pub(crate) fn layer_invert(id: InstanceId) -> String {
+        format!("layer-invert-{}", id.number())
+    }
+}

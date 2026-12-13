@@ -258,7 +258,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
     toggle_stack(&mut rt);
     settled(&mut rt);
     for id in [vignette, mask, adjustment] {
-        let x = element(&rt, &format!("remove-{}", id.number()));
+        let x = element(&rt, &crate::stack_panel::keys::remove(id));
         assert!(
             x.label.as_deref().is_some_and(|l| l.starts_with("Delete ")),
             "{:?}",
@@ -268,7 +268,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
             .elements()
             .into_iter()
             .filter(|e| !e.exiting && x.path.starts_with(&e.path) && e.path != x.path)
-            .find(|e| e.key.as_deref() == Some(&format!("entry-{}", id.number())))
+            .find(|e| e.key.as_deref() == Some(&crate::stack_panel::keys::entry(id)))
             .expect("its row");
         let last = rt
             .elements()
@@ -281,7 +281,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
 
     for id in [adjustment, mask, vignette] {
         let before = rt.state.session.doc.rec().unwrap().stack().to_vec();
-        tap(&mut rt, &format!("remove-{}", id.number()));
+        tap(&mut rt, &crate::stack_panel::keys::remove(id));
         settled(&mut rt);
         assert!(!holds(rt.state.session.doc.rec().unwrap().stack(), id), "deleted");
         assert!(
@@ -842,12 +842,12 @@ fn stack_with_a_mask(rt: &mut Rt) -> (InstanceId, InstanceId, InstanceId) {
 }
 
 fn row_mid(rt: &Rt, id: InstanceId) -> f32 {
-    let r = element_rect(rt, &format!("entry-{}", id.number()));
+    let r = element_rect(rt, &crate::stack_panel::keys::entry(id));
     r[1] + r[3] * 0.5
 }
 
 fn hold_row_at(rt: &mut Rt, id: InstanceId, to: f32) -> (f32, f32) {
-    let (hx, hy) = rt.find(&format!("drag-{}", id.number())).expect("drag handle");
+    let (hx, hy) = rt.find(&crate::stack_panel::keys::drag(id)).expect("drag handle");
     let dy = to - row_mid(rt, id);
     rt.pointer_down(hx, hy);
     for i in 1..=6 {
@@ -876,7 +876,7 @@ fn lists(rt: &Rt, mask: InstanceId) -> (Vec<InstanceId>, Vec<InstanceId>) {
 fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     let mut rt = opened();
     let (tone, mask, hsl) = stack_with_a_mask(&mut rt);
-    let mask_row = element_rect(&rt, &format!("entry-{}", mask.number()));
+    let mask_row = element_rect(&rt, &crate::stack_panel::keys::entry(mask));
 
     let at = hold_row_at(&mut rt, tone, mask_row[1] + mask_row[3] * 0.8);
     assert!(
@@ -884,7 +884,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
         "{:?}",
         rt.state.session.drags.stack
     );
-    let held = element(&rt, &format!("entry-{}", tone.number()));
+    let held = element(&rt, &crate::stack_panel::keys::entry(tone));
     assert!(
         held.rect[0] > held.target[0] + SUB_STACK_INDENT * 0.8,
         "indented: {held:?}"
@@ -893,7 +893,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    let flying = element(&rt, &format!("entry-{}", tone.number()));
+    let flying = element(&rt, &crate::stack_panel::keys::entry(tone));
     assert!(
         (flying.rect[1] - flying.target[1]).abs() > 2.0
             && (flying.rect[1] - held_at).abs() < (flying.target[1] - held_at).abs(),
@@ -917,7 +917,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
         toggle_stack(&mut rt);
     }
     settled(&mut rt);
-    let hsl_row = element_rect(&rt, &format!("entry-{}", hsl.number()));
+    let hsl_row = element_rect(&rt, &crate::stack_panel::keys::entry(hsl));
     let at = hold_row_at(&mut rt, tone, hsl_row[1] + hsl_row[3] * 0.8);
     assert_eq!(
         rt.state.session.drags.stack.and_then(|d| d.cross),
@@ -934,7 +934,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
         toggle_stack(&mut rt);
     }
     settled(&mut rt);
-    let mask_row = element_rect(&rt, &format!("entry-{}", mask.number()));
+    let mask_row = element_rect(&rt, &crate::stack_panel::keys::entry(mask));
     let at = hold_row_at(&mut rt, hsl, mask_row[1] - STACK_ROW_GAP);
     assert!(
         matches!(
@@ -944,12 +944,12 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
         "{:?}",
         rt.state.session.drags.stack
     );
-    let held = element(&rt, &format!("entry-{}", hsl.number()));
+    let held = element(&rt, &crate::stack_panel::keys::entry(hsl));
     assert!(
         held.rect[0] < held.target[0] - SUB_STACK_INDENT * 0.8,
         "out-dented: {held:?}"
     );
-    let moved = element(&rt, &format!("entry-{}", mask.number()));
+    let moved = element(&rt, &crate::stack_panel::keys::entry(mask));
     assert!(
         moved.rect[1] > mask_row[1] + STACK_ROW_PITCH * 0.8,
         "{moved:?} from {mask_row:?}"
@@ -985,13 +985,13 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
         .unwrap()
         .id();
     let before = rt.state.session.doc.rec().cloned();
-    let mask_row = element_rect(&rt, &format!("entry-{}", mask.number()));
+    let mask_row = element_rect(&rt, &crate::stack_panel::keys::entry(mask));
     let at = hold_row_at(&mut rt, geometry, mask_row[1] + mask_row[3] * 0.8);
     assert_eq!(
         rt.state.session.drags.stack.and_then(|d| d.cross),
         Some(stack_move::Cross::Refused { mask })
     );
-    let held = element(&rt, &format!("entry-{}", geometry.number()));
+    let held = element(&rt, &crate::stack_panel::keys::entry(geometry));
     assert!(held.opacity < 0.9, "it shows it can't drop there: {held:?}");
     rt.pointer_up(at.0, at.1);
     settled(&mut rt);
@@ -1211,8 +1211,8 @@ fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
 fn a_row_dragged_into_a_mask_eases_to_its_indent() {
     let mut rt = opened();
     let (tone, mask, _) = stack_with_a_mask(&mut rt);
-    let mask_row = element_rect(&rt, &format!("entry-{}", mask.number()));
-    let (hx, hy) = rt.find(&format!("drag-{}", tone.number())).expect("drag handle");
+    let mask_row = element_rect(&rt, &crate::stack_panel::keys::entry(mask));
+    let (hx, hy) = rt.find(&crate::stack_panel::keys::drag(tone)).expect("drag handle");
     let to = mask_row[1] + mask_row[3] * 0.8;
     let dy = to - row_mid(&rt, tone);
     rt.pointer_down(hx, hy);
@@ -1220,7 +1220,7 @@ fn a_row_dragged_into_a_mask_eases_to_its_indent() {
     for i in 1..=24 {
         rt.pointer_move(hx, hy + dy * (i.min(6) as f32) / 6.0);
         rt.frame(1.0 / 60.0);
-        let e = element(&rt, &format!("entry-{}", tone.number()));
+        let e = element(&rt, &crate::stack_panel::keys::entry(tone));
         if rt
             .state
             .session.drags.stack
