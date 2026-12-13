@@ -1,4 +1,6 @@
-use crate::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, StackEntry};
+use crate::edit::{
+    EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, StackEntry,
+};
 use crate::registry::Registry;
 use crate::render::IdentityTools;
 use crate::tool::{Tool, ToolDef, ToolId};
@@ -110,12 +112,24 @@ impl<'r> Resolved<'r> {
                 let noop = match identity {
                     Ok(identity) => !enabled || identity,
                     Err(failure) => {
-                        let failed = PlanFailure { at: inst.id(), tool: inst.tool().clone(), failure: failure.into() };
+                        let failed = PlanFailure {
+                            at: inst.id(),
+                            tool: inst.tool().clone(),
+                            failure: failure.into(),
+                        };
                         identity_failures.insert(inst.id(), failed);
                         true
                     }
                 };
-                tools.insert(inst.id(), ResolvedTool { def, cannot_run, runs: enabled, noop });
+                tools.insert(
+                    inst.id(),
+                    ResolvedTool {
+                        def,
+                        cannot_run,
+                        runs: enabled,
+                        noop,
+                    },
+                );
             }
             ControlFlow::<()>::Continue(())
         });
@@ -160,9 +174,20 @@ impl<'r> Resolved<'r> {
         self.failed_in_plan.lock().contains_key(&id)
     }
 
-    pub(crate) fn fail_in_plan(&self, inst: &Instance, failure: impl Into<crate::error::ToolFailure>) -> PlanFailure {
-        let failed = PlanFailure { at: inst.id(), tool: inst.tool().clone(), failure: failure.into() };
-        self.failed_in_plan.lock().entry(inst.id()).or_insert_with(|| failed.clone());
+    pub(crate) fn fail_in_plan(
+        &self,
+        inst: &Instance,
+        failure: impl Into<crate::error::ToolFailure>,
+    ) -> PlanFailure {
+        let failed = PlanFailure {
+            at: inst.id(),
+            tool: inst.tool().clone(),
+            failure: failure.into(),
+        };
+        self.failed_in_plan
+            .lock()
+            .entry(inst.id())
+            .or_insert_with(|| failed.clone());
         failed
     }
 
@@ -273,7 +298,17 @@ impl<'r> Resolved<'r> {
             v.for_each_blob_ref(&mut |r| blob_contents.push(self.rec.blobs().content_of(r)));
         }
         let runs = self.resolved(i.id()).runs;
-        let key = (i.id(), tool, tool_version, runs, params, opacity, blend, blob_contents).content_hash();
+        let key = (
+            i.id(),
+            tool,
+            tool_version,
+            runs,
+            params,
+            opacity,
+            blend,
+            blob_contents,
+        )
+            .content_hash();
         self.insert(i.id(), key)
     }
 
@@ -307,9 +342,17 @@ impl<'r> Resolved<'r> {
                 density,
                 invert,
             } = l;
-            mix(h, mix(self.add_instance(source), (combine, density, invert).content_hash()))
+            mix(
+                h,
+                mix(
+                    self.add_instance(source),
+                    (combine, density, invert).content_hash(),
+                ),
+            )
         });
-        let modifiers = modifiers.iter().fold(1, |h, m| mix(h, self.add_instance(m)));
+        let modifiers = modifiers
+            .iter()
+            .fold(1, |h, m| mix(h, self.add_instance(m)));
         let mask = mix(mix(layers, modifiers), *invert as u64);
         let key = mix(
             mix((ms.id(), enabled, opacity).content_hash(), mask),
@@ -347,7 +390,11 @@ impl<'r> RunView<'r> {
         self.0.changes_geometry(inst)
     }
 
-    pub(crate) fn fail_in_plan(self, inst: &Instance, failure: impl Into<crate::error::ToolFailure>) -> PlanFailure {
+    pub(crate) fn fail_in_plan(
+        self,
+        inst: &Instance,
+        failure: impl Into<crate::error::ToolFailure>,
+    ) -> PlanFailure {
         self.0.fail_in_plan(inst, failure)
     }
 
@@ -419,7 +466,11 @@ mod tests {
     }
 
     fn masked(id: u64, entries: Vec<StackEntry>) -> StackEntry {
-        StackEntry::Masked(MaskStack::for_test(InstanceId(id), Mask::default(), entries))
+        StackEntry::Masked(MaskStack::for_test(
+            InstanceId(id),
+            Mask::default(),
+            entries,
+        ))
     }
 
     fn record(stack: Vec<StackEntry>) -> EditRecord {
@@ -434,11 +485,15 @@ mod tests {
     }
 
     fn registry() -> Registry {
-        let manifest = crate::package::in_this_package_format("id = \"t\"\nversion = 1\nname = \"T\"\nicon = \"icon.svg\"\n\n[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"\n");
+        let manifest = crate::package::in_this_package_format(
+            "id = \"t\"\nversion = 1\nname = \"T\"\nicon = \"icon.svg\"\n\n[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"\n",
+        );
         let def = ToolDef::from_files(&|name| match name {
             "tool.toml" => Some(manifest.as_bytes().to_vec()),
             "icon.svg" => Some(b"<svg/>".to_vec()),
-            "main.wgsl" => Some(b"fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }\n".to_vec()),
+            "main.wgsl" => Some(
+                b"fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }\n".to_vec(),
+            ),
             _ => None,
         })
         .expect("a minimal pixel tool");
@@ -449,7 +504,11 @@ mod tests {
 
     fn resolved_keys(rec: &EditRecord, gpu_lost: &HashSet<InstanceId>) -> u64 {
         let registry = registry();
-        let rule = SkipRule { registry: &registry, gpu_lost, identity_tools: IdentityTools::Skipped };
+        let rule = SkipRule {
+            registry: &registry,
+            gpu_lost,
+            identity_tools: IdentityTools::Skipped,
+        };
         Resolved::new(rec, &rule).stack_key()
     }
 
@@ -457,11 +516,24 @@ mod tests {
     fn an_instance_key_covers_the_content_of_the_blobs_its_params_name() {
         let hand_named = crate::params::BlobRef("hand-named".into());
         let holding = |value: f32| {
-            let inst = Instance::for_test(InstanceId(1), ToolId::new("t"))
-                .with_saved_params(|p| p.set("image", crate::params::ParamValue::Blob(Some(hand_named.clone()))));
+            let inst = Instance::for_test(InstanceId(1), ToolId::new("t")).with_saved_params(|p| {
+                p.set(
+                    "image",
+                    crate::params::ParamValue::Blob(Some(hand_named.clone())),
+                )
+            });
             let mut rec = record(vec![StackEntry::Tool(inst)]);
-            let blob = crate::tool::Blob { width: 1, height: 1, channels: 1, data: crate::tool::BlobData::F32(vec![value]) };
-            rec.edit(&registry(), |rec| rec.merge_blobs(&crate::edit::Blobs::from_saved([(hand_named.clone(), blob)].into())));
+            let blob = crate::tool::Blob {
+                width: 1,
+                height: 1,
+                channels: 1,
+                data: crate::tool::BlobData::F32(vec![value]),
+            };
+            rec.edit(&registry(), |rec| {
+                rec.merge_blobs(&crate::edit::Blobs::from_saved(
+                    [(hand_named.clone(), blob)].into(),
+                ))
+            });
             rec
         };
         let no_skips = HashSet::new();
@@ -475,7 +547,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "instance id 1 appears twice in one resolved record")]
     fn resolving_refuses_an_instance_id_used_twice() {
-        resolved_keys(&record(vec![tool(1), masked(2, vec![tool(1)])]), &HashSet::new());
+        resolved_keys(
+            &record(vec![tool(1), masked(2, vec![tool(1)])]),
+            &HashSet::new(),
+        );
     }
 
     #[test]
@@ -487,7 +562,11 @@ mod tests {
         ]);
         let registry = registry();
         let no_skips = HashSet::new();
-        let rule = SkipRule { registry: &registry, gpu_lost: &no_skips, identity_tools: IdentityTools::Skipped };
+        let rule = SkipRule {
+            registry: &registry,
+            gpu_lost: &no_skips,
+            identity_tools: IdentityTools::Skipped,
+        };
         let resolved = Resolved::new(&rec, &rule);
         let before = |id| resolved.key_rendered_before(InstanceId(id));
         let entry = |at: &StackEntry| resolved.entry_key(at);
@@ -495,18 +574,38 @@ mod tests {
             unreachable!("entry 1 is the outer mask stack")
         };
         assert_eq!(before(1), NOTHING_RENDERED);
-        assert_eq!(before(2), then_rendered(NOTHING_RENDERED, entry(&rec.stack()[0])));
-        assert_eq!(before(3), before(2), "the first entry inside a mask stack sees what the stack sees");
-        assert_eq!(before(4), then_rendered(before(3), entry(&outer.entries[0])));
+        assert_eq!(
+            before(2),
+            then_rendered(NOTHING_RENDERED, entry(&rec.stack()[0]))
+        );
+        assert_eq!(
+            before(3),
+            before(2),
+            "the first entry inside a mask stack sees what the stack sees"
+        );
+        assert_eq!(
+            before(4),
+            then_rendered(before(3), entry(&outer.entries[0]))
+        );
         assert_eq!(before(5), before(4));
-        assert_eq!(before(6), then_rendered(before(4), entry(&outer.entries[1])));
-        assert_eq!(before(7), then_rendered(before(2), entry(&rec.stack()[1])), "after a mask stack the chain continues from its own prefix");
+        assert_eq!(
+            before(6),
+            then_rendered(before(4), entry(&outer.entries[1]))
+        );
+        assert_eq!(
+            before(7),
+            then_rendered(before(2), entry(&rec.stack()[1])),
+            "after a mask stack the chain continues from its own prefix"
+        );
     }
 
     #[test]
     fn an_instance_that_stops_running_changes_the_record_key() {
         let rec = record(vec![tool(1)]);
         let gpu_lost: HashSet<_> = [InstanceId(1)].into();
-        assert_ne!(resolved_keys(&rec, &HashSet::new()), resolved_keys(&rec, &gpu_lost));
+        assert_ne!(
+            resolved_keys(&rec, &HashSet::new()),
+            resolved_keys(&rec, &gpu_lost)
+        );
     }
 }

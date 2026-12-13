@@ -10,7 +10,12 @@ pub(crate) enum Ramp {
     WheelHueTrack,
     Wheel,
     HueStrip,
-    HslTrack { kind: u8, prev_hue: i32, cur_hue: i32, next_hue: i32 },
+    HslTrack {
+        kind: u8,
+        prev_hue: i32,
+        cur_hue: i32,
+        next_hue: i32,
+    },
 }
 
 impl Ramp {
@@ -48,7 +53,12 @@ pub(crate) struct RampBakes {
 }
 
 impl RampBakes {
-    pub(crate) fn get(&self, ramp: Ramp, size_px: [u32; 2], bake: impl FnOnce(u32, u32) -> Pixels) -> Pixels {
+    pub(crate) fn get(
+        &self,
+        ramp: Ramp,
+        size_px: [u32; 2],
+        bake: impl FnOnce(u32, u32) -> Pixels,
+    ) -> Pixels {
         let used = self.uses.get() + 1;
         self.uses.set(used);
         let mut baked = self.baked.borrow_mut();
@@ -56,12 +66,18 @@ impl RampBakes {
         let entry = baked.entry(bucket).or_insert_with(|| {
             crate::test_seam::note(crate::test_seam::Seen::RampBaked);
             let [w, h] = bucket.baked_px;
-            Baked { pixels: bake(w, h), last_used: used }
+            Baked {
+                pixels: bake(w, h),
+                last_used: used,
+            }
         });
         entry.last_used = used;
         let pixels = entry.pixels.clone();
         if baked.len() > RAMPS_KEPT_AT_MOST
-            && let Some(oldest) = baked.iter().min_by_key(|(_, b)| b.last_used).map(|(k, _)| *k)
+            && let Some(oldest) = baked
+                .iter()
+                .min_by_key(|(_, b)| b.last_used)
+                .map(|(k, _)| *k)
         {
             baked.remove(&oldest);
         }
@@ -99,7 +115,11 @@ mod tests {
                     blank(w, h)
                 });
             }
-            assert_eq!(baked, [[672, 12]], "one bake at the bucket's top, never drawn larger than baked");
+            assert_eq!(
+                baked,
+                [[672, 12]],
+                "one bake at the bucket's top, never drawn larger than baked"
+            );
         }
     }
 

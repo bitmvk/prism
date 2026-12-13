@@ -1,6 +1,6 @@
-use crate::params::{ParamKind, ParamSpec, ParamValue, Params, Stroke, ParamUnit};
-use regex::Regex;
+use crate::params::{ParamKind, ParamSpec, ParamUnit, ParamValue, Params, Stroke};
 use crate::util::ContentHash;
+use regex::Regex;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
@@ -9,8 +9,8 @@ pub(crate) mod block;
 pub mod budget;
 pub(crate) mod globals;
 
-pub use globals::prelude;
 use globals::PARAMS_GROUP;
+pub use globals::prelude;
 
 const CORE_MODULES: [(&str, &str); 3] = [
     ("core/oklab.wgsl", include_str!("core/oklab.wgsl")),
@@ -19,7 +19,10 @@ const CORE_MODULES: [(&str, &str); 3] = [
 ];
 
 pub fn core_module(path: &str) -> Option<&'static str> {
-    CORE_MODULES.iter().find(|(p, _)| *p == path).map(|(_, src)| *src)
+    CORE_MODULES
+        .iter()
+        .find(|(p, _)| *p == path)
+        .map(|(_, src)| *src)
 }
 
 fn core_names() -> &'static HashSet<String> {
@@ -43,7 +46,9 @@ pub(crate) fn check_tool_names<'a>(
     names: impl IntoIterator<Item = &'a String>,
 ) -> Result<(), ShaderError> {
     let mut bad: Vec<&str> = (names.into_iter())
-        .filter(|n| n.starts_with("core_") && !generated_by_the_app(n) && !core_names().contains(*n))
+        .filter(|n| {
+            n.starts_with("core_") && !generated_by_the_app(n) && !core_names().contains(*n)
+        })
         .map(String::as_str)
         .collect();
     bad.sort();
@@ -334,7 +339,9 @@ impl BlobTexels {
     }
 
     pub(crate) fn value_of_each_code() -> Vec<f32> {
-        (0..Self::CODE_COUNT).map(|code| code as f32 / u8::MAX as f32).collect()
+        (0..Self::CODE_COUNT)
+            .map(|code| code as f32 / u8::MAX as f32)
+            .collect()
     }
 }
 
@@ -350,7 +357,10 @@ impl block::WgslEnum for BlobTexels {
     }
 
     fn code(self) -> u32 {
-        const _: () = assert!(BlobTexels::Absent as u32 == 0, "a shader tests an absent blob as `== 0u`");
+        const _: () = assert!(
+            BlobTexels::Absent as u32 == 0,
+            "a shader tests an absent blob as `== 0u`"
+        );
         self as u32
     }
 }
@@ -382,7 +392,8 @@ pub(crate) enum BlobAccessor {
 }
 
 impl BlobAccessor {
-    pub(crate) const ALL: [BlobAccessor; 3] = [BlobAccessor::Load, BlobAccessor::Sample, BlobAccessor::Size];
+    pub(crate) const ALL: [BlobAccessor; 3] =
+        [BlobAccessor::Load, BlobAccessor::Sample, BlobAccessor::Size];
 
     pub(crate) fn name(self, key: &str) -> String {
         let accessor = match self {
@@ -430,7 +441,9 @@ pub fn tool_decls(specs: &[ParamSpec], binding: u32, uniform: &str) -> (String, 
             ToolTexture::Blob(key) => format!("core_internal_blob_{key}"),
             ToolTexture::ValueOfEachCode => VALUE_OF_EACH_CODE.to_string(),
         };
-        src.push_str(&format!("@group({PARAMS_GROUP}) @binding({n}) var {name}: texture_2d<f32>;\n"));
+        src.push_str(&format!(
+            "@group({PARAMS_GROUP}) @binding({n}) var {name}: texture_2d<f32>;\n"
+        ));
     }
     for t in &textures {
         if let ToolTexture::Blob(key) = t {
@@ -518,9 +531,10 @@ impl Resources {
     }
 
     pub(crate) fn data_content(&self) -> Option<u64> {
-        *self
-            .data_content
-            .get_or_init(|| (!self.data.is_empty()).then(|| bytemuck::cast_slice::<f32, u8>(&self.data).content_hash()))
+        *self.data_content.get_or_init(|| {
+            (!self.data.is_empty())
+                .then(|| bytemuck::cast_slice::<f32, u8>(&self.data).content_hash())
+        })
     }
 }
 
@@ -556,7 +570,9 @@ fn flatten_value(kind: &ParamKind, v: &ParamValue, out: &mut Vec<f32>) {
         (_, V::Float(x)) => out.push(*x),
         (_, V::Int(x)) => out.push(*x as f32),
         (_, V::Bool(b)) => out.push(*b as u32 as f32),
-        (ParamKind::Enum { options, .. }, V::Enum(key)) => out.push(uniform_index(options, key) as f32),
+        (ParamKind::Enum { options, .. }, V::Enum(key)) => {
+            out.push(uniform_index(options, key) as f32)
+        }
         (_, V::Range(r)) => out.extend([r.lo, r.hi, r.feather]),
         (_, V::Wheel(w)) => out.extend([w.hue, w.sat, w.lum]),
         (_, V::Color(c)) => out.extend(c),
@@ -638,9 +654,9 @@ pub fn stroke_dabs<'a>(strokes: impl IntoIterator<Item = &'a Stroke>) -> Vec<f32
 }
 
 fn uniform_index(options: &[crate::params::EnumOption], key: &crate::params::OptionKey) -> u32 {
-    crate::params::option_index(options, key)
-        .expect("only a value its kind accepts reaches a uniform, and that names one of the options")
-        as u32
+    crate::params::option_index(options, key).expect(
+        "only a value its kind accepts reaches a uniform, and that names one of the options",
+    ) as u32
 }
 
 fn write_value(
@@ -666,14 +682,18 @@ fn write_value(
         (_, V::Float(x)) => put_f32s(buf, off, &[*x]),
         (_, V::Int(x)) => put(buf, off, &x.to_le_bytes()),
         (_, V::Bool(b)) => put_u32s(buf, off, &[*b as u32]),
-        (K::Enum { options, .. }, V::Enum(key)) => put_u32s(buf, off, &[uniform_index(options, key)]),
+        (K::Enum { options, .. }, V::Enum(key)) => {
+            put_u32s(buf, off, &[uniform_index(options, key)])
+        }
         (_, V::Range(r)) => put_f32s(buf, off, &[r.lo, r.hi, r.feather]),
         (_, V::Wheel(w)) => put_f32s(buf, off, &[w.hue, w.sat, w.lum]),
         (_, V::Color(c)) => put_f32s(buf, off, c),
         (K::Curve { periodic, .. }, V::Curve(c)) => {
             let (c, p) = (c.clone(), *periodic);
             let content = ("curve", &c, p).content_hash();
-            let row = cx.res.push_row(content, move |x| [c.eval(x, p), 0.0, 0.0, 0.0]);
+            let row = cx
+                .res
+                .push_row(content, move |x| [c.eval(x, p), 0.0, 0.0, 0.0]);
             put_u32s(buf, off, &[row, p as u32]);
         }
         (_, V::Gradient(g)) => {
@@ -725,7 +745,9 @@ fn write_value(
             }
         }
         (_, V::Blob(r)) => {
-            let texels = r.as_ref().map_or(BlobTexels::Absent, |r| cx.blobs.texels(r));
+            let texels = r
+                .as_ref()
+                .map_or(BlobTexels::Absent, |r| cx.blobs.texels(r));
             put_u32s(buf, off, &[block::WgslEnum::code(texels)])
         }
         (_, V::Text(t)) => put_u32s(buf, off, &[!t.is_empty() as u32]),
@@ -823,7 +845,10 @@ pub struct ShaderError {
 
 impl From<String> for ShaderError {
     fn from(message: String) -> Self {
-        Self { message, unresolved_name: None }
+        Self {
+            message,
+            unresolved_name: None,
+        }
     }
 }
 
@@ -864,7 +889,10 @@ const FRAME_PLACEMENT_CTX_FIELDS: [&str; 2] = ["pos", "frame"];
 
 impl<'m> ToolFunctions<'m> {
     pub(crate) fn of_unit(module: &'m naga::Module) -> Self {
-        Self { module, written_by_tool: |name| !name.starts_with(CORE_PREFIX) }
+        Self {
+            module,
+            written_by_tool: |name| !name.starts_with(CORE_PREFIX),
+        }
     }
 
     fn functions(&self) -> impl Iterator<Item = (FunctionAt, &'m naga::Function)> + '_ {
@@ -880,10 +908,9 @@ impl<'m> ToolFunctions<'m> {
         FRAME_PLACEMENT_FUNCTIONS.iter().any(|f| self.call(f))
             || self.functions().any(|(h, f)| {
                 f.expressions.iter().any(|(_, e)| match e {
-                    naga::Expression::AccessIndex { base, index } => {
-                        self.pixel_ctx_field(&h.info(info)[*base].ty, *index)
-                            .is_some_and(|field| FRAME_PLACEMENT_CTX_FIELDS.contains(&field))
-                    }
+                    naga::Expression::AccessIndex { base, index } => self
+                        .pixel_ctx_field(&h.info(info)[*base].ty, *index)
+                        .is_some_and(|field| FRAME_PLACEMENT_CTX_FIELDS.contains(&field)),
                     _ => false,
                 })
             })
@@ -909,15 +936,25 @@ impl<'m> ToolFunctions<'m> {
     }
 
     pub(crate) fn read_global(&self, global: &str) -> bool {
-        let named = |h: naga::Handle<naga::GlobalVariable>| self.module.global_variables[h].name.as_deref() == Some(global);
-        self.functions()
-            .any(|(_, f)| f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::GlobalVariable(h) if named(*h))))
+        let named = |h: naga::Handle<naga::GlobalVariable>| {
+            self.module.global_variables[h].name.as_deref() == Some(global)
+        };
+        self.functions().any(|(_, f)| {
+            f.expressions
+                .iter()
+                .any(|(_, e)| matches!(e, naga::Expression::GlobalVariable(h) if named(*h)))
+        })
     }
 
     pub(crate) fn call(&self, callee: &str) -> bool {
-        let named = |h: naga::Handle<naga::Function>| self.module.functions[h].name.as_deref() == Some(callee);
-        self.functions()
-            .any(|(_, f)| f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::CallResult(h) if named(*h))))
+        let named = |h: naga::Handle<naga::Function>| {
+            self.module.functions[h].name.as_deref() == Some(callee)
+        };
+        self.functions().any(|(_, f)| {
+            f.expressions
+                .iter()
+                .any(|(_, e)| matches!(e, naga::Expression::CallResult(h) if named(*h)))
+        })
     }
 }
 
@@ -947,7 +984,12 @@ pub fn locate(src: &str, offset: usize) -> (String, usize, &str) {
     (file, base.1 + at - base.0, text)
 }
 
-fn report(src: &str, message: &str, spans: &[(std::ops::Range<usize>, String)], notes: &[String]) -> String {
+fn report(
+    src: &str,
+    message: &str,
+    spans: &[(std::ops::Range<usize>, String)],
+    notes: &[String],
+) -> String {
     let mut out = String::new();
     match spans.first() {
         Some((r, _)) => {
@@ -978,9 +1020,17 @@ fn parse_error(src: &str, e: &naga::front::wgsl::ParseError) -> ShaderError {
         .collect();
     let notes: Vec<String> = e.notes().map(str::to_string).collect();
     let unresolved_name = (e.message().starts_with(NAGA_UNRESOLVED_NAME))
-        .then(|| spans.first().and_then(|(at, _)| src.get(at.clone())).map(str::to_string))
+        .then(|| {
+            spans
+                .first()
+                .and_then(|(at, _)| src.get(at.clone()))
+                .map(str::to_string)
+        })
         .flatten();
-    ShaderError { message: report(src, e.message(), &spans, &notes), unresolved_name }
+    ShaderError {
+        message: report(src, e.message(), &spans, &notes),
+        unresolved_name,
+    }
 }
 
 fn validation_error(src: &str, e: &naga::WithSpan<naga::valid::ValidationError>) -> ShaderError {
@@ -1105,13 +1155,24 @@ mod tests {
     fn a_data_ref_reads_back_what_was_written_beside_other_fields() {
         const AT: usize = 16;
         let mut uniform = vec![0xAB; AT];
-        let written = CoreDataRef { offset: 7, count: 3, stride: 12 };
+        let written = CoreDataRef {
+            offset: 7,
+            count: 3,
+            stride: 12,
+        };
         written.write_at(&mut uniform, AT);
         uniform.extend([0xCD; 4]);
         let read = CoreDataRef::read_at(&uniform, AT);
         assert_eq!((read.offset, read.count, read.stride), (7, 3, 12));
-        assert!(uniform[..AT].iter().all(|&b| b == 0xAB), "the bytes before the block stay");
-        assert_eq!(uniform.len(), AT + 12 + 4, "the block writes only its own twelve bytes");
+        assert!(
+            uniform[..AT].iter().all(|&b| b == 0xAB),
+            "the bytes before the block stay"
+        );
+        assert_eq!(
+            uniform.len(),
+            AT + 12 + 4,
+            "the block writes only its own twelve bytes"
+        );
     }
     use crate::params::ParamKind as K;
 
@@ -1151,24 +1212,85 @@ mod tests {
     fn one_of_every_uniform_kind() -> Vec<ParamSpec> {
         vec![
             spec("amount", float()),
-            spec("steps", K::Int { default: 0, min: 0, max: 1 }),
+            spec(
+                "steps",
+                K::Int {
+                    default: 0,
+                    min: 0,
+                    max: 1,
+                },
+            ),
             spec("on", K::Bool { default: false }),
             spec("tint", colour()),
-            spec("band", K::Range { default: crate::params::RangeVal { lo: 0.0, hi: 1.0, feather: 0.0 }, picker: false }),
-            spec("wheel", K::Wheel { default: Default::default() }),
+            spec(
+                "band",
+                K::Range {
+                    default: crate::params::RangeVal {
+                        lo: 0.0,
+                        hi: 1.0,
+                        feather: 0.0,
+                    },
+                    picker: false,
+                },
+            ),
+            spec(
+                "wheel",
+                K::Wheel {
+                    default: Default::default(),
+                },
+            ),
             spec("after_wheel", float()),
-            spec("curve", K::Curve { default: Default::default(), periodic: true }),
-            spec("ramp", K::Gradient { default: Default::default() }),
-            spec("matrix", K::Matrix3 { default: Default::default() }),
+            spec(
+                "curve",
+                K::Curve {
+                    default: Default::default(),
+                    periodic: true,
+                },
+            ),
+            spec(
+                "ramp",
+                K::Gradient {
+                    default: Default::default(),
+                },
+            ),
+            spec(
+                "matrix",
+                K::Matrix3 {
+                    default: Default::default(),
+                },
+            ),
             spec("at", point()),
-            spec("area", K::Rect { default: Default::default(), unit: ParamUnit::LongEdgeFraction }),
+            spec(
+                "area",
+                K::Rect {
+                    default: Default::default(),
+                    unit: ParamUnit::LongEdgeFraction,
+                },
+            ),
             spec("strokes", K::Strokes),
             spec("lut", K::Lut3d),
             spec("image", K::Blob),
-            spec("label", K::Text { default: String::new() }),
-            spec("nested", K::Struct { fields: vec![spec("x", float()), spec("c", colour()), spec("p", point())] }),
+            spec(
+                "label",
+                K::Text {
+                    default: String::new(),
+                },
+            ),
+            spec(
+                "nested",
+                K::Struct {
+                    fields: vec![spec("x", float()), spec("c", colour()), spec("p", point())],
+                },
+            ),
             spec("after_nested", float()),
-            spec("points", K::List { item: Box::new(point()), default_len: 0, max_len: None }),
+            spec(
+                "points",
+                K::List {
+                    item: Box::new(point()),
+                    default_len: 0,
+                    max_len: None,
+                },
+            ),
         ]
     }
 
@@ -1190,11 +1312,26 @@ mod tests {
         let (size, offsets) = block::naga_layout(&src, "Params");
         assert_eq!(offsets_of(&ty), offsets, "field offsets of `Params`");
         assert_eq!(ty.top_level_size(), size, "size of `Params`");
-        let WTy::Struct(_, fields) = &ty else { unreachable!() };
-        let (_, nested) = fields.iter().find(|(n, _)| n == "nested").expect("the nested struct is a field");
+        let WTy::Struct(_, fields) = &ty else {
+            unreachable!()
+        };
+        let (_, nested) = fields
+            .iter()
+            .find(|(n, _)| n == "nested")
+            .expect("the nested struct is a field");
         let (nested_size, nested_offsets) = block::naga_layout(&src, &nested.name());
-        assert_eq!(offsets_of(nested), nested_offsets, "field offsets of `{}`", nested.name());
-        assert_eq!(nested.top_level_size(), nested_size, "size of `{}`", nested.name());
+        assert_eq!(
+            offsets_of(nested),
+            nested_offsets,
+            "field offsets of `{}`",
+            nested.name()
+        );
+        assert_eq!(
+            nested.top_level_size(),
+            nested_size,
+            "size of `{}`",
+            nested.name()
+        );
     }
 
     #[test]

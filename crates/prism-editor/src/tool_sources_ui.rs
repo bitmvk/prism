@@ -1,10 +1,10 @@
-use crate::{ButtonFeel, IntoButton};
 use crate::Unavailable;
 use crate::settings_ui::{
     Choices, Press, Tone, action_row, group, info_row, note, row_button, section,
 };
 use crate::tool_sources::{self as ts, Adding, Source};
 use crate::value_entry::{dialog_button, dialog_card, dialog_field};
+use crate::{ButtonFeel, IntoButton};
 use crate::{State, icon};
 use prism_core::Skip;
 use prism_tools::sources::Entry;
@@ -21,7 +21,11 @@ pub(crate) fn settings_summary(s: &State) -> String {
         .filter(|src| src.on)
         .map(|src| ts::updates(s, src))
         .sum();
-    let sources = if n == 1 { "1 source".to_string() } else { format!("{n} sources") };
+    let sources = if n == 1 {
+        "1 source".to_string()
+    } else {
+        format!("{n} sources")
+    };
     match updates {
         0 => sources,
         1 => format!("{sources} · 1 update"),
@@ -114,7 +118,11 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
         format!("{} · {NEEDS_NEWER}", src.address)
     };
     let badge = (updates > 0).then(|| {
-        let label = if updates == 1 { "1 update".to_string() } else { format!("{updates} updates") };
+        let label = if updates == 1 {
+            "1 update".to_string()
+        } else {
+            format!("{updates} updates")
+        };
         el().key(format!("{key}-updates"))
             .px(8.0)
             .py(2.0)
@@ -132,7 +140,8 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .into_button(format!("{key}-open"), src.name(), ButtonFeel::Plain).el()
+        .into_button(format!("{key}-open"), src.name(), ButtonFeel::Plain)
+        .el()
         .description(detail.clone())
         .on_press(move |s: &mut State| s.lib.settings.source = Some(address.clone()))
         .child(
@@ -161,7 +170,10 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
         .role("switch")
         .label(format!("{} on", src.name()))
         .checked(on)
-        .child(crate::widgets::switch_track(&crate::widgets::keys::track(&key), on))
+        .child(crate::widgets::switch_track(
+            &crate::widgets::keys::track(&key),
+            on,
+        ))
         .on_press(move |s: &mut State| ts::set_on(s, &address, !on));
     row()
         .key(key)
@@ -178,18 +190,24 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
 
 fn source_page(s: &State, src: &Source) -> Vec<El> {
     let address = src.address.clone();
-    let mut about = vec![info_row("settings-source-address", "Address", src.address.clone())];
+    let mut about = vec![info_row(
+        "settings-source-address",
+        "Address",
+        src.address.clone(),
+    )];
     let on = src.on;
     let toggle = address.clone();
-    about.push(
-        crate::settings_ui::switch_row_with(
-            "settings-source-on",
-            "Use its tools",
-            if on { "Its tools are loaded" } else { "Its tools are unloaded" },
-            on,
-            Rc::new(move |s: &mut State| ts::set_on(s, &toggle, !on)),
-        ),
-    );
+    about.push(crate::settings_ui::switch_row_with(
+        "settings-source-on",
+        "Use its tools",
+        if on {
+            "Its tools are loaded"
+        } else {
+            "Its tools are unloaded"
+        },
+        on,
+        Rc::new(move |s: &mut State| ts::set_on(s, &toggle, !on)),
+    ));
     let mut out = vec![section("Source"), group(about), note(&check_line(s, src))];
     if !readable(src) {
         out.push(note(&format!("{NEEDS_NEWER} to read this source's tools.")));
@@ -204,7 +222,9 @@ fn source_page(s: &State, src: &Source) -> Vec<El> {
             &format!("Update all ({updates})"),
             None,
             Tone::Plain,
-            Some(Rc::new(move |s: &mut State, _: &mut Tx| ts::update_all(s, &a))),
+            Some(Rc::new(move |s: &mut State, _: &mut Tx| {
+                ts::update_all(s, &a)
+            })),
         )]));
         out.push(el().h(8.0));
     }
@@ -275,19 +295,18 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
         s.sources.errors.get(&e.id).cloned(),
     ];
     for line in notes.into_iter().flatten() {
-        info = info.child(
-            text(line)
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
+        info = info.child(text(line).font(type_::LABEL).color(t.text_secondary).wrap());
     }
     let (address, id) = (src.address.clone(), e.id.clone());
     let mut buttons: Vec<El> = Vec::new();
     if s.sources.installing.contains(&e.id) {
         buttons.push(row_button(key("busy"), "Installing…", None).disabled(true));
     } else if st.unfit.is_none() && (st.update || st.have == ts::Have::Nothing) {
-        let label = if st.have == ts::Have::Nothing { "Install" } else { "Update" };
+        let label = if st.have == ts::Have::Nothing {
+            "Install"
+        } else {
+            "Update"
+        };
         let (a, i) = (address.clone(), id.clone());
         buttons.push(
             row_button(key(&label.to_lowercase()), label, Some(Tone::Plain))
@@ -329,7 +348,11 @@ pub(crate) fn add_choices(s: &State) -> Choices {
             .w_full()
             .on_edit(|s: &mut State| &mut s.sources.field)
             .on_submit(|s: &mut State, _| ts::look_up(s));
-        extra.push(dialog_field(crate::Look::of(s), input, !matches!(adding, Adding::Failed(_))));
+        extra.push(dialog_field(
+            crate::Look::of(s),
+            input,
+            !matches!(adding, Adding::Failed(_)),
+        ));
     }
     let status = |m: String| {
         text(m)
@@ -387,15 +410,30 @@ pub(crate) fn add_choices(s: &State) -> Choices {
                 b.on_press(ts::look_up)
             }
         }
-        Adding::Looking(_) => dialog_button(crate::Look::of(s), "settings-sources-look", "Looking…", true)
-            .unavailable(),
-        Adding::Found(..) => dialog_button(crate::Look::of(s), "settings-sources-ok", "Add", true).on_press(ts::add),
-        Adding::Confirm(..) => {
-            dialog_button(crate::Look::of(s), "settings-sources-ok", "Add source", true).on_press(ts::add)
+        Adding::Looking(_) => dialog_button(
+            crate::Look::of(s),
+            "settings-sources-look",
+            "Looking…",
+            true,
+        )
+        .unavailable(),
+        Adding::Found(..) => {
+            dialog_button(crate::Look::of(s), "settings-sources-ok", "Add", true).on_press(ts::add)
         }
+        Adding::Confirm(..) => dialog_button(
+            crate::Look::of(s),
+            "settings-sources-ok",
+            "Add source",
+            true,
+        )
+        .on_press(ts::add),
     };
     Choices {
-        title: if confirm { "Add this source?" } else { "Add source" },
+        title: if confirm {
+            "Add this source?"
+        } else {
+            "Add source"
+        },
         message: Some(if confirm {
             format!("{WARNING} Only add sources you trust.")
         } else {
@@ -469,43 +507,76 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
     let (title, body) = match why {
         Skip::Missing => (
             format!("{name} is missing"),
-            format!("This edit uses {name}, which isn't installed. Its changes are left out until it is; the edit keeps them."),
+            format!(
+                "This edit uses {name}, which isn't installed. Its changes are left out until it is; the edit keeps them."
+            ),
         ),
         Skip::Newer { .. } => (
             format!("This edit needs a newer {name}"),
-            format!("It was made with a newer version of {name} than the one here. Its changes are left out until it's updated; the edit keeps them."),
+            format!(
+                "It was made with a newer version of {name} than the one here. Its changes are left out until it's updated; the edit keeps them."
+            ),
         ),
         Skip::GpuLost => (
             format!("{name} stopped the GPU"),
-            format!("The GPU stopped responding while {name} ran, so it's skipped for now. Its changes are left out; the edit keeps them. Retry runs it again."),
+            format!(
+                "The GPU stopped responding while {name} ran, so it's skipped for now. Its changes are left out; the edit keeps them. Retry runs it again."
+            ),
         ),
         Skip::Unmigrated { .. } => (
             format!("{name} can't read this edit"),
-            format!("This edit was made with an older version of {name}, and updating its settings failed. Its changes are left out; the edit keeps them."),
+            format!(
+                "This edit was made with an older version of {name}, and updating its settings failed. Its changes are left out; the edit keeps them."
+            ),
         ),
     };
-    let mut buttons =
-        vec![dialog_button(crate::Look::of(s), "missing-close", "Close", false).on_press(|s: &mut State| {
-            close_missing(s);
-        })];
+    let mut buttons = vec![
+        dialog_button(crate::Look::of(s), "missing-close", "Close", false).on_press(
+            |s: &mut State| {
+                close_missing(s);
+            },
+        ),
+    ];
     if why == Skip::GpuLost {
         buttons.push(
             dialog_button(crate::Look::of(s), "missing-retry", "Retry", true)
                 .on_press(move |s: &mut State| crate::gpu_loss::retry(s, id)),
         );
         let body = vec![text(body).font(type_::BODY).color(t.text_secondary).wrap()];
-        let card = dialog_card(crate::Look::of(s), "missing-dialog", title.clone(), &title, body, buttons)
-            .modal(true, |s: &mut State| {
-                close_missing(s);
-            });
-        return Some(crate::modal_layers(crate::Look::of(s), "missing", crate::Scrim::Dialog, card, [0.0; 2]));
+        let card = dialog_card(
+            crate::Look::of(s),
+            "missing-dialog",
+            title.clone(),
+            &title,
+            body,
+            buttons,
+        )
+        .modal(true, |s: &mut State| {
+            close_missing(s);
+        });
+        return Some(crate::modal_layers(
+            crate::Look::of(s),
+            "missing",
+            crate::Scrim::Dialog,
+            card,
+            [0.0; 2],
+        ));
     }
     if let Some(address) = ts::source_listing(s, &tool) {
-        let source = s.sources.source(&address).map(Source::name).unwrap_or_default();
+        let source = s
+            .sources
+            .source(&address)
+            .map(Source::name)
+            .unwrap_or_default();
         let installing = s.sources.installing.contains(&tool);
-        let b = dialog_button(crate::Look::of(s),
+        let b = dialog_button(
+            crate::Look::of(s),
             "missing-install",
-            &if installing { "Installing…".into() } else { format!("Install from {source}") },
+            &if installing {
+                "Installing…".into()
+            } else {
+                format!("Install from {source}")
+            },
             true,
         );
         buttons.push(if installing {
@@ -515,11 +586,24 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
         });
     }
     let body = vec![text(body).font(type_::BODY).color(t.text_secondary).wrap()];
-    let card = dialog_card(crate::Look::of(s), "missing-dialog", title.clone(), &title, body, buttons)
-        .modal(true, |s: &mut State| {
-                close_missing(s);
-            });
-    Some(crate::modal_layers(crate::Look::of(s), "missing", crate::Scrim::Dialog, card, [0.0; 2]))
+    let card = dialog_card(
+        crate::Look::of(s),
+        "missing-dialog",
+        title.clone(),
+        &title,
+        body,
+        buttons,
+    )
+    .modal(true, |s: &mut State| {
+        close_missing(s);
+    });
+    Some(crate::modal_layers(
+        crate::Look::of(s),
+        "missing",
+        crate::Scrim::Dialog,
+        card,
+        [0.0; 2],
+    ))
 }
 
 pub(crate) mod keys {

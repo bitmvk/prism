@@ -1,7 +1,12 @@
 use super::*;
 
 impl Engine {
-    pub fn tool_ctx(&self, caller: crate::tool::Caller, rec: &EditRecord, inst: InstanceId) -> Result<Ctx> {
+    pub fn tool_ctx(
+        &self,
+        caller: crate::tool::Caller,
+        rec: &EditRecord,
+        inst: InstanceId,
+    ) -> Result<Ctx> {
         let res = self.resolve(rec);
         let layout = self.source_layout(caller, &res)?;
         if let Some(i) = rec.find(inst) {

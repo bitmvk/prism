@@ -1,12 +1,11 @@
-use crate::Progress;
 use super::{AXIS_TRAVEL_PT, PICK_STEP_PT, collect, start};
+use crate::Progress;
+use crate::app_tests::{close_panel, element_rect, opened, tap};
 use crate::history::{self, Dir};
 use crate::masks::tests::{Rt, drag as drag_on, settled};
 use crate::settings::PhotoDrag;
-use crate::app_tests::{close_panel, element_rect, opened, tap};
 use crate::{
-    DOUBLE_TAP_WINDOW_SECS, PanelView, crop_view, current_scalar, eyedropper,
-    panel_view, set_param,
+    DOUBLE_TAP_WINDOW_SECS, PanelView, crop_view, current_scalar, eyedropper, panel_view, set_param,
 };
 
 use prism_core::ParamPath;
@@ -130,7 +129,11 @@ fn zoomed_drags_adjust_or_pan_by_the_setting() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        {
+            let mut by_hand = s.zoom();
+            by_hand.zoom_at(3.0, stage.centre(), aspect, s.session.shown.frame_px);
+            s.set_view(by_hand.transform(), s.view_how_now());
+        }
     });
     settled(&mut rt);
     let ((cx, cy), w) = stage(&rt);
@@ -179,7 +182,10 @@ fn no_adjustment_without_a_slider_panel_or_while_the_photo_takes_input() {
 
     tap(&mut rt, "tool-builtin.white_balance");
     let id = open_id(&rt);
-    tap(&mut rt, &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK));
+    tap(
+        &mut rt,
+        &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK),
+    );
     assert!(eyedropper::any_armed(&rt.state));
     assert!(!start(&mut rt.state));
 }
@@ -214,7 +220,11 @@ fn undo_mid_drag_puts_the_value_back() {
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
     assert!(!crate::photo_adjust::active(&rt.state));
-    assert_eq!(value(&rt, &tone("exposure")), 0.0, "the drag was cancelled, then the step before it undone");
+    assert_eq!(
+        value(&rt, &tone("exposure")),
+        0.0,
+        "the drag was cancelled, then the step before it undone"
+    );
     assert_eq!(undo_steps(&rt), 0);
     assert_eq!(rt.state.session.doc.history().len(Dir::Redo), 1);
 }
@@ -231,14 +241,26 @@ fn a_second_finger_is_ignored_while_adjusting() {
     rt.frame(1.0 / 60.0);
     rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL_PT + 1.0, cy, 0.02);
     rt.frame(1.0 / 60.0);
-    rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL_PT + w * 0.1, cy, 0.04);
+    rt.touch(
+        1,
+        TouchPhase::Moved,
+        cx + AXIS_TRAVEL_PT + w * 0.1,
+        cy,
+        0.04,
+    );
     rt.frame(1.0 / 60.0);
     assert!(crate::photo_adjust::active(&rt.state));
 
     rt.touch(2, TouchPhase::Started, cx - 60.0, cy + 40.0, 0.06);
     rt.frame(1.0 / 60.0);
     rt.touch(2, TouchPhase::Moved, cx - 140.0, cy + 90.0, 0.08);
-    rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL_PT + w * 0.2, cy, 0.09);
+    rt.touch(
+        1,
+        TouchPhase::Moved,
+        cx + AXIS_TRAVEL_PT + w * 0.2,
+        cy,
+        0.09,
+    );
     rt.frame(1.0 / 60.0);
     assert!(crate::photo_adjust::active(&rt.state), "still adjusting");
     let exposure = value(&rt, &tone("exposure"));
@@ -248,7 +270,13 @@ fn a_second_finger_is_ignored_while_adjusting() {
     );
     rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL_PT + w * 0.3, cy, 0.1);
     rt.frame(1.0 / 60.0);
-    rt.touch(1, TouchPhase::Ended, cx + AXIS_TRAVEL_PT + w * 0.3, cy, 0.12);
+    rt.touch(
+        1,
+        TouchPhase::Ended,
+        cx + AXIS_TRAVEL_PT + w * 0.3,
+        cy,
+        0.12,
+    );
     rt.frame(1.0 / 60.0);
     rt.touch(2, TouchPhase::Moved, cx - 40.0, cy, 0.14);
     rt.frame(1.0 / 60.0);
@@ -281,7 +309,10 @@ fn a_drag_back_to_its_start_still_closes_its_undo_step() {
     rt.frame(1.0 / 60.0);
     rt.pointer_up(cx + AXIS_TRAVEL_PT, cy);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.session.doc.history().in_gesture(), "the drag's step is closed");
+    assert!(
+        !rt.state.session.doc.history().in_gesture(),
+        "the drag's step is closed"
+    );
     assert!(value(&rt, &tone("exposure")).abs() < 1e-4);
 
     let before = undo_steps(&rt);
@@ -324,7 +355,9 @@ fn a_tool_that_opts_out_is_not_adjusted_from_the_photo() {
     let mut def = crate::app_tests::test_tool("test.no_drag", vec![float_spec("amount")]);
     def.gesture = false;
     let tool = def.id.clone();
-    rt.state.engine.put(crate::app_tests::keyed_engine_with(vec![def]));
+    rt.state
+        .engine
+        .put(crate::app_tests::keyed_engine_with(vec![def]));
     rt.update(|s, _| crate::tap_tool(s, &tool));
     settled(&mut rt);
     open_id(&rt);

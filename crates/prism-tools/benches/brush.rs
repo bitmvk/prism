@@ -1,14 +1,14 @@
-use prism_core::tool::Caller;
 use prism_core::RenderScale;
-use prism_core::param_path;
-use prism_core::render::{Display, Render};
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{SourceImage, SourcePixels};
+use prism_core::param_path;
 use prism_core::params::{Stroke, StrokePoint};
+use prism_core::render::{Display, Render};
 use prism_core::shared::Shared;
+use prism_core::tool::Caller;
 use prism_core::{
-    Combine, DeviceLimits, Engine, GpuContext, ParamValue, Primaries, Pt, Registry,
-    RenderRequest, Size, ToolId,
+    Combine, DeviceLimits, Engine, GpuContext, ParamValue, Primaries, Pt, Registry, RenderRequest,
+    Size, ToolId,
 };
 use std::time::Instant;
 
@@ -45,10 +45,22 @@ fn stroke(i: usize, dabs: usize) -> Stroke {
     }
 }
 
-fn edit_strokes<T>(eng: &Engine, rec: &mut EditRecord, id: InstanceId, change: impl FnOnce(&mut Vec<Shared<Stroke>>) -> T) -> T {
-    rec.edit(eng.registry(), |rec| match rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).value_mut("strokes") {
-        Some(ParamValue::Strokes(s)) => change(s),
-        _ => unreachable!("the brush has a strokes param"),
+fn edit_strokes<T>(
+    eng: &Engine,
+    rec: &mut EditRecord,
+    id: InstanceId,
+    change: impl FnOnce(&mut Vec<Shared<Stroke>>) -> T,
+) -> T {
+    rec.edit(eng.registry(), |rec| {
+        match rec
+            .find_mut(id)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .value_mut("strokes")
+        {
+            Some(ParamValue::Strokes(s)) => change(s),
+            _ => unreachable!("the brush has a strokes param"),
+        }
     })
 }
 
@@ -96,9 +108,13 @@ fn main() {
         layers: vec![layer],
         ..Mask::default()
     };
-    let ms = rec.mask_stack("brush", mask).with_entries(vec![StackEntry::Tool(exposure)]);
-    
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    let ms = rec
+        .mask_stack("brush", mask)
+        .with_entries(vec![StackEntry::Tool(exposure)]);
+
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     eng.set_param(
         Caller::Plan,
         &mut rec,
@@ -107,11 +123,22 @@ fn main() {
         ParamValue::Float(1.0),
     )
     .unwrap();
-    edit_strokes(&eng, &mut rec, brush_id, |s| *s = (0..painted).map(|i| Shared::new(stroke(i, dabs))).collect());
+    edit_strokes(&eng, &mut rec, brush_id, |s| {
+        *s = (0..painted).map(|i| Shared::new(stroke(i, dabs))).collect()
+    });
 
     let render = |rec: &EditRecord, what: &str| {
         let t = Instant::now();
-        let (_, stats) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Display).unwrap();
+        let (_, stats) = eng
+            .render(
+                rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::SOURCE),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Display,
+            )
+            .unwrap();
         println!(
             "{what:<28} {:>9.1} ms  ({} dispatches)",
             t.elapsed().as_secs_f64() * 1e3,
@@ -123,12 +150,17 @@ fn main() {
     render(&empty, "no strokes (pipelines warm)");
     render(&rec, &format!("cold, {painted} strokes"));
     for i in painted..painted + env("BENCH_APPENDS", 5) {
-        edit_strokes(&eng, &mut rec, brush_id, |s| s.push(Shared::new(stroke(i, dabs))));
+        edit_strokes(&eng, &mut rec, brush_id, |s| {
+            s.push(Shared::new(stroke(i, dabs)))
+        });
         render(&rec, &format!("append stroke {}", i + 1));
     }
     for t in 0..env("BENCH_TICKS", 20) {
         edit_strokes(&eng, &mut rec, brush_id, |s| {
-            let last = s.last_mut().unwrap().make_mut(prism_core::cost::Cost::StrokeCopiedOnWrite);
+            let last = s
+                .last_mut()
+                .unwrap()
+                .make_mut(prism_core::cost::Cost::StrokeCopiedOnWrite);
             let mut p = *last.points.last().unwrap();
             p.at.y += RADIUS * 0.3;
             last.points.push(p);

@@ -21,7 +21,9 @@ pub(crate) fn is_whole_step(step: f32) -> bool {
 }
 
 fn is_whole_range(range: (f32, f32)) -> bool {
-    range.1 - range.0 >= WHOLE_NUMBER_RANGE_MIN_SPAN && range.0.fract() == 0.0 && range.1.fract() == 0.0
+    range.1 - range.0 >= WHOLE_NUMBER_RANGE_MIN_SPAN
+        && range.0.fract() == 0.0
+        && range.1.fract() == 0.0
 }
 
 impl ValueFormat {
@@ -81,7 +83,10 @@ impl ValueFormat {
     pub(crate) fn entry(self, stored: f32) -> String {
         let shown = stored * self.shown_per_stored;
         let rounded = format!("{:.*}", self.decimals, shown);
-        let rounds_to_zero = rounded.trim_start_matches('-').chars().all(|c| c == '0' || c == '.');
+        let rounds_to_zero = rounded
+            .trim_start_matches('-')
+            .chars()
+            .all(|c| c == '0' || c == '.');
         let number = if rounds_to_zero {
             format!("{:.*}", self.decimals, 0.0)
         } else {
@@ -102,7 +107,9 @@ impl ValueFormat {
     }
 
     pub(crate) fn shown(self, stored: f32) -> f32 {
-        self.entry(stored).parse().unwrap_or(stored * self.shown_per_stored)
+        self.entry(stored)
+            .parse()
+            .unwrap_or(stored * self.shown_per_stored)
     }
 
     pub(crate) fn stored(self, shown: f32) -> f32 {
@@ -157,8 +164,20 @@ mod tests {
 
     fn expected_label(unit: ParamUnit, whole_range: bool) -> &'static str {
         match (unit, whole_range) {
-            (ParamUnit::Plain | ParamUnit::Strength | ParamUnit::LongEdgeFraction | ParamUnit::FrameFraction, true) => "-22",
-            (ParamUnit::Plain | ParamUnit::Strength | ParamUnit::LongEdgeFraction | ParamUnit::FrameFraction, false) => "-22.35",
+            (
+                ParamUnit::Plain
+                | ParamUnit::Strength
+                | ParamUnit::LongEdgeFraction
+                | ParamUnit::FrameFraction,
+                true,
+            ) => "-22",
+            (
+                ParamUnit::Plain
+                | ParamUnit::Strength
+                | ParamUnit::LongEdgeFraction
+                | ParamUnit::FrameFraction,
+                false,
+            ) => "-22.35",
             (ParamUnit::Stops, _) => "-22.35 EV",
             (ParamUnit::Kelvin, _) => "-22 K",
             (ParamUnit::Degrees, _) => "-22.4°",
@@ -176,10 +195,22 @@ mod tests {
                 let label = f.label(value);
                 let entry = f.entry(value);
                 assert_eq!(label, expected_label(unit, whole), "{unit:?} {range:?}");
-                assert_eq!(label, format!("{entry}{}", f.suffix()), "{unit:?} {range:?}");
+                assert_eq!(
+                    label,
+                    format!("{entry}{}", f.suffix()),
+                    "{unit:?} {range:?}"
+                );
                 let shown = f.shown(value);
-                assert_eq!(f.parse(&label), Some(shown), "{unit:?} {range:?} label {label:?}");
-                assert_eq!(f.parse(&entry), Some(shown), "{unit:?} {range:?} entry {entry:?}");
+                assert_eq!(
+                    f.parse(&label),
+                    Some(shown),
+                    "{unit:?} {range:?} label {label:?}"
+                );
+                assert_eq!(
+                    f.parse(&entry),
+                    Some(shown),
+                    "{unit:?} {range:?} entry {entry:?}"
+                );
             }
         }
     }
@@ -189,7 +220,11 @@ mod tests {
         let ev = ValueFormat::of(ParamUnit::Stops, (-5.0, 5.0), 0.0);
         assert_eq!(ev.label(0.35), "+0.35 EV");
         assert_eq!(ev.entry(0.35), "+0.35");
-        assert_eq!(ev.entry(-0.001), "+0.00", "a value that rounds to zero is not negative");
+        assert_eq!(
+            ev.entry(-0.001),
+            "+0.00",
+            "a value that rounds to zero is not negative"
+        );
         assert_eq!(ev.parse("0.35"), Some(0.35));
         assert_eq!(ev.parse("+0.35 ev"), Some(0.35));
         assert_eq!(ev.parse("\u{2212}1,5"), Some(-1.5));
@@ -197,11 +232,27 @@ mod tests {
 
     #[test]
     fn a_whole_step_or_a_wide_whole_range_shows_no_decimals() {
-        assert_eq!(ValueFormat::of(ParamUnit::Plain, (0.0, 3.0), 1.0).label(2.0), "2");
-        assert_eq!(ValueFormat::of(ParamUnit::Plain, (1.0, 64.0), 0.0).label(4.0), "4");
-        assert_eq!(ValueFormat::of(ParamUnit::Plain, (0.5, 10.0), 0.0).label(1.5), "1.50");
-        assert_eq!(ValueFormat::of(ParamUnit::Plain, (0.0, 9.0), 0.0).label(1.0), "1.00", "a span under the threshold keeps decimals");
-        assert_eq!(ValueFormat::of(ParamUnit::Plain, (-100.0, 100.0), 0.0).entry(-0.4), "0");
+        assert_eq!(
+            ValueFormat::of(ParamUnit::Plain, (0.0, 3.0), 1.0).label(2.0),
+            "2"
+        );
+        assert_eq!(
+            ValueFormat::of(ParamUnit::Plain, (1.0, 64.0), 0.0).label(4.0),
+            "4"
+        );
+        assert_eq!(
+            ValueFormat::of(ParamUnit::Plain, (0.5, 10.0), 0.0).label(1.5),
+            "1.50"
+        );
+        assert_eq!(
+            ValueFormat::of(ParamUnit::Plain, (0.0, 9.0), 0.0).label(1.0),
+            "1.00",
+            "a span under the threshold keeps decimals"
+        );
+        assert_eq!(
+            ValueFormat::of(ParamUnit::Plain, (-100.0, 100.0), 0.0).entry(-0.4),
+            "0"
+        );
     }
 
     #[test]

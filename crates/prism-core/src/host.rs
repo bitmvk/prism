@@ -4,7 +4,9 @@ use crate::io::LensInfo;
 use crate::tool::CpuImage;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(transparent)]
 pub struct ModelId(String);
 
@@ -18,7 +20,11 @@ impl ModelId {
     }
 
     pub fn is_well_formed(&self) -> bool {
-        !self.0.is_empty() && self.0.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        !self.0.is_empty()
+            && self
+                .0
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     }
 }
 
@@ -41,7 +47,13 @@ pub trait Ml: Send + Sync {
 
     fn choose(&self, request: &MlRequest, input: Size) -> Result<MlChoice, String>;
 
-    fn run(&self, chosen: &MlChoice, request: &MlRequest, image: &CpuImage, working: &WorkingSpace) -> Result<MlMask, String>;
+    fn run(
+        &self,
+        chosen: &MlChoice,
+        request: &MlRequest,
+        image: &CpuImage,
+        working: &WorkingSpace,
+    ) -> Result<MlMask, String>;
 
     fn input_size(&self, request: &MlRequest) -> Option<u32>;
 }
@@ -88,7 +100,8 @@ impl MlRun {
             return Self::A_HOST_THAT_CAN_NO_LONGER_RUN_THE_REQUEST_KEEPS_THE_BAKE;
         };
         let installed = ml.models(MlKind::Subject);
-        let its_model_was_removed_while_others_remain = !installed.is_empty() && !installed.contains(&self.chose.model);
+        let its_model_was_removed_while_others_remain =
+            !installed.is_empty() && !installed.contains(&self.chose.model);
         if its_model_was_removed_while_others_remain {
             return false;
         }
@@ -124,7 +137,9 @@ impl MlSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MlSetting {
     SubjectModel,
@@ -134,7 +149,12 @@ pub enum MlSetting {
 }
 
 impl MlSetting {
-    pub const ALL: [MlSetting; 4] = [Self::SubjectModel, Self::SecondPass, Self::Matting, Self::MattingModel];
+    pub const ALL: [MlSetting; 4] = [
+        Self::SubjectModel,
+        Self::SecondPass,
+        Self::Matting,
+        Self::MattingModel,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -195,7 +215,10 @@ impl HostData {
     }
 
     pub fn ml_settings(&self) -> MlSettings {
-        self.ml.as_ref().map(|ml| ml.settings().clone()).unwrap_or_default()
+        self.ml
+            .as_ref()
+            .map(|ml| ml.settings().clone())
+            .unwrap_or_default()
     }
 
     pub fn lens_profiles(&self) -> Option<&dyn LensProfiles> {
@@ -203,11 +226,19 @@ impl HostData {
     }
 
     pub fn with_ml(&self, ml: Option<Arc<dyn Ml>>) -> Self {
-        Self { ml, lens_profiles: self.lens_profiles.clone(), generation: self.generation + 1 }
+        Self {
+            ml,
+            lens_profiles: self.lens_profiles.clone(),
+            generation: self.generation + 1,
+        }
     }
 
     pub fn with_lens_profiles(&self, lens_profiles: Option<Arc<dyn LensProfiles>>) -> Self {
-        Self { ml: self.ml.clone(), lens_profiles, generation: self.generation + 1 }
+        Self {
+            ml: self.ml.clone(),
+            lens_profiles,
+            generation: self.generation + 1,
+        }
     }
 
     pub fn generation(&self) -> u64 {
@@ -246,7 +277,10 @@ mod tests {
         let old = r#"{"request":{"model":"isnet-general","quality":"best","second_pass":true,"matting":{"preferred":"modnet-512"}},"input":{"w":640,"h":480},"chose":{"model":"isnet-general","matting":{"runs":"modnet-512"}}}"#;
         let run: MlRun = serde_json::from_str(old).unwrap();
         assert_eq!(run.chose.model, ModelId::new("isnet-general"));
-        assert_eq!(run.chose.matting, MattingChoice::Runs(ModelId::new("modnet-512")));
+        assert_eq!(
+            run.chose.matting,
+            MattingChoice::Runs(ModelId::new("modnet-512"))
+        );
         assert_eq!(serde_json::to_string(&run).unwrap(), old);
     }
 }

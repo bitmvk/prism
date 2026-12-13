@@ -1,9 +1,9 @@
 use super::*;
-use crate::history::{self, Dir};
-use crate::masks::tests::{add, adjust, done, new_mask, settled, tap_off_name};
-use crate::masks::MaskNames;
 use crate::app_tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
-use crate::{PanelView, Field, add_tool, value_entry};
+use crate::history::{self, Dir};
+use crate::masks::MaskNames;
+use crate::masks::tests::{add, adjust, done, new_mask, settled, tap_off_name};
+use crate::{Field, PanelView, add_tool, value_entry};
 use prism_core::edit::{EditRecord, Mask, StackEntry};
 use prism_core::tool::ToolId;
 use rune::Runtime;
@@ -154,7 +154,11 @@ fn the_blank_part_of_a_stack_row_opens_the_tool() {
     assert!(blank[2] > 48.0, "the rest of the row: {blank:?}");
     tap(&mut rt, &crate::stack_panel::keys::entry_open(tone));
     assert_eq!(renaming(&rt), None);
-    assert_eq!(rt.state.open_committed_tool(), Some(tone), "it opened the tool");
+    assert_eq!(
+        rt.state.open_committed_tool(),
+        Some(tone),
+        "it opened the tool"
+    );
 }
 
 #[test]
@@ -223,7 +227,10 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     tap(&mut rt, crate::masks::CURRENT);
     settled(&mut rt);
     rt.frame(1.0);
-    assert!(rt.find(&crate::masks::keys::mask_layer_open(first)).is_some());
+    assert!(
+        rt.find(&crate::masks::keys::mask_layer_open(first))
+            .is_some()
+    );
 
     open_rename(&mut rt, first);
     rename_to(&mut rt, "Face");
@@ -283,10 +290,7 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     assert_eq!(rt.state.mask_names().title(a), "Mask 1");
     assert_eq!(rt.state.mask_names().title(b), "Mask 2");
     open_rename(&mut rt, a);
-    assert_eq!(
-        rt.state.rename.typed(), "",
-        "an unnamed mask starts empty"
-    );
+    assert_eq!(rt.state.rename.typed(), "", "an unnamed mask starts empty");
     assert_eq!(rt.state.rename.default_name().unwrap(), "Mask 1");
     rename_to(&mut rt, "Sky");
     settled(&mut rt);
@@ -295,7 +299,11 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
         shown_text(&rt, &crate::rename::keys::rename(a)).as_deref(),
         Some("Sky")
     );
-    assert_eq!(rt.state.mask_names().title(b), "Mask 2", "the other keeps its own");
+    assert_eq!(
+        rt.state.mask_names().title(b),
+        "Mask 2",
+        "the other keeps its own"
+    );
 
     open_rename(&mut rt, a);
     rename_to(&mut rt, "");
@@ -365,7 +373,11 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
             path: Field::from(param_path!("tone.exposure")),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
-            format: crate::value_format::ValueFormat::of(prism_core::params::ParamUnit::Stops, (-5.0, 5.0), 0.0),
+            format: crate::value_format::ValueFormat::of(
+                prism_core::params::ParamUnit::Stops,
+                (-5.0, 5.0),
+                0.0,
+            ),
             whole: false,
         };
         value_entry::open(s, field, s.clock);
@@ -373,7 +385,11 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     rt.frame(1.0 / 60.0);
     assert_clear_of(
         &rt,
-        &["value-entry-dialog", crate::value_entry::keys::VALUE_ENTRY_FIELD, "value-entry-ok"],
+        &[
+            "value-entry-dialog",
+            crate::value_entry::keys::VALUE_ENTRY_FIELD,
+            "value-entry-ok",
+        ],
         last_layout_window_h,
         keyboard,
     );
@@ -383,7 +399,11 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     open_rename(&mut rt, id);
     assert_clear_of(
         &rt,
-        &["rename-dialog", crate::rename::keys::RENAME_FIELD, "rename-ok"],
+        &[
+            "rename-dialog",
+            crate::rename::keys::RENAME_FIELD,
+            "rename-ok",
+        ],
         last_layout_window_h,
         keyboard,
     );
@@ -392,7 +412,10 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     rt.frame(1.0 / 60.0);
     let r = element_rect(&rt, "rename-dialog");
     let mid = r[1] + r[3] * 0.5;
-    assert!((mid - last_layout_window_h * 0.5).abs() < 40.0, "centred: {r:?}");
+    assert!(
+        (mid - last_layout_window_h * 0.5).abs() < 40.0,
+        "centred: {r:?}"
+    );
 }
 
 #[test]
@@ -424,7 +447,11 @@ fn a_short_landscape_window_keeps_the_buttons_and_title_in_view() {
             path: Field::from(param_path!("tone.exposure")),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
-            format: crate::value_format::ValueFormat::of(prism_core::params::ParamUnit::Stops, (-5.0, 5.0), 0.0),
+            format: crate::value_format::ValueFormat::of(
+                prism_core::params::ParamUnit::Stops,
+                (-5.0, 5.0),
+                0.0,
+            ),
             whole: false,
         };
         value_entry::open(s, field, s.clock);

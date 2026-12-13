@@ -1,8 +1,8 @@
 use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource};
+use prism_core::render::{Encoded, Render};
 use prism_core::{DeviceLimits, Engine, GpuContext, Registry, RenderRequest};
 use std::sync::Arc;
 use std::time::Instant;
@@ -30,13 +30,18 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
         .clone();
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst))
+    });
     id
 }
 
 fn set_group(eng: &Engine, rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
     rec.edit(eng.registry(), |rec| {
-        let mut params = rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry());
+        let mut params = rec
+            .find_mut(id)
+            .unwrap()
+            .params_checked_on_drop(eng.registry());
         let Some(prism_core::ParamValue::Struct(m)) = params.value_mut(group) else {
             panic!("missing struct `{group}`");
         };
@@ -187,15 +192,30 @@ fn main() {
 
     let t_s2 = Instant::now();
     let (prism_core::render::Pixels { size: s2_sz, .. }, _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale))
-                .develop_at(RenderScale::new(fit_scale))
-                .binned(), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(fit_scale))
+                    .develop_at(RenderScale::new(fit_scale))
+                    .binned(),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     let stage2_cold_ms = t_s2.elapsed().as_secs_f64() * 1000.0;
 
     let t_s3 = Instant::now();
     let (prism_core::render::Pixels { size: s3_sz, .. }, _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale)).develop_at(RenderScale::new(fit_scale)), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(fit_scale))
+                    .develop_at(RenderScale::new(fit_scale)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     let stage3_dev_ms = t_s3.elapsed().as_secs_f64() * 1000.0;
 
@@ -205,14 +225,29 @@ fn main() {
     let decode_warm_ms = t_dec2.elapsed().as_secs_f64() * 1000.0;
     let t_s2_warm = Instant::now();
     let _ = eng
-        .render(&rec2, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale))
-                .develop_at(RenderScale::new(fit_scale))
-                .binned(), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &rec2,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(fit_scale))
+                    .develop_at(RenderScale::new(fit_scale))
+                    .binned(),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     let stage2_warm_ms = t_s2_warm.elapsed().as_secs_f64() * 1000.0;
     let t_s3_warm = Instant::now();
     let _ = eng
-        .render(&rec2, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale)).develop_at(RenderScale::new(fit_scale)), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &rec2,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(fit_scale))
+                    .develop_at(RenderScale::new(fit_scale)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     let stage3_warm_ms = t_s3_warm.elapsed().as_secs_f64() * 1000.0;
     let mut rec = rec2;
@@ -246,21 +281,41 @@ fn main() {
     set_group(&eng, &mut rec, presence_id, "presence", "clarity", 45.0);
     set_group(&eng, &mut rec, presence_id, "presence", "dehaze", 20.0);
     let sharpen_id = add_tool(&eng, &mut rec, "builtin.sharpen");
-    rec.edit(eng.registry(), |rec| rec.find_mut(sharpen_id)
-        .unwrap()
-        .params_checked_on_drop(eng.registry())
-        .set("amount", 90.0f32));
-    rec.edit(eng.registry(), |rec| rec.find_mut(sharpen_id)
-        .unwrap()
-        .params_checked_on_drop(eng.registry())
-        .set("radius", 2.0f32));
+    rec.edit(eng.registry(), |rec| {
+        rec.find_mut(sharpen_id)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .set("amount", 90.0f32)
+    });
+    rec.edit(eng.registry(), |rec| {
+        rec.find_mut(sharpen_id)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .set("radius", 2.0f32)
+    });
 
     let quick_scale = (QUICK_LONG / img.size.long_edge() as f32).min(1.0);
     let _ = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(quick_scale)).develop_at(RenderScale::new(fit_scale)), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(quick_scale))
+                    .develop_at(RenderScale::new(fit_scale)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     let _ = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale)).develop_at(RenderScale::new(fit_scale)), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(fit_scale))
+                    .develop_at(RenderScale::new(fit_scale)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
 
     let mut fit_quick_ms = Vec::new();
@@ -270,13 +325,29 @@ fn main() {
         set_group(&eng, &mut rec, exp_id, "tone", "exposure", v);
         let t = Instant::now();
         let _ = eng
-            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(quick_scale)).develop_at(RenderScale::new(fit_scale)), prism_core::render::NEVER_STALE), Encoded)
+            .render(
+                &rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::new(quick_scale))
+                        .develop_at(RenderScale::new(fit_scale)),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Encoded,
+            )
             .unwrap();
         fit_quick_ms.push(t.elapsed().as_secs_f64() * 1000.0);
 
         let t = Instant::now();
         let _ = eng
-            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale)).develop_at(RenderScale::new(fit_scale)), prism_core::render::NEVER_STALE), Encoded)
+            .render(
+                &rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::new(fit_scale))
+                        .develop_at(RenderScale::new(fit_scale)),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Encoded,
+            )
             .unwrap();
         fit_final_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
@@ -289,8 +360,20 @@ fn main() {
     let target_req = RenderRequest::full(RenderScale::SOURCE)
         .develop_at(RenderScale::SOURCE)
         .region(eng.region_of(&rec, roi, RenderScale::SOURCE).unwrap());
-    let _ = eng.render(&rec, &Render::preview(coarse_req, prism_core::render::NEVER_STALE), Encoded).unwrap();
-    let _ = eng.render(&rec, &Render::preview(target_req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let _ = eng
+        .render(
+            &rec,
+            &Render::preview(coarse_req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
+    let _ = eng
+        .render(
+            &rec,
+            &Render::preview(target_req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
 
     let mut zoom_coarse_ms = Vec::new();
     let mut zoom_target_ms = Vec::new();
@@ -298,11 +381,23 @@ fn main() {
         let v = -0.8 + 0.2 * i as f32;
         set_group(&eng, &mut rec, exp_id, "tone", "exposure", v);
         let t = Instant::now();
-        let _ = eng.render(&rec, &Render::preview(coarse_req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let _ = eng
+            .render(
+                &rec,
+                &Render::preview(coarse_req, prism_core::render::NEVER_STALE),
+                Encoded,
+            )
+            .unwrap();
         zoom_coarse_ms.push(t.elapsed().as_secs_f64() * 1000.0);
 
         let t = Instant::now();
-        let _ = eng.render(&rec, &Render::preview(target_req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let _ = eng
+            .render(
+                &rec,
+                &Render::preview(target_req, prism_core::render::NEVER_STALE),
+                Encoded,
+            )
+            .unwrap();
         zoom_target_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 

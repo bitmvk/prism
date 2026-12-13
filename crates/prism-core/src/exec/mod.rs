@@ -1,66 +1,69 @@
-mod region;
-mod tiles;
-mod probes;
-mod reqs;
-mod dispatch;
-mod range;
-mod masks;
 mod base;
+mod dispatch;
 mod flow;
+mod masks;
+mod probes;
+mod range;
+mod region;
+mod reqs;
+mod tiles;
 
-pub use region::*;
-pub(crate) use tiles::*;
-pub(crate) use probes::*;
-pub(crate) use reqs::*;
-use dispatch::*;
-pub(crate) use range::*;
-pub(crate) use masks::*;
 pub(crate) use base::*;
+use dispatch::*;
 pub(crate) use flow::*;
+pub(crate) use masks::*;
+pub(crate) use probes::*;
+pub(crate) use range::*;
+pub use region::*;
+pub(crate) use reqs::*;
+pub(crate) use tiles::*;
 
+use crate::cache::{
+    AnalysisBase, AnalysisBaseKey, DevelopInputs, FrameKey, Key, MaskLayerKey, ProbeOutcome,
+    ProxyContentKey, ProxyEntry, ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store,
+    UploadKey, WorkingInputs,
+};
 use crate::color::{Cct, Chromaticity, bradford, rgb_matrix};
 use crate::edit::{
-    EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, StackEntry,
-    index_holding, index_holding_mask, walk_entries,
+    EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, StackEntry, index_holding,
+    index_holding_mask, walk_entries,
 };
-use crate::cache::{
-    AnalysisBase, AnalysisBaseKey, DevelopInputs, FrameKey, Key, MaskLayerKey, ProxyContentKey, ProxyEntry,
-    ProbeOutcome, ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
-};
-use crate::resolve::{Resolved, RunView};
-use crate::plan::{Layout, LayoutAt, ReachAt, Uniforms};
-use crate::render::{Purpose, RenderCtx, SourceInputs};
 use crate::engine::{
-    Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, ReadView, RenderStats,
-    StoppedFrame, probe_scale_for,
+    Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, ReadView,
+    RenderStats, StoppedFrame, probe_scale_for,
 };
+use crate::error::{EngineError, Result, TileBound, TooLargeToTile, ToolFailure};
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{BufferRange, GpuContext, Img, LutVolume, Recording, Res, Stitcher, rgba_f32};
-use crate::io::{SourceImage, SourcePixels};
-use crate::scale::ReadScale;
-use crate::params::{BlobRef, ParamPath};
-use crate::raw::Original;
-use crate::tool::{Caller, CpuImage, HookFailure, ProbeCtx, ProbeValue, ReachPx, TexRef, Tool, ToolId, ToolKind};
-use crate::util::{ContentHash, mix};
 use crate::internal::{
-    Internal,
     FilterBlendParams, GuidedAbVParams, GuidedBoxHParams, GuidedInitParams, GuidedMomentsVParams,
-    InternalParams, MaskCombineParams, MaskFinishParams, MaskMixParams, ProxyDownsampleParams,
-    RangeSampleParams, ResampleParams, ResampleWarpParams, StampFromProxyParams,
-    StampIntoParams, WARP_TABLE, WbScaleParams,
+    Internal, InternalParams, MaskCombineParams, MaskFinishParams, MaskMixParams,
+    ProxyDownsampleParams, RangeSampleParams, ResampleParams, ResampleWarpParams,
+    StampFromProxyParams, StampIntoParams, WARP_TABLE, WbScaleParams,
 };
+use crate::io::{SourceImage, SourcePixels};
+use crate::params::{BlobRef, ParamPath};
+use crate::plan::{Layout, LayoutAt, ReachAt, Uniforms};
+use crate::raw::Original;
+use crate::render::{Purpose, RenderCtx, SourceInputs};
+use crate::resolve::{Resolved, RunView};
+use crate::scale::ReadScale;
+use crate::tool::{
+    Caller, CpuImage, HookFailure, ProbeCtx, ProbeValue, ReachPx, TexRef, Tool, ToolId, ToolKind,
+};
+use crate::util::{ContentHash, mix};
 use crate::wgsl::assemble::{ShaderUnit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
 use crate::wgsl::globals::CoreGlobals;
 use crate::wgsl::{CoreDataRef, DAB_LEN, param_offset};
-use crate::error::{EngineError, Result, TileBound, ToolFailure, TooLargeToTile};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 pub(crate) const ALIGN: i32 = 8;
-const MASK_ONLY_INSIDE_A_MASK: &str = "validation keeps tools that read the mask inside mask stacks";
+const MASK_ONLY_INSIDE_A_MASK: &str =
+    "validation keeps tools that read the mask inside mask stacks";
 const GEOMETRY_MARGIN: i32 = 3;
 
 pub(crate) struct Plan {
@@ -99,7 +102,9 @@ impl Stop {
     pub(crate) fn at(self) -> Option<InstanceId> {
         match self {
             Stop::BeforeStack { .. } => None,
-            Stop::Before(id) | Stop::After(id) | Stop::MaskOf(id) | Stop::MaskInItsFrame(id) => Some(id),
+            Stop::Before(id) | Stop::After(id) | Stop::MaskOf(id) | Stop::MaskInItsFrame(id) => {
+                Some(id)
+            }
         }
     }
 
@@ -111,12 +116,17 @@ impl Stop {
     }
 
     pub(crate) fn is_before(self, id: InstanceId) -> bool {
-        matches!(self, Stop::Before(_) | Stop::MaskOf(_) | Stop::MaskInItsFrame(_)) && self.at() == Some(id)
+        matches!(
+            self,
+            Stop::Before(_) | Stop::MaskOf(_) | Stop::MaskInItsFrame(_)
+        ) && self.at() == Some(id)
     }
 
     pub(crate) fn in_record(self, rec: &EditRecord) -> Self {
         match self {
-            Stop::BeforeStack { raw_tools } => Stop::BeforeStack { raw_tools: raw_tools.min(rec.raw().map_or(0, |raw| raw.tools.len())) },
+            Stop::BeforeStack { raw_tools } => Stop::BeforeStack {
+                raw_tools: raw_tools.min(rec.raw().map_or(0, |raw| raw.tools.len())),
+            },
             Stop::Before(id) => match rec.mask_holding(id) {
                 Some(ms) => Stop::Before(ms.id),
                 None => self,
@@ -135,7 +145,9 @@ impl Stop {
 
     fn needs_the_whole_developed_base(stop: Option<Self>, rec: &EditRecord) -> bool {
         match stop {
-            Some(Stop::BeforeStack { raw_tools }) => raw_tools >= rec.raw().map_or(0, |raw| raw.tools.len()),
+            Some(Stop::BeforeStack { raw_tools }) => {
+                raw_tools >= rec.raw().map_or(0, |raw| raw.tools.len())
+            }
             stop => Stop::renders_final_frame(stop),
         }
     }
@@ -146,7 +158,8 @@ pub(crate) fn reaches_into(stop: Option<Stop>, e: &StackEntry) -> bool {
 }
 
 fn stops_inside(stop: Option<Stop>, ms: &MaskStack) -> bool {
-    stop.and_then(Stop::at).is_some_and(|id| id != ms.id && index_holding(ms.entries(), id).is_some())
+    stop.and_then(Stop::at)
+        .is_some_and(|id| id != ms.id && index_holding(ms.entries(), id).is_some())
 }
 
 enum Reach<'e> {
@@ -286,7 +299,9 @@ impl ShaderUnitKey {
     pub(crate) fn tools(&self) -> Vec<&ToolId> {
         match self {
             Self::Internal(_) => Vec::new(),
-            Self::Pixel { tools, .. } | Self::Geometry(tools) => tools.iter().map(|t| &t.id).collect(),
+            Self::Pixel { tools, .. } | Self::Geometry(tools) => {
+                tools.iter().map(|t| &t.id).collect()
+            }
             Self::Dabs(tool) | Self::Pass { tool, .. } => vec![&tool.id],
         }
     }
@@ -322,7 +337,15 @@ impl Pass {
             Some(Stop::BeforeStack { raw_tools }) => raw_tools,
             _ => res.raw_tool_count(),
         };
-        let layout = ctx.layout_at(RENDER_CALLER, res, &src, LayoutAt { scale: view.scale, raw_tools })?;
+        let layout = ctx.layout_at(
+            RENDER_CALLER,
+            res,
+            &src,
+            LayoutAt {
+                scale: view.scale,
+                raw_tools,
+            },
+        )?;
         let uniforms = ctx.uniforms(res, &layout)?;
         let plan = Plan {
             layout,
@@ -334,11 +357,19 @@ impl Pass {
         let core = eng.core_resources(&plan.uniforms.res, &ctx.hold);
         let is_binned = matches!(src.original, Some(Original::QuickBinned { .. }));
         let data_gen = plan.layout.host_data.generation();
-        assert_eq!(data_gen, ctx.host_data.generation(), "a pass plans with the host data of its render");
+        assert_eq!(
+            data_gen,
+            ctx.host_data.generation(),
+            "a pass plans with the host data of its render"
+        );
         let inputs = ctx.inputs_of(&src, res);
         let develop_inputs = inputs.working.developed_by(res.raw_key_of_first(raw_tools));
         let mut use_proxy = false;
-        if switches.develops_through_proxy && proxy_scale < 1.0 && Stop::needs_the_whole_developed_base(stop, res.record()) && eng.proxy_enabled() {
+        if switches.develops_through_proxy
+            && proxy_scale < 1.0
+            && Stop::needs_the_whole_developed_base(stop, res.record())
+            && eng.proxy_enabled()
+        {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.caches.share(Store::Proxies);
             let slot = (inputs.working.source().id(), is_binned);
@@ -349,7 +380,8 @@ impl Pass {
                 .filter(|e| e.content_key == *proxy_content)
                 .map(|e| e.scale.get())
                 .filter(|&c| proxy_reusable(c, scale, proxy_scale));
-            let stepped_scale = largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side, cap);
+            let stepped_scale =
+                largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side, cap);
             match cached {
                 Some(c) if !(proxy_too_dense(c, proxy_scale) && stepped_scale >= scale) => {
                     proxy_scale = c;
@@ -391,7 +423,11 @@ pub(crate) fn frame_at(layout: &Layout, stop: Option<Stop>, source: Size) -> Fra
     match stop {
         None | Some(Stop::MaskOf(_)) => layout.final_frame,
         Some(Stop::BeforeStack { .. }) => source_frame(source),
-        Some(Stop::After(id)) => layout.frames_out.get(&id).copied().unwrap_or_else(|| layout.frame_of(id)),
+        Some(Stop::After(id)) => layout
+            .frames_out
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| layout.frame_of(id)),
         Some(Stop::Before(id) | Stop::MaskInItsFrame(id)) => layout.frame_of(id),
     }
 }
@@ -406,7 +442,8 @@ impl RenderCtx<'_> {
         switches: Switches,
         work: impl FnOnce(&mut Exec<'r>) -> Result<T>,
     ) -> Result<T> {
-        self.run_planned(res, src, view, stop, switches, work).result
+        self.run_planned(res, src, view, stop, switches, work)
+            .result
     }
 
     pub(crate) fn run_planned<'r, T>(
@@ -464,7 +501,11 @@ impl<'a> Exec<'a> {
         done
     }
 
-    fn in_sub_pass<T>(&mut self, pass: Pass, step: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    fn in_sub_pass<T>(
+        &mut self,
+        pass: Pass,
+        step: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let same_source = Arc::ptr_eq(&pass.src, &self.pass.src);
         let probes_so_far = same_source.then(|| self.pass.plan.probes.clone());
         self.in_pass(pass, |ex| {
@@ -476,8 +517,20 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn sub_pass(&self, src: Arc<SourceImage>, scale: ReadScale, stop: Stop, base: Option<(Img, ReadScale)>) -> Result<Pass> {
-        self.res.plan_pass(self.ctx, src, ReadView::whole(scale), Some(stop), Switches::direct_from(base))
+    fn sub_pass(
+        &self,
+        src: Arc<SourceImage>,
+        scale: ReadScale,
+        stop: Stop,
+        base: Option<(Img, ReadScale)>,
+    ) -> Result<Pass> {
+        self.res.plan_pass(
+            self.ctx,
+            src,
+            ReadView::whole(scale),
+            Some(stop),
+            Switches::direct_from(base),
+        )
     }
 
     fn texture(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
@@ -503,7 +556,6 @@ impl<'a> Exec<'a> {
     fn rec(&self) -> &'a EditRecord {
         self.res.record()
     }
-
 }
 
 #[cfg(test)]
@@ -517,13 +569,32 @@ mod tests {
         let nan_at_one_sample = |points: &[Pt]| {
             Ok(points
                 .iter()
-                .map(|&p| if (p.x - 0.125).abs() < 1e-4 && p.y.abs() < 1e-6 { Pt::new(f32::NAN, 0.0) } else { p })
+                .map(|&p| {
+                    if (p.x - 0.125).abs() < 1e-4 && p.y.abs() < 1e-6 {
+                        Pt::new(f32::NAN, 0.0)
+                    } else {
+                        p
+                    }
+                })
                 .collect())
         };
-        assert_eq!(mapped_bounds(nan_at_one_sample, r, fout, 100.0, 1e6), None, "one NaN sample makes the whole input be read");
-        let failing = |_: &[Pt]| Err(crate::tool::HookError::from("a point the map cannot answer"));
-        assert_eq!(mapped_bounds(failing, r, fout, 100.0, 1e6), None, "a point the map cannot answer makes the whole input be read");
-        let b = mapped_bounds(|points: &[Pt]| Ok(points.to_vec()), r, fout, 100.0, 1e6).expect("finite bounds");
+        assert_eq!(
+            mapped_bounds(nan_at_one_sample, r, fout, 100.0, 1e6),
+            None,
+            "one NaN sample makes the whole input be read"
+        );
+        let failing = |_: &[Pt]| {
+            Err(crate::tool::HookError::from(
+                "a point the map cannot answer",
+            ))
+        };
+        assert_eq!(
+            mapped_bounds(failing, r, fout, 100.0, 1e6),
+            None,
+            "a point the map cannot answer makes the whole input be read"
+        );
+        let b = mapped_bounds(|points: &[Pt]| Ok(points.to_vec()), r, fout, 100.0, 1e6)
+            .expect("finite bounds");
         let want = [0.0, 0.0, 100.0, 100.0];
         assert!(
             b.iter().zip(want).all(|(v, w)| (v - w).abs() < 1e-3),
@@ -569,15 +640,24 @@ mod tests {
 
     #[test]
     fn proxy_reuse_samples_down_and_upsamples_only_interactive_frames() {
-        assert!(proxy_reusable(0.5, 0.3, 0.3), "final frame (scale == develop): any proxy at least as fine");
+        assert!(
+            proxy_reusable(0.5, 0.3, 0.3),
+            "final frame (scale == develop): any proxy at least as fine"
+        );
         assert!(!proxy_reusable(0.25, 0.3, 0.3));
-        assert!(proxy_reusable(0.25, 0.4, 0.8), "interactive frame: a proxy down to half the frame's own density");
+        assert!(
+            proxy_reusable(0.25, 0.4, 0.8),
+            "interactive frame: a proxy down to half the frame's own density"
+        );
         assert!(!proxy_reusable(0.19, 0.4, 0.8));
     }
 
     #[test]
     fn a_proxy_more_than_a_step_denser_is_replaced() {
-        assert!(!proxy_too_dense(0.25, 0.2), "one step (√2) above the 0.25 step is kept; two steps are not");
+        assert!(
+            !proxy_too_dense(0.25, 0.2),
+            "one step (√2) above the 0.25 step is kept; two steps are not"
+        );
         assert!(!proxy_too_dense(0.5f32.powf(1.5), 0.2));
         assert!(proxy_too_dense(0.5, 0.2));
         assert!(proxy_too_dense(1.0, 0.3));

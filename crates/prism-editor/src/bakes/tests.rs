@@ -1,8 +1,10 @@
-use crate::{Change, InFlight, Progress};
 use super::*;
+use crate::app_tests::{
+    idle, idle_but, keyed_engine_with, open_via, opened, photo_png2, settle, tap, test_tool,
+};
 use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
-use crate::app_tests::{keyed_engine_with, idle, idle_but, open_via, opened, photo_png2, settle, tap, test_tool};
+use crate::{Change, InFlight, Progress};
 use prism_core::ToolId;
 use prism_core::edit::StackEntry;
 use prism_core::params::{ParamKind, ParamSpec, ParamUnit};
@@ -85,7 +87,11 @@ fn bake_amount(f: &Fixture, cx: &BakeCtx) -> Result<Vec<(String, Blob)>, String>
         channels: 1,
         data: BlobData::F32(vec![a]),
     };
-    let key = if a == AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS { KEY_THE_TOOL_LACKS } else { "mask" };
+    let key = if a == AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS {
+        KEY_THE_TOOL_LACKS
+    } else {
+        "mask"
+    };
     Ok(vec![(key.to_string(), blob)])
 }
 
@@ -118,16 +124,30 @@ pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
 
 fn set_amount(rt: &mut Rt, id: InstanceId, a: f32, progress: Progress) {
     let eng = rt.state.engine.cloned().unwrap();
-    rt.state.apply(Change::recorded(progress), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("amount", a));
+    rt.state.apply(Change::recorded(progress), |rec| {
+        rec.find_mut(id)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .set("amount", a)
+    });
 }
 
 fn amount(rt: &Rt, id: InstanceId) -> f32 {
-    rt.state.find_instance(id).unwrap().params().at_as::<f32>(param_path!("amount")).unwrap()
+    rt.state
+        .find_instance(id)
+        .unwrap()
+        .params()
+        .at_as::<f32>(param_path!("amount"))
+        .unwrap()
 }
 
 pub(crate) fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<Blob> {
     let rec = rt.state.session.doc.rec()?;
-    match rec.find(id)?.params().at(&prism_core::ParamPath::key(key))? {
+    match rec
+        .find(id)?
+        .params()
+        .at(&prism_core::ParamPath::key(key))?
+    {
         ParamValue::Blob(Some(r)) => rec.blobs().get(r).cloned(),
         _ => None,
     }
@@ -193,7 +213,11 @@ fn an_auto_tool_bakes_when_added_and_after_a_change_without_undo_steps_of_its_ow
 
     rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
     bakes_land(&mut rt);
-    assert_eq!((amount(&rt, id), baked(&rt, id)), (0.0, Some(0.0)), "undo brings its bake back");
+    assert_eq!(
+        (amount(&rt, id), baked(&rt, id)),
+        (0.0, Some(0.0)),
+        "undo brings its bake back"
+    );
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     assert_eq!(fx.finished_amounts(), [0.0, 0.5], "and doesn't bake again");
 }
@@ -214,11 +238,18 @@ fn slider_drags_bake_after_a_pause_or_on_release() {
     fx.hold.store(true, Ordering::SeqCst);
     frames(&mut rt, AUTO_BAKE_HOLD_STILL_SECS * 1.5);
     assert!(crate::app_tests::a_pointer_is_held(&rt.state), "still held");
-    assert!(rt.state.bakes.running.contains_key(&id), "held still: it bakes");
+    assert!(
+        rt.state.bakes.running.contains_key(&id),
+        "held still: it bakes"
+    );
     fx.hold.store(false, Ordering::SeqCst);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.3));
-    assert_eq!(fx.finished_amounts(), [0.0, 0.3], "only the value it rested on");
+    assert_eq!(
+        fx.finished_amounts(),
+        [0.0, 0.3],
+        "only the value it rested on"
+    );
 
     set_amount(&mut rt, id, 0.4, Progress::GestureStep);
     rt.frame(1.0 / 60.0);
@@ -227,7 +258,10 @@ fn slider_drags_bake_after_a_pause_or_on_release() {
     set_amount(&mut rt, id, 0.4, Progress::Completed);
     fx.hold.store(true, Ordering::SeqCst);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.bakes.running.contains_key(&id), "the release bakes at once");
+    assert!(
+        rt.state.bakes.running.contains_key(&id),
+        "the release bakes at once"
+    );
     fx.hold.store(false, Ordering::SeqCst);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.4));
@@ -245,13 +279,26 @@ fn a_newer_change_supersedes_a_running_bake() {
 
     set_amount(&mut rt, id, 0.5, Progress::Completed);
     rt.frame(1.0 / 60.0);
-    assert!(token.load(Ordering::SeqCst), "the running bake is cancelled");
-    assert!(rt.state.bakes.running[&id].seq > first, "a new one replaces it");
+    assert!(
+        token.load(Ordering::SeqCst),
+        "the running bake is cancelled"
+    );
+    assert!(
+        rt.state.bakes.running[&id].seq > first,
+        "a new one replaces it"
+    );
     fx.hold.store(false, Ordering::SeqCst);
     bakes_land(&mut rt);
-    assert_eq!(fx.finished_amounts(), [0.5], "the first stopped before finishing");
+    assert_eq!(
+        fx.finished_amounts(),
+        [0.5],
+        "the first stopped before finishing"
+    );
     assert_eq!(baked(&rt, id), Some(0.5));
-    assert!(rt.state.bakes.errors.is_empty(), "a superseded bake is no failure");
+    assert!(
+        rt.state.bakes.errors.is_empty(),
+        "a superseded bake is no failure"
+    );
 }
 
 #[test]
@@ -265,10 +312,19 @@ fn a_failed_bake_keeps_the_last_good_one_says_why_and_is_not_retried() {
     assert_eq!(baked(&rt, id), Some(0.0), "the last good bake stays");
     assert!(rt.state.bakes.failed(id).unwrap().contains("too much"));
     open_panel(&mut rt, AUTO);
-    assert_eq!(text_of(&rt, &crate::bakes::keys::bake_note(id)).as_deref(), Some("Couldn't bake"));
+    assert_eq!(
+        text_of(&rt, &crate::bakes::keys::bake_note(id)).as_deref(),
+        Some("Couldn't bake")
+    );
     let e = text_of(&rt, &crate::bakes::keys::bake_error(id)).unwrap();
     assert!(e.contains("amount 0.95 is too much"), "{e}");
-    assert_eq!(element(&rt, &crate::bakes::keys::bake(id)).unwrap().label.as_deref(), Some("Bake again"));
+    assert_eq!(
+        element(&rt, &crate::bakes::keys::bake(id))
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("Bake again")
+    );
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     assert_eq!(fx.finished_amounts().len(), 2, "not retried");
 
@@ -279,7 +335,10 @@ fn a_failed_bake_keeps_the_last_good_one_says_why_and_is_not_retried() {
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.25));
     assert!(rt.state.bakes.failed(id).is_none());
-    assert!(!shows(&rt, &crate::bakes::keys::bake_status(id)), "nothing to show");
+    assert!(
+        !shows(&rt, &crate::bakes::keys::bake_status(id)),
+        "nothing to show"
+    );
 }
 
 #[test]
@@ -288,10 +347,19 @@ fn a_bake_the_record_refuses_to_store_is_a_failure_that_says_why() {
     let mut rt = with_tools(vec![def]);
     let id = add(&mut rt, AUTO);
     bakes_land(&mut rt);
-    set_amount(&mut rt, id, AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS, Progress::Completed);
+    set_amount(
+        &mut rt,
+        id,
+        AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS,
+        Progress::Completed,
+    );
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0), "the last good bake stays");
-    let why = rt.state.bakes.failed(id).expect("the refused bake is a failure");
+    let why = rt
+        .state
+        .bakes
+        .failed(id)
+        .expect("the refused bake is a failure");
     assert!(why.contains(KEY_THE_TOOL_LACKS), "{why}");
 }
 
@@ -301,7 +369,10 @@ fn a_manual_tool_bakes_on_its_button() {
     let mut rt = with_tools(vec![def]);
     let id = add(&mut rt, MANUAL);
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
-    assert!(rt.state.bakes.running.is_empty() && fx.finished_amounts().is_empty(), "nothing bakes by itself");
+    assert!(
+        rt.state.bakes.running.is_empty() && fx.finished_amounts().is_empty(),
+        "nothing bakes by itself"
+    );
     assert_eq!(baked(&rt, id), None, "rendered with the blob empty");
     open_panel(&mut rt, MANUAL);
     let note = crate::bakes::keys::bake_note(id);
@@ -312,7 +383,10 @@ fn a_manual_tool_bakes_on_its_button() {
     tap(&mut rt, &crate::bakes::keys::bake(id));
     settle(&mut rt, "the held bake", idle_but(InFlight::Bakes));
     let progress = text_of(&rt, &crate::bakes::keys::bake_progress_text(id)).unwrap();
-    assert_eq!(progress, "Baking · timing this device", "the first run has no estimate");
+    assert_eq!(
+        progress, "Baking · timing this device",
+        "the first run has no estimate"
+    );
     assert!(shows(&rt, &crate::bakes::keys::bake_cancel(id)));
     fx.hold.store(false, Ordering::SeqCst);
     bakes_land(&mut rt);
@@ -324,7 +398,10 @@ fn a_manual_tool_bakes_on_its_button() {
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     settled(&mut rt);
     assert_eq!(fx.finished_amounts(), [0.0], "a change doesn't bake");
-    assert_eq!(text_of(&rt, &note).as_deref(), Some("Settings changed since the last bake"));
+    assert_eq!(
+        text_of(&rt, &note).as_deref(),
+        Some("Settings changed since the last bake")
+    );
 
     fx.hold.store(true, Ordering::SeqCst);
     tap(&mut rt, &crate::bakes::keys::bake(id));
@@ -335,7 +412,10 @@ fn a_manual_tool_bakes_on_its_button() {
     frames(&mut rt, 0.3);
     settled(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0), "nothing landed");
-    assert_eq!(text_of(&rt, &note).as_deref(), Some("Settings changed since the last bake"));
+    assert_eq!(
+        text_of(&rt, &note).as_deref(),
+        Some("Settings changed since the last bake")
+    );
 
     tap(&mut rt, &crate::bakes::keys::bake(id));
     bakes_land(&mut rt);
@@ -344,14 +424,22 @@ fn a_manual_tool_bakes_on_its_button() {
     rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
     settled(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0));
-    assert_eq!(text_of(&rt, &note).as_deref(), Some("Settings changed since the last bake"));
+    assert_eq!(
+        text_of(&rt, &note).as_deref(),
+        Some("Settings changed since the last bake")
+    );
 }
 
 #[test]
 fn only_params_the_bake_read_make_it_stale() {
     let set = |rt: &mut Rt, id: InstanceId, key: &str, v: f32| {
         let eng = rt.state.engine.cloned().unwrap();
-        rt.state.apply(Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set(key, v));
+        rt.state.apply(Change::COMPLETED, |rec| {
+            rec.find_mut(id)
+                .unwrap()
+                .params_checked_on_drop(eng.registry())
+                .set(key, v)
+        });
     };
     let (auto, fx) = rust_tool(AUTO, None);
     let (manual, _) = rust_tool(MANUAL, Some(BakeMode::Manual));
@@ -378,7 +466,10 @@ fn only_params_the_bake_read_make_it_stale() {
     assert!(!shows(&rt, &note), "gain changed nothing the bake reads");
     set(&mut rt, m, "amount", 0.5);
     settled(&mut rt);
-    assert_eq!(text_of(&rt, &note).as_deref(), Some("Settings changed since the last bake"));
+    assert_eq!(
+        text_of(&rt, &note).as_deref(),
+        Some("Settings changed since the last bake")
+    );
 }
 
 struct Threshold;
@@ -461,7 +552,8 @@ pub(crate) fn vignette(manual: bool) -> ToolDef {
 
 fn set_models(rt: &mut Rt, runner: Arc<dyn MaskRunner>) {
     let models = Arc::new(MaskModels::new(runner));
-    rt.state.change_the_engines_host_data(|_, eng, key| eng.set_ml(Some(models), key), |_| {});
+    rt.state
+        .change_the_engines_host_data(|_, eng, key| eng.set_ml(Some(models), key), |_| {});
 }
 
 #[test]
@@ -484,9 +576,18 @@ fn the_luau_example_bakes_as_an_auto_tool_and_not_again_for_params_it_does_not_r
 
     let other = add(&mut rt, VIGNETTE);
     bakes_land(&mut rt);
-    let e = rt.state.bakes.failed(other).expect("the bake failed").to_string();
+    let e = rt
+        .state
+        .bakes
+        .failed(other)
+        .expect("the bake failed")
+        .to_string();
     assert!(e.contains("no subject model installed"), "{e}");
-    assert_eq!(blob(&rt, id, "subject"), Some(subject), "the first keeps its bake");
+    assert_eq!(
+        blob(&rt, id, "subject"),
+        Some(subject),
+        "the first keeps its bake"
+    );
 }
 
 #[test]
@@ -508,12 +609,27 @@ fn the_luau_example_bakes_on_its_button_when_manual() {
 fn undoing_a_bake_made_as_its_own_step_returns_the_bake_that_landed_outside_undo_before_it() {
     let mut rt = with_tools(vec![vignette(true)]);
     let id = add(&mut rt, VIGNETTE_MANUAL);
-    let mask = |v: f32| Blob { width: 1, height: 1, channels: 1, data: BlobData::F32(vec![v]) };
+    let mask = |v: f32| Blob {
+        width: 1,
+        height: 1,
+        channels: 1,
+        data: BlobData::F32(vec![v]),
+    };
     let eng = rt.state.engine.cloned().unwrap();
-    let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new(VIGNETTE_MANUAL))
+        .unwrap()
+        .clone();
     let bake = |rt: &mut Rt, change: Change, v: f32| {
         rt.state.apply(change, |rec| {
-            rec.set_baked(&def, id, Vec::new(), Recorded::reading_everything(vec![("subject".into(), mask(v))])).unwrap();
+            rec.set_baked(
+                &def,
+                id,
+                Vec::new(),
+                Recorded::reading_everything(vec![("subject".into(), mask(v))]),
+            )
+            .unwrap();
         });
         settled(rt);
     };
@@ -522,7 +638,11 @@ fn undoing_a_bake_made_as_its_own_step_returns_the_bake_that_landed_outside_undo
     assert_eq!(blob(&rt, id, "subject").as_ref(), Some(&mask(0.75)));
     tap(&mut rt, "undo");
     settled(&mut rt);
-    assert_eq!(blob(&rt, id, "subject").as_ref(), Some(&mask(0.25)), "undoing Make mask returns the bake before it");
+    assert_eq!(
+        blob(&rt, id, "subject").as_ref(),
+        Some(&mask(0.25)),
+        "undoing Make mask returns the bake before it"
+    );
 }
 
 #[test]
@@ -536,14 +656,28 @@ fn undo_restores_the_bake_that_a_rebake_dropped_from_the_record() {
         data: BlobData::F32(vec![v]),
     };
     let eng = rt.state.engine.cloned().unwrap();
-    let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new(VIGNETTE_MANUAL))
+        .unwrap()
+        .clone();
     for v in [0.25, 0.75] {
         rt.state.apply(Change::COMPLETED, |rec| {
-            rec.set_baked(&def, id, Vec::new(), Recorded::reading_everything(vec![("subject".into(), mask(v))])).unwrap();
+            rec.set_baked(
+                &def,
+                id,
+                Vec::new(),
+                Recorded::reading_everything(vec![("subject".into(), mask(v))]),
+            )
+            .unwrap();
         });
         settled(&mut rt);
     }
-    assert_eq!(rt.state.session.doc.rec().unwrap().blobs().len(), 1, "the replaced bake is dropped");
+    assert_eq!(
+        rt.state.session.doc.rec().unwrap().blobs().len(),
+        1,
+        "the replaced bake is dropped"
+    );
     tap(&mut rt, "undo");
     settled(&mut rt);
     assert_eq!(blob(&rt, id, "subject").as_ref(), Some(&mask(0.25)));
@@ -561,23 +695,41 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
         data: BlobData::F32(vec![0.5]),
     };
     let eng = rt.state.engine.cloned().unwrap();
-    let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new(VIGNETTE_MANUAL))
+        .unwrap()
+        .clone();
     rt.state.apply(Change::COMPLETED, |rec| {
-        rec.set_baked(&def, id, Vec::new(), Recorded::reading_everything(vec![("subject".into(), mask.clone())])).unwrap();
+        rec.set_baked(
+            &def,
+            id,
+            Vec::new(),
+            Recorded::reading_everything(vec![("subject".into(), mask.clone())]),
+        )
+        .unwrap();
     });
     settled(&mut rt);
-    rt.state.apply(Change::COMPLETED, |rec| rec.retain(|e| e.id() != id));
+    rt.state
+        .apply(Change::COMPLETED, |rec| rec.retain(|e| e.id() != id));
     settled(&mut rt);
-    assert!(rt.state.session.doc.rec().unwrap().blobs().is_empty(), "no param references the bake any more");
+    assert!(
+        rt.state.session.doc.rec().unwrap().blobs().is_empty(),
+        "no param references the bake any more"
+    );
     tap(&mut rt, "undo");
     settled(&mut rt);
     assert_eq!(blob(&rt, id, "subject"), Some(mask));
 }
 
-
 fn set_gain(rt: &mut Rt, id: InstanceId, g: f32, progress: Progress) {
     let eng = rt.state.engine.cloned().unwrap();
-    rt.state.apply(Change::recorded(progress), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("gain", g));
+    rt.state.apply(Change::recorded(progress), |rec| {
+        rec.find_mut(id)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .set("gain", g)
+    });
 }
 
 #[test]
@@ -589,22 +741,39 @@ fn a_bake_landing_mid_drag_survives_undoing_the_drag() {
     fx.hold.store(true, Ordering::SeqCst);
     set_amount(&mut rt, baking, 0.5, Progress::Completed);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.bakes.running.contains_key(&baking), "the new amount bakes");
+    assert!(
+        rt.state.bakes.running.contains_key(&baking),
+        "the new amount bakes"
+    );
 
     crate::app_tests::hold_a_pointer_down(&mut rt.state);
     set_gain(&mut rt, dragged, 0.2, Progress::GestureStep);
     fx.hold.store(false, Ordering::SeqCst);
-    settle(&mut rt, "the bake lands mid-drag", |s| !s.bakes.running.contains_key(&baking));
+    settle(&mut rt, "the bake lands mid-drag", |s| {
+        !s.bakes.running.contains_key(&baking)
+    });
     assert_eq!(baked(&rt, baking), Some(0.5));
-    assert!(rt.state.session.doc.gesture_running(), "a bake landing does not end the drag");
+    assert!(
+        rt.state.session.doc.gesture_running(),
+        "a bake landing does not end the drag"
+    );
     set_gain(&mut rt, dragged, 0.3, Progress::GestureStep);
     crate::app_tests::let_the_pointer_go(&mut rt.state);
     set_gain(&mut rt, dragged, 0.3, Progress::Completed);
 
     undo(&mut rt);
-    let gain = rt.state.find_instance(dragged).unwrap().params().at_as::<f32>(param_path!("gain"));
+    let gain = rt
+        .state
+        .find_instance(dragged)
+        .unwrap()
+        .params()
+        .at_as::<f32>(param_path!("gain"));
     assert_eq!(gain, Some(0.0), "undo takes back the drag");
-    assert_eq!(baked(&rt, baking), Some(0.5), "the bake still holds for the restored amount");
+    assert_eq!(
+        baked(&rt, baking),
+        Some(0.5),
+        "the bake still holds for the restored amount"
+    );
     rt.frame(1.0 / 60.0);
     assert!(rt.state.bakes.running.is_empty(), "nothing bakes again");
 }
@@ -625,37 +794,89 @@ fn a_bake_in_flight_lands_on_the_open_photo_when_another_photo_fails_to_open() {
     let kept = rt.state.session.id();
     open_via(&mut rt, "unreadable.png", b"not a photo".to_vec());
     settle(&mut rt, "the open fails", |s| !s.open_in_flight());
-    assert_eq!(rt.state.session.id(), kept, "the open photo's session is untouched");
+    assert_eq!(
+        rt.state.session.id(),
+        kept,
+        "the open photo's session is untouched"
+    );
     assert!(!token.load(Ordering::SeqCst), "its bake is not cancelled");
     fx.hold.store(false, Ordering::SeqCst);
     bakes_land(&mut rt);
-    assert_eq!(baked(&rt, id), Some(amount(&rt, id)), "the bake lands on the photo it was made for");
+    assert_eq!(
+        baked(&rt, id),
+        Some(amount(&rt, id)),
+        "the bake lands on the photo it was made for"
+    );
     assert!(rt.state.bakes.errors.is_empty());
 }
 
 #[test]
 fn a_bake_timing_keeps_the_prefs_key_older_builds_saved_its_seconds_under() {
-    let mask = |two_pass, matting: Option<&str>| BakeTiming::Mask { model: "isnet-general".into(), two_pass, matting: matting.map(Into::into) };
+    let mask = |two_pass, matting: Option<&str>| BakeTiming::Mask {
+        model: "isnet-general".into(),
+        two_pass,
+        matting: matting.map(Into::into),
+    };
     assert_eq!(mask(false, None).prefs_key(), "isnet-general");
-    assert_eq!(mask(true, Some("modnet-512")).prefs_key(), "isnet-general+two_pass+matting:modnet-512");
-    assert_eq!(mask(false, Some("fba-512")).prefs_key(), "isnet-general+matting:fba-512");
-    assert_eq!(BakeTiming::Tool(prism_core::ToolId::new("builtin.mask.subject")).prefs_key(), "bake:builtin.mask.subject");
+    assert_eq!(
+        mask(true, Some("modnet-512")).prefs_key(),
+        "isnet-general+two_pass+matting:modnet-512"
+    );
+    assert_eq!(
+        mask(false, Some("fba-512")).prefs_key(),
+        "isnet-general+matting:fba-512"
+    );
+    assert_eq!(
+        BakeTiming::Tool(prism_core::ToolId::new("builtin.mask.subject")).prefs_key(),
+        "bake:builtin.mask.subject"
+    );
 }
 
 fn a_model_store_with_a_session_kept(name: &str) -> Arc<prism_ml::ModelStore> {
     let dir = std::env::temp_dir().join(format!("prism-editor-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(prism_ml::ModelStore::new(&dir));
-    let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../prism-ml/tests/fixtures/brightness.onnx")).unwrap();
-    let sha: String = <sha2::Sha256 as sha2::Digest>::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../prism-ml/tests/fixtures/brightness.onnx"),
+    )
+    .unwrap();
+    let sha: String = <sha2::Sha256 as sha2::Digest>::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let manifest: prism_ml::Manifest = serde_json::from_str(
         r#"{"id":"test.subject","name":"Subject","kind":"subject","input":{"name":"input","sizes":[32]},"output":{"activation":"sigmoid"}}"#,
     )
     .unwrap();
-    store.install_from(&manifest, &sha, &mut bytes.as_slice(), bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)).unwrap();
-    let image = prism_core::tool::CpuImage { size: prism_core::geom::Size::new(32, 32), data: vec![[0.5, 0.5, 0.5, 1.0]; 32 * 32] };
-    store.run_model(&manifest.id, ModelQuality::Balanced, &[prism_ml::Accelerator::Cpu], &image, &Default::default()).unwrap();
-    assert_eq!(store.sessions_kept(), 1, "running the model keeps its session");
+    store
+        .install_from(
+            &manifest,
+            &sha,
+            &mut bytes.as_slice(),
+            bytes.len() as u64,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let image = prism_core::tool::CpuImage {
+        size: prism_core::geom::Size::new(32, 32),
+        data: vec![[0.5, 0.5, 0.5, 1.0]; 32 * 32],
+    };
+    store
+        .run_model(
+            &manifest.id,
+            ModelQuality::Balanced,
+            &[prism_ml::Accelerator::Cpu],
+            &image,
+            &Default::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        store.sessions_kept(),
+        1,
+        "running the model keeps its session"
+    );
     store
 }
 
@@ -673,10 +894,18 @@ fn trimming_what_can_be_rebuilt_closes_the_model_sessions_unless_a_bake_runs() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.bakes.running.contains_key(&baking), "a bake runs");
     rt.state.trim_what_can_be_rebuilt();
-    assert_eq!(models.sessions_kept(), 1, "a running bake keeps the sessions it may need");
+    assert_eq!(
+        models.sessions_kept(),
+        1,
+        "a running bake keeps the sessions it may need"
+    );
     fx.hold.store(false, Ordering::SeqCst);
     bakes_land(&mut rt);
     rt.state.trim_what_can_be_rebuilt();
-    assert_eq!(models.sessions_kept(), 0, "with no bake running the sessions close");
+    assert_eq!(
+        models.sessions_kept(),
+        0,
+        "with no bake running the sessions close"
+    );
     let _ = std::fs::remove_dir_all(models.dir());
 }

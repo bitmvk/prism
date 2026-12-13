@@ -1,9 +1,12 @@
-use prism_core::tool::Caller;
 use super::*;
+use prism_core::tool::Caller;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Field {
-    Param { path: ParamPath, comp: Option<usize> },
+    Param {
+        path: ParamPath,
+        comp: Option<usize>,
+    },
     Density,
 }
 
@@ -14,7 +17,10 @@ impl Field {
 
     pub(crate) fn comp(self, comp: usize) -> Self {
         match self {
-            Self::Param { path, comp: None } => Self::Param { path, comp: Some(comp) },
+            Self::Param { path, comp: None } => Self::Param {
+                path,
+                comp: Some(comp),
+            },
             other => panic!("only a whole param value has components, not {other}"),
         }
     }
@@ -50,7 +56,10 @@ impl std::fmt::Display for Field {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Param { path, comp: None } => write!(f, "{path}"),
-            Self::Param { path, comp: Some(c) } => write!(f, "{path}.{c}"),
+            Self::Param {
+                path,
+                comp: Some(c),
+            } => write!(f, "{path}.{c}"),
             Self::Density => f.write_str("#density"),
         }
     }
@@ -124,13 +133,20 @@ pub(crate) fn write_param(
     edit(&mut value);
     let is_pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
     let unchanged = *current == value;
-    if def.check_param(schema, &value).is_err() || (unchanged && (is_pending || progress == Progress::GestureStep)) {
+    if def.check_param(schema, &value).is_err()
+        || (unchanged && (is_pending || progress == Progress::GestureStep))
+    {
         return;
     }
     choose(s, id, vec![(schema.clone(), value)], progress);
 }
 
-pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, ParamValue)>, progress: Progress) {
+pub(crate) fn choose(
+    s: &mut State,
+    id: InstanceId,
+    choices: Vec<(ParamPath, ParamValue)>,
+    progress: Progress,
+) {
     commit_pending_guides(s);
     let (Some(eng), Some(_)) = (s.engine.cloned(), s.session.doc.rec()) else {
         return;
@@ -148,7 +164,9 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
     };
     if place.is_some() {
         let committed = s.commit_pending(Change::recorded(progress), |pending| {
-            pending.change_params(def, |params| apply_choices(def, params, &choices, ctx.as_ref()))
+            pending.change_params(def, |params| {
+                apply_choices(def, params, &choices, ctx.as_ref())
+            })
         });
         if let Some(Err(refused)) = committed {
             report_refused_choice(s, def, &refused, progress);
@@ -159,7 +177,9 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
     let mut chosen = Ok(());
     s.apply(Change::recorded(progress), |rec| {
         if let Some(inst) = rec.find_mut(id) {
-            chosen = inst.change_params(def, |params| apply_choices(def, params, &choices, ctx.as_ref()));
+            chosen = inst.change_params(def, |params| {
+                apply_choices(def, params, &choices, ctx.as_ref())
+            });
         }
     });
     if let Err(refused) = chosen {
@@ -212,7 +232,9 @@ pub(crate) fn apply_choices(
     let mut chosen = params.clone();
     for (path, value) in choices {
         def.apply_param_with(Caller::Gesture, &mut chosen, path, value.clone(), || {
-            ctx_for_on_change.cloned().expect("checked above: a tool with on_change has its context")
+            ctx_for_on_change
+                .cloned()
+                .expect("checked above: a tool with on_change has its context")
         })?;
     }
     *params = chosen;
@@ -227,18 +249,33 @@ pub(crate) fn choose_in_record(
     value: ParamValue,
 ) -> Result<(), ChoiceRefused> {
     let inst = rec.find(id).ok_or(ChoiceRefused::UnknownInstance(id))?;
-    let def = eng.registry().tool(inst.tool()).ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool().clone()))?;
+    let def = eng
+        .registry()
+        .tool(inst.tool())
+        .ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool().clone()))?;
     let ctx = match def.callbacks.defines(Hook::OnChange) {
-        true => Some(eng.tool_ctx(Caller::Gesture, rec, id).map_err(|_| ChoiceRefused::NoContext)?),
+        true => Some(
+            eng.tool_ctx(Caller::Gesture, rec, id)
+                .map_err(|_| ChoiceRefused::NoContext)?,
+        ),
         false => None,
     };
     let inst = rec.find_mut(id).expect("found above");
-    inst.change_params(def, |params| apply_choices(def, params, &[(path.clone(), value)], ctx.as_ref()))
+    inst.change_params(def, |params| {
+        apply_choices(def, params, &[(path.clone(), value)], ctx.as_ref())
+    })
 }
 
-pub(crate) fn report_refusal_of(s: &mut State, id: InstanceId, chosen: Result<(), ChoiceRefused>, progress: Progress) {
+pub(crate) fn report_refusal_of(
+    s: &mut State,
+    id: InstanceId,
+    chosen: Result<(), ChoiceRefused>,
+    progress: Progress,
+) {
     let Err(refused) = chosen else { return };
-    let tool = (s.engine.cloned()).zip(s.find_instance(id)).and_then(|(eng, inst)| eng.registry().tool(inst.tool()).cloned());
+    let tool = (s.engine.cloned())
+        .zip(s.find_instance(id))
+        .and_then(|(eng, inst)| eng.registry().tool(inst.tool()).cloned());
     let message = match tool {
         Some(def) => refused_choice_message(&def, &refused),
         None => refused.to_string(),
@@ -246,7 +283,12 @@ pub(crate) fn report_refusal_of(s: &mut State, id: InstanceId, chosen: Result<()
     report_refused(s, message, progress);
 }
 
-pub(crate) fn report_refused_choice(s: &mut State, tool: &ToolDef, refused: &ChoiceRefused, progress: Progress) {
+pub(crate) fn report_refused_choice(
+    s: &mut State,
+    tool: &ToolDef,
+    refused: &ChoiceRefused,
+    progress: Progress,
+) {
     report_refused(s, refused_choice_message(tool, refused), progress);
 }
 
@@ -263,18 +305,34 @@ fn report_refused(s: &mut State, message: String, progress: Progress) {
     }
 }
 
-pub(crate) fn set_param(s: &mut State, id: InstanceId, field: impl Into<Field>, x: f32, progress: Progress) {
+pub(crate) fn set_param(
+    s: &mut State,
+    id: InstanceId,
+    field: impl Into<Field>,
+    x: f32,
+    progress: Progress,
+) {
     let Field::Param { path, comp } = field.into() else {
         return masks::set_density(s, id, x, progress);
     };
     write_param(s, id, &path, progress, |v| set_at(v, comp, x));
 }
 
-pub(crate) fn set_param_value(s: &mut State, id: InstanceId, path: &ParamPath, new: ParamValue, progress: Progress) {
+pub(crate) fn set_param_value(
+    s: &mut State,
+    id: InstanceId,
+    path: &ParamPath,
+    new: ParamValue,
+    progress: Progress,
+) {
     write_param(s, id, path, progress, |v| *v = new);
 }
 
-pub(crate) fn current_value<'a>(s: &'a State, id: InstanceId, path: &ParamPath) -> Option<&'a ParamValue> {
+pub(crate) fn current_value<'a>(
+    s: &'a State,
+    id: InstanceId,
+    path: &ParamPath,
+) -> Option<&'a ParamValue> {
     if let Some(v) = crate::crop_frame::draft_value(s, id, path) {
         return Some(v);
     }

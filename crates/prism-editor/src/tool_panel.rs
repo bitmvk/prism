@@ -1,17 +1,31 @@
-use crate::{ButtonFeel, IntoButton};
-use crate::{IconId, UiIcon};
 use crate::document::DrawnVersion;
 use crate::value_format::ValueFormat;
+use crate::{ButtonFeel, IntoButton};
+use crate::{
+    Ctx, EditRecord, El, Engine, Field, HasPopup, HashMap, InputKind, Instance, InstanceId, Kit,
+    PANEL_HEADER_H, PanelParts, PanelView, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue,
+    PathSeg, Progress, SECTION_H, STACK_ROW_GAP, STACK_ROW_H, ScrollSpec, State, ToolDef, ToolId,
+    ToolKind, ToolOutput, Transition, add_tool, col, delete_instance, el, entries_rendered_before,
+    entry_button, entry_name, entry_row, eyedropper, guided_panel, guides_tab_open, icon,
+    icon_segment_button, instance_guides, instance_name, leave_guided, mask_path, masks,
+    modal_layers, open_guided, panel_button, panel_room, panel_view, panel_width, param_key,
+    pending_guides, pill_button, place, reset_entry, row, segment_button, segmented_control,
+    set_param_value, siblings, stack_at, switch_instance, takes_presses, text, toggle_entry, tok,
+    type_, white_balance, widgets,
+};
+use crate::{IconId, UiIcon};
 use prism_core::tool::Caller;
 use prism_core::util::ContentHash;
 use std::borrow::Cow;
-use crate::{add_tool, col, Ctx, delete_instance, EditRecord, el, El, Engine, entries_rendered_before, entry_button, entry_name, entry_row, eyedropper, Field, guided_panel, guides_tab_open, HashMap, HasPopup, icon, icon_segment_button, InputKind, Instance, instance_guides, InstanceId, instance_name, Kit, leave_guided, mask_path, masks, modal_layers, open_guided, panel_button, PANEL_HEADER_H, PanelParts, panel_room, panel_view, PanelView, panel_width, param_key, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, PathSeg, pending_guides, pill_button, place, Progress, reset_entry, row, ScrollSpec, SECTION_H, segment_button, segmented_control, set_param_value, siblings, stack_at, STACK_ROW_GAP, STACK_ROW_H, State, switch_instance, takes_presses, text, toggle_entry, tok, ToolDef, ToolId, ToolKind, ToolOutput, Transition, type_, white_balance, widgets};
 
 pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
 
 pub(crate) type RowsKey = (PanelView, u32, DrawnVersion, u64, crate::state::EngineEpoch);
 
-pub(crate) type CachedPrefixSig = ((crate::session::SessionId, DrawnVersion, InstanceId, ToolId), u64);
+pub(crate) type CachedPrefixSig = (
+    (crate::session::SessionId, DrawnVersion, InstanceId, ToolId),
+    u64,
+);
 
 type PickedIn = HashMap<(InstanceId, String), usize>;
 
@@ -24,7 +38,11 @@ pub(crate) struct ToolPicks {
 }
 
 fn picked(picks: &PickedIn, id: InstanceId, group: &str, count: usize) -> usize {
-    picks.get(&(id, group.to_string())).copied().unwrap_or(0).min(count.saturating_sub(1))
+    picks
+        .get(&(id, group.to_string()))
+        .copied()
+        .unwrap_or(0)
+        .min(count.saturating_sub(1))
 }
 
 impl ToolPicks {
@@ -69,7 +87,10 @@ impl ToolPicks {
 
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.wheels.is_empty() && self.curves.is_empty() && self.bands.is_empty() && self.tabs.is_empty()
+        self.wheels.is_empty()
+            && self.curves.is_empty()
+            && self.bands.is_empty()
+            && self.tabs.is_empty()
     }
 }
 
@@ -84,7 +105,11 @@ pub(crate) struct ParamItem<'a> {
 }
 
 impl<'a> ParamItem<'a> {
-    pub(crate) fn of_spec(spec: &'a ParamSpec, value: Option<&'a ParamValue>, path: ParamPath) -> Self {
+    pub(crate) fn of_spec(
+        spec: &'a ParamSpec,
+        value: Option<&'a ParamValue>,
+        path: ParamPath,
+    ) -> Self {
         Self::shown(spec, value.map(Cow::Borrowed), path)
     }
 
@@ -109,8 +134,21 @@ pub(crate) struct Ctl<'a> {
 }
 
 impl<'a> Ctl<'a> {
-    pub(crate) fn new(k: &'a Kit, id: InstanceId, width: f32, scale: f32, state: &'a State) -> Self {
-        Self { k, id, width, scale, fit: slider_fit(state), state }
+    pub(crate) fn new(
+        k: &'a Kit,
+        id: InstanceId,
+        width: f32,
+        scale: f32,
+        state: &'a State,
+    ) -> Self {
+        Self {
+            k,
+            id,
+            width,
+            scale,
+            fit: slider_fit(state),
+            state,
+        }
     }
 }
 
@@ -177,7 +215,12 @@ impl Ctl<'_> {
             .radius(12.0)
             .hover(t.hover)
             .press(t.press)
-            .into_button(keys::guides_open(id), format!("Guided Upright, {detail}"), ButtonFeel::Plain).el()
+            .into_button(
+                keys::guides_open(id),
+                format!("Guided Upright, {detail}"),
+                ButtonFeel::Plain,
+            )
+            .el()
             .child(icon(self.state, UiIcon::Edit, 20.0).a11y_hidden())
             .child(
                 col()
@@ -218,10 +261,19 @@ impl Ctl<'_> {
             let items = fields
                 .iter()
                 .filter(|f| !f.hidden)
-                .map(|f| ParamItem::of_spec(f, map.and_then(|m| m.get(&f.key)), tab_path.clone().field(&f.key)))
+                .map(|f| {
+                    ParamItem::of_spec(
+                        f,
+                        map.and_then(|m| m.get(&f.key)),
+                        tab_path.clone().field(&f.key),
+                    )
+                })
                 .collect();
             let mut out = self.children(Some(&tab_path), items);
-            if def.line_guides().is_some_and(|g| g.lines.top_key() == tab.key) {
+            if def
+                .line_guides()
+                .is_some_and(|g| g.lines.top_key() == tab.key)
+            {
                 out.insert(0, self.guided_row(inst));
             }
             return out;
@@ -245,12 +297,18 @@ impl Ctl<'_> {
         self.children(None, items)
     }
 
-    pub(crate) fn children(&self, parent: Option<&ParamPath>, items: Vec<ParamItem<'_>>) -> Vec<El> {
+    pub(crate) fn children(
+        &self,
+        parent: Option<&ParamPath>,
+        items: Vec<ParamItem<'_>>,
+    ) -> Vec<El> {
         let t = tok::theme(true);
         let mut wheels: Vec<widgets::WheelEntry> = items
             .iter()
             .filter_map(|item| {
-                let (ParamKind::Wheel { default }, ParamValue::Wheel(w)) = (item.kind, item.value.as_ref()) else {
+                let (ParamKind::Wheel { default }, ParamValue::Wheel(w)) =
+                    (item.kind, item.value.as_ref())
+                else {
                     return None;
                 };
                 Some(widgets::WheelEntry {
@@ -265,7 +323,8 @@ impl Ctl<'_> {
         let curves: Vec<widgets::CurveEntry> = items
             .iter()
             .filter_map(|item| {
-                let (ParamKind::Curve { default, periodic }, ParamValue::Curve(c)) = (item.kind, item.value.as_ref())
+                let (ParamKind::Curve { default, periodic }, ParamValue::Curve(c)) =
+                    (item.kind, item.value.as_ref())
                 else {
                     return None;
                 };
@@ -296,7 +355,9 @@ impl Ctl<'_> {
             .state
             .cropping_tool(self.id)
             .and_then(|def| def.crop_controls())
-            .and_then(|c| known_options_at(&items, &c.aspect).zip(known_options_at(&items, &c.orientation)));
+            .and_then(|c| {
+                known_options_at(&items, &c.aspect).zip(known_options_at(&items, &c.orientation))
+            });
         for item in &items {
             if grouped_wheels && matches!(item.kind, ParamKind::Wheel { .. }) {
                 continue;
@@ -306,7 +367,12 @@ impl Ctl<'_> {
             }
             if let Some((aspects, orientations)) = &crop_aspect_pair {
                 if item.path == *aspects.path {
-                    out.push(widgets::aspect_picker(self.state, self.id, aspects, orientations));
+                    out.push(widgets::aspect_picker(
+                        self.state,
+                        self.id,
+                        aspects,
+                        orientations,
+                    ));
                     continue;
                 }
                 if item.path == *orientations.path {
@@ -367,15 +433,18 @@ impl Ctl<'_> {
                 })
             }
             (K::Bool { .. }, V::Bool(b)) => {
-                if let Some(toggle) = fill_toggle(self.state, id, path, label)
-                {
+                if let Some(toggle) = fill_toggle(self.state, id, path, label) {
                     toggle
                 } else {
                     widgets::toggle(id, path, label, *b, false, None)
                 }
             }
             (K::Enum { options, icons, .. }, V::Enum(chosen)) if !icons.is_empty() => {
-                let tool = self.state.find_instance(id).map(|inst| inst.tool()).expect("a param row is drawn only for an instance the panel found");
+                let tool = self
+                    .state
+                    .find_instance(id)
+                    .map(|inst| inst.tool())
+                    .expect("a param row is drawn only for an instance the panel found");
                 let buttons = options
                     .iter()
                     .zip(icons)
@@ -384,16 +453,22 @@ impl Ctl<'_> {
                         let p = path.clone();
                         let key = format!("{}-{n}", param_key(id, path));
                         let option = ParamValue::Enum(o.key.clone());
-                        icon_segment_button(self.state, key, IconId::ToolOption(tool, file), &o.label, o.key == *chosen).on_press(
-                            move |s: &mut State| set_param_value(s, id, &p, option.clone(), Progress::Completed),
+                        icon_segment_button(
+                            self.state,
+                            key,
+                            IconId::ToolOption(tool, file),
+                            &o.label,
+                            o.key == *chosen,
                         )
+                        .on_press(move |s: &mut State| {
+                            set_param_value(s, id, &p, option.clone(), Progress::Completed)
+                        })
                     })
                     .collect();
                 segmented_control(buttons)
             }
             (K::Enum { options, .. }, V::Enum(chosen)) => {
-                let compact_bar =
-                    options.len() <= 4 && options.iter().all(|o| o.label.len() <= 12);
+                let compact_bar = options.len() <= 4 && options.iter().all(|o| o.label.len() <= 12);
                 let control = if compact_bar {
                     let buttons = options
                         .iter()
@@ -402,9 +477,11 @@ impl Ctl<'_> {
                             let (id, p) = (self.id, path.clone());
                             let key = format!("{}-{n}", param_key(self.id, path));
                             let option = ParamValue::Enum(o.key.clone());
-                            segment_button(key, &o.label, o.key == *chosen).on_press(move |s: &mut State| {
-                                set_param_value(s, id, &p, option.clone(), Progress::Completed)
-                            })
+                            segment_button(key, &o.label, o.key == *chosen).on_press(
+                                move |s: &mut State| {
+                                    set_param_value(s, id, &p, option.clone(), Progress::Completed)
+                                },
+                            )
                         })
                         .collect();
                     segmented_control(buttons)
@@ -414,9 +491,11 @@ impl Ctl<'_> {
                         let (id, p) = (self.id, path.clone());
                         let key = format!("{}-{n}", param_key(self.id, path));
                         let option = ParamValue::Enum(o.key.clone());
-                        r = r.child(pill_button(key, &o.label, o.key == *chosen).on_press(move |s: &mut State| {
-                            set_param_value(s, id, &p, option.clone(), Progress::Completed)
-                        }));
+                        r = r.child(pill_button(key, &o.label, o.key == *chosen).on_press(
+                            move |s: &mut State| {
+                                set_param_value(s, id, &p, option.clone(), Progress::Completed)
+                            },
+                        ));
                     }
                     r.scroll_x()
                 };
@@ -424,17 +503,48 @@ impl Ctl<'_> {
             }
             (K::Range { default, .. }, V::Range(r)) => {
                 let pick = self.eyedropper(label, kind, path, eyedropper::Size::Label);
-                widgets::range(self, widgets::Param { path, label, value: *r, default: *default }, pick)
+                widgets::range(
+                    self,
+                    widgets::Param {
+                        path,
+                        label,
+                        value: *r,
+                        default: *default,
+                    },
+                    pick,
+                )
             }
-            (K::Wheel { default }, V::Wheel(w)) => {
-                widgets::wheel(self, widgets::Param { path, label, value: *w, default: *default })
-            }
-            (K::Curve { default, periodic }, V::Curve(c)) => {
-                widgets::curve(self, widgets::Param { path, label, value: c, default }, *periodic)
-            }
+            (K::Wheel { default }, V::Wheel(w)) => widgets::wheel(
+                self,
+                widgets::Param {
+                    path,
+                    label,
+                    value: *w,
+                    default: *default,
+                },
+            ),
+            (K::Curve { default, periodic }, V::Curve(c)) => widgets::curve(
+                self,
+                widgets::Param {
+                    path,
+                    label,
+                    value: c,
+                    default,
+                },
+                *periodic,
+            ),
             (K::Color { default, .. }, V::Color(c)) => {
                 let pick = self.eyedropper(label, kind, path, eyedropper::Size::Row);
-                widgets::color(self, widgets::Param { path, label, value: *c, default: *default }, pick)
+                widgets::color(
+                    self,
+                    widgets::Param {
+                        path,
+                        label,
+                        value: *c,
+                        default: *default,
+                    },
+                    pick,
+                )
             }
             (K::Point { .. }, V::Point(_)) | (K::Rect { .. }, V::Rect(_)) => self.group(
                 label,
@@ -446,14 +556,26 @@ impl Ctl<'_> {
                         .wrap(),
                 ],
             ),
-            (K::Matrix3 { default }, V::Matrix3(m)) => {
-                widgets::matrix3(self, widgets::Param { path, label, value: *m, default: *default })
-            }
+            (K::Matrix3 { default }, V::Matrix3(m)) => widgets::matrix3(
+                self,
+                widgets::Param {
+                    path,
+                    label,
+                    value: *m,
+                    default: *default,
+                },
+            ),
             (K::Struct { fields }, V::Struct(map)) => {
                 let items = fields
                     .iter()
                     .filter(|f| !f.hidden)
-                    .filter_map(|f| Some(ParamItem::of_spec(f, Some(map.get(&f.key)?), path.clone().field(&f.key))))
+                    .filter_map(|f| {
+                        Some(ParamItem::of_spec(
+                            f,
+                            Some(map.get(&f.key)?),
+                            path.clone().field(&f.key),
+                        ))
+                    })
                     .collect();
                 self.group(label, self.children(Some(path), items))
             }
@@ -463,7 +585,15 @@ impl Ctl<'_> {
                     && let K::Struct { fields } = item.as_ref()
                     && all_shown_fields_are_floats(fields)
                 {
-                    widgets::band_group(self, widgets::Bands { path, names: &names, fields, items })
+                    widgets::band_group(
+                        self,
+                        widgets::Bands {
+                            path,
+                            names: &names,
+                            fields,
+                            items,
+                        },
+                    )
                 } else {
                     let items = names
                         .into_iter()
@@ -676,7 +806,13 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers(crate::Look::of(s), crate::tool_panel::keys::INSTANCE_MENU, crate::Scrim::Sheet, card, [0.0; 2]))
+    Some(modal_layers(
+        crate::Look::of(s),
+        crate::tool_panel::keys::INSTANCE_MENU,
+        crate::Scrim::Sheet,
+        card,
+        [0.0; 2],
+    ))
 }
 
 pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
@@ -686,7 +822,8 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
     let is_layer = panel_view(s) == PanelView::Layer(id);
     let tool_id = inst.tool().clone();
     let committed = s
-        .session.doc
+        .session
+        .doc
         .rec()
         .map_or(0, |rec| siblings(rec, place(s), inst).len());
     let title_text = match (s.session.doc.rec(), s.engine.get()) {
@@ -712,15 +849,20 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             .radius(12.0)
             .hover(t.hover)
             .press(t.press)
-            .into_button(keys::instance_dropdown(&inst.tool().0), format!(
-                "{title_text}, {committed} {} in the {}",
-                if committed == 1 {
-                    "instance"
-                } else {
-                    "instances"
-                },
-                if is_layer { "mask" } else { "stack" }
-            ), ButtonFeel::Plain).el()
+            .into_button(
+                keys::instance_dropdown(&inst.tool().0),
+                format!(
+                    "{title_text}, {committed} {} in the {}",
+                    if committed == 1 {
+                        "instance"
+                    } else {
+                        "instances"
+                    },
+                    if is_layer { "mask" } else { "stack" }
+                ),
+                ButtonFeel::Plain,
+            )
+            .el()
             .has_popup(HasPopup::Dialog)
             .expanded(s.instance_menu)
             .child(title.a11y_hidden())
@@ -766,7 +908,11 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             panel_button(
                 s,
                 keys::toggle_tool(id),
-                if inst.enabled() { UiIcon::On } else { UiIcon::Off },
+                if inst.enabled() {
+                    UiIcon::On
+                } else {
+                    UiIcon::Off
+                },
                 "Enable or disable",
             )
             .opacity(if is_pending { 0.38 } else { 1.0 })
@@ -803,13 +949,14 @@ pub(crate) fn tool_panel(
             .filter(|(_, spec)| !spec.hidden)
             .map(|(n, spec)| {
                 let selected = open.as_deref() == Some(spec.key.as_str());
-                segment_button(keys::tab(id, &spec.key), &spec.label, selected)
-                    .on_press(move |s: &mut State| {
+                segment_button(keys::tab(id, &spec.key), &spec.label, selected).on_press(
+                    move |s: &mut State| {
                         pending_guides::after_settled(s, move |s| {
                             s.session.picks.open_tab(id, n);
                             leave_guided(s);
                         });
-                    })
+                    },
+                )
             })
             .collect();
         c = c.child(segmented_control(buttons));
@@ -817,18 +964,28 @@ pub(crate) fn tool_panel(
     for child in ctl.tool_params(def, inst) {
         c = c.child(child);
     }
-    Some(PanelParts::new(instance_header(s, def, inst), c.children(packed_tail(s))))
+    Some(PanelParts::new(
+        instance_header(s, def, inst),
+        c.children(packed_tail(s)),
+    ))
 }
 
-fn known_options_at<'a>(items: &'a [ParamItem<'_>], at: &ParamPath) -> Option<widgets::KnownOptions<'a>> {
-    items.iter().find_map(|item| match (item.kind, item.value.as_ref()) {
-        (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) if item.path == *at => Some(widgets::KnownOptions {
-            path: &item.path,
-            options,
-            chosen,
-        }),
-        _ => None,
-    })
+fn known_options_at<'a>(
+    items: &'a [ParamItem<'_>],
+    at: &ParamPath,
+) -> Option<widgets::KnownOptions<'a>> {
+    items
+        .iter()
+        .find_map(|item| match (item.kind, item.value.as_ref()) {
+            (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) if item.path == *at => {
+                Some(widgets::KnownOptions {
+                    path: &item.path,
+                    options,
+                    chosen,
+                })
+            }
+            _ => None,
+        })
 }
 
 pub(crate) fn fill_path(s: &State, id: InstanceId) -> Option<ParamPath> {
@@ -842,9 +999,22 @@ pub(crate) fn fill_toggle(s: &State, id: InstanceId, path: &ParamPath, label: &s
     let on = inst.params().at_as::<bool>(path).unwrap_or(false);
     let blocked = s
         .tool_ctx_cached(inst)
-        .and_then(|ctx| s.hook_value(def, def.callbacks.fill_blocked(Caller::Gesture, inst.params(), &ctx)))
+        .and_then(|ctx| {
+            s.hook_value(
+                def,
+                def.callbacks
+                    .fill_blocked(Caller::Gesture, inst.params(), &ctx),
+            )
+        })
         .flatten();
-    Some(widgets::toggle(id, path, label, on, blocked.is_some(), blocked.as_deref()))
+    Some(widgets::toggle(
+        id,
+        path,
+        label,
+        on,
+        blocked.is_some(),
+        blocked.as_deref(),
+    ))
 }
 
 pub(crate) fn wheel_group(kinds: &[&ParamKind]) -> bool {
@@ -905,7 +1075,9 @@ pub(crate) fn all_shown_fields_are_floats(fields: &[ParamSpec]) -> bool {
 
 pub(crate) fn kind_has_band_group(kind: &ParamKind) -> bool {
     match kind {
-        ParamKind::List { item, default_len, .. } => {
+        ParamKind::List {
+            item, default_len, ..
+        } => {
             *default_len >= 2
                 && matches!(item.as_ref(), ParamKind::Struct { fields } if all_shown_fields_are_floats(fields))
         }
@@ -1006,7 +1178,13 @@ pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
 }
 
 pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
-    let key = (view, panel_width().to_bits(), s.session.doc.drawn_version(), s.bakes.rev, s.engine.epoch());
+    let key = (
+        view,
+        panel_width().to_bits(),
+        s.session.doc.drawn_version(),
+        s.bakes.rev,
+        s.engine.epoch(),
+    );
     if let Some((k, rows)) = s.rows_cache.get()
         && k == key
     {
@@ -1130,8 +1308,6 @@ impl State {
         Some(ctx)
     }
 }
-
-
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;

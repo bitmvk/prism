@@ -2,5 +2,11 @@
 mod lint;
 
 fn main() {
-    lint::deny_comments_in_build_script(&[".", "../../Cargo.toml", "../../rust-toolchain.toml", "../../scripts", "../../models"]);
+    lint::deny_comments_in_build_script(&[
+        ".",
+        "../../Cargo.toml",
+        "../../rust-toolchain.toml",
+        "../../scripts",
+        "../../models",
+    ]);
 }

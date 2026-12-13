@@ -48,7 +48,10 @@ impl<'a> Exec<'a> {
             .clamp(0.0, 1000.0);
         let rs = site.region.size();
         let (cfa_size, cfa) = match &self.pass.src.pixels {
-            SourcePixels::Mosaic(m) => ([m.cfa.width, m.cfa.height], CoreGlobals::cfa_colors(&m.cfa.colors)),
+            SourcePixels::Mosaic(m) => (
+                [m.cfa.width, m.cfa.height],
+                CoreGlobals::cfa_colors(&m.cfa.colors),
+            ),
             _ => ([0, 0], CoreGlobals::cfa_colors(&[])),
         };
         let probe = site.probe.and_then(|id| self.pass.plan.probes.get(&id));
@@ -65,7 +68,9 @@ impl<'a> Exec<'a> {
             render_size: [grid.w, grid.h],
             region_size: [rs.w, rs.h],
             cfa_size,
-            source_scale: site.scale.per_full_res_source_px(self.pass.src.bin_factor()),
+            source_scale: site
+                .scale
+                .per_full_res_source_px(self.pass.src.bin_factor()),
             probe_len: len as u32,
             cfa,
             probe: stat,
@@ -106,12 +111,23 @@ impl<'a> Exec<'a> {
         let g1: Vec<Res> = (staged.iter().map(|(buffer, at)| Res::Ring(buffer, *at)))
             .chain(binds.g1.iter().copied())
             .collect();
-        let workgroups = [grid.w.div_ceil(c.workgroup[0]), grid.h.div_ceil(c.workgroup[1])];
-        self.work.compute(&c, [&g0, &g1, binds.g2], workgroups, tools.iter().map(|i| i.id()));
+        let workgroups = [
+            grid.w.div_ceil(c.workgroup[0]),
+            grid.h.div_ceil(c.workgroup[1]),
+        ];
+        self.work.compute(
+            &c,
+            [&g0, &g1, binds.g2],
+            workgroups,
+            tools.iter().map(|i| i.id()),
+        );
         self.pass.stats.dispatches += 1;
     }
 
-    pub(super) fn tool_binds(&self, defs: &[(&Tool, &Instance)]) -> (Vec<(wgpu::Buffer, BufferRange)>, Vec<Img>) {
+    pub(super) fn tool_binds(
+        &self,
+        defs: &[(&Tool, &Instance)],
+    ) -> (Vec<(wgpu::Buffer, BufferRange)>, Vec<Img>) {
         use crate::wgsl::ToolTexture;
         let mut bufs = Vec::new();
         let mut textures = Vec::new();
@@ -120,7 +136,10 @@ impl<'a> Exec<'a> {
             for t in crate::wgsl::tool_textures(&def.params) {
                 textures.push(match t {
                     ToolTexture::Blob(key) => {
-                        let r = inst.params().at_as::<Option<BlobRef>>(&ParamPath::key(&key)).flatten();
+                        let r = inst
+                            .params()
+                            .at_as::<Option<BlobRef>>(&ParamPath::key(&key))
+                            .flatten();
                         self.eng.blob_view(self.rec(), r.as_ref(), &self.ctx.hold)
                     }
                     ToolTexture::ValueOfEachCode => self.eng.constants.value_of_each_code.clone(),
@@ -141,7 +160,11 @@ impl<'a> Exec<'a> {
             let (buffer, range) = &bufs[i];
             out.push(Res::BufferAt(buffer, *range));
             for _ in crate::wgsl::tool_textures(&def.params) {
-                out.push(Res::Tex(textures.next().expect("tool_binds made one texture per tool texture")));
+                out.push(Res::Tex(
+                    textures
+                        .next()
+                        .expect("tool_binds made one texture per tool texture"),
+                ));
             }
         }
         out
@@ -221,9 +244,11 @@ impl<'a> Exec<'a> {
             .iter()
             .map(|i| Ok((self.res.tool(i)?, *i)))
             .collect::<Result<Vec<_>>>()?;
-        let unit = self.eng.unit(ShaderUnitKey::Geometry(ToolVersion::all(&defs)), || {
-            geometry_unit(&defs.iter().map(|(d, _)| *d).collect::<Vec<_>>())
-        })?;
+        let unit = self
+            .eng
+            .unit(ShaderUnitKey::Geometry(ToolVersion::all(&defs)), || {
+                geometry_unit(&defs.iter().map(|(d, _)| *d).collect::<Vec<_>>())
+            })?;
         let size = out_region.size();
         let out = self.texture(size, crate::wgsl::WORKING, "geometry");
         let (bufs, blobs) = self.tool_binds(&defs);
@@ -262,7 +287,10 @@ impl<'a> Exec<'a> {
         scale: ReadScale,
     ) -> Result<Img> {
         let def = self.res.tool(inst)?;
-        let graph = def.kind.graph().expect("validation admits only filter-graph tools where a graph runs");
+        let graph = def
+            .kind
+            .graph()
+            .expect("validation admits only filter-graph tools where a graph runs");
         let defs = vec![(def, inst)];
         let (bufs, blobs) = self.tool_binds(&defs);
         let mut inter: HashMap<String, Img> = HashMap::new();
@@ -274,13 +302,15 @@ impl<'a> Exec<'a> {
                     let alias = match fb {
                         TexRef::Input => input.img.clone(),
                         TexRef::Mask => mask.expect(MASK_ONLY_INSIDE_A_MASK).clone(),
-                        TexRef::Intermediate(n) => inter.get(n).cloned().ok_or_else(|| EngineError::Tool {
-                            tool: def.id.clone(),
-                            failure: ToolFailure::FallbackSkipped {
-                                pass: pass.name.clone(),
-                                texture: n.clone(),
-                            },
-                        })?,
+                        TexRef::Intermediate(n) => {
+                            inter.get(n).cloned().ok_or_else(|| EngineError::Tool {
+                                tool: def.id.clone(),
+                                failure: ToolFailure::FallbackSkipped {
+                                    pass: pass.name.clone(),
+                                    texture: n.clone(),
+                                },
+                            })?
+                        }
                     };
                     inter.insert(pass.writes.name.clone(), alias);
                 }
@@ -327,14 +357,27 @@ impl<'a> Exec<'a> {
                 }
                 g2.push(Res::Tex(&out));
                 let g1 = Self::g1(&defs, &bufs, &blobs);
-                self.dispatch(&unit, &[inst], Input::of(input), site, Binds { staged_params: None, g1: &g1, g2: &g2 }, size);
+                self.dispatch(
+                    &unit,
+                    &[inst],
+                    Input::of(input),
+                    site,
+                    Binds {
+                        staged_params: None,
+                        g1: &g1,
+                        g2: &g2,
+                    },
+                    size,
+                );
             }
             inter.insert(pass.writes.name.clone(), out);
         }
-        inter.remove(&graph.output).ok_or_else(|| EngineError::Tool {
-            tool: def.id.clone(),
-            failure: ToolFailure::NoOutput,
-        })
+        inter
+            .remove(&graph.output)
+            .ok_or_else(|| EngineError::Tool {
+                tool: def.id.clone(),
+                failure: ToolFailure::NoOutput,
+            })
     }
 
     pub(super) fn internal<P: InternalParams>(
@@ -346,7 +389,9 @@ impl<'a> Exec<'a> {
         grid: Size,
     ) -> Result<()> {
         let shader = P::SHADER;
-        let unit = self.eng.unit(ShaderUnitKey::Internal(shader), || Ok(shader.unit()))?;
+        let unit = self
+            .eng
+            .unit(ShaderUnitKey::Internal(shader), || Ok(shader.unit()))?;
         let bytes = params.bytes();
         self.dispatch(
             &unit,
@@ -363,7 +408,11 @@ impl<'a> Exec<'a> {
         Ok(())
     }
 
-    pub(super) fn run_filter_tool(&mut self, inst: &Instance, input: &FramePixels) -> Result<FramePixels> {
+    pub(super) fn run_filter_tool(
+        &mut self,
+        inst: &Instance,
+        input: &FramePixels,
+    ) -> Result<FramePixels> {
         let result = self.run_graph(inst, input, None, self.pass.scale)?;
         if inst.opacity() == 1.0
             && inst.blend() == crate::edit::Blend::Normal

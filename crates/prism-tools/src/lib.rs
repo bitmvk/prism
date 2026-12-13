@@ -31,7 +31,9 @@ pub fn luau_ml(ctx: &Ctx) -> Option<Arc<dyn prism_core::host::Ml>> {
 }
 
 fn unregistered(package: &catalogue::Package) -> ToolDef {
-    let mut def = package.def().unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir));
+    let mut def = package
+        .def()
+        .unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir));
     attach_hooks(&mut def).unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir));
     def
 }
@@ -43,7 +45,8 @@ pub fn builtins() -> &'static [ValidatedTool] {
             .map(|package| {
                 let def = unregistered(package);
                 let id = def.id.clone();
-                ValidatedTool::from_the_checked_catalogue(def).unwrap_or_else(|e| panic!("built-in tool {id}: {e}"))
+                ValidatedTool::from_the_checked_catalogue(def)
+                    .unwrap_or_else(|e| panic!("built-in tool {id}: {e}"))
             })
             .collect()
     })

@@ -1,11 +1,11 @@
 use crate::common;
-use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render, Rgb8};
 use common::*;
-use prism_core::edit::SourceId;
 use prism_core::EngineError;
+use prism_core::RenderScale;
+use prism_core::edit::SourceId;
 use prism_core::engine::RenderRequest;
 use prism_core::io::{IoError, MemorySource, PathSource, SidecarStore, SourceImage, SourcePixels};
+use prism_core::render::{Encoded, Render, Rgb8};
 
 fn big_record(eng: &prism_core::Engine, name: &str) -> Photo {
     const BW: u32 = 256;
@@ -14,7 +14,10 @@ fn big_record(eng: &prism_core::Engine, name: &str) -> Photo {
         let v = 0.15 + 0.6 * (x as f32 / BW as f32) * (y as f32 / BH as f32);
         [v, v * 0.8, v * 0.6]
     };
-    add_photo(eng, rgb_source(name, prism_core::Size::new(BW, BH), warm_ramp))
+    add_photo(
+        eng,
+        rgb_source(name, prism_core::Size::new(BW, BH), warm_ramp),
+    )
 }
 
 #[test]
@@ -30,17 +33,63 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
         p.set("amount", -30.0f32)
     });
 
-    let (base, s1) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (base, s1) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert!(s1.tiles >= 12, "{s1:?}");
-    let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (_, s2) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!((s2.dispatches, s2.cache_hits), (0, s1.tiles));
 
-    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params_checked_on_drop(eng.registry()).set("amount", -40.0f32));
-    let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    rec.edit(eng.registry(), |rec| {
+        rec.find_mut(last)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .set("amount", -40.0f32)
+    });
+    let (_, s3) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert!(s3.dispatches > 0, "changed tool must recompute: {s3:?}");
 
-    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params_checked_on_drop(eng.registry()).set("amount", -30.0f32));
-    let (back, s4) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    rec.edit(eng.registry(), |rec| {
+        rec.find_mut(last)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .set("amount", -30.0f32)
+    });
+    let (back, s4) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(
         s4.dispatches, 0,
         "the original tiles should still be cached: {s4:?}"
@@ -52,7 +101,10 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
 #[test]
 fn dropping_a_source_frees_only_its_caches() {
     let eng = engine();
-    let Photo { handle: a_handle, rec: a } = pattern_record(&eng, "release-a");
+    let Photo {
+        handle: a_handle,
+        rec: a,
+    } = pattern_record(&eng, "release-a");
     let b = flat_record(&eng, "release-b", 0.2);
     assert_eq!(eng.source_count(), 2);
     let _ = render(&eng, &a);
@@ -74,16 +126,39 @@ fn dropping_a_source_frees_only_its_caches() {
         "release-a's source textures were freed"
     );
     assert!(matches!(
-        eng.render(&a, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded),
+        eng.render(
+            &a,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE
+            ),
+            Encoded
+        ),
         Err(EngineError::UnknownSource(_))
     ));
-    let (_, kept) = eng.render(&b, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
-    assert_eq!(kept.dispatches, 0, "release-b renders from its kept cache: {kept:?}");
+    let (_, kept) = eng
+        .render(
+            &b,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
+    assert_eq!(
+        kept.dispatches, 0,
+        "release-b renders from its kept cache: {kept:?}"
+    );
     assert!(eng.upload_bytes() > 0);
 
     drop(b);
     assert_eq!(eng.source_count(), 0);
-    assert_eq!(eng.upload_bytes(), 0, "release-b's source textures were freed with it");
+    assert_eq!(
+        eng.upload_bytes(),
+        0,
+        "release-b's source textures were freed with it"
+    );
 }
 
 #[test]
@@ -94,25 +169,56 @@ fn opening_the_same_photo_twice_shares_it_and_dropping_one_handle_keeps_the_othe
     let before = render(&eng, &first);
     let second = add_photo(&eng, image());
     assert_eq!(eng.source_count(), 1, "both handles name one open source");
-    let (_, shared) = eng.render(&second, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
-    assert_eq!(shared.dispatches, 0, "the second handle renders from the first one's cache: {shared:?}");
+    let (_, shared) = eng
+        .render(
+            &second,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
+    assert_eq!(
+        shared.dispatches, 0,
+        "the second handle renders from the first one's cache: {shared:?}"
+    );
     drop(second);
     assert_eq!(eng.source_count(), 1);
-    assert_eq!(render(&eng, &first).data, before.data, "the first handle still renders its photo");
+    assert_eq!(
+        render(&eng, &first).data,
+        before.data,
+        "the first handle still renders its photo"
+    );
 }
 
 #[test]
 fn reopening_an_id_with_new_content_replaces_it_and_the_old_handle_leaves_it_open() {
     let eng = engine();
-    let old = add_photo(&eng, flat_source("changed-on-disk", prism_core::Size::new(W, H), [0.2; 3]));
+    let old = add_photo(
+        &eng,
+        flat_source("changed-on-disk", prism_core::Size::new(W, H), [0.2; 3]),
+    );
     let _ = render(&eng, &old);
-    let new = add_photo(&eng, flat_source("changed-on-disk", prism_core::Size::new(W, H), [0.6; 3]));
+    let new = add_photo(
+        &eng,
+        flat_source("changed-on-disk", prism_core::Size::new(W, H), [0.6; 3]),
+    );
     drop(old);
     assert_eq!(eng.source_count(), 1, "the new content stays open");
     let shown = render(&eng, &new);
     let fresh = engine();
-    let expected = render(&fresh, &add_photo(&fresh, flat_source("changed-on-disk", prism_core::Size::new(W, H), [0.6; 3])));
-    assert_eq!(shown.data, expected.data, "renders show the new content, not the old one's cache");
+    let expected = render(
+        &fresh,
+        &add_photo(
+            &fresh,
+            flat_source("changed-on-disk", prism_core::Size::new(W, H), [0.6; 3]),
+        ),
+    );
+    assert_eq!(
+        shown.data, expected.data,
+        "renders show the new content, not the old one's cache"
+    );
 }
 
 #[test]
@@ -165,7 +271,16 @@ fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
-    let _ = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let _ = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     let cache_before = eng.cache_bytes();
     let upload_before = eng.upload_bytes();
     assert!(cache_before > 0 && upload_before > 0);
@@ -181,9 +296,24 @@ fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
     assert_eq!(eng.upload_bytes(), 0, "export clears source uploads");
     assert!(!eng.is_gpu_lost());
 
-    let ((size, rgb), _) = eng.render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Rgb8).unwrap();
+    let ((size, rgb), _) = eng
+        .render(
+            &rec,
+            &Render::final_render(RenderRequest::full(RenderScale::SOURCE)),
+            Rgb8,
+        )
+        .unwrap();
     assert_eq!((size.w, size.h), (W, H));
-    let (px, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (px, _) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     for (i, p) in px.data.iter().enumerate() {
         for c in 0..3 {
             let want = (p[c].clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -214,13 +344,18 @@ fn renders_on_many_threads_stay_exact_while_sources_tool_data_and_caches_churn()
     const ROUNDS: usize = 6;
     const TIGHT_BUDGET: u64 = 1 << 20;
     const ROOMY_BUDGET: u64 = 1 << 30;
-    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = keyed_engine();
+    let prism_core::engine::KeyedEngine {
+        engine: eng,
+        host_data: key,
+    } = keyed_engine();
     eng.set_max_tile(64);
     let mut rec = big_record(&eng, "churn-kept");
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32);
     });
-    push(&eng, &mut rec, "builtin.vignette", |p| p.set("amount", -30.0f32));
+    push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -30.0f32)
+    });
     let request = Render::final_render(RenderRequest::full(RenderScale::SOURCE));
     let (want, _) = eng.render(&rec, &request, Rgb8).unwrap();
     std::thread::scope(|threads| {
@@ -228,7 +363,10 @@ fn renders_on_many_threads_stay_exact_while_sources_tool_data_and_caches_churn()
             threads.spawn(|| {
                 for round in 0..ROUNDS {
                     let (got, _) = eng.render(&rec, &request, Rgb8).unwrap();
-                    assert!(got == want, "round {round} rendered other pixels than the quiet render");
+                    assert!(
+                        got == want,
+                        "round {round} rendered other pixels than the quiet render"
+                    );
                 }
             });
         }
@@ -238,7 +376,11 @@ fn renders_on_many_threads_stay_exact_while_sources_tool_data_and_caches_churn()
                 eng.render(&other, &request, Rgb8).unwrap();
                 drop(other);
                 prism_tools::lensfun::set_lens_profiles(&eng, &key, Vec::new());
-                eng.set_cache_budget(if round % 2 == 0 { TIGHT_BUDGET } else { ROOMY_BUDGET });
+                eng.set_cache_budget(if round % 2 == 0 {
+                    TIGHT_BUDGET
+                } else {
+                    ROOMY_BUDGET
+                });
                 eng.clear_caches();
             }
         });

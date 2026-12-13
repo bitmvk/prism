@@ -9,8 +9,12 @@ use std::sync::OnceLock;
 
 pub fn gpu() -> GpuContext {
     static GPU: OnceLock<GpuContext> = OnceLock::new();
-    GPU.get_or_init(|| GpuContext::headless().expect("tests need a GPU adapter (lavapipe is fine)").shared_by_every_test_of_the_process())
-        .clone()
+    GPU.get_or_init(|| {
+        GpuContext::headless()
+            .expect("tests need a GPU adapter (lavapipe is fine)")
+            .shared_by_every_test_of_the_process()
+    })
+    .clone()
 }
 
 #[derive(Clone, Debug)]
@@ -58,21 +62,40 @@ pub fn rgb_source(name: &str, size: Size, px: impl Fn(u32, u32) -> [f32; 3]) -> 
 }
 
 pub fn rgba_texels_source(name: &str, size: Size, texels: Vec<[f32; 4]>) -> SourceImage {
-    assert_eq!(texels.len(), size.w as usize * size.h as usize, "one texel per pixel of {size:?}, row by row");
+    assert_eq!(
+        texels.len(),
+        size.w as usize * size.h as usize,
+        "one texel per pixel of {size:?}, row by row"
+    );
     let hash = content_hash_of(name, bytemuck::cast_slice(&texels));
-    SourceImage::new(SourceId(name.into()), hash, size, Primaries::REC709, SourcePixels::Rgb(texels))
+    SourceImage::new(
+        SourceId(name.into()),
+        hash,
+        size,
+        Primaries::REC709,
+        SourcePixels::Rgb(texels),
+    )
 }
 
 pub fn flat_source(name: &str, size: Size, rgb: [f32; 3]) -> SourceImage {
     rgb_source(name, size, |_, _| rgb)
 }
 
-pub fn mosaic_source(name: &str, size: Size, cfa: Cfa, sensor: impl Fn(u32, u32) -> f32) -> SourceImage {
+pub fn mosaic_source(
+    name: &str,
+    size: Size,
+    cfa: Cfa,
+    sensor: impl Fn(u32, u32) -> f32,
+) -> SourceImage {
     mosaic_texels_source(name, size, cfa, row_major(size, sensor))
 }
 
 pub fn mosaic_texels_source(name: &str, size: Size, cfa: Cfa, data: Vec<f32>) -> SourceImage {
-    assert_eq!(data.len(), size.w as usize * size.h as usize, "one sample per pixel of {size:?}, row by row");
+    assert_eq!(
+        data.len(),
+        size.w as usize * size.h as usize,
+        "one sample per pixel of {size:?}, row by row"
+    );
     let hash = content_hash_of(name, bytemuck::cast_slice(&data));
     let mosaic = Mosaic {
         cfa,
@@ -80,7 +103,13 @@ pub fn mosaic_texels_source(name: &str, size: Size, cfa: Cfa, data: Vec<f32>) ->
         wb: [1.0; 3],
         cam_to_xyz: Primaries::REC709.to_xyz(),
     };
-    SourceImage::new(SourceId(name.into()), hash, size, Primaries::REC709, SourcePixels::Mosaic(mosaic))
+    SourceImage::new(
+        SourceId(name.into()),
+        hash,
+        size,
+        Primaries::REC709,
+        SourcePixels::Mosaic(mosaic),
+    )
 }
 
 pub fn with_camera_white_balance(mut img: SourceImage, wb: [f32; 3]) -> SourceImage {
@@ -91,9 +120,16 @@ pub fn with_camera_white_balance(mut img: SourceImage, wb: [f32; 3]) -> SourceIm
     img
 }
 
-pub fn mosaic_of_rgb(name: &str, size: Size, cfa: Cfa, scene: impl Fn(u32, u32) -> [f32; 3]) -> SourceImage {
+pub fn mosaic_of_rgb(
+    name: &str,
+    size: Size,
+    cfa: Cfa,
+    scene: impl Fn(u32, u32) -> [f32; 3],
+) -> SourceImage {
     let colors = cfa.clone();
-    mosaic_source(name, size, cfa, move |x, y| scene(x, y)[colors.color_at(x, y) as usize])
+    mosaic_source(name, size, cfa, move |x, y| {
+        scene(x, y)[colors.color_at(x, y) as usize]
+    })
 }
 
 pub fn temp_dir(test: &str) -> PathBuf {

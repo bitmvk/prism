@@ -1,8 +1,8 @@
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
+use prism_core::host::{MattingStage, Ml, MlQuality, MlRequest, ModelId};
 use prism_core::tool::CpuImage;
 use prism_ml::{Manifest, ModelStore};
-use prism_core::host::{MattingStage, Ml, MlQuality, MlRequest, ModelId};
 use prism_tools::ai_mask::{MaskModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality};
 use prism_tools::matting;
 use std::path::{Path, PathBuf};
@@ -37,7 +37,13 @@ fn npy(bytes: &[u8]) -> (Vec<usize>, Vec<f32>) {
     };
     let header = std::str::from_utf8(&bytes[start..start + len]).unwrap();
     assert!(header.contains("'fortran_order': False"), "{header}");
-    let shape: Vec<usize> = header.split("'shape': (").nth(1).unwrap().split(')').next().unwrap()
+    let shape: Vec<usize> = header
+        .split("'shape': (")
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap()
         .split(',')
         .filter_map(|d| d.trim().parse().ok())
         .collect();
@@ -61,7 +67,10 @@ fn npz(bytes: &[u8], name: &str) -> (Vec<usize>, Vec<f32>) {
     let at = (bytes.windows(key.len()))
         .position(|w| w == key.as_bytes())
         .unwrap();
-    let start = at + (bytes[at..].windows(6)).position(|w| w == b"\x93NUMPY").unwrap();
+    let start = at
+        + (bytes[at..].windows(6))
+            .position(|w| w == b"\x93NUMPY")
+            .unwrap();
     npy(&bytes[start..])
 }
 
@@ -109,7 +118,13 @@ impl MaskRunner for Matting {
         None
     }
 
-    fn run(&self, _: &ModelId, _: Quality, _: &CpuImage, _: &WorkingSpace) -> Result<MlMask, String> {
+    fn run(
+        &self,
+        _: &ModelId,
+        _: Quality,
+        _: &CpuImage,
+        _: &WorkingSpace,
+    ) -> Result<MlMask, String> {
         Ok(self.coarse.clone())
     }
 
@@ -192,13 +207,20 @@ fn fba_files_match_the_pytorch_references() {
         .collect();
     let files: Vec<String> = std::env::var("PRISM_FBA_FILES").map_or_else(
         |_| {
-            ["fba-512-fp32", "fba-512-fp16", "fba-1024-fp32", "fba-1024-fp16"]
-                .map(String::from)
-                .to_vec()
+            [
+                "fba-512-fp32",
+                "fba-512-fp16",
+                "fba-1024-fp32",
+                "fba-1024-fp16",
+            ]
+            .map(String::from)
+            .to_vec()
         },
         |v| v.split(',').map(String::from).collect(),
     );
-    println!("| file | photos | tiles | s per tile | band MAD vs tiled | worst photo | max |Δα| | band MAD vs whole |");
+    println!(
+        "| file | photos | tiles | s per tile | band MAD vs tiled | worst photo | max |Δα| | band MAD vs whole |"
+    );
     println!("|---|---|---|---|---|---|---|---|");
     for file in files {
         let tile: u32 = file.split('-').nth(1).unwrap().parse().unwrap();
@@ -213,8 +235,15 @@ fn fba_files_match_the_pytorch_references() {
         let store = Arc::new(ModelStore::new(&dir));
         let m = manifest(tile, &file);
         let mut src = bytes.as_slice();
-        (store.install_from(&m, &sha, &mut src, bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)))
-            .unwrap();
+        (store.install_from(
+            &m,
+            &sha,
+            &mut src,
+            bytes.len() as u64,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        ))
+        .unwrap();
         store.set_targets(m.file(), vec![prism_ml::Accelerator::Cpu]);
         drop(bytes);
         let (mut tiled, mut whole) = (Diff::default(), Diff::default());
@@ -224,7 +253,12 @@ fn fba_files_match_the_pytorch_references() {
             let tri = matting::trimap(&coarse.values, img.size, matting::band_radius(img.size));
             let n = matting::tiles(&tri, img.size, tile, matting::margin(tile)).len();
             let t = std::time::Instant::now();
-            let runner = Matting { store: store.clone(), model: m.id.clone(), tile, coarse: coarse.clone() };
+            let runner = Matting {
+                store: store.clone(),
+                model: m.id.clone(),
+                tile,
+                coarse: coarse.clone(),
+            };
             let matting_only = MlRequest {
                 model: Some("the coarse mask".into()),
                 quality: MlQuality::Best,
@@ -246,7 +280,11 @@ fn fba_files_match_the_pytorch_references() {
             one.add(&alpha.values, &want, &tri);
             tiled.add(&alpha.values, &want, &tri);
             whole.add(&alpha.values, &refs("whole"), &tri);
-            println!("  {file} {name}: {n} tiles, band MAD {:.5}, max {:.4}", one.mad(), one.worst);
+            println!(
+                "  {file} {name}: {n} tiles, band MAD {:.5}, max {:.4}",
+                one.mad(),
+                one.worst
+            );
             if one.mad() > worst_mad {
                 (worst_mad, worst_photo) = (one.mad(), name.clone());
             }
@@ -283,7 +321,11 @@ fn real_matting_bench() {
     let _ = std::fs::remove_dir_all(&dir);
     let store = ModelStore::new(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(std::env::var("PRISM_BENCH_PHOTO").unwrap(), dir.join("photo")).unwrap();
+    std::fs::copy(
+        std::env::var("PRISM_BENCH_PHOTO").unwrap(),
+        dir.join("photo"),
+    )
+    .unwrap();
     std::fs::copy(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/bench-mask.png"),
         dir.join("mask"),
@@ -294,8 +336,15 @@ fn real_matting_bench() {
         let bytes = std::fs::read(models().join(file)).unwrap();
         let mut src = bytes.as_slice();
         let e = &c.entry;
-        (store.install_from(&e.manifest, &e.sha256, &mut src, 1, &|_, _| {}, &AtomicBool::new(false)))
-            .unwrap();
+        (store.install_from(
+            &e.manifest,
+            &e.sha256,
+            &mut src,
+            1,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        ))
+        .unwrap();
     }
     let mut rows: Vec<BenchRow> = Vec::new();
     spec.run(&store, "FBA 512", &mut |r| {
@@ -303,7 +352,10 @@ fn real_matting_bench() {
         rows.push(r);
     })
     .unwrap();
-    let fp16 = rows.iter().find(|r| r.label.starts_with("FBA fp16")).unwrap();
+    let fp16 = rows
+        .iter()
+        .find(|r| r.label.starts_with("FBA fp16"))
+        .unwrap();
     let t = fp16.result.as_ref().unwrap();
     assert!(t.tiles.unwrap() > 0);
     assert!(t.mae.unwrap() < 0.01, "{t:?}");

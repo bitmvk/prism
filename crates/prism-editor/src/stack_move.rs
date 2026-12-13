@@ -189,7 +189,11 @@ mod tests {
     #[test]
     fn a_masks_adjustment_dragged_out_of_it_goes_to_the_stack() {
         let m = tool1_mask2_holding_3_4_geometry5_empty_mask6();
-        assert_eq!(m.cross(id(3), P * 0.9), None, "within its own mask it reorders");
+        assert_eq!(
+            m.cross(id(3), P * 0.9),
+            None,
+            "within its own mask it reorders"
+        );
         assert_eq!(
             m.cross(id(3), -P * 1.6),
             Some(Cross::Out { at: 1 }),
@@ -218,7 +222,11 @@ mod tests {
             m.cross(id(6), -P * 3.0),
             Some(Cross::Refused { mask: id(2) })
         );
-        assert_eq!(m.cross(id(5), P * 0.2), None, "elsewhere they reorder as before");
+        assert_eq!(
+            m.cross(id(5), P * 0.2),
+            None,
+            "elsewhere they reorder as before"
+        );
     }
 
     #[test]

@@ -1,8 +1,8 @@
-use crate::UiIcon;
-use crate::{IntoButton, ButtonFeel};
-use crate::Unavailable;
 use super::*;
+use crate::UiIcon;
+use crate::Unavailable;
 use crate::tool_row::{CATEGORIES, Cell, offered, open_cell};
+use crate::{ButtonFeel, IntoButton};
 use rune::{Edge, GrowthSpec, Transition};
 
 const USED_DOT: f32 = 6.0;
@@ -82,7 +82,11 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
         .center_y()
         .radius(5.0)
         .expanded(open)
-        .into_button(format!("desk-add-{id}"), name.to_string(), ButtonFeel::Action)
+        .into_button(
+            format!("desk-add-{id}"),
+            name.to_string(),
+            ButtonFeel::Action,
+        )
         .help(if open { "Collapse" } else { "Open" })
         .el()
         .child(
@@ -151,7 +155,9 @@ fn title(s: &State, id: InstanceId) -> Option<String> {
 }
 
 fn actions(s: &State, id: InstanceId) -> Vec<El> {
-    let (Some(eng), Some(rec), Some(inst)) = (s.engine.get(), s.session.doc.rec(), s.find_instance(id)) else {
+    let (Some(eng), Some(rec), Some(inst)) =
+        (s.engine.get(), s.session.doc.rec(), s.find_instance(id))
+    else {
         return Vec::new();
     };
     let Some(def) = eng.registry().tool(inst.tool()) else {
@@ -161,8 +167,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     let committed = siblings(rec, place(s), inst).len();
     let tool_id = inst.tool().clone();
     let action = |key: String, icon_id: UiIcon, help: String| {
-        el()
-            .size(ACTION, ACTION)
+        el().size(ACTION, ACTION)
             .radius(5.0)
             .center()
             .into_button(key, help.clone(), ButtonFeel::Action)
@@ -171,11 +176,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
             .child(icon(s, icon_id, ACTION_ICON))
     };
     let live = |e: El| {
-        if pending {
-            e.unavailable()
-        } else {
-            e
-        }
+        if pending { e.unavailable() } else { e }
     };
     let mut out = Vec::new();
     if committed > 1 {
@@ -201,13 +202,21 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
         }),
     );
     out.push(live(
-        action(crate::tool_panel::keys::reset(id), UiIcon::Reset, "Reset".into())
-            .on_press(move |s: &mut State| reset_entry(s, id)),
+        action(
+            crate::tool_panel::keys::reset(id),
+            UiIcon::Reset,
+            "Reset".into(),
+        )
+        .on_press(move |s: &mut State| reset_entry(s, id)),
     ));
     out.push(live(
         action(
             crate::tool_panel::keys::toggle_tool(id),
-            if inst.enabled() { UiIcon::On } else { UiIcon::Off },
+            if inst.enabled() {
+                UiIcon::On
+            } else {
+                UiIcon::Off
+            },
             if inst.enabled() {
                 "Hide this tool"
             } else {

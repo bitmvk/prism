@@ -1,6 +1,6 @@
-use crate::geometry::StageSize;
-use crate::geometry::StagePt;
 use super::*;
+use crate::geometry::StagePt;
+use crate::geometry::StageSize;
 
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
@@ -16,13 +16,20 @@ pub fn scene_photo(s: &mut State) {
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    let opening = s.opening.insert(crate::session::Opening::new(&s.wake, None));
-    let o = open_photo_here(&eng, &opening.life(), FileHandle::from_bytes(name, bytes)).expect("open");
+    let opening = s
+        .opening
+        .insert(crate::session::Opening::new(&s.wake, None));
+    let o =
+        open_photo_here(&eng, &opening.life(), FileHandle::from_bytes(name, bytes)).expect("open");
     s.land_an_open(o);
     s.lib.show(library_ui::Screen::Editor);
     let set = |s: &mut State, path: &ParamPath, v: ParamValue| {
         if let Some(id) = s.open_committed_tool() {
-            s.apply_outside_undo_rendering_only_what_it_redrew(|rec| crate::choose_in_record(&eng, rec, id, path, v)).expect("an open photo").expect("scene value");
+            s.apply_outside_undo_rendering_only_what_it_redrew(|rec| {
+                crate::choose_in_record(&eng, rec, id, path, v)
+            })
+            .expect("an open photo")
+            .expect("scene value");
         }
     };
     if std::env::var("PRISM_SNAP_TONE").is_ok() {
@@ -95,16 +102,32 @@ pub fn scene_photo(s: &mut State) {
         let id = s.open_committed_tool().expect("hsl selected");
         let idx = band_pick.parse::<usize>().unwrap_or(1);
         s.session.picks.select_band(id, "bands", idx);
-        set(s, &ParamPath::parse(&format!("bands.{idx}.hue")).unwrap(), ParamValue::Float(18.0));
-        set(s, &ParamPath::parse(&format!("bands.{idx}.sat")).unwrap(), ParamValue::Float(32.0));
-        set(s, &ParamPath::parse(&format!("bands.{idx}.lum")).unwrap(), ParamValue::Float(-12.0));
+        set(
+            s,
+            &ParamPath::parse(&format!("bands.{idx}.hue")).unwrap(),
+            ParamValue::Float(18.0),
+        );
+        set(
+            s,
+            &ParamPath::parse(&format!("bands.{idx}.sat")).unwrap(),
+            ParamValue::Float(32.0),
+        );
+        set(
+            s,
+            &ParamPath::parse(&format!("bands.{idx}.lum")).unwrap(),
+            ParamValue::Float(-12.0),
+        );
     }
     if let Ok(mode) = std::env::var("PRISM_SNAP_GEOMETRY") {
         add_tool(s, &ToolId::new("builtin.geometry"));
         let id = s.open_committed_tool().expect("geometry selected");
         match mode.as_str() {
             "tilt" => {
-                set(s, param_path!("geometry.constrain"), ParamValue::Bool(false));
+                set(
+                    s,
+                    param_path!("geometry.constrain"),
+                    ParamValue::Bool(false),
+                );
                 set(s, param_path!("geometry.vertical"), ParamValue::Float(10.0));
                 set(s, param_path!("crop.straighten"), ParamValue::Float(12.0));
             }
@@ -138,7 +161,11 @@ pub fn scene_photo(s: &mut State) {
             }
             _ => {
                 set(s, param_path!("crop.straighten"), ParamValue::Float(6.0));
-                set(s, param_path!("crop.aspect"), ParamValue::Enum("free".into()));
+                set(
+                    s,
+                    param_path!("crop.aspect"),
+                    ParamValue::Enum("free".into()),
+                );
                 set(
                     s,
                     param_path!("crop.rect"),
@@ -173,7 +200,10 @@ pub fn scene_photo(s: &mut State) {
     s.set_preview(p.image);
     s.session.shown.frame_px = p.frame_px;
     s.session.shown.base_frame_px = p.frame_px;
-    s.session.shown.fit.shows_the_final_of(s.session.doc.drawn_version());
+    s.session
+        .shown
+        .fit
+        .shows_the_final_of(s.session.doc.drawn_version());
     let asked = s.session.shown.fit.asked_crop_view();
     s.session.shown.fit.landed(asked, p.rec);
     s.has_preview = true;
@@ -207,9 +237,15 @@ pub fn scene_photo(s: &mut State) {
         && z > 1.0
     {
         s.close_panels();
-        s.geometry.sync_layout(StageSize::new(370.0, 680.0), 2.0, crate::geometry::StageInsets::NONE);
+        s.geometry.sync_layout(
+            StageSize::new(370.0, 680.0),
+            2.0,
+            crate::geometry::StageInsets::NONE,
+        );
         let (aspect, frame_px) = (s.preview_aspect(), s.session.shown.frame_px);
-        s.change_view(crate::session::view::How::SettledWithoutRendering, |zoom| zoom.zoom_at(z, StagePt::new(185.0, 340.0), aspect, frame_px));
+        s.change_view(crate::session::view::How::SettledWithoutRendering, |zoom| {
+            zoom.zoom_at(z, StagePt::new(185.0, 340.0), aspect, frame_px)
+        });
         let pyramid = tiles::Pyramid::new(s.session.shown.frame_px);
         let level = pyramid.target_level(s.zoom().displayed_width_px(aspect));
         let scale = prism_core::RenderScale::new(pyramid.level_scale(level));
@@ -220,7 +256,12 @@ pub fn scene_photo(s: &mut State) {
         let on_screen = s.on_screen_tiles(tiles::TileNamespace::Edited);
         let job = tiles::TileBatchJob {
             eng: eng.clone(),
-            grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: s.session.shown.fit.asked_crop_view(), frame_px: s.session.shown.frame_px, level },
+            grid: tiles::TileGrid {
+                namespace: tiles::TileNamespace::Edited,
+                crop: s.session.shown.fit.asked_crop_view(),
+                frame_px: s.session.shown.frame_px,
+                level,
+            },
             version: s.session.doc.drawn_version(),
             generation: ticket.0,
             tx0,

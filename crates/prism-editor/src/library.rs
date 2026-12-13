@@ -1,6 +1,6 @@
-use std::time::Duration;
 use crate::document::ContentVersion;
 use crate::jobs::Jobs;
+use cleanup::{Cleanup, Plan};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
 use prism_core::io::{CatalogStore, EditStore, IoError};
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use cleanup::{Cleanup, Plan};
+use std::time::Duration;
 
 mod cleanup;
 
@@ -158,9 +158,16 @@ pub(crate) const PHOTOS_PLACED_TOGETHER: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OncePlaced {
     Nothing,
-    SayImportedIfNoneSkipped { asked: usize },
-    SayAddedFrom { folder: String },
-    SelectAndFocus { uris: Vec<String>, unless_changed_since: crate::library_ui::SelectionMade },
+    SayImportedIfNoneSkipped {
+        asked: usize,
+    },
+    SayAddedFrom {
+        folder: String,
+    },
+    SelectAndFocus {
+        uris: Vec<String>,
+        unless_changed_since: crate::library_ui::SelectionMade,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -202,14 +209,24 @@ struct HeldImport {
 }
 
 impl HeldImport {
-    fn release_together_once_read(&mut self, photos: &mut HashSet<PhotoId>, newly_placed: &mut Vec<PhotoId>) -> bool {
+    fn release_together_once_read(
+        &mut self,
+        photos: &mut HashSet<PhotoId>,
+        newly_placed: &mut Vec<PhotoId>,
+    ) -> bool {
         match self.placing {
-            Placing::Together if self.unread.is_empty() => self.release(self.still_held.len(), photos, newly_placed),
+            Placing::Together if self.unread.is_empty() => {
+                self.release(self.still_held.len(), photos, newly_placed)
+            }
             Placing::Together | Placing::PieceByPieceInOrder => false,
         }
     }
 
-    fn release_pieces_read(&mut self, photos: &mut HashSet<PhotoId>, newly_placed: &mut Vec<PhotoId>) -> bool {
+    fn release_pieces_read(
+        &mut self,
+        photos: &mut HashSet<PhotoId>,
+        newly_placed: &mut Vec<PhotoId>,
+    ) -> bool {
         match self.placing {
             Placing::PieceByPieceInOrder => self.release(self.pieces_read(), photos, newly_placed),
             Placing::Together => false,
@@ -217,10 +234,18 @@ impl HeldImport {
     }
 
     fn pieces_read(&self) -> usize {
-        self.still_held.iter().take_while(|p| !self.unread.contains(p)).count()
+        self.still_held
+            .iter()
+            .take_while(|p| !self.unread.contains(p))
+            .count()
     }
 
-    fn release(&mut self, first: usize, photos: &mut HashSet<PhotoId>, newly_placed: &mut Vec<PhotoId>) -> bool {
+    fn release(
+        &mut self,
+        first: usize,
+        photos: &mut HashSet<PhotoId>,
+        newly_placed: &mut Vec<PhotoId>,
+    ) -> bool {
         for p in self.still_held.drain(..first) {
             photos.remove(&p);
             newly_placed.push(p);
@@ -252,7 +277,8 @@ impl HeldUntilTheirImportIsRead {
         let mut released = false;
         for import in &mut self.imports {
             if import.unread.remove(&id) {
-                released |= import.release_together_once_read(&mut self.photos, &mut self.newly_placed);
+                released |=
+                    import.release_together_once_read(&mut self.photos, &mut self.newly_placed);
             }
         }
         self.move_out_what_is_placed();
@@ -260,7 +286,9 @@ impl HeldUntilTheirImportIsRead {
     }
 
     fn has_pieces_read(&self) -> bool {
-        self.imports.iter().any(|import| import.placing == Placing::PieceByPieceInOrder && import.pieces_read() > 0)
+        self.imports.iter().any(|import| {
+            import.placing == Placing::PieceByPieceInOrder && import.pieces_read() > 0
+        })
     }
 
     fn release_pieces_read(&mut self) -> bool {
@@ -273,15 +301,23 @@ impl HeldUntilTheirImportIsRead {
     }
 
     fn move_out_what_is_placed(&mut self) {
-        let (done, held): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.imports).into_iter().partition(|import| import.still_held.is_empty());
+        let (done, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.imports)
+            .into_iter()
+            .partition(|import| import.still_held.is_empty());
         self.imports = held;
         self.placed
-            .extend(done.into_iter().map(|import| PlacedImport { added: import.added, then: import.then }));
+            .extend(done.into_iter().map(|import| PlacedImport {
+                added: import.added,
+                then: import.then,
+            }));
     }
 
     fn unread_together_imports_first(&self) -> impl Iterator<Item = PhotoId> + '_ {
-        let placing_by = |placing| self.imports.iter().filter(move |import| import.placing == placing);
+        let placing_by = |placing| {
+            self.imports
+                .iter()
+                .filter(move |import| import.placing == placing)
+        };
         placing_by(Placing::Together)
             .chain(placing_by(Placing::PieceByPieceInOrder))
             .flat_map(|import| import.added.iter().filter(|p| import.unread.contains(p)))
@@ -351,7 +387,10 @@ struct Queued {
 }
 
 enum QueuedChange {
-    Save { rec: Arc<EditRecord>, queued_by: Option<SessionSave> },
+    Save {
+        rec: Arc<EditRecord>,
+        queued_by: Option<SessionSave>,
+    },
     Removal,
 }
 
@@ -364,7 +403,11 @@ struct HeldSave<S: std::borrow::Borrow<LibraryStore>> {
 impl<S: std::borrow::Borrow<LibraryStore>> HeldSave<S> {
     fn of(store: S, key: &SourceId, rec: &Arc<EditRecord>, queued_by: Option<SessionSave>) -> Self {
         let seq = store.borrow().hold(key, rec, queued_by);
-        Self { store, source: key.0.clone(), seq }
+        Self {
+            store,
+            source: key.0.clone(),
+            seq,
+        }
     }
 
     fn release_once_written_or_its_photo_removed(self) {
@@ -388,7 +431,13 @@ impl LibraryStore {
     }
 
     fn hold(&self, key: &SourceId, rec: &Arc<EditRecord>, queued_by: Option<SessionSave>) -> u64 {
-        self.queue(key, QueuedChange::Save { rec: Arc::clone(rec), queued_by })
+        self.queue(
+            key,
+            QueuedChange::Save {
+                rec: Arc::clone(rec),
+                queued_by,
+            },
+        )
     }
 
     fn hold_the_removal(&self, key: &SourceId) -> u64 {
@@ -405,14 +454,18 @@ impl LibraryStore {
         let held = lock(&self.not_on_disk_yet);
         held.iter()
             .filter_map(|(key, q)| match &q.change {
-                QueuedChange::Save { rec, queued_by } => Some((SourceId(key.clone()), Arc::clone(rec), *queued_by)),
+                QueuedChange::Save { rec, queued_by } => {
+                    Some((SourceId(key.clone()), Arc::clone(rec), *queued_by))
+                }
                 QueuedChange::Removal => None,
             })
             .collect()
     }
 
     fn holds_any(&self) -> bool {
-        lock(&self.not_on_disk_yet).values().any(|q| matches!(q.change, QueuedChange::Save { .. }))
+        lock(&self.not_on_disk_yet)
+            .values()
+            .any(|q| matches!(q.change, QueuedChange::Save { .. }))
     }
 
     fn release(&self, source: &str, seq: u64) {
@@ -426,7 +479,9 @@ impl LibraryStore {
     }
 
     fn holds_unwritten(&self, key: &SourceId) -> bool {
-        lock(&self.not_on_disk_yet).get(&key.0).is_some_and(|q| matches!(q.change, QueuedChange::Save { .. }))
+        lock(&self.not_on_disk_yet)
+            .get(&key.0)
+            .is_some_and(|q| matches!(q.change, QueuedChange::Save { .. }))
     }
 
     fn write(&self, key: &SourceId, rec: &EditRecord) -> Result<(), String> {
@@ -441,7 +496,9 @@ impl LibraryStore {
 impl EditStore for LibraryStore {
     fn load(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
         match lock(&self.not_on_disk_yet).get(&id.0).map(|q| &q.change) {
-            Some(QueuedChange::Save { rec, .. }) => return Ok(Some(SavedRecord::current(EditRecord::clone(rec)))),
+            Some(QueuedChange::Save { rec, .. }) => {
+                return Ok(Some(SavedRecord::current(EditRecord::clone(rec))));
+            }
             Some(QueuedChange::Removal) => return Ok(None),
             None => {}
         }
@@ -485,7 +542,11 @@ pub(crate) struct ThumbWriter {
 
 impl ThumbWriter {
     fn path(&self, bucket: u32) -> Option<PathBuf> {
-        Some(thumb_file(self.dir.as_ref()?, self.id, ThumbFile::Bucket(bucket)))
+        Some(thumb_file(
+            self.dir.as_ref()?,
+            self.id,
+            ThumbFile::Bucket(bucket),
+        ))
     }
 
     fn current(&self, live: &ThumbGenerationById) -> bool {
@@ -519,7 +580,9 @@ impl ThumbWriter {
             }
             write_atomic(&path, &jpeg).map_err(|e| e.to_string())?;
         }
-        if self.written.fetch_add(1, Ordering::Relaxed) % THUMB_WRITES_PER_DISK_CHECK == THUMB_WRITES_PER_DISK_CHECK - 1 {
+        if self.written.fetch_add(1, Ordering::Relaxed) % THUMB_WRITES_PER_DISK_CHECK
+            == THUMB_WRITES_PER_DISK_CHECK - 1
+        {
             trim_thumbs(dir, THUMB_DISK_CAP_BYTES);
         }
         Ok(())
@@ -619,7 +682,10 @@ impl ThumbOnDisk {
 
 fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64) -> Vec<PathBuf> {
     let mut total: u64 = thumbs.iter().map(|t| t.len).sum();
-    let mut large: Vec<ThumbOnDisk> = thumbs.into_iter().filter(|t| t.larger_than_the_smallest_bucket).collect();
+    let mut large: Vec<ThumbOnDisk> = thumbs
+        .into_iter()
+        .filter(|t| t.larger_than_the_smallest_bucket)
+        .collect();
     large.sort_by(|a, b| (a.used, a.len, &a.path).cmp(&(b.used, b.len, &b.path)));
     let mut trimmed = Vec::new();
     for t in large {
@@ -633,7 +699,10 @@ fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64) -> Vec<PathBuf> {
 }
 
 fn trim_thumbs(dir: &Path, cap: u64) {
-    let thumbs = cleanup::entries(dir).iter().filter_map(ThumbOnDisk::of).collect();
+    let thumbs = cleanup::entries(dir)
+        .iter()
+        .filter_map(ThumbOnDisk::of)
+        .collect();
     for path in thumbs_to_trim(thumbs, cap) {
         remove_file(&path);
     }
@@ -644,7 +713,9 @@ impl Plan {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let tally = seen.clone();
         self.then_for_each_entry_of(dir, move |e| lock(&tally).extend(ThumbOnDisk::of(&e)));
-        self.then(move |plan| plan.then_remove_each(thumbs_to_trim(std::mem::take(&mut *lock(&seen)), cap)));
+        self.then(move |plan| {
+            plan.then_remove_each(thumbs_to_trim(std::mem::take(&mut *lock(&seen)), cap))
+        });
     }
 }
 
@@ -763,7 +834,13 @@ impl Library {
         photos: Vec<Photo>,
         warning: Option<String>,
     ) -> Self {
-        let next_id = next_id.max(photos.iter().map(|p| p.id.next()).max().unwrap_or(PhotoId(1)));
+        let next_id = next_id.max(
+            photos
+                .iter()
+                .map(|p| p.id.next())
+                .max()
+                .unwrap_or(PhotoId(1)),
+        );
         let disk = dir.as_ref().map(|d| CatalogStore {
             dir: d.join(EDITS_DIR),
         });
@@ -780,7 +857,10 @@ impl Library {
             store: Arc::new(LibraryStore::new(disk)),
             live: Arc::new(Mutex::new(HashMap::new())),
             thumbs_written: Arc::new(AtomicUsize::new(0)),
-            writer: wake.pool("prism-library-writer", ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED),
+            writer: wake.pool(
+                "prism-library-writer",
+                ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED,
+            ),
             failed_write: None,
             upright: Arc::new(AtomicBool::new(true)),
             warning,
@@ -887,7 +967,11 @@ impl Library {
 
     #[cfg(test)]
     pub(crate) fn thumb_path(&self, id: PhotoId, bucket: u32) -> Option<PathBuf> {
-        Some(thumb_file(&self.dir.as_ref()?.join(THUMBS_DIR), id, ThumbFile::Bucket(bucket)))
+        Some(thumb_file(
+            &self.dir.as_ref()?.join(THUMBS_DIR),
+            id,
+            ThumbFile::Bucket(bucket),
+        ))
     }
 
     #[cfg(test)]
@@ -915,12 +999,18 @@ impl Library {
 
     pub(crate) fn pick_thumb_path(&self, uri: &str, date: i64, bucket: u32) -> Option<PathBuf> {
         let key = prism_core::util::hash_bytes(format!("{date}:{bucket}:{uri}").as_bytes());
-        self.dir
-            .as_ref()
-            .map(|d| d.join(PICKER_DECODED_THUMBS_DIR).join(format!("{key:016x}.jpg")))
+        self.dir.as_ref().map(|d| {
+            d.join(PICKER_DECODED_THUMBS_DIR)
+                .join(format!("{key:016x}.jpg"))
+        })
     }
 
-    pub(crate) fn import(&mut self, photos: &[(String, String)], now: i64, then: OncePlaced) -> Vec<PhotoId> {
+    pub(crate) fn import(
+        &mut self,
+        photos: &[(String, String)],
+        now: i64,
+        then: OncePlaced,
+    ) -> Vec<PhotoId> {
         let mut ids = Vec::new();
         let mut added = Vec::new();
         let mut seen = HashSet::new();
@@ -967,7 +1057,10 @@ impl Library {
         self.meta.remove(&id);
         self.held.read_or_gone(id);
         self.photos_changed();
-        if let Some(source) = photo.source.filter(|s| !self.photos.iter().any(|p| p.source.as_ref() == Some(s))) {
+        if let Some(source) = photo
+            .source
+            .filter(|s| !self.photos.iter().any(|p| p.source.as_ref() == Some(s)))
+        {
             self.remove_the_record(SourceId(source));
         }
         let (thumbs, copy) = (
@@ -981,11 +1074,19 @@ impl Library {
         );
         let live = self.live.clone();
         let mut plan = Plan::default();
-        plan.then_for_each(thumbs.into_iter().chain(copy.map(|(name, dir)| dir.join(name))), move |path| {
-            let _held = lock(&live);
-            remove_file(&path);
-        });
-        self.queue_cleanup(WriterJob::RemovePhotoFiles(id), Cleanup::new(plan, Written::Cleanup));
+        plan.then_for_each(
+            thumbs
+                .into_iter()
+                .chain(copy.map(|(name, dir)| dir.join(name))),
+            move |path| {
+                let _held = lock(&live);
+                remove_file(&path);
+            },
+        );
+        self.queue_cleanup(
+            WriterJob::RemovePhotoFiles(id),
+            Cleanup::new(plan, Written::Cleanup),
+        );
         self.save();
     }
 
@@ -1125,7 +1226,12 @@ impl Library {
         self.queue_record_write(key, rec, Some(SessionSave { photo, rev }));
     }
 
-    fn queue_record_write(&self, key: SourceId, rec: &Arc<EditRecord>, queued_by: Option<SessionSave>) {
+    fn queue_record_write(
+        &self,
+        key: SourceId,
+        rec: &Arc<EditRecord>,
+        queued_by: Option<SessionSave>,
+    ) {
         let held = HeldSave::of(self.store.clone(), &key, rec, queued_by);
         let (live, rec) = (self.live.clone(), Arc::clone(rec));
         self.queue_write(
@@ -1151,7 +1257,10 @@ impl Library {
             true => FailureCause::AlreadyReported,
             false => FailureCause::New,
         };
-        self.failed_write = Some(FailedWrite { why, retry_at: Some(clock + RETRY_A_FAILED_SAVE_AFTER_SECS) });
+        self.failed_write = Some(FailedWrite {
+            why,
+            retry_at: Some(clock + RETRY_A_FAILED_SAVE_AFTER_SECS),
+        });
         cause
     }
 
@@ -1180,7 +1289,8 @@ impl Library {
     }
 
     pub(crate) fn wait_until_written(&self, deadline: std::time::Instant) -> bool {
-        self.writer.wait_until_none_of(deadline, |job| !job.is_cleanup())
+        self.writer
+            .wait_until_none_of(deadline, |job| !job.is_cleanup())
     }
 
     pub(crate) fn wait_until_cleaned_up(&self, deadline: std::time::Instant) -> bool {
@@ -1188,7 +1298,10 @@ impl Library {
     }
 
     fn queue_write(&self, job: WriterJob, write: crate::jobs::Job<Written>) {
-        assert!(!job.is_cleanup(), "a cleanup is queued as a Cleanup, in steps: {job:?}");
+        assert!(
+            !job.is_cleanup(),
+            "a cleanup is queued as a Cleanup, in steps: {job:?}"
+        );
         self.writer.push_ahead_of(job, write, WriterJob::is_cleanup);
     }
 
@@ -1218,20 +1331,26 @@ impl Library {
     #[cfg(test)]
     pub(crate) fn hold_the_writer_until_dropped(&self) -> std::sync::mpsc::Sender<()> {
         let (release, held) = std::sync::mpsc::channel::<()>();
-        self.writer.push_back(WriterJob::HeldByATest, Box::new(move || {
-            let _ = held.recv();
-            Ok(Written::Upright)
-        }));
+        self.writer.push_back(
+            WriterJob::HeldByATest,
+            Box::new(move || {
+                let _ = held.recv();
+                Ok(Written::Upright)
+            }),
+        );
         release
     }
 
     #[cfg(test)]
     pub(crate) fn hold_the_cleanup_until_dropped(&self) -> std::sync::mpsc::Sender<()> {
         let (release, held) = std::sync::mpsc::channel::<()>();
-        self.writer.push_back(WriterJob::Sweep, Box::new(move || {
-            let _ = held.recv();
-            Ok(Written::Cleanup)
-        }));
+        self.writer.push_back(
+            WriterJob::Sweep,
+            Box::new(move || {
+                let _ = held.recv();
+                Ok(Written::Cleanup)
+            }),
+        );
         release
     }
 
@@ -1260,13 +1379,21 @@ impl Library {
         let Some(dir) = self.dir.clone() else {
             return;
         };
-        let unedited: Vec<PhotoId> = self.photos.iter().filter(|p| !p.edited).map(|p| p.id).collect();
+        let unedited: Vec<PhotoId> = self
+            .photos
+            .iter()
+            .filter(|p| !p.edited)
+            .map(|p| p.id)
+            .collect();
         let done = self.upright.clone();
         done.store(false, Ordering::SeqCst);
         let thumbs = dir.join(THUMBS_DIR);
         let mut plan = Plan::default();
         let upright = dir.join(THUMBS_UPRIGHT_MARK);
-        let unedited_files: Vec<PathBuf> = unedited.iter().flat_map(|&id| thumb_files(&thumbs, id)).collect();
+        let unedited_files: Vec<PathBuf> = unedited
+            .iter()
+            .flat_map(|&id| thumb_files(&thumbs, id))
+            .collect();
         let picks = dir.join(PICKER_DECODED_THUMBS_DIR);
         plan.then(move |plan| {
             if !upright.exists() {
@@ -1278,7 +1405,9 @@ impl Library {
         let sharp = dir.join(THUMBS_SHARP_MARK);
         plan.then(move |plan| {
             if !sharp.exists() {
-                let buckets = unedited.into_iter().flat_map(|id| THUMB_BUCKETS.map(|b| (b, thumb_file(&thumbs, id, ThumbFile::Bucket(b)))));
+                let buckets = unedited.into_iter().flat_map(|id| {
+                    THUMB_BUCKETS.map(|b| (b, thumb_file(&thumbs, id, ThumbFile::Bucket(b))))
+                });
                 plan.then_for_each(buckets, |(b, path): (u32, PathBuf)| {
                     if image::image_dimensions(&path).is_ok_and(|(w, h)| !sharp_at(w.max(h), b)) {
                         remove_file(&path);
@@ -1317,12 +1446,18 @@ impl Library {
         plan.then_trim_thumbs(dir.join(THUMBS_DIR), THUMB_DISK_CAP_BYTES);
         plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let older_than_this_launch = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < started);
+            let older_than_this_launch = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t < started);
             if older_than_this_launch && !copies.contains(&name) {
                 remove_file(&e.path());
             }
         });
-        let (bucketed, picks) = (dir.join(PICKS_BUCKETED_MARK), dir.join(PICKER_DECODED_THUMBS_DIR));
+        let (bucketed, picks) = (
+            dir.join(PICKS_BUCKETED_MARK),
+            dir.join(PICKER_DECODED_THUMBS_DIR),
+        );
         let picks_to_count = picks.clone();
         plan.then(move |plan| {
             if !bucketed.exists() {
@@ -1489,15 +1624,24 @@ mod tests {
     }
 
     fn uris(l: &Library) -> Vec<String> {
-        l.photos_placed_or_held().iter().map(|p| p.uri.clone()).collect()
+        l.photos_placed_or_held()
+            .iter()
+            .map(|p| p.uri.clone())
+            .collect()
     }
 
     #[test]
     fn imports_persist_newest_first_and_skip_duplicates() {
         let dir = temp_dir("persist");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        assert_eq!(lib.import(&[pair("a"), pair("b"), pair("a")], 10, OncePlaced::Nothing), [PhotoId(1), PhotoId(2)]);
-        assert_eq!(lib.import(&[pair("c"), pair("a")], 20, OncePlaced::Nothing), [PhotoId(3)]);
+        assert_eq!(
+            lib.import(&[pair("a"), pair("b"), pair("a")], 10, OncePlaced::Nothing),
+            [PhotoId(1), PhotoId(2)]
+        );
+        assert_eq!(
+            lib.import(&[pair("c"), pair("a")], 20, OncePlaced::Nothing),
+            [PhotoId(3)]
+        );
         assert_eq!(uris(&lib), ["c", "a", "b"]);
         assert_eq!(lib.id_of("b"), Some(PhotoId(2)));
         lib.note_opened(PhotoId(1), &SourceId("photo-1".into()), true);
@@ -1505,9 +1649,16 @@ mod tests {
 
         let mut again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert_eq!(uris(&again), ["c", "a", "b"]);
-        assert_eq!(again.get(PhotoId(1)).unwrap().source.as_deref(), Some("photo-1"));
+        assert_eq!(
+            again.get(PhotoId(1)).unwrap().source.as_deref(),
+            Some("photo-1")
+        );
         assert!(again.get(PhotoId(1)).unwrap().edited);
-        assert_eq!(again.import(&[pair("d")], 30, OncePlaced::Nothing), [PhotoId(4)], "ids are never reused");
+        assert_eq!(
+            again.import(&[pair("d")], 30, OncePlaced::Nothing),
+            [PhotoId(4)],
+            "ids are never reused"
+        );
         assert!(again.take_warning().is_none());
         again.flush();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1518,43 +1669,86 @@ mod tests {
         let dir = temp_dir("held");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         let ids = lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
-        assert!(ids.iter().all(|&id| lib.is_held(id)), "a new photo waits for its aspect");
+        assert!(
+            ids.iter().all(|&id| lib.is_held(id)),
+            "a new photo waits for its aspect"
+        );
         let _ = lib.place_with_aspects_read(&[(ids[0], Some(1.5))]);
-        assert!(ids.iter().all(|&id| lib.is_held(id)), "an import is placed together");
+        assert!(
+            ids.iter().all(|&id| lib.is_held(id)),
+            "an import is placed together"
+        );
         assert_eq!(lib.held_with_aspect_unread().collect::<Vec<_>>(), [ids[1]]);
         let _ = lib.place_with_aspects_read(&[(ids[1], None)]);
-        assert!(!lib.holds_any(), "an unreadable aspect places the photo too");
+        assert!(
+            !lib.holds_any(),
+            "an unreadable aspect places the photo too"
+        );
         lib.import(&[pair("c")], 0, OncePlaced::Nothing);
         lib.flush();
         let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        assert!(!again.holds_any(), "held is not saved: a photo loaded is shown");
+        assert!(
+            !again.holds_any(),
+            "held is not saved: a photo loaded is shown"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_large_import_is_placed_piece_by_piece_in_its_order_and_a_small_one_together() {
         let mut lib = Library::load(None, &crate::jobs::AppWake::default());
-        let large: Vec<(String, String)> = (0..=PHOTOS_PLACED_TOGETHER).map(|i| pair(&format!("p{i}"))).collect();
-        let ids = lib.import(&large, 0, OncePlaced::SayAddedFrom { folder: "Trip".into() });
-        let first_piece: Vec<(PhotoId, Option<f32>)> =
-            ids[..PHOTOS_PLACED_TOGETHER].iter().map(|&id| (id, Some(1.5))).collect();
+        let large: Vec<(String, String)> = (0..=PHOTOS_PLACED_TOGETHER)
+            .map(|i| pair(&format!("p{i}")))
+            .collect();
+        let ids = lib.import(
+            &large,
+            0,
+            OncePlaced::SayAddedFrom {
+                folder: "Trip".into(),
+            },
+        );
+        let first_piece: Vec<(PhotoId, Option<f32>)> = ids[..PHOTOS_PLACED_TOGETHER]
+            .iter()
+            .map(|&id| (id, Some(1.5)))
+            .collect();
         let _ = lib.place_with_aspects_read(&first_piece[1..]);
         lib.place_pieces_read();
-        assert!(ids.iter().all(|&id| lib.is_held(id)), "a piece is placed in the import's order");
+        assert!(
+            ids.iter().all(|&id| lib.is_held(id)),
+            "a piece is placed in the import's order"
+        );
         let _ = lib.place_with_aspects_read(&first_piece[..1]);
-        assert!(lib.has_pieces_read() && lib.is_held(ids[0]), "a piece read waits to be placed");
+        assert!(
+            lib.has_pieces_read() && lib.is_held(ids[0]),
+            "a piece read waits to be placed"
+        );
         lib.place_pieces_read();
-        assert_eq!(lib.placed().count(), PHOTOS_PLACED_TOGETHER, "the first piece is placed once it is read");
-        assert!(lib.take_placed_imports().is_empty(), "what waits for the whole import still waits");
+        assert_eq!(
+            lib.placed().count(),
+            PHOTOS_PLACED_TOGETHER,
+            "the first piece is placed once it is read"
+        );
+        assert!(
+            lib.take_placed_imports().is_empty(),
+            "what waits for the whole import still waits"
+        );
         let _ = lib.place_with_aspects_read(&[(ids[PHOTOS_PLACED_TOGETHER], None)]);
         lib.place_pieces_read();
         assert_eq!(
             lib.take_placed_imports(),
-            [PlacedImport { added: ids, then: OncePlaced::SayAddedFrom { folder: "Trip".into() } }]
+            [PlacedImport {
+                added: ids,
+                then: OncePlaced::SayAddedFrom {
+                    folder: "Trip".into()
+                }
+            }]
         );
         let small = lib.import(&[pair("s1"), pair("s2")], 0, OncePlaced::Nothing);
         let _ = lib.place_with_aspects_read(&[(small[1], None)]);
-        assert!(small.iter().all(|&id| lib.is_held(id)), "a small import joins at once, not in pieces");
+        assert!(
+            small.iter().all(|&id| lib.is_held(id)),
+            "a small import joins at once, not in pieces"
+        );
     }
 
     #[test]
@@ -1565,7 +1759,13 @@ mod tests {
         let _ = lib.place_with_aspects_read(&[(PhotoId(1), None)]);
         lib.take_placed_imports();
         assert!(lib.import(&[pair("a")], 0, then.clone()).is_empty());
-        assert_eq!(lib.take_placed_imports(), [PlacedImport { added: Vec::new(), then }]);
+        assert_eq!(
+            lib.take_placed_imports(),
+            [PlacedImport {
+                added: Vec::new(),
+                then
+            }]
+        );
     }
 
     #[test]
@@ -1575,11 +1775,22 @@ mod tests {
         let ids = lib.import(&[pair("a"), pair("b"), pair("c")], 0, OncePlaced::Nothing);
         lib.remove(ids[1]);
         assert_eq!(lib.take_meta_to_read(1), [(ids[0], "a".to_string())]);
-        assert_eq!(lib.take_meta_to_read(8), [(ids[2], "c".to_string())], "a removed photo is not read");
-        assert!(lib.take_meta_to_read(8).is_empty(), "each photo is asked for once");
+        assert_eq!(
+            lib.take_meta_to_read(8),
+            [(ids[2], "c".to_string())],
+            "a removed photo is not read"
+        );
+        assert!(
+            lib.take_meta_to_read(8).is_empty(),
+            "each photo is asked for once"
+        );
         lib.flush();
         let mut again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        assert_eq!(again.take_meta_to_read(8).len(), 2, "a launch reads every photo's metadata");
+        assert_eq!(
+            again.take_meta_to_read(8).len(),
+            2,
+            "a launch reads every photo's metadata"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1589,8 +1800,16 @@ mod tests {
         lib.import(&[pair("old1"), pair("old2")], 0, OncePlaced::Nothing);
         assert_eq!(lib.take_meta_to_read(1).len(), 1);
         lib.import(&[pair("new1"), pair("new2")], 0, OncePlaced::Nothing);
-        let order: Vec<String> = lib.take_meta_to_read(8).into_iter().map(|(_, uri)| uri).collect();
-        assert_eq!(order, ["new1", "new2", "old2"], "the import first, in its order");
+        let order: Vec<String> = lib
+            .take_meta_to_read(8)
+            .into_iter()
+            .map(|(_, uri)| uri)
+            .collect();
+        assert_eq!(
+            order,
+            ["new1", "new2", "old2"],
+            "the import first, in its order"
+        );
     }
 
     #[test]
@@ -1604,14 +1823,21 @@ mod tests {
         lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         advanced(&lib, "an import", true);
         let _ = lib.place_with_aspects_read(&[(PhotoId(1), None), (PhotoId(2), None)]);
-        advanced(&lib, "an import placed though its aspects could not be read", true);
+        advanced(
+            &lib,
+            "an import placed though its aspects could not be read",
+            true,
+        );
         lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         advanced(&lib, "an import of nothing new", false);
         let _ = lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5))]);
         advanced(&lib, "an aspect landing", true);
         let _ = lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5))]);
         advanced(&lib, "the same aspect again", false);
-        let meta = Meta { modified: 5, ..Meta::default() };
+        let meta = Meta {
+            modified: 5,
+            ..Meta::default()
+        };
         lib.set_meta(PhotoId(1), meta.clone());
         advanced(&lib, "metadata read", true);
         lib.set_meta(PhotoId(1), meta);
@@ -1659,7 +1885,11 @@ mod tests {
         assert!(lib.photos_placed_or_held().is_empty());
         assert!(!thumb.exists());
         assert!(lib.store().load(&rec.source().id).unwrap().is_none());
-        assert!(Library::load(Some(&dir), &crate::jobs::AppWake::default()).photos_placed_or_held().is_empty());
+        assert!(
+            Library::load(Some(&dir), &crate::jobs::AppWake::default())
+                .photos_placed_or_held()
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1677,13 +1907,22 @@ mod tests {
         };
         assert!(w.read_at_least(512).is_none(), "nothing kept yet");
         w.replace(&big, thumb_bucket(1600.0)).unwrap();
-        assert!(lib.thumb_path(PhotoId(1), 2048).unwrap().exists(), "1600 px goes in 2048's");
+        assert!(
+            lib.thumb_path(PhotoId(1), 2048).unwrap().exists(),
+            "1600 px goes in 2048's"
+        );
         let small = w.read_at_least(512).expect("made from the larger one");
         assert_eq!((small.width, small.height), (512, 256));
-        assert!(lib.thumb_path(PhotoId(1), 512).unwrap().exists(), "and kept");
+        assert!(
+            lib.thumb_path(PhotoId(1), 512).unwrap().exists(),
+            "and kept"
+        );
         assert_eq!(w.read_below(2048).map(|t| t.width), Some(512));
         w.replace(&small, 512).unwrap();
-        assert!(!lib.thumb_path(PhotoId(1), 2048).unwrap().exists(), "replaced: no other bucket");
+        assert!(
+            !lib.thumb_path(PhotoId(1), 2048).unwrap().exists(),
+            "replaced: no other bucket"
+        );
         assert!(w.read_at_least(1024).is_none());
 
         let thumbs = dir.join(LIBRARY_DIR).join(THUMBS_DIR);
@@ -1691,8 +1930,17 @@ mod tests {
         const LEGACY_SINGLE_THUMB_LONG_EDGE_PX: u32 = 384;
         let legacy = thumb_file(&thumbs, PhotoId(1), ThumbFile::LegacySingle);
         let (width, height) = (LEGACY_SINGLE_THUMB_LONG_EDGE_PX, 192);
-        write_thumb(&legacy, width, height, &vec![9; (width * height * 4) as usize]).unwrap();
-        assert_eq!(w.read_below(512).map(|t| t.width), Some(LEGACY_SINGLE_THUMB_LONG_EDGE_PX));
+        write_thumb(
+            &legacy,
+            width,
+            height,
+            &vec![9; (width * height * 4) as usize],
+        )
+        .unwrap();
+        assert_eq!(
+            w.read_below(512).map(|t| t.width),
+            Some(LEGACY_SINGLE_THUMB_LONG_EDGE_PX)
+        );
         assert!(w.read_at_least(512).is_none());
 
         write_thumb(&thumbs.join("7-1024.jpg"), 1, 1, &[0; 4]).unwrap();
@@ -1726,7 +1974,10 @@ mod tests {
         old.write(&thumb(220), 1024).unwrap();
         old.replace(&thumb(220), 2048).unwrap();
         old.remove();
-        let kept = lib.thumb_writer(PhotoId(1)).read_at_least(512).expect("the reset's thumbnail");
+        let kept = lib
+            .thumb_writer(PhotoId(1))
+            .read_at_least(512)
+            .expect("the reset's thumbnail");
         assert!(kept.rgba[0] < 100, "the edited one never comes back");
         assert!(!lib.thumb_path(PhotoId(1), 1024).unwrap().exists());
         assert!(!lib.thumb_path(PhotoId(1), 2048).unwrap().exists());
@@ -1742,7 +1993,12 @@ mod tests {
             let p = thumbs.join(name);
             std::fs::write(&p, vec![0u8; len]).unwrap();
             let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
-            std::fs::File::options().write(true).open(&p).unwrap().set_modified(at).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
         };
         file("1-512.jpg", 100, 500);
         file("1-2048.jpg", 400, 300);
@@ -1752,10 +2008,16 @@ mod tests {
         trim_thumbs(&thumbs, 1000);
         let left = |n: &str| thumbs.join(n).exists();
         assert!(!left("1-2048.jpg"));
-        assert!(left("2-1024.jpg") && left("3-2048.jpg"), "under the cap after one");
+        assert!(
+            left("2-1024.jpg") && left("3-2048.jpg"),
+            "under the cap after one"
+        );
         trim_thumbs(&thumbs, 300);
         assert!(!left("2-1024.jpg") && !left("3-2048.jpg"));
-        assert!(left("1-512.jpg") && left("2-512.jpg"), "the smallest bucket stays");
+        assert!(
+            left("1-512.jpg") && left("2-512.jpg"),
+            "the smallest bucket stays"
+        );
 
         let lib_dir = temp_dir("disk-cap-lib");
         let mut lib = Library::load(Some(&lib_dir), &crate::jobs::AppWake::default());
@@ -1772,12 +2034,25 @@ mod tests {
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
         for id in [1, 2] {
             let p = lib.thumb_path(PhotoId(id), 1024).unwrap();
-            std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
         assert!(a.read_at_least(1024).is_some());
-        let size = std::fs::metadata(lib.thumb_path(PhotoId(1), 1024).unwrap()).unwrap().len();
-        trim_thumbs(lib.thumb_path(PhotoId(1), 1024).unwrap().parent().unwrap(), size + 10);
-        assert!(lib.thumb_path(PhotoId(1), 1024).unwrap().exists(), "just read: kept");
+        let size = std::fs::metadata(lib.thumb_path(PhotoId(1), 1024).unwrap())
+            .unwrap()
+            .len();
+        trim_thumbs(
+            lib.thumb_path(PhotoId(1), 1024).unwrap().parent().unwrap(),
+            size + 10,
+        );
+        assert!(
+            lib.thumb_path(PhotoId(1), 1024).unwrap().exists(),
+            "just read: kept"
+        );
         assert!(!lib.thumb_path(PhotoId(2), 1024).unwrap().exists());
 
         let picks = lib_dir.join(LIBRARY_DIR).join(PICKER_DECODED_THUMBS_DIR);
@@ -1795,37 +2070,60 @@ mod tests {
     }
 
     #[test]
-    fn a_record_saved_behind_a_long_cleanup_reaches_the_disk_first_and_the_flush_waits_for_it_alone() {
+    fn a_record_saved_behind_a_long_cleanup_reaches_the_disk_first_and_the_flush_waits_for_it_alone()
+     {
         let dir = temp_dir("records-first");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         lib.flush();
         let hold = lib.hold_the_writer_until_dropped();
         let (end_the_cleanup, cleanup_may_end) = std::sync::mpsc::channel::<()>();
-        lib.writer.push_back(WriterJob::Sweep, Box::new(move || {
-            let _ = cleanup_may_end.recv();
-            Ok(Written::Cleanup)
-        }));
+        lib.writer.push_back(
+            WriterJob::Sweep,
+            Box::new(move || {
+                let _ = cleanup_may_end.recv();
+                Ok(Written::Cleanup)
+            }),
+        );
         let rec = record("photo-a");
         lib.note_opened(PhotoId(1), &rec.source().id, true);
         lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
         drop(hold);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        assert!(lib.wait_until_written(deadline), "the flush does not wait for the cleanup still running");
-        let edits = CatalogStore { dir: dir.join("library/edits") };
-        assert!(edits.load(&rec.source().id).unwrap().is_some(), "the record is on disk while the cleanup runs");
+        assert!(
+            lib.wait_until_written(deadline),
+            "the flush does not wait for the cleanup still running"
+        );
+        let edits = CatalogStore {
+            dir: dir.join("library/edits"),
+        };
+        assert!(
+            edits.load(&rec.source().id).unwrap().is_some(),
+            "the record is on disk while the cleanup runs"
+        );
         drop(end_the_cleanup);
         let done = lib.flush();
-        let order: Vec<&WriterJob> = done.iter().map(|(job, _)| job).filter(|job| **job != WriterJob::HeldByATest).collect();
-        assert_eq!(order.last(), Some(&&WriterJob::Sweep), "the record and the index it changed go ahead of the cleanup: {order:?}");
+        let order: Vec<&WriterJob> = done
+            .iter()
+            .map(|(job, _)| job)
+            .filter(|job| **job != WriterJob::HeldByATest)
+            .collect();
+        assert_eq!(
+            order.last(),
+            Some(&&WriterJob::Sweep),
+            "the record and the index it changed go ahead of the cleanup: {order:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_record_saved_while_a_cleanup_over_many_photos_runs_is_on_disk_within_the_pause_wait_before_the_cleanup_ends() {
+    fn a_record_saved_while_a_cleanup_over_many_photos_runs_is_on_disk_within_the_pause_wait_before_the_cleanup_ends()
+     {
         let dir = temp_dir("record-between-cleanup-steps");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        let many: Vec<(String, String)> = (0..4 * cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST).map(|i| pair(&format!("p{i}"))).collect();
+        let many: Vec<(String, String)> = (0..4 * cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST)
+            .map(|i| pair(&format!("p{i}")))
+            .collect();
         lib.import(&many, 0, OncePlaced::Nothing);
         lib.flush();
         let (started, cleanup_started) = std::sync::mpsc::channel::<()>();
@@ -1839,32 +2137,50 @@ mod tests {
         });
         let first_step_ends_on_its_own = cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST - 1;
         plan.then_for_each(0..first_step_ends_on_its_own, |_| {});
-        plan.then_for_each(lib.photos.iter().map(|p| p.id).collect::<Vec<_>>(), move |_| {
-            let _ = lock(&cleanup_may_end).recv();
-        });
+        plan.then_for_each(
+            lib.photos.iter().map(|p| p.id).collect::<Vec<_>>(),
+            move |_| {
+                let _ = lock(&cleanup_may_end).recv();
+            },
+        );
         lib.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan, Written::Cleanup));
         cleanup_started.recv().unwrap();
         let rec = record("photo-a");
         lib.note_opened(PhotoId(1), &rec.source().id, true);
         lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
         drop(record_queued);
-        let pause_wait = std::time::Instant::now() + crate::lifecycle::LONGEST_WAIT_FOR_THE_WRITES_ON_PAUSE;
-        assert!(lib.wait_until_written(pause_wait), "the record waits behind one step of the cleanup, not all of it");
-        let edits = CatalogStore { dir: dir.join("library/edits") };
-        assert!(edits.load(&rec.source().id).unwrap().is_some(), "the record is on disk");
+        let pause_wait =
+            std::time::Instant::now() + crate::lifecycle::LONGEST_WAIT_FOR_THE_WRITES_ON_PAUSE;
+        assert!(
+            lib.wait_until_written(pause_wait),
+            "the record waits behind one step of the cleanup, not all of it"
+        );
+        let edits = CatalogStore {
+            dir: dir.join("library/edits"),
+        };
+        assert!(
+            edits.load(&rec.source().id).unwrap().is_some(),
+            "the record is on disk"
+        );
         assert!(lib.writing(), "the cleanup has not ended");
         drop(end_the_cleanup);
         let done = lib.flush();
-        let sweep_steps = done.iter().filter(|(job, _)| *job == WriterJob::Sweep).count();
+        let sweep_steps = done
+            .iter()
+            .filter(|(job, _)| *job == WriterJob::Sweep)
+            .count();
         assert!(sweep_steps > 1, "the cleanup ran in steps: {done:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_upright_cleanup_of_many_photos_runs_in_bounded_steps_and_lands_upright_once_at_the_end() {
+    fn the_upright_cleanup_of_many_photos_runs_in_bounded_steps_and_lands_upright_once_at_the_end()
+    {
         let dir = temp_dir("upright-in-steps");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        let many: Vec<(String, String)> = (0..4 * cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST).map(|i| pair(&format!("p{i}"))).collect();
+        let many: Vec<(String, String)> = (0..4 * cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST)
+            .map(|i| pair(&format!("p{i}")))
+            .collect();
         lib.import(&many, 0, OncePlaced::Nothing);
         lib.flush();
         std::fs::remove_file(dir.join(LIBRARY_DIR).join(THUMBS_UPRIGHT_MARK)).unwrap();
@@ -1876,19 +2192,31 @@ mod tests {
             .map(|(_, written)| written.unwrap())
             .collect();
         let files = many.len() * thumb_files(&dir, PhotoId(1)).len();
-        assert!(upright.len() > files / cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST, "one step per bounded piece: {upright:?}");
+        assert!(
+            upright.len() > files / cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST,
+            "one step per bounded piece: {upright:?}"
+        );
         assert_eq!(upright.last(), Some(&Written::Upright));
-        assert_eq!(upright.iter().filter(|w| **w == Written::Upright).count(), 1);
+        assert_eq!(
+            upright.iter().filter(|w| **w == Written::Upright).count(),
+            1
+        );
         assert!(again.thumbs_ready());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_photo_imported_again_while_its_removal_waits_opens_unedited_and_its_new_edit_reaches_the_disk() {
+    fn a_photo_imported_again_while_its_removal_waits_opens_unedited_and_its_new_edit_reaches_the_disk()
+     {
         let dir = temp_dir("imported-again-opens-unedited");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         let source = record("photo-a").source().id.clone();
-        let edited_as = |content_hash| Arc::new(EditRecord::new(SourceRef { id: source.clone(), content_hash }));
+        let edited_as = |content_hash| {
+            Arc::new(EditRecord::new(SourceRef {
+                id: source.clone(),
+                content_hash,
+            }))
+        };
         lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         lib.note_opened(PhotoId(1), &source, true);
         lib.save_record(PhotoId(1), &edited_as(1), ContentVersion::next());
@@ -1898,13 +2226,25 @@ mod tests {
         lib.remove(PhotoId(1));
         let again = lib.import(&[pair("a")], 0, OncePlaced::Nothing)[0];
         lib.note_opened(again, &source, false);
-        assert!(lib.store_for(again).load(&source).unwrap().is_none(), "the photo imported again opens without the removed photo's edits");
+        assert!(
+            lib.store_for(again).load(&source).unwrap().is_none(),
+            "the photo imported again opens without the removed photo's edits"
+        );
         lib.save_record(again, &edited_as(2), ContentVersion::next());
         drop(hold);
         drop(end_the_cleanup);
         lib.flush();
-        let on_disk = std::fs::read_to_string(CatalogStore { dir: dir.join("library/edits") }.path_for(&source)).unwrap();
-        assert!(on_disk.contains("\"content_hash\": 2"), "the new photo's edit is on disk: {on_disk}");
+        let on_disk = std::fs::read_to_string(
+            CatalogStore {
+                dir: dir.join("library/edits"),
+            }
+            .path_for(&source),
+        )
+        .unwrap();
+        assert!(
+            on_disk.contains("\"content_hash\": 2"),
+            "the new photo's edit is on disk: {on_disk}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1920,11 +2260,22 @@ mod tests {
         let hold = lib.hold_the_writer_until_dropped();
         let end_the_cleanup = lib.hold_the_cleanup_until_dropped();
         lib.remove(PhotoId(1));
-        assert!(lib.store.load(&rec.source().id).unwrap().is_none(), "the store answers nothing while the removal waits");
+        assert!(
+            lib.store.load(&rec.source().id).unwrap().is_none(),
+            "the store answers nothing while the removal waits"
+        );
         drop(hold);
-        assert!(lib.wait_until_written(std::time::Instant::now() + std::time::Duration::from_secs(5)));
-        let path = CatalogStore { dir: dir.join("library/edits") }.path_for(&rec.source().id);
-        assert!(!path.exists(), "the record is removed in the user-data order, not behind the cleanups");
+        assert!(
+            lib.wait_until_written(std::time::Instant::now() + std::time::Duration::from_secs(5))
+        );
+        let path = CatalogStore {
+            dir: dir.join("library/edits"),
+        }
+        .path_for(&rec.source().id);
+        assert!(
+            !path.exists(),
+            "the record is removed in the user-data order, not behind the cleanups"
+        );
         assert_eq!(lib.records_not_on_disk_yet(), 0);
         drop(end_the_cleanup);
         lib.flush();
@@ -1932,13 +2283,18 @@ mod tests {
     }
 
     #[test]
-    fn a_photo_removed_and_imported_again_keeps_the_edit_made_while_the_removal_waited_behind_a_cleanup() {
+    fn a_photo_removed_and_imported_again_keeps_the_edit_made_while_the_removal_waited_behind_a_cleanup()
+     {
         let dir = temp_dir("removed-and-imported-again");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         let source = record("photo-a").source().id.clone();
         lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         lib.note_opened(PhotoId(1), &source, true);
-        lib.save_record(PhotoId(1), &Arc::new(record("photo-a")), ContentVersion::next());
+        lib.save_record(
+            PhotoId(1),
+            &Arc::new(record("photo-a")),
+            ContentVersion::next(),
+        );
         lib.flush();
         let hold = lib.hold_the_writer_until_dropped();
         let end_the_cleanup = lib.hold_the_cleanup_until_dropped();
@@ -1949,8 +2305,13 @@ mod tests {
         drop(hold);
         drop(end_the_cleanup);
         lib.flush();
-        let edits = CatalogStore { dir: dir.join("library/edits") };
-        assert!(edits.load(&source).unwrap().is_some(), "the removal of the first photo does not delete the second's record");
+        let edits = CatalogStore {
+            dir: dir.join("library/edits"),
+        };
+        assert!(
+            edits.load(&source).unwrap().is_some(),
+            "the removal of the first photo does not delete the second's record"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1972,11 +2333,17 @@ mod tests {
         let rev = ContentVersion::next();
         lib.save_record(PhotoId(1), &Arc::new(rec.clone()), rev);
         let done = lib.flush();
-        assert!(done.contains(&(
-            WriterJob::Record(rec.source().id.clone()),
-            Ok(Written::RecordOfARemovedPhotoSkipped)
-        )), "a skipped write is not reported as written: {done:?}");
-        assert!(lib.store.not_on_disk_yet.lock().unwrap().is_empty(), "a skipped write releases its record");
+        assert!(
+            done.contains(&(
+                WriterJob::Record(rec.source().id.clone()),
+                Ok(Written::RecordOfARemovedPhotoSkipped)
+            )),
+            "a skipped write is not reported as written: {done:?}"
+        );
+        assert!(
+            lib.store.not_on_disk_yet.lock().unwrap().is_empty(),
+            "a skipped write releases its record"
+        );
         assert!(!lib.thumb_path(PhotoId(1), 512).unwrap().exists());
         let edits = CatalogStore {
             dir: dir.join("library/edits"),
@@ -2006,17 +2373,38 @@ mod tests {
         lib.save_record(PhotoId(1), &Arc::new(rec.clone()), rev);
         let done = lib.flush();
         assert!(
-            done.iter().any(|(_, r)| matches!(r, Ok(Written::RecordWriteFailed { .. }))),
+            done.iter()
+                .any(|(_, r)| matches!(r, Ok(Written::RecordWriteFailed { .. }))),
             "the failed write is reported: {done:?}"
         );
-        assert!(lib.store.not_on_disk_yet.lock().unwrap().contains_key(&rec.source().id.0), "a failed write keeps its record");
-        assert!(lib.store().load(&rec.source().id).unwrap().is_some(), "a load still finds the edits");
+        assert!(
+            lib.store
+                .not_on_disk_yet
+                .lock()
+                .unwrap()
+                .contains_key(&rec.source().id.0),
+            "a failed write keeps its record"
+        );
+        assert!(
+            lib.store().load(&rec.source().id).unwrap().is_some(),
+            "a load still finds the edits"
+        );
         assert!(lib.store.save(&rec.source().id, &rec).is_err());
-        assert!(lib.store.not_on_disk_yet.lock().unwrap().contains_key(&rec.source().id.0), "a direct save that failed keeps its record too");
+        assert!(
+            lib.store
+                .not_on_disk_yet
+                .lock()
+                .unwrap()
+                .contains_key(&rec.source().id.0),
+            "a direct save that failed keeps its record too"
+        );
         std::fs::remove_file(&edits).unwrap();
         lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
         lib.flush();
-        assert!(lib.store.not_on_disk_yet.lock().unwrap().is_empty(), "the write that lands releases the record");
+        assert!(
+            lib.store.not_on_disk_yet.lock().unwrap().is_empty(),
+            "the write that lands releases the record"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2030,7 +2418,10 @@ mod tests {
         let mut queued = Vec::new();
         for rev in 1..=20 {
             rec.edit(eng.registry(), |rec| rec.set_stack(Vec::new()));
-            let source = SourceRef { content_hash: rev, ..rec.source().clone() };
+            let source = SourceRef {
+                content_hash: rev,
+                ..rec.source().clone()
+            };
             rec.edit(eng.registry(), |rec| rec.set_source(source));
             let version = ContentVersion::next();
             queued.push(version);
@@ -2042,7 +2433,9 @@ mod tests {
         let revs: Vec<ContentVersion> = done
             .iter()
             .filter_map(|(_, r)| match r {
-                Ok(Written::Record { queued_by: Some(by) }) => Some(by.rev),
+                Ok(Written::Record {
+                    queued_by: Some(by),
+                }) => Some(by.rev),
                 _ => None,
             })
             .collect();
@@ -2128,9 +2521,15 @@ mod tests {
         };
         lib.flush();
         for id in [1, 2] {
-            lib.thumb_writer(PhotoId(id)).write(&thumb(512), 512).unwrap();
-            lib.thumb_writer(PhotoId(id)).write(&thumb(540), 1024).unwrap();
-            lib.thumb_writer(PhotoId(id)).write(&thumb(1800), 2048).unwrap();
+            lib.thumb_writer(PhotoId(id))
+                .write(&thumb(512), 512)
+                .unwrap();
+            lib.thumb_writer(PhotoId(id))
+                .write(&thumb(540), 1024)
+                .unwrap();
+            lib.thumb_writer(PhotoId(id))
+                .write(&thumb(1800), 2048)
+                .unwrap();
         }
         lib.flush();
         let mark = dir.join(LIBRARY_DIR).join(THUMBS_SHARP_MARK);
@@ -2142,10 +2541,16 @@ mod tests {
         let kept = |id, b| again.thumb_path(id, b).unwrap().exists();
         assert!(kept(PhotoId(1), 1024), "an edited photo's stays");
         assert!(!kept(PhotoId(2), 1024), "too small for its bucket");
-        assert!(kept(PhotoId(2), 512) && kept(PhotoId(2), 2048), "large enough");
+        assert!(
+            kept(PhotoId(2), 512) && kept(PhotoId(2), 2048),
+            "large enough"
+        );
         assert!(mark.exists());
 
-        again.thumb_writer(PhotoId(2)).write(&thumb(540), 1024).unwrap();
+        again
+            .thumb_writer(PhotoId(2))
+            .write(&thumb(540), 1024)
+            .unwrap();
         let third = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         third.flush();
         assert!(third.thumb_path(PhotoId(2), 1024).unwrap().exists());
@@ -2172,7 +2577,10 @@ mod tests {
             Some("photo-a"),
             "the entry keeps its name"
         );
-        assert!(lib.reset_edits(PhotoId(1)).is_empty(), "nothing left to reset");
+        assert!(
+            lib.reset_edits(PhotoId(1)).is_empty(),
+            "nothing left to reset"
+        );
         lib.flush();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2189,7 +2597,11 @@ mod tests {
         lib.flush();
         let mut reset = lib.reset_edits(PhotoId(2));
         reset.sort();
-        assert_eq!(reset, [PhotoId(1), PhotoId(2)], "reset through either entry");
+        assert_eq!(
+            reset,
+            [PhotoId(1), PhotoId(2)],
+            "reset through either entry"
+        );
         lib.flush();
         assert!(lib.store().load(&rec.source().id).unwrap().is_none());
         assert!(lib.photos_placed_or_held().iter().all(|p| !p.edited));
@@ -2204,11 +2616,21 @@ mod tests {
         lib.flush();
         let json = std::fs::read_to_string(dir.join(LIBRARY_DIR).join(LIBRARY_FILE)).unwrap();
         assert!(!json.contains("aspect"), "unknown aspects aren't written");
-        let read = [(PhotoId(1), Some(1.5)), (PhotoId(9), Some(2.0)), (PhotoId(2), Some(f32::NAN))];
-        assert!(lib.place_with_aspects_read(&read), "a new aspect is to be saved");
+        let read = [
+            (PhotoId(1), Some(1.5)),
+            (PhotoId(9), Some(2.0)),
+            (PhotoId(2), Some(f32::NAN)),
+        ];
+        assert!(
+            lib.place_with_aspects_read(&read),
+            "a new aspect is to be saved"
+        );
         lib.save();
         lib.flush();
-        assert!(!lib.place_with_aspects_read(&[(PhotoId(1), Some(1.505))]), "within 1%: nothing to save");
+        assert!(
+            !lib.place_with_aspects_read(&[(PhotoId(1), Some(1.505))]),
+            "within 1%: nothing to save"
+        );
         let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert_eq!(again.get(PhotoId(1)).unwrap().aspect, Some(1.5));
         assert_eq!(again.get(PhotoId(2)).unwrap().aspect, None);
@@ -2238,7 +2660,10 @@ mod tests {
         assert_eq!(aside.len(), 1);
         lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         lib.flush();
-        assert_eq!(uris(&Library::load(Some(&dir), &crate::jobs::AppWake::default())), ["a"]);
+        assert_eq!(
+            uris(&Library::load(Some(&dir), &crate::jobs::AppWake::default())),
+            ["a"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2300,6 +2725,9 @@ mod tests {
             r#"{"version":1,"next_id":2,"photos":[{"id":1,"uri":"u","name":"n","added":0}]}"#,
         )
         .unwrap();
-        assert_eq!(oldest.photos[0].source, None, "fields added later default when absent");
+        assert_eq!(
+            oldest.photos[0].source, None,
+            "fields added later default when absent"
+        );
     }
 }

@@ -27,10 +27,17 @@ impl AppWake {
     }
 
     pub(crate) fn background<T: Send + 'static>(&self) -> Background<T> {
-        Background { latest: Latest::new(self.waker()), answer_not_taken: AtomicBool::new(false) }
+        Background {
+            latest: Latest::new(self.waker()),
+            answer_not_taken: AtomicBool::new(false),
+        }
     }
 
-    pub(crate) fn pool<K: Clone + PartialEq + Send + 'static, T: Send + 'static>(&self, name: &'static str, threads: usize) -> Jobs<K, T> {
+    pub(crate) fn pool<K: Clone + PartialEq + Send + 'static, T: Send + 'static>(
+        &self,
+        name: &'static str,
+        threads: usize,
+    ) -> Jobs<K, T> {
         Jobs::new(name, threads, self.clone())
     }
 }
@@ -43,7 +50,8 @@ pub(crate) struct Background<T: Send + 'static> {
 impl<T: Send + 'static> Background<T> {
     pub(crate) fn request(&self, work: impl FnOnce() -> T + Send + 'static) {
         self.answer_not_taken.store(true, Ordering::SeqCst);
-        self.latest.request((), crate::test_seam::carried(move |()| work()));
+        self.latest
+            .request((), crate::test_seam::carried(move |()| work()));
     }
 
     pub(crate) fn take(&self) -> Option<T> {
@@ -123,7 +131,10 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
         match q.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = job,
             None => {
-                let at = q.iter().position(|(k, _)| waits_behind(k)).unwrap_or(q.len());
+                let at = q
+                    .iter()
+                    .position(|(k, _)| waits_behind(k))
+                    .unwrap_or(q.len());
                 q.insert(at, (key, job));
             }
         }
@@ -159,7 +170,11 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
         self.wait_until_none_of(deadline, |_| true)
     }
 
-    pub(crate) fn wait_until_none_of(&self, deadline: Instant, waited_for: impl Fn(&K) -> bool) -> bool {
+    pub(crate) fn wait_until_none_of(
+        &self,
+        deadline: Instant,
+        waited_for: impl Fn(&K) -> bool,
+    ) -> bool {
         let mut q = lock(&self.shared.queue);
         loop {
             let running = lock(&self.shared.running).iter().any(&waited_for);
@@ -170,7 +185,12 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
             if left.is_zero() {
                 return false;
             }
-            q = self.shared.settled.wait_timeout(q, left).unwrap_or_else(|p| p.into_inner()).0;
+            q = self
+                .shared
+                .settled
+                .wait_timeout(q, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
         }
     }
 
@@ -204,7 +224,12 @@ impl<K, T> Clone for QueueForTheRunningJobs<K, T> {
 }
 
 impl<K: PartialEq, T> QueueForTheRunningJobs<K, T> {
-    pub(crate) fn push_ahead_of_unless_queued(&self, key: K, job: Job<T>, waits_behind: impl Fn(&K) -> bool) {
+    pub(crate) fn push_ahead_of_unless_queued(
+        &self,
+        key: K,
+        job: Job<T>,
+        waits_behind: impl Fn(&K) -> bool,
+    ) {
         let Some(shared) = self.0.upgrade() else {
             return;
         };
@@ -212,7 +237,10 @@ impl<K: PartialEq, T> QueueForTheRunningJobs<K, T> {
         if q.iter().any(|(k, _)| *k == key) {
             return;
         }
-        let at = q.iter().position(|(k, _)| waits_behind(k)).unwrap_or(q.len());
+        let at = q
+            .iter()
+            .position(|(k, _)| waits_behind(k))
+            .unwrap_or(q.len());
         q.insert(at, (key, job));
         drop(q);
         shared.work.notify_all();
@@ -239,7 +267,10 @@ fn run<K: Clone + PartialEq, T>(shared: &Shared<K, T>) {
         lock(&shared.done).push((key, r));
         let q = lock(&shared.queue);
         let mut running = lock(&shared.running);
-        let at = running.iter().position(|k| *k == finished).expect("a running job's key is listed as running");
+        let at = running
+            .iter()
+            .position(|k| *k == finished)
+            .expect("a running job's key is listed as running");
         running.remove(at);
         drop(running);
         drop(q);
@@ -260,7 +291,10 @@ mod tests {
     use super::*;
 
     fn wait_idle<T: Send + 'static>(j: &Jobs<String, T>) -> Vec<(String, Result<T, String>)> {
-        assert!(j.wait_until_idle(Instant::now() + std::time::Duration::from_secs(5)), "jobs never finished");
+        assert!(
+            j.wait_until_idle(Instant::now() + std::time::Duration::from_secs(5)),
+            "jobs never finished"
+        );
         j.take_done()
     }
 
@@ -298,18 +332,31 @@ mod tests {
     fn waiting_until_idle_returns_once_the_last_job_ran_and_gives_up_at_its_deadline() {
         let jobs: Jobs<String, u32> = AppWake::default().pool("test-jobs", 1);
         let (release, held) = std::sync::mpsc::channel::<()>();
-        jobs.push_back("held".into(), Box::new(move || {
-            let _ = held.recv();
-            Ok(1)
-        }));
+        jobs.push_back(
+            "held".into(),
+            Box::new(move || {
+                let _ = held.recv();
+                Ok(1)
+            }),
+        );
         jobs.push_back("after".into(), Box::new(|| Ok(2)));
         let short = std::time::Duration::from_millis(20);
         let started = Instant::now();
-        assert!(!jobs.wait_until_idle(started + short), "a held job keeps the pool busy");
-        assert!(started.elapsed() >= short, "the wait lasts until its deadline");
+        assert!(
+            !jobs.wait_until_idle(started + short),
+            "a held job keeps the pool busy"
+        );
+        assert!(
+            started.elapsed() >= short,
+            "the wait lasts until its deadline"
+        );
         drop(release);
         assert!(jobs.wait_until_idle(Instant::now() + std::time::Duration::from_secs(5)));
-        let done: Vec<u32> = jobs.take_done().into_iter().map(|(_, r)| r.unwrap()).collect();
+        let done: Vec<u32> = jobs
+            .take_done()
+            .into_iter()
+            .map(|(_, r)| r.unwrap())
+            .collect();
         assert_eq!(done, [1, 2]);
     }
 
@@ -339,7 +386,10 @@ mod tests {
         b.request(|| 7);
         assert!(b.in_flight());
         wait_landed(&b);
-        assert!(b.in_flight(), "an answer waiting to be taken is still in flight");
+        assert!(
+            b.in_flight(),
+            "an answer waiting to be taken is still in flight"
+        );
         assert_eq!(b.take(), Some(7));
         assert!(!b.in_flight());
     }

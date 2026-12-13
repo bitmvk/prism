@@ -1,27 +1,28 @@
-
 use crate::autosave::{Autosave, SaveDue};
-use crate::document::ContentVersion;
 use crate::bento::{self, Band, Layout};
+use crate::document::ContentVersion;
 use crate::jobs::{AppWake, Background, Job, Jobs};
-use crate::library::{self, FailureCause, Library, LibraryRevision, OncePlaced, Photo, PhotoId, PlacedImport, THUMB_BUCKETS, Written};
+use crate::library::{
+    self, FailureCause, Library, LibraryRevision, OncePlaced, Photo, PhotoId, PlacedImport,
+    THUMB_BUCKETS, Written,
+};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::{
-    OpenFailure, State, ToastKind, header_button, icon, modal_layers, pill_button,
-    value_entry,
+    OpenFailure, State, ToastKind, header_button, icon, modal_layers, pill_button, value_entry,
 };
+use prism_core::edit::{EditRecord, SourceId};
+use prism_core::io::{EditStore, IoError};
 use rune::tok::{self, TextStyle, type_};
 use rune::{
-    Color, El, FileDialogOptions, FileHandle, FileHandleProvider, GrowthSpec, Pixels,
-    ScrollSpec, SurfaceFit, Tx, col, el, row, text,
+    Color, El, FileDialogOptions, FileHandle, FileHandleProvider, GrowthSpec, Pixels, ScrollSpec,
+    SurfaceFit, Tx, col, el, row, text,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use prism_core::edit::{EditRecord, SourceId};
-use prism_core::io::{EditStore, IoError};
 use std::time::Duration;
 
 pub(crate) mod batch;
@@ -35,9 +36,9 @@ use picker::*;
 use screen::*;
 
 pub(crate) use crate::kept::{self, Kept, Versioned};
-pub(crate) use thumbs::ThumbKey;
 #[cfg(test)]
 pub(crate) use thumbs::THUMB_RETRY_FIRST_DELAY;
+pub(crate) use thumbs::ThumbKey;
 use thumbs::{Loaded, Thumbs, TileImage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +78,11 @@ pub(crate) struct ShownPhoto {
 
 impl ShownPhoto {
     fn of(p: &Photo, day_taken_when_sorted_by_it: Option<DayNumber>) -> Self {
-        Self { id: p.id, aspect: p.aspect_or_assumed(), day_taken_when_sorted_by_it }
+        Self {
+            id: p.id,
+            aspect: p.aspect_or_assumed(),
+            day_taken_when_sorted_by_it,
+        }
     }
 
     pub(crate) fn aspect_within(&self, shown: &std::ops::RangeInclusive<f32>) -> f32 {
@@ -177,7 +182,10 @@ pub(crate) struct SelectionMade {
 
 impl SelectionMade {
     pub(crate) fn now(lib: &LibraryUi) -> Self {
-        Self { selection: lib.selection.version(), collection: lib.desk.collection.clone() }
+        Self {
+            selection: lib.selection.version(),
+            collection: lib.desk.collection.clone(),
+        }
     }
 
     fn still_stands(&self, lib: &LibraryUi) -> bool {
@@ -281,7 +289,10 @@ impl LibraryUi {
             autosave: Autosave::default(),
             missing: HashSet::new(),
             unknown: HashSet::new(),
-            originals: OriginalsCheck { answers: wake.background(), waiting: Vec::new() },
+            originals: OriginalsCheck {
+                answers: wake.background(),
+                waiting: Vec::new(),
+            },
             recheck: None,
             recheck_wait: MISSING_RECHECK_FIRST_DELAY_SECS,
             checked,
@@ -414,7 +425,9 @@ impl LibraryUi {
     pub(crate) fn put_the_read_aspects_on_disk(&mut self, clock: f64) {
         if !self.aspect_found.is_empty() {
             self.aspect_commits.took_its_turn(clock);
-            self.aspects_unsaved |= self.library.place_with_aspects_read(&std::mem::take(&mut self.aspect_found));
+            self.aspects_unsaved |= self
+                .library
+                .place_with_aspects_read(&std::mem::take(&mut self.aspect_found));
         }
         if self.aspects_unsaved {
             self.save_the_placed_aspects(clock);
@@ -431,7 +444,10 @@ impl LibraryUi {
         if self.aspect_found.is_empty() {
             return false;
         }
-        let places_a_held_photo = self.aspect_found.iter().any(|&(id, _)| self.library.is_held(id));
+        let places_a_held_photo = self
+            .aspect_found
+            .iter()
+            .any(|&(id, _)| self.library.is_held(id));
         if !places_a_held_photo && !self.aspect_commits.is_due(clock, tx) {
             return false;
         }
@@ -454,12 +470,15 @@ impl LibraryUi {
     pub(crate) fn shown(&self, query: ShownQuery) -> Versioned<Shown> {
         let lib = &self.library;
         let this_hour = HourNumber::now();
-        self.shown.get((lib.revision(), this_hour, query.clone()), || match &query {
-            ShownQuery::EveryPlacedPhoto => Shown {
-                photos: lib.placed().map(|p| ShownPhoto::of(p, None)).collect(),
+        self.shown.get(
+            (lib.revision(), this_hour, query.clone()),
+            || match &query {
+                ShownQuery::EveryPlacedPhoto => Shown {
+                    photos: lib.placed().map(|p| ShownPhoto::of(p, None)).collect(),
+                },
+                ShownQuery::Desk(q) => desk::select(lib, q, this_hour),
             },
-            ShownQuery::Desk(q) => desk::select(lib, q, this_hour),
-        })
+        )
     }
 
     pub(crate) fn reading(&self, query: ShownQuery) -> usize {
@@ -468,20 +487,25 @@ impl LibraryUi {
             ShownQuery::EveryPlacedPhoto => lib.held_count(),
             ShownQuery::Desk(q) => {
                 let this_hour = HourNumber::now();
-                *self.desk_reading.get((lib.revision(), this_hour, q.clone()), || desk::reading(lib, &q, this_hour))
+                *self
+                    .desk_reading
+                    .get((lib.revision(), this_hour, q.clone()), || {
+                        desk::reading(lib, &q, this_hour)
+                    })
             }
         }
     }
 
     fn bands(&self, width: f32) -> Versioned<PhoneBands> {
         let shown = self.shown(ShownQuery::EveryPlacedPhoto);
-        self.phone_bands.get((shown.version(), width.to_bits()), || {
-            let aspects: Vec<f32> = shown.photos.iter().map(|p| p.aspect).collect();
-            PhoneBands {
-                bands: self.bento.borrow_mut().update(&aspects, width),
-                ids: shown.ids(),
-            }
-        })
+        self.phone_bands
+            .get((shown.version(), width.to_bits()), || {
+                let aspects: Vec<f32> = shown.photos.iter().map(|p| p.aspect).collect();
+                PhoneBands {
+                    bands: self.bento.borrow_mut().update(&aspects, width),
+                    ids: shown.ids(),
+                }
+            })
     }
 
     fn check_originals(&mut self) {
@@ -496,17 +520,25 @@ impl LibraryUi {
     fn ask_originals(&mut self, next: impl FnOnce(&mut OriginalsCheck) -> Option<OriginalsAsked>) {
         let photos: Vec<(PhotoId, String)> = match next(&mut self.originals) {
             None => return,
-            Some(OriginalsAsked::EveryPlacedPhoto) => self.library.placed().map(|p| (p.id, p.uri.clone())).collect(),
-            Some(OriginalsAsked::These(ids)) => {
-                ids.into_iter().filter_map(|id| Some((id, self.library.get(id)?.uri.clone()))).collect()
-            }
+            Some(OriginalsAsked::EveryPlacedPhoto) => self
+                .library
+                .placed()
+                .map(|p| (p.id, p.uri.clone()))
+                .collect(),
+            Some(OriginalsAsked::These(ids)) => ids
+                .into_iter()
+                .filter_map(|id| Some((id, self.library.get(id)?.uri.clone())))
+                .collect(),
         };
         if !photos.is_empty() {
             self.originals.answers.request(self.originals_check(photos));
         }
     }
 
-    fn originals_check(&self, photos: Vec<(PhotoId, String)>) -> impl FnOnce() -> Vec<(PhotoId, Exists)> + Send + 'static {
+    fn originals_check(
+        &self,
+        photos: Vec<(PhotoId, String)>,
+    ) -> impl FnOnce() -> Vec<(PhotoId, Exists)> + Send + 'static {
         let media = self.media.clone();
         let originals = self.library.originals_dir();
         move || {
@@ -530,7 +562,10 @@ impl LibraryUi {
     }
 
     #[cfg(test)]
-    pub(crate) fn wait_until_the_batch_and_copy_jobs_ran(&self, deadline: std::time::Instant) -> bool {
+    pub(crate) fn wait_until_the_batch_and_copy_jobs_ran(
+        &self,
+        deadline: std::time::Instant,
+    ) -> bool {
         self.batch_jobs.wait_until_idle(deadline) && self.copying.wait_until_idle(deadline)
     }
 
@@ -557,20 +592,26 @@ impl LibraryUi {
         };
         let now = now_secs();
         let lib = &self.library;
-        p.visible = Versioned::new(items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| p.album.as_ref().is_none_or(|a| *a == it.album_id))
-            .filter(|(_, it)| p.filter.kinds.is_empty() || p.filter.kinds.contains(&it.kind))
-            .filter(|(_, it)| !p.filter.not_imported || !lib.contains_uri(&it.uri))
-            .filter(|(_, it)| p.filter.within.secs().is_none_or(|s| it.date >= now - s))
-            .map(|(i, _)| i)
-            .collect());
+        p.visible = Versioned::new(
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| p.album.as_ref().is_none_or(|a| *a == it.album_id))
+                .filter(|(_, it)| p.filter.kinds.is_empty() || p.filter.kinds.contains(&it.kind))
+                .filter(|(_, it)| !p.filter.not_imported || !lib.contains_uri(&it.uri))
+                .filter(|(_, it)| p.filter.within.secs().is_none_or(|s| it.date >= now - s))
+                .map(|(i, _)| i)
+                .collect(),
+        );
     }
 
     fn uses_media(&self) -> bool {
         let photos = &self.library;
-        *self.uses_media.get(photos.revision(), || photos.placed().any(|p| Library::copy_name(&p.uri).is_none()))
+        *self.uses_media.get(photos.revision(), || {
+            photos
+                .placed()
+                .any(|p| Library::copy_name(&p.uri).is_none())
+        })
     }
 }
 
@@ -719,9 +760,14 @@ impl Develop {
 #[cfg(test)]
 impl Develop {
     pub(crate) fn for_a_test() -> Self {
-        let keyed = crate::render::make_engine(crate::render::own_gpu().expect("tests have a GPU")).expect("an engine for the test");
+        let keyed = crate::render::make_engine(crate::render::own_gpu().expect("tests have a GPU"))
+            .expect("an engine for the test");
         Self {
-            ctx: library_batch::Ctx { eng: Arc::new(keyed.engine), raw_tools: Vec::new(), platform: None },
+            ctx: library_batch::Ctx {
+                eng: Arc::new(keyed.engine),
+                raw_tools: Vec::new(),
+                platform: None,
+            },
             life: crate::session::SessionLife::begin(),
         }
     }
@@ -793,7 +839,14 @@ fn original_thumb(
         {
             return decoded.map(Loaded::Done);
         }
-        let shown = stand_in(media.as_ref(), &uri, copy.is_some(), &file, decoded, long_edge);
+        let shown = stand_in(
+            media.as_ref(),
+            &uri,
+            copy.is_some(),
+            &file,
+            decoded,
+            long_edge,
+        );
         Ok(Loaded::Develop(
             shown,
             Box::new(move |d, bucket| d.develop(file, &AsShot, bucket)),
@@ -910,10 +963,20 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
         return Some(photo.absolute(x, y).size(w, h));
     }
     let inset = z.inset_in(lay.size);
-    let crate::geometry::StageInsets { top: t, right: r, bottom: b, left: l } = z.covers_in(lay.size);
+    let crate::geometry::StageInsets {
+        top: t,
+        right: r,
+        bottom: b,
+        left: l,
+    } = z.covers_in(lay.size);
     Some(
         el().key("stage-photo-room")
-            .pin(Some(l + inset), Some(t + inset), Some(r + inset), Some(b + inset))
+            .pin(
+                Some(l + inset),
+                Some(t + inset),
+                Some(r + inset),
+                Some(b + inset),
+            )
             .center()
             .transition(rune::Transition::none())
             .a11y_hidden()
@@ -943,7 +1006,9 @@ fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn show_library(s: &mut State) {
-    if s.lib.screen() == Screen::Editor && crate::pending_guides::defer_until_settled(s, show_library) {
+    if s.lib.screen() == Screen::Editor
+        && crate::pending_guides::defer_until_settled(s, show_library)
+    {
         return;
     }
     if s.lib.screen() == Screen::Editor {
@@ -958,7 +1023,9 @@ pub(crate) fn show_library(s: &mut State) {
 
 fn leave_editor(s: &mut State) {
     save_now(s);
-    if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.session.doc.rec(), &s.session.photo.key) {
+    if let (Some(id), Some(rec), Some(key)) =
+        (s.lib.editing, s.session.doc.rec(), &s.session.photo.key)
+    {
         let edited = !rec.stack().is_empty();
         s.lib.library.note_opened(id, key, edited);
         if s.has_preview && s.session.shown.fit.crop_view().is_none() {
@@ -966,9 +1033,21 @@ fn leave_editor(s: &mut State) {
             let key = ThumbKey::Library(id);
             let bucket = s.lib.thumbs.bucket(&key);
             let drawn = s.session.doc.drawn_version();
-            let published = s.session.published.pixels.clone().filter(|p| p.edit_rev == drawn && p.crop_view.is_none());
+            let published = s
+                .session
+                .published
+                .pixels
+                .clone()
+                .filter(|p| p.edit_rev == drawn && p.crop_view.is_none());
             if let Some(p) = &published {
-                s.lib.thumbs.show_now(&key, Thumb { width: p.width, height: p.height, rgba: p.rgba.clone() });
+                s.lib.thumbs.show_now(
+                    &key,
+                    Thumb {
+                        width: p.width,
+                        height: p.height,
+                        rgba: p.rgba.clone(),
+                    },
+                );
             }
             let preview = s.preview.clone();
             s.lib.thumbs.push_front(
@@ -977,9 +1056,12 @@ fn leave_editor(s: &mut State) {
                 Box::new(move || {
                     let (width, height, rgba) = match published {
                         Some(p) => (p.width, p.height, p.rgba.clone()),
-                        None => preview.to_rgba(&crate::readback::OffTheUiThread::on_this_worker()).ok_or("the preview could not be read")?,
+                        None => preview
+                            .to_rgba(&crate::readback::OffTheUiThread::on_this_worker())
+                            .ok_or("the preview could not be read")?,
                     };
-                    let img = image::RgbaImage::from_raw(width, height, rgba).ok_or("bad preview")?;
+                    let img =
+                        image::RgbaImage::from_raw(width, height, rgba).ok_or("bad preview")?;
                     let full = media::fit_thumb(image::DynamicImage::ImageRgba8(img), u32::MAX);
                     let kept = library::thumb_bucket(full.width.max(full.height) as f32);
                     writer.replace(&full, kept)?;
@@ -995,7 +1077,10 @@ pub(crate) fn owes(s: &State) -> Option<crate::render::InFlight> {
     if s.lib.in_flight() {
         return Some(crate::render::InFlight::Library);
     }
-    s.lib.thumbs.a_retry_is_due(s.clock).then_some(crate::render::InFlight::ThumbnailRetry)
+    s.lib
+        .thumbs
+        .a_retry_is_due(s.clock)
+        .then_some(crate::render::InFlight::ThumbnailRetry)
 }
 
 pub(crate) fn develop_the_waiting_thumbnails(s: &mut State) {
@@ -1008,7 +1093,10 @@ pub(crate) fn poll_the_batch(s: &mut State, tx: &mut Tx) -> crate::needs::Needs 
 }
 
 pub(crate) fn a_batch_waits_for_the_engine(s: &State) -> bool {
-    s.lib.batch.as_ref().is_some_and(Batch::waits_for_the_engine)
+    s.lib
+        .batch
+        .as_ref()
+        .is_some_and(Batch::waits_for_the_engine)
 }
 
 pub(crate) fn a_view_build_begins(s: &State) {
@@ -1023,10 +1111,16 @@ fn queue_save(s: &mut State, again: bool) {
     let (Some(id), Some(rec)) = (s.lib.editing, s.session.doc.snapshot()) else {
         return;
     };
-    if !s.lib.autosave.take_unsaved(s.session.doc.content_version(), again) {
+    if !s
+        .lib
+        .autosave
+        .take_unsaved(s.session.doc.content_version(), again)
+    {
         return;
     }
-    s.lib.library.save_record(id, &rec, s.session.doc.content_version());
+    s.lib
+        .library
+        .save_record(id, &rec, s.session.doc.content_version());
 }
 
 pub(crate) fn open_photo(s: &mut State, id: PhotoId) {
@@ -1084,18 +1178,24 @@ pub(crate) fn open_photo(s: &mut State, id: PhotoId) {
 }
 
 fn photo_on_stage(s: &State) -> Option<PhotoId> {
-    s.lib.editing.or(s.opening.as_ref().and_then(|o| o.library_photo()))
+    s.lib
+        .editing
+        .or(s.opening.as_ref().and_then(|o| o.library_photo()))
 }
 
 pub(crate) fn opened(s: &mut State, library_photo: Option<PhotoId>) {
     s.lib.editing = library_photo;
-    s.lib.autosave.opened(s.session.doc.content_version(), s.clock);
+    s.lib
+        .autosave
+        .opened(s.session.doc.content_version(), s.clock);
     if let (Some(id), Some(rec)) = (library_photo, s.session.doc.rec())
         && s.lib.library.has_edits_not_on_disk(id, rec)
     {
         s.lib.autosave.opened_over_edits_not_on_disk();
     }
-    if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.session.doc.rec(), &s.session.photo.key) {
+    if let (Some(id), Some(rec), Some(key)) =
+        (s.lib.editing, s.session.doc.rec(), &s.session.photo.key)
+    {
         let edited = !rec.stack().is_empty();
         if s.lib.library.note_opened(id, key, edited) && edited {
             s.toast_what_happened("This photo was changed by another app", ToastKind::Info);
@@ -1122,7 +1222,9 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
     let opens_it = open_one && picked.len() == 1;
     let then = match opens_it {
         true => OncePlaced::Nothing,
-        false => OncePlaced::SayImportedIfNoneSkipped { asked: picked.len() },
+        false => OncePlaced::SayImportedIfNoneSkipped {
+            asked: picked.len(),
+        },
     };
     let ids = s.lib.add_photos(picked, then);
     let skipped = picked.len() - ids.len();
@@ -1187,10 +1289,20 @@ fn carry_out_once_placed(s: &mut State, placed: PlacedImport) {
         }
         OncePlaced::SayAddedFrom { folder } => {
             if n > 0 {
-                s.toast_what_happened(format!("Added {n} photo{} from {}", plural(n), desk::folder_name(&folder)), ToastKind::Info);
+                s.toast_what_happened(
+                    format!(
+                        "Added {n} photo{} from {}",
+                        plural(n),
+                        desk::folder_name(&folder)
+                    ),
+                    ToastKind::Info,
+                );
             }
         }
-        OncePlaced::SelectAndFocus { uris, unless_changed_since } => {
+        OncePlaced::SelectAndFocus {
+            uris,
+            unless_changed_since,
+        } => {
             if !unless_changed_since.still_stands(&s.lib) {
                 return;
             }
@@ -1354,7 +1466,10 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
 const SCROLLED_LESS_THAN_THIS_IS_AT_THE_TOP: f32 = 0.5;
 
 fn keep_the_phone_library_at_its_top_if_it_was(s: &State, tx: &mut Tx) {
-    if s.phone() && s.lib.screen() == Screen::Library && s.lib.scroll_y.get() < SCROLLED_LESS_THAN_THIS_IS_AT_THE_TOP {
+    if s.phone()
+        && s.lib.screen() == Screen::Library
+        && s.lib.scroll_y.get() < SCROLLED_LESS_THAN_THIS_IS_AT_THE_TOP
+    {
         tx.scroll_to_y(crate::library_ui::keys::LIBRARY_SCROLL, 0.0);
     }
 }
@@ -1487,7 +1602,11 @@ fn autosave(s: &mut State, clock: f64, tx: &mut Tx) {
         return;
     }
     let in_gesture = s.session.doc.history().in_gesture();
-    match s.lib.autosave.due(s.session.doc.content_version(), in_gesture, clock) {
+    match s
+        .lib
+        .autosave
+        .due(s.session.doc.content_version(), in_gesture, clock)
+    {
         SaveDue::Now => queue_save(s, false),
         SaveDue::After(wait) => tx.wake_after(wait),
         SaveDue::Never => {}

@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 fn installed_file(s: &prism_ml::ModelStore, id: &str) -> prism_ml::ModelFile {
-    s.get(&ModelId::new(id)).expect("the model is installed").manifest.file()
+    s.get(&ModelId::new(id))
+        .expect("the model is installed")
+        .manifest
+        .file()
 }
 
 fn fixture() -> PathBuf {
@@ -94,7 +97,10 @@ fn the_store_runs_a_tflite_model() {
     )
     .unwrap();
     assert_eq!(s.installed().len(), 1);
-    s.set_targets(installed_file(&s, "test.brightness"), vec![Accelerator::Cpu]);
+    s.set_targets(
+        installed_file(&s, "test.brightness"),
+        vec![Accelerator::Cpu],
+    );
     let size = Size::new(64, 64);
     let image = CpuImage {
         size,
@@ -337,9 +343,7 @@ fn a_two_input_model_is_fed_by_name() {
     assert_eq!(m.input_names(), ["dist", "image"]);
     let image = vec![0.5; 3 * T * T];
     let d = dist(1.0, 3.0);
-    let (shape, out) = m
-        .run_named(&[("image", &image), ("dist", &d)], 0)
-        .unwrap();
+    let (shape, out) = m.run_named(&[("image", &image), ("dist", &d)], 0).unwrap();
     assert_eq!(shape, [1, 4, T, T]);
     assert!((out[0] - 0.25).abs() < 1e-5, "alpha {}", out[0]);
     assert!((out[T * T] - 0.5).abs() < 1e-5, "F {}", out[T * T]);
@@ -396,7 +400,9 @@ fn the_store_runs_a_matting_tile() {
     };
     let ws = WorkingSpace::default();
     s.set_targets(installed_file(&s, "test.matting"), vec![Accelerator::Cpu]);
-    let out = s.run_matting(&ModelId::new("test.matting"), &image, &ws, &dist(3.0, 1.0)).unwrap();
+    let out = s
+        .run_matting(&ModelId::new("test.matting"), &image, &ws, &dist(3.0, 1.0))
+        .unwrap();
     assert_eq!(out.alpha.len(), T * T);
     assert!(
         (out.alpha[0] - 0.75).abs() < 1e-4,
@@ -404,7 +410,10 @@ fn the_store_runs_a_matting_tile() {
         out.alpha[0]
     );
     assert!(out.trimap, "the file reads the distance maps");
-    assert!(s.run_matting(&ModelId::new("test.other"), &image, &ws, &dist(3.0, 1.0)).is_err());
+    assert!(
+        s.run_matting(&ModelId::new("test.other"), &image, &ws, &dist(3.0, 1.0))
+            .is_err()
+    );
 
     let bytes = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting-image.tflite"),
@@ -420,8 +429,18 @@ fn the_store_runs_a_matting_tile() {
         &AtomicBool::new(false),
     )
     .unwrap();
-    s.set_targets(installed_file(&s, "test.image-only"), vec![Accelerator::Cpu]);
-    let out = s.run_matting(&ModelId::new("test.image-only"), &image, &ws, &dist(3.0, 1.0)).unwrap();
+    s.set_targets(
+        installed_file(&s, "test.image-only"),
+        vec![Accelerator::Cpu],
+    );
+    let out = s
+        .run_matting(
+            &ModelId::new("test.image-only"),
+            &image,
+            &ws,
+            &dist(3.0, 1.0),
+        )
+        .unwrap();
     assert!(!out.trimap);
     assert!(
         (out.alpha[0] - 0.4845).abs() < 1e-3,
@@ -471,8 +490,15 @@ fn the_performance_test_runs_matting_cases() {
     for c in &with_mask.cases {
         let mut src = bytes.as_slice();
         let e = &c.entry;
-        (store.install_from(&e.manifest, &e.sha256, &mut src, 1, &|_, _| {}, &AtomicBool::new(false)))
-            .unwrap();
+        (store.install_from(
+            &e.manifest,
+            &e.sha256,
+            &mut src,
+            1,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        ))
+        .unwrap();
     }
     let (w, h) = (80, 60);
     image::RgbImage::from_fn(w, h, |x, _| image::Rgb([if x < 40 { 230 } else { 10 }; 3]))
@@ -486,7 +512,10 @@ fn the_performance_test_runs_matting_cases() {
     let rows = run(&with_mask);
     assert_eq!(rows.len(), 2);
     let e = rows[0].result.as_ref().unwrap_err();
-    assert!(e.contains("no mask"), "each matting row says why it couldn't run: {e}");
+    assert!(
+        e.contains("no mask"),
+        "each matting row says why it couldn't run: {e}"
+    );
 
     image::GrayImage::from_fn(w, h, |x, _| image::Luma([if x < 40 { 255 } else { 0 }]))
         .save_with_format(dir.join("mask"), image::ImageFormat::Png)
@@ -500,10 +529,17 @@ fn the_performance_test_runs_matting_cases() {
         "at 2000 × 1500 px the edge at x = 1000 crosses the middle column of 64 px tiles: \
          {tiles} tiles"
     );
-    assert_eq!(reference.mae, None, "the reference has nothing to compare with");
+    assert_eq!(
+        reference.mae, None,
+        "the reference has nothing to compare with"
+    );
     let other = rows[1].result.as_ref().unwrap();
     assert_eq!(other.tiles, Some(tiles));
-    assert_eq!(other.mae, Some(0.0), "the same file: no difference in the band");
+    assert_eq!(
+        other.mae,
+        Some(0.0),
+        "the same file: no difference in the band"
+    );
     assert_eq!(other.iou, Some(1.0));
     let _ = std::fs::remove_dir_all(&dir);
 }

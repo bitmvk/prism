@@ -16,7 +16,8 @@ impl<'a> Exec<'a> {
 
     pub(super) fn range_ratio(&self) -> f32 {
         let canon = self.canonical();
-        self.analysis_scale_for(&canon).per_nonzero(self.render_per_canonical(&canon))
+        self.analysis_scale_for(&canon)
+            .per_nonzero(self.render_per_canonical(&canon))
     }
 
     pub(super) fn range_radius(&self, ratio: f32) -> i32 {
@@ -29,7 +30,9 @@ impl<'a> Exec<'a> {
 
     fn analysis_base(&mut self, canon: &Arc<SourceImage>, scale: ReadScale) -> Result<Img> {
         self.submit();
-        let developed = Stop::BeforeStack { raw_tools: self.res.raw_tool_count() };
+        let developed = Stop::BeforeStack {
+            raw_tools: self.res.raw_tool_count(),
+        };
         let pass = self.sub_pass(canon.clone(), scale, developed, None)?;
         self.in_sub_pass(pass, |ex| ex.get_or_build_analysis_base())
     }
@@ -67,15 +70,20 @@ impl<'a> Exec<'a> {
             self.eng.range_inputs.fetch_add(1, Ordering::Relaxed);
             let base = self.analysis_base(&canon, scale)?;
             let size = padded(frame.px(canon.size.long_edge() as f32, scale)).size();
-            let dst = self.texture_a_cache_keeps(size,
-                wgpu::TextureFormat::Rgba16Float,
-                "range input",
-            );
+            let dst =
+                self.texture_a_cache_keeps(size, wgpu::TextureFormat::Rgba16Float, "range input");
             self.submit();
-            let pass = self.sub_pass(canon.clone(), scale, Stop::Before(ms.id), Some((base, scale)))?;
+            let pass = self.sub_pass(
+                canon.clone(),
+                scale,
+                Stop::Before(ms.id),
+                Some((base, scale)),
+            )?;
             self.in_sub_pass(pass, |ex| {
                 let out = ex.whole_out();
-                ex.each_tile(out, |ex, frame_px, rect| ex.stamp_into(frame_px, &dst, rect))?;
+                ex.each_tile(out, |ex, frame_px, rect| {
+                    ex.stamp_into(frame_px, &dst, rect)
+                })?;
                 Ok(ex.eng.gpu().wait()?)
             })?;
             let input = RangeInput {
@@ -86,7 +94,9 @@ impl<'a> Exec<'a> {
             };
             if self.pass.switches.caching {
                 let bytes = img_bytes(&input.img);
-                self.eng.caches.put(key, input.clone(), bytes, &self.ctx.hold);
+                self.eng
+                    .caches
+                    .put(key, input.clone(), bytes, &self.ctx.hold);
             }
             input
         };
@@ -108,22 +118,30 @@ impl<'a> Exec<'a> {
             frame: input.frame,
             origin: [0, 0],
         };
-        let mask = self.in_pass(pass, |ex| ex.run_pixel(&[inst], &frame_px, false, true, input.scale))?;
+        let mask = self.in_pass(pass, |ex| {
+            ex.run_pixel(&[inst], &frame_px, false, true, input.scale)
+        })?;
         self.eng.range_masks.fetch_add(1, Ordering::Relaxed);
         if self.pass.switches.caching {
             let bytes = img_bytes(&mask);
-            self.eng.caches.put(key, mask.clone(), bytes, &self.ctx.hold);
+            self.eng
+                .caches
+                .put(key, mask.clone(), bytes, &self.ctx.hold);
         }
         Ok(mask)
     }
 
-    pub(super) fn range_mask(&mut self, ms: &MaskStack, inst: &Instance, guide: &FramePixels) -> Result<Img> {
+    pub(super) fn range_mask(
+        &mut self,
+        ms: &MaskStack,
+        inst: &Instance,
+        guide: &FramePixels,
+    ) -> Result<Img> {
         let (input_key, frame, scale) = self.range_input_parts(ms);
         let canon = self.canonical();
         let render = self.render_per_canonical(&canon);
         let analysis_key: Key<RangeMaskKey> = input_key.derive(self.res.instance_key(inst));
-        let mask = if let Some(m) =
-            self.range_masks.get(&inst.id()).cloned() {
+        let mask = if let Some(m) = self.range_masks.get(&inst.id()).cloned() {
             m
         } else if let Some(m) = self.eng.caches.get(&analysis_key, &self.ctx.hold) {
             self.range_masks.insert(inst.id(), (*m).clone());
@@ -148,10 +166,7 @@ impl<'a> Exec<'a> {
     }
 
     fn sample_range_mask(&mut self, guide: &FramePixels, mask: &Img, ratio: f32) -> Result<Img> {
-        let out = self.texture(guide.img.size,
-            wgpu::TextureFormat::R32Float,
-            "range mask",
-        );
+        let out = self.texture(guide.img.size, wgpu::TextureFormat::R32Float, "range mask");
         let input = FramePixels {
             img: mask.clone(),
             frame: guide.frame,
@@ -238,10 +253,7 @@ impl<'a> Exec<'a> {
             &[Res::Tex(&blurred)],
             blurred.size,
         )?;
-        let out = self.texture(guide.img.size,
-            wgpu::TextureFormat::R32Float,
-            "range mask",
-        );
+        let out = self.texture(guide.img.size, wgpu::TextureFormat::R32Float, "range mask");
         let d = FramePixels {
             img: blurred.clone(),
             frame: guide.frame,
@@ -265,7 +277,8 @@ impl<'a> Exec<'a> {
         }
         let frame = source_frame(self.pass.src.size);
         let full = self.padded_px(frame, scale);
-        let base = self.texture_a_cache_keeps(full.size(),
+        let base = self.texture_a_cache_keeps(
+            full.size(),
             wgpu::TextureFormat::Rgba16Float,
             "analysis base",
         );

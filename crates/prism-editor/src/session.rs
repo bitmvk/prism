@@ -4,10 +4,10 @@ pub(crate) mod view;
 
 use crate::clock_debounce::ClockDebounce;
 use crate::document::Document;
+use crate::jobs::{AppWake, Background};
 use crate::open::{EmbeddedOut, OpenErr, Opened, ProxyUpgradeOut};
 use crate::render::{PreviewOut, SLOW_RENDER_MS};
 use prism_core::edit::SourceId;
-use crate::jobs::{AppWake, Background};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -62,7 +62,10 @@ pub(crate) struct SessionJobs {
 
 pub(crate) struct LookWhileZoomed {
     pub(crate) job: Background<Result<crate::readback::Readbacks, String>>,
-    pub(crate) asked_for: Option<(crate::document::DrawnVersion, crate::readback::ReadbacksWanted)>,
+    pub(crate) asked_for: Option<(
+        crate::document::DrawnVersion,
+        crate::readback::ReadbacksWanted,
+    )>,
 }
 
 impl SessionJobs {
@@ -75,7 +78,10 @@ impl SessionJobs {
             original_rendered: wake.background(),
             curve_histograms: crate::curve_histograms::CurveHistograms::new(wake),
             look_builds: wake.background(),
-            look_while_zoomed: LookWhileZoomed { job: wake.background(), asked_for: None },
+            look_while_zoomed: LookWhileZoomed {
+                job: wake.background(),
+                asked_for: None,
+            },
         }
     }
 }
@@ -143,7 +149,6 @@ pub(crate) struct Drags {
     pub(crate) photo: Option<crate::photo_gesture::PhotoGesture>,
 }
 
-
 #[derive(Default)]
 pub(crate) struct RenderedSoFar {
     pub(crate) last_fit_final_ms: u64,
@@ -157,22 +162,46 @@ pub(crate) struct RenderedSoFar {
 }
 
 impl RenderedSoFar {
-    pub(crate) fn slot_may_commit(&self, slot: &crate::tiles::TileRef, version: crate::document::DrawnVersion, epoch: crate::state::EngineEpoch) -> bool {
-        self.tiles.has_staged_or_committed(slot, version) || self.given_up_tiles.has_given_up(slot, version, epoch)
+    pub(crate) fn slot_may_commit(
+        &self,
+        slot: &crate::tiles::TileRef,
+        version: crate::document::DrawnVersion,
+        epoch: crate::state::EngineEpoch,
+    ) -> bool {
+        self.tiles.has_staged_or_committed(slot, version)
+            || self.given_up_tiles.has_given_up(slot, version, epoch)
     }
 
-    pub(crate) fn slot_is_fresh(&self, slot: &crate::tiles::TileRef, version: crate::document::DrawnVersion, epoch: crate::state::EngineEpoch) -> bool {
-        self.tiles.has_fresh(slot, version) || self.given_up_tiles.has_given_up(slot, version, epoch)
+    pub(crate) fn slot_is_fresh(
+        &self,
+        slot: &crate::tiles::TileRef,
+        version: crate::document::DrawnVersion,
+        epoch: crate::state::EngineEpoch,
+    ) -> bool {
+        self.tiles.has_fresh(slot, version)
+            || self.given_up_tiles.has_given_up(slot, version, epoch)
     }
 
-    pub(crate) fn visible_set_settled(&self, visible: &[crate::tiles::TileRef], version: crate::document::DrawnVersion, epoch: crate::state::EngineEpoch) -> bool {
-        !visible.is_empty() && visible.iter().all(|slot| self.slot_may_commit(slot, version, epoch))
+    pub(crate) fn visible_set_settled(
+        &self,
+        visible: &[crate::tiles::TileRef],
+        version: crate::document::DrawnVersion,
+        epoch: crate::state::EngineEpoch,
+    ) -> bool {
+        !visible.is_empty()
+            && visible
+                .iter()
+                .all(|slot| self.slot_may_commit(slot, version, epoch))
     }
 }
 
 impl Session {
     pub(crate) fn none(wake: &AppWake) -> Self {
-        Self::with_fresh_owners(Document::default(), OpenPhoto::default(), SessionJobs::new(wake))
+        Self::with_fresh_owners(
+            Document::default(),
+            OpenPhoto::default(),
+            SessionJobs::new(wake),
+        )
     }
 
     fn with_fresh_owners(doc: Document, photo: OpenPhoto, jobs: SessionJobs) -> Self {
@@ -203,16 +232,26 @@ impl Session {
         self.jobs.life.clone()
     }
 
-    pub(crate) fn follow_a_tool_reload(&mut self, _: crate::state::ByAStateApplier, reloaded: &prism_core::Engine) -> Option<PendingDropped> {
+    pub(crate) fn follow_a_tool_reload(
+        &mut self,
+        _: crate::state::ByAStateApplier,
+        reloaded: &prism_core::Engine,
+    ) -> Option<PendingDropped> {
         self.follow_the_reloaded_tools(reloaded)
     }
 
     #[cfg(test)]
-    pub(crate) fn follow_a_tool_reload_rendering_nothing(&mut self, reloaded: &prism_core::Engine) -> Option<PendingDropped> {
+    pub(crate) fn follow_a_tool_reload_rendering_nothing(
+        &mut self,
+        reloaded: &prism_core::Engine,
+    ) -> Option<PendingDropped> {
         self.follow_the_reloaded_tools(reloaded)
     }
 
-    fn follow_the_reloaded_tools(&mut self, reloaded: &prism_core::Engine) -> Option<PendingDropped> {
+    fn follow_the_reloaded_tools(
+        &mut self,
+        reloaded: &prism_core::Engine,
+    ) -> Option<PendingDropped> {
         self.jobs.curve_histograms.forget_failures();
         let after = self.doc.follow_a_tool_reload(reloaded);
         self.follow_the_pending_tool(after)
@@ -262,13 +301,23 @@ impl Session {
         out
     }
 
-    pub(crate) fn take_history_steps(&mut self, _: crate::state::ByAStateApplier, dir: crate::history::Dir, steps: usize, eng: &prism_core::Engine) -> bool {
+    pub(crate) fn take_history_steps(
+        &mut self,
+        _: crate::state::ByAStateApplier,
+        dir: crate::history::Dir,
+        steps: usize,
+        eng: &prism_core::Engine,
+    ) -> bool {
         let document::Applied { out, pending } = self.doc.take_history_steps(dir, steps, eng);
         self.follow_the_pending_tool(pending);
         out.is_some()
     }
 
-    pub(crate) fn abandon_gesture(&mut self, _: crate::state::ByAStateApplier, eng: &prism_core::Engine) -> bool {
+    pub(crate) fn abandon_gesture(
+        &mut self,
+        _: crate::state::ByAStateApplier,
+        eng: &prism_core::Engine,
+    ) -> bool {
         let document::Applied { out, pending } = self.doc.abandon_gesture(eng);
         self.follow_the_pending_tool(pending);
         out.is_some()
@@ -284,14 +333,21 @@ impl Session {
         self.doc.commit_pending(eng, change, set)
     }
 
-    fn follow_the_pending_tool(&mut self, after: document::PendingAfterChange) -> Option<PendingDropped> {
+    fn follow_the_pending_tool(
+        &mut self,
+        after: document::PendingAfterChange,
+    ) -> Option<PendingDropped> {
         if let Some(rec) = self.doc.rec() {
             self.name_rects.keep_only_the_rows_of(rec);
         }
         match after {
             document::PendingAfterChange::Kept => None,
-            document::PendingAfterChange::ItsPlaceIsGone => self.drop_pending().map(|_| PendingDropped::ItsPlaceIsGone),
-            document::PendingAfterChange::ItsToolIsGone => self.drop_pending().map(PendingDropped::ItsToolIsGone),
+            document::PendingAfterChange::ItsPlaceIsGone => {
+                self.drop_pending().map(|_| PendingDropped::ItsPlaceIsGone)
+            }
+            document::PendingAfterChange::ItsToolIsGone => {
+                self.drop_pending().map(PendingDropped::ItsToolIsGone)
+            }
         }
     }
 
@@ -302,7 +358,10 @@ impl Session {
         Some(dropped)
     }
 
-    pub(crate) fn of_an_open(opening: Opening, o: Opened) -> (Self, Vec<crate::follow_context::ContextNotFollowed>) {
+    pub(crate) fn of_an_open(
+        opening: Opening,
+        o: Opened,
+    ) -> (Self, Vec<crate::follow_context::ContextNotFollowed>) {
         let photo = OpenPhoto {
             source: Some(o.source),
             name: o.name,
@@ -311,7 +370,10 @@ impl Session {
         };
         let mut doc = Document::default();
         doc.open(o.rec);
-        (Self::with_fresh_owners(doc, photo, opening.next_jobs), o.contexts_not_followed)
+        (
+            Self::with_fresh_owners(doc, photo, opening.next_jobs),
+            o.contexts_not_followed,
+        )
     }
 }
 
@@ -354,7 +416,10 @@ mod tests {
         let session = Session::none(&AppWake::default());
         let opening = Opening::new(&AppWake::default(), None);
         let (before, next) = (session.life(), opening.life());
-        assert!(!before.ended(), "work for the open photo goes on while another opens");
+        assert!(
+            !before.ended(),
+            "work for the open photo goes on while another opens"
+        );
         assert_ne!(before.id(), next.id());
         drop(session);
         assert!(before.ended());
@@ -366,24 +431,49 @@ mod tests {
         let opening = Opening::new(&AppWake::default(), None);
         let life = opening.life();
         drop(opening);
-        assert!(life.ended(), "a superseded or failed open's work sees it is over");
+        assert!(
+            life.ended(),
+            "a superseded or failed open's work sees it is over"
+        );
     }
 
     #[test]
     fn a_pending_tool_whose_definition_a_reload_removed_is_dropped_with_its_picks() {
         const GONE: &str = "t.removed_by_the_reload";
-        let with_it = crate::app_tests::engine_with(vec![crate::app_tests::test_tool(GONE, Vec::new())]);
+        let with_it =
+            crate::app_tests::engine_with(vec![crate::app_tests::test_tool(GONE, Vec::new())]);
         let mut session = Session::none(&AppWake::default());
-        let source = prism_core::edit::SourceRef { id: prism_core::edit::SourceId("session".into()), content_hash: 0 };
+        let source = prism_core::edit::SourceRef {
+            id: prism_core::edit::SourceId("session".into()),
+            content_hash: 0,
+        };
         session.doc.open(prism_core::EditRecord::new(source));
-        let def = with_it.registry().tool(&prism_core::ToolId::new(GONE)).unwrap().clone();
-        let id = session.doc.mint_pending(&def, prism_core::Place::Stack).expect("an open photo").id();
+        let def = with_it
+            .registry()
+            .tool(&prism_core::ToolId::new(GONE))
+            .unwrap()
+            .clone();
+        let id = session
+            .doc
+            .mint_pending(&def, prism_core::Place::Stack)
+            .expect("an open photo")
+            .id();
         session.picks.select_wheel(id, "wheels", 2);
         let without_it = crate::app_tests::engine_with(Vec::new());
         let dropped = session.follow_a_tool_reload_rendering_nothing(&without_it);
-        assert!(matches!(dropped, Some(PendingDropped::ItsToolIsGone(ref i)) if i.id() == id), "dropped because its tool is gone: {dropped:?}");
-        assert!(session.doc.pending().is_none(), "it can no longer be committed");
-        assert_eq!(session.picks.wheel_pick(id, "wheels", 3), 0, "its picks are forgotten");
+        assert!(
+            matches!(dropped, Some(PendingDropped::ItsToolIsGone(ref i)) if i.id() == id),
+            "dropped because its tool is gone: {dropped:?}"
+        );
+        assert!(
+            session.doc.pending().is_none(),
+            "it can no longer be committed"
+        );
+        assert_eq!(
+            session.picks.wheel_pick(id, "wheels", 3),
+            0,
+            "its picks are forgotten"
+        );
     }
 
     #[test]

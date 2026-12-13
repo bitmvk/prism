@@ -42,11 +42,17 @@ pub struct Target {
 
 impl Target {
     pub const fn on(accelerator: Accelerator) -> Self {
-        Self { accelerator, on: true }
+        Self {
+            accelerator,
+            on: true,
+        }
     }
 
     pub const fn off(accelerator: Accelerator) -> Self {
-        Self { accelerator, on: false }
+        Self {
+            accelerator,
+            on: false,
+        }
     }
 }
 
@@ -215,10 +221,7 @@ fn library_dir(api: &Api) -> Option<PathBuf> {
     None
 }
 
-fn vendor_npu_dir(
-    lib: &Path,
-    cache: &Path,
-) -> Option<PathBuf> {
+fn vendor_npu_dir(lib: &Path, cache: &Path) -> Option<PathBuf> {
     let (name, files) = match soc_vendor()? {
         SocVendor::MediaTek => (
             "mediatek",
@@ -245,10 +248,7 @@ fn vendor_npu_dir(
 }
 
 #[cfg(unix)]
-fn relink(
-    target: &Path,
-    link: &Path,
-) -> Option<()> {
+fn relink(target: &Path, link: &Path) -> Option<()> {
     let _ = std::fs::remove_file(link);
     std::os::unix::fs::symlink(target, link).ok()
 }
@@ -382,9 +382,10 @@ impl Model {
     pub fn open(path: &Path, accelerator: Accelerator, cache: Option<&Path>) -> Result<Self> {
         let api = api()?;
         let lib = library_dir(api);
-        let npu = lib.as_deref().zip(cache).and_then(|(l, c)| {
-            vendor_npu_dir(l, c)
-        });
+        let npu = lib
+            .as_deref()
+            .zip(cache)
+            .and_then(|(l, c)| vendor_npu_dir(l, c));
         let cstr = |d: &Path| {
             CString::new(d.to_string_lossy().as_bytes())
                 .map_err(|e| MlError::Runtime(e.to_string()))

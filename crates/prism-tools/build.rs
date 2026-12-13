@@ -11,7 +11,10 @@ const CATALOGUE_FILE: &str = "catalogue.rs";
 const PACKAGE_FILE_EXTENSIONS: [&str; 5] = ["toml", "wgsl", "luau", "svg", "png"];
 
 fn assert_a_package_file(path: &Path) {
-    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
     assert!(
         PACKAGE_FILE_EXTENSIONS.contains(&extension),
         "{} is not a tool package file: a package holds only {PACKAGE_FILE_EXTENSIONS:?} files",
@@ -21,21 +24,35 @@ fn assert_a_package_file(path: &Path) {
 
 fn main() {
     prism_lint::deny_comments_in_build_script(&["."]);
-    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("run from build.rs"));
+    let manifest_dir =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("run from build.rs"));
     let tools = manifest_dir.join(TOOLS_DIR);
     println!("cargo::rerun-if-changed={}", tools.display());
     let mut source = String::from("pub static PACKAGES: &[Package] = &[\n");
     for dir in package_dirs(&tools) {
         let files = files_with_shared_modules(&tools, &dir);
-        let name = slash_path(dir.strip_prefix(&tools).expect("a package lies under tools/"));
-        writeln!(source, "    Package {{\n        dir: {name:?},\n        files: &[").unwrap();
+        let name = slash_path(
+            dir.strip_prefix(&tools)
+                .expect("a package lies under tools/"),
+        );
+        writeln!(
+            source,
+            "    Package {{\n        dir: {name:?},\n        files: &["
+        )
+        .unwrap();
         for (file, path) in files {
-            writeln!(source, "            ({file:?}, include_bytes!({:?})),", path.display().to_string()).unwrap();
+            writeln!(
+                source,
+                "            ({file:?}, include_bytes!({:?})),",
+                path.display().to_string()
+            )
+            .unwrap();
         }
         writeln!(source, "        ],\n    }},").unwrap();
     }
     source.push_str("];\n");
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join(CATALOGUE_FILE);
+    let out =
+        PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join(CATALOGUE_FILE);
     std::fs::write(out, source).expect("the catalogue is written to OUT_DIR");
 }
 
@@ -66,13 +83,21 @@ fn files_with_shared_modules(tools: &Path, package: &Path) -> BTreeMap<String, P
                 pending.push(entry);
             } else {
                 assert_a_package_file(&entry);
-                files.insert(slash_path(entry.strip_prefix(package).expect("a file lies in its package")), entry);
+                files.insert(
+                    slash_path(
+                        entry
+                            .strip_prefix(package)
+                            .expect("a file lies in its package"),
+                    ),
+                    entry,
+                );
             }
         }
     }
     let mut unread: Vec<PathBuf> = files.values().filter(|p| is_wgsl(p)).cloned().collect();
     while let Some(wgsl) = unread.pop() {
-        let text = std::fs::read_to_string(&wgsl).unwrap_or_else(|e| panic!("{}: {e}", wgsl.display()));
+        let text =
+            std::fs::read_to_string(&wgsl).unwrap_or_else(|e| panic!("{}: {e}", wgsl.display()));
         for include in included_modules(&text) {
             let first_dir = include.split('/').next().unwrap_or_default();
             if files.contains_key(&include) || first_dir == APP_CORE_MODULES_DIR {
@@ -85,7 +110,11 @@ fn files_with_shared_modules(tools: &Path, package: &Path) -> BTreeMap<String, P
                 wgsl.display()
             );
             let module = tools.join(&include);
-            assert!(module.is_file(), "{}: #include `{include}` not found", wgsl.display());
+            assert!(
+                module.is_file(),
+                "{}: #include `{include}` not found",
+                wgsl.display()
+            );
             unread.push(module.clone());
             files.insert(include, module);
         }
@@ -97,7 +126,12 @@ fn included_modules(wgsl: &str) -> Vec<String> {
     wgsl.lines()
         .filter_map(|line| line.trim_start().strip_prefix(INCLUDE_DIRECTIVE))
         .filter_map(|rest| rest.trim().strip_prefix('"')?.split('"').next())
-        .map(|path| path.split('/').filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/"))
+        .map(|path| {
+            path.split('/')
+                .filter(|p| !p.is_empty() && *p != ".")
+                .collect::<Vec<_>>()
+                .join("/")
+        })
         .collect()
 }
 
@@ -109,12 +143,18 @@ fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|e| e.expect("a readable directory entry").path())
-        .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        })
         .collect();
     entries.sort();
     entries
 }
 
 fn slash_path(path: &Path) -> String {
-    path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }

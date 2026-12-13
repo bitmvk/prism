@@ -33,8 +33,7 @@ pub enum MediaKind {
 }
 
 impl MediaKind {
-    pub const ALL: [MediaKind; 5] =
-        [Self::Jpeg, Self::Png, Self::Heif, Self::Raw, Self::Other];
+    pub const ALL: [MediaKind; 5] = [Self::Jpeg, Self::Png, Self::Heif, Self::Raw, Self::Other];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -168,7 +167,10 @@ pub struct MemoryWarnings {
 
 impl MemoryWarnings {
     pub const fn new() -> Self {
-        Self { told: std::sync::atomic::AtomicU64::new(0), wake: std::sync::Mutex::new(None) }
+        Self {
+            told: std::sync::atomic::AtomicU64::new(0),
+            wake: std::sync::Mutex::new(None),
+        }
     }
 
     pub fn memory_ran_low(&self) {
@@ -271,9 +273,19 @@ pub struct ExportSink {
 
 #[cfg(test)]
 impl ExportSink {
-    pub(crate) fn write(&self, to: &ExportLocation, name: &str, mime: &str, bytes: &[u8]) -> Result<String, String> {
+    pub(crate) fn write(
+        &self,
+        to: &ExportLocation,
+        name: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
         let mut files = self.files.lock().unwrap();
-        let taken: Vec<String> = files.iter().filter(|f| f.to == *to).map(|f| f.name.clone()).collect();
+        let taken: Vec<String> = files
+            .iter()
+            .filter(|f| f.to == *to)
+            .map(|f| f.name.clone())
+            .collect();
         let name = crate::export::unique_name(name, &taken);
         files.push(ExportedFile {
             to: to.clone(),
@@ -291,7 +303,10 @@ impl ExportSink {
     }
 
     pub(crate) fn picked(&self) -> Option<Option<ExportLocation>> {
-        if !self.picking.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if !self
+            .picking
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
             return None;
         }
         self.folder.lock().unwrap().clone()
@@ -302,7 +317,11 @@ impl ExportSink {
             return Err("HEIC isn't available on this device".into());
         }
         let yuv = crate::export::i420(img);
-        Ok([&b"\0\0\0\x18ftypheic"[..], &(yuv.len() as u32).to_le_bytes()].concat())
+        Ok([
+            &b"\0\0\0\x18ftypheic"[..],
+            &(yuv.len() as u32).to_le_bytes(),
+        ]
+        .concat())
     }
 }
 
@@ -424,7 +443,9 @@ pub(crate) fn decode_thumbnail(handle: &FileHandle, long_edge: u32) -> Result<Th
 pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, String> {
     let src = memory_source(bytes);
     if raw_signature(&src.bytes) {
-        let _one = RAW_PREVIEW_DECODE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _one = RAW_PREVIEW_DECODE_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         if let Ok(Some((size, rgba))) =
             prism_core::Engine::embedded_preview_at_least(&src, long_edge)
         {
@@ -495,7 +516,9 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     };
     let src = memory_source(bytes);
     if raw {
-        let _one = RAW_PREVIEW_DECODE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _one = RAW_PREVIEW_DECODE_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         if let Ok(Some((size, _))) =
             prism_core::Engine::embedded_preview_at_least(&src, MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
         {
@@ -517,7 +540,9 @@ const ISPE_WIDTH_AFTER_TYPE: usize = 8;
 const ISPE_HEIGHT_AFTER_TYPE: usize = 12;
 
 pub(crate) fn is_heif(bytes: &[u8]) -> bool {
-    let Some(size) = bytes.get(0..4).map(|b| u32::from_be_bytes(b.try_into().expect("4")))
+    let Some(size) = bytes
+        .get(0..4)
+        .map(|b| u32::from_be_bytes(b.try_into().expect("4")))
     else {
         return false;
     };
@@ -542,7 +567,12 @@ pub(crate) fn heif_size(bytes: &[u8]) -> Option<(u32, u32)> {
     head.windows(4)
         .enumerate()
         .filter(|(_, w)| *w == b"ispe")
-        .filter_map(|(at, _)| Some((be(at + ISPE_WIDTH_AFTER_TYPE)?, be(at + ISPE_HEIGHT_AFTER_TYPE)?)))
+        .filter_map(|(at, _)| {
+            Some((
+                be(at + ISPE_WIDTH_AFTER_TYPE)?,
+                be(at + ISPE_HEIGHT_AFTER_TYPE)?,
+            ))
+        })
         .max_by_key(|&(w, h)| w as u64 * h as u64)
 }
 
@@ -976,16 +1006,31 @@ mod tests {
             b
         };
         assert!(is_heif(&ftyp(b"heic", &[b"mif1"])));
-        assert!(is_heif(&ftyp(b"isom", &[b"mif1", b"miaf"])), "a compatible brand");
+        assert!(
+            is_heif(&ftyp(b"isom", &[b"mif1", b"miaf"])),
+            "a compatible brand"
+        );
         assert!(is_heif(&ftyp(b"avif", &[])));
         assert!(!is_heif(&ftyp(b"isom", &[b"mp41"])), "a video");
         assert!(!is_heif(b"II*\0junk"));
         assert!(!is_heif(&test_files::jpeg(1)));
         let ispe = |w: u32, h: u32| {
-            [&20u32.to_be_bytes()[..], b"ispe", &[0; 4], &w.to_be_bytes(), &h.to_be_bytes()]
-                .concat()
+            [
+                &20u32.to_be_bytes()[..],
+                b"ispe",
+                &[0; 4],
+                &w.to_be_bytes(),
+                &h.to_be_bytes(),
+            ]
+            .concat()
         };
-        let file = [ftyp(b"heic", &[]), ispe(512, 512), ispe(4032, 3024), ispe(320, 240)].concat();
+        let file = [
+            ftyp(b"heic", &[]),
+            ispe(512, 512),
+            ispe(4032, 3024),
+            ispe(320, 240),
+        ]
+        .concat();
         assert_eq!(heif_size(&file), Some((4032, 3024)));
         assert_eq!(heif_size(&ftyp(b"heic", &[])), None);
     }

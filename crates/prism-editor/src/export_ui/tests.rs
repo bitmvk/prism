@@ -1,11 +1,6 @@
-use crate::export::{
-    Amount, BitDepthChoice, ColorSpaceChoice, FileFormat, Medium,
-    SharpenChoice,
-};
-use crate::app_tests::{
-    element_rect, exported_files, exports_of, opened, settle, tap, toast_text,
-};
 use crate::State;
+use crate::app_tests::{element_rect, exported_files, exports_of, opened, settle, tap, toast_text};
+use crate::export::{Amount, BitDepthChoice, ColorSpaceChoice, FileFormat, Medium, SharpenChoice};
 use rune::{Runtime, TextEdit};
 
 fn shown(rt: &Runtime<State>, key: &str) -> bool {
@@ -33,7 +28,10 @@ fn the_panel_hangs_from_the_top_with_the_defaults_and_the_photos_name() {
     assert_eq!(rt.state.export_form.name.text, "test");
     let panel = element_rect(&rt, crate::export_ui::keys::EXPORT_PANEL);
     let header = element_rect(&rt, crate::chrome::keys::HEADER);
-    assert!(panel[1] <= header[1] + 1.0, "anchored at the top: {panel:?}");
+    assert!(
+        panel[1] <= header[1] + 1.0,
+        "anchored at the top: {panel:?}"
+    );
     assert!(panel[3] <= 844.0, "no taller than the window");
     tap(&mut rt, "export-location");
     rt.key(rune::KeyEvent::from(rune::Key::Escape));
@@ -56,13 +54,17 @@ fn the_panels_choices_change_only_its_export() {
     assert_eq!(f.mime, "image/png");
     let img = image::load_from_memory(&f.bytes).unwrap();
     assert_eq!(img.color(), image::ColorType::Rgb16);
-    assert_eq!(rt.state.settings.export_choice(), defaults, "Settings unchanged");
     assert_eq!(
-        toast_text(&rt.state),
-        "Exported holiday.png to Prism album"
+        rt.state.settings.export_choice(),
+        defaults,
+        "Settings unchanged"
     );
+    assert_eq!(toast_text(&rt.state), "Exported holiday.png to Prism album");
     tap(&mut rt, "export");
-    assert_eq!(rt.state.export_form.panel.as_ref().unwrap().choice, defaults);
+    assert_eq!(
+        rt.state.export_form.panel.as_ref().unwrap().choice,
+        defaults
+    );
 }
 
 #[test]
@@ -71,7 +73,10 @@ fn options_a_format_cannot_use_say_why() {
     tap(&mut rt, "export");
     assert!(shown(&rt, "export-quality-high"));
     assert!(shown(&rt, "export-depth-na") && !shown(&rt, "export-depth-high"));
-    assert!(!shown(&rt, "export-quality-lossless"), "JPEG has no lossless");
+    assert!(
+        !shown(&rt, "export-quality-lossless"),
+        "JPEG has no lossless"
+    );
     tap(&mut rt, "export-format-png");
     assert!(shown(&rt, "export-quality-na") && !shown(&rt, "export-quality-high"));
     assert!(shown(&rt, "export-depth-high"));
@@ -99,11 +104,20 @@ fn heic_is_offered_where_the_phone_encodes_it_in_srgb() {
     tap(&mut rt, "export-format-heic");
     assert!(shown(&rt, "export-space-na"), "HEIC says it is sRGB");
     assert_eq!(
-        rt.state.export_form.panel.as_ref().unwrap().choice.effective_space(),
+        rt.state
+            .export_form
+            .panel
+            .as_ref()
+            .unwrap()
+            .choice
+            .effective_space(),
         ColorSpaceChoice::Srgb
     );
     let f = press_export(&mut rt);
-    assert_eq!((f.name.as_str(), f.mime.as_str()), ("test.heic", "image/heic"));
+    assert_eq!(
+        (f.name.as_str(), f.mime.as_str()),
+        ("test.heic", "image/heic")
+    );
     assert_eq!(&f.bytes[4..12], b"ftypheic");
     let i420 = u32::from_le_bytes(f.bytes[12..16].try_into().unwrap());
     assert_eq!(i420, 320 * 200 * 3 / 2);
@@ -154,11 +168,27 @@ fn keep_location_is_per_export() {
     let mut rt = opened();
     tap(&mut rt, "export");
     tap(&mut rt, "export-location-on");
-    assert!(rt.state.export_form.panel.as_ref().unwrap().choice.keep_location);
+    assert!(
+        rt.state
+            .export_form
+            .panel
+            .as_ref()
+            .unwrap()
+            .choice
+            .keep_location
+    );
     press_export(&mut rt);
     assert!(!rt.state.settings.keep_location);
     tap(&mut rt, "export");
-    assert!(!rt.state.export_form.panel.as_ref().unwrap().choice.keep_location);
+    assert!(
+        !rt.state
+            .export_form
+            .panel
+            .as_ref()
+            .unwrap()
+            .choice
+            .keep_location
+    );
 }
 
 #[test]
@@ -168,12 +198,20 @@ fn a_second_export_waits_for_the_first_and_says_so() {
     crate::app_tests::export_now(&mut rt);
     assert!(rt.state.export_running());
     tap(&mut rt, "export");
-    assert!(shown(&rt, "export-blocked"), "the panel says an export is running");
     assert!(
-        crate::app_tests::texts(&rt).iter().any(|t| t == "An export is still running")
+        shown(&rt, "export-blocked"),
+        "the panel says an export is running"
+    );
+    assert!(
+        crate::app_tests::texts(&rt)
+            .iter()
+            .any(|t| t == "An export is still running")
     );
     tap(&mut rt, "export-go");
-    assert!(rt.state.export_form.panel.is_some(), "Export did nothing: the panel stays");
+    assert!(
+        rt.state.export_form.panel.is_some(),
+        "Export did nothing: the panel stays"
+    );
     drop(held);
     settle(&mut rt, "the first lands", |s| !s.export_running());
     rt.frame(0.0);
@@ -219,7 +257,13 @@ fn a_typed_extension_is_not_doubled() {
 #[test]
 fn the_panel_fits_a_320_point_window() {
     let mut rt = crate::app_tests::opened_at((320.0, 640.0));
-    rt.state.lib.media.exports().unwrap().heic.store(true, std::sync::atomic::Ordering::SeqCst);
+    rt.state
+        .lib
+        .media
+        .exports()
+        .unwrap()
+        .heic
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     tap(&mut rt, "export");
     tap(&mut rt, "export-sharpen-glossy");
     tap(&mut rt, "export-size-custom");
@@ -229,7 +273,11 @@ fn the_panel_fits_a_320_point_window() {
         .into_iter()
         .find(|e| e.key.as_deref() == Some(crate::export_ui::keys::EXPORT_PANEL))
         .unwrap();
-    assert!(panel.rect[0] >= 0.0 && panel.rect[0] + panel.rect[2] <= 320.0, "{:?}", panel.rect);
+    assert!(
+        panel.rect[0] >= 0.0 && panel.rect[0] + panel.rect[2] <= 320.0,
+        "{:?}",
+        panel.rect
+    );
     for e in rt.elements() {
         if !e.path.starts_with(&panel.path) || e.exiting {
             continue;
@@ -243,7 +291,11 @@ fn the_panel_fits_a_320_point_window() {
         );
         assert!(!e.text_cut, "{:?} is cut", e.text);
         if let (Some(t), false) = (e.text_size, e.wrap) {
-            assert!(t[0] <= r[2] + 1.5, "{:?} is wider than its box: {t:?} in {r:?}", e.text);
+            assert!(
+                t[0] <= r[2] + 1.5,
+                "{:?} is wider than its box: {t:?} in {r:?}",
+                e.text
+            );
         }
     }
 }
@@ -252,8 +304,14 @@ fn the_panel_fits_a_320_point_window() {
 fn a_jpeg_export_carries_the_originals_exif() {
     let mut rt = opened();
     let tiff = crate::exif::tests::sample_tiff();
-    crate::app_tests::open_via(&mut rt, "camera.jpg", crate::jpeg::tests::jpeg(40, 30, Some(&tiff)));
-    settle(&mut rt, "the camera JPEG opens", |s| s.session.photo.name == "camera.jpg" && crate::app_tests::idle(s));
+    crate::app_tests::open_via(
+        &mut rt,
+        "camera.jpg",
+        crate::jpeg::tests::jpeg(40, 30, Some(&tiff)),
+    );
+    settle(&mut rt, "the camera JPEG opens", |s| {
+        s.session.photo.name == "camera.jpg" && crate::app_tests::idle(s)
+    });
     tap(&mut rt, "export");
     tap(&mut rt, "export-format-jpg");
     let f = press_export(&mut rt);
@@ -267,22 +325,52 @@ fn the_export_rules_say_per_format_what_applies_and_why_not() {
     use crate::export::{ExportChoice, ExportQuality};
     use crate::export_ui::ExportRules;
     for format in FileFormat::ALL {
-        let c = ExportChoice { format, quality: ExportQuality::Lossless, ..Default::default() };
+        let c = ExportChoice {
+            format,
+            quality: ExportQuality::Lossless,
+            ..Default::default()
+        };
         let rules = ExportRules::of(&c, true);
         match &rules.quality {
             Ok(q) => {
                 assert!(format.lossy());
-                assert_eq!(q.offered.contains(&ExportQuality::Lossless), format.has_lossless());
-                assert_eq!(q.shown == ExportQuality::Lossless, format.has_lossless(), "{format:?}: a lossless quality it lacks is shown as maximum");
+                assert_eq!(
+                    q.offered.contains(&ExportQuality::Lossless),
+                    format.has_lossless()
+                );
+                assert_eq!(
+                    q.shown == ExportQuality::Lossless,
+                    format.has_lossless(),
+                    "{format:?}: a lossless quality it lacks is shown as maximum"
+                );
             }
-            Err(why) => assert!(!format.lossy() && why.contains("lossless"), "{format:?}: {why}"),
+            Err(why) => assert!(
+                !format.lossy() && why.contains("lossless"),
+                "{format:?}: {why}"
+            ),
         }
         assert_eq!(rules.high_depth.is_ok(), format.high_depth().is_some());
-        assert_eq!(rules.space.is_err(), format == FileFormat::Heic, "only HEIC is sRGB only");
-        assert_eq!(rules.sharpening, None, "sharpening amounts apply only once sharpening is on");
+        assert_eq!(
+            rules.space.is_err(),
+            format == FileFormat::Heic,
+            "only HEIC is sRGB only"
+        );
+        assert_eq!(
+            rules.sharpening, None,
+            "sharpening amounts apply only once sharpening is on"
+        );
     }
     let without_heic = ExportRules::of(&ExportChoice::default(), false);
-    assert!(!without_heic.formats.contains(&FileFormat::Heic), "HEIC only where it can be written");
-    let sharpened = ExportChoice { sharpen: SharpenChoice::On(Medium::ALL[0], Amount::Standard), ..Default::default() };
-    assert_eq!(ExportRules::of(&sharpened, true).sharpening, Some((Medium::ALL[0], Amount::Standard)));
+    assert!(
+        !without_heic.formats.contains(&FileFormat::Heic),
+        "HEIC only where it can be written"
+    );
+    let sharpened = ExportChoice {
+        sharpen: SharpenChoice::On(Medium::ALL[0], Amount::Standard),
+        ..Default::default()
+    };
+    assert_eq!(
+        ExportRules::of(&sharpened, true).sharpening,
+        Some((Medium::ALL[0], Amount::Standard))
+    );
 }

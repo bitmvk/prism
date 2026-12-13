@@ -1,8 +1,8 @@
-use crate::{IntoButton, ButtonFeel};
-use crate::geometry::UvRect;
-use crate::geometry::UvPt;
 use super::scopes::scopes;
 use super::*;
+use crate::geometry::UvPt;
+use crate::geometry::UvRect;
+use crate::{ButtonFeel, IntoButton};
 
 const MAX_H: f32 = 170.0;
 const PRESET_H: f32 = 20.0;
@@ -70,13 +70,16 @@ fn body(s: &State, width: f32) -> El {
                 _ => s.zoom().is_zoomed() && (s.zoom().zoom - p.zoom(s)).abs() < 0.01,
             };
             r.child(
-                el()
-                    .h_full()
+                el().h_full()
                     .px(7.0)
                     .center()
                     .radius(4.0)
                     .fill(if on { selected_fill() } else { press_fill() })
-                    .into_button(format!("desk-nav-{}", p.title().trim_end_matches('%')), format!("Zoom to {}", p.title()), ButtonFeel::Row)
+                    .into_button(
+                        format!("desk-nav-{}", p.title().trim_end_matches('%')),
+                        format!("Zoom to {}", p.title()),
+                        ButtonFeel::Row,
+                    )
                     .selected(on)
                     .el()
                     .child(
@@ -139,7 +142,11 @@ fn body(s: &State, width: f32) -> El {
             (d.y / d.h.max(1.0)).clamp(0.0, 1.0),
         );
         let aspect = s.preview_aspect();
-        let how = if d.phase == Phase::Up { crate::session::view::How::ComesToRestAndRenders } else { s.view_how_now() };
+        let how = if d.phase == Phase::Up {
+            crate::session::view::How::ComesToRestAndRenders
+        } else {
+            s.view_how_now()
+        };
         s.change_view(how, |z| z.center_on(uv, aspect));
         tx.instant();
     });

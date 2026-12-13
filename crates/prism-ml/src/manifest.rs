@@ -49,7 +49,9 @@ pub struct InputSpec {
     pub scale: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     #[default]
@@ -80,7 +82,9 @@ impl Format {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum RunsOn {
     #[default]
@@ -99,7 +103,9 @@ impl RunsOn {
 pub enum Aspect {
     #[default]
     Stretch,
-    Keep { multiple: u32 },
+    Keep {
+        multiple: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,7 +217,11 @@ impl Manifest {
     }
 
     pub fn file(&self) -> ModelFile {
-        ModelFile { id: self.id.clone(), format: self.format, runs_on: self.runs_on }
+        ModelFile {
+            id: self.id.clone(),
+            format: self.format,
+            runs_on: self.runs_on,
+        }
     }
 
     pub fn validate(&self) -> Result<()> {

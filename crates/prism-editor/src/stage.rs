@@ -1,15 +1,15 @@
-use crate::{ButtonFeel, IntoButton};
-use crate::UiIcon;
-use crate::geometry::UvRect;
-use crate::geometry::ImageSize;
-use crate::document::DrawnVersion;
-use prism_core::tool::Caller;
 use super::*;
+use crate::UiIcon;
+use crate::document::DrawnVersion;
 use crate::frame_metrics::{FrameMetrics, Measured, Part};
+use crate::geometry::ImageSize;
+use crate::geometry::UvRect;
+use crate::geometry::{StageChrome, StageInsets, StagePt, StageRect, StageSize};
 use crate::needs::Needs;
 use crate::photo_gesture::{DoubleTapDrag, PhotoGesture, PhotoGestureEnd, left_the_slop};
 use crate::session::view::{How, ViewTransform};
-use crate::geometry::{StageChrome, StageInsets, StagePt, StageRect, StageSize};
+use crate::{ButtonFeel, IntoButton};
+use prism_core::tool::Caller;
 
 pub(crate) const HOLD_ORIGINAL_MS: u64 = 300;
 
@@ -83,11 +83,18 @@ impl Default for ZoomView {
 
 impl ZoomView {
     pub(crate) fn of(geometry: StageGeometry, t: ViewTransform) -> Self {
-        Self { zoom: t.zoom, pan: t.pan, geometry }
+        Self {
+            zoom: t.zoom,
+            pan: t.pan,
+            geometry,
+        }
     }
 
     pub(crate) fn transform(&self) -> ViewTransform {
-        ViewTransform { zoom: self.zoom, pan: self.pan }
+        ViewTransform {
+            zoom: self.zoom,
+            pan: self.pan,
+        }
     }
 
     pub(crate) fn is_zoomed(&self) -> bool {
@@ -123,7 +130,12 @@ impl ZoomView {
         if self.geometry.free_pan {
             return pan;
         }
-        let StageInsets { top: t, right: r, bottom: b, left: l } = self.covers_in(stage);
+        let StageInsets {
+            top: t,
+            right: r,
+            bottom: b,
+            left: l,
+        } = self.covers_in(stage);
         let axis = |pan: f32, img: f32, side: f32, lo: f32, hi: f32| {
             let centre = (lo - hi) * 0.5;
             let reach = if self.geometry.crop_pan {
@@ -143,18 +155,28 @@ impl ZoomView {
         )
     }
 
-    pub(crate) fn image_rect(&self, stage: StageSize, aspect: crate::geometry::Aspect) -> StageRect {
+    pub(crate) fn image_rect(
+        &self,
+        stage: StageSize,
+        aspect: crate::geometry::Aspect,
+    ) -> StageRect {
         let fit = self.fit_rect(stage, aspect);
         let w = fit.size.width * self.zoom;
         let h = fit.size.height * self.zoom;
         let pan = self.clamp_pan(stage, StageSize::new(w, h), self.pan);
         StageRect::new(
-            StagePt::new((stage.width - w) * 0.5 + pan.x, (stage.height - h) * 0.5 + pan.y),
+            StagePt::new(
+                (stage.width - w) * 0.5 + pan.x,
+                (stage.height - h) * 0.5 + pan.y,
+            ),
             StageSize::new(w, h),
         )
     }
 
-    pub(crate) fn natural_one_to_one_zoom(&self, frame_px: crate::geometry::ImageSize) -> Option<f32> {
+    pub(crate) fn natural_one_to_one_zoom(
+        &self,
+        frame_px: crate::geometry::ImageSize,
+    ) -> Option<f32> {
         if frame_px.is_empty() {
             return None;
         }
@@ -203,13 +225,21 @@ impl ZoomView {
             return (1.0, StagePt::ORIGIN);
         }
         let fit = self.fit_rect(stage, aspect);
-        let cur_pan = self.clamp_pan(stage, StageSize::new(fit.size.width * self.zoom, fit.size.height * self.zoom), self.pan);
+        let cur_pan = self.clamp_pan(
+            stage,
+            StageSize::new(fit.size.width * self.zoom, fit.size.height * self.zoom),
+            self.pan,
+        );
         let ratio = next / self.zoom.max(1e-4);
         let a = at - stage.centre();
         let next_pan = a - (a - cur_pan) * ratio;
         (
             next,
-            self.clamp_pan(stage, StageSize::new(fit.size.width * next, fit.size.height * next), next_pan),
+            self.clamp_pan(
+                stage,
+                StageSize::new(fit.size.width * next, fit.size.height * next),
+                next_pan,
+            ),
         )
     }
 
@@ -243,18 +273,31 @@ impl ZoomView {
         }
         let stage = self.stage_size();
         let fit = self.fit_rect(stage, aspect);
-        self.pan = self.clamp_pan(stage, StageSize::new(fit.size.width * self.zoom, fit.size.height * self.zoom), pan);
+        self.pan = self.clamp_pan(
+            stage,
+            StageSize::new(fit.size.width * self.zoom, fit.size.height * self.zoom),
+            pan,
+        );
     }
 
     pub(crate) fn clamped_pan(&self, aspect: crate::geometry::Aspect) -> StagePt {
         let stage = self.stage_size();
         let fit = self.fit_rect(stage, aspect);
         let zoom = self.zoom.max(1.0);
-        self.clamp_pan(stage, StageSize::new(fit.size.width * zoom, fit.size.height * zoom), self.pan)
+        self.clamp_pan(
+            stage,
+            StageSize::new(fit.size.width * zoom, fit.size.height * zoom),
+            self.pan,
+        )
     }
 
     pub(crate) fn fit_pan(&self) -> StagePt {
-        let StageInsets { top: t, right: r, bottom: b, left: l } = self.covers_in(self.stage_size());
+        let StageInsets {
+            top: t,
+            right: r,
+            bottom: b,
+            left: l,
+        } = self.covers_in(self.stage_size());
         StagePt::new((l - r) * 0.5, (t - b) * 0.5)
     }
 
@@ -334,17 +377,32 @@ pub(crate) fn covers_in(covers: StageInsets, stage: StageSize) -> StageInsets {
 }
 
 pub(crate) fn inset_in(stage: StageSize) -> f32 {
-    FIT_MARGIN.min(stage.width * 0.25).min(stage.height * 0.25).max(0.0)
+    FIT_MARGIN
+        .min(stage.width * 0.25)
+        .min(stage.height * 0.25)
+        .max(0.0)
 }
 
-pub(crate) fn fit_in(stage: StageSize, covers: StageInsets, aspect: crate::geometry::Aspect) -> StageRect {
+pub(crate) fn fit_in(
+    stage: StageSize,
+    covers: StageInsets,
+    aspect: crate::geometry::Aspect,
+) -> StageRect {
     let inset = inset_in(stage);
-    let StageInsets { top: t, right: r, bottom: b, left: l } = covers_in(covers, stage);
+    let StageInsets {
+        top: t,
+        right: r,
+        bottom: b,
+        left: l,
+    } = covers_in(covers, stage);
     let fit = aspect.fitted_in(StageRect::of_size(StageSize::new(
         stage.width - 2.0 * inset - l - r,
         stage.height - 2.0 * inset - t - b,
     )));
-    StageRect::new(StagePt::new(fit.origin.x + inset + l, fit.origin.y + inset + t), fit.size)
+    StageRect::new(
+        StagePt::new(fit.origin.x + inset + l, fit.origin.y + inset + t),
+        fit.size,
+    )
 }
 
 #[derive(Default)]
@@ -364,8 +422,12 @@ pub(crate) struct StageTarget {
 
 impl StageTarget {
     pub(crate) fn stage(&self) -> Option<StageSize> {
-        let StageSize { width: w, height: h } = self.room;
-        (w > 0.0 && h > 0.0).then(|| StageSize::new(w, (h - self.chrome.above - self.chrome.below).max(1.0)))
+        let StageSize {
+            width: w,
+            height: h,
+        } = self.room;
+        (w > 0.0 && h > 0.0)
+            .then(|| StageSize::new(w, (h - self.chrome.above - self.chrome.below).max(1.0)))
     }
 
     pub(crate) fn fit(&self, aspect: crate::geometry::Aspect) -> Option<StageRect> {
@@ -385,7 +447,13 @@ pub(crate) struct StageAnim {
 }
 
 impl StageAnim {
-    pub(crate) fn run(from_chrome: StageChrome, from_fit: StageRect, p0: f32, speed: Option<f32>, now: f64) -> Self {
+    pub(crate) fn run(
+        from_chrome: StageChrome,
+        from_fit: StageRect,
+        p0: f32,
+        speed: Option<f32>,
+        now: f64,
+    ) -> Self {
         let rest = 1.0 - p0;
         let mut duration = PANEL_ANIM_SECS;
         let slope = speed.map(|v| {
@@ -444,7 +512,10 @@ fn stacked(chrome: StageChrome, fit: StageRect) -> [f32; 6] {
 }
 
 fn unstacked([above, below, x, y, w, h]: [f32; 6]) -> (StageChrome, StageRect) {
-    (StageChrome::new(above, below), StageRect::of_xywh([x, y, w, h]))
+    (
+        StageChrome::new(above, below),
+        StageRect::of_xywh([x, y, w, h]),
+    )
 }
 
 pub(crate) fn chrome_target(s: &State, safe_bottom: f32) -> StageChrome {
@@ -454,7 +525,10 @@ pub(crate) fn chrome_target(s: &State, safe_bottom: f32) -> StageChrome {
     if s.session.stage.chrome_hidden {
         return StageChrome::new(0.0, safe_bottom);
     }
-    StageChrome::new(HEADER_H, desired_panel_height(s) + rows_below_panel(s, safe_bottom))
+    StageChrome::new(
+        HEADER_H,
+        desired_panel_height(s) + rows_below_panel(s, safe_bottom),
+    )
 }
 
 pub(crate) fn covers_target(_: &State) -> StageInsets {
@@ -491,7 +565,12 @@ impl State {
             photo_adjust::end(self);
             self.end_view_gesture();
         }
-        self.session.drags.photo = self.session.drags.photo.take().and_then(|gesture| gesture.after(end));
+        self.session.drags.photo = self
+            .session
+            .drags
+            .photo
+            .take()
+            .and_then(|gesture| gesture.after(end));
         if end == PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation {
             self.end_view_animation();
         }
@@ -500,7 +579,12 @@ impl State {
     pub(crate) fn zoom(&self) -> ZoomView {
         let mut geometry = self.geometry;
         geometry.crop_pan = matches!(crop_view(self), Some(CropView::Crop(_)));
-        geometry.free_pan = self.session.drags.photo.as_ref().is_some_and(PhotoGesture::frees_the_pan)
+        geometry.free_pan = self
+            .session
+            .drags
+            .photo
+            .as_ref()
+            .is_some_and(PhotoGesture::frees_the_pan)
             || self.session.view.animation().is_some_and(|a| a.free);
         ZoomView::of(geometry, self.session.view.transform())
     }
@@ -522,7 +606,9 @@ impl State {
     }
 
     pub(crate) fn set_view(&mut self, transform: ViewTransform, how: How) {
-        if self.session.view.set(transform, how) == crate::session::view::GestureStepped::StartedMoving {
+        if self.session.view.set(transform, how)
+            == crate::session::view::GestureStepped::StartedMoving
+        {
             self.end_original_hold_leaving_tile_work();
             self.tile_worker.cancel();
         }
@@ -577,7 +663,10 @@ impl State {
     }
 
     fn render_the_fit_an_animation_ends_at(&mut self) {
-        if self.session.doc.rec().is_some() && (self.session.shown.fit.drawn() != self.session.doc.drawn_version() || !self.has_preview) {
+        if self.session.doc.rec().is_some()
+            && (self.session.shown.fit.drawn() != self.session.doc.drawn_version()
+                || !self.has_preview)
+        {
             self.render_fit(Quality::Final);
         }
     }
@@ -608,7 +697,8 @@ impl State {
 
     pub(crate) fn retarget_stage(&mut self, target: StageTarget, now: f64) {
         let was = &self.session.stage.target;
-        let window = (0..2).any(|i| (target.room.to_array()[i] - was.room.to_array()[i]).abs() >= 0.5)
+        let window = (0..2)
+            .any(|i| (target.room.to_array()[i] - was.room.to_array()[i]).abs() >= 0.5)
             || (target.safe - was.safe).abs() >= 0.5;
         if was.stage().is_none() || window {
             self.session.stage.anim = None;
@@ -617,14 +707,18 @@ impl State {
             return;
         }
         let (chrome, fit, vel) = self.stage_now(now);
-        let to = stacked(target.chrome, target.fit(self.preview_aspect()).unwrap_or(fit));
+        let to = stacked(
+            target.chrome,
+            target.fit(self.preview_aspect()).unwrap_or(fit),
+        );
         let from = stacked(chrome, fit);
         let d: [f32; 6] = std::array::from_fn(|i| to[i] - from[i]);
         let dd: f32 = d.iter().map(|d| d * d).sum();
         let vv: f32 = vel.iter().map(|v| v * v).sum();
         self.session.stage.target = target;
         self.session.stage.anim = (dd > 0.01).then(|| {
-            let speed = (vv > 1.0).then(|| vel.iter().zip(&d).map(|(v, d)| v * d).sum::<f32>() / dd);
+            let speed =
+                (vv > 1.0).then(|| vel.iter().zip(&d).map(|(v, d)| v * d).sum::<f32>() / dd);
             StageAnim::run(chrome, fit, 0.0, speed, now)
         });
         self.sync_stage_target();
@@ -682,7 +776,8 @@ impl State {
     }
 
     pub(crate) fn crop_unsettled(&self) -> bool {
-        self.session.view.crop.settle.is_some() && matches!(crop_view(self), Some(CropView::Crop(_)))
+        self.session.view.crop.settle.is_some()
+            && matches!(crop_view(self), Some(CropView::Crop(_)))
     }
 
     pub(crate) fn hold_crop_tiles(&mut self) {
@@ -732,9 +827,12 @@ impl State {
             && self.session.shown.base_frame_px.height > 0
         {
             self.session.shown.fit.ask_for(next_crop_view);
-            let refit = (self.session.jobs.rendered.is_pending() && self.session.shown.fit.drawn() != self.session.doc.drawn_version())
+            let refit = (self.session.jobs.rendered.is_pending()
+                && self.session.shown.fit.drawn() != self.session.doc.drawn_version())
                 || self.base_shows_other_geometry(self.preview_record().as_deref());
-            let Some(ticket) = self.ask_a_final_while_zoomed(next_crop_view, crate::preview::Route::Tiles) else {
+            let Some(ticket) =
+                self.ask_a_final_while_zoomed(next_crop_view, crate::preview::Route::Tiles)
+            else {
                 return;
             };
             self.session.shown.render_in_flight = None;
@@ -782,7 +880,9 @@ impl State {
         let aspect = self.preview_aspect();
         let now = tx.clock().max(self.clock);
         self.tile_worker.cancel();
-        self.session.rendered.tiles
+        self.session
+            .rendered
+            .tiles
             .clear_namespace(tiles::TileNamespace::Original);
         self.animate_view(ZoomAnim {
             start_clock: now,
@@ -799,7 +899,12 @@ impl State {
         tx.instant();
     }
 
-    pub(crate) fn start_double_tap_zoom(&mut self, anchor: StagePt, aspect: crate::geometry::Aspect, tx: &mut Tx) {
+    pub(crate) fn start_double_tap_zoom(
+        &mut self,
+        anchor: StagePt,
+        aspect: crate::geometry::Aspect,
+        tx: &mut Tx,
+    ) {
         self.end_photo_gesture(PhotoGestureEnd::ItsPanAndDoubleTap);
         self.end_view_gesture();
         self.end_original_hold();
@@ -811,10 +916,16 @@ impl State {
         self.animate_zoom_to(target, anchor, aspect, tx);
     }
 
-    pub(crate) fn animate_zoom_to(&mut self, target: f32, anchor: StagePt, aspect: crate::geometry::Aspect, tx: &mut Tx) {
-        let (to_zoom, to_pan) = self
-            .zoom()
-            .compute_zoom_at(target, anchor, aspect, self.session.shown.frame_px);
+    pub(crate) fn animate_zoom_to(
+        &mut self,
+        target: f32,
+        anchor: StagePt,
+        aspect: crate::geometry::Aspect,
+        tx: &mut Tx,
+    ) {
+        let (to_zoom, to_pan) =
+            self.zoom()
+                .compute_zoom_at(target, anchor, aspect, self.session.shown.frame_px);
         if to_zoom <= 1.001 {
             self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
             return;
@@ -845,13 +956,29 @@ impl State {
         let mut held = self.zoom();
         held.geometry.free_pan = false;
         let to_fit = !held.is_zoomed();
-        let to_pan = if to_fit { held.fit_pan() } else { held.clamped_pan(aspect) };
+        let to_pan = if to_fit {
+            held.fit_pan()
+        } else {
+            held.clamped_pan(aspect)
+        };
         let from_pan = held.pan;
         if (to_pan - from_pan).length() < 0.5 {
             match (to_fit, was_zoomed) {
                 (true, _) => self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders),
-                (false, true) => self.set_view(ViewTransform { zoom: held.zoom, pan: to_pan }, How::ComesToRestAndRenders),
-                (false, false) => self.set_view(ViewTransform { zoom: held.zoom, pan: to_pan }, self.view_how_now()),
+                (false, true) => self.set_view(
+                    ViewTransform {
+                        zoom: held.zoom,
+                        pan: to_pan,
+                    },
+                    How::ComesToRestAndRenders,
+                ),
+                (false, false) => self.set_view(
+                    ViewTransform {
+                        zoom: held.zoom,
+                        pan: to_pan,
+                    },
+                    self.view_how_now(),
+                ),
             }
             return;
         }
@@ -870,7 +997,9 @@ impl State {
 
     fn finish_unzoom(&mut self) {
         self.tile_worker.cancel();
-        self.session.rendered.tiles
+        self.session
+            .rendered
+            .tiles
             .clear_namespace(tiles::TileNamespace::Original);
         if self.session.doc.rec().is_none() {
             return;
@@ -921,7 +1050,12 @@ impl CropView {
     }
 }
 
-pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
+pub(crate) fn handle_photo_drag(
+    s: &mut State,
+    d: &mut Drag,
+    aspect: crate::geometry::Aspect,
+    tx: &mut Tx,
+) {
     if !s.has_preview {
         if d.phase == Phase::Up {
             s.end_photo_gesture(PhotoGestureEnd::AllOfIt);
@@ -933,12 +1067,20 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: crate::geom
         Phase::Down => {
             let zoom = s.zoom();
             let is_double_tap =
-                s.session.taps.pressed_for_a_second_tap(now, StagePt::at_drag(d), || on_photo(&zoom, zoom.stage_size(), aspect, StagePt::at_drag(d)));
+                s.session
+                    .taps
+                    .pressed_for_a_second_tap(now, StagePt::at_drag(d), || {
+                        on_photo(&zoom, zoom.stage_size(), aspect, StagePt::at_drag(d))
+                    });
             if is_double_tap {
                 s.settle_view();
                 s.end_original_hold();
                 let start_pan = s.zoom().clamped_pan(aspect);
-                s.session.drags.photo = Some(PhotoGesture::pressed_for_a_second_tap(StagePt::new(d.x, d.y), s.zoom().zoom, start_pan));
+                s.session.drags.photo = Some(PhotoGesture::pressed_for_a_second_tap(
+                    StagePt::new(d.x, d.y),
+                    s.zoom().zoom,
+                    start_pan,
+                ));
                 return;
             }
             s.end_view_animation();
@@ -959,8 +1101,12 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: crate::geom
             s.end_view_gesture();
             s.cancel_original_speculation();
             let released = match released {
-                Some(PhotoGesture::DoubleTapZoom(dtd)) => return double_tap_released(s, d, dtd, aspect, tx),
-                Some(PhotoGesture::Adjust(adjusting)) => return photo_adjust::released(s, adjusting, d, tx),
+                Some(PhotoGesture::DoubleTapZoom(dtd)) => {
+                    return double_tap_released(s, d, dtd, aspect, tx);
+                }
+                Some(PhotoGesture::Adjust(adjusting)) => {
+                    return photo_adjust::released(s, adjusting, d, tx);
+                }
                 Some(PhotoGesture::PressSpent) => return,
                 other => other,
             };
@@ -985,13 +1131,20 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: crate::geom
             if moved {
                 s.session.taps.forget_the_last_tap();
                 if let Some(start) = start {
-                    s.change_view(How::ComesToRestAndRenders, |z| z.set_pan(start + StagePt::travel_of_drag(d), aspect));
+                    s.change_view(How::ComesToRestAndRenders, |z| {
+                        z.set_pan(start + StagePt::travel_of_drag(d), aspect)
+                    });
                     tx.instant();
                 }
                 return;
             }
             let tap = d.dx.hypot(d.dy) < RUNE_TOUCH_SLOP_PT;
-            let photo = on_photo(&s.zoom(), s.zoom().stage_size(), aspect, StagePt::start_of_drag(d));
+            let photo = on_photo(
+                &s.zoom(),
+                s.zoom().stage_size(),
+                aspect,
+                StagePt::start_of_drag(d),
+            );
             if tap && tap_closes_panel(s) {
                 close_open_panel(s);
                 s.session.taps.tap_closed_a_panel(photo.then_some(PhotoTap {
@@ -1002,16 +1155,31 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: crate::geom
                 tx.animated();
                 return;
             }
-            let on_the_photo = (tap && photo).then_some(PhotoTap { at_secs: now, stage_pt: StagePt::new(d.start_x, d.start_y), closed_panel: false });
-            let toggles_the_chrome = tap && (photo || s.session.stage.chrome_hidden) && can_toggle_chrome(s);
-            if let Some(due_in) = s.session.taps.released(on_the_photo, toggles_the_chrome.then_some(now)) {
+            let on_the_photo = (tap && photo).then_some(PhotoTap {
+                at_secs: now,
+                stage_pt: StagePt::new(d.start_x, d.start_y),
+                closed_panel: false,
+            });
+            let toggles_the_chrome =
+                tap && (photo || s.session.stage.chrome_hidden) && can_toggle_chrome(s);
+            if let Some(due_in) = s
+                .session
+                .taps
+                .released(on_the_photo, toggles_the_chrome.then_some(now))
+            {
                 tx.wake_after(due_in);
             }
         }
     }
 }
 
-fn double_tap_released(s: &mut State, d: &Drag, dtd: DoubleTapDrag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
+fn double_tap_released(
+    s: &mut State,
+    d: &Drag,
+    dtd: DoubleTapDrag,
+    aspect: crate::geometry::Aspect,
+    tx: &mut Tx,
+) {
     if d.cancelled() {
         if dtd.zooms {
             if dtd.start_zoom <= 1.001 {
@@ -1035,13 +1203,20 @@ fn double_tap_released(s: &mut State, d: &Drag, dtd: DoubleTapDrag, aspect: crat
     s.start_double_tap_zoom(dtd.anchor, aspect, tx);
 }
 
-fn photo_drag_moved(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) -> Needs {
+fn photo_drag_moved(
+    s: &mut State,
+    d: &Drag,
+    aspect: crate::geometry::Aspect,
+    tx: &mut Tx,
+) -> Needs {
     if let Some(PhotoGesture::DoubleTapZoom(pressed)) = s.session.drags.photo {
         if tx.drag_repeat() {
             return Needs::NOTHING;
         }
         let pressed = PhotoGesture::DoubleTapZoom(pressed);
-        let zooming = pressed.becomes_once_moved(StagePt::new(d.dx, d.dy)).unwrap_or(pressed);
+        let zooming = pressed
+            .becomes_once_moved(StagePt::new(d.dx, d.dy))
+            .unwrap_or(pressed);
         let PhotoGesture::DoubleTapZoom(dtd @ DoubleTapDrag { zooms: true, .. }) = zooming else {
             return Needs::NOTHING;
         };
@@ -1054,8 +1229,12 @@ fn photo_drag_moved(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect, tx
         let factor = 2.0f32.powf(effective_dy / DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING);
         s.session.drags.photo = Some(zooming);
         let base = s.zoom().with_zoom_pan(dtd.start_zoom, dtd.start_pan);
-        let (next_zoom, next_pan) =
-            base.compute_zoom_at(dtd.start_zoom * factor, dtd.anchor, aspect, s.session.shown.frame_px);
+        let (next_zoom, next_pan) = base.compute_zoom_at(
+            dtd.start_zoom * factor,
+            dtd.anchor,
+            aspect,
+            s.session.shown.frame_px,
+        );
         if next_zoom <= 1.001 {
             let stage = s.zoom().stage_size();
             let a = dtd.anchor - stage.centre();
@@ -1063,11 +1242,22 @@ fn photo_drag_moved(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect, tx
             let pan = a - (a - dtd.start_pan) * k;
             s.set_view(ViewTransform { zoom: 1.0, pan }, How::GestureStep);
         } else {
-            s.set_view(ViewTransform { zoom: next_zoom, pan: next_pan }, How::GestureStep);
+            s.set_view(
+                ViewTransform {
+                    zoom: next_zoom,
+                    pan: next_pan,
+                },
+                How::GestureStep,
+            );
         }
         return Needs::NOTHING;
     }
-    if s.session.drags.photo.as_ref().is_some_and(PhotoGesture::spent) {
+    if s.session
+        .drags
+        .photo
+        .as_ref()
+        .is_some_and(PhotoGesture::spent)
+    {
         return Needs::NOTHING;
     }
     if photo_adjust::active(s) {
@@ -1078,7 +1268,9 @@ fn photo_drag_moved(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect, tx
     }
     if tx.drag_repeat() {
         let the_hold_is_armed = s.session.original.armed() && !s.session.original.holding();
-        if s.session.drags.photo.as_ref().is_some_and(|pressed| pressed.becomes_a_hold_once_held_still(StagePt::new(d.dx, d.dy), the_hold_is_armed)) {
+        if s.session.drags.photo.as_ref().is_some_and(|pressed| {
+            pressed.becomes_a_hold_once_held_still(StagePt::new(d.dx, d.dy), the_hold_is_armed)
+        }) {
             s.session.original.disarm();
             s.session.taps.forget_the_last_tap();
             s.session.drags.photo = Some(PhotoGesture::Tap { pans_from: None });
@@ -1090,14 +1282,26 @@ fn photo_drag_moved(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect, tx
     if s.session.original.holding() {
         return Needs::NOTHING;
     }
-    if s.session.drags.photo.as_ref().map_or(left_the_slop(StagePt::new(d.dx, d.dy)), |g| g.may_start_an_adjust(StagePt::new(d.dx, d.dy))) && photo_adjust::start(s)
+    if s.session
+        .drags
+        .photo
+        .as_ref()
+        .map_or(left_the_slop(StagePt::new(d.dx, d.dy)), |g| {
+            g.may_start_an_adjust(StagePt::new(d.dx, d.dy))
+        })
+        && photo_adjust::start(s)
     {
         s.cancel_original_speculation();
         s.session.taps.forget_the_last_tap();
         photo_adjust::moved(s, d);
         return Needs::REBUILD;
     }
-    let pans_from = s.session.drags.photo.as_ref().and_then(PhotoGesture::pans_from);
+    let pans_from = s
+        .session
+        .drags
+        .photo
+        .as_ref()
+        .and_then(PhotoGesture::pans_from);
     if left_the_slop(StagePt::new(d.dx, d.dy)) {
         s.session.taps.forget_the_last_tap();
         if pans_from.is_none() {
@@ -1115,7 +1319,9 @@ fn photo_drag_moved(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect, tx
     s.session.taps.forget_the_last_tap();
     s.session.drags.photo = Some(PhotoGesture::Pan { from: start });
     s.begin_zoom_gesture();
-    s.change_view(How::GestureStep, |z| z.set_pan(start + StagePt::travel_of_drag(d), aspect));
+    s.change_view(How::GestureStep, |z| {
+        z.set_pan(start + StagePt::travel_of_drag(d), aspect)
+    });
     Needs::NOTHING
 }
 
@@ -1162,22 +1368,44 @@ pub(crate) fn close_open_panel(s: &mut State) {
     s.close_panels();
 }
 
-pub(crate) fn overlay_rect(StageSize { width: w, height: h }: StageSize, k: f32) -> StageRect {
+pub(crate) fn overlay_rect(
+    StageSize {
+        width: w,
+        height: h,
+    }: StageSize,
+    k: f32,
+) -> StageRect {
     StageRect::of_xywh([w * (1.0 - k) * 0.5, h * (1.0 - k) * 0.5, w * k, h * k])
 }
 
-pub(crate) fn on_photo(zoom: &ZoomView, stage: StageSize, aspect: crate::geometry::Aspect, p: StagePt) -> bool {
+pub(crate) fn on_photo(
+    zoom: &ZoomView,
+    stage: StageSize,
+    aspect: crate::geometry::Aspect,
+    p: StagePt,
+) -> bool {
     zoom.image_rect(stage, aspect).contains(p)
 }
 
-pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: crate::geometry::Aspect, tx: &mut Tx) -> bool {
+pub(crate) fn handle_photo_magnify(
+    s: &mut State,
+    e: MagnifyEvent,
+    aspect: crate::geometry::Aspect,
+    tx: &mut Tx,
+) -> bool {
     if !s.has_preview {
         return false;
     }
     if let Some(CropView::Crop(id)) = crop_view(s) {
         s.session.drags.photo = match e.wheel || e.phase == GesturePhase::Ended {
-            true => PhotoGesture::a_view_gesture_ends(s.session.drags.photo.take(), &PhotoGesture::CropPinch),
-            false => PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::CropPinch),
+            true => PhotoGesture::a_view_gesture_ends(
+                s.session.drags.photo.take(),
+                &PhotoGesture::CropPinch,
+            ),
+            false => PhotoGesture::a_view_gesture_steps(
+                s.session.drags.photo.take(),
+                PhotoGesture::CropPinch,
+            ),
         };
         return crop_frame::pinch(s, id, e, tx);
     }
@@ -1195,14 +1423,18 @@ fn pinch_the_photo(s: &mut State, e: MagnifyEvent, aspect: crate::geometry::Aspe
         (false, GesturePhase::Began | GesturePhase::Moved) => How::GestureStep,
     };
     s.session.drags.photo = match how {
-        How::GestureStep => PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::Pinch),
+        How::GestureStep => {
+            PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::Pinch)
+        }
         _ => PhotoGesture::a_view_gesture_ends(s.session.drags.photo.take(), &PhotoGesture::Pinch),
     };
     if how == How::GestureStep {
         s.begin_zoom_gesture();
     }
     let frame_px = s.session.shown.frame_px;
-    s.change_view(how, |z| z.zoom_at(z.zoom * factor, StagePt::new(e.x, e.y), aspect, frame_px));
+    s.change_view(how, |z| {
+        z.zoom_at(z.zoom * factor, StagePt::new(e.x, e.y), aspect, frame_px)
+    });
     Needs::rebuild_if(how == How::ComesToRestAndRenders)
 }
 
@@ -1222,7 +1454,12 @@ fn wheel_zoom(e: WheelEvent) -> MagnifyEvent {
         .wheel(!continuous)
 }
 
-pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: crate::geometry::Aspect, tx: &mut Tx) -> bool {
+pub(crate) fn handle_photo_wheel(
+    s: &mut State,
+    e: WheelEvent,
+    aspect: crate::geometry::Aspect,
+    tx: &mut Tx,
+) -> bool {
     if !s.has_preview {
         return false;
     }
@@ -1240,7 +1477,11 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: crate::ge
     true
 }
 
-fn pan_the_photo_with_two_fingers(s: &mut State, e: WheelEvent, aspect: crate::geometry::Aspect) -> Needs {
+fn pan_the_photo_with_two_fingers(
+    s: &mut State,
+    e: WheelEvent,
+    aspect: crate::geometry::Aspect,
+) -> Needs {
     let was_active = s.session.view.gesture_running();
     photo_adjust::end(s);
     s.end_photo_gesture(PhotoGestureEnd::ItsDoubleTap);
@@ -1248,10 +1489,15 @@ fn pan_the_photo_with_two_fingers(s: &mut State, e: WheelEvent, aspect: crate::g
     let moved = e.dx != 0.0 || e.dy != 0.0;
     match e.phase {
         GesturePhase::Ended => {
-            s.session.drags.photo = PhotoGesture::a_view_gesture_ends(s.session.drags.photo.take(), &PhotoGesture::Wheel);
+            s.session.drags.photo = PhotoGesture::a_view_gesture_ends(
+                s.session.drags.photo.take(),
+                &PhotoGesture::Wheel,
+            );
             s.end_view_gesture();
             if s.zoom().is_zoomed() && moved {
-                s.change_view(How::ComesToRestAndRenders, |z| z.pan_by(StagePt::new(e.dx, e.dy), aspect));
+                s.change_view(How::ComesToRestAndRenders, |z| {
+                    z.pan_by(StagePt::new(e.dx, e.dy), aspect)
+                });
                 return Needs::REBUILD;
             }
             if was_active || (s.zoom().is_zoomed() && !s.tile_worker.is_busy()) {
@@ -1261,11 +1507,16 @@ fn pan_the_photo_with_two_fingers(s: &mut State, e: WheelEvent, aspect: crate::g
             Needs::NOTHING
         }
         GesturePhase::Began | GesturePhase::Moved => {
-            s.session.drags.photo = PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::Wheel);
+            s.session.drags.photo = PhotoGesture::a_view_gesture_steps(
+                s.session.drags.photo.take(),
+                PhotoGesture::Wheel,
+            );
             if s.zoom().is_zoomed() {
                 s.begin_zoom_gesture();
                 if moved {
-                    s.change_view(How::GestureStep, |z| z.pan_by(StagePt::new(e.dx, e.dy), aspect));
+                    s.change_view(How::GestureStep, |z| {
+                        z.pan_by(StagePt::new(e.dx, e.dy), aspect)
+                    });
                 }
             }
             Needs::NOTHING
@@ -1276,14 +1527,17 @@ fn pan_the_photo_with_two_fingers(s: &mut State, e: WheelEvent, aspect: crate::g
 fn scroll_the_zoomed_photo(s: &mut State, e: WheelEvent, aspect: crate::geometry::Aspect) -> Needs {
     s.end_photo_gesture(PhotoGestureEnd::ItsDoubleTap);
     s.end_original_hold();
-    let unphased =
-        e.notch || !e.precise || (e.phase == GesturePhase::Moved && !s.session.view.gesture_running());
+    let unphased = e.notch
+        || !e.precise
+        || (e.phase == GesturePhase::Moved && !s.session.view.gesture_running());
     let how = match (e.phase, unphased) {
         (GesturePhase::Ended, _) | (_, true) => How::ComesToRestAndRenders,
         (GesturePhase::Began | GesturePhase::Moved, false) => How::GestureStep,
     };
     s.session.drags.photo = match how {
-        How::GestureStep => PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::Wheel),
+        How::GestureStep => {
+            PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::Wheel)
+        }
         _ => PhotoGesture::a_view_gesture_ends(s.session.drags.photo.take(), &PhotoGesture::Wheel),
     };
     if how == How::GestureStep {
@@ -1421,17 +1675,31 @@ pub(crate) fn photo_stage(
                 let all_orig_ready = s.session.original.holding()
                     && (ty0..=ty1).all(|ty| {
                         (tx0..=tx1).all(|tx| {
-                            let slot = tiles::TileGrid { namespace: tiles::TileNamespace::Original, crop: display_crop, frame_px: display_frame, level: target_level }.tile(tx, ty);
-                            s.session.rendered.tiles.has_fresh(&slot, s.session.doc.drawn_version())
+                            let slot = tiles::TileGrid {
+                                namespace: tiles::TileNamespace::Original,
+                                crop: display_crop,
+                                frame_px: display_frame,
+                                level: target_level,
+                            }
+                            .tile(tx, ty);
+                            s.session
+                                .rendered
+                                .tiles
+                                .has_fresh(&slot, s.session.doc.drawn_version())
                         })
                     });
                 original_pixels_ready = all_orig_ready;
-                let best_uniform: Option<(u8, tiles::TileNamespace, DrawnVersion)> = if all_orig_ready {
-                    Some((target_level, tiles::TileNamespace::Original, s.session.doc.drawn_version()))
-                } else {
-                    s.best_uniform_edited_level(&pyramid, visible_uv, target_level)
-                        .map(|(lvl, rev)| (lvl, tiles::TileNamespace::Edited, rev))
-                };
+                let best_uniform: Option<(u8, tiles::TileNamespace, DrawnVersion)> =
+                    if all_orig_ready {
+                        Some((
+                            target_level,
+                            tiles::TileNamespace::Original,
+                            s.session.doc.drawn_version(),
+                        ))
+                    } else {
+                        s.best_uniform_edited_level(&pyramid, visible_uv, target_level)
+                            .map(|(lvl, rev)| (lvl, tiles::TileNamespace::Edited, rev))
+                    };
 
                 let push_level = |parent: El,
                                   lvl: u8,
@@ -1456,7 +1724,13 @@ pub(crate) fn photo_stage(
                     };
                     for ty in ly0..=ly1 {
                         for tx in lx0..=lx1 {
-                            let slot = tiles::TileGrid { namespace: ns, crop: display_crop, frame_px: display_frame, level: lvl }.tile(tx, ty);
+                            let slot = tiles::TileGrid {
+                                namespace: ns,
+                                crop: display_crop,
+                                frame_px: display_frame,
+                                level: lvl,
+                            }
+                            .tile(tx, ty);
                             let Some(tile) = s.session.rendered.tiles.get(&slot) else {
                                 continue;
                             };
@@ -1504,7 +1778,10 @@ pub(crate) fn photo_stage(
             }
         } else {
             let orig_ready = s.original_fit_fresh()
-                && s.session.original.fit().is_some_and(|o| o.pixels.size() != (0, 0));
+                && s.session
+                    .original
+                    .fit()
+                    .is_some_and(|o| o.pixels.size() != (0, 0));
             original_pixels_ready = s.session.original.holding() && orig_ready;
             let fit_pixels = if original_pixels_ready && let Some(orig) = s.session.original.fit() {
                 &orig.pixels
@@ -1512,9 +1789,14 @@ pub(crate) fn photo_stage(
                 &s.preview
             };
             let unplaced = original_pixels_ready
-                && s.session.original.fit().is_some_and(|o| o.without.is_none());
+                && s.session
+                    .original
+                    .fit()
+                    .is_some_and(|o| o.without.is_none());
             let fit_aspect = match fit_pixels.size() {
-                (w, h) if unplaced && w > 0 && h > 0 => crate::geometry::Aspect::of_frame(ImageSize::new(w, h)),
+                (w, h) if unplaced && w > 0 && h > 0 => {
+                    crate::geometry::Aspect::of_frame(ImageSize::new(w, h))
+                }
                 _ => aspect,
             };
             let [x, y, w, h] = baked_zoom.fit_rect(stage_size, fit_aspect).to_xywh();
@@ -1528,7 +1810,9 @@ pub(crate) fn photo_stage(
             );
         }
         let mut canvas_input = None;
-        if let Some((visuals, input)) = canvas(s.session.original.holding() && original_pixels_ready) {
+        if let Some((visuals, input)) =
+            canvas(s.session.original.holding() && original_pixels_ready)
+        {
             scale_layer = scale_layer.child(visuals);
             canvas_input = Some(input);
         }
@@ -1666,7 +1950,10 @@ pub(crate) fn photo_stage(
         && !s.session.view.animation().is_some_and(|a| a.to_fit)
     {
         let reset_label = if baked_zoom.is_zoomed() {
-            format!("{}% · Fit", baked_zoom.display_percent(s.session.shown.frame_px))
+            format!(
+                "{}% · Fit",
+                baked_zoom.display_percent(s.session.shown.frame_px)
+            )
         } else {
             "Fit".into()
         };
@@ -1703,7 +1990,12 @@ pub(crate) fn photo_stage(
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.96)
-            .into_button(crate::stage::keys::RESET_ZOOM, "Reset zoom", ButtonFeel::Plain).el()
+            .into_button(
+                crate::stage::keys::RESET_ZOOM,
+                "Reset zoom",
+                ButtonFeel::Plain,
+            )
+            .el()
             .on_press(|s: &mut State, tx: &mut Tx| {
                 s.animate_reset_zoom(tx);
             })
@@ -1781,7 +2073,11 @@ pub(crate) fn poll_zoom_animation(s: &mut State, clock: f64, tx: &mut Tx) -> Nee
         }
         None => anim.from_pan + (anim.to_pan - anim.from_pan) * ease,
     };
-    let pan = s.zoom().clamp_pan(stage, StageSize::new(fit.size.width * z, fit.size.height * z), pan);
+    let pan = s.zoom().clamp_pan(
+        stage,
+        StageSize::new(fit.size.width * z, fit.size.height * z),
+        pan,
+    );
     s.set_view(ViewTransform { zoom: z, pan }, How::AnimationFrame);
     Needs::REDRAW
 }

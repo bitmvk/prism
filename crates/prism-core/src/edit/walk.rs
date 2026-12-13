@@ -88,7 +88,10 @@ impl<'a, 's> Slot<'a, 's> {
     pub fn entries_rendered_before(&self) -> Vec<&'a StackEntry> {
         let mut levels: Vec<&Slot<'a, 's>> = self.levels().collect();
         levels.reverse();
-        levels.into_iter().flat_map(|s| s.siblings_before()).collect()
+        levels
+            .into_iter()
+            .flat_map(|s| s.siblings_before())
+            .collect()
     }
 }
 
@@ -166,7 +169,10 @@ pub(super) fn for_each_id_mut(entry: &mut StackEntry, f: &mut impl FnMut(&mut In
     }
 }
 
-pub(super) fn retain_entries(entries: &mut Vec<StackEntry>, keep: &mut impl FnMut(&mut StackEntry) -> bool) {
+pub(super) fn retain_entries(
+    entries: &mut Vec<StackEntry>,
+    keep: &mut impl FnMut(&mut StackEntry) -> bool,
+) {
     entries.retain_mut(|e| keep(e));
     for e in entries {
         if let StackEntry::Masked(m) = e {
@@ -246,7 +252,8 @@ impl EditRecord {
         mut visit: impl FnMut(Node<'a>, Option<&Slot<'a, '_>>) -> ControlFlow<B>,
     ) -> Option<B> {
         if let Some(raw) = &self.raw {
-            if let ControlFlow::Break(b) = visit(Node::Instance(&raw.demosaic, Role::Demosaic), None)
+            if let ControlFlow::Break(b) =
+                visit(Node::Instance(&raw.demosaic, Role::Demosaic), None)
             {
                 return Some(b);
             }
@@ -432,9 +439,18 @@ mod tests {
     fn a_mask_modifier_is_part_of_its_mask() {
         let rec = record();
         let mask_entry = &rec.stack[1];
-        assert!(mask_entry.holds(InstanceId(6)), "a modifier is held by its mask entry");
-        assert!(mask_entry.holds(InstanceId(10)), "and by every enclosing mask entry");
-        assert_eq!(rec.mask_holding(InstanceId(10)).map(|m| m.id), Some(InstanceId(8)));
+        assert!(
+            mask_entry.holds(InstanceId(6)),
+            "a modifier is held by its mask entry"
+        );
+        assert!(
+            mask_entry.holds(InstanceId(10)),
+            "and by every enclosing mask entry"
+        );
+        assert_eq!(
+            rec.mask_holding(InstanceId(10)).map(|m| m.id),
+            Some(InstanceId(8))
+        );
         assert_eq!(index_holding(&rec.stack, InstanceId(10)), Some(1));
     }
 
@@ -443,7 +459,12 @@ mod tests {
         let rec = record();
         let before = walk_entries(&rec.stack, |n, slot| {
             if n.id() == InstanceId(11) {
-                ControlFlow::Break(slot.entries_rendered_before().iter().map(|e| e.id().0).collect())
+                ControlFlow::Break(
+                    slot.entries_rendered_before()
+                        .iter()
+                        .map(|e| e.id().0)
+                        .collect(),
+                )
             } else {
                 ControlFlow::Continue(())
             }
@@ -459,21 +480,43 @@ mod tests {
             asked.push(e.id().0);
             !matches!(e.id().0, 7 | 12)
         });
-        assert_eq!(asked, [3, 4, 12, 7, 8, 11], "each level, then the levels inside what it kept");
+        assert_eq!(
+            asked,
+            [3, 4, 12, 7, 8, 11],
+            "each level, then the levels inside what it kept"
+        );
         let ids = |entries: &[StackEntry]| entries.iter().map(|e| e.id().0).collect::<Vec<_>>();
         assert_eq!(ids(&rec.stack), [3, 4]);
-        assert_eq!(ids(&rec.find_mask_stack(InstanceId(4)).unwrap().entries), [8]);
+        assert_eq!(
+            ids(&rec.find_mask_stack(InstanceId(4)).unwrap().entries),
+            [8]
+        );
         let mut rec = record();
         retain_entries(&mut rec.stack, &mut |e| e.id().0 != 4);
-        assert_eq!(ids(&rec.stack), [3, 12], "a dropped mask stack takes its entries with it");
+        assert_eq!(
+            ids(&rec.stack),
+            [3, 12],
+            "a dropped mask stack takes its entries with it"
+        );
     }
 
     #[test]
     fn take_entry_lifts_an_entry_out_of_whichever_level_holds_it() {
         let mut rec = record();
-        assert_eq!(take_entry(&mut rec.stack, InstanceId(11)).map(|e| e.id()), Some(InstanceId(11)));
-        assert!(rec.find_mask_stack(InstanceId(8)).unwrap().entries.is_empty());
-        assert!(take_entry(&mut rec.stack, InstanceId(9)).is_none(), "a mask source is not an entry");
+        assert_eq!(
+            take_entry(&mut rec.stack, InstanceId(11)).map(|e| e.id()),
+            Some(InstanceId(11))
+        );
+        assert!(
+            rec.find_mask_stack(InstanceId(8))
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(
+            take_entry(&mut rec.stack, InstanceId(9)).is_none(),
+            "a mask source is not an entry"
+        );
         let (level, at) = level_holding_mut(&mut rec.stack, InstanceId(8)).unwrap();
         assert_eq!((level.len(), at), (2, 1));
     }

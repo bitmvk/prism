@@ -30,11 +30,18 @@ fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) 
     for a in &d.advisories {
         let (tool, other) = (d.id.clone(), a.other().clone());
         let advice = match (a, position_of(&other)) {
-            (Advisory::Before(_), Some(p)) if p < slot.index() => Advice::UsuallyBefore { tool, other },
-            (Advisory::After(_), Some(p)) if p > slot.index() => Advice::UsuallyAfter { tool, other },
+            (Advisory::Before(_), Some(p)) if p < slot.index() => {
+                Advice::UsuallyBefore { tool, other }
+            }
+            (Advisory::After(_), Some(p)) if p > slot.index() => {
+                Advice::UsuallyAfter { tool, other }
+            }
             _ => continue,
         };
-        issues.push(Issue::Advisory { at: inst.id(), advice });
+        issues.push(Issue::Advisory {
+            at: inst.id(),
+            advice,
+        });
     }
     issues
 }
@@ -44,17 +51,32 @@ impl Engine {
         self.resolve_with(rec, IdentityTools::Skipped)
     }
 
-    pub(crate) fn resolve_with<'r>(&self, rec: &'r EditRecord, identity_tools: IdentityTools) -> Resolved<'r> {
+    pub(crate) fn resolve_with<'r>(
+        &self,
+        rec: &'r EditRecord,
+        identity_tools: IdentityTools,
+    ) -> Resolved<'r> {
         let gpu_lost = self.gpu_skips_of(&rec.source().id);
-        let rule = SkipRule { identity_tools, ..self.skip_rule(&gpu_lost) };
+        let rule = SkipRule {
+            identity_tools,
+            ..self.skip_rule(&gpu_lost)
+        };
         Resolved::new(rec, &rule)
     }
 
     fn skip_rule<'e>(&'e self, gpu_lost: &'e HashSet<InstanceId>) -> SkipRule<'e> {
-        SkipRule { registry: &self.registry, gpu_lost, identity_tools: IdentityTools::Skipped }
+        SkipRule {
+            registry: &self.registry,
+            gpu_lost,
+            identity_tools: IdentityTools::Skipped,
+        }
     }
 
-    pub(crate) fn planned<T>(&self, rec: &EditRecord, plan: impl FnOnce(&Resolved) -> Result<T>) -> Result<T> {
+    pub(crate) fn planned<T>(
+        &self,
+        rec: &EditRecord,
+        plan: impl FnOnce(&Resolved) -> Result<T>,
+    ) -> Result<T> {
         plan(&self.resolve(rec))
     }
 
@@ -62,14 +84,20 @@ impl Engine {
         let rec = res.record();
         let failed = res.plan_failures();
         assert!(
-            built.failed_instances().all(|at| failed.iter().any(|f| f.at == at)),
+            built
+                .failed_instances()
+                .all(|at| failed.iter().any(|f| f.at == at)),
             "a render settles failures of the plan it built, so it knows every failure that plan found"
         );
         rec.walk(|n, _| {
             if let Node::Instance(inst, _) = n {
                 let at = (rec.source().id.clone(), inst.id());
                 match failed.iter().find(|f| f.at == inst.id()) {
-                    Some(f) => self.caches.tool_failures.remember(at, f.tool.clone(), f.failure.clone()),
+                    Some(f) => {
+                        self.caches
+                            .tool_failures
+                            .remember(at, f.tool.clone(), f.failure.clone())
+                    }
                     None if res.runs(inst) => self.caches.tool_failures.forget(&at),
                     None => {}
                 }
@@ -79,7 +107,11 @@ impl Engine {
     }
 
     fn gpu_skips_of(&self, source: &SourceId) -> Arc<HashSet<InstanceId>> {
-        self.gpu_skips.lock().get(source).cloned().unwrap_or_default()
+        self.gpu_skips
+            .lock()
+            .get(source)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn skip_of(&self, rec: &EditRecord, inst: &Instance) -> Option<Skip> {
@@ -126,7 +158,9 @@ impl Engine {
                     .registry
                     .tool(inst.tool())
                     .is_some_and(|d| d.advisories.contains(&Advisory::After(def.id.clone())));
-            let must_after = def.advisories.contains(&Advisory::After(inst.tool().clone()))
+            let must_after = def
+                .advisories
+                .contains(&Advisory::After(inst.tool().clone()))
                 || self
                     .registry
                     .tool(inst.tool())
@@ -144,12 +178,18 @@ impl Engine {
     pub fn validate(&self, rec: &EditRecord) -> Vec<Issue> {
         let src = self.source(rec).ok();
         let mut issues = self.validate_with(&self.resolve(rec), src.as_deref());
-        issues.extend(self.caches.tool_failures.of(&rec.source().id, |at| rec.find(at).is_some()));
+        issues.extend(
+            self.caches
+                .tool_failures
+                .of(&rec.source().id, |at| rec.find(at).is_some()),
+        );
         issues
     }
 
     pub fn remembered_failure(&self, rec: &EditRecord, inst: InstanceId) -> Option<ToolFailure> {
-        self.caches.tool_failures.at(&(rec.source().id.clone(), inst))
+        self.caches
+            .tool_failures
+            .at(&(rec.source().id.clone(), inst))
     }
 
     pub(super) fn validate_with(&self, res: &Resolved, src: Option<&SourceImage>) -> Vec<Issue> {
@@ -179,7 +219,9 @@ impl Engine {
             if res.cannot_run(inst).is_some() {
                 return ControlFlow::Continue(());
             }
-            let d = res.def(inst).expect("an instance that can run has a definition");
+            let d = res
+                .def(inst)
+                .expect("an instance that can run has a definition");
             for (k, v) in inst.params().iter() {
                 match d.params.iter().find(|p| p.key == k) {
                     None => issues.push(err(Some(inst.id()), Problem::UnknownParam(k.to_string()))),
@@ -194,7 +236,10 @@ impl Engine {
                 Role::Demosaic => match (&d.kind, &cfa) {
                     (ToolKind::Demosaic(dm), Some(cfa)) if !dm.supports(cfa) => {
                         let cfa = CfaSize::of(cfa);
-                        issues.push(err(Some(inst.id()), Problem::CfaUnsupported { tool: tool(), cfa }))
+                        issues.push(err(
+                            Some(inst.id()),
+                            Problem::CfaUnsupported { tool: tool(), cfa },
+                        ))
                     }
                     (ToolKind::Demosaic(_), _) => {}
                     _ => issues.push(err(Some(inst.id()), Problem::NotDemosaic(tool()))),

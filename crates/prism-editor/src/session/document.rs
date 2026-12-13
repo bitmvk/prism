@@ -1,4 +1,7 @@
-use crate::follow_context::{ContextNotFollowed, ContextsAt, ContextsSeen, GestureFollowing, GestureStartContexts, follow_a_changed_context, follow_and_say_what_was_written};
+use crate::follow_context::{
+    ContextNotFollowed, ContextsAt, ContextsSeen, GestureFollowing, GestureStartContexts,
+    follow_a_changed_context, follow_and_say_what_was_written,
+};
 use crate::history::{Dir, History};
 use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit, StackEntry};
 use prism_core::tool::Caller;
@@ -65,7 +68,10 @@ pub(crate) struct Applied<T> {
 
 impl<T> Applied<T> {
     fn nothing_applied() -> Self {
-        Self { out: None, pending: PendingAfterChange::Kept }
+        Self {
+            out: None,
+            pending: PendingAfterChange::Kept,
+        }
     }
 }
 
@@ -126,7 +132,10 @@ struct GestureStart {
 impl GestureStart {
     fn of(rec: &Arc<EditRecord>, contexts: ContextsAt, version: ContentVersion) -> Self {
         Self {
-            at: Arc::new(GestureStartContexts { record: rec.clone(), contexts }),
+            at: Arc::new(GestureStartContexts {
+                record: rec.clone(),
+                contexts,
+            }),
             version,
             drawn_by_an_overlay: false,
             following: GestureFollowing::default(),
@@ -263,12 +272,26 @@ impl Document {
         change: Change,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
     ) -> Applied<T> {
-        let Some(rec) = self.rec.as_ref() else { return Applied::nothing_applied() };
-        let in_a_gesture = change.undo == Undo::Recorded && (change.progress != Progress::Completed || self.gesture_start.is_some());
+        let Some(rec) = self.rec.as_ref() else {
+            return Applied::nothing_applied();
+        };
+        let in_a_gesture = change.undo == Undo::Recorded
+            && (change.progress != Progress::Completed || self.gesture_start.is_some());
         let seen = match in_a_gesture {
             true => {
-                let start = self.gesture_start.get_or_insert_with(|| GestureStart::of(rec, ContextsAt::computed_now(eng, Caller::Gesture, rec), self.content));
-                ContextsSeen::during_a_gesture_step(eng, start.at.clone(), rec, start.following.clone())
+                let start = self.gesture_start.get_or_insert_with(|| {
+                    GestureStart::of(
+                        rec,
+                        ContextsAt::computed_now(eng, Caller::Gesture, rec),
+                        self.content,
+                    )
+                });
+                ContextsSeen::during_a_gesture_step(
+                    eng,
+                    start.at.clone(),
+                    rec,
+                    start.following.clone(),
+                )
             }
             false => ContextsSeen::before_the_record_changes(rec),
         };
@@ -285,7 +308,9 @@ impl Document {
         if change.undo == Undo::NotRecorded {
             return self.apply_outside_undo(eng, change, seen, f);
         }
-        let Some(rec) = self.rec.as_mut() else { return Applied::nothing_applied() };
+        let Some(rec) = self.rec.as_mut() else {
+            return Applied::nothing_applied();
+        };
         let gesture_start = &self.gesture_start;
         let contexts_now = || match gesture_start {
             Some(start) if Arc::ptr_eq(&start.at.record, rec) => start.at.contexts.clone(),
@@ -295,14 +320,23 @@ impl Document {
         let before = match change.progress {
             Progress::Completed => Some(rec.clone()),
             progress => {
-                let start = self.gesture_start.get_or_insert_with(|| GestureStart::of(rec, ContextsAt::computed_now(eng, Caller::Gesture, rec), self.content));
+                let start = self.gesture_start.get_or_insert_with(|| {
+                    GestureStart::of(
+                        rec,
+                        ContextsAt::computed_now(eng, Caller::Gesture, rec),
+                        self.content,
+                    )
+                });
                 start.drawn_by_an_overlay |= progress == Progress::GestureStepDrawnByAnOverlay;
                 None
             }
         };
         let (out, followed) = EditRecord::copy_on_write(rec).edit(eng.registry(), |rec| {
             let out = f(rec);
-            (out, follow_and_say_what_was_written(eng, Caller::Gesture, rec, seen))
+            (
+                out,
+                follow_and_say_what_was_written(eng, Caller::Gesture, rec, seen),
+            )
         });
         if let Some(start) = &mut self.gesture_start {
             start.following.note(&followed);
@@ -329,7 +363,10 @@ impl Document {
                 self.drawn.advance();
             }
         }
-        Applied { out: Some(out), pending: self.pending_after_the_record_changed() }
+        Applied {
+            out: Some(out),
+            pending: self.pending_after_the_record_changed(),
+        }
     }
 
     fn apply_outside_undo<T>(
@@ -339,35 +376,58 @@ impl Document {
         seen: &ContextsSeen,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
     ) -> Applied<T> {
-        assert_eq!(change.progress, Progress::Completed, "a change outside undo is never a step of a gesture");
-        let Some(rec) = self.rec.as_mut() else { return Applied::nothing_applied() };
+        assert_eq!(
+            change.progress,
+            Progress::Completed,
+            "a change outside undo is never a step of a gesture"
+        );
+        let Some(rec) = self.rec.as_mut() else {
+            return Applied::nothing_applied();
+        };
         let before = rec.clone();
         let (out, not_followed) = EditRecord::copy_on_write(rec).edit(eng.registry(), |rec| {
             let out = f(rec);
-            (out, follow_a_changed_context(eng, Caller::Gesture, rec, seen))
+            (
+                out,
+                follow_a_changed_context(eng, Caller::Gesture, rec, seen),
+            )
         });
         self.contexts_not_followed.extend(not_followed);
         self.with_pending = OnceCell::new();
         for id in rebaked_instances(&before, rec) {
             if let Some(inst) = rec.find(id) {
-                self.baked_outside_undo.insert(id, BakeThatLandedOutsideUndo::of(inst));
+                self.baked_outside_undo
+                    .insert(id, BakeThatLandedOutsideUndo::of(inst));
             }
         }
         if *before != **rec {
             self.content = ContentVersion::next();
             self.drawn.advance();
         }
-        Applied { out: Some(out), pending: self.pending_after_the_record_changed() }
+        Applied {
+            out: Some(out),
+            pending: self.pending_after_the_record_changed(),
+        }
     }
 
     fn complete_gesture(&mut self, before_this_change: &EditRecord) {
-        let Some(rec) = self.rec.as_deref() else { return };
+        let Some(rec) = self.rec.as_deref() else {
+            return;
+        };
         let changed_by_this = *before_this_change != *rec;
         let (start_version, drawn_by_an_overlay, same_as_start) = match self.gesture_start.take() {
-            Some(start) => (start.version, start.drawn_by_an_overlay, *start.content() == *rec),
+            Some(start) => (
+                start.version,
+                start.drawn_by_an_overlay,
+                *start.content() == *rec,
+            ),
             None => (self.content, false, !changed_by_this),
         };
-        self.content = if same_as_start { start_version } else { ContentVersion::next() };
+        self.content = if same_as_start {
+            start_version
+        } else {
+            ContentVersion::next()
+        };
         if changed_by_this || (drawn_by_an_overlay && !same_as_start) {
             self.drawn.advance();
         }
@@ -381,7 +441,9 @@ impl Document {
         self.gesture_running = false;
         let Some(rec) = &self.rec else { return };
         self.history.end_gesture(rec, eng);
-        let Some(start) = self.gesture_start.take() else { return };
+        let Some(start) = self.gesture_start.take() else {
+            return;
+        };
         if *start.content() == **rec {
             self.content = start.version;
         } else if start.drawn_by_an_overlay {
@@ -389,21 +451,34 @@ impl Document {
         }
     }
 
-    pub(in crate::session) fn take_history_steps(&mut self, dir: Dir, steps: usize, eng: &Engine) -> Applied<()> {
-        let Some(now) = self.rec.as_ref() else { return Applied::nothing_applied() };
-        let Some((before, its_contexts)) = self.history.take(dir, steps, now, || ContextsAt::computed_now(eng, Caller::Gesture, now)) else {
+    pub(in crate::session) fn take_history_steps(
+        &mut self,
+        dir: Dir,
+        steps: usize,
+        eng: &Engine,
+    ) -> Applied<()> {
+        let Some(now) = self.rec.as_ref() else {
+            return Applied::nothing_applied();
+        };
+        let Some((before, its_contexts)) = self.history.take(dir, steps, now, || {
+            ContextsAt::computed_now(eng, Caller::Gesture, now)
+        }) else {
             return Applied::nothing_applied();
         };
         self.restore(&before, its_contexts, eng)
     }
 
     pub(in crate::session) fn abandon_gesture(&mut self, eng: &Engine) -> Applied<()> {
-        let Some((before, its_contexts)) = self.history.abandon_gesture() else { return Applied::nothing_applied() };
+        let Some((before, its_contexts)) = self.history.abandon_gesture() else {
+            return Applied::nothing_applied();
+        };
         self.restore(&before, its_contexts, eng)
     }
 
     fn restore(&mut self, to: &EditRecord, its_contexts: ContextsAt, eng: &Engine) -> Applied<()> {
-        let Some(rec) = self.rec.as_mut() else { return Applied::nothing_applied() };
+        let Some(rec) = self.rec.as_mut() else {
+            return Applied::nothing_applied();
+        };
         let now = rec.clone();
         let host = eng.host_data();
         let baked_outside_undo = &self.baked_outside_undo;
@@ -412,9 +487,16 @@ impl Document {
             rec.set_stack(to.stack().to_vec());
             rec.merge_blobs(to.blobs());
             rec.keep_bakes_that_still_hold(&now, &host, |baked| {
-                baked_outside_undo.get(&baked.id()).is_some_and(|landed| *landed == BakeThatLandedOutsideUndo::of(baked))
+                baked_outside_undo
+                    .get(&baked.id())
+                    .is_some_and(|landed| *landed == BakeThatLandedOutsideUndo::of(baked))
             });
-            follow_a_changed_context(eng, Caller::Gesture, rec, &ContextsSeen::Computed(its_contexts))
+            follow_a_changed_context(
+                eng,
+                Caller::Gesture,
+                rec,
+                &ContextsSeen::Computed(its_contexts),
+            )
         });
         self.contexts_not_followed.extend(not_followed);
         self.with_pending = OnceCell::new();
@@ -422,11 +504,19 @@ impl Document {
         self.gesture_start = None;
         self.content = ContentVersion::next();
         self.drawn.advance();
-        Applied { out: Some(()), pending: self.pending_after_the_record_changed() }
+        Applied {
+            out: Some(()),
+            pending: self.pending_after_the_record_changed(),
+        }
     }
 
-    pub(in crate::session) fn follow_a_tool_reload(&mut self, reloaded: &Engine) -> PendingAfterChange {
-        if self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {}).pending == PendingAfterChange::ItsPlaceIsGone {
+    pub(in crate::session) fn follow_a_tool_reload(
+        &mut self,
+        reloaded: &Engine,
+    ) -> PendingAfterChange {
+        if self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {}).pending
+            == PendingAfterChange::ItsPlaceIsGone
+        {
             return PendingAfterChange::ItsPlaceIsGone;
         }
         let OpenTool::Pending(pending) = &mut self.open else {
@@ -442,7 +532,9 @@ impl Document {
 
     fn pending_after_the_record_changed(&self) -> PendingAfterChange {
         match (self.open.pending(), self.rec.as_deref()) {
-            (Some(pending), Some(rec)) if !rec.has_place(pending.place) => PendingAfterChange::ItsPlaceIsGone,
+            (Some(pending), Some(rec)) if !rec.has_place(pending.place) => {
+                PendingAfterChange::ItsPlaceIsGone
+            }
             _ => PendingAfterChange::Kept,
         }
     }
@@ -456,7 +548,10 @@ impl Document {
     }
 
     pub(crate) fn open_the_committed(&mut self, id: InstanceId) {
-        assert!(self.open.pending().is_none(), "a pending tool is dropped through Session::drop_pending before another tool opens");
+        assert!(
+            self.open.pending().is_none(),
+            "a pending tool is dropped through Session::drop_pending before another tool opens"
+        );
         self.open = OpenTool::Committed(id);
     }
 
@@ -471,14 +566,21 @@ impl Document {
     }
 
     pub(crate) fn pending_place(&self, id: InstanceId) -> Option<Place> {
-        self.open.pending().filter(|p| p.instance.id() == id).map(PendingTool::place)
+        self.open
+            .pending()
+            .filter(|p| p.instance.id() == id)
+            .map(PendingTool::place)
     }
 
     pub(crate) fn is_pending(&self, id: InstanceId) -> bool {
         self.pending_place(id).is_some()
     }
 
-    pub(crate) fn mint_pending(&mut self, def: &prism_core::tool::ToolDef, place: Place) -> Option<&Instance> {
+    pub(crate) fn mint_pending(
+        &mut self,
+        def: &prism_core::tool::ToolDef,
+        place: Place,
+    ) -> Option<&Instance> {
         let instance = EditRecord::copy_on_write(self.rec.as_mut()?).instance(def);
         self.with_pending = OnceCell::new();
         self.open = OpenTool::Pending(PendingTool { instance, place });
@@ -515,9 +617,16 @@ impl Document {
         let PendingTool { instance, place } = pending;
         let id = instance.id();
         let Applied { out, pending } = self.apply(eng, change, |rec| {
-            assert!(rec.push(place, StackEntry::Tool(instance)), "a pending tool's place is in the record")
+            assert!(
+                rec.push(place, StackEntry::Tool(instance)),
+                "a pending tool's place is in the record"
+            )
         });
-        assert_eq!(pending, PendingAfterChange::Kept, "a committed pending tool leaves no pending tool behind");
+        assert_eq!(
+            pending,
+            PendingAfterChange::Kept,
+            "a committed pending tool leaves no pending tool behind"
+        );
         if out.is_some() {
             self.open = OpenTool::Committed(id);
         }
@@ -540,7 +649,10 @@ impl Document {
         Some(self.with_pending.get_or_init(|| {
             let mut with = EditRecord::clone(rec);
             with.edit(registry, |with| {
-                assert!(with.push(*place, StackEntry::Tool(instance.clone())), "a pending tool's place is in the record")
+                assert!(
+                    with.push(*place, StackEntry::Tool(instance.clone())),
+                    "a pending tool's place is in the record"
+                )
             });
             Arc::new(with)
         }))
@@ -564,7 +676,9 @@ fn rebaked_instances(before: &EditRecord, after: &EditRecord) -> Vec<InstanceId>
     let mut rebaked = Vec::new();
     after.walk(|node, _| {
         if let Some(inst) = node.instance()
-            && before.find(inst.id()).is_none_or(|was| was.bake_read() != inst.bake_read())
+            && before
+                .find(inst.id())
+                .is_none_or(|was| was.bake_read() != inst.bake_read())
         {
             rebaked.push(inst.id());
         }

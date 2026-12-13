@@ -11,7 +11,10 @@ thread_local! {
 fn assert_no_leaf_held(taking: &str) {
     if cfg!(debug_assertions) {
         let held = LEAVES_HELD.with(Cell::get);
-        assert_eq!(held, 0, "{taking} is taken while an engine leaf lock is held: leaf locks never nest");
+        assert_eq!(
+            held, 0,
+            "{taking} is taken while an engine leaf lock is held: leaf locks never nest"
+        );
     }
 }
 
@@ -85,7 +88,10 @@ impl TurnState {
     }
 
     fn new_background_waiter(&mut self) -> BackgroundWaiter {
-        let waiter = BackgroundWaiter { since: Instant::now(), number: self.background_waiters_numbered };
+        let waiter = BackgroundWaiter {
+            since: Instant::now(),
+            number: self.background_waiters_numbered,
+        };
         self.background_waiters_numbered += 1;
         self.background_waiters.push(waiter);
         waiter
@@ -96,7 +102,9 @@ impl TurnState {
     }
 
     fn until_starved(&self, waiting_since: Instant) -> Duration {
-        let counted_from = self.last_starved_turn.map_or(waiting_since, |turn| turn.max(waiting_since));
+        let counted_from = self
+            .last_starved_turn
+            .map_or(waiting_since, |turn| turn.max(waiting_since));
         A_BACKGROUND_RENDER_WAITS_AT_MOST.saturating_sub(counted_from.elapsed())
     }
 
@@ -108,15 +116,20 @@ impl TurnState {
     }
 
     fn the_oldest_background_render_is_starved(&self) -> bool {
-        self.oldest_background_waiter().is_some_and(|oldest| self.starved_since(oldest.since))
+        self.oldest_background_waiter()
+            .is_some_and(|oldest| self.starved_since(oldest.since))
     }
 
     fn free_for(&self, class: TurnClass, waiter: Option<BackgroundWaiter>) -> bool {
         !self.taken
             && match (class, waiter) {
                 (TurnClass::Interactive, _) => !self.the_oldest_background_render_is_starved(),
-                (TurnClass::Background, Some(waiter)) => self.interactive_waiting == 0 || self.is_the_starved_oldest(waiter),
-                (TurnClass::Background, None) => unreachable!("a waiting background render is numbered"),
+                (TurnClass::Background, Some(waiter)) => {
+                    self.interactive_waiting == 0 || self.is_the_starved_oldest(waiter)
+                }
+                (TurnClass::Background, None) => {
+                    unreachable!("a waiting background render is numbered")
+                }
             }
     }
 
@@ -142,7 +155,11 @@ impl RenderTurn {
         assert_no_leaf_held("the render turn");
         let already_this_threads = TURNS_HELD.with(Cell::get) > 0;
         TURNS_HELD.with(|n| n.set(n.get() + 1));
-        let guard = |held| TurnGuard { held, class, not_send: std::marker::PhantomData };
+        let guard = |held| TurnGuard {
+            held,
+            class,
+            not_send: std::marker::PhantomData,
+        };
         if already_this_threads {
             return guard(None);
         }
@@ -167,11 +184,16 @@ impl RenderTurn {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn wait_until_free_for<'a>(&self, mut state: MutexGuard<'a, TurnState>, class: TurnClass) -> MutexGuard<'a, TurnState> {
+    fn wait_until_free_for<'a>(
+        &self,
+        mut state: MutexGuard<'a, TurnState>,
+        class: TurnClass,
+    ) -> MutexGuard<'a, TurnState> {
         let since = Instant::now();
         let waiter = (class == TurnClass::Background).then(|| state.new_background_waiter());
         while !state.free_for(class, waiter) {
-            let wake_after = state.wake_to_check_again_after(class, waiter.map_or(since, |w| w.since));
+            let wake_after =
+                state.wake_to_check_again_after(class, waiter.map_or(since, |w| w.since));
             state = (self.given_back.wait_timeout(state, wake_after))
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
@@ -181,7 +203,10 @@ impl RenderTurn {
                 state.last_starved_turn = Some(Instant::now());
             }
             let waits = &mut state.background_waiters;
-            let mine = waits.iter().position(|w| *w == waiter).expect("a waiting background render stays numbered until it takes the turn");
+            let mine = waits
+                .iter()
+                .position(|w| *w == waiter)
+                .expect("a waiting background render stays numbered until it takes the turn");
             waits.swap_remove(mine);
         }
         state
@@ -196,7 +221,11 @@ impl RenderTurn {
 
 impl TurnGuard {
     pub(crate) fn let_waiting_interactive_renders_go_first(&self) {
-        let Some(turn) = self.held.as_ref().filter(|_| self.class == TurnClass::Background) else {
+        let Some(turn) = self
+            .held
+            .as_ref()
+            .filter(|_| self.class == TurnClass::Background)
+        else {
             return;
         };
         let state = turn.lock_state();
@@ -280,8 +309,14 @@ mod tests {
         let asked = Instant::now();
         let _background = turn.take(TurnClass::Background);
         let waited = asked.elapsed();
-        assert!(!interactive_done.load(std::sync::atomic::Ordering::SeqCst), "the background render got the turn while interactive renders kept coming");
-        assert!(waited < 2 * A_BACKGROUND_RENDER_WAITS_AT_MOST, "waited {waited:?}");
+        assert!(
+            !interactive_done.load(std::sync::atomic::Ordering::SeqCst),
+            "the background render got the turn while interactive renders kept coming"
+        );
+        assert!(
+            waited < 2 * A_BACKGROUND_RENDER_WAITS_AT_MOST,
+            "waited {waited:?}"
+        );
         drop(_background);
         interactive.join().unwrap();
     }
@@ -296,18 +331,25 @@ mod tests {
         const THE_BACKGROUND_TURN_RUNNING_WHEN_IT_ASKED_AND_ONE_STARVED_TURN: usize = 2;
         let turn = Arc::new(RenderTurn::default());
         let until = Instant::now() + 8 * A_BACKGROUND_RENDER_WAITS_AT_MOST;
-        let background_turns: Vec<_> = (0..BACKGROUND_WORKERS).map(|_| std::sync::atomic::AtomicUsize::new(0)).collect();
+        let background_turns: Vec<_> = (0..BACKGROUND_WORKERS)
+            .map(|_| std::sync::atomic::AtomicUsize::new(0))
+            .collect();
         let background_turns_begun = std::sync::atomic::AtomicUsize::new(0);
-        let most_background_turns_one_interactive_render_waited_through = std::sync::atomic::AtomicUsize::new(0);
+        let most_background_turns_one_interactive_render_waited_through =
+            std::sync::atomic::AtomicUsize::new(0);
         let interactive_turns = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..INTERACTIVE_THREADS {
                 s.spawn(|| {
                     while Instant::now() < until {
-                        let begun_when_asked = background_turns_begun.load(std::sync::atomic::Ordering::SeqCst);
+                        let begun_when_asked =
+                            background_turns_begun.load(std::sync::atomic::Ordering::SeqCst);
                         let render = turn.take(TurnClass::Interactive);
-                        let waited_through = background_turns_begun.load(std::sync::atomic::Ordering::SeqCst) - begun_when_asked;
-                        most_background_turns_one_interactive_render_waited_through.fetch_max(waited_through, std::sync::atomic::Ordering::SeqCst);
+                        let waited_through = background_turns_begun
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                            - begun_when_asked;
+                        most_background_turns_one_interactive_render_waited_through
+                            .fetch_max(waited_through, std::sync::atomic::Ordering::SeqCst);
                         std::thread::sleep(INTERACTIVE_RENDER);
                         drop(render);
                         interactive_turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -329,14 +371,21 @@ mod tests {
                 });
             }
         });
-        let most = most_background_turns_one_interactive_render_waited_through.load(std::sync::atomic::Ordering::SeqCst);
+        let most = most_background_turns_one_interactive_render_waited_through
+            .load(std::sync::atomic::Ordering::SeqCst);
         assert!(
             most <= THE_BACKGROUND_TURN_RUNNING_WHEN_IT_ASKED_AND_ONE_STARVED_TURN,
             "an interactive render waited through {most} background turns"
         );
-        assert!(interactive_turns.load(std::sync::atomic::Ordering::SeqCst) > 100, "interactive renders kept flowing");
+        assert!(
+            interactive_turns.load(std::sync::atomic::Ordering::SeqCst) > 100,
+            "interactive renders kept flowing"
+        );
         for (worker, done) in background_turns.iter().enumerate() {
-            assert!(done.load(std::sync::atomic::Ordering::SeqCst) >= 1, "background worker {worker} was never served");
+            assert!(
+                done.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "background worker {worker} was never served"
+            );
         }
     }
 

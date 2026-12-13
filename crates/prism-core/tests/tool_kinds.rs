@@ -7,14 +7,23 @@ fn package(kind: &str, extra_params: &str, files: &[(&str, &str)]) -> ToolDef {
     try_package("mask", kind, extra_params, files).unwrap()
 }
 
-fn try_package(output: &str, kind: &str, extra_params: &str, files: &[(&str, &str)]) -> Result<ToolDef, PackageError> {
+fn try_package(
+    output: &str,
+    kind: &str,
+    extra_params: &str,
+    files: &[(&str, &str)],
+) -> Result<ToolDef, PackageError> {
     let toml = prism_core::package::in_this_package_format(&format!(
         "id = \"user.kind\"\nversion = 1\nname = \"Kind\"\nicon = \"icon.svg\"\noutput = \"{output}\"\n\n\
          [[params]]\nkey = \"strokes\"\nlabel = \"Strokes\"\nkind = \"strokes\"\n{extra_params}\n[kind]\n{kind}"
     ));
     let mut all: Vec<(&str, &str)> = vec![("tool.toml", &toml), ("icon.svg", "<svg/>")];
     all.extend_from_slice(files);
-    ToolDef::from_files(&|n| all.iter().find(|(f, _)| *f == n).map(|(_, b)| b.as_bytes().to_vec()))
+    ToolDef::from_files(&|n| {
+        all.iter()
+            .find(|(f, _)| *f == n)
+            .map(|(_, b)| b.as_bytes().to_vec())
+    })
 }
 
 fn refusal(def: ToolDef) -> String {
@@ -31,8 +40,11 @@ fn a_brush_builds_on_the_dabs_before_it() {
     let paints_over = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return 1.0; }";
     let msg = refusal(package(BRUSH, "", &[("shader.wgsl", paints_over)]));
     assert!(msg.contains("calls `core_dab_base()`"), "{msg}");
-    let builds_on = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return core_dab_base(); }";
-    Registry::new(DeviceLimits::MOBILE).add_tool(package(BRUSH, "", &[("shader.wgsl", builds_on)])).unwrap();
+    let builds_on =
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return core_dab_base(); }";
+    Registry::new(DeviceLimits::MOBILE)
+        .add_tool(package(BRUSH, "", &[("shader.wgsl", builds_on)]))
+        .unwrap();
 }
 
 #[test]
@@ -46,16 +58,25 @@ fn a_brush_may_not_read_the_image_under_its_dabs() {
 #[test]
 fn a_brush_names_its_strokes_param_and_a_second_one_is_fine() {
     let second = "[[params]]\nkey = \"more\"\nlabel = \"More\"\nkind = \"strokes\"\n";
-    let builds_on = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return core_dab_base(); }";
+    let builds_on =
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return core_dab_base(); }";
     let def = package(BRUSH, second, &[("shader.wgsl", builds_on)]);
     Registry::new(DeviceLimits::MOBILE).add_tool(def).unwrap();
     let toml_err = std::panic::catch_unwind(|| {
-        package("type = \"brush\"\nwgsl = \"shader.wgsl\"\nstrokes = \"missing\"\n", "", &[("shader.wgsl", builds_on)])
+        package(
+            "type = \"brush\"\nwgsl = \"shader.wgsl\"\nstrokes = \"missing\"\n",
+            "",
+            &[("shader.wgsl", builds_on)],
+        )
     });
-    assert!(toml_err.is_err(), "a brush naming no strokes param does not load");
+    assert!(
+        toml_err.is_err(),
+        "a brush naming no strokes param does not load"
+    );
 }
 
-const ONE_PASS: &str = "fn run(ctx: PassCtx, p: Params) -> f32 { return textureLoad(core_input, ctx.px, 0).r; }";
+const ONE_PASS: &str =
+    "fn run(ctx: PassCtx, p: Params) -> f32 { return textureLoad(core_input, ctx.px, 0).r; }";
 
 #[test]
 fn a_filter_names_its_output_texture() {
@@ -64,7 +85,9 @@ fn a_filter_names_its_output_texture() {
     let msg = refusal(package(kind, "", &[("p.wgsl", ONE_PASS)]));
     assert!(msg.contains("no pass writes `result`"), "{msg}");
     let named = kind.replace("elsewhere", "result");
-    Registry::new(DeviceLimits::MOBILE).add_tool(package(&named, "", &[("p.wgsl", ONE_PASS)])).unwrap();
+    Registry::new(DeviceLimits::MOBILE)
+        .add_tool(package(&named, "", &[("p.wgsl", ONE_PASS)]))
+        .unwrap();
 }
 
 #[test]
@@ -77,13 +100,32 @@ fn a_pass_is_raw_only_when_its_manifest_says_so() {
     };
     let raw_text = "@compute @workgroup_size(8, 8)\nfn main(@builtin(global_invocation_id) id: vec3u) {\n\
                     textureStore(core_out, vec2i(id.xy), textureLoad(core_input, vec2i(id.xy), 0));\n}";
-    let undeclared = Registry::new(DeviceLimits::MOBILE).add_tool(package(&kind(""), "", &[("p.wgsl", raw_text)]));
-    assert!(matches!(undeclared, Err(RegisterError::Shader { .. })), "a run pass may not declare an entry point");
-    let declared = package(&kind("raw = \"every_texel\"\n"), "", &[("p.wgsl", raw_text)]);
-    Registry::new(DeviceLimits::MOBILE).add_tool(declared).unwrap();
-    let run_declared_raw = Registry::new(DeviceLimits::MOBILE)
-        .add_tool(package(&kind("raw = \"every_texel\"\n"), "", &[("p.wgsl", ONE_PASS)]));
-    assert!(matches!(run_declared_raw, Err(RegisterError::Shader { .. })), "a raw pass declares `main`");
+    let undeclared = Registry::new(DeviceLimits::MOBILE).add_tool(package(
+        &kind(""),
+        "",
+        &[("p.wgsl", raw_text)],
+    ));
+    assert!(
+        matches!(undeclared, Err(RegisterError::Shader { .. })),
+        "a run pass may not declare an entry point"
+    );
+    let declared = package(
+        &kind("raw = \"every_texel\"\n"),
+        "",
+        &[("p.wgsl", raw_text)],
+    );
+    Registry::new(DeviceLimits::MOBILE)
+        .add_tool(declared)
+        .unwrap();
+    let run_declared_raw = Registry::new(DeviceLimits::MOBILE).add_tool(package(
+        &kind("raw = \"every_texel\"\n"),
+        "",
+        &[("p.wgsl", ONE_PASS)],
+    ));
+    assert!(
+        matches!(run_declared_raw, Err(RegisterError::Shader { .. })),
+        "a raw pass declares `main`"
+    );
 }
 
 const LENGTH_PARAMS: &str = "[[params]]\nkey = \"radius\"\nlabel = \"Radius\"\n\
@@ -109,7 +151,11 @@ fn a_tools_reach_is_the_sum_of_its_running_passes_reaches_in_render_px() {
     );
     let half = Ctx::new(0.5, Size::new(100, 100), Rect::default());
     let p = def.default_params();
-    assert_eq!(def.reach(Caller::Plan, &p, &half).unwrap(), ReachPx { x: 2, y: 2 }, "4 source px at half size, from the pass that runs");
+    assert_eq!(
+        def.reach(Caller::Plan, &p, &half).unwrap(),
+        ReachPx { x: 2, y: 2 },
+        "4 source px at half size, from the pass that runs"
+    );
     let wide = p.with("radius", 3.0f32);
     assert_eq!(
         def.reach(Caller::Plan, &wide, &half).unwrap(),
@@ -120,22 +166,43 @@ fn a_tools_reach_is_the_sum_of_its_running_passes_reaches_in_render_px() {
 
 #[test]
 fn a_reach_param_is_a_length_in_source_pixels() {
-    let e = try_package("mask", &two_reaching_passes("{ param = \"amount\" }"), LENGTH_PARAMS, &[("p.wgsl", ONE_PASS)])
-        .expect_err("a unitless param is not a reach");
-    assert!(e.to_string().contains("not a float in `source_pixels`"), "{e}");
-    let e = try_package("mask", &two_reaching_passes("{ hook = true, render_px = 1 }"), LENGTH_PARAMS, &[("p.wgsl", ONE_PASS)])
-        .expect_err("a reach is from the hook or from terms");
+    let e = try_package(
+        "mask",
+        &two_reaching_passes("{ param = \"amount\" }"),
+        LENGTH_PARAMS,
+        &[("p.wgsl", ONE_PASS)],
+    )
+    .expect_err("a unitless param is not a reach");
+    assert!(
+        e.to_string().contains("not a float in `source_pixels`"),
+        "{e}"
+    );
+    let e = try_package(
+        "mask",
+        &two_reaching_passes("{ hook = true, render_px = 1 }"),
+        LENGTH_PARAMS,
+        &[("p.wgsl", ONE_PASS)],
+    )
+    .expect_err("a reach is from the hook or from terms");
     assert!(e.to_string().contains("takes no"), "{e}");
 }
 
 #[test]
 fn a_reach_from_the_hook_needs_the_hook() {
-    let def = package(&two_reaching_passes("{ hook = true }"), LENGTH_PARAMS, &[("p.wgsl", ONE_PASS)]);
+    let def = package(
+        &two_reaching_passes("{ hook = true }"),
+        LENGTH_PARAMS,
+        &[("p.wgsl", ONE_PASS)],
+    );
     let msg = refusal(def);
-    assert!(msg.contains("pass `wide` takes its `reach` from the hook"), "{msg}");
+    assert!(
+        msg.contains("pass `wide` takes its `reach` from the hook"),
+        "{msg}"
+    );
 }
 
-const IMAGE_PASS: &str = "fn run(ctx: PassCtx, p: Params) -> vec4f { return textureLoad(core_input, ctx.px, 0); }";
+const IMAGE_PASS: &str =
+    "fn run(ctx: PassCtx, p: Params) -> vec4f { return textureLoad(core_input, ctx.px, 0); }";
 const IMAGE_POST: &str = "fn run(ctx: PassCtx, p: Params, t0: texture_2d<f32>) -> vec4f { return textureLoad(t0, ctx.px, 0); }";
 const IMAGE_PIXEL: &str = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
 
@@ -151,18 +218,34 @@ fn shortcut(stage: &str, post: &str) -> Result<ToolDef, PackageError> {
         "image",
         &kind,
         LENGTH_PARAMS,
-        &[("stage.wgsl", IMAGE_PASS), ("post.wgsl", IMAGE_POST), ("pixel.wgsl", IMAGE_PIXEL)],
+        &[
+            ("stage.wgsl", IMAGE_PASS),
+            ("post.wgsl", IMAGE_POST),
+            ("pixel.wgsl", IMAGE_PIXEL),
+        ],
     )
 }
 
 #[test]
 fn the_pixel_shader_runs_exactly_when_no_pass_it_does_not_cover_would() {
-    let def = shortcut("when = [\"radius\"]\nfallback = \"input\"\n", "when = [\"amount\"]\nfallback = \"s1\"\n").unwrap();
-    Registry::new(DeviceLimits::MOBILE).add_tool(def.clone()).unwrap();
+    let def = shortcut(
+        "when = [\"radius\"]\nfallback = \"input\"\n",
+        "when = [\"amount\"]\nfallback = \"s1\"\n",
+    )
+    .unwrap();
+    Registry::new(DeviceLimits::MOBILE)
+        .add_tool(def.clone())
+        .unwrap();
     let p = def.default_params();
     assert!(def.uses_pixel_fast_path(&p));
-    assert!(def.uses_pixel_fast_path(&p.clone().with("amount", 0.5f32)), "the pixel shader covers `post`");
-    assert!(!def.uses_pixel_fast_path(&p.with("radius", 1.0f32)), "`stage` runs, and the pixel shader does not cover it");
+    assert!(
+        def.uses_pixel_fast_path(&p.clone().with("amount", 0.5f32)),
+        "the pixel shader covers `post`"
+    );
+    assert!(
+        !def.uses_pixel_fast_path(&p.with("radius", 1.0f32)),
+        "`stage` runs, and the pixel shader does not cover it"
+    );
 }
 
 #[test]
@@ -171,8 +254,14 @@ fn registration_refuses_a_pixel_shader_the_passes_cannot_be_related_to() {
     let always = refused("fallback = \"input\"\n", "");
     assert!(always.contains("pass `stage` always runs"), "{always}");
     let unmade = refused("when = [\"radius\"]\n", "when = [\"radius\"]\n");
-    assert!(unmade.contains("reads `s1`, which an uncovered pass makes"), "{unmade}");
-    let reaching = refused("when = [\"radius\"]\nfallback = \"input\"\n", "reach = { render_px = 1 }\n");
+    assert!(
+        unmade.contains("reads `s1`, which an uncovered pass makes"),
+        "{unmade}"
+    );
+    let reaching = refused(
+        "when = [\"radius\"]\nfallback = \"input\"\n",
+        "reach = { render_px = 1 }\n",
+    );
     assert!(reaching.contains("can have no `reach`"), "{reaching}");
 }
 
@@ -193,8 +282,12 @@ fn with_steps(version: u32, steps_from: &[u32]) -> ToolDef {
 
 #[test]
 fn a_version_above_one_needs_a_migration_step_from_each_earlier_version() {
-    Registry::new(DeviceLimits::MOBILE).add_tool(with_steps(1, &[])).unwrap();
-    Registry::new(DeviceLimits::MOBILE).add_tool(with_steps(3, &[1, 2])).unwrap();
+    Registry::new(DeviceLimits::MOBILE)
+        .add_tool(with_steps(1, &[]))
+        .unwrap();
+    Registry::new(DeviceLimits::MOBILE)
+        .add_tool(with_steps(3, &[1, 2]))
+        .unwrap();
     let msg = refusal(with_steps(3, &[2]));
     assert!(msg.contains("none starts from 1"), "{msg}");
     let msg = refusal(with_steps(2, &[]));
@@ -212,7 +305,10 @@ fn every_registry_holds_the_core_bitmap_mask_and_no_package_takes_a_core_id() {
     let mut impostor = package(PIXEL, "", &[("shader.wgsl", PASS_THROUGH)]);
     impostor.id = prism_core::ToolId::new(prism_core::registry::BITMAP_MASK);
     let msg = refusal(impostor.clone());
-    assert!(msg.contains("belong to the tools the app defines itself"), "{msg}");
+    assert!(
+        msg.contains("belong to the tools the app defines itself"),
+        "{msg}"
+    );
     let mut reg = reg;
     assert!(reg.replace_tool(impostor).is_err());
 }

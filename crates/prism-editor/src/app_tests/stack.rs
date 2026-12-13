@@ -4,7 +4,10 @@ use super::*;
 fn tapping_icons_adds_selects_and_edits() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
-    assert!(rt.state.session.doc.pending().is_some(), "exposure opens pending");
+    assert!(
+        rt.state.session.doc.pending().is_some(),
+        "exposure opens pending"
+    );
     assert!(
         instances(&rt.state).is_empty(),
         "opening a tool without editing leaves the stack empty"
@@ -30,7 +33,11 @@ fn tapping_icons_adds_selects_and_edits() {
     assert!(rt.state.session.doc.pending().is_none());
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(instances(&rt.state).len(), 1);
-    assert_eq!(rt.state.open_committed_tool(), None, "the active icon deselects");
+    assert_eq!(
+        rt.state.open_committed_tool(),
+        None,
+        "the active icon deselects"
+    );
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(instances(&rt.state).len(), 1);
@@ -49,7 +56,8 @@ fn tapping_icons_adds_selects_and_edits() {
     );
     assert_eq!(
         rt.state
-            .session.doc
+            .session
+            .doc
             .rec()
             .unwrap()
             .find(id)
@@ -67,7 +75,10 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
-    let first = rt.state.open_committed_tool().expect("color grading selected");
+    let first = rt
+        .state
+        .open_committed_tool()
+        .expect("color grading selected");
     assert_eq!(
         rt.state.session.picks.wheel_pick(first, "", 3),
         0,
@@ -75,21 +86,46 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     );
 
     rt.frame(0.0);
-    assert!(rt.find(&crate::widgets::keys::disc(&crate::param_key(first, param_path!("shadows")))).is_some());
-    assert!(rt.find(&crate::widgets::keys::disc(&crate::param_key(first, param_path!("midtones")))).is_none());
+    assert!(
+        rt.find(&crate::widgets::keys::disc(&crate::param_key(
+            first,
+            param_path!("shadows")
+        )))
+        .is_some()
+    );
+    assert!(
+        rt.find(&crate::widgets::keys::disc(&crate::param_key(
+            first,
+            param_path!("midtones")
+        )))
+        .is_none()
+    );
 
     tap(&mut rt, &widgets::wheel_swatch_key(first, None, 1));
     assert_eq!(rt.state.session.picks.wheel_pick(first, "", 3), 1);
     rt.frame(0.0);
     assert!(
-        rt.find(&crate::widgets::keys::disc(&crate::param_key(first, param_path!("shadows")))).is_none(),
+        rt.find(&crate::widgets::keys::disc(&crate::param_key(
+            first,
+            param_path!("shadows")
+        )))
+        .is_none(),
         "the previously shown wheel is replaced, not stacked"
     );
-    assert!(rt.find(&crate::widgets::keys::disc(&crate::param_key(first, param_path!("midtones")))).is_some());
+    assert!(
+        rt.find(&crate::widgets::keys::disc(&crate::param_key(
+            first,
+            param_path!("midtones")
+        )))
+        .is_some()
+    );
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "second color grading", idle);
-    let second = rt.state.open_committed_tool().expect("second instance selected");
+    let second = rt
+        .state
+        .open_committed_tool()
+        .expect("second instance selected");
     assert_ne!(first, second);
     assert_eq!(rt.state.session.picks.wheel_pick(second, "", 3), 0);
     assert_eq!(
@@ -217,11 +253,19 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     assert_eq!(tool_ids(&rt.state, "builtin.tone"), [a]);
     assert_eq!(rt.state.open_committed_tool(), Some(a));
 
-    assert!(rt.find("instance-dropdown-builtin.tone").is_some(), "deleting the last one leaves the tool open on a fresh pending instance");
+    assert!(
+        rt.find("instance-dropdown-builtin.tone").is_some(),
+        "deleting the last one leaves the tool open on a fresh pending instance"
+    );
     tap(&mut rt, &crate::tool_panel::keys::instance_delete(a));
     settle(&mut rt, "a deleted", idle);
     assert!(tool_ids(&rt.state, "builtin.tone").is_empty());
-    let pending = rt.state.session.doc.pending().expect("a fresh pending Tone");
+    let pending = rt
+        .state
+        .session
+        .doc
+        .pending()
+        .expect("a fresh pending Tone");
     assert_eq!(pending.tool(), &tone);
     assert!(!rt.state.instance_menu);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(pending.id()));

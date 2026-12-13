@@ -24,12 +24,7 @@ fn dab_chunk(dabs: &[[f32; DAB_LEN]]) -> usize {
 
 fn dab_bounds(dabs: &[[f32; DAB_LEN]], k: f32) -> Region {
     const DAB_PX_LIMIT: f32 = 1e7;
-    let px = |v: f32| {
-        (v * k).clamp(
-            -DAB_PX_LIMIT,
-            DAB_PX_LIMIT,
-        )
-    };
+    let px = |v: f32| (v * k).clamp(-DAB_PX_LIMIT, DAB_PX_LIMIT);
     dabs.iter()
         .map(|&[x, y, r, ..]| {
             Region::from_bounds(
@@ -63,7 +58,9 @@ impl<'a> Exec<'a> {
         }
         let img = match &def.kind {
             ToolKind::RangeMask { .. } => self.range_mask(ms, inst, input)?,
-            kind if kind.is_pixel_shader() => self.run_pixel(&[inst], input, false, true, self.pass.scale)?,
+            kind if kind.is_pixel_shader() => {
+                self.run_pixel(&[inst], input, false, true, self.pass.scale)?
+            }
             _ => self.run_graph(inst, input, None, self.pass.scale)?,
         };
         if let Some(k) = key {
@@ -98,7 +95,13 @@ impl<'a> Exec<'a> {
 
         let others: Vec<_> = inst.params().iter().filter(|(k, _)| *k != param).collect();
         let raster_key: Key<MaskLayerKey> = self.pass.inputs.working.key((
-            (inst.id(), inst.tool(), def.version, inst.opacity(), inst.blend()),
+            (
+                inst.id(),
+                inst.tool(),
+                def.version,
+                inst.opacity(),
+                inst.blend(),
+            ),
             others,
             (input.frame.pt, self.pass.scale.bits(), region),
         ));
@@ -114,22 +117,22 @@ impl<'a> Exec<'a> {
         {
             return Ok(c.img.clone());
         }
-        let acc = self.zeroed_texture(region.size(),
-            wgpu::TextureFormat::R32Float,
-            "dabs",
-        );
+        let acc = self.zeroed_texture(region.size(), wgpu::TextureFormat::R32Float, "dabs");
         let mut done = 0;
         if let Some(c) = cached {
             self.work.copy(&c.img, &acc, [0, 0]);
             done = c.dabs.len();
         }
         let defs = [(def, inst)];
-        let unit = self.eng.unit(ShaderUnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
+        let unit = self
+            .eng
+            .unit(ShaderUnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
         let (bufs, blobs) = self.tool_binds(&defs);
         while done < dabs.len() {
             let n = dab_chunk(&dabs[done..]);
             let chunk = &dabs[done..done + n];
-            let r = dab_bounds(chunk, self.pass.scale.render_px_per_pt(self.pass.long_edge)).intersect(region);
+            let r = dab_bounds(chunk, self.pass.scale.render_px_per_pt(self.pass.long_edge))
+                .intersect(region);
             if !r.is_empty() {
                 let mut u = uniform_bytes.clone();
                 let chunk_of_the_stroke = CoreDataRef {
@@ -179,10 +182,7 @@ impl<'a> Exec<'a> {
         for layer in mask.layers.iter().filter(|l| !res.noop(&l.source)) {
             let def = self.res.tool(&layer.source)?;
             let m = self.mask_source(ms, &layer.source, def, input, input_key)?;
-            let out = self.texture(input.img.size,
-                wgpu::TextureFormat::R32Float,
-                "mask",
-            );
+            let out = self.texture(input.img.size, wgpu::TextureFormat::R32Float, "mask");
             let params = MaskCombineParams {
                 mode: layer.combine.code(),
                 density: layer.density,
@@ -201,10 +201,9 @@ impl<'a> Exec<'a> {
         }
         let mut acc = match acc {
             Some(a) => a,
-            None => self.zeroed_texture(input.img.size,
-                wgpu::TextureFormat::R32Float,
-                "empty mask",
-            ),
+            None => {
+                self.zeroed_texture(input.img.size, wgpu::TextureFormat::R32Float, "empty mask")
+            }
         };
         let res = self.res;
         for m in mask.modifiers.iter().filter(|m| !res.noop(m)) {
@@ -241,10 +240,7 @@ impl<'a> Exec<'a> {
             Flow::Done(f) => f,
             stopped => return Ok(stopped),
         };
-        let out = self.texture(input.img.size,
-            crate::wgsl::WORKING,
-            "ministack",
-        );
+        let out = self.texture(input.img.size, crate::wgsl::WORKING, "ministack");
         let site = self.site_of(input, self.pass.scale);
         self.internal(
             MaskMixParams {
@@ -253,11 +249,7 @@ impl<'a> Exec<'a> {
             },
             input,
             site,
-            &[
-                Res::Tex(&inner.img),
-                Res::Tex(&mask),
-                Res::Tex(&out),
-            ],
+            &[Res::Tex(&inner.img), Res::Tex(&mask), Res::Tex(&out)],
             out.size,
         )?;
         let f = FramePixels {
@@ -270,7 +262,13 @@ impl<'a> Exec<'a> {
         Ok(Flow::Done(f))
     }
 
-    pub(super) fn finish_mask(&mut self, mut mask: FramePixels, id: InstanceId, tile: Region, into_final_frame: bool) -> Result<FramePixels> {
+    pub(super) fn finish_mask(
+        &mut self,
+        mut mask: FramePixels,
+        id: InstanceId,
+        tile: Region,
+        into_final_frame: bool,
+    ) -> Result<FramePixels> {
         let (invert, above) = self.geometry_above(id)?;
         if into_final_frame && let Some(last) = above.last() {
             let top = crate::edit::index_of_entry(self.rec().stack(), last.id());
@@ -278,12 +276,14 @@ impl<'a> Exec<'a> {
                 (Some(i), Some(r)) => r.need_out[i],
                 _ => mask.region(),
             };
-            mask = self.run_geometry(&above, &mask, self.pass.plan.layout.frames_out[&last.id()], region)?;
+            mask = self.run_geometry(
+                &above,
+                &mask,
+                self.pass.plan.layout.frames_out[&last.id()],
+                region,
+            )?;
         }
-        let out = self.texture(tile.size(),
-            wgpu::TextureFormat::R32Float,
-            "mask",
-        );
+        let out = self.texture(tile.size(), wgpu::TextureFormat::R32Float, "mask");
         let site = Site {
             region: tile,
             ..self.site_of(&mask, self.pass.scale)

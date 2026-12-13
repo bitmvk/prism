@@ -80,7 +80,10 @@ impl Engine {
                 .ok_or_else(|| EngineError::NoDemosaicFor(CfaSize::of(cfa)))?;
             rec.edit(&self.registry, |rec| {
                 let demosaic = rec.instance(&def);
-                rec.set_raw(Some(RawBlock { demosaic, tools: vec![] }));
+                rec.set_raw(Some(RawBlock {
+                    demosaic,
+                    tools: vec![],
+                }));
             });
         }
         Ok(())
@@ -107,19 +110,28 @@ impl Engine {
     }
 
     pub fn set_demosaic(&self, rec: &mut EditRecord, tool: &ToolId) -> Result<()> {
-        let def = self.registry.tool(tool).ok_or_else(|| EngineError::UnknownTool(tool.clone()))?;
+        let def = self
+            .registry
+            .tool(tool)
+            .ok_or_else(|| EngineError::UnknownTool(tool.clone()))?;
         let src = self.source(rec)?;
         if !matches!(src.pixels, SourcePixels::Mosaic(_)) {
             return Err(EngineError::NotRawSource);
         }
         if rec.raw().is_none() {
-            return Err(EngineError::Invalid(vec![Issue::Error { at: None, problem: Problem::RawBlockMismatch }]));
+            return Err(EngineError::Invalid(vec![Issue::Error {
+                at: None,
+                problem: Problem::RawBlockMismatch,
+            }]));
         }
         let mut candidate = rec.clone();
         let at = candidate.edit(&self.registry, |candidate| {
             let inst = candidate.instance(def);
             let at = inst.id();
-            candidate.raw_mut().expect("checked above: the record has a raw block").demosaic = inst;
+            candidate
+                .raw_mut()
+                .expect("checked above: the record has a raw block")
+                .demosaic = inst;
             at
         });
         let unfit: Vec<Issue> = self

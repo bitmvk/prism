@@ -1,9 +1,9 @@
 use prism_core::RenderScale;
-use prism_core::tool::Caller;
-use prism_core::render::{Coverage, Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::params::RangeVal;
+use prism_core::render::{Coverage, Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::{
     Combine, DeviceLimits, Engine, GpuContext, Primaries, Registry, RenderRequest, Size, ToolId,
 };
@@ -43,12 +43,22 @@ fn new_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> prism_core::edit::I
 fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
     let inst = new_tool(eng, rec, id);
     let id = inst.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst))
+    });
     id
 }
 
 fn set_exposure(eng: &Engine, rec: &mut EditRecord, id: InstanceId, v: f32) {
-    rec.edit(eng.registry(), |rec| set_exposure_params(&mut rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()), v));
+    rec.edit(eng.registry(), |rec| {
+        set_exposure_params(
+            &mut rec
+                .find_mut(id)
+                .unwrap()
+                .params_checked_on_drop(eng.registry()),
+            v,
+        )
+    });
 }
 
 fn set_exposure_params(p: &mut prism_core::Params, v: f32) {
@@ -70,7 +80,12 @@ fn below_drag(
         let v = 0.2 + i as f32 * 0.03;
         set_exposure(eng, rec, below, v);
         let t = Instant::now();
-        eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        eng.render(
+            rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
         total += t.elapsed().as_secs_f64() * 1000.0;
     }
     total / n as f64
@@ -88,7 +103,10 @@ fn main() {
     let h = env_u32("BENCH_H", 6144);
     let long = env_u32("BENCH_LONG", 1600) as f32;
     let tile = env_u32("BENCH_TILE", 2048);
-    let cache_mb = env_u64("BENCH_CACHE_MB", prism_core::engine::PHONE_CACHE_TOTAL >> 20);
+    let cache_mb = env_u64(
+        "BENCH_CACHE_MB",
+        prism_core::engine::PHONE_CACHE_TOTAL >> 20,
+    );
     let export = env_bool("BENCH_EXPORT", true);
     let rgb = env_bool("BENCH_RGB", false);
     let zoom_long = env_u32("BENCH_ZOOM_LONG", 2200) as f32;
@@ -165,27 +183,33 @@ fn main() {
     let source_id = source.id();
     let mut inside = new_tool(&eng, &mut rec, "builtin.tone");
     set_exposure_params(&mut inside.params_checked_on_drop(eng.registry()), 1.0);
-    let ms = rec.mask_stack(
-        "range",
-        Mask {
-            layers: vec![MaskLayer {
-                source,
-                combine: Combine::Add,
-                density: 1.0,
+    let ms = rec
+        .mask_stack(
+            "range",
+            Mask {
+                layers: vec![MaskLayer {
+                    source,
+                    combine: Combine::Add,
+                    density: 1.0,
+                    invert: false,
+                }],
+                modifiers: vec![],
                 invert: false,
-            }],
-            modifiers: vec![],
-            invert: false,
-        },
-    ).with_entries(vec![StackEntry::Tool(inside)]);
-    
+            },
+        )
+        .with_entries(vec![StackEntry::Tool(inside)]);
+
     let ms_id = ms.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
 
     let above = add_tool(&eng, &mut rec, "builtin.tone");
     set_exposure(&eng, &mut rec, above, 0.3);
 
-    let full = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let full = eng
+        .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+        .unwrap();
     let scale = (long / full.long_edge().max(1) as f32).min(1.0);
     let analysis = (2048.0f32 / full.long_edge().max(1) as f32).min(1.0);
     let preview = RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(scale));
@@ -206,58 +230,109 @@ fn main() {
     };
 
     timed("cold preview (develop + analysis + mask)", || {
-        eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
+        eng.render(
+            &rec,
+            &Render::preview(preview, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap()
     });
     stats("after cold");
     timed("unchanged preview", || {
-        eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
+        eng.render(
+            &rec,
+            &Render::preview(preview, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap()
     });
     stats("after unchanged");
 
     set_exposure(&eng, &mut rec, above, 0.8);
     timed("tool above changed", || {
-        eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
+        eng.render(
+            &rec,
+            &Render::preview(preview, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap()
     });
     stats("after above");
 
-    rec.edit(eng.registry(), |rec| rec.find_mut(source_id).unwrap().params_checked_on_drop(eng.registry()).set(
-        "range",
-        RangeVal {
-            lo: 0.2,
-            hi: 0.7,
-            feather: 0.05,
-        },
-    ));
+    rec.edit(eng.registry(), |rec| {
+        rec.find_mut(source_id)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .set(
+                "range",
+                RangeVal {
+                    lo: 0.2,
+                    hi: 0.7,
+                    feather: 0.05,
+                },
+            )
+    });
     timed("range params changed", || {
-        eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
+        eng.render(
+            &rec,
+            &Render::preview(preview, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap()
     });
     stats("after range");
 
     set_exposure(&eng, &mut rec, below, 0.6);
     timed("tool below changed (analysis rebuilt)", || {
-        eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
+        eng.render(
+            &rec,
+            &Render::preview(preview, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap()
     });
     stats("after below");
 
     let zoom_scale = (zoom_long / full.long_edge().max(1) as f32).min(1.0);
-    let zoom = RenderRequest::full(RenderScale::new(zoom_scale)).develop_at(RenderScale::new(zoom_scale));
+    let zoom =
+        RenderRequest::full(RenderScale::new(zoom_scale)).develop_at(RenderScale::new(zoom_scale));
     timed("zoomed preview, cold (develop + guided)", || {
-        eng.render(&rec, &Render::preview(zoom, prism_core::render::NEVER_STALE), Encoded).unwrap()
+        eng.render(
+            &rec,
+            &Render::preview(zoom, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap()
     });
     stats("after zoom cold");
     timed("zoomed preview, unchanged", || {
-        eng.render(&rec, &Render::preview(zoom, prism_core::render::NEVER_STALE), Encoded).unwrap()
+        eng.render(
+            &rec,
+            &Render::preview(zoom, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap()
     });
-    rec.edit(eng.registry(), |rec| rec.find_mut(source_id).unwrap().params_checked_on_drop(eng.registry()).set(
-        "range",
-        RangeVal {
-            lo: 0.25,
-            hi: 0.72,
-            feather: 0.05,
-        },
-    ));
+    rec.edit(eng.registry(), |rec| {
+        rec.find_mut(source_id)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .set(
+                "range",
+                RangeVal {
+                    lo: 0.25,
+                    hi: 0.72,
+                    feather: 0.05,
+                },
+            )
+    });
     timed("zoomed preview, range params changed", || {
-        eng.render(&rec, &Render::preview(zoom, prism_core::render::NEVER_STALE), Encoded).unwrap()
+        eng.render(
+            &rec,
+            &Render::preview(zoom, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap()
     });
     stats("after zoom range");
 
@@ -267,13 +342,27 @@ fn main() {
 
     if export {
         timed("full-res mask export (cold tiles)", || {
-            eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
-                .unwrap()
+            eng.render(
+                &rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::SOURCE),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Coverage(ms_id),
+            )
+            .unwrap()
         });
         stats("after export");
         timed("full-res mask export (cached)", || {
-            eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
-                .unwrap()
+            eng.render(
+                &rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::SOURCE),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Coverage(ms_id),
+            )
+            .unwrap()
         });
         stats("after second export");
 
@@ -284,16 +373,25 @@ fn main() {
             .unwrap()
             .clone();
         let radial = plain.instance(&def);
-        plain.edit(eng.registry(), |plain| plain.find_mask_stack_mut(ms_id).unwrap().mask.layers = vec![MaskLayer {
-            source: radial,
-            combine: Combine::Add,
-            density: 1.0,
-            invert: false,
-        }]);
+        plain.edit(eng.registry(), |plain| {
+            plain.find_mask_stack_mut(ms_id).unwrap().mask.layers = vec![MaskLayer {
+                source: radial,
+                combine: Combine::Add,
+                density: 1.0,
+                invert: false,
+            }]
+        });
         eng.clear_caches();
         timed("full-res mask export, radial baseline (cold)", || {
-            eng.render(&plain, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
-                .unwrap()
+            eng.render(
+                &plain,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::SOURCE),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Coverage(ms_id),
+            )
+            .unwrap()
         });
         stats("after baseline");
     }

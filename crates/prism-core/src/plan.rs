@@ -1,18 +1,20 @@
+use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
 use crate::edit::{BlobContent, EditRecord, Instance, InstanceId, Node, StackEntry, walk_entries};
 use crate::error::Result;
 use crate::exec::{FrameExtent, sees_captured_frame, source_frame};
 use crate::geom::Size;
+use crate::gpu::{BufferRange, GpuContext, uniform};
+use crate::host::HostData;
 use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};
-use crate::scale::ReadScale;
 use crate::params::BlobRef;
 use crate::resolve::{PlanFailure, Resolved};
-use crate::host::HostData;
+use crate::scale::ReadScale;
 use crate::tool::{Blob, Caller, Ctx, HookOutcome, PointMap, ReachPx, ToolDef};
-use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
-use crate::wgsl::{BlobLookup, BlobTexels, LUT_SIZE, LutFn, Resources, SerializeCtx, serialize_params};
+use crate::wgsl::{
+    BlobLookup, BlobTexels, LUT_SIZE, LutFn, Resources, SerializeCtx, serialize_params,
+};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use crate::gpu::{BufferRange, GpuContext, uniform};
 use std::sync::{Arc, OnceLock};
 
 const SMALLEST_FRAME_SIDE: f32 = 1e-4;
@@ -20,11 +22,13 @@ const SMALLEST_FRAME_SIDE: f32 = 1e-4;
 impl FrameExtent {
     fn bounded_by(r: crate::geom::Rect) -> Self {
         FrameExtent {
-            pt: [r.width().max(SMALLEST_FRAME_SIDE), r.height().max(SMALLEST_FRAME_SIDE)],
+            pt: [
+                r.width().max(SMALLEST_FRAME_SIDE),
+                r.height().max(SMALLEST_FRAME_SIDE),
+            ],
         }
     }
 }
-
 
 struct SourceView {
     size: Size,
@@ -67,25 +71,39 @@ pub(crate) struct PlannedHooks {
 
 impl PlannedHooks {
     pub(crate) fn reach(&self, id: InstanceId, at: ReachAt) -> ReachPx {
-        *self
-            .reach
-            .get(&(id, at))
-            .unwrap_or_else(|| panic!("the plan evaluates the reach of every instance that runs, {id:?} at {at:?}"))
+        *self.reach.get(&(id, at)).unwrap_or_else(|| {
+            panic!("the plan evaluates the reach of every instance that runs, {id:?} at {at:?}")
+        })
     }
 
     pub(crate) fn inverse(&self, id: InstanceId) -> &PointMap {
-        self.inverse
-            .get(&id)
-            .unwrap_or_else(|| panic!("the plan builds the inverse map of every geometry instance that runs, {id:?}"))
+        self.inverse.get(&id).unwrap_or_else(|| {
+            panic!("the plan builds the inverse map of every geometry instance that runs, {id:?}")
+        })
     }
 }
 
 impl Layout {
-    pub(crate) fn key_for(res: &Resolved, src: &SourceImage, at: LayoutAt, host_data: &HostData) -> Key<LayoutKey> {
-        DevelopInputs::of(src, res.run_view(), host_data.generation()).key((res.stack_key(), at.scale.bits(), at.raw_tools))
+    pub(crate) fn key_for(
+        res: &Resolved,
+        src: &SourceImage,
+        at: LayoutAt,
+        host_data: &HostData,
+    ) -> Key<LayoutKey> {
+        DevelopInputs::of(src, res.run_view(), host_data.generation()).key((
+            res.stack_key(),
+            at.scale.bits(),
+            at.raw_tools,
+        ))
     }
 
-    pub(crate) fn build(caller: Caller, res: &Resolved, src: &SourceImage, at: LayoutAt, host_data: HostData) -> Result<Self> {
+    pub(crate) fn build(
+        caller: Caller,
+        res: &Resolved,
+        src: &SourceImage,
+        at: LayoutAt,
+        host_data: HostData,
+    ) -> Result<Self> {
         let start = source_frame(src.size);
         let scale = at.scale;
         let mut failed = Vec::new();
@@ -119,7 +137,13 @@ impl Layout {
         Ok(layout)
     }
 
-    fn propagate(&mut self, caller: Caller, res: &Resolved, entries: &[StackEntry], mut frame: FrameExtent) -> Result<FrameExtent> {
+    fn propagate(
+        &mut self,
+        caller: Caller,
+        res: &Resolved,
+        entries: &[StackEntry],
+        mut frame: FrameExtent,
+    ) -> Result<FrameExtent> {
         for e in entries {
             match e {
                 StackEntry::Tool(inst) => {
@@ -159,7 +183,8 @@ impl Layout {
             if let Node::Instance(inst, _) = n
                 && !res.noop(inst)
                 && let Ok(def) = res.def(inst)
-                && let Err(failure) = self.plan_hooks_of(caller, def, inst, raw_ids.contains(&inst.id()))
+                && let Err(failure) =
+                    self.plan_hooks_of(caller, def, inst, raw_ids.contains(&inst.id()))
             {
                 self.failed.push(res.fail_in_plan(inst, failure));
             }
@@ -167,7 +192,13 @@ impl Layout {
         });
     }
 
-    fn plan_hooks_of(&mut self, caller: Caller, def: &ToolDef, inst: &crate::edit::Instance, read_at_source_scale: bool) -> std::result::Result<(), crate::tool::HookFailure> {
+    fn plan_hooks_of(
+        &mut self,
+        caller: Caller,
+        def: &ToolDef,
+        inst: &crate::edit::Instance,
+        read_at_source_scale: bool,
+    ) -> std::result::Result<(), crate::tool::HookFailure> {
         let id = inst.id();
         let mut scales = vec![(ReachAt::LayoutScale, self.scale)];
         if read_at_source_scale {
@@ -178,10 +209,16 @@ impl Layout {
             self.planned.reach.insert((id, at), reach);
         }
         if def.is_geometry() {
-            match def.callbacks.inverse_map(caller, inst.params(), &self.ctx_of(def, id, self.scale)) {
+            match def.callbacks.inverse_map(
+                caller,
+                inst.params(),
+                &self.ctx_of(def, id, self.scale),
+            ) {
                 HookOutcome::Value(map) => drop(self.planned.inverse.insert(id, map)),
                 HookOutcome::Failed(failure) => return Err(failure),
-                HookOutcome::NotDefined => unreachable!("registration refuses a geometry tool without an inverse hook"),
+                HookOutcome::NotDefined => {
+                    unreachable!("registration refuses a geometry tool without an inverse hook")
+                }
             }
         }
         Ok(())
@@ -195,7 +232,9 @@ impl Layout {
             Some(f) => Err(crate::error::EngineError::DemosaicFailed {
                 at: f.at,
                 tool: f.tool.clone(),
-                label: res.def(&raw.demosaic).map_or_else(|_| f.tool.to_string(), |def| def.name.clone()),
+                label: res
+                    .def(&raw.demosaic)
+                    .map_or_else(|_| f.tool.to_string(), |def| def.name.clone()),
                 failure: f.failure.clone(),
             }),
             None => Ok(()),
@@ -207,7 +246,9 @@ impl Layout {
     }
 
     pub(crate) fn failures_explained_by_their_inputs(&self) -> bool {
-        self.failed.iter().all(|f| f.failure.explained_by_its_inputs())
+        self.failed
+            .iter()
+            .all(|f| f.failure.explained_by_its_inputs())
     }
 
     pub(crate) fn failed_instances(&self) -> impl Iterator<Item = InstanceId> + '_ {
@@ -216,7 +257,12 @@ impl Layout {
 
     pub(crate) fn mark_failures(&self, res: &Resolved) {
         for f in &self.failed {
-            res.fail_in_plan(res.record().find(f.at).expect("a layout's failures are instances of the record it was built for"), f.failure.clone());
+            res.fail_in_plan(
+                res.record()
+                    .find(f.at)
+                    .expect("a layout's failures are instances of the record it was built for"),
+                f.failure.clone(),
+            );
         }
     }
 
@@ -239,7 +285,12 @@ impl Layout {
         self.ctx_seeing_lens_warp(true, self.frame_of(id), scale)
     }
 
-    fn ctx_seeing_lens_warp(&self, sees_lens_warp: bool, frame: FrameExtent, scale: ReadScale) -> Ctx {
+    fn ctx_seeing_lens_warp(
+        &self,
+        sees_lens_warp: bool,
+        frame: FrameExtent,
+        scale: ReadScale,
+    ) -> Ctx {
         let at_source_frame = frame == source_frame(self.source.size);
         Ctx {
             scale: scale.per_full_res_source_px(self.source.bin_factor),
@@ -247,7 +298,10 @@ impl Layout {
             frame: frame.rect(),
             lens: self.source.lens.clone(),
             shading: self.source.shading.clone(),
-            lens_warp: self.warp.clone().filter(|_| sees_lens_warp && at_source_frame),
+            lens_warp: self
+                .warp
+                .clone()
+                .filter(|_| sees_lens_warp && at_source_frame),
             as_shot: self.source.as_shot,
             host: self.host_data.clone(),
         }
@@ -263,7 +317,13 @@ impl Layout {
     }
 }
 
-fn lens_warp_of(caller: Caller, res: &Resolved, src: &SourceImage, raw_tools: usize, failed: &mut Vec<PlanFailure>) -> Result<Option<Arc<LensWarp>>> {
+fn lens_warp_of(
+    caller: Caller,
+    res: &Resolved,
+    src: &SourceImage,
+    raw_tools: usize,
+    failed: &mut Vec<PlanFailure>,
+) -> Result<Option<Arc<LensWarp>>> {
     let (Some(w), Some(raw)) = (src.lens_warp.as_ref(), res.record().raw()) else {
         return Ok(None);
     };
@@ -314,7 +374,14 @@ impl Uniforms {
         failed.map_or(Ok(out), Err)
     }
 
-    fn add(&mut self, res: &Resolved, layout: &Layout, lookup: &Lookup, inst: &Instance, scale: ReadScale) -> Result<()> {
+    fn add(
+        &mut self,
+        res: &Resolved,
+        layout: &Layout,
+        lookup: &Lookup,
+        inst: &Instance,
+        scale: ReadScale,
+    ) -> Result<()> {
         if res.noop(inst) {
             return Ok(());
         }
@@ -356,7 +423,10 @@ impl Uniforms {
                 at,
             }
         });
-        let range = on_gpu.at.get(&inst.id()).expect("uniforms are serialized for every instance that runs");
+        let range = on_gpu
+            .at
+            .get(&inst.id())
+            .expect("uniforms are serialized for every instance that runs");
         (on_gpu.buffer.clone(), *range)
     }
 
@@ -377,7 +447,12 @@ struct Lookup<'a>(&'a EditRecord);
 impl BlobLookup for Lookup<'_> {
     fn texels(&self, r: &BlobRef) -> BlobTexels {
         const A_MISSING_BLOB_READS_AS_ZERO_VALUES: BlobTexels = BlobTexels::Values;
-        self.0.blobs().get(r).map_or(A_MISSING_BLOB_READS_AS_ZERO_VALUES, |b| BlobTexels::of(&b.data))
+        self.0
+            .blobs()
+            .get(r)
+            .map_or(A_MISSING_BLOB_READS_AS_ZERO_VALUES, |b| {
+                BlobTexels::of(&b.data)
+            })
     }
 
     fn lut(&self, r: &BlobRef) -> Option<(BlobContent, LutFn)> {
@@ -391,9 +466,8 @@ impl BlobLookup for Lookup<'_> {
 }
 
 fn resample_lut(b: &Blob, n: usize) -> Vec<[f32; 3]> {
-    let at = |i: usize| -> [f32; 3] {
-        std::array::from_fn(|c| b.data.get(i * b.channels as usize + c))
-    };
+    let at =
+        |i: usize| -> [f32; 3] { std::array::from_fn(|c| b.data.get(i * b.channels as usize + c)) };
     let m = LUT_SIZE;
     let mut out = Vec::with_capacity(m * m * m);
     for bz in 0..m {

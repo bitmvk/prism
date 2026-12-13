@@ -17,12 +17,19 @@ fn err<T>(msg: String) -> mlua::Result<T> {
 }
 
 fn finite(x: f64, what: &str) -> mlua::Result<f64> {
-    if x.is_finite() { Ok(x) } else { err(format!("{what} must be a finite number, not {x}")) }
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        err(format!("{what} must be a finite number, not {x}"))
+    }
 }
 
 fn finite_vec3(v: &Value, what: &str) -> mlua::Result<[f64; 3]> {
     let Value::Table(t) = v else {
-        return err(format!("{what} must be an array of 3 numbers, not {}", crate::values::type_of(v)));
+        return err(format!(
+            "{what} must be an array of 3 numbers, not {}",
+            crate::values::type_of(v)
+        ));
     };
     if t.raw_len() != 3 || t.pairs::<Value, Value>().count() != 3 {
         return err(format!("{what} must be an array of 3 numbers"));
@@ -32,7 +39,13 @@ fn finite_vec3(v: &Value, what: &str) -> mlua::Result<[f64; 3]> {
         *x = match t.raw_get::<Value>(i + 1)? {
             Value::Number(n) => finite(n, what)?,
             Value::Integer(n) => n as f64,
-            v => return err(format!("{what}[{}] must be a number, not {}", i + 1, crate::values::type_of(&v))),
+            v => {
+                return err(format!(
+                    "{what}[{}] must be a number, not {}",
+                    i + 1,
+                    crate::values::type_of(&v)
+                ));
+            }
         };
     }
     Ok(out)
@@ -40,7 +53,10 @@ fn finite_vec3(v: &Value, what: &str) -> mlua::Result<[f64; 3]> {
 
 fn finite_mat3(v: &Value, what: &str) -> mlua::Result<Mat3> {
     let Value::Table(t) = v else {
-        return err(format!("{what} must be a matrix (3 rows of 3 numbers), not {}", crate::values::type_of(v)));
+        return err(format!(
+            "{what} must be a matrix (3 rows of 3 numbers), not {}",
+            crate::values::type_of(v)
+        ));
     };
     if t.raw_len() != 3 || t.pairs::<Value, Value>().count() != 3 {
         return err(format!("{what} must be a matrix (3 rows of 3 numbers)"));
@@ -77,12 +93,18 @@ fn chromaticity_with_positive_y(x: f64, y: f64, what: &str) -> mlua::Result<Chro
 }
 
 fn mat3_mul(lua: &Lua, (a, b): (Value, Value)) -> mlua::Result<Table> {
-    let (a, b) = (finite_mat3(&a, "prism.mat3_mul: a")?, finite_mat3(&b, "prism.mat3_mul: b")?);
+    let (a, b) = (
+        finite_mat3(&a, "prism.mat3_mul: a")?,
+        finite_mat3(&b, "prism.mat3_mul: b")?,
+    );
     matrix_to_lua(lua, a.mul(&b))
 }
 
 fn mat3_inverse(lua: &Lua, m: Value) -> mlua::Result<Option<Table>> {
-    finite_mat3(&m, "prism.mat3_inverse: m")?.inverse().map(|m| matrix_to_lua(lua, m)).transpose()
+    finite_mat3(&m, "prism.mat3_inverse: m")?
+        .inverse()
+        .map(|m| matrix_to_lua(lua, m))
+        .transpose()
 }
 
 fn solve3(lua: &Lua, (a, b): (Value, Value)) -> mlua::Result<Option<Table>> {

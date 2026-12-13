@@ -1,10 +1,10 @@
 use super::{DEFAULT_PINS, MASKS_CELL, Over, Source, move_pin, pins, toggle_pin};
 use crate::app_data::AppData;
-use crate::masks::tests::{Rt, settled};
 use crate::app_tests::{
     close_panel, element_rect, idle, open_via, opened, photo_png2, pull_up, settle, tap,
     toggle_stack,
 };
+use crate::masks::tests::{Rt, settled};
 use crate::{PanelView, State, panel_view};
 use rune::Runtime;
 
@@ -22,13 +22,18 @@ fn row_keys(rt: &Runtime<State>) -> Vec<String> {
         .filter(|e| !e.exiting)
         .filter_map(|e| {
             let key = e.key.as_deref()?;
-            let cell =
-                key.starts_with("tool-builtin.") || [crate::tool_row::keys::MASKS_TOOL, crate::tool_row::keys::RAW_TOOL].contains(&key);
+            let cell = key.starts_with("tool-builtin.")
+                || [
+                    crate::tool_row::keys::MASKS_TOOL,
+                    crate::tool_row::keys::RAW_TOOL,
+                ]
+                .contains(&key);
             (cell && e.target[1] >= row[1] - 1.0).then(|| (e.target[0], key.to_string()))
         })
         .collect();
     cells.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let all = has(rt, crate::tool_row::keys::ALL_TOOLS).then(|| crate::tool_row::keys::ALL_TOOLS.to_string());
+    let all = has(rt, crate::tool_row::keys::ALL_TOOLS)
+        .then(|| crate::tool_row::keys::ALL_TOOLS.to_string());
     cells.into_iter().map(|(_, k)| k).chain(all).collect()
 }
 
@@ -90,10 +95,9 @@ fn selected_tab(rt: &Rt) -> String {
         .into_iter()
         .filter(|e| !e.exiting)
         .find(|e| {
-            e.key
-                .as_deref()
-                .is_some_and(|k| k.starts_with("tools-tab-") && k != crate::tool_row::keys::TOOLS_TAB_LINE)
-                && line.path.starts_with(&format!("{}/", e.path))
+            e.key.as_deref().is_some_and(|k| {
+                k.starts_with("tools-tab-") && k != crate::tool_row::keys::TOOLS_TAB_LINE
+            }) && line.path.starts_with(&format!("{}/", e.path))
         })
         .expect("the underlined tab");
     let (l, t) = (line.target, tab.target);
@@ -111,7 +115,11 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
     settled(&mut rt);
 
-    assert_eq!(selected_tab(&rt), "tools-tab-all", "A tab strip, All underlined: every tool, Masks among them, in the row's order");
+    assert_eq!(
+        selected_tab(&rt),
+        "tools-tab-all",
+        "A tab strip, All underlined: every tool, Masks among them, in the row's order"
+    );
     assert_eq!(grid_keys(&rt), DEFAULT_PINS);
     for tab in [
         "tools-tab-all",
@@ -148,7 +156,10 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     tap(&mut rt, "tools-tab-Masking");
     assert_eq!(grid_keys(&rt), [MASKS_CELL]);
     tap(&mut rt, "tools-tab-Light");
-    assert_eq!(grid_keys(&rt), ["builtin.tone", "builtin.presence", "builtin.tone_curve"]);
+    assert_eq!(
+        grid_keys(&rt),
+        ["builtin.tone", "builtin.presence", "builtin.tone_curve"]
+    );
 
     tap(&mut rt, "browse-builtin.tone_curve");
     match panel_view(&rt.state) {
@@ -296,9 +307,9 @@ fn lift(rt: &mut Rt, key: &str) -> (f32, f32) {
     );
     let inside = format!("{}/", element(rt, key).path);
     assert!(
-        !rt.elements()
-            .iter()
-            .any(|e| !e.exiting && e.path.starts_with(&inside) && e.key.as_deref() == Some(crate::tool_row::keys::LOOK)),
+        !rt.elements().iter().any(|e| !e.exiting
+            && e.path.starts_with(&inside)
+            && e.key.as_deref() == Some(crate::tool_row::keys::LOOK)),
         "{key} left its slot empty"
     );
     (x, y)
@@ -838,7 +849,9 @@ fn a_tool_without_a_category_shows_under_all_only() {
     };
     let mut def = crate::app_tests::test_tool("test.extra", vec![amount]);
     def.category = None;
-    rt.state.engine.put(crate::app_tests::keyed_engine_with(vec![def]));
+    rt.state
+        .engine
+        .put(crate::app_tests::keyed_engine_with(vec![def]));
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
     assert!(has(&rt, "browse-test.extra"));
@@ -909,7 +922,10 @@ fn the_edit_list_sorts_by_the_shown_label_and_pins_and_unpins_by_screen_reader()
     assert!(a11y_nodes(&rt, "Grain").is_empty(), "no nested button");
     assert!(rt.accessibility_action("browse-builtin.grain", Action::Click, None));
     rt.frame(1.0);
-    assert_eq!(row_keys(&rt).iter().rev().nth(1).map(String::as_str), Some("tool-builtin.grain"));
+    assert_eq!(
+        row_keys(&rt).iter().rev().nth(1).map(String::as_str),
+        Some("tool-builtin.grain")
+    );
     assert!(!grid_keys(&rt).iter().any(|k| k == "builtin.grain"));
 
     let node = a11y_nodes(&rt, "Grain").pop().expect("the row's Grain");
@@ -992,7 +1008,8 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
         "eases rather than jumps: {path:?}"
     );
     assert!(
-        path.iter().any(|x| (*x - (from - pitch * 0.5)).abs() < pitch * 0.3),
+        path.iter()
+            .any(|x| (*x - (from - pitch * 0.5)).abs() < pitch * 0.3),
         "passes through the middle: {path:?}"
     );
     let aside = *path.last().unwrap();
@@ -1024,7 +1041,10 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
         path.iter().all(|x| (*x - shut).abs() < 3.0),
         "stays put: {shut} then {path:?}"
     );
-    assert!(rt.state.pins.landed, "done leaves edit mode, and the next one's cells ease from the start");
+    assert!(
+        rt.state.pins.landed,
+        "done leaves edit mode, and the next one's cells ease from the start"
+    );
     tap(&mut rt, "pins-edit");
     assert!(!rt.state.pins.editing && !rt.state.pins.landed);
 }
@@ -1041,12 +1061,19 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "no tool used yet");
     assert!(rt.state.panel_swipe.is_none());
     settled(&mut rt);
-    assert_eq!(element_rect(&rt, crate::tool_row::keys::TOOL_ROW), row, "the row stays put");
+    assert_eq!(
+        element_rect(&rt, crate::tool_row::keys::TOOL_ROW),
+        row,
+        "the row stays put"
+    );
 
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let shows_tone = |rt: &Rt| match panel_view(&rt.state) {
-        PanelView::Tool(id) => rt.state.find_instance(id).is_some_and(|i| i.tool().0 == "builtin.tone"),
+        PanelView::Tool(id) => rt
+            .state
+            .find_instance(id)
+            .is_some_and(|i| i.tool().0 == "builtin.tone"),
         _ => false,
     };
     assert!(shows_tone(&rt), "Tone opens");
@@ -1090,7 +1117,9 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     settled(&mut rt);
 
     open_via(&mut rt, "other.png", photo_png2());
-    settle(&mut rt, "second photo", |s| s.has_preview && idle(s) && s.session.photo.name == "other.png");
+    settle(&mut rt, "second photo", |s| {
+        s.has_preview && idle(s) && s.session.photo.name == "other.png"
+    });
     settled(&mut rt);
     pull_up(&mut rt, "stack", &climb(8.0, far), 0.3);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
@@ -1110,7 +1139,11 @@ fn the_row_geometry_is_what_the_row_and_the_panel_reported_and_scrolling_it_runs
     let tools = element_rect(&rt, crate::tool_row::keys::TOOLS);
     assert_eq!([geom.x, geom.y, geom.w], [tools[0], tools[1], tools[2]]);
     let shell_top = element_rect(&rt, crate::chrome::keys::PANEL_SHELL)[1];
-    assert!((geom.panel_top - shell_top).abs() <= LAYOUT_REPORT_SLOP_PT, "{} vs {shell_top}", geom.panel_top);
+    assert!(
+        (geom.panel_top - shell_top).abs() <= LAYOUT_REPORT_SLOP_PT,
+        "{} vs {shell_top}",
+        geom.panel_top
+    );
     assert_eq!(geom.scroll, 0.0, "scrolled home");
     let (x, y) = centre(&rt, crate::tool_row::keys::TOOLS);
     let before = count(ViewBuilt);
@@ -1118,6 +1151,13 @@ fn the_row_geometry_is_what_the_row_and_the_panel_reported_and_scrolling_it_runs
         rt.wheel_xy(x, y, -12.0, 0.0);
         rt.frame(1.0 / 60.0);
     }
-    assert!(super::row_geom(&rt.state).scroll > 0.0, "the scroll the row reported");
-    assert!(count(ViewBuilt) - before <= 2, "{} view builds over 10 scrolled frames", count(ViewBuilt) - before);
+    assert!(
+        super::row_geom(&rt.state).scroll > 0.0,
+        "the scroll the row reported"
+    );
+    assert!(
+        count(ViewBuilt) - before <= 2,
+        "{} view builds over 10 scrolled frames",
+        count(ViewBuilt) - before
+    );
 }

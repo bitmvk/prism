@@ -1,15 +1,17 @@
 use crate::common;
 mod vignette_reference;
 
-use prism_core::tool::Caller;
+use common::{
+    Photo, add_photo, engine, mosaic_texels_source, px, raw_vignette_status, render, srgb_decode,
+};
 use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
-use common::{Photo, add_photo, engine, mosaic_texels_source, px, raw_vignette_status, render, srgb_decode};
 use prism_core::io::{GainGrid, GainMap, LensInfo, SourceImage};
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::tool::{FrameProbe, ProbeValue};
 use prism_core::{EditRecord, Engine, Size, ToolId};
-use vignette_reference::falloff_at;
 use std::sync::Arc;
+use vignette_reference::falloff_at;
 
 const W: u32 = 120;
 const H: u32 = 80;
@@ -20,17 +22,17 @@ fn radius(x: f32, y: f32) -> f32 {
     (dx * dx + dy * dy).sqrt() / (0.5 * (w * w + h * h).sqrt())
 }
 
-fn record(
-    eng: &Engine,
-    name: &str,
-    k: [f32; 3],
-    meta: impl FnOnce(&mut SourceImage),
-) -> Photo {
+fn record(eng: &Engine, name: &str, k: [f32; 3], meta: impl FnOnce(&mut SourceImage)) -> Photo {
     let data = (0..H)
         .flat_map(|y| (0..W).map(move |x| (x, y)))
         .map(|(x, y)| 0.3 * falloff_at(k, radius(x as f32 + 0.5, y as f32 + 0.5)))
         .collect();
-    let mut img = mosaic_texels_source(name, Size::new(W, H), prism_core::io::Cfa::bayer("RGGB"), data);
+    let mut img = mosaic_texels_source(
+        name,
+        Size::new(W, H),
+        prism_core::io::Cfa::bayer("RGGB"),
+        data,
+    );
     meta(&mut img);
     add_photo(eng, img)
 }
@@ -42,7 +44,9 @@ fn with_tool(eng: &Engine, mut rec: Photo) -> Photo {
         .unwrap()
         .clone();
     let inst = rec.instance(&def);
-    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(inst));
+    rec.edit(eng.registry(), |rec| {
+        rec.raw_mut().unwrap().tools.push(inst)
+    });
     rec
 }
 
@@ -95,7 +99,9 @@ fn lens_profile_flattens_the_falloff() {
         f_number: Some(4.5),
         crop_factor: None,
     };
-    let k = prism_tools::lensfun::profile(&info, &[]).unwrap().k_r1_at_photo_corners;
+    let k = prism_tools::lensfun::profile(&info, &[])
+        .unwrap()
+        .k_r1_at_photo_corners;
     let rec = record(&eng, "vig-lens", k, |img| img.lens = Some(Arc::new(info)));
     check(&eng, rec, 0.04);
 }
@@ -129,16 +135,24 @@ fn shading_map() -> GainMap {
     let (nx, ny) = (41u32, 31u32);
     let grids = [(0, 0), (1, 0), (0, 1), (1, 1)]
         .into_iter()
-        .map(|site| GainGrid::new([nx, ny], [0.0, 0.0], [1.0 / (nx - 1) as f32, 1.0 / (ny - 1) as f32], (0..ny)
-                .flat_map(|j| (0..nx).map(move |i| (i, j)))
-                .map(|(i, j)| {
-                    1.0 / shading_falloff(
-                        site,
-                        i as f32 / (nx - 1) as f32,
-                        j as f32 / (ny - 1) as f32,
-                    )
-                })
-                .collect()).unwrap())
+        .map(|site| {
+            GainGrid::new(
+                [nx, ny],
+                [0.0, 0.0],
+                [1.0 / (nx - 1) as f32, 1.0 / (ny - 1) as f32],
+                (0..ny)
+                    .flat_map(|j| (0..nx).map(move |i| (i, j)))
+                    .map(|(i, j)| {
+                        1.0 / shading_falloff(
+                            site,
+                            i as f32 / (nx - 1) as f32,
+                            j as f32 / (ny - 1) as f32,
+                        )
+                    })
+                    .collect(),
+            )
+            .unwrap()
+        })
         .collect();
     GainMap::new([2, 2], grids).unwrap()
 }
@@ -151,7 +165,12 @@ fn shaded_record(eng: &Engine, name: &str) -> Photo {
             0.3 * shading_falloff((x % 2, y % 2), u, v)
         })
         .collect();
-    let mut img = mosaic_texels_source(name, Size::new(W, H), prism_core::io::Cfa::bayer("RGGB"), data);
+    let mut img = mosaic_texels_source(
+        name,
+        Size::new(W, H),
+        prism_core::io::Cfa::bayer("RGGB"),
+        data,
+    );
     img.shading = Some(Arc::new(shading_map()));
     add_photo(eng, img)
 }
@@ -201,9 +220,17 @@ fn camera_gain_maps_remove_colour_shading_and_off_centre_falloff() {
     let inst = rec.raw().unwrap().tools[0].id();
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 2.0);
-    let gains: Vec<f32> = shading_map().grids().iter().flat_map(|g| g.gains().to_vec()).collect();
+    let gains: Vec<f32> = shading_map()
+        .grids()
+        .iter()
+        .flat_map(|g| g.gains().to_vec())
+        .collect();
     assert_eq!(value.data[..2], [2.0, 2.0], "the period");
-    assert_eq!(value.data[value.data.len() - gains.len()..], gains[..], "every grid's gains follow the headers");
+    assert_eq!(
+        value.data[value.data.len() - gains.len()..],
+        gains[..],
+        "every grid's gains follow the headers"
+    );
 
     eng.set_max_tile(48);
     let tiled = render(&eng, &rec);
@@ -226,7 +253,10 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat, [0.0; 4]);
     let ctx = eng.tool_ctx(Caller::Plan, &rec, inst).unwrap();
-    assert_eq!(raw_vignette_status(&ctx, Some(&value)).as_deref(), Some("Unavailable"));
+    assert_eq!(
+        raw_vignette_status(&ctx, Some(&value)).as_deref(),
+        Some("Unavailable")
+    );
 
     let rec = with_tool(&eng, record(&eng, "vig-some", K, |_| {}));
     let inst = rec.raw().unwrap().tools[0].id();
@@ -234,29 +264,47 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 1.0);
     let ctx = eng.tool_ctx(Caller::Plan, &rec, inst).unwrap();
-    assert_eq!(raw_vignette_status(&ctx, Some(&value)).as_deref(), Some("Estimated"));
+    assert_eq!(
+        raw_vignette_status(&ctx, Some(&value)).as_deref(),
+        Some("Estimated")
+    );
 
     let demosaic = rec.raw().unwrap().demosaic.id();
     assert_eq!(eng.frame_probe_value(&rec, demosaic).unwrap(), None);
 }
 
-fn engine_with_probe(name: &str, compute: prism_core::tool::ProbeComputeFn) -> (Engine, Photo, prism_core::InstanceId) {
+fn engine_with_probe(
+    name: &str,
+    compute: prism_core::tool::ProbeComputeFn,
+) -> (Engine, Photo, prism_core::InstanceId) {
     let mut def = common::builtin_variant("builtin.raw.vignette");
     def.id = ToolId::new(&format!("test.raw.{name}"));
-    def.callbacks.set_frame_probe(FrameProbe { needed: None, compute });
+    def.callbacks.set_frame_probe(FrameProbe {
+        needed: None,
+        compute,
+    });
     let mut reg = common::registry();
     reg.add_tool(def.clone()).unwrap();
     let eng = prism_core::engine::KeyedEngine::new(common::gpu(), reg).engine;
     let mut rec = record(&eng, name, [0.0; 3], |_| {});
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(inst));
+    rec.edit(eng.registry(), |rec| {
+        rec.raw_mut().unwrap().tools.push(inst)
+    });
     (eng, rec, id)
 }
 
-fn failure_reported(eng: &Engine, rec: &prism_core::EditRecord, id: prism_core::InstanceId) -> Option<prism_core::ToolFailure> {
+fn failure_reported(
+    eng: &Engine,
+    rec: &prism_core::EditRecord,
+    id: prism_core::InstanceId,
+) -> Option<prism_core::ToolFailure> {
     eng.validate(rec).into_iter().find_map(|i| match i {
-        prism_core::Issue::Advisory { at, advice: prism_core::Advice::Failed { failure, .. } } if at == id => Some(failure),
+        prism_core::Issue::Advisory {
+            at,
+            advice: prism_core::Advice::Failed { failure, .. },
+        } if at == id => Some(failure),
         _ => None,
     })
 }
@@ -272,46 +320,116 @@ fn probe_data_over_the_limit_renders_without_the_probe_and_is_reported() {
             }))
         }),
     );
-    eng.render(&rec, &Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
-        .unwrap_or_else(|e| panic!("a failed probe does not fail the render: {e}"));
-    assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None, "a failed probe is never cached");
+    eng.render(
+        &rec,
+        &Render::preview(
+            prism_core::RenderRequest::full(RenderScale::SOURCE),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap_or_else(|e| panic!("a failed probe does not fail the render: {e}"));
+    assert_eq!(
+        eng.frame_probe_value(&rec, id).unwrap(),
+        None,
+        "a failed probe is never cached"
+    );
     assert_eq!(
         failure_reported(&eng, &rec, id),
-        Some(prism_core::ToolFailure::ProbeTooLarge { got: ProbeValue::MAX_DATA + 1, limit: ProbeValue::MAX_DATA })
+        Some(prism_core::ToolFailure::ProbeTooLarge {
+            got: ProbeValue::MAX_DATA + 1,
+            limit: ProbeValue::MAX_DATA
+        })
     );
 }
 
-fn counted_probe(calls: &Arc<std::sync::atomic::AtomicU32>, answer: impl Fn(u32) -> prism_core::tool::HookResult<ProbeValue> + Send + Sync + 'static) -> prism_core::tool::ProbeComputeFn {
+fn counted_probe(
+    calls: &Arc<std::sync::atomic::AtomicU32>,
+    answer: impl Fn(u32) -> prism_core::tool::HookResult<ProbeValue> + Send + Sync + 'static,
+) -> prism_core::tool::ProbeComputeFn {
     let counted = calls.clone();
-    Arc::new(move |_, _| prism_core::tool::Recorded::reading_everything(answer(counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst))))
+    Arc::new(move |_, _| {
+        prism_core::tool::Recorded::reading_everything(answer(
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        ))
+    })
 }
 
-fn probe_failure(reason: &str, fault: prism_core::tool::HookFault) -> Option<prism_core::ToolFailure> {
+fn probe_failure(
+    reason: &str,
+    fault: prism_core::tool::HookFault,
+) -> Option<prism_core::ToolFailure> {
     let hook = prism_core::tool::Hook::Probe;
-    Some(prism_core::ToolFailure::Hook(prism_core::tool::HookFailure { hook, reason: reason.into(), fault }))
+    Some(prism_core::ToolFailure::Hook(
+        prism_core::tool::HookFailure {
+            hook,
+            reason: reason.into(),
+            fault,
+        },
+    ))
 }
 
 #[test]
 fn a_failed_probe_is_cached_as_a_failure_until_the_record_changes() {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let (eng, mut rec, id) = engine_with_probe("broken-probe", counted_probe(&calls, |_| Err("the estimate broke".into())));
-    let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
+    let (eng, mut rec, id) = engine_with_probe(
+        "broken-probe",
+        counted_probe(&calls, |_| Err("the estimate broke".into())),
+    );
+    let full = Render::preview(
+        prism_core::RenderRequest::full(RenderScale::SOURCE),
+        prism_core::render::NEVER_STALE,
+    );
     for _ in 0..3 {
-        eng.render(&rec, &full, Encoded).unwrap_or_else(|e| panic!("a failed probe does not fail the render: {e}"));
+        eng.render(&rec, &full, Encoded)
+            .unwrap_or_else(|e| panic!("a failed probe does not fail the render: {e}"));
     }
     let mut without_the_tool = (*rec).clone();
-    without_the_tool.edit(eng.registry(), |without_the_tool| without_the_tool.raw_mut().unwrap().tools.retain(|t| t.id() != id));
+    without_the_tool.edit(eng.registry(), |without_the_tool| {
+        without_the_tool
+            .raw_mut()
+            .unwrap()
+            .tools
+            .retain(|t| t.id() != id)
+    });
     assert_eq!(
         eng.render(&rec, &full, Encoded).unwrap().0.data,
-        eng.render(&without_the_tool, &full, Encoded).unwrap().0.data,
+        eng.render(&without_the_tool, &full, Encoded)
+            .unwrap()
+            .0
+            .data,
         "a tool whose probe failed is left out, never run with a zero probe"
     );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the failure is cached under the probe's key");
-    assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None, "a failure is never read as the probe's value");
-    assert_eq!(failure_reported(&eng, &rec, id), probe_failure("the estimate broke", prism_core::tool::HookFault::Errored));
-    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap().params_checked_on_drop(eng.registry()).set("chromatic_aberration", false));
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the failure is cached under the probe's key"
+    );
+    assert_eq!(
+        eng.frame_probe_value(&rec, id).unwrap(),
+        None,
+        "a failure is never read as the probe's value"
+    );
+    assert_eq!(
+        failure_reported(&eng, &rec, id),
+        probe_failure("the estimate broke", prism_core::tool::HookFault::Errored)
+    );
+    rec.edit(eng.registry(), |rec| {
+        rec.raw_mut()
+            .unwrap()
+            .tools
+            .iter_mut()
+            .find(|t| t.id() == id)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .set("chromatic_aberration", false)
+    });
     eng.render(&rec, &full, Encoded).unwrap();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "a changed record changes the key and so runs the probe again");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "a changed record changes the key and so runs the probe again"
+    );
 }
 
 #[test]
@@ -321,21 +439,51 @@ fn a_probe_stopped_by_its_time_limit_is_not_cached_and_runs_again() {
         reason: "ran longer than 120000 ms".into(),
         fault: prism_core::tool::HookFault::TimedOut,
     };
-    let (eng, rec, id) = engine_with_probe("time-limited-probe", counted_probe(&calls, move |_| Err(stopped())));
-    let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
+    let (eng, rec, id) = engine_with_probe(
+        "time-limited-probe",
+        counted_probe(&calls, move |_| Err(stopped())),
+    );
+    let full = Render::preview(
+        prism_core::RenderRequest::full(RenderScale::SOURCE),
+        prism_core::render::NEVER_STALE,
+    );
     for _ in 0..3 {
         eng.render(&rec, &full, Encoded).unwrap();
     }
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3, "the time limit is not a function of the probe's reads");
-    assert!(eng.debug_stats().cache_entries == 0, "nothing rendered without the tool is kept for a later render");
-    assert_eq!(failure_reported(&eng, &rec, id), probe_failure("ran longer than 120000 ms", prism_core::tool::HookFault::TimedOut));
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "the time limit is not a function of the probe's reads"
+    );
+    assert!(
+        eng.debug_stats().cache_entries == 0,
+        "nothing rendered without the tool is kept for a later render"
+    );
+    assert_eq!(
+        failure_reported(&eng, &rec, id),
+        probe_failure(
+            "ran longer than 120000 ms",
+            prism_core::tool::HookFault::TimedOut
+        )
+    );
 }
 
 #[test]
 fn closing_the_source_drops_its_probe_failures() {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let (eng, rec, id) = engine_with_probe("closed-probe", counted_probe(&calls, |_| Err("the estimate broke".into())));
-    eng.render(&rec, &Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (eng, rec, id) = engine_with_probe(
+        "closed-probe",
+        counted_probe(&calls, |_| Err("the estimate broke".into())),
+    );
+    eng.render(
+        &rec,
+        &Render::preview(
+            prism_core::RenderRequest::full(RenderScale::SOURCE),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
     assert!(eng.remembered_failure(&rec, id).is_some());
     let Photo { handle, rec } = rec;
     drop(handle);
@@ -358,7 +506,9 @@ fn metadata_corrections_skip_the_probe_develop() {
         f_number: Some(4.5),
         crop_factor: None,
     };
-    let k = prism_tools::lensfun::profile(&info, &[]).unwrap().k_r1_at_photo_corners;
+    let k = prism_tools::lensfun::profile(&info, &[])
+        .unwrap()
+        .k_r1_at_photo_corners;
     let rec = with_tool(
         &eng,
         record(&eng, "vig-no-develop-lens", k, |img| {
@@ -382,7 +532,10 @@ fn metadata_corrections_skip_the_probe_develop() {
 #[test]
 fn user_lens_profiles_replace_the_estimate_after_set() {
     use prism_tools::lensfun::{Db, set_lens_profiles};
-    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = common::keyed_engine();
+    let prism_core::engine::KeyedEngine {
+        engine: eng,
+        host_data: key,
+    } = common::keyed_engine();
     let info = LensInfo {
         camera_make: "Testmaker".into(),
         camera_model: "TC-1".into(),
@@ -399,7 +552,11 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
     let inst = rec.raw().unwrap().tools[0].id();
     let status = |eng: &Engine| {
         let value = eng.frame_probe_value(&rec, inst).unwrap();
-        raw_vignette_status(&eng.tool_ctx(Caller::Plan, &rec, inst).unwrap(), value.as_deref()).unwrap()
+        raw_vignette_status(
+            &eng.tool_ctx(Caller::Plan, &rec, inst).unwrap(),
+            value.as_deref(),
+        )
+        .unwrap()
     };
     render(&eng, &rec);
     assert_eq!(status(&eng), "Estimated");
@@ -458,7 +615,8 @@ fn counting_the_real_probe(
 fn the_probe_does_not_rerun_when_distortion_toggles() {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let last_reads = Arc::new(std::sync::Mutex::new(None));
-    let (eng, mut rec, id) = engine_with_probe("toggles", counting_the_real_probe(&calls, &last_reads));
+    let (eng, mut rec, id) =
+        engine_with_probe("toggles", counting_the_real_probe(&calls, &last_reads));
     let probes = |eng: &Engine, rec: &Photo| {
         render(eng, rec);
         calls.load(std::sync::atomic::Ordering::SeqCst)
@@ -466,13 +624,22 @@ fn the_probe_does_not_rerun_when_distortion_toggles() {
     assert_eq!(probes(&eng, &rec), 1);
     let read = last_reads.lock().unwrap().clone();
     let read_paths = |reads: &Option<prism_core::tool::ParamReads>| match reads {
-        Some(prism_core::tool::ParamReads::Paths(paths)) => paths.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        Some(prism_core::tool::ParamReads::Paths(paths)) => {
+            paths.iter().map(ToString::to_string).collect::<Vec<_>>()
+        }
         other => panic!("the Luau probe records the paths it reads, got {other:?}"),
     };
     assert_eq!(read_paths(&read), ["vignetting"]);
     rec.edit(eng.registry(), |rec| {
-        let tool = rec.raw_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap();
-        tool.params_checked_on_drop(eng.registry()).set("distortion", prism_core::ParamValue::Bool(false));
+        let tool = rec
+            .raw_mut()
+            .unwrap()
+            .tools
+            .iter_mut()
+            .find(|t| t.id() == id)
+            .unwrap();
+        tool.params_checked_on_drop(eng.registry())
+            .set("distortion", prism_core::ParamValue::Bool(false));
     });
     assert_eq!(probes(&eng, &rec), 1, "the probe never read `distortion`");
 }
@@ -484,9 +651,19 @@ const AN_ESTIMATE_BRIGHTENS_THE_CORNERS_BY_AT_MOST_ONE_STOP: f32 = 2.0;
 
 fn probed(ctx: &prism_core::tool::Ctx, input: prism_core::tool::CpuImage) -> ProbeValue {
     let def = prism_tools::builtin(VIGNETTE).def();
-    let probe = def.callbacks.frame_probe().expect("the vignette tool probes the frame");
-    let pc = prism_core::tool::ProbeCtx { input, working: Default::default(), ctx: ctx.clone() };
-    probe.compute(&def.default_params(), &pc).value.unwrap_or_else(|e| panic!("the probe failed: {e}"))
+    let probe = def
+        .callbacks
+        .frame_probe()
+        .expect("the vignette tool probes the frame");
+    let pc = prism_core::tool::ProbeCtx {
+        input,
+        working: Default::default(),
+        ctx: ctx.clone(),
+    };
+    probe
+        .compute(&def.default_params(), &pc)
+        .value
+        .unwrap_or_else(|e| panic!("the probe failed: {e}"))
 }
 
 fn scene(x: f32, y: f32) -> f32 {
@@ -522,7 +699,10 @@ fn probe_image(f: impl Fn(f32, f32) -> f32) -> prism_core::tool::CpuImage {
             [v, v, v, 1.0]
         })
         .collect();
-    prism_core::tool::CpuImage { size: Size::new(PROBE_W, PROBE_H), data }
+    prism_core::tool::CpuImage {
+        size: Size::new(PROBE_W, PROBE_H),
+        data,
+    }
 }
 
 fn estimated_corner_gain(f: impl Fn(f32, f32) -> f32) -> f32 {
@@ -537,9 +717,14 @@ fn estimated_corner_gain(f: impl Fn(f32, f32) -> f32) -> f32 {
 fn the_estimate_finds_most_of_a_synthetic_vignette_and_never_more() {
     for k1 in [-0.3f32, -0.5] {
         let k = [k1, 0.0, 0.0];
-        let got = estimated_corner_gain(|x, y| scene(x / 40.0, y / 40.0) * falloff_at(k, probe_radius(x, y)));
+        let got = estimated_corner_gain(|x, y| {
+            scene(x / 40.0, y / 40.0) * falloff_at(k, probe_radius(x, y))
+        });
         let want = 1.0 / (1.0 + k1);
-        assert!(got > 1.0 + 0.6 * (want - 1.0) && got < want * 1.1, "k1 {k1}: corner gain {got}, true {want}");
+        assert!(
+            got > 1.0 + 0.6 * (want - 1.0) && got < want * 1.1,
+            "k1 {k1}: corner gain {got}, true {want}"
+        );
     }
 }
 
@@ -552,7 +737,10 @@ fn the_estimate_leaves_an_unvignetted_scene_nearly_alone_and_stays_weak_on_its_g
     let cases: [(&str, Gradient); 3] = [
         ("brighter top", Box::new(move |_, y| (-1.5 * y / h).exp())),
         ("brighter bottom", Box::new(move |_, y| (1.5 * y / h).exp())),
-        ("horizon band", Box::new(move |_, y| (-3.0 * ((y / h) - 0.5).powi(2) * 4.0).exp())),
+        (
+            "horizon band",
+            Box::new(move |_, y| (-3.0 * ((y / h) - 0.5).powi(2) * 4.0).exp()),
+        ),
     ];
     for (name, gradient) in cases {
         let g = estimated_corner_gain(|x, y| 0.5 * scene(x / 40.0, y / 40.0) * gradient(x, y));
@@ -565,7 +753,9 @@ fn the_estimate_never_overcorrects_a_vignette_under_a_sky_and_is_bounded() {
     let k = [-0.4f32, 0.0, 0.0];
     for dir in [-1.5f32, 1.5] {
         let g = estimated_corner_gain(|x, y| {
-            0.5 * scene(x / 40.0, y / 40.0) * (dir * y / PROBE_H as f32).exp() * falloff_at(k, probe_radius(x, y))
+            0.5 * scene(x / 40.0, y / 40.0)
+                * (dir * y / PROBE_H as f32).exp()
+                * falloff_at(k, probe_radius(x, y))
         });
         assert!(g <= 1.1 / (1.0 + k[0]), "sky {dir}: {g}");
     }
@@ -573,7 +763,10 @@ fn the_estimate_never_overcorrects_a_vignette_under_a_sky_and_is_bounded() {
         let r = probe_radius(x, y);
         scene(x / 40.0, y / 40.0) * (1.0 - 0.85 * r * r)
     });
-    assert!(g <= AN_ESTIMATE_BRIGHTENS_THE_CORNERS_BY_AT_MOST_ONE_STOP + 1e-3 && g > 1.3, "{g}");
+    assert!(
+        g <= AN_ESTIMATE_BRIGHTENS_THE_CORNERS_BY_AT_MOST_ONE_STOP + 1e-3 && g > 1.3,
+        "{g}"
+    );
 }
 
 #[test]
@@ -601,12 +794,29 @@ fn camera_gain_grids_reach_the_shader_as_period_headers_then_gains_and_bad_ones_
     for v in [f32::NAN, 9.0, 0.2, 0.0] {
         let bad = GainGrid::new([2, 1], [0.25, 0.5], [0.5, 1.0], vec![v, 3.0]).unwrap();
         let refused = with_map(GainMap::new([2, 1], vec![grid(1.0), bad]).unwrap());
-        assert_ne!(probed(&refused, probe_image(|_, _| 0.3)).stat[3], PROBE_MODE_CAMERA_GRIDS, "a gain of {v} refuses the map");
-        assert_ne!(raw_vignette_status(&refused, None).as_deref(), Some("Camera data"));
+        assert_ne!(
+            probed(&refused, probe_image(|_, _| 0.3)).stat[3],
+            PROBE_MODE_CAMERA_GRIDS,
+            "a gain of {v} refuses the map"
+        );
+        assert_ne!(
+            raw_vignette_status(&refused, None).as_deref(),
+            Some("Camera data")
+        );
     }
-    let dense = GainGrid::new([300, 300], [0.0, 0.0], [1.0 / 299.0, 1.0 / 299.0], vec![1.0; 90_000]).unwrap();
+    let dense = GainGrid::new(
+        [300, 300],
+        [0.0, 0.0],
+        [1.0 / 299.0, 1.0 / 299.0],
+        vec![1.0; 90_000],
+    )
+    .unwrap();
     let oversized = with_map(GainMap::new([2, 1], vec![dense, grid(1.5)]).unwrap());
-    assert_ne!(probed(&oversized, probe_image(|_, _| 0.3)).stat[3], PROBE_MODE_CAMERA_GRIDS, "over the probe data limit");
+    assert_ne!(
+        probed(&oversized, probe_image(|_, _| 0.3)).stat[3],
+        PROBE_MODE_CAMERA_GRIDS,
+        "over the probe data limit"
+    );
 }
 
 fn sony_16mm() -> LensInfo {
@@ -624,13 +834,35 @@ fn sony_16mm() -> LensInfo {
 #[test]
 fn the_status_names_the_correction_by_priority_camera_then_lens_then_estimate() {
     let mut c = common::hook_ctx(1.0);
-    assert_eq!(raw_vignette_status(&c, None), None, "an estimate not yet made says nothing");
-    assert_eq!(raw_vignette_status(&c, Some(&ProbeValue::default())).as_deref(), Some("Unavailable"));
-    assert_eq!(raw_vignette_status(&c, Some(&ProbeValue::from([-0.3, 0.0, 0.0, 1.0]))).as_deref(), Some("Estimated"));
+    assert_eq!(
+        raw_vignette_status(&c, None),
+        None,
+        "an estimate not yet made says nothing"
+    );
+    assert_eq!(
+        raw_vignette_status(&c, Some(&ProbeValue::default())).as_deref(),
+        Some("Unavailable")
+    );
+    assert_eq!(
+        raw_vignette_status(&c, Some(&ProbeValue::from([-0.3, 0.0, 0.0, 1.0]))).as_deref(),
+        Some("Estimated")
+    );
     c.lens = Some(Arc::new(sony_16mm()));
-    assert_eq!(raw_vignette_status(&c, Some(&ProbeValue::default())).as_deref(), Some("Lens profile: Sony E 16mm f/2.8"));
-    c.shading = Some(Arc::new(GainMap::new([1, 1], vec![GainGrid::new([3, 1], [0.0, 0.5], [0.5, 1.0], vec![1.5, 1.0, 1.5]).unwrap()]).unwrap()));
-    assert_eq!(raw_vignette_status(&c, None).as_deref(), Some("Camera data"));
+    assert_eq!(
+        raw_vignette_status(&c, Some(&ProbeValue::default())).as_deref(),
+        Some("Lens profile: Sony E 16mm f/2.8")
+    );
+    c.shading = Some(Arc::new(
+        GainMap::new(
+            [1, 1],
+            vec![GainGrid::new([3, 1], [0.0, 0.5], [0.5, 1.0], vec![1.5, 1.0, 1.5]).unwrap()],
+        )
+        .unwrap(),
+    ));
+    assert_eq!(
+        raw_vignette_status(&c, None).as_deref(),
+        Some("Camera data")
+    );
 }
 
 #[test]
@@ -646,11 +878,26 @@ fn each_switch_turns_its_own_correction_off_and_v1_corrected_vignetting_only() {
         let (v, d, ca) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
         let p = switched(v, d, ca);
         let parts = common::value(def.callbacks.lens_warp(Caller::Plan, &p));
-        assert_eq!((parts.distortion, parts.chromatic_aberration), (d, ca), "{p:?}");
-        assert_eq!(common::value(def.callbacks.identity(Caller::Plan, &p)), !v, "only vignetting changes pixels in place");
+        assert_eq!(
+            (parts.distortion, parts.chromatic_aberration),
+            (d, ca),
+            "{p:?}"
+        );
+        assert_eq!(
+            common::value(def.callbacks.identity(Caller::Plan, &p)),
+            !v,
+            "only vignetting changes pixels in place"
+        );
     }
     let v1 = prism_core::Params::default();
-    assert_eq!(common::value(def.callbacks.migrate(1, v1)), switched(true, false, false));
+    assert_eq!(
+        common::value(def.callbacks.migrate(1, v1)),
+        switched(true, false, false)
+    );
     let v2 = switched(false, true, false);
-    assert_eq!(common::value(def.callbacks.migrate(2, v2.clone())), v2, "a v2 edit is left alone");
+    assert_eq!(
+        common::value(def.callbacks.migrate(2, v2.clone())),
+        v2,
+        "a v2 edit is left alone"
+    );
 }

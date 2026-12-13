@@ -1,12 +1,12 @@
 use crate::common;
-use prism_core::tool::Caller;
-use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
-use prism_core::param_path;
 use common::*;
+use prism_core::RenderScale;
 use prism_core::edit::StackEntry;
-use prism_core::{Combine, ParamPath, ParamValue, Pt, Rect, RenderRequest, Size, ToolId};
+use prism_core::param_path;
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::tool::Ctx;
+use prism_core::{Combine, ParamPath, ParamValue, Pt, Rect, RenderRequest, Size, ToolId};
 
 #[test]
 fn geometry_identity_at_defaults() {
@@ -14,7 +14,16 @@ fn geometry_identity_at_defaults() {
     let base = render(&eng, &pattern_record(&eng, "geom-id"));
     let mut rec = pattern_record(&eng, "geom-id");
     push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let (out, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (out, stats) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(stats.resamples, 0);
     assert_eq!(out.size, base.size);
     assert_eq!(out.data, base.data);
@@ -25,7 +34,12 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-crop");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("free"),
+        );
         set_field(
             p,
             "crop",
@@ -48,11 +62,22 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
     ] {
         let mut rec = pattern_record(&eng, "geom-aspect");
         push(&eng, &mut rec, "builtin.geometry", |p| {
-            set_field(p, "crop", "aspect", prism_core::params::OptionKey::new(aspect));
-            set_field(p, "crop", "orientation", prism_core::params::OptionKey::new(orientation));
+            set_field(
+                p,
+                "crop",
+                "aspect",
+                prism_core::params::OptionKey::new(aspect),
+            );
+            set_field(
+                p,
+                "crop",
+                "orientation",
+                prism_core::params::OptionKey::new(orientation),
+            );
         });
         assert_eq!(
-            eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
+            eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+                .unwrap(),
             want,
             "aspect {aspect} orientation {orientation}"
         );
@@ -60,17 +85,32 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
 
     let mut rec = pattern_record(&eng, "geom-auto90");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("4_5"));
-        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("4_5"),
+        );
+        set_field(
+            p,
+            "crop",
+            "rotate90",
+            prism_core::params::OptionKey::new("90"),
+        );
     });
     assert_eq!(
-        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
+        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+            .unwrap(),
         Size::new(48, 60)
     );
 }
 
 fn geom_f(rec: &prism_core::EditRecord, id: prism_core::InstanceId, path: &str) -> f32 {
-    rec.find(id).unwrap().params().at_as(&prism_core::ParamPath::parse(path).unwrap()).unwrap()
+    rec.find(id)
+        .unwrap()
+        .params()
+        .at_as(&prism_core::ParamPath::parse(path).unwrap())
+        .unwrap()
 }
 
 #[test]
@@ -79,7 +119,8 @@ fn level_one_edits_write_level_two_values_through_set_param() {
     let mut rec = pattern_record(&eng, "geom-link");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap()
+        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+            .unwrap()
     };
 
     set(&mut rec, "crop.straighten", ParamValue::Float(10.0));
@@ -114,7 +155,10 @@ fn level_one_edits_write_level_two_values_through_set_param() {
 
     set(&mut rec, "geometry.scale", ParamValue::Float(fit_v - 5.0));
     let p = rec.find(id).unwrap().params();
-    assert_eq!(p.at_as::<bool>(param_path!("geometry.constrain")), Some(false));
+    assert_eq!(
+        p.at_as::<bool>(param_path!("geometry.constrain")),
+        Some(false)
+    );
     assert_eq!(
         geom_f(&rec, id, "geometry.scale"),
         fit_v - 5.0,
@@ -138,8 +182,17 @@ fn level_one_edits_write_level_two_values_through_set_param() {
         ParamValue::Rect(Rect::new(Pt::new(0.1, 0.1), Pt::new(0.5, 0.4))),
     );
     set(&mut rec, "crop.rotate90", ParamValue::Enum("90".into()));
-    let r: Rect = rec.find(id).unwrap().params().at_as(param_path!("crop.rect")).unwrap();
-    assert_eq!(r, Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0)), "back at the full-frame default");
+    let r: Rect = rec
+        .find(id)
+        .unwrap()
+        .params()
+        .at_as(param_path!("crop.rect"))
+        .unwrap();
+    assert_eq!(
+        r,
+        Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0)),
+        "back at the full-frame default"
+    );
 
     let before = rec.clone();
     assert!(
@@ -246,7 +299,16 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "distortion", 0.0f32);
     });
-    let (out, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (out, stats) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(stats.resamples, 0);
     assert_eq!(out.data, base.data);
 
@@ -255,8 +317,12 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.forward(Caller::Plan, p, c, at));
-    let inv = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.inverse(Caller::Plan, p, c, at));
+    let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| {
+        value(def.callbacks.forward(Caller::Plan, p, c, at))
+    };
+    let inv = |p: &prism_core::Params, c: &Ctx, at: Pt| {
+        value(def.callbacks.inverse(Caller::Plan, p, c, at))
+    };
     for d in [-100.0f32, -40.0, 40.0, 100.0] {
         let mut rec = pattern_record(&eng, "geom-dist");
         let id = push(&eng, &mut rec, "builtin.geometry", |p| {
@@ -323,8 +389,14 @@ fn constrain_fits_the_crop_not_the_whole_frame() {
             frame.min.y + frame.height() * 0.75,
         ),
     );
-    eng.set_param(Caller::Plan, &mut rec, id, param_path!("crop.rect"), ParamValue::Rect(crop))
-        .unwrap();
+    eng.set_param(
+        Caller::Plan,
+        &mut rec,
+        id,
+        param_path!("crop.rect"),
+        ParamValue::Rect(crop),
+    )
+    .unwrap();
     eng.set_param(
         Caller::Plan,
         &mut rec,
@@ -372,12 +444,29 @@ fn flips_mirror_the_crop_rect_so_the_content_stays_framed() {
             frame.min.y + frame.height() * 0.6,
         ),
     );
-    eng.set_param(Caller::Plan, &mut rec, id, param_path!("crop.rect"), ParamValue::Rect(r))
-        .unwrap();
+    eng.set_param(
+        Caller::Plan,
+        &mut rec,
+        id,
+        param_path!("crop.rect"),
+        ParamValue::Rect(r),
+    )
+    .unwrap();
     let before = render(&eng, &rec);
-    eng.set_param(Caller::Plan, &mut rec, id, param_path!("crop.flip_h"), ParamValue::Bool(true))
+    eng.set_param(
+        Caller::Plan,
+        &mut rec,
+        id,
+        param_path!("crop.flip_h"),
+        ParamValue::Bool(true),
+    )
+    .unwrap();
+    let mirrored: Rect = rec
+        .find(id)
+        .unwrap()
+        .params()
+        .at_as(param_path!("crop.rect"))
         .unwrap();
-    let mirrored: Rect = rec.find(id).unwrap().params().at_as(param_path!("crop.rect")).unwrap();
     let want = Rect::new(
         Pt::new(frame.max.x - r.max.x, r.min.y),
         Pt::new(frame.max.x - r.min.x, r.max.y),
@@ -407,7 +496,12 @@ fn rotate90_and_flips_are_exact_pixel_permutations() {
 
     let mut rec = pattern_record(&eng, "geom-r90");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
+        set_field(
+            p,
+            "crop",
+            "rotate90",
+            prism_core::params::OptionKey::new("90"),
+        );
     });
     let r90 = render(&eng, &rec);
     assert_eq!(r90.size, Size::new(H, W));
@@ -419,7 +513,12 @@ fn rotate90_and_flips_are_exact_pixel_permutations() {
 
     let mut rec = pattern_record(&eng, "geom-r180");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("180"));
+        set_field(
+            p,
+            "crop",
+            "rotate90",
+            prism_core::params::OptionKey::new("180"),
+        );
     });
     let r180 = render(&eng, &rec);
     assert_eq!(r180.size, Size::new(W, H));
@@ -435,7 +534,12 @@ fn rotate90_and_flips_are_exact_pixel_permutations() {
 
     let mut rec = pattern_record(&eng, "geom-r270");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("270"));
+        set_field(
+            p,
+            "crop",
+            "rotate90",
+            prism_core::params::OptionKey::new("270"),
+        );
     });
     let r270 = render(&eng, &rec);
     assert_eq!(r270.size, Size::new(H, W));
@@ -471,8 +575,12 @@ fn perspective_keystone_maps_known_points_correctly() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.forward(Caller::Plan, p, c, at));
-    let inv = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.inverse(Caller::Plan, p, c, at));
+    let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| {
+        value(def.callbacks.forward(Caller::Plan, p, c, at))
+    };
+    let inv = |p: &prism_core::Params, c: &Ctx, at: Pt| {
+        value(def.callbacks.inverse(Caller::Plan, p, c, at))
+    };
 
     let mut rec = pattern_record(&eng, "geom-persp");
     let id = push(&eng, &mut rec, "builtin.geometry", |p| {
@@ -547,11 +655,21 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
             set_field(p, "geometry", "horizontal", -20.0f32);
             set_field(p, "geometry", "scale", 110.0f32);
             set_field(p, "geometry", "rotate", 8.0f32);
-            set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
+            set_field(
+                p,
+                "crop",
+                "rotate90",
+                prism_core::params::OptionKey::new("90"),
+            );
             set_field(p, "crop", "flip_h", true);
         });
         push(eng, &mut rec, "builtin.geometry", |p| {
-            set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+            set_field(
+                p,
+                "crop",
+                "aspect",
+                prism_core::params::OptionKey::new("free"),
+            );
             set_field(
                 p,
                 "crop",
@@ -562,7 +680,16 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
         rec
     };
     let rec = build(&eng, "geom-comp");
-    let (whole, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (whole, s) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(
         s.resamples, 1,
         "two consecutive geometry tools compose into one resample"
@@ -572,7 +699,14 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
     eng_tiled.set_max_tile(48);
     let rec_tiled = build(&eng_tiled, "geom-comp");
     let (tiled, st) = eng_tiled
-        .render(&rec_tiled, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &rec_tiled,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     assert!(st.tiles > 1, "must tile at max_tile 48");
     assert_eq!(whole.size, tiled.size);
@@ -587,14 +721,22 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
 fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
     let eng = engine();
     let (sw, sh) = (256u32, 192u32);
-    let mut rec = add_photo(&eng, flat_source("vig-after-straighten", Size::new(sw, sh), [0.5; 3]));
-    let output = prism_core::OutputTarget { dither: false, ..rec.output().clone() };
+    let mut rec = add_photo(
+        &eng,
+        flat_source("vig-after-straighten", Size::new(sw, sh), [0.5; 3]),
+    );
+    let output = prism_core::OutputTarget {
+        dither: false,
+        ..rec.output().clone()
+    };
     rec.edit(eng.registry(), |r| r.set_output(output));
 
     let g_idx = eng.insert_index(&rec, &ToolId::new("builtin.geometry"));
     let g = inst(&eng, &mut rec, "builtin.geometry", |_| {});
     let g_id = g.id();
-    rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, g_idx, StackEntry::Tool(g)));
+    rec.edit(eng.registry(), |rec| {
+        rec.insert(prism_core::Place::Stack, g_idx, StackEntry::Tool(g))
+    });
     eng.set_param(
         Caller::Plan,
         &mut rec,
@@ -611,7 +753,9 @@ fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
         p.set("midpoint", 50.0f32);
         p.set("feather", 50.0f32);
     });
-    rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, v_idx, StackEntry::Tool(v)));
+    rec.edit(eng.registry(), |rec| {
+        rec.insert(prism_core::Place::Stack, v_idx, StackEntry::Tool(v))
+    });
 
     let out = render(&eng, &rec);
     let (w, h) = (out.size.w, out.size.h);
@@ -663,7 +807,12 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
     let eng = engine();
     let mut rec = flat_record(&eng, "mask-after-geom", 0.18);
     let g = push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("1_1"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("1_1"),
+        );
     });
     eng.set_param(
         Caller::Plan,
@@ -673,7 +822,9 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
         ParamValue::Float(12.0),
     )
     .unwrap();
-    let out_sz = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let out_sz = eng
+        .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+        .unwrap();
     let side_pt = out_sz.w as f32 / W as f32;
     let center = Pt::new(side_pt * 0.5, side_pt * 0.5);
     let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
@@ -691,7 +842,9 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
 
     let out = render(&eng, &rec);
     let (w, h) = (out.size.w, out.size.h);
@@ -750,7 +903,12 @@ fn all_extreme_sliders_render_finite_and_tile_exactly() {
                 for (k, v) in keys.iter().zip(vals) {
                     set_field(p, "geometry", k, v);
                 }
-                set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("270"));
+                set_field(
+                    p,
+                    "crop",
+                    "rotate90",
+                    prism_core::params::OptionKey::new("270"),
+                );
                 set_field(p, "crop", "flip_h", true);
             });
             rec
@@ -760,7 +918,14 @@ fn all_extreme_sliders_render_finite_and_tile_exactly() {
             whole.data.iter().flatten().all(|v| v.is_finite()),
             "combo {n}"
         );
-        let tiled = eng_tiled.render(&build(&eng_tiled), &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded);
+        let tiled = eng_tiled.render(
+            &build(&eng_tiled),
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        );
         let (tiled, st) = match tiled {
             Ok(t) => t,
             Err(prism_core::EngineError::TooLargeToTile(_)) if vals[5] < 100.0 => {
@@ -788,8 +953,18 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-uncrop");
     let id = push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("1_1"));
-        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("1_1"),
+        );
+        set_field(
+            p,
+            "crop",
+            "rotate90",
+            prism_core::params::OptionKey::new("90"),
+        );
         set_field(
             p,
             "crop",
@@ -805,16 +980,25 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
         ParamValue::Float(8.0),
     )
     .unwrap();
-    let cropped = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let cropped = eng
+        .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+        .unwrap();
     assert!(cropped.w < H && cropped.h < W, "{cropped:?}");
-    let full = geometry(&eng).uncropped(rec.find(id).unwrap().params()).unwrap();
+    let full = geometry(&eng)
+        .uncropped(rec.find(id).unwrap().params())
+        .unwrap();
     assert_eq!(
         full.at(param_path!("geometry")),
         rec.find(id).unwrap().params().at(param_path!("geometry"))
     );
-    rec.edit(eng.registry(), |rec| *rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()) = full);
+    rec.edit(eng.registry(), |rec| {
+        *rec.find_mut(id)
+            .unwrap()
+            .params_checked_on_drop(eng.registry()) = full
+    });
     assert_eq!(
-        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
+        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+            .unwrap(),
         Size::new(H, W)
     );
 }
@@ -835,8 +1019,14 @@ fn constrain_only_zooms_in_and_returns_to_100_after_the_tilt_is_removed() {
             frame.min.y + frame.height() * 0.75,
         ),
     );
-    eng.set_param(Caller::Plan, &mut rec, id, param_path!("crop.rect"), ParamValue::Rect(crop))
-        .unwrap();
+    eng.set_param(
+        Caller::Plan,
+        &mut rec,
+        id,
+        param_path!("crop.rect"),
+        ParamValue::Rect(crop),
+    )
+    .unwrap();
     assert_eq!(
         geom_f(&rec, id, "geometry.scale"),
         100.0,
@@ -932,7 +1122,12 @@ fn flipping_an_uncropped_photo_leaves_the_crop_rect_untouched() {
     ] {
         eng.set_param(Caller::Plan, &mut rec, id, key, ParamValue::Bool(true))
             .unwrap();
-        let r: Rect = rec.find(id).unwrap().params().at_as(param_path!("crop.rect")).unwrap();
+        let r: Rect = rec
+            .find(id)
+            .unwrap()
+            .params()
+            .at_as(param_path!("crop.rect"))
+            .unwrap();
         assert_eq!(r, sentinel, "{key} must not move a full-frame crop");
         eng.set_param(Caller::Plan, &mut rec, id, flip, ParamValue::Bool(false))
             .unwrap();
@@ -944,11 +1139,15 @@ fn whole_struct_writes_keep_straighten_and_rotate_in_sync() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-whole");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let map =
-        |rec: &prism_core::EditRecord, key: &str| match rec.find(id).unwrap().params().at(&prism_core::ParamPath::parse(key).unwrap()) {
-            Some(ParamValue::Struct(m)) => m.clone(),
-            _ => panic!("missing struct {key}"),
-        };
+    let map = |rec: &prism_core::EditRecord, key: &str| match rec
+        .find(id)
+        .unwrap()
+        .params()
+        .at(&prism_core::ParamPath::parse(key).unwrap())
+    {
+        Some(ParamValue::Struct(m)) => m.clone(),
+        _ => panic!("missing struct {key}"),
+    };
 
     let mut crop = map(&rec, "crop");
     crop.insert("straighten".into(), ParamValue::Float(7.0));
@@ -1034,7 +1233,9 @@ fn a_hand_built_nan_crop_rect_does_not_panic() {
             }
         });
     });
-    let size = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let size = eng
+        .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+        .unwrap();
     assert!(size.w > 0 && size.h > 0);
     let out = render(&eng, &rec);
     assert!(out.data.iter().flatten().all(|v| v.is_finite()));
@@ -1169,14 +1370,17 @@ fn v1_params_migrate_to_the_two_level_schema() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap();
     assert!(
-        def.params
-            .iter()
-            .all(|s| s.kind.accepts(i.params().at(&prism_core::ParamPath::key(&s.key)).unwrap())),
+        def.params.iter().all(|s| s
+            .kind
+            .accepts(i.params().at(&prism_core::ParamPath::key(&s.key)).unwrap())),
         "migrated params match the current schema: {:?}",
         i.params()
     );
     let p = i.params();
-    assert_eq!(p.at_as::<prism_core::params::OptionKey>(param_path!("crop.aspect")), Some("9_16".into()));
+    assert_eq!(
+        p.at_as::<prism_core::params::OptionKey>(param_path!("crop.aspect")),
+        Some("9_16".into())
+    );
     assert_eq!(
         p.at_as::<prism_core::params::OptionKey>(param_path!("crop.orientation")),
         Some("portrait".into()),
@@ -1188,7 +1392,10 @@ fn v1_params_migrate_to_the_two_level_schema() {
         "straighten + rotate"
     );
     assert_eq!(p.at_as::<f32>(param_path!("crop.straighten")), Some(8.0));
-    assert_eq!(p.at_as::<prism_core::params::OptionKey>(param_path!("crop.rotate90")), Some("180".into()));
+    assert_eq!(
+        p.at_as::<prism_core::params::OptionKey>(param_path!("crop.rotate90")),
+        Some("180".into())
+    );
     assert_eq!(p.at_as::<bool>(param_path!("crop.flip_h")), Some(true));
     assert_eq!(p.at_as::<f32>(param_path!("geometry.vertical")), Some(20.0));
     assert_eq!(p.at_as::<f32>(param_path!("geometry.scale")), Some(110.0));
@@ -1199,7 +1406,10 @@ fn v1_params_migrate_to_the_two_level_schema() {
         Some(true),
         "migrated v1 transforms start with Constrain on (v1 auto-cropped)"
     );
-    assert!(eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).is_ok());
+    assert!(
+        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -1230,9 +1440,9 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
         let i = rec.find(id).unwrap();
         assert_eq!(i.tool_version(), current_geometry_version(&eng));
         assert!(
-            def.params
-                .iter()
-                .all(|s| s.kind.accepts(i.params().at(&prism_core::ParamPath::key(&s.key)).unwrap())),
+            def.params.iter().all(|s| s
+                .kind
+                .accepts(i.params().at(&prism_core::ParamPath::key(&s.key)).unwrap())),
             "v2 -> current matches schema for {old_constrain:?}: {:?}",
             i.params()
         );
@@ -1242,16 +1452,20 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
             Some(true)
         );
         assert_eq!(
-            i.params().at_as::<bool>(param_path!("geometry.scale_manual")),
+            i.params()
+                .at_as::<bool>(param_path!("geometry.scale_manual")),
             Some(false)
         );
         assert_eq!(
-            i.params().at_as::<Vec<ParamValue>>(param_path!("geometry.guides")),
+            i.params()
+                .at_as::<Vec<ParamValue>>(param_path!("geometry.guides")),
             Some(Vec::new())
         );
         for key in ["guide_vertical", "guide_horizontal", "guide_rotate"] {
             assert_eq!(
-                i.params().at_as::<f32>(&prism_core::ParamPath::parse(&format!("geometry.{key}")).unwrap()),
+                i.params().at_as::<f32>(
+                    &prism_core::ParamPath::parse(&format!("geometry.{key}")).unwrap()
+                ),
                 Some(0.0)
             );
         }
@@ -1264,7 +1478,8 @@ fn constrain_switch_alone_decides_autofit_and_straighten_never_refits() {
     let mut rec = flat_record(&eng, "geom-constrain-switch", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+            .unwrap();
     };
     let constrain = |rec: &prism_core::EditRecord| {
         rec.find(id)
@@ -1290,7 +1505,10 @@ fn constrain_switch_alone_decides_autofit_and_straighten_never_refits() {
     assert!(fit10 > 100.0, "rotate zooms: {fit10}");
     set(&mut rec, "geometry.rotate", ParamValue::Float(15.0));
     let fit15 = geom_f(&rec, id, "geometry.scale");
-    assert!(fit15 > fit10, "second tick keeps constraining: {fit15} > {fit10}");
+    assert!(
+        fit15 > fit10,
+        "second tick keeps constraining: {fit15} > {fit10}"
+    );
 
     set(&mut rec, "geometry.vertical", ParamValue::Float(30.0));
     assert_eq!(constrain(&rec), Some(true));
@@ -1320,7 +1538,8 @@ fn hand_set_scale_survives_crop_changes_while_off_and_reset_refits_while_on() {
     let mut rec = flat_record(&eng, "geom-scale-manual", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+            .unwrap();
     };
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params().clone();
 
@@ -1483,7 +1702,11 @@ fn v4_guides_migrate_to_shown_v5_guides() {
     rec.rec = reopen(&eng, &rec);
     let i = rec.find(id).unwrap();
     assert_eq!(i.tool_version(), current_geometry_version(&eng));
-    assert_eq!(i.params(), &want, "the v4 guide migrates to a shown v5 guide");
+    assert_eq!(
+        i.params(),
+        &want,
+        "the v4 guide migrates to a shown v5 guide"
+    );
     assert!(eng.validate(&rec).is_empty(), "{:?}", eng.validate(&rec));
 }
 
@@ -1508,7 +1731,9 @@ fn crop_rect_drag_moves_the_box_inside_the_frame() {
         c.insert("rect".into(), ParamValue::Rect(start));
         c.insert("aspect".into(), ParamValue::Enum("free".into()));
     }
-    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| value(def.drag(Caller::Plan, p, c, id, at));
+    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| {
+        value(def.drag(Caller::Plan, p, c, id, at))
+    };
     let rect = |p: &prism_core::Params| p.at_as::<Rect>(param_path!("crop.rect")).unwrap();
 
     let mut moved = p.clone();
@@ -1538,7 +1763,8 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
     let mut base = pattern_record(&eng, name);
     let id = push(&eng, &mut base, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+            .unwrap();
     };
     for (path, v) in setup {
         set(&mut base, path, v.clone());
@@ -1566,7 +1792,9 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let before = params(&base).at_as::<Rect>(param_path!("crop.rect")).unwrap();
+    let before = params(&base)
+        .at_as::<Rect>(param_path!("crop.rect"))
+        .unwrap();
     assert!(
         geometry(&eng).crop_covered(&params(&base), &ctx),
         "{name}: covered before the move"
@@ -1626,7 +1854,8 @@ fn constrain_fit_follows_the_box_size() {
     let mut rec = pattern_record(&eng, "geom-shrink-refit");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+            .unwrap();
     };
     set(&mut rec, "crop.aspect", ParamValue::Enum("free".into()));
     set(&mut rec, "geometry.rotate", ParamValue::Float(10.0));
@@ -1643,13 +1872,20 @@ fn constrain_fit_follows_the_box_size() {
     let side = pre[0].min(pre[1]);
     let fit_for = |rec: &mut prism_core::EditRecord, half: f32| {
         set(rec, "crop.rect", square(half * side));
-        assert_eq!(geom_f(rec, id, "geometry.scale"), 100.0, "a box write never fits");
+        assert_eq!(
+            geom_f(rec, id, "geometry.scale"),
+            100.0,
+            "a box write never fits"
+        );
         set(rec, "geometry.rotate", ParamValue::Float(10.0));
         geom_f(rec, id, "geometry.scale")
     };
     let small = fit_for(&mut rec, 0.1);
     let large = fit_for(&mut rec, 0.45);
-    assert!(large > small + 0.5, "a larger box zooms in: {small} -> {large}");
+    assert!(
+        large > small + 0.5,
+        "a larger box zooms in: {small} -> {large}"
+    );
     let back = fit_for(&mut rec, 0.1);
     assert!(
         (back - small).abs() < 1e-2,
@@ -1686,7 +1922,8 @@ fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
     let mut rec = flat_record(&eng, "geom-guided", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+            .unwrap();
     };
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params().clone();
     set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
@@ -1699,15 +1936,26 @@ fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
     let p = params(&rec);
     assert_eq!(p.at_as::<f32>(param_path!("geometry.rotate")), Some(0.0));
     assert_eq!(p.at_as::<f32>(param_path!("crop.straighten")), Some(0.0));
-    assert_eq!(p.at_as::<f32>(param_path!("geometry.guide_vertical")), Some(0.0));
-    assert_eq!(p.at_as::<f32>(param_path!("geometry.guide_horizontal")), Some(0.0));
-    let solved = p.at_as::<f32>(param_path!("geometry.guide_rotate")).unwrap();
+    assert_eq!(
+        p.at_as::<f32>(param_path!("geometry.guide_vertical")),
+        Some(0.0)
+    );
+    assert_eq!(
+        p.at_as::<f32>(param_path!("geometry.guide_horizontal")),
+        Some(0.0)
+    );
+    let solved = p
+        .at_as::<f32>(param_path!("geometry.guide_rotate"))
+        .unwrap();
     assert!(
         (2.0..7.0).contains(&solved),
         "a tilted guide solves rotation: {solved}"
     );
     assert_eq!(
-        (p.at_as::<bool>(param_path!("geometry.constrain")), geom_f(&rec, id, "geometry.scale")),
+        (
+            p.at_as::<bool>(param_path!("geometry.constrain")),
+            geom_f(&rec, id, "geometry.scale")
+        ),
         (Some(false), 100.0),
         "a guide leaves Constrain off: it follows its switch"
     );
@@ -1722,13 +1970,25 @@ fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
     let p = params(&rec);
     assert!(geom_f(&rec, id, "geometry.scale") > 100.0);
     assert_eq!(p.at_as::<f32>(param_path!("geometry.rotate")), Some(0.0));
-    assert_eq!(p.at_as::<bool>(param_path!("geometry.scale_manual")), Some(false));
+    assert_eq!(
+        p.at_as::<bool>(param_path!("geometry.scale_manual")),
+        Some(false)
+    );
 
     set(&mut rec, "geometry.guides", guides_value(&[]));
     let p = params(&rec);
-    assert_eq!(p.at_as::<f32>(param_path!("geometry.guide_rotate")), Some(0.0));
-    assert_eq!(p.at_as::<f32>(param_path!("geometry.guide_vertical")), Some(0.0));
-    assert_eq!(p.at_as::<f32>(param_path!("geometry.guide_horizontal")), Some(0.0));
+    assert_eq!(
+        p.at_as::<f32>(param_path!("geometry.guide_rotate")),
+        Some(0.0)
+    );
+    assert_eq!(
+        p.at_as::<f32>(param_path!("geometry.guide_vertical")),
+        Some(0.0)
+    );
+    assert_eq!(
+        p.at_as::<f32>(param_path!("geometry.guide_horizontal")),
+        Some(0.0)
+    );
     assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
 }
 
@@ -1738,7 +1998,8 @@ fn guided_upright_four_guides_solve_keystone_and_re_solve_on_move() {
     let mut rec = flat_record(&eng, "geom-guided4", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+            .unwrap();
     };
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params().clone();
 
@@ -1751,10 +2012,19 @@ fn guided_upright_four_guides_solve_keystone_and_re_solve_on_move() {
     set(&mut rec, "geometry.guides", guides_value(&guides));
     let p = params(&rec);
     assert_eq!(p.at_as::<f32>(param_path!("geometry.vertical")), Some(0.0));
-    assert_eq!(p.at_as::<f32>(param_path!("geometry.horizontal")), Some(0.0));
+    assert_eq!(
+        p.at_as::<f32>(param_path!("geometry.horizontal")),
+        Some(0.0)
+    );
     assert_eq!(p.at_as::<f32>(param_path!("geometry.rotate")), Some(0.0));
-    assert_ne!(p.at_as::<f32>(param_path!("geometry.guide_vertical")), Some(0.0));
-    assert_ne!(p.at_as::<f32>(param_path!("geometry.guide_horizontal")), Some(0.0));
+    assert_ne!(
+        p.at_as::<f32>(param_path!("geometry.guide_vertical")),
+        Some(0.0)
+    );
+    assert_ne!(
+        p.at_as::<f32>(param_path!("geometry.guide_horizontal")),
+        Some(0.0)
+    );
 
     let mut moved = guides;
     moved[0].1.x = 0.30;
@@ -1764,7 +2034,8 @@ fn guided_upright_four_guides_solve_keystone_and_re_solve_on_move() {
         .unwrap();
     assert_ne!(
         moved_solution,
-        p.at_as::<f32>(param_path!("geometry.guide_vertical")).unwrap()
+        p.at_as::<f32>(param_path!("geometry.guide_vertical"))
+            .unwrap()
     );
 }
 
@@ -1788,7 +2059,8 @@ fn keystone_uses_the_lens_focal_without_saving_it() {
             ("geometry.constrain", ParamValue::Bool(false)),
             ("geometry.vertical", ParamValue::Float(30.0)),
         ] {
-            eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+            eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+                .unwrap();
         }
     }
     assert_eq!(
@@ -1808,8 +2080,12 @@ fn keystone_uses_the_lens_focal_without_saving_it() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap();
     let p = with_lens.find(a).unwrap().params();
-    let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.forward(Caller::Plan, p, c, at));
-    let inv = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.inverse(Caller::Plan, p, c, at));
+    let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| {
+        value(def.callbacks.forward(Caller::Plan, p, c, at))
+    };
+    let inv = |p: &prism_core::Params, c: &Ctx, at: Pt| {
+        value(def.callbacks.inverse(Caller::Plan, p, c, at))
+    };
     let q = Pt::new(0.3, 0.2);
     let back = inv(p, &ctx, fwd(p, &ctx, q));
     assert!((back.x - q.x).abs() < 1e-4 && (back.y - q.y).abs() < 1e-4);
@@ -1849,7 +2125,8 @@ fn clearing_guides_and_zeroing_sliders_returns_to_identity() {
         .unwrap()
         .clone();
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+            .unwrap();
     };
     set(&mut rec, "geometry.vertical", ParamValue::Float(12.0));
     set(
@@ -1873,12 +2150,15 @@ fn crop_turns_after_the_transform_keep_the_guided_solution() {
     let mut rec = flat_record(&eng, "geom-guided-orient", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+            .unwrap();
     };
     let offsets = |rec: &prism_core::EditRecord| {
         let p = rec.find(id).unwrap().params();
-        ["guide_vertical", "guide_horizontal", "guide_rotate"]
-            .map(|k| p.at_as::<f32>(&prism_core::ParamPath::parse(&format!("geometry.{k}")).unwrap()).unwrap())
+        ["guide_vertical", "guide_horizontal", "guide_rotate"].map(|k| {
+            p.at_as::<f32>(&prism_core::ParamPath::parse(&format!("geometry.{k}")).unwrap())
+                .unwrap()
+        })
     };
     set(
         &mut rec,
@@ -1920,7 +2200,10 @@ fn guided_offsets_add_to_the_manual_values_for_rendering() {
 #[test]
 fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
     let eng = engine();
-    let mut rec = add_photo(&eng, flat_source("geom-drag-cache", Size::new(256, 192), [0.3, 0.2, 0.12]));
+    let mut rec = add_photo(
+        &eng,
+        flat_source("geom-drag-cache", Size::new(256, 192), [0.3, 0.2, 0.12]),
+    );
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
@@ -1935,7 +2218,13 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
         set_field(p, "geometry", "rotate", 5.0f32)
     });
     let preview = || RenderRequest::full(RenderScale::new(0.5)).develop_at(RenderScale::new(0.5));
-    let (_, first) = eng.render(&rec, &Render::preview(preview(), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (_, first) = eng
+        .render(
+            &rec,
+            &Render::preview(preview(), prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     assert!(first.dispatches >= 2, "base + resample: {first:?}");
 
     eng.set_param(
@@ -1946,7 +2235,13 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
         ParamValue::Float(20.0),
     )
     .unwrap();
-    let (_, second) = eng.render(&rec, &Render::preview(preview(), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (_, second) = eng
+        .render(
+            &rec,
+            &Render::preview(preview(), prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(
         (second.cache_hits, second.pixel_units, second.resamples),
         (1, 0, 1),
@@ -1961,7 +2256,13 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
         ParamValue::Float(38.0),
     )
     .unwrap();
-    let (_, third) = eng.render(&rec, &Render::preview(preview(), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (_, third) = eng
+        .render(
+            &rec,
+            &Render::preview(preview(), prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(
         (third.cache_hits, third.pixel_units, third.resamples),
         (1, 0, 1),
@@ -1970,7 +2271,14 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
 
     let roi = Rect::new(Pt::new(0.2, 0.2), Pt::new(0.6, 0.6));
     let (_, roi_stats) = eng
-        .render(&rec, &Render::preview(preview().region(eng.region_of(&rec, roi, preview().scale).unwrap()), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &rec,
+            &Render::preview(
+                preview().region(eng.region_of(&rec, roi, preview().scale).unwrap()),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     assert!(roi_stats.dispatches >= 1, "{roi_stats:?}");
 }
@@ -1981,19 +2289,45 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
     let eng = engine();
     let mut fitted = flat_record(&eng, "geom-v5-fit", 0.5);
     let fid = push(&eng, &mut fitted, "builtin.geometry", |_| {});
-    eng.set_param(Caller::Plan, &mut fitted, fid, param_path!("geometry.rotate"), V::Float(10.0))
-        .unwrap();
+    eng.set_param(
+        Caller::Plan,
+        &mut fitted,
+        fid,
+        param_path!("geometry.rotate"),
+        V::Float(10.0),
+    )
+    .unwrap();
     let fit = geom_f(&fitted, fid, "geometry.scale");
     assert!(fit > 100.0);
     let hidden = guides_value_shown(&[(Pt::new(0.2, 0.15), Pt::new(0.24, 0.6), false)]);
     type Case<'a> = (&'a str, Vec<(&'a str, V)>, Option<bool>, bool);
     let cases: Vec<Case> = vec![
         ("untouched", vec![("scale", V::Float(fit))], None, true),
-        ("untouched, off", vec![("scale", V::Float(fit))], Some(false), true),
-        ("untouched, on", vec![("scale", V::Float(fit))], Some(true), true),
+        (
+            "untouched, off",
+            vec![("scale", V::Float(fit))],
+            Some(false),
+            true,
+        ),
+        (
+            "untouched, on",
+            vec![("scale", V::Float(fit))],
+            Some(true),
+            true,
+        ),
         ("vertical", vec![("vertical", V::Float(20.0))], None, false),
-        ("vertical, off", vec![("vertical", V::Float(20.0))], Some(false), false),
-        ("hidden guide", vec![("guides", hidden.clone())], None, false),
+        (
+            "vertical, off",
+            vec![("vertical", V::Float(20.0))],
+            Some(false),
+            false,
+        ),
+        (
+            "hidden guide",
+            vec![("guides", hidden.clone())],
+            None,
+            false,
+        ),
         (
             "hand scale",
             vec![("scale", V::Float(150.0)), ("scale_manual", V::Bool(true))],
@@ -2043,11 +2377,20 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
         assert!(eng.validate(&rec).is_empty(), "{case}");
 
         let scale = geom_f(&rec, id, "geometry.scale");
-        eng.set_param(Caller::Plan, &mut rec, id, param_path!("geometry.rotate"), V::Float(10.0))
-            .unwrap();
+        eng.set_param(
+            Caller::Plan,
+            &mut rec,
+            id,
+            param_path!("geometry.rotate"),
+            V::Float(10.0),
+        )
+        .unwrap();
         let after = geom_f(&rec, id, "geometry.scale");
         if want {
-            assert!((after - fit).abs() <= 0.011, "{case}: refit {after} vs {fit}");
+            assert!(
+                (after - fit).abs() <= 0.011,
+                "{case}: refit {after} vs {fit}"
+            );
         } else {
             assert_eq!(after, scale, "{case}: no refit");
         }
@@ -2095,7 +2438,8 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         let mut rec = pattern_record(&eng, name);
         let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
         let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-            eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+            eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+                .unwrap();
         };
         for (path, v) in *setup {
             set(&mut rec, path, v.clone());
@@ -2130,7 +2474,11 @@ fn committing_the_crop_views_box_keeps_the_picture() {
                 .all(|(p, q)| (p.x - q.x).abs() < tol && (p.y - q.y).abs() < tol)
         };
         let view = geometry(&eng).crop_view(&params(&rec), ctx.frame).unwrap();
-        assert_eq!(view.at_as::<f32>(param_path!("geometry.scale")), Some(100.0), "{name}");
+        assert_eq!(
+            view.at_as::<f32>(param_path!("geometry.scale")),
+            Some(100.0),
+            "{name}"
+        );
         assert!(
             same(corners(&view), before),
             "{name}: the view's box frames the edit's picture"
@@ -2140,7 +2488,11 @@ fn committing_the_crop_views_box_keeps_the_picture() {
             "crop.rect",
             view.at(param_path!("crop.rect")).unwrap().clone(),
         );
-        assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0, "{name}: back to 100 %");
+        assert_eq!(
+            geom_f(&rec, id, "geometry.scale"),
+            100.0,
+            "{name}: back to 100 %"
+        );
         let after = corners(&params(&rec));
         assert!(
             same(after, before),
@@ -2181,7 +2533,8 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     let mut rec = pattern_record(&eng, "geom-corner-covered");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
-        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+        eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
+            .unwrap();
     };
     set(&mut rec, "crop.aspect", ParamValue::Enum("free".into()));
     set(&mut rec, "geometry.rotate", ParamValue::Float(12.0));
@@ -2192,7 +2545,9 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let view = geometry(&eng).crop_view(rec.find(id).unwrap().params(), ctx.frame).unwrap();
+    let view = geometry(&eng)
+        .crop_view(rec.find(id).unwrap().params(), ctx.frame)
+        .unwrap();
     let start = view.at_as::<Rect>(param_path!("crop.rect")).unwrap();
     assert!(
         geometry(&eng).crop_covered(&view, &ctx),
@@ -2236,11 +2591,20 @@ impl WhatTheCropViewAsks<'_> {
     }
 
     fn crop_view(&self, p: &prism_core::Params, frame: Rect) -> Option<prism_core::Params> {
-        Some(value(self.def.cropping(Caller::Plan, p, &Self::ctx_of(frame))))
+        Some(value(self.def.cropping(
+            Caller::Plan,
+            p,
+            &Self::ctx_of(frame),
+        )))
     }
 
     fn pre_crop_frame(&self, p: &prism_core::Params, frame: Rect) -> [f32; 2] {
-        let whole = value(self.def.callbacks.bounds(Caller::Plan, &value(self.def.uncropped(Caller::Plan, p)), &Self::ctx_of(frame), frame));
+        let whole = value(self.def.callbacks.bounds(
+            Caller::Plan,
+            &value(self.def.uncropped(Caller::Plan, p)),
+            &Self::ctx_of(frame),
+            frame,
+        ));
         [whole.width(), whole.height()]
     }
 
@@ -2258,8 +2622,14 @@ impl WhatTheCropViewAsks<'_> {
 }
 
 fn geometry(eng: &prism_core::Engine) -> WhatTheCropViewAsks<'_> {
-    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
-    assert!(def.crop_controls().is_some(), "geometry declares a crop view");
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap();
+    assert!(
+        def.crop_controls().is_some(),
+        "geometry declares a crop view"
+    );
     WhatTheCropViewAsks { def }
 }
 
@@ -2268,21 +2638,57 @@ fn reading_before_a_tool_returns_its_whole_input_frame_whatever_geometry_follows
     use prism_core::render::{Stage, Working, WorkingAt};
     let eng = engine();
     let half_crop = |p: &mut prism_core::Params| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
-        set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.1), Pt::new(0.75, 0.4)));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("free"),
+        );
+        set_field(
+            p,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(0.25, 0.1), Pt::new(0.75, 0.4)),
+        );
     };
     let quarter_turn = |p: &mut prism_core::Params| {
-        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"))
+        set_field(
+            p,
+            "crop",
+            "rotate90",
+            prism_core::params::OptionKey::new("90"),
+        )
     };
-    let analysis = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
-    for (name, geometry) in [("crop", &half_crop as &dyn Fn(&mut prism_core::Params)), ("rotate", &quarter_turn)] {
+    let analysis = Render::preview(
+        RenderRequest::full(RenderScale::SOURCE),
+        prism_core::render::NEVER_STALE,
+    );
+    for (name, geometry) in [
+        ("crop", &half_crop as &dyn Fn(&mut prism_core::Params)),
+        ("rotate", &quarter_turn),
+    ] {
         let mut rec = pattern_record(&eng, name);
-        let tone = push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
+        let tone = push(&eng, &mut rec, "builtin.tone", |p| {
+            set_field(p, "tone", "exposure", 0.5f32)
+        });
         push(&eng, &mut rec, "builtin.geometry", geometry);
-        assert_ne!(eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(), Size::new(W, H), "{name} changes the output size");
-        let (before, _) = eng.render(&rec, &analysis, WorkingAt(Stage::Before(tone))).unwrap();
-        let (source, _) = eng.render(&rec, &analysis, prism_core::render::Developed(Working)).unwrap();
-        assert_eq!(before.size, Size::new(W, H), "{name}: the frame tone reads is the whole source");
+        assert_ne!(
+            eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+                .unwrap(),
+            Size::new(W, H),
+            "{name} changes the output size"
+        );
+        let (before, _) = eng
+            .render(&rec, &analysis, WorkingAt(Stage::Before(tone)))
+            .unwrap();
+        let (source, _) = eng
+            .render(&rec, &analysis, prism_core::render::Developed(Working))
+            .unwrap();
+        assert_eq!(
+            before.size,
+            Size::new(W, H),
+            "{name}: the frame tone reads is the whole source"
+        );
         assert_eq!(before.data, source.data, "{name}");
     }
 }
@@ -2297,17 +2703,37 @@ fn a_render_stopped_after_two_adjacent_geometry_tools_equals_the_final_render_of
         set_field(p, "geometry", "vertical", 20.0f32);
     });
     let second = push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
-        set_field(p, "crop", "rect", Rect::new(Pt::new(0.05, 0.05), Pt::new(0.55, 0.7)));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("free"),
+        );
+        set_field(
+            p,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(0.05, 0.05), Pt::new(0.55, 0.7)),
+        );
     });
     let prefix = rec.clone();
-    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
+    push(&eng, &mut rec, "builtin.tone", |p| {
+        set_field(p, "tone", "exposure", 0.5f32)
+    });
     let render = Render::final_render(RenderRequest::full(RenderScale::SOURCE));
-    let (stopped, stats) = eng.render(&rec, &render, WorkingAt(Stage::After(second))).unwrap();
+    let (stopped, stats) = eng
+        .render(&rec, &render, WorkingAt(Stage::After(second)))
+        .unwrap();
     let (whole, _) = eng.render(&prefix, &render, Working).unwrap();
-    assert_eq!(stats.resamples, 1, "the stopped render fuses the two geometry tools into one resample");
+    assert_eq!(
+        stats.resamples, 1,
+        "the stopped render fuses the two geometry tools into one resample"
+    );
     assert_eq!(stopped.size, whole.size);
-    assert_eq!(stopped.data, whole.data, "stopping after the geometry tools reads what the final render of them gives");
+    assert_eq!(
+        stopped.data, whole.data,
+        "stopping after the geometry tools reads what the final render of them gives"
+    );
 }
 
 #[test]
@@ -2315,67 +2741,142 @@ fn the_first_guide_takes_over_the_manual_corrections_and_later_guides_do_not() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-first-guide", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let manual = ["vertical", "horizontal", "rotate"].map(|k| ParamPath::parse(&format!("geometry.{k}")).unwrap());
+    let manual = ["vertical", "horizontal", "rotate"]
+        .map(|k| ParamPath::parse(&format!("geometry.{k}")).unwrap());
     let set_manual = |rec: &mut prism_core::EditRecord| {
         for (path, v) in manual.iter().zip([20.0f32, -10.0, 5.0]) {
-            eng.set_param(Caller::Plan, rec, id, path, ParamValue::Float(v)).unwrap();
+            eng.set_param(Caller::Plan, rec, id, path, ParamValue::Float(v))
+                .unwrap();
         }
     };
-    let manual_values = |rec: &prism_core::EditRecord| manual.clone().map(|p| rec.find(id).unwrap().params().at_as::<f32>(&p).unwrap());
-    let straighten = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params().at_as::<f32>(param_path!("crop.straighten")).unwrap();
+    let manual_values = |rec: &prism_core::EditRecord| {
+        manual
+            .clone()
+            .map(|p| rec.find(id).unwrap().params().at_as::<f32>(&p).unwrap())
+    };
+    let straighten = |rec: &prism_core::EditRecord| {
+        rec.find(id)
+            .unwrap()
+            .params()
+            .at_as::<f32>(param_path!("crop.straighten"))
+            .unwrap()
+    };
     let first = (Pt::new(0.20, 0.15), Pt::new(0.24, 0.60));
     let second = (Pt::new(0.70, 0.15), Pt::new(0.66, 0.60));
 
     set_manual(&mut rec);
-    eng.set_param(Caller::Plan, &mut rec, id, param_path!("geometry.guides"), guides_value(&[first])).unwrap();
-    assert_eq!(manual_values(&rec), [0.0; 3], "the first guide zeroes the manual sliders in the same write");
-    assert_eq!(straighten(&rec), 0.0, "Straighten is the rotate slider shown in Crop");
+    eng.set_param(
+        Caller::Plan,
+        &mut rec,
+        id,
+        param_path!("geometry.guides"),
+        guides_value(&[first]),
+    )
+    .unwrap();
+    assert_eq!(
+        manual_values(&rec),
+        [0.0; 3],
+        "the first guide zeroes the manual sliders in the same write"
+    );
+    assert_eq!(
+        straighten(&rec),
+        0.0,
+        "Straighten is the rotate slider shown in Crop"
+    );
 
     set_manual(&mut rec);
-    eng.set_param(Caller::Plan, &mut rec, id, param_path!("geometry.guides"), guides_value(&[first, second])).unwrap();
-    assert_eq!(manual_values(&rec), [20.0, -10.0, 5.0], "a second guide leaves them");
+    eng.set_param(
+        Caller::Plan,
+        &mut rec,
+        id,
+        param_path!("geometry.guides"),
+        guides_value(&[first, second]),
+    )
+    .unwrap();
+    assert_eq!(
+        manual_values(&rec),
+        [20.0, -10.0, 5.0],
+        "a second guide leaves them"
+    );
 }
 
 #[test]
 fn a_crop_dragged_back_to_the_full_frame_is_at_its_default_and_does_not_dispatch() {
     let eng = engine();
-    let preview = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
-    let dispatches = |rec: &prism_core::EditRecord| eng.render(rec, &preview, Encoded).unwrap().1.dispatches;
+    let preview = Render::preview(
+        RenderRequest::full(RenderScale::SOURCE),
+        prism_core::render::NEVER_STALE,
+    );
+    let dispatches =
+        |rec: &prism_core::EditRecord| eng.render(rec, &preview, Encoded).unwrap().1.dispatches;
     let empty = dispatches(&pattern_record(&eng, "geom-full-frame-empty"));
     let mut rec = pattern_record(&eng, "geom-full-frame");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let set_rect = |rec: &mut prism_core::EditRecord, r: Rect| {
-        eng.set_param(Caller::Plan, rec, id, param_path!("crop.rect"), ParamValue::Rect(r)).unwrap();
+        eng.set_param(
+            Caller::Plan,
+            rec,
+            id,
+            param_path!("crop.rect"),
+            ParamValue::Rect(r),
+        )
+        .unwrap();
     };
     set_rect(&mut rec, Rect::new(Pt::new(0.2, 0.1), Pt::new(0.6, 0.5)));
     assert!(dispatches(&rec) > empty, "a crop resamples");
     let full_frame_in_long_edges = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, H as f32 / W as f32));
     set_rect(&mut rec, full_frame_in_long_edges);
-    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
-    assert_eq!(rec.find(id).unwrap().params(), &def.default_params(), "the crop is back at its default");
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap();
+    assert_eq!(
+        rec.find(id).unwrap().params(),
+        &def.default_params(),
+        "the crop is back at its default"
+    );
     assert_eq!(dispatches(&rec), empty, "a full-frame crop runs nothing");
 }
 
 #[test]
 fn a_saved_rect_covering_every_frame_migrates_to_the_full_frame_default() {
-    let def = engine().registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let def = engine()
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
     let mut saved = def.default_params();
     let old_sentinel = Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0));
     let cropped = Rect::new(Pt::new(0.1, 0.0), Pt::new(1.0, 0.5));
-    for (rect, migrated) in [(old_sentinel, Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0))), (cropped, cropped)] {
+    for (rect, migrated) in [
+        (
+            old_sentinel,
+            Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0)),
+        ),
+        (cropped, cropped),
+    ] {
         if let Some(ParamValue::Struct(crop)) = saved.value_mut("crop") {
             crop.insert("rect".into(), ParamValue::Rect(rect));
         }
-        let prism_core::tool::HookOutcome::Value(p) = def.callbacks.migrate(6, saved.clone()) else {
+        let prism_core::tool::HookOutcome::Value(p) = def.callbacks.migrate(6, saved.clone())
+        else {
             panic!("the v6 migration must succeed for {rect:?}");
         };
-        assert_eq!(p.at_as::<Rect>(param_path!("crop.rect")), Some(migrated), "{rect:?}");
+        assert_eq!(
+            p.at_as::<Rect>(param_path!("crop.rect")),
+            Some(migrated),
+            "{rect:?}"
+        );
     }
 }
 
 #[test]
 fn a_saved_crop_rect_without_corners_migrates_to_the_full_frame_default() {
-    let def = engine().registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let def = engine()
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
     let mut saved = def.default_params();
     if let Some(ParamValue::Struct(crop)) = saved.value_mut("crop") {
         crop.insert("rect".into(), ParamValue::Struct(Default::default()));
@@ -2383,95 +2884,187 @@ fn a_saved_crop_rect_without_corners_migrates_to_the_full_frame_default() {
     let prism_core::tool::HookOutcome::Value(p) = def.callbacks.migrate(6, saved) else {
         panic!("the v6 migration tolerates a rect without min and max");
     };
-    assert_eq!(p.at_as::<Rect>(param_path!("crop.rect")), Some(Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0))));
+    assert_eq!(
+        p.at_as::<Rect>(param_path!("crop.rect")),
+        Some(Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0)))
+    );
 }
 
 fn current_geometry_version(eng: &prism_core::Engine) -> u32 {
-    eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().version
+    eng.registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .version
 }
 
 #[test]
 fn framings_give_each_aspect_choice_its_ratio_in_the_chosen_orientation() {
     let eng = engine();
-    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap();
     let landscape_frame = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
-    let framings = |p: &prism_core::Params| value(def.callbacks.framings(Caller::Plan, p, &landscape_frame));
+    let framings =
+        |p: &prism_core::Params| value(def.callbacks.framings(Caller::Plan, p, &landscape_frame));
     let close = |a: Option<f32>, b: f32| a.is_some_and(|a| (a - b).abs() < 1e-5);
     let mut p = def.default_params();
     let auto = framings(&p);
     assert!(close(auto["1_1"].width_over_height, 1.0));
-    assert!(close(auto["4_5"].width_over_height, 1.25), "auto on a landscape frame lies the preset down");
+    assert!(
+        close(auto["4_5"].width_over_height, 1.25),
+        "auto on a landscape frame lies the preset down"
+    );
     assert!(close(auto["original"].width_over_height, 1.0 / 0.75));
-    assert_eq!((auto["free"].width_over_height, auto["free"].landscape), (None, true), "free has no ratio");
-    set_field(&mut p, "crop", "orientation", prism_core::params::OptionKey::new("portrait"));
+    assert_eq!(
+        (auto["free"].width_over_height, auto["free"].landscape),
+        (None, true),
+        "free has no ratio"
+    );
+    set_field(
+        &mut p,
+        "crop",
+        "orientation",
+        prism_core::params::OptionKey::new("portrait"),
+    );
     let portrait = framings(&p);
     assert!(close(portrait["4_5"].width_over_height, 0.8));
     assert!(close(portrait["original"].width_over_height, 0.75));
     assert!(!portrait["free"].landscape);
-    set_field(&mut p, "crop", "orientation", prism_core::params::OptionKey::new("auto"));
-    set_field(&mut p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
-    assert!(close(framings(&p)["original"].width_over_height, 0.75), "a quarter turn stands the frame up");
+    set_field(
+        &mut p,
+        "crop",
+        "orientation",
+        prism_core::params::OptionKey::new("auto"),
+    );
+    set_field(
+        &mut p,
+        "crop",
+        "rotate90",
+        prism_core::params::OptionKey::new("90"),
+    );
+    assert!(
+        close(framings(&p)["original"].width_over_height, 0.75),
+        "a quarter turn stands the frame up"
+    );
 }
 
 #[test]
 fn a_constrained_crop_refits_to_a_new_context_and_keeps_a_larger_hand_set_scale() {
     let eng = engine();
-    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap();
     let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
     let mut p = def.default_params();
     set_field(&mut p, "geometry", "rotate", 10.0f32);
     let refit = value(def.on_ctx_change(Caller::Plan, &p, &ctx));
     let fit = refit.at_as::<f32>(param_path!("geometry.scale")).unwrap();
     assert!(fit > 100.0, "a tilt needs a zoom to fill the crop: {fit}");
-    assert_eq!(refit.at_as::<bool>(param_path!("geometry.scale_manual")), Some(false));
+    assert_eq!(
+        refit.at_as::<bool>(param_path!("geometry.scale_manual")),
+        Some(false)
+    );
     set_field(&mut p, "geometry", "scale", 300.0f32);
     set_field(&mut p, "geometry", "scale_manual", true);
     let kept = value(def.on_ctx_change(Caller::Plan, &p, &ctx));
-    assert_eq!(kept.at_as::<f32>(param_path!("geometry.scale")), Some(300.0));
-    assert_eq!(kept.at_as::<bool>(param_path!("geometry.scale_manual")), Some(true));
+    assert_eq!(
+        kept.at_as::<f32>(param_path!("geometry.scale")),
+        Some(300.0)
+    );
+    assert_eq!(
+        kept.at_as::<bool>(param_path!("geometry.scale_manual")),
+        Some(true)
+    );
     set_field(&mut p, "geometry", "constrain", false);
-    assert_eq!(value(def.on_ctx_change(Caller::Plan, &p, &ctx)), p, "an unconstrained crop is left alone");
+    assert_eq!(
+        value(def.on_ctx_change(Caller::Plan, &p, &ctx)),
+        p,
+        "an unconstrained crop is left alone"
+    );
 }
 
 #[test]
-fn a_constrained_crop_that_no_scale_can_cover_in_a_new_context_zooms_to_the_most_and_lets_constrain_go() {
+fn a_constrained_crop_that_no_scale_can_cover_in_a_new_context_zooms_to_the_most_and_lets_constrain_go()
+ {
     let eng = engine();
-    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap();
     let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
     let scale_max = match def.params.kind_at(param_path!("geometry.scale")) {
         Some(prism_core::params::ParamKind::Float { max, .. }) => *max,
         other => panic!("geometry.scale: {other:?}"),
     };
     let mut p = def.default_params();
-    for (key, v) in [("distortion", -100.0f32), ("vertical", -100.0), ("horizontal", -100.0), ("rotate", -45.0), ("aspect", -100.0), ("offset_x", 100.0), ("offset_y", -100.0)] {
+    for (key, v) in [
+        ("distortion", -100.0f32),
+        ("vertical", -100.0),
+        ("horizontal", -100.0),
+        ("rotate", -45.0),
+        ("aspect", -100.0),
+        ("offset_x", 100.0),
+        ("offset_y", -100.0),
+    ] {
         set_field(&mut p, "geometry", key, v);
     }
     let let_go = value(def.on_ctx_change(Caller::Plan, &p, &ctx));
-    assert_eq!(let_go.at_as::<f32>(param_path!("geometry.scale")), Some(scale_max));
-    assert_eq!(let_go.at_as::<bool>(param_path!("geometry.scale_manual")), Some(false));
-    assert_eq!(let_go.at_as::<bool>(param_path!("geometry.constrain")), Some(false), "a crop no zoom covers is no longer constrained");
+    assert_eq!(
+        let_go.at_as::<f32>(param_path!("geometry.scale")),
+        Some(scale_max)
+    );
+    assert_eq!(
+        let_go.at_as::<bool>(param_path!("geometry.scale_manual")),
+        Some(false)
+    );
+    assert_eq!(
+        let_go.at_as::<bool>(param_path!("geometry.constrain")),
+        Some(false),
+        "a crop no zoom covers is no longer constrained"
+    );
 }
 
 #[test]
-fn leaving_the_crop_view_keeps_constrain_for_every_covered_crop_and_lets_it_go_for_every_uncovered_one() {
+fn leaving_the_crop_view_keeps_constrain_for_every_covered_crop_and_lets_it_go_for_every_uncovered_one()
+ {
     let eng = engine();
-    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap();
     let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
     let let_go = [("geometry.constrain".to_string(), ParamValue::Bool(false))];
     let wrote = |p: &prism_core::Params| -> Vec<(String, ParamValue)> {
-        value(def.cropped(Caller::Plan, p, &ctx)).iter().map(|(path, v)| (path.to_string(), v.clone())).collect()
+        value(def.cropped(Caller::Plan, p, &ctx))
+            .iter()
+            .map(|(path, v)| (path.to_string(), v.clone()))
+            .collect()
     };
     type ChangeFromTheDefaults = fn(&mut prism_core::Params);
     let changes: [(&str, ChangeFromTheDefaults); 4] = [
         ("a tilt", |p| set_field(p, "geometry", "rotate", 10.0f32)),
-        ("a keystone", |p| set_field(p, "geometry", "vertical", 60.0f32)),
+        ("a keystone", |p| {
+            set_field(p, "geometry", "vertical", 60.0f32)
+        }),
         ("a sideways keystone and a tilt", |p| {
             set_field(p, "geometry", "horizontal", -40.0f32);
             set_field(p, "geometry", "rotate", -5.0f32);
         }),
         ("a crop moved to a corner and tilted", |p| {
-            set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
-            set_field(p, "crop", "rect", Rect::new(Pt::new(0.0, 0.0), Pt::new(0.4, 0.3)));
+            set_field(
+                p,
+                "crop",
+                "aspect",
+                prism_core::params::OptionKey::new("free"),
+            );
+            set_field(
+                p,
+                "crop",
+                "rect",
+                Rect::new(Pt::new(0.0, 0.0), Pt::new(0.4, 0.3)),
+            );
             set_field(p, "geometry", "rotate", 20.0f32);
         }),
     ];
@@ -2480,22 +3073,45 @@ fn leaving_the_crop_view_keeps_constrain_for_every_covered_crop_and_lets_it_go_f
         change(&mut p);
         assert_eq!(wrote(&p), let_go, "{what} at 100% uncovers the crop");
         let fitted = value(def.on_ctx_change(Caller::Plan, &p, &ctx));
-        assert_eq!(fitted.at_as::<bool>(param_path!("geometry.constrain")), Some(true), "{what} has a covering zoom");
-        assert!(wrote(&fitted).is_empty(), "{what} at its covering zoom keeps constrain");
+        assert_eq!(
+            fitted.at_as::<bool>(param_path!("geometry.constrain")),
+            Some(true),
+            "{what} has a covering zoom"
+        );
+        assert!(
+            wrote(&fitted).is_empty(),
+            "{what} at its covering zoom keeps constrain"
+        );
         set_field(&mut p, "geometry", "constrain", false);
-        assert!(wrote(&p).is_empty(), "{what} with constrain already off writes nothing");
+        assert!(
+            wrote(&p).is_empty(),
+            "{what} with constrain already off writes nothing"
+        );
     }
 }
 
 #[test]
 fn leaving_the_crop_view_lets_constrain_go_only_when_the_crop_is_uncovered() {
     let eng = engine();
-    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap();
     let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
     let mut p = def.default_params();
-    assert!(value(def.cropped(Caller::Plan, &p, &ctx)).is_empty(), "an untouched photo covers its crop");
+    assert!(
+        value(def.cropped(Caller::Plan, &p, &ctx)).is_empty(),
+        "an untouched photo covers its crop"
+    );
     set_field(&mut p, "geometry", "rotate", 10.0f32);
     let writes = value(def.cropped(Caller::Plan, &p, &ctx));
-    let wrote: Vec<_> = writes.iter().map(|(path, v)| (path.to_string(), v.clone())).collect();
-    assert_eq!(wrote, [("geometry.constrain".to_string(), ParamValue::Bool(false))], "a tilt at 100% uncovers the corners");
+    let wrote: Vec<_> = writes
+        .iter()
+        .map(|(path, v)| (path.to_string(), v.clone()))
+        .collect();
+    assert_eq!(
+        wrote,
+        [("geometry.constrain".to_string(), ParamValue::Bool(false))],
+        "a tilt at 100% uncovers the corners"
+    );
 }

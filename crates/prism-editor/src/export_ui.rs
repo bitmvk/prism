@@ -1,4 +1,3 @@
-use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use crate::Unavailable;
 use crate::export::{
@@ -6,6 +5,7 @@ use crate::export::{
     SharpenChoice, SizeChoice,
 };
 use crate::value_entry::{dialog_button, dialog_field};
+use crate::{ButtonFeel, IntoButton};
 use crate::{State, icon, segment_button, segmented_control, takes_presses};
 use rune::tok::{self, TextStyle, type_};
 use rune::{El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
@@ -65,7 +65,10 @@ pub(crate) struct Exporting {
 
 impl Exporting {
     pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
-        Self { job: wake.background(), source: None }
+        Self {
+            job: wake.background(),
+            source: None,
+        }
     }
 
     pub(crate) fn of(&self) -> Option<&prism_core::edit::SourceId> {
@@ -141,7 +144,10 @@ fn blocked(s: &State) -> Option<&'static str> {
     if s.export_running() {
         return Some("An export is still running");
     }
-    s.export_form.edge.as_ref().and_then(|e| edge_error(&e.text))
+    s.export_form
+        .edge
+        .as_ref()
+        .and_then(|e| edge_error(&e.text))
 }
 
 fn export(s: &mut State) {
@@ -201,12 +207,7 @@ fn group(key: String, title: &str, hint: Option<String>, control: Result<El, Str
         .gap(6.0)
         .py(8.0)
         .child(text(title.to_string()).font(type_::TITLE).color(t.text))
-        .children(hint.map(|h| {
-            text(h)
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap()
-        }))
+        .children(hint.map(|h| text(h).font(type_::LABEL).color(t.text_secondary).wrap()))
         .children(why.map(|w| {
             text(w)
                 .key(crate::settings_ui::keys::na(&key))
@@ -249,18 +250,29 @@ impl ExportRules {
         let fmt = c.format;
         let quality = match fmt.lossy() {
             true => Ok(Qualities {
-                offered: ExportQuality::ALL.into_iter().filter(|&q| q != ExportQuality::Lossless || fmt.has_lossless()).collect(),
+                offered: ExportQuality::ALL
+                    .into_iter()
+                    .filter(|&q| q != ExportQuality::Lossless || fmt.has_lossless())
+                    .collect(),
                 shown: match c.quality {
                     ExportQuality::Lossless if !fmt.has_lossless() => ExportQuality::Maximum,
                     q => q,
                 },
             }),
-            false => Err(format!("{} is lossless: quality doesn't apply.", fmt.label())),
+            false => Err(format!(
+                "{} is lossless: quality doesn't apply.",
+                fmt.label()
+            )),
         };
         Self {
-            formats: FileFormat::ALL.into_iter().filter(|&f| f != FileFormat::Heic || heic_supported).collect(),
+            formats: FileFormat::ALL
+                .into_iter()
+                .filter(|&f| f != FileFormat::Heic || heic_supported)
+                .collect(),
             quality,
-            high_depth: fmt.high_depth().ok_or_else(|| format!("{} is 8-bit only.", fmt.label())),
+            high_depth: fmt
+                .high_depth()
+                .ok_or_else(|| format!("{} is 8-bit only.", fmt.label())),
             space: match fmt {
                 FileFormat::Heic => Err(HEIC_IS_SRGB),
                 _ => Ok(()),
@@ -273,7 +285,13 @@ impl ExportRules {
     }
 }
 
-pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, apply: Apply) -> Vec<El> {
+pub(crate) fn options(
+    s: &State,
+    c: &ExportChoice,
+    heic: bool,
+    prefix: &str,
+    apply: Apply,
+) -> Vec<El> {
     let k = |name: &str| format!("{prefix}-{name}");
     let fmt = c.format;
     let rules = ExportRules::of(c, heic);
@@ -298,8 +316,12 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
             .offered
             .iter()
             .map(|&quality| {
-                segment_button(k(&format!("quality-{}", quality_key(quality))), quality.label(), q.shown == quality)
-                    .on_press(move |s: &mut State| apply(s, &|c| c.quality = quality))
+                segment_button(
+                    k(&format!("quality-{}", quality_key(quality))),
+                    quality.label(),
+                    q.shown == quality,
+                )
+                .on_press(move |s: &mut State| apply(s, &|c| c.quality = quality))
             })
             .collect();
         segmented_control(buttons)
@@ -328,8 +350,12 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
             ColorSpaceChoice::ALL
                 .into_iter()
                 .map(|sp| {
-                    segment_button(k(&format!("space-{}", space_key(sp))), sp.label(), c.space == sp)
-                        .on_press(move |s: &mut State| apply(s, &|c| c.space = sp))
+                    segment_button(
+                        k(&format!("space-{}", space_key(sp))),
+                        sp.label(),
+                        c.space == sp,
+                    )
+                    .on_press(move |s: &mut State| apply(s, &|c| c.space = sp))
                 })
                 .collect(),
         )
@@ -343,26 +369,34 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
             .on_press(move |s: &mut State| apply(s, &|c| c.sharpen = SharpenChoice::Off)),
     ];
     mediums.extend(Medium::ALL.into_iter().map(|m| {
-        segment_button(k(&format!("sharpen-{}", medium_key(m))), m.label(), medium == Some(m))
-            .on_press(move |s: &mut State| {
-                apply(s, &|c| {
-                    let a = match c.sharpen {
-                        SharpenChoice::On(_, a) => a,
-                        SharpenChoice::Off => Amount::Standard,
-                    };
-                    c.sharpen = SharpenChoice::On(m, a)
-                })
+        segment_button(
+            k(&format!("sharpen-{}", medium_key(m))),
+            m.label(),
+            medium == Some(m),
+        )
+        .on_press(move |s: &mut State| {
+            apply(s, &|c| {
+                let a = match c.sharpen {
+                    SharpenChoice::On(_, a) => a,
+                    SharpenChoice::Off => Amount::Standard,
+                };
+                c.sharpen = SharpenChoice::On(m, a)
             })
+        })
     }));
     let amounts = medium.map(|m| {
         segmented_control(
             Amount::ALL
                 .into_iter()
                 .map(|a| {
-                    segment_button(k(&format!("amount-{}", amount_key(a))), a.label(), amount == a)
-                        .on_press(move |s: &mut State| {
-                            apply(s, &|c| c.sharpen = SharpenChoice::On(m, a))
-                        })
+                    segment_button(
+                        k(&format!("amount-{}", amount_key(a))),
+                        a.label(),
+                        amount == a,
+                    )
+                    .on_press(move |s: &mut State| {
+                        apply(s, &|c| c.sharpen = SharpenChoice::On(m, a))
+                    })
                 })
                 .collect(),
         )
@@ -514,20 +548,15 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .w_full()
         .h(48.0)
         .center_y()
+        .child(text("Export").font(type_::TITLE).color(t.text).grow(1.0))
         .child(
-            text("Export")
-                .font(type_::TITLE)
-                .color(t.text)
-                .grow(1.0),
-        )
-        .child(
-            el()
-                .size(44.0, 44.0)
+            el().size(44.0, 44.0)
                 .radius(12.0)
                 .center()
                 .hover(t.hover)
                 .press(t.press)
-                .into_button("export-close", "Close", ButtonFeel::Plain).el()
+                .into_button("export-close", "Close", ButtonFeel::Plain)
+                .el()
                 .child(icon(s, UiIcon::Close, 20.0))
                 .on_press(|s: &mut State| {
                     close(s);
@@ -574,10 +603,10 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .items_center()
         .child(card)
         .child(
-            el()
-                .w_full()
+            el().w_full()
                 .grow(1.0)
-                .into_button("export-outside", "Close export", ButtonFeel::Plain).el()
+                .into_button("export-outside", "Close export", ButtonFeel::Plain)
+                .el()
                 .on_press(|s: &mut State| {
                     close(s);
                 }),
@@ -610,13 +639,13 @@ fn form(s: &State, p: &Panel) -> Form {
         .gap(6.0)
         .py(8.0)
         .child(text("File name").font(type_::TITLE).color(t.text))
-        .child(dialog_field(crate::Look::of(s),
-            row()
-                .w_full()
-                .center_y()
-                .gap(4.0)
-                .child(name)
-                .child(text(format!(".{ext}")).font(type_::BODY).color(t.text_secondary)),
+        .child(dialog_field(
+            crate::Look::of(s),
+            row().w_full().center_y().gap(4.0).child(name).child(
+                text(format!(".{ext}"))
+                    .font(type_::BODY)
+                    .color(t.text_secondary),
+            ),
             true,
         ))
         .child(
@@ -635,7 +664,12 @@ fn form(s: &State, p: &Panel) -> Form {
         Some(b) => Some(("export-blocked", b.to_string())),
         None => warned.then(|| ("export-missing", missing_text(missing))),
     };
-    let go = dialog_button(crate::Look::of(s), "export-go", if warned { "Export anyway" } else { "Export" }, true);
+    let go = dialog_button(
+        crate::Look::of(s),
+        "export-go",
+        if warned { "Export anyway" } else { "Export" },
+        true,
+    );
     let go = match blocked(s) {
         Some(_) => go.unavailable(),
         None => go.on_press(export),

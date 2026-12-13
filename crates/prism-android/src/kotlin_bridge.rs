@@ -43,9 +43,18 @@ pub(crate) struct NativeExport {
 
 #[cfg(test)]
 pub(crate) const EVERY_NATIVE_EXPORT: &[NativeExport] = &[
-    NativeExport { name: "nativeAttach", kotlin_forwarder: "attach" },
-    NativeExport { name: "nativeResumed", kotlin_forwarder: "resumed" },
-    NativeExport { name: "nativeMemoryRanLow", kotlin_forwarder: "memoryRanLow" },
+    NativeExport {
+        name: "nativeAttach",
+        kotlin_forwarder: "attach",
+    },
+    NativeExport {
+        name: "nativeResumed",
+        kotlin_forwarder: "resumed",
+    },
+    NativeExport {
+        name: "nativeMemoryRanLow",
+        kotlin_forwarder: "memoryRanLow",
+    },
 ];
 
 #[cfg(test)]

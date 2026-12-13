@@ -1,17 +1,17 @@
 #![allow(unsafe_code)]
 
+use crate::kotlin_bridge::{
+    self, ACCESS_FULL, ACCESS_NONE, ACCESS_SELECTED_PHOTOS, ERROR_PREFIX, FD_FAILED, FD_PHOTO_GONE,
+    KotlinMethod, PLATFORM_FIELD_END, SIZE_AND_ROW_BYTES_HEADER_BYTES, SIZE_HEADER_BYTES,
+};
+use jni::objects::JValueOwned;
 use jni::objects::{
     GlobalRef, JByteArray, JByteBuffer, JClass, JLongArray, JObject, JObjectArray, JString, JValue,
 };
-use jni::objects::JValueOwned;
 use jni::{JNIEnv, JavaVM};
-use crate::kotlin_bridge::{
-    self, ACCESS_FULL, ACCESS_NONE, ACCESS_SELECTED_PHOTOS, ERROR_PREFIX, FD_FAILED, FD_PHOTO_GONE, KotlinMethod,
-    PLATFORM_FIELD_END, SIZE_AND_ROW_BYTES_HEADER_BYTES, SIZE_HEADER_BYTES,
-};
 use prism_editor::editor::platform::{
-    Access, Exists, ExportImage, ExportLocation, Media, MediaItem, MemoryWarnings, Thumb, i420, media_store_id,
-    parse_media_store, sort_newest_first, unique_name,
+    Access, Exists, ExportImage, ExportLocation, Media, MediaItem, MemoryWarnings, Thumb, i420,
+    media_store_id, parse_media_store, sort_newest_first, unique_name,
 };
 use rune::{FileHandle, FileHandleProvider};
 use std::collections::HashSet;
@@ -109,8 +109,7 @@ fn proc_files_dir() -> Option<PathBuf> {
 
 fn bridge_files_dir() -> Option<PathBuf> {
     with_bridge(|env, c| {
-        let obj = call_kotlin(env, c, kotlin_bridge::FILES_DIR, &[])?
-            .l()?;
+        let obj = call_kotlin(env, c, kotlin_bridge::FILES_DIR, &[])?.l()?;
         if obj.is_null() {
             return Ok(None);
         }
@@ -146,7 +145,12 @@ fn straight_rgba_from_premultiplied_rows(b: &[u8]) -> Result<Thumb, String> {
                 0 => 0,
                 _ => ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8,
             };
-            rgba.extend([unpremultiply(p[0]), unpremultiply(p[1]), unpremultiply(p[2]), a]);
+            rgba.extend([
+                unpremultiply(p[0]),
+                unpremultiply(p[1]),
+                unpremultiply(p[2]),
+                a,
+            ]);
         }
     }
     Ok(Thumb {
@@ -157,7 +161,11 @@ fn straight_rgba_from_premultiplied_rows(b: &[u8]) -> Result<Thumb, String> {
 }
 
 fn straight_rgba_after_size_header(b: &[u8]) -> Result<Thumb, String> {
-    let (Some(w), Some(h), Some(rgba)) = (b.get(0..4), b.get(4..SIZE_HEADER_BYTES), b.get(SIZE_HEADER_BYTES..)) else {
+    let (Some(w), Some(h), Some(rgba)) = (
+        b.get(0..4),
+        b.get(4..SIZE_HEADER_BYTES),
+        b.get(SIZE_HEADER_BYTES..),
+    ) else {
         return Err("bad image from the platform".into());
     };
     let width = u32::from_be_bytes(w.try_into().expect("4 bytes"));
@@ -187,17 +195,13 @@ impl Media for MediaStore {
 
     fn request_access(&self) {
         let _ = with_bridge(|env, c| {
-            call_kotlin(env, c, kotlin_bridge::REQUEST_ACCESS, &[])
-                .map(|_| ())
+            call_kotlin(env, c, kotlin_bridge::REQUEST_ACCESS, &[]).map(|_| ())
         });
     }
 
     fn open_app_settings(&self) -> bool {
-        with_bridge(|env, c| {
-            call_kotlin(env, c, kotlin_bridge::OPEN_APP_SETTINGS, &[])?
-                .z()
-        })
-        .unwrap_or(false)
+        with_bridge(|env, c| call_kotlin(env, c, kotlin_bridge::OPEN_APP_SETTINGS, &[])?.z())
+            .unwrap_or(false)
     }
 
     fn resumes(&self) -> u64 {
@@ -238,18 +242,24 @@ impl Media for MediaStore {
     fn thumbnail(&self, uri: &str, long_edge: u32) -> Result<Option<Thumb>, String> {
         let bytes = with_bridge(|env, c| {
             let juri = env.new_string(uri)?;
-            let obj = call_kotlin(env, c, kotlin_bridge::THUMBNAIL, &[
-                        JValue::Object(&JObject::from(juri)),
-                        JValue::Int(long_edge as i32),
-                    ],
-                )?
-                .l()?;
+            let obj = call_kotlin(
+                env,
+                c,
+                kotlin_bridge::THUMBNAIL,
+                &[
+                    JValue::Object(&JObject::from(juri)),
+                    JValue::Int(long_edge as i32),
+                ],
+            )?
+            .l()?;
             if obj.is_null() {
                 return Ok(None);
             }
             env.convert_byte_array(JByteArray::from(obj)).map(Some)
         })?;
-        bytes.map(|b| straight_rgba_after_size_header(&b)).transpose()
+        bytes
+            .map(|b| straight_rgba_after_size_header(&b))
+            .transpose()
     }
 
     fn decode_image(
@@ -261,13 +271,17 @@ impl Media for MediaStore {
         with_bridge(|env, c| {
             let file =
                 unsafe { env.new_direct_byte_buffer(bytes.as_ptr().cast_mut(), bytes.len()) }?;
-            let obj = call_kotlin(env, c, kotlin_bridge::DECODE_IMAGE, &[
-                        JValue::Object(&file),
-                        JValue::Int(long_edge.map_or(0, |l| l.min(i32::MAX as u32) as i32)),
-                        JValue::Long(max_pixels.min(i64::MAX as u64) as i64),
-                    ],
-                )?
-                .l()?;
+            let obj = call_kotlin(
+                env,
+                c,
+                kotlin_bridge::DECODE_IMAGE,
+                &[
+                    JValue::Object(&file),
+                    JValue::Int(long_edge.map_or(0, |l| l.min(i32::MAX as u32) as i32)),
+                    JValue::Long(max_pixels.min(i64::MAX as u64) as i64),
+                ],
+            )?
+            .l()?;
             if obj.is_null() {
                 return Ok(None);
             }
@@ -302,13 +316,17 @@ impl Media for MediaStore {
                 None => JObject::null(),
             };
             let (jname, jmime) = (env.new_string(&name)?, env.new_string(mime)?);
-            let obj = call_kotlin(env, c, kotlin_bridge::CREATE_EXPORT, &[
-                        JValue::Object(&jtree),
-                        JValue::Object(&JObject::from(jname)),
-                        JValue::Object(&JObject::from(jmime)),
-                    ],
-                )?
-                .l()?;
+            let obj = call_kotlin(
+                env,
+                c,
+                kotlin_bridge::CREATE_EXPORT,
+                &[
+                    JValue::Object(&jtree),
+                    JValue::Object(&JObject::from(jname)),
+                    JValue::Object(&JObject::from(jmime)),
+                ],
+            )?
+            .l()?;
             Ok(String::from(env.get_string(&JString::from(obj))?))
         })?;
         if let Some(e) = uri.strip_prefix(ERROR_PREFIX) {
@@ -324,17 +342,13 @@ impl Media for MediaStore {
     }
 
     fn pick_export_folder(&self) -> bool {
-        with_bridge(|env, c| {
-            call_kotlin(env, c, kotlin_bridge::PICK_EXPORT_FOLDER, &[])?
-                .z()
-        })
-        .unwrap_or(false)
+        with_bridge(|env, c| call_kotlin(env, c, kotlin_bridge::PICK_EXPORT_FOLDER, &[])?.z())
+            .unwrap_or(false)
     }
 
     fn picked_export_folder(&self) -> Option<Option<ExportLocation>> {
         let answer = with_bridge(|env, c| {
-            let obj = call_kotlin(env, c, kotlin_bridge::TAKE_PICKED_FOLDER, &[])?
-                .l()?;
+            let obj = call_kotlin(env, c, kotlin_bridge::TAKE_PICKED_FOLDER, &[])?.l()?;
             if obj.is_null() {
                 return Ok(None);
             }
@@ -365,7 +379,11 @@ impl Media for MediaStore {
         };
         let _ = with_bridge(|env, c| {
             let juri = env.new_string(uri)?;
-            call_kotlin(env, c, kotlin_bridge::RELEASE_EXPORT_FOLDER, &[JValue::Object(&JObject::from(juri))],
+            call_kotlin(
+                env,
+                c,
+                kotlin_bridge::RELEASE_EXPORT_FOLDER,
+                &[JValue::Object(&JObject::from(juri))],
             )?;
             Ok(())
         });
@@ -389,16 +407,20 @@ impl Media for MediaStore {
                 None => JObject::null(),
             };
             let jpath = env.new_string(&path_s)?;
-            let obj = call_kotlin(env, c, kotlin_bridge::ENCODE_HEIC, &[
-                        JValue::Object(&JObject::from(jyuv)),
-                        JValue::Int(w),
-                        JValue::Int(h),
-                        JValue::Int(quality as i32),
-                        JValue::Object(&jexif),
-                        JValue::Object(&JObject::from(jpath)),
-                    ],
-                )?
-                .l()?;
+            let obj = call_kotlin(
+                env,
+                c,
+                kotlin_bridge::ENCODE_HEIC,
+                &[
+                    JValue::Object(&JObject::from(jyuv)),
+                    JValue::Int(w),
+                    JValue::Int(h),
+                    JValue::Int(quality as i32),
+                    JValue::Object(&jexif),
+                    JValue::Object(&JObject::from(jpath)),
+                ],
+            )?
+            .l()?;
             if obj.is_null() {
                 return Ok(None);
             }
@@ -453,9 +475,13 @@ fn export_names(tree: Option<&str>) -> Result<Vec<String>, String> {
             Some(t) => JObject::from(env.new_string(t)?),
             None => JObject::null(),
         };
-        let obj = call_kotlin(env, c, kotlin_bridge::EXPORT_NAMES, &[JValue::Object(&jtree)],
-            )?
-            .l()?;
+        let obj = call_kotlin(
+            env,
+            c,
+            kotlin_bridge::EXPORT_NAMES,
+            &[JValue::Object(&jtree)],
+        )?
+        .l()?;
         if obj.is_null() {
             return Ok(None);
         }
@@ -474,7 +500,11 @@ fn export_names(tree: Option<&str>) -> Result<Vec<String>, String> {
 fn write_fd(uri: &str, bytes: &[u8]) -> Result<(), String> {
     let fd = with_bridge(|env, c| {
         let juri = env.new_string(uri)?;
-        call_kotlin(env, c, kotlin_bridge::OPEN_EXPORT_FD, &[JValue::Object(&JObject::from(juri))],
+        call_kotlin(
+            env,
+            c,
+            kotlin_bridge::OPEN_EXPORT_FD,
+            &[JValue::Object(&JObject::from(juri))],
         )?
         .i()
     })?;
@@ -491,13 +521,17 @@ fn write_fd(uri: &str, bytes: &[u8]) -> Result<(), String> {
 fn finish_export(uri: &str, mime: &str, ok: bool) -> Result<Option<String>, String> {
     with_bridge(|env, c| {
         let (juri, jmime) = (env.new_string(uri)?, env.new_string(mime)?);
-        let obj = call_kotlin(env, c, kotlin_bridge::FINISH_EXPORT, &[
-                    JValue::Object(&JObject::from(juri)),
-                    JValue::Object(&JObject::from(jmime)),
-                    JValue::Bool(ok as u8),
-                ],
-            )?
-            .l()?;
+        let obj = call_kotlin(
+            env,
+            c,
+            kotlin_bridge::FINISH_EXPORT,
+            &[
+                JValue::Object(&JObject::from(juri)),
+                JValue::Object(&JObject::from(jmime)),
+                JValue::Bool(ok as u8),
+            ],
+        )?
+        .l()?;
         if obj.is_null() {
             return Ok(None);
         }
@@ -526,7 +560,11 @@ impl From<OpenFdError> for String {
 fn open_fd(uri: &str) -> Result<std::fs::File, OpenFdError> {
     let fd = with_bridge(|env, c| {
         let juri = env.new_string(uri)?;
-        call_kotlin(env, c, kotlin_bridge::OPEN_FD, &[JValue::Object(&JObject::from(juri))],
+        call_kotlin(
+            env,
+            c,
+            kotlin_bridge::OPEN_FD,
+            &[JValue::Object(&JObject::from(juri))],
         )?
         .i()
     })
@@ -534,7 +572,9 @@ fn open_fd(uri: &str) -> Result<std::fs::File, OpenFdError> {
     match fd_from_the_bridge(fd) {
         Ok(fd) => Ok(file_from_detached_fd(fd)),
         Err(FdRefusal::PhotoGone) => Err(OpenFdError::Gone),
-        Err(FdRefusal::Failed) => Err(OpenFdError::Unavailable("the photo can't be opened now".into())),
+        Err(FdRefusal::Failed) => Err(OpenFdError::Unavailable(
+            "the photo can't be opened now".into(),
+        )),
     }
 }
 

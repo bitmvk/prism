@@ -8,7 +8,10 @@ pub(crate) struct HttpTimeouts {
 }
 
 impl HttpTimeouts {
-    pub(crate) const FOR_EVERY_CALL: Self = Self { connect: Duration::from_secs(15), read: Duration::from_secs(30) };
+    pub(crate) const FOR_EVERY_CALL: Self = Self {
+        connect: Duration::from_secs(15),
+        read: Duration::from_secs(30),
+    };
 }
 
 pub(crate) type Response = ureq::http::Response<ureq::Body>;
@@ -24,11 +27,18 @@ pub(crate) fn get_within(url: &str, timeouts: HttpTimeouts) -> Result<Response> 
         .timeout_per_read(Some(timeouts.read))
         .build()
         .into();
-    agent.get(url).call().map_err(|e| MlError::Http(e.to_string()))
+    agent
+        .get(url)
+        .call()
+        .map_err(|e| MlError::Http(e.to_string()))
 }
 
 pub(crate) fn read_whole(resp: &mut Response, limit: u64) -> Result<Vec<u8>> {
-    resp.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| MlError::Http(e.to_string()))
+    resp.body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|e| MlError::Http(e.to_string()))
 }
 
 #[cfg(test)]
@@ -45,11 +55,18 @@ mod tests {
             std::thread::sleep(Duration::from_secs(1));
             drop(connection);
         });
-        let timeouts = HttpTimeouts { connect: Duration::from_millis(500), read: Duration::from_millis(300) };
+        let timeouts = HttpTimeouts {
+            connect: Duration::from_millis(500),
+            read: Duration::from_millis(300),
+        };
         let started = Instant::now();
         let answer = get_within(&url, timeouts);
         assert!(matches!(answer, Err(MlError::Http(_))), "{answer:?}");
-        assert!(started.elapsed() < Duration::from_secs(2), "it gave up after {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "it gave up after {:?}",
+            started.elapsed()
+        );
         silent.join().unwrap();
     }
 
@@ -66,7 +83,10 @@ mod tests {
             ("runtime.rs", include_str!("runtime.rs")),
         ];
         for (file, source) in sources {
-            assert!(!source.contains(concat!("ureq", "::")), "{file} calls ureq without the named timeouts");
+            assert!(
+                !source.contains(concat!("ureq", "::")),
+                "{file} calls ureq without the named timeouts"
+            );
         }
     }
 }

@@ -1,7 +1,7 @@
-use crate::{ButtonFeel, IntoButton};
-use crate::UiIcon;
-use prism_core::tool::Caller;
 use super::*;
+use crate::UiIcon;
+use crate::{ButtonFeel, IntoButton};
+use prism_core::tool::Caller;
 
 impl State {
     pub(crate) fn add_lens_profile(&mut self, name: &str, bytes: &[u8]) {
@@ -28,14 +28,19 @@ impl State {
         let Some(eng) = self.engine.cloned() else {
             return;
         };
-        let seen = self.session.doc.rec().map(|rec| crate::follow_context::ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, rec));
-        self.change_the_engines_host_data(|s, eng, key| s.app_data.apply_lens_profiles(eng, key), |s| {
-            if let Some(seen) = seen {
-                s.follow_the_changed_host_before_the_engine_redraws(&seen);
-            }
-            s.session.original.forget();
-            s.session.jobs.original_rendered.cancel();
+        let seen = self.session.doc.rec().map(|rec| {
+            crate::follow_context::ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, rec)
         });
+        self.change_the_engines_host_data(
+            |s, eng, key| s.app_data.apply_lens_profiles(eng, key),
+            |s| {
+                if let Some(seen) = seen {
+                    s.follow_the_changed_host_before_the_engine_redraws(&seen);
+                }
+                s.session.original.forget();
+                s.session.jobs.original_rendered.cancel();
+            },
+        );
     }
 }
 
@@ -46,7 +51,9 @@ pub(crate) fn tap_raw(s: &mut State) {
     if s.session.doc.rec().is_some_and(|r| r.raw().is_some()) {
         match panel_view(s) {
             PanelView::Raw => s.close_panels(),
-            _ => s.open_panel(EditorPanel::Raw { lens_profiles: false }),
+            _ => s.open_panel(EditorPanel::Raw {
+                lens_profiles: false,
+            }),
         }
     }
 }
@@ -54,7 +61,11 @@ pub(crate) fn tap_raw(s: &mut State) {
 pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<PanelParts> {
     let t = tok::theme(true);
     let raw = rec.raw()?;
-    if s.panel() == (EditorPanel::Raw { lens_profiles: true }) {
+    if s.panel()
+        == (EditorPanel::Raw {
+            lens_profiles: true,
+        })
+    {
         return Some(lens_profiles_view(s));
     }
     let cfa = eng.source_cfa(rec);
@@ -120,7 +131,12 @@ pub(crate) fn lens_profiles_row(s: &State) -> El {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(crate::raw_panel::keys::RAW_LENS_PROFILES, format!("Lens profiles, {detail}"), ButtonFeel::Plain).el()
+        .into_button(
+            crate::raw_panel::keys::RAW_LENS_PROFILES,
+            format!("Lens profiles, {detail}"),
+            ButtonFeel::Plain,
+        )
+        .el()
         .child(icon(s, UiIcon::Open, 20.0).a11y_hidden())
         .child(
             col()
@@ -265,22 +281,35 @@ pub(crate) fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
         r.tools
             .iter()
             .find(|t| t.tool().0 == VIGNETTE_CORRECTION)
-            .is_some_and(|t| t.params().at_as::<bool>(&prism_core::ParamPath::key(key)).unwrap_or(true))
+            .is_some_and(|t| {
+                t.params()
+                    .at_as::<bool>(&prism_core::ParamPath::key(key))
+                    .unwrap_or(true)
+            })
     })
 }
 
 pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
     let Some(eng) = s.engine.cloned() else { return };
     let available = s
-        .session.doc
+        .session
+        .doc
         .rec()
         .map(|rec| lens_warp_available(s, rec))
         .unwrap_or_default();
-    let Some(def) = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION)).cloned() else {
+    let Some(def) = eng
+        .registry()
+        .tool(&ToolId::new(VIGNETTE_CORRECTION))
+        .cloned()
+    else {
         return;
     };
-    let Some(mut next) = s.session.doc.rec().cloned() else { return };
-    match next.edit(eng.registry(), |next| switch_lens_correction(&eng, &def, next, key, available)) {
+    let Some(mut next) = s.session.doc.rec().cloned() else {
+        return;
+    };
+    match next.edit(eng.registry(), |next| {
+        switch_lens_correction(&eng, &def, next, key, available)
+    }) {
         Ok(()) => {
             s.apply(Change::COMPLETED, |rec| rec.commit(next));
         }
@@ -311,13 +340,23 @@ fn switch_lens_correction(
     };
     let on = lens_switch_on(rec, key);
     let Some(raw) = rec.raw() else { return Ok(()) };
-    match raw.tools.iter().find(|t| t.tool() == &def.id).map(|t| t.id()) {
+    match raw
+        .tools
+        .iter()
+        .find(|t| t.tool() == &def.id)
+        .map(|t| t.id())
+    {
         Some(id) => {
             choose_lens_switch(eng, rec, id, key, !on)?;
             let raw = rec.raw_mut().expect("checked above");
-            let i = (raw.tools.iter().position(|t| t.id() == id)).expect("set_param keeps the instance");
+            let i = (raw.tools.iter().position(|t| t.id() == id))
+                .expect("set_param keeps the instance");
             let p = raw.tools[i].params();
-            if LENS_SWITCHES.iter().enumerate().all(|(i, k)| !shown_on(p, i, k)) {
+            if LENS_SWITCHES
+                .iter()
+                .enumerate()
+                .all(|(i, k)| !shown_on(p, i, k))
+            {
                 raw.tools.remove(i);
             }
         }
@@ -362,18 +401,27 @@ pub(crate) fn lens_warp_available(s: &State, rec: &EditRecord) -> [bool; 2] {
     let found = (|| {
         let raw = rec.raw()?;
         let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
-        let a_cropping_tool = eng.registry().tools().find(|t| t.crop_controls().is_some())?;
+        let a_cropping_tool = eng
+            .registry()
+            .tools()
+            .find(|t| t.crop_controls().is_some())?;
         let demosaic_def = eng.registry().tool(raw.demosaic.tool())?;
         Some([1, 2].map(|on| {
             let mut scratch = EditRecord::new(rec.source().clone());
             let fresh = scratch.instance(demosaic_def);
-            let demosaic = fresh.with_params(demosaic_def, raw.demosaic.params().clone()).unwrap_or(fresh);
+            let demosaic = fresh
+                .with_params(demosaic_def, raw.demosaic.params().clone())
+                .unwrap_or(fresh);
             let mut inst = scratch.instance(def);
             for (i, k) in LENS_SWITCHES.iter().enumerate() {
-                inst.write_param(def, &ParamPath::key(k), i == on).expect("lens corrections are switched by bool params");
+                inst.write_param(def, &ParamPath::key(k), i == on)
+                    .expect("lens corrections are switched by bool params");
             }
             let id = scratch.edit(eng.registry(), |scratch| {
-                scratch.set_raw(Some(RawBlock { demosaic, tools: vec![inst] }));
+                scratch.set_raw(Some(RawBlock {
+                    demosaic,
+                    tools: vec![inst],
+                }));
                 let first = scratch.instance(a_cropping_tool);
                 let id = first.id();
                 scratch.push(Place::Stack, StackEntry::Tool(first));
@@ -453,13 +501,23 @@ pub(crate) fn raw_vignette_row(s: &State, rec: &EditRecord) -> Option<El> {
                 }),
             };
             let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id()).ok().flatten());
-            match s.hook_defined(def, def.callbacks.status(Caller::Gesture, &params, &ctx, probe.as_deref())) {
+            match s.hook_defined(
+                def,
+                def.callbacks
+                    .status(Caller::Gesture, &params, &ctx, probe.as_deref()),
+            ) {
                 Some(Some(Some(text))) => {
-                    s.vignette_source
-                        .replace(Some((rec.source().clone(), s.session.doc.drawn_version(), epoch, text.clone())));
+                    s.vignette_source.replace(Some((
+                        rec.source().clone(),
+                        s.session.doc.drawn_version(),
+                        epoch,
+                        text.clone(),
+                    )));
                     text
                 }
-                Some(_) if probe.is_none() => cached.map_or_else(|| "…".to_string(), |(_, text)| text),
+                Some(_) if probe.is_none() => {
+                    cached.map_or_else(|| "…".to_string(), |(_, text)| text)
+                }
                 _ => String::new(),
             }
         }

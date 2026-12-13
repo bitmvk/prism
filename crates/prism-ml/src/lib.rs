@@ -15,7 +15,10 @@ pub use manifest::{
     Manifest, ModelFile, Normalize, OutputSpec, RunsOn,
 };
 use prism_core::host::ModelId;
-pub use store::{Installed, ModelStore, Progress, cancel_now, free_bytes, is_cancelled, mask_models_in, matting_files_gpu_ones_first};
+pub use store::{
+    Installed, ModelStore, Progress, cancel_now, free_bytes, is_cancelled, mask_models_in,
+    matting_files_gpu_ones_first,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MlError {
@@ -48,7 +51,8 @@ pub enum InstallError {
 impl InstallError {
     pub fn cause(&self) -> &MlError {
         match self {
-            Self::BeforeTheInstalledModelWasTouched(e) | Self::AfterTheInstalledModelWasRemoved(e) => e,
+            Self::BeforeTheInstalledModelWasTouched(e)
+            | Self::AfterTheInstalledModelWasRemoved(e) => e,
         }
     }
 
@@ -60,7 +64,8 @@ impl InstallError {
 impl From<InstallError> for MlError {
     fn from(e: InstallError) -> Self {
         match e {
-            InstallError::BeforeTheInstalledModelWasTouched(e) | InstallError::AfterTheInstalledModelWasRemoved(e) => e,
+            InstallError::BeforeTheInstalledModelWasTouched(e)
+            | InstallError::AfterTheInstalledModelWasRemoved(e) => e,
         }
     }
 }

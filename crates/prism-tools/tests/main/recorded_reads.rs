@@ -1,8 +1,8 @@
 use crate::common;
 
 use common::*;
-use prism_core::tool::{FrameProbe, ToolDef};
 use prism_core::ParamValue;
+use prism_core::tool::{FrameProbe, ToolDef};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -29,11 +29,13 @@ wgsl = "shader.wgsl"
 "#;
 
 fn manifest() -> &'static str {
-    static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| prism_core::package::in_this_package_format(MANIFEST_BODY));
+    static STATED: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| prism_core::package::in_this_package_format(MANIFEST_BODY));
     &STATED
 }
 
-const KEEPS_THE_IMAGE: &str = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
+const KEEPS_THE_IMAGE: &str =
+    "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
 
 const READS_A_ONLY_WHEN_B: &str = r#"
 return {
@@ -58,7 +60,9 @@ fn counted_as(id: &str, script: &str, calls: &Arc<AtomicU32>) -> ToolDef {
         ("shader.wgsl", KEEPS_THE_IMAGE.as_bytes()),
         ("tool.luau", script.as_bytes()),
     ];
-    let mut def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
+    let mut def =
+        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
+            .unwrap();
     prism_tools::attach_hooks(&mut def).unwrap();
     let probe = def.callbacks.frame_probe().unwrap().clone();
     let real = probe.compute.clone();
@@ -87,51 +91,88 @@ fn a_probe_reruns_for_exactly_the_params_it_read_last_time() {
         rec.edit(eng.registry(), |rec| {
             let i = rec.find_mut(last).unwrap();
             for (key, value) in set {
-                i.params_checked_on_drop(eng.registry()).set(key, value.clone());
+                i.params_checked_on_drop(eng.registry())
+                    .set(key, value.clone());
             }
         });
         render(&eng, &rec);
         calls.load(Ordering::SeqCst)
     };
     assert_eq!(probes_after(&[]), 1);
-    assert_eq!(probes_after(&[("a", ParamValue::Float(0.5))]), 1, "with `b` off the probe never read `a`");
-    assert_eq!(probes_after(&[("b", ParamValue::Bool(true))]), 2, "`b` was read");
-    assert_eq!(probes_after(&[("a", ParamValue::Float(0.75))]), 3, "with `b` on it starts reading `a`, so `a` counts");
-    assert_eq!(probes_after(&[("b", ParamValue::Bool(false))]), 3, "the first result, which read only `b`, still holds");
+    assert_eq!(
+        probes_after(&[("a", ParamValue::Float(0.5))]),
+        1,
+        "with `b` off the probe never read `a`"
+    );
+    assert_eq!(
+        probes_after(&[("b", ParamValue::Bool(true))]),
+        2,
+        "`b` was read"
+    );
+    assert_eq!(
+        probes_after(&[("a", ParamValue::Float(0.75))]),
+        3,
+        "with `b` on it starts reading `a`, so `a` counts"
+    );
+    assert_eq!(
+        probes_after(&[("b", ParamValue::Bool(false))]),
+        3,
+        "the first result, which read only `b`, still holds"
+    );
 }
 
 const READS_NOTHING: &str = "return { probe = function(p, ctx, img) return { 1, 0, 0, 0 } end }";
-const READS_NOTHING_EITHER: &str = "return { probe = function(p, ctx, img) return { 2, 0, 0, 0 } end }";
+const READS_NOTHING_EITHER: &str =
+    "return { probe = function(p, ctx, img) return { 2, 0, 0, 0 } end }";
 
 #[test]
 fn a_probing_tool_put_where_another_was_runs_its_own_probe() {
     let (first_calls, second_calls) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
     let mut reg = registry();
-    reg.add_tool(counted_as("test.first", READS_NOTHING, &first_calls)).unwrap();
-    reg.add_tool(counted_as("test.second", READS_NOTHING_EITHER, &second_calls)).unwrap();
+    reg.add_tool(counted_as("test.first", READS_NOTHING, &first_calls))
+        .unwrap();
+    reg.add_tool(counted_as(
+        "test.second",
+        READS_NOTHING_EITHER,
+        &second_calls,
+    ))
+    .unwrap();
     let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
     let mut rec = pattern_record(&eng, "probe-site-owner");
     push(&eng, &mut rec, "test.first", |_| {});
     render(&eng, &rec);
-    rec.edit(eng.registry(), |rec| rec.remove(prism_core::Place::Stack, rec.stack().len() - 1));
+    rec.edit(eng.registry(), |rec| {
+        rec.remove(prism_core::Place::Stack, rec.stack().len() - 1)
+    });
     push(&eng, &mut rec, "test.second", |_| {});
     render(&eng, &rec);
     assert_eq!(first_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(second_calls.load(Ordering::SeqCst), 1, "the probe that read no params is not served to another tool");
+    assert_eq!(
+        second_calls.load(Ordering::SeqCst),
+        1,
+        "the probe that read no params is not served to another tool"
+    );
 }
 
 #[test]
 fn a_new_revision_of_a_tool_runs_its_own_probe() {
     let (old_calls, new_calls) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
     let mut reg = registry();
-    reg.add_tool(counted_as("test.revised", READS_NOTHING, &old_calls)).unwrap();
+    reg.add_tool(counted_as("test.revised", READS_NOTHING, &old_calls))
+        .unwrap();
     let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
     let mut rec = pattern_record(&eng, "probe-revision");
     push(&eng, &mut rec, "test.revised", |_| {});
     render(&eng, &rec);
     let mut revised = registry();
-    revised.add_tool(counted_as("test.revised", READS_NOTHING_EITHER, &new_calls)).unwrap();
+    revised
+        .add_tool(counted_as("test.revised", READS_NOTHING_EITHER, &new_calls))
+        .unwrap();
     let eng = eng.with_registry(revised).engine;
     render(&eng, &rec);
-    assert_eq!(new_calls.load(Ordering::SeqCst), 1, "the old script's outcome is not served to the new one");
+    assert_eq!(
+        new_calls.load(Ordering::SeqCst),
+        1,
+        "the old script's outcome is not served to the new one"
+    );
 }

@@ -1,25 +1,25 @@
 use crate::UiIcon;
-use crate::geometry::StagePt;
 use crate::document::DrawnVersion;
-use prism_core::tool::Caller;
-use crate::document::{Progress};
-use prism_core::render::{Cancel, InputInItsFrame, LinearIn, NEVER_STALE, Pixels, Render, Target};
+use crate::document::Progress;
+use crate::geometry::StagePt;
 use crate::gpu_image::GpuImage;
+use crate::jobs::{AppWake, Background};
 use crate::masks::{self, Mapping, full};
 use crate::{
-    Ctl, PREVIEW_LONG_EDGE, PanelView, StageLayout, State, ToastKind, current_value,
-    guard, history, panel_view, set_param_value, widgets,
+    Ctl, PREVIEW_LONG_EDGE, PanelView, StageLayout, State, ToastKind, current_value, guard,
+    history, panel_view, set_param_value, widgets,
 };
 use prism_core::Engine;
+use prism_core::RenderScale;
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::RenderRequest;
-use prism_core::RenderScale;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamValue, RangeVal};
+use prism_core::render::{Cancel, InputInItsFrame, LinearIn, NEVER_STALE, Pixels, Render, Target};
+use prism_core::tool::Caller;
 use prism_core::tool::ToolId;
 use rune::tok;
-use crate::jobs::{AppWake, Background};
 use rune::{Color, Drag, El, Phase, Shape, Transition, Tx, el};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -147,10 +147,14 @@ impl Eyedropper {
 
 fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
     tx.instant();
-    let img = s.zoom().image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
+    let img = s
+        .zoom()
+        .image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
     let at = StagePt::at_drag(d);
     if d.phase == Phase::Down {
-        s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
+        s.end_photo_gesture(
+            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
+        );
         let map = armed(s).map(|a| a.id).and_then(|id| mapping(s, id));
         if let (Some(a), Some(map)) = (&mut s.eyedropper.armed, map) {
             a.sample = Some(Sample {
@@ -198,7 +202,11 @@ fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut T
 
 fn mapping(s: &State, id: InstanceId) -> Option<Mapping> {
     let eng = s.engine.get()?;
-    Mapping::new(eng, s.session.doc.snapshot_with_pending(eng.registry())?, id)
+    Mapping::new(
+        eng,
+        s.session.doc.snapshot_with_pending(eng.registry())?,
+        id,
+    )
 }
 
 fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
@@ -234,13 +242,25 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     });
 }
 
-fn sample_color<T>(eng: &Engine, rec: &EditRecord, input: T, pos: Pt, binned: bool, stale: Cancel) -> Result<[f32; 3], String>
+fn sample_color<T>(
+    eng: &Engine,
+    rec: &EditRecord,
+    input: T,
+    pos: Pt,
+    binned: bool,
+    stale: Cancel,
+) -> Result<[f32; 3], String>
 where
     T: Target<Output = Pixels<LinearIn>>,
 {
     let err = crate::render::render_failure;
     let frame = eng
-        .render_size_of(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE), input)
+        .render_size_of(
+            Caller::Plan,
+            rec,
+            RenderRequest::full(RenderScale::SOURCE),
+            input,
+        )
         .map_err(err)?;
     let long = eng.source_size(rec).map_err(err)?.long_edge().max(1) as f32;
     let scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
@@ -257,7 +277,9 @@ where
     if binned {
         req = req.binned();
     }
-    let (px, _) = eng.render(rec, &Render::preview(req, stale), input).map_err(err)?;
+    let (px, _) = eng
+        .render(rec, &Render::preview(req, stale), input)
+        .map_err(err)?;
     let n = px.data.len().max(1) as f32;
     let mut rgb = [0.0; 3];
     for p in &px.data {
@@ -293,7 +315,9 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
                 s.engine_lost();
                 return crate::needs::Needs::REBUILD;
             }
-            (Err(e), Some(_)) => s.toast_what_happened(format!("Could not pick: {e}"), ToastKind::Error),
+            (Err(e), Some(_)) => {
+                s.toast_what_happened(format!("Could not pick: {e}"), ToastKind::Error)
+            }
             (Err(_), None) => {}
         }
     }
@@ -334,7 +358,10 @@ fn poll_preview(s: &mut State, tx: &mut Tx) -> bool {
             }
         }
     }
-    if !sampling && !s.eyedropper.req.is_pending() && masks::preview_rev(s) == Some(s.session.doc.drawn_version()) {
+    if !sampling
+        && !s.eyedropper.req.is_pending()
+        && masks::preview_rev(s) == Some(s.session.doc.drawn_version())
+    {
         masks::clear_preview(s);
         changed = true;
     }
@@ -390,7 +417,9 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
         .last_preview_start_clock
         .map_or(f64::INFINITY, |t| s.clock - t);
     if since < MIN_SECS_BETWEEN_PREVIEW_STARTS {
-        tx.wake_after(std::time::Duration::from_secs_f64(MIN_SECS_BETWEEN_PREVIEW_STARTS - since));
+        tx.wake_after(std::time::Duration::from_secs_f64(
+            MIN_SECS_BETWEEN_PREVIEW_STARTS - since,
+        ));
         return false;
     }
     let (id, schema) = (a.id, path.clone());
@@ -412,15 +441,14 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
         let epoch = job.epoch;
         let img = guard(
             move || {
-                let stale = || {
-                    epochs.load(Ordering::SeqCst) != epoch
-                        || life.ended()
-                };
+                let stale = || epochs.load(Ordering::SeqCst) != epoch || life.ended();
                 if stale() {
                     return Err(crate::render::SUPERSEDED.into());
                 }
-                rec.edit(eng.registry(), |rec| crate::choose_in_record(&eng, rec, id, &schema, value))
-                    .map_err(|e| e.to_string())?;
+                rec.edit(eng.registry(), |rec| {
+                    crate::choose_in_record(&eng, rec, id, &schema, value)
+                })
+                .map_err(|e| e.to_string())?;
                 masks::render_preview(&eng, &rec, mask, binned, &stale)
             },
             |e| e,
@@ -458,24 +486,48 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
     }
     match pick {
         Pick::Param(path) => {
-            let Some(value) = crate::current_value(s, id, path).and_then(|v| picked(v, &working, rgb))
+            let Some(value) =
+                crate::current_value(s, id, path).and_then(|v| picked(v, &working, rgb))
             else {
                 return;
             };
             set_param_value(s, id, path, value, Progress::Completed);
         }
-        Pick::Hook => apply_hook(s, &eng, id, tool, working.to_xyz_d65().apply(rgb.map(f64::from)), is_raw),
+        Pick::Hook => apply_hook(
+            s,
+            &eng,
+            id,
+            tool,
+            working.to_xyz_d65().apply(rgb.map(f64::from)),
+            is_raw,
+        ),
     }
 }
 
-fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [f64; 3], raw: bool) {
+fn apply_hook(
+    s: &mut State,
+    eng: &Engine,
+    id: InstanceId,
+    tool: &ToolId,
+    xyz: [f64; 3],
+    raw: bool,
+) {
     let Some(def) = eng.registry().tool(tool).cloned() else {
         return;
     };
     let (Some(ctx), Some(inst)) = (s.instance_ctx(id), s.find_instance(id)) else {
         return;
     };
-    let Some(picked) = s.hook_value(&def, def.pick(Caller::Gesture, inst.params(), &ctx, xyz.map(|v| v as f32), raw)) else {
+    let Some(picked) = s.hook_value(
+        &def,
+        def.pick(
+            Caller::Gesture,
+            inst.params(),
+            &ctx,
+            xyz.map(|v| v as f32),
+            raw,
+        ),
+    ) else {
         return;
     };
     if let Some(msg) = picked.message {
@@ -576,7 +628,14 @@ impl Ctl<'_> {
         let key = path.to_string();
         let label = format!("Pick {label} from the photo");
         if def.callbacks.defines(prism_core::tool::Hook::Pick) && def.pick.as_ref() == Some(path) {
-            return Some(button(s, self.id, keys::HOOK_PICK, &label, Pick::Hook, size));
+            return Some(button(
+                s,
+                self.id,
+                keys::HOOK_PICK,
+                &label,
+                Pick::Hook,
+                size,
+            ));
         }
         samples(kind).then(|| button(s, self.id, &key, &label, Pick::Param(path.clone()), size))
     }
@@ -617,7 +676,14 @@ fn loupe(sample: &Sample, working: &WorkingSpace) -> El {
     let up = y > LOUPE_OFFSET_FROM_FINGER_PT + LOUPE_RADIUS_PT;
     full(el().key(keys::LOUPE))
         .shape_with(move |_, _| {
-            let disc = [x, if up { y - LOUPE_OFFSET_FROM_FINGER_PT } else { y + LOUPE_OFFSET_FROM_FINGER_PT }];
+            let disc = [
+                x,
+                if up {
+                    y - LOUPE_OFFSET_FROM_FINGER_PT
+                } else {
+                    y + LOUPE_OFFSET_FROM_FINGER_PT
+                },
+            ];
             let ring = |s: Shape, at, r: f32| {
                 let mut pts = widgets::circle(at, r);
                 pts.extend(pts.first().copied());

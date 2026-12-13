@@ -1,18 +1,18 @@
-use prism_core::render::{Render, Rgb8};
+use crate::export::{ExportChoice, ExportLocation};
 use crate::jobs::Job;
 use crate::library::PRERENDERED_THUMB_LONG_EDGE_PX;
+use crate::media::Media;
 use crate::media::Thumb;
 use crate::{PREVIEW_LONG_EDGE, content_key, export, guard, open_bytes};
-use crate::export::{ExportChoice, ExportLocation};
-use crate::media::Media;
 use prism_core::Engine;
-use prism_core::tool::Caller;
 use prism_core::Registry;
+use prism_core::RenderScale;
 use prism_core::edit::{Blobs, EditRecord, Instance, RecordEdit, SourceId, StackEntry};
 use prism_core::engine::RenderRequest;
-use prism_core::RenderScale;
 use prism_core::io::EditStore;
 use prism_core::params::BlobBinding;
+use prism_core::render::{Render, Rgb8};
+use prism_core::tool::Caller;
 use rune::FileHandle;
 use std::sync::Arc;
 
@@ -58,7 +58,9 @@ impl Copied {
     pub(crate) fn of(registry: &Registry, rec: &EditRecord) -> Option<Self> {
         let mut left_out = LeftOut::default();
         let mut kept = rec.clone();
-        kept.edit(registry, |kept| keep_only_photo_independent_entries(registry, kept, &mut left_out));
+        kept.edit(registry, |kept| {
+            keep_only_photo_independent_entries(registry, kept, &mut left_out)
+        });
         if kept.stack().is_empty() {
             return None;
         }
@@ -74,7 +76,11 @@ impl Copied {
     }
 }
 
-fn keep_only_photo_independent_entries(registry: &Registry, rec: &mut RecordEdit<'_>, left_out: &mut LeftOut) {
+fn keep_only_photo_independent_entries(
+    registry: &Registry,
+    rec: &mut RecordEdit<'_>,
+    left_out: &mut LeftOut,
+) {
     let holds_pixel_derived_blob = |i: &Instance| holds_pixel_derived_blob(registry, i);
     rec.retain(|e| match e {
         StackEntry::Tool(i) => {
@@ -83,7 +89,12 @@ fn keep_only_photo_independent_entries(registry: &Registry, rec: &mut RecordEdit
             !left
         }
         StackEntry::Masked(m) => {
-            let mut parts = m.mask.layers.iter().map(|l| &l.source).chain(&m.mask.modifiers);
+            let mut parts = m
+                .mask
+                .layers
+                .iter()
+                .map(|l| &l.source)
+                .chain(&m.mask.modifiers);
             let left = parts.any(holds_pixel_derived_blob);
             left_out.masks += usize::from(left);
             !left
@@ -93,7 +104,9 @@ fn keep_only_photo_independent_entries(registry: &Registry, rec: &mut RecordEdit
 
 fn holds_pixel_derived_blob(registry: &Registry, i: &Instance) -> bool {
     let mut holds = false;
-    i.for_each_blob(registry, &mut |_, binding| holds |= binding != BlobBinding::Lut3d);
+    i.for_each_blob(registry, &mut |_, binding| {
+        holds |= binding != BlobBinding::Lut3d
+    });
     holds
 }
 
@@ -140,7 +153,15 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
     let key = content_key(&bytes);
     let platform = ctx.platform.as_deref();
     let source_exif = crate::exif::extract(&bytes);
-    let (_, source, rec, _contexts_not_followed_show_in_the_editor_not_in_a_batch) = open_bytes(&ctx.eng, bytes, store, &key, &ctx.raw_tools, platform, Caller::Plan)?;
+    let (_, source, rec, _contexts_not_followed_show_in_the_editor_not_in_a_batch) = open_bytes(
+        &ctx.eng,
+        bytes,
+        store,
+        &key,
+        &ctx.raw_tools,
+        platform,
+        Caller::Plan,
+    )?;
     Ok(Open {
         _kept_open: source,
         key,
@@ -169,16 +190,25 @@ pub(crate) fn export_job(
     media: Arc<dyn Media>,
     location: ExportLocation,
 ) -> Job<Done> {
-    unless_its_engine_is_lost(ctx.eng.clone(), Box::new(move || {
-        let name = export::file_name(export::stem(handle.name()), choice.format.extension());
-        let file = with_photo(&ctx, handle, store.as_ref(), |eng, o| {
-            export::render_file(eng, &o.rec, o.source_exif.as_deref(), &choice, media.as_ref())
-        })?;
-        media.write_export(&location, &name, choice.mime(), &file.bytes)?;
-        Ok(Done::Exported {
-            warning: file.warning.is_some(),
-        })
-    }))
+    unless_its_engine_is_lost(
+        ctx.eng.clone(),
+        Box::new(move || {
+            let name = export::file_name(export::stem(handle.name()), choice.format.extension());
+            let file = with_photo(&ctx, handle, store.as_ref(), |eng, o| {
+                export::render_file(
+                    eng,
+                    &o.rec,
+                    o.source_exif.as_deref(),
+                    &choice,
+                    media.as_ref(),
+                )
+            })?;
+            media.write_export(&location, &name, choice.mime(), &file.bytes)?;
+            Ok(Done::Exported {
+                warning: file.warning.is_some(),
+            })
+        }),
+    )
 }
 
 pub(crate) fn paste_job(
@@ -188,29 +218,32 @@ pub(crate) fn paste_job(
     store: Arc<dyn EditStore>,
     copied: Arc<Copied>,
 ) -> Job<Done> {
-    unless_its_engine_is_lost(ctx.eng.clone(), Box::new(move || {
-        with_photo(&ctx, handle, store.as_ref(), |eng, mut o| {
-            copied.paste_into(eng.registry(), &mut o.rec);
-            let errors: Vec<String> = eng
-                .validate(&o.rec)
-                .into_iter()
-                .filter_map(|i| match i {
-                    prism_core::Issue::Error { problem, .. } => Some(problem.to_string()),
-                    prism_core::Issue::Advisory { .. } => None,
+    unless_its_engine_is_lost(
+        ctx.eng.clone(),
+        Box::new(move || {
+            with_photo(&ctx, handle, store.as_ref(), |eng, mut o| {
+                copied.paste_into(eng.registry(), &mut o.rec);
+                let errors: Vec<String> = eng
+                    .validate(&o.rec)
+                    .into_iter()
+                    .filter_map(|i| match i {
+                        prism_core::Issue::Error { problem, .. } => Some(problem.to_string()),
+                        prism_core::Issue::Advisory { .. } => None,
+                    })
+                    .collect();
+                if !errors.is_empty() {
+                    return Err(errors.join("; "));
+                }
+                let thumb = render_thumb(eng, &o.rec, PRERENDERED_THUMB_LONG_EDGE_PX)?;
+                Ok(Done::Pasted {
+                    id,
+                    key: o.key,
+                    rec: Box::new(o.rec),
+                    thumb,
                 })
-                .collect();
-            if !errors.is_empty() {
-                return Err(errors.join("; "));
-            }
-            let thumb = render_thumb(eng, &o.rec, PRERENDERED_THUMB_LONG_EDGE_PX)?;
-            Ok(Done::Pasted {
-                id,
-                key: o.key,
-                rec: Box::new(o.rec),
-                thumb,
             })
-        })
-    }))
+        }),
+    )
 }
 
 pub(crate) fn unedited_job(
@@ -246,7 +279,9 @@ fn render_thumb(eng: &Engine, rec: &EditRecord, long_edge: u32) -> Result<Thumb,
     let req = RenderRequest::full(scale)
         .develop_at(fit_proxy_scale)
         .binned();
-    let ((size, rgb), _) = eng.render(rec, &Render::final_render(req), Rgb8).map_err(|e| e.to_string())?;
+    let ((size, rgb), _) = eng
+        .render(rec, &Render::final_render(req), Rgb8)
+        .map_err(|e| e.to_string())?;
     let rgba = rgb
         .as_chunks::<3>()
         .0
@@ -349,13 +384,19 @@ mod tests {
             )),
         ];
         from.edit(&registry(), |from| from.set_stack(stack));
-        assert!(Copied::of(&registry(), &record()).is_none(), "no edits, nothing to copy");
+        assert!(
+            Copied::of(&registry(), &record()).is_none(),
+            "no edits, nothing to copy"
+        );
         let copied = Copied::of(&registry(), &from).unwrap();
 
         let mut to = record();
         let targets_own = [to.alloc_id(), to.alloc_id()];
-        let saturation = Instance::for_test(targets_own[1], prism_core::ToolId("saturation".into()));
-        to.edit(&registry(), |to| to.set_stack(vec![StackEntry::Tool(saturation)]));
+        let saturation =
+            Instance::for_test(targets_own[1], prism_core::ToolId("saturation".into()));
+        to.edit(&registry(), |to| {
+            to.set_stack(vec![StackEntry::Tool(saturation)])
+        });
         copied.paste_into(&registry(), &mut to);
         let mut ids = Vec::new();
         to.walk(|n, _| {
@@ -363,8 +404,15 @@ mod tests {
             std::ops::ControlFlow::<()>::Continue(())
         });
         assert_eq!(ids.len(), 5, "every pasted node is in the target");
-        assert!(ids.iter().all(|id| !targets_own.contains(id)), "no pasted id reuses one of the target's");
-        assert_eq!(to.check_ids(), Ok(()), "unique and below the target's next id");
+        assert!(
+            ids.iter().all(|id| !targets_own.contains(id)),
+            "no pasted id reuses one of the target's"
+        );
+        assert_eq!(
+            to.check_ids(),
+            Ok(()),
+            "unique and below the target's next id"
+        );
         assert_eq!(to.source().id.0, "photo-a", "the target keeps its source");
         assert_eq!(to.stack().len(), 2, "the old stack is replaced");
     }
@@ -378,7 +426,8 @@ mod tests {
             data: vec![v].into(),
         };
         let referring_to = |v: f32| ParamValue::Blob(Some(blob(v).content_ref()));
-        let (frozen_bitmap, stamp, lut_data) = (referring_to(1.0), referring_to(2.0), referring_to(3.0));
+        let (frozen_bitmap, stamp, lut_data) =
+            (referring_to(1.0), referring_to(2.0), referring_to(3.0));
         let frozen = instance(3, "bitmap").with_saved_params(|p| p.set("bitmap", frozen_bitmap));
         let lut = instance(6, "lut").with_saved_params(|p| p.set("lut", lut_data.clone()));
         let baked = instance(7, "heal").with_saved_params(|p| p.set("stamp", stamp));
@@ -437,9 +486,17 @@ mod tests {
             record().source().clone(),
             None,
             vec![masked(2, {
-                instance(3, "bitmap").with_saved_params(|p| p.set("bitmap", ParamValue::Blob(Some(prism_core::params::BlobRef("unsaved".into())))))
+                instance(3, "bitmap").with_saved_params(|p| {
+                    p.set(
+                        "bitmap",
+                        ParamValue::Blob(Some(prism_core::params::BlobRef("unsaved".into()))),
+                    )
+                })
             })],
         );
-        assert!(Copied::of(&registry(), &only).is_none(), "nothing left once pixel data is out: nothing to copy");
+        assert!(
+            Copied::of(&registry(), &only).is_none(),
+            "nothing left once pixel data is out: nothing to copy"
+        );
     }
 }

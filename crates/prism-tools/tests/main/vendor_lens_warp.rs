@@ -1,12 +1,12 @@
 use crate::common;
 
+use common::{add_photo, upper_extension};
 use prism_core::RenderScale;
-use prism_core::tool::Caller;
-use prism_core::render::{Encoded, Render};
 use prism_core::edit::{RawBlock, StackEntry};
 use prism_core::io::{LensWarp, PathSource, SourceImage};
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::{RenderRequest, ToolId};
-use common::{add_photo, upper_extension};
 use std::collections::BTreeMap;
 
 fn check_warp(name: &str, w: &LensWarp, size: [f32; 2], vendor: bool) {
@@ -94,21 +94,31 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
         let with = |distortion: bool, ca: bool| {
             let mut r = rec.clone();
             let mut inst = r.instance(&def);
-            inst.params_checked_on_drop(eng.registry()).set("vignetting", false);
-            inst.params_checked_on_drop(eng.registry()).set("distortion", distortion);
-            inst.params_checked_on_drop(eng.registry()).set("chromatic_aberration", ca);
-            r.edit(eng.registry(), |r| r.set_raw(Some(RawBlock {
-                demosaic: demosaic.clone(),
-                tools: vec![inst],
-            })));
+            inst.params_checked_on_drop(eng.registry())
+                .set("vignetting", false);
+            inst.params_checked_on_drop(eng.registry())
+                .set("distortion", distortion);
+            inst.params_checked_on_drop(eng.registry())
+                .set("chromatic_aberration", ca);
+            r.edit(eng.registry(), |r| {
+                r.set_raw(Some(RawBlock {
+                    demosaic: demosaic.clone(),
+                    tools: vec![inst],
+                }))
+            });
             r
         };
         let applied = |r: &prism_core::EditRecord| {
             let mut r = r.clone();
             let first = r.instance(&geometry);
             let id = first.id();
-            r.edit(eng.registry(), |r| r.push(prism_core::Place::Stack, StackEntry::Tool(first)));
-            eng.tool_ctx(Caller::Plan, &r, id).unwrap().lens_warp.is_some()
+            r.edit(eng.registry(), |r| {
+                r.push(prism_core::Place::Stack, StackEntry::Tool(first))
+            });
+            eng.tool_ctx(Caller::Plan, &r, id)
+                .unwrap()
+                .lens_warp
+                .is_some()
         };
         assert!(applied(&with(true, true)), "{name}: switches on, no warp");
         assert!(
@@ -117,7 +127,14 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
         );
         let scale = 480.0 / img.size.long_edge() as f32;
         let (px, _) = eng
-            .render(&with(true, true), &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded)
+            .render(
+                &with(true, true),
+                &Render::preview(
+                    RenderRequest::full(RenderScale::new(scale)),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Encoded,
+            )
             .unwrap();
         assert!(
             px.data.iter().all(|p| p.iter().all(|v| v.is_finite())),
@@ -328,17 +345,32 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
         };
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let mut rec = add_photo(&eng, img.clone());
-        let output = prism_core::OutputTarget { space: prism_core::ColorSpace::builtin("srgb").unwrap(), ..rec.output().clone() };
+        let output = prism_core::OutputTarget {
+            space: prism_core::ColorSpace::builtin("srgb").unwrap(),
+            ..rec.output().clone()
+        };
         rec.edit(eng.registry(), |r| r.set_output(output));
         let render = |on: bool| {
             let mut r = rec.clone();
             let mut inst = r.instance(&def);
-            inst.params_checked_on_drop(eng.registry()).set("vignetting", false);
-            inst.params_checked_on_drop(eng.registry()).set("distortion", on);
-            inst.params_checked_on_drop(eng.registry()).set("chromatic_aberration", on);
+            inst.params_checked_on_drop(eng.registry())
+                .set("vignetting", false);
+            inst.params_checked_on_drop(eng.registry())
+                .set("distortion", on);
+            inst.params_checked_on_drop(eng.registry())
+                .set("chromatic_aberration", on);
             r.edit(eng.registry(), |r| r.raw_mut().unwrap().tools.push(inst));
             let scale = 2400.0 / img.size.long_edge() as f32;
-            let (px, _) = eng.render(&r, &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+            let (px, _) = eng
+                .render(
+                    &r,
+                    &Render::preview(
+                        RenderRequest::full(RenderScale::new(scale)),
+                        prism_core::render::NEVER_STALE,
+                    ),
+                    Encoded,
+                )
+                .unwrap();
             Rgb {
                 w: px.size.w as usize,
                 h: px.size.h as usize,

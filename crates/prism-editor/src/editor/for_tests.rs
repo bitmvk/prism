@@ -1,3 +1,4 @@
+use super::Histogram;
 use crate::history::Dir;
 use crate::{PanelParts, State, masks};
 use prism_core::edit::{EditRecord, Instance, InstanceId};
@@ -5,7 +6,6 @@ use prism_core::tool::ToolId;
 use rune::{El, FileHandle, Tx};
 use rune_kit::Kit;
 use std::sync::Arc;
-use super::Histogram;
 
 pub use crate::{Layout, Shell, app};
 
@@ -120,7 +120,10 @@ pub struct History {
 
 pub fn history(s: &State) -> History {
     let labels = crate::history::labels(s);
-    History { done: labels.done.clone(), undone: labels.undone.clone() }
+    History {
+        done: labels.done.clone(),
+        undone: labels.undone.clone(),
+    }
 }
 
 pub fn show_the_photo_histogram(s: &mut State, shown: bool) {
@@ -128,7 +131,12 @@ pub fn show_the_photo_histogram(s: &mut State, shown: bool) {
 }
 
 pub fn photo_histogram(s: &State) -> Option<Arc<Histogram>> {
-    let published = s.session.published.look.as_ref().filter(|_| s.has_preview)?;
+    let published = s
+        .session
+        .published
+        .look
+        .as_ref()
+        .filter(|_| s.has_preview)?;
     Some(published.histogram.clone())
 }
 

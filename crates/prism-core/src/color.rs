@@ -24,7 +24,9 @@ impl Chromaticity {
 pub enum ColorError {
     #[error("primaries {0:?} do not span a colour space")]
     DegeneratePrimaries([Chromaticity; 4]),
-    #[error("a transfer table interpolates between at least {MIN_TRANSFER_TABLE_SAMPLES} samples, not {0}")]
+    #[error(
+        "a transfer table interpolates between at least {MIN_TRANSFER_TABLE_SAMPLES} samples, not {0}"
+    )]
     TransferTableTooShort(usize),
 }
 
@@ -120,12 +122,15 @@ impl Primaries {
     };
 
     pub fn to_xyz(&self) -> Mat3 {
-        self.checked_to_xyz().expect("Primaries::new refuses primaries that span no colour space")
+        self.checked_to_xyz()
+            .expect("Primaries::new refuses primaries that span no colour space")
     }
 
     fn checked_to_xyz(&self) -> Option<Mat3> {
         let (r, g, b) = (self.r.to_xyz(), self.g.to_xyz(), self.b.to_xyz());
-        let s = Mat3::from_cols(r, g, b).inverse()?.apply(self.white.to_xyz());
+        let s = Mat3::from_cols(r, g, b)
+            .inverse()?
+            .apply(self.white.to_xyz());
         let m = Mat3::from_cols(
             [r[0] * s[0], r[1] * s[0], r[2] * s[0]],
             [g[0] * s[1], g[1] * s[1], g[2] * s[1]],
@@ -311,9 +316,7 @@ impl TransferFn {
                     HLG_A * (12.0 * l - HLG_B).ln() + HLG_C
                 }
             }
-            TransferFn::Parametric(_) | TransferFn::Table(_) => {
-                self.encode_by_bisecting_decode(l)
-            }
+            TransferFn::Parametric(_) | TransferFn::Table(_) => self.encode_by_bisecting_decode(l),
         }
     }
 
@@ -485,7 +488,10 @@ impl Cct {
         }
         let offset = |t: f64| {
             let (a, b) = (uv(cct_to_xy(t, 0.0)), uv(cct_to_xy(t, 1.0)));
-            let n = [(b[0] - a[0]) / LOCUS_TINT_UNIT_DUV, (b[1] - a[1]) / LOCUS_TINT_UNIT_DUV];
+            let n = [
+                (b[0] - a[0]) / LOCUS_TINT_UNIT_DUV,
+                (b[1] - a[1]) / LOCUS_TINT_UNIT_DUV,
+            ];
             let d = [target[0] - a[0], target[1] - a[1]];
             (
                 d[0] * n[1] - d[1] * n[0],
@@ -609,8 +615,14 @@ mod tests {
     fn working_linear_one_is_sdr_white_at_the_pq_and_hlg_reference_levels() {
         let pq = TransferFn::Pq.encode(SDR_WHITE_NITS / PQ_SIGNAL_ONE_NITS);
         let hlg = TransferFn::Hlg.encode(HLG_SDR_WHITE_SCENE_LIGHT);
-        assert!((hlg - 0.75).abs() < 1e-4, "HLG reference white is signal 0.75: {hlg}");
-        assert!((pq - 0.58).abs() < 1e-2, "BT.2408 203 nits is PQ signal 0.58: {pq}");
+        assert!(
+            (hlg - 0.75).abs() < 1e-4,
+            "HLG reference white is signal 0.75: {hlg}"
+        );
+        assert!(
+            (pq - 0.58).abs() < 1e-2,
+            "BT.2408 203 nits is PQ signal 0.58: {pq}"
+        );
     }
 
     #[test]
@@ -633,12 +645,24 @@ mod tests {
         let mut collinear = srgb.clone();
         collinear["space"]["primaries"]["b"] = serde_json::json!({ "x": 0.47, "y": 0.465 });
         let err = serde_json::from_value::<OutputTarget>(collinear).unwrap_err();
-        assert!(err.to_string().contains("do not span a colour space"), "{err}");
+        assert!(
+            err.to_string().contains("do not span a colour space"),
+            "{err}"
+        );
         let mut short = srgb.clone();
         short["space"]["transfer"] = serde_json::json!({ "Table": [0.5] });
         let err = serde_json::from_value::<OutputTarget>(short).unwrap_err();
-        assert!(err.to_string().contains("at least 2 samples, not 1"), "{err}");
-        assert_eq!(serde_json::from_value::<OutputTarget>(srgb).unwrap(), OutputTarget::default());
-        assert_eq!(TransferTable::new(Vec::new()), Err(ColorError::TransferTableTooShort(0)));
+        assert!(
+            err.to_string().contains("at least 2 samples, not 1"),
+            "{err}"
+        );
+        assert_eq!(
+            serde_json::from_value::<OutputTarget>(srgb).unwrap(),
+            OutputTarget::default()
+        );
+        assert_eq!(
+            TransferTable::new(Vec::new()),
+            Err(ColorError::TransferTableTooShort(0))
+        );
     }
 }

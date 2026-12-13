@@ -94,9 +94,9 @@ fn sony(bytes: &[u8]) -> Option<Model> {
         Curve::CatmullRomClampedEquallySpaced(k.iter().map(|v| v * SONY_DISTORTION_SCALE).collect())
     });
     let ca = table(ExifTag::ChromaticAberrationCorrParams, 2).and_then(|k| {
-        let curves = k
-            .into_iter()
-            .map(|k| Curve::CatmullRomClampedEquallySpaced(k.iter().map(|v| v * SONY_CA_SCALE).collect()));
+        let curves = k.into_iter().map(|k| {
+            Curve::CatmullRomClampedEquallySpaced(k.iter().map(|v| v * SONY_CA_SCALE).collect())
+        });
         <[Curve; 2]>::try_from(curves.collect::<Vec<_>>()).ok()
     });
     (distortion.is_some() || ca.is_some()).then_some(Model {
@@ -137,7 +137,10 @@ fn fuji(bytes: &[u8], frame: &SensorFrame) -> Option<Model> {
     )
     .map(|(r2, v)| Curve::LinearInRSquaredExtrapolated {
         r2,
-        v: v[..FUJI_KNOTS].iter().map(|percent| percent / 100.0).collect(),
+        v: v[..FUJI_KNOTS]
+            .iter()
+            .map(|percent| percent / 100.0)
+            .collect(),
     });
     let ca = fuji_table(
         &ifd,
@@ -302,10 +305,16 @@ mod tests {
 
     #[test]
     fn sony_tables_become_a_frame_filling_warp() {
-        let file = sony_file((17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM), (1, &SONY_CA), b"SONY", true);
+        let file = sony_file(
+            (17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM),
+            (1, &SONY_CA),
+            b"SONY",
+            true,
+        );
         let w = lens_warp(&file, &frame(9504, 6336)).expect("sony warp");
         assert_eq!(w.centre, [0.5, 0.5]);
-        let g = |i: usize| 1.0 + SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM[1 + i] as f64 / 16384.0;
+        let g =
+            |i: usize| 1.0 + SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM[1 + i] as f64 / 16384.0;
         let rel = w.ratio(1, 1.0) as f64 / w.ratio(1, 0.0) as f64;
         assert!((rel - g(15) / g(0)).abs() < 1e-5, "{rel}");
         assert_fills(&w, [9504.0, 6336.0]);
@@ -313,20 +322,39 @@ mod tests {
         let blue = 1.0 - 640.0 / 2097152.0;
         assert!((w.ratio(0, 1.0) / w.ratio(1, 1.0) - red as f32).abs() < 1e-6);
         assert!((w.ratio(2, 1.0) / w.ratio(1, 1.0) - blue as f32).abs() < 1e-6);
-        let be = sony_file((17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM), (1, &SONY_CA), b"SONY", false);
-        assert_eq!(lens_warp(&be, &frame(9504, 6336)), Some(w), "big-endian files read the same");
+        let be = sony_file(
+            (17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM),
+            (1, &SONY_CA),
+            b"SONY",
+            false,
+        );
+        assert_eq!(
+            lens_warp(&be, &frame(9504, 6336)),
+            Some(w),
+            "big-endian files read the same"
+        );
     }
 
     #[test]
     fn sony_tables_apply_whatever_the_in_camera_setting() {
         let f = frame(6000, 4000);
         let both = lens_warp(
-            &sony_file((17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM), (1, &SONY_CA), b"SONY", true),
+            &sony_file(
+                (17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM),
+                (1, &SONY_CA),
+                b"SONY",
+                true,
+            ),
             &f,
         )
         .expect("both");
         let off_in_camera = lens_warp(
-            &sony_file((0, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM), (0, &SONY_CA), b"SONY", true),
+            &sony_file(
+                (0, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM),
+                (0, &SONY_CA),
+                b"SONY",
+                true,
+            ),
             &f,
         );
         assert_eq!(off_in_camera.as_ref(), Some(&both));
@@ -337,16 +365,29 @@ mod tests {
         );
         assert!(w.ratio(0, 1.0) > w.ratio(1, 1.0));
         let w = lens_warp(
-            &sony_file((0, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM), (0, &[]), b"SONY", true),
+            &sony_file(
+                (0, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM),
+                (0, &[]),
+                b"SONY",
+                true,
+            ),
             &f,
         )
         .expect("distortion");
         assert_eq!(w.ratio(0, 0.9), w.ratio(1, 0.9));
         assert_eq!(w.ratio(2, 0.9), w.ratio(1, 0.9));
-        assert!(lens_warp(&sony_file((17, &[]), (1, &[]), b"SONY", true), &f).is_none(), "no tables, or another make");
+        assert!(
+            lens_warp(&sony_file((17, &[]), (1, &[]), b"SONY", true), &f).is_none(),
+            "no tables, or another make"
+        );
         assert!(
             lens_warp(
-                &sony_file((17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM), (1, &SONY_CA), b"OTHR", true),
+                &sony_file(
+                    (17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM),
+                    (1, &SONY_CA),
+                    b"OTHR",
+                    true
+                ),
                 &f
             )
             .is_none()
@@ -369,7 +410,12 @@ mod tests {
             lens_warp(&sony_file((17, &fold), (0, &[]), b"SONY", true), &f).is_none(),
             "a table whose captured radius folds back is implausible"
         );
-        let file = sony_file((17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM), (1, &SONY_CA), b"SONY", true);
+        let file = sony_file(
+            (17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM),
+            (1, &SONY_CA),
+            b"SONY",
+            true,
+        );
         for cut in 0..file.len() {
             let w = lens_warp(&file[..cut], &f);
             assert!(cut > 60 || w.is_none(), "cut {cut}");
@@ -435,7 +481,11 @@ mod tests {
     #[test]
     fn fuji_tables_become_a_frame_filling_warp() {
         let f = frame(6240, 4160);
-        let w = lens_warp(&raf(&fuji_tables_x_t4_xf16_55_at_16mm_6240x4160(), true), &f).expect("fuji warp");
+        let w = lens_warp(
+            &raf(&fuji_tables_x_t4_xf16_55_at_16mm_6240x4160(), true),
+            &f,
+        )
+        .expect("fuji warp");
         assert_fills(&w, [6240.0, 4160.0]);
         let nearest = 4160.0 / 6240f32.hypot(4160.0);
         let green_ratio = |r2: f64| {
@@ -449,21 +499,35 @@ mod tests {
         };
         let rel = w.ratio(1, 1.0) as f64 / w.ratio(1, nearest) as f64;
         assert!(
-            (rel - green_ratio(1.0)
-                / green_ratio((nearest as f64).powi(2)))
-            .abs()
-                < 1e-4,
+            (rel - green_ratio(1.0) / green_ratio((nearest as f64).powi(2))).abs() < 1e-4,
             "{rel}"
         );
-        assert!((w.ratio(2, 1.0) / w.ratio(1, 1.0) - 1.00143).abs() < 1e-5, "CA scales red and blue relative to green");
+        assert!(
+            (w.ratio(2, 1.0) / w.ratio(1, 1.0) - 1.00143).abs() < 1e-5,
+            "CA scales red and blue relative to green"
+        );
         assert!((w.ratio(0, 1.0) / w.ratio(1, 1.0) - (1.0 - 0.00061)).abs() < 1e-5);
-        assert_eq!(lens_warp(&raf(&fuji_tables_x_t4_xf16_55_at_16mm_6240x4160(), false), &f), Some(w), "big-endian files read the same");
+        assert_eq!(
+            lens_warp(
+                &raf(&fuji_tables_x_t4_xf16_55_at_16mm_6240x4160(), false),
+                &f
+            ),
+            Some(w),
+            "big-endian files read the same"
+        );
     }
 
     #[test]
     fn fuji_tables_for_another_frame_or_malformed_are_skipped() {
         let f = frame(6240, 4160);
-        assert!(lens_warp(&raf(&fuji_tables_x_t4_xf16_55_at_16mm_6240x4160(), true), &frame(6000, 4000)).is_none(), "another sensor size: the scale does not match the half-diagonal");
+        assert!(
+            lens_warp(
+                &raf(&fuji_tables_x_t4_xf16_55_at_16mm_6240x4160(), true),
+                &frame(6000, 4000)
+            )
+            .is_none(),
+            "another sensor size: the scale does not match the half-diagonal"
+        );
         let t = fuji_tables_x_t4_xf16_55_at_16mm_6240x4160();
         let dist_only = lens_warp(&raf(&t[..1], true), &f).expect("distortion only");
         assert_eq!(dist_only.ratio(0, 0.8), dist_only.ratio(1, 0.8));

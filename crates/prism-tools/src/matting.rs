@@ -16,8 +16,7 @@ pub fn band_radius(size: Size) -> u32 {
     const REFERENCE_LONG_EDGE_PX: f64 = 2000.0;
     const MIN_BAND_RADIUS_PX: u32 = 2;
     let long = size.w.max(size.h) as f64;
-    ((BAND_RADIUS_PX_AT_REFERENCE_EDGE * long / REFERENCE_LONG_EDGE_PX)
-        .round_ties_even() as u32)
+    ((BAND_RADIUS_PX_AT_REFERENCE_EDGE * long / REFERENCE_LONG_EDGE_PX).round_ties_even() as u32)
         .max(MIN_BAND_RADIUS_PX)
 }
 
@@ -28,9 +27,7 @@ pub fn margin(tile: u32) -> u32 {
 pub fn tile_for(size: Size, available: &[u32]) -> Option<u32> {
     let short = size.w.min(size.h);
     let fits = |t: &u32| *t <= short;
-    let mut sizes: Vec<u32> = (available.iter().copied())
-        .filter(fits)
-        .collect();
+    let mut sizes: Vec<u32> = (available.iter().copied()).filter(fits).collect();
     sizes.sort_unstable();
     sizes.last().copied()
 }
@@ -238,7 +235,10 @@ pub struct Tile<'a> {
 }
 
 fn refused_as_smaller_than_the_tile(size: Size, tile: u32) -> String {
-    format!("a {}×{} image is smaller than a {tile} px matting tile", size.w, size.h)
+    format!(
+        "a {}×{} image is smaller than a {tile} px matting tile",
+        size.w, size.h
+    )
 }
 
 pub fn matte_with(
@@ -311,8 +311,7 @@ pub fn guard(alpha: &mut [f32], coarse: &[f32]) {
             dropped += usize::from(*a < HARD_AT);
         }
     }
-    let misread = dropped as f32
-        > GUARD_DROP * sure as f32;
+    let misread = dropped as f32 > GUARD_DROP * sure as f32;
     if !misread {
         return;
     }
@@ -366,8 +365,16 @@ mod tests {
         }
         let mut one = vec![false; 37 * 23];
         one[0] = true;
-        assert_eq!(edt(&one, size)[3 * 37 + 4], 5.0, "a single site's distances are exact radii");
-        assert!(edt(&[false; 6], Size::new(3, 2)).iter().all(|d| *d == NO_SITE));
+        assert_eq!(
+            edt(&one, size)[3 * 37 + 4],
+            5.0,
+            "a single site's distances are exact radii"
+        );
+        assert!(
+            edt(&[false; 6], Size::new(3, 2))
+                .iter()
+                .all(|d| *d == NO_SITE)
+        );
     }
 
     #[test]
@@ -378,7 +385,9 @@ mod tests {
             "cv2.getStructuringElement(MORPH_ELLIPSE, (7, 7)) row widths are 1, 5, 7, 7, 7, 5, 1"
         );
         assert_eq!(opencv_ellipse_half_widths_per_row(2), [0, 2, 2, 2, 0]);
-        let r16 = [0, 6, 8, 9, 11, 12, 12, 13, 14, 14, 15, 15, 15, 16, 16, 16, 16];
+        let r16 = [
+            0, 6, 8, 9, 11, 12, 12, 13, 14, 14, 15, 15, 15, 16, 16, 16, 16,
+        ];
         assert_eq!(opencv_ellipse_half_widths_per_row(16)[..17], r16);
     }
 
@@ -425,7 +434,11 @@ mod tests {
             [0, 372, 744, 1116, 1488],
             "as fba_litert.tile_grid"
         );
-        assert_eq!(tile_grid(1333, 1024, 128), [0, 309], "as fba_litert.tile_grid");
+        assert_eq!(
+            tile_grid(1333, 1024, 128),
+            [0, 309],
+            "as fba_litert.tile_grid"
+        );
         assert_eq!(tile_grid(512, 512, 64), [0]);
         for (len, t) in [(2000, 512), (3072, 1024), (777, 512)] {
             let g = tile_grid(len, t, margin(t));
@@ -466,11 +479,18 @@ mod tests {
             .map(|i| ((i % 1200) < 600) as u32 as f32)
             .collect();
         let mut seen = Vec::new();
-        let alpha = matte(&MaskValues { values: &coarse, size }, 512, |t| {
-            seen.push((t.x, t.y));
-            assert_eq!(t.dist.len(), 2 * 512 * 512);
-            Ok(vec![0.4; 512 * 512])
-        })
+        let alpha = matte(
+            &MaskValues {
+                values: &coarse,
+                size,
+            },
+            512,
+            |t| {
+                seen.push((t.x, t.y));
+                assert_eq!(t.dist.len(), 2 * 512 * 512);
+                Ok(vec![0.4; 512 * 512])
+            },
+        )
         .unwrap();
         assert_eq!(seen, [(344, 0)]);
         let tri = trimap(&coarse, size, band_radius(size));
@@ -504,7 +524,14 @@ mod tests {
 
     #[test]
     fn matte_refuses_an_image_smaller_than_the_tile() {
-        let r = matte(&MaskValues { values: &[0.0; 100 * 600], size: Size::new(100, 600) }, 512, |_| Ok(vec![]));
+        let r = matte(
+            &MaskValues {
+                values: &[0.0; 100 * 600],
+                size: Size::new(100, 600),
+            },
+            512,
+            |_| Ok(vec![]),
+        );
         assert!(r.is_err());
     }
 
@@ -521,7 +548,15 @@ mod tests {
     fn full_frame(coarse: &[f32], size: Size, tile: u32) -> Vec<f32> {
         let tri = trimap(coarse, size, band_radius(size));
         let dist = distances(&tri, size);
-        matte_with(&tri, &dist, coarse, size, tile, &mut a_tile_reads_its_distances_and_coarse_mask).unwrap()
+        matte_with(
+            &tri,
+            &dist,
+            coarse,
+            size,
+            tile,
+            &mut a_tile_reads_its_distances_and_coarse_mask,
+        )
+        .unwrap()
     }
 
     fn full_height_stripe(size: Size) -> Vec<f32> {
@@ -539,24 +574,57 @@ mod tests {
         let soft_disc = |size: Size, cx: f32, cy: f32, r: f32, soft: f32| -> Vec<f32> {
             (0..size.h)
                 .flat_map(|y| (0..size.w).map(move |x| (x, y)))
-                .map(|(x, y)| (((r - ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt()) / soft) + 0.5).clamp(0.0, 1.0))
+                .map(|(x, y)| {
+                    (((r - ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt()) / soft)
+                        + 0.5)
+                        .clamp(0.0, 1.0)
+                })
                 .collect()
         };
         let wide = Size::new(1500, 1100);
         let mut two = soft_disc(wide, 300.0, 300.0, 120.0, 6.0);
-        for (a, b) in two.iter_mut().zip(soft_disc(wide, 1200.0, 800.0, 200.0, 30.0)) {
+        for (a, b) in two
+            .iter_mut()
+            .zip(soft_disc(wide, 1200.0, 800.0, 200.0, 30.0))
+        {
             *a = a.max(b);
         }
         let edge = Size::new(1100, 700);
         vec![
-            ("a small subject in a large frame", Size::new(2000, 1400), soft_disc(Size::new(2000, 1400), 900.0, 600.0, 150.0, 4.0)),
+            (
+                "a small subject in a large frame",
+                Size::new(2000, 1400),
+                soft_disc(Size::new(2000, 1400), 900.0, 600.0, 150.0, 4.0),
+            ),
             ("two subjects far apart", wide, two),
-            ("a subject cut by the frame edge", edge, soft_disc(edge, 1050.0, 650.0, 400.0, 10.0)),
-            ("a hard-edged half", Size::new(1200, 600), (0..1200 * 600).map(|i| ((i % 1200) < 700) as u32 as f32).collect()),
-            ("nothing but subject", Size::new(600, 600), vec![1.0; 600 * 600]),
-            ("nothing but background", Size::new(600, 600), vec![0.0; 600 * 600]),
+            (
+                "a subject cut by the frame edge",
+                edge,
+                soft_disc(edge, 1050.0, 650.0, 400.0, 10.0),
+            ),
+            (
+                "a hard-edged half",
+                Size::new(1200, 600),
+                (0..1200 * 600)
+                    .map(|i| ((i % 1200) < 700) as u32 as f32)
+                    .collect(),
+            ),
+            (
+                "nothing but subject",
+                Size::new(600, 600),
+                vec![1.0; 600 * 600],
+            ),
+            (
+                "nothing but background",
+                Size::new(600, 600),
+                vec![0.0; 600 * 600],
+            ),
             ("all unsure", Size::new(600, 520), vec![0.3; 600 * 520]),
-            ("a full-height stripe whose columns reach no background", Size::new(1000, 600), full_height_stripe(Size::new(1000, 600))),
+            (
+                "a full-height stripe whose columns reach no background",
+                Size::new(1000, 600),
+                full_height_stripe(Size::new(1000, 600)),
+            ),
         ]
     }
 
@@ -565,9 +633,20 @@ mod tests {
         const TILES: [u32; 3] = [256, 384, 512];
         for (name, size, coarse) in masks() {
             for tile in TILES {
-                let banded = matte(&MaskValues { values: &coarse, size }, tile, a_tile_reads_its_distances_and_coarse_mask).unwrap();
+                let banded = matte(
+                    &MaskValues {
+                        values: &coarse,
+                        size,
+                    },
+                    tile,
+                    a_tile_reads_its_distances_and_coarse_mask,
+                )
+                .unwrap();
                 let whole = full_frame(&coarse, size, tile);
-                let first_difference = banded.iter().zip(&whole).position(|(a, b)| a.to_bits() != b.to_bits());
+                let first_difference = banded
+                    .iter()
+                    .zip(&whole)
+                    .position(|(a, b)| a.to_bits() != b.to_bits());
                 assert_eq!(
                     first_difference,
                     None,

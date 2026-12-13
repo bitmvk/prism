@@ -1,9 +1,9 @@
 use crate::edit::Combine;
 use crate::geom::Mat3;
+use crate::package::{PackageError, expand_wgsl};
 use crate::wgsl::assemble::{Bind, ShaderUnit, output_decls};
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum, gpu_block, wgsl_consts};
 use crate::wgsl::globals::PARAMS_GROUP;
-use crate::package::{PackageError, expand_wgsl};
 use crate::wgsl::{WORKING, prelude};
 
 const PARAMS_BINDING: u32 = 0;
@@ -67,22 +67,61 @@ internal_params! {
 
 const INTERNAL_WGSL: [(&str, &str); 17] = [
     ("resample.wgsl", include_str!("wgsl/internal/resample.wgsl")),
-    ("resample_warp.wgsl", include_str!("wgsl/internal/resample_warp.wgsl")),
+    (
+        "resample_warp.wgsl",
+        include_str!("wgsl/internal/resample_warp.wgsl"),
+    ),
     ("wb_scale.wgsl", include_str!("wgsl/internal/wb_scale.wgsl")),
-    ("stamp_into.wgsl", include_str!("wgsl/internal/stamp_into.wgsl")),
-    ("sample_proxy.wgsl", include_str!("wgsl/internal/sample_proxy.wgsl")),
-    ("mask_combine.wgsl", include_str!("wgsl/internal/mask_combine.wgsl")),
-    ("mask_finish.wgsl", include_str!("wgsl/internal/mask_finish.wgsl")),
+    (
+        "stamp_into.wgsl",
+        include_str!("wgsl/internal/stamp_into.wgsl"),
+    ),
+    (
+        "sample_proxy.wgsl",
+        include_str!("wgsl/internal/sample_proxy.wgsl"),
+    ),
+    (
+        "mask_combine.wgsl",
+        include_str!("wgsl/internal/mask_combine.wgsl"),
+    ),
+    (
+        "mask_finish.wgsl",
+        include_str!("wgsl/internal/mask_finish.wgsl"),
+    ),
     ("mask_mix.wgsl", include_str!("wgsl/internal/mask_mix.wgsl")),
-    ("range_safe.wgsl", include_str!("wgsl/internal/range_safe.wgsl")),
-    ("range_sample.wgsl", include_str!("wgsl/internal/range_sample.wgsl")),
-    ("guided_init.wgsl", include_str!("wgsl/internal/guided_init.wgsl")),
-    ("guided_box_h.wgsl", include_str!("wgsl/internal/guided_box_h.wgsl")),
-    ("guided_moments_v.wgsl", include_str!("wgsl/internal/guided_moments_v.wgsl")),
-    ("guided_ab_v.wgsl", include_str!("wgsl/internal/guided_ab_v.wgsl")),
-    ("filter_blend.wgsl", include_str!("wgsl/internal/filter_blend.wgsl")),
+    (
+        "range_safe.wgsl",
+        include_str!("wgsl/internal/range_safe.wgsl"),
+    ),
+    (
+        "range_sample.wgsl",
+        include_str!("wgsl/internal/range_sample.wgsl"),
+    ),
+    (
+        "guided_init.wgsl",
+        include_str!("wgsl/internal/guided_init.wgsl"),
+    ),
+    (
+        "guided_box_h.wgsl",
+        include_str!("wgsl/internal/guided_box_h.wgsl"),
+    ),
+    (
+        "guided_moments_v.wgsl",
+        include_str!("wgsl/internal/guided_moments_v.wgsl"),
+    ),
+    (
+        "guided_ab_v.wgsl",
+        include_str!("wgsl/internal/guided_ab_v.wgsl"),
+    ),
+    (
+        "filter_blend.wgsl",
+        include_str!("wgsl/internal/filter_blend.wgsl"),
+    ),
     ("encode.wgsl", include_str!("wgsl/internal/encode.wgsl")),
-    ("mask_overlay.wgsl", include_str!("wgsl/internal/mask_overlay.wgsl")),
+    (
+        "mask_overlay.wgsl",
+        include_str!("wgsl/internal/mask_overlay.wgsl"),
+    ),
 ];
 
 fn generated_wgsl(name: &str) -> Option<String> {
@@ -96,7 +135,10 @@ fn generated_wgsl(name: &str) -> Option<String> {
 
 fn internal_wgsl_file(name: &str) -> Result<String, PackageError> {
     let written = || {
-        INTERNAL_WGSL.iter().find(|(file, _)| *file == name).map(|(_, src)| src.to_string())
+        INTERNAL_WGSL
+            .iter()
+            .find(|(file, _)| *file == name)
+            .map(|(_, src)| src.to_string())
     };
     (generated_wgsl(name).or_else(written))
         .ok_or_else(|| PackageError::MissingFile(name.to_string()))
@@ -162,7 +204,9 @@ impl Internal {
 
     pub(crate) fn unit(self) -> ShaderUnit {
         match self {
-            Internal::Resample => unit::<ResampleParams>("resample.wgsl", &[("core_out", WORK_OUT)]),
+            Internal::Resample => {
+                unit::<ResampleParams>("resample.wgsl", &[("core_out", WORK_OUT)])
+            }
             Internal::ResampleWarp => {
                 unit::<ResampleWarpParams>("resample_warp.wgsl", &[("core_out", WORK_OUT)])
             }
@@ -178,14 +222,22 @@ impl Internal {
             }
             Internal::MaskCombine => unit::<MaskCombineParams>(
                 "mask_combine.wgsl",
-                &[("tex_a", Bind::Texture), ("tex_b", Bind::Texture), ("core_out", R32)],
+                &[
+                    ("tex_a", Bind::Texture),
+                    ("tex_b", Bind::Texture),
+                    ("core_out", R32),
+                ],
             ),
             Internal::MaskFinish => {
                 unit::<MaskFinishParams>("mask_finish.wgsl", &[("core_out", R32)])
             }
             Internal::MaskMix => unit::<MaskMixParams>(
                 "mask_mix.wgsl",
-                &[("tex_inner", Bind::Texture), ("tex_mask", Bind::Texture), ("core_out", WORK_OUT)],
+                &[
+                    ("tex_inner", Bind::Texture),
+                    ("tex_mask", Bind::Texture),
+                    ("core_out", WORK_OUT),
+                ],
             ),
             Internal::RangeSample => {
                 unit::<RangeSampleParams>("range_sample.wgsl", &[("core_out", R32)])

@@ -45,12 +45,20 @@ fn portrait() -> Vec<f32> {
 }
 
 fn upsampled(coarse: &[f32]) -> Upsampled<'_> {
-    Upsampled { coarse: MaskValues { values: coarse, size: COARSE }, size: PHOTO }
+    Upsampled {
+        coarse: MaskValues {
+            values: coarse,
+            size: COARSE,
+        },
+        size: PHOTO,
+    }
 }
 
 fn model_stand_in(t: Tile<'_>) -> Result<Vec<f32>, String> {
     let n = (t.size * t.size) as usize;
-    Ok((0..n).map(|k| t.dist[k] / (t.dist[k] + t.dist[n + k] + 1.0)).collect())
+    Ok((0..n)
+        .map(|k| t.dist[k] / (t.dist[k] + t.dist[n + k] + 1.0))
+        .collect())
 }
 
 fn peak_and_time_of<T>(f: impl FnOnce() -> T) -> (usize, Duration, T) {
@@ -80,7 +88,8 @@ fn the_banded_matte_peaks_below_its_bytes_per_photo_pixel_and_matches_the_full_f
     let mask = upsampled(&coarse);
     let pixels = (PHOTO.w * PHOTO.h) as f64;
     let (whole_peak, whole_time, whole) = peak_and_time_of(|| full_frame(&mask));
-    let (banded_peak, banded_time, banded) = peak_and_time_of(|| matting::matte(&mask, TILE, model_stand_in).unwrap());
+    let (banded_peak, banded_time, banded) =
+        peak_and_time_of(|| matting::matte(&mask, TILE, model_stand_in).unwrap());
     println!(
         "full frame: peak {:.1} MB ({:.1} B/px), {whole_time:?}; banded: peak {:.1} MB ({:.1} B/px), {banded_time:?}",
         whole_peak as f64 / 1e6,
@@ -88,8 +97,14 @@ fn the_banded_matte_peaks_below_its_bytes_per_photo_pixel_and_matches_the_full_f
         banded_peak as f64 / 1e6,
         banded_peak as f64 / pixels
     );
-    assert!(banded == whole, "the banded matte equals the full-frame one");
-    assert!(2 * banded_peak <= whole_peak, "the banded matte needs at most half the full-frame peak");
+    assert!(
+        banded == whole,
+        "the banded matte equals the full-frame one"
+    );
+    assert!(
+        2 * banded_peak <= whole_peak,
+        "the banded matte needs at most half the full-frame peak"
+    );
     assert!(
         banded_peak as f64 / pixels <= BANDED_PEAK_BYTES_PER_PHOTO_PIXEL_MAX,
         "banded peak {banded_peak} B is over {BANDED_PEAK_BYTES_PER_PHOTO_PIXEL_MAX} B per photo pixel"

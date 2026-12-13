@@ -1,5 +1,5 @@
-use prism_core::tool::Caller;
 use super::*;
+use prism_core::tool::Caller;
 
 #[test]
 fn raw_mosaic_offers_demosaic_choice() {
@@ -35,7 +35,7 @@ fn raw_mosaic_offers_demosaic_choice() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
-        contexts_not_followed: Vec::new(),
+            contexts_not_followed: Vec::new(),
         })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -46,7 +46,8 @@ fn raw_mosaic_offers_demosaic_choice() {
     settle(&mut rt, "render", idle);
     assert_eq!(
         rt.state
-            .session.doc
+            .session
+            .doc
             .rec()
             .unwrap()
             .raw()
@@ -58,7 +59,8 @@ fn raw_mosaic_offers_demosaic_choice() {
     );
     let demosaic = |rt: &Runtime<State>| {
         rt.state
-            .session.doc
+            .session
+            .doc
             .rec()
             .unwrap()
             .raw()
@@ -127,7 +129,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
-        contexts_not_followed: Vec::new(),
+            contexts_not_followed: Vec::new(),
         })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -201,7 +203,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
-        contexts_not_followed: Vec::new(),
+            contexts_not_followed: Vec::new(),
         })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -309,7 +311,9 @@ fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, Inst
         ],
     )));
     let (source, mut rec) = eng.add_source(img).unwrap();
-    rec.edit(eng.registry(), |rec| add_default_raw_tools(eng, rec, &DEFAULT_RAW_TOOLS));
+    rec.edit(eng.registry(), |rec| {
+        add_default_raw_tools(eng, rec, &DEFAULT_RAW_TOOLS)
+    });
     let geometry = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -351,7 +355,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
-        contexts_not_followed: Vec::new(),
+            contexts_not_followed: Vec::new(),
         })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -363,7 +367,8 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
     assert_eq!(camera, 2, "{:?}", texts(&rt));
     let scale = |rt: &Runtime<State>, id| {
         rt.state
-            .session.doc
+            .session
+            .doc
             .rec()
             .unwrap()
             .find(id)
@@ -377,12 +382,23 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
         tap(rt, key);
         settle(rt, key, idle);
     };
-    assert_eq!(scale(&rt, auto), 100.0, "the photo opens as saved, unfitted to the distortion already on");
+    assert_eq!(
+        scale(&rt, auto),
+        100.0,
+        "the photo opens as saved, unfitted to the distortion already on"
+    );
     press(&mut rt, "raw-chromatic-aberration");
     let fitted_on_opening = scale(&rt, auto);
-    assert!(fitted_on_opening > 100.5, "a CA toggle changes the lens warp, so an automatic Scale refits to the distortion in force: {fitted_on_opening}");
+    assert!(
+        fitted_on_opening > 100.5,
+        "a CA toggle changes the lens warp, so an automatic Scale refits to the distortion in force: {fitted_on_opening}"
+    );
     press(&mut rt, "raw-distortion");
-    assert!((scale(&rt, auto) - 100.0).abs() < 0.01, "without distortion nothing needs a zoom: {}", scale(&rt, auto));
+    assert!(
+        (scale(&rt, auto) - 100.0).abs() < 0.01,
+        "without distortion nothing needs a zoom: {}",
+        scale(&rt, auto)
+    );
     assert_eq!(scale(&rt, manual), 150.0);
     press(&mut rt, "raw-distortion");
     let fitted = scale(&rt, auto);
@@ -451,7 +467,9 @@ fn testmaker_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
         crop_factor: None,
     }));
     let (source, mut rec) = eng.add_source(img).unwrap();
-    rec.edit(eng.registry(), |rec| add_default_raw_tools(eng, rec, &DEFAULT_RAW_TOOLS));
+    rec.edit(eng.registry(), |rec| {
+        add_default_raw_tools(eng, rec, &DEFAULT_RAW_TOOLS)
+    });
     (source, rec)
 }
 
@@ -500,10 +518,14 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
         .collect();
     assert_eq!(names, ["My Lens.xml", "a.xml", "broken.xml"]);
     assert!(data.lens_profiles()[2].profiles.is_err());
-    let k1 = data.lens_profiles()[0].profiles.as_ref().unwrap().lenses[0].entries[0].k_r1_at_calibration_crop_corners[0];
+    let k1 = data.lens_profiles()[0].profiles.as_ref().unwrap().lenses[0].entries[0]
+        .k_r1_at_calibration_crop_corners[0];
     assert_eq!(k1, -0.4);
     assert!(data.hide_first_layer_warning());
-    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = make_engine(prism_core::testing::gpu()).unwrap();
+    let prism_core::engine::KeyedEngine {
+        engine: eng,
+        host_data: key,
+    } = make_engine(prism_core::testing::gpu()).unwrap();
     data.apply_lens_profiles(&eng, &key);
 
     data.remove_lens_profile("broken.xml").unwrap();
@@ -538,7 +560,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
-        contexts_not_followed: Vec::new(),
+            contexts_not_followed: Vec::new(),
         })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -559,7 +581,10 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     );
     reveal_panel_row(&mut rt, crate::raw_panel::keys::RAW_LENS_PROFILES);
     tap(&mut rt, crate::raw_panel::keys::RAW_LENS_PROFILES);
-    assert!(rt.find(crate::raw_panel::keys::LENS_PROFILES_EMPTY).is_some());
+    assert!(
+        rt.find(crate::raw_panel::keys::LENS_PROFILES_EMPTY)
+            .is_some()
+    );
 
     let pick = |rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>| {
         tap(rt, "lens-profile-add");
@@ -582,7 +607,10 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         toast_text(&rt.state).starts_with("notes.xml is not a usable lens profile: not valid XML")
     );
     assert!(rt.state.app_data.lens_profiles().is_empty());
-    assert!(rt.find(crate::raw_panel::keys::LENS_PROFILES_EMPTY).is_some());
+    assert!(
+        rt.find(crate::raw_panel::keys::LENS_PROFILES_EMPTY)
+            .is_some()
+    );
 
     pick(&mut rt, "testmaker.xml", lens_xml(-0.3).into_bytes());
     assert_eq!(toast_text(&rt.state), "Imported lens profile testmaker.xml");
@@ -628,10 +656,17 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     });
     let fresh = rt.state.engine.cloned().unwrap();
     let raw = rec.raw().unwrap();
-    let ctx = fresh.tool_ctx(Caller::Plan, &rec, raw.tools[0].id()).unwrap();
+    let ctx = fresh
+        .tool_ctx(Caller::Plan, &rec, raw.tools[0].id())
+        .unwrap();
     let def = fresh.registry().tool(raw.tools[0].tool()).unwrap();
     assert_eq!(
-        def.callbacks.status(Caller::Gesture, raw.tools[0].params(), &ctx, None).defined().unwrap().flatten().as_deref(),
+        def.callbacks
+            .status(Caller::Gesture, raw.tools[0].params(), &ctx, None)
+            .defined()
+            .unwrap()
+            .flatten()
+            .as_deref(),
         Some("Lens profile: Testmaker TM 50mm f/2 (imported)")
     );
     rt.update(|s, _| s.set_engine(eng.with_registry(eng.registry().clone())));
@@ -667,18 +702,20 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
         .clone();
     let touched = rec.instance(&geometry);
     let touched_id = touched.id();
-    rec.edit(eng.registry(), |rec| rec.push(Place::Stack, StackEntry::Tool(touched)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(Place::Stack, StackEntry::Tool(touched))
+    });
     let v5 = |rec: &mut EditRecord, id: InstanceId, fields: &[(&str, ParamValue)]| {
         rec.edit_as_an_older_app_saved_it(|rec| {
-        let i = rec.find_mut(id).unwrap();
-        *i = i.as_saved_at_version(5, |params| {
-            let Some(ParamValue::Struct(g)) = params.value_mut("geometry") else {
-                panic!("geometry struct");
-            };
-            for (k, v) in fields {
-                g.insert(k.to_string(), v.clone());
-            }
-        });
+            let i = rec.find_mut(id).unwrap();
+            *i = i.as_saved_at_version(5, |params| {
+                let Some(ParamValue::Struct(g)) = params.value_mut("geometry") else {
+                    panic!("geometry struct");
+                };
+                for (k, v) in fields {
+                    g.insert(k.to_string(), v.clone());
+                }
+            });
         });
     };
     v5(&mut rec, auto, &[("constrain", ParamValue::Bool(false))]);
@@ -690,7 +727,9 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
             ("vertical", ParamValue::Float(5.0)),
         ],
     );
-    rec = eng.admit(prism_core::edit::SavedRecord::current(rec.clone())).unwrap();
+    rec = eng
+        .admit(prism_core::edit::SavedRecord::current(rec.clone()))
+        .unwrap();
     let lens = eng
         .registry()
         .tool(&ToolId::new(VIGNETTE_CORRECTION))
@@ -699,27 +738,45 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
     rec.edit(eng.registry(), |rec| {
         let raw = rec.raw_mut().unwrap();
         if let Some(t) = raw.tools.iter_mut().find(|t| t.tool() == &lens.id) {
-            t.params_checked_on_drop(eng.registry()).set("distortion", false);
+            t.params_checked_on_drop(eng.registry())
+                .set("distortion", false);
         }
     });
-    let seen = crate::follow_context::ContextsSeen::before_the_host_changes(&eng, Caller::Plan, &rec);
+    let seen =
+        crate::follow_context::ContextsSeen::before_the_host_changes(&eng, Caller::Plan, &rec);
     rec.edit(eng.registry(), |rec| {
-        let has_lens = rec.raw().unwrap().tools.iter().any(|t| t.tool() == &lens.id);
+        let has_lens = rec
+            .raw()
+            .unwrap()
+            .tools
+            .iter()
+            .any(|t| t.tool() == &lens.id);
         match has_lens {
             true => {
                 let raw = rec.raw_mut().unwrap();
                 let t = raw.tools.iter_mut().find(|t| t.tool() == &lens.id).unwrap();
-                t.params_checked_on_drop(eng.registry()).set("distortion", true);
+                t.params_checked_on_drop(eng.registry())
+                    .set("distortion", true);
             }
             false => {
                 let mut inst = rec.instance(&lens);
                 for k in LENS_SWITCHES {
-                    inst.params_checked_on_drop(eng.registry()).set(k, k == "distortion");
+                    inst.params_checked_on_drop(eng.registry())
+                        .set(k, k == "distortion");
                 }
                 rec.raw_mut().unwrap().tools.push(inst);
             }
         }
-        assert!(crate::follow_context::follow_a_changed_context(&eng, prism_core::tool::Caller::Gesture, rec, &seen).is_empty(), "every context is followed");
+        assert!(
+            crate::follow_context::follow_a_changed_context(
+                &eng,
+                prism_core::tool::Caller::Gesture,
+                rec,
+                &seen
+            )
+            .is_empty(),
+            "every context is followed"
+        );
     });
     let scale = |id| {
         rec.find(id)
@@ -728,38 +785,75 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
             .at_as::<f32>(param_path!("geometry.scale"))
             .unwrap()
     };
-    assert!(scale(auto) > 100.5, "untouched v5: refit to {}", scale(auto));
-    assert_eq!(scale(touched_id), 100.0, "touched v5 with the switch off: no refit");
+    assert!(
+        scale(auto) > 100.5,
+        "untouched v5: refit to {}",
+        scale(auto)
+    );
+    assert_eq!(
+        scale(touched_id),
+        100.0,
+        "touched v5 with the switch off: no refit"
+    );
 }
 
 #[test]
 fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
     let mut vignette = crate::app_tests::builtin_variant(VIGNETTE_CORRECTION);
-    vignette.callbacks.set_on_change(Arc::new(|_, _, _, _, _| Err("the hook broke".into())));
+    vignette
+        .callbacks
+        .set_on_change(Arc::new(|_, _, _, _, _| Err("the hook broke".into())));
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
-    rt.state.engine.put(crate::app_tests::keyed_engine_with(vec![vignette]));
+    rt.state
+        .engine
+        .put(crate::app_tests::keyed_engine_with(vec![vignette]));
     open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     let before = rt.state.session.doc.rec().cloned();
     rt.update(|s, _| crate::raw_panel::toggle_lens_switch(s, "vignetting"));
     settle(&mut rt, "refused", idle);
-    assert_eq!(rt.state.session.doc.rec().cloned(), before, "a refused switch leaves the record as it was");
-    assert_eq!(rt.state.session.doc.history().len(history::Dir::Undo), 0, "and adds no undo step");
-    let toast = rt.state.toasts.latest().map(|t| t.message.clone()).unwrap_or_default();
-    assert!(toast.contains("the hook broke"), "the refusal is reported: {toast:?}");
+    assert_eq!(
+        rt.state.session.doc.rec().cloned(),
+        before,
+        "a refused switch leaves the record as it was"
+    );
+    assert_eq!(
+        rt.state.session.doc.history().len(history::Dir::Undo),
+        0,
+        "and adds no undo step"
+    );
+    let toast = rt
+        .state
+        .toasts
+        .latest()
+        .map(|t| t.message.clone())
+        .unwrap_or_default();
+    assert!(
+        toast.contains("the hook broke"),
+        "the refusal is reported: {toast:?}"
+    );
 }
 
 #[test]
 fn a_failed_vignette_probe_shows_its_reason_on_the_vignetting_row() {
     let mut vignette = crate::app_tests::builtin_variant(VIGNETTE_CORRECTION);
-    let compute: prism_core::tool::ProbeComputeFn = Arc::new(|_, _| prism_core::tool::Recorded::reading_everything(Err("the estimate broke".into())));
-    vignette.callbacks.set_frame_probe(prism_core::tool::FrameProbe { needed: None, compute });
+    let compute: prism_core::tool::ProbeComputeFn = Arc::new(|_, _| {
+        prism_core::tool::Recorded::reading_everything(Err("the estimate broke".into()))
+    });
+    vignette
+        .callbacks
+        .set_frame_probe(prism_core::tool::FrameProbe {
+            needed: None,
+            compute,
+        });
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
-    rt.state.engine.put(crate::app_tests::keyed_engine_with(vec![vignette]));
+    rt.state
+        .engine
+        .put(crate::app_tests::keyed_engine_with(vec![vignette]));
     open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
@@ -767,7 +861,10 @@ fn a_failed_vignette_probe_shows_its_reason_on_the_vignetting_row() {
         rt.frame(1.0 / 60.0);
     }
     let shown = texts(&rt);
-    assert!(shown.iter().any(|t| t.contains("the estimate broke")), "{shown:?}");
+    assert!(
+        shown.iter().any(|t| t.contains("the estimate broke")),
+        "{shown:?}"
+    );
 }
 
 #[test]
@@ -777,6 +874,13 @@ fn a_lens_profile_change_renders_the_photo_again_through_a_new_engine_epoch() {
     let fits = crate::test_seam::fits_applied().len();
     rt.update(|s, _| s.lens_profiles_changed());
     settle(&mut rt, "rendered with the new profiles", idle);
-    assert_ne!(rt.state.engine.epoch(), epoch, "the engine's output changed");
-    assert!(crate::test_seam::fits_applied().len() > fits, "the same record is asked again under the new epoch");
+    assert_ne!(
+        rt.state.engine.epoch(),
+        epoch,
+        "the engine's output changed"
+    );
+    assert!(
+        crate::test_seam::fits_applied().len() > fits,
+        "the same record is asked again under the new epoch"
+    );
 }

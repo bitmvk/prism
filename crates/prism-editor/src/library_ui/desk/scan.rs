@@ -120,7 +120,13 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
     let uris = found.iter().map(|(uri, _)| uri.clone()).collect();
     s.lib.desk.collection = Collection::Opened;
     let unless_changed_since = crate::library_ui::SelectionMade::now(&s.lib);
-    s.lib.add_photos(&found, OncePlaced::SelectAndFocus { uris, unless_changed_since });
+    s.lib.add_photos(
+        &found,
+        OncePlaced::SelectAndFocus {
+            uris,
+            unless_changed_since,
+        },
+    );
 }
 
 pub(crate) fn scene(s: &mut State, folder: &str) {
@@ -132,7 +138,12 @@ pub(crate) fn scene(s: &mut State, folder: &str) {
     let library = &s.lib.library;
     let read: Vec<(PhotoId, Option<f32>)> = ids
         .into_iter()
-        .filter_map(|id| Some((id, media::header_aspect(&FileHandle::from_path(&library.get(id)?.uri)).ok())))
+        .filter_map(|id| {
+            Some((
+                id,
+                media::header_aspect(&FileHandle::from_path(&library.get(id)?.uri)).ok(),
+            ))
+        })
         .collect();
     if s.lib.library.place_with_aspects_read(&read) {
         s.lib.library.save();

@@ -1,7 +1,8 @@
 use super::*;
 
 pub(super) fn proxy_fits(size: Size, scale: f32, max_side: u32, cap: u64) -> bool {
-    let full = padded(source_frame(size).px(size.long_edge() as f32, ReadScale::from_policy(scale)));
+    let full =
+        padded(source_frame(size).px(size.long_edge() as f32, ReadScale::from_policy(scale)));
     full.w.max(full.h) as u32 <= max_side && full.w as u64 * full.h as u64 * 8 <= cap
 }
 
@@ -41,14 +42,25 @@ pub(super) fn proxy_too_dense(cached: f32, develop: f32) -> bool {
     cached > proxy_step(develop) * std::f32::consts::SQRT_2 * 1.001
 }
 
-pub(crate) fn proxy_content_key(working_inputs: &WorkingInputs, res: RunView) -> Key<ProxyContentKey> {
+pub(crate) fn proxy_content_key(
+    working_inputs: &WorkingInputs,
+    res: RunView,
+) -> Key<ProxyContentKey> {
     let hash_without_id = |i: &Instance| {
-        (i.tool(), i.tool_version(), res.runs(i), i.params(), i.opacity(), i.blend()).content_hash()
+        (
+            i.tool(),
+            i.tool_version(),
+            res.runs(i),
+            i.params(),
+            i.opacity(),
+            i.blend(),
+        )
+            .content_hash()
     };
     let raw_ignoring_ids = res.record().raw().map_or(0, |r| {
-        r.tools
-            .iter()
-            .fold(hash_without_id(&r.demosaic), |h, t| mix(h, hash_without_id(t)))
+        r.tools.iter().fold(hash_without_id(&r.demosaic), |h, t| {
+            mix(h, hash_without_id(t))
+        })
     });
     working_inputs.developed_by(raw_ignoring_ids).key(())
 }
@@ -64,23 +76,50 @@ impl<'a> Exec<'a> {
         if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
             return (*i).clone();
         }
-        let (x, y) = (region.x as usize..region.x1() as usize, region.y as usize..region.y1() as usize);
+        let (x, y) = (
+            region.x as usize..region.x1() as usize,
+            region.y as usize..region.y1() as usize,
+        );
         let img = match (&src.original, &src.pixels) {
             (Some(Original::FullRes(full_res)), SourcePixels::Rgb(_)) => {
                 let texels = full_res.texels(x, y);
-                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::Rgba32Float, &texels, "source")
+                Img::upload_pod(
+                    self.gpu(),
+                    region.size(),
+                    wgpu::TextureFormat::Rgba32Float,
+                    &texels,
+                    "source",
+                )
             }
             (Some(Original::FullRes(full_res)), SourcePixels::Mosaic(_)) => {
                 let texels: Vec<f32> = full_res.texels(x, y).iter().map(|t| t[0]).collect();
-                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::R32Float, &texels, "mosaic")
+                Img::upload_pod(
+                    self.gpu(),
+                    region.size(),
+                    wgpu::TextureFormat::R32Float,
+                    &texels,
+                    "mosaic",
+                )
             }
             (_, SourcePixels::Rgb(d)) => {
                 let texels = rows_of(d, src.size.w as usize, x, y);
-                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::Rgba32Float, &texels, "source")
+                Img::upload_pod(
+                    self.gpu(),
+                    region.size(),
+                    wgpu::TextureFormat::Rgba32Float,
+                    &texels,
+                    "source",
+                )
             }
             (_, SourcePixels::Mosaic(m)) => {
                 let texels = rows_of(&m.data, src.size.w as usize, x, y);
-                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::R32Float, &texels, "mosaic")
+                Img::upload_pod(
+                    self.gpu(),
+                    region.size(),
+                    wgpu::TextureFormat::R32Float,
+                    &texels,
+                    "mosaic",
+                )
             }
         };
         if self.pass.switches.caching {
@@ -90,7 +129,12 @@ impl<'a> Exec<'a> {
         img
     }
 
-    pub(super) fn base(&mut self, reqs_base: Region, sreg: Region, scale: ReadScale) -> Result<FramePixels> {
+    pub(super) fn base(
+        &mut self,
+        reqs_base: Region,
+        sreg: Region,
+        scale: ReadScale,
+    ) -> Result<FramePixels> {
         let src = self.pass.src.clone();
         let frame = source_frame(src.size);
         let full = self.upload_source(sreg);
@@ -108,16 +152,21 @@ impl<'a> Exec<'a> {
         let matrix = match &src.pixels {
             SourcePixels::Rgb(_) => rgb_matrix(&src.primaries, &self.rec().working().primaries),
             SourcePixels::Mosaic(m) => {
-                let raw = self.rec().raw().expect("validation pairs a mosaic source with a raw block");
+                let raw = self
+                    .rec()
+                    .raw()
+                    .expect("validation pairs a mosaic source with a raw block");
                 let res = self.res;
-                for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| !res.noop(t)) {
+                for t in raw
+                    .tools
+                    .iter()
+                    .take(self.pass.raw_tools)
+                    .filter(|t| !res.noop(t))
+                {
                     let img = self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?;
                     linear = FramePixels { img, ..linear };
                 }
-                let wb = self.texture(linear.img.size,
-                    wgpu::TextureFormat::R32Float,
-                    "wb",
-                );
+                let wb = self.texture(linear.img.size, wgpu::TextureFormat::R32Float, "wb");
                 self.internal(
                     WbScaleParams { wb: m.wb },
                     &linear,
@@ -186,8 +235,12 @@ impl<'a> Exec<'a> {
         } else {
             DEVELOPED_DIRECTLY
         };
-        self.pass.develop_inputs
-            .key((self.pass.scale.bits(), proxy_scale_bits, reqs.base, reqs.source))
+        self.pass.develop_inputs.key((
+            self.pass.scale.bits(),
+            proxy_scale_bits,
+            reqs.base,
+            reqs.source,
+        ))
     }
 
     pub(super) fn proxy_content(&self) -> &Key<ProxyContentKey> {
@@ -200,7 +253,13 @@ impl<'a> Exec<'a> {
 
     pub(super) fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
         let limit = self.eng.max_tile() as i32;
-        let tiles = plan_tiles(full, limit, TileBound::SourceRead, |tile| self.source_region_at(tile, scale), |s| s.w.max(s.h))?;
+        let tiles = plan_tiles(
+            full,
+            limit,
+            TileBound::SourceRead,
+            |tile| self.source_region_at(tile, scale),
+            |s| s.w.max(s.h),
+        )?;
         for (tile, sreg) in tiles {
             let b = self.base(tile, sreg, scale)?;
             self.stamp_into(&b, dst, tile)?;
@@ -234,10 +293,8 @@ impl<'a> Exec<'a> {
         };
         let frame = source_frame(self.pass.src.size);
         let full = self.padded_px(frame, self.pass.proxy_scale);
-        let proxy = self.texture_a_cache_keeps(full.size(),
-            wgpu::TextureFormat::Rgba16Float,
-            "proxy",
-        );
+        let proxy =
+            self.texture_a_cache_keeps(full.size(), wgpu::TextureFormat::Rgba16Float, "proxy");
         let developed = denser.is_none();
         if let Some((img, scale)) = denser {
             self.downsample_proxy(&img, scale, &proxy, full)?;
@@ -288,17 +345,15 @@ impl<'a> Exec<'a> {
             proxy_texel_under_tile_top_left: [0.0, 0.0],
             proxy_px_per_output_px: src_scale.per(self.pass.proxy_scale),
         };
-        self.internal(
-            params,
-            &input,
-            site,
-            &[Res::Tex(dst)],
-            full.size(),
-        )
+        self.internal(params, &input, site, &[Res::Tex(dst)], full.size())
     }
 
     pub(super) fn stamp_into(&mut self, src: &FramePixels, dst: &Img, rect: Region) -> Result<()> {
-        assert_eq!(src.region().intersect(rect), rect, "a stamp copies only pixels its source frame holds");
+        assert_eq!(
+            src.region().intersect(rect),
+            rect,
+            "a stamp copies only pixels its source frame holds"
+        );
         let site = self.site_of(src, self.pass.proxy_scale);
         let [x, y] = src.origin;
         self.internal(
@@ -313,7 +368,12 @@ impl<'a> Exec<'a> {
         )
     }
 
-    pub(super) fn base_from_whole(&mut self, src: &Img, src_scale: ReadScale, base_region: Region) -> Result<FramePixels> {
+    pub(super) fn base_from_whole(
+        &mut self,
+        src: &Img,
+        src_scale: ReadScale,
+        base_region: Region,
+    ) -> Result<FramePixels> {
         let frame = source_frame(self.pass.src.size);
         let out = self.texture(base_region.size(), crate::wgsl::WORKING, "base");
         let site = Site {
@@ -335,13 +395,7 @@ impl<'a> Exec<'a> {
             ],
             proxy_px_per_output_px: ratio,
         };
-        self.internal(
-            params,
-            &input,
-            site,
-            &[Res::Tex(&out)],
-            out.size,
-        )?;
+        self.internal(params, &input, site, &[Res::Tex(&out)], out.size)?;
         Ok(FramePixels {
             img: out,
             frame,

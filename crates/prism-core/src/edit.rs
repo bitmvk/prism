@@ -1,11 +1,11 @@
 use crate::color::{OutputTarget, WorkingSpace};
 use crate::params::{BlobBinding, BlobRef, ParamError, ParamPath, ParamValue, Params};
 use crate::registry::Registry;
+use crate::shared::Shared;
 use crate::tool::{Blob, LoadedBlob, Recorded, SavedBlob, ToolDef, ToolId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
-use crate::shared::Shared;
 
 mod blobs;
 mod format;
@@ -128,7 +128,10 @@ impl Instance {
 
     #[cfg(feature = "test-util")]
     pub fn set_opacity(&mut self, opacity: f32) {
-        assert!(opacity.is_finite(), "an instance's opacity is a finite fraction, not {opacity}");
+        assert!(
+            opacity.is_finite(),
+            "an instance's opacity is a finite fraction, not {opacity}"
+        );
         self.fields_mut().opacity = opacity.clamp(0.0, 1.0);
     }
 
@@ -141,9 +144,15 @@ impl Instance {
         self.fields_mut().name = name;
     }
 
-    pub fn write_param(&mut self, def: &ToolDef, path: &ParamPath, value: impl Into<ParamValue>) -> Result<(), ParamError> {
+    pub fn write_param(
+        &mut self,
+        def: &ToolDef,
+        path: &ParamPath,
+        value: impl Into<ParamValue>,
+    ) -> Result<(), ParamError> {
         self.assert_is_an_instance_of(def);
-        def.params.write_computed_value(&mut self.fields_mut().params, path, value.into())
+        def.params
+            .write_computed_value(&mut self.fields_mut().params, path, value.into())
     }
 
     pub fn change_params<T, E: From<ParamError>>(
@@ -188,7 +197,11 @@ impl Instance {
             "params are put back on the instance and tool that held them"
         );
         if held.tool_version != self.0.tool_version {
-            return Err(PutBackRefused { tool: held.tool, held_at: held.tool_version, now_at: self.0.tool_version });
+            return Err(PutBackRefused {
+                tool: held.tool,
+                held_at: held.tool_version,
+                now_at: self.0.tool_version,
+            });
         }
         if held.params != self.0.params {
             self.fields_mut().params = held.params;
@@ -206,7 +219,8 @@ impl Instance {
     pub(crate) fn resolve_enum_indices(&mut self, def: &ToolDef) {
         self.assert_is_an_instance_of(def);
         if def.params.holds_an_unresolved_enum_index(&self.0.params) {
-            def.params.resolve_enum_indices(&mut self.fields_mut().params);
+            def.params
+                .resolve_enum_indices(&mut self.fields_mut().params);
         }
     }
 
@@ -234,19 +248,37 @@ impl Instance {
     }
 
     fn assert_is_an_instance_of(&self, def: &ToolDef) {
-        assert_eq!(self.0.tool, def.id, "an instance's params are checked against its own tool's schema");
+        assert_eq!(
+            self.0.tool, def.id,
+            "an instance's params are checked against its own tool's schema"
+        );
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn params_checked_on_drop<'a>(&'a mut self, registry: &'a Registry) -> ParamsCheckedOnDrop<'a> {
-        let def = registry.tool(&self.0.tool).unwrap_or_else(|| panic!("a test edits the params of an installed tool, not `{}`", self.0.tool));
+    pub fn params_checked_on_drop<'a>(
+        &'a mut self,
+        registry: &'a Registry,
+    ) -> ParamsCheckedOnDrop<'a> {
+        let def = registry.tool(&self.0.tool).unwrap_or_else(|| {
+            panic!(
+                "a test edits the params of an installed tool, not `{}`",
+                self.0.tool
+            )
+        });
         let params = self.0.params.clone();
-        ParamsCheckedOnDrop { inst: self, def, params }
+        ParamsCheckedOnDrop {
+            inst: self,
+            def,
+            params,
+        }
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn as_saved_for_tool(&self, tool: ToolId) -> Self {
-        Self(Shared::new(InstanceFields { tool, ..InstanceFields::clone(&self.0) }))
+        Self(Shared::new(InstanceFields {
+            tool,
+            ..InstanceFields::clone(&self.0)
+        }))
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -282,10 +314,15 @@ impl Instance {
 
     pub fn is_identity(&self, def: &ToolDef) -> Result<bool, crate::tool::HookFailure> {
         let full_opacity_normal_blend = self.0.opacity == 1.0 && self.0.blend == Blend::Normal;
-        Ok(full_opacity_normal_blend && def.reports_identity(crate::tool::Caller::Plan, &self.0.params)?)
+        Ok(full_opacity_normal_blend
+            && def.reports_identity(crate::tool::Caller::Plan, &self.0.params)?)
     }
 
-    pub fn for_each_blob<'a>(&'a self, registry: &Registry, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {
+    pub fn for_each_blob<'a>(
+        &'a self,
+        registry: &Registry,
+        f: &mut impl FnMut(&'a BlobRef, BlobBinding),
+    ) {
         match registry.tool(&self.0.tool) {
             Some(def) => def.params.for_each_blob(&self.0.params, f),
             None => (self.0.params.values())
@@ -525,7 +562,12 @@ impl EditRecord {
             raw,
             stack,
             output,
-            blobs: Blobs::from_saved(blobs.into_iter().map(|(r, LoadedBlob(blob))| (r, blob)).collect()),
+            blobs: Blobs::from_saved(
+                blobs
+                    .into_iter()
+                    .map(|(r, LoadedBlob(blob))| (r, blob))
+                    .collect(),
+            ),
             next_id,
         })
     }
@@ -550,8 +592,16 @@ impl EditRecord {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn assembled_for_test(source: SourceRef, raw: Option<RawBlock>, stack: Vec<StackEntry>) -> Self {
-        let mut rec = Self { raw, stack, ..Self::new(source) };
+    pub fn assembled_for_test(
+        source: SourceRef,
+        raw: Option<RawBlock>,
+        stack: Vec<StackEntry>,
+    ) -> Self {
+        let mut rec = Self {
+            raw,
+            stack,
+            ..Self::new(source)
+        };
         let mut highest = 0;
         rec.walk(|n, _| {
             highest = highest.max(n.id().0);
@@ -587,14 +637,21 @@ impl EditRecord {
         &self.blobs
     }
 
-    pub fn edit<T>(&mut self, registry: &Registry, change: impl FnOnce(&mut RecordEdit<'_>) -> T) -> T {
+    pub fn edit<T>(
+        &mut self,
+        registry: &Registry,
+        change: impl FnOnce(&mut RecordEdit<'_>) -> T,
+    ) -> T {
         let changed = change(&mut RecordEdit { rec: self });
         self.establish_invariants(registry);
         changed
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub fn edit_as_an_older_app_saved_it<T>(&mut self, change: impl FnOnce(&mut RecordEdit<'_>) -> T) -> T {
+    pub fn edit_as_an_older_app_saved_it<T>(
+        &mut self,
+        change: impl FnOnce(&mut RecordEdit<'_>) -> T,
+    ) -> T {
         change(&mut RecordEdit { rec: self })
     }
 
@@ -608,7 +665,9 @@ impl EditRecord {
             ControlFlow::<()>::Continue(())
         });
         if let Err(broken) = self.check_ids() {
-            panic!("an edit must leave every instance id minted by the record and used once: {broken}");
+            panic!(
+                "an edit must leave every instance id minted by the record and used once: {broken}"
+            );
         }
         self.drop_unreferenced_blobs();
     }
@@ -701,7 +760,11 @@ impl EditRecord {
         asked: Vec<(ParamPath, ParamValue)>,
         baked: Recorded<Vec<(String, Blob)>>,
     ) -> Result<bool, crate::params::ParamError> {
-        let Recorded { value: blobs, reads, host } = baked;
+        let Recorded {
+            value: blobs,
+            reads,
+            host,
+        } = baked;
         let reads = Recorded::new((), reads, host);
         if self.find(inst).is_none() {
             return Ok(false);
@@ -810,10 +873,16 @@ impl RecordEdit<'_> {
             let Some(baked) = baked_in.find(inst.id()).filter(|b| kept_across_restores(b)) else {
                 return ControlFlow::<()>::Continue(());
             };
-            let holds = baked.bake_read().is_some_and(|read| read.still_hold_for(inst.params(), host));
+            let holds = baked
+                .bake_read()
+                .is_some_and(|read| read.still_hold_for(inst.params(), host));
             if holds && baked.bake_read() != inst.bake_read() {
                 let fields = inst.fields_mut();
-                for (key, value) in baked.params().iter().filter(|(_, v)| matches!(v, crate::params::ParamValue::Blob(_))) {
+                for (key, value) in baked
+                    .params()
+                    .iter()
+                    .filter(|(_, v)| matches!(v, crate::params::ParamValue::Blob(_)))
+                {
                     fields.params.insert(key, value.clone());
                 }
                 fields.bake_read = baked.bake_read().cloned();
@@ -834,7 +903,10 @@ impl RecordEdit<'_> {
         self.rec.find_mask_stack_mut(id)
     }
 
-    pub fn walk_mut<'a, B>(&'a mut self, visit: impl FnMut(&'a mut Instance, Role) -> ControlFlow<B>) -> Option<B> {
+    pub fn walk_mut<'a, B>(
+        &'a mut self,
+        visit: impl FnMut(&'a mut Instance, Role) -> ControlFlow<B>,
+    ) -> Option<B> {
         self.rec.walk_mut(visit)
     }
 
@@ -847,8 +919,14 @@ impl RecordEdit<'_> {
     }
 
     pub fn commit(&mut self, candidate: EditRecord) {
-        assert_eq!(candidate.source, self.rec.source, "a candidate is a copy of the record it is committed to");
-        assert!(candidate.next_id >= self.rec.next_id, "a candidate copied from this record minted no fewer ids than it");
+        assert_eq!(
+            candidate.source, self.rec.source,
+            "a candidate is a copy of the record it is committed to"
+        );
+        assert!(
+            candidate.next_id >= self.rec.next_id,
+            "a candidate copied from this record minted no fewer ids than it"
+        );
         *self.rec = candidate;
     }
 
@@ -858,15 +936,21 @@ impl RecordEdit<'_> {
 
     #[cfg(feature = "test-util")]
     pub fn set_entries(&mut self, place: Place, entries: Vec<StackEntry>) -> bool {
-        self.entries_mut(place).map(|level| *level = entries).is_some()
+        self.entries_mut(place)
+            .map(|level| *level = entries)
+            .is_some()
     }
 
     pub fn insert(&mut self, place: Place, at: usize, entry: StackEntry) -> bool {
-        self.entries_mut(place).map(|level| level.insert(at, entry)).is_some()
+        self.entries_mut(place)
+            .map(|level| level.insert(at, entry))
+            .is_some()
     }
 
     pub fn push(&mut self, place: Place, entry: StackEntry) -> bool {
-        self.entries_mut(place).map(|level| level.push(entry)).is_some()
+        self.entries_mut(place)
+            .map(|level| level.push(entry))
+            .is_some()
     }
 
     pub fn remove(&mut self, place: Place, at: usize) -> Option<StackEntry> {
@@ -909,7 +993,11 @@ impl RecordEdit<'_> {
 }
 
 fn collect_blob_refs<'a>(node: Node<'a>, used: &mut BTreeSet<&'a BlobRef>) {
-    for v in node.instance().into_iter().flat_map(|i| i.params().values()) {
+    for v in node
+        .instance()
+        .into_iter()
+        .flat_map(|i| i.params().values())
+    {
         v.for_each_blob_ref(&mut |r| {
             used.insert(r);
         });
@@ -919,8 +1007,8 @@ fn collect_blob_refs<'a>(node: Node<'a>, used: &mut BTreeSet<&'a BlobRef>) {
 #[cfg(test)]
 mod blob_tests {
     use super::*;
-    use crate::params::ParamValue;
     use crate::host::{HostData, Ml, MlMask, MlRequest, MlSetting, MlSettingValue, MlSettings};
+    use crate::params::ParamValue;
     use crate::tool::{HostValuesRead, ParamReads};
 
     fn mask(v: f32) -> Blob {
@@ -933,7 +1021,8 @@ mod blob_tests {
     }
 
     fn baking_tool() -> ToolDef {
-        let manifest = crate::package::in_this_package_format(r#"
+        let manifest = crate::package::in_this_package_format(
+            r#"
 id = "t"
 version = 1
 name = "Baked"
@@ -953,7 +1042,8 @@ kind = { float = { default = 0.5, min = 0.0, max = 1.0, unit = "plain" } }
 [kind]
 type = "pixel"
 wgsl = "main.wgsl"
-"#);
+"#,
+        );
         ToolDef::from_files(&|name| match name {
             "tool.toml" => Some(manifest.as_bytes().to_vec()),
             "icon.svg" => Some(b"<svg/>".to_vec()),
@@ -973,17 +1063,37 @@ wgsl = "main.wgsl"
             content_hash: 0,
         });
         let id = rec.alloc_id();
-        rec.stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new("t"))));
+        rec.stack
+            .push(StackEntry::Tool(Instance::for_test(id, ToolId::new("t"))));
         (rec, id)
     }
 
     #[test]
     fn a_rebake_drops_the_blob_the_previous_bake_left() {
         let (mut rec, id) = record_with_a_tool();
-        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.25))])).unwrap());
-        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))])).unwrap());
+        rec.edit(&no_tools(), |rec| {
+            rec.set_baked(
+                &baking_tool(),
+                id,
+                Vec::new(),
+                Recorded::reading_everything(vec![("bitmap".into(), mask(0.25))]),
+            )
+            .unwrap()
+        });
+        rec.edit(&no_tools(), |rec| {
+            rec.set_baked(
+                &baking_tool(),
+                id,
+                Vec::new(),
+                Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))]),
+            )
+            .unwrap()
+        });
         let now = mask(0.75).content_ref();
-        assert_eq!(rec.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&now]);
+        assert_eq!(
+            rec.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(),
+            [&now]
+        );
         assert_eq!(
             rec.find(id).unwrap().params().at(param_path!("bitmap")),
             Some(&ParamValue::Blob(Some(now)))
@@ -996,14 +1106,28 @@ wgsl = "main.wgsl"
         let before = rec.clone();
         let asked = vec![(param_path!("bitmap").clone(), ParamValue::Blob(None))];
         let refused = rec.edit(&no_tools(), |rec| {
-            rec.set_baked(&baking_tool(), id, asked, Recorded::reading_everything(vec![("no_such_param".into(), mask(0.5))]))
+            rec.set_baked(
+                &baking_tool(),
+                id,
+                asked,
+                Recorded::reading_everything(vec![("no_such_param".into(), mask(0.5))]),
+            )
         });
         assert!(refused.is_err());
-        assert_eq!(rec, before, "neither the asked value nor any blob was written");
+        assert_eq!(
+            rec, before,
+            "neither the asked value nor any blob was written"
+        );
     }
 
     fn amount_of(rec: &mut EditRecord, id: InstanceId, amount: f32) {
-        rec.edit(&no_tools(), |rec| rec.find_mut(id).unwrap().fields_mut().params.set("amount", amount));
+        rec.edit(&no_tools(), |rec| {
+            rec.find_mut(id)
+                .unwrap()
+                .fields_mut()
+                .params
+                .set("amount", amount)
+        });
     }
 
     fn reopened(rec: &EditRecord) -> EditRecord {
@@ -1018,15 +1142,28 @@ wgsl = "main.wgsl"
         let (mut rec, id) = record_with_a_tool();
         amount_of(&mut rec, id, 0.25);
         let reads = ParamReads::Paths(vec![param_path!("amount").clone()]);
-        let baked = Recorded::new(vec![("bitmap".into(), mask(0.5))], reads, HostValuesRead::default());
-        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap());
+        let baked = Recorded::new(
+            vec![("bitmap".into(), mask(0.5))],
+            reads,
+            HostValuesRead::default(),
+        );
+        rec.edit(&no_tools(), |rec| {
+            rec.set_baked(&baking_tool(), id, Vec::new(), baked)
+                .unwrap()
+        });
         let mut rec = reopened(&rec);
         let inst = rec.find(id).unwrap();
-        let read = inst.bake_read().cloned().expect("the bake's reads were saved");
+        let read = inst
+            .bake_read()
+            .cloned()
+            .expect("the bake's reads were saved");
         let host = HostData::default();
         assert!(read.still_hold_for(inst.params(), &host));
         amount_of(&mut rec, id, 0.75);
-        assert!(!read.still_hold_for(rec.find(id).unwrap().params(), &host), "the bake read the amount that changed");
+        assert!(
+            !read.still_hold_for(rec.find(id).unwrap().params(), &host),
+            "the bake read the amount that changed"
+        );
     }
 
     struct SettingsOnly(MlSettings);
@@ -1040,7 +1177,11 @@ wgsl = "main.wgsl"
             &self.0
         }
 
-        fn choose(&self, _: &MlRequest, _: crate::geom::Size) -> Result<crate::host::MlChoice, String> {
+        fn choose(
+            &self,
+            _: &MlRequest,
+            _: crate::geom::Size,
+        ) -> Result<crate::host::MlChoice, String> {
             Err("this host only has settings".into())
         }
 
@@ -1068,15 +1209,34 @@ wgsl = "main.wgsl"
         let (mut rec, id) = record_with_a_tool();
         let mut host = HostValuesRead::default();
         host.note(MlSetting::SecondPass, MlSettingValue::Flag(true));
-        let baked = Recorded::new(vec![("bitmap".into(), mask(0.5))], ParamReads::Paths(Vec::new()), host);
-        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap());
+        let baked = Recorded::new(
+            vec![("bitmap".into(), mask(0.5))],
+            ParamReads::Paths(Vec::new()),
+            host,
+        );
+        rec.edit(&no_tools(), |rec| {
+            rec.set_baked(&baking_tool(), id, Vec::new(), baked)
+                .unwrap()
+        });
         let rec = reopened(&rec);
         let inst = rec.find(id).unwrap();
-        let read = inst.bake_read().cloned().expect("the bake's reads were saved");
-        let as_baked = MlSettings { second_pass: true, ..MlSettings::default() };
+        let read = inst
+            .bake_read()
+            .cloned()
+            .expect("the bake's reads were saved");
+        let as_baked = MlSettings {
+            second_pass: true,
+            ..MlSettings::default()
+        };
         assert!(read.still_hold_for(inst.params(), &host_with(as_baked.clone())));
-        let other_setting = MlSettings { matting_model: Some("modnet".into()), ..as_baked };
-        assert!(read.still_hold_for(inst.params(), &host_with(other_setting)), "the bake never read the matting model");
+        let other_setting = MlSettings {
+            matting_model: Some("modnet".into()),
+            ..as_baked
+        };
+        assert!(
+            read.still_hold_for(inst.params(), &host_with(other_setting)),
+            "the bake never read the matting model"
+        );
         assert!(
             !read.still_hold_for(inst.params(), &host_with(MlSettings::default())),
             "the bake read the second pass setting that changed"
@@ -1087,18 +1247,47 @@ wgsl = "main.wgsl"
     fn a_rebake_replaces_the_values_the_previous_bake_read() {
         let (mut rec, id) = record_with_a_tool();
         amount_of(&mut rec, id, 0.25);
-        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.25))])).unwrap());
+        rec.edit(&no_tools(), |rec| {
+            rec.set_baked(
+                &baking_tool(),
+                id,
+                Vec::new(),
+                Recorded::reading_everything(vec![("bitmap".into(), mask(0.25))]),
+            )
+            .unwrap()
+        });
         amount_of(&mut rec, id, 0.75);
-        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))])).unwrap());
+        rec.edit(&no_tools(), |rec| {
+            rec.set_baked(
+                &baking_tool(),
+                id,
+                Vec::new(),
+                Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))]),
+            )
+            .unwrap()
+        });
         let inst = rec.find(id).unwrap();
-        let expected = crate::tool::ValuesABakeRead::of(&Recorded::reading_everything(()), inst.params());
-        assert_eq!(inst.bake_read(), Some(&expected), "one entry per bake, from the latest one");
+        let expected =
+            crate::tool::ValuesABakeRead::of(&Recorded::reading_everything(()), inst.params());
+        assert_eq!(
+            inst.bake_read(),
+            Some(&expected),
+            "one entry per bake, from the latest one"
+        );
     }
 
     #[test]
     fn cloning_a_record_shares_its_blob_pixels() {
         let (mut rec, id) = record_with_a_tool();
-        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.5))])).unwrap());
+        rec.edit(&no_tools(), |rec| {
+            rec.set_baked(
+                &baking_tool(),
+                id,
+                Vec::new(),
+                Recorded::reading_everything(vec![("bitmap".into(), mask(0.5))]),
+            )
+            .unwrap()
+        });
         let copy = rec.clone();
         let (r, _) = rec.blobs().iter().next().unwrap();
         assert!(rec.blobs().shares_pixels_with(copy.blobs(), r));
@@ -1118,7 +1307,8 @@ mod held_value_tests {
     const HELD_STROKES: usize = 50;
 
     fn tool_with_two_amounts_and_strokes() -> ToolDef {
-        let manifest = crate::package::in_this_package_format(r#"
+        let manifest = crate::package::in_this_package_format(
+            r#"
 id = "t"
 version = 1
 name = "Held"
@@ -1143,7 +1333,8 @@ kind = "strokes"
 [kind]
 type = "pixel"
 wgsl = "main.wgsl"
-"#);
+"#,
+        );
         ToolDef::from_files(&|name| match name {
             "tool.toml" => Some(manifest.as_bytes().to_vec()),
             "icon.svg" => Some(b"<svg/>".to_vec()),
@@ -1155,7 +1346,10 @@ wgsl = "main.wgsl"
 
     fn stroke(x: f32) -> Stroke {
         Stroke {
-            points: vec![StrokePoint { at: Pt::new(x, 0.0), pressure: 1.0 }],
+            points: vec![StrokePoint {
+                at: Pt::new(x, 0.0),
+                pressure: 1.0,
+            }],
             radius: 1.0,
             hardness: 1.0,
             flow: 1.0,
@@ -1165,10 +1359,17 @@ wgsl = "main.wgsl"
 
     fn holding_an_out_of_range_amount(def: &ToolDef) -> Instance {
         let mut fresh = Instance::for_test(InstanceId(1), def.id.clone());
-        fresh.set_params(def, def.default_params()).expect("defaults pass the schema");
+        fresh
+            .set_params(def, def.default_params())
+            .expect("defaults pass the schema");
         fresh.with_saved_params(|p| {
             p.set("amount", 7.0f32);
-            p.set("strokes", (0..HELD_STROKES).map(|i| stroke(i as f32)).collect::<Vec<_>>());
+            p.set(
+                "strokes",
+                (0..HELD_STROKES)
+                    .map(|i| stroke(i as f32))
+                    .collect::<Vec<_>>(),
+            );
         })
     }
 
@@ -1180,14 +1381,28 @@ wgsl = "main.wgsl"
     fn a_held_out_of_range_value_does_not_refuse_a_change_to_another_param() {
         let def = tool_with_two_amounts_and_strokes();
         let mut inst = holding_an_out_of_range_amount(&def);
-        inst.write_param(&def, &ParamPath::key("size"), 0.25f32).unwrap();
-        inst.change_params(&def, |p| def.params.write_computed_value(p, &ParamPath::key("size"), ParamValue::Float(0.75))).unwrap();
+        inst.write_param(&def, &ParamPath::key("size"), 0.25f32)
+            .unwrap();
+        inst.change_params(&def, |p| {
+            def.params
+                .write_computed_value(p, &ParamPath::key("size"), ParamValue::Float(0.75))
+        })
+        .unwrap();
         assert_eq!(size_of(&inst), Some(0.75));
         let mut moved = inst.params().clone();
-        def.params.write_computed_value(&mut moved, &ParamPath::key("size"), ParamValue::Float(0.5)).unwrap();
+        def.params
+            .write_computed_value(&mut moved, &ParamPath::key("size"), ParamValue::Float(0.5))
+            .unwrap();
         inst.set_params(&def, moved.clone()).unwrap();
-        assert_eq!(inst.with_params(&def, moved).map(|i| size_of(&i)), Ok(Some(0.5)));
-        assert_eq!(inst.params().at_as::<f32>(&ParamPath::key("amount")), Some(7.0), "the held value stays as loaded");
+        assert_eq!(
+            inst.with_params(&def, moved).map(|i| size_of(&i)),
+            Ok(Some(0.5))
+        );
+        assert_eq!(
+            inst.params().at_as::<f32>(&ParamPath::key("amount")),
+            Some(7.0),
+            "the held value stays as loaded"
+        );
     }
 
     #[test]
@@ -1196,10 +1411,19 @@ wgsl = "main.wgsl"
         let mut inst = holding_an_out_of_range_amount(&def);
         let mut out_of_range = inst.params().clone();
         out_of_range.set("size", 3.0f32);
-        assert!(matches!(inst.set_params(&def, out_of_range), Err(ParamError::OutOfRange { .. })));
+        assert!(matches!(
+            inst.set_params(&def, out_of_range),
+            Err(ParamError::OutOfRange { .. })
+        ));
         let mut another_held = inst.params().clone();
         another_held.set("amount", 8.0f32);
-        assert!(matches!(inst.set_params(&def, another_held), Err(ParamError::OutOfRange { .. })), "a new out-of-range value is a change");
+        assert!(
+            matches!(
+                inst.set_params(&def, another_held),
+                Err(ParamError::OutOfRange { .. })
+            ),
+            "a new out-of-range value is a change"
+        );
     }
 
     #[cfg(debug_assertions)]
@@ -1208,14 +1432,33 @@ wgsl = "main.wgsl"
         const STROKES: usize = 200;
         let def = tool_with_two_amounts_and_strokes();
         let mut fresh = Instance::for_test(InstanceId(1), def.id.clone());
-        fresh.set_params(&def, def.default_params()).expect("defaults pass the schema");
-        let before = fresh.with_saved_params(|p| p.set("strokes", (0..STROKES).map(|i| stroke(i as f32)).collect::<Vec<_>>()));
+        fresh
+            .set_params(&def, def.default_params())
+            .expect("defaults pass the schema");
+        let before = fresh.with_saved_params(|p| {
+            p.set(
+                "strokes",
+                (0..STROKES).map(|i| stroke(i as f32)).collect::<Vec<_>>(),
+            )
+        });
         let mut after = before.clone();
-        let point = StrokePoint { at: Pt::new(0.6, 0.0), pressure: 1.0 };
-        after.change_params(&def, |p| def.params.edit_strokes(p, "strokes", StrokeEdit::AddPoint(point))).unwrap();
+        let point = StrokePoint {
+            at: Pt::new(0.6, 0.0),
+            pressure: 1.0,
+        };
+        after
+            .change_params(&def, |p| {
+                def.params
+                    .edit_strokes(p, "strokes", StrokeEdit::AddPoint(point))
+            })
+            .unwrap();
         let compared = paid_by_this_thread(Cost::StrokeContentCompared);
         assert_ne!(before, after);
-        assert_eq!(paid_by_this_thread(Cost::StrokeContentCompared) - compared, 1, "only the last stroke differs in pointer, so only it is compared");
+        assert_eq!(
+            paid_by_this_thread(Cost::StrokeContentCompared) - compared,
+            1,
+            "only the last stroke differs in pointer, so only it is compared"
+        );
     }
 
     #[cfg(debug_assertions)]
@@ -1223,13 +1466,35 @@ wgsl = "main.wgsl"
     fn a_brush_flush_on_a_layer_with_many_strokes_checks_and_copies_only_the_live_stroke() {
         let def = tool_with_two_amounts_and_strokes();
         let mut inst = holding_an_out_of_range_amount(&def);
-        inst.change_params(&def, |p| def.params.edit_strokes(p, "strokes", StrokeEdit::Begin(stroke(0.5)))).unwrap();
+        inst.change_params(&def, |p| {
+            def.params
+                .edit_strokes(p, "strokes", StrokeEdit::Begin(stroke(0.5)))
+        })
+        .unwrap();
         let held_by_a_render = inst.clone();
-        let (checked, copied) = (paid_by_this_thread(Cost::StrokeChecked), paid_by_this_thread(Cost::StrokeCopiedOnWrite));
-        let point = StrokePoint { at: Pt::new(0.6, 0.0), pressure: 1.0 };
-        inst.change_params(&def, |p| def.params.edit_strokes(p, "strokes", StrokeEdit::AddPoint(point))).unwrap();
-        assert_eq!(paid_by_this_thread(Cost::StrokeChecked) - checked, 1, "only the live stroke is checked");
-        assert_eq!(paid_by_this_thread(Cost::StrokeCopiedOnWrite) - copied, 1, "only the live stroke is copied");
+        let (checked, copied) = (
+            paid_by_this_thread(Cost::StrokeChecked),
+            paid_by_this_thread(Cost::StrokeCopiedOnWrite),
+        );
+        let point = StrokePoint {
+            at: Pt::new(0.6, 0.0),
+            pressure: 1.0,
+        };
+        inst.change_params(&def, |p| {
+            def.params
+                .edit_strokes(p, "strokes", StrokeEdit::AddPoint(point))
+        })
+        .unwrap();
+        assert_eq!(
+            paid_by_this_thread(Cost::StrokeChecked) - checked,
+            1,
+            "only the live stroke is checked"
+        );
+        assert_eq!(
+            paid_by_this_thread(Cost::StrokeCopiedOnWrite) - copied,
+            1,
+            "only the live stroke is copied"
+        );
         drop(held_by_a_render);
     }
 }

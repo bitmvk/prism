@@ -1,14 +1,13 @@
-use crate::{Button, ButtonStyle};
 use crate::Unavailable;
-use crate::document::{Progress};
+use crate::document::Progress;
+use crate::value_format::ValueFormat;
+use crate::{Button, ButtonStyle};
 use crate::{DANGER, Field, Look, State, current_value, set_at, set_param};
 use prism_core::ParamError;
 use prism_core::edit::InstanceId;
-use crate::value_format::ValueFormat;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
-    Align, El, InputMode, Key, KeyEvent, ScrollSpec, Side, TextEdit, col, el, row, text,
-    text_input,
+    Align, El, InputMode, Key, KeyEvent, ScrollSpec, Side, TextEdit, col, el, row, text, text_input,
 };
 
 const INLINE_W: f32 = 76.0;
@@ -154,7 +153,11 @@ pub(crate) fn cancel(s: &mut State) -> bool {
 }
 
 fn inline(s: &State) -> Option<El> {
-    let f = s.value_entry.field.as_ref().filter(|_| s.value_entry.inline.is_some())?;
+    let f = s
+        .value_entry
+        .field
+        .as_ref()
+        .filter(|_| s.value_entry.inline.is_some())?;
     let t = tok::theme(true);
     let result = check(s, f, &s.value_entry.text.text);
     let valid = result.is_ok();
@@ -171,7 +174,10 @@ fn inline(s: &State) -> Option<El> {
         .on_input_key(|s: &mut State, ev: &KeyEvent, _: &mut rune::Tx| inline_key(s, ev));
     let anchor = crate::widgets::keys::value(&crate::param_key(f.id, &f.path));
     let help = match result {
-        Ok(_) => format!("{} · ↑/↓ to step, Shift for ×10", f.format.range_text(f.range)),
+        Ok(_) => format!(
+            "{} · ↑/↓ to step, Shift for ×10",
+            f.format.range_text(f.range)
+        ),
         Err(msg) => msg,
     };
     Some(
@@ -185,10 +191,7 @@ fn inline(s: &State) -> Option<El> {
             .center_y()
             .radius(4.0)
             .fill(t.bg)
-            .border(
-                1.0,
-                if valid { tok::accent(0, true) } else { DANGER },
-            )
+            .border(1.0, if valid { tok::accent(0, true) } else { DANGER })
             .help(help)
             .child(input)
             .anchored(anchor, Side::Bottom, Align::End, -INLINE_H + 1.0)
@@ -210,7 +213,8 @@ pub(crate) fn apply(s: &mut State) {
         return;
     };
     let current = crate::current_scalar(s, field.id, &field.path);
-    let text_is_the_unedited_label = current.map(|c| field.format.entry(c)).as_deref() == Some(s.value_entry.text.text.trim());
+    let text_is_the_unedited_label =
+        current.map(|c| field.format.entry(c)).as_deref() == Some(s.value_entry.text.text.trim());
     if !text_is_the_unedited_label {
         let comps = field.path.component();
         let normalised_by_set_at = (field.path.path())
@@ -222,8 +226,9 @@ pub(crate) fn apply(s: &mut State) {
             })
             .unwrap_or(v);
         set_param(s, field.id, &field.path, v, Progress::Completed);
-        let written = crate::current_scalar(s, field.id, &field.path)
-            .is_some_and(|c| (c - normalised_by_set_at).abs() <= 1e-4 * normalised_by_set_at.abs().max(1.0));
+        let written = crate::current_scalar(s, field.id, &field.path).is_some_and(|c| {
+            (c - normalised_by_set_at).abs() <= 1e-4 * normalised_by_set_at.abs().max(1.0)
+        });
         if !written {
             s.toast_what_happened("That value couldn't be applied", crate::ToastKind::Error);
         }
@@ -232,7 +237,10 @@ pub(crate) fn apply(s: &mut State) {
 }
 
 pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, String> {
-    let x = f.format.parse(input).ok_or_else(|| "Enter a number".to_string())?;
+    let x = f
+        .format
+        .parse(input)
+        .ok_or_else(|| "Enter a number".to_string())?;
     if f.whole && x.fract() != 0.0 {
         return Err("Enter a whole number".into());
     }
@@ -241,7 +249,11 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
     }
     let v = f.format.stored(x);
     let v = v.clamp(f.range.0, f.range.1);
-    let Field::Param { path: schema, comp: comps } = &f.path else {
+    let Field::Param {
+        path: schema,
+        comp: comps,
+    } = &f.path
+    else {
         return Ok(v);
     };
     let comps = *comps;
@@ -267,7 +279,11 @@ pub(crate) fn dialog_button(look: Look, key: &str, label: &str, primary: bool) -
 
 pub(crate) fn dialog_field(look: Look, input: El, valid: bool) -> El {
     let t = tok::theme(true);
-    let (h, radius) = if look.pointer() { (32.0, 6.0) } else { (48.0, 10.0) };
+    let (h, radius) = if look.pointer() {
+        (32.0, 6.0)
+    } else {
+        (48.0, 10.0)
+    };
     row()
         .w_full()
         .h(h)
@@ -305,7 +321,8 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
             .wrap(),
         Ok(_) => el().key("value-entry-error-space").h(16.0).a11y_hidden(),
     };
-    let cancel = dialog_button(crate::Look::of(s), "value-entry-cancel", "Cancel", false).on_press(close);
+    let cancel =
+        dialog_button(crate::Look::of(s), "value-entry-cancel", "Cancel", false).on_press(close);
     let ok = dialog_button(crate::Look::of(s), "value-entry-ok", "OK", true).default_button();
     let ok = if valid {
         ok.on_press(apply)
@@ -320,7 +337,8 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
         field,
         error,
     ];
-    let card = dialog_card(crate::Look::of(s),
+    let card = dialog_card(
+        crate::Look::of(s),
         "value-entry-dialog",
         format!("Enter {}", f.label),
         &f.label,
@@ -330,7 +348,13 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     .modal_tx(true, |s: &mut State, tx| {
         close_unless_within_opening_double_tap(s, tx.clock())
     });
-    Some(crate::modal_layers(crate::Look::of(s), "value-entry", crate::Scrim::Dialog, card, avoid))
+    Some(crate::modal_layers(
+        crate::Look::of(s),
+        "value-entry",
+        crate::Scrim::Dialog,
+        card,
+        avoid,
+    ))
 }
 
 fn keyboard_for(f: &ValueField) -> InputMode {
@@ -399,7 +423,10 @@ pub(crate) fn dialog_card(
         .child(row().w_full().gap(8.0).justify_end().children(buttons))
 }
 
-pub(crate) fn open_a_single_tap_whose_window_passed(s: &mut State, clock: f64) -> crate::needs::Needs {
+pub(crate) fn open_a_single_tap_whose_window_passed(
+    s: &mut State,
+    clock: f64,
+) -> crate::needs::Needs {
     match s.matrix_taps.take_a_single_tap_whose_window_passed(clock) {
         Some(field) => {
             open(s, field, clock);

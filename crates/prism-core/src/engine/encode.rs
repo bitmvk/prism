@@ -86,10 +86,17 @@ impl Engine {
         let (src, fragment) = match encoding {
             Encoding::OutputSpace => (
                 crate::internal::encode_src(),
-                if writes_codes(format) { "fs_codes" } else { "fs" },
+                if writes_codes(format) {
+                    "fs_codes"
+                } else {
+                    "fs"
+                },
             ),
             Encoding::MaskOverlay => {
-                assert!(!writes_codes(format), "a mask overlay is drawn into a display texture, not {format:?}");
+                assert!(
+                    !writes_codes(format),
+                    "a mask overlay is drawn into a display texture, not {format:?}"
+                );
                 (crate::internal::mask_overlay_src(), "fs")
             }
         };
@@ -150,11 +157,30 @@ impl Engine {
         e
     }
 
-    pub(crate) fn encode(&self, work: &mut Recording, frame_px: &FramePixels, rect: Region, into: &EncodeTarget, spaces: Spaces, hold: &Hold) {
-        let Spaces { working, output: out } = spaces;
-        let texel = [into.region.x - frame_px.origin[0], into.region.y - frame_px.origin[1]];
+    pub(crate) fn encode(
+        &self,
+        work: &mut Recording,
+        frame_px: &FramePixels,
+        rect: Region,
+        into: &EncodeTarget,
+        spaces: Spaces,
+        hold: &Hold,
+    ) {
+        let Spaces {
+            working,
+            output: out,
+        } = spaces;
+        let texel = [
+            into.region.x - frame_px.origin[0],
+            into.region.y - frame_px.origin[1],
+        ];
         let abs_origin = into.region.origin();
-        let scissor = Region::new(rect.x - into.region.x, rect.y - into.region.y, rect.w, rect.h);
+        let scissor = Region::new(
+            rect.x - into.region.x,
+            rect.y - into.region.y,
+            rect.w,
+            rect.h,
+        );
         let m = rgb_matrix(&working.primaries, &out.space.primaries);
         use crate::internal::EncodeTransfer as T;
         const ONLY_ROW: u32 = 0;
@@ -181,21 +207,53 @@ impl Engine {
             dither: out.dither as u32,
             row: ONLY_ROW,
             pq_linear_per_working_one: (SDR_WHITE_NITS / PQ_SIGNAL_ONE_NITS) as f32,
-            pq_peak_linear: out.peak_nits.unwrap_or(PQ_SIGNAL_ONE_NITS as f32) / PQ_SIGNAL_ONE_NITS as f32,
+            pq_peak_linear: out.peak_nits.unwrap_or(PQ_SIGNAL_ONE_NITS as f32)
+                / PQ_SIGNAL_ONE_NITS as f32,
             framebuffer_origin_px: abs_origin,
         };
         let atlas = table.as_ref().unwrap_or(&self.constants.no_rows);
-        self.draw_encoded(work, Encoding::OutputSpace, frame_px, atlas, &params.bytes(), into, scissor);
+        self.draw_encoded(
+            work,
+            Encoding::OutputSpace,
+            frame_px,
+            atlas,
+            &params.bytes(),
+            into,
+            scissor,
+        );
     }
 
-    pub(crate) fn encode_mask_overlay(&self, work: &mut Recording, frame_px: &FramePixels, rect: Region, into: &EncodeTarget, overlay: &MaskOverlay) {
-        let scissor = Region::new(rect.x - into.region.x, rect.y - into.region.y, rect.w, rect.h);
+    pub(crate) fn encode_mask_overlay(
+        &self,
+        work: &mut Recording,
+        frame_px: &FramePixels,
+        rect: Region,
+        into: &EncodeTarget,
+        overlay: &MaskOverlay,
+    ) {
+        let scissor = Region::new(
+            rect.x - into.region.x,
+            rect.y - into.region.y,
+            rect.w,
+            rect.h,
+        );
         let params = crate::internal::MaskOverlayParams {
-            origin: [into.region.x - frame_px.origin[0], into.region.y - frame_px.origin[1]],
+            origin: [
+                into.region.x - frame_px.origin[0],
+                into.region.y - frame_px.origin[1],
+            ],
             opacity: overlay.opacity,
             color: overlay.color.map(|c| c as f32 / u8::MAX as f32),
         };
-        self.draw_encoded(work, Encoding::MaskOverlay, frame_px, &self.constants.no_rows, &params.bytes(), into, scissor);
+        self.draw_encoded(
+            work,
+            Encoding::MaskOverlay,
+            frame_px,
+            &self.constants.no_rows,
+            &params.bytes(),
+            into,
+            scissor,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -225,6 +283,12 @@ impl Engine {
         ];
         work.reserve(&[params.len()]);
         let (ring, at) = work.stage(params);
-        work.draw(&e.0, &e.1, [&g0, &[Res::Ring(&ring, at)]], (into.texture, into.view), scissor);
+        work.draw(
+            &e.0,
+            &e.1,
+            [&g0, &[Res::Ring(&ring, at)]],
+            (into.texture, into.view),
+            scissor,
+        );
     }
 }

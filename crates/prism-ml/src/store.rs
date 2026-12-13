@@ -9,7 +9,9 @@ use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::host::ModelId;
 use prism_core::tool::CpuImage;
-use prism_tools::ai_mask::{InstalledModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality};
+use prism_tools::ai_mask::{
+    InstalledModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -72,7 +74,8 @@ struct OpenSessions {
 
 impl OpenSessions {
     fn take_out(&mut self, id: &ModelId, accelerator: Accelerator) -> Option<Session> {
-        let at = (self.least_recently_used_first.iter()).position(|(k, a, _)| k == id && *a == accelerator)?;
+        let at = (self.least_recently_used_first.iter())
+            .position(|(k, a, _)| k == id && *a == accelerator)?;
         let used = self.least_recently_used_first.remove(at);
         let session = used.2.clone();
         self.least_recently_used_first.push(used);
@@ -80,27 +83,46 @@ impl OpenSessions {
     }
 
     fn keep(&mut self, id: ModelId, accelerator: Accelerator, session: Session) -> Vec<Session> {
-        self.least_recently_used_first.retain(|(k, a, _)| !(*k == id && *a == accelerator));
-        self.least_recently_used_first.push((id, accelerator, session));
-        let over = self.least_recently_used_first.len().saturating_sub(SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE);
-        self.least_recently_used_first.drain(..over).map(|(_, _, s)| s).collect()
+        self.least_recently_used_first
+            .retain(|(k, a, _)| !(*k == id && *a == accelerator));
+        self.least_recently_used_first
+            .push((id, accelerator, session));
+        let over = self
+            .least_recently_used_first
+            .len()
+            .saturating_sub(SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE);
+        self.least_recently_used_first
+            .drain(..over)
+            .map(|(_, _, s)| s)
+            .collect()
     }
 
     fn make_room_for_one(&mut self) -> Vec<Session> {
-        let over = (self.least_recently_used_first.len() + 1).saturating_sub(SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE);
-        self.least_recently_used_first.drain(..over).map(|(_, _, s)| s).collect()
+        let over = (self.least_recently_used_first.len() + 1)
+            .saturating_sub(SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE);
+        self.least_recently_used_first
+            .drain(..over)
+            .map(|(_, _, s)| s)
+            .collect()
     }
 
     fn forget_where(&mut self, forgotten: impl Fn(&ModelId) -> bool) -> Vec<Session> {
         self.forgotten += 1;
-        let (forgotten, kept) = std::mem::take(&mut self.least_recently_used_first).into_iter().partition(|(k, _, _)| forgotten(k));
+        let (forgotten, kept) = std::mem::take(&mut self.least_recently_used_first)
+            .into_iter()
+            .partition(|(k, _, _)| forgotten(k));
         self.least_recently_used_first = kept;
-        forgotten.into_iter().map(|(_, _, s): (ModelId, Accelerator, Session)| s).collect()
+        forgotten
+            .into_iter()
+            .map(|(_, _, s): (ModelId, Accelerator, Session)| s)
+            .collect()
     }
 
     #[cfg(test)]
     fn kept(&self) -> Vec<(ModelId, Accelerator)> {
-        (self.least_recently_used_first.iter()).map(|(k, a, _)| (k.clone(), *a)).collect()
+        (self.least_recently_used_first.iter())
+            .map(|(k, a, _)| (k.clone(), *a))
+            .collect()
     }
 }
 
@@ -154,7 +176,6 @@ impl ModelStore {
         self.dir.join(id.as_str())
     }
 
-
     fn unfinished_folder(&self, id: &ModelId) -> PathBuf {
         self.dir.join(format!(".{id}{UNFINISHED_FOLDER_SUFFIX}"))
     }
@@ -164,7 +185,10 @@ impl ModelStore {
     }
 
     pub fn get(&self, id: &ModelId) -> Option<Installed> {
-        read(&self.installed).iter().find(|i| i.manifest.id == *id).cloned()
+        read(&self.installed)
+            .iter()
+            .find(|i| i.manifest.id == *id)
+            .cloned()
     }
 
     pub fn close_the_kept_sessions(&self) {
@@ -176,7 +200,8 @@ impl ModelStore {
         #[cfg(test)]
         if !sessions.is_empty() {
             let installed_locked = self.installed.try_write().is_err();
-            SESSIONS_CLOSED_UNDER_THE_INSTALLED_LOCK.with(|closed| closed.set(closed.get() || installed_locked));
+            SESSIONS_CLOSED_UNDER_THE_INSTALLED_LOCK
+                .with(|closed| closed.set(closed.get() || installed_locked));
         }
         drop(sessions);
     }
@@ -186,7 +211,11 @@ impl ModelStore {
         lock(&self.sessions).least_recently_used_first.len()
     }
 
-    fn change_the_installed_model<T>(&self, id: &ModelId, change_on_disk: impl FnOnce(&Path) -> T) -> T {
+    fn change_the_installed_model<T>(
+        &self,
+        id: &ModelId,
+        change_on_disk: impl FnOnce(&Path) -> T,
+    ) -> T {
         let mut installed = write(&self.installed);
         let folder = self.folder(id);
         let changed = change_on_disk(&folder);
@@ -287,10 +316,11 @@ impl ModelStore {
     }
 
     pub fn remove(&self, id: &ModelId) -> Result<()> {
-        let removed = self.change_the_installed_model(id, |folder| match std::fs::remove_dir_all(folder) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        });
+        let removed =
+            self.change_the_installed_model(id, |folder| match std::fs::remove_dir_all(folder) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            });
         lock(&self.targets).retain(|file, _| file.id != *id);
         removed
     }
@@ -374,7 +404,11 @@ impl ModelStore {
         match self.session(m, accel) {
             Err(MlError::Cancelled) => Err(MlError::Cancelled),
             Err(e) => {
-                eprintln!("prism: {} does not load on the {}: {e}", m.name, accel.name());
+                eprintln!(
+                    "prism: {} does not load on the {}: {e}",
+                    m.name,
+                    accel.name()
+                );
                 self.note_unsupported(key, &e, forgotten_before_the_open);
                 Err(e)
             }
@@ -386,7 +420,12 @@ impl ModelStore {
         lock(&self.sessions).forgotten
     }
 
-    fn note_unsupported(&self, key: (ModelId, Accelerator), e: &MlError, forgotten_before_the_open: u64) {
+    fn note_unsupported(
+        &self,
+        key: (ModelId, Accelerator),
+        e: &MlError,
+        forgotten_before_the_open: u64,
+    ) {
         let mut unsupported = lock(&self.unsupported);
         if self.sessions_forgotten() == forgotten_before_the_open {
             unsupported.insert(key, reason(e));
@@ -431,7 +470,10 @@ impl ModelStore {
         let data = image::tensor(image, working, &m.input, size);
         let targets = self.targets_of(&m);
         if targets.is_empty() {
-            return Err(MlError::Runtime(format!("this device can't run {}", m.name)));
+            return Err(MlError::Runtime(format!(
+                "this device can't run {}",
+                m.name
+            )));
         }
         let out = try_in_order(&m.name, &targets, |accel| {
             let session = self.load_on(&m, accel)?;
@@ -702,11 +744,7 @@ pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> 
     })
 }
 
-fn mask_output_is_nchw(
-    dim1: usize,
-    dim3: usize,
-    input_layout: crate::Layout,
-) -> bool {
+fn mask_output_is_nchw(dim1: usize, dim3: usize, input_layout: crate::Layout) -> bool {
     const MAX_MASK_CHANNELS: usize = 4;
     let is_channel_axis = |n: usize| n <= MAX_MASK_CHANNELS;
     match (is_channel_axis(dim1), is_channel_axis(dim3)) {
@@ -750,9 +788,14 @@ fn put_gpu_files_before_npu_ones(files: &mut [&Installed]) {
 
 pub fn mask_models_in(installed: &[Installed]) -> InstalledModels {
     InstalledModels {
-        subject: runnable(installed, Kind::Subject).map(|i| i.manifest.id.clone()).collect(),
+        subject: runnable(installed, Kind::Subject)
+            .map(|i| i.manifest.id.clone())
+            .collect(),
         matting: (matting_files_gpu_ones_first(installed).into_iter())
-            .map(|i| MattingModel { tile: i.manifest.input.sizes[0], id: i.manifest.id.clone() })
+            .map(|i| MattingModel {
+                tile: i.manifest.input.sizes[0],
+                id: i.manifest.id.clone(),
+            })
             .collect(),
     }
 }
@@ -776,7 +819,9 @@ impl MaskRunner for ModelStore {
         let mask = self
             .run_model(model, quality, &targets, image, working)
             .map_err(|e| e.to_string())?;
-        Ok(unsqueeze_to_frame_aspect_at_model_resolution(mask, image.size))
+        Ok(unsqueeze_to_frame_aspect_at_model_resolution(
+            mask, image.size,
+        ))
     }
 
     fn subject_models(&self) -> Vec<ModelId> {
@@ -856,7 +901,9 @@ pub(crate) fn download_to_part(
             if is_cancelled(cancel) {
                 return Err(MlError::Cancelled);
             }
-            let n = src.read(&mut buf).map_err(|e| MlError::Http(e.to_string()))?;
+            let n = src
+                .read(&mut buf)
+                .map_err(|e| MlError::Http(e.to_string()))?;
             if n == 0 {
                 break;
             }
@@ -891,7 +938,9 @@ fn read_what_is_installed(dir: &Path) -> Vec<Installed> {
         return Vec::new();
     };
     let mut installed: Vec<Installed> = (entries.filter_map(|e| e.ok()))
-        .filter_map(|e| read_the_model_folder(&e.path(), &ModelId::new(e.file_name().to_string_lossy())))
+        .filter_map(|e| {
+            read_the_model_folder(&e.path(), &ModelId::new(e.file_name().to_string_lossy()))
+        })
         .collect();
     installed.sort_by(by_name);
     installed
@@ -902,8 +951,11 @@ fn by_name(a: &Installed, b: &Installed) -> std::cmp::Ordering {
 }
 
 fn read_the_model_folder(folder: &Path, id: &ModelId) -> Option<Installed> {
-    let manifest: Manifest = serde_json::from_slice(&std::fs::read(folder.join(MANIFEST_FILE)).ok()?).ok()?;
-    let bytes = std::fs::metadata(folder.join(manifest.format.file_name())).ok()?.len();
+    let manifest: Manifest =
+        serde_json::from_slice(&std::fs::read(folder.join(MANIFEST_FILE)).ok()?).ok()?;
+    let bytes = std::fs::metadata(folder.join(manifest.format.file_name()))
+        .ok()?
+        .len();
     (manifest.id == *id && manifest.validate().is_ok()).then_some(Installed { manifest, bytes })
 }
 
@@ -927,7 +979,9 @@ fn read_the_directory(dir: &Path) -> std::io::Result<std::fs::ReadDir> {
 }
 
 fn remove_what_an_interrupted_install_left(dir: &Path) {
-    let Ok(entries) = read_the_directory(dir) else { return };
+    let Ok(entries) = read_the_directory(dir) else {
+        return;
+    };
     for entry in entries.filter_map(|e| e.ok()) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.starts_with('.') {
@@ -965,15 +1019,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = ModelStore::new(&dir);
-        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite")).unwrap();
-        let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let bytes = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite"),
+        )
+        .unwrap();
+        let sha: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let manifest: Manifest = serde_json::from_str(
             r#"{"id":"test.matting","name":"Matting","kind":"matting","format":"tflite",
                 "input":{"name":"image","sizes":[64]},"output":{"channel":0}}"#,
         )
         .unwrap();
         let mut src = bytes.as_slice();
-        store.install_from(&manifest, &sha, &mut src, bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        store
+            .install_from(
+                &manifest,
+                &sha,
+                &mut src,
+                bytes.len() as u64,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
         (store, manifest.id)
     }
 
@@ -984,7 +1053,10 @@ mod tests {
     #[test]
     fn a_matting_bake_of_many_tiles_reads_no_directory() {
         let (store, id) = a_store_with_a_matting_model("no-directory-reads");
-        let tile = CpuImage { size: Size::new(64, 64), data: vec![[0.2, 0.2, 0.2, 1.0]; 64 * 64] };
+        let tile = CpuImage {
+            size: Size::new(64, 64),
+            data: vec![[0.2, 0.2, 0.2, 1.0]; 64 * 64],
+        };
         let dist = vec![0.0; 64 * 64 * 2];
         let before = directory_reads();
         assert!(store.get(&id).is_some(), "the matting model is installed");
@@ -994,7 +1066,11 @@ mod tests {
             let _ = MaskRunner::input_size(&store, &id, Quality::Balanced);
             let _ = MaskRunner::run_matting(&store, &id, &tile, &WorkingSpace::default(), &dist);
         }
-        assert_eq!(directory_reads(), before, "no query and no tile scans the models folder");
+        assert_eq!(
+            directory_reads(),
+            before,
+            "no query and no tile scans the models folder"
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -1002,11 +1078,21 @@ mod tests {
     fn install_and_remove_change_the_list_kept_in_memory() {
         let (store, id) = a_store_with_a_matting_model("list-in-memory");
         let reads = directory_reads();
-        assert_eq!(store.get(&id).map(|i| i.manifest.id), Some(id.clone()), "the install is listed");
+        assert_eq!(
+            store.get(&id).map(|i| i.manifest.id),
+            Some(id.clone()),
+            "the install is listed"
+        );
         store.remove(&id).unwrap();
-        assert!(store.get(&id).is_none() && store.installed().is_empty(), "the removal is listed");
+        assert!(
+            store.get(&id).is_none() && store.installed().is_empty(),
+            "the removal is listed"
+        );
         assert_eq!(directory_reads(), reads);
-        assert!(ModelStore::new(store.dir()).installed().is_empty(), "the disk agrees with the list");
+        assert!(
+            ModelStore::new(store.dir()).installed().is_empty(),
+            "the disk agrees with the list"
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -1019,8 +1105,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = ModelStore::new(&dir);
-        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx")).unwrap();
-        let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let bytes = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx"),
+        )
+        .unwrap();
+        let sha: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let ids = ["test.first", "test.second", "test.third"].map(|id| {
             let manifest: Manifest = serde_json::from_str(&format!(
                 r#"{{"id":"{id}","name":"{id}","kind":"subject","input":{{"name":"input","sizes":[32]}},"output":{{"activation":"sigmoid"}}}}"#
@@ -1037,17 +1129,35 @@ mod tests {
     #[test]
     fn a_bake_that_alternates_its_subject_and_matting_models_opens_each_once() {
         let (store, [first, second]) = a_store_with_two_subject_models("sessions-kept");
-        let image = CpuImage { size: Size::new(32, 32), data: vec![[0.5, 0.5, 0.5, 1.0]; 32 * 32] };
+        let image = CpuImage {
+            size: Size::new(32, 32),
+            data: vec![[0.5, 0.5, 0.5, 1.0]; 32 * 32],
+        };
         let before = sessions_opened();
         for _ in 0..3 {
             for id in [&first, &second] {
-                store.run_model(id, Quality::Balanced, &[Cpu], &image, &WorkingSpace::default()).unwrap();
+                store
+                    .run_model(
+                        id,
+                        Quality::Balanced,
+                        &[Cpu],
+                        &image,
+                        &WorkingSpace::default(),
+                    )
+                    .unwrap();
             }
         }
         assert_eq!(sessions_opened() - before, 2, "each model was opened once");
-        assert_eq!(lock(&store.sessions).kept(), [(first, Cpu), (second.clone(), Cpu)]);
+        assert_eq!(
+            lock(&store.sessions).kept(),
+            [(first, Cpu), (second.clone(), Cpu)]
+        );
         store.remove(&second).unwrap();
-        assert_eq!(lock(&store.sessions).kept().len(), 1, "removing a model closes its session");
+        assert_eq!(
+            lock(&store.sessions).kept().len(),
+            1,
+            "removing a model closes its session"
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -1055,15 +1165,25 @@ mod tests {
     #[test]
     fn a_third_model_closes_the_session_used_longest_ago() {
         let (store, [first, second]) = a_store_with_two_subject_models("sessions-capped");
-        let open = store.session(&store.get(&first).unwrap().manifest, Cpu).unwrap();
+        let open = store
+            .session(&store.get(&first).unwrap().manifest, Cpu)
+            .unwrap();
         let mut sessions = OpenSessions::default();
         let third = ModelId::new("test.third");
         assert!(sessions.keep(first.clone(), Cpu, open.clone()).is_empty());
         assert!(sessions.keep(second.clone(), Cpu, open.clone()).is_empty());
         assert!(sessions.take_out(&first, Cpu).is_some());
         let closed = sessions.keep(third.clone(), Cpu, open);
-        assert_eq!(closed.len(), 1, "at most {SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE} sessions stay open");
-        assert_eq!(sessions.kept(), [(first, Cpu), (third, Cpu)], "the one used longest ago closed");
+        assert_eq!(
+            closed.len(),
+            1,
+            "at most {SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE} sessions stay open"
+        );
+        assert_eq!(
+            sessions.kept(),
+            [(first, Cpu), (third, Cpu)],
+            "the one used longest ago closed"
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -1076,8 +1196,15 @@ mod tests {
         store.session(&manifests[1], Cpu).unwrap();
         store.session(&manifests[2], Cpu).unwrap();
         let kept_while_opening = SESSIONS_KEPT_WHEN_ONE_LAST_OPENED.with(std::cell::Cell::get);
-        assert_eq!(kept_while_opening, SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE - 1, "the peak is the cap");
-        assert_eq!(lock(&store.sessions).kept(), [(ids[1].clone(), Cpu), (ids[2].clone(), Cpu)]);
+        assert_eq!(
+            kept_while_opening,
+            SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE - 1,
+            "the peak is the cap"
+        );
+        assert_eq!(
+            lock(&store.sessions).kept(),
+            [(ids[1].clone(), Cpu), (ids[2].clone(), Cpu)]
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -1085,7 +1212,10 @@ mod tests {
     #[test]
     fn closing_the_kept_sessions_keeps_none_and_not_one_whose_open_began_before() {
         let (store, [first, second]) = a_store_with_two_subject_models("close-the-kept");
-        let (first, second) = (store.get(&first).unwrap().manifest, store.get(&second).unwrap().manifest);
+        let (first, second) = (
+            store.get(&first).unwrap().manifest,
+            store.get(&second).unwrap().manifest,
+        );
         store.session(&first, Cpu).unwrap();
         let mut sessions = lock(&store.sessions);
         let forgotten_before_an_open = sessions.forgotten;
@@ -1093,7 +1223,10 @@ mod tests {
         store.close_the_kept_sessions();
         assert_eq!(store.sessions_kept(), 0, "the kept sessions are closed");
         sessions = lock(&store.sessions);
-        assert_ne!(sessions.forgotten, forgotten_before_an_open, "an open that began before the close is not kept");
+        assert_ne!(
+            sessions.forgotten, forgotten_before_an_open,
+            "an open that began before the close is not kept"
+        );
         drop(sessions);
         store.session(&second, Cpu).unwrap();
         assert_eq!(store.sessions_kept(), 1, "an open after the close is kept");
@@ -1106,13 +1239,35 @@ mod tests {
         let failure = MlError::Runtime("the open failed".into());
         let forgotten_before_the_open = store.sessions_forgotten();
         let entry = store.get(&id).unwrap();
-        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite")).unwrap();
-        let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-        store.install_from(&entry.manifest, &sha, &mut bytes.as_slice(), entry.bytes, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        let bytes = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite"),
+        )
+        .unwrap();
+        let sha: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        store
+            .install_from(
+                &entry.manifest,
+                &sha,
+                &mut bytes.as_slice(),
+                entry.bytes,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
         store.note_unsupported((id.clone(), Gpu), &failure, forgotten_before_the_open);
-        assert!(lock(&store.unsupported).is_empty(), "the failure was of the model the install replaced");
+        assert!(
+            lock(&store.unsupported).is_empty(),
+            "the failure was of the model the install replaced"
+        );
         store.note_unsupported((id.clone(), Gpu), &failure, store.sessions_forgotten());
-        assert_eq!(lock(&store.unsupported).len(), 1, "a failure of the installed model is noted");
+        assert_eq!(
+            lock(&store.unsupported).len(),
+            1,
+            "a failure of the installed model is noted"
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -1122,15 +1277,25 @@ mod tests {
         let installed = store.get(&id).unwrap();
         store.set_targets(installed.manifest.file(), Vec::new());
         let renamed = CatalogEntry {
-            manifest: Manifest { name: "Subject, renamed".into(), ..installed.manifest.clone() },
+            manifest: Manifest {
+                name: "Subject, renamed".into(),
+                ..installed.manifest.clone()
+            },
             url: String::new(),
             sha256: String::new(),
             bytes: installed.bytes,
         };
         assert!(store.adopt(&[renamed]), "adopt rewrites the manifest");
         let adopted = store.get(&id).unwrap().manifest;
-        assert!(!adopted.targets().is_empty(), "the file would run somewhere by default");
-        assert_eq!(store.targets_of(&adopted), Vec::<Accelerator>::new(), "the user's choice survives the adopt");
+        assert!(
+            !adopted.targets().is_empty(),
+            "the file would run somewhere by default"
+        );
+        assert_eq!(
+            store.targets_of(&adopted),
+            Vec::<Accelerator>::new(),
+            "the user's choice survives the adopt"
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -1138,24 +1303,36 @@ mod tests {
     #[test]
     fn removing_a_model_closes_its_session_after_the_installed_list_is_unlocked() {
         let (store, [first, _]) = a_store_with_two_subject_models("close-after-unlock");
-        store.session(&store.get(&first).unwrap().manifest, Cpu).unwrap();
+        store
+            .session(&store.get(&first).unwrap().manifest, Cpu)
+            .unwrap();
         store.remove(&first).unwrap();
         assert_eq!(store.sessions_kept(), 0, "the removal closed the session");
-        assert!(!SESSIONS_CLOSED_UNDER_THE_INSTALLED_LOCK.with(std::cell::Cell::get), "no session closed while the list was locked");
+        assert!(
+            !SESSIONS_CLOSED_UNDER_THE_INSTALLED_LOCK.with(std::cell::Cell::get),
+            "no session closed while the list was locked"
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
     #[test]
     fn gpu_files_come_before_npu_ones_and_keep_their_order_otherwise() {
-        let file = |id: &str, runs_on: &str| Installed {
+        let file = |id: &str, runs_on: &str| {
+            Installed {
             manifest: serde_json::from_str(&format!(
                 r#"{{"id":"{id}","name":"{id}","kind":"matting","format":"tflite","runs_on":"{runs_on}",
                     "input":{{"name":"image","sizes":[64]}},"output":{{"channel":0}}}}"#
             ))
             .unwrap(),
             bytes: 1,
+        }
         };
-        let installed = [file("a.npu", "npu"), file("b.gpu", "gpu"), file("c.npu", "npu"), file("d.gpu", "gpu")];
+        let installed = [
+            file("a.npu", "npu"),
+            file("b.gpu", "gpu"),
+            file("c.npu", "npu"),
+            file("d.gpu", "gpu"),
+        ];
         let mut files: Vec<&Installed> = installed.iter().collect();
         put_gpu_files_before_npu_ones(&mut files);
         let order: Vec<&str> = files.iter().map(|i| i.manifest.id.as_str()).collect();

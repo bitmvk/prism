@@ -1,6 +1,6 @@
 use super::*;
-use crate::masks::tests::{Rt, temp_app_dir};
 use crate::app_tests::{opened, settle, tap, texts, toggle_stack};
+use crate::masks::tests::{Rt, temp_app_dir};
 use prism_core::edit::{Instance, StackEntry};
 use prism_core::tool::ToolId;
 use prism_tools::installed::{Files, pack};
@@ -17,14 +17,22 @@ fn grain_as(id: &str, name: &str) -> Files {
         .replace("name = \"Grain\"", &format!("name = \"{name}\""));
     Files::from([
         ("tool.toml".into(), toml.into_bytes()),
-        ("icon.svg".into(), include_bytes!("../../../prism-tools/tools/grain/icon.svg").to_vec()),
-        ("shader.wgsl".into(), include_bytes!("../../../prism-tools/tools/grain/shader.wgsl").to_vec()),
+        (
+            "icon.svg".into(),
+            include_bytes!("../../../prism-tools/tools/grain/icon.svg").to_vec(),
+        ),
+        (
+            "shader.wgsl".into(),
+            include_bytes!("../../../prism-tools/tools/grain/shader.wgsl").to_vec(),
+        ),
     ])
 }
 
 fn web() -> HashMap<String, Vec<u8>> {
     let mut web = HashMap::new();
-    let release = |index: &str| format!(r#"[{{"assets":[{{"name":"tools.json","browser_download_url":"{index}"}}]}}]"#);
+    let release = |index: &str| {
+        format!(r#"[{{"assets":[{{"name":"tools.json","browser_download_url":"{index}"}}]}}]"#)
+    };
     web.insert(PRISM_RELEASES.into(), release(PRISM_INDEX).into_bytes());
     web.insert(ANN_RELEASES.into(), release(ANN_INDEX).into_bytes());
     const RELEASED_AFTER_THIS_APP: &str = "999.0.0";
@@ -41,7 +49,9 @@ fn web() -> HashMap<String, Vec<u8>> {
         json
     };
     let grain = entry(&mut web, "builtin.grain", "Grain II", 2);
-    let prism = format!(r#"{{"format":1,"name":"Prism built-ins","namespace":"builtin","tools":[{grain}]}}"#);
+    let prism = format!(
+        r#"{{"format":1,"name":"Prism built-ins","namespace":"builtin","tools":[{grain}]}}"#
+    );
     web.insert(PRISM_INDEX.into(), prism.into_bytes());
     let glow = entry(&mut web, "ann.glow", "Glow", 1);
     let ann = format!(r#"{{"format":1,"name":"Ann's looks","namespace":"ann","tools":[{glow}]}}"#);
@@ -80,7 +90,9 @@ fn has(rt: &Rt, key: &str) -> bool {
 }
 
 fn no_check_install_or_reload_running(s: &State) -> bool {
-    s.sources.checking.is_empty() && s.sources.installing.is_empty() && !s.sources.reload.is_pending()
+    s.sources.checking.is_empty()
+        && s.sources.installing.is_empty()
+        && !s.sources.reload.is_pending()
 }
 
 fn tool_name_loaded(s: &State, id: &str) -> Option<String> {
@@ -96,43 +108,72 @@ fn a_check_offers_an_update_that_installs_and_reverts() {
     settle(&mut rt, "checked", no_check_install_or_reload_running);
     assert!(has_updates(&rt.state));
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, crate::library_ui::keys::LIBRARY_SETTINGS_DOT), "a dot on Settings");
+    assert!(
+        has(&rt, crate::library_ui::keys::LIBRARY_SETTINGS_DOT),
+        "a dot on Settings"
+    );
     rt.update(|s, _| check_due(s));
-    assert!(rt.state.sources.checking.is_empty(), "a check that ran just now is not due again");
+    assert!(
+        rt.state.sources.checking.is_empty(),
+        "a check that ran just now is not due again"
+    );
 
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
-    assert!(texts(&rt).iter().any(|t| t.contains("1 update")), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t.contains("1 update")),
+        "{:?}",
+        texts(&rt)
+    );
     tap(&mut rt, "settings-cat-tools");
     assert!(has(&rt, "settings-source-0-updates"));
     tap(&mut rt, "settings-source-0-open");
-    assert!(texts(&rt).iter().any(|t| t == "Finer grain."), "notes under an update");
-    assert!(has(&rt, crate::tool_sources_ui::keys::SETTINGS_SOURCE_UPDATE_ALL));
+    assert!(
+        texts(&rt).iter().any(|t| t == "Finer grain."),
+        "notes under an update"
+    );
+    assert!(has(
+        &rt,
+        crate::tool_sources_ui::keys::SETTINGS_SOURCE_UPDATE_ALL
+    ));
     tap(&mut rt, "settings-tool-update-builtin.grain");
     settle(&mut rt, "installed", |s| {
-        no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
+        no_check_install_or_reload_running(s)
+            && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
     });
     assert!(!has_updates(&rt.state));
-    let p = rt.state.sources.store.as_ref().unwrap().get("builtin", "builtin.grain");
+    let p = rt
+        .state
+        .sources
+        .store
+        .as_ref()
+        .unwrap()
+        .get("builtin", "builtin.grain");
     assert_eq!(p.map(|p| p.rev), Some(2));
 
     rt.frame(1.0 / 60.0);
     tap(&mut rt, "settings-tool-revert-builtin.grain");
     settle(&mut rt, "reverted", |s| {
-        no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain")
+        no_check_install_or_reload_running(s)
+            && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain")
     });
     assert!(has_updates(&rt.state));
 
     rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
     settle(&mut rt, "installed again", |s| {
-        no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
+        no_check_install_or_reload_running(s)
+            && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
     });
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, crate::tool_sources_ui::keys::SETTINGS_SOURCE_REMOVE));
+    assert!(!has(
+        &rt,
+        crate::tool_sources_ui::keys::SETTINGS_SOURCE_REMOVE
+    ));
     rt.update(|s, _| remove(s, DEFAULT_SOURCE));
     assert!(rt.state.sources.source(DEFAULT_SOURCE).is_some());
     tap(&mut rt, "settings-source-on");
     settle(&mut rt, "unloaded", |s| {
-        no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain")
+        no_check_install_or_reload_running(s)
+            && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain")
     });
     assert!(!rt.state.sources.source(DEFAULT_SOURCE).unwrap().on);
 }
@@ -141,15 +182,26 @@ fn a_check_offers_an_update_that_installs_and_reverts() {
 fn a_bad_download_is_refused_and_shown_on_its_row() {
     let mut rt = app();
     let mut w = web();
-    w.insert("https://x.test/builtin.grain.zip".into(), b"not a zip".to_vec());
+    w.insert(
+        "https://x.test/builtin.grain.zip".into(),
+        b"not a zip".to_vec(),
+    );
     with_sources(&mut rt, "bad", w);
     rt.update(|s, _| check_due(s));
     settle(&mut rt, "checked", no_check_install_or_reload_running);
     rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
     settle(&mut rt, "refused", no_check_install_or_reload_running);
-    let e = rt.state.sources.errors.get("builtin.grain").expect("the error is kept");
+    let e = rt
+        .state
+        .sources
+        .errors
+        .get("builtin.grain")
+        .expect("the error is kept");
     assert!(e.contains("damaged"), "{e}");
-    assert_eq!(tool_name_loaded(&rt.state, "builtin.grain").as_deref(), Some("Grain"));
+    assert_eq!(
+        tool_name_loaded(&rt.state, "builtin.grain").as_deref(),
+        Some("Grain")
+    );
 }
 
 #[test]
@@ -159,31 +211,56 @@ fn adding_a_source_shows_its_tools_and_asks_once() {
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-tools");
     tap(&mut rt, crate::tool_sources_ui::keys::SETTINGS_SOURCES_ADD);
-    assert!(has(&rt, crate::tool_sources_ui::keys::SETTINGS_SOURCES_FIELD));
+    assert!(has(
+        &rt,
+        crate::tool_sources_ui::keys::SETTINGS_SOURCES_FIELD
+    ));
     rt.update(|s, _| s.sources.field = TextEdit::new("https://codeberg.org/ann/looks"));
     tap(&mut rt, "settings-sources-look");
-    settle(&mut rt, "looked up", |s| matches!(s.sources.adding, Some(Adding::Found(..))));
+    settle(&mut rt, "looked up", |s| {
+        matches!(s.sources.adding, Some(Adding::Found(..)))
+    });
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "settings-sources-offer-ann.glow"), "its tools first");
-    assert!(texts(&rt).iter().any(|t| t == crate::tool_sources_ui::WARNING));
+    assert!(
+        has(&rt, "settings-sources-offer-ann.glow"),
+        "its tools first"
+    );
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t == crate::tool_sources_ui::WARNING)
+    );
     tap(&mut rt, "settings-sources-ok");
-    assert!(matches!(rt.state.sources.adding, Some(Adding::Confirm(..))), "asks first");
+    assert!(
+        matches!(rt.state.sources.adding, Some(Adding::Confirm(..))),
+        "asks first"
+    );
     tap(&mut rt, "settings-sources-ok");
     assert!(rt.state.sources.warned);
     let added = "codeberg.org/ann/looks";
     assert!(rt.state.sources.source(added).is_some_and(|s| s.on));
-    assert_eq!(rt.state.lib.settings.source.as_deref(), Some(added), "its page opens");
+    assert_eq!(
+        rt.state.lib.settings.source.as_deref(),
+        Some(added),
+        "its page opens"
+    );
 
     tap(&mut rt, "settings-tool-install-ann.glow");
     settle(&mut rt, "installed", |s| {
-        no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").as_deref() == Some("Glow")
+        no_check_install_or_reload_running(s)
+            && tool_name_loaded(s, "ann.glow").as_deref() == Some("Glow")
     });
     assert!(dir.join("tools/ann/ann.glow/1/tool.toml").exists());
 
     let back = ToolSources::new(Some(&dir), &crate::jobs::AppWake::default());
     assert!(back.source(added).is_some() && back.warned);
     assert_eq!(back.names.get("ann.glow").map(String::as_str), Some("Glow"));
-    assert!(back.tool_set().registry(prism_core::DeviceLimits::MOBILE).tool(&ToolId::new("ann.glow")).is_some());
+    assert!(
+        back.tool_set()
+            .registry(prism_core::DeviceLimits::MOBILE)
+            .tool(&ToolId::new("ann.glow"))
+            .is_some()
+    );
 
     rt.update(|s, _| {
         open_add(s);
@@ -195,17 +272,28 @@ fn adding_a_source_shows_its_tools_and_asks_once() {
         s.sources.field = TextEdit::new("https://x.test/ann/tools.json");
         look_up(s);
     });
-    settle(&mut rt, "refused", |s| matches!(s.sources.adding, Some(Adding::Failed(_))));
+    settle(&mut rt, "refused", |s| {
+        matches!(s.sources.adding, Some(Adding::Failed(_)))
+    });
     assert!(matches!(&rt.state.sources.adding, Some(Adding::Failed(m)) if m.contains("`ann`")));
     rt.update(|s, _| s.sources.adding = None);
 
     rt.update(|s, _| set_on(s, added, false));
-    settle(&mut rt, "off", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_none());
+    settle(&mut rt, "off", |s| {
+        no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_none()
+    });
     rt.update(|s, _| set_on(s, added, true));
-    settle(&mut rt, "on", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some());
+    settle(&mut rt, "on", |s| {
+        no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some()
+    });
     rt.frame(1.0 / 60.0);
-    tap(&mut rt, crate::tool_sources_ui::keys::SETTINGS_SOURCE_REMOVE);
-    settle(&mut rt, "removed", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_none());
+    tap(
+        &mut rt,
+        crate::tool_sources_ui::keys::SETTINGS_SOURCE_REMOVE,
+    );
+    settle(&mut rt, "removed", |s| {
+        no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_none()
+    });
     assert!(rt.state.sources.source(added).is_none());
     assert!(!dir.join("tools/ann").exists());
 }
@@ -214,17 +302,29 @@ fn adding_a_source_shows_its_tools_and_asks_once() {
 fn an_index_this_app_cant_read_is_listed_greyed() {
     let mut rt = app();
     let mut w = web();
-    w.insert(PRISM_INDEX.into(), br#"{"format":2,"name":"Future","namespace":"builtin"}"#.to_vec());
+    w.insert(
+        PRISM_INDEX.into(),
+        br#"{"format":2,"name":"Future","namespace":"builtin"}"#.to_vec(),
+    );
     with_sources(&mut rt, "future", w);
     rt.update(|s, _| check_due(s));
     settle(&mut rt, "checked", no_check_install_or_reload_running);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-tools");
-    let detail = texts(&rt).into_iter().find(|t| t.contains("bitmvk/prism")).unwrap();
-    assert!(detail.contains(crate::tool_sources_ui::NEEDS_NEWER), "{detail}");
+    let detail = texts(&rt)
+        .into_iter()
+        .find(|t| t.contains("bitmvk/prism"))
+        .unwrap();
+    assert!(
+        detail.contains(crate::tool_sources_ui::NEEDS_NEWER),
+        "{detail}"
+    );
 }
 
-fn reopen_edited(rt: &mut Rt, change: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) + 'static) {
+fn reopen_edited(
+    rt: &mut Rt,
+    change: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) + 'static,
+) {
     rt.update(move |s, _| {
         let mut rec = s.session.doc.rec().expect("an open photo").clone();
         crate::app_tests::edit_behind_the_apps_back(&mut rec, change);
@@ -237,10 +337,19 @@ fn add_instance(rt: &mut Rt, tool: &str) -> prism_core::InstanceId {
     let tool = tool.to_string();
     reopen_edited(rt, move |rec| {
         let id = rec.alloc_id();
-        let inst = Instance::for_test(id, ToolId::new(&tool)).with_saved_params(|params| params.set("amount", 60.0f32));
+        let inst = Instance::for_test(id, ToolId::new(&tool))
+            .with_saved_params(|params| params.set("amount", 60.0f32));
         rec.push(prism_core::Place::Stack, StackEntry::Tool(inst));
     });
-    rt.state.session.doc.rec().unwrap().stack().last().unwrap().id()
+    rt.state
+        .session
+        .doc
+        .rec()
+        .unwrap()
+        .stack()
+        .last()
+        .unwrap()
+        .id()
 }
 
 #[test]
@@ -252,7 +361,9 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
         s.sources.field = TextEdit::new("codeberg.org/ann/looks");
         look_up(s);
     });
-    settle(&mut rt, "looked up", |s| matches!(s.sources.adding, Some(Adding::Found(..))));
+    settle(&mut rt, "looked up", |s| {
+        matches!(s.sources.adding, Some(Adding::Found(..)))
+    });
     rt.update(|s, _| {
         s.sources.warned = true;
         add(s);
@@ -260,26 +371,52 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     });
     let id = add_instance(&mut rt, "ann.glow");
     settle(&mut rt, "rendered", crate::app_tests::idle);
-    assert_eq!(rt.state.engine.get().unwrap().skipped(rt.state.session.doc.rec().unwrap()).len(), 1);
+    assert_eq!(
+        rt.state
+            .engine
+            .get()
+            .unwrap()
+            .skipped(rt.state.session.doc.rec().unwrap())
+            .len(),
+        1
+    );
     toggle_stack(&mut rt);
-    assert!(texts(&rt).iter().any(|t| t == "Glow (missing)"), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t == "Glow (missing)"),
+        "{:?}",
+        texts(&rt)
+    );
 
     rt.update(|s, _| s.open_export_panel());
     rt.frame(1.0 / 60.0);
     tap(&mut rt, "export-go");
     assert!(has(&rt, "export-missing"), "export asks first");
-    assert!(texts(&rt).iter().any(|t| t == "1 tool is missing and will be left out."));
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t == "1 tool is missing and will be left out.")
+    );
     assert!(rt.state.export_form.is_open(), "nothing exported yet");
-    rt.update(|s, _| { crate::export_ui::close(s); });
+    rt.update(|s, _| {
+        crate::export_ui::close(s);
+    });
     rt.frame(1.0 / 60.0);
 
     tap(&mut rt, &crate::stack_panel::keys::stack_edit(id));
     assert!(has(&rt, "missing-dialog"));
     tap(&mut rt, "missing-install");
-    settle(&mut rt, "installed", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some());
+    settle(&mut rt, "installed", |s| {
+        no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some()
+    });
     settle(&mut rt, "rendered", crate::app_tests::idle);
     let s = &rt.state;
-    assert!(s.engine.get().unwrap().skipped(s.session.doc.rec().unwrap()).is_empty());
+    assert!(
+        s.engine
+            .get()
+            .unwrap()
+            .skipped(s.session.doc.rec().unwrap())
+            .is_empty()
+    );
     rt.update(|s, _| s.sources.missing = None);
     rt.frame(1.0 / 60.0);
     assert!(!texts(&rt).iter().any(|t| t.contains("(missing)")));
@@ -297,12 +434,23 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     });
     settle(&mut rt, "rendered", crate::app_tests::idle);
     toggle_stack(&mut rt);
-    assert!(texts(&rt).iter().any(|t| t == "needs a newer Grain"), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).iter().any(|t| t == "needs a newer Grain"),
+        "{:?}",
+        texts(&rt)
+    );
     let rec = rt.state.session.doc.rec().cloned().unwrap();
-    let saved = prism_core::edit::SavedRecord::from_json(&serde_json::to_vec(&rec).unwrap()).unwrap();
+    let saved =
+        prism_core::edit::SavedRecord::from_json(&serde_json::to_vec(&rec).unwrap()).unwrap();
     let back = rt.state.engine.get().unwrap().admit(saved).unwrap();
     let inst = back.find(id).unwrap();
-    assert_eq!((inst.tool_version(), inst.params().at_as::<f32>(param_path!("future"))), (9, Some(1.0)));
+    assert_eq!(
+        (
+            inst.tool_version(),
+            inst.params().at_as::<f32>(param_path!("future"))
+        ),
+        (9, Some(1.0))
+    );
 }
 
 #[test]
@@ -314,12 +462,25 @@ fn an_install_asked_for_before_the_engine_exists_waits_for_the_devices_limits() 
     let eng = rt.state.engine.cloned().unwrap();
     rt.state.engine.lose();
     rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
-    let installed = |s: &State| s.sources.store.as_ref().unwrap().get("builtin", "builtin.grain");
-    assert!(installed(&rt.state).is_none(), "nothing is installed before the device's limits are known");
-    assert!(rt.state.sources.installing.contains("builtin.grain"), "the install shows as under way");
+    let installed = |s: &State| {
+        s.sources
+            .store
+            .as_ref()
+            .unwrap()
+            .get("builtin", "builtin.grain")
+    };
+    assert!(
+        installed(&rt.state).is_none(),
+        "nothing is installed before the device's limits are known"
+    );
+    assert!(
+        rt.state.sources.installing.contains("builtin.grain"),
+        "the install shows as under way"
+    );
     rt.update(|s, _| s.set_engine(eng.with_registry(eng.registry().clone())));
     settle(&mut rt, "installed on the device's limits", |s| {
-        no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
+        no_check_install_or_reload_running(s)
+            && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
     });
     assert_eq!(installed(&rt.state).map(|p| p.rev), Some(2));
 }
@@ -328,7 +489,9 @@ fn an_install_asked_for_before_the_engine_exists_waits_for_the_devices_limits() 
 fn a_builtin_installed_before_release_stamps_shows_as_the_builtin_that_runs() {
     let mut rt = app();
     let mut web = web();
-    let unstamped = String::from_utf8(web[PRISM_INDEX].clone()).unwrap().replace(r#","released":"999.0.0""#, "");
+    let unstamped = String::from_utf8(web[PRISM_INDEX].clone())
+        .unwrap()
+        .replace(r#","released":"999.0.0""#, "");
     web.insert(PRISM_INDEX.into(), unstamped.into_bytes());
     with_sources(&mut rt, "unstamped", web);
     rt.update(|s, _| check_due(s));
@@ -337,19 +500,38 @@ fn a_builtin_installed_before_release_stamps_shows_as_the_builtin_that_runs() {
     settle(&mut rt, "installed", no_check_install_or_reload_running);
     let s = &rt.state;
     let src = s.sources.source(DEFAULT_SOURCE).unwrap();
-    let entry = src.tools().iter().find(|e| e.id == "builtin.grain").unwrap();
+    let entry = src
+        .tools()
+        .iter()
+        .find(|e| e.id == "builtin.grain")
+        .unwrap();
     let status = status(s, src, entry);
     assert!(status.package.is_some(), "the package is kept");
     assert_eq!(status.have, Have::BuiltIn, "the built-in is what runs");
-    assert_eq!(tool_name_loaded(s, "builtin.grain").as_deref(), Some("Grain"));
+    assert_eq!(
+        tool_name_loaded(s, "builtin.grain").as_deref(),
+        Some("Grain")
+    );
 }
 
 #[test]
 fn a_pending_tool_dropped_because_its_place_is_gone_is_dropped_without_a_toast() {
     let mut rt = opened();
-    let tone = |id| Instance::for_test(prism_core::InstanceId::for_test(id), ToolId::new("builtin.tone"));
+    let tone = |id| {
+        Instance::for_test(
+            prism_core::InstanceId::for_test(id),
+            ToolId::new("builtin.tone"),
+        )
+    };
     rt.update(|s, _| tell_of_a_dropped_pending_tool(s, PendingDropped::ItsPlaceIsGone));
-    assert_eq!(crate::app_tests::toast_text(&rt.state), "", "a place that is gone drops silently");
+    assert_eq!(
+        crate::app_tests::toast_text(&rt.state),
+        "",
+        "a place that is gone drops silently"
+    );
     rt.update(|s, _| tell_of_a_dropped_pending_tool(s, PendingDropped::ItsToolIsGone(tone(900))));
-    assert!(crate::app_tests::toast_text(&rt.state).contains("is no longer installed"), "a tool that is gone says so");
+    assert!(
+        crate::app_tests::toast_text(&rt.state).contains("is no longer installed"),
+        "a tool that is gone says so"
+    );
 }

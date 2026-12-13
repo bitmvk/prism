@@ -1,6 +1,6 @@
-use prism_core::engine::HostDataKey;
-use crate::document::DrawnVersion;
 use super::*;
+use crate::document::DrawnVersion;
+use prism_core::engine::HostDataKey;
 
 pub(crate) struct ByAStateApplier(());
 
@@ -31,7 +31,6 @@ pub trait Shell: 'static {
     fn media() -> Arc<dyn media::Media>;
 }
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ToolInputKey {
     pub(crate) session_id: crate::session::SessionId,
@@ -39,7 +38,6 @@ pub(crate) struct ToolInputKey {
     pub(crate) prefix_sig: u64,
     pub(crate) engine_epoch: EngineEpoch,
 }
-
 
 pub struct State {
     pub(crate) engine: EngineSlot,
@@ -96,9 +94,17 @@ pub struct State {
     pub(crate) ramps: crate::ramp_bakes::RampBakes,
     pub(crate) memory_warning_answers: crate::lifecycle::MemoryWarningAnswers,
     pub(crate) instance_menu: bool,
-    pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, DrawnVersion, EngineEpoch, String)>>,
+    pub(crate) vignette_source: RefCell<
+        Option<(
+            prism_core::edit::SourceRef,
+            DrawnVersion,
+            EngineEpoch,
+            String,
+        )>,
+    >,
     pub(crate) hook_failures: RefCell<crate::hook_failures::HookFailures>,
-    pub(crate) lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, EngineEpoch, [bool; 2])>>,
+    pub(crate) lens_warp_available:
+        RefCell<Option<(prism_core::edit::SourceRef, EngineEpoch, [bool; 2])>>,
     pub(crate) prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
     pub(crate) preview_asks: crate::preview::Preview,
     pub(crate) icons: crate::Icons,
@@ -308,7 +314,10 @@ impl State {
 
     pub(crate) fn open_the_tool_a_stand_in_stood_for(&mut self, id: InstanceId) {
         let stand_in = self.session.drop_pending().map(|i| i.id());
-        assert!(stand_in.is_some(), "a stand-in is pending when the tool it stood for comes back");
+        assert!(
+            stand_in.is_some(),
+            "a stand-in is pending when the tool it stood for comes back"
+        );
         self.session.doc.open_the_committed(id);
         self.session.jobs.curve_histograms.promote_pending(id);
     }
@@ -400,10 +409,17 @@ impl State {
         self.tool_ctx_cached(inst)
     }
 
-    pub(crate) fn shown_value(&self, id: InstanceId, path: &ParamPath) -> Option<Cow<'_, ParamValue>> {
+    pub(crate) fn shown_value(
+        &self,
+        id: InstanceId,
+        path: &ParamPath,
+    ) -> Option<Cow<'_, ParamValue>> {
         let inst = self.find_instance(id)?;
         if white_balance::is_white_balance(inst.tool())
-            && let Some(def) = self.engine.get().and_then(|eng| eng.registry().tool(inst.tool()))
+            && let Some(def) = self
+                .engine
+                .get()
+                .and_then(|eng| eng.registry().tool(inst.tool()))
             && let Some(ctx) = self.instance_ctx(id)
             && let Some(as_shot) = white_balance::shown_as_shot(def, inst.params(), &ctx, path)
         {
@@ -412,7 +428,11 @@ impl State {
         inst.params().at(path).map(Cow::Borrowed)
     }
 
-    pub(crate) fn apply<T>(&mut self, change: Change, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
+    pub(crate) fn apply<T>(
+        &mut self,
+        change: Change,
+        f: impl FnOnce(&mut RecordEdit<'_>) -> T,
+    ) -> Option<T> {
         let eng = self.engine.cloned()?;
         self.matrix_taps.forget();
         let out = self.session.apply(ByAStateApplier(()), &eng, change, f)?;
@@ -421,10 +441,15 @@ impl State {
         Some(out)
     }
 
-    pub(crate) fn apply_outside_undo_rendering_only_what_it_redrew<T>(&mut self, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
+    pub(crate) fn apply_outside_undo_rendering_only_what_it_redrew<T>(
+        &mut self,
+        f: impl FnOnce(&mut RecordEdit<'_>) -> T,
+    ) -> Option<T> {
         let eng = self.engine.cloned()?;
         let drawn_before = self.session.doc.drawn_version();
-        let out = self.session.apply(ByAStateApplier(()), &eng, Change::OUTSIDE_UNDO, f)?;
+        let out = self
+            .session
+            .apply(ByAStateApplier(()), &eng, Change::OUTSIDE_UNDO, f)?;
         self.report_contexts_not_followed(Vec::new());
         if self.session.doc.drawn_version() != drawn_before {
             self.render_document();
@@ -432,24 +457,47 @@ impl State {
         Some(out)
     }
 
-    pub(crate) fn apply_a_step_the_mask_overlay_draws_without_rendering_the_photo<T>(&mut self, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
+    pub(crate) fn apply_a_step_the_mask_overlay_draws_without_rendering_the_photo<T>(
+        &mut self,
+        f: impl FnOnce(&mut RecordEdit<'_>) -> T,
+    ) -> Option<T> {
         let eng = self.engine.cloned()?;
-        self.session.apply(ByAStateApplier(()), &eng, Change::recorded(crate::Progress::GestureStepDrawnByAnOverlay), f)
+        self.session.apply(
+            ByAStateApplier(()),
+            &eng,
+            Change::recorded(crate::Progress::GestureStepDrawnByAnOverlay),
+            f,
+        )
     }
 
-    pub(crate) fn follow_the_changed_host_before_the_engine_redraws(&mut self, seen: &crate::follow_context::ContextsSeen) {
+    pub(crate) fn follow_the_changed_host_before_the_engine_redraws(
+        &mut self,
+        seen: &crate::follow_context::ContextsSeen,
+    ) {
         let Some(eng) = self.engine.cloned() else {
             return;
         };
-        self.session.apply_since(ByAStateApplier(()), &eng, Change::OUTSIDE_UNDO, seen, |_| {});
+        self.session.apply_since(
+            ByAStateApplier(()),
+            &eng,
+            Change::OUTSIDE_UNDO,
+            seen,
+            |_| {},
+        );
         self.report_contexts_not_followed(Vec::new());
     }
 
-    pub(crate) fn commit_pending<T>(&mut self, change: Change, set: impl FnOnce(&mut Instance) -> Result<(), T>) -> Option<Result<(), T>> {
+    pub(crate) fn commit_pending<T>(
+        &mut self,
+        change: Change,
+        set: impl FnOnce(&mut Instance) -> Result<(), T>,
+    ) -> Option<Result<(), T>> {
         let eng = self.engine.cloned()?;
         let id = self.session.doc.pending()?.id();
         self.matrix_taps.forget();
-        let out = self.session.commit_pending(ByAStateApplier(()), &eng, change, set)?;
+        let out = self
+            .session
+            .commit_pending(ByAStateApplier(()), &eng, change, set)?;
         if out.is_ok() {
             self.session.jobs.curve_histograms.promote_pending(id);
             self.after_document_change();
@@ -457,8 +505,13 @@ impl State {
         Some(out)
     }
 
-    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: prism_core::engine::KeyedEngine) -> Option<crate::session::PendingDropped> {
-        let dropped = self.session.follow_a_tool_reload(ByAStateApplier(()), &reloaded.engine);
+    pub(crate) fn follow_a_tool_reload(
+        &mut self,
+        reloaded: prism_core::engine::KeyedEngine,
+    ) -> Option<crate::session::PendingDropped> {
+        let dropped = self
+            .session
+            .follow_a_tool_reload(ByAStateApplier(()), &reloaded.engine);
         self.set_engine(reloaded);
         self.render_document();
         dropped
@@ -469,7 +522,9 @@ impl State {
         change: impl FnOnce(&mut crate::session::Session, ByAStateApplier, &prism_core::Engine) -> bool,
         follow: impl FnOnce(&mut Self),
     ) {
-        let Some(eng) = self.engine.cloned() else { return };
+        let Some(eng) = self.engine.cloned() else {
+            return;
+        };
         if !change(&mut self.session, ByAStateApplier(()), &eng) {
             return;
         }
@@ -495,7 +550,9 @@ impl State {
     }
 
     pub(crate) fn open_export_panel(&mut self) {
-        if self.session.doc.rec().is_none() || pending_guides::defer_until_settled(self, |s| s.open_export_panel()) {
+        if self.session.doc.rec().is_none()
+            || pending_guides::defer_until_settled(self, |s| s.open_export_panel())
+        {
             return;
         }
         let stem = export::stem(&self.session.photo.name).to_string();
@@ -522,7 +579,8 @@ impl State {
         self.exporting.start(rec.source().id.clone(), move || {
             guard(
                 move || {
-                    let file = export::render_file(&eng, &rec, source_exif.as_deref(), &choice, &*media)?;
+                    let file =
+                        export::render_file(&eng, &rec, source_exif.as_deref(), &choice, &*media)?;
                     drop(photo_source);
                     let name = media.write_export(&location, &name, choice.mime(), &file.bytes)?;
                     Ok(ExportOut {
@@ -568,7 +626,8 @@ enum EngineState {
 }
 
 pub(crate) const PRISM_IS_STILL_STARTING: &str = "Prism is still starting, try again in a moment";
-pub(crate) const THE_GPU_HAS_NOT_COME_BACK: &str = "The GPU stopped and hasn't come back yet, try again in a moment";
+pub(crate) const THE_GPU_HAS_NOT_COME_BACK: &str =
+    "The GPU stopped and hasn't come back yet, try again in a moment";
 pub(crate) const THE_GPU_IS_UNAVAILABLE: &str = "The GPU is unavailable";
 
 #[derive(Default)]
@@ -629,15 +688,24 @@ impl EngineSlot {
     }
 
     pub(crate) fn with_epoch(&self) -> Option<EngineAtEpoch<'_>> {
-        Some(EngineAtEpoch { eng: self.get()?, epoch: self.epoch })
+        Some(EngineAtEpoch {
+            eng: self.get()?,
+            epoch: self.epoch,
+        })
     }
 
     pub(crate) fn epoch(&self) -> EngineEpoch {
         self.epoch
     }
 
-    pub(crate) fn put(&mut self, prism_core::engine::KeyedEngine { engine, host_data }: prism_core::engine::KeyedEngine) {
-        self.state = EngineState::Running(HeldEngine { engine: Arc::new(engine), host_data });
+    pub(crate) fn put(
+        &mut self,
+        prism_core::engine::KeyedEngine { engine, host_data }: prism_core::engine::KeyedEngine,
+    ) {
+        self.state = EngineState::Running(HeldEngine {
+            engine: Arc::new(engine),
+            host_data,
+        });
         self.its_output_changed();
     }
 
@@ -652,7 +720,11 @@ impl EngineSlot {
 }
 
 impl State {
-    pub(crate) fn change_the_engines_host_data(&mut self, change: impl FnOnce(&Self, &Engine, &HostDataKey), follow: impl FnOnce(&mut Self)) {
+    pub(crate) fn change_the_engines_host_data(
+        &mut self,
+        change: impl FnOnce(&Self, &Engine, &HostDataKey),
+        follow: impl FnOnce(&mut Self),
+    ) {
         let Some(held) = self.engine.held() else {
             return;
         };
@@ -677,12 +749,25 @@ mod engine_slot_tests {
     #[test]
     fn the_engine_slot_says_why_there_is_no_engine_in_one_of_three_ways() {
         let mut slot = EngineSlot::default();
-        assert_eq!(slot.why_there_is_none(), Some((PRISM_IS_STILL_STARTING, crate::ToastKind::Info)));
+        assert_eq!(
+            slot.why_there_is_none(),
+            Some((PRISM_IS_STILL_STARTING, crate::ToastKind::Info))
+        );
         slot.lose();
-        assert_eq!(slot.why_there_is_none(), Some((THE_GPU_HAS_NOT_COME_BACK, crate::ToastKind::Info)), "a loss with no new device yet is not starting");
+        assert_eq!(
+            slot.why_there_is_none(),
+            Some((THE_GPU_HAS_NOT_COME_BACK, crate::ToastKind::Info)),
+            "a loss with no new device yet is not starting"
+        );
         slot.starting();
-        assert_eq!(slot.why_there_is_none(), Some((PRISM_IS_STILL_STARTING, crate::ToastKind::Info)));
+        assert_eq!(
+            slot.why_there_is_none(),
+            Some((PRISM_IS_STILL_STARTING, crate::ToastKind::Info))
+        );
         slot.cannot_start();
-        assert_eq!(slot.why_there_is_none(), Some((THE_GPU_IS_UNAVAILABLE, crate::ToastKind::Error)));
+        assert_eq!(
+            slot.why_there_is_none(),
+            Some((THE_GPU_IS_UNAVAILABLE, crate::ToastKind::Error))
+        );
     }
 }

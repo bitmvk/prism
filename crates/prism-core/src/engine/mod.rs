@@ -1,67 +1,73 @@
-mod sources;
-mod records;
-mod uploads;
-mod settings;
-mod mapping;
-mod export;
 mod bake;
-mod params;
 mod encode;
+mod export;
+mod mapping;
+mod params;
 mod probes;
+mod records;
 mod sample_every;
+mod settings;
+mod sources;
+mod uploads;
 
-use encode::{Encoder, Encoding};
-use uploads::engine_constants;
 pub use encode::display_texture;
-pub use uploads::{EngineId, HostDataKey, KeyedEngine};
 pub(crate) use encode::{EncodeTarget, Spaces};
+use encode::{Encoder, Encoding};
 pub(crate) use probes::{ProbeSite, probe_scale_for, probe_sites};
+use uploads::engine_constants;
+pub use uploads::{EngineId, HostDataKey, KeyedEngine};
 
-use crate::color::{OutputTarget, PQ_SIGNAL_ONE_NITS, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
-use crate::export::{ExportDepth, ExportEncoder, ExportImage, ExportPixels, ExportSize, Sharpening};
-use crate::edit::{
-    EditRecord, Instance, InstanceId, Node, RawBlock, Role, Slot, SourceId, SourceRef, StackEntry, index_holding,
+use crate::cache::{
+    AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome,
+    ProbeSiteKey,
 };
+pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
+use crate::color::{
+    OutputTarget, PQ_SIGNAL_ONE_NITS, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix,
+};
+use crate::edit::{
+    EditRecord, Instance, InstanceId, Node, RawBlock, Role, Slot, SourceId, SourceRef, StackEntry,
+    index_holding,
+};
+use crate::error::{Advice, CfaSize, Problem, ToolFailure};
+use crate::error::{EngineError, Issue, Result};
 use crate::exec::{
-    CoreRes, EngineConstants, Exec, Switches, ShaderUnitKey, FrameExtent, FramePixels, Region, Stop,
-    reaches_into, source_frame,
+    CoreRes, EngineConstants, Exec, FrameExtent, FramePixels, Region, ShaderUnitKey, Stop,
+    Switches, reaches_into, source_frame,
+};
+use crate::exec::{instance_failed, tool_failed};
+use crate::export::{
+    ExportDepth, ExportEncoder, ExportImage, ExportPixels, ExportSize, Sharpening,
 };
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{
-    BufferRange, GpuContext, GpuSuspect, Img, InFlight, LutVolume, Recording, Res,
-    storage, uniform,
+    BufferRange, GpuContext, GpuSuspect, Img, InFlight, LutVolume, Recording, Res, storage, uniform,
 };
+use crate::internal::EncodeParams;
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
+use crate::lock::Leaf;
 use crate::params::{BlobRef, ParamValue, Params};
+use crate::plan::{Layout, LayoutAt, Uniforms};
 use crate::raw::Original;
 use crate::registry::Registry;
-use crate::tool::{
-    Advisory, BakeCtx, Caller, Blob, BlobData, CpuImage, Ctx, FrameProbe, ProbeRunAtExecution, HandleShape, Hook, HookOutcome, InputKind,
-    ProbeValue, Recorded, ToolDef, ToolId, ToolKind, ToolOutput,
-};
-use crate::exec::{instance_failed, tool_failed};
-use crate::resolve::{NOTHING_RENDERED, Resolved, RunView, Skip, SkipRule, Skipped};
-use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome, ProbeSiteKey};
-pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
-use crate::plan::{Layout, LayoutAt, Uniforms};
 use crate::render::{MaskOverlay, Purpose, Render, RenderCtx, Rgb8, Rgb16};
-use crate::internal::EncodeParams;
+use crate::resolve::{NOTHING_RENDERED, Resolved, RunView, Skip, SkipRule, Skipped};
+use crate::scale::{ReadScale, RenderScale};
+use crate::source::{Source, SourceTable};
+use crate::tool::{
+    Advisory, BakeCtx, Blob, BlobData, Caller, CpuImage, Ctx, FrameProbe, HandleShape, Hook,
+    HookOutcome, InputKind, ProbeRunAtExecution, ProbeValue, Recorded, ToolDef, ToolId, ToolKind,
+    ToolOutput,
+};
+use crate::util::ContentHash;
 use crate::wgsl::assemble::ShaderUnit;
 use crate::wgsl::block::{GpuBlock, WgslEnum};
 use crate::wgsl::globals::CoreGlobals;
-use crate::wgsl::{
-    ATLAS_WIDTH, BlobTexels, LUT_SIZE, LUT_TEXELS, Resources, ShaderError,
-};
-use crate::util::ContentHash;
-use crate::error::{EngineError, Issue, Result};
-use crate::error::{Advice, CfaSize, Problem, ToolFailure};
-use crate::scale::{ReadScale, RenderScale};
-use crate::source::{Source, SourceTable};
+use crate::wgsl::{ATLAS_WIDTH, BlobTexels, LUT_SIZE, LUT_TEXELS, Resources, ShaderError};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use crate::lock::Leaf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderRequest {
@@ -97,7 +103,13 @@ impl RenderRequest {
     }
 
     pub(crate) fn reading(self, opened: Size, read: Size) -> ReadView {
-        let read_scale = |s: RenderScale| if opened == read { s.reading_opened() } else { s.reading(opened, read) };
+        let read_scale = |s: RenderScale| {
+            if opened == read {
+                s.reading_opened()
+            } else {
+                s.reading(opened, read)
+            }
+        };
         let scale = read_scale(self.scale);
         ReadView {
             region: self.region,
@@ -182,7 +194,11 @@ impl OutputMap {
         self.to_frame[0] / self.to_frame[1]
     }
 
-    pub fn to_from(&self, caller: Caller, uv: [f32; 2]) -> std::result::Result<[f32; 2], crate::tool::HookFailure> {
+    pub fn to_from(
+        &self,
+        caller: Caller,
+        uv: [f32; 2],
+    ) -> std::result::Result<[f32; 2], crate::tool::HookFailure> {
         let mut p = Pt::new(uv[0] * self.to_frame[0], uv[1] * self.to_frame[1]);
         for s in self.undo.iter().rev() {
             p = s.def.map_to_input(caller, &s.params, &s.ctx, p)?;
@@ -355,7 +371,8 @@ impl Engine {
         eng.sources = self.sources.clone();
         eng.sources.caches_follow(&eng.caches);
         eng.turn = self.turn.clone();
-        eng.pipelines = crate::gpu::ServedPipelines::new(self.pipelines.cache().clone(), &eng.registry);
+        eng.pipelines =
+            crate::gpu::ServedPipelines::new(self.pipelines.cache().clone(), &eng.registry);
         eng.set_max_tile(self.max_tile());
         eng.set_max_megapixels(self.max_megapixels());
         eng.set_cache_budget(self.caches.total());
@@ -365,9 +382,11 @@ impl Engine {
         let gpu_skips = self.gpu_skips.lock().clone();
         *eng.gpu_skips.lock() = gpu_skips;
         let host_data = HostDataKey::of(&eng);
-        KeyedEngine { engine: eng, host_data }
+        KeyedEngine {
+            engine: eng,
+            host_data,
+        }
     }
-
 }
 
 #[cfg(test)]
@@ -382,7 +401,11 @@ mod tests {
 
     impl crate::host::LensProfiles for EveryLensHasK1 {
         fn profile(&self, _: &crate::io::LensInfo) -> Option<crate::host::LensProfile> {
-            Some(crate::host::LensProfile { lens: "any".into(), k: [self.0, 0.0, 0.0], imported: true })
+            Some(crate::host::LensProfile {
+                lens: "any".into(),
+                k: [self.0, 0.0, 0.0],
+                imported: true,
+            })
         }
     }
 
@@ -451,8 +474,13 @@ mod tests {
     #[should_panic(expected = "was used on engine")]
     fn a_host_data_key_of_one_engine_is_refused_by_another() {
         let gpu = crate::testing::gpu();
-        let one = KeyedEngine::new(gpu.clone(), Registry::new(crate::registry::DeviceLimits::DESKTOP));
-        let copy = one.engine.with_registry(Registry::new(crate::registry::DeviceLimits::DESKTOP));
+        let one = KeyedEngine::new(
+            gpu.clone(),
+            Registry::new(crate::registry::DeviceLimits::DESKTOP),
+        );
+        let copy = one
+            .engine
+            .with_registry(Registry::new(crate::registry::DeviceLimits::DESKTOP));
         copy.engine.set_ml(None, &copy.host_data);
         copy.engine.set_ml(None, &one.host_data);
     }
@@ -463,7 +491,10 @@ mod tests {
         let mut reg = Registry::new(crate::registry::DeviceLimits::DESKTOP);
         let def = probe_tool();
         reg.add_tool(def.clone()).unwrap();
-        let KeyedEngine { engine: eng, host_data: key } = KeyedEngine::new(gpu, reg);
+        let KeyedEngine {
+            engine: eng,
+            host_data: key,
+        } = KeyedEngine::new(gpu, reg);
 
         let size = Size::new(64, 64);
         let src_img = SourceImage::new(
@@ -489,19 +520,35 @@ mod tests {
         let at = |scale: f32| ReadView::whole(ReadScale::from_policy(scale));
         let (stale_proxy_ctx, stale_direct_ctx) = (preview(), preview());
         let (g1, reqs_g1, base_key_g1, proxy_key_g1) = stale_proxy_ctx
-            .run(&res, src.clone(), at(0.5), None, switches(), |stale_proxy| {
-                stale_direct_ctx.run(&res, src.clone(), at(1.0), None, switches(), |stale_direct| {
-                    let g1 = stale_direct.pass.plan.layout.host_data.generation();
-                    let reqs_g1 = stale_direct.requirements(Region::new(0, 0, 64, 64)).unwrap();
-                    let base_key_g1 = stale_direct.base_key(&reqs_g1);
-                    let proxy_key_g1 = stale_proxy.proxy_key();
+            .run(
+                &res,
+                src.clone(),
+                at(0.5),
+                None,
+                switches(),
+                |stale_proxy| {
+                    stale_direct_ctx.run(
+                        &res,
+                        src.clone(),
+                        at(1.0),
+                        None,
+                        switches(),
+                        |stale_direct| {
+                            let g1 = stale_direct.pass.plan.layout.host_data.generation();
+                            let reqs_g1 = stale_direct
+                                .requirements(Region::new(0, 0, 64, 64))
+                                .unwrap();
+                            let base_key_g1 = stale_direct.base_key(&reqs_g1);
+                            let proxy_key_g1 = stale_proxy.proxy_key();
 
-                    eng.set_lens_profiles(k1_for_every_lens(0.75), &key);
-                    stale_proxy.run(Region::new(0, 0, 32, 32)).unwrap();
-                    stale_direct.run(Region::new(0, 0, 64, 64)).unwrap();
-                    Ok((g1, reqs_g1, base_key_g1, proxy_key_g1))
-                })
-            })
+                            eng.set_lens_profiles(k1_for_every_lens(0.75), &key);
+                            stale_proxy.run(Region::new(0, 0, 32, 32)).unwrap();
+                            stale_direct.run(Region::new(0, 0, 64, 64)).unwrap();
+                            Ok((g1, reqs_g1, base_key_g1, proxy_key_g1))
+                        },
+                    )
+                },
+            )
             .unwrap();
         let g2 = eng.host_data().generation();
         assert_ne!(
@@ -521,24 +568,67 @@ mod tests {
         drop((stale_proxy_ctx, stale_direct_ctx));
         let (fresh_direct_ctx, fresh_proxy_ctx) = (preview(), preview());
         let fresh_base_key = fresh_direct_ctx
-            .run(&res, src.clone(), at(1.0), None, switches(), |ex| Ok(ex.base_key(&reqs_g1)))
+            .run(&res, src.clone(), at(1.0), None, switches(), |ex| {
+                Ok(ex.base_key(&reqs_g1))
+            })
             .unwrap();
         let fresh_proxy_key = fresh_proxy_ctx
-            .run(&res, src.clone(), at(0.5), None, switches(), |ex| Ok(ex.proxy_key()))
+            .run(&res, src.clone(), at(0.5), None, switches(), |ex| {
+                Ok(ex.proxy_key())
+            })
             .unwrap();
-        assert_ne!(base_key_g1, fresh_base_key, "base_key must include host_data generation");
-        assert_ne!(proxy_key_g1, fresh_proxy_key, "proxy_key must include host_data generation");
         assert_ne!(
-            Engine::probe_input_key_for_entries(&src, res.run_view(), res.raw_key(), NOTHING_RENDERED, g1),
-            Engine::probe_input_key_for_entries(&src, res.run_view(), res.raw_key(), NOTHING_RENDERED, g2),
+            base_key_g1, fresh_base_key,
+            "base_key must include host_data generation"
+        );
+        assert_ne!(
+            proxy_key_g1, fresh_proxy_key,
+            "proxy_key must include host_data generation"
+        );
+        assert_ne!(
+            Engine::probe_input_key_for_entries(
+                &src,
+                res.run_view(),
+                res.raw_key(),
+                NOTHING_RENDERED,
+                g1
+            ),
+            Engine::probe_input_key_for_entries(
+                &src,
+                res.run_view(),
+                res.raw_key(),
+                NOTHING_RENDERED,
+                g2
+            ),
             "probe_input_key must include host_data generation"
         );
         drop((fresh_direct_ctx, fresh_proxy_ctx));
 
-        let (out_direct, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(RenderScale::new(1.0)), crate::render::NEVER_STALE), crate::render::Encoded).unwrap();
-        let (out_proxy, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(RenderScale::new(0.5)), crate::render::NEVER_STALE), crate::render::Encoded).unwrap();
+        let (out_direct, _) = eng
+            .render(
+                &rec,
+                &crate::render::Render::preview(
+                    RenderRequest::full(RenderScale::new(1.0)),
+                    crate::render::NEVER_STALE,
+                ),
+                crate::render::Encoded,
+            )
+            .unwrap();
+        let (out_proxy, _) = eng
+            .render(
+                &rec,
+                &crate::render::Render::preview(
+                    RenderRequest::full(RenderScale::new(0.5)),
+                    crate::render::NEVER_STALE,
+                ),
+                crate::render::Encoded,
+            )
+            .unwrap();
         let probe = eng.frame_probe_value(&rec, inst_id).unwrap().unwrap();
-        assert_eq!(probe.stat[0], 0.75, "a fresh render sees the new generation's probe");
+        assert_eq!(
+            probe.stat[0], 0.75,
+            "a fresh render sees the new generation's probe"
+        );
         assert!(
             out_direct.data[0][0] > 0.85,
             "direct render got stale G1 pixels (0.1 + 0.25 linear, not 0.1 + 0.75): {:?}",
@@ -551,4 +641,3 @@ mod tests {
         );
     }
 }
-

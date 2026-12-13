@@ -1,21 +1,20 @@
 use crate::common;
-use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
-use prism_core::param_path;
 use common::*;
+use prism_core::RenderScale;
 use prism_core::edit::StackEntry;
+use prism_core::param_path;
 use prism_core::params::Curve;
+use prism_core::render::{Encoded, Render};
 use prism_core::{Engine, Params, Primaries, Pt, RenderRequest, Size, ToolId};
 
 fn color_record(eng: &Engine, name: &str, rgb: [f32; 3]) -> Photo {
     let data = vec![[rgb[0], rgb[1], rgb[2], 1.0]; (W * H) as usize];
-    let mut rec = add_photo(
-        eng,
-        rgba_texels_source(name, Size::new(W, H), data)
-    );
-    rec.edit(eng.registry(), |rec| rec.set_working(prism_core::WorkingSpace {
-        primaries: Primaries::REC709,
-    }));
+    let mut rec = add_photo(eng, rgba_texels_source(name, Size::new(W, H), data));
+    rec.edit(eng.registry(), |rec| {
+        rec.set_working(prism_core::WorkingSpace {
+            primaries: Primaries::REC709,
+        })
+    });
     rec
 }
 
@@ -215,12 +214,30 @@ fn all_curves_compose_and_tiled_equals_untiled() {
 
     eng.set_max_tile(64);
     let whole = make("tc-all-whole");
-    let (a, s1) = eng.render(&whole, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (a, s1) = eng
+        .render(
+            &whole,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(s1.tiles, 1);
 
     eng.set_max_tile(32);
     let tiled = make("tc-all-tiled");
-    let (b, s2) = eng.render(&tiled, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (b, s2) = eng
+        .render(
+            &tiled,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert!(s2.tiles > 1, "{s2:?}");
     let d = max_diff(&a, &b);
     assert!(d < 1e-6, "tiled differs by {d}");
@@ -270,7 +287,9 @@ fn v1_records_get_the_new_curves_on_upgrade() {
     *inst.params_checked_on_drop(eng.registry()) = params;
     inst = inst.as_saved_at_version(1, |_| ());
     let id = inst.id();
-    rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    rec.edit_as_an_older_app_saved_it(|rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst))
+    });
 
     rec.rec = reopen(&eng, &rec);
     let p = rec.find(id).unwrap().params();
@@ -312,9 +331,16 @@ fn an_adopted_v1_entry_gets_the_new_curves() {
         id
     });
     let adopted = rec.find(id).unwrap();
-    assert_eq!(adopted.tool_version(), def.version, "adopting upgrades the instance");
     assert_eq!(
-        adopted.params().at_as::<Curve>(param_path!("luminance")).unwrap(),
+        adopted.tool_version(),
+        def.version,
+        "adopting upgrades the instance"
+    );
+    assert_eq!(
+        adopted
+            .params()
+            .at_as::<Curve>(param_path!("luminance"))
+            .unwrap(),
         Curve::identity(),
         "the adopted v1 entry gets the identity point curve"
     );
@@ -324,18 +350,41 @@ fn an_adopted_v1_entry_gets_the_new_curves() {
 fn a_v1_tone_curve_gains_a_luminance_curve_that_changes_nothing_and_flat_vs_curves() {
     let def = common::builtin_variant("builtin.tone_curve");
     let migrate = |from: u32, p: Params| value(def.callbacks.migrate(from, p));
-    let lifted = Curve { points: vec![Pt::new(0.0, 0.1), Pt::new(1.0, 1.0)] };
-    let v1 = Params::default().with("master", lifted.clone()).with("red", Curve::identity());
+    let lifted = Curve {
+        points: vec![Pt::new(0.0, 0.1), Pt::new(1.0, 1.0)],
+    };
+    let v1 = Params::default()
+        .with("master", lifted.clone())
+        .with("red", Curve::identity());
     let p = migrate(1, v1);
-    assert_eq!(p.at_as::<Curve>(param_path!("master")), Some(lifted.clone()), "a v1 curve is kept");
-    assert_eq!(p.at_as::<Curve>(param_path!("luminance")), Some(Curve::identity()));
+    assert_eq!(
+        p.at_as::<Curve>(param_path!("master")),
+        Some(lifted.clone()),
+        "a v1 curve is kept"
+    );
+    assert_eq!(
+        p.at_as::<Curve>(param_path!("luminance")),
+        Some(Curve::identity())
+    );
     for vs in ["lum_sat", "hue_hue", "hue_sat", "hue_lum"] {
-        assert_eq!(p.at_as::<Curve>(&prism_core::ParamPath::key(vs)), Some(Curve::flat(0.5)), "{vs} is flat at no change");
+        assert_eq!(
+            p.at_as::<Curve>(&prism_core::ParamPath::key(vs)),
+            Some(Curve::flat(0.5)),
+            "{vs} is flat at no change"
+        );
     }
-    assert_eq!(migrate(1, p.clone()), p, "migrating twice equals migrating once");
+    assert_eq!(
+        migrate(1, p.clone()),
+        p,
+        "migrating twice equals migrating once"
+    );
 
     let already = Params::default().with("hue_sat", lifted.clone());
-    assert_eq!(migrate(1, already).at_as::<Curve>(param_path!("hue_sat")), Some(lifted.clone()), "a vs curve a v1 edit had is kept");
+    assert_eq!(
+        migrate(1, already).at_as::<Curve>(param_path!("hue_sat")),
+        Some(lifted.clone()),
+        "a vs curve a v1 edit had is kept"
+    );
     let v2 = def.default_params().with("hue_sat", lifted);
     assert_eq!(migrate(2, v2.clone()), v2, "a v2 tone curve is left alone");
 }

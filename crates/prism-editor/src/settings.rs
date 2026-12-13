@@ -1,8 +1,8 @@
+use crate::State;
 use crate::export::{
     BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality, FileFormat,
     SharpenChoice, SizeChoice,
 };
-use crate::State;
 use prism_core::host::ModelId;
 use prism_ml::{Format, ModelFile, RunsOn};
 use rune::prefs::{Prefs, PrefsError};
@@ -16,7 +16,10 @@ pub(crate) struct EveryChangeTried<'p> {
 
 impl<'p> EveryChangeTried<'p> {
     pub(crate) fn on(prefs: &'p mut Prefs) -> Self {
-        Self { prefs, first_failure: Ok(()) }
+        Self {
+            prefs,
+            first_failure: Ok(()),
+        }
     }
 
     pub(crate) fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) {
@@ -83,15 +86,23 @@ fn file_of_prefs_key(key: &str) -> Option<ModelFile> {
         "tflite" => Format::Tflite,
         _ => return None,
     };
-    Some(ModelFile { id: ModelId::new(parts.next()?), format, runs_on })
+    Some(ModelFile {
+        id: ModelId::new(parts.next()?),
+        format,
+        runs_on,
+    })
 }
 
 fn targets_of_prefs_keys(stored: BTreeMap<String, Targets>) -> BTreeMap<ModelFile, Targets> {
-    (stored.into_iter()).filter_map(|(key, targets)| Some((file_of_prefs_key(&key)?, targets))).collect()
+    (stored.into_iter())
+        .filter_map(|(key, targets)| Some((file_of_prefs_key(&key)?, targets)))
+        .collect()
 }
 
 fn targets_by_prefs_key(targets: &BTreeMap<ModelFile, Targets>) -> BTreeMap<String, Targets> {
-    (targets.iter()).map(|(file, targets)| (prefs_key(file), targets.clone())).collect()
+    (targets.iter())
+        .map(|(file, targets)| (prefs_key(file), targets.clone()))
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -160,11 +171,18 @@ impl Settings {
                 .and_then(|v| Refine::ALL.into_iter().find(|r| refine_key(*r) == v))
                 .unwrap_or(d.ai_refine),
             ai_matting: p.get(AI_MATTING),
-            ai_targets: p.get::<BTreeMap<String, Targets>>(AI_TARGETS).map(targets_of_prefs_keys).unwrap_or(d.ai_targets),
+            ai_targets: p
+                .get::<BTreeMap<String, Targets>>(AI_TARGETS)
+                .map(targets_of_prefs_keys)
+                .unwrap_or(d.ai_targets),
         }
     }
 
-    pub(crate) fn store_changed_fields(&self, stored: &Self, p: &mut Prefs) -> Result<(), PrefsError> {
+    pub(crate) fn store_changed_fields(
+        &self,
+        stored: &Self,
+        p: &mut Prefs,
+    ) -> Result<(), PrefsError> {
         let mut w = EveryChangeTried::on(p);
         if self.photo_drag != stored.photo_drag {
             w.set(PHOTO_DRAG, &self.photo_drag);
@@ -299,7 +317,12 @@ pub(crate) enum Refine {
 }
 
 impl Refine {
-    pub(crate) const ALL: [Refine; 4] = [Refine::Off, Refine::TwoPass, Refine::Matting, Refine::TwoPassMatting];
+    pub(crate) const ALL: [Refine; 4] = [
+        Refine::Off,
+        Refine::TwoPass,
+        Refine::Matting,
+        Refine::TwoPassMatting,
+    ];
 
     pub(crate) fn two_pass(self) -> bool {
         matches!(self, Self::TwoPass | Self::TwoPassMatting)
@@ -341,7 +364,9 @@ mod tests {
         changed.raw_vignette_correction = false;
         changed.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
         changed.unapplied_guides = UnappliedGuides::Discard;
-        changed.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
+        changed
+            .store_changed_fields(&Settings::load(&p), &mut p)
+            .unwrap();
         assert_eq!(
             p.get::<String>(UNAPPLIED_GUIDES).as_deref(),
             Some("discard")
@@ -408,9 +433,17 @@ mod tests {
         let mut p = Prefs::memory();
         let mut s = Settings::load(&p);
         assert!(s.ai_targets.is_empty());
-        let file = |runs_on| ModelFile { id: ModelId::new("m"), format: Format::Tflite, runs_on };
-        s.ai_targets.insert(file(RunsOn::Gpu), vec![Target::on(Cpu), Target::off(Gpu), Target::on(Npu)]);
-        s.ai_targets.insert(file(RunsOn::Npu), vec![Target::on(Npu)]);
+        let file = |runs_on| ModelFile {
+            id: ModelId::new("m"),
+            format: Format::Tflite,
+            runs_on,
+        };
+        s.ai_targets.insert(
+            file(RunsOn::Gpu),
+            vec![Target::on(Cpu), Target::off(Gpu), Target::on(Npu)],
+        );
+        s.ai_targets
+            .insert(file(RunsOn::Npu), vec![Target::on(Npu)]);
         s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert_eq!(
@@ -421,7 +454,8 @@ mod tests {
 
     #[test]
     fn a_prefs_file_an_older_build_wrote_loads_and_is_written_back_byte_for_byte() {
-        let dir = std::env::temp_dir().join(format!("prism-settings-models-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("prism-settings-models-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let old = serde_json::to_vec_pretty(&serde_json::json!({
@@ -438,12 +472,21 @@ mod tests {
         let loaded = Settings::load(&Prefs::at(dir.join("old.json")));
         assert_eq!(loaded.default_model, Some(ModelId::new("isnet-general")));
         assert_eq!(
-            loaded.ai_targets[&ModelFile { id: ModelId::new("isnet-general-8bit"), format: Format::Tflite, runs_on: RunsOn::Npu }],
+            loaded.ai_targets[&ModelFile {
+                id: ModelId::new("isnet-general-8bit"),
+                format: Format::Tflite,
+                runs_on: RunsOn::Npu
+            }],
             [Target::on(Accelerator::Npu)]
         );
         let mut rewritten = Prefs::at(dir.join("rewritten.json"));
-        loaded.store_changed_fields(&Settings::default(), &mut rewritten).unwrap();
-        assert_eq!(String::from_utf8(std::fs::read(dir.join("rewritten.json")).unwrap()).unwrap(), String::from_utf8(old).unwrap());
+        loaded
+            .store_changed_fields(&Settings::default(), &mut rewritten)
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(std::fs::read(dir.join("rewritten.json")).unwrap()).unwrap(),
+            String::from_utf8(old).unwrap()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -454,7 +497,10 @@ mod tests {
         assert_eq!(s.ai_matting, None);
         s.ai_matting = Some("modnet-512".into());
         s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
-        assert_eq!(Settings::load(&p).ai_matting, Some(ModelId::new("modnet-512")));
+        assert_eq!(
+            Settings::load(&p).ai_matting,
+            Some(ModelId::new("modnet-512"))
+        );
         s.ai_matting = None;
         s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(Settings::load(&p).ai_matting, None);
@@ -481,10 +527,8 @@ mod tests {
 
     #[test]
     fn a_settings_file_written_with_the_retired_reeditable_export_key_still_loads() {
-        let dir = std::env::temp_dir().join(format!(
-            "prism-settings-retired-key-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("prism-settings-retired-key-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("prefs.json");
         std::fs::write(

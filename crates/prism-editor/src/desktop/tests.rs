@@ -1,6 +1,6 @@
 use super::*;
-use prism_core::param_path;
 use crate::app_tests::{opened_at, settle, tap};
+use prism_core::param_path;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 type Rt = Runtime<State>;
@@ -82,12 +82,16 @@ fn the_editors_toast_is_centred_on_the_stage_not_the_window() {
     });
     rt.frame(1.0 / 60.0);
     rt.frame(1.0);
-    let crate::frame_metrics::Measured::Measured([x, y, w, _]) = rt.state.lib.toast_areas.stage() else {
+    let crate::frame_metrics::Measured::Measured([x, y, w, _]) = rt.state.lib.toast_areas.stage()
+    else {
         panic!("the stage was measured");
     };
     let toast = crate::app_tests::element_rect(&rt, crate::chrome::keys::TOAST);
     let centre = toast[0] + toast[2] / 2.0;
-    assert!((centre - (x + w / 2.0)).abs() < 1.0, "toast {toast:?} on the stage {x} {w}");
+    assert!(
+        (centre - (x + w / 2.0)).abs() < 1.0,
+        "toast {toast:?} on the stage {x} {w}"
+    );
     assert!((centre - 720.0).abs() > 1.0, "not on the window's centre");
     assert!(toast[1] >= y, "inside the stage");
 }
@@ -102,7 +106,11 @@ fn after_leaving_and_reentering_the_editor_in_a_smaller_window_the_toast_stays_i
     rt.frame(1.0 / 60.0);
     rt.frame(1.0);
     rt.update(|s, _| s.lib.show(crate::library_ui::Screen::Settings));
-    assert_eq!(rt.state.lib.toast_areas.stage(), crate::frame_metrics::Measured::Unmeasured, "leaving forgets the stage's rect");
+    assert_eq!(
+        rt.state.lib.toast_areas.stage(),
+        crate::frame_metrics::Measured::Unmeasured,
+        "leaving forgets the stage's rect"
+    );
     rt.frame(1.0 / 60.0);
     let narrower = (800.0, 600.0);
     rt.set_viewport(narrower, 1.0);
@@ -111,7 +119,11 @@ fn after_leaving_and_reentering_the_editor_in_a_smaller_window_the_toast_stays_i
     for _ in 0..4 {
         rt.frame(1.0 / 60.0);
         let [x, _, w, _] = crate::app_tests::element_rect(&rt, crate::chrome::keys::TOAST_HOST);
-        assert!(x >= 0.0 && x + w <= narrower.0, "toast host {x} {w} inside a window {} wide", narrower.0);
+        assert!(
+            x >= 0.0 && x + w <= narrower.0,
+            "toast host {x} {w} inside a window {} wide",
+            narrower.0
+        );
     }
 }
 
@@ -125,7 +137,10 @@ fn a_side_toggled_while_all_are_hidden_is_the_only_one_shown() {
     sides.toggle(Side::Right);
     sides.toggle_all();
     sides.toggle_all();
-    assert!(!sides.shown(Side::Left) && !sides.shown(Side::Right), "hiding all and back keeps both closed");
+    assert!(
+        !sides.shown(Side::Left) && !sides.shown(Side::Right),
+        "hiding all and back keeps both closed"
+    );
 }
 
 #[test]
@@ -133,10 +148,16 @@ fn tab_hides_both_panels_and_brings_back_the_ones_that_were_open() {
     let mut rt = desk();
     press(&mut rt, Key::Function(7), Mods::default());
     assert!(!shown(&rt, "desk-left-scroll"), "F7 closes the left panel");
-    assert!(shown(&rt, crate::chrome::keys::PANEL), "the right one stays");
+    assert!(
+        shown(&rt, crate::chrome::keys::PANEL),
+        "the right one stays"
+    );
 
     press(&mut rt, Key::Tab, Mods::default());
-    assert!(!shown(&rt, crate::chrome::keys::PANEL), "Tab hides the right panel too");
+    assert!(
+        !shown(&rt, crate::chrome::keys::PANEL),
+        "Tab hides the right panel too"
+    );
     let photo_hidden = crate::app_tests::element_rect(&rt, crate::desktop::keys::DESK_CENTER)[2];
 
     press(&mut rt, Key::Tab, Mods::default());
@@ -174,7 +195,16 @@ fn ctrl_z_takes_back_an_added_tool_and_delete_removes_the_selected_one() {
     settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(stack_len(&rt), before + 1, "redone");
 
-    let id = rt.state.session.doc.rec().unwrap().stack().last().unwrap().id();
+    let id = rt
+        .state
+        .session
+        .doc
+        .rec()
+        .unwrap()
+        .stack()
+        .last()
+        .unwrap()
+        .id();
     rt.update(|s, _| s.open_the_committed_tool(id));
     press(&mut rt, Key::Delete, Mods::default());
     settle(&mut rt, "idle", crate::app_tests::idle);
@@ -254,7 +284,10 @@ fn the_tabs_switch_between_geometry_edit_masks_and_export() {
         shown(&rt, crate::export_ui::keys::EXPORT_OPTIONS),
         "the export form sits in the panel"
     );
-    assert!(!shown(&rt, crate::export_ui::keys::EXPORT_PANEL), "not as a dialog");
+    assert!(
+        !shown(&rt, crate::export_ui::keys::EXPORT_PANEL),
+        "not as a dialog"
+    );
 
     assert_eq!(tab(&mut rt, "desk-tab-geometry"), tabs::Tab::Geometry);
     assert!(!rt.state.export_form.is_open());
@@ -324,10 +357,16 @@ fn scrolling_over_the_photo_zooms_and_ctrl_scrolling_moves_it() {
 #[test]
 fn the_navigator_zooms_to_presets_and_its_frame_moves_the_view() {
     let mut rt = desk();
-    assert!(!shown(&rt, crate::desktop::keys::DESK_NAV_VIEWPORT), "no viewport at fit");
+    assert!(
+        !shown(&rt, crate::desktop::keys::DESK_NAV_VIEWPORT),
+        "no viewport at fit"
+    );
     tap(&mut rt, "desk-nav-100");
     settled_view(&mut rt);
-    let one = rt.state.zoom().one_to_one_zoom(rt.state.session.shown.frame_px);
+    let one = rt
+        .state
+        .zoom()
+        .one_to_one_zoom(rt.state.session.shown.frame_px);
     assert!(
         (rt.state.zoom().zoom - one).abs() < 0.01,
         "100% is one to one"
@@ -373,7 +412,11 @@ fn the_scope_switches_views_and_j_paints_clipping_on_the_photo() {
     assert!(!shown(&rt, crate::desktop::keys::DESK_CLIP_OVERLAY));
     press(&mut rt, Key::Text("j".into()), Mods::default());
     assert!(rt.state.desk.scope.show_shadows && rt.state.desk.scope.show_highlights);
-    settle(&mut rt, "the overlay is built off the UI thread", crate::app_tests::idle);
+    settle(
+        &mut rt,
+        "the overlay is built off the UI thread",
+        crate::app_tests::idle,
+    );
     rt.frame(1.0);
     assert!(shown(&rt, crate::desktop::keys::DESK_CLIP_OVERLAY));
     tap(&mut rt, "desk-clip-highlights");
@@ -425,13 +468,7 @@ fn the_plus_in_the_masks_header_makes_an_empty_mask_and_opens_it() {
     assert_eq!(made.len(), 1);
     let id = made[0];
     let rec = rt.state.session.doc.rec().unwrap();
-    assert!(
-        rec.find_mask_stack(id)
-            .unwrap()
-            .mask
-            .layers
-            .is_empty()
-    );
+    assert!(rec.find_mask_stack(id).unwrap().mask.layers.is_empty());
     assert_eq!(rt.state.masks.open_mask(), Some(id));
     assert!(
         shown(&rt, &crate::desktop::keys::desk_mask_add(id)),
@@ -449,12 +486,7 @@ fn deleting_the_last_part_keeps_the_mask_on_desktop() {
     choose(&mut rt, "builtin.mask.radial");
     let part = {
         let rec = rt.state.session.doc.rec().unwrap();
-        rec.find_mask_stack(id)
-            .unwrap()
-            .mask
-            .layers[0]
-            .source
-            .id()
+        rec.find_mask_stack(id).unwrap().mask.layers[0].source.id()
     };
     assert_eq!(
         crate::panel_view(&rt.state),
@@ -489,7 +521,8 @@ fn the_plus_inside_a_mask_adds_a_part_and_a_part_opens_to_its_settings() {
     step(&mut rt, &first_key);
     assert_eq!(crate::panel_view(&rt.state), crate::PanelView::Layer(first));
     let head = crate::app_tests::element_rect(&rt, &first_key)[3];
-    let block = crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_mask_part_block(first))[3];
+    let block =
+        crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_mask_part_block(first))[3];
     assert!(
         block > head + 20.0,
         "the part's settings open under its row"
@@ -564,13 +597,23 @@ fn escape_ends_the_shown_original_before_it_steps_back_from_the_panels() {
     open_tone(&mut rt);
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
     press(&mut rt, Key::Text("\\".into()), Mods::default());
-    assert!(rt.state.session.original.holding(), "the shortcut shows the original");
+    assert!(
+        rt.state.session.original.holding(),
+        "the shortcut shows the original"
+    );
     press(&mut rt, Key::Escape, Mods::default());
     assert!(!rt.state.session.original.holding());
-    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "the panel stays");
+    assert!(
+        matches!(panel_view(&rt.state), PanelView::Tool(_)),
+        "the panel stays"
+    );
     press(&mut rt, Key::Escape, Mods::default());
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    assert_eq!(rt.state.lib.screen(), crate::library_ui::Screen::Editor, "still editing");
+    assert_eq!(
+        rt.state.lib.screen(),
+        crate::library_ui::Screen::Editor,
+        "still editing"
+    );
 }
 
 #[test]
@@ -580,7 +623,13 @@ fn f2_and_double_click_rename_a_stack_row_in_place_over_the_name_it_reported() {
     settle(&mut rt, "idle", crate::app_tests::idle);
     let id = rt.state.open_committed_tool().expect("tone selected");
     let row = crate::desktop::keys::desk_entry(id);
-    let name = |rt: &Rt| rt.state.find_instance(id).unwrap().name().map(str::to_string);
+    let name = |rt: &Rt| {
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .name()
+            .map(str::to_string)
+    };
 
     press(&mut rt, Key::Function(2), Mods::default());
     assert!(shown(&rt, crate::rename::keys::RENAME_INLINE));
@@ -595,7 +644,11 @@ fn f2_and_double_click_rename_a_stack_row_in_place_over_the_name_it_reported() {
         "the field sits on the row: {field:?} in {at:?}"
     );
     let name_rect = crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_entry_name(id));
-    assert_eq!((field[0], field[2]), (name_rect[0], name_rect[2]), "it covers the name the row reported");
+    assert_eq!(
+        (field[0], field[2]),
+        (name_rect[0], name_rect[2]),
+        "it covers the name the row reported"
+    );
     rt.update(|s, _| s.rename.type_name("Warm look"));
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(name(&rt).as_deref(), Some("Warm look"), "Enter saves");
@@ -604,7 +657,10 @@ fn f2_and_double_click_rename_a_stack_row_in_place_over_the_name_it_reported() {
     tap(&mut rt, &row);
     tap(&mut rt, &row);
     rt.frame(1.0);
-    assert!(shown(&rt, crate::rename::keys::RENAME_INLINE), "a double-click renames");
+    assert!(
+        shown(&rt, crate::rename::keys::RENAME_INLINE),
+        "a double-click renames"
+    );
     rt.update(|s, _| s.rename.type_name("Other"));
     press(&mut rt, Key::Escape, Mods::default());
     assert_eq!(
@@ -658,7 +714,10 @@ fn a_hidden_mask_shows_its_eye_closed() {
     step(&mut rt, &crate::desktop::keys::desk_mask_eye(id));
     let rec = rt.state.session.doc.rec().unwrap();
     assert!(!rec.find_mask_stack(id).unwrap().enabled);
-    assert!(eye_says(&rt, "Show this mask"), "the eye offers to show the hidden mask");
+    assert!(
+        eye_says(&rt, "Show this mask"),
+        "the eye offers to show the hidden mask"
+    );
 }
 
 fn secondary_click(rt: &mut Rt, key: &str) {
@@ -674,8 +733,17 @@ fn open_a_pending_tool_in_a_new_mask(rt: &mut Rt) -> crate::InstanceId {
     step(rt, "desk-mask-new");
     let mask = masks_of(rt)[0];
     open_tone(rt);
-    let pending = rt.state.session.doc.pending().expect("the tool opens pending").id();
-    assert_eq!(rt.state.pending_place(pending), Some(crate::Place::Mask(mask)));
+    let pending = rt
+        .state
+        .session
+        .doc
+        .pending()
+        .expect("the tool opens pending")
+        .id();
+    assert_eq!(
+        rt.state.pending_place(pending),
+        Some(crate::Place::Mask(mask))
+    );
     mask
 }
 
@@ -683,13 +751,23 @@ fn open_a_pending_tool_in_a_new_mask(rt: &mut Rt) -> crate::InstanceId {
 fn deleting_the_open_mask_from_the_desktop_menu_drops_its_pending_tool_with_its_picks() {
     let mut rt = desk();
     let mask = open_a_pending_tool_in_a_new_mask(&mut rt);
-    let pending = rt.state.session.doc.pending().expect("the tool opens pending").id();
+    let pending = rt
+        .state
+        .session
+        .doc
+        .pending()
+        .expect("the tool opens pending")
+        .id();
     rt.state.session.picks.select_wheel(pending, "wheels", 2);
     secondary_click(&mut rt, &crate::desktop::keys::desk_mask(mask));
     choose(&mut rt, "delete");
     assert!(masks_of(&rt).is_empty());
     assert!(rt.state.session.doc.pending().is_none());
-    assert_eq!(rt.state.session.picks.wheel_pick(pending, "wheels", 3), 0, "its picks are forgotten");
+    assert_eq!(
+        rt.state.session.picks.wheel_pick(pending, "wheels", 3),
+        0,
+        "its picks are forgotten"
+    );
     rt.frame(1.0 / 60.0);
 }
 
@@ -700,9 +778,15 @@ fn the_pending_tools_record_follows_undo() {
     press(&mut rt, Key::Command('z'), ctrl(false));
     settle(&mut rt, "idle", crate::app_tests::idle);
     assert!(masks_of(&rt).is_empty(), "undo takes back the mask");
-    assert!(rt.state.session.doc.pending().is_none(), "its pending tool goes with it");
+    assert!(
+        rt.state.session.doc.pending().is_none(),
+        "its pending tool goes with it"
+    );
     let eng = rt.state.engine.cloned().unwrap();
-    assert_eq!(rt.state.session.doc.rec_with_pending(eng.registry()), rt.state.session.doc.rec());
+    assert_eq!(
+        rt.state.session.doc.rec_with_pending(eng.registry()),
+        rt.state.session.doc.rec()
+    );
 }
 
 #[test]
@@ -717,19 +801,38 @@ fn letters_typed_into_a_focused_name_field_are_not_tab_shortcuts() {
         press(&mut rt, Key::Text(letter.into()), Mods::default());
     }
     assert_eq!(tabs::Tab::of(&rt.state), before, "no tab switched");
-    assert!(shown(&rt, crate::rename::keys::RENAME_INLINE), "the field stays open");
-    assert!(rt.state.rename.typed().ends_with("rmjz"), "the field took the letters: {:?}", rt.state.rename.typed());
+    assert!(
+        shown(&rt, crate::rename::keys::RENAME_INLINE),
+        "the field stays open"
+    );
+    assert!(
+        rt.state.rename.typed().ends_with("rmjz"),
+        "the field took the letters: {:?}",
+        rt.state.rename.typed()
+    );
 }
 
 #[test]
 fn an_unavailable_control_has_one_look_on_the_desktop_and_the_phone() {
     let opacity_of = |rt: &Rt, key: &str| {
-        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.opacity).expect(key)
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .map(|e| e.opacity)
+            .expect(key)
     };
     let rt = desk();
-    assert_eq!(opacity_of(&rt, "undo"), crate::UNAVAILABLE_OPACITY, "the desktop's undo with nothing to undo");
+    assert_eq!(
+        opacity_of(&rt, "undo"),
+        crate::UNAVAILABLE_OPACITY,
+        "the desktop's undo with nothing to undo"
+    );
     let phone = crate::app_tests::opened();
-    assert_eq!(opacity_of(&phone, "undo"), crate::UNAVAILABLE_OPACITY, "the phone's undo with nothing to undo");
+    assert_eq!(
+        opacity_of(&phone, "undo"),
+        crate::UNAVAILABLE_OPACITY,
+        "the phone's undo with nothing to undo"
+    );
 }
 
 #[test]
@@ -766,39 +869,74 @@ fn a_frame_with_several_masks_names_them_once_and_a_second_frame_not_at_all() {
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(masks_of(&rt).len(), MASKS + 1);
-    assert_eq!(count(MaskNamesComputed), before + 1, "every row, title and panel of the frame reads one naming");
+    assert_eq!(
+        count(MaskNamesComputed),
+        before + 1,
+        "every row, title and panel of the frame reads one naming"
+    );
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
-    assert_eq!(count(MaskNamesComputed), before + 1, "a second frame reads the names it kept");
+    assert_eq!(
+        count(MaskNamesComputed),
+        before + 1,
+        "a second frame reads the names it kept"
+    );
 }
 
 #[test]
 fn the_side_panels_list_history_and_shape_the_histogram_only_when_their_input_changes() {
-    use crate::test_seam::{Seen::{DeskHistogramShaped, HistoryLabelsListed}, count};
+    use crate::test_seam::{
+        Seen::{DeskHistogramShaped, HistoryLabelsListed},
+        count,
+    };
     let mut rt = crate::app_tests::opened_then_switched_to((1440.0, 900.0), crate::Layout::Desktop);
-    settle(&mut rt, "the look published", |s| scopes::scopes(s).is_some() && crate::app_tests::idle(s));
+    settle(&mut rt, "the look published", |s| {
+        scopes::scopes(s).is_some() && crate::app_tests::idle(s)
+    });
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
-    assert!(count(HistoryLabelsListed) > 0 && count(DeskHistogramShaped) > 0, "both panels are shown");
+    assert!(
+        count(HistoryLabelsListed) > 0 && count(DeskHistogramShaped) > 0,
+        "both panels are shown"
+    );
     let before = (count(HistoryLabelsListed), count(DeskHistogramShaped));
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
-    assert_eq!((count(HistoryLabelsListed), count(DeskHistogramShaped)), before, "a second frame reads what was kept");
+    assert_eq!(
+        (count(HistoryLabelsListed), count(DeskHistogramShaped)),
+        before,
+        "a second frame reads what was kept"
+    );
     rt.update(|s, _| {
         crate::masks::create_empty_mask(s);
     });
     settle(&mut rt, "the mask made", crate::app_tests::idle);
-    assert!(count(HistoryLabelsListed) > before.0, "a new step lists the history again");
+    assert!(
+        count(HistoryLabelsListed) > before.0,
+        "a new step lists the history again"
+    );
 }
 
 #[test]
 fn a_side_section_closes_and_opens_from_its_head_and_remembers_it_by_its_id() {
     let mut rt = desk();
-    assert!(shown(&rt, crate::desktop::keys::DESK_HISTORY_LIST), "history starts open");
+    assert!(
+        shown(&rt, crate::desktop::keys::DESK_HISTORY_LIST),
+        "history starts open"
+    );
     tap(&mut rt, "desk-section-history-head");
     assert!(!shown(&rt, crate::desktop::keys::DESK_HISTORY_LIST));
-    assert_eq!(rt.state.desk.sections_open.get(&crate::desktop::SectionId::History), Some(&false));
-    assert!(shown(&rt, crate::desktop::keys::DESK_STACK_LIST), "the other sections stay as they were");
+    assert_eq!(
+        rt.state
+            .desk
+            .sections_open
+            .get(&crate::desktop::SectionId::History),
+        Some(&false)
+    );
+    assert!(
+        shown(&rt, crate::desktop::keys::DESK_STACK_LIST),
+        "the other sections stay as they were"
+    );
     tap(&mut rt, "desk-section-history-head");
     assert!(shown(&rt, crate::desktop::keys::DESK_HISTORY_LIST));
 }
@@ -808,7 +946,10 @@ fn scrolling_the_desktop_stack_list_does_not_rebuild_the_view_for_the_name_rows_
     use crate::test_seam::{Seen::ViewBuilt, count};
     let mut rt = desk();
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
-    let first = rt.state.open_committed_tool().expect("the first tool is open");
+    let first = rt
+        .state
+        .open_committed_tool()
+        .expect("the first tool is open");
     for _ in 0..24 {
         rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
     }
@@ -816,29 +957,54 @@ fn scrolling_the_desktop_stack_list_does_not_rebuild_the_view_for_the_name_rows_
     rt.frame(1.0);
     let list = crate::app_tests::element_rect(&rt, "desk-left-scroll");
     let (x, y) = (list[0] + list[2] * 0.5, list[1] + list[3] * 0.5);
-    let row_before = crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_entry_name(first));
+    let row_before =
+        crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_entry_name(first));
     let before = count(ViewBuilt);
     for _ in 0..20 {
         rt.wheel_xy(x, y, 0.0, -12.0);
         rt.frame(1.0 / 60.0);
     }
-    let row_after = crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_entry_name(first));
-    assert!(row_after[1] < row_before[1], "the list scrolled: {row_before:?} -> {row_after:?}");
-    assert!(count(ViewBuilt) - before <= 2, "{} view builds over 20 scrolled frames", count(ViewBuilt) - before);
+    let row_after =
+        crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_entry_name(first));
+    assert!(
+        row_after[1] < row_before[1],
+        "the list scrolled: {row_before:?} -> {row_after:?}"
+    );
+    assert!(
+        count(ViewBuilt) - before <= 2,
+        "{} view builds over 20 scrolled frames",
+        count(ViewBuilt) - before
+    );
 }
 
 #[test]
-fn a_tool_with_crop_controls_whose_id_sorts_first_crops_on_the_stage_but_does_not_take_the_geometry_tab() {
+fn a_tool_with_crop_controls_whose_id_sorts_first_crops_on_the_stage_but_does_not_take_the_geometry_tab()
+ {
     let mut rt = desk();
     let mut second = crate::app_tests::builtin_variant("builtin.geometry");
     second.id = ToolId::new("aaa.second_geometry");
-    rt.update(|s, _| s.engine.put(crate::app_tests::keyed_engine_with(vec![second])));
+    rt.update(|s, _| {
+        s.engine
+            .put(crate::app_tests::keyed_engine_with(vec![second]))
+    });
     rt.frame(0.0);
-    assert_eq!(crate::editor::cropping_tool_id(&rt.state), Some(ToolId::new("builtin.geometry")), "the built-in stays the cropping tool");
+    assert_eq!(
+        crate::editor::cropping_tool_id(&rt.state),
+        Some(ToolId::new("builtin.geometry")),
+        "the built-in stays the cropping tool"
+    );
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("aaa.second_geometry")));
-    settle(&mut rt, "the second crop tool is in", crate::app_tests::idle);
-    let open = rt.state.open_committed_tool().expect("the second crop tool is open");
-    let (cropping, _) = crate::stage::the_open_crop_tool(&rt.state).expect("its crop controls give it the crop view");
+    settle(
+        &mut rt,
+        "the second crop tool is in",
+        crate::app_tests::idle,
+    );
+    let open = rt
+        .state
+        .open_committed_tool()
+        .expect("the second crop tool is open");
+    let (cropping, _) = crate::stage::the_open_crop_tool(&rt.state)
+        .expect("its crop controls give it the crop view");
     assert_eq!(cropping, open);
     assert_eq!(tabs::Tab::of(&rt.state), tabs::Tab::Edit);
 }
@@ -850,9 +1016,16 @@ fn the_geometry_tab_and_the_phones_crop_view_name_the_same_open_crop_tool() {
     settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(tabs::Tab::of(&rt.state), tabs::Tab::Geometry);
     let (open, _) = crate::stage::the_open_crop_tool(&rt.state).expect("the crop tool is open");
-    assert_eq!(crate::crop_view(&rt.state), Some(crate::CropView::Crop(open)), "the stage crops with the tool the tab opened");
+    assert_eq!(
+        crate::crop_view(&rt.state),
+        Some(crate::CropView::Crop(open)),
+        "the stage crops with the tool the tab opened"
+    );
     tap(&mut rt, "desk-tab-edit");
     settle(&mut rt, "idle", crate::app_tests::idle);
     assert!(crate::stage::the_open_crop_tool(&rt.state).is_none());
-    assert_eq!((tabs::Tab::of(&rt.state), crate::crop_view(&rt.state)), (tabs::Tab::Edit, None));
+    assert_eq!(
+        (tabs::Tab::of(&rt.state), crate::crop_view(&rt.state)),
+        (tabs::Tab::Edit, None)
+    );
 }

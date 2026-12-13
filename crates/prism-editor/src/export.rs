@@ -271,7 +271,10 @@ impl SharpenChoice {
 pub enum ExportLocation {
     #[default]
     PrismAlbum,
-    Folder { uri: String, name: String },
+    Folder {
+        uri: String,
+        name: String,
+    },
 }
 
 impl ExportLocation {
@@ -348,9 +351,14 @@ pub(crate) fn render_file(
     media: &dyn Media,
 ) -> Result<Rendered, String> {
     let mut out = rec.clone();
-    let output = prism_core::OutputTarget { space: choice.effective_space().core().color_space(), ..out.output().clone() };
+    let output = prism_core::OutputTarget {
+        space: choice.effective_space().core().color_space(),
+        ..out.output().clone()
+    };
     out.edit(eng.registry(), |out| out.set_output(output));
-    let encoder = choice.core_format().map_or(ExportEncoder::Platform8Bit, ExportEncoder::Format);
+    let encoder = choice
+        .core_format()
+        .map_or(ExportEncoder::Platform8Bit, ExportEncoder::Format);
     let mut img = eng
         .export_image(&out, encoder, choice.size.core(), choice.sharpen.core())
         .map_err(|e| e.to_string())?;
@@ -380,9 +388,10 @@ fn exif_for(
         return (None, None);
     };
     match crate::exif::for_export(t, img.size.w, img.size.h, choice.keep_location) {
-        Some(e) if choice.format == FileFormat::Jpeg && !crate::jpeg::fits_exif_app1(&e) => {
-            (None, Some("The original's EXIF is too large to copy.".into()))
-        }
+        Some(e) if choice.format == FileFormat::Jpeg && !crate::jpeg::fits_exif_app1(&e) => (
+            None,
+            Some("The original's EXIF is too large to copy.".into()),
+        ),
         Some(e) => (Some(e), None),
         None => (None, Some("The original's EXIF couldn't be copied.".into())),
     }
@@ -529,7 +538,9 @@ mod tests {
     fn i420_has_full_range_bt709_luma_and_neutral_grey_chroma() {
         let img = ExportImage {
             size: prism_core::Size::new(2, 2),
-            pixels: prism_core::ExportPixels::Rgb8(vec![255, 255, 255, 0, 0, 0, 128, 128, 128, 255, 0, 0]),
+            pixels: prism_core::ExportPixels::Rgb8(vec![
+                255, 255, 255, 0, 0, 0, 128, 128, 128, 255, 0, 0,
+            ]),
             space: ExportSpace::Srgb.color_space(),
         };
         let yuv = i420(&img);
@@ -541,8 +552,8 @@ mod tests {
 
     #[test]
     fn choices_are_stored_by_name() {
-        let s = serde_json::to_string(&SharpenChoice::On(Medium::MattePaper, Amount::High))
-            .unwrap();
+        let s =
+            serde_json::to_string(&SharpenChoice::On(Medium::MattePaper, Amount::High)).unwrap();
         assert_eq!(s, r#"{"on":["matte_paper","high"]}"#);
         let l: ExportLocation =
             serde_json::from_str(r#"{"folder":{"uri":"content://x","name":"X"}}"#).unwrap();

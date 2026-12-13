@@ -39,19 +39,34 @@ fn region_edge_samples(r: Region, fout: FrameExtent, k: f32) -> Vec<Pt> {
     for i in 0..=n {
         let t = i as f32 / n as f32;
         let (xs, ys) = (r.x as f32 + t * r.w as f32, r.y as f32 + t * r.h as f32);
-        for (px, py) in [(xs, r.y as f32), (xs, r.y1() as f32), (r.x as f32, ys), (r.x1() as f32, ys)] {
-            samples.push(Pt::new((px / k).min(fout.pt[0] - 1e-6), (py / k).min(fout.pt[1] - 1e-6)));
+        for (px, py) in [
+            (xs, r.y as f32),
+            (xs, r.y1() as f32),
+            (r.x as f32, ys),
+            (r.x1() as f32, ys),
+        ] {
+            samples.push(Pt::new(
+                (px / k).min(fout.pt[0] - 1e-6),
+                (py / k).min(fout.pt[1] - 1e-6),
+            ));
         }
     }
     samples
 }
 
 pub(crate) fn tool_failed(def: &Tool, failure: HookFailure) -> EngineError {
-    EngineError::Tool { tool: def.id.clone(), failure: ToolFailure::Hook(failure) }
+    EngineError::Tool {
+        tool: def.id.clone(),
+        failure: ToolFailure::Hook(failure),
+    }
 }
 
 pub(crate) fn instance_failed(inst: &Instance, failure: impl Into<ToolFailure>) -> EngineError {
-    EngineError::InstanceFailed { at: inst.id(), tool: inst.tool().clone(), failure: failure.into() }
+    EngineError::InstanceFailed {
+        at: inst.id(),
+        tool: inst.tool().clone(),
+        failure: failure.into(),
+    }
 }
 
 impl<'a> Exec<'a> {
@@ -80,7 +95,13 @@ impl<'a> Exec<'a> {
         let k = self.pass.scale.render_px_per_pt(self.pass.long_edge);
         let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
         let inverse_map = self.pass.plan.layout.planned().inverse(inst.id());
-        let Some([x0, y0, x1, y1]) = mapped_bounds(|points: &[Pt]| inverse_map(super::RENDER_CALLER, points), r, fout, k, limit) else {
+        let Some([x0, y0, x1, y1]) = mapped_bounds(
+            |points: &[Pt]| inverse_map(super::RENDER_CALLER, points),
+            r,
+            fout,
+            k,
+            limit,
+        ) else {
             return Ok(bound);
         };
         let cx = |v: f32| v.clamp(bound.x as f32, bound.x1() as f32);
@@ -109,7 +130,9 @@ impl<'a> Exec<'a> {
     }
 
     pub(super) fn render_per_canonical(&self, canon: &SourceImage) -> ReadScale {
-        self.pass.scale.on_other_read(self.pass.src.size, canon.size)
+        self.pass
+            .scale
+            .on_other_read(self.pass.src.size, canon.size)
     }
 
     fn mask_back(&self, mask: &Mask, r: Region) -> Result<Region> {
@@ -151,7 +174,8 @@ impl<'a> Exec<'a> {
             match e {
                 StackEntry::Tool(inst) => {
                     let def = self.res.tool(inst)?;
-                    let whole_fits_one_tile = whole && bound.w.max(bound.h) <= self.eng.max_tile() as i32;
+                    let whole_fits_one_tile =
+                        whole && bound.w.max(bound.h) <= self.eng.max_tile() as i32;
                     match &def.kind {
                         ToolKind::Geometry(_) if whole_fits_one_tile => bound,
                         ToolKind::Geometry(_) => self.geometry_back(inst, r)?,
@@ -192,7 +216,10 @@ impl<'a> Exec<'a> {
     }
 
     fn stop_within<'e>(&self, entries: &'e [StackEntry]) -> (usize, Reach<'e>) {
-        let stop = self.pass.stop.expect("only a stopped render walks back from its stop");
+        let stop = self
+            .pass
+            .stop
+            .expect("only a stopped render walks back from its stop");
         entries
             .iter()
             .enumerate()
@@ -242,14 +269,22 @@ impl<'a> Exec<'a> {
             self.pass.src.size.h as f32 / fpx.h as f32,
         ];
         const SAMPLING_MARGIN_PX: u32 = 1;
-        let mut halo = ReachPx { x: SAMPLING_MARGIN_PX, y: SAMPLING_MARGIN_PX };
+        let mut halo = ReachPx {
+            x: SAMPLING_MARGIN_PX,
+            y: SAMPLING_MARGIN_PX,
+        };
         let mut pad = |r: ReachPx| {
             halo.x += r.x;
             halo.y += r.y;
         };
         if let Some(raw) = &self.rec().raw() {
             pad(self.reach(&raw.demosaic, ReachAt::SourceScale));
-            for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| self.res.runs(t)) {
+            for t in raw
+                .tools
+                .iter()
+                .take(self.pass.raw_tools)
+                .filter(|t| self.res.runs(t))
+            {
                 pad(self.reach(t, ReachAt::SourceScale));
             }
         }
@@ -272,8 +307,12 @@ impl<'a> Exec<'a> {
             ];
             let max_footprint_half_extent = crate::warp::max_footprint_half_extent(w);
             const CATMULL_ROM_REACH_PX: u32 = 2;
-            let warp_px = CATMULL_ROM_REACH_PX + (max_footprint_half_extent * inv[0].max(inv[1])).ceil() as u32;
-            pad(ReachPx { x: warp_px, y: warp_px });
+            let warp_px = CATMULL_ROM_REACH_PX
+                + (max_footprint_half_extent * inv[0].max(inv[1])).ceil() as u32;
+            pad(ReachPx {
+                x: warp_px,
+                y: warp_px,
+            });
         }
         Ok(Region::from_bounds(
             b[0].floor() as i32,

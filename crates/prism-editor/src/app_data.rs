@@ -1,8 +1,8 @@
+use crate::jobs::AppWake;
 use crate::settings::Settings;
+use crate::settings_writer::{SettingsFile, SettingsWriter};
 use prism_core::Engine;
 use prism_tools::lensfun::{self, Db};
-use crate::jobs::AppWake;
-use crate::settings_writer::{SettingsFile, SettingsWriter};
 use rune::prefs::{Prefs, PrefsError};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -85,9 +85,14 @@ impl SettingsOnDisk {
         stored.map_err(|e| e.to_string())
     }
 
-    fn forget_the_values_that_did_not_reach_the_disk(&mut self, tried: &KeptSettings, believed_on_disk: &KeptSettings) {
+    fn forget_the_values_that_did_not_reach_the_disk(
+        &mut self,
+        tried: &KeptSettings,
+        believed_on_disk: &KeptSettings,
+    ) {
         let path = self.prefs.path().map(Path::to_path_buf);
-        let path = path.expect("the settings prefs are backed by a file, the only kind whose save can fail");
+        let path = path
+            .expect("the settings prefs are backed by a file, the only kind whose save can fail");
         if the_file_reads_back_whole(&path) {
             self.prefs = Prefs::at(path);
         } else {
@@ -98,7 +103,9 @@ impl SettingsOnDisk {
 
 fn the_file_reads_back_whole(path: &Path) -> bool {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).is_ok(),
+        Ok(bytes) => {
+            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).is_ok()
+        }
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
@@ -154,7 +161,10 @@ impl AppData {
         };
         let wanted = self.kept.clone();
         self.writer.write(SettingsFile::Settings, move || {
-            on_disk.lock().unwrap_or_else(|p| p.into_inner()).write(&wanted)
+            on_disk
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .write(&wanted)
         });
     }
 
@@ -314,7 +324,10 @@ impl crate::State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::{BitDepthChoice, ColorSpaceChoice, ExportLocation, ExportQuality, FileFormat, SharpenChoice, SizeChoice};
+    use crate::export::{
+        BitDepthChoice, ColorSpaceChoice, ExportLocation, ExportQuality, FileFormat, SharpenChoice,
+        SizeChoice,
+    };
 
     const SAMPLE_XML: &str = r#"<lensdatabase><camera><maker>A</maker><model>B</model>
         <mount>X</mount><cropfactor>1</cropfactor></camera></lensdatabase>"#;
@@ -363,14 +376,29 @@ mod tests {
             |k| k.settings.export_size = SizeChoice::LongEdge(2048),
             |k| k.settings.export_color_space = ColorSpaceChoice::DisplayP3,
             |k| k.settings.export_sharpening = SharpenChoice::On(Medium::Screen, Amount::High),
-            |k| k.settings.export_location = ExportLocation::Folder { uri: "content://f".into(), name: "f".into() },
+            |k| {
+                k.settings.export_location = ExportLocation::Folder {
+                    uri: "content://f".into(),
+                    name: "f".into(),
+                }
+            },
             |k| k.settings.raw_vignette_correction = !k.settings.raw_vignette_correction,
             |k| k.settings.keep_location = !k.settings.keep_location,
             |k| k.settings.unapplied_guides = UnappliedGuides::Discard,
             |k| k.settings.default_model = Some("isnet".into()),
             |k| k.settings.ai_refine = Refine::TwoPass,
             |k| k.settings.ai_matting = Some("modnet".into()),
-            |k| k.settings.ai_targets = [(prism_ml::ModelFile { id: "isnet".into(), format: prism_ml::Format::Tflite, runs_on: prism_ml::RunsOn::Gpu }, vec![prism_ml::Target::on(prism_ml::Accelerator::Gpu)])].into(),
+            |k| {
+                k.settings.ai_targets = [(
+                    prism_ml::ModelFile {
+                        id: "isnet".into(),
+                        format: prism_ml::Format::Tflite,
+                        runs_on: prism_ml::RunsOn::Gpu,
+                    },
+                    vec![prism_ml::Target::on(prism_ml::Accelerator::Gpu)],
+                )]
+                .into()
+            },
             |k| k.hide_first_layer_warning = true,
             |k| k.model_secs = [("isnet".to_string(), 1.5)].into(),
             |k| k.linked_folders = vec!["content://linked".into()],
@@ -434,7 +462,10 @@ mod tests {
     fn a_value_whose_save_failed_is_not_written_later_once_the_user_changed_it_back() {
         let changes = a_change_to_each_kept_field();
         for (at, change) in changes.iter().enumerate() {
-            let dir = std::env::temp_dir().join(format!("prism-appdata-changed-back-{}-{at}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!(
+                "prism-appdata-changed-back-{}-{at}",
+                std::process::id()
+            ));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let mut data = AppData::load(Some(&dir), &AppWake::default());
@@ -443,7 +474,11 @@ mod tests {
 
             change(&mut data.kept);
             data.write_the_kept_settings();
-            assert_eq!(data.writer.flush(0.0).len(), 1, "field {at}: the save onto a failing disk failed");
+            assert_eq!(
+                data.writer.flush(0.0).len(),
+                1,
+                "field {at}: the save onto a failing disk failed"
+            );
             std::fs::remove_dir(&failing_disk).unwrap();
 
             data.kept = KeptSettings::default();
@@ -451,19 +486,31 @@ mod tests {
             let another = changes[(at + 1) % changes.len()];
             another(&mut data.kept);
             data.write_the_kept_settings();
-            assert!(data.writer.flush(0.0).is_empty(), "field {at}: the disk works again");
+            assert!(
+                data.writer.flush(0.0).is_empty(),
+                "field {at}: the disk works again"
+            );
 
             let mut wanted = KeptSettings::default();
             another(&mut wanted);
-            assert_eq!(KeptSettings::load(&Prefs::at(&failing_disk)), wanted, "field {at}: the file");
-            assert_eq!(AppData::load(Some(&dir), &AppWake::default()).kept, wanted, "field {at}: a fresh load");
+            assert_eq!(
+                KeptSettings::load(&Prefs::at(&failing_disk)),
+                wanted,
+                "field {at}: the file"
+            );
+            assert_eq!(
+                AppData::load(Some(&dir), &AppWake::default()).kept,
+                wanted,
+                "field {at}: a fresh load"
+            );
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
     #[test]
     fn a_failed_save_while_the_file_cannot_be_read_keeps_the_keys_this_build_does_not_know() {
-        let dir = std::env::temp_dir().join(format!("prism-appdata-unreadable-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("prism-appdata-unreadable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(SETTINGS_FILE);
@@ -474,12 +521,17 @@ mod tests {
         let changes = a_change_to_each_kept_field();
         changes[0](&mut data.kept);
         data.write_the_kept_settings();
-        assert_eq!(data.writer.flush(0.0).len(), 1, "the save onto an unreadable file failed");
+        assert_eq!(
+            data.writer.flush(0.0).len(),
+            1,
+            "the save onto an unreadable file failed"
+        );
         std::fs::remove_dir(&file).unwrap();
         changes[1](&mut data.kept);
         data.write_the_kept_settings();
         assert!(data.writer.flush(0.0).is_empty(), "the disk works again");
-        let on_disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let on_disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(on_disk["a.later.build"], 7, "{on_disk}");
         let mut wanted = KeptSettings::default();
         changes[0](&mut wanted);
@@ -490,11 +542,16 @@ mod tests {
 
     #[test]
     fn the_revert_after_a_failed_save_onto_an_unreadable_file_undoes_every_field_it_tried() {
-        let dir = std::env::temp_dir().join(format!("prism-appdata-revert-every-field-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "prism-appdata-revert-every-field-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let file = dir.join(SETTINGS_FILE);
         std::fs::create_dir_all(&file).unwrap();
-        let mut on_disk = SettingsOnDisk { prefs: Prefs::at(&file) };
+        let mut on_disk = SettingsOnDisk {
+            prefs: Prefs::at(&file),
+        };
         let believed_on_disk = KeptSettings::load(&on_disk.prefs);
         let changes = a_change_to_each_kept_field();
         let mut tried = believed_on_disk.clone();
@@ -506,14 +563,35 @@ mod tests {
             one
         };
         let (first, second) = (one_at_a_time(&changes[0]), one_at_a_time(&changes[1]));
-        assert!(first.store_changed_fields(&believed_on_disk, &mut on_disk.prefs).is_err(), "the file is a folder");
-        assert!(second.store_changed_fields(&believed_on_disk, &mut on_disk.prefs).is_err());
-        assert_eq!(KeptSettings::load(&on_disk.prefs), tried, "both tried values are in memory, as when the disk fails between them");
+        assert!(
+            first
+                .store_changed_fields(&believed_on_disk, &mut on_disk.prefs)
+                .is_err(),
+            "the file is a folder"
+        );
+        assert!(
+            second
+                .store_changed_fields(&believed_on_disk, &mut on_disk.prefs)
+                .is_err()
+        );
+        assert_eq!(
+            KeptSettings::load(&on_disk.prefs),
+            tried,
+            "both tried values are in memory, as when the disk fails between them"
+        );
         on_disk.forget_the_values_that_did_not_reach_the_disk(&tried, &believed_on_disk);
-        assert_eq!(KeptSettings::load(&on_disk.prefs), believed_on_disk, "memory keeps no value the disk did not get");
+        assert_eq!(
+            KeptSettings::load(&on_disk.prefs),
+            believed_on_disk,
+            "memory keeps no value the disk did not get"
+        );
         std::fs::remove_dir(&file).unwrap();
         on_disk.write(&tried).unwrap();
-        assert_eq!(KeptSettings::load(&Prefs::at(&file)), tried, "after recovery both fields reach the file");
+        assert_eq!(
+            KeptSettings::load(&Prefs::at(&file)),
+            tried,
+            "after recovery both fields reach the file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

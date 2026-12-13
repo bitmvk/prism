@@ -1,10 +1,10 @@
+use super::*;
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
-use prism_core::tool::Caller;
 use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
-use super::*;
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 
 #[test]
 fn every_offered_tool_has_an_icon_and_builds_controls() {
@@ -43,10 +43,13 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
 
 fn every_kind_tool() -> ToolDef {
     let mut def = test_tool("test.every_kind", vec![]);
-    let temperature = (prism_tools::builtin("builtin.white_balance").def().params.iter())
-        .find(|p| p.key == "temperature")
-        .unwrap()
-        .clone();
+    let temperature = (prism_tools::builtin("builtin.white_balance")
+        .def()
+        .params
+        .iter())
+    .find(|p| p.key == "temperature")
+    .unwrap()
+    .clone();
     let spec = |key: &str, kind: ParamKind| ParamSpec {
         key: key.into(),
         label: key.into(),
@@ -160,7 +163,10 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         &def.params,
         frame,
         crate::geometry::Aspect::of_ratio(1.0),
-        &widgets::LineLayer::at_rest(crate::geometry::StageSize::new(200.0, 200.0), StageRect::of_xywh([0.0, 0.0, 200.0, 200.0])),
+        &widgets::LineLayer::at_rest(
+            crate::geometry::StageSize::new(200.0, 200.0),
+            StageRect::of_xywh([0.0, 0.0, 200.0, 200.0]),
+        ),
         false,
     )
     .unwrap();
@@ -207,7 +213,10 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
             &def.params,
             Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
             crate::geometry::Aspect::of_ratio(1.0),
-            &widgets::LineLayer::at_rest(crate::geometry::StageSize::new(200.0, 200.0), StageRect::of_xywh([0.0, 0.0, 200.0, 200.0])),
+            &widgets::LineLayer::at_rest(
+                crate::geometry::StageSize::new(200.0, 200.0),
+                StageRect::of_xywh([0.0, 0.0, 200.0, 200.0]),
+            ),
             false,
         )
     {
@@ -224,7 +233,9 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
         let params = points
             .iter()
             .fold(Params::default(), |p, (k, at)| p.with(k, *at));
-        stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new(tool)).with_saved_params(|saved| *saved = params)));
+        stack.push(StackEntry::Tool(
+            Instance::for_test(id, ToolId::new(tool)).with_saved_params(|saved| *saved = params),
+        ));
     };
     put(
         a,
@@ -275,7 +286,8 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
 
     let b_point = rt
         .state
-        .session.doc
+        .session
+        .doc
         .rec()
         .unwrap()
         .find(b)
@@ -296,22 +308,24 @@ fn record_of_every_kind(id: InstanceId, point: Pt, rect: Rect) -> EditRecord {
     let mut rec = record_with(id, "test.every_kind");
     edit_behind_the_apps_back(&mut rec, |rec| {
         let i = rec.find_mut(id).unwrap();
-        *i = i.with_saved_params(|p| *p = Params::default()
-        .with("temperature", V::Float(4000.0))
-        .with("float", V::Float(-4.0))
-        .with("int", V::Int(8))
-        .with("angle", V::Float(-90.0))
-        .with(
-            "nest",
-            V::Struct([("inner".to_string(), V::Float(-4.0))].into()),
-        )
-        .with("range", range(0.4, 0.6, 0.3))
-        .with("wheel", wheel(10.0, 0.9, 0.5))
-        .with("curve", V::Curve(Curve::flat(0.9)))
-        .with("matrix", V::Matrix3(Mat3([[0.5; 3]; 3])))
-        .with("color", V::Color([0.9, 0.1, 0.1]))
-        .with("point", V::Point(point))
-        .with("rect", V::Rect(rect)));
+        *i = i.with_saved_params(|p| {
+            *p = Params::default()
+                .with("temperature", V::Float(4000.0))
+                .with("float", V::Float(-4.0))
+                .with("int", V::Int(8))
+                .with("angle", V::Float(-90.0))
+                .with(
+                    "nest",
+                    V::Struct([("inner".to_string(), V::Float(-4.0))].into()),
+                )
+                .with("range", range(0.4, 0.6, 0.3))
+                .with("wheel", wheel(10.0, 0.9, 0.5))
+                .with("curve", V::Curve(Curve::flat(0.9)))
+                .with("matrix", V::Matrix3(Mat3([[0.5; 3]; 3])))
+                .with("color", V::Color([0.9, 0.1, 0.1]))
+                .with("point", V::Point(point))
+                .with("rect", V::Rect(rect))
+        });
     });
     rec
 }
@@ -340,26 +354,30 @@ fn double_tap_defaults_come_from_each_param_kind() {
         s.session.doc.open(rec);
     });
 
-    let resets_at =
-        |rt: &mut Runtime<State>, element: &str, x: f32, y: f32, field: &Field, want: ParamValue| {
-            let path = field.path().expect("a param field");
-            rt.frame(1.0);
-            assert_ne!(
-                current_value(&rt.state, id, path),
-                Some(&want),
-                "{element} starts away from the default"
-            );
-            for _ in 0..2 {
-                rt.pointer_down(x, y);
-                rt.pointer_up(x, y);
-                rt.frame(1.0 / 60.0);
-            }
-            assert_eq!(
-                current_value(&rt.state, id, path),
-                Some(&want),
-                "{element} resets to the schema default"
-            );
-        };
+    let resets_at = |rt: &mut Runtime<State>,
+                     element: &str,
+                     x: f32,
+                     y: f32,
+                     field: &Field,
+                     want: ParamValue| {
+        let path = field.path().expect("a param field");
+        rt.frame(1.0);
+        assert_ne!(
+            current_value(&rt.state, id, path),
+            Some(&want),
+            "{element} starts away from the default"
+        );
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            current_value(&rt.state, id, path),
+            Some(&want),
+            "{element} resets to the schema default"
+        );
+    };
     let elem_rect = |rt: &Runtime<State>, key: &str| -> [f32; 4] {
         rt.elements()
             .into_iter()
@@ -377,9 +395,19 @@ fn double_tap_defaults_come_from_each_param_kind() {
             (2000.0f32, 50000.0f32),
             V::Float(6500.0),
         ),
-        (Field::from(param_path!("float")), -4.0, (-10.0, 10.0), V::Float(2.5)),
+        (
+            Field::from(param_path!("float")),
+            -4.0,
+            (-10.0, 10.0),
+            V::Float(2.5),
+        ),
         (Field::from(param_path!("int")), 8.0, (0.0, 9.0), V::Int(3)),
-        (Field::from(param_path!("angle")), -90.0, (-180.0, 180.0), V::Float(12.0)),
+        (
+            Field::from(param_path!("angle")),
+            -90.0,
+            (-180.0, 180.0),
+            V::Float(12.0),
+        ),
         (
             Field::from(param_path!("nest.inner")),
             -4.0,
@@ -636,12 +664,24 @@ fn wheel_hue_ramp_is_the_applied_tint() {
             prism_core::io::SourcePixels::Rgb(vec![[0.2, 0.2, 0.2, 1.0]; 16 * 16]),
         ))
         .unwrap();
-    rec.edit(eng.registry(), |rec| rec.set_output(prism_core::OutputTarget {
-        bit_depth: prism_core::BitDepth::U16,
-        ..Default::default()
-    }));
+    rec.edit(eng.registry(), |rec| {
+        rec.set_output(prism_core::OutputTarget {
+            bit_depth: prism_core::BitDepth::U16,
+            ..Default::default()
+        })
+    });
     let rendered = |rec: &EditRecord| {
-        let pixels = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap().0;
+        let pixels = eng
+            .render(
+                rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::SOURCE),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Encoded,
+            )
+            .unwrap()
+            .0;
         let [r, g, b, _] = pixels.data[0];
         oklab_of([r, g, b])
     };
@@ -659,8 +699,11 @@ fn wheel_hue_ramp_is_the_applied_tint() {
             sat: 1.0,
             lum: 0.0,
         };
-        inst.params_checked_on_drop(eng.registry()).set("midtones", wheel);
-        rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Tool(inst)]));
+        inst.params_checked_on_drop(eng.registry())
+            .set("midtones", wheel);
+        rec.edit(eng.registry(), |rec| {
+            rec.set_stack(vec![StackEntry::Tool(inst)])
+        });
         let [_, a, b] = rendered(&rec);
         let applied = (b - base_b).atan2(a - base_a).to_degrees();
         let drawn = oklab_hue(widgets::hue_srgb(hue));
@@ -780,7 +823,10 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
-    let id = rt.state.open_committed_tool().expect("color grading selected");
+    let id = rt
+        .state
+        .open_committed_tool()
+        .expect("color grading selected");
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -792,7 +838,10 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     };
 
     let h = element_rect(&rt, &param_key(id, &hue));
-    let disc = element_rect(&rt, &crate::widgets::keys::disc(&crate::param_key(id, param_path!("shadows"))));
+    let disc = element_rect(
+        &rt,
+        &crate::widgets::keys::disc(&crate::param_key(id, param_path!("shadows"))),
+    );
     assert!(h[0] > disc[0] + disc[2], "beside the wheel: {h:?} {disc:?}");
 
     rt.update(|s, _| {
@@ -832,7 +881,11 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     tap(&mut rt, "value-entry-ok");
     settle(&mut rt, "hue 360", idle);
     assert_eq!(wheel(&rt).hue, 0.0);
-    assert!(rt.state.toasts.shown().is_none(), "{:?}", rt.state.toasts.shown());
+    assert!(
+        rt.state.toasts.shown().is_none(),
+        "{:?}",
+        rt.state.toasts.shown()
+    );
     rt.update(|s, _| set_param(s, id, &hue, 360.0, Progress::Completed));
     assert_eq!(wheel(&rt).hue, 0.0, "a drag to the end too");
 
@@ -868,10 +921,16 @@ fn wheel_double_tap_resets_to_default() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
-    let id = rt.state.open_committed_tool().expect("color grading selected");
+    let id = rt
+        .state
+        .open_committed_tool()
+        .expect("color grading selected");
     rt.frame(0.0);
     let (cx, cy) = rt
-        .find(&crate::widgets::keys::disc(&crate::param_key(id, param_path!("shadows"))))
+        .find(&crate::widgets::keys::disc(&crate::param_key(
+            id,
+            param_path!("shadows"),
+        )))
         .expect("shadows disc");
     let path = param_path!("shadows").clone();
     let (tx, ty) = (cx + 50.0, cy - 30.0);
@@ -933,9 +992,11 @@ fn range_and_on_canvas_math_maps_values() {
     assert_eq!(widgets::nearest_range_handle(v, lo_x, track), 0);
     assert_eq!(widgets::nearest_range_handle(v, hi_x, track), 1);
 
-    let img = crate::geometry::Aspect::of_ratio(2.0).fitted_in(StageRect::of_xywh([0.0, 0.0, 200.0, 100.0]));
+    let img = crate::geometry::Aspect::of_ratio(2.0)
+        .fitted_in(StageRect::of_xywh([0.0, 0.0, 200.0, 100.0]));
     assert_eq!(img, StageRect::of_xywh([0.0, 0.0, 200.0, 100.0]));
-    let img = crate::geometry::Aspect::of_ratio(2.0).fitted_in(StageRect::of_xywh([0.0, 0.0, 100.0, 200.0]));
+    let img = crate::geometry::Aspect::of_ratio(2.0)
+        .fitted_in(StageRect::of_xywh([0.0, 0.0, 100.0, 200.0]));
     assert_eq!(img, StageRect::of_xywh([0.0, 75.0, 100.0, 50.0]));
 
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(2.0, 1.0));
@@ -998,7 +1059,12 @@ fn slider_tap_step_clamps_at_the_range_ends_and_ignores_the_thumb() {
 
 #[test]
 fn color_grading_saturation_slider_and_fourth_global_wheel() {
-    let named = [("global", "Global"), ("shadows", "Shadows"), ("midtones", "Midtones"), ("highlights", "Highlights")];
+    let named = [
+        ("global", "Global"),
+        ("shadows", "Shadows"),
+        ("midtones", "Midtones"),
+        ("highlights", "Highlights"),
+    ];
     let paths: Vec<ParamPath> = named.iter().map(|(k, _)| ParamPath::key(k)).collect();
     let mut wheels: Vec<widgets::WheelEntry> = named
         .iter()
@@ -1017,7 +1083,10 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
-    let id = rt.state.open_committed_tool().expect("color grading selected");
+    let id = rt
+        .state
+        .open_committed_tool()
+        .expect("color grading selected");
     rt.frame(0.0);
 
     let mut ys = Vec::new();
@@ -1037,11 +1106,22 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     let global_path = param_path!("global").clone();
     let sat_path = Field::from(param_path!("global")).comp(1);
     let lum_path = Field::from(param_path!("global")).comp(2);
-    assert!(rt.find(&crate::widgets::keys::disc(&crate::param_key(id, param_path!("global")))).is_some());
+    assert!(
+        rt.find(&crate::widgets::keys::disc(&crate::param_key(
+            id,
+            param_path!("global")
+        )))
+        .is_some()
+    );
     assert!(rt.find(&param_key(id, &sat_path)).is_some());
     assert!(rt.find(&param_key(id, &lum_path)).is_some());
 
-    let (cx, cy) = rt.find(&crate::widgets::keys::disc(&crate::param_key(id, param_path!("global")))).unwrap();
+    let (cx, cy) = rt
+        .find(&crate::widgets::keys::disc(&crate::param_key(
+            id,
+            param_path!("global"),
+        )))
+        .unwrap();
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_move(cx + 35.0, cy - 20.0);
@@ -1203,14 +1283,16 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
     let mut rec = record_with(id, "test.every_kind");
     edit_behind_the_apps_back(&mut rec, |rec| {
         let i = rec.find_mut(id).unwrap();
-        *i = i.with_saved_params(|p| *p = every_kind_tool().default_params().with(
-        "range",
-        ParamValue::Range(RangeVal {
-            lo: 0.2,
-            hi: 0.8,
-            feather: 0.1,
-        }),
-    ));
+        *i = i.with_saved_params(|p| {
+            *p = every_kind_tool().default_params().with(
+                "range",
+                ParamValue::Range(RangeVal {
+                    lo: 0.2,
+                    hi: 0.8,
+                    feather: 0.1,
+                }),
+            )
+        });
     });
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
@@ -1255,14 +1337,16 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
     let mut rec = record_with(id, "test.every_kind");
     edit_behind_the_apps_back(&mut rec, |rec| {
         let i = rec.find_mut(id).unwrap();
-        *i = i.with_saved_params(|p| *p = every_kind_tool().default_params().with(
-        "range",
-        ParamValue::Range(RangeVal {
-            lo: 0.2,
-            hi: 0.8,
-            feather: 0.1,
-        }),
-    ));
+        *i = i.with_saved_params(|p| {
+            *p = every_kind_tool().default_params().with(
+                "range",
+                ParamValue::Range(RangeVal {
+                    lo: 0.2,
+                    hi: 0.8,
+                    feather: 0.1,
+                }),
+            )
+        });
     });
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
@@ -1284,7 +1368,13 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
     let (x, y) = (cx + 91.0, cy);
     let mut t = 10.0;
     rt.touch(1, rune::TouchPhase::Started, x, y, t);
-    for (dx, dy) in [(9.0, -2.0), (11.0, -10.0), (13.0, -18.0), (16.0, -30.0), (19.0, -42.0)] {
+    for (dx, dy) in [
+        (9.0, -2.0),
+        (11.0, -10.0),
+        (13.0, -18.0),
+        (16.0, -30.0),
+        (19.0, -42.0),
+    ] {
         t += 1.0 / 60.0;
         rt.touch(1, rune::TouchPhase::Moved, x + dx, y + dy, t);
         rt.frame(1.0 / 60.0);
@@ -1300,17 +1390,25 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
 
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.0);
-    let id = rt.state.session.doc.pending().expect("tone opens pending").id();
+    let id = rt
+        .state
+        .session
+        .doc
+        .pending()
+        .expect("tone opens pending")
+        .id();
     assert!(instances(&rt.state).is_empty());
     for section in ["tone", "levels"] {
         assert!(
-            rt.find(&crate::tool_panel::keys::tab(id, section)).is_none(),
+            rt.find(&crate::tool_panel::keys::tab(id, section))
+                .is_none(),
             "no {section} tab"
         );
     }
     assert!(rt.find(&format!("divider-{}-tone", id.number())).is_none());
     assert!(
-        rt.find(&format!("divider-{}-levels", id.number())).is_some(),
+        rt.find(&format!("divider-{}-levels", id.number()))
+            .is_some(),
         "thin divider before the Levels section"
     );
     for k in [
@@ -1328,7 +1426,10 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
             "Tone's list must mount {k}"
         );
     }
-    assert!(rt.find(&crate::param_key(id, param_path!("presence.texture"))).is_none());
+    assert!(
+        rt.find(&crate::param_key(id, param_path!("presence.texture")))
+            .is_none()
+    );
 
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     rt.update(|s, _| {
@@ -1365,7 +1466,8 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     settle(&mut rt, "exposure reset", idle);
     assert_eq!(
         rt.state
-            .session.doc
+            .session
+            .doc
             .rec()
             .unwrap()
             .find(id)
@@ -1377,7 +1479,13 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
 
     tap(&mut rt, "tool-builtin.presence");
     rt.frame(0.0);
-    let pid = rt.state.session.doc.pending().expect("presence opens pending").id();
+    let pid = rt
+        .state
+        .session
+        .doc
+        .pending()
+        .expect("presence opens pending")
+        .id();
     for k in [
         "presence.texture",
         "presence.clarity",
@@ -1409,10 +1517,27 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
             ("builtin.presence".to_string(), true)
         ]
     );
-    let params = rt.state.session.doc.rec().unwrap().find(pid).unwrap().params();
-    assert_eq!(params.at_as::<f32>(param_path!("presence.texture")), Some(35.0));
-    assert_eq!(params.at_as::<f32>(param_path!("presence.clarity")), Some(20.0));
-    assert_eq!(params.at_as::<f32>(param_path!("presence.dehaze")), Some(40.0));
+    let params = rt
+        .state
+        .session
+        .doc
+        .rec()
+        .unwrap()
+        .find(pid)
+        .unwrap()
+        .params();
+    assert_eq!(
+        params.at_as::<f32>(param_path!("presence.texture")),
+        Some(35.0)
+    );
+    assert_eq!(
+        params.at_as::<f32>(param_path!("presence.clarity")),
+        Some(20.0)
+    );
+    assert_eq!(
+        params.at_as::<f32>(param_path!("presence.dehaze")),
+        Some(40.0)
+    );
 }
 
 #[test]
@@ -1422,13 +1547,15 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let mut rec = record_with(id, "test.every_kind");
     edit_behind_the_apps_back(&mut rec, |rec| {
         let i = rec.find_mut(id).unwrap();
-        *i = i.with_saved_params(|p| *p = Params::default()
-        .with("float", ParamValue::Float(4.0))
-        .with("point", ParamValue::Point(Pt::new(50.0, 50.0)))
-        .with(
-            "rect",
-            ParamValue::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
-        ));
+        *i = i.with_saved_params(|p| {
+            *p = Params::default()
+                .with("float", ParamValue::Float(4.0))
+                .with("point", ParamValue::Point(Pt::new(50.0, 50.0)))
+                .with(
+                    "rect",
+                    ParamValue::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
+                )
+        });
     });
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
@@ -1439,7 +1566,8 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     };
     let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     rt.update(|s, _| {
-        s.engine.put(crate::app_tests::keyed_engine_with(vec![every_kind_tool()]));
+        s.engine
+            .put(crate::app_tests::keyed_engine_with(vec![every_kind_tool()]));
         s.session.doc.open(rec);
     });
     let eng = rt.state.engine.cloned().unwrap();
@@ -1455,7 +1583,12 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let thumb_x = fr[0] + 0.7 * (fr[2] - widgets::SLIDER_KNOB_D) + widgets::SLIDER_KNOB_D * 0.5;
     let reset_to_4 = |rt: &mut Runtime<State>| {
         rt.update(|s, _| {
-            edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("float", 4.0f32))
+            edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
+                rec.find_mut(id)
+                    .unwrap()
+                    .params_checked_on_drop(eng.registry())
+                    .set("float", 4.0f32)
+            })
         });
         rt.frame(1.0);
     };
@@ -1486,7 +1619,11 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     rt.pointer_down(thumb_x, cy);
     rt.pointer_up(thumb_x, cy);
     rt.frame(1.0 / 60.0);
-    assert_eq!(value(&rt), 2.5, "a quick second tap after a held first one resets");
+    assert_eq!(
+        value(&rt),
+        2.5,
+        "a quick second tap after a held first one resets"
+    );
 
     reset_to_4(&mut rt);
     rt.pointer_down(thumb_x, cy);
@@ -1534,7 +1671,11 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     rt.pointer_down(new_thumb, cy);
     rt.pointer_up(new_thumb, cy);
     rt.frame(1.0 / 60.0);
-    assert_eq!(value(&rt), dragged, "a tap right after a drag is a single tap");
+    assert_eq!(
+        value(&rt),
+        dragged,
+        "a tap right after a drag is a single tap"
+    );
 }
 
 #[test]
@@ -1547,15 +1688,17 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     let mut rec = record_with(id, "test.every_kind");
     edit_behind_the_apps_back(&mut rec, |rec| {
         let i = rec.find_mut(id).unwrap();
-        *i = i.with_saved_params(|p| *p = Params::default()
-        .with("float", V::Float(4.0))
-        .with("range", range(0.35, 0.65, 0.1))
-        .with("wheel", wheel(45.0, 0.75, 0.0))
-        .with("point", V::Point(Pt::new(50.0, 50.0)))
-        .with(
-            "rect",
-            V::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
-        ));
+        *i = i.with_saved_params(|p| {
+            *p = Params::default()
+                .with("float", V::Float(4.0))
+                .with("range", range(0.35, 0.65, 0.1))
+                .with("wheel", wheel(45.0, 0.75, 0.0))
+                .with("point", V::Point(Pt::new(50.0, 50.0)))
+                .with(
+                    "rect",
+                    V::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
+                )
+        });
     });
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
@@ -1566,7 +1709,8 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     };
     let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     rt.update(|s, _| {
-        s.engine.put(crate::app_tests::keyed_engine_with(vec![every_kind_tool()]));
+        s.engine
+            .put(crate::app_tests::keyed_engine_with(vec![every_kind_tool()]));
         s.session.doc.open(rec);
     });
     let eng = rt.state.engine.cloned().unwrap();
@@ -1599,7 +1743,12 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         "a near-thumb double-tap stepped once and must not reset after the thumb moves: {after_near}"
     );
     rt.update(|s, _| {
-        edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("float", 4.0f32))
+        edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
+            rec.find_mut(id)
+                .unwrap()
+                .params_checked_on_drop(eng.registry())
+                .set("float", 4.0f32)
+        })
     });
     rt.frame(0.0);
     let off_x = fr[0] + fr[2] * 0.15;
@@ -1898,7 +2047,8 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
     settle(&mut rt, "tone_curve added", idle);
     let id = rt.state.open_committed_tool().unwrap();
-    let curve_of = |rt: &Runtime<State>, path: &ParamPath| match current_value(&rt.state, id, path) {
+    let curve_of = |rt: &Runtime<State>, path: &ParamPath| match current_value(&rt.state, id, path)
+    {
         Some(ParamValue::Curve(c)) => c.clone(),
         other => panic!("expected curve, got {other:?}"),
     };
@@ -1940,14 +2090,21 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     let c = curve_of(&rt, &master);
     assert_eq!(c.points.len(), 3, "{:?}", c.points);
     let p = c.points[2];
-    assert!((p.x - p.y).abs() < 1e-3 && (0.2..0.3).contains(&p.x), "on the line: {p:?}");
+    assert!(
+        (p.x - p.y).abs() < 1e-3 && (0.2..0.3).contains(&p.x),
+        "on the line: {p:?}"
+    );
     rt.pointer_move(x, y - 40.0);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(x, y - 40.0);
     settle(&mut rt, "added point dragged", idle);
     let c = curve_of(&rt, &master);
     assert_eq!(c.points.len(), 3, "{:?}", c.points);
-    assert!(c.points[2].y > c.points[2].x + 0.1, "dragged up: {:?}", c.points);
+    assert!(
+        c.points[2].y > c.points[2].x + 0.1,
+        "dragged up: {:?}",
+        c.points
+    );
 
     let (x, y) = at(gr, 0.8, curve_of(&rt, &master).eval(0.8, false));
     rt.frame(1.0);
@@ -1959,11 +2116,22 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     let moved = Curve {
         points: vec![Pt::new(0.0, 0.3), Pt::new(1.0, 1.0), Pt::new(0.5, 0.75)],
     };
-    rt.update(|s, _| set_param_value(s, id, &master, ParamValue::Curve(moved), Progress::Completed));
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            &master,
+            ParamValue::Curve(moved),
+            Progress::Completed,
+        )
+    });
     settle(&mut rt, "moved endpoint", idle);
     double_tap(&mut rt, at(gr, 0.0, 0.3));
     let c = curve_of(&rt, &master);
-    assert_eq!(c.points, vec![Pt::new(0.0, 0.0), Pt::new(1.0, 1.0), Pt::new(0.5, 0.75)]);
+    assert_eq!(
+        c.points,
+        vec![Pt::new(0.0, 0.0), Pt::new(1.0, 1.0), Pt::new(0.5, 0.75)]
+    );
     double_tap(&mut rt, at(gr, 0.5, 0.75));
     assert_eq!(curve_of(&rt, &master).points, Curve::identity().points);
 
@@ -2000,7 +2168,11 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let graphs_at_start = rt
         .elements()
         .into_iter()
-        .filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with(crate::widgets::keys::GRAPH_SUFFIX)))
+        .filter(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.ends_with(crate::widgets::keys::GRAPH_SUFFIX))
+        })
         .count();
     assert_eq!(graphs_at_start, 1, "only one curve editor shown at a time");
 
@@ -2066,7 +2238,8 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
+            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale)
+                .map_or_else(col, |p| p.whole())
         },
         setup: None,
         poll: None,
@@ -2178,7 +2351,8 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(10), &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
+            tool_panel(s, eng, InstanceId::for_test(10), &k, 350.0, cx.env().scale)
+                .map_or_else(col, |p| p.whole())
         },
         setup: None,
         poll: None,
@@ -2218,21 +2392,24 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
     let mut rec = record_with(cid, "test.wide_curve_tabs");
     edit_behind_the_apps_back(&mut rec, |rec| {
         let i = rec.find_mut(cid).unwrap();
-        *i = i.with_saved_params(|p| *p = Params::default()
-        .with(
-            "long",
-            ParamValue::Curve(Curve {
-                points: vec![Pt::new(0.0, 0.1), Pt::new(1.0, 0.9)],
-            }),
-        )
-        .with("short", ParamValue::Curve(Curve::identity())));
+        *i = i.with_saved_params(|p| {
+            *p = Params::default()
+                .with(
+                    "long",
+                    ParamValue::Curve(Curve {
+                        points: vec![Pt::new(0.0, 0.1), Pt::new(1.0, 0.9)],
+                    }),
+                )
+                .with("short", ParamValue::Curve(Curve::identity()))
+        });
     });
     let app_spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
+            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale)
+                .map_or_else(col, |p| p.whole())
         },
         setup: None,
         poll: None,
@@ -2311,10 +2488,12 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
     };
     edit_behind_the_apps_back(&mut rec, |rec| {
         let i = rec.find_mut(cid).unwrap();
-        *i = i.with_saved_params(|p| *p = Params::default().with(
-        "items",
-        ParamValue::List(vec![item(0.1, true), item(0.2, false)]),
-    ));
+        *i = i.with_saved_params(|p| {
+            *p = Params::default().with(
+                "items",
+                ParamValue::List(vec![item(0.1, true), item(0.2, false)]),
+            )
+        });
     });
 
     let app_spec = AppSpec {
@@ -2322,7 +2501,8 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
+            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale)
+                .map_or_else(col, |p| p.whole())
         },
         setup: None,
         poll: None,
@@ -2336,12 +2516,8 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
     crt.frame(0.0);
 
     assert!(
-        crt.find(&widgets::band_swatch_key(
-            cid,
-            param_path!("items"),
-            0
-        ))
-        .is_none(),
+        crt.find(&widgets::band_swatch_key(cid, param_path!("items"), 0))
+            .is_none(),
         "non-float list struct must not use colour-band swatches"
     );
     for i in 0..2 {
@@ -2362,7 +2538,10 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
     settle(&mut rt, "channel mixer added", idle);
-    let id = rt.state.open_committed_tool().expect("channel mixer selected");
+    let id = rt
+        .state
+        .open_committed_tool()
+        .expect("channel mixer selected");
     let mat_path = param_path!("matrix").clone();
     let modified = Mat3([[1.4, 0.2, 0.0], [0.0, 0.6, 0.0], [0.0, 0.0, 1.0]]);
     rt.update(|s, _| {
@@ -2476,7 +2655,12 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     );
     rt.frame(0.5);
     rt.frame(1.0 / 60.0);
-    let field = rt.state.value_entry.field().cloned().expect("matrix cell dialog");
+    let field = rt
+        .state
+        .value_entry
+        .field()
+        .cloned()
+        .expect("matrix cell dialog");
     assert_eq!(field.label, "Red from green");
     assert_eq!(rt.state.value_entry.typed(), "0.00");
     type_value(&mut rt, "-0.35");
@@ -2495,7 +2679,11 @@ fn check_slider_heads(rt: &Runtime<State>) -> usize {
     let els = rt.elements();
     let mut checked = 0;
     for value in els.iter().filter(|e| !e.exiting) {
-        let Some(key) = value.key.as_deref().and_then(|k| k.strip_suffix(crate::widgets::keys::VALUE_SUFFIX)) else {
+        let Some(key) = value
+            .key
+            .as_deref()
+            .and_then(|k| k.strip_suffix(crate::widgets::keys::VALUE_SUFFIX))
+        else {
             continue;
         };
         let track = element_rect(rt, key);
@@ -2557,11 +2745,19 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
     });
     settle(&mut rt, "tone", idle);
     rt.frame(0.5);
-    assert_eq!(check_slider_heads(&rt), 8, "tone's six sliders and Levels' two");
+    assert_eq!(
+        check_slider_heads(&rt),
+        8,
+        "tone's six sliders and Levels' two"
+    );
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
     rt.frame(0.5);
-    assert_eq!(check_slider_heads(&rt), 4, "hue, Saturation, Luminance, Balance");
+    assert_eq!(
+        check_slider_heads(&rt),
+        4,
+        "hue, Saturation, Luminance, Balance"
+    );
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
     settle(&mut rt, "hsl", idle);
     rt.frame(0.5);
@@ -2769,7 +2965,10 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
         }
         rects.push(el.rect);
     }
-    assert!((rects[0][1] - rects[3][1]).abs() < 1.0, "4×2 grid: row 0 (0..4) shares y, row 1 (4..8) sits below row 0");
+    assert!(
+        (rects[0][1] - rects[3][1]).abs() < 1.0,
+        "4×2 grid: row 0 (0..4) shares y, row 1 (4..8) sits below row 0"
+    );
     assert!(rects[4][1] > rects[0][1] + rects[0][3] - 1.0);
 
     for (idx, name) in ["Auto", "Landscape", "Portrait"].iter().enumerate() {
@@ -2822,9 +3021,23 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
         let def = rt.state.cropping_tool(id).unwrap();
         let mut p = rt.state.find_instance(id).unwrap().params().clone();
         let orientation = prism_core::params::OptionKey::from(orientation);
-        def.params.write_computed_value(&mut p, param_path!("crop.orientation"), ParamValue::Enum(orientation)).unwrap();
-        let ctx = Ctx::new(1.0, prism_core::Size::new(1, 1), prism_core::Rect::from_size(1.0, 0.625));
-        def.callbacks.framings(Caller::Gesture, &p, &ctx).defined().unwrap().unwrap()["4_5"]
+        def.params
+            .write_computed_value(
+                &mut p,
+                param_path!("crop.orientation"),
+                ParamValue::Enum(orientation),
+            )
+            .unwrap();
+        let ctx = Ctx::new(
+            1.0,
+            prism_core::Size::new(1, 1),
+            prism_core::Rect::from_size(1.0, 0.625),
+        );
+        def.callbacks
+            .framings(Caller::Gesture, &p, &ctx)
+            .defined()
+            .unwrap()
+            .unwrap()["4_5"]
     };
     let (land, port) = (four_by_five("landscape"), four_by_five("portrait"));
     let (lw, lh) = widgets::aspect_box_dims(land.width_over_height, land.landscape, 20.0);
@@ -2873,7 +3086,8 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.get().unwrap();
-            tool_panel(s, eng, InstanceId::for_test(11), &k, 350.0, cx.env().scale).map_or_else(col, |p| p.whole())
+            tool_panel(s, eng, InstanceId::for_test(11), &k, 350.0, cx.env().scale)
+                .map_or_else(col, |p| p.whole())
         },
         setup: None,
         poll: None,
@@ -2895,18 +3109,12 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
             .is_none()
     );
     assert!(
-        rt.find(&param_key(
-            cid,
-            param_path!("grp.shown_field")
-        ))
-        .is_some()
+        rt.find(&param_key(cid, param_path!("grp.shown_field")))
+            .is_some()
     );
     assert!(
-        rt.find(&param_key(
-            cid,
-            param_path!("grp.hidden_field")
-        ))
-        .is_none()
+        rt.find(&param_key(cid, param_path!("grp.hidden_field")))
+            .is_none()
     );
 }
 
@@ -2947,8 +3155,15 @@ fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
     settle(&mut rt, "vertical", idle);
     rt.frame(0.0);
     let p = rt.state.find_instance(id).unwrap().params();
-    assert_ne!(p.at_as::<f32>(param_path!("geometry.vertical")), Some(0.0), "Vertical moved");
-    assert_eq!(p.at_as::<bool>(param_path!("geometry.constrain")), Some(false));
+    assert_ne!(
+        p.at_as::<f32>(param_path!("geometry.vertical")),
+        Some(0.0),
+        "Vertical moved"
+    );
+    assert_eq!(
+        p.at_as::<bool>(param_path!("geometry.constrain")),
+        Some(false)
+    );
     assert_eq!(scale(&rt), 100.0);
     assert!(!switch_on(&mut rt, &toggle), "still off");
 }
@@ -3022,9 +3237,7 @@ fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
         for p in specs.iter().filter(|p| !p.hidden) {
             let at = crate::child(path, &p.key);
             match &p.kind {
-                ParamKind::Float { .. } | ParamKind::Int { .. } => {
-                    out.push(param_key(id, &at))
-                }
+                ParamKind::Float { .. } | ParamKind::Int { .. } => out.push(param_key(id, &at)),
                 ParamKind::Struct { fields } => walk(id, fields, Some(&at), out),
                 _ => {}
             }
@@ -3102,7 +3315,10 @@ fn enum_spec(key: &str, options: &[&str]) -> ParamSpec {
         label: key.into(),
         kind: ParamKind::Enum {
             default: options[0].into(),
-            options: options.iter().map(|o| prism_core::params::EnumOption::new(o, o)).collect(),
+            options: options
+                .iter()
+                .map(|o| prism_core::params::EnumOption::new(o, o))
+                .collect(),
             icons: Vec::new(),
         },
         hidden: false,
@@ -3130,7 +3346,9 @@ fn geometry_with_an_aspect_this_app_does_not_know() -> ToolDef {
         run: Arc::new(move |from, p| match earlier.migrate(from, p) {
             prism_core::tool::HookOutcome::Value(migrated) => Ok(migrated),
             prism_core::tool::HookOutcome::Failed(failure) => Err(failure.reason.into()),
-            prism_core::tool::HookOutcome::NotDefined => unreachable!("the built-in geometry migrates"),
+            prism_core::tool::HookOutcome::NotDefined => {
+                unreachable!("the built-in geometry migrates")
+            }
         }),
     });
     def
@@ -3144,20 +3362,40 @@ fn opened_with_engine(eng: prism_core::engine::KeyedEngine) -> Runtime<State> {
 }
 
 fn aspect_grid_shown(rt: &Runtime<State>, id: InstanceId) -> bool {
-    rt.find(&crate::widgets::keys::grid(&param_key(id, param_path!("crop.aspect")))).is_some()
+    rt.find(&crate::widgets::keys::grid(&param_key(
+        id,
+        param_path!("crop.aspect"),
+    )))
+    .is_some()
 }
 
 #[test]
-fn a_newer_built_in_geometry_with_an_aspect_its_script_does_not_frame_still_shows_it_in_the_picker() {
-    let mut rt = opened_with_engine(keyed_engine_with(vec![geometry_with_an_aspect_this_app_does_not_know()]));
+fn a_newer_built_in_geometry_with_an_aspect_its_script_does_not_frame_still_shows_it_in_the_picker()
+{
+    let mut rt = opened_with_engine(keyed_engine_with(vec![
+        geometry_with_an_aspect_this_app_does_not_know(),
+    ]));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     reopen_with_aspect(&mut rt, "16_9");
-    assert_eq!(rt.state.find_instance(id).unwrap().params().at(param_path!("crop.aspect")), Some(&ParamValue::Enum("16_9".into())));
-    assert!(aspect_grid_shown(&rt, id), "the picker draws every option the manifest lists");
+    assert_eq!(
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params()
+            .at(param_path!("crop.aspect")),
+        Some(&ParamValue::Enum("16_9".into()))
+    );
+    assert!(
+        aspect_grid_shown(&rt, id),
+        "the picker draws every option the manifest lists"
+    );
     let sixteen_by_nine = format!("{}-8", param_key(id, param_path!("crop.aspect")));
-    assert!(rt.find(&sixteen_by_nine).is_some(), "the unframed 16:9 has its cell");
+    assert!(
+        rt.find(&sixteen_by_nine).is_some(),
+        "the unframed 16:9 has its cell"
+    );
 }
 
 #[test]
@@ -3166,7 +3404,10 @@ fn a_third_party_crop_struct_with_other_options_gets_plain_option_controls_and_r
         key: "crop".into(),
         label: "Crop".into(),
         kind: ParamKind::Struct {
-            fields: vec![enum_spec("aspect", &["wide", "tall"]), enum_spec("orientation", &["up", "down"])],
+            fields: vec![
+                enum_spec("aspect", &["wide", "tall"]),
+                enum_spec("orientation", &["up", "down"]),
+            ],
         },
         hidden: false,
         gesture: true,
@@ -3175,20 +3416,36 @@ fn a_third_party_crop_struct_with_other_options_gets_plain_option_controls_and_r
     let mut rt = opened_with_engine(keyed_engine_with(vec![test_tool(&tool.0, vec![crop])]));
     rt.update(|s, _| add_tool(s, &tool));
     settle(&mut rt, "third-party tool added", idle);
-    let id = rt.state.open_committed_tool().expect("the third-party tool is selected");
+    let id = rt
+        .state
+        .open_committed_tool()
+        .expect("the third-party tool is selected");
     rt.update(|s, _| {
-        set_param_value(s, id, param_path!("crop.aspect"), ParamValue::Enum("tall".into()), Progress::Completed)
+        set_param_value(
+            s,
+            id,
+            param_path!("crop.aspect"),
+            ParamValue::Enum("tall".into()),
+            Progress::Completed,
+        )
     });
     settle(&mut rt, "the third-party aspect rendered", idle);
     rt.frame(1.0 / 60.0);
-    assert!(!aspect_grid_shown(&rt, id), "only the built-in geometry declares the aspect picker");
+    assert!(
+        !aspect_grid_shown(&rt, id),
+        "only the built-in geometry declares the aspect picker"
+    );
 }
 
 fn with_strings_replaced(v: &mut serde_json::Value, from: &str, to: &str) {
     match v {
         serde_json::Value::String(s) if s == from => *s = to.into(),
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|i| with_strings_replaced(i, from, to)),
-        serde_json::Value::Object(map) => map.values_mut().for_each(|i| with_strings_replaced(i, from, to)),
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .for_each(|i| with_strings_replaced(i, from, to)),
+        serde_json::Value::Object(map) => map
+            .values_mut()
+            .for_each(|i| with_strings_replaced(i, from, to)),
         _ => {}
     }
 }
@@ -3197,7 +3454,9 @@ fn reopen_with_aspect(rt: &mut Runtime<State>, saved_aspect: &str) {
     let eng = rt.state.engine.cloned().unwrap();
     let mut json = serde_json::to_value(rt.state.session.doc.rec().unwrap()).unwrap();
     with_strings_replaced(&mut json, "original", saved_aspect);
-    let rec = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
+    let rec = eng
+        .admit(prism_core::edit::SavedRecord::from_value(json))
+        .unwrap();
     rt.update(|s, _| {
         let open = s.open_committed_tool();
         s.session.doc.open(rec);
@@ -3218,13 +3477,28 @@ fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_ope
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     reopen_with_aspect(&mut rt, "21_9");
-    assert_eq!(rt.state.find_instance(id).unwrap().params().at(param_path!("crop.aspect")), Some(&ParamValue::Enum("21_9".into())));
-    let (eng, rec) = (rt.state.engine.get().unwrap(), rt.state.session.doc.rec().unwrap());
+    assert_eq!(
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params()
+            .at(param_path!("crop.aspect")),
+        Some(&ParamValue::Enum("21_9".into()))
+    );
+    let (eng, rec) = (
+        rt.state.engine.get().unwrap(),
+        rt.state.session.doc.rec().unwrap(),
+    );
     assert!(
-        eng.validate(rec).iter().any(|issue| matches!(issue, prism_core::Issue::Error { at: Some(at), .. } if *at == id)),
+        eng.validate(rec).iter().any(
+            |issue| matches!(issue, prism_core::Issue::Error { at: Some(at), .. } if *at == id)
+        ),
         "validation reports the key the schema lacks"
     );
-    assert!(aspect_grid_shown(&rt, id), "the picker still draws the options it knows");
+    assert!(
+        aspect_grid_shown(&rt, id),
+        "the picker still draws the options it knows"
+    );
 }
 
 #[test]
@@ -3232,41 +3506,76 @@ fn an_open_tool_whose_tool_left_the_registry_hides_its_panel_instead_of_drawing_
     let mut rt = opened_with((390.0, 844.0), vec![test_tool("test.leaves", vec![])]);
     rt.update(|s, _| add_tool(s, &ToolId::new("test.leaves")));
     settle(&mut rt, "the tool is in", idle);
-    let id = rt.state.open_committed_tool().expect("the added tool is open");
+    let id = rt
+        .state
+        .open_committed_tool()
+        .expect("the added tool is open");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
     rt.state.engine.put(keyed_engine_with(vec![]));
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    assert!(rt.find(crate::chrome::keys::PANEL).is_none(), "no empty panel is drawn");
+    assert!(
+        rt.find(crate::chrome::keys::PANEL).is_none(),
+        "no empty panel is drawn"
+    );
 }
 
 #[test]
 fn stopping_the_app_trims_the_ramp_bakes_and_coming_back_bakes_the_ones_on_screen_again() {
-    let spec = AppSpec { init: State::new::<PhoneTest>, view: every_kind_view, setup: None, poll: None, ..phone_app() };
+    let spec = AppSpec {
+        init: State::new::<PhoneTest>,
+        view: every_kind_view,
+        setup: None,
+        poll: None,
+        ..phone_app()
+    };
     let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = keyed_engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine.put(eng);
-        s.session.doc.open(record_of_every_kind(InstanceId::for_test(1), Pt::new(25.0, 75.0), Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))));
+        s.session.doc.open(record_of_every_kind(
+            InstanceId::for_test(1),
+            Pt::new(25.0, 75.0),
+            Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0)),
+        ));
     });
     rt.frame(0.0);
     let on_screen = rt.state.ramps.len();
     assert!(on_screen > 0, "the wheel and its tracks bake ramps");
     rt.update(|s, _| crate::lifecycle::follow_the_app_visibility(s, false));
-    assert_eq!(rt.state.ramps.len(), 0, "stopping the app trims the ramp bakes");
+    assert_eq!(
+        rt.state.ramps.len(),
+        0,
+        "stopping the app trims the ramp bakes"
+    );
     rt.update(|s, _| crate::lifecycle::follow_the_app_visibility(s, true));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.ramps.len(), on_screen, "coming back bakes again the ramps on screen");
+    assert_eq!(
+        rt.state.ramps.len(),
+        on_screen,
+        "coming back bakes again the ramps on screen"
+    );
 }
 
 #[test]
 fn a_runtime_built_from_a_test_spec_shows_the_popup_menus_the_app_asks_for() {
-    let spec = AppSpec { setup: None, poll: None, ..phone_app() };
+    let spec = AppSpec {
+        setup: None,
+        poll: None,
+        ..phone_app()
+    };
     let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 400.0), Env::new(true, 1.0));
     rt.update(|_, tx| {
-        tx.popup_menu(rune::PopupMenu::new().item(rune::PopupItem::new("only", "Only")), (10.0, 10.0), |_: &mut State, _, _| {});
+        tx.popup_menu(
+            rune::PopupMenu::new().item(rune::PopupItem::new("only", "Only")),
+            (10.0, 10.0),
+            |_: &mut State, _, _| {},
+        );
     });
     rt.frame(0.0);
-    assert!(rt.state.desk.popup_request.is_some(), "the popup menu reached the app's popup hook");
+    assert!(
+        rt.state.desk.popup_request.is_some(),
+        "the popup menu reached the app's popup hook"
+    );
 }

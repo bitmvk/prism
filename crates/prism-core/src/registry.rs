@@ -2,7 +2,8 @@ use crate::io::Cfa;
 use crate::package::PackageError;
 use crate::params::{ParamKind, ParamPath, PathSeg};
 use crate::tool::{
-    FrameEffect, Hook, HookOutcome, InputKind, Pass, PassForm, PassWrites, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    FrameEffect, Hook, HookOutcome, InputKind, Pass, PassForm, PassWrites, TexDecl, TexFormat,
+    TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::wgsl::assemble::{ShaderUnit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::{BlobAccessor, ToolFunctions, blob_texture_named_in_a_tool, list_item_ok};
@@ -98,8 +99,11 @@ impl ValidatedTool {
             None => e,
         })?;
         check_declarations_against_shaders(&def, &units).map_err(invalid)?;
-        let widest_workgroup_invocations =
-            units.iter().map(|u| u.workgroup.iter().product::<u32>()).max().unwrap_or(0);
+        let widest_workgroup_invocations = units
+            .iter()
+            .map(|u| u.workgroup.iter().product::<u32>())
+            .max()
+            .unwrap_or(0);
         let reads_frame_placement = reads_frame_placement(&def, &units);
         Ok(Self {
             def: Arc::new(def),
@@ -114,7 +118,9 @@ impl ValidatedTool {
     }
 
     pub fn output_depends_on_frame(&self) -> bool {
-        self.def.changes_frame() || self.def.callbacks.defines(crate::tool::Hook::Probe) || self.reads_frame_placement
+        self.def.changes_frame()
+            || self.def.callbacks.defines(crate::tool::Hook::Probe)
+            || self.reads_frame_placement
     }
 
     pub fn fits(&self, limits: DeviceLimits) -> Result<(), RegisterError> {
@@ -122,7 +128,10 @@ impl ValidatedTool {
         match n > limits.max_workgroup_invocations {
             true => Err(RegisterError::Limits {
                 tool: self.def.id.clone(),
-                msg: format!("workgroup of {n} invocations (limit {})", limits.max_workgroup_invocations),
+                msg: format!(
+                    "workgroup of {n} invocations (limit {})",
+                    limits.max_workgroup_invocations
+                ),
             }),
             false => Ok(()),
         }
@@ -152,9 +161,14 @@ fn bitmap_mask() -> ValidatedTool {
             })
         })
         .expect("the core bitmap mask loads");
-        assert_eq!(def.id.0, BITMAP_MASK, "the core bitmap mask's manifest names it");
-        let mask = ValidatedTool::from_the_checked_catalogue(def).expect("the core bitmap mask validates");
-        mask.fits(DeviceLimits::MOBILE).expect("the core bitmap mask fits every device");
+        assert_eq!(
+            def.id.0, BITMAP_MASK,
+            "the core bitmap mask's manifest names it"
+        );
+        let mask =
+            ValidatedTool::from_the_checked_catalogue(def).expect("the core bitmap mask validates");
+        mask.fits(DeviceLimits::MOBILE)
+            .expect("the core bitmap mask fits every device");
         mask
     })
     .clone()
@@ -185,7 +199,9 @@ fn refuse_core_id(def: &ToolDef) -> Result<(), RegisterError> {
     match def.id.0.starts_with(CORE_TOOL_ID_PREFIX) {
         true => Err(RegisterError::Invalid {
             tool: def.id.clone(),
-            msg: format!("ids starting `{CORE_TOOL_ID_PREFIX}` belong to the tools the app defines itself"),
+            msg: format!(
+                "ids starting `{CORE_TOOL_ID_PREFIX}` belong to the tools the app defines itself"
+            ),
         }),
         false => Ok(()),
     }
@@ -198,11 +214,17 @@ impl Registry {
         };
         if inst.tool_version() < def.version {
             use crate::util::ContentHash;
-            let attempt = FailedMigration { instance_content: (*inst).content_hash(), definition_content: def.content_key() };
+            let attempt = FailedMigration {
+                instance_content: (*inst).content_hash(),
+                definition_content: def.content_key(),
+            };
             if self.failed_migrations.lock().contains(&attempt) {
                 return;
             }
-            let params = match def.callbacks.migrate(inst.tool_version(), inst.params().clone()) {
+            let params = match def
+                .callbacks
+                .migrate(inst.tool_version(), inst.params().clone())
+            {
                 HookOutcome::NotDefined => inst.params().clone(),
                 HookOutcome::Value(params) => params,
                 HookOutcome::Failed(failure) => {
@@ -263,11 +285,14 @@ impl Registry {
     }
 
     pub fn bitmap_mask(&self) -> &ToolDef {
-        self.tool(&ToolId::new(BITMAP_MASK)).expect("every registry holds the core bitmap mask")
+        self.tool(&ToolId::new(BITMAP_MASK))
+            .expect("every registry holds the core bitmap mask")
     }
 
     pub fn output_depends_on_frame(&self, id: &ToolId) -> Option<bool> {
-        self.tools.get(id).map(ValidatedTool::output_depends_on_frame)
+        self.tools
+            .get(id)
+            .map(ValidatedTool::output_depends_on_frame)
     }
 
     pub fn tool_arc(&self, id: &ToolId) -> Option<Arc<ToolDef>> {
@@ -278,7 +303,9 @@ impl Registry {
         self.tools.get(id).map(|t| t.shaders)
     }
 
-    pub(crate) fn every_tools_shaders(&self) -> std::collections::HashSet<crate::wgsl::assemble::ToolShaders> {
+    pub(crate) fn every_tools_shaders(
+        &self,
+    ) -> std::collections::HashSet<crate::wgsl::assemble::ToolShaders> {
         self.tools.values().map(|t| t.shaders).collect()
     }
 
@@ -432,19 +459,26 @@ const PIXEL_EXACT_SCALES_ON_8PX_ALIGNED_TILES: [f32; 4] = [1.0, 0.5, 0.25, 0.125
 
 fn reader_may_run_where_writer_skipped_without_fallback(writer: &Pass, reader: &Pass) -> bool {
     let writer_always_produces_output = writer.when.is_empty() || writer.fallback.is_some();
-    let reader_gated_within_writer = !reader.when.is_empty()
-        && reader.when.iter().all(|path| writer.when.contains(path));
+    let reader_gated_within_writer =
+        !reader.when.is_empty() && reader.when.iter().all(|path| writer.when.contains(path));
     !writer_always_produces_output && !reader_gated_within_writer
 }
 
 fn blob_named_directly(def: &ToolDef, e: &RegisterError) -> Option<String> {
-    let RegisterError::Shader { unresolved_name: Some(named), .. } = e else {
+    let RegisterError::Shader {
+        unresolved_name: Some(named),
+        ..
+    } = e
+    else {
         return None;
     };
     let blob = (def.params.iter())
         .filter(|p| matches!(p.kind, ParamKind::Blob))
         .find(|p| blob_texture_named_in_a_tool(&p.key) == *named)?;
-    let accessors: Vec<String> = BlobAccessor::ALL.iter().map(|a| format!("`{}`", a.name(&blob.key))).collect();
+    let accessors: Vec<String> = BlobAccessor::ALL
+        .iter()
+        .map(|a| format!("`{}`", a.name(&blob.key)))
+        .collect();
     Some(format!(
         "`{named}` names the texture of blob param `{}`, which a tool shader cannot name; read the blob through {}",
         blob.key,
@@ -471,8 +505,12 @@ fn zero_the_outputs_of_raw_passes(def: &mut ToolDef) {
 fn reads_frame_placement(def: &ToolDef, units: &[ShaderUnit]) -> bool {
     matches!(def.kind, ToolKind::Geometry(_))
         || units.iter().any(|u| {
-            let info = crate::wgsl::validate_module(&u.module)
-                .unwrap_or_else(|e| panic!("{}: an assembled unit validated before it was kept: {e}", def.id));
+            let info = crate::wgsl::validate_module(&u.module).unwrap_or_else(|e| {
+                panic!(
+                    "{}: an assembled unit validated before it was kept: {e}",
+                    def.id
+                )
+            });
             ToolFunctions::of_unit(&u.module).read_frame_placement(&info)
         })
 }
@@ -481,10 +519,14 @@ fn check_declarations_against_shaders(def: &ToolDef, units: &[ShaderUnit]) -> Re
     if let ToolKind::Brush(_) = def.kind {
         let tool = ToolFunctions::of_unit(&units[0].module);
         if !tool.call(BRUSH_BASE) {
-            return Err(format!("a brush's shader builds on what earlier dabs left: it calls `{BRUSH_BASE}()`"));
+            return Err(format!(
+                "a brush's shader builds on what earlier dabs left: it calls `{BRUSH_BASE}()`"
+            ));
         }
         if tool.read_global(THE_IMAGE) {
-            return Err(format!("a brush's dabs are cached without the image under them: its shader may not read `{THE_IMAGE}`"));
+            return Err(format!(
+                "a brush's dabs are cached without the image under them: its shader may not read `{THE_IMAGE}`"
+            ));
         }
     }
     Ok(())
@@ -502,12 +544,16 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
         _ => {}
     }
     if def.identity != crate::tool::Identity::Never && matches!(def.kind, ToolKind::Demosaic(_)) {
-        return Err("a demosaic tool's `identity` is never: skipping one would leave mosaic data".into());
+        return Err(
+            "a demosaic tool's `identity` is never: skipping one would leave mosaic data".into(),
+        );
     }
     if matches!(def.kind, ToolKind::RangeMask { .. } | ToolKind::Brush(_))
         && (def.output != ToolOutput::Mask || def.input != InputKind::Rgb)
     {
-        return Err("range masks and brushes read RGB and output a mask (`output = \"mask\"`)".into());
+        return Err(
+            "range masks and brushes read RGB and output a mask (`output = \"mask\"`)".into(),
+        );
     }
     match (&def.kind, def.input, def.output) {
         (ToolKind::Pixel { .. }, InputKind::Mosaic, ToolOutput::Image) => {}
@@ -551,7 +597,9 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
         _ => {}
     }
     if def.kind.graph().is_none() && cb.defines(crate::tool::Hook::Reach) {
-        return Err("`reach` in tool.luau is for filter and demosaic passes; this kind has none".into());
+        return Err(
+            "`reach` in tool.luau is for filter and demosaic passes; this kind has none".into(),
+        );
     }
     if let Some(g) = def.kind.graph() {
         check_reach_hook(g, cb.defines(crate::tool::Hook::Reach))?;
@@ -661,25 +709,48 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
 }
 
 fn check_reach_hook(g: &crate::tool::FilterGraph, hook_defined: bool) -> Result<(), String> {
-    let from_hook = |p: &&crate::tool::Pass| p.reach.as_ref().is_some_and(|r| r.length == crate::tool::ReachLength::Hook);
+    let from_hook = |p: &&crate::tool::Pass| {
+        p.reach
+            .as_ref()
+            .is_some_and(|r| r.length == crate::tool::ReachLength::Hook)
+    };
     match (g.passes.iter().find(from_hook), hook_defined) {
-        (Some(p), false) => Err(format!("pass `{}` takes its `reach` from the hook, so tool.luau needs `reach`", p.name)),
-        (None, true) => Err("`reach` in tool.luau needs a pass with `reach = { hook = true }` in tool.toml".into()),
+        (Some(p), false) => Err(format!(
+            "pass `{}` takes its `reach` from the hook, so tool.luau needs `reach`",
+            p.name
+        )),
+        (None, true) => Err(
+            "`reach` in tool.luau needs a pass with `reach = { hook = true }` in tool.toml".into(),
+        ),
         _ => Ok(()),
     }
 }
 
-fn check_pixel_shortcut(g: &crate::tool::FilterGraph, pixel: &crate::tool::PixelShortcut) -> Result<(), String> {
-    if let Some(name) = pixel.covers.iter().find(|n| !g.passes.iter().any(|p| &&p.name == n)) {
-        return Err(format!("the pixel shader covers `{name}`, which is not a pass"));
+fn check_pixel_shortcut(
+    g: &crate::tool::FilterGraph,
+    pixel: &crate::tool::PixelShortcut,
+) -> Result<(), String> {
+    if let Some(name) = pixel
+        .covers
+        .iter()
+        .find(|n| !g.passes.iter().any(|p| &&p.name == n))
+    {
+        return Err(format!(
+            "the pixel shader covers `{name}`, which is not a pass"
+        ));
     }
     let mut available: std::collections::HashSet<&str> = ["input", "mask"].into();
     for p in &g.passes {
         if g.pixel_covers(p) {
             if p.reach.is_some() {
-                return Err(format!("pass `{}` is covered by the pixel shader, which reads no neighbours: it can have no `reach`", p.name));
+                return Err(format!(
+                    "pass `{}` is covered by the pixel shader, which reads no neighbours: it can have no `reach`",
+                    p.name
+                ));
             }
-            if let Some(TexRef::Intermediate(n)) = p.reads.iter().find(|r| !available.contains(tex_name(r))) {
+            if let Some(TexRef::Intermediate(n)) =
+                p.reads.iter().find(|r| !available.contains(tex_name(r)))
+            {
                 return Err(format!(
                     "pass `{}` is covered by the pixel shader but reads `{n}`, which an uncovered pass makes",
                     p.name
@@ -700,7 +771,10 @@ fn check_pixel_shortcut(g: &crate::tool::FilterGraph, pixel: &crate::tool::Pixel
         };
     }
     if !available.contains(g.output.as_str()) {
-        return Err(format!("with every uncovered pass skipped, nothing the pixel shader covers makes `{}`", g.output));
+        return Err(format!(
+            "with every uncovered pass skipped, nothing the pixel shader covers makes `{}`",
+            g.output
+        ));
     }
     Ok(())
 }
@@ -719,7 +793,8 @@ mod tests {
     use crate::tool::{Callbacks, Icon, Placement};
 
     fn pixel(id: &str, output: ToolOutput, range_mask: bool) -> ToolDef {
-        let wgsl = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }".to_string();
+        let wgsl =
+            "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }".to_string();
         ToolDef {
             tool: crate::tool::Tool {
                 id: ToolId::new(id),
@@ -795,7 +870,12 @@ mod tests {
         rec.edit(&reg, |_| ());
         assert_eq!(ran(), 2);
         let mut reg = reg;
-        reg.replace_tool(failing_migration_tool(runs.clone(), crate::tool::HookFault::Errored, "return { changed = true }")).unwrap();
+        reg.replace_tool(failing_migration_tool(
+            runs.clone(),
+            crate::tool::HookFault::Errored,
+            "return { changed = true }",
+        ))
+        .unwrap();
         rec.edit(&reg, |_| ());
         assert_eq!(ran(), 3, "a changed definition runs it again");
     }
@@ -819,10 +899,17 @@ mod tests {
     fn the_migration_memo_forgets_everything_once_it_holds_its_limit() {
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (reg, mut rec, id) = migrating(runs.clone(), crate::tool::HookFault::Errored);
-        let others = (0..MIGRATION_FAILURES_REMEMBERED as u64 - 1).map(|n| FailedMigration { instance_content: n, definition_content: u64::MAX });
+        let others = (0..MIGRATION_FAILURES_REMEMBERED as u64 - 1).map(|n| FailedMigration {
+            instance_content: n,
+            definition_content: u64::MAX,
+        });
         reg.failed_migrations.lock().extend(others);
         rec.edit(&reg, |rec| rec.find_mut(id).unwrap().set_enabled(false));
-        assert_eq!(reg.failed_migrations.lock().len(), 1, "full, so it was cleared before the new failure was kept");
+        assert_eq!(
+            reg.failed_migrations.lock().len(),
+            1,
+            "full, so it was cleared before the new failure was kept"
+        );
     }
 
     #[test]
@@ -830,19 +917,33 @@ mod tests {
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (reg, mut rec, _) = migrating(runs.clone(), crate::tool::HookFault::TimedOut);
         rec.edit(&reg, |_| ());
-        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2, "a timeout says nothing about the inputs");
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a timeout says nothing about the inputs"
+        );
         assert!(reg.failed_migrations.lock().is_empty());
     }
 
-    fn failing_migration_tool(runs: Arc<std::sync::atomic::AtomicUsize>, fault: crate::tool::HookFault, script: &str) -> ToolDef {
+    fn failing_migration_tool(
+        runs: Arc<std::sync::atomic::AtomicUsize>,
+        fault: crate::tool::HookFault,
+        script: &str,
+    ) -> ToolDef {
         let mut def = pixel("t.migrates", ToolOutput::Mask, false);
         def.version = 2;
-        def.luau = Some(crate::tool::LuauScript { source: script.into(), needs: Vec::new() });
+        def.luau = Some(crate::tool::LuauScript {
+            source: script.into(),
+            needs: Vec::new(),
+        });
         def.callbacks.set_migrate(crate::tool::Migrations {
             steps_from: [1].into(),
             run: Arc::new(move |_, _| {
                 runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err(crate::tool::HookError { reason: "this migration always fails".into(), fault })
+                Err(crate::tool::HookError {
+                    reason: "this migration always fails".into(),
+                    fault,
+                })
             }),
         });
         def
@@ -853,12 +954,21 @@ mod tests {
         fault: crate::tool::HookFault,
     ) -> (Registry, crate::edit::EditRecord, crate::edit::InstanceId) {
         let mut reg = Registry::new(DeviceLimits::MOBILE);
-        reg.add_tool(failing_migration_tool(runs, fault, "return {}")).unwrap();
-        let mut rec = crate::edit::EditRecord::new(crate::edit::SourceRef { id: crate::edit::SourceId("migrations".into()), content_hash: 0 });
+        reg.add_tool(failing_migration_tool(runs, fault, "return {}"))
+            .unwrap();
+        let mut rec = crate::edit::EditRecord::new(crate::edit::SourceRef {
+            id: crate::edit::SourceId("migrations".into()),
+            content_hash: 0,
+        });
         let def = reg.tool(&ToolId::new("t.migrates")).unwrap().clone();
         let inst = rec.instance(&def).as_saved_at_version(1, |_| ());
         let id = inst.id();
-        rec.edit_as_an_older_app_saved_it(|rec| rec.push(crate::edit::Place::Stack, crate::edit::StackEntry::Tool(inst)));
+        rec.edit_as_an_older_app_saved_it(|rec| {
+            rec.push(
+                crate::edit::Place::Stack,
+                crate::edit::StackEntry::Tool(inst),
+            )
+        });
         rec.edit(&reg, |_| ());
         (reg, rec, id)
     }
@@ -873,9 +983,19 @@ mod tests {
     #[test]
     fn mask_modifiers_are_mask_input_filters_and_only_they_read_the_mask() {
         Registry::new(DeviceLimits::MOBILE)
-            .add_tool(filter("test.modifier", InputKind::Mask, ToolOutput::Mask, vec![TexRef::Mask]))
+            .add_tool(filter(
+                "test.modifier",
+                InputKind::Mask,
+                ToolOutput::Mask,
+                vec![TexRef::Mask],
+            ))
             .unwrap();
-        let rgb = filter("test.rgb", InputKind::Rgb, ToolOutput::Mask, vec![TexRef::Mask]);
+        let rgb = filter(
+            "test.rgb",
+            InputKind::Rgb,
+            ToolOutput::Mask,
+            vec![TexRef::Mask],
+        );
         let err = add_err(rgb);
         assert!(err.contains("input = \"mask\""), "{err}");
         let image = filter("test.image", InputKind::Mask, ToolOutput::Image, vec![]);
@@ -889,11 +1009,21 @@ mod tests {
 
     #[test]
     fn input_is_always_bound_and_refused_in_reads() {
-        let def = filter("test.input", InputKind::Rgb, ToolOutput::Image, vec![TexRef::Input]);
+        let def = filter(
+            "test.input",
+            InputKind::Rgb,
+            ToolOutput::Image,
+            vec![TexRef::Input],
+        );
         let err = add_err(def);
         assert!(err.contains("always bound"), "{err}");
         Registry::new(DeviceLimits::MOBILE)
-            .add_tool(filter("test.none", InputKind::Rgb, ToolOutput::Image, vec![]))
+            .add_tool(filter(
+                "test.none",
+                InputKind::Rgb,
+                ToolOutput::Image,
+                vec![],
+            ))
             .unwrap();
     }
 
@@ -912,15 +1042,24 @@ mod tests {
                 },
                 hidden: false,
                 gesture: true,
-            }].into();
+            }]
+            .into();
             Registry::new(DeviceLimits::MOBILE)
                 .add_tool(def)
                 .map_err(|e| e.to_string())
         };
-        with(vec![EnumOption::new("as_shot", "As Shot"), EnumOption::new("custom", "Custom")]).unwrap();
+        with(vec![
+            EnumOption::new("as_shot", "As Shot"),
+            EnumOption::new("custom", "Custom"),
+        ])
+        .unwrap();
         let err = with(vec![EnumOption::new("°", "°")]).unwrap_err();
         assert!(err.contains("needs a key"), "{err}");
-        let err = with(vec![EnumOption::new("a_b", "A b"), EnumOption::new("a_b", "a-b")]).unwrap_err();
+        let err = with(vec![
+            EnumOption::new("a_b", "A b"),
+            EnumOption::new("a_b", "a-b"),
+        ])
+        .unwrap_err();
         assert!(err.contains("two options"), "{err}");
         assert!(with(vec![EnumOption::new("Shot", "Shot")]).is_err());
     }
@@ -946,13 +1085,18 @@ mod tests {
                 gesture: true,
             }]
             .into();
-            Registry::new(DeviceLimits::MOBILE).add_tool(def).map_err(|e| e.to_string())
+            Registry::new(DeviceLimits::MOBILE)
+                .add_tool(def)
+                .map_err(|e| e.to_string())
         };
         with_field("on").unwrap();
         with_field("a2").unwrap();
         for unnameable in ["3", "", "a.b"] {
             let err = with_field(unnameable).unwrap_err();
-            assert!(err.contains("can't be named in a param path"), "{unnameable:?}: {err}");
+            assert!(
+                err.contains("can't be named in a param path"),
+                "{unnameable:?}: {err}"
+            );
         }
     }
 
@@ -971,7 +1115,10 @@ mod tests {
             gesture: true,
         }]
         .into();
-        let err = Registry::new(DeviceLimits::MOBILE).add_tool(def).unwrap_err().to_string();
+        let err = Registry::new(DeviceLimits::MOBILE)
+            .add_tool(def)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("default `missing`"), "{err}");
     }
 
@@ -981,7 +1128,11 @@ mod tests {
         let err = reg
             .add_tool(pixel("test.image", ToolOutput::Image, true))
             .unwrap_err();
-        assert!(err.to_string().contains("range masks and brushes read RGB and output a mask"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("range masks and brushes read RGB and output a mask"),
+            "{err}"
+        );
         reg.add_tool(pixel("test.mask", ToolOutput::Mask, true))
             .unwrap();
         reg.add_tool(pixel("test.geometry", ToolOutput::Mask, false))

@@ -1,9 +1,9 @@
+use super::*;
 use crate::IconId;
 use crate::UiIcon;
 use crate::chrome::Unavailable;
-use crate::{IntoButton, ButtonFeel};
-use super::*;
 use crate::desktop::selected_fill;
+use crate::{ButtonFeel, IntoButton};
 
 pub(super) const SIDEBAR_W: f32 = 236.0;
 pub(super) const INFO_W: f32 = 284.0;
@@ -20,7 +20,10 @@ pub(super) const INFO_PREVIEW_ASPECTS_SHOWN: std::ops::RangeInclusive<f32> = 0.5
 pub(super) const INFO_PREVIEW_W: f32 = INFO_W - 28.0;
 
 pub(super) fn info_preview_box(p: &Photo) -> (f32, f32) {
-    (INFO_PREVIEW_W, INFO_PREVIEW_W / p.aspect_within(&INFO_PREVIEW_ASPECTS_SHOWN))
+    (
+        INFO_PREVIEW_W,
+        INFO_PREVIEW_W / p.aspect_within(&INFO_PREVIEW_ASPECTS_SHOWN),
+    )
 }
 pub(super) const DESK_PREVIEW_PX: f32 = 2048.0;
 pub(super) const FONT: TextStyle = TextStyle::new(12.5, 400.0);
@@ -29,8 +32,14 @@ pub(super) const SMALL: TextStyle = TextStyle::new(11.5, 400.0);
 pub(super) const SECTION: TextStyle = TextStyle::new(11.0, 600.0);
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Item {
-    Day { label: String, count: usize },
-    Row { h: f32, tiles: Vec<(PhotoId, f32, f32)> },
+    Day {
+        label: String,
+        count: usize,
+    },
+    Row {
+        h: f32,
+        tiles: Vec<(PhotoId, f32, f32)>,
+    },
 }
 
 pub(crate) fn justify(aspects: &[(PhotoId, f32)], width: f32, target: f32, gap: f32) -> Vec<Item> {
@@ -69,7 +78,10 @@ pub(crate) fn justify(aspects: &[(PhotoId, f32)], width: f32, target: f32, gap: 
 pub(super) fn items(s: &State, photos: &[ShownPhoto], width: f32) -> Vec<Item> {
     let day_of = |p: &ShownPhoto| p.day_taken_when_sorted_by_it;
     if s.lib.desk.group == Group::None || s.lib.desk.sort != Sort::Taken {
-        let a: Vec<(PhotoId, f32)> = photos.iter().map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN))).collect();
+        let a: Vec<(PhotoId, f32)> = photos
+            .iter()
+            .map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN)))
+            .collect();
         return justify(&a, width, ROW_TARGET_H, GAP);
     }
     let mut out = Vec::new();
@@ -84,13 +96,15 @@ pub(super) fn items(s: &State, photos: &[ShownPhoto], width: f32) -> Vec<Item> {
             label: day_label(day.expect("photos sorted by capture time carry its day")),
             count: j - i,
         });
-        let a: Vec<(PhotoId, f32)> = photos[i..j].iter().map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN))).collect();
+        let a: Vec<(PhotoId, f32)> = photos[i..j]
+            .iter()
+            .map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN)))
+            .collect();
         out.extend(justify(&a, width, ROW_TARGET_H, GAP));
         i = j;
     }
     out
 }
-
 
 pub(super) fn section(title: &str) -> El {
     let t = tok::theme(true);
@@ -138,15 +152,16 @@ pub(super) fn side_row(
                 .truncate()
                 .a11y_hidden(),
         )
-        .children(count.map(|n| {
-            text(n)
-                .font(SMALL)
-                .color(t.text_secondary)
-                .a11y_hidden()
-        }))
+        .children(count.map(|n| text(n).font(SMALL).color(t.text_secondary).a11y_hidden()))
 }
 
-pub(super) fn open_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, label: &str, chord: &str) -> El {
+pub(super) fn open_button<'i>(
+    s: &State,
+    key: &str,
+    icon_id: impl Into<IconId<'i>>,
+    label: &str,
+    chord: &str,
+) -> El {
     let t = tok::theme(true);
     row()
         .w_full()
@@ -226,8 +241,7 @@ pub(super) fn sidebar(s: &State) -> El {
         )
         .child(
             row().w_full().child(section("FOLDERS").grow(1.0)).child(
-                el()
-                    .size(22.0, 22.0)
+                el().size(22.0, 22.0)
                     .mr(6.0)
                     .radius(5.0)
                     .center()
@@ -248,7 +262,12 @@ pub(super) fn sidebar(s: &State) -> El {
                 .wrap(),
         );
     }
-    for FolderCount { folder: f, photos, subfolders: subs } in &counts.folders {
+    for FolderCount {
+        folder: f,
+        photos,
+        subfolders: subs,
+    } in &counts.folders
+    {
         let count = photos.label();
         let open = !s.lib.desk.collapsed.contains(f);
         let folder = f.clone();
@@ -289,7 +308,11 @@ pub(super) fn sidebar(s: &State) -> El {
                     } else {
                         -std::f32::consts::FRAC_PI_2
                     })
-                    .into_button(folder_toggle_key(f), if open { "Collapse" } else { "Expand" }, ButtonFeel::Plain)
+                    .into_button(
+                        folder_toggle_key(f),
+                        if open { "Collapse" } else { "Expand" },
+                        ButtonFeel::Plain,
+                    )
                     .el()
                     .child(icon(s, UiIcon::Chevron, 11.0).opacity(0.7).a11y_hidden())
                     .on_press(move |s: &mut State| {
@@ -380,7 +403,11 @@ pub(super) fn sidebar(s: &State) -> El {
                     .gap(8.0)
                     .center_y()
                     .radius(5.0)
-                    .into_button(crate::library_ui::keys::LIBRARY_SETTINGS, "Settings", ButtonFeel::Row)
+                    .into_button(
+                        crate::library_ui::keys::LIBRARY_SETTINGS,
+                        "Settings",
+                        ButtonFeel::Row,
+                    )
                     .el()
                     .child(icon(s, UiIcon::Settings, 14.0).a11y_hidden())
                     .child(text("Settings").font(FONT).color(t.text).a11y_hidden())
@@ -572,11 +599,23 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> 
         .size(w, h)
         .radius(3.0)
         .clip_rounded(3.0)
-        .into_button(ThumbKey::Library(id).cell_key(), image.label_for(&p.name), ButtonFeel::Plain)
+        .into_button(
+            ThumbKey::Library(id).cell_key(),
+            image.label_for(&p.name),
+            ButtonFeel::Plain,
+        )
         .selected(selected)
         .el()
         .opacity(if missing { 0.45 } else { 1.0 })
-        .child(thumb_in(s, el().w_full().h_full().fill(t.card), &image, SurfaceFit::Fill).a11y_hidden())
+        .child(
+            thumb_in(
+                s,
+                el().w_full().h_full().fill(t.card),
+                &image,
+                SurfaceFit::Fill,
+            )
+            .a11y_hidden(),
+        )
         .on_press(move |s: &mut State, tx: &mut Tx| press_photo(s, id, tx.mods()))
         .on_double_press(move |s: &mut State| open_photo(s, id))
         .on_secondary_press(move |s: &mut State, at: rune::PointerPress, tx: &mut Tx| {
@@ -682,7 +721,9 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
         .lib
         .desk
         .rows
-        .get((shown.version(), width.to_bits(), s.lib.desk.group), || items(s, &shown.photos, width));
+        .get((shown.version(), width.to_bits(), s.lib.desk.group), || {
+            items(s, &shown.photos, width)
+        });
     let key_items = items.clone();
     let build_items = items.clone();
     col()
@@ -716,7 +757,9 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
                             for &(id, x, w) in tiles {
                                 r = r.child(match s.lib.library.get(id) {
                                     Some(p) => tile(s, p, x, w, *h, scale),
-                                    None => tile_of_a_photo_removed_since_the_grid_was_laid_out(x, w, *h),
+                                    None => tile_of_a_photo_removed_since_the_grid_was_laid_out(
+                                        x, w, *h,
+                                    ),
                                 });
                             }
                             r
@@ -758,8 +801,7 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
     }
     let t = tok::theme(true);
     let action = |key: &str, label: &str, enabled: bool| {
-        el()
-            .h(28.0)
+        el().h(28.0)
             .px(10.0)
             .center()
             .radius(5.0)
@@ -809,8 +851,7 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
                 }),
             )
             .child(
-                el()
-                    .size(26.0, 26.0)
+                el().size(26.0, 26.0)
                     .center()
                     .radius(5.0)
                     .into_button("desk-lib-sel-clear", "Clear selection", ButtonFeel::Row)
@@ -914,7 +955,11 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
     panel
         .child(thumb_in(
             s,
-            el().key("desk-lib-info-preview").w(w).h(h).radius(4.0).fill(t.bg),
+            el().key("desk-lib-info-preview")
+                .w(w)
+                .h(h)
+                .radius(4.0)
+                .fill(t.bg),
             &image,
             SurfaceFit::Fit,
         ))
@@ -1051,7 +1096,10 @@ pub(super) fn preview(s: &State) -> Option<[El; 2]> {
         return None;
     }
     let p = s.lib.desk.focus.and_then(|id| s.lib.library.get(id))?;
-    let image = s.lib.thumbs.record_preview_demand(&ThumbKey::Library(p.id), DESK_PREVIEW_PX);
+    let image = s
+        .lib
+        .thumbs
+        .record_preview_demand(&ThumbKey::Library(p.id), DESK_PREVIEW_PX);
     let card = col()
         .key("desk-lib-preview")
         .w_full()
@@ -1061,7 +1109,12 @@ pub(super) fn preview(s: &State) -> Option<[El; 2]> {
         .items_center()
         .role("dialog")
         .label(image.label_for(&p.name))
-        .child(thumb_in(s, el().w_full().grow(1.0).min_h(0.0), &image, SurfaceFit::Fit))
+        .child(thumb_in(
+            s,
+            el().w_full().grow(1.0).min_h(0.0),
+            &image,
+            SurfaceFit::Fit,
+        ))
         .child(
             text(format!(
                 "{} · ←/→ next · Enter edits · Space or Esc closes",
@@ -1091,7 +1144,11 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .children((reading > 0).then(|| reading_line("desk-lib-reading", reading).px(GRID_PAD).py(4.0)))
+            .children((reading > 0).then(|| {
+                reading_line("desk-lib-reading", reading)
+                    .px(GRID_PAD)
+                    .py(4.0)
+            }))
             .child(grid(s, &photos, scale))
     };
     let mut centre = el()
@@ -1118,7 +1175,10 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
         .min_h(0.0)
         .child(sidebar(s))
         .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
-        .child(crate::chrome::measures_toast_area(centre, crate::chrome::ToastAreaPart::DeskLibraryCentre))
+        .child(crate::chrome::measures_toast_area(
+            centre,
+            crate::chrome::ToastAreaPart::DeskLibraryCentre,
+        ))
         .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
         .child(info_panel(s, scale));
     let mut out = col()

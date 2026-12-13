@@ -1,7 +1,13 @@
 use crate::UiIcon;
-use crate::{Button, ButtonStyle, IconId};
 use crate::frame_metrics::{Measured, WindowRect};
-use crate::{Anim, chrome_target, close_open_panel, col, Color, crop_view, Drag, Easing, el, El, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history, InstanceId, Kit, library_ui, masks, MotionCurve, panel_rows, pending_guides, Phase, Pixels, place, Place, raw_panel, row, ScrollSpec, Shadow, shown_kinds, stack_panel, StageAnim, StageTarget, State, tabbed, tap_tool, text, tok, tool_panel, tool_row, Transition, Tx, type_, visible_specs, wheel_group};
+use crate::{
+    Anim, Color, Drag, Easing, El, InstanceId, Kit, MotionCurve, Phase, Pixels, Place, ScrollSpec,
+    Shadow, StageAnim, StageTarget, State, Transition, Tx, chrome_target, close_open_panel, col,
+    crop_view, el, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history,
+    library_ui, masks, panel_rows, pending_guides, place, raw_panel, row, shown_kinds, stack_panel,
+    tabbed, tap_tool, text, tok, tool_panel, tool_row, type_, visible_specs, wheel_group,
+};
+use crate::{Button, ButtonStyle, IconId};
 
 pub(crate) const PANEL_ANIM_SECS: f64 = 0.22;
 
@@ -49,7 +55,6 @@ pub(crate) const TABBED_PANEL_H: f32 = 300.0;
 
 pub(crate) const SEGMENTED_H: f32 = 48.0;
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ToastKind {
     Info,
@@ -80,8 +85,15 @@ impl Toast {
     }
 
     fn new(message: String, kind: ToastKind, reports: ToastReports) -> Self {
-        let timer = ToastTimer::PausedWith { secs_left: TOAST_DURATION_SECS };
-        Self { message, kind, reports, timer }
+        let timer = ToastTimer::PausedWith {
+            secs_left: TOAST_DURATION_SECS,
+        };
+        Self {
+            message,
+            kind,
+            reports,
+            timer,
+        }
     }
 
     fn says_the_same_as(&self, other: &Toast) -> bool {
@@ -116,9 +128,12 @@ impl Toasts {
             return;
         }
         let shown = self.in_turn.pop_front();
-        self.in_turn.retain(|t| t.reports == ToastReports::WhatHappened);
+        self.in_turn
+            .retain(|t| t.reports == ToastReports::WhatHappened);
         match shown {
-            Some(progress) if progress.reports == ToastReports::WorkGoingOn => self.in_turn.push_front(toast),
+            Some(progress) if progress.reports == ToastReports::WorkGoingOn => {
+                self.in_turn.push_front(toast)
+            }
             Some(shown) => {
                 self.in_turn.push_front(shown);
                 self.in_turn.push_back(toast);
@@ -128,7 +143,10 @@ impl Toasts {
     }
 
     fn raise_unless_shown(&mut self, toast: Toast) {
-        if self.shown().is_some_and(|shown| shown.says_the_same_as(&toast)) {
+        if self
+            .shown()
+            .is_some_and(|shown| shown.says_the_same_as(&toast))
+        {
             return;
         }
         self.raise(toast);
@@ -146,7 +164,11 @@ impl Toasts {
 
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> Vec<&str> {
-        self.in_turn.iter().skip(1).map(|t| t.message.as_str()).collect()
+        self.in_turn
+            .iter()
+            .skip(1)
+            .map(|t| t.message.as_str())
+            .collect()
     }
 
     pub(crate) fn expire(&mut self, clock: f64, visible: bool, tx: &mut Tx) -> crate::needs::Needs {
@@ -154,10 +176,12 @@ impl Toasts {
         let mut gone = false;
         while let Some(toast) = self.in_turn.front_mut() {
             toast.timer = match (toast.timer, visible) {
-                (ToastTimer::PausedWith { secs_left }, true) => ToastTimer::RunningUntil { clock: clock + secs_left },
-                (ToastTimer::RunningUntil { clock: until }, false) => {
-                    ToastTimer::PausedWith { secs_left: (until - clock).max(0.0) }
-                }
+                (ToastTimer::PausedWith { secs_left }, true) => ToastTimer::RunningUntil {
+                    clock: clock + secs_left,
+                },
+                (ToastTimer::RunningUntil { clock: until }, false) => ToastTimer::PausedWith {
+                    secs_left: (until - clock).max(0.0),
+                },
                 (timer, _) => timer,
             };
             match toast.timer {
@@ -178,7 +202,9 @@ impl Toasts {
     #[cfg(test)]
     pub(crate) fn keep_shown(&mut self) {
         if let Some(toast) = self.in_turn.front_mut() {
-            toast.timer = ToastTimer::RunningUntil { clock: f64::from(u32::MAX) };
+            toast.timer = ToastTimer::RunningUntil {
+                clock: f64::from(u32::MAX),
+            };
         }
     }
 }
@@ -194,8 +220,13 @@ impl State {
         self.toasts.raise(Toast::what_happened(msg.into(), kind));
     }
 
-    pub(crate) fn toast_what_happened_unless_shown(&mut self, msg: impl Into<String>, kind: ToastKind) {
-        self.toasts.raise_unless_shown(Toast::what_happened(msg.into(), kind));
+    pub(crate) fn toast_what_happened_unless_shown(
+        &mut self,
+        msg: impl Into<String>,
+        kind: ToastKind,
+    ) {
+        self.toasts
+            .raise_unless_shown(Toast::what_happened(msg.into(), kind));
     }
 
     pub(crate) fn toast_work_going_on(&mut self, msg: impl Into<String>) {
@@ -203,7 +234,8 @@ impl State {
     }
 
     pub(crate) fn toasts_can_be_seen(&self) -> bool {
-        !(self.lib.screen() == crate::library_ui::Screen::Editor && self.session.stage.chrome_hidden)
+        !(self.lib.screen() == crate::library_ui::Screen::Editor
+            && self.session.stage.chrome_hidden)
     }
 }
 
@@ -242,20 +274,61 @@ pub(crate) fn icon<'a>(s: &State, id: impl Into<IconId<'a>>, size: f32) -> El {
     el().size(size, size).pixels(s.icons.pixels(id.into()))
 }
 
-pub(crate) fn header_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, label: &str, active: bool) -> El {
-    Button::new(key, label, ButtonStyle::Header).icon(s, icon_id).selected(active).el()
+pub(crate) fn header_button<'i>(
+    s: &State,
+    key: &str,
+    icon_id: impl Into<IconId<'i>>,
+    label: &str,
+    active: bool,
+) -> El {
+    Button::new(key, label, ButtonStyle::Header)
+        .icon(s, icon_id)
+        .selected(active)
+        .el()
 }
 
-pub(crate) fn tool_cell<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, label: &str, name: &str, active: bool) -> El {
+pub(crate) fn tool_cell<'i>(
+    s: &State,
+    key: String,
+    icon_id: impl Into<IconId<'i>>,
+    label: &str,
+    name: &str,
+    active: bool,
+) -> El {
     tool_cell_w(s, key, icon_id, label, name, active, TOOL_CELL_W)
 }
 
-pub(crate) fn tool_cell_w<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, label: &str, name: &str, active: bool, w: f32) -> El {
-    Button::new(key, name, ButtonStyle::ToolCell { caption: label.to_string(), width: w }).icon(s, icon_id).selected(active).el()
+pub(crate) fn tool_cell_w<'i>(
+    s: &State,
+    key: String,
+    icon_id: impl Into<IconId<'i>>,
+    label: &str,
+    name: &str,
+    active: bool,
+    w: f32,
+) -> El {
+    Button::new(
+        key,
+        name,
+        ButtonStyle::ToolCell {
+            caption: label.to_string(),
+            width: w,
+        },
+    )
+    .icon(s, icon_id)
+    .selected(active)
+    .el()
 }
 
-pub(crate) fn panel_button<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, label: &str) -> El {
-    Button::new(key, label, ButtonStyle::Panel).icon(s, icon_id).el()
+pub(crate) fn panel_button<'i>(
+    s: &State,
+    key: String,
+    icon_id: impl Into<IconId<'i>>,
+    label: &str,
+) -> El {
+    Button::new(key, label, ButtonStyle::Panel)
+        .icon(s, icon_id)
+        .el()
 }
 
 pub(crate) fn segmented_control(buttons: Vec<El>) -> El {
@@ -275,22 +348,35 @@ pub(crate) fn segmented_control(buttons: Vec<El>) -> El {
     el().w_full().h(SEGMENTED_H).child(trough).child(r)
 }
 
-pub(crate) fn icon_segment_button<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, label: &str, selected: bool) -> El {
-    Button::new(key, label, ButtonStyle::IconSegment).icon(s, icon_id).selected(selected).el()
+pub(crate) fn icon_segment_button<'i>(
+    s: &State,
+    key: String,
+    icon_id: impl Into<IconId<'i>>,
+    label: &str,
+    selected: bool,
+) -> El {
+    Button::new(key, label, ButtonStyle::IconSegment)
+        .icon(s, icon_id)
+        .selected(selected)
+        .el()
 }
 
 pub(crate) fn segment_button(key: String, label: &str, selected: bool) -> El {
-    Button::new(key, label, ButtonStyle::Segment).selected(selected).el()
+    Button::new(key, label, ButtonStyle::Segment)
+        .selected(selected)
+        .el()
 }
 
 pub(crate) fn pill_button(key: String, label: &str, selected: bool) -> El {
-    Button::new(key, label, ButtonStyle::Pill).selected(selected).el()
+    Button::new(key, label, ButtonStyle::Pill)
+        .selected(selected)
+        .el()
 }
 
 pub(crate) fn header(s: &State) -> El {
     let has_photo = s.session.doc.rec().is_some();
-    let open =
-        header_button(s, "library", UiIcon::Back, "Library", false).on_press(library_ui::show_library);
+    let open = header_button(s, "library", UiIcon::Back, "Library", false)
+        .on_press(library_ui::show_library);
     let export = header_button(s, "export", UiIcon::Export, "Export", false)
         .shown_unavailable(!has_photo)
         .on_press(|s: &mut State| s.open_export_panel());
@@ -374,7 +460,11 @@ pub(crate) enum Look {
 
 impl Look {
     pub(crate) fn of(s: &State) -> Self {
-        if s.phone() { Self::Touch } else { Self::Pointer }
+        if s.phone() {
+            Self::Touch
+        } else {
+            Self::Pointer
+        }
     }
 
     pub(crate) fn pointer(self) -> bool {
@@ -437,11 +527,17 @@ pub(crate) fn modal_layers(
     [scrim, layer]
 }
 
-
 pub(crate) fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
     let view = panel_view(s);
-    let eng = s.engine.get().unwrap_or_else(|| panic!("panel_view shows {view:?} only with an engine"));
-    let rec = s.session.doc.rec().unwrap_or_else(|| panic!("panel_view shows {view:?} only with a photo open"));
+    let eng = s
+        .engine
+        .get()
+        .unwrap_or_else(|| panic!("panel_view shows {view:?} only with an engine"));
+    let rec = s
+        .session
+        .doc
+        .rec()
+        .unwrap_or_else(|| panic!("panel_view shows {view:?} only with a photo open"));
     let built = match view {
         PanelView::Stack => Some(stack_panel(s, eng, rec)),
         PanelView::Tool(id) => tool_panel(s, eng, id, k, width, scale),
@@ -452,7 +548,11 @@ pub(crate) fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
         PanelView::Tools => Some(tool_row::tools_panel(s, eng)),
         PanelView::Hidden => None,
     };
-    built.unwrap_or_else(|| panic!("panel_view shows {view:?} only when its panel can be built; callers skip a hidden one"))
+    built.unwrap_or_else(|| {
+        panic!(
+            "panel_view shows {view:?} only when its panel can be built; callers skip a hidden one"
+        )
+    })
 }
 
 pub(crate) struct PanelParts {
@@ -504,7 +604,10 @@ pub(crate) fn panel_height(s: &State, view: PanelView) -> f32 {
 }
 
 pub(crate) fn tool_row_shown(s: &State) -> bool {
-    let pulling = s.panel_swipe.as_ref().is_some_and(|p| p.opening_from_tool_row);
+    let pulling = s
+        .panel_swipe
+        .as_ref()
+        .is_some_and(|p| p.opening_from_tool_row);
     !(s.masks.open() && (s.masks.open_mask().is_none() || (masks::covers_tools(s) && !pulling)))
 }
 
@@ -538,10 +641,7 @@ pub(crate) fn content_height(s: &State, view: PanelView) -> f32 {
     }
     if let PanelView::Tool(id) | PanelView::MaskFeather(id) = view
         && let Some(inst) = s.find_instance(id)
-        && let Some(def) = s
-            .engine
-            .get()
-            .and_then(|e| e.registry().tool(inst.tool()))
+        && let Some(def) = s.engine.get().and_then(|e| e.registry().tool(inst.tool()))
     {
         let kinds = shown_kinds(def);
         if wheel_group(&kinds) {
@@ -593,13 +693,16 @@ pub(crate) fn panel_view(s: &State) -> PanelView {
         return PanelView::Hidden;
     };
     match masks::panel_view(s, editor_panel_view(s)) {
-        PanelView::Tool(id) | PanelView::Layer(id) if !its_tool_is_registered(s, eng, id) => PanelView::Hidden,
+        PanelView::Tool(id) | PanelView::Layer(id) if !its_tool_is_registered(s, eng, id) => {
+            PanelView::Hidden
+        }
         view => view,
     }
 }
 
 fn its_tool_is_registered(s: &State, eng: &prism_core::Engine, id: InstanceId) -> bool {
-    s.find_instance(id).is_some_and(|inst| eng.registry().tool(inst.tool()).is_some())
+    s.find_instance(id)
+        .is_some_and(|inst| eng.registry().tool(inst.tool()).is_some())
 }
 
 fn editor_panel_view(s: &State) -> PanelView {
@@ -637,7 +740,8 @@ pub(crate) fn can_toggle_chrome(s: &State) -> bool {
         && let (Some(eng), Some(inst)) = (s.engine.get(), s.find_instance(id))
         && let Some(def) = eng.registry().tool(inst.tool())
         && inst.enabled()
-        && (has_canvas_targets(visible_specs(s, id, def)) || s.session.guides.open_instance() == Some(id))
+        && (has_canvas_targets(visible_specs(s, id, def))
+            || s.session.guides.open_instance() == Some(id))
     {
         return false;
     }
@@ -660,7 +764,11 @@ pub(crate) struct PanelSwipe {
 
 impl PanelSwipe {
     fn travel(&self, dy: f32) -> f32 {
-        let start = if self.opening_from_tool_row { self.panel_h_at_start } else { 0.0 };
+        let start = if self.opening_from_tool_row {
+            self.panel_h_at_start
+        } else {
+            0.0
+        };
         (start + dy).clamp(0.0, self.panel_h_at_start)
     }
 }
@@ -692,21 +800,39 @@ pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             let Some(p) = &mut s.panel_swipe else { return };
             let dy = p.travel(d.dy);
             p.clock_and_travel.push((now, dy));
-            while p.clock_and_travel.len() > 2 && p.clock_and_travel[1].0 < now - SWIPE_SPEED_WINDOW_SECS {
+            while p.clock_and_travel.len() > 2
+                && p.clock_and_travel[1].0 < now - SWIPE_SPEED_WINDOW_SECS
+            {
                 p.clock_and_travel.remove(0);
             }
-            let progress = if p.panel_h_at_start > 0.0 { dy / p.panel_h_at_start } else { 0.0 };
+            let progress = if p.panel_h_at_start > 0.0 {
+                dy / p.panel_h_at_start
+            } else {
+                0.0
+            };
             if let Some(a) = &mut s.session.stage.anim {
                 a.p0 = progress;
             }
         }
         Phase::Up => {
             tx.animated();
-            let Some(mut p) = s.panel_swipe.take() else { return };
+            let Some(mut p) = s.panel_swipe.take() else {
+                return;
+            };
             let dy = p.travel(d.dy);
-            if p.clock_and_travel.last().is_some_and(|(_, y)| (dy - y).abs() > 0.5) && !d.cancelled() {
+            if p.clock_and_travel
+                .last()
+                .is_some_and(|(_, y)| (dy - y).abs() > 0.5)
+                && !d.cancelled()
+            {
                 p.clock_and_travel.push((now, dy));
-                if let Some(a) = s.session.stage.anim.as_mut().filter(|a| a.held && p.panel_h_at_start > 0.0) {
+                if let Some(a) = s
+                    .session
+                    .stage
+                    .anim
+                    .as_mut()
+                    .filter(|a| a.held && p.panel_h_at_start > 0.0)
+                {
                     a.p0 = dy / p.panel_h_at_start;
                 }
             }
@@ -773,7 +899,8 @@ fn open_pulled_panel(s: &mut State) -> bool {
 
 fn hold_opened_panel(s: &mut State, now: f64) -> f32 {
     let (chrome, fit, _) = s.stage_now(now);
-    let open = crate::geometry::StageChrome::new(chrome.above, chrome_target(s, s.safe_bottom_pt()).below);
+    let open =
+        crate::geometry::StageChrome::new(chrome.above, chrome_target(s, s.safe_bottom_pt()).below);
     let from = StageTarget {
         chrome: open,
         ..s.session.stage.target
@@ -795,7 +922,8 @@ fn hold_panel(s: &mut State, now: f64) {
     if let Some(p) = &mut s.panel_swipe {
         p.panel_h_at_start = span;
     }
-    s.session.stage.target.chrome = crate::geometry::StageChrome::new(chrome.above, chrome.below - span);
+    s.session.stage.target.chrome =
+        crate::geometry::StageChrome::new(chrome.above, chrome.below - span);
     s.sync_stage_target();
     s.session.stage.anim = Some(StageAnim {
         held: true,
@@ -808,7 +936,13 @@ pub(crate) fn release_panel(s: &mut State, now: f64, speed: f32, span: f32) -> f
         return 0.0;
     };
     let v = if span > 0.0 { speed / span } else { 0.0 };
-    s.session.stage.anim = Some(StageAnim::run(a.from_chrome, a.from_fit, a.p0, Some(v), now));
+    s.session.stage.anim = Some(StageAnim::run(
+        a.from_chrome,
+        a.from_fit,
+        a.p0,
+        Some(v),
+        now,
+    ));
     a.p0
 }
 
@@ -977,15 +1111,24 @@ fn place_toast_host(s: &State, host: El, safe_top: f32) -> El {
     let under_the_top_bar = safe_top + top_bar_height(s);
     let inset = |room: f32| Some(room.max(0.0) + TOAST_INSET_X);
     match (toast_area(s), s.metrics.window) {
-        (ToastArea::Within([x, y, w, _]), Measured::Measured([window_w, _])) => {
-            host.pin(inset(x), Some(y.max(0.0) + TOAST_INSET_TOP), inset(window_w - (x + w)), None)
-        }
-        (ToastArea::Below { y }, _) => {
-            host.pin(inset(0.0), Some(y.max(0.0) + TOAST_INSET_TOP), inset(0.0), None)
-        }
-        (ToastArea::UnderTheTopBar | ToastArea::Within(_), _) => {
-            host.pin(inset(0.0), Some(under_the_top_bar + TOAST_INSET_TOP), inset(0.0), None)
-        }
+        (ToastArea::Within([x, y, w, _]), Measured::Measured([window_w, _])) => host.pin(
+            inset(x),
+            Some(y.max(0.0) + TOAST_INSET_TOP),
+            inset(window_w - (x + w)),
+            None,
+        ),
+        (ToastArea::Below { y }, _) => host.pin(
+            inset(0.0),
+            Some(y.max(0.0) + TOAST_INSET_TOP),
+            inset(0.0),
+            None,
+        ),
+        (ToastArea::UnderTheTopBar | ToastArea::Within(_), _) => host.pin(
+            inset(0.0),
+            Some(under_the_top_bar + TOAST_INSET_TOP),
+            inset(0.0),
+            None,
+        ),
     }
 }
 

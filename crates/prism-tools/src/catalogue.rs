@@ -11,7 +11,10 @@ include!(concat!(env!("OUT_DIR"), "/catalogue.rs"));
 
 impl Package {
     pub fn file(&self, name: &str) -> Option<&'static [u8]> {
-        self.files.iter().find(|(n, _)| *n == name).map(|(_, bytes)| *bytes)
+        self.files
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, bytes)| *bytes)
     }
 
     pub fn def(&self) -> Result<ToolDef, PackageError> {
@@ -19,7 +22,9 @@ impl Package {
     }
 
     pub fn files(&self) -> Files {
-        (self.files.iter()).map(|(name, bytes)| (name.to_string(), bytes.to_vec())).collect()
+        (self.files.iter())
+            .map(|(name, bytes)| (name.to_string(), bytes.to_vec()))
+            .collect()
     }
 }
 
@@ -45,8 +50,17 @@ mod tests {
     #[test]
     fn every_built_in_manifest_states_the_current_package_format() {
         for package in PACKAGES {
-            let manifest = std::str::from_utf8(package.file("tool.toml").expect("a built-in has a tool.toml")).unwrap();
-            let stated = manifest.parse::<toml::Table>().unwrap().get("package").and_then(toml::Value::as_integer);
+            let manifest = std::str::from_utf8(
+                package
+                    .file("tool.toml")
+                    .expect("a built-in has a tool.toml"),
+            )
+            .unwrap();
+            let stated = manifest
+                .parse::<toml::Table>()
+                .unwrap()
+                .get("package")
+                .and_then(toml::Value::as_integer);
             assert_eq!(
                 stated,
                 Some(PACKAGE_FORMAT.into()),

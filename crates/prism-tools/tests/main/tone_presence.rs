@@ -1,9 +1,9 @@
 use crate::common;
-use prism_core::tool::Caller;
-use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
 use common::*;
+use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, InstanceId, StackEntry};
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::{BitDepth, Combine, Engine, ParamPath, ParamValue, RenderRequest, Size};
 
 const RW: u32 = 48;
@@ -40,7 +40,10 @@ const CASES: &[(&str, &[(&str, f32)])] = &[
             ("presence.saturation", 15.0),
         ],
     ),
-    ("presence_only", &[("presence.clarity", -30.0), ("presence.vibrance", 40.0)]),
+    (
+        "presence_only",
+        &[("presence.clarity", -30.0), ("presence.vibrance", 40.0)],
+    ),
     (
         "dehaze",
         &[
@@ -50,7 +53,10 @@ const CASES: &[(&str, &[(&str, f32)])] = &[
             ("presence.texture", -20.0),
         ],
     ),
-    ("haze", &[("presence.dehaze", -35.0), ("presence.clarity", 20.0)]),
+    (
+        "haze",
+        &[("presence.dehaze", -35.0), ("presence.clarity", 20.0)],
+    ),
 ];
 
 fn scene(eng: &Engine, name: &str) -> Photo {
@@ -64,7 +70,11 @@ fn scene_at(eng: &Engine, name: &str, w: u32, h: u32) -> Photo {
                 let fx = x as f32 / w as f32;
                 let fy = y as f32 / h as f32;
                 let wave = 0.72 + 0.28 * (x as f32 * 0.9).sin() * (y as f32 * 0.7).cos();
-                let block = if (x / 7 + y / 5).is_multiple_of(2) { 1.0 } else { 0.42 };
+                let block = if (x / 7 + y / 5).is_multiple_of(2) {
+                    1.0
+                } else {
+                    0.42
+                };
                 let d = wave * block;
                 [
                     (0.04 + 0.85 * fx) * d,
@@ -75,18 +85,24 @@ fn scene_at(eng: &Engine, name: &str, w: u32, h: u32) -> Photo {
             })
         })
         .collect();
-    let mut rec = add_photo(
-        eng,
-        rgba_texels_source(name, Size::new(w, h), data)
-    );
-    let output = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    let mut rec = add_photo(eng, rgba_texels_source(name, Size::new(w, h), data));
+    let output = prism_core::OutputTarget {
+        bit_depth: BitDepth::F16,
+        ..rec.output().clone()
+    };
     rec.edit(eng.registry(), |r| r.set_output(output));
     rec
 }
 
 fn set(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path: &str, v: f32) {
-    eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), ParamValue::Float(v))
-        .unwrap_or_else(|e| panic!("set {path} = {v}: {e}"));
+    eng.set_param(
+        Caller::Plan,
+        rec,
+        id,
+        &ParamPath::parse(path).unwrap(),
+        ParamValue::Float(v),
+    )
+    .unwrap_or_else(|e| panic!("set {path} = {v}: {e}"));
 }
 
 fn reference_path(case: &str) -> String {
@@ -106,14 +122,29 @@ fn reference(case: &str) -> Vec<f32> {
         .collect()
 }
 
-fn apply(eng: &Engine, rec: &mut EditRecord, tone: InstanceId, presence: InstanceId, edits: &[(&str, f32)]) {
+fn apply(
+    eng: &Engine,
+    rec: &mut EditRecord,
+    tone: InstanceId,
+    presence: InstanceId,
+    edits: &[(&str, f32)],
+) {
     for &(k, v) in edits {
-        let id = if k.starts_with("presence.") { presence } else { tone };
+        let id = if k.starts_with("presence.") {
+            presence
+        } else {
+            tone
+        };
         set(eng, rec, id, k, v);
     }
 }
 
-fn assert_reference(case: &str, edits: &[(&str, f32)], out: &prism_core::render::Pixels<prism_core::render::EncodedIn>, how: &str) {
+fn assert_reference(
+    case: &str,
+    edits: &[(&str, f32)],
+    out: &prism_core::render::Pixels<prism_core::render::EncodedIn>,
+    how: &str,
+) {
     let reference = reference(case);
     assert_eq!(reference.len(), out.data.len() * 4, "{case}: size");
     let d = out
@@ -163,8 +194,15 @@ fn tone_then_presence_in_a_mask_matches_the_old_basic() {
         let p = inst(&eng, &mut rec, "builtin.presence", |_| {});
         let (tone, presence) = (t.id(), p.id());
         let all = everything(&eng, &mut rec);
-        let ms = masked(&mut rec, "all", vec![all], vec![StackEntry::Tool(t), StackEntry::Tool(p)]);
-        rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+        let ms = masked(
+            &mut rec,
+            "all",
+            vec![all],
+            vec![StackEntry::Tool(t), StackEntry::Tool(p)],
+        );
+        rec.edit(eng.registry(), |rec| {
+            rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+        });
         apply(&eng, &mut rec, tone, presence, edits);
         assert_reference(case, edits, &render(&eng, &rec), "in a mask");
     }
@@ -179,11 +217,21 @@ fn tone_then_presence_in_a_mask_matches_the_old_basic() {
     let p = inst(&eng, &mut rec, "builtin.presence", |_| {});
     let (tone, presence) = (t.id(), p.id());
     let all = everything(&eng, &mut rec);
-    let ms = masked(&mut rec, "all", vec![all], vec![StackEntry::Tool(t), StackEntry::Tool(p)]);
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    let ms = masked(
+        &mut rec,
+        "all",
+        vec![all],
+        vec![StackEntry::Tool(t), StackEntry::Tool(p)],
+    );
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     apply(&eng, &mut rec, tone, presence, strong);
     let d = max_diff(&render(&eng, &main), &render(&eng, &rec));
-    assert!(d < 1e-5, "masked Tone + Dehaze differs from the stack's by {d}");
+    assert!(
+        d < 1e-5,
+        "masked Tone + Dehaze differs from the stack's by {d}"
+    );
 }
 
 #[test]
@@ -198,7 +246,9 @@ fn presence_under_a_hidden_tone_matches_the_old_basic() {
         let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
         set(&eng, &mut rec, tone, "tone.exposure", 1.5);
-        rec.edit(eng.registry(), |rec| rec.find_mut(tone).unwrap().set_enabled(false));
+        rec.edit(eng.registry(), |rec| {
+            rec.find_mut(tone).unwrap().set_enabled(false)
+        });
         assert_reference(case, edits, &render(&eng, &rec), "under a hidden Tone");
     }
 }
@@ -215,7 +265,15 @@ fn tone_then_presence_tile_like_the_whole() {
         let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
         let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap()
+        eng.render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap()
     };
     for (case, edits) in CASES {
         let (whole, s1) = render_with(None, case, edits);
@@ -237,9 +295,20 @@ fn dehaze_after_tone_probes_the_same_with_the_proxy() {
         let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
         let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5)).develop_at(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded)
-            .unwrap();
-        eng.frame_probe_value(&rec, presence).unwrap().expect("airlight").data.clone()
+        eng.render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(0.5)).develop_at(RenderScale::new(0.5)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
+        eng.frame_probe_value(&rec, presence)
+            .unwrap()
+            .expect("airlight")
+            .data
+            .clone()
     };
     assert_eq!(probe(true), probe(false));
 }
@@ -251,12 +320,24 @@ fn presence_is_added_right_after_tone() {
     for tool in ["builtin.tone", "builtin.tone_curve"] {
         let i = inst(&eng, &mut rec, tool, |_| {});
         let at = eng.insert_index(&rec, i.tool());
-        rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, at, prism_core::edit::StackEntry::Tool(i)));
+        rec.edit(eng.registry(), |rec| {
+            rec.insert(
+                prism_core::Place::Stack,
+                at,
+                prism_core::edit::StackEntry::Tool(i),
+            )
+        });
     }
     for tool in ["builtin.presence", "builtin.white_balance"] {
         let i = inst(&eng, &mut rec, tool, |_| {});
         let at = eng.insert_index(&rec, i.tool());
-        rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, at, prism_core::edit::StackEntry::Tool(i)));
+        rec.edit(eng.registry(), |rec| {
+            rec.insert(
+                prism_core::Place::Stack,
+                at,
+                prism_core::edit::StackEntry::Tool(i),
+            )
+        });
     }
     let order: Vec<String> = rec
         .stack()

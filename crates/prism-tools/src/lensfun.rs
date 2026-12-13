@@ -50,12 +50,7 @@ impl Lens {
         }
     }
 
-    pub fn interpolate(
-        &self,
-        focal: f32,
-        aperture: f32,
-        distance: f32,
-    ) -> Option<[f32; 3]> {
+    pub fn interpolate(&self, focal: f32, aperture: f32, distance: f32) -> Option<[f32; 3]> {
         const IDW_POWER: f64 = 3.5;
         const APERTURE_TERM: f32 = 4.0;
         const DISTANCE_TERM: f32 = 0.1;
@@ -124,7 +119,8 @@ pub fn db() -> &'static Db {
 
 fn builtin_index() -> &'static IndexedDb {
     static INDEXED: OnceLock<IndexedDb> = OnceLock::new();
-    INDEXED.get_or_init(|| IndexedDb::of(Db::parse(DATA).expect("embedded lensfun extract is valid")))
+    INDEXED
+        .get_or_init(|| IndexedDb::of(Db::parse(DATA).expect("embedded lensfun extract is valid")))
 }
 
 #[derive(Debug)]
@@ -143,7 +139,10 @@ impl IndexedDb {
                 cameras_with_word.entry(w.clone()).or_default().push(i);
             }
         }
-        let (mut lenses_with_word, mut lenses_on_mount): (HashMap<String, Vec<usize>>, HashMap<String, Vec<usize>>) = Default::default();
+        let (mut lenses_with_word, mut lenses_on_mount): (
+            HashMap<String, Vec<usize>>,
+            HashMap<String, Vec<usize>>,
+        ) = Default::default();
         for (i, lens) in db.lenses.iter().enumerate() {
             for w in distinct(&lens.words) {
                 lenses_with_word.entry(w.clone()).or_default().push(i);
@@ -152,7 +151,12 @@ impl IndexedDb {
                 lenses_on_mount.entry(mount.clone()).or_default().push(i);
             }
         }
-        Self { db, cameras_with_word, lenses_with_word, lenses_on_mount }
+        Self {
+            db,
+            cameras_with_word,
+            lenses_with_word,
+            lenses_on_mount,
+        }
     }
 
     pub fn db(&self) -> &Db {
@@ -164,20 +168,32 @@ impl IndexedDb {
     }
 
     fn cameras_holding_every(&self, want: &[String]) -> impl Iterator<Item = &Camera> {
-        rarest_posting(&self.cameras_with_word, want).iter().map(|&i| &self.db.cameras[i])
+        rarest_posting(&self.cameras_with_word, want)
+            .iter()
+            .map(|&i| &self.db.cameras[i])
     }
 
     fn lenses_holding_every(&self, want: &[String]) -> impl Iterator<Item = &Lens> {
-        rarest_posting(&self.lenses_with_word, want).iter().map(|&i| &self.db.lenses[i])
+        rarest_posting(&self.lenses_with_word, want)
+            .iter()
+            .map(|&i| &self.db.lenses[i])
     }
 
     fn lenses_on(&self, mount: &str) -> impl Iterator<Item = &Lens> {
-        self.lenses_on_mount.get(mount).map_or(&[][..], Vec::as_slice).iter().map(|&i| &self.db.lenses[i])
+        self.lenses_on_mount
+            .get(mount)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .map(|&i| &self.db.lenses[i])
     }
 }
 
 fn distinct(words: &[String]) -> impl Iterator<Item = &String> {
-    words.iter().enumerate().filter(|(i, w)| !words[..*i].contains(w)).map(|(_, w)| w)
+    words
+        .iter()
+        .enumerate()
+        .filter(|(i, w)| !words[..*i].contains(w))
+        .map(|(_, w)| w)
 }
 
 fn rarest_posting<'a>(index: &'a HashMap<String, Vec<usize>>, want: &[String]) -> &'a [usize] {
@@ -201,20 +217,36 @@ fn camera_in<'a>(layers: &[&'a IndexedDb], make: &str, model: &str) -> Option<&'
     one_camera.then_some(first)
 }
 
-fn lens_sets_in<'a>(layers: &[&'a IndexedDb], info: &LensInfo, camera: Option<&Camera>) -> Vec<&'a Lens> {
+fn lens_sets_in<'a>(
+    layers: &[&'a IndexedDb],
+    info: &LensInfo,
+    camera: Option<&Camera>,
+) -> Vec<&'a Lens> {
     if let Some(cam) = camera.filter(|c| c.fixed) {
-        return layers.iter().flat_map(|layer| layer.lenses_on(&cam.mount)).collect();
+        return layers
+            .iter()
+            .flat_map(|layer| layer.lenses_on(&cam.mount))
+            .collect();
     }
-    let want = tokens(&format!("{} {}", info.lens_make, info.lens_model), &[&info.lens_make, &info.camera_make]);
+    let want = tokens(
+        &format!("{} {}", info.lens_make, info.lens_model),
+        &[&info.lens_make, &info.camera_make],
+    );
     if want.is_empty() {
         return Vec::new();
     }
-    let drop: Vec<String> = [&info.lens_make, &info.camera_make].iter().flat_map(|m| words(m)).collect();
+    let drop: Vec<String> = [&info.lens_make, &info.camera_make]
+        .iter()
+        .flat_map(|m| words(m))
+        .collect();
     let mut sets: Vec<&Lens> = (layers.iter())
         .flat_map(|layer| layer.lenses_holding_every(&want))
         .filter(|l| same_words(&l.words, &drop, &want))
         .collect();
-    let one_lens = |sets: &[&Lens]| sets.iter().all(|l| l.maker == sets[0].maker && l.model == sets[0].model);
+    let one_lens = |sets: &[&Lens]| {
+        sets.iter()
+            .all(|l| l.maker == sets[0].maker && l.model == sets[0].model)
+    };
     let ambiguous = !one_lens(&sets);
     if sets.len() > 1 && ambiguous {
         if let Some(cam) = camera {
@@ -273,7 +305,8 @@ impl Db {
         let n: usize = counts.iter().sum();
         let mut bytes = raw[split + 1..].iter();
         const FOCAL_APERTURE_DISTANCE_K1_K2_K3_COLUMNS: usize = 6;
-        let mut columns: Vec<Vec<i64>> = Vec::with_capacity(FOCAL_APERTURE_DISTANCE_K1_K2_K3_COLUMNS);
+        let mut columns: Vec<Vec<i64>> =
+            Vec::with_capacity(FOCAL_APERTURE_DISTANCE_K1_K2_K3_COLUMNS);
         for _ in 0..FOCAL_APERTURE_DISTANCE_K1_K2_K3_COLUMNS {
             columns.push(zigzag_varint_delta_column(&mut bytes, n)?);
         }
@@ -294,7 +327,6 @@ impl Db {
         }
         Ok(db)
     }
-
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -325,11 +357,19 @@ pub fn profile(info: &LensInfo, user_layers: &[IndexedDb]) -> Option<Profile> {
         let calibration_r_per_photo_r = set.crop / crop;
         Some(Profile {
             lens: set.name(),
-            k_r1_at_photo_corners: [k[0] * calibration_r_per_photo_r.powi(2), k[1] * calibration_r_per_photo_r.powi(4), k[2] * calibration_r_per_photo_r.powi(6)],
+            k_r1_at_photo_corners: [
+                k[0] * calibration_r_per_photo_r.powi(2),
+                k[1] * calibration_r_per_photo_r.powi(4),
+                k[2] * calibration_r_per_photo_r.powi(6),
+            ],
             imported,
         })
     };
-    let from_user = if user.is_empty() { None } else { from(&user, true) };
+    let from_user = if user.is_empty() {
+        None
+    } else {
+        from(&user, true)
+    };
     from_user.or_else(|| from(&builtin, false))
 }
 
@@ -367,7 +407,10 @@ pub struct LensProfileSource {
 
 impl LensProfileSource {
     pub fn over_the_builtin_database(user_files: Vec<Db>) -> Self {
-        Self { user_layers: user_files.into_iter().map(IndexedDb::of).collect(), memo: Mutex::default() }
+        Self {
+            user_layers: user_files.into_iter().map(IndexedDb::of).collect(),
+            memo: Mutex::default(),
+        }
     }
 
     pub fn profile(&self, info: &LensInfo) -> Option<Profile> {
@@ -393,12 +436,25 @@ impl LensProfiles for LensProfileSource {
 
 impl Profile {
     fn for_hooks(self) -> LensProfile {
-        LensProfile { lens: self.lens, k: self.k_r1_at_photo_corners, imported: self.imported }
+        LensProfile {
+            lens: self.lens,
+            k: self.k_r1_at_photo_corners,
+            imported: self.imported,
+        }
     }
 }
 
-pub fn set_lens_profiles(engine: &Engine, key: &prism_core::engine::HostDataKey, user_files: Vec<Db>) {
-    engine.set_lens_profiles(Some(Arc::new(LensProfileSource::over_the_builtin_database(user_files))), key);
+pub fn set_lens_profiles(
+    engine: &Engine,
+    key: &prism_core::engine::HostDataKey,
+    user_files: Vec<Db>,
+) {
+    engine.set_lens_profiles(
+        Some(Arc::new(LensProfileSource::over_the_builtin_database(
+            user_files,
+        ))),
+        key,
+    );
 }
 
 fn builtin_only() -> &'static LensProfileSource {
@@ -564,10 +620,7 @@ fn atof(s: &str) -> f32 {
     s[..end].parse().unwrap_or(0.0)
 }
 
-fn focal_range(
-    lens: roxmltree::Node,
-    model: &str,
-) -> (f32, f32) {
+fn focal_range(lens: roxmltree::Node, model: &str) -> (f32, f32) {
     struct NamePattern {
         re: Regex,
         min_focal_group: usize,
@@ -756,32 +809,67 @@ mod tests {
         }
     }
 
-    fn cameras_found_by_scanning_every_entry<'a>(db: &'a Db, make: &str, model: &str) -> Vec<&'a Camera> {
+    fn cameras_found_by_scanning_every_entry<'a>(
+        db: &'a Db,
+        make: &str,
+        model: &str,
+    ) -> Vec<&'a Camera> {
         let want = tokens(&format!("{make} {model}"), &[make]);
         let drop = words(make);
-        db.cameras.iter().filter(|c| !want.is_empty() && same_words(&c.words, &drop, &want)).collect()
+        db.cameras
+            .iter()
+            .filter(|c| !want.is_empty() && same_words(&c.words, &drop, &want))
+            .collect()
     }
 
-    fn lenses_found_by_scanning_every_entry<'a>(db: &'a Db, make: &str, model: &str) -> Vec<&'a Lens> {
+    fn lenses_found_by_scanning_every_entry<'a>(
+        db: &'a Db,
+        make: &str,
+        model: &str,
+    ) -> Vec<&'a Lens> {
         let want = tokens(&format!("{make} {model}"), &[make]);
         let drop = words(make);
-        db.lenses.iter().filter(|l| !want.is_empty() && same_words(&l.words, &drop, &want)).collect()
+        db.lenses
+            .iter()
+            .filter(|l| !want.is_empty() && same_words(&l.words, &drop, &want))
+            .collect()
     }
 
     #[test]
     fn the_index_finds_what_a_scan_of_every_entry_finds() {
         let indexed = builtin_index();
         for c in &db().cameras {
-            let found: Vec<&Camera> = indexed.cameras_holding_every(&tokens(&format!("{} {}", c.maker, c.model), &[&c.maker]))
-                .filter(|x| same_words(&x.words, &words(&c.maker), &tokens(&format!("{} {}", c.maker, c.model), &[&c.maker])))
+            let found: Vec<&Camera> = indexed
+                .cameras_holding_every(&tokens(&format!("{} {}", c.maker, c.model), &[&c.maker]))
+                .filter(|x| {
+                    same_words(
+                        &x.words,
+                        &words(&c.maker),
+                        &tokens(&format!("{} {}", c.maker, c.model), &[&c.maker]),
+                    )
+                })
                 .collect();
-            assert_eq!(found, cameras_found_by_scanning_every_entry(db(), &c.maker, &c.model), "{} {}", c.maker, c.model);
+            assert_eq!(
+                found,
+                cameras_found_by_scanning_every_entry(db(), &c.maker, &c.model),
+                "{} {}",
+                c.maker,
+                c.model
+            );
         }
         for l in &db().lenses {
             let want = tokens(&format!("{} {}", l.maker, l.model), &[&l.maker]);
-            let found: Vec<&Lens> =
-                indexed.lenses_holding_every(&want).filter(|x| same_words(&x.words, &words(&l.maker), &want)).collect();
-            assert_eq!(found, lenses_found_by_scanning_every_entry(db(), &l.maker, &l.model), "{} {}", l.maker, l.model);
+            let found: Vec<&Lens> = indexed
+                .lenses_holding_every(&want)
+                .filter(|x| same_words(&x.words, &words(&l.maker), &want))
+                .collect();
+            assert_eq!(
+                found,
+                lenses_found_by_scanning_every_entry(db(), &l.maker, &l.model),
+                "{} {}",
+                l.maker,
+                l.model
+            );
         }
     }
 
@@ -1040,7 +1128,11 @@ mod tests {
             .unwrap();
         assert_eq!((zoom.min_focal, zoom.max_focal), (10.0, 100.0));
         assert_eq!(zoom.entries.len(), 2);
-        assert_eq!(zoom.entries[1].k_r1_at_calibration_crop_corners, [-0.3, 0.0, 0.0], "missing terms are 0");
+        assert_eq!(
+            zoom.entries[1].k_r1_at_calibration_crop_corners,
+            [-0.3, 0.0, 0.0],
+            "missing terms are 0"
+        );
         let prime = db
             .lenses
             .iter()
@@ -1090,7 +1182,10 @@ mod tests {
             &user,
         )
         .unwrap();
-        assert_eq!((p.k_r1_at_photo_corners, p.imported), ([-0.5, 0.1, -0.02], true));
+        assert_eq!(
+            (p.k_r1_at_photo_corners, p.imported),
+            ([-0.5, 0.1, -0.02], true)
+        );
         let p = profile(
             &info(("Sony", "NEX-7"), ("Sony", "E 16mm F2.8"), 16.0, 2.8),
             &[IndexedDb::of(

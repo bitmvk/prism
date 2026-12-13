@@ -1,9 +1,10 @@
 use crate::geom::Pt;
 use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamUnit};
 use crate::tool::{
-    Advisory, Along, BakeMode, BrushDef, Callbacks, Category, CropControls, DemosaicDef, LineGuides, FilterGraph, FrameEffect,
-    GeometryDef, Icon, Identity, InputKind, LuauScript, ParamReach, Pass, PassForm, PassWrites, PixelShortcut,
-    Placement, Reach, ReachLength, ReachTerms, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    Advisory, Along, BakeMode, BrushDef, Callbacks, Category, CropControls, DemosaicDef,
+    FilterGraph, FrameEffect, GeometryDef, Icon, Identity, InputKind, LineGuides, LuauScript,
+    ParamReach, Pass, PassForm, PassWrites, PixelShortcut, Placement, Reach, ReachLength,
+    ReachTerms, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use serde::Deserialize;
 use std::path::Path;
@@ -29,7 +30,9 @@ pub enum PackageError {
     Invalid(String),
     #[error("tool.toml: {age}: the package's format is {}, this app reads format {PACKAGE_FORMAT}", say_format(.found))]
     OtherFormat { found: Option<i64>, age: PackageAge },
-    #[error("tool.toml: `{PACKAGE_FORMAT_KEY}` must be an integer such as {PACKAGE_FORMAT}, not {found}")]
+    #[error(
+        "tool.toml: `{PACKAGE_FORMAT_KEY}` must be an integer such as {PACKAGE_FORMAT}, not {found}"
+    )]
     FormatNotAnInteger { found: String },
 }
 
@@ -50,14 +53,19 @@ pub fn age_of_package_format(format: Option<i64>) -> Option<PackageAge> {
 }
 
 fn say_format(found: &Option<i64>) -> String {
-    found.map_or_else(|| format!("unstated (no `{PACKAGE_FORMAT_KEY}` key)"), |f| f.to_string())
+    found.map_or_else(
+        || format!("unstated (no `{PACKAGE_FORMAT_KEY}` key)"),
+        |f| f.to_string(),
+    )
 }
 
 fn refuse_other_package_formats(manifest: &str) -> Result<(), PackageError> {
     let table: toml::Table = toml::from_str(manifest)?;
     let stated = table.get(PACKAGE_FORMAT_KEY);
     if let Some(value) = stated.filter(|v| !v.is_integer()) {
-        return Err(PackageError::FormatNotAnInteger { found: value.to_string() });
+        return Err(PackageError::FormatNotAnInteger {
+            found: value.to_string(),
+        });
     }
     let found = stated.and_then(toml::Value::as_integer);
     match age_of_package_format(found) {
@@ -175,9 +183,14 @@ const GUIDE_LINE_FIELDS: [(&str, KindFits); 3] = [
 
 fn crop_controls(schema: &ParamSchema, m: CropManifest) -> Result<CropControls, PackageError> {
     let invalid = |field: &str, path: &ParamPath, what: &str| {
-        PackageError::Invalid(format!("`kind.crop.{field}` names `{path}`, which is not {what}"))
+        PackageError::Invalid(format!(
+            "`kind.crop.{field}` names `{path}`, which is not {what}"
+        ))
     };
-    if !matches!(named_kind(schema, "kind.crop.rect", &m.rect)?, ParamKind::Rect { .. }) {
+    if !matches!(
+        named_kind(schema, "kind.crop.rect", &m.rect)?,
+        ParamKind::Rect { .. }
+    ) {
         return Err(invalid("rect", &m.rect, "a rect param"));
     }
     for (field, path) in [("aspect", &m.aspect), ("orientation", &m.orientation)] {
@@ -186,11 +199,19 @@ fn crop_controls(schema: &ParamSchema, m: CropManifest) -> Result<CropControls, 
         }
     }
     if let Some(fill) = &m.fill
-        && !matches!(named_kind(schema, "kind.crop.fill", fill)?, ParamKind::Bool { .. })
+        && !matches!(
+            named_kind(schema, "kind.crop.fill", fill)?,
+            ParamKind::Bool { .. }
+        )
     {
         return Err(invalid("fill", fill, "a bool param"));
     }
-    Ok(CropControls { rect: m.rect, aspect: m.aspect, orientation: m.orientation, fill: m.fill })
+    Ok(CropControls {
+        rect: m.rect,
+        aspect: m.aspect,
+        orientation: m.orientation,
+        fill: m.fill,
+    })
 }
 
 fn line_guides(schema: &ParamSchema, m: GuidesManifest) -> Result<LineGuides, PackageError> {
@@ -201,17 +222,27 @@ fn line_guides(schema: &ParamSchema, m: GuidesManifest) -> Result<LineGuides, Pa
             m.lines
         ))
     };
-    let ParamKind::List { item, max_len: Some(at_most), .. } = named_kind(schema, "kind.guides.lines", &m.lines)? else {
+    let ParamKind::List {
+        item,
+        max_len: Some(at_most),
+        ..
+    } = named_kind(schema, "kind.guides.lines", &m.lines)?
+    else {
         return Err(not_lines());
     };
     let ParamKind::Struct { fields } = item.as_ref() else {
         return Err(not_lines());
     };
-    let has = |key: &str, fits: fn(&ParamKind) -> bool| fields.iter().any(|f| f.key == key && fits(&f.kind));
+    let has = |key: &str, fits: fn(&ParamKind) -> bool| {
+        fields.iter().any(|f| f.key == key && fits(&f.kind))
+    };
     if !GUIDE_LINE_FIELDS.iter().all(|(key, fits)| has(key, *fits)) {
         return Err(not_lines());
     }
-    Ok(LineGuides { lines: m.lines, at_most: *at_most })
+    Ok(LineGuides {
+        lines: m.lines,
+        at_most: *at_most,
+    })
 }
 
 #[derive(Deserialize)]
@@ -333,13 +364,20 @@ pub(crate) fn expand_wgsl(
                 "cyclic WGSL #include involving `{name}`"
             )));
         }
-        let included_from = stack.last().map(|f| format!(" (included from `{f}`)")).unwrap_or_default();
+        let included_from = stack
+            .last()
+            .map(|f| format!(" (included from `{f}`)"))
+            .unwrap_or_default();
         let src = match name.strip_prefix("core/") {
             Some(_) => crate::wgsl::core_module(name)
-                .ok_or_else(|| PackageError::Invalid(format!("no core WGSL module `{name}`{included_from}")))?
+                .ok_or_else(|| {
+                    PackageError::Invalid(format!("no core WGSL module `{name}`{included_from}"))
+                })?
                 .to_string(),
             None => text(name).map_err(|e| match e {
-                PackageError::MissingFile(f) => PackageError::MissingFile(format!("{f}{included_from}")),
+                PackageError::MissingFile(f) => {
+                    PackageError::MissingFile(format!("{f}{included_from}"))
+                }
                 e => e,
             })?,
         };
@@ -385,7 +423,13 @@ pub(crate) fn expand_wgsl(
     let mut stack = Vec::new();
     let mut emitted_once_per_shader = std::collections::HashSet::new();
     let name = normalize_include_from_package_root(name)?;
-    walk(&name, text, &mut stack, &mut emitted_once_per_shader, &mut out)?;
+    walk(
+        &name,
+        text,
+        &mut stack,
+        &mut emitted_once_per_shader,
+        &mut out,
+    )?;
     if out.len() > MAX_SHADER_BYTES {
         return Err(PackageError::Invalid(format!(
             "`{name}` is over {} KB with its includes",
@@ -438,7 +482,8 @@ fn option_icons(
 }
 
 fn reach(schema: &ParamSchema, pass: &str, m: ReachManifest) -> Result<Reach, PackageError> {
-    let has_terms = m.render_px != 0.0 || m.source_px != 0.0 || m.param.is_some() || m.times.is_some();
+    let has_terms =
+        m.render_px != 0.0 || m.source_px != 0.0 || m.param.is_some() || m.times.is_some();
     let length = if m.hook {
         if has_terms {
             return Err(PackageError::Invalid(format!(
@@ -449,35 +494,58 @@ fn reach(schema: &ParamSchema, pass: &str, m: ReachManifest) -> Result<Reach, Pa
     } else {
         let param = match (m.param, m.times) {
             (None, Some(_)) => {
-                return Err(PackageError::Invalid(format!("pass `{pass}`: `reach.times` needs `reach.param`")));
+                return Err(PackageError::Invalid(format!(
+                    "pass `{pass}`: `reach.times` needs `reach.param`"
+                )));
             }
             (None, None) => None,
             (Some(path), times) => {
                 let in_source_px = matches!(
                     named_kind(schema, "reach.param", &path)?,
-                    ParamKind::Float { unit: ParamUnit::SourcePixels, .. }
+                    ParamKind::Float {
+                        unit: ParamUnit::SourcePixels,
+                        ..
+                    }
                 );
                 if !in_source_px {
                     return Err(PackageError::Invalid(format!(
                         "pass `{pass}`: `reach.param` names `{path}`, which is not a float in `source_pixels`"
                     )));
                 }
-                Some(ParamReach { path, times: times.unwrap_or(1.0) })
+                Some(ParamReach {
+                    path,
+                    times: times.unwrap_or(1.0),
+                })
             }
         };
-        ReachLength::Terms(ReachTerms { render_px: m.render_px, source_px: m.source_px, param })
+        ReachLength::Terms(ReachTerms {
+            render_px: m.render_px,
+            source_px: m.source_px,
+            param,
+        })
     };
-    Ok(Reach { length, along: m.along })
+    Ok(Reach {
+        length,
+        along: m.along,
+    })
 }
 
-const UNITS_OF_A_PLACE: [ParamUnit; 3] = [ParamUnit::Plain, ParamUnit::LongEdgeFraction, ParamUnit::FrameFraction];
+const UNITS_OF_A_PLACE: [ParamUnit; 3] = [
+    ParamUnit::Plain,
+    ParamUnit::LongEdgeFraction,
+    ParamUnit::FrameFraction,
+];
 
 fn units_fit_their_kinds(key: &str, kind: &ParamKind) -> Result<(), PackageError> {
     let fraction_within_one = |unit: ParamUnit, corners: [Pt; 2]| {
         let is_fraction = matches!(unit, ParamUnit::LongEdgeFraction | ParamUnit::FrameFraction);
-        let within = corners.iter().all(|c| (0.0..=1.0).contains(&c.x) && (0.0..=1.0).contains(&c.y));
+        let within = corners
+            .iter()
+            .all(|c| (0.0..=1.0).contains(&c.x) && (0.0..=1.0).contains(&c.y));
         if is_fraction && !within {
-            return Err(PackageError::Invalid(format!("`{key}`: a default in {unit:?} lies within 0 to 1")));
+            return Err(PackageError::Invalid(format!(
+                "`{key}`: a default in {unit:?} lies within 0 to 1"
+            )));
         }
         Ok(())
     };
@@ -485,7 +553,9 @@ fn units_fit_their_kinds(key: &str, kind: &ParamKind) -> Result<(), PackageError
         if UNITS_OF_A_PLACE.contains(&unit) {
             Ok(())
         } else {
-            Err(PackageError::Invalid(format!("`{key}`: a point or rect is in one of {UNITS_OF_A_PLACE:?}, not {unit:?}")))
+            Err(PackageError::Invalid(format!(
+                "`{key}`: a point or rect is in one of {UNITS_OF_A_PLACE:?}, not {unit:?}"
+            )))
         }
     };
     match kind {
@@ -497,19 +567,31 @@ fn units_fit_their_kinds(key: &str, kind: &ParamKind) -> Result<(), PackageError
             a_place(*unit)?;
             fraction_within_one(*unit, [default.min, default.max])
         }
-        ParamKind::Struct { fields } => fields.iter().try_for_each(|f| units_fit_their_kinds(&format!("{key}.{}", f.key), &f.kind)),
+        ParamKind::Struct { fields } => fields
+            .iter()
+            .try_for_each(|f| units_fit_their_kinds(&format!("{key}.{}", f.key), &f.kind)),
         ParamKind::List { item, .. } => units_fit_their_kinds(key, item),
         _ => Ok(()),
     }
 }
 
-fn named_kind<'a>(schema: &'a ParamSchema, field: &str, path: &ParamPath) -> Result<&'a ParamKind, PackageError> {
-    schema
-        .kind_at(path)
-        .ok_or_else(|| PackageError::Invalid(format!("`{field}` names `{path}`, which is not a param of the tool")))
+fn named_kind<'a>(
+    schema: &'a ParamSchema,
+    field: &str,
+    path: &ParamPath,
+) -> Result<&'a ParamKind, PackageError> {
+    schema.kind_at(path).ok_or_else(|| {
+        PackageError::Invalid(format!(
+            "`{field}` names `{path}`, which is not a param of the tool"
+        ))
+    })
 }
 
-fn named_top_level<'a>(schema: &'a ParamSchema, field: &str, path: &ParamPath) -> Result<&'a ParamKind, PackageError> {
+fn named_top_level<'a>(
+    schema: &'a ParamSchema,
+    field: &str,
+    path: &ParamPath,
+) -> Result<&'a ParamKind, PackageError> {
     let kind = named_kind(schema, field, path)?;
     if !path.is_top_level() {
         return Err(PackageError::Invalid(format!(
@@ -519,7 +601,11 @@ fn named_top_level<'a>(schema: &'a ParamSchema, field: &str, path: &ParamPath) -
     Ok(kind)
 }
 
-fn named_param_or_field<'a>(schema: &'a ParamSchema, field: &str, path: &ParamPath) -> Result<&'a ParamKind, PackageError> {
+fn named_param_or_field<'a>(
+    schema: &'a ParamSchema,
+    field: &str,
+    path: &ParamPath,
+) -> Result<&'a ParamKind, PackageError> {
     let kind = named_kind(schema, field, path)?;
     if !path.names_a_field() {
         return Err(PackageError::Invalid(format!(
@@ -541,7 +627,8 @@ impl ToolDef {
         let mut m: Manifest = toml::from_str(&manifest)?;
         let constants = std::mem::take(&mut m.constants).checked()?;
         let wgsl_constants = constants.wgsl_declarations();
-        let wgsl = |name: &str| expand_wgsl(name, &text).map(|shader| format!("{wgsl_constants}{shader}"));
+        let wgsl =
+            |name: &str| expand_wgsl(name, &text).map(|shader| format!("{wgsl_constants}{shader}"));
         for spec in &m.params {
             units_fit_their_kinds(&spec.key, &spec.kind)?;
         }
@@ -589,29 +676,55 @@ impl ToolDef {
                 })
                 .collect::<Result<_, PackageError>>()?;
             let pixel = pixel
-                .map(|p| Ok::<_, PackageError>(PixelShortcut { wgsl: wgsl(&p.wgsl)?, covers: p.covers }))
+                .map(|p| {
+                    Ok::<_, PackageError>(PixelShortcut {
+                        wgsl: wgsl(&p.wgsl)?,
+                        covers: p.covers,
+                    })
+                })
                 .transpose()?;
-            Ok(FilterGraph { passes, output, pixel })
+            Ok(FilterGraph {
+                passes,
+                output,
+                pixel,
+            })
         };
         let kind = match m.kind {
             KindManifest::Pixel { wgsl: w } => ToolKind::Pixel { wgsl: wgsl(&w)? },
             KindManifest::RangeMask { wgsl: w } => ToolKind::RangeMask { wgsl: wgsl(&w)? },
             KindManifest::Brush { wgsl: w, strokes } => {
-                if !matches!(named_top_level(&schema, "strokes", &ParamPath::key(&strokes))?, ParamKind::Strokes) {
-                    return Err(PackageError::Invalid(format!("`strokes` names `{strokes}`, which is not a strokes param")));
+                if !matches!(
+                    named_top_level(&schema, "strokes", &ParamPath::key(&strokes))?,
+                    ParamKind::Strokes
+                ) {
+                    return Err(PackageError::Invalid(format!(
+                        "`strokes` names `{strokes}`, which is not a strokes param"
+                    )));
                 }
-                ToolKind::Brush(BrushDef { wgsl: wgsl(&w)?, strokes })
+                ToolKind::Brush(BrushDef {
+                    wgsl: wgsl(&w)?,
+                    strokes,
+                })
             }
             KindManifest::Filter {
                 passes,
                 output,
                 pixel,
             } => ToolKind::Filter(graph(passes, output, pixel)?),
-            KindManifest::Demosaic { passes, output, patterns } => ToolKind::Demosaic(DemosaicDef {
+            KindManifest::Demosaic {
+                passes,
+                output,
+                patterns,
+            } => ToolKind::Demosaic(DemosaicDef {
                 graph: graph(passes, output, None)?,
                 patterns,
             }),
-            KindManifest::Geometry { wgsl: w, frame, crop, guides } => ToolKind::Geometry(GeometryDef {
+            KindManifest::Geometry {
+                wgsl: w,
+                frame,
+                crop,
+                guides,
+            } => ToolKind::Geometry(GeometryDef {
                 inverse_wgsl: wgsl(&w)?,
                 frame,
                 crop: crop.map(|c| crop_controls(&schema, c)).transpose()?,
@@ -635,7 +748,10 @@ impl ToolDef {
             Some(_) => {
                 let script = text(LUAU_FILE)?;
                 constants.not_declared_again_in_luau(&script)?;
-                Some(LuauScript { needs, source: format!("{}{}", constants.luau_declarations_on_one_line(), script) })
+                Some(LuauScript {
+                    needs,
+                    source: format!("{}{}", constants.luau_declarations_on_one_line(), script),
+                })
             }
         };
         if let Some(path) = &m.pick {
@@ -715,7 +831,8 @@ writes = { name = "out", format = "rgba32f" }
 "#;
 
     fn manifest() -> &'static str {
-        static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::package::in_this_package_format(MANIFEST_BODY));
+        static STATED: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| crate::package::in_this_package_format(MANIFEST_BODY));
         &STATED
     }
 
@@ -777,14 +894,22 @@ writes = { name = "out", format = "rgba32f" }
         let missing = with_mode("mode", r#"["icon.svg", "b.svg"]"#);
         assert!(load(missing, &[]).is_err(), "a missing icon file");
         let unknown = with_mode("nope", r#"["icon.svg", "b.svg"]"#);
-        assert!(load(unknown, &[("b.svg", "<svg/>")]).is_err(), "icon_from names no enum");
+        assert!(
+            load(unknown, &[("b.svg", "<svg/>")]).is_err(),
+            "icon_from names no enum"
+        );
     }
 
     #[test]
     fn a_package_of_any_other_format_is_refused_saying_which_app_it_was_made_for() {
         let with = |line: &str| {
-            let manifest = manifest().replace(&format!("{PACKAGE_FORMAT_KEY} = {PACKAGE_FORMAT}\n"), line);
-            build(&[("tool.toml", manifest.as_str()), ("icon.svg", "<svg/>"), ("main.wgsl", "fn main() {}\n")])
+            let manifest =
+                manifest().replace(&format!("{PACKAGE_FORMAT_KEY} = {PACKAGE_FORMAT}\n"), line);
+            build(&[
+                ("tool.toml", manifest.as_str()),
+                ("icon.svg", "<svg/>"),
+                ("main.wgsl", "fn main() {}\n"),
+            ])
         };
         assert!(with(&format!("{PACKAGE_FORMAT_KEY} = {PACKAGE_FORMAT}\n")).is_ok());
         let age = |line: &str| match with(line) {
@@ -792,15 +917,34 @@ writes = { name = "out", format = "rgba32f" }
             other => panic!("{line:?} was not refused for its format: {other:?}"),
         };
         let (older, said) = age("halo = 2\n");
-        assert_eq!(older, PackageAge::MadeForOlderApp, "a package from before formats were stated, with a key long gone");
-        assert!(said.contains("Made for an older Prism") && said.contains("no `package` key"), "{said}");
-        assert_eq!(age(&format!("{PACKAGE_FORMAT_KEY} = {}\n", PACKAGE_FORMAT - 1)).0, PackageAge::MadeForOlderApp);
+        assert_eq!(
+            older,
+            PackageAge::MadeForOlderApp,
+            "a package from before formats were stated, with a key long gone"
+        );
+        assert!(
+            said.contains("Made for an older Prism") && said.contains("no `package` key"),
+            "{said}"
+        );
+        assert_eq!(
+            age(&format!("{PACKAGE_FORMAT_KEY} = {}\n", PACKAGE_FORMAT - 1)).0,
+            PackageAge::MadeForOlderApp
+        );
         let (newer, said) = age(&format!("{PACKAGE_FORMAT_KEY} = {}\n", PACKAGE_FORMAT + 1));
         assert_eq!(newer, PackageAge::NeedsNewerApp);
         assert!(said.contains("Needs a newer Prism"), "{said}");
-        for not_an_integer in [format!("\"{PACKAGE_FORMAT}\""), format!("{PACKAGE_FORMAT}.0")] {
-            let said = with(&format!("{PACKAGE_FORMAT_KEY} = {not_an_integer}\n")).map(drop).unwrap_err().to_string();
-            assert!(said.contains("must be an integer") && said.contains(&not_an_integer), "{said}");
+        for not_an_integer in [
+            format!("\"{PACKAGE_FORMAT}\""),
+            format!("{PACKAGE_FORMAT}.0"),
+        ] {
+            let said = with(&format!("{PACKAGE_FORMAT_KEY} = {not_an_integer}\n"))
+                .map(drop)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                said.contains("must be an integer") && said.contains(&not_an_integer),
+                "{said}"
+            );
         }
     }
 
@@ -819,14 +963,32 @@ writes = { name = "out", format = "rgba32f" }
             build(&files)
         };
         let def = with("", true).unwrap();
-        assert_eq!(def.luau, Some(LuauScript { needs: Vec::new(), source: "return {}".into() }));
+        assert_eq!(
+            def.luau,
+            Some(LuauScript {
+                needs: Vec::new(),
+                source: "return {}".into()
+            })
+        );
         assert!(with("", false).unwrap().luau.is_none());
         let needs_ml = "[luau]\nneeds = [\"ml\"]\n";
-        assert_eq!(with(needs_ml, true).unwrap().tool.luau.unwrap().needs, [crate::tool::HostCapability::Ml]);
-        assert!(matches!(with(needs_ml, false), Err(PackageError::MissingFile(_))), "needs without a script");
+        assert_eq!(
+            with(needs_ml, true).unwrap().tool.luau.unwrap().needs,
+            [crate::tool::HostCapability::Ml]
+        );
+        assert!(
+            matches!(with(needs_ml, false), Err(PackageError::MissingFile(_))),
+            "needs without a script"
+        );
         let api = ["[luau]", "api = 1"].join("\n");
-        assert!(with(&api, true).is_err(), "the Luau API number is gone with the package format");
-        assert!(with("[luau]\nentry = \"x\"\n", true).is_err(), "unknown keys");
+        assert!(
+            with(&api, true).is_err(),
+            "the Luau API number is gone with the package format"
+        );
+        assert!(
+            with("[luau]\nentry = \"x\"\n", true).is_err(),
+            "unknown keys"
+        );
     }
 
     #[test]
@@ -841,11 +1003,21 @@ writes = { name = "out", format = "rgba32f" }
         };
         assert_eq!(with("").unwrap().bake, None);
         assert_eq!(with("bake = \"auto\"").unwrap().bake, Some(BakeMode::Auto));
-        assert_eq!(with("bake = \"manual\"").unwrap().bake, Some(BakeMode::Manual));
+        assert_eq!(
+            with("bake = \"manual\"").unwrap().bake,
+            Some(BakeMode::Manual)
+        );
         assert!(with("bake = \"later\"").is_err(), "only auto or manual");
         let manual = with("bake = \"manual\"").unwrap();
-        assert_eq!(manual.bake_mode(), None, "without a bake callback no mode applies");
-        assert!(manual.check_hooks().is_err(), "a declared mode needs a bake hook");
+        assert_eq!(
+            manual.bake_mode(),
+            None,
+            "without a bake callback no mode applies"
+        );
+        assert!(
+            manual.check_hooks().is_err(),
+            "a declared mode needs a bake hook"
+        );
         assert!(with("").unwrap().check_hooks().is_ok());
     }
 
@@ -866,9 +1038,15 @@ writes = { name = "out", format = "rgba32f" }
             ])
         };
         let top_level = with("icon_from = \"band\"").unwrap_err().to_string();
-        assert!(top_level.contains("not an enum param with `icons`"), "{top_level}");
+        assert!(
+            top_level.contains("not an enum param with `icons`"),
+            "{top_level}"
+        );
         let nested = with("icon_from = \"band.hue\"").unwrap_err().to_string();
-        assert!(nested.contains("may only name a top-level param"), "{nested}");
+        assert!(
+            nested.contains("may only name a top-level param"),
+            "{nested}"
+        );
         let malformed = with("icon_from = \"band..hue\"").unwrap_err().to_string();
         assert!(malformed.contains("empty segment"), "{malformed}");
     }
@@ -911,13 +1089,21 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
 "#;
 
     fn cropping_manifest() -> &'static str {
-        static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::package::in_this_package_format(CROPPING_MANIFEST_BODY));
+        static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            crate::package::in_this_package_format(CROPPING_MANIFEST_BODY)
+        });
         &STATED
     }
 
     fn cropping(crop_and_guides: &str, lines_max: &str) -> Result<ToolDef, PackageError> {
-        let manifest = cropping_manifest().replace("CROP_AND_GUIDES", crop_and_guides).replace("LINES_MAX", lines_max);
-        build(&[("tool.toml", manifest.as_str()), ("icon.svg", "<svg/>"), ("main.wgsl", "fn main() {}\n")])
+        let manifest = cropping_manifest()
+            .replace("CROP_AND_GUIDES", crop_and_guides)
+            .replace("LINES_MAX", lines_max);
+        build(&[
+            ("tool.toml", manifest.as_str()),
+            ("icon.svg", "<svg/>"),
+            ("main.wgsl", "fn main() {}\n"),
+        ])
     }
 
     #[test]
@@ -926,31 +1112,68 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
         let guides = "[kind.guides]\nlines = \"lines\"";
         let def = cropping(&format!("{crop}\n{guides}"), "max_len = 4,").unwrap();
         let controls = def.crop_controls().expect("declared");
-        assert_eq!((&controls.rect, controls.fill.as_ref()), (param_path!("rect"), Some(param_path!("fill"))));
-        assert_eq!(def.line_guides(), Some(&LineGuides { lines: param_path!("lines").clone(), at_most: 4 }));
+        assert_eq!(
+            (&controls.rect, controls.fill.as_ref()),
+            (param_path!("rect"), Some(param_path!("fill")))
+        );
+        assert_eq!(
+            def.line_guides(),
+            Some(&LineGuides {
+                lines: param_path!("lines").clone(),
+                at_most: 4
+            })
+        );
 
         let not_a_rect = crop.replace("rect = \"rect\"", "rect = \"fill\"");
-        assert!(cropping(&not_a_rect, "").unwrap_err().to_string().contains("`kind.crop.rect` names `fill`, which is not a rect param"));
+        assert!(
+            cropping(&not_a_rect, "")
+                .unwrap_err()
+                .to_string()
+                .contains("`kind.crop.rect` names `fill`, which is not a rect param")
+        );
         let not_a_bool = crop.replace("fill = \"fill\"", "fill = \"aspect\"");
-        assert!(cropping(&not_a_bool, "").unwrap_err().to_string().contains("which is not a bool param"));
+        assert!(
+            cropping(&not_a_bool, "")
+                .unwrap_err()
+                .to_string()
+                .contains("which is not a bool param")
+        );
         let unbounded = cropping(guides, "").unwrap_err().to_string();
-        assert!(unbounded.contains("not a list with `max_len`"), "{unbounded}");
+        assert!(
+            unbounded.contains("not a list with `max_len`"),
+            "{unbounded}"
+        );
 
         let needs = def.check_hooks().unwrap_err();
-        assert!(needs.contains("needs `uncropped`, `cropping` and `framings`"), "{needs}");
+        assert!(
+            needs.contains("needs `uncropped`, `cropping` and `framings`"),
+            "{needs}"
+        );
         let mut undeclared = cropping("", "").unwrap();
-        undeclared.callbacks.set_cropped(std::sync::Arc::new(|_, _, _| Ok(Default::default())));
-        assert!(undeclared.check_hooks().unwrap_err().contains("need `[kind.crop]`"));
+        undeclared
+            .callbacks
+            .set_cropped(std::sync::Arc::new(|_, _, _| Ok(Default::default())));
+        assert!(
+            undeclared
+                .check_hooks()
+                .unwrap_err()
+                .contains("need `[kind.crop]`")
+        );
     }
 
     #[test]
     fn a_list_longer_than_its_max_len_is_refused() {
         let def = cropping("", "max_len = 1,").unwrap();
         let kind = def.params.kind_at(param_path!("lines")).unwrap();
-        let ParamKind::List { item, .. } = kind else { panic!("{kind:?}") };
+        let ParamKind::List { item, .. } = kind else {
+            panic!("{kind:?}")
+        };
         let line = item.default_value();
         assert!(kind.accepts(&crate::params::ParamValue::List(vec![line.clone()])));
-        assert!(!kind.accepts(&crate::params::ParamValue::List(vec![line.clone(), line])), "two lines in a list of at most one");
+        assert!(
+            !kind.accepts(&crate::params::ParamValue::List(vec![line.clone(), line])),
+            "two lines in a list of at most one"
+        );
     }
 
     #[test]
@@ -981,10 +1204,19 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             let e = r.unwrap_err().to_string();
             assert!(e.contains(&format!("`pick` names `{bad}`")), "{e}");
         }
-        assert!(top.check_hooks().unwrap_err().contains("`pick` in tool.toml"));
+        assert!(
+            top.check_hooks()
+                .unwrap_err()
+                .contains("`pick` in tool.toml")
+        );
         let mut hook = with("").unwrap();
-        hook.callbacks.set_pick(std::sync::Arc::new(|_, _, _, _, _| Ok(Default::default())));
-        assert!(hook.check_hooks().unwrap_err().contains("`pick` in tool.luau"));
+        hook.callbacks
+            .set_pick(std::sync::Arc::new(|_, _, _, _, _| Ok(Default::default())));
+        assert!(
+            hook.check_hooks()
+                .unwrap_err()
+                .contains("`pick` in tool.luau")
+        );
         hook.pick = Some(param_path!("amount").clone());
         assert!(hook.check_hooks().is_ok());
     }
@@ -1113,30 +1345,51 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             build(&files).map(|_| ())
         };
         let typo = manifest().replace("placement = ", "placment = ");
-        assert!(matches!(load(typo), Err(PackageError::Manifest(_))), "top level");
+        assert!(
+            matches!(load(typo), Err(PackageError::Manifest(_))),
+            "top level"
+        );
         let kind = manifest().replace("type = \"filter\"", "type = \"filter\"\npixel_wsgl = \"x\"");
-        assert!(matches!(load(kind), Err(PackageError::Manifest(_))), "[kind]");
+        assert!(
+            matches!(load(kind), Err(PackageError::Manifest(_))),
+            "[kind]"
+        );
         let pass = manifest().replace("wgsl = \"main.wgsl\"", "wgsl = \"main.wgsl\"\nwhen_ = []");
-        assert!(matches!(load(pass), Err(PackageError::Manifest(_))), "a pass");
+        assert!(
+            matches!(load(pass), Err(PackageError::Manifest(_))),
+            "a pass"
+        );
         let param = format!(
             "{}\n[[params]]\nkey = \"a\"\nlabel = \"A\"\nhiden = true\n\
              kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" }} }}\n",
             manifest()
         );
-        assert!(matches!(load(param), Err(PackageError::Manifest(_))), "a param");
+        assert!(
+            matches!(load(param), Err(PackageError::Manifest(_))),
+            "a param"
+        );
         let kind_field = format!(
             "{}\n[[params]]\nkey = \"a\"\nlabel = \"A\"\n\
              kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unit = \"plain\", unti = \"stops\" }} }}\n",
             manifest()
         );
-        assert!(matches!(load(kind_field), Err(PackageError::Manifest(_))), "a param kind");
+        assert!(
+            matches!(load(kind_field), Err(PackageError::Manifest(_))),
+            "a param kind"
+        );
         let geometry = manifest().replace(
             "type = \"filter\"",
             "type = \"geometry\"\nmap = \"analytic\"\ninverse_wgsl = \"main.wgsl\"",
         );
-        assert!(matches!(load(geometry), Err(PackageError::Manifest(_))), "the old geometry `map` grammar is gone");
+        assert!(
+            matches!(load(geometry), Err(PackageError::Manifest(_))),
+            "the old geometry `map` grammar is gone"
+        );
         let modifier = manifest().replace("type = \"filter\"", "type = \"mask_modifier\"");
-        assert!(matches!(load(modifier), Err(PackageError::Manifest(_))), "the old mask_modifier kind is gone");
+        assert!(
+            matches!(load(modifier), Err(PackageError::Manifest(_))),
+            "the old mask_modifier kind is gone"
+        );
     }
 
     #[test]
@@ -1159,16 +1412,25 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             "{ key = \"as_shot\", label = \"As Shot\" }, { key = \"custom_light\", label = \"Custom\" }",
         ))
         .unwrap();
-        let ParamKind::Enum { options, default, .. } = &def.params[0].kind else {
+        let ParamKind::Enum {
+            options, default, ..
+        } = &def.params[0].kind
+        else {
             panic!("expected an enum")
         };
         let keys: Vec<_> = options.iter().map(|o| o.key.as_str()).collect();
         assert_eq!(keys, ["as_shot", "custom_light"]);
         assert_eq!(default.as_str(), "custom_light");
         let label_only = manifest("\"As Shot\", { key = \"custom_light\", label = \"Custom\" }");
-        assert!(matches!(build_with(&label_only), Err(PackageError::Manifest(_))), "a label is not a key");
+        assert!(
+            matches!(build_with(&label_only), Err(PackageError::Manifest(_))),
+            "a label is not a key"
+        );
         let v = crate::params::ParamValue::Enum("custom_light".into());
-        assert_eq!(serde_json::to_string(&v).unwrap(), r#"{"enum":"custom_light"}"#);
+        assert_eq!(
+            serde_json::to_string(&v).unwrap(),
+            r#"{"enum":"custom_light"}"#
+        );
     }
 
     #[test]
@@ -1201,7 +1463,8 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
 
     #[test]
     fn param_hidden_parses_and_defaults_false() {
-        let toml = crate::package::in_this_package_format(r#"
+        let toml = crate::package::in_this_package_format(
+            r#"
 id = "test.hidden"
 version = 1
 name = "Hidden"
@@ -1238,7 +1501,8 @@ key = "internal"
 label = "Internal"
 hidden = true
 kind = { float = { default = 0.0, min = -10.0, max = 10.0, unit = "plain" } }
-"#);
+"#,
+        );
         let files = [
             ("tool.toml", toml.as_str()),
             ("icon.svg", "<svg/>"),

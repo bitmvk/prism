@@ -5,8 +5,14 @@ fn a_stage_size_is_empty_unless_both_sides_are_greater_than_zero() {
     assert!(!StageSize::new(1.0, 1.0).is_empty());
     assert!(StageSize::new(0.0, 1.0).is_empty());
     assert!(StageSize::new(1.0, -1.0).is_empty());
-    assert!(StageSize::new(f32::NAN, 1.0).is_empty(), "a NaN width is empty");
-    assert!(StageSize::new(1.0, f32::NAN).is_empty(), "a NaN height is empty");
+    assert!(
+        StageSize::new(f32::NAN, 1.0).is_empty(),
+        "a NaN width is empty"
+    );
+    assert!(
+        StageSize::new(1.0, f32::NAN).is_empty(),
+        "a NaN height is empty"
+    );
 }
 
 #[test]

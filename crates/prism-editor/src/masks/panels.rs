@@ -1,9 +1,9 @@
-use crate::{ButtonFeel, IntoButton};
+use super::*;
 use crate::IconId;
 use crate::UiIcon;
+use crate::document::Progress;
 use crate::{Button, ButtonStyle};
-use crate::document::{Progress};
-use super::*;
+use crate::{ButtonFeel, IntoButton};
 
 const MASK_ACCENTS: [usize; 5] = [1, 2, 3, 4, 0];
 
@@ -135,7 +135,8 @@ fn new_button(s: &State, label: Option<&str>) -> El {
         .border(1.0, t.card_border)
         .hover(t.hover)
         .press(t.press)
-        .into_button(crate::masks::keys::MASK_NEW, "New mask", ButtonFeel::Plain).el()
+        .into_button(crate::masks::keys::MASK_NEW, "New mask", ButtonFeel::Plain)
+        .el()
         .has_popup(HasPopup::Dialog)
         .child(icon(s, UiIcon::Add, 22.0).a11y_hidden())
         .children(label.map(|l| {
@@ -254,13 +255,17 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str) -> El {
     let t = tok::theme(true);
     let id = m.id();
     let hidden = if m.enabled { "" } else { ", hidden" };
-    el()
-        .size(THUMB, THUMB)
+    el().size(THUMB, THUMB)
         .radius(10.0)
         .center()
         .hover(t.hover)
         .press(t.press)
-        .into_button(crate::masks::keys::mask_thumb(id), format!("{name}{hidden}"), ButtonFeel::Plain).el()
+        .into_button(
+            crate::masks::keys::mask_thumb(id),
+            format!("{name}{hidden}"),
+            ButtonFeel::Plain,
+        )
+        .el()
         .opacity(if m.enabled { 1.0 } else { 0.5 })
         .child(mask_icon(s, eng, m, 24.0))
         .on_press(move |s: &mut State| press_mask(s, id))
@@ -293,7 +298,8 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
             })
             .hover(t.hover)
             .press(t.press)
-            .into_button(key.to_string(), label.to_string(), ButtonFeel::Plain).el()
+            .into_button(key.to_string(), label.to_string(), ButtonFeel::Plain)
+            .el()
             .child(icon(s, ic, 18.0).a11y_hidden())
             .child(
                 text(label.to_string())
@@ -324,7 +330,9 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
                 .role("switch")
                 .checked(m.mask.invert)
                 .on_press(move |s: &mut State| {
-                    edit_mask_of(s, mask, Progress::Completed, |m| m.mask.invert = !m.mask.invert);
+                    edit_mask_of(s, mask, Progress::Completed, |m| {
+                        m.mask.invert = !m.mask.invert
+                    });
                 }),
         )
         .child(
@@ -347,7 +355,10 @@ fn feather_switch(on: bool) -> El {
         .role("switch")
         .label("Feather")
         .checked(on)
-        .child(widgets::switch_track(crate::masks::keys::MASK_FEATHER_SWITCH, on))
+        .child(widgets::switch_track(
+            crate::masks::keys::MASK_FEATHER_SWITCH,
+            on,
+        ))
 }
 
 const LAYERS_HEADER_H: f32 = 48.0;
@@ -368,8 +379,12 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
     for (i, l) in m.mask.layers.iter().enumerate() {
         let id = l.source.id();
         let flag = crate::tool_sources_ui::row_flag(s, eng, &l.source);
-        let missing = flag.as_ref().is_some_and(crate::tool_sources_ui::RowFlag::skipped);
-        let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| instance_name(eng, rec, &l.source));
+        let missing = flag
+            .as_ref()
+            .is_some_and(crate::tool_sources_ui::RowFlag::skipped);
+        let name = flag
+            .map(crate::tool_sources_ui::RowFlag::into_label)
+            .unwrap_or_else(|| instance_name(eng, rec, &l.source));
         let open = move |s: &mut State| {
             if missing {
                 crate::tool_sources_ui::open_missing(s, id);
@@ -435,7 +450,12 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(crate::masks::keys::MASK_ADD_LAYER, "Add a layer", ButtonFeel::Plain).el()
+        .into_button(
+            crate::masks::keys::MASK_ADD_LAYER,
+            "Add a layer",
+            ButtonFeel::Plain,
+        )
+        .el()
         .has_popup(HasPopup::Dialog)
         .child(icon(s, UiIcon::Add, 20.0).a11y_hidden())
         .child(
@@ -445,8 +465,9 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
                 .a11y_hidden(),
         )
         .on_press(|s: &mut State| open_picker(s, Picker::Join));
-    let room =
-        crate::panel_height(s, PanelView::MaskLayers(m.id())) - LAYERS_HEADER_H - crate::PANEL_PAD_B;
+    let room = crate::panel_height(s, PanelView::MaskLayers(m.id()))
+        - LAYERS_HEADER_H
+        - crate::PANEL_PAD_B;
     Some(PanelParts::new(
         layers_header(s, m),
         col()
@@ -554,11 +575,15 @@ fn pins(s: &State, lay: &StageLayout) -> El {
             .border(2.0, if on { Color::WHITE } else { mask_colour(id) })
             .a11y_hidden();
         host = host.child(
-            el()
-                .absolute(x - PIN_HIT * 0.5, y - PIN_HIT * 0.5)
+            el().absolute(x - PIN_HIT * 0.5, y - PIN_HIT * 0.5)
                 .size(PIN_HIT, PIN_HIT)
                 .center()
-                .into_button(crate::masks::keys::mask_pin(id), format!("Select {name}"), ButtonFeel::Plain).el()
+                .into_button(
+                    crate::masks::keys::mask_pin(id),
+                    format!("Select {name}"),
+                    ButtonFeel::Plain,
+                )
+                .el()
                 .transition(Transition::none())
                 .child(dot)
                 .on_press(move |s: &mut State| press_mask(s, id)),
@@ -613,7 +638,9 @@ fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) 
     let lines = s.line_layer(lay);
     let unit = map.handles_uv(&eng);
     let place = move |img: crate::geometry::StageRect| -> Vec<(String, crate::geometry::StagePt)> {
-        unit.iter().map(|(id, p)| (id.clone(), img.at_uv(*p))).collect()
+        unit.iter()
+            .map(|(id, p)| (id.clone(), img.at_uv(*p)))
+            .collect()
     };
     let mut dots = place(lines.img);
     dots.sort_by_key(|(id, _)| id == "center");
@@ -747,11 +774,19 @@ fn row_main(
         .gap(2.0)
         .center_y()
         .child(icon(s, icon_id, 20.0).opacity(if missing { 0.4 } else { 1.0 }));
-    let label = if detail.is_empty() { name } else { format!("{name}, {detail}") };
+    let label = if detail.is_empty() {
+        name
+    } else {
+        format!("{name}, {detail}")
+    };
     r.radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(crate::masks::keys::mask_layer_open(renames), label, ButtonFeel::Plain)
+        .into_button(
+            crate::masks::keys::mask_layer_open(renames),
+            label,
+            ButtonFeel::Plain,
+        )
         .el()
         .child(names)
 }
@@ -760,7 +795,13 @@ pub(super) const NAME_MIN_W: f32 = 72.0;
 
 const NAME_LINE_H: f32 = 26.0;
 
-fn switch_button<'i>(s: &State, key: String, icon_id: impl Into<IconId<'i>>, label: &str, on: bool) -> El {
+fn switch_button<'i>(
+    s: &State,
+    key: String,
+    icon_id: impl Into<IconId<'i>>,
+    label: &str,
+    on: bool,
+) -> El {
     entry_button(s, key, icon_id, label)
         .role("switch")
         .checked(on)
@@ -839,20 +880,23 @@ pub(crate) fn layer_panel(
     let first = is_first(m, id);
     let ctl = Ctl::new(k, id, width, scale, s);
     let header = instance_header(s, def, &l.source);
-    let mut c = col().key(crate::masks::keys::panel_layer(id)).w_full().child(
-        row()
-            .w_full()
-            .gap(4.0)
-            .child(el().grow(1.0).min_w(0.0).child(combine_control(
-                id,
-                l.combine,
-                first,
-                move |s, combine| {
-                    edit_layer(s, id, Progress::Completed, |l| l.combine = combine);
-                },
-            )))
-            .child(invert_button(s, l, &def.name)),
-    );
+    let mut c = col()
+        .key(crate::masks::keys::panel_layer(id))
+        .w_full()
+        .child(
+            row()
+                .w_full()
+                .gap(4.0)
+                .child(el().grow(1.0).min_w(0.0).child(combine_control(
+                    id,
+                    l.combine,
+                    first,
+                    move |s, combine| {
+                        edit_layer(s, id, Progress::Completed, |l| l.combine = combine);
+                    },
+                )))
+                .child(invert_button(s, l, &def.name)),
+        );
     if first {
         c = c.child(
             row().w_full().h(HINT_H).center_y().child(
@@ -956,8 +1000,10 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
     };
     const GAP: f32 = 4.0;
     const PER_ROW: usize = 4;
-    let inner =
-        rune::memo::layout_size("app").map_or(MENU_W, |[w, _]| w).min(MENU_W) - 2.0 * DIALOG_PAD;
+    let inner = rune::memo::layout_size("app")
+        .map_or(MENU_W, |[w, _]| w)
+        .min(MENU_W)
+        - 2.0 * DIALOG_PAD;
     let cell_w = (inner - GAP * (PER_ROW as f32 - 1.0)) / PER_ROW as f32;
     let mut cells = Vec::new();
     for def in layer_tools(eng) {
@@ -980,14 +1026,27 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
             continue;
         };
         cells.push(
-            crate::tool_cell_w(s, crate::masks::keys::mask_type(&ty.key), ty.icon(&def.id), ty.name, ty.name, false, cell_w)
-                .on_press(move |s: &mut State| pick_ai(s, ty)),
+            crate::tool_cell_w(
+                s,
+                crate::masks::keys::mask_type(&ty.key),
+                ty.icon(&def.id),
+                ty.name,
+                ty.name,
+                false,
+                cell_w,
+            )
+            .on_press(move |s: &mut State| pick_ai(s, ty)),
         );
     }
     let mut grid = col().key("mask-types").w_full().gap(GAP);
     let mut cells = cells.into_iter().peekable();
     while cells.peek().is_some() {
-        grid = grid.child(row().w_full().gap(GAP).children(cells.by_ref().take(PER_ROW)));
+        grid = grid.child(
+            row()
+                .w_full()
+                .gap(GAP)
+                .children(cells.by_ref().take(PER_ROW)),
+        );
     }
     let card = col()
         .key(crate::masks::keys::MASK_PICKER)
@@ -1053,9 +1112,14 @@ pub(crate) fn feather_panel(
         .gap(2.0)
         .center_y()
         .child(
-            entry_button(s, "mask-feather-back".into(), UiIcon::Back, "Back to layers")
-                .h(PANEL_HEADER_H)
-                .on_press(feather_back),
+            entry_button(
+                s,
+                "mask-feather-back".into(),
+                UiIcon::Back,
+                "Back to layers",
+            )
+            .h(PANEL_HEADER_H)
+            .on_press(feather_back),
         )
         .child(icon(s, inst.tool(), 24.0))
         .child(
@@ -1104,26 +1168,30 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     };
     let top = rec.stack().iter().any(|e| e.id() == id);
     let mut items = vec![
-        menu_item(s, "mask-rename", UiIcon::Edit, "Rename").on_press(move |s: &mut State, tx: &mut Tx| {
-            close(s);
-            let now = tx.clock().max(s.clock);
-            crate::rename::open(s, id, now);
-        }),
+        menu_item(s, "mask-rename", UiIcon::Edit, "Rename").on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                close(s);
+                let now = tx.clock().max(s.clock);
+                crate::rename::open(s, id, now);
+            },
+        ),
     ];
     if top {
         items.push(
-            menu_item(s, "mask-duplicate", UiIcon::Add, "Duplicate").on_press(move |s: &mut State| {
-                close(s);
-                duplicate_mask(s, id);
-            }),
+            menu_item(s, "mask-duplicate", UiIcon::Add, "Duplicate").on_press(
+                move |s: &mut State| {
+                    close(s);
+                    duplicate_mask(s, id);
+                },
+            ),
         );
     }
-    items.push(menu_item(s, "mask-delete", UiIcon::Remove, "Delete").on_press(
-        move |s: &mut State| {
+    items.push(
+        menu_item(s, "mask-delete", UiIcon::Remove, "Delete").on_press(move |s: &mut State| {
             close(s);
             delete_mask(s, id);
-        },
-    ));
+        }),
+    );
     let body = col().w_full().gap(2.0).children(items);
     let card = col()
         .key(crate::masks::keys::MASK_MENU)
@@ -1160,8 +1228,15 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
 
 pub(crate) const MENU_W: f32 = 360.0;
 
-pub(crate) fn menu_item<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, label: &str) -> El {
-    Button::new(key, label, ButtonStyle::MenuItem).icon(s, icon_id).el()
+pub(crate) fn menu_item<'i>(
+    s: &State,
+    key: &str,
+    icon_id: impl Into<IconId<'i>>,
+    label: &str,
+) -> El {
+    Button::new(key, label, ButtonStyle::MenuItem)
+        .icon(s, icon_id)
+        .el()
 }
 
 pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
@@ -1212,7 +1287,11 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
                 .a11y_hidden(),
         )
         .on_press(|s: &mut State| {
-            if let Some(View { modal: Modal::FirstLayerConfirm(c), .. }) = &mut s.masks.view {
+            if let Some(View {
+                modal: Modal::FirstLayerConfirm(c),
+                ..
+            }) = &mut s.masks.view
+            {
                 c.dont_show = !c.dont_show;
             }
         });
@@ -1245,11 +1324,15 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
                 .gap(8.0)
                 .justify_end()
                 .child(
-                    value_entry::dialog_button(crate::Look::of(s), "first-layer-cancel", "Cancel", false).on_press(
-                        |s: &mut State| {
-                            cancel_first_layer_dialog(s);
-                        },
-                    ),
+                    value_entry::dialog_button(
+                        crate::Look::of(s),
+                        "first-layer-cancel",
+                        "Cancel",
+                        false,
+                    )
+                    .on_press(|s: &mut State| {
+                        cancel_first_layer_dialog(s);
+                    }),
                 )
                 .child(
                     value_entry::dialog_button(crate::Look::of(s), "first-layer-ok", "OK", true)
@@ -1257,5 +1340,11 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
                         .on_press(confirm_first_layer),
                 ),
         );
-    Some(crate::modal_layers(crate::Look::of(s), "first-layer", crate::Scrim::Dialog, card, [0.0; 2]))
+    Some(crate::modal_layers(
+        crate::Look::of(s),
+        "first-layer",
+        crate::Scrim::Dialog,
+        card,
+        [0.0; 2],
+    ))
 }

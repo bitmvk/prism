@@ -1,7 +1,7 @@
-use crate::{IconId, UiIcon};
-use crate::Unavailable;
 use super::*;
+use crate::Unavailable;
 use crate::tool_row::open_cell;
+use crate::{IconId, UiIcon};
 
 const TAB_H: f32 = 34.0;
 const TAB_ICON: f32 = 17.0;

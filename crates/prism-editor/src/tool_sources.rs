@@ -1,10 +1,12 @@
 use crate::jobs::Jobs;
 use crate::session::PendingDropped;
 use crate::{State, ToastKind};
+use prism_core::package::PackageAge;
 use prism_core::{DeviceLimits, Engine, Registry};
 use prism_tools::installed::{self, Package, Store};
-use prism_core::package::PackageAge;
-use prism_tools::sources::{Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, released_after_this_app};
+use prism_tools::sources::{
+    Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, released_after_this_app,
+};
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -223,10 +225,13 @@ fn keep(s: &mut State) {
     let Some((file, kept)) = s.sources.kept() else {
         return;
     };
-    s.app_data.writer.write(crate::settings_writer::SettingsFile::ToolSources, move || {
-        let json = serde_json::to_vec_pretty(&kept).map_err(|e| e.to_string())?;
-        write_atomically(&file, &json).map_err(|e| e.to_string())
-    });
+    s.app_data.writer.write(
+        crate::settings_writer::SettingsFile::ToolSources,
+        move || {
+            let json = serde_json::to_vec_pretty(&kept).map_err(|e| e.to_string())?;
+            write_atomically(&file, &json).map_err(|e| e.to_string())
+        },
+    );
 }
 
 pub(crate) fn now() -> u64 {
@@ -289,8 +294,11 @@ pub(crate) fn has_updates(s: &State) -> bool {
 }
 
 pub(crate) fn tool_name(s: &State, id: &str) -> String {
-    let loaded = (s.engine.get())
-        .and_then(|e| e.registry().tool(&prism_core::tool::ToolId::new(id)).map(|d| d.name.clone()));
+    let loaded = (s.engine.get()).and_then(|e| {
+        e.registry()
+            .tool(&prism_core::tool::ToolId::new(id))
+            .map(|d| d.name.clone())
+    });
     loaded
         .or_else(|| s.sources.names.get(id).cloned())
         .unwrap_or_else(|| id.to_string())
@@ -336,8 +344,15 @@ pub(crate) fn tell_of_a_dropped_pending_tool(s: &mut State, dropped: PendingDrop
     let PendingDropped::ItsToolIsGone(dropped) = dropped else {
         return;
     };
-    let name = (s.engine.get()).and_then(|was| was.registry().tool(dropped.tool())).map_or(dropped.tool().to_string(), |def| crate::tool_row::tool_label(def).to_string());
-    s.toast_what_happened(format!("{name} is no longer installed, so it was not added"), ToastKind::Info);
+    let name = (s.engine.get())
+        .and_then(|was| was.registry().tool(dropped.tool()))
+        .map_or(dropped.tool().to_string(), |def| {
+            crate::tool_row::tool_label(def).to_string()
+        });
+    s.toast_what_happened(
+        format!("{name} is no longer installed, so it was not added"),
+        ToastKind::Info,
+    );
 }
 
 pub(crate) fn check_all(s: &mut State) {
@@ -353,7 +368,12 @@ pub(crate) fn check_all(s: &mut State) {
 pub(crate) fn check_due(s: &mut State) {
     let now = now();
     let due: Vec<String> = (s.sources.sources.iter())
-        .filter(|src| src.on && src.checked.is_none_or(|t| now.saturating_sub(t) >= CHECK_EVERY_SECS))
+        .filter(|src| {
+            src.on
+                && src
+                    .checked
+                    .is_none_or(|t| now.saturating_sub(t) >= CHECK_EVERY_SECS)
+        })
         .map(|src| src.address.clone())
         .collect();
     for a in due {
@@ -377,7 +397,8 @@ fn land_check(s: &mut State, address: String, index: Index) {
         return;
     }
     s.sources.failed.remove(&address);
-    s.sources.learn(index.tools.iter().map(|e| (e.id.as_str(), e.name.as_str())));
+    s.sources
+        .learn(index.tools.iter().map(|e| (e.id.as_str(), e.name.as_str())));
     if let Some(src) = s.sources.source_mut(&address) {
         src.index = Some(index);
         src.checked = Some(now());
@@ -447,7 +468,8 @@ pub(crate) fn add(s: &mut State) {
 
 fn add_source(s: &mut State, address: Address, index: Index) {
     let text = address.text();
-    s.sources.learn(index.tools.iter().map(|e| (e.id.as_str(), e.name.as_str())));
+    s.sources
+        .learn(index.tools.iter().map(|e| (e.id.as_str(), e.name.as_str())));
     s.sources.sources.push(Source {
         address: text.clone(),
         on: true,
@@ -495,8 +517,7 @@ pub(crate) fn install(s: &mut State, address: &str, id: &str) {
     let Some(src) = s.sources.source(address) else {
         return;
     };
-    let (Some(ns), Some(entry)) = (src.namespace(), src.tools().iter().find(|e| e.id == id))
-    else {
+    let (Some(ns), Some(entry)) = (src.namespace(), src.tools().iter().find(|e| e.id == id)) else {
         return;
     };
     if s.sources.installing.contains(id) {
@@ -505,7 +526,9 @@ pub(crate) fn install(s: &mut State, address: &str, id: &str) {
     let (ns, entry) = (ns.to_string(), entry.clone());
     s.sources.installing.insert(id.to_string());
     let Some(limits) = s.engine.get().map(|eng| eng.registry().limits()) else {
-        s.sources.awaiting_device.push((address.to_string(), id.to_string()));
+        s.sources
+            .awaiting_device
+            .push((address.to_string(), id.to_string()));
         return;
     };
     let fetch = s.sources.fetch.clone();
@@ -579,7 +602,11 @@ pub(crate) fn reload_to(s: &mut State, reloaded: prism_core::engine::KeyedEngine
 }
 
 pub(crate) fn learn_tools(s: &mut State, eng: &Engine) {
-    if s.sources.learn(eng.registry().tools().map(|d| (d.id.0.as_str(), d.name.as_str()))) {
+    if s.sources.learn(
+        eng.registry()
+            .tools()
+            .map(|d| (d.id.0.as_str(), d.name.as_str())),
+    ) {
         keep(s);
     }
 }
@@ -636,7 +663,9 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
                     tell_of_a_dropped_pending_tool(s, dropped);
                 }
             }
-            Err(e) => s.toast_what_happened(format!("Couldn't load the tools: {e}"), ToastKind::Error),
+            Err(e) => {
+                s.toast_what_happened(format!("Couldn't load the tools: {e}"), ToastKind::Error)
+            }
         }
     }
     crate::needs::Needs::rebuild_if(changed)

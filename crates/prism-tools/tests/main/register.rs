@@ -22,7 +22,8 @@ kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 "#;
 
 fn manifest() -> &'static str {
-    static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| prism_core::package::in_this_package_format(MANIFEST_BODY));
+    static STATED: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| prism_core::package::in_this_package_format(MANIFEST_BODY));
     &STATED
 }
 
@@ -33,8 +34,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {\n\
 }";
 
 fn build(passes: &str) -> ToolDef {
-    let passes = passes.replace("wgsl = \"main.wgsl\"", "wgsl = \"main.wgsl\"\nraw = \"every_texel\"");
-    let toml = format!("{}\n[kind]\ntype = \"filter\"\noutput = \"out\"\n{passes}", manifest());
+    let passes = passes.replace(
+        "wgsl = \"main.wgsl\"",
+        "wgsl = \"main.wgsl\"\nraw = \"every_texel\"",
+    );
+    let toml = format!(
+        "{}\n[kind]\ntype = \"filter\"\noutput = \"out\"\n{passes}",
+        manifest()
+    );
     let files: Vec<(&str, Vec<u8>)> = vec![
         ("tool.toml", toml.into_bytes()),
         ("icon.svg", b"<svg/>".to_vec()),
@@ -54,8 +61,14 @@ fn all_builtins_register_and_validate() {
         panic!("{e}");
     }
     let core_tools = Registry::new(DeviceLimits::MOBILE).tools().count();
-    assert_eq!(reg.tools().count(), prism_tools::catalogue::PACKAGES.len() + core_tools);
-    assert!(reg.tool(&prism_core::ToolId::new(prism_core::registry::BITMAP_MASK)).is_some());
+    assert_eq!(
+        reg.tools().count(),
+        prism_tools::catalogue::PACKAGES.len() + core_tools
+    );
+    assert!(
+        reg.tool(&prism_core::ToolId::new(prism_core::registry::BITMAP_MASK))
+            .is_some()
+    );
 }
 
 #[test]
@@ -150,7 +163,10 @@ writes = { name = "out", format = "rgba32f" }
 #[test]
 fn every_module_level_constant_table_of_a_builtin_script_is_frozen() {
     let opens_an_unfrozen_constant_table = |line: &str| {
-        let Some((name, value)) = line.strip_prefix("local ").and_then(|rest| rest.split_once(" = ")) else {
+        let Some((name, value)) = line
+            .strip_prefix("local ")
+            .and_then(|rest| rest.split_once(" = "))
+        else {
             return false;
         };
         let name = name.split(':').next().unwrap_or_default();
@@ -158,8 +174,15 @@ fn every_module_level_constant_table_of_a_builtin_script_is_frozen() {
     };
     for def in prism_tools::builtins().iter().map(|t| t.def()) {
         let Some(luau) = &def.luau else { continue };
-        let unfrozen = luau.source.lines().find(|l| opens_an_unfrozen_constant_table(l));
-        assert!(unfrozen.is_none(), "{}: a constant table a hook may return is frozen: {unfrozen:?}", def.id);
+        let unfrozen = luau
+            .source
+            .lines()
+            .find(|l| opens_an_unfrozen_constant_table(l));
+        assert!(
+            unfrozen.is_none(),
+            "{}: a constant table a hook may return is frozen: {unfrozen:?}",
+            def.id
+        );
     }
 }
 
@@ -171,7 +194,8 @@ fn every_builtin_names_its_category() {
 }
 
 #[test]
-fn a_tools_output_depends_on_the_frame_when_its_shader_reads_placement_or_it_probes_or_moves_pixels() {
+fn a_tools_output_depends_on_the_frame_when_its_shader_reads_placement_or_it_probes_or_moves_pixels()
+ {
     let mut depends: Vec<String> = prism_tools::builtins()
         .iter()
         .filter(|t| t.output_depends_on_frame())
@@ -195,7 +219,11 @@ fn a_tools_output_depends_on_the_frame_when_its_shader_reads_placement_or_it_pro
 }
 
 fn grain_with(param: &str) -> Result<ToolDef, prism_core::package::PackageError> {
-    let toml = include_str!("../../tools/grain/tool.toml").replacen("\n[kind]", &format!("\n{param}\n\n[kind]"), 1);
+    let toml = include_str!("../../tools/grain/tool.toml").replacen(
+        "\n[kind]",
+        &format!("\n{param}\n\n[kind]"),
+        1,
+    );
     ToolDef::from_files(&move |name| match name {
         "tool.toml" => Some(toml.clone().into_bytes()),
         "icon.svg" => Some(include_bytes!("../../tools/grain/icon.svg").to_vec()),
@@ -206,14 +234,40 @@ fn grain_with(param: &str) -> Result<ToolDef, prism_core::package::PackageError>
 
 #[test]
 fn every_float_point_and_rect_declares_a_unit_that_fits_its_kind() {
-    let param = |kind: &str| format!("[[params]]\nkey = \"extra\"\nlabel = \"Extra\"\nhidden = true\nkind = {kind}");
-    assert!(grain_with(&param(r#"{ float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }"#)).is_ok());
-    assert!(grain_with(&param(r#"{ float = { default = 0.0, min = 0.0, max = 1.0 } }"#)).is_err(), "a ranged float names its unit");
-    assert!(grain_with(&param(r#"{ point = { default = { x = 0.5, y = 0.5 } } }"#)).is_err(), "a point names its unit");
-    let refused = |kind: &str| matches!(grain_with(&param(kind)), Err(prism_core::package::PackageError::Invalid(_)));
-    assert!(refused(r#"{ point = { default = { x = 0.5, y = 0.5 }, unit = "degrees" } }"#), "a place is not in degrees");
+    let param = |kind: &str| {
+        format!("[[params]]\nkey = \"extra\"\nlabel = \"Extra\"\nhidden = true\nkind = {kind}")
+    };
     assert!(
-        refused(r#"{ rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 100.0, y = 100.0 } }, unit = "long_edge_fraction" } }"#),
+        grain_with(&param(
+            r#"{ float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }"#
+        ))
+        .is_ok()
+    );
+    assert!(
+        grain_with(&param(
+            r#"{ float = { default = 0.0, min = 0.0, max = 1.0 } }"#
+        ))
+        .is_err(),
+        "a ranged float names its unit"
+    );
+    assert!(
+        grain_with(&param(r#"{ point = { default = { x = 0.5, y = 0.5 } } }"#)).is_err(),
+        "a point names its unit"
+    );
+    let refused = |kind: &str| {
+        matches!(
+            grain_with(&param(kind)),
+            Err(prism_core::package::PackageError::Invalid(_))
+        )
+    };
+    assert!(
+        refused(r#"{ point = { default = { x = 0.5, y = 0.5 }, unit = "degrees" } }"#),
+        "a place is not in degrees"
+    );
+    assert!(
+        refused(
+            r#"{ rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 100.0, y = 100.0 } }, unit = "long_edge_fraction" } }"#
+        ),
         "a fraction's default lies within 0 to 1"
     );
 }
@@ -251,9 +305,14 @@ fn the_core_bitmap_mask_equals_its_former_definition_so_saved_masks_load() {
         },
         callbacks: Callbacks::default(),
     };
-    let mut new = prism_core::Registry::new(prism_core::DeviceLimits::MOBILE).bitmap_mask().clone();
+    let mut new = prism_core::Registry::new(prism_core::DeviceLimits::MOBILE)
+        .bitmap_mask()
+        .clone();
     if let ToolKind::Pixel { wgsl, .. } = &mut new.kind {
-        *wgsl = wgsl.strip_prefix("// #line 1 \"shader.wgsl\"\n").expect("the package loader prepends a #line mark for shader errors").into();
+        *wgsl = wgsl
+            .strip_prefix("// #line 1 \"shader.wgsl\"\n")
+            .expect("the package loader prepends a #line mark for shader errors")
+            .into();
     }
     assert_eq!(format!("{new:?}"), format!("{old:?}"));
 }

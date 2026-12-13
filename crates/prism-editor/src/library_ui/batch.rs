@@ -41,7 +41,10 @@ pub(super) struct GpuWait {
 
 impl GpuWait {
     fn begins(clock: f64) -> Self {
-        Self { waited_secs: 0.0, last_poll: clock }
+        Self {
+            waited_secs: 0.0,
+            last_poll: clock,
+        }
     }
 
     fn polled(&mut self, clock: f64) {
@@ -182,7 +185,9 @@ pub(super) fn ask_export(s: &mut State) {
     }
     let missing = missing_tools(s);
     if missing > 0 {
-        s.lib.confirm = Some(LibraryConfirm::Export { missing_tools: missing });
+        s.lib.confirm = Some(LibraryConfirm::Export {
+            missing_tools: missing,
+        });
     } else {
         start_batch(s, BatchKind::Export);
     }
@@ -206,8 +211,7 @@ pub(super) fn missing_tools(s: &State) -> usize {
 
 pub(super) fn batch_choice(s: &State) -> (crate::export::ExportChoice, bool) {
     let mut c = s.settings.export_choice();
-    let fallback =
-        c.format == crate::export::FileFormat::Heic && !s.lib.media.heic_supported();
+    let fallback = c.format == crate::export::FileFormat::Heic && !s.lib.media.heic_supported();
     if fallback {
         c.format = crate::export::FileFormat::Jpeg;
     }
@@ -215,7 +219,10 @@ pub(super) fn batch_choice(s: &State) -> (crate::export::ExportChoice, bool) {
 }
 
 pub(crate) fn exporting(s: &State) -> bool {
-    s.lib.batch.as_ref().is_some_and(|b| b.kind == BatchKind::Export)
+    s.lib
+        .batch
+        .as_ref()
+        .is_some_and(|b| b.kind == BatchKind::Export)
 }
 
 pub(crate) fn start_batch(s: &mut State, kind: BatchKind) {
@@ -223,7 +230,10 @@ pub(crate) fn start_batch(s: &mut State, kind: BatchKind) {
     if s.lib.batch.is_some() {
         return;
     }
-    let the_engine_may_come = matches!(s.engine.is(), crate::state::EngineIs::Starting | crate::state::EngineIs::LostAndNotBack);
+    let the_engine_may_come = matches!(
+        s.engine.is(),
+        crate::state::EngineIs::Starting | crate::state::EngineIs::LostAndNotBack
+    );
     if the_engine_may_come
         && kind != BatchKind::Reset
         && let Some((why, kind)) = s.engine.why_there_is_none()
@@ -293,21 +303,30 @@ pub(crate) fn start_batch(s: &mut State, kind: BatchKind) {
 
 pub(super) fn start_jobs_while_there_is_room(s: &mut State) -> bool {
     let mut moved_on = false;
-    while s.lib.batch.as_ref().is_some_and(Batch::has_room_for_a_job) && start_or_count_the_next_photo(s) {
+    while s.lib.batch.as_ref().is_some_and(Batch::has_room_for_a_job)
+        && start_or_count_the_next_photo(s)
+    {
         moved_on = true;
     }
     moved_on
 }
 
 pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
-    let ctx = s.engine.cloned().filter(|eng| !eng.is_gpu_lost()).map(|eng| library_batch::Ctx {
-        eng,
-        raw_tools: s.raw_tools(),
-        platform: Some(s.lib.media.clone()),
-    });
+    let ctx = s
+        .engine
+        .cloned()
+        .filter(|eng| !eng.is_gpu_lost())
+        .map(|eng| library_batch::Ctx {
+            eng,
+            raw_tools: s.raw_tools(),
+            platform: Some(s.lib.media.clone()),
+        });
     let develop = Develop::of(s);
     let (choice, location) = (batch_choice(s).0, s.settings.export_location.clone());
-    let (clock, engine_cannot_start) = (s.clock, s.engine.is() == crate::state::EngineIs::CannotStart);
+    let (clock, engine_cannot_start) = (
+        s.clock,
+        s.engine.is() == crate::state::EngineIs::CannotStart,
+    );
     let lib = &mut s.lib;
     let Some(b) = lib.batch.as_mut().filter(|b| b.run == Run::Going) else {
         return false;
@@ -334,7 +353,10 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
             library_batch::export_job(ctx, handle, store, choice, lib.media.clone(), location)
         }
         (BatchKind::Paste, Some(ctx)) => {
-            let copied = b.copied.clone().expect("a paste batch starts only with edits copied");
+            let copied = b
+                .copied
+                .clone()
+                .expect("a paste batch starts only with edits copied");
             library_batch::paste_job(ctx, id, handle, store, copied)
         }
         (BatchKind::Export | BatchKind::Paste, None) => {
@@ -366,7 +388,11 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
     true
 }
 
-pub(super) fn made_now(made: Loaded, develop: Option<&Develop>, bucket: u32) -> Result<Thumb, String> {
+pub(super) fn made_now(
+    made: Loaded,
+    develop: Option<&Develop>,
+    bucket: u32,
+) -> Result<Thumb, String> {
     let busy = || "its raw can't be developed yet".to_string();
     match made {
         Loaded::Done(t) => Ok(t),
@@ -432,14 +458,20 @@ fn finish_message(b: &Batch, left_out: Option<LeftOut>) -> (String, ToastKind) {
         what_was_done += " as JPEG (this phone can't write HEIC)";
     }
     let mut outcomes = vec![what_was_done];
-    for why in [NotStarted::StoppedBeforeItsTurn, NotStarted::TheGpuCannotStart] {
+    for why in [
+        NotStarted::StoppedBeforeItsTurn,
+        NotStarted::TheGpuCannotStart,
+    ] {
         let n = b.skipped.iter().filter(|&&s| s == why).count();
         if n > 0 {
             outcomes.push(why.phrase(n));
         }
     }
     if b.warnings > 0 {
-        outcomes.push(format!("{} without everything (see Settings › Export)", b.warnings));
+        outcomes.push(format!(
+            "{} without everything (see Settings › Export)",
+            b.warnings
+        ));
     }
     let mut msg = outcomes.join(", ");
     if let Some(l) = left_out.filter(|_| n > 0).and_then(LeftOut::message) {
@@ -447,7 +479,10 @@ fn finish_message(b: &Batch, left_out: Option<LeftOut>) -> (String, ToastKind) {
     }
     match b.failed.len() {
         0 => (msg, ToastKind::Info),
-        f => (format!("{msg}; {f} failed: {}", failures(&b.failed)), ToastKind::Error),
+        f => (
+            format!("{msg}; {f} failed: {}", failures(&b.failed)),
+            ToastKind::Error,
+        ),
     }
 }
 
@@ -455,7 +490,13 @@ pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
     let landed = land_batch(s);
     let moved_on = start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
-    if let Some(next_poll) = s.lib.batch.as_ref().and_then(|b| b.gpu_wait).and_then(GpuWait::next_poll_in) {
+    if let Some(next_poll) = s
+        .lib
+        .batch
+        .as_ref()
+        .and_then(|b| b.gpu_wait)
+        .and_then(GpuWait::next_poll_in)
+    {
         tx.wake_after(next_poll);
     }
     landed || moved_on
@@ -468,14 +509,22 @@ pub(super) fn land_batch(s: &mut State) -> bool {
         let Some(b) = s.lib.batch.as_mut() else {
             break;
         };
-        assert!(b.in_flight > 0, "a batch job landed that the batch never started");
+        assert!(
+            b.in_flight > 0,
+            "a batch job landed that the batch never started"
+        );
         b.in_flight -= 1;
         match r {
             Ok(Done::TheEngineWasLost) => match b.run {
                 Run::Going if b.put_back_once_the_gpu_reset.insert(id) => b.todo.push_front(id),
                 Run::Going => {
-                    let name = s.lib.library.get(id).map_or_else(|| "a photo".to_string(), |p| p.name.clone());
-                    b.failed.push(format!("{name}: {THE_GPU_RESET_ON_IT_TWICE}"));
+                    let name = s
+                        .lib
+                        .library
+                        .get(id)
+                        .map_or_else(|| "a photo".to_string(), |p| p.name.clone());
+                    b.failed
+                        .push(format!("{name}: {THE_GPU_RESET_ON_IT_TWICE}"));
                 }
                 Run::StopPressed => b.skipped.push(NotStarted::StoppedBeforeItsTurn),
             },
@@ -496,7 +545,9 @@ pub(super) fn land_batch(s: &mut State) -> bool {
             }) => {
                 b.done += 1;
                 s.lib.library.note_opened(id, &key, true);
-                s.lib.library.save_record(id, &Arc::new(*rec), ContentVersion::default());
+                s.lib
+                    .library
+                    .save_record(id, &Arc::new(*rec), ContentVersion::default());
                 show_thumb(s, id, thumb);
             }
             Ok(Done::Unedited { id, thumb }) => {
@@ -542,7 +593,11 @@ pub(super) fn land_batch(s: &mut State) -> bool {
                 }
             }
             Err(e) => {
-                let name = s.lib.library.get(id).map_or_else(|| "a photo".to_string(), |p| p.name.clone());
+                let name = s
+                    .lib
+                    .library
+                    .get(id)
+                    .map_or_else(|| "a photo".to_string(), |p| p.name.clone());
                 if let Some(b) = s.lib.batch.as_mut() {
                     b.failed.push(format!("{name}: {e}"));
                 }
@@ -660,11 +715,15 @@ mod tests {
     }
 
     #[test]
-    fn the_wait_for_the_gpu_counts_only_the_time_between_polls_while_the_app_runs_and_once_run_out_asks_for_no_wake() {
+    fn the_wait_for_the_gpu_counts_only_the_time_between_polls_while_the_app_runs_and_once_run_out_asks_for_no_wake()
+     {
         let mut wait = GpuWait::begins(0.0);
         let mut clock = 60.0;
         wait.polled(clock);
-        assert!(!wait.left().is_zero(), "a minute without polls, as in the background, counts one gap");
+        assert!(
+            !wait.left().is_zero(),
+            "a minute without polls, as in the background, counts one gap"
+        );
         let step = LONGEST_POLL_GAP_COUNTED.as_secs_f64() * 0.5;
         let limit = A_BATCH_WAITS_FOR_THE_GPU_AT_MOST.as_secs_f64();
         while clock < 60.0 + limit - 2.0 {
@@ -677,14 +736,22 @@ mod tests {
             wait.polled(clock);
         }
         assert!(wait.left().is_zero(), "thirty seconds of polling end it");
-        assert_eq!(wait.next_poll_in(), None, "a wait that has run out asks for no wake");
+        assert_eq!(
+            wait.next_poll_in(),
+            None,
+            "a wait that has run out asks for no wake"
+        );
     }
 
     #[test]
     fn a_finished_batch_names_every_outcome_in_one_list() {
         let mut export = finished(BatchKind::Export, 3);
         export.heic_as_jpeg = true;
-        export.skipped = vec![NotStarted::StoppedBeforeItsTurn, NotStarted::TheGpuCannotStart, NotStarted::StoppedBeforeItsTurn];
+        export.skipped = vec![
+            NotStarted::StoppedBeforeItsTurn,
+            NotStarted::TheGpuCannotStart,
+            NotStarted::StoppedBeforeItsTurn,
+        ];
         export.warnings = 1;
         export.failed = vec!["a.jpg: gone".into()];
         assert_eq!(
@@ -710,7 +777,10 @@ mod tests {
         reset.also_reset = 1;
         assert_eq!(
             finish_message(&reset, None),
-            ("Reset the edits of 1 photo and 1 more sharing the same file".to_string(), ToastKind::Info)
+            (
+                "Reset the edits of 1 photo and 1 more sharing the same file".to_string(),
+                ToastKind::Info
+            )
         );
     }
 }

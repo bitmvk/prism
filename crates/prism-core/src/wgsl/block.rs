@@ -69,7 +69,10 @@ pub(crate) trait GpuBlock {
     fn ty() -> WTy {
         WTy::Struct(
             Self::WGSL_NAME.into(),
-            Self::fields().into_iter().map(|(n, t)| (n.to_string(), t)).collect(),
+            Self::fields()
+                .into_iter()
+                .map(|(n, t)| (n.to_string(), t))
+                .collect(),
         )
     }
 
@@ -168,8 +171,14 @@ pub(crate) fn naga_layout(src: &str, name: &str) -> (usize, Vec<usize>) {
     let naga::TypeInner::Struct { members, span } = &ty.inner else {
         panic!("`{name}` is a struct");
     };
-    assert_eq!(layouter[handle].size, *span, "naga agrees with itself on `{name}`");
-    (*span as usize, members.iter().map(|m| m.offset as usize).collect())
+    assert_eq!(
+        layouter[handle].size, *span,
+        "naga agrees with itself on `{name}`"
+    );
+    (
+        *span as usize,
+        members.iter().map(|m| m.offset as usize).collect(),
+    )
 }
 
 #[cfg(test)]

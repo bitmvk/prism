@@ -1,14 +1,13 @@
-
-use prism_core::param_path;
 use prism_core::color::{
-    Cct, Chromaticity, ColorSpace, IccParametric, Primaries, TransferFn, TransferTable, bradford, cct_to_xy,
-    rgb_matrix,
+    Cct, Chromaticity, ColorSpace, IccParametric, Primaries, TransferFn, TransferTable, bradford,
+    cct_to_xy, rgb_matrix,
 };
 use prism_core::geom::{Mat3, Pt, homography, solve_inverse};
+use prism_core::param_path;
 use prism_core::params::{Curve, ParamKind, ParamValue, Params};
 use prism_core::util::Lru;
-use std::sync::Arc;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 fn close(a: f64, b: f64, eps: f64) -> bool {
     (a - b).abs() < eps
@@ -61,8 +60,12 @@ fn transfer_functions_roundtrip() {
         f: 0.0,
     });
     let table = TransferFn::Table(
-        TransferTable::new((0..1024).map(|i| (i as f32 / 1023.0).powf(1.8)).collect::<Vec<_>>())
-            .unwrap(),
+        TransferTable::new(
+            (0..1024)
+                .map(|i| (i as f32 / 1023.0).powf(1.8))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap(),
     );
     for tf in [
         TransferFn::Linear,
@@ -214,13 +217,20 @@ fn lru_hits_refresh_and_budget_evicts_least_recent() {
         lru.put(k, Arc::new(i as u32), 1);
     }
     assert_eq!(lru.bytes(), 3);
-    assert_eq!(lru.get(&"a").as_deref(), Some(&0), "a is refreshed to most recent");
+    assert_eq!(
+        lru.get(&"a").as_deref(),
+        Some(&0),
+        "a is refreshed to most recent"
+    );
     lru.put("d", Arc::new(3), 1);
     assert!(lru.contains(&"a") && lru.contains(&"c") && lru.contains(&"d"));
     assert!(!lru.contains(&"b"), "b was the least recently used");
 
     lru.put("big", Arc::new(4), 10);
-    assert!(lru.is_empty(), "an entry nobody holds is evicted with everything older once over budget");
+    assert!(
+        lru.is_empty(),
+        "an entry nobody holds is evicted with everything older once over budget"
+    );
 
     lru.retain(|_| false);
     assert_eq!(lru.bytes(), 0);
@@ -233,11 +243,17 @@ fn lru_never_evicts_a_value_held_outside_it() {
     lru.put("in use", in_use.clone(), 2);
     lru.put("idle", Arc::new(1), 2);
     lru.put("big", Arc::new(2), 10);
-    assert!(lru.contains(&"in use"), "the held entry outlives the budget");
+    assert!(
+        lru.contains(&"in use"),
+        "the held entry outlives the budget"
+    );
     assert!(!lru.contains(&"idle") && !lru.contains(&"big"));
     assert_eq!(lru.bytes(), 2);
     lru.set_budget(1);
-    assert!(lru.contains(&"in use"), "still held: over budget until released");
+    assert!(
+        lru.contains(&"in use"),
+        "still held: over budget until released"
+    );
     drop(in_use);
     lru.trim();
     assert!(lru.is_empty(), "released, it is evicted by the next trim");
@@ -252,10 +268,19 @@ fn nested_param_path_lookup_reads_structs_and_lists() {
         ]))
     };
     let params = Params::default()
-        .with("bands", ParamValue::List(vec![band(true, 0.2), band(false, 0.8)]))
+        .with(
+            "bands",
+            ParamValue::List(vec![band(true, 0.2), band(false, 0.8)]),
+        )
         .with("enabled", ParamValue::Bool(true));
-    assert_eq!(params.at_as::<bool>(param_path!("bands.0.enabled")), Some(true));
-    assert_eq!(params.at_as::<bool>(param_path!("bands.1.enabled")), Some(false));
+    assert_eq!(
+        params.at_as::<bool>(param_path!("bands.0.enabled")),
+        Some(true)
+    );
+    assert_eq!(
+        params.at_as::<bool>(param_path!("bands.1.enabled")),
+        Some(false)
+    );
     assert_eq!(params.at_as::<f32>(param_path!("bands.1.sat")), Some(0.8));
     assert_eq!(params.at_as::<bool>(param_path!("enabled")), Some(true));
     assert!(params.at(param_path!("bands.9.enabled")).is_none());
@@ -283,7 +308,8 @@ fn geometry_helpers() {
         assert!((p.x - to[i].x).abs() < 1e-5 && (p.y - to[i].y).abs() < 1e-5);
     }
     let inv = h.inverse().unwrap();
-    let p = solve_inverse::<std::convert::Infallible>(&|q| Ok(inv.apply_pt(q)), Pt::new(0.4, 0.6)).unwrap();
+    let p = solve_inverse::<std::convert::Infallible>(&|q| Ok(inv.apply_pt(q)), Pt::new(0.4, 0.6))
+        .unwrap();
     let fwd = h.apply_pt(Pt::new(0.4, 0.6));
     assert!((p.x - fwd.x).abs() < 1e-4 && (p.y - fwd.y).abs() < 1e-4);
     assert_eq!(Mat3::IDENTITY.inverse(), Some(Mat3::IDENTITY));
@@ -338,7 +364,8 @@ fn the_identity_manifest_field() {
     use prism_core::tool::ToolDef;
     use prism_core::{DeviceLimits, RegisterError, Registry};
 
-    let pixel = prism_core::package::in_this_package_format(r#"
+    let pixel = prism_core::package::in_this_package_format(
+        r#"
 id = "user.identity"
 version = 1
 name = "Identity"
@@ -356,7 +383,8 @@ wgsl = "shader.wgsl"
 key = "amount"
 label = "Amount"
 kind = { float = { default = 0.1, min = 0.0, max = 1.0, unit = "plain" } }
-"#);
+"#,
+    );
     let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
     let build = |toml: &str| {
         let files: &[(&str, &[u8])] = &[
@@ -389,9 +417,14 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0, unit = "plain" } }
         prism_core::tool::Identity::Never,
         "identity omitted from a manifest means never"
     );
-    match Registry::new(DeviceLimits::MOBILE).add_tool(build(&pixel.replace("\"at_defaults\"", "\"hook\""))) {
+    match Registry::new(DeviceLimits::MOBILE)
+        .add_tool(build(&pixel.replace("\"at_defaults\"", "\"hook\"")))
+    {
         Err(RegisterError::Invalid { msg, .. }) => assert!(msg.contains("identity"), "{msg}"),
-        other => panic!("`identity = \"hook\"` without the hook is refused, got {:?}", other.err()),
+        other => panic!(
+            "`identity = \"hook\"` without the hook is refused, got {:?}",
+            other.err()
+        ),
     }
 
     let demosaic = pixel
@@ -416,7 +449,8 @@ fn a_shader_naming_a_blob_texture_directly_is_refused_with_the_accessors_to_use(
     use prism_core::tool::ToolDef;
     use prism_core::{DeviceLimits, RegisterError, Registry};
 
-    let toml = prism_core::package::in_this_package_format(r#"
+    let toml = prism_core::package::in_this_package_format(
+        r#"
 id = "user.blob_reader"
 version = 1
 name = "Blob reader"
@@ -430,15 +464,28 @@ wgsl = "shader.wgsl"
 key = "mask"
 label = "Mask"
 kind = "blob"
-"#);
+"#,
+    );
     let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { \
                   return px * textureLoad(blob_mask, vec2i(0, 0), 0).r; }";
-    let files: &[(&str, &[u8])] = &[("tool.toml", toml.as_bytes()), ("icon.svg", b"<svg/>"), ("shader.wgsl", shader.as_bytes())];
-    let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
+    let files: &[(&str, &[u8])] = &[
+        ("tool.toml", toml.as_bytes()),
+        ("icon.svg", b"<svg/>"),
+        ("shader.wgsl", shader.as_bytes()),
+    ];
+    let def =
+        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
+            .unwrap();
     match Registry::new(DeviceLimits::MOBILE).add_tool(def) {
         Err(e @ RegisterError::Invalid { .. }) => {
             let msg = e.to_string();
-            for named in ["user.blob_reader", "`blob_mask`", "`blob_mask_load`", "`blob_mask_sample`", "`blob_mask_size`"] {
+            for named in [
+                "user.blob_reader",
+                "`blob_mask`",
+                "`blob_mask_load`",
+                "`blob_mask_sample`",
+                "`blob_mask_size`",
+            ] {
                 assert!(msg.contains(named), "the error names {named}: {msg}");
             }
         }
@@ -450,7 +497,8 @@ kind = "blob"
 fn category_and_gesture_manifest_fields() {
     use prism_core::tool::{Category, ToolDef};
 
-    let manifest = prism_core::package::in_this_package_format(r#"
+    let manifest = prism_core::package::in_this_package_format(
+        r#"
 id = "user.cat"
 version = 1
 name = "Cat"
@@ -474,7 +522,8 @@ key = "b"
 label = "B"
 gesture = false
 kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
-"#);
+"#,
+    );
     let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
     let build = |toml: &str| {
         let files: &[(&str, &[u8])] = &[
@@ -495,7 +544,10 @@ kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
     assert!(!def.params[1].gesture);
 
     let none = build(&manifest.replace("category = \"effects\"\n", "")).unwrap();
-    assert_eq!(none.category, None, "no category means listed only under All");
+    assert_eq!(
+        none.category, None,
+        "no category means listed only under All"
+    );
 
     let off = build(&manifest.replace("category = \"effects\"\n", "gesture = false\n")).unwrap();
     assert!(!off.gesture, "gesture = false opts the whole tool out");

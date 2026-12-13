@@ -2,8 +2,8 @@ use crate::{ButtonFeel, IntoButton};
 use crate::{IconId, UiIcon};
 use crate::{
     PANEL_HEADER_H, PanelParts, PanelView, Place, STACK_ROW_GAP, State, TOOL_CELL_H, TOOL_CELL_W,
-    TOOL_ICON, TOOL_ROW_H, addable, panel_button, panel_view, place, pulls_up,
-    tap_masks, stack_cell, tap_raw, tap_tool, tool_cell, tool_instances,
+    TOOL_ICON, TOOL_ROW_H, addable, panel_button, panel_view, place, pulls_up, stack_cell,
+    tap_masks, tap_raw, tap_tool, tool_cell, tool_instances,
 };
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
@@ -311,7 +311,10 @@ struct LeadCells {
 
 impl LeadCells {
     fn of(s: &State, rec: &EditRecord) -> Self {
-        Self { stack: s.phone(), raw: place(s) == Place::Stack && rec.raw().is_some() }
+        Self {
+            stack: s.phone(),
+            raw: place(s) == Place::Stack && rec.raw().is_some(),
+        }
     }
 
     fn len(self) -> usize {
@@ -418,10 +421,16 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
                 if p.panning || dx.abs() >= LIFT_SLOP_PT || dy.abs() >= LIFT_SLOP_PT {
                     p.panning = true;
                     let (scroll, view) = match from {
-                        Source::Row(_) => ((p.scroll_at_press - dx).clamp(0.0, geom.max_scroll()), crate::tool_row::keys::TOOLS),
+                        Source::Row(_) => (
+                            (p.scroll_at_press - dx).clamp(0.0, geom.max_scroll()),
+                            crate::tool_row::keys::TOOLS,
+                        ),
                         Source::List => {
                             let max = s.panel_scroll.get().max;
-                            ((p.scroll_at_press - dy).clamp(0.0, max), crate::chrome::keys::PANEL)
+                            (
+                                (p.scroll_at_press - dy).clamp(0.0, max),
+                                crate::chrome::keys::PANEL,
+                            )
                         }
                     };
                     if scroll != p.scroll {
@@ -450,7 +459,9 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
             p.over = geom.over(left, p.finger_window_pt[1], p.scroll, slots);
             let step = match p.over {
                 Over::Row(_) if p.finger_window_pt[0] < geom.x + EDGE_ZONE => -EDGE_SCROLL_STEP_PT,
-                Over::Row(_) if p.finger_window_pt[0] > geom.x + geom.w - EDGE_ZONE => EDGE_SCROLL_STEP_PT,
+                Over::Row(_) if p.finger_window_pt[0] > geom.x + geom.w - EDGE_ZONE => {
+                    EDGE_SCROLL_STEP_PT
+                }
                 _ => 0.0,
             };
             let next = |from: f32| (from + step).clamp(0.0, geom.max_scroll());
@@ -517,7 +528,11 @@ fn draggable(
     if lifted {
         cell
     } else {
-        cell.child(look.key(crate::tool_row::keys::LOOK).matched(flight_id(id)).a11y_hidden())
+        cell.child(
+            look.key(crate::tool_row::keys::LOOK)
+                .matched(flight_id(id))
+                .a11y_hidden(),
+        )
     }
 }
 
@@ -696,7 +711,10 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         });
     }
     if editing && s.pins.drag.as_ref().is_some_and(PinDrag::widens_row) {
-        bar = bar.child(el().key(crate::tool_row::keys::PIN_GAP).size(TOOL_CELL_W, TOOL_CELL_H));
+        bar = bar.child(
+            el().key(crate::tool_row::keys::PIN_GAP)
+                .size(TOOL_CELL_W, TOOL_CELL_H),
+        );
     }
     let scroll = s.pins.row.scroll.clone();
     let bar = bar
@@ -726,7 +744,11 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
 
 fn row_geom(s: &State) -> RowGeom {
     let reports = &s.pins.row;
-    let lead = s.session.doc.rec().map_or(0, |rec| LeadCells::of(s, rec).len());
+    let lead = s
+        .session
+        .doc
+        .rec()
+        .map_or(0, |rec| LeadCells::of(s, rec).len());
     let shown = s.engine.get().map_or(0, |eng| shown_pins(s, eng).len());
     let room = usize::from(s.pins.drag.as_ref().is_some_and(PinDrag::widens_row));
     let [x, y, w, _] = reports.viewport;
@@ -754,7 +776,8 @@ pub(crate) fn tools_panel(s: &State, eng: &Engine) -> PanelParts {
     let t = tok::theme(true);
     let editing = s.pins.editing;
     let unpinning = s
-        .pins.drag
+        .pins
+        .drag
         .as_ref()
         .is_some_and(|p| p.lifted && matches!((p.from, p.over), (Source::Row(_), Over::Panel)));
     let title = match (editing, unpinning) {
@@ -818,12 +841,15 @@ fn browser(s: &State, eng: &Engine) -> El {
     let tab = s
         .tools_tab
         .filter(|c| offered.iter().any(|x| x.category() == Some(*c)));
-    let mut tabs = row().key(crate::tool_row::keys::TOOLS_TABS).h(TAB_H).child(category_tab(
-        "tools-tab-all".into(),
-        "All",
-        tab.is_none(),
-        None,
-    ));
+    let mut tabs = row()
+        .key(crate::tool_row::keys::TOOLS_TABS)
+        .h(TAB_H)
+        .child(category_tab(
+            "tools-tab-all".into(),
+            "All",
+            tab.is_none(),
+            None,
+        ));
     for c in CATEGORIES {
         if offered.iter().any(|x| x.category() == Some(c)) {
             tabs = tabs.child(category_tab(
@@ -930,15 +956,27 @@ fn unpinned_list(s: &State, eng: &Engine) -> El {
     for cell in cells {
         let (icon_id, label, name) = cell.look();
         let id = cell.id();
-        let look = tool_cell(s, crate::tool_row::keys::LOOK.into(), icon_id, label, name, false);
+        let look = tool_cell(
+            s,
+            crate::tool_row::keys::LOOK.into(),
+            icon_id,
+            label,
+            name,
+            false,
+        );
         let pin = id.to_string();
         let (key, label) = (keys::browse(&id), format!("Pin {name} to the tool row"));
         let cell = draggable(s, key.clone(), look, label.clone(), id, Source::List, n);
-        list = list.child(cell.w_full().into_button(key, label, ButtonFeel::Plain).el().on_press(move |s: &mut State| {
-            if s.pins.press_skip.take().as_deref() != Some(pin.as_str()) {
-                pin_at(s, &pin, n);
-            }
-        }));
+        list = list.child(
+            cell.w_full()
+                .into_button(key, label, ButtonFeel::Plain)
+                .el()
+                .on_press(move |s: &mut State| {
+                    if s.pins.press_skip.take().as_deref() != Some(pin.as_str()) {
+                        pin_at(s, &pin, n);
+                    }
+                }),
+        );
     }
     col().w_full().pt(STACK_ROW_GAP).child(list)
 }

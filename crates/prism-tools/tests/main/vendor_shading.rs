@@ -15,7 +15,6 @@ fn ctx_for(img: &SourceImage) -> Ctx {
     ctx
 }
 
-
 #[test]
 fn vendor_shading_tables_are_plausible_and_used() {
     let Ok(dir) = std::env::var("PRISM_RAW_SAMPLES") else {
@@ -26,7 +25,12 @@ fn vendor_shading_tables_are_plausible_and_used() {
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.is_file())
-        .filter(|p| matches!(upper_extension(p).as_deref(), Some("ARW" | "RAF" | "ORF" | "RW2")))
+        .filter(|p| {
+            matches!(
+                upper_extension(p).as_deref(),
+                Some("ARW" | "RAF" | "ORF" | "RW2")
+            )
+        })
         .collect();
     files.sort();
     assert!(!files.is_empty(), "no raw files in {dir}");
@@ -121,5 +125,8 @@ fn vendor_shading_tables_are_plausible_and_used() {
 fn a_file_without_shading_is_not_reported_as_camera() {
     let mut ctx = Ctx::new(1.0, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     ctx.shading = None;
-    assert_ne!(raw_vignette_status(&ctx, None).as_deref(), Some("Camera data"));
+    assert_ne!(
+        raw_vignette_status(&ctx, None).as_deref(),
+        Some("Camera data")
+    );
 }

@@ -1,9 +1,9 @@
 use crate::common;
-use prism_core::tool::Caller;
-use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
 use common::*;
+use prism_core::RenderScale;
 use prism_core::edit::StackEntry;
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::{Combine, Pt, Rect, RenderRequest};
 
 #[test]
@@ -30,10 +30,8 @@ fn exposure_plus_one_doubles_linear_light() {
     let id = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
-    let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
-        .unwrap();
-    let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
-        .unwrap();
+    let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3)).unwrap();
+    let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
     for c in 0..3 {
         assert!(
             (after[c] / before[c] - 2.0).abs() < 2e-3,
@@ -79,7 +77,16 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -20.0f32)
     });
-    let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (_, s) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(s.pixel_units, 1);
 
     let mut split = pattern_record(&eng, "fuse");
@@ -92,9 +99,27 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     push(&eng, &mut split, "builtin.vignette", |p| {
         p.set("amount", -20.0f32)
     });
-    let (b, s2) = eng.render(&split, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (b, s2) = eng
+        .render(
+            &split,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(s2.pixel_units, 2);
-    let (a, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (a, _) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert!(max_diff(&a, &b) <= 1.0 / 255.0 + 1e-6);
 }
 
@@ -106,7 +131,12 @@ fn consecutive_geometry_resamples_once() {
         set_field(p, "geometry", "rotate", 5.0f32);
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("free"),
+        );
         set_field(
             p,
             "crop",
@@ -114,7 +144,16 @@ fn consecutive_geometry_resamples_once() {
             Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)),
         );
     });
-    let (out, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (out, s) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(s.resamples, 1);
     assert_eq!((out.size.w, out.size.h), (32, 19));
 
@@ -126,7 +165,12 @@ fn consecutive_geometry_resamples_once() {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut split, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("free"),
+        );
         set_field(
             p,
             "crop",
@@ -134,7 +178,16 @@ fn consecutive_geometry_resamples_once() {
             Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)),
         );
     });
-    let (_, s2) = eng.render(&split, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (_, s2) = eng
+        .render(
+            &split,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(s2.resamples, 2);
 }
 
@@ -154,7 +207,12 @@ fn crop_and_flip_move_pixels_correctly() {
     }
     let mut rec = pattern_record(&eng, "cf");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("free"),
+        );
         set_field(
             p,
             "crop",
@@ -188,7 +246,9 @@ fn radial_ministack_only_changes_inside_the_mask() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     let out = render(&eng, &rec);
     assert!(
         px(&out, 32, 24)[0] > px(&base, 32, 24)[0] + 0.2,
@@ -227,7 +287,9 @@ fn nested_ministacks_intersect() {
         vec![layer(outer_src, Combine::Add)],
         vec![StackEntry::Masked(inner)],
     );
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(outer)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(outer))
+    });
     let out = render(&eng, &rec);
     assert!(
         px(&out, 26, 24)[0] > px(&base, 26, 24)[0] + 0.2,
@@ -268,10 +330,14 @@ fn mask_combine_is_photoshop_style() {
             vec![StackEntry::Tool(exp)],
         );
         ms.mask.invert = invert;
-        rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(ms)]));
+        rec.edit(eng.registry(), |rec| {
+            rec.set_stack(vec![StackEntry::Masked(ms)])
+        });
         render(&eng, rec)
     };
-    let gain = |out: &prism_core::render::Pixels<prism_core::render::EncodedIn>, x| px(out, x, 24)[0] - px(&base, x, 24)[0];
+    let gain = |out: &prism_core::render::Pixels<prism_core::render::EncodedIn>, x| {
+        px(out, x, 24)[0] - px(&base, x, 24)[0]
+    };
 
     let sub = run(&mut rec, Combine::Subtract, false);
     assert_eq!(
@@ -324,24 +390,29 @@ fn luminance_range_mask_follows_the_image_below_it() {
         vec![StackEntry::Tool(sat)],
     );
     let ms_id = ms.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     let probe = |rec: &prism_core::EditRecord| {
-        let b = sample_working(&eng, rec, Stage::Before(ms_id), Pt::new(0.5, 0.3))
-            .unwrap()[1];
-        let a = sample_working(&eng, rec, Stage::After(ms_id), Pt::new(0.5, 0.3))
-            .unwrap()[1];
+        let b = sample_working(&eng, rec, Stage::Before(ms_id), Pt::new(0.5, 0.3)).unwrap()[1];
+        let a = sample_working(&eng, rec, Stage::After(ms_id), Pt::new(0.5, 0.3)).unwrap()[1];
         a / b
     };
     assert!(
         (probe(&rec) - 1.0).abs() < 1e-3,
         "dark image: outside the range"
     );
-    rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(exp_below).unwrap().params_checked_on_drop(eng.registry()),
-        "tone",
-        "exposure",
-        2.0f32,
-    ));
+    rec.edit(eng.registry(), |rec| {
+        set_field(
+            &mut rec
+                .find_mut(exp_below)
+                .unwrap()
+                .params_checked_on_drop(eng.registry()),
+            "tone",
+            "exposure",
+            2.0f32,
+        )
+    });
     assert!(
         (probe(&rec) - 2.0).abs() < 1e-2,
         "brightened image: inside the range"
@@ -367,7 +438,12 @@ fn brush_strokes_from_the_stroke_callback() {
             at: Pt::new(x, 0.375),
             pressure: 1.0,
         };
-        value(def.callbacks.stroke(Caller::Plan, &mut src.params_checked_on_drop(eng.registry()), &ctx, ev));
+        value(def.callbacks.stroke(
+            Caller::Plan,
+            &mut src.params_checked_on_drop(eng.registry()),
+            &ctx,
+            ev,
+        ));
     }
     let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)
@@ -378,7 +454,9 @@ fn brush_strokes_from_the_stroke_callback() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     let out = render(&eng, &rec);
     assert!(
         px(&out, 22, 24)[0] > px(&base, 22, 24)[0] + 0.2,

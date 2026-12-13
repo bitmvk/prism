@@ -10,7 +10,10 @@ const MAX_REPORTED: usize = 50;
 
 pub fn deny_comments_in_build_script(paths_from_manifest: &[&str]) {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("run from build.rs"));
-    let roots: Vec<PathBuf> = paths_from_manifest.iter().map(|p| manifest.join(p).components().collect()).collect();
+    let roots: Vec<PathBuf> = paths_from_manifest
+        .iter()
+        .map(|p| manifest.join(p).components().collect())
+        .collect();
     for root in &roots {
         println!("cargo::rerun-if-changed={}", root.display());
     }
@@ -20,10 +23,17 @@ pub fn deny_comments_in_build_script(paths_from_manifest: &[&str]) {
     }
     println!("cargo::error={NO_COMMENTS_RULE}");
     for comment in comments.iter().take(MAX_REPORTED) {
-        println!("cargo::error=comment at {}:{}", comment.file.display(), comment.line);
+        println!(
+            "cargo::error=comment at {}:{}",
+            comment.file.display(),
+            comment.line
+        );
     }
     if comments.len() > MAX_REPORTED {
-        println!("cargo::error=... and {} more", comments.len() - MAX_REPORTED);
+        println!(
+            "cargo::error=... and {} more",
+            comments.len() - MAX_REPORTED
+        );
     }
 }
 
@@ -41,10 +51,17 @@ pub fn find_comments(roots: &[PathBuf]) -> Vec<Comment> {
     files.sort();
     let mut comments = Vec::new();
     for file in files {
-        let Some(syntax) = Syntax::of(&file) else { continue };
-        let Ok(source) = fs::read_to_string(&file) else { continue };
+        let Some(syntax) = Syntax::of(&file) else {
+            continue;
+        };
+        let Ok(source) = fs::read_to_string(&file) else {
+            continue;
+        };
         for line in comment_lines(&source, syntax) {
-            comments.push(Comment { file: file.clone(), line });
+            comments.push(Comment {
+                file: file.clone(),
+                line,
+            });
         }
     }
     comments
@@ -55,8 +72,12 @@ fn collect_files(path: &Path, files: &mut Vec<PathBuf>) {
         files.push(path.to_path_buf());
         return;
     }
-    let is_skipped = path.file_name().is_some_and(|name| SKIPPED_DIRS.iter().any(|s| name == *s));
-    let Ok(entries) = fs::read_dir(path) else { return };
+    let is_skipped = path
+        .file_name()
+        .is_some_and(|name| SKIPPED_DIRS.iter().any(|s| name == *s));
+    let Ok(entries) = fs::read_dir(path) else {
+        return;
+    };
     if is_skipped {
         return;
     }
@@ -118,7 +139,9 @@ impl Cursor<'_> {
     }
 
     fn starts_with(&self, text: &str) -> bool {
-        text.chars().enumerate().all(|(i, c)| self.peek(i) == Some(c))
+        text.chars()
+            .enumerate()
+            .all(|(i, c)| self.peek(i) == Some(c))
     }
 
     fn advance(&mut self) -> Option<char> {
@@ -147,7 +170,11 @@ fn is_identifier_char(c: char) -> bool {
 
 fn slash_comment_lines(source: &str) -> Vec<usize> {
     let chars: Vec<char> = source.chars().collect();
-    let mut cursor = Cursor { chars: &chars, at: 0, line: 1 };
+    let mut cursor = Cursor {
+        chars: &chars,
+        at: 0,
+        line: 1,
+    };
     let mut lines = Vec::new();
     while let Some(c) = cursor.peek(0) {
         if cursor.starts_with("//") {
@@ -199,14 +226,22 @@ fn raw_string_opening(cursor: &Cursor) -> Option<RawStringOpening> {
     if cursor.previous_is_identifier() {
         return None;
     }
-    let prefix_len = ["br", "cr", "r"].iter().find(|p| cursor.starts_with(p))?.len();
-    let hashes = (prefix_len..).take_while(|&i| cursor.peek(i) == Some('#')).count();
-    (cursor.peek(prefix_len + hashes) == Some('"')).then_some(RawStringOpening { prefix_len, hashes })
+    let prefix_len = ["br", "cr", "r"]
+        .iter()
+        .find(|p| cursor.starts_with(p))?
+        .len();
+    let hashes = (prefix_len..)
+        .take_while(|&i| cursor.peek(i) == Some('#'))
+        .count();
+    (cursor.peek(prefix_len + hashes) == Some('"'))
+        .then_some(RawStringOpening { prefix_len, hashes })
 }
 
 fn skip_raw_string(cursor: &mut Cursor, opening: RawStringOpening, lines: &mut Vec<usize>) {
     cursor.advance_by(opening.prefix_len + opening.hashes);
-    let closing: String = std::iter::once('"').chain(std::iter::repeat_n('#', opening.hashes)).collect();
+    let closing: String = std::iter::once('"')
+        .chain(std::iter::repeat_n('#', opening.hashes))
+        .collect();
     skip_string(cursor, &closing, Escapes::Ignored, lines);
 }
 
@@ -216,7 +251,12 @@ enum Escapes {
     Ignored,
 }
 
-fn skip_string(cursor: &mut Cursor, closing: &str, escapes: Escapes, embedded_comments: &mut Vec<usize>) {
+fn skip_string(
+    cursor: &mut Cursor,
+    closing: &str,
+    escapes: Escapes,
+    embedded_comments: &mut Vec<usize>,
+) {
     cursor.advance();
     let mut at_line_start = false;
     while cursor.peek(0).is_some() && !cursor.starts_with(closing) {
@@ -308,12 +348,17 @@ fn long_bracket_level(cursor: &Cursor, from: usize) -> Option<usize> {
     if cursor.peek(from) != Some('[') {
         return None;
     }
-    let level = (from + 1..).take_while(|&i| cursor.peek(i) == Some('=')).count();
+    let level = (from + 1..)
+        .take_while(|&i| cursor.peek(i) == Some('='))
+        .count();
     (cursor.peek(from + 1 + level) == Some('[')).then_some(level)
 }
 
 fn skip_long_bracket(cursor: &mut Cursor, level: usize, lines: Option<&mut Vec<usize>>) {
-    let closing: String = std::iter::once(']').chain(std::iter::repeat_n('=', level)).chain(std::iter::once(']')).collect();
+    let closing: String = std::iter::once(']')
+        .chain(std::iter::repeat_n('=', level))
+        .chain(std::iter::once(']'))
+        .collect();
     cursor.advance_by(level + 2);
     let mut lines = lines;
     while cursor.peek(0).is_some() && !cursor.starts_with(&closing) {
@@ -332,14 +377,20 @@ fn luau_directive_length(cursor: &Cursor) -> Option<usize> {
         return None;
     }
     let opening = LUAU_DIRECTIVE_OPENING.chars().count();
-    let word = (opening..).take_while(|&i| cursor.peek(i).is_some_and(|c| c.is_ascii_alphabetic())).count();
+    let word = (opening..)
+        .take_while(|&i| cursor.peek(i).is_some_and(|c| c.is_ascii_alphabetic()))
+        .count();
     let ends_the_token = cursor.peek(opening + word).is_none_or(char::is_whitespace);
     (word > 0 && ends_the_token).then_some(opening + word)
 }
 
 fn dash_comment_lines(source: &str) -> Vec<usize> {
     let chars: Vec<char> = source.chars().collect();
-    let mut cursor = Cursor { chars: &chars, at: 0, line: 1 };
+    let mut cursor = Cursor {
+        chars: &chars,
+        at: 0,
+        line: 1,
+    };
     let mut lines = Vec::new();
     while let Some(c) = cursor.peek(0) {
         if let Some(directive) = luau_directive_length(&cursor) {
@@ -362,7 +413,12 @@ fn dash_comment_lines(source: &str) -> Vec<usize> {
         } else if c == '`' {
             skip_interpolated_string(&mut cursor);
         } else if c == '"' || c == '\'' {
-            skip_string(&mut cursor, &c.to_string(), Escapes::Honoured, &mut Vec::new());
+            skip_string(
+                &mut cursor,
+                &c.to_string(),
+                Escapes::Honoured,
+                &mut Vec::new(),
+            );
         } else {
             cursor.advance();
         }
@@ -410,7 +466,9 @@ fn xml_comment_lines(source: &str) -> Vec<usize> {
     let mut lines = Vec::new();
     let mut rest_from = 0;
     while let Some(start) = source[rest_from..].find("<!--").map(|i| i + rest_from) {
-        let end = source[start..].find("-->").map_or(source.len(), |i| start + i + 3);
+        let end = source[start..]
+            .find("-->")
+            .map_or(source.len(), |i| start + i + 3);
         lines.extend(line_of(start)..=line_of(end));
         rest_from = end;
     }
@@ -427,7 +485,10 @@ mod tests {
 
     #[test]
     fn finds_line_doc_and_block_comments() {
-        assert_eq!(slash("a\n// x\n/// y\n//! z\nb /* c\nd */ e\n"), vec![2, 3, 4, 5, 6]);
+        assert_eq!(
+            slash("a\n// x\n/// y\n//! z\nb /* c\nd */ e\n"),
+            vec![2, 3, 4, 5, 6]
+        );
     }
 
     #[test]
@@ -437,7 +498,12 @@ mod tests {
 
     #[test]
     fn slashes_inside_strings_and_chars_are_code() {
-        assert_eq!(slash("let u = \"https://x\";\nlet c = '/';\nlet b = '\\\\'; let q = '\\'';\nlet e = \"\\\"//\";\n"), Vec::<usize>::new());
+        assert_eq!(
+            slash(
+                "let u = \"https://x\";\nlet c = '/';\nlet b = '\\\\'; let q = '\\'';\nlet e = \"\\\"//\";\n"
+            ),
+            Vec::<usize>::new()
+        );
     }
 
     #[test]
@@ -466,7 +532,11 @@ mod tests {
     #[test]
     fn luau_dashes_outside_strings_are_comments_and_long_ones_cover_every_line() {
         let source = "--!strict\nlocal a = 1 -- c\nlocal s = \"--x\" .. '--y' .. `--{z}`\nlocal l = [==[\n-- kept\n]==]\n--[[ one\ntwo ]] b()\nlocal n = 2 - -1\n";
-        assert_eq!(comment_lines(source, Syntax::Luau), vec![2, 7, 8], "the first line's mode directive is not a comment");
+        assert_eq!(
+            comment_lines(source, Syntax::Luau),
+            vec![2, 7, 8],
+            "the first line's mode directive is not a comment"
+        );
     }
 
     #[test]

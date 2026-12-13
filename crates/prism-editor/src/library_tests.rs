@@ -1,9 +1,9 @@
 use super::*;
-use crate::library::{PhotoId, THUMB_BUCKETS};
-use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
-use crate::library_ui::desk::screen::folder_row_key;
-use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::app_tests::{idle, settle, settle_still, tap, toast_text};
+use crate::library::{PhotoId, THUMB_BUCKETS};
+use crate::library_ui::desk::screen::folder_row_key;
+use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
+use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use rune::{Env, Runtime};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
@@ -69,7 +69,10 @@ impl FakeMedia {
 
     fn let_one_open_through(&self, uri: &str) {
         let _gate = self.gate.lock().unwrap();
-        self.let_through_once.lock().unwrap().insert(uri.to_string());
+        self.let_through_once
+            .lock()
+            .unwrap()
+            .insert(uri.to_string());
         self.gate_opened.notify_all();
     }
 
@@ -132,7 +135,8 @@ impl Media for FakeMedia {
         Ok(Some(crate::media::fit_thumb(img, long_edge)))
     }
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
-        self.asked_whether_they_exist.fetch_add(uris.len() as u64, Ordering::SeqCst);
+        self.asked_whether_they_exist
+            .fetch_add(uris.len() as u64, Ordering::SeqCst);
         let items = self.items.lock().unwrap();
         let answers = uris
             .iter()
@@ -207,7 +211,10 @@ impl Media for FakeMedia {
         if long_edge.is_none() && img.width() as u64 * img.height() as u64 > max_pixels {
             return Ok(None);
         }
-        Ok(Some(crate::media::fit_thumb(img, long_edge.unwrap_or(u32::MAX))))
+        Ok(Some(crate::media::fit_thumb(
+            img,
+            long_edge.unwrap_or(u32::MAX),
+        )))
     }
 }
 
@@ -274,7 +281,8 @@ fn app_on(media: Arc<FakeMedia>, dir: Option<&std::path::Path>) -> Rt {
 }
 
 fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> Rt {
-    let mut rt = crate::app_hooks(crate::app_tests::phone_app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
+    let mut rt = crate::app_hooks(crate::app_tests::phone_app())
+        .headless_runtime((390.0, 844.0), Env::new(true, scale));
     rt.update(|s, _| {
         if let Some(dir) = dir {
             s.app_data = app_data::AppData::load(Some(dir), &s.wake);
@@ -366,12 +374,19 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     let mut rt = app_on(phone(), None);
     open_picker(&mut rt);
     for uri in ["fake:a", "fake:b", "fake:c", "fake:d"] {
-        assert!(has(&rt, &ThumbKey::Media(uri.to_string()).cell_key()), "{uri} listed");
+        assert!(
+            has(&rt, &ThumbKey::Media(uri.to_string()).cell_key()),
+            "{uri} listed"
+        );
     }
     assert_eq!(rt.state.lib.picker.albums.len(), 3);
 
     tap(&mut rt, crate::library_ui::keys::PICKER_LOCATION);
-    assert!(has(&rt, "album-all") && has(&rt, "album-raw") && has(&rt, crate::library_ui::keys::ALBUM_FILES));
+    assert!(
+        has(&rt, "album-all")
+            && has(&rt, "album-raw")
+            && has(&rt, crate::library_ui::keys::ALBUM_FILES)
+    );
     let camera = rt
         .state
         .lib
@@ -514,7 +529,8 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
 }
 
 #[test]
-fn a_save_that_could_not_be_written_is_reported_once_kept_for_a_reopen_and_lands_on_a_later_retry() {
+fn a_save_that_could_not_be_written_is_reported_once_kept_for_a_reopen_and_lands_on_a_later_retry()
+{
     let dir = temp_dir("unwritable-edits");
     let mut rt = app_on(phone(), Some(&dir));
     import(&mut rt, &["fake:a", "fake:b"]);
@@ -529,23 +545,38 @@ fn a_save_that_could_not_be_written_is_reported_once_kept_for_a_reopen_and_lands
     };
 
     edit_exposure(&mut rt, 1.0);
-    settle(&mut rt, "the failed save", |s| toast_text(s).contains("Edits not saved"));
+    settle(&mut rt, "the failed save", |s| {
+        toast_text(s).contains("Edits not saved")
+    });
     rt.state.toasts.dismiss_all();
     rt.frame(crate::library::RETRY_A_FAILED_SAVE_AFTER_SECS + 1.0);
     settle(&mut rt, "the retry", idle);
-    assert_eq!(toast_text(&rt.state), "", "a retry that fails the same way is not reported again");
+    assert_eq!(
+        toast_text(&rt.state),
+        "",
+        "a retry that fails the same way is not reported again"
+    );
     assert!(!on_disk(&rt.state));
 
     leave_editor(&mut rt);
     settle(&mut rt, "leaving", idle);
     rt.state.toasts.dismiss_all();
     open_from_library(&mut rt, "fake:a");
-    assert_eq!(rt.state.session.doc.rec().unwrap().stack().len(), 1, "the reopen shows the edits");
+    assert_eq!(
+        rt.state.session.doc.rec().unwrap().stack().len(),
+        1,
+        "the reopen shows the edits"
+    );
 
     std::fs::remove_file(&edits).unwrap();
     rt.frame(crate::library::RETRY_A_FAILED_SAVE_AFTER_SECS + 1.0);
     settle(&mut rt, "the save lands", on_disk);
-    let saved = rt.state.lib.library.store_for(id).load(&rt.state.session.doc.rec().unwrap().source().id);
+    let saved = rt
+        .state
+        .lib
+        .library
+        .store_for(id)
+        .load(&rt.state.session.doc.rec().unwrap().source().id);
     assert!(saved.unwrap().is_some(), "the edits are on disk");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -562,17 +593,27 @@ fn edits_that_could_not_be_written_land_on_a_retry_after_their_photo_is_closed()
     std::fs::write(&edits, b"a file where the edits folder goes").unwrap();
 
     edit_exposure(&mut rt, 1.0);
-    settle(&mut rt, "the failed save", |s| toast_text(s).contains("Edits not saved"));
+    settle(&mut rt, "the failed save", |s| {
+        toast_text(s).contains("Edits not saved")
+    });
     let rec = rt.state.session.doc.rec().unwrap().clone();
     leave_editor(&mut rt);
     settle(&mut rt, "leaving", idle);
     assert_eq!(rt.state.lib.editing, None, "the photo is closed");
-    assert!(rt.state.lib.library.has_edits_not_on_disk(id, &rec), "the edits are only held");
+    assert!(
+        rt.state.lib.library.has_edits_not_on_disk(id, &rec),
+        "the edits are only held"
+    );
 
     std::fs::remove_file(&edits).unwrap();
     rt.frame(crate::library::RETRY_A_FAILED_SAVE_AFTER_SECS + 1.0);
-    settle(&mut rt, "the retry lands", |s| !s.lib.library.has_edits_not_on_disk(id, &rec));
-    let on_disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default()).store_for(id).load(&rec.source().id).unwrap();
+    settle(&mut rt, "the retry lands", |s| {
+        !s.lib.library.has_edits_not_on_disk(id, &rec)
+    });
+    let on_disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default())
+        .store_for(id)
+        .load(&rec.source().id)
+        .unwrap();
     assert!(on_disk.is_some(), "the newest edits are on disk");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -586,14 +627,25 @@ fn opening_the_photo_that_is_open_or_opening_starts_no_open() {
     assert!(rt.state.open_in_flight());
     let opening = rt.state.opening.as_ref().map(|o| o.library_photo());
     rt.update(|s, _| crate::library_ui::open_photo(s, id));
-    assert_eq!(rt.state.opening.as_ref().map(|o| o.library_photo()), opening, "the open on its way is the one kept");
+    assert_eq!(
+        rt.state.opening.as_ref().map(|o| o.library_photo()),
+        opening,
+        "the open on its way is the one kept"
+    );
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     edit_exposure(&mut rt, 1.0);
     let edited = rt.state.session.doc.rec().cloned();
     rt.update(|s, _| crate::library_ui::open_photo(s, id));
-    assert!(!rt.state.open_in_flight(), "the open photo is not opened again");
+    assert!(
+        !rt.state.open_in_flight(),
+        "the open photo is not opened again"
+    );
     settle(&mut rt, "idle", idle);
-    assert_eq!(rt.state.session.doc.rec().cloned(), edited, "the edit made since the open stays");
+    assert_eq!(
+        rt.state.session.doc.rec().cloned(),
+        edited,
+        "the edit made since the open stays"
+    );
 }
 
 #[test]
@@ -612,8 +664,14 @@ fn leaving_the_editor_while_another_photo_opens_still_notes_the_one_left() {
         crate::library_ui::show_library(s);
     });
     settle(&mut rt, "thumbnail saved", idle);
-    assert!(rt.state.lib.library.get(left).unwrap().edited, "the photo left is noted as edited");
-    assert!(rt.state.lib.library.has_thumb(left), "its tile shows the edit");
+    assert!(
+        rt.state.lib.library.get(left).unwrap().edited,
+        "the photo left is noted as edited"
+    );
+    assert!(
+        rt.state.lib.library.has_thumb(left),
+        "its tile shows the edit"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -669,7 +727,10 @@ fn access_is_asked_for_and_a_refusal_offers_the_settings() {
     assert!(!has(&rt, "picker-settings"));
     tap(&mut rt, "picker-allow");
     assert_eq!(media.asked.load(Ordering::SeqCst), 1);
-    assert!(has(&rt, crate::library_ui::keys::PICKER_ACCESS), "refused: still asking");
+    assert!(
+        has(&rt, crate::library_ui::keys::PICKER_ACCESS),
+        "refused: still asking"
+    );
     tap(&mut rt, "picker-settings");
     assert_eq!(media.settings_opened.load(Ordering::SeqCst), 1);
     media.set_access(Access::Full);
@@ -684,12 +745,23 @@ fn library_photos_are_selected_and_removed_without_touching_the_originals() {
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<PhotoId> = rt.state.lib.library.photos_placed_or_held().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt
+        .state
+        .lib
+        .library
+        .photos_placed_or_held()
+        .iter()
+        .map(|p| p.id)
+        .collect();
     tap(&mut rt, "library-select");
     assert!(!has(&rt, crate::library_ui::keys::LIBRARY_ADD));
     tap(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
     tap(&mut rt, &ThumbKey::Library(ids[2]).cell_key());
-    assert_eq!(rt.state.session.doc.rec().cloned(), None, "selecting doesn't open");
+    assert_eq!(
+        rt.state.session.doc.rec().cloned(),
+        None,
+        "selecting doesn't open"
+    );
     tap(&mut rt, "library-delete");
     assert!(has(&rt, "delete-dialog"));
     tap(&mut rt, "delete-ok");
@@ -708,7 +780,11 @@ fn settings_change_and_are_kept() {
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     assert_eq!(rt.state.lib.screen(), Screen::Settings);
     tap(&mut rt, "settings-cat-export");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_QUALITY, "maximum");
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_QUALITY,
+        "maximum",
+    );
     assert!(!rt.state.settings.keep_location);
     tap(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_LOCATION);
     escape(&mut rt);
@@ -734,7 +810,11 @@ fn settings_change_and_are_kept() {
     let st = st.clone();
     assert_eq!(rt.state.data_on_disk().settings(), st, "kept on disk");
     escape(&mut rt);
-    assert_eq!(rt.state.lib.screen(), Screen::Settings, "Back goes to the list first");
+    assert_eq!(
+        rt.state.lib.screen(),
+        Screen::Settings,
+        "Back goes to the list first"
+    );
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen(), Screen::Library);
     let _ = std::fs::remove_dir_all(&dir);
@@ -750,7 +830,12 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "thumbnails", idle);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
-    let c_thumb = rt.state.lib.library.thumb_path(c, THUMB_BUCKETS[0]).unwrap();
+    let c_thumb = rt
+        .state
+        .lib
+        .library
+        .thumb_path(c, THUMB_BUCKETS[0])
+        .unwrap();
     let c_before = std::fs::read(&c_thumb).expect("c's thumbnail kept");
 
     tap(&mut rt, &ThumbKey::Library(a).cell_key());
@@ -821,7 +906,15 @@ fn a_drag_back_to_the_saved_edit_is_saved_again_over_a_rest_save_still_on_its_wa
     };
     tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.session.doc.pending().unwrap().id();
-    rt.update(|s, _| set_param(s, tool, param_path!("tone.exposure"), 0.2, Progress::Completed));
+    rt.update(|s, _| {
+        set_param(
+            s,
+            tool,
+            param_path!("tone.exposure"),
+            0.2,
+            Progress::Completed,
+        )
+    });
     settle(&mut rt, "the finished edit saved", idle);
     let finished = rt.state.session.doc.rec().cloned();
     assert_eq!(on_disk(&rt.state), finished);
@@ -841,7 +934,11 @@ fn a_drag_back_to_the_saved_edit_is_saved_again_over_a_rest_save_still_on_its_wa
     rt.update(|s, _| crate::library_ui::show_library(s));
     drop(rest_save_on_its_way);
     settle(&mut rt, "the writes landed", idle);
-    assert_eq!(on_disk(&rt.state), finished, "the record on disk is the one the photo closed with, not the mid-drag rest save");
+    assert_eq!(
+        on_disk(&rt.state),
+        finished,
+        "the record on disk is the one the photo closed with, not the mid-drag rest save"
+    );
 }
 
 #[test]
@@ -850,12 +947,23 @@ fn returning_from_a_photo_shows_the_thumbnails_kept_without_reading_them_again()
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:c"]);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
-    let shown = |rt: &Rt, id: PhotoId| thumb_size(rt, &ThumbKey::Library(id)).is_some_and(|(w, _)| w > 0);
-    settle(&mut rt, "both thumbnails", |s| idle(s) && [a, c].iter().all(|&id| s.lib_thumb(id).and_then(|px| px.with_rgba(|w, _, _| w)).is_some_and(|w| w > 0)));
+    let shown =
+        |rt: &Rt, id: PhotoId| thumb_size(rt, &ThumbKey::Library(id)).is_some_and(|(w, _)| w > 0);
+    settle(&mut rt, "both thumbnails", |s| {
+        idle(s)
+            && [a, c].iter().all(|&id| {
+                s.lib_thumb(id)
+                    .and_then(|px| px.with_rgba(|w, _, _| w))
+                    .is_some_and(|w| w > 0)
+            })
+    });
     tap(&mut rt, &ThumbKey::Library(a).cell_key());
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     rt.update(|s, _| crate::library_ui::show_library(s));
-    assert!(shown(&rt, c), "the other photo's thumbnail was kept while the photo was open");
+    assert!(
+        shown(&rt, c),
+        "the other photo's thumbnail was kept while the photo was open"
+    );
 }
 
 #[test]
@@ -885,15 +993,24 @@ fn the_last_thumbnail_job_failing_wakes_the_app_when_its_retry_is_due() {
     }
     tap(&mut rt, "picker-done");
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
-    settle_still(&mut rt, "the failure", |s| s.lib_thumb_waits_for_its_retry(a) || s.lib_thumb_waits_for_its_retry(c));
+    settle_still(&mut rt, "the failure", |s| {
+        s.lib_thumb_waits_for_its_retry(a) || s.lib_thumb_waits_for_its_retry(c)
+    });
     let failed_by = rt.state.clock;
     while !rt.state.lib.in_flight() {
         let wake = rt.next_wake().expect("the retry wakes the app");
         rt.frame(wake.as_secs_f64());
     }
     let waited = rt.state.clock - failed_by;
-    assert!(waited <= crate::library_ui::THUMB_RETRY_FIRST_DELAY.as_secs_f64(), "asked for again after {waited} s, not at the retry");
-    let shown = |s: &State, id: PhotoId| s.lib_thumb(id).and_then(|px| px.with_rgba(|w, _, _| w)).is_some_and(|w| w > 0);
+    assert!(
+        waited <= crate::library_ui::THUMB_RETRY_FIRST_DELAY.as_secs_f64(),
+        "asked for again after {waited} s, not at the retry"
+    );
+    let shown = |s: &State, id: PhotoId| {
+        s.lib_thumb(id)
+            .and_then(|px| px.with_rgba(|w, _, _| w))
+            .is_some_and(|w| w > 0)
+    };
     settle(&mut rt, "both thumbnails", |s| shown(s, a) && shown(s, c));
 }
 
@@ -925,7 +1042,10 @@ fn a_tile_whose_thumbnail_gave_up_shows_that_it_could_not_load() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);
     import_two_whose_thumbnails_never_load(&mut rt, &media);
-    assert!(!has(&rt, crate::library_ui::keys::COULD_NOT_LOAD), "a tile still retrying looks like one loading");
+    assert!(
+        !has(&rt, crate::library_ui::keys::COULD_NOT_LOAD),
+        "a tile still retrying looks like one loading"
+    );
     retry_until_a_tile_could_not_load(&mut rt);
 }
 
@@ -934,11 +1054,25 @@ fn a_tile_that_could_not_load_says_so_to_a_screen_reader() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);
     import_two_whose_thumbnails_never_load(&mut rt, &media);
-    let labels = |rt: &Rt| ["fake:a", "fake:c"].map(|u| element(rt, &ThumbKey::Library(photo_id(&rt.state, u)).cell_key()).label);
-    assert!(labels(&rt).iter().all(|l| l.as_deref().is_some_and(|l| !l.contains("could not load"))), "{:?}", labels(&rt));
+    let labels = |rt: &Rt| {
+        ["fake:a", "fake:c"]
+            .map(|u| element(rt, &ThumbKey::Library(photo_id(&rt.state, u)).cell_key()).label)
+    };
+    assert!(
+        labels(&rt)
+            .iter()
+            .all(|l| l.as_deref().is_some_and(|l| !l.contains("could not load"))),
+        "{:?}",
+        labels(&rt)
+    );
     retry_until_a_tile_could_not_load(&mut rt);
     let labels = labels(&rt);
-    assert!(labels.iter().any(|l| l.as_deref().is_some_and(|l| l.ends_with(", could not load"))), "{labels:?}");
+    assert!(
+        labels.iter().any(|l| l
+            .as_deref()
+            .is_some_and(|l| l.ends_with(", could not load"))),
+        "{labels:?}"
+    );
 }
 
 #[test]
@@ -959,7 +1093,10 @@ fn with_the_access_banner_showing_the_phone_librarys_toast_sits_below_it() {
     assert!(has(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS));
     let banner = crate::app_tests::element_rect(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS);
     let toast = crate::app_tests::element_rect(&rt, crate::chrome::keys::TOAST);
-    assert!(toast[1] >= banner[1] + banner[3], "toast {toast:?} under the banner {banner:?}");
+    assert!(
+        toast[1] >= banner[1] + banner[3],
+        "toast {toast:?} under the banner {banner:?}"
+    );
 }
 
 #[test]
@@ -979,7 +1116,10 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS));
     tap(&mut rt, &ThumbKey::Library(c).cell_key());
-    assert!(rt.state.session.doc.rec().is_none(), "no access: not opened");
+    assert!(
+        rt.state.session.doc.rec().is_none(),
+        "no access: not opened"
+    );
 
     media.exists_unknown.store(true, Ordering::SeqCst);
     media.set_access(Access::Full);
@@ -992,7 +1132,9 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     assert!(!has(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS));
 
     media.exists_unknown.store(false, Ordering::SeqCst);
-    wait_for(&mut rt, "a found missing", |rt| rt.state.lib.missing.contains(&a));
+    wait_for(&mut rt, "a found missing", |rt| {
+        rt.state.lib.missing.contains(&a)
+    });
     assert!(!rt.state.lib.missing.contains(&c));
 }
 
@@ -1008,7 +1150,9 @@ fn files_picked_while_photos_are_selected_join_the_import() {
             vec![FileHandle::from_bytes("x.png".to_string(), png(20, 20, 3))],
         )
     });
-    settle(&mut rt, "copied", |s| s.lib.screen() == Screen::Library && idle(s));
+    settle(&mut rt, "copied", |s| {
+        s.lib.screen() == Screen::Library && idle(s)
+    });
     let uris = library_uris(&rt.state);
     assert_eq!(uris.len(), 2, "{uris:?}");
     assert!(uris.contains(&"fake:a".to_string()));
@@ -1029,7 +1173,8 @@ fn edit_exposure(rt: &mut Rt, x: f32) {
     tap(rt, "tool-builtin.tone");
     let tool = rt
         .state
-        .session.doc
+        .session
+        .doc
         .pending()
         .map(|p| p.id())
         .or(rt.state.open_committed_tool())
@@ -1098,7 +1243,10 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     let bytes = media.open("fake:a", "").unwrap().read_bytes().unwrap();
     rt.update(|s, _| {
         let store = s.lib.library.store();
-        s.open_photo(FileHandle::from_bytes("a.png".to_string(), bytes), crate::Persistence::kept_by(store))
+        s.open_photo(
+            FileHandle::from_bytes("a.png".to_string(), bytes),
+            crate::Persistence::kept_by(store),
+        )
     });
     settle(&mut rt, "open outside", |s| s.has_preview && idle(s));
     assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
@@ -1108,7 +1256,9 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
         dir: dir.join("library/edits"),
     }
     .path_for(&key);
-    settle(&mut rt, "thumbnail kept", |s| idle(s) && s.lib.library.has_thumb(id));
+    settle(&mut rt, "thumbnail kept", |s| {
+        idle(s) && s.lib.library.has_thumb(id)
+    });
     assert!(record.is_file());
     tap(&mut rt, "library-select");
     tap(&mut rt, &ThumbKey::Library(id).cell_key());
@@ -1295,7 +1445,14 @@ fn the_library_lays_photos_out_uncropped_at_their_own_aspect() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:b", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<PhotoId> = rt.state.lib.library.photos_placed_or_held().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt
+        .state
+        .lib
+        .library
+        .photos_placed_or_held()
+        .iter()
+        .map(|p| p.id)
+        .collect();
     wait_for(&mut rt, "aspect ratios", |rt| {
         ids.iter().all(|id| aspect(rt, *id).is_some())
     });
@@ -1334,12 +1491,26 @@ fn a_long_press_starts_selecting_and_select_all_and_back_end_it() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<PhotoId> = rt.state.lib.library.photos_placed_or_held().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt
+        .state
+        .lib
+        .library
+        .photos_placed_or_held()
+        .iter()
+        .map(|p| p.id)
+        .collect();
     long_press(&mut rt, &ThumbKey::Library(ids[1]).cell_key());
     assert!(rt.state.lib.selecting);
     assert_eq!(rt.state.lib.selection.ids(), [ids[1]]);
-    assert_eq!(rt.state.session.doc.rec().cloned(), None, "a long press doesn't open");
-    assert!(has(&rt, crate::library_ui::keys::LIBRARY_ACTIONS) && !has(&rt, crate::library_ui::keys::LIBRARY_ADD));
+    assert_eq!(
+        rt.state.session.doc.rec().cloned(),
+        None,
+        "a long press doesn't open"
+    );
+    assert!(
+        has(&rt, crate::library_ui::keys::LIBRARY_ACTIONS)
+            && !has(&rt, crate::library_ui::keys::LIBRARY_ADD)
+    );
     tap(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
     tap(&mut rt, &ThumbKey::Library(ids[1]).cell_key());
     assert_eq!(rt.state.lib.selection.ids(), [ids[0]]);
@@ -1355,14 +1526,24 @@ fn back_in_the_library_closes_the_open_confirmation_before_it_ends_selecting() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<PhotoId> = rt.state.lib.library.photos_placed_or_held().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt
+        .state
+        .lib
+        .library
+        .photos_placed_or_held()
+        .iter()
+        .map(|p| p.id)
+        .collect();
     long_press(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
     tap(&mut rt, "library-reset");
     assert_eq!(rt.state.lib.confirm, Some(LibraryConfirm::Reset));
     assert!(has(&rt, "reset-dialog"));
     escape(&mut rt);
     assert_eq!(rt.state.lib.confirm, None);
-    assert!(rt.state.lib.selecting, "the selection stays under the dialog");
+    assert!(
+        rt.state.lib.selecting,
+        "the selection stays under the dialog"
+    );
     escape(&mut rt);
     assert!(!rt.state.lib.selecting);
 }
@@ -1422,7 +1603,10 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
     rt.state.lib.library.flush();
     assert!(rt.state.lib.library.has_thumb(c));
     open_from_library(&mut rt, "fake:c");
-    assert_eq!(tools(rt.state.session.doc.rec().unwrap().stack()), tools(&stack));
+    assert_eq!(
+        tools(rt.state.session.doc.rec().unwrap().stack()),
+        tools(&stack)
+    );
     leave_editor(&mut rt);
     settle(&mut rt, "left", idle);
 
@@ -1465,9 +1649,21 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     settle(&mut rt, "imported", idle);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_FORMAT, "tif");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_DEPTH, "high");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SIZE, "custom");
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_FORMAT,
+        "tif",
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_DEPTH,
+        "high",
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_SIZE,
+        "custom",
+    );
     rt.update(|s, _| crate::export_ui::EdgeEntry::SettingsSizeDialog.type_into(s, "80"));
     tap(&mut rt, "setting-export-size-ok");
     assert_eq!(
@@ -1525,7 +1721,11 @@ fn a_batch_export_with_missing_tools_asks_first() {
     tap(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-export");
     assert!(has(&rt, "export-missing-dialog"));
-    assert!(crate::app_tests::texts(&rt).iter().any(|t| t == "1 tool is missing and will be left out."));
+    assert!(
+        crate::app_tests::texts(&rt)
+            .iter()
+            .any(|t| t == "1 tool is missing and will be left out.")
+    );
     assert!(rt.state.lib.batch.is_none(), "nothing exported yet");
     tap(&mut rt, "export-missing-ok");
     settle(&mut rt, "exported", |s| s.lib.batch.is_none() && idle(s));
@@ -1545,9 +1745,15 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
     tap(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_WHERE);
-    assert!(!has(&rt, "setting-export-where-current"), "the album, no folder yet");
+    assert!(
+        !has(&rt, "setting-export-where-current"),
+        "the album, no folder yet"
+    );
     tap(&mut rt, "setting-export-where-folder");
-    assert!(!has(&rt, "settings-dialog"), "the dialog gives way to the picker");
+    assert!(
+        !has(&rt, "settings-dialog"),
+        "the dialog gives way to the picker"
+    );
     settle(&mut rt, "the picked folder", |s| {
         s.settings.export_location == folder
     });
@@ -1555,7 +1761,11 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
     assert_eq!(text_of(&rt, "setting-export-where-detail"), "Exports");
     let reloaded = app_on(phone(), Some(&dir));
     assert_eq!(reloaded.state.settings.export_location, folder);
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_WHERE, "album");
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_WHERE,
+        "album",
+    );
     assert_eq!(
         rt.state.settings.export_location,
         crate::export::ExportLocation::PrismAlbum
@@ -1573,14 +1783,45 @@ fn settings_hold_the_export_defaults() {
     let mut rt = app_on(phone(), None);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
-    assert!(has(&rt, "setting-export-amount-na"), "no amount while sharpening is off");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_FORMAT, "jxl");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_QUALITY, "lossless");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_DEPTH, "high");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SIZE, "2048");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SPACE, "rec2020");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SHARPEN, "glossy");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_AMOUNT, "low");
+    assert!(
+        has(&rt, "setting-export-amount-na"),
+        "no amount while sharpening is off"
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_FORMAT,
+        "jxl",
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_QUALITY,
+        "lossless",
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_DEPTH,
+        "high",
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_SIZE,
+        "2048",
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_SPACE,
+        "rec2020",
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_SHARPEN,
+        "glossy",
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_AMOUNT,
+        "low",
+    );
     tap(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_LOCATION);
     use crate::export::*;
     let st = &rt.state.settings;
@@ -1603,17 +1844,32 @@ fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
     let mut rt = app_on(phone(), None);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SIZE, "custom");
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_SIZE,
+        "custom",
+    );
     assert!(has(&rt, "settings-dialog"), "Custom keeps the dialog open");
     assert!(has(&rt, "setting-export-size-field"));
     rt.update(|s, _| crate::export_ui::EdgeEntry::SettingsSizeDialog.type_into(s, "3000"));
     escape(&mut rt);
     assert!(!has(&rt, "settings-dialog"));
-    assert_eq!(rt.state.lib.screen(), Screen::Settings, "Back closed only the dialog");
+    assert_eq!(
+        rt.state.lib.screen(),
+        Screen::Settings,
+        "Back closed only the dialog"
+    );
     assert_eq!(rt.state.settings.export_size, SizeChoice::Original);
-    assert!(rt.state.lib.settings.size_edge.is_none(), "the field doesn't come back");
+    assert!(
+        rt.state.lib.settings.size_edge.is_none(),
+        "the field doesn't come back"
+    );
 
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SIZE, "custom");
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_SIZE,
+        "custom",
+    );
     rt.update(|s, _| crate::export_ui::EdgeEntry::SettingsSizeDialog.type_into(s, "12"));
     rt.frame(0.0);
     assert!(has(&rt, "setting-export-size-error"), "too small");
@@ -1630,13 +1886,25 @@ fn settings_open_a_category_page_and_back_goes_to_the_list_then_the_library() {
     let mut rt = app_on(phone(), None);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     for id in ["general", "editing", "export", "raw", "ai", "about"] {
-        assert!(has(&rt, &crate::settings_ui::keys::settings_cat(id)), "{id} listed");
+        assert!(
+            has(&rt, &crate::settings_ui::keys::settings_cat(id)),
+            "{id} listed"
+        );
     }
-    assert_eq!(text_of(&rt, crate::settings_ui::keys::SETTINGS_TITLE), "Settings");
+    assert_eq!(
+        text_of(&rt, crate::settings_ui::keys::SETTINGS_TITLE),
+        "Settings"
+    );
     tap(&mut rt, "settings-cat-raw");
     assert!(has(&rt, "settings-page-raw"));
-    assert!(!has(&rt, "settings-cat-raw"), "the page replaces the list on a phone");
-    assert_eq!(text_of(&rt, crate::settings_ui::keys::SETTINGS_TITLE), "RAW");
+    assert!(
+        !has(&rt, "settings-cat-raw"),
+        "the page replaces the list on a phone"
+    );
+    assert_eq!(
+        text_of(&rt, crate::settings_ui::keys::SETTINGS_TITLE),
+        "RAW"
+    );
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen(), Screen::Settings);
     assert!(has(&rt, "settings-cat-raw") && !has(&rt, "settings-page-raw"));
@@ -1661,21 +1929,38 @@ fn settings_summaries_follow_the_values() {
         text_of(&rt, "settings-cat-export-summary"),
         "JPEG · High · Original size"
     );
-    assert_eq!(text_of(&rt, "settings-cat-raw-summary"), "Vignette correction on");
+    assert_eq!(
+        text_of(&rt, "settings-cat-raw-summary"),
+        "Vignette correction on"
+    );
     assert_eq!(
         text_of(&rt, "settings-cat-general-summary"),
         "Drag on photo: Always adjust"
     );
-    assert_eq!(text_of(&rt, "settings-cat-ai-summary"), "No models downloaded");
+    assert_eq!(
+        text_of(&rt, "settings-cat-ai-summary"),
+        "No models downloaded"
+    );
     tap(&mut rt, "settings-cat-export");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_FORMAT, "png");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_SIZE, "1080");
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_FORMAT,
+        "png",
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_SIZE,
+        "1080",
+    );
     escape(&mut rt);
     assert_eq!(text_of(&rt, "settings-cat-export-summary"), "PNG · 1080 px");
     tap(&mut rt, "settings-cat-raw");
     tap(&mut rt, crate::settings_ui::keys::SETTING_VIGNETTE);
     escape(&mut rt);
-    assert_eq!(text_of(&rt, "settings-cat-raw-summary"), "Vignette correction off");
+    assert_eq!(
+        text_of(&rt, "settings-cat-raw-summary"),
+        "Vignette correction off"
+    );
 }
 
 #[test]
@@ -1683,9 +1968,21 @@ fn a_choice_dialog_shows_the_value_and_picks_one() {
     let mut rt = app_on(phone(), None);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-editing");
-    assert_eq!(text_of(&rt, &crate::settings_ui::keys::detail(crate::settings_ui::keys::SETTING_GUIDES)), "Ask");
+    assert_eq!(
+        text_of(
+            &rt,
+            &crate::settings_ui::keys::detail(crate::settings_ui::keys::SETTING_GUIDES)
+        ),
+        "Ask"
+    );
     tap(&mut rt, crate::settings_ui::keys::SETTING_GUIDES);
-    assert!(has(&rt, "settings-dialog") && has(&rt, &crate::settings_ui::keys::list(crate::settings_ui::keys::SETTING_GUIDES)));
+    assert!(
+        has(&rt, "settings-dialog")
+            && has(
+                &rt,
+                &crate::settings_ui::keys::list(crate::settings_ui::keys::SETTING_GUIDES)
+            )
+    );
     fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
         if v["key"] == key {
             return Some(v);
@@ -1711,13 +2008,28 @@ fn a_choice_dialog_shows_the_value_and_picks_one() {
     tap(&mut rt, crate::settings_ui::keys::SETTING_GUIDES);
     escape(&mut rt);
     assert!(!has(&rt, "settings-dialog"));
-    assert!(has(&rt, "settings-page-editing"), "Back closed only the dialog");
-    assert_eq!(rt.state.settings.unapplied_guides, settings::UnappliedGuides::Ask);
+    assert!(
+        has(&rt, "settings-page-editing"),
+        "Back closed only the dialog"
+    );
+    assert_eq!(
+        rt.state.settings.unapplied_guides,
+        settings::UnappliedGuides::Ask
+    );
     tap(&mut rt, crate::settings_ui::keys::SETTING_GUIDES);
     tap(&mut rt, &crate::settings_ui::keys::setting_guides(1));
     assert!(!has(&rt, "settings-dialog"));
-    assert_eq!(rt.state.settings.unapplied_guides, settings::UnappliedGuides::Apply);
-    assert_eq!(text_of(&rt, &crate::settings_ui::keys::detail(crate::settings_ui::keys::SETTING_GUIDES)), "Apply");
+    assert_eq!(
+        rt.state.settings.unapplied_guides,
+        settings::UnappliedGuides::Apply
+    );
+    assert_eq!(
+        text_of(
+            &rt,
+            &crate::settings_ui::keys::detail(crate::settings_ui::keys::SETTING_GUIDES)
+        ),
+        "Apply"
+    );
     tap(&mut rt, crate::settings_ui::keys::SETTING_GUIDES);
     assert_eq!(checked(&rt), [false, true, false]);
 }
@@ -1735,7 +2047,10 @@ fn a_desktop_layout_shows_the_list_beside_the_page() {
     assert!(!has(&rt, "settings-page-general"));
     let list = crate::app_tests::element_rect(&rt, crate::settings_ui::keys::SETTINGS_LIST);
     let page = crate::app_tests::element_rect(&rt, crate::settings_ui::keys::SETTINGS_BODY);
-    assert!(page[0] >= list[0] + list[2] - 0.5, "the page is beside the list");
+    assert!(
+        page[0] >= list[0] + list[2] - 0.5,
+        "the page is beside the list"
+    );
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen(), Screen::Library);
 }
@@ -1763,7 +2078,10 @@ fn a_library_export_waits_for_the_editors() {
     let c = photo_id(&rt.state, "fake:c");
     long_press(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-export");
-    assert!(rt.state.lib.batch.is_none(), "no batch while the editor's export runs");
+    assert!(
+        rt.state.lib.batch.is_none(),
+        "no batch while the editor's export runs"
+    );
     assert_eq!(toast_text(&rt.state), "An export is still running");
     drop(held);
     settle(&mut rt, "the editor's export lands", |s| {
@@ -1799,13 +2117,18 @@ fn without_a_platform_picker_the_export_folder_is_asked_with_a_folder_dialog() {
     let mut rt = app_on(media, None);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-export");
-    choose(&mut rt, crate::settings_ui::keys::SETTING_EXPORT_WHERE, "folder");
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_WHERE,
+        "folder",
+    );
     rt.frame(0.0);
     assert!(matches!(
         rt.file_dialog(),
         Some((rune::FileDialogKind::Folder, _))
     ));
-    rt.resolve_file_dialog(Some("/tmp/prism-out".into())).unwrap();
+    rt.resolve_file_dialog(Some("/tmp/prism-out".into()))
+        .unwrap();
     rt.frame(0.0);
     assert_eq!(
         rt.state.settings.export_location,
@@ -1843,7 +2166,9 @@ fn removing_from_the_library_asks_once_and_keeps_the_files() {
 fn tools(st: &[prism_core::edit::StackEntry]) -> Vec<String> {
     st.iter()
         .filter_map(|e| match e {
-            prism_core::edit::StackEntry::Tool(i) => Some(format!("{:?}{:?}", i.tool(), i.params())),
+            prism_core::edit::StackEntry::Tool(i) => {
+                Some(format!("{:?}{:?}", i.tool(), i.params()))
+            }
             _ => None,
         })
         .collect()
@@ -1853,7 +2178,11 @@ fn saved(rt: &Rt, id: PhotoId) -> Option<prism_core::edit::EditRecord> {
     let p = rt.state.lib.library.get(id)?;
     let key = crate::library::Library::record_of(p)?.to_string();
     let saved = rt.state.lib.library.store().load(&SourceId(key)).unwrap()?;
-    Some(crate::app_tests::engine_with(Vec::new()).admit(saved).unwrap())
+    Some(
+        crate::app_tests::engine_with(Vec::new())
+            .admit(saved)
+            .unwrap(),
+    )
 }
 
 fn edited_library(dir: &std::path::Path) -> (Rt, [PhotoId; 3]) {
@@ -1917,10 +2246,15 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
         content_hash: 0,
     });
     crate::app_tests::edit_behind_the_apps_back(&mut rec, |rec| {
-        let linear = Instance::for_test(rec.alloc_id(), prism_core::ToolId("builtin.mask.linear".into()));
+        let linear = Instance::for_test(
+            rec.alloc_id(),
+            prism_core::ToolId("builtin.mask.linear".into()),
+        );
         rec.set_stack(vec![StackEntry::Tool(linear)]);
     });
-    rt.state.lib.copied = Some(Arc::new(crate::library_batch::Copied::of(rt.state.engine.get().unwrap().registry(), &rec).unwrap()));
+    rt.state.lib.copied = Some(Arc::new(
+        crate::library_batch::Copied::of(rt.state.engine.get().unwrap().registry(), &rec).unwrap(),
+    ));
     long_press(&mut rt, &ThumbKey::Library(a).cell_key());
     tap(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-paste");
@@ -1948,16 +2282,28 @@ fn an_export_that_loses_the_engine_between_two_photos_waits_for_it_and_exports_e
     }
     media.hold(&["fake:a"]);
     tap(&mut rt, "library-export");
-    settle(&mut rt, "the first photo under way", |_| !media.held.lock().unwrap().is_empty());
+    settle(&mut rt, "the first photo under way", |_| {
+        !media.held.lock().unwrap().is_empty()
+    });
     rt.state.engine.lose();
     media.release();
     settle(&mut rt, "the batch waiting for the engine", |s| {
-        s.in_flight().any(|owner| owner == crate::render::InFlight::BatchWaitsForTheEngine) && !s.lib.in_flight()
+        s.in_flight()
+            .any(|owner| owner == crate::render::InFlight::BatchWaitsForTheEngine)
+            && !s.lib.in_flight()
     });
-    assert_eq!(rt.state.lib.batch.as_ref().map(|b| b.not_started()), Some(2), "no photo leaves the batch while it waits");
+    assert_eq!(
+        rt.state.lib.batch.as_ref().map(|b| b.not_started()),
+        Some(2),
+        "no photo leaves the batch while it waits"
+    );
     rt.update(|s, _| s.start_engine(crate::render::own_gpu().unwrap()));
     settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
-    assert_eq!(toast_text(&rt.state), "Exported 3 photos", "every selected photo is done, none skipped or failed");
+    assert_eq!(
+        toast_text(&rt.state),
+        "Exported 3 photos",
+        "every selected photo is done, none skipped or failed"
+    );
     assert_eq!(media.exports.files.lock().unwrap().len(), 3);
 }
 
@@ -1971,7 +2317,9 @@ fn select_three_and_export(rt: &mut Rt, media: &FakeMedia) {
     }
     media.hold(&["fake:a"]);
     tap(rt, "library-export");
-    settle(rt, "the first photo under way", |_| !media.held.lock().unwrap().is_empty());
+    settle(rt, "the first photo under way", |_| {
+        !media.held.lock().unwrap().is_empty()
+    });
 }
 
 fn export_three_and_wait_for_a_lost_engine(rt: &mut Rt, media: &FakeMedia) {
@@ -1979,7 +2327,9 @@ fn export_three_and_wait_for_a_lost_engine(rt: &mut Rt, media: &FakeMedia) {
     rt.state.engine.lose();
     media.release();
     settle(rt, "the batch waiting for the engine", |s| {
-        s.in_flight().any(|owner| owner == crate::render::InFlight::BatchWaitsForTheEngine) && !s.lib.in_flight()
+        s.in_flight()
+            .any(|owner| owner == crate::render::InFlight::BatchWaitsForTheEngine)
+            && !s.lib.in_flight()
     });
 }
 
@@ -1989,10 +2339,19 @@ fn a_batch_waiting_for_the_engine_says_so_and_starts_as_the_engine_is_set() {
     let mut rt = app_on(media.clone(), None);
     export_three_and_wait_for_a_lost_engine(&mut rt, &media);
     rt.frame(1.0 / 60.0);
-    assert_eq!(element(&rt, crate::library_ui::keys::LIBRARY_BATCH).label.as_deref(), Some("Waiting for the GPU"));
+    assert_eq!(
+        element(&rt, crate::library_ui::keys::LIBRARY_BATCH)
+            .label
+            .as_deref(),
+        Some("Waiting for the GPU")
+    );
     let keyed = crate::render::make_engine(crate::render::own_gpu().unwrap()).unwrap();
     rt.state.set_engine(keyed);
-    assert_eq!(rt.state.lib.batch.as_ref().map(|b| b.jobs_built()), Some(1), "the engine starts the waiting batch at once");
+    assert_eq!(
+        rt.state.lib.batch.as_ref().map(|b| b.jobs_built()),
+        Some(1),
+        "the engine starts the waiting batch at once"
+    );
     settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
     assert_eq!(toast_text(&rt.state), "Exported 3 photos");
 }
@@ -2004,7 +2363,10 @@ fn a_batch_waiting_for_an_engine_that_cannot_start_ends_with_the_photos_not_star
     export_three_and_wait_for_a_lost_engine(&mut rt, &media);
     rt.update(|s, _| s.gpu_arrived(crate::render::own_gpu().unwrap(), false));
     settle(&mut rt, "ended", |s| s.lib.batch.is_none() && idle(s));
-    assert_eq!(toast_text(&rt.state), "Exported 1 photo, 2 skipped because the GPU is unavailable");
+    assert_eq!(
+        toast_text(&rt.state),
+        "Exported 1 photo, 2 skipped because the GPU is unavailable"
+    );
 }
 
 #[test]
@@ -2025,7 +2387,10 @@ fn a_batch_started_while_the_engine_cannot_start_ends_at_once_with_its_photos_sk
     }
     tap(&mut rt, "library-export");
     assert!(rt.state.lib.batch.is_none(), "the batch ends at once");
-    assert_eq!(toast_text(&rt.state), "Exported 0 photos, 3 skipped because the GPU is unavailable");
+    assert_eq!(
+        toast_text(&rt.state),
+        "Exported 0 photos, 3 skipped because the GPU is unavailable"
+    );
 }
 
 #[test]
@@ -2035,11 +2400,17 @@ fn a_batch_waits_for_a_gpu_that_does_not_come_at_most_its_limit_while_the_app_ru
     export_three_and_wait_for_a_lost_engine(&mut rt, &media);
     let limit = crate::library_ui::batch::A_BATCH_WAITS_FOR_THE_GPU_AT_MOST.as_secs_f64();
     rt.frame(limit - 1.0);
-    assert!(rt.state.lib.batch.is_some(), "it still waits within the limit");
+    assert!(
+        rt.state.lib.batch.is_some(),
+        "it still waits within the limit"
+    );
     rt.frame(1.5);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.lib.batch.is_none(), "past the limit it ends");
-    assert_eq!(toast_text(&rt.state), "Exported 1 photo, 2 skipped because the GPU is unavailable");
+    assert_eq!(
+        toast_text(&rt.state),
+        "Exported 1 photo, 2 skipped because the GPU is unavailable"
+    );
 }
 
 #[test]
@@ -2052,15 +2423,22 @@ fn opening_or_exporting_after_a_gpu_loss_with_no_new_device_says_the_gpu_has_not
     let a = photo_id(&rt.state, "fake:a");
     tap(&mut rt, &ThumbKey::Library(a).cell_key());
     assert_eq!(rt.state.lib.screen(), Screen::Library);
-    assert_eq!(toast_text(&rt.state), crate::state::THE_GPU_HAS_NOT_COME_BACK);
+    assert_eq!(
+        toast_text(&rt.state),
+        crate::state::THE_GPU_HAS_NOT_COME_BACK
+    );
     long_press(&mut rt, &ThumbKey::Library(a).cell_key());
     tap(&mut rt, "library-export");
     assert!(rt.state.lib.batch.is_none());
-    assert_eq!(toast_text(&rt.state), crate::state::THE_GPU_HAS_NOT_COME_BACK);
+    assert_eq!(
+        toast_text(&rt.state),
+        crate::state::THE_GPU_HAS_NOT_COME_BACK
+    );
 }
 
 #[test]
-fn a_photo_whose_job_loses_the_engine_goes_back_to_the_batch_and_is_exported_once_the_engine_returns() {
+fn a_photo_whose_job_loses_the_engine_goes_back_to_the_batch_and_is_exported_once_the_engine_returns()
+ {
     let media = phone();
     let mut rt = app_on(media.clone(), None);
     on_an_engine_of_its_own(&mut rt);
@@ -2068,7 +2446,11 @@ fn a_photo_whose_job_loses_the_engine_goes_back_to_the_batch_and_is_exported_onc
     rt.state.engine.get().unwrap().gpu().mark_lost();
     media.release();
     settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
-    assert_eq!(toast_text(&rt.state), "Exported 3 photos", "the photo under way is not counted failed");
+    assert_eq!(
+        toast_text(&rt.state),
+        "Exported 3 photos",
+        "the photo under way is not counted failed"
+    );
     assert_eq!(media.exports.files.lock().unwrap().len(), 3);
 }
 
@@ -2078,7 +2460,9 @@ fn on_an_engine_of_its_own(rt: &mut Rt) {
         s.engine.lose();
         s.start_engine(its_own);
     });
-    settle(rt, "its own engine", |s| s.engine.get().is_some() && idle(s));
+    settle(rt, "its own engine", |s| {
+        s.engine.get().is_some() && idle(s)
+    });
 }
 
 #[test]
@@ -2095,18 +2479,24 @@ fn a_photo_whose_job_loses_the_engine_twice_is_failed_and_the_batch_goes_on_with
     });
     settle(&mut rt, "the other engine", |s| s.engine.get().is_some());
     media.let_one_open_through("fake:a");
-    settle(&mut rt, "the photo under way again", |_| media.held.lock().unwrap().len() == 2);
+    settle(&mut rt, "the photo under way again", |_| {
+        media.held.lock().unwrap().len() == 2
+    });
     rt.state.engine.get().unwrap().gpu().mark_lost();
     media.release();
     settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
     let said = toast_text(&rt.state).to_string();
     assert!(said.starts_with("Exported 2 photos; 1 failed: "), "{said}");
-    assert!(said.ends_with(crate::library_ui::batch::THE_GPU_RESET_ON_IT_TWICE), "{said}");
+    assert!(
+        said.ends_with(crate::library_ui::batch::THE_GPU_RESET_ON_IT_TWICE),
+        "{said}"
+    );
     assert_eq!(media.exports.files.lock().unwrap().len(), 2);
 }
 
 #[test]
-fn a_stopped_batch_whose_running_job_loses_the_engine_finishes_with_it_skipped_and_exports_nothing_more() {
+fn a_stopped_batch_whose_running_job_loses_the_engine_finishes_with_it_skipped_and_exports_nothing_more()
+ {
     let media = phone();
     let mut rt = app_on(media.clone(), None);
     on_an_engine_of_its_own(&mut rt);
@@ -2116,8 +2506,13 @@ fn a_stopped_batch_whose_running_job_loses_the_engine_finishes_with_it_skipped_a
     media.release();
     settle(&mut rt, "finished", |s| s.lib.batch.is_none());
     assert_eq!(toast_text(&rt.state), "Exported 0 photos, 3 skipped");
-    settle(&mut rt, "the engine back", |s| s.engine.get().is_some_and(|e| !e.is_gpu_lost()) && idle(s));
-    assert!(media.exports.files.lock().unwrap().is_empty(), "nothing is exported once the engine returns");
+    settle(&mut rt, "the engine back", |s| {
+        s.engine.get().is_some_and(|e| !e.is_gpu_lost()) && idle(s)
+    });
+    assert!(
+        media.exports.files.lock().unwrap().is_empty(),
+        "nothing is exported once the engine returns"
+    );
 }
 
 #[test]
@@ -2133,14 +2528,25 @@ fn stopping_a_batch_leaves_the_photos_not_started() {
         !media.held.lock().unwrap().is_empty()
     });
     let batch = rt.state.lib.batch.as_ref().unwrap();
-    assert_eq!(batch.jobs_built(), 1, "the batch builds a job only when there is room for it");
+    assert_eq!(
+        batch.jobs_built(),
+        1,
+        "the batch builds a job only when there is room for it"
+    );
     assert_eq!(batch.not_started(), 1);
     tap(&mut rt, "library-batch-stop");
     media.release();
     settle(&mut rt, "stopped", |s| s.lib.batch.is_none() && idle(s));
     let msg = toast_text(&rt.state);
-    assert!(msg.contains(", 1 skipped"), "exactly the photo not started is skipped: {msg}");
-    assert_eq!(*media.held.lock().unwrap(), ["fake:c"], "only the first photo started");
+    assert!(
+        msg.contains(", 1 skipped"),
+        "exactly the photo not started is skipped: {msg}"
+    );
+    assert_eq!(
+        *media.held.lock().unwrap(),
+        ["fake:c"],
+        "only the first photo started"
+    );
     assert!(
         rt.state.lib.library.get(c).unwrap().edited,
         "the one under way finished: {msg}"
@@ -2185,10 +2591,7 @@ fn reset_makes_the_thumbnail_again_and_skips_photos_without_edits() {
     assert!(!rt.state.lib.library.get(a).unwrap().edited);
     assert!(saved(&rt, a).is_none());
     rt.state.lib.library.flush();
-    assert!(
-        rt.state.lib.library.has_thumb(a),
-        "its new thumbnail stays"
-    );
+    assert!(rt.state.lib.library.has_thumb(a), "its new thumbnail stays");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2218,11 +2621,16 @@ fn raw_tiles_show_previews_their_decoder_does_not_extract() {
     import(&mut rt, &["fake:a", "fake:o"]);
     settle(&mut rt, "imported", idle);
     let o = photo_id(&rt.state, "fake:o");
-    wait_for(&mut rt, "the raw's thumbnail", |rt| shown_thumb(rt, o).is_some());
+    wait_for(&mut rt, "the raw's thumbnail", |rt| {
+        shown_thumb(rt, o).is_some()
+    });
     let img = shown_thumb(&rt, o).unwrap();
     crate::media::test_files::upright_for(&img, 6).unwrap();
     wait_for(&mut rt, "its aspect", |rt| aspect(rt, o).is_some());
-    assert!((aspect(&rt, o).unwrap() - 0.5).abs() < 0.02, "a portrait tile");
+    assert!(
+        (aspect(&rt, o).unwrap() - 0.5).abs() < 0.02,
+        "a portrait tile"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2231,7 +2639,11 @@ fn give_edits(rt: &mut Rt, id: PhotoId, rec: &prism_core::edit::EditRecord) {
     rt.update(move |s, _| {
         let key = SourceId(format!("test-source-{id}"));
         s.lib.library.note_opened(id, &key, true);
-        s.lib.library.save_record(id, &Arc::new(rec.clone()), crate::document::ContentVersion::next());
+        s.lib.library.save_record(
+            id,
+            &Arc::new(rec.clone()),
+            crate::document::ContentVersion::next(),
+        );
     });
     settle(rt, "saved", idle);
 }
@@ -2265,9 +2677,9 @@ fn reset_removes_masks_and_tone_from_photos_and_raws() {
         })
     };
     let tone = |rec: &prism_core::edit::EditRecord| {
-        rec.stack()
-            .iter()
-            .any(|e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool().0 == "builtin.tone"))
+        rec.stack().iter().any(
+            |e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool().0 == "builtin.tone"),
+        )
     };
     let shape: Vec<String> = rec
         .stack()
@@ -2275,7 +2687,11 @@ fn reset_removes_masks_and_tone_from_photos_and_raws() {
         .map(|e| match e {
             prism_core::edit::StackEntry::Tool(i) => i.tool().0.clone(),
             prism_core::edit::StackEntry::Masked(m) => {
-                format!("mask({} layers, {} entries)", m.mask.layers.len(), m.entries().len())
+                format!(
+                    "mask({} layers, {} entries)",
+                    m.mask.layers.len(),
+                    m.entries().len()
+                )
             }
         })
         .collect();
@@ -2339,7 +2755,10 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
     assert_eq!(toast_text(&rt.state), "Reset the edits of 1 photo");
     assert!(!rt.state.lib.library.get(d).unwrap().edited);
     assert!(saved(&rt, d).is_none());
-    assert!(shown_thumb(&rt, d).is_none(), "the edited thumbnail isn't shown");
+    assert!(
+        shown_thumb(&rt, d).is_none(),
+        "the edited thumbnail isn't shown"
+    );
     rt.state.lib.library.flush();
     assert!(!rt.state.lib.library.has_thumb(d), "nor kept");
     let _ = std::fs::remove_dir_all(&dir);
@@ -2372,11 +2791,10 @@ fn tiles_are_sharp(system: Option<u32>) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    phone
-        .items
-        .lock()
-        .unwrap()
-        .push((item("fake:big", "big.png", "Camera", now + 5), png(2400, 1600, 70)));
+    phone.items.lock().unwrap().push((
+        item("fake:big", "big.png", "Camera", now + 5),
+        png(2400, 1600, 70),
+    ));
     let mut rt = app_at(phone, Some(&dir), 4.0);
     import(&mut rt, &["fake:big", "fake:a"]);
     settle(&mut rt, "imported", idle);
@@ -2403,7 +2821,10 @@ fn tiles_are_sharp(system: Option<u32>) {
     );
     rt.state.lib.library.flush();
     for b in [THUMB_BUCKETS[0], bucket] {
-        assert!(rt.state.lib.library.thumb_path(id, b).unwrap().exists(), "{b} kept");
+        assert!(
+            rt.state.lib.library.thumb_path(id, b).unwrap().exists(),
+            "{b} kept"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2440,9 +2861,18 @@ fn stage_fit_rect(rt: &Rt, aspect: crate::geometry::Aspect) -> [f32; 4] {
     let [x, y, w, h] = rect_of(rt, crate::stage::keys::PREVIEW);
     let target = rt.state.session.stage.target;
     let stage = target.stage().expect("the stage's target, once laid out");
-    assert_near([0.0, 0.0, stage.width, stage.height], [0.0, 0.0, w, h], "the stage at its target");
+    assert_near(
+        [0.0, 0.0, stage.width, stage.height],
+        [0.0, 0.0, w, h],
+        "the stage at its target",
+    );
     let fit = target.fit(aspect).unwrap();
-    [x + fit.origin.x, y + fit.origin.y, fit.size.width, fit.size.height]
+    [
+        x + fit.origin.x,
+        y + fit.origin.y,
+        fit.size.width,
+        fit.size.height,
+    ]
 }
 
 fn flight_library(name: &str) -> (Rt, std::path::PathBuf) {
@@ -2498,8 +2928,14 @@ fn photos_fly_between_their_tile_and_the_stage() {
     assert_eq!(rt.state.lib.screen(), Screen::Editor);
     let start = element(&rt, crate::library_ui::keys::STAGE_PHOTO);
     assert_near(start.rect, tile, "flies from its tile");
-    assert!(element(&rt, crate::chrome::keys::HEADER).opacity < 0.5, "the header fades in");
-    assert!(has(&rt, crate::tool_row::keys::TOOL_ROW), "the tool row's place");
+    assert!(
+        element(&rt, crate::chrome::keys::HEADER).opacity < 0.5,
+        "the header fades in"
+    );
+    assert!(
+        has(&rt, crate::tool_row::keys::TOOL_ROW),
+        "the tool row's place"
+    );
     rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
     let (mid, to) = {
         let e = element(&rt, crate::library_ui::keys::STAGE_PHOTO);
@@ -2514,8 +2950,16 @@ fn photos_fly_between_their_tile_and_the_stage() {
     assert_near(landed, to, "lands where it is laid out");
     let fit = opened_at_fit(&mut rt);
     assert!(element(&rt, crate::chrome::keys::HEADER).opacity > 0.99);
-    assert_near(element(&rt, crate::library_ui::keys::STAGE_PHOTO).rect, fit, "the photo's place at fit");
-    assert_near(landed, fit, "where it landed: the stage keeps its size as the photo shows");
+    assert_near(
+        element(&rt, crate::library_ui::keys::STAGE_PHOTO).rect,
+        fit,
+        "the photo's place at fit",
+    );
+    assert_near(
+        landed,
+        fit,
+        "where it landed: the stage keeps its size as the photo shows",
+    );
 
     press_still(&mut rt, "library");
     assert_eq!(rt.state.lib.screen(), Screen::Library);
@@ -2541,7 +2985,11 @@ fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
     let tile = shown_tile(&mut rt, id);
 
     press_still(&mut rt, &tile_key);
-    assert_near(element(&rt, crate::library_ui::keys::STAGE_PHOTO).rect, tile, "it still flies open from its tile");
+    assert_near(
+        element(&rt, crate::library_ui::keys::STAGE_PHOTO).rect,
+        tile,
+        "it still flies open from its tile",
+    );
     opened_at_fit(&mut rt);
 
     press_still(&mut rt, "library");
@@ -2549,7 +2997,10 @@ fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
     let back = element(&rt, &image_key);
     assert!(!back.flying, "no flight back from the stage");
     assert_near(back.rect, tile, "shows in its tile at the restored scroll");
-    let stage = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(crate::library_ui::keys::STAGE_PHOTO));
+    let stage = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(crate::library_ui::keys::STAGE_PHOTO));
     assert!(stage.is_none_or(|e| e.exiting), "the stage photo leaves");
     frames(&mut rt, 30);
     assert_near(element(&rt, &image_key).rect, tile, "stays in its tile");
@@ -2564,11 +3015,10 @@ fn heic_photos_are_decoded_by_the_platform_for_thumbnails_and_the_editor() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    phone
-        .items
-        .lock()
-        .unwrap()
-        .push((item("fake:h", "h.heic", "Camera", now + 5), heic(&png(90, 60, 30))));
+    phone.items.lock().unwrap().push((
+        item("fake:h", "h.heic", "Camera", now + 5),
+        heic(&png(90, 60, 30)),
+    ));
     let mut rt = app_on(phone, Some(&dir));
     open_picker(&mut rt);
     wait_for(&mut rt, "its picker thumbnail", |rt| {
@@ -2633,7 +3083,11 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
         thumb_size(rt, &ThumbKey::Media("fake:a".into())).is_some()
     });
     settle(&mut rt, "the picker's thumbnails", idle);
-    assert_eq!(develops.load(Ordering::SeqCst), 0, "the picker developed a raw");
+    assert_eq!(
+        develops.load(Ordering::SeqCst),
+        0,
+        "the picker developed a raw"
+    );
     escape(&mut rt);
     let mut all: Vec<&str> = uris.iter().map(String::as_str).collect();
     all.push("fake:a");
@@ -2649,12 +3103,19 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     for &id in &ids {
         wait_for(&mut rt, "a developed thumbnail", |rt| developed(rt, id));
         let img = shown_thumb(&rt, id).unwrap();
-        let lum: Vec<u32> = img.pixels().map(|p| p[0] as u32 + p[1] as u32 + p[2] as u32).collect();
+        let lum: Vec<u32> = img
+            .pixels()
+            .map(|p| p[0] as u32 + p[1] as u32 + p[2] as u32)
+            .collect();
         let (lo, hi) = (lum.iter().min().unwrap(), lum.iter().max().unwrap());
         assert!(hi - lo > 100, "photo {id} shows a picture, not a flat tile");
     }
     eprintln!("library thumbnails developed in {:?}", started.elapsed());
-    assert_eq!(develops.load(Ordering::SeqCst), ids.len() as u64, "each developed once");
+    assert_eq!(
+        develops.load(Ordering::SeqCst),
+        ids.len() as u64,
+        "each developed once"
+    );
 
     open_from_library(&mut rt, "fake:a");
     edit_exposure(&mut rt, 0.5);
@@ -2672,7 +3133,10 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     tap(&mut rt, "library-reset");
     tap(&mut rt, "reset-ok");
     settle(&mut rt, "reset", |s| s.lib.batch.is_none() && idle(s));
-    assert_eq!(toast_text(&rt.state), format!("Reset the edits of {} photos", ids.len()));
+    assert_eq!(
+        toast_text(&rt.state),
+        format!("Reset the edits of {} photos", ids.len())
+    );
     for &id in &ids {
         assert!(!rt.state.lib.library.get(id).unwrap().edited);
         wait_for(&mut rt, "its thumbnail again", |rt| developed(rt, id));
@@ -2696,11 +3160,10 @@ fn now_secs() -> i64 {
 #[test]
 fn a_raw_nothing_can_read_shows_the_system_thumbnail() {
     let phone = phone();
-    phone
-        .items
-        .lock()
-        .unwrap()
-        .push((item("fake:x", "x.dng", "Raw", now_secs() + 5), unreadable_raw()));
+    phone.items.lock().unwrap().push((
+        item("fake:x", "x.dng", "Raw", now_secs() + 5),
+        unreadable_raw(),
+    ));
     phone
         .system_only
         .lock()
@@ -2728,7 +3191,12 @@ fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
     let phone = phone();
     for i in 0..4 {
         phone.items.lock().unwrap().push((
-            item(&format!("fake:x{i}"), &format!("x{i}.dng"), "Raw", now_secs() + 5 + i),
+            item(
+                &format!("fake:x{i}"),
+                &format!("x{i}.dng"),
+                "Raw",
+                now_secs() + 5 + i,
+            ),
             unreadable_raw(),
         ));
     }
@@ -2747,7 +3215,10 @@ fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
             .unwrap()
             .recv_timeout(std::time::Duration::from_secs(20));
     });
-    import(&mut rt, &["fake:x0", "fake:x1", "fake:x2", "fake:x3", "fake:a"]);
+    import(
+        &mut rt,
+        &["fake:x0", "fake:x1", "fake:x2", "fake:x3", "fake:a"],
+    );
     wait_for(&mut rt, "a develop under way", |_| first.try_recv().is_ok());
     let id = photo_id(&rt.state, "fake:a");
     tap(&mut rt, &ThumbKey::Library(id).cell_key());
@@ -2755,7 +3226,11 @@ fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
     go.send(()).unwrap();
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     assert_eq!(rt.state.lib.editing, Some(id));
-    assert_eq!(develops.load(Ordering::SeqCst), 1, "only the develop under way ran");
+    assert_eq!(
+        develops.load(Ordering::SeqCst),
+        1,
+        "only the develop under way ran"
+    );
 }
 
 #[test]
@@ -2763,7 +3238,12 @@ fn a_photo_opened_through_the_editor_develops_no_raw_while_it_is_open() {
     let phone = phone();
     for i in 0..4 {
         phone.items.lock().unwrap().push((
-            item(&format!("fake:x{i}"), &format!("x{i}.dng"), "Raw", now_secs() + 5 + i),
+            item(
+                &format!("fake:x{i}"),
+                &format!("x{i}.dng"),
+                "Raw",
+                now_secs() + 5 + i,
+            ),
             unreadable_raw(),
         ));
     }
@@ -2777,16 +3257,28 @@ fn a_photo_opened_through_the_editor_develops_no_raw_while_it_is_open() {
     crate::test_seam::on(crate::test_seam::At::ThumbnailDevelopStarted, move || {
         counted.fetch_add(1, Ordering::SeqCst);
         let _ = started.lock().unwrap().send(());
-        let _ = wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(20));
+        let _ = wait
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(20));
     });
     import(&mut rt, &["fake:x0", "fake:x1", "fake:x2", "fake:x3"]);
     wait_for(&mut rt, "a develop under way", |_| first.try_recv().is_ok());
-    rt.update(|s, _| crate::editor::open_photo(s, FileHandle::from_bytes("a.png", png(64, 48, 90))));
+    rt.update(|s, _| {
+        crate::editor::open_photo(s, FileHandle::from_bytes("a.png", png(64, 48, 90)))
+    });
     assert_eq!(rt.state.lib.screen(), Screen::Editor);
     go.send(()).unwrap();
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
-    assert!(!rt.state.lib.in_flight(), "the store owes nothing once the running develop lands");
-    assert_eq!(develops.load(Ordering::SeqCst), 1, "only the develop under way ran");
+    assert!(
+        !rt.state.lib.in_flight(),
+        "the store owes nothing once the running develop lands"
+    );
+    assert_eq!(
+        develops.load(Ordering::SeqCst),
+        1,
+        "only the develop under way ran"
+    );
 }
 
 #[test]
@@ -2815,7 +3307,9 @@ fn only_heif_photos_are_opened_by_the_platform_within_the_size_limit() {
         let key = ThumbKey::Library(id).cell_key();
         wait_for(&mut rt, &key, |rt| rt.find(&key).is_some());
         tap(&mut rt, &key);
-        settle(&mut rt, "open failed", |s| s.lib.screen() == Screen::Library && idle(s));
+        settle(&mut rt, "open failed", |s| {
+            s.lib.screen() == Screen::Library && idle(s)
+        });
         assert!(rt.state.session.doc.rec().is_none(), "{uri} opened");
         if uri == "fake:h" {
             assert!(
@@ -2846,7 +3340,14 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
         let photo = rt.state.lib.editing.expect("editing");
         rt.state.settings.unapplied_guides = setting;
         tap(&mut rt, "tool-builtin.geometry");
-        let id = rt.state.session.doc.pending().map(|p| p.id()).or(rt.state.open_committed_tool()).unwrap();
+        let id = rt
+            .state
+            .session
+            .doc
+            .pending()
+            .map(|p| p.id())
+            .or(rt.state.open_committed_tool())
+            .unwrap();
         rt.update(|s, _| {
             crate::open_guided(s, id);
             crate::pending_guides::stage(
@@ -2867,14 +3368,21 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
         }
         settle(&mut rt, "saved", idle);
         assert!(rt.state.session.guides.edits.pending().is_none());
-        let lines = prism_tools::builtin("builtin.geometry").def().line_guides().expect("geometry has guides").lines.clone();
+        let lines = prism_tools::builtin("builtin.geometry")
+            .def()
+            .line_guides()
+            .expect("geometry has guides")
+            .lines
+            .clone();
         let guides = saved(&rt, photo)
             .and_then(|rec| {
                 rec.stack().iter().find_map(|e| match e {
-                    prism_core::edit::StackEntry::Tool(i) if i.id() == id => match i.params().at(&lines) {
-                        Some(prism_core::ParamValue::List(items)) => Some(items.len()),
-                        _ => Some(0),
-                    },
+                    prism_core::edit::StackEntry::Tool(i) if i.id() == id => {
+                        match i.params().at(&lines) {
+                            Some(prism_core::ParamValue::List(items)) => Some(items.len()),
+                            _ => Some(0),
+                        }
+                    }
                     _ => None,
                 })
             })
@@ -2904,7 +3412,14 @@ fn wait_with_toasts(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) -> Vec<
 }
 
 fn tile_of(rt: &Rt, uri: &str) -> Option<[f32; 4]> {
-    let id = rt.state.lib.library.photos_placed_or_held().iter().find(|p| p.uri == uri)?.id;
+    let id = rt
+        .state
+        .lib
+        .library
+        .photos_placed_or_held()
+        .iter()
+        .find(|p| p.uri == uri)?
+        .id;
     let key = ThumbKey::Library(id).cell_key();
     rt.elements()
         .into_iter()
@@ -2916,9 +3431,16 @@ fn tile_of(rt: &Rt, uri: &str) -> Option<[f32; 4]> {
 fn a_large_import_shows_its_first_piece_at_once_and_says_it_was_imported_when_all_is_read() {
     let media = phone();
     let many: Vec<String> = (0..70).map(|i| format!("fake:n{i}")).collect();
-    media.items.lock().unwrap().extend(many.iter().enumerate().map(|(i, uri)| {
-        (item(uri, &format!("n{i}.png"), "Many", 1000 - i as i64), png(8, 6, i as u8))
-    }));
+    media
+        .items
+        .lock()
+        .unwrap()
+        .extend(many.iter().enumerate().map(|(i, uri)| {
+            (
+                item(uri, &format!("n{i}.png"), "Many", 1000 - i as i64),
+                png(8, 6, i as u8),
+            )
+        }));
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:b"]);
     settle(&mut rt, "imported", idle);
@@ -2926,22 +3448,41 @@ fn a_large_import_shows_its_first_piece_at_once_and_says_it_was_imported_when_al
     media.hold(&["fake:n65"]);
     pick_and_import(&mut rt, &many);
     let (first_piece, rest) = many.split_at(crate::library::PHOTOS_PLACED_TOGETHER);
-    let held = |rt: &Rt, uris: &[String]| uris.iter().map(|u| rt.state.lib.library.is_held(photo_id(&rt.state, u))).collect::<Vec<_>>();
+    let held = |rt: &Rt, uris: &[String]| {
+        uris.iter()
+            .map(|u| rt.state.lib.library.is_held(photo_id(&rt.state, u)))
+            .collect::<Vec<_>>()
+    };
     wait_for(&mut rt, "the first piece placed", |rt| {
         !media.held.lock().unwrap().is_empty() && held(rt, first_piece).iter().all(|h| !h)
     });
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
-        assert!(held(&rt, rest).iter().all(|h| *h), "the rest waits for its headers");
+        assert!(
+            held(&rt, rest).iter().all(|h| *h),
+            "the rest waits for its headers"
+        );
         assert!(rest.iter().all(|u| tile_of(&rt, u).is_none()));
     }
-    assert!(!toast_text(&rt.state).contains("70"), "{}", toast_text(&rt.state));
+    assert!(
+        !toast_text(&rt.state).contains("70"),
+        "{}",
+        toast_text(&rt.state)
+    );
 
     media.release();
-    let toasts = wait_with_toasts(&mut rt, "the import placed", |rt| !rt.state.lib.library.holds_any());
+    let toasts = wait_with_toasts(&mut rt, "the import placed", |rt| {
+        !rt.state.lib.library.holds_any()
+    });
     let ids: Vec<PhotoId> = many.iter().map(|u| photo_id(&rt.state, u)).collect();
-    assert!(ids.iter().all(|id| aspect(&rt, *id).is_some()), "every shape was read first");
-    assert_eq!(toasts.last().map(String::as_str), Some("Imported 70 photos"));
+    assert!(
+        ids.iter().all(|id| aspect(&rt, *id).is_some()),
+        "every shape was read first"
+    );
+    assert_eq!(
+        toasts.last().map(String::as_str),
+        Some("Imported 70 photos")
+    );
 }
 
 #[test]
@@ -2952,13 +3493,19 @@ fn a_small_import_made_during_a_large_one_is_placed_after_at_most_the_job_alread
     let mut rt = app_on(media.clone(), None);
     media.hold(&[large[0].as_str()]);
     pick_and_import(&mut rt, large);
-    wait_for(&mut rt, "the first job running", |_| !media.held.lock().unwrap().is_empty());
+    wait_for(&mut rt, "the first job running", |_| {
+        !media.held.lock().unwrap().is_empty()
+    });
     pick_and_import(&mut rt, small);
     media.release();
     let placed = |rt: &Rt, uris: &[String]| {
-        uris.iter().filter(|u| !rt.state.lib.library.is_held(photo_id(&rt.state, u))).count()
+        uris.iter()
+            .filter(|u| !rt.state.lib.library.is_held(photo_id(&rt.state, u)))
+            .count()
     };
-    wait_for(&mut rt, "the small import placed", |rt| placed(rt, small) == small.len());
+    wait_for(&mut rt, "the small import placed", |rt| {
+        placed(rt, small) == small.len()
+    });
     assert!(
         placed(&rt, large) <= 2 * per_job - small.len(),
         "{} of the large import were placed first",
@@ -2970,7 +3517,10 @@ fn a_small_import_made_during_a_large_one_is_placed_after_at_most_the_job_alread
 fn unreadable_headers_and_failed_reads_still_show_the_photos() {
     let media = phone();
     media.items.lock().unwrap().extend([
-        (item("fake:bad", "bad.jpg", "Broken", 5), b"not an image".to_vec()),
+        (
+            item("fake:bad", "bad.jpg", "Broken", 5),
+            b"not an image".to_vec(),
+        ),
         (item("fake:boom", "boom.png", "Broken", 4), png(30, 20, 7)),
     ]);
     let mut rt = app_on(media.clone(), None);
@@ -2978,7 +3528,10 @@ fn unreadable_headers_and_failed_reads_still_show_the_photos() {
     let toasts = wait_with_toasts(&mut rt, "an unreadable photo shown", |rt| {
         tile_of(rt, "fake:bad").is_some() && tile_of(rt, "fake:c").is_some()
     });
-    assert!(toasts.iter().any(|t| t == "Imported 2 photos"), "{toasts:?}");
+    assert!(
+        toasts.iter().any(|t| t == "Imported 2 photos"),
+        "{toasts:?}"
+    );
 
     media.panics.lock().unwrap().insert("fake:boom".into());
     pick_and_import(&mut rt, &["fake:boom".into(), "fake:d".into()]);
@@ -2995,28 +3548,55 @@ fn gpu_loss_skips_the_running_tool_until_retry() {
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     let photo = rt.state.lib.editing.expect("editing");
     rt.update(|s, _| crate::add_tool(s, &prism_core::ToolId::new("builtin.grain")));
-    let at = rt.state.open_committed_tool().expect("the grain tool is open");
-    rt.update(|s, _| crate::set_param(s, at, prism_core::param_path!("amount"), 60.0, Progress::Completed));
+    let at = rt
+        .state
+        .open_committed_tool()
+        .expect("the grain tool is open");
+    rt.update(|s, _| {
+        crate::set_param(
+            s,
+            at,
+            prism_core::param_path!("amount"),
+            60.0,
+            Progress::Completed,
+        )
+    });
     settle(&mut rt, "rendered", |s| s.has_preview && idle(s));
     let source = rt.state.session.doc.rec().unwrap().source().id.clone();
     rt.update(|s, _| {
-        s.engine.get().unwrap().debug_hang(vec![prism_core::GpuSuspect {
-            source: source.clone(),
-            at,
-            tool: prism_core::ToolId::new("builtin.grain"),
-        }]);
+        s.engine
+            .get()
+            .unwrap()
+            .debug_hang(vec![prism_core::GpuSuspect {
+                source: source.clone(),
+                at,
+                tool: prism_core::ToolId::new("builtin.grain"),
+            }]);
         s.engine_lost();
     });
-    assert!(toast_text(&rt.state).contains("while Grain ran"), "{}", toast_text(&rt.state));
+    assert!(
+        toast_text(&rt.state).contains("while Grain ran"),
+        "{}",
+        toast_text(&rt.state)
+    );
     settle(&mut rt, "reopened", |s| {
         s.lib.editing == Some(photo) && s.has_preview && idle(s)
     });
     let skipped = |rt: &Rt| {
         let s = &rt.state;
-        s.engine.get().unwrap().skipped(s.session.doc.rec().unwrap())
+        s.engine
+            .get()
+            .unwrap()
+            .skipped(s.session.doc.rec().unwrap())
     };
-    assert_eq!(skipped(&rt).iter().map(|k| k.why).collect::<Vec<_>>(), [Skip::GpuLost]);
-    assert!(rt.state.session.doc.rec().unwrap().find(at).is_some(), "the instance stays");
+    assert_eq!(
+        skipped(&rt).iter().map(|k| k.why).collect::<Vec<_>>(),
+        [Skip::GpuLost]
+    );
+    assert!(
+        rt.state.session.doc.rec().unwrap().find(at).is_some(),
+        "the instance stays"
+    );
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "missing-dialog"), "the notice with Retry");
     tap(&mut rt, "missing-retry");
@@ -3053,12 +3633,18 @@ fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
     std::fs::write(root.join("Day 2").join("b.png"), png(100, 160, 90)).unwrap();
     std::fs::write(root.join("notes.txt"), b"not a photo").unwrap();
     let mut rt = desk_on(phone());
-    assert!(has(&rt, crate::library_ui::keys::DESK_LIB_EMPTY), "{:?}", desk_shown(&rt));
+    assert!(
+        has(&rt, crate::library_ui::keys::DESK_LIB_EMPTY),
+        "{:?}",
+        desk_shown(&rt)
+    );
     assert!(has(&rt, "desk-lib-open-folder") && has(&rt, "desk-lib-open-files"));
 
     let r = root.clone();
     rt.update(move |s, _| crate::library_ui::desk::scan::link_folder(s, r));
-    settle(&mut rt, "folder read and placed", |s| s.lib.library.photos_placed_or_held().len() == 2 && !s.lib.library.holds_any());
+    settle(&mut rt, "folder read and placed", |s| {
+        s.lib.library.photos_placed_or_held().len() == 2 && !s.lib.library.holds_any()
+    });
     rt.frame(1.0 / 60.0);
     let mut uris = library_uris(&rt.state);
     uris.sort();
@@ -3073,9 +3659,16 @@ fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
         [at(root.clone())],
         "the folder is remembered"
     );
-    let (trip, day_2) = (folder_row_key(&at(root.clone())), folder_row_key(&at(root.join("Day 2"))));
+    let (trip, day_2) = (
+        folder_row_key(&at(root.clone())),
+        folder_row_key(&at(root.join("Day 2"))),
+    );
     assert!(has(&rt, &trip) && has(&rt, &day_2));
-    assert_eq!(desk_shown(&rt).len(), 2, "the folder holds its subfolder's photos");
+    assert_eq!(
+        desk_shown(&rt).len(),
+        2,
+        "the folder holds its subfolder's photos"
+    );
     tap(&mut rt, &day_2);
     assert_eq!(desk_shown(&rt), ["b.png"]);
     tap(&mut rt, "desk-lib-all");
@@ -3089,31 +3682,56 @@ fn a_photo_added_on_the_desk_is_held_out_of_the_grid_until_its_aspect_is_read() 
     let paths = |uris: [&str; 2]| uris.map(std::path::PathBuf::from).to_vec();
     let placed = paths(["fake:c", "fake:d"]);
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &placed));
-    settle(&mut rt, "the first photos placed", |s| !s.lib.library.holds_any());
+    settle(&mut rt, "the first photos placed", |s| {
+        !s.lib.library.holds_any()
+    });
     media.hold(&["fake:a", "fake:b"]);
     let held = paths(["fake:a", "fake:b"]);
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &held));
     rt.frame(1.0 / 60.0);
     let a = photo_id(&rt.state, "fake:a");
-    assert!(rt.state.lib.library.is_held(a), "its aspect is still being read");
-    assert_eq!(desk_shown_ids(&rt.state).len(), 2, "only the placed photos are shown");
-    assert!(!has(&rt, &ThumbKey::Library(a).cell_key()), "a held photo has no tile");
+    assert!(
+        rt.state.lib.library.is_held(a),
+        "its aspect is still being read"
+    );
+    assert_eq!(
+        desk_shown_ids(&rt.state).len(),
+        2,
+        "only the placed photos are shown"
+    );
+    assert!(
+        !has(&rt, &ThumbKey::Library(a).cell_key()),
+        "a held photo has no tile"
+    );
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     rt.update(|s, _| s.lib.desk.collection = crate::library_ui::desk::Collection::All);
     rt.frame(1.0 / 60.0);
     assert!(desk_shown_ids(&rt.state).contains(&a));
-    assert!(has(&rt, &ThumbKey::Library(a).cell_key()), "placed once its aspect is read");
+    assert!(
+        has(&rt, &ThumbKey::Library(a).cell_key()),
+        "placed once its aspect is read"
+    );
     assert!(aspect(&rt, a).is_some_and(|x| (x - 1.6).abs() < 0.01));
 }
 
 fn shows_text(rt: &Rt, said: &str) -> bool {
-    rt.elements().into_iter().any(|e| e.text.as_deref() == Some(said) && !e.exiting)
+    rt.elements()
+        .into_iter()
+        .any(|e| e.text.as_deref() == Some(said) && !e.exiting)
 }
 
 fn numbered_photos(n: usize) -> (Arc<FakeMedia>, Vec<String>) {
     let uris: Vec<String> = (0..n).map(|i| format!("fake:p{i:03}")).collect();
-    let items = uris.iter().map(|u| (item(u, &format!("{}.png", &u[5..]), "Camera", 0), png(16, 10, 1))).collect();
+    let items = uris
+        .iter()
+        .map(|u| {
+            (
+                item(u, &format!("{}.png", &u[5..]), "Camera", 0),
+                png(16, 10, 1),
+            )
+        })
+        .collect();
     (FakeMedia::with(items), uris)
 }
 
@@ -3124,10 +3742,20 @@ fn a_large_import_on_the_desk_shows_its_first_piece_when_the_first_job_lands() {
     media.hold(&[uris.last().unwrap().as_str()]);
     let paths: Vec<std::path::PathBuf> = uris.iter().map(std::path::PathBuf::from).collect();
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
-    settle(&mut rt, "the first piece placed", |s| s.lib.library.placed().count() == crate::library::PHOTOS_PLACED_TOGETHER);
+    settle(&mut rt, "the first piece placed", |s| {
+        s.lib.library.placed().count() == crate::library::PHOTOS_PLACED_TOGETHER
+    });
     rt.frame(1.0 / 60.0);
-    assert_eq!(desk_shown_ids(&rt.state).len(), crate::library::PHOTOS_PLACED_TOGETHER, "the first piece is shown");
-    assert_eq!(text_of(&rt, "desk-lib-reading"), "Reading 1 photo…", "the rest is said to be read");
+    assert_eq!(
+        desk_shown_ids(&rt.state).len(),
+        crate::library::PHOTOS_PLACED_TOGETHER,
+        "the first piece is shown"
+    );
+    assert_eq!(
+        text_of(&rt, "desk-lib-reading"),
+        "Reading 1 photo…",
+        "the rest is said to be read"
+    );
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
@@ -3139,21 +3767,33 @@ fn the_empty_state_of_a_folder_whose_photos_are_all_held_says_they_are_being_rea
     let sep = std::path::MAIN_SEPARATOR;
     let folder = "fake:Trip".to_string();
     let uris = [format!("{folder}{sep}a"), format!("{folder}{sep}b")];
-    let media = FakeMedia::with(uris.iter().map(|u| (item(u, "a.png", "Camera", 0), png(16, 10, 1))).collect());
+    let media = FakeMedia::with(
+        uris.iter()
+            .map(|u| (item(u, "a.png", "Camera", 0), png(16, 10, 1)))
+            .collect(),
+    );
     let mut rt = desk_on(media.clone());
     media.hold(&[uris[0].as_str(), uris[1].as_str()]);
     let found: Vec<(String, String)> = uris.iter().map(|u| (u.clone(), "a.png".into())).collect();
     rt.update(move |s, _| {
         s.app_data.set_linked_folders(std::slice::from_ref(&folder));
         s.lib.desk.collection = crate::library_ui::desk::Collection::Folder(folder);
-        s.lib.library.import(&found, 0, crate::library::OncePlaced::Nothing);
+        s.lib
+            .library
+            .import(&found, 0, crate::library::OncePlaced::Nothing);
     });
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, crate::library_ui::keys::DESK_LIB_EMPTY));
     assert_eq!(text_of(&rt, "desk-lib-reading"), "Reading 2 photos…");
-    assert!(!shows_text(&rt, "Nothing here matches. Try another collection, chip or search."));
-    assert!(shows_text(&rt, "0 +2"), "the folder counts what is being read");
+    assert!(!shows_text(
+        &rt,
+        "Nothing here matches. Try another collection, chip or search."
+    ));
+    assert!(
+        shows_text(&rt, "0 +2"),
+        "the folder counts what is being read"
+    );
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
@@ -3165,46 +3805,82 @@ fn two_linked_folders_with_one_name_each_have_their_own_row() {
     let sep = std::path::MAIN_SEPARATOR;
     let folders = [format!("fake:Home{sep}Trip"), format!("fake:Work{sep}Trip")];
     let photos = folders.clone().map(|f| format!("{f}{sep}a"));
-    let media = FakeMedia::with(photos.iter().map(|u| (item(u, "a.png", "Camera", 0), png(16, 10, 1))).collect());
+    let media = FakeMedia::with(
+        photos
+            .iter()
+            .map(|u| (item(u, "a.png", "Camera", 0), png(16, 10, 1)))
+            .collect(),
+    );
     let mut rt = desk_on(media);
-    let found: Vec<(String, String)> = photos.iter().map(|u| (u.clone(), "a.png".to_string())).collect();
+    let found: Vec<(String, String)> = photos
+        .iter()
+        .map(|u| (u.clone(), "a.png".to_string()))
+        .collect();
     let linked = folders.clone();
     rt.update(move |s, _| {
         s.app_data.set_linked_folders(&linked);
-        s.lib.library.import(&found, 0, crate::library::OncePlaced::Nothing);
+        s.lib
+            .library
+            .import(&found, 0, crate::library::OncePlaced::Nothing);
     });
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
     let rows = folders.clone().map(|f| folder_row_key(&f));
     assert_ne!(rows[0], rows[1]);
-    assert!(rows.iter().all(|row| has(&rt, row)), "both folders named Trip are listed");
+    assert!(
+        rows.iter().all(|row| has(&rt, row)),
+        "both folders named Trip are listed"
+    );
     tap(&mut rt, &rows[1]);
-    assert_eq!(desk_shown(&rt).len(), 1, "a row shows its own folder's photos");
+    assert_eq!(
+        desk_shown(&rt).len(),
+        1,
+        "a row shows its own folder's photos"
+    );
 }
 
 #[test]
 fn a_subfolder_counts_the_photos_being_read_under_it_as_its_folder_does() {
     let sep = std::path::MAIN_SEPARATOR;
     let folder = "fake:Trip".to_string();
-    let (placed, held) = (format!("{folder}{sep}a"), format!("{folder}{sep}Day 2{sep}b"));
+    let (placed, held) = (
+        format!("{folder}{sep}a"),
+        format!("{folder}{sep}Day 2{sep}b"),
+    );
     let day_2 = folder_row_key(&format!("{folder}{sep}Day 2"));
-    let media = FakeMedia::with([&placed, &held].map(|u| (item(u, "a.png", "Camera", 0), png(16, 10, 1))).to_vec());
+    let media = FakeMedia::with(
+        [&placed, &held]
+            .map(|u| (item(u, "a.png", "Camera", 0), png(16, 10, 1)))
+            .to_vec(),
+    );
     let mut rt = desk_on(media.clone());
     let first = vec![(placed.clone(), "a.png".to_string())];
     rt.update(move |s, _| {
         s.app_data.set_linked_folders(std::slice::from_ref(&folder));
-        s.lib.library.import(&first, 0, crate::library::OncePlaced::Nothing);
+        s.lib
+            .library
+            .import(&first, 0, crate::library::OncePlaced::Nothing);
     });
-    settle(&mut rt, "the first photo placed", |s| !s.lib.library.holds_any());
+    settle(&mut rt, "the first photo placed", |s| {
+        !s.lib.library.holds_any()
+    });
     media.hold(&[held.as_str()]);
     let later = vec![(held.clone(), "b.png".to_string())];
     rt.update(move |s, _| {
-        s.lib.library.import(&later, 0, crate::library::OncePlaced::Nothing);
+        s.lib
+            .library
+            .import(&later, 0, crate::library::OncePlaced::Nothing);
     });
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    assert!(shows_text(&rt, "1 +1"), "the folder counts what is read under it");
-    assert!(has(&rt, &day_2) && shows_text(&rt, "0 +1"), "and so does its subfolder");
+    assert!(
+        shows_text(&rt, "1 +1"),
+        "the folder counts what is read under it"
+    );
+    assert!(
+        has(&rt, &day_2) && shows_text(&rt, "0 +1"),
+        "and so does its subfolder"
+    );
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
 }
@@ -3214,18 +3890,30 @@ fn an_import_starting_on_the_desk_re_justifies_nothing() {
     use crate::test_seam::Seen::DeskRowsLaidOut;
     let media = phone();
     let mut rt = desk_on(media.clone());
-    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b"].map(std::path::PathBuf::from).to_vec();
+    let paths: Vec<std::path::PathBuf> =
+        ["fake:a", "fake:b"].map(std::path::PathBuf::from).to_vec();
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
     rt.frame(1.0 / 60.0);
-    let (version, rows) = (crate::library_ui::desk::shown(&rt.state).version(), walks(DeskRowsLaidOut));
+    let (version, rows) = (
+        crate::library_ui::desk::shown(&rt.state).version(),
+        walks(DeskRowsLaidOut),
+    );
     media.hold(&["fake:c"]);
     let more: Vec<std::path::PathBuf> = ["fake:c", "fake:d"].map(std::path::PathBuf::from).to_vec();
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &more));
     rt.frame(1.0 / 60.0);
     assert_eq!(text_of(&rt, "desk-lib-reading"), "Reading 2 photos…");
-    assert_eq!(crate::library_ui::desk::shown(&rt.state).version(), version, "the shown list is the same one");
-    assert_eq!(walks(DeskRowsLaidOut), rows, "so nothing is justified again");
+    assert_eq!(
+        crate::library_ui::desk::shown(&rt.state).version(),
+        version,
+        "the shown list is the same one"
+    );
+    assert_eq!(
+        walks(DeskRowsLaidOut),
+        rows,
+        "so nothing is justified again"
+    );
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
 }
@@ -3241,18 +3929,26 @@ fn an_imports_originals_are_checked_once_its_photos_are_placed() {
     assert!(rt.state.lib.library.is_held(d));
     media.remove("fake:d");
     media.release();
-    settle(&mut rt, "placed and checked", |s| !s.lib.library.holds_any() && idle(s));
-    assert!(rt.state.lib.missing.contains(&d), "a photo gone by the time it was placed is found missing");
+    settle(&mut rt, "placed and checked", |s| {
+        !s.lib.library.holds_any() && idle(s)
+    });
+    assert!(
+        rt.state.lib.missing.contains(&d),
+        "a photo gone by the time it was placed is found missing"
+    );
 }
 
 #[test]
-fn a_photo_found_gone_by_a_whole_library_check_stays_gone_though_an_older_piece_check_answers_present() {
+fn a_photo_found_gone_by_a_whole_library_check_stays_gone_though_an_older_piece_check_answers_present()
+ {
     let media = phone();
     let mut rt = app_on(media.clone(), None);
     settle(&mut rt, "the empty library", idle);
     let piece = media.hold_the_answers_of_the_next_exists_calls(1);
     import(&mut rt, &["fake:c", "fake:d"]);
-    wait_for(&mut rt, "the piece check under way", |_| media.exists_answers_held.lock().unwrap().len() == 1);
+    wait_for(&mut rt, "the piece check under way", |_| {
+        media.exists_answers_held.lock().unwrap().len() == 1
+    });
     let d = photo_id(&rt.state, "fake:d");
     media.remove("fake:d");
     media.resumes.fetch_add(1, Ordering::SeqCst);
@@ -3261,7 +3957,10 @@ fn a_photo_found_gone_by_a_whole_library_check_stays_gone_though_an_older_piece_
     }
     media.release_one(&piece[0]);
     settle(&mut rt, "both checks answered", idle);
-    assert!(rt.state.lib.missing.contains(&d), "the newer whole-library answer says the photo is gone");
+    assert!(
+        rt.state.lib.missing.contains(&d),
+        "the newer whole-library answer says the photo is gone"
+    );
 }
 
 #[test]
@@ -3276,12 +3975,18 @@ fn placing_a_piece_of_a_large_import_checks_the_originals_of_that_piece_only() {
     let before = asked();
     media.hold(&[uris.last().unwrap().as_str()]);
     pick_and_import(&mut rt, &uris[already..]);
-    wait_for(&mut rt, "the first piece checked", |_| asked() >= before + per_piece as u64);
+    wait_for(&mut rt, "the first piece checked", |_| {
+        asked() >= before + per_piece as u64
+    });
     for _ in 0..10 {
         crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     assert_eq!(rt.state.lib.library.placed().count(), already + per_piece);
-    assert_eq!(asked() - before, per_piece as u64, "only the piece placed is checked");
+    assert_eq!(
+        asked() - before,
+        per_piece as u64,
+        "only the piece placed is checked"
+    );
     media.release();
 }
 
@@ -3293,7 +3998,10 @@ fn a_first_import_on_the_phone_says_its_photos_are_being_read() {
     import(&mut rt, &["fake:a", "fake:c"]);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.lib.library.holds_any());
-    assert_eq!(text_of(&rt, crate::library_ui::keys::LIBRARY_READING), "Reading 2 photos…");
+    assert_eq!(
+        text_of(&rt, crate::library_ui::keys::LIBRARY_READING),
+        "Reading 2 photos…"
+    );
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
@@ -3312,7 +4020,11 @@ fn the_reading_line_on_the_phone_is_drawn_over_the_grid_and_moves_nothing() {
     import(&mut rt, &["fake:c", "fake:d"]);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, crate::library_ui::keys::LIBRARY_READING));
-    assert_eq!(rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL), grid, "the grid keeps its viewport while photos are read");
+    assert_eq!(
+        rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL),
+        grid,
+        "the grid keeps its viewport while photos are read"
+    );
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
@@ -3330,13 +4042,23 @@ fn photos_placed_while_the_phone_library_is_at_its_top_are_what_the_reader_sees(
     rt.frame(1.0 / 60.0);
     let top = rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[1];
     let last = tile_of(&rt, older.last().unwrap()).map(|r| r[1] + r[3]);
-    assert!(last.is_none_or(|bottom| bottom > rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[3] + top), "the grid scrolls");
+    assert!(
+        last.is_none_or(
+            |bottom| bottom > rect_of(&rt, crate::library_ui::keys::LIBRARY_SCROLL)[3] + top
+        ),
+        "the grid scrolls"
+    );
     pick_and_import(&mut rt, newer);
-    settle(&mut rt, "the newer photos placed", |s| !s.lib.library.holds_any() && idle(s));
+    settle(&mut rt, "the newer photos placed", |s| {
+        !s.lib.library.holds_any() && idle(s)
+    });
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     let newest = tile_of(&rt, &newer[0]).expect("the newest photo has a tile");
-    assert!(newest[1] >= top - 0.5, "the newest photo is in view: {newest:?} under {top}");
+    assert!(
+        newest[1] >= top - 0.5,
+        "the newest photo is in view: {newest:?} under {top}"
+    );
 }
 
 #[test]
@@ -3362,10 +4084,14 @@ fn files_opened_on_the_desk_are_selected_and_focused_when_they_appear() {
     let media = phone();
     let mut rt = desk_on(media.clone());
     media.hold(&["fake:a"]);
-    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:c"].map(std::path::PathBuf::from).to_vec();
+    let paths: Vec<std::path::PathBuf> =
+        ["fake:a", "fake:c"].map(std::path::PathBuf::from).to_vec();
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.lib.selection.is_empty(), "nothing invisible is selected");
+    assert!(
+        rt.state.lib.selection.is_empty(),
+        "nothing invisible is selected"
+    );
     assert_eq!(rt.state.lib.desk.focus, None, "nor focused");
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
@@ -3375,13 +4101,16 @@ fn files_opened_on_the_desk_are_selected_and_focused_when_they_appear() {
 }
 
 #[test]
-fn opened_files_whose_placement_finishes_after_the_user_selected_another_photo_leave_that_selection_alone() {
+fn opened_files_whose_placement_finishes_after_the_user_selected_another_photo_leave_that_selection_alone()
+ {
     let media = phone();
     let mut rt = desk_on(media.clone());
     let paths = |uris: [&str; 2]| uris.map(std::path::PathBuf::from).to_vec();
     let first = paths(["fake:c", "fake:d"]);
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &first));
-    settle(&mut rt, "the first files placed", |s| !s.lib.library.holds_any());
+    settle(&mut rt, "the first files placed", |s| {
+        !s.lib.library.holds_any()
+    });
     media.hold(&["fake:a"]);
     let later = paths(["fake:a", "fake:b"]);
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &later));
@@ -3393,8 +4122,16 @@ fn opened_files_whose_placement_finishes_after_the_user_selected_another_photo_l
     media.release();
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.lib.selection.ids(), [c], "what the user selected meanwhile stays selected");
-    assert_ne!(rt.state.lib.desk.focus, Some(photo_id(&rt.state, "fake:a")), "nor is the focus moved");
+    assert_eq!(
+        rt.state.lib.selection.ids(),
+        [c],
+        "what the user selected meanwhile stays selected"
+    );
+    assert_ne!(
+        rt.state.lib.desk.focus,
+        Some(photo_id(&rt.state, "fake:a")),
+        "nor is the focus moved"
+    );
 }
 
 #[test]
@@ -3405,7 +4142,8 @@ fn a_photo_leaves_recent_in_the_hour_after_its_168th_and_recent_is_kept_within_a
     let added = added_in * HOUR + HOUR / 2;
     crate::test_seam::set_wall_clock_secs(added);
     let mut rt = desk_on(phone());
-    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:c"].map(std::path::PathBuf::from).to_vec();
+    let paths: Vec<std::path::PathBuf> =
+        ["fake:a", "fake:c"].map(std::path::PathBuf::from).to_vec();
     rt.update(move |s, _| {
         crate::library_ui::desk::scan::opened_files(s, &paths);
         s.lib.desk.collection = crate::library_ui::desk::Collection::Recent;
@@ -3413,7 +4151,11 @@ fn a_photo_leaves_recent_in_the_hour_after_its_168th_and_recent_is_kept_within_a
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
     crate::test_seam::set_wall_clock_secs(added + HOUR / 4);
     rt.frame(1.0 / 60.0);
-    assert_eq!(desk_shown_ids(&rt.state).len(), 2, "added this hour is recent");
+    assert_eq!(
+        desk_shown_ids(&rt.state).len(),
+        2,
+        "added this hour is recent"
+    );
     let at = |rt: &mut Rt, secs: i64| {
         crate::test_seam::set_wall_clock_secs(secs);
         rt.update(|_, _| {});
@@ -3422,10 +4164,25 @@ fn a_photo_leaves_recent_in_the_hour_after_its_168th_and_recent_is_kept_within_a
     };
     let before = (walks(LibraryShownComputed), walks(DeskCountsComputed));
     at(&mut rt, added + HOUR / 2 - 1);
-    assert_eq!((walks(LibraryShownComputed), walks(DeskCountsComputed)), before, "the same hour is kept");
-    assert_eq!(at(&mut rt, (added_in + 168) * HOUR + HOUR - 1), 2, "still recent through its 168th hour");
-    assert_eq!(at(&mut rt, (added_in + 169) * HOUR), 0, "gone in the hour after it");
-    assert!(walks(DeskCountsComputed) > before.1, "the counts are recomputed for the new hour");
+    assert_eq!(
+        (walks(LibraryShownComputed), walks(DeskCountsComputed)),
+        before,
+        "the same hour is kept"
+    );
+    assert_eq!(
+        at(&mut rt, (added_in + 168) * HOUR + HOUR - 1),
+        2,
+        "still recent through its 168th hour"
+    );
+    assert_eq!(
+        at(&mut rt, (added_in + 169) * HOUR),
+        0,
+        "gone in the hour after it"
+    );
+    assert!(
+        walks(DeskCountsComputed) > before.1,
+        "the counts are recomputed for the new hour"
+    );
     assert!(has(&rt, crate::library_ui::keys::DESK_LIB_EMPTY));
 }
 
@@ -3441,34 +4198,64 @@ fn walks(what: crate::test_seam::Seen) -> usize {
 fn a_second_desk_library_frame_with_nothing_changed_walks_no_photos_and_lays_out_nothing() {
     use crate::test_seam::Seen::{DeskCountsComputed, DeskRowsLaidOut, LibraryShownComputed};
     let mut rt = desk_on(phone());
-    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"].map(std::path::PathBuf::from).to_vec();
+    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"]
+        .map(std::path::PathBuf::from)
+        .to_vec();
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
     rt.frame(1.0 / 60.0);
-    let before = (walks(LibraryShownComputed), walks(DeskCountsComputed), walks(DeskRowsLaidOut));
+    let before = (
+        walks(LibraryShownComputed),
+        walks(DeskCountsComputed),
+        walks(DeskRowsLaidOut),
+    );
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        (walks(LibraryShownComputed), walks(DeskCountsComputed), walks(DeskRowsLaidOut)),
+        (
+            walks(LibraryShownComputed),
+            walks(DeskCountsComputed),
+            walks(DeskRowsLaidOut)
+        ),
         before,
         "the view read what was kept"
     );
     rt.set_viewport((1200.0, 900.0), 1.0);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    assert!(walks(DeskRowsLaidOut) > before.2, "a new width is a new layout");
-    assert_eq!(walks(LibraryShownComputed), before.0, "of the same shown list");
+    assert!(
+        walks(DeskRowsLaidOut) > before.2,
+        "a new width is a new layout"
+    );
+    assert_eq!(
+        walks(LibraryShownComputed),
+        before.0,
+        "of the same shown list"
+    );
     tap(&mut rt, "desk-lib-chip-raw");
-    assert_eq!(walks(LibraryShownComputed), before.0 + 1, "a new filter is one walk");
-    assert_eq!(walks(DeskCountsComputed), before.1, "the counts do not depend on the chip");
-    assert!(desk_shown(&rt).is_empty(), "none of the opened files is raw");
+    assert_eq!(
+        walks(LibraryShownComputed),
+        before.0 + 1,
+        "a new filter is one walk"
+    );
+    assert_eq!(
+        walks(DeskCountsComputed),
+        before.1,
+        "the counts do not depend on the chip"
+    );
+    assert!(
+        desk_shown(&rt).is_empty(),
+        "none of the opened files is raw"
+    );
 }
 
 #[test]
 fn a_metadata_change_that_does_not_move_a_photo_re_justifies_nothing() {
     use crate::test_seam::Seen::{DeskRowsLaidOut, LibraryShownComputed};
     let mut rt = desk_on(phone());
-    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"].map(std::path::PathBuf::from).to_vec();
+    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"]
+        .map(std::path::PathBuf::from)
+        .to_vec();
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
     rt.frame(1.0 / 60.0);
@@ -3481,14 +4268,33 @@ fn a_metadata_change_that_does_not_move_a_photo_re_justifies_nothing() {
         s.lib.library.set_meta(a, meta);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(walks(LibraryShownComputed), before.0 + 1, "the change is looked at");
-    assert_eq!(crate::library_ui::desk::shown(&rt.state).version(), version, "the list is the same one");
-    assert_eq!(walks(DeskRowsLaidOut), before.1, "so nothing is justified again");
+    assert_eq!(
+        walks(LibraryShownComputed),
+        before.0 + 1,
+        "the change is looked at"
+    );
+    assert_eq!(
+        crate::library_ui::desk::shown(&rt.state).version(),
+        version,
+        "the list is the same one"
+    );
+    assert_eq!(
+        walks(DeskRowsLaidOut),
+        before.1,
+        "so nothing is justified again"
+    );
 }
 
 fn land_aspect_jobs_while_the_clock_stands_still(rt: &mut Rt) {
     for _ in 0..3000 {
-        if rt.state.lib.library.held_with_aspect_unread().next().is_none() {
+        if rt
+            .state
+            .lib
+            .library
+            .held_with_aspect_unread()
+            .next()
+            .is_none()
+        {
             return;
         }
         crate::app_tests::frame_and_let_jobs_land(rt, 0.0);
@@ -3507,12 +4313,26 @@ fn aspects_read_in_several_jobs_rewrite_the_library_once_per_aspect_commit_inter
     let before = walks(LibrarySaveQueued);
     media.release();
     land_aspect_jobs_while_the_clock_stands_still(&mut rt);
-    assert_eq!(walks(LibrarySaveQueued), before + 1, "three jobs, one rewrite");
+    assert_eq!(
+        walks(LibrarySaveQueued),
+        before + 1,
+        "three jobs, one rewrite"
+    );
     settle(&mut rt, "the rest saved", idle);
-    assert_eq!(walks(LibrarySaveQueued), before + 2, "the aspects read since are saved once the interval passes");
+    assert_eq!(
+        walks(LibrarySaveQueued),
+        before + 2,
+        "the aspects read since are saved once the interval passes"
+    );
     rt.state.lib.library.flush();
     let again = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default());
-    assert!(again.photos_placed_or_held().iter().all(|p| p.aspect.is_some()), "every aspect reached the disk");
+    assert!(
+        again
+            .photos_placed_or_held()
+            .iter()
+            .all(|p| p.aspect.is_some()),
+        "every aspect reached the disk"
+    );
 }
 
 #[test]
@@ -3522,7 +4342,9 @@ fn pieces_read_within_the_interval_after_the_first_are_placed_together_once_it_p
     let mut rt = app_on(media.clone(), None);
     media.hold(&[uris[0].as_str()]);
     pick_and_import(&mut rt, &uris);
-    wait_for(&mut rt, "the first job running", |_| !media.held.lock().unwrap().is_empty());
+    wait_for(&mut rt, "the first job running", |_| {
+        !media.held.lock().unwrap().is_empty()
+    });
     media.release();
     let placed = |rt: &Rt| rt.state.lib.library.placed().count();
     for _ in 0..3000 {
@@ -3534,25 +4356,46 @@ fn pieces_read_within_the_interval_after_the_first_are_placed_together_once_it_p
     assert_eq!(placed(&rt), per_job, "the first piece is placed at once");
     let after_the_first = rt.state.lib.library.revision();
     land_aspect_jobs_while_the_clock_stands_still(&mut rt);
-    assert_eq!(placed(&rt), per_job, "three more jobs landed within the interval");
-    assert_eq!(rt.state.lib.library.revision(), after_the_first, "and the library did not change");
+    assert_eq!(
+        placed(&rt),
+        per_job,
+        "three more jobs landed within the interval"
+    );
+    assert_eq!(
+        rt.state.lib.library.revision(),
+        after_the_first,
+        "and the library did not change"
+    );
     rt.frame(crate::library_ui::PIECES_PLACED_EVERY.as_secs_f64());
-    assert_eq!(placed(&rt), 4 * per_job, "once the interval passes they are placed together");
+    assert_eq!(
+        placed(&rt),
+        4 * per_job,
+        "once the interval passes they are placed together"
+    );
     let once_placed = rt.state.lib.library.revision();
     assert_ne!(once_placed, after_the_first);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.lib.library.revision(), once_placed, "in one change");
+    assert_eq!(
+        rt.state.lib.library.revision(),
+        once_placed,
+        "in one change"
+    );
 }
 
 #[test]
 fn a_desk_row_is_keyed_by_its_height_so_a_new_width_measures_it_again() {
     let mut rt = desk_on(phone());
-    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"].map(std::path::PathBuf::from).to_vec();
+    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"]
+        .map(std::path::PathBuf::from)
+        .to_vec();
     rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
     rt.frame(1.0 / 60.0);
     let row_keys = |rt: &Rt| -> Vec<String> {
-        rt.elements().into_iter().filter_map(|e| e.key.filter(|k| k.starts_with("desk-lib-row-"))).collect()
+        rt.elements()
+            .into_iter()
+            .filter_map(|e| e.key.filter(|k| k.starts_with("desk-lib-row-")))
+            .collect()
     };
     let before = row_keys(&rt);
     assert!(!before.is_empty());
@@ -3561,7 +4404,10 @@ fn a_desk_row_is_keyed_by_its_height_so_a_new_width_measures_it_again() {
     rt.frame(1.0 / 60.0);
     let after = row_keys(&rt);
     assert!(!after.is_empty());
-    assert!(after.iter().all(|k| !before.contains(k)), "{before:?} → {after:?}");
+    assert!(
+        after.iter().all(|k| !before.contains(k)),
+        "{before:?} → {after:?}"
+    );
 }
 
 #[test]
@@ -3574,15 +4420,26 @@ fn whether_the_library_uses_media_is_kept_while_the_access_banner_shows() {
     media.set_access(Access::None);
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS), "the banner shows");
+    assert!(
+        has(&rt, crate::library_ui::keys::LIBRARY_NO_ACCESS),
+        "the banner shows"
+    );
     let before = walks(LibraryMediaUseComputed);
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
-    assert_eq!(walks(LibraryMediaUseComputed), before, "a frame with the photos unchanged walks none of them");
+    assert_eq!(
+        walks(LibraryMediaUseComputed),
+        before,
+        "a frame with the photos unchanged walks none of them"
+    );
     let a = photo_id(&rt.state, "fake:a");
     rt.update(move |s, _| s.lib.library.remove(a));
     rt.frame(1.0 / 60.0);
-    assert_eq!(walks(LibraryMediaUseComputed), before + 1, "a change to the photos is one walk");
+    assert_eq!(
+        walks(LibraryMediaUseComputed),
+        before + 1,
+        "a change to the photos is one walk"
+    );
 }
 
 #[test]
@@ -3595,7 +4452,11 @@ fn a_second_phone_library_frame_with_nothing_changed_walks_no_photos_and_lays_ou
     let before = (walks(LibraryShownComputed), walks(PhoneBandsLaidOut));
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
-    assert_eq!((walks(LibraryShownComputed), walks(PhoneBandsLaidOut)), before, "the view read what was kept");
+    assert_eq!(
+        (walks(LibraryShownComputed), walks(PhoneBandsLaidOut)),
+        before,
+        "the view read what was kept"
+    );
     let a = photo_id(&rt.state, "fake:a");
     rt.update(move |s, _| s.lib.library.remove(a));
     rt.frame(1.0 / 60.0);
@@ -3614,26 +4475,65 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
         .map(std::path::PathBuf::from)
         .collect();
     rt.update(move |s, _| {
-        s.lib.library.import(&[("fake:b".into(), "b.dng".into())], 0, crate::library::OncePlaced::Nothing);
+        s.lib.library.import(
+            &[("fake:b".into(), "b.dng".into())],
+            0,
+            crate::library::OncePlaced::Nothing,
+        );
         crate::library_ui::desk::scan::opened_files(s, &paths);
     });
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
-    assert_eq!(rt.state.lib.selection.len(), 4, "the opened files come selected");
+    assert_eq!(
+        rt.state.lib.selection.len(),
+        4,
+        "the opened files come selected"
+    );
     assert!(has(&rt, "desk-lib-opened"));
     assert!(has(&rt, crate::library_ui::keys::DESK_LIB_SELECTION_BAR));
-    let paste = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("desk-lib-sel-paste")).expect("the paste button");
-    assert_eq!(paste.opacity, crate::UNAVAILABLE_OPACITY, "with no edits copied, paste has the one unavailable look");
+    let paste = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("desk-lib-sel-paste"))
+        .expect("the paste button");
+    assert_eq!(
+        paste.opacity,
+        crate::UNAVAILABLE_OPACITY,
+        "with no edits copied, paste has the one unavailable look"
+    );
 
     let order = crate::library_ui::desk::shown(&rt.state).ids();
     tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
-    assert_eq!(rt.state.lib.selection.ids(), [order[0]], "a click selects one");
+    assert_eq!(
+        rt.state.lib.selection.ids(),
+        [order[0]],
+        "a click selects one"
+    );
     assert!(!has(&rt, crate::library_ui::keys::DESK_LIB_SELECTION_BAR));
-    assert_eq!(text_of(&rt, crate::library_ui::keys::DESK_LIB_INFO_NAME), rt.state.lib.library.get(order[0]).unwrap().name);
+    assert_eq!(
+        text_of(&rt, crate::library_ui::keys::DESK_LIB_INFO_NAME),
+        rt.state.lib.library.get(order[0]).unwrap().name
+    );
 
-    holding(&mut rt, rune::Mods { shift: true, ..Default::default() });
+    holding(
+        &mut rt,
+        rune::Mods {
+            shift: true,
+            ..Default::default()
+        },
+    );
     tap(&mut rt, &ThumbKey::Library(order[2]).cell_key());
-    assert_eq!(rt.state.lib.selection.len(), 3, "shift-click selects the range");
-    holding(&mut rt, rune::Mods { ctrl: true, ..Default::default() });
+    assert_eq!(
+        rt.state.lib.selection.len(),
+        3,
+        "shift-click selects the range"
+    );
+    holding(
+        &mut rt,
+        rune::Mods {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
     tap(&mut rt, &ThumbKey::Library(order[1]).cell_key());
     assert_eq!(rt.state.lib.selection.len(), 2, "ctrl-click takes one out");
     holding(&mut rt, rune::Mods::default());
@@ -3649,7 +4549,11 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
     rt.key(KeyEvent::from(Key::Enter));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.lib.screen(), Screen::Editor, "Enter edits the photo");
+    assert_eq!(
+        rt.state.lib.screen(),
+        Screen::Editor,
+        "Enter edits the photo"
+    );
 }
 
 fn closing_saves_what_the_overlay_gesture_drew(gesture: impl FnOnce(&mut Rt)) {
@@ -3687,7 +4591,11 @@ fn an_overlay_handle_drag_is_saved_when_the_photo_closes() {
         let before = rt.state.session.doc.rec().cloned();
         let from = handle_at(rt, "center");
         drag(rt, from, (from.0 + 30.0, from.1 + 20.0));
-        assert_ne!(rt.state.session.doc.rec().cloned(), before, "the drag moved the center");
+        assert_ne!(
+            rt.state.session.doc.rec().cloned(),
+            before,
+            "the drag moved the center"
+        );
     });
 }
 
@@ -3698,15 +4606,33 @@ fn switching_the_crop_view_redraws_without_queueing_a_save() {
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     rt.update(|s, _| crate::add_tool(s, &prism_core::ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added and saved", idle);
-    let geometry = rt.state.open_committed_tool().expect("the geometry tool is open");
-    let (content, drawn) = (rt.state.session.doc.content_version(), rt.state.session.doc.drawn_version());
+    let geometry = rt
+        .state
+        .open_committed_tool()
+        .expect("the geometry tool is open");
+    let (content, drawn) = (
+        rt.state.session.doc.content_version(),
+        rt.state.session.doc.drawn_version(),
+    );
     let shown = crate::stage::crop_view(&rt.state);
     let other_tab = if shown.is_some() { "geometry" } else { "crop" };
     tap(&mut rt, &crate::tool_panel::keys::tab(geometry, other_tab));
     settle(&mut rt, "crop view", idle);
-    assert_ne!(crate::stage::crop_view(&rt.state), shown, "the tab switched the crop view");
-    assert_ne!(rt.state.session.doc.drawn_version(), drawn, "the crop view redraws the photo");
-    assert_eq!(rt.state.session.doc.content_version(), content, "the record did not change");
+    assert_ne!(
+        crate::stage::crop_view(&rt.state),
+        shown,
+        "the tab switched the crop view"
+    );
+    assert_ne!(
+        rt.state.session.doc.drawn_version(),
+        drawn,
+        "the crop view redraws the photo"
+    );
+    assert_eq!(
+        rt.state.session.doc.content_version(),
+        content,
+        "the record did not change"
+    );
 }
 
 #[test]
@@ -3722,18 +4648,41 @@ fn an_edit_made_while_another_photo_opens_is_on_disk_once_that_photo_lands() {
     settle(&mut rt, "the first edit saved", idle);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
     let a_source = crate::library_ui::source_of(&rt.state, a).unwrap();
-    let tool = rt.state.open_committed_tool().or(rt.state.session.doc.pending().map(|p| p.id())).unwrap();
+    let tool = rt
+        .state
+        .open_committed_tool()
+        .or(rt.state.session.doc.pending().map(|p| p.id()))
+        .unwrap();
     media.hold(&["fake:c"]);
     rt.update(|s, _| crate::library_ui::open_photo(s, c));
-    settle(&mut rt, "c's open waits for its original", |_| !media.held.lock().unwrap().is_empty());
-    rt.update(|s, _| set_param(s, tool, param_path!("tone.exposure"), 1.0, Progress::GestureStep));
+    settle(&mut rt, "c's open waits for its original", |_| {
+        !media.held.lock().unwrap().is_empty()
+    });
+    rt.update(|s, _| {
+        set_param(
+            s,
+            tool,
+            param_path!("tone.exposure"),
+            1.0,
+            Progress::GestureStep,
+        )
+    });
     media.release();
-    settle(&mut rt, "c lands", |s| s.lib.editing == Some(c) && s.has_preview && idle(s));
+    settle(&mut rt, "c lands", |s| {
+        s.lib.editing == Some(c) && s.has_preview && idle(s)
+    });
     rt.state.lib.library.flush();
-    let on_disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default()).store().load(&a_source).unwrap().expect("a's record");
+    let on_disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default())
+        .store()
+        .load(&a_source)
+        .unwrap()
+        .expect("a's record");
     let rec = rt.state.engine.get().unwrap().admit(on_disk).unwrap();
     assert_eq!(
-        rec.find(tool).unwrap().params().at_as::<f32>(param_path!("tone.exposure")),
+        rec.find(tool)
+            .unwrap()
+            .params()
+            .at_as::<f32>(param_path!("tone.exposure")),
         Some(1.0),
         "the edit made on a while c loaded was saved before c replaced it"
     );
@@ -3753,7 +4702,9 @@ fn closing_puts_an_edit_inside_the_autosave_delay_a_failed_record_and_a_failed_s
     let _ = std::fs::remove_dir_all(&edits);
     std::fs::write(&edits, b"a file where the edits folder goes").unwrap();
     edit_exposure(&mut rt, 1.0);
-    settle(&mut rt, "the failed save", |s| toast_text(s).contains("Edits not saved"));
+    settle(&mut rt, "the failed save", |s| {
+        toast_text(s).contains("Edits not saved")
+    });
     let b_source = rt.state.session.doc.rec().unwrap().source().id.clone();
     let b_record = rt.state.session.doc.rec().cloned();
     leave_editor(&mut rt);
@@ -3764,36 +4715,70 @@ fn closing_puts_an_edit_inside_the_autosave_delay_a_failed_record_and_a_failed_s
         s.settings.keep_location = !s.settings.keep_location;
         crate::settings::save(s);
     });
-    settle(&mut rt, "the failed settings save", |s| toast_text(s).contains("Couldn't save settings"));
+    settle(&mut rt, "the failed settings save", |s| {
+        toast_text(s).contains("Couldn't save settings")
+    });
     let kept_location = rt.state.settings.keep_location;
 
     std::fs::remove_file(&edits).unwrap();
     let a_key = ThumbKey::Library(a).cell_key();
     wait_for(&mut rt, &a_key, |rt| rt.find(&a_key).is_some());
     tap(&mut rt, &a_key);
-    settle(&mut rt, "a opens", |s| s.has_preview && s.lib.editing == Some(a));
+    settle(&mut rt, "a opens", |s| {
+        s.has_preview && s.lib.editing == Some(a)
+    });
     tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.session.doc.pending().unwrap().id();
-    rt.update(|s, _| set_param(s, tool, param_path!("tone.exposure"), 0.7, Progress::GestureStep));
+    rt.update(|s, _| {
+        set_param(
+            s,
+            tool,
+            param_path!("tone.exposure"),
+            0.7,
+            Progress::GestureStep,
+        )
+    });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.session.doc.history().in_gesture(), "the drag is still on");
+    assert!(
+        rt.state.session.doc.history().in_gesture(),
+        "the drag is still on"
+    );
     let a_source = rt.state.session.doc.rec().unwrap().source().id.clone();
     let a_record = rt.state.session.doc.rec().cloned();
 
     std::fs::remove_dir(&settings_file).unwrap();
-    assert_eq!(rt.state.lib.library.records_not_on_disk_yet(), 1, "b's record waits for its retry");
+    assert_eq!(
+        rt.state.lib.library.records_not_on_disk_yet(),
+        1,
+        "b's record waits for its retry"
+    );
     assert_eq!(rt.request_close(), rune::CloseResponse::Close);
 
     let on_disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default());
     let eng = rt.state.engine.cloned().unwrap();
     let saved = |photo, source| {
-        let saved = on_disk.store_for(photo).load(source).unwrap().expect("a record on disk");
+        let saved = on_disk
+            .store_for(photo)
+            .load(source)
+            .unwrap()
+            .expect("a record on disk");
         eng.admit(saved).ok()
     };
-    assert_eq!(saved(a, &a_source), a_record, "the drag step younger than the autosave delay");
-    assert_eq!(saved(b, &b_source), b_record, "the record whose save failed");
+    assert_eq!(
+        saved(a, &a_source),
+        a_record,
+        "the drag step younger than the autosave delay"
+    );
+    assert_eq!(
+        saved(b, &b_source),
+        b_record,
+        "the record whose save failed"
+    );
     let settings = app_data::AppData::load(Some(&dir), &crate::jobs::AppWake::default()).settings();
-    assert_eq!(settings.keep_location, kept_location, "the setting whose save failed");
+    assert_eq!(
+        settings.keep_location, kept_location,
+        "the setting whose save failed"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3813,17 +4798,35 @@ fn pausing_or_stopping_the_app_puts_a_drag_step_younger_than_the_autosave_delay_
         let a = photo_id(&rt.state, "fake:a");
         tap(&mut rt, "tool-builtin.tone");
         let tool = rt.state.session.doc.pending().unwrap().id();
-        rt.update(|s, _| set_param(s, tool, param_path!("tone.exposure"), 0.7, Progress::GestureStep));
+        rt.update(|s, _| {
+            set_param(
+                s,
+                tool,
+                param_path!("tone.exposure"),
+                0.7,
+                Progress::GestureStep,
+            )
+        });
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.session.doc.history().in_gesture(), "{event}: the drag is still on");
+        assert!(
+            rt.state.session.doc.history().in_gesture(),
+            "{event}: the drag is still on"
+        );
         let source = rt.state.session.doc.rec().unwrap().source().id.clone();
         let dragged = rt.state.session.doc.rec().cloned();
         let eng = rt.state.engine.cloned().unwrap();
         let on_disk = || {
             let disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default());
-            disk.store_for(a).load(&source).unwrap().and_then(|saved| eng.admit(saved).ok())
+            disk.store_for(a)
+                .load(&source)
+                .unwrap()
+                .and_then(|saved| eng.admit(saved).ok())
         };
-        assert_ne!(on_disk(), dragged, "{event}: the drag step waits for the autosave delay");
+        assert_ne!(
+            on_disk(),
+            dragged,
+            "{event}: the drag step waits for the autosave delay"
+        );
 
         happens(&mut rt);
 
@@ -3834,7 +4837,12 @@ fn pausing_or_stopping_the_app_puts_a_drag_step_younger_than_the_autosave_delay_
 
 fn let_the_batch_and_copy_jobs_run(rt: &Rt) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    assert!(rt.state.lib.wait_until_the_batch_and_copy_jobs_ran(deadline), "the jobs never finished");
+    assert!(
+        rt.state
+            .lib
+            .wait_until_the_batch_and_copy_jobs_ran(deadline),
+        "the jobs never finished"
+    );
 }
 
 fn on_disk(dir: &std::path::Path) -> crate::library::Library {
@@ -3843,7 +4851,11 @@ fn on_disk(dir: &std::path::Path) -> crate::library::Library {
 
 fn record_on_disk(dir: &std::path::Path, id: PhotoId) -> bool {
     let disk = on_disk(dir);
-    let Some(key) = disk.get(id).and_then(crate::library::Library::record_of).map(str::to_string) else {
+    let Some(key) = disk
+        .get(id)
+        .and_then(crate::library::Library::record_of)
+        .map(str::to_string)
+    else {
         return false;
     };
     disk.store().load(&SourceId(key)).unwrap().is_some()
@@ -3854,11 +4866,19 @@ fn pausing_puts_on_disk_a_batch_paste_that_finished_but_was_not_taken_yet() {
     let dir = temp_dir("pause-lands-a-paste");
     let (mut rt, [a, c, _]) = edited_library(&dir);
     copy_and_select(&mut rt, a, &[c]);
-    rt.update(|s, _| crate::library_ui::batch::start_batch(s, crate::library_ui::batch::BatchKind::Paste));
+    rt.update(|s, _| {
+        crate::library_ui::batch::start_batch(s, crate::library_ui::batch::BatchKind::Paste)
+    });
     let_the_batch_and_copy_jobs_run(&rt);
-    assert!(!record_on_disk(&dir, c), "the pasted record waits to be taken");
+    assert!(
+        !record_on_disk(&dir, c),
+        "the pasted record waits to be taken"
+    );
     rt.window_focus(false);
-    assert!(record_on_disk(&dir, c), "the pause took the paste and put its record on disk");
+    assert!(
+        record_on_disk(&dir, c),
+        "the pause took the paste and put its record on disk"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3867,11 +4887,19 @@ fn pausing_puts_on_disk_a_batch_reset_that_finished_but_was_not_taken_yet() {
     let dir = temp_dir("pause-lands-a-reset");
     let (mut rt, [a, _, _]) = edited_library(&dir);
     long_press(&mut rt, &ThumbKey::Library(a).cell_key());
-    rt.update(|s, _| crate::library_ui::batch::start_batch(s, crate::library_ui::batch::BatchKind::Reset));
+    rt.update(|s, _| {
+        crate::library_ui::batch::start_batch(s, crate::library_ui::batch::BatchKind::Reset)
+    });
     let_the_batch_and_copy_jobs_run(&rt);
-    assert!(on_disk(&dir).get(a).unwrap().edited, "the reset waits to be taken");
+    assert!(
+        on_disk(&dir).get(a).unwrap().edited,
+        "the reset waits to be taken"
+    );
     rt.window_focus(false);
-    assert!(!on_disk(&dir).get(a).unwrap().edited, "the pause took the reset and the index on disk says unedited");
+    assert!(
+        !on_disk(&dir).get(a).unwrap().edited,
+        "the pause took the reset and the index on disk says unedited"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3880,12 +4908,23 @@ fn pausing_puts_on_disk_an_import_copy_that_finished_but_was_not_taken_yet() {
     let dir = temp_dir("pause-lands-a-copy");
     let mut rt = app_on(phone(), Some(&dir));
     rt.update(|s, _| {
-        crate::library_ui::picker::copy_picked(s, vec![FileHandle::from_bytes("x.png".to_string(), png(20, 20, 3))])
+        crate::library_ui::picker::copy_picked(
+            s,
+            vec![FileHandle::from_bytes("x.png".to_string(), png(20, 20, 3))],
+        )
     });
     let_the_batch_and_copy_jobs_run(&rt);
-    let copied = || on_disk(&dir).photos_placed_or_held().iter().any(|p| p.uri.starts_with("copy:"));
+    let copied = || {
+        on_disk(&dir)
+            .photos_placed_or_held()
+            .iter()
+            .any(|p| p.uri.starts_with("copy:"))
+    };
     assert!(!copied(), "the copied photo waits to be taken");
     rt.window_focus(false);
-    assert!(copied(), "the pause took the copy and the index on disk lists it");
+    assert!(
+        copied(),
+        "the pause took the copy and the index on disk lists it"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

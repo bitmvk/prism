@@ -1,15 +1,15 @@
-use crate::geometry::StageRect;
+use super::*;
+use crate::app_tests::{
+    element_rect, idle, open_via, opened, opened_at, photo_png2, pull_up, reveal_in_layers, settle,
+    settle_still, tap, toast_text, toggle_stack,
+};
 use crate::geometry::StagePt;
-use prism_core::tool::Caller;
+use crate::geometry::StageRect;
+use crate::history::Dir;
 use crate::{Change, Progress};
 use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render};
-use super::*;
-use crate::history::Dir;
-use crate::app_tests::{
-    element_rect, idle, open_via, opened, opened_at, photo_png2, pull_up, reveal_in_layers, settle, settle_still,
-    tap, toast_text, toggle_stack,
-};
+use prism_core::tool::Caller;
 use rune::{Key, KeyEvent, Runtime, TouchPhase};
 
 pub(crate) type Rt = Runtime<State>;
@@ -27,18 +27,23 @@ fn layer_of(s: &State) -> InstanceId {
 }
 
 fn layer_tool_ids(s: &State) -> Vec<String> {
-    layer_tools(s.engine.get().unwrap()).into_iter().map(|d| d.id.0.clone()).collect()
+    layer_tools(s.engine.get().unwrap())
+        .into_iter()
+        .map(|d| d.id.0.clone())
+        .collect()
 }
 
 pub(crate) fn layer_ids(s: &State) -> Vec<InstanceId> {
-    mask_of(s).mask.layers.iter().map(|l| l.source.id()).collect()
+    mask_of(s)
+        .mask
+        .layers
+        .iter()
+        .map(|l| l.source.id())
+        .collect()
 }
 
 pub(crate) fn settled(rt: &mut Rt) {
-    let quiet = |s: &State| {
-        idle(s)
-            && (s.masks.shown == wanted_overlay(s) || !overlay_on(s))
-    };
+    let quiet = |s: &State| idle(s) && (s.masks.shown == wanted_overlay(s) || !overlay_on(s));
     for i in 0..12 {
         settle(rt, "masks idle", quiet);
         rt.frame(1.0 / 60.0);
@@ -94,9 +99,16 @@ pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
 
 pub(crate) fn add_picking(rt: &mut Rt, tool: &str) -> InstanceId {
     let id = add(rt, tool);
-    let key = if tool.ends_with("color") { "color" } else { "range" };
+    let key = if tool.ends_with("color") {
+        "color"
+    } else {
+        "range"
+    };
     tap(rt, &crate::eyedropper::keys::button(id, key));
-    assert!(eyedropper::any_armed(&rt.state), "{tool}: its button arms the eyedropper");
+    assert!(
+        eyedropper::any_armed(&rt.state),
+        "{tool}: its button arms the eyedropper"
+    );
     id
 }
 
@@ -156,8 +168,16 @@ fn mapping_of(s: &State) -> Mapping {
 
 pub(crate) fn photo_rect(rt: &Rt) -> [f32; 4] {
     let [x, y, w, h] = element_rect(rt, crate::stage::keys::PREVIEW);
-    let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(w, h), rt.state.preview_aspect());
-    [x + img.origin.x, y + img.origin.y, img.size.width, img.size.height]
+    let img = rt.state.zoom().image_rect(
+        crate::geometry::StageSize::new(w, h),
+        rt.state.preview_aspect(),
+    );
+    [
+        x + img.origin.x,
+        y + img.origin.y,
+        img.size.width,
+        img.size.height,
+    ]
 }
 
 pub(crate) fn on_photo(rt: &Rt, uv: [f32; 2]) -> (f32, f32) {
@@ -192,12 +212,17 @@ fn long_press(rt: &mut Rt, key: &str) {
 
 fn strokes(s: &State) -> Vec<prism_core::shared::Shared<Stroke>> {
     let id = layer_of(s);
-    s.find_instance(id).unwrap().params().at_as(param_path!("strokes")).unwrap()
+    s.find_instance(id)
+        .unwrap()
+        .params()
+        .at_as(param_path!("strokes"))
+        .unwrap()
 }
 
 pub(crate) fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
     let s = &rt.state;
-    let handles = mapping_of(s).handles(s.engine.get().unwrap(), StageRect::of_xywh(photo_rect(rt)));
+    let handles =
+        mapping_of(s).handles(s.engine.get().unwrap(), StageRect::of_xywh(photo_rect(rt)));
     let p = handles
         .into_iter()
         .find(|(h, _)| h == id)
@@ -247,9 +272,10 @@ pub(crate) fn rotate_photo(rt: &mut Rt) {
 pub(crate) fn raise_geometry(rt: &mut Rt) {
     rt.update(|s, _| {
         s.apply(Change::COMPLETED, |rec| {
-            let at = rec.stack().iter().position(|e| {
-                matches!(e, StackEntry::Tool(i) if i.tool().0 == "builtin.geometry")
-            });
+            let at = rec
+                .stack()
+                .iter()
+                .position(|e| matches!(e, StackEntry::Tool(i) if i.tool().0 == "builtin.geometry"));
             if let Some(at) = at {
                 let e = rec.remove(Place::Stack, at).unwrap();
                 rec.push(Place::Stack, e);
@@ -270,8 +296,15 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     tap(&mut rt, crate::tool_row::keys::MASKS_TOOL);
     settled(&mut rt);
     assert!(rt.state.masks.open());
-    assert!(rt.state.session.doc.pending().is_none(), "the editor's panel closed");
-    assert_eq!(picker(&rt.state), None, "no mask: the rail with its \"New mask\" and nothing else. No tool row, selected mask, hint, panel or dialog");
+    assert!(
+        rt.state.session.doc.pending().is_none(),
+        "the editor's panel closed"
+    );
+    assert_eq!(
+        picker(&rt.state),
+        None,
+        "no mask: the rail with its \"New mask\" and nothing else. No tool row, selected mask, hint, panel or dialog"
+    );
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert!(!crate::tool_row_shown(&rt.state));
     for key in [
@@ -355,7 +388,11 @@ fn the_layer_types_come_from_the_manifests() {
     };
     let mut hidden = copy("test.hidden", "Hidden");
     hidden.category = None;
-    let extra = vec![copy("test.spot", "Spot"), copy("test.aardvark", "Aardvark"), hidden];
+    let extra = vec![
+        copy("test.spot", "Spot"),
+        copy("test.aardvark", "Aardvark"),
+        hidden,
+    ];
     let mut rt = crate::app_tests::opened_with((390.0, 844.0), extra);
     assert_eq!(
         layer_tool_ids(&rt.state),
@@ -370,15 +407,25 @@ fn the_layer_types_come_from_the_manifests() {
         ]
     );
     let eng = rt.state.engine.cloned().unwrap();
-    assert!(eng.registry().tool(&ToolId::new(prism_core::registry::BITMAP_MASK)).is_some());
+    assert!(
+        eng.registry()
+            .tool(&ToolId::new(prism_core::registry::BITMAP_MASK))
+            .is_some()
+    );
     enter_mode(&mut rt);
     tap(&mut rt, crate::masks::keys::MASK_NEW);
     element_rect(&rt, "mask-type-test.aardvark");
     assert!(!has(&rt, "mask-type-test.hidden"));
-    assert_eq!(crate::tool_label(eng.registry().tool(&ToolId::new("test.spot")).unwrap()), "Spot");
+    assert_eq!(
+        crate::tool_label(eng.registry().tool(&ToolId::new("test.spot")).unwrap()),
+        "Spot"
+    );
     tap(&mut rt, "mask-type-test.spot");
     settled(&mut rt);
-    assert_eq!(mask_of(&rt.state).mask.layers[0].source.tool().0, "test.spot");
+    assert_eq!(
+        mask_of(&rt.state).mask.layers[0].source.tool().0,
+        "test.spot"
+    );
 }
 
 #[test]
@@ -387,7 +434,10 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
     rotate_photo(&mut rt);
     for (i, tool) in layer_tool_ids(&rt.state).iter().enumerate() {
         add(&mut rt, tool);
-        assert!(!eyedropper::any_armed(&rt.state), "{tool}: the eyedropper starts off");
+        assert!(
+            !eyedropper::any_armed(&rt.state),
+            "{tool}: the eyedropper starts off"
+        );
         let s = &rt.state;
         let m = mask_of(s);
         assert_eq!(m.name, None, "a new mask is unnamed");
@@ -460,8 +510,14 @@ fn plus_adds_a_layer_from_the_dialog_and_the_layer_panel_changes_its_combine() {
         "a new layer always adds"
     );
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(added));
-    tap(&mut rt, &crate::masks::keys::combine(added, Combine::Subtract));
-    tap(&mut rt, &crate::masks::keys::combine(added, Combine::Intersect));
+    tap(
+        &mut rt,
+        &crate::masks::keys::combine(added, Combine::Subtract),
+    );
+    tap(
+        &mut rt,
+        &crate::masks::keys::combine(added, Combine::Intersect),
+    );
     assert_eq!(combines(&rt)[2], (added, Combine::Intersect));
 }
 
@@ -473,7 +529,11 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     let ids = layer_ids(&rt.state);
     assert_eq!(mask_of(&rt.state).mask.layers[1].combine, Combine::Add);
     assert_eq!(layer_of(&rt.state), ids[1], "the new layer is selected");
-    rt.update(|s, _| edit_layer(s, ids[1], Progress::Completed, |l| l.combine = Combine::Subtract));
+    rt.update(|s, _| {
+        edit_layer(s, ids[1], Progress::Completed, |l| {
+            l.combine = Combine::Subtract
+        })
+    });
 
     reveal_in_layers(&mut rt, &crate::stack_panel::keys::drag(ids[1]));
     let h = element_rect(&rt, &crate::stack_panel::keys::drag(ids[1]));
@@ -533,7 +593,15 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     let mask = mask_of(&rt.state).id();
     rt.update(|s, _| delete_layer(s, ids[1]));
     settled(&mut rt);
-    assert!(rt.state.session.doc.rec().unwrap().find_mask_stack(mask).is_none());
+    assert!(
+        rt.state
+            .session
+            .doc
+            .rec()
+            .unwrap()
+            .find_mask_stack(mask)
+            .is_none()
+    );
     assert_eq!(rt.state.masks.open_mask(), None);
     assert_eq!(picker(&rt.state), None);
     assert_eq!(
@@ -542,7 +610,15 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     );
     tap(&mut rt, "undo");
     settled(&mut rt);
-    assert!(rt.state.session.doc.rec().unwrap().find_mask_stack(mask).is_some());
+    assert!(
+        rt.state
+            .session
+            .doc
+            .rec()
+            .unwrap()
+            .find_mask_stack(mask)
+            .is_some()
+    );
 }
 
 #[test]
@@ -556,8 +632,14 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     let card = element_rect(&rt, crate::masks::keys::MASK_MENU);
     let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL);
     let gap = rail[1] - (card[1] + card[3]);
-    assert!((0.0..=16.0).contains(&gap), "the card sits on the rail: {card:?} {rail:?}");
-    assert!(rt.state.masks.layer_selected(), "the long press didn't toggle Layers");
+    assert!(
+        (0.0..=16.0).contains(&gap),
+        "the card sits on the rail: {card:?} {rail:?}"
+    );
+    assert!(
+        rt.state.masks.layer_selected(),
+        "the long press didn't toggle Layers"
+    );
     tap(&mut rt, "mask-rename");
     assert_eq!(view_of(&rt.state).menu(), None);
     assert_eq!(rt.state.rename.of(), Some(original));
@@ -625,7 +707,11 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
         [original]
     );
     assert_eq!(rt.state.masks.open_mask(), Some(original));
-    assert_eq!(steps(&rt.state), 5, "delete, duplicate, add tool, rename, create");
+    assert_eq!(
+        steps(&rt.state),
+        5,
+        "delete, duplicate, add tool, rename, create"
+    );
     long_press(&mut rt, CURRENT);
     tap(&mut rt, "mask-delete");
     settled(&mut rt);
@@ -667,7 +753,15 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     );
 
     let id = layer_of(&rt.state);
-    rt.update(|s, _| crate::set_param_value(s, id, param_path!("mode"), prism_core::ParamValue::Enum("erase".into()), Progress::Completed));
+    rt.update(|s, _| {
+        crate::set_param_value(
+            s,
+            id,
+            param_path!("mode"),
+            prism_core::ParamValue::Enum("erase".into()),
+            Progress::Completed,
+        )
+    });
     let p = on_photo(&rt, [0.5, 0.5]);
     tap_at(&mut rt, p);
     settled(&mut rt);
@@ -720,7 +814,10 @@ fn a_brush_layer_holding(strokes: usize, saved: impl FnOnce(&mut Params)) -> (Rt
     let layer = layer_of(&rt.state);
     let held: Vec<Stroke> = (0..strokes)
         .map(|k| Stroke {
-            points: vec![prism_core::params::StrokePoint { at: Pt::new(0.9, k as f32 / strokes as f32), pressure: 1.0 }],
+            points: vec![prism_core::params::StrokePoint {
+                at: Pt::new(0.9, k as f32 / strokes as f32),
+                pressure: 1.0,
+            }],
             radius: 0.01,
             hardness: 0.5,
             flow: 1.0,
@@ -728,13 +825,16 @@ fn a_brush_layer_holding(strokes: usize, saved: impl FnOnce(&mut Params)) -> (Rt
         })
         .collect();
     rt.update(|s, _| {
-        crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
-            let inst = rec.find_mut(layer).unwrap();
-            *inst = inst.with_saved_params(|p| {
-                p.set("strokes", held);
-                saved(p);
-            });
-        })
+        crate::app_tests::edit_behind_the_apps_back(
+            s.session.doc.record_behind_the_apps_back(),
+            |rec| {
+                let inst = rec.find_mut(layer).unwrap();
+                *inst = inst.with_saved_params(|p| {
+                    p.set("strokes", held);
+                    saved(p);
+                });
+            },
+        )
     });
     settled(&mut rt);
     (rt, layer)
@@ -750,7 +850,12 @@ fn a_completed_edit_beside_brush_masks_copies_the_record_once_and_none_of_its_la
         let layer = add(&mut rt, "builtin.mask.brush");
         let held: Vec<Stroke> = (0..STROKES)
             .map(|k| Stroke {
-                points: (0..20).map(|i| prism_core::params::StrokePoint { at: Pt::new(i as f32 / 20.0, k as f32 / STROKES as f32), pressure: 1.0 }).collect(),
+                points: (0..20)
+                    .map(|i| prism_core::params::StrokePoint {
+                        at: Pt::new(i as f32 / 20.0, k as f32 / STROKES as f32),
+                        pressure: 1.0,
+                    })
+                    .collect(),
                 radius: 0.01,
                 hardness: 0.5,
                 flow: 1.0,
@@ -758,22 +863,39 @@ fn a_completed_edit_beside_brush_masks_copies_the_record_once_and_none_of_its_la
             })
             .collect();
         rt.update(|s, _| {
-            crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
-                let inst = rec.find_mut(layer).unwrap();
-                *inst = inst.with_saved_params(|p| p.set("strokes", held));
-            })
+            crate::app_tests::edit_behind_the_apps_back(
+                s.session.doc.record_behind_the_apps_back(),
+                |rec| {
+                    let inst = rec.find_mut(layer).unwrap();
+                    *inst = inst.with_saved_params(|p| p.set("strokes", held));
+                },
+            )
         });
         settled(&mut rt);
     }
-    let stacks: Vec<InstanceId> = top_masks(rt.state.session.doc.rec().unwrap()).map(|m| m.id()).collect();
+    let stacks: Vec<InstanceId> = top_masks(rt.state.session.doc.rec().unwrap())
+        .map(|m| m.id())
+        .collect();
     assert_eq!(stacks.len(), MASKS);
-    let costs = [Cost::RecordCopiedOnWrite, Cost::InstanceCopiedOnWrite, Cost::ParamsCopiedOnWrite, Cost::StrokeCopiedOnWrite, Cost::BlobsCopiedOnWrite];
+    let costs = [
+        Cost::RecordCopiedOnWrite,
+        Cost::InstanceCopiedOnWrite,
+        Cost::ParamsCopiedOnWrite,
+        Cost::StrokeCopiedOnWrite,
+        Cost::BlobsCopiedOnWrite,
+    ];
     let before = costs.map(paid);
     rt.update(|s, _| {
-        s.apply(Change::COMPLETED, |rec| rec.find_mask_stack_mut(stacks[0]).unwrap().opacity = 0.5);
+        s.apply(Change::COMPLETED, |rec| {
+            rec.find_mask_stack_mut(stacks[0]).unwrap().opacity = 0.5
+        });
     });
     let copied = std::array::from_fn::<u64, 5, _>(|i| paid(costs[i]) - before[i]);
-    assert_eq!(copied, [1, 0, 0, 0, 0], "one shallow copy of the record: its layers, strokes and blobs stay shared");
+    assert_eq!(
+        copied,
+        [1, 0, 0, 0, 0],
+        "one shallow copy of the record: its layers, strokes and blobs stay shared"
+    );
     settled(&mut rt);
 }
 
@@ -806,7 +928,10 @@ fn a_brush_step_copies_only_the_stroke_being_drawn_while_renders_hold_snapshots(
     });
     let copied = paid(Cost::StrokeCopiedOnWrite) - copied_before;
     assert_eq!(strokes(&rt.state).len(), HELD_STROKES + 1);
-    assert!(copied <= MOVES as u64, "only the stroke being drawn is copied, at most once a move: {copied} copies");
+    assert!(
+        copied <= MOVES as u64,
+        "only the stroke being drawn is copied, at most once a move: {copied} copies"
+    );
     drop(held_by_renders);
 }
 
@@ -828,32 +953,52 @@ fn a_brush_step_copies_only_the_brushed_layer_while_renders_hold_snapshots() {
             let held_by_a_render = s.session.doc.snapshot();
             let eng = s.engine.cloned().expect("an engine");
             let points = (0..step)
-                .map(|k| prism_core::params::StrokePoint { at: Pt::new(0.1 * k as f32, 0.5), pressure: 1.0 })
+                .map(|k| prism_core::params::StrokePoint {
+                    at: Pt::new(0.1 * k as f32, 0.5),
+                    pressure: 1.0,
+                })
                 .collect();
-            let live = [prism_core::shared::Shared::new(Stroke { points, radius: 0.01, hardness: 0.5, flow: 1.0, erase: false })];
+            let live = [prism_core::shared::Shared::new(Stroke {
+                points,
+                radius: 0.01,
+                hardness: 0.5,
+                flow: 1.0,
+                erase: false,
+            })];
             let mut written = Ok(());
-            edit_live(s, |rec| written = write_strokes(&eng, rec, layer, base, &live));
+            edit_live(s, |rec| {
+                written = write_strokes(&eng, rec, layer, base, &live)
+            });
             written.expect("the brush step is written");
             drop(held_by_a_render);
         });
     }
-    assert_eq!(paid(Cost::InstanceCopiedOnWrite) - instances_before, STEPS, "each brush step copies the brushed layer, nothing else");
+    assert_eq!(
+        paid(Cost::InstanceCopiedOnWrite) - instances_before,
+        STEPS,
+        "each brush step copies the brushed layer, nothing else"
+    );
     rt.update(|s, _| crate::history::gesture_settled(s));
 }
 
 fn a_brush_whose_stroke_hook_draws_a_stroke_of_no_size() -> prism_core::tool::ToolDef {
     let mut brush = crate::app_tests::builtin_variant("builtin.mask.brush");
-    brush.callbacks.set_stroke(std::sync::Arc::new(|_, params, _, ev| {
-        let of_no_size = Stroke {
-            points: vec![prism_core::params::StrokePoint { at: ev.at, pressure: 1.0 }],
-            radius: f32::NAN,
-            hardness: 0.5,
-            flow: 1.0,
-            erase: false,
-        };
-        params.set("strokes", vec![of_no_size]);
-        Ok(())
-    }));
+    brush
+        .callbacks
+        .set_stroke(std::sync::Arc::new(|_, params, _, ev| {
+            let of_no_size = Stroke {
+                points: vec![prism_core::params::StrokePoint {
+                    at: ev.at,
+                    pressure: 1.0,
+                }],
+                radius: f32::NAN,
+                hardness: 0.5,
+                flow: 1.0,
+                erase: false,
+            };
+            params.set("strokes", vec![of_no_size]);
+            Ok(())
+        }));
     brush
 }
 
@@ -863,7 +1008,9 @@ fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back
     let open = rt.state.engine.cloned().expect("an engine");
     let mut registry = prism_core::registry::Registry::new(open.registry().limits());
     registry.install(&prism_tools::Builtins).unwrap();
-    registry.replace_tool(a_brush_whose_stroke_hook_draws_a_stroke_of_no_size()).unwrap();
+    registry
+        .replace_tool(a_brush_whose_stroke_hook_draws_a_stroke_of_no_size())
+        .unwrap();
     crate::app_tests::land_a_tool_reload(&mut rt, open.with_registry(registry));
     add(&mut rt, "builtin.mask.brush");
     settled(&mut rt);
@@ -890,10 +1037,24 @@ fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back
     count_and_dismiss(&mut rt);
     settled(&mut rt);
     count_and_dismiss(&mut rt);
-    assert_eq!(refusals_seen, 1, "the refusal is told once and ends the stroke");
-    assert!(!gesture_live(&rt.state), "no stroke is live after the refusal");
-    assert_eq!(rt.state.find_instance(layer), Some(&at_start), "the layer is back at its params from the stroke's start");
-    assert_eq!(rt.state.session.doc.history().len(Dir::Undo), steps_before, "a refused stroke leaves no undo step");
+    assert_eq!(
+        refusals_seen, 1,
+        "the refusal is told once and ends the stroke"
+    );
+    assert!(
+        !gesture_live(&rt.state),
+        "no stroke is live after the refusal"
+    );
+    assert_eq!(
+        rt.state.find_instance(layer),
+        Some(&at_start),
+        "the layer is back at its params from the stroke's start"
+    );
+    assert_eq!(
+        rt.state.session.doc.history().len(Dir::Undo),
+        steps_before,
+        "a refused stroke leaves no undo step"
+    );
 }
 
 #[cfg(debug_assertions)]
@@ -902,17 +1063,34 @@ fn a_slider_drag_on_a_brush_layer_copies_none_of_its_strokes() {
     const HELD_STROKES: usize = 200;
     const DRAG_FRAMES: u8 = 10;
     let (mut rt, layer) = a_brush_layer_holding(HELD_STROKES, |_| {});
-    let (strokes_before, params_before) = (paid(Cost::StrokeCopiedOnWrite), paid(Cost::ParamsCopiedOnWrite));
+    let (strokes_before, params_before) = (
+        paid(Cost::StrokeCopiedOnWrite),
+        paid(Cost::ParamsCopiedOnWrite),
+    );
     for frame in 1..=DRAG_FRAMES {
         rt.update(|s, _| {
             let held_by_a_render = s.session.doc.snapshot();
             let feather = ParamValue::Float(f32::from(frame));
-            crate::params::set_param_value(s, layer, param_path!("feather"), feather, Progress::GestureStep);
+            crate::params::set_param_value(
+                s,
+                layer,
+                param_path!("feather"),
+                feather,
+                Progress::GestureStep,
+            );
             drop(held_by_a_render);
         });
     }
-    assert_eq!(paid(Cost::StrokeCopiedOnWrite) - strokes_before, 0, "no stroke is copied");
-    assert_eq!(paid(Cost::ParamsCopiedOnWrite) - params_before, u64::from(DRAG_FRAMES), "one params copy a frame: a list of stroke pointers");
+    assert_eq!(
+        paid(Cost::StrokeCopiedOnWrite) - strokes_before,
+        0,
+        "no stroke is copied"
+    );
+    assert_eq!(
+        paid(Cost::ParamsCopiedOnWrite) - params_before,
+        u64::from(DRAG_FRAMES),
+        "one params copy a frame: a list of stroke pointers"
+    );
 }
 
 #[cfg(debug_assertions)]
@@ -925,13 +1103,24 @@ fn a_brush_layer_holding_an_out_of_range_size_paints_and_checks_only_its_live_st
     let checked_before = paid(Cost::StrokeChecked);
     paint_across(&mut rt, MOVES, |_| {});
     let checked = paid(Cost::StrokeChecked) - checked_before;
-    assert_eq!(strokes(&rt.state).len(), HELD_STROKES + 1, "the new stroke lands beside the held ones");
     assert_eq!(
-        rt.state.find_instance(layer).unwrap().params().at_as::<f32>(param_path!("size")),
+        strokes(&rt.state).len(),
+        HELD_STROKES + 1,
+        "the new stroke lands beside the held ones"
+    );
+    assert_eq!(
+        rt.state
+            .find_instance(layer)
+            .unwrap()
+            .params()
+            .at_as::<f32>(param_path!("size")),
         Some(OUT_OF_RANGE_SIZE),
         "the held size stays as loaded"
     );
-    assert!(checked <= MOVES as u64 + 2, "each flush checks the live stroke, not the {HELD_STROKES} held: {checked} checked");
+    assert!(
+        checked <= MOVES as u64 + 2,
+        "each flush checks the live stroke, not the {HELD_STROKES} held: {checked} checked"
+    );
 }
 
 #[test]
@@ -942,7 +1131,19 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     raise_geometry(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, StagePt::new(150.0, 160.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        {
+            let mut by_hand = s.zoom();
+            by_hand.zoom_at(
+                2.5,
+                StagePt::new(150.0, 160.0),
+                aspect,
+                s.session.shown.frame_px,
+            );
+            s.set_view(
+                by_hand.transform(),
+                crate::session::view::How::ComesToRestAndRenders,
+            );
+        }
     });
     settled(&mut rt);
     let p = element_rect(&rt, crate::stage::keys::PREVIEW);
@@ -951,8 +1152,14 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     settled(&mut rt);
     let dab = strokes(&rt.state)[0].points[0].at;
     let s = &rt.state;
-    let img = s.zoom().image_rect(crate::geometry::StageSize::new(p[2], p[3]), s.preview_aspect());
-    let uv = [(at[0] - img.origin.x) / img.size.width, (at[1] - img.origin.y) / img.size.height];
+    let img = s.zoom().image_rect(
+        crate::geometry::StageSize::new(p[2], p[3]),
+        s.preview_aspect(),
+    );
+    let uv = [
+        (at[0] - img.origin.x) / img.size.width,
+        (at[1] - img.origin.y) / img.size.height,
+    ];
     let alpha = |u: f32, v: f32| {
         s.masks
             .overlay
@@ -983,7 +1190,19 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     rt.update(|s, _| {
         s.masks.view.as_mut().unwrap().place = None;
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.6, StagePt::new(180.0, 180.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        {
+            let mut by_hand = s.zoom();
+            by_hand.zoom_at(
+                1.6,
+                StagePt::new(180.0, 180.0),
+                aspect,
+                s.session.shown.frame_px,
+            );
+            s.set_view(
+                by_hand.transform(),
+                crate::session::view::How::ComesToRestAndRenders,
+            );
+        }
     });
     settled(&mut rt);
     let before_steps = steps(&rt.state);
@@ -1015,7 +1234,10 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     let from = handle_at(&rt, "center");
     drag(&mut rt, from, (from.0 - 20.0, from.1 + 20.0));
     let inst = rt.state.find_instance(id).unwrap();
-    assert_eq!(inst.params().at_as::<f32>(param_path!("feather")), Some(100.0));
+    assert_eq!(
+        inst.params().at_as::<f32>(param_path!("feather")),
+        Some(100.0)
+    );
 
     let pan = rt.state.zoom().pan;
     let p = element_rect(&rt, crate::stage::keys::PREVIEW);
@@ -1026,17 +1248,21 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
 }
 
 #[test]
-fn a_second_finger_cancels_a_handle_drag_on_a_layer_holding_an_out_of_range_param_and_puts_its_params_back() {
+fn a_second_finger_cancels_a_handle_drag_on_a_layer_holding_an_out_of_range_param_and_puts_its_params_back()
+ {
     const OUT_OF_RANGE_FEATHER: f32 = 250.0;
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
     rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
     let layer = layer_of(&rt.state);
     rt.update(|s, _| {
-        crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
-            let inst = rec.find_mut(layer).unwrap();
-            *inst = inst.with_saved_params(|p| p.set("feather", OUT_OF_RANGE_FEATHER));
-        })
+        crate::app_tests::edit_behind_the_apps_back(
+            s.session.doc.record_behind_the_apps_back(),
+            |rec| {
+                let inst = rec.find_mut(layer).unwrap();
+                *inst = inst.with_saved_params(|p| p.set("feather", OUT_OF_RANGE_FEATHER));
+            },
+        )
     });
     settled(&mut rt);
     let params = |rt: &Rt| rt.state.find_instance(layer).unwrap().params().clone();
@@ -1045,21 +1271,36 @@ fn a_second_finger_cancels_a_handle_drag_on_a_layer_holding_an_out_of_range_para
     rt.touch(1, TouchPhase::Started, from.0, from.1, 0.0);
     rt.frame(1.0 / 60.0);
     for i in 1..=4 {
-        rt.touch(1, TouchPhase::Moved, from.0 + 10.0 * i as f32, from.1, 0.02 * f64::from(i));
+        rt.touch(
+            1,
+            TouchPhase::Moved,
+            from.0 + 10.0 * i as f32,
+            from.1,
+            0.02 * f64::from(i),
+        );
         crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
-    assert_ne!(params(&rt), before, "the centre moved while the feather stayed out of range");
+    assert_ne!(
+        params(&rt),
+        before,
+        "the centre moved while the feather stayed out of range"
+    );
     rt.touch(2, TouchPhase::Started, from.0 + 100.0, from.1 + 100.0, 0.1);
     rt.frame(1.0 / 60.0);
     rt.touch(2, TouchPhase::Ended, from.0 + 100.0, from.1 + 100.0, 0.12);
     rt.touch(1, TouchPhase::Ended, from.0 + 40.0, from.1, 0.14);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
-    assert_eq!(params(&rt), before, "the cancelled drag puts back the params as loaded");
+    assert_eq!(
+        params(&rt),
+        before,
+        "the cancelled drag puts back the params as loaded"
+    );
 }
 
 #[test]
-fn a_tool_reload_during_a_handle_drag_ends_the_drag_as_one_undo_step_with_the_new_versions_params() {
+fn a_tool_reload_during_a_handle_drag_ends_the_drag_as_one_undo_step_with_the_new_versions_params()
+{
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
     rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
@@ -1070,7 +1311,13 @@ fn a_tool_reload_during_a_handle_drag_ends_the_drag_as_one_undo_step_with_the_ne
     rt.touch(1, TouchPhase::Started, from.0, from.1, 0.0);
     rt.frame(1.0 / 60.0);
     for i in 1..=4 {
-        rt.touch(1, TouchPhase::Moved, from.0 + 10.0 * i as f32, from.1, 0.02 * f64::from(i));
+        rt.touch(
+            1,
+            TouchPhase::Moved,
+            from.0 + 10.0 * i as f32,
+            from.1,
+            0.02 * f64::from(i),
+        );
         crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     let mut newer = crate::app_tests::builtin_variant("builtin.mask.radial");
@@ -1087,15 +1334,27 @@ fn a_tool_reload_during_a_handle_drag_ends_the_drag_as_one_undo_step_with_the_ne
     crate::app_tests::land_a_tool_reload(&mut rt, open.with_registry(registry));
     assert!(!gesture_live(&rt.state), "the reload ended the handle drag");
     let at_reload = rt.state.find_instance(layer).unwrap().clone();
-    assert_eq!(at_reload.tool_version(), version, "the layer is at the new version");
+    assert_eq!(
+        at_reload.tool_version(),
+        version,
+        "the layer is at the new version"
+    );
     rt.touch(1, TouchPhase::Moved, from.0 + 60.0, from.1, 0.2);
     rt.frame(1.0 / 60.0);
     rt.touch(1, TouchPhase::Cancelled, from.0 + 60.0, from.1, 0.22);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
     assert!(rt.state.toasts.shown().is_none(), "nothing was refused");
-    assert_eq!(rt.state.find_instance(layer), Some(&at_reload), "the ended drag puts back nothing");
-    assert_eq!(rt.state.session.doc.history().len(Dir::Undo), steps_before + 1, "the drag is one undo step");
+    assert_eq!(
+        rt.state.find_instance(layer),
+        Some(&at_reload),
+        "the ended drag puts back nothing"
+    );
+    assert_eq!(
+        rt.state.session.doc.history().len(Dir::Undo),
+        steps_before + 1,
+        "the drag is one undo step"
+    );
 }
 
 #[test]
@@ -1107,7 +1366,10 @@ fn a_drag_places_a_gradient_just_added() {
     settled(&mut rt);
     let id = layer_of(&rt.state);
     let p = rt.state.find_instance(id).unwrap().params();
-    let (start, end) = (p.at_as::<Pt>(param_path!("start")).unwrap(), p.at_as::<Pt>(param_path!("end")).unwrap());
+    let (start, end) = (
+        p.at_as::<Pt>(param_path!("start")).unwrap(),
+        p.at_as::<Pt>(param_path!("end")).unwrap(),
+    );
     assert!(start.dist(Pt::new(0.1, 0.5)) < 0.01, "{start:?}");
     assert!(end.dist(Pt::new(0.4, 0.5625)) < 0.01, "{end:?}");
     assert_eq!(view_of(&rt.state).place, None, "only once");
@@ -1124,7 +1386,10 @@ fn overlay_landed(rt: &mut Rt) {
 fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_adjusting_it() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
-    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "on while a layer is selected");
+    assert!(
+        has(&rt, crate::masks::keys::MASK_OVERLAY),
+        "on while a layer is selected"
+    );
     rt.frame(FLASH_SECS + 0.5);
     assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "and it stays");
 
@@ -1139,7 +1404,10 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
 
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
-    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "opening a tool is no edit");
+    assert!(
+        !has(&rt, crate::masks::keys::MASK_OVERLAY),
+        "opening a tool is no edit"
+    );
     let id = rt.state.session.doc.pending().unwrap().id();
     let key = crate::param_key(id, &exposure());
     let k = element_rect(&rt, &key);
@@ -1149,13 +1417,21 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     rt.pointer_move(k[0] + k[2] * 0.7, y);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "not during the drag");
+    assert!(
+        !has(&rt, crate::masks::keys::MASK_OVERLAY),
+        "not during the drag"
+    );
     rt.pointer_up(k[0] + k[2] * 0.7, y);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
     assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "nor after it");
     assert_eq!(
-        rt.state.session.doc.rec().unwrap().find_mask_stack(mask)
+        rt.state
+            .session
+            .doc
+            .rec()
+            .unwrap()
+            .find_mask_stack(mask)
             .unwrap()
             .entries()
             .len(),
@@ -1170,7 +1446,10 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     drag(&mut rt, p, (p.0 + 80.0, p.1));
     assert_ne!(crate::current_scalar(&rt.state, id, &exposure()), before);
     settled(&mut rt);
-    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "nor after a drag on the photo");
+    assert!(
+        !has(&rt, crate::masks::keys::MASK_OVERLAY),
+        "nor after a drag on the photo"
+    );
 
     let layer = layer_ids(&rt.state)[0];
     for key in [
@@ -1183,10 +1462,16 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     ] {
         tap(&mut rt, &key);
         overlay_landed(&mut rt);
-        assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "{key} flashes it");
+        assert!(
+            has(&rt, crate::masks::keys::MASK_OVERLAY),
+            "{key} flashes it"
+        );
         rt.frame(FLASH_SECS + 0.05);
         rt.frame(1.0 / 60.0);
-        assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "{key}: then it fades");
+        assert!(
+            !has(&rt, crate::masks::keys::MASK_OVERLAY),
+            "{key}: then it fades"
+        );
     }
 
     tap(&mut rt, "tool-builtin.tone");
@@ -1202,7 +1487,10 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     rt.pointer_move(k[0] + k[2] * 0.3, y);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "hidden during the drag");
+    assert!(
+        !has(&rt, crate::masks::keys::MASK_OVERLAY),
+        "hidden during the drag"
+    );
     rt.pointer_up(k[0] + k[2] * 0.3, y);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
@@ -1237,15 +1525,27 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
 fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.radial");
-    assert!(!has(&rt, "tool-builtin.tone") && has(&rt, CURRENT), "A layer selected: its panel covers the tool row, over the rail");
+    assert!(
+        !has(&rt, "tool-builtin.tone") && has(&rt, CURRENT),
+        "A layer selected: its panel covers the tool row, over the rail"
+    );
     adjust(&mut rt);
     assert!(has(&rt, "tool-builtin.tone"));
     let mask = rt.state.masks.adjusted().expect("the mask is selected");
-    for key in ["tool-builtin.geometry", crate::tool_row::keys::MASKS_TOOL, crate::tool_row::keys::RAW_TOOL] {
+    for key in [
+        "tool-builtin.geometry",
+        crate::tool_row::keys::MASKS_TOOL,
+        crate::tool_row::keys::RAW_TOOL,
+    ] {
         assert!(!has(&rt, key), "{key}");
     }
     let entries = |rt: &Rt| {
-        rt.state.session.doc.rec().unwrap().find_mask_stack(mask)
+        rt.state
+            .session
+            .doc
+            .rec()
+            .unwrap()
+            .find_mask_stack(mask)
             .unwrap()
             .entries()
             .to_vec()
@@ -1263,7 +1563,10 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert_eq!(rt.state.session.doc.rec().unwrap().stack().len(), 1);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
 
-    assert!(!has(&rt, "mask-chip-text"), "no \"Mask 1 ▸ Tone\" label over the panel: the rail's selected mask and the header say where edits land");
+    assert!(
+        !has(&rt, "mask-chip-text"),
+        "no \"Mask 1 ▸ Tone\" label over the panel: the rail's selected mask and the header say where edits land"
+    );
     assert!(
         !rt.elements()
             .iter()
@@ -1320,7 +1623,19 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     rt.state.settings.photo_drag = crate::settings::PhotoDrag::AdjustWhenNotZoomed;
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, StagePt::new(180.0, 180.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        {
+            let mut by_hand = s.zoom();
+            by_hand.zoom_at(
+                3.0,
+                StagePt::new(180.0, 180.0),
+                aspect,
+                s.session.shown.frame_px,
+            );
+            s.set_view(
+                by_hand.transform(),
+                crate::session::view::How::ComesToRestAndRenders,
+            );
+        }
     });
     settled(&mut rt);
     let pan = rt.state.zoom().pan;
@@ -1355,7 +1670,10 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     rt.update(|s, _| crate::delete_instance(s, id));
     assert!(entries(&rt).is_empty());
-    assert_eq!(rt.state.session.doc.pending().unwrap().tool().0, "builtin.tone");
+    assert_eq!(
+        rt.state.session.doc.pending().unwrap().tool().0,
+        "builtin.tone"
+    );
     done(&mut rt);
     assert!(rt.state.session.doc.pending().is_none());
 }
@@ -1410,11 +1728,18 @@ fn the_overlay_toggle_turns_a_selected_layers_overlay_off_and_on() {
         rt.frame(FLASH_SECS + 0.5);
     };
     toggle(&mut rt);
-    assert_eq!(rt.state.masks.open_layer(), Some(layer), "the layer stays selected");
+    assert_eq!(
+        rt.state.masks.open_layer(),
+        Some(layer),
+        "the layer stays selected"
+    );
     assert!(!overlay_pinned(&rt.state) && !overlay_on(&rt.state));
     assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "off");
     toggle(&mut rt);
-    assert!(overlay_pinned(&rt.state) && has(&rt, crate::masks::keys::MASK_OVERLAY), "on again");
+    assert!(
+        overlay_pinned(&rt.state) && has(&rt, crate::masks::keys::MASK_OVERLAY),
+        "on again"
+    );
     toggle(&mut rt);
     assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY));
 
@@ -1478,7 +1803,10 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
     settled(&mut rt);
     adjust(&mut rt);
     settle(&mut rt, "the brush mask's pin", |s| {
-        s.masks.pins.get(&brush_mask).is_some_and(|p| p.at.is_some())
+        s.masks
+            .pins
+            .get(&brush_mask)
+            .is_some_and(|p| p.at.is_some())
     });
     rt.frame(1.0 / 60.0);
     let pin = centre_of(&rt, &pin_key(brush_mask));
@@ -1523,7 +1851,19 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, StagePt::new(100.0, 100.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        {
+            let mut by_hand = s.zoom();
+            by_hand.zoom_at(
+                2.0,
+                StagePt::new(100.0, 100.0),
+                aspect,
+                s.session.shown.frame_px,
+            );
+            s.set_view(
+                by_hand.transform(),
+                crate::session::view::How::ComesToRestAndRenders,
+            );
+        }
     });
     settled(&mut rt);
     let zoom = (rt.state.zoom().zoom, rt.state.zoom().pan);
@@ -1537,7 +1877,11 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     done(&mut rt);
     assert!(!rt.state.masks.open());
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    assert_eq!((rt.state.zoom().zoom, rt.state.zoom().pan.x), (zoom.0, zoom.1.x), "the same zoom and sideways pan; vertically the photo re-centres in the stage the rail no longer shortens");
+    assert_eq!(
+        (rt.state.zoom().zoom, rt.state.zoom().pan.x),
+        (zoom.0, zoom.1.x),
+        "the same zoom and sideways pan; vertically the photo re-centres in the stage the rail no longer shortens"
+    );
     element_rect(&rt, "library");
 
     enter_mode(&mut rt);
@@ -1614,7 +1958,8 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
 
     let top = rt
         .state
-        .session.doc
+        .session
+        .doc
         .rec()
         .unwrap()
         .stack()
@@ -1628,7 +1973,8 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     assert_eq!(inner(&rt), [b, a]);
     let after: Vec<_> = rt
         .state
-        .session.doc
+        .session
+        .doc
         .rec()
         .unwrap()
         .stack()
@@ -1669,11 +2015,12 @@ fn a_masked_curves_histogram_reads_what_the_mask_sees() {
         s.curve_histogram_for(id).is_some()
     });
     let s = &rt.state;
-    let rec = s.session.doc.rec_with_pending(s.engine.get().unwrap().registry()).unwrap();
-    let before = crate::entries_rendered_before(
-        rec,
-        s.find_instance(id).unwrap(),
-    );
+    let rec = s
+        .session
+        .doc
+        .rec_with_pending(s.engine.get().unwrap().registry())
+        .unwrap();
+    let before = crate::entries_rendered_before(rec, s.find_instance(id).unwrap());
     assert!(before.is_empty(), "neither its own mask nor anything above");
 }
 
@@ -1710,13 +2057,32 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
         let rec = s.session.doc.rec_with_pending(eng.registry()).unwrap();
         let input = prism_core::render::InputInItsFrame(id);
         let long = eng
-            .render_size_of(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE), input)
+            .render_size_of(
+                Caller::Plan,
+                rec,
+                RenderRequest::full(RenderScale::SOURCE),
+                input,
+            )
             .unwrap()
             .long_edge() as f32;
-        let req = RenderRequest::full(RenderScale::new((crate::HISTOGRAM_LONG_EDGE / long).min(1.0)))
-            .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
-        let (px, _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), input).unwrap();
-        let ((_, m), _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(mask)).unwrap();
+        let req = RenderRequest::full(RenderScale::new(
+            (crate::HISTOGRAM_LONG_EDGE / long).min(1.0),
+        ))
+        .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
+        let (px, _) = eng
+            .render(
+                rec,
+                &Render::preview(req, prism_core::render::NEVER_STALE),
+                input,
+            )
+            .unwrap();
+        let ((_, m), _) = eng
+            .render(
+                rec,
+                &Render::preview(req, prism_core::render::NEVER_STALE),
+                Coverage(mask),
+            )
+            .unwrap();
         assert_eq!(m.len(), px.data.len());
         let whole = vec![1.0; m.len()];
         (
@@ -1783,19 +2149,46 @@ fn masked_luma(
     curve: &Instance,
     masks: &[InstanceId],
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let hist = crate::render_curve_histogram(eng, rec, curve, false, prism_core::render::NEVER_STALE, &crate::readback::OffTheUiThread::checked_by_a_test()).unwrap();
+    let hist = crate::render_curve_histogram(
+        eng,
+        rec,
+        curve,
+        false,
+        prism_core::render::NEVER_STALE,
+        &crate::readback::OffTheUiThread::checked_by_a_test(),
+    )
+    .unwrap();
     let input = prism_core::render::InputInItsFrame(curve.id());
     let long = eng
-        .render_size_of(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE), input)
+        .render_size_of(
+            Caller::Plan,
+            rec,
+            RenderRequest::full(RenderScale::SOURCE),
+            input,
+        )
         .unwrap()
         .long_edge() as f32;
-    let req = RenderRequest::full(RenderScale::new((crate::HISTOGRAM_LONG_EDGE / long).min(1.0)))
-        .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
-    let (px, _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), input).unwrap();
+    let req = RenderRequest::full(RenderScale::new(
+        (crate::HISTOGRAM_LONG_EDGE / long).min(1.0),
+    ))
+    .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
+    let (px, _) = eng
+        .render(
+            rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            input,
+        )
+        .unwrap();
     let mut w = vec![1.0f32; px.data.len()];
     for &id in masks {
         let in_its_frame = prism_core::render::CoverageInItsFrame(id);
-        let ((_, m), _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), in_its_frame).unwrap();
+        let ((_, m), _) = eng
+            .render(
+                rec,
+                &Render::preview(req, prism_core::render::NEVER_STALE),
+                in_its_frame,
+            )
+            .unwrap();
         assert_eq!(m.len(), w.len());
         w.iter_mut().zip(&m).for_each(|(w, m)| *w *= m);
     }
@@ -1829,7 +2222,9 @@ fn nested_masks_weight_a_histogram_by_their_product() {
     let inner = mask_of_layer(&mut rec, b, vec![StackEntry::Tool(curve.clone())]);
     let outer = mask_of_layer(&mut rec, a, vec![StackEntry::Masked(inner.clone())]);
     let (outer_id, inner_id) = (outer.id(), inner.id());
-    rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(outer)]));
+    rec.edit(eng.registry(), |rec| {
+        rec.set_stack(vec![StackEntry::Masked(outer)])
+    });
     let (hist, both, whole) = masked_luma(&eng, &rec, &curve, &[outer_id, inner_id]);
     assert!(distance(&hist, &both) < 1e-3, "the product of both masks");
     let (_, only_inner, _) = masked_luma(&eng, &rec, &curve, &[inner_id]);
@@ -1861,7 +2256,9 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
         .clone();
     let geometry = rec.instance(&def);
     let gid = geometry.id();
-    rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(m), StackEntry::Tool(geometry)]));
+    rec.edit(eng.registry(), |rec| {
+        rec.set_stack(vec![StackEntry::Masked(m), StackEntry::Tool(geometry)])
+    });
     eng.set_param(
         Caller::Gesture,
         &mut rec,
@@ -1877,9 +2274,25 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     );
     assert!(distance(&hist, &whole) > 1.0);
     let req = RenderRequest::full(RenderScale::new(0.5));
-    let cropped = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(mask)).unwrap().0.0;
+    let cropped = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Coverage(mask),
+        )
+        .unwrap()
+        .0
+        .0;
     let in_its_frame = prism_core::render::CoverageInItsFrame(mask);
-    let uncropped = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), in_its_frame).unwrap().0.0;
+    let uncropped = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            in_its_frame,
+        )
+        .unwrap()
+        .0
+        .0;
     assert_ne!((cropped.w, cropped.h), (uncropped.w, uncropped.h));
 }
 
@@ -1889,17 +2302,46 @@ fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_anothe
     let eng = rt.state.engine.cloned().unwrap();
     let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let curve = curve_instance(&eng, &mut rec);
-    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
     let geometry = rec.instance(&def);
-    let (a, b) = (radial(&eng, &mut rec, [0.35, 0.5], 0.4), radial(&eng, &mut rec, [0.65, 0.5], 0.4));
+    let (a, b) = (
+        radial(&eng, &mut rec, [0.35, 0.5], 0.4),
+        radial(&eng, &mut rec, [0.65, 0.5], 0.4),
+    );
     let inner = mask_of_layer(&mut rec, b, vec![StackEntry::Tool(curve.clone())]);
-    let outer = mask_of_layer(&mut rec, a, vec![StackEntry::Tool(geometry), StackEntry::Masked(inner)]);
-    rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(outer)]));
+    let outer = mask_of_layer(
+        &mut rec,
+        a,
+        vec![StackEntry::Tool(geometry), StackEntry::Masked(inner)],
+    );
+    rec.edit(eng.registry(), |rec| {
+        rec.set_stack(vec![StackEntry::Masked(outer)])
+    });
     let refused = eng.validate(&rec).into_iter().any(|issue| {
-        matches!(issue, prism_core::Issue::Error { problem: prism_core::Problem::ChangesFrameInMask(_), .. })
+        matches!(
+            issue,
+            prism_core::Issue::Error {
+                problem: prism_core::Problem::ChangesFrameInMask(_),
+                ..
+            }
+        )
     });
     assert!(refused, "geometry inside a mask is an error in the record");
-    assert!(crate::render_curve_histogram(&eng, &rec, &curve, false, prism_core::render::NEVER_STALE, &crate::readback::OffTheUiThread::checked_by_a_test()).is_err());
+    assert!(
+        crate::render_curve_histogram(
+            &eng,
+            &rec,
+            &curve,
+            false,
+            prism_core::render::NEVER_STALE,
+            &crate::readback::OffTheUiThread::checked_by_a_test()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -1912,7 +2354,9 @@ fn a_disabled_mask_still_weights_its_histogram() {
     let mut m = mask_of_layer(&mut rec, l, vec![StackEntry::Tool(curve.clone())]);
     m.enabled = false;
     let mask = m.id();
-    rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(m)]));
+    rec.edit(eng.registry(), |rec| {
+        rec.set_stack(vec![StackEntry::Masked(m)])
+    });
     let (hist, masked, whole) = masked_luma(&eng, &rec, &curve, &[mask]);
     assert!(distance(&hist, &masked) < 1e-3);
     assert!(distance(&hist, &whole) > 1.0);
@@ -2008,7 +2452,10 @@ fn a_disabled_gradients_handles_are_not_draggable() {
 fn losing_the_engine_leaves_mask_mode_and_its_history() {
     let mut rt = opened();
     add_picking(&mut rt, "builtin.mask.color");
-    assert!(has(&rt, crate::eyedropper::keys::INPUT) && steps(&rt.state) == 1, "the mask with its layer, as one step");
+    assert!(
+        has(&rt, crate::eyedropper::keys::INPUT) && steps(&rt.state) == 1,
+        "the mask with its layer, as one step"
+    );
     rt.update(|s, _| s.engine_lost());
     rt.frame(1.0 / 60.0);
     assert!(rt.state.masks.view.is_none());
@@ -2203,13 +2650,16 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
         add_layer_of(rt, "builtin.mask.linear");
         rt.update(|s, _| {
             let id = s.masks.open_mask().unwrap();
-            crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
-                let m = rec.find_mask_stack_mut(id).unwrap();
-                m.mask.layers[0].source.set_enabled(false);
-                for (l, c) in m.mask.layers.iter_mut().zip(combines) {
-                    l.combine = c;
-                }
-            });
+            crate::app_tests::edit_behind_the_apps_back(
+                s.session.doc.record_behind_the_apps_back(),
+                |rec| {
+                    let m = rec.find_mask_stack_mut(id).unwrap();
+                    m.mask.layers[0].source.set_enabled(false);
+                    for (l, c) in m.mask.layers.iter_mut().zip(combines) {
+                        l.combine = c;
+                    }
+                },
+            );
         });
         settled(rt);
         layer_ids(&rt.state)
@@ -2253,11 +2703,14 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     let ids = layer_ids(&rt.state);
     rt.update(|s, _| {
         let id = s.masks.open_mask().unwrap();
-        crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
-            let m = rec.find_mask_stack_mut(id).unwrap();
-            m.mask.layers[0].combine = Combine::Subtract;
-            m.mask.layers[1].combine = Combine::Add;
-        });
+        crate::app_tests::edit_behind_the_apps_back(
+            s.session.doc.record_behind_the_apps_back(),
+            |rec| {
+                let m = rec.find_mask_stack_mut(id).unwrap();
+                m.mask.layers[0].combine = Combine::Subtract;
+                m.mask.layers[1].combine = Combine::Add;
+            },
+        );
     });
     rt.update(|s, _| delete_layer(s, ids[1]));
     rt.frame(1.0 / 60.0);
@@ -2329,8 +2782,14 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
     );
     let b = element_rect(&rt, "stack");
     let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
-    assert!(b[1] >= row[1] && b[0] >= 0.0 && b[0] + b[2] <= 320.5, "{b:?} in {row:?}");
-    assert!(element_rect(&rt, crate::masks::keys::MASK_HEADER)[1] < 0.5, "the header stays at the top; the rail spans the window under the tool row");
+    assert!(
+        b[1] >= row[1] && b[0] >= 0.0 && b[0] + b[2] <= 320.5,
+        "{b:?} in {row:?}"
+    );
+    assert!(
+        element_rect(&rt, crate::masks::keys::MASK_HEADER)[1] < 0.5,
+        "the header stays at the top; the rail spans the window under the tool row"
+    );
     assert_rail_spans_the_window(&rt);
 }
 
@@ -2374,10 +2833,19 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL_HOST);
         let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
         assert!((rail[3] - RAIL_H).abs() < 0.5, "{size:?}: {rail:?}");
-        assert!((row[1] + row[3] - rail[1]).abs() < 0.5, "{size:?}: {row:?} on {rail:?}");
-        assert!((rail[1] + rail[3] - size.1).abs() < 0.5, "{size:?}: {rail:?}");
+        assert!(
+            (row[1] + row[3] - rail[1]).abs() < 0.5,
+            "{size:?}: {row:?} on {rail:?}"
+        );
+        assert!(
+            (rail[1] + rail[3] - size.1).abs() < 0.5,
+            "{size:?}: {rail:?}"
+        );
         assert_rail_spans_the_window(&rt);
-        assert!(!has(&rt, "mask-layers-button") && !has(&rt, "mask-layer-count"), "left to right: the selected mask, then +. No Layers button");
+        assert!(
+            !has(&rt, "mask-layers-button") && !has(&rt, "mask-layer-count"),
+            "left to right: the selected mask, then +. No Layers button"
+        );
         let item = element_rect(&rt, &crate::masks::keys::mask_thumb(mask));
         let body = element_rect(&rt, CURRENT);
         let new = element_rect(&rt, crate::masks::keys::MASK_NEW);
@@ -2387,11 +2855,17 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
             assert!(r[1] >= rail[1] - 0.5 && r[1] + r[3] <= rail[1] + rail[3] + 0.5);
             right = r[0] + r[2];
         }
-        assert!(right <= rail[0] + rail[2] + 0.5, "{size:?}: + ends at {right}");
+        assert!(
+            right <= rail[0] + rail[2] + 0.5,
+            "{size:?}: + ends at {right}"
+        );
         assert!(body[0] >= item[0] - 0.5 && body[0] + body[2] <= item[0] + item[2] + 0.5);
         assert!(body[2] >= 48.0 && body[3] >= 48.0, "{size:?}: {body:?}");
         assert_eq!(thumb_label(&rt, CURRENT), "Mask 1, layers");
-        assert!(!has(&rt, "tool-layers"), "stack leads the tool row, Layers no longer in it");
+        assert!(
+            !has(&rt, "tool-layers"),
+            "stack leads the tool row, Layers no longer in it"
+        );
         let stack = element_rect(&rt, "stack");
         let cells: Vec<f32> = rt
             .elements()
@@ -2404,17 +2878,33 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
             })
             .map(|e| e.rect[0])
             .collect();
-        assert!(!cells.is_empty() && cells.iter().all(|x| *x > stack[0]), "{size:?}");
+        assert!(
+            !cells.is_empty() && cells.iter().all(|x| *x > stack[0]),
+            "{size:?}"
+        );
 
         tap(&mut rt, CURRENT);
         settled(&mut rt);
         rt.frame(1.0);
         assert!(layers_open(&rt.state) && has(&rt, crate::masks::keys::MASK_LAYERS_HEADER));
-        assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW) && !has(&rt, "tool-builtin.tone"), "{size:?}");
-        assert_eq!(element_rect(&rt, crate::masks::keys::MASK_RAIL_HOST), rail, "{size:?}");
+        assert!(
+            !has(&rt, crate::tool_row::keys::TOOL_ROW) && !has(&rt, "tool-builtin.tone"),
+            "{size:?}"
+        );
+        assert_eq!(
+            element_rect(&rt, crate::masks::keys::MASK_RAIL_HOST),
+            rail,
+            "{size:?}"
+        );
         let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
-        assert!((shell[1] + shell[3] - rail[1]).abs() < 0.5, "{size:?}: {shell:?}");
-        assert!(shell[3] <= (size.1 / 3.0).floor() + crate::TOOL_ROW_H + 0.5, "it may take the tool row's room on top of a panel's third of the window");
+        assert!(
+            (shell[1] + shell[3] - rail[1]).abs() < 0.5,
+            "{size:?}: {shell:?}"
+        );
+        assert!(
+            shell[3] <= (size.1 / 3.0).floor() + crate::TOOL_ROW_H + 0.5,
+            "it may take the tool row's room on top of a panel's third of the window"
+        );
         let panel = element_rect(&rt, crate::chrome::keys::PANEL);
         let first = layer_ids(&rt.state)[0];
         let name = element_rect(&rt, &crate::rename::keys::rename(first));
@@ -2435,12 +2925,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
             right = r[0] + r[2];
         }
         let mut right = 0.0f32;
-        for key in [
-            "mask-hide",
-            "mask-invert",
-            "mask-feather",
-            "mask-actions",
-        ] {
+        for key in ["mask-hide", "mask-invert", "mask-feather", "mask-actions"] {
             let r = element_rect(&rt, key);
             assert!(r[3] >= 48.0 && r[2] >= 40.0, "{size:?}: {key} {r:?}");
             assert!(r[0] >= right - 0.5, "{size:?}: {key} overlaps");
@@ -2457,7 +2942,11 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         settled(&mut rt);
         rt.frame(1.0);
         assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-        assert_eq!(element_rect(&rt, crate::tool_row::keys::TOOL_ROW), row, "{size:?}");
+        assert_eq!(
+            element_rect(&rt, crate::tool_row::keys::TOOL_ROW),
+            row,
+            "{size:?}"
+        );
     }
 
     let mut rt = opened_at((320.0, 700.0));
@@ -2468,14 +2957,28 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
     let strip = element_rect(&rt, RAIL_LIST);
     let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL);
     let new = element_rect(&rt, crate::masks::keys::MASK_NEW);
-    assert!((new[0] + new[2] - (rail[0] + rail[2] - BAR_PAD)).abs() < 0.5, "{new:?}");
+    assert!(
+        (new[0] + new[2] - (rail[0] + rail[2] - BAR_PAD)).abs() < 0.5,
+        "{new:?}"
+    );
     until_in_strip(&mut rt, masks[5]);
     let first = element_rect(&rt, &crate::masks::keys::mask_thumb(masks[0]));
-    assert!(first[0] < strip[0] - 0.5, "the first ones scrolled off: {first:?}");
-    rt.wheel_xy(strip[0] + strip[2] * 0.5, strip[1] + strip[3] * 0.5, 400.0, 0.0);
+    assert!(
+        first[0] < strip[0] - 0.5,
+        "the first ones scrolled off: {first:?}"
+    );
+    rt.wheel_xy(
+        strip[0] + strip[2] * 0.5,
+        strip[1] + strip[3] * 0.5,
+        400.0,
+        0.0,
+    );
     rt.frame(1.0);
     let scrolled = element_rect(&rt, &crate::masks::keys::mask_thumb(masks[0]));
-    assert!(scrolled[0] > first[0] + 10.0, "the strip scrolled: {first:?} {scrolled:?}");
+    assert!(
+        scrolled[0] > first[0] + 10.0,
+        "the strip scrolled: {first:?} {scrolled:?}"
+    );
     assert_eq!(element_rect(&rt, crate::masks::keys::MASK_NEW), new);
 
     let before = rail_rects(&rt, &masks[..1]);
@@ -2520,7 +3023,10 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
                 .into_iter()
                 .find(|e| e.key.as_deref() == Some(crate::masks::keys::mask_thumb(id).as_str()))
                 .unwrap();
-            assert!(drawn.fill.a > 0.0 && drawn.border_color.is_some(), "filled and ringed");
+            assert!(
+                drawn.fill.a > 0.0 && drawn.border_color.is_some(),
+                "filled and ringed"
+            );
             assert!(has(&rt, &crate::masks::keys::mask_current_name(id)));
             for &other in masks.iter().filter(|o| **o != id) {
                 let t = element_rect(&rt, &crate::masks::keys::mask_thumb(other));
@@ -2528,10 +3034,16 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
                     (t[2] - THUMB).abs() < 0.5 && (t[3] - THUMB).abs() < 0.5,
                     "{t:?}"
                 );
-                assert!((t[1] - item[1]).abs() < 0.5, "{size:?}: level with the selected");
+                assert!(
+                    (t[1] - item[1]).abs() < 0.5,
+                    "{size:?}: level with the selected"
+                );
                 assert!(!has(&rt, &crate::masks::keys::mask_current_name(other)));
                 let name = rt.state.mask_names().title(other).to_string();
-                assert_eq!(thumb_label(&rt, &crate::masks::keys::mask_thumb(other)), name);
+                assert_eq!(
+                    thumb_label(&rt, &crate::masks::keys::mask_thumb(other)),
+                    name
+                );
                 let icon = element_rect(&rt, &crate::masks::keys::mask_thumb_icon(other));
                 let (l, r) = (icon[0] - t[0], t[0] + t[2] - icon[0] - icon[2]);
                 assert!((l - r).abs() < 0.5, "{size:?}: icon {l} vs {r}");
@@ -2577,11 +3089,16 @@ fn the_rail_never_moves_as_layers_opens_and_closes() {
         settled(&mut rt);
         rt.frame(1.0);
         let xs = |rt: &Rt| -> Vec<[f32; 2]> {
-            rail_rects(rt, &masks).iter().map(|r| [r[0], r[1]]).collect()
+            rail_rects(rt, &masks)
+                .iter()
+                .map(|r| [r[0], r[1]])
+                .collect()
         };
         let still = xs(&rt);
         let same = |a: &[[f32; 2]], b: &[[f32; 2]]| {
-            a.iter().zip(b).all(|(p, q)| (p[0] - q[0]).abs() < 0.5 && (p[1] - q[1]).abs() < 0.5)
+            a.iter()
+                .zip(b)
+                .all(|(p, q)| (p[0] - q[0]).abs() < 0.5 && (p[1] - q[1]).abs() < 0.5)
         };
         let press = |rt: &mut Rt, key: &str, what: &str| {
             let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
@@ -2605,12 +3122,19 @@ fn the_rail_never_moves_as_layers_opens_and_closes() {
         press(&mut rt, CURRENT, "open Layers");
         assert!(layers_open(&rt.state));
         let layer = layer_ids(&rt.state)[0];
-        press(&mut rt, &crate::masks::keys::mask_layer_edit(layer), "open a layer");
+        press(
+            &mut rt,
+            &crate::masks::keys::mask_layer_edit(layer),
+            "open a layer",
+        );
         assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(layer));
         press(&mut rt, CURRENT, "back to Layers");
         assert!(layers_open(&rt.state));
         press(&mut rt, "mask-feather", "open the feather");
-        assert!(matches!(crate::panel_view(&rt.state), PanelView::MaskFeather(_)));
+        assert!(matches!(
+            crate::panel_view(&rt.state),
+            PanelView::MaskFeather(_)
+        ));
         press(&mut rt, CURRENT, "feather back to Layers");
         assert!(layers_open(&rt.state));
         press(&mut rt, CURRENT, "close Layers");
@@ -2624,10 +3148,17 @@ fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
     let layer = add(&mut rt, "builtin.mask.radial");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(layer));
     tap(&mut rt, CURRENT);
-    assert!(layers_open(&rt.state), "from the layer: back to the Layers stack");
+    assert!(
+        layers_open(&rt.state),
+        "from the layer: back to the Layers stack"
+    );
     assert!(!rt.state.masks.layer_selected());
     tap(&mut rt, CURRENT);
-    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden, "again: Layers closes");
+    assert_eq!(
+        crate::panel_view(&rt.state),
+        PanelView::Hidden,
+        "again: Layers closes"
+    );
     tap(&mut rt, CURRENT);
     assert!(layers_open(&rt.state), "and opens");
     tap_off_name(&mut rt, &crate::masks::keys::mask_layer_open(layer));
@@ -2635,7 +3166,10 @@ fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
     escape(&mut rt);
     assert!(layers_open(&rt.state));
     tap(&mut rt, "mask-feather");
-    assert!(matches!(crate::panel_view(&rt.state), PanelView::MaskFeather(_)));
+    assert!(matches!(
+        crate::panel_view(&rt.state),
+        PanelView::MaskFeather(_)
+    ));
     tap(&mut rt, CURRENT);
     assert!(layers_open(&rt.state), "from the feather: back to Layers");
     long_press(&mut rt, CURRENT);
@@ -2723,18 +3257,27 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
             .is_some_and(|e| e.fill.a > 0.0)
     };
     no_flash(&rt, "the selection's flash is over");
-    assert!(layers_open(&rt.state) && lit(&rt), "another mask's selection keeps the Layers level it had: the layer's panel, as Layers");
+    assert!(
+        layers_open(&rt.state) && lit(&rt),
+        "another mask's selection keeps the Layers level it had: the layer's panel, as Layers"
+    );
     tap(&mut rt, CURRENT);
     no_flash(&rt, "closing");
     settled(&mut rt);
     rt.frame(1.0);
-    assert!(!layers_open(&rt.state) && !lit(&rt), "open: the tap closes Layers");
+    assert!(
+        !layers_open(&rt.state) && !lit(&rt),
+        "open: the tap closes Layers"
+    );
     assert!(has(&rt, "tool-builtin.tone"), "the tools are back");
     tap(&mut rt, CURRENT);
     no_flash(&rt, "opening");
     settled(&mut rt);
     rt.frame(1.0);
-    assert!(layers_open(&rt.state) && lit(&rt), "closed: the tap opens Layers");
+    assert!(
+        layers_open(&rt.state) && lit(&rt),
+        "closed: the tap opens Layers"
+    );
 
     long_press(&mut rt, CURRENT);
     assert_eq!(view_of(&rt.state).menu(), Some(first));
@@ -2756,11 +3299,17 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     settled(&mut rt);
     rt.frame(1.0);
     let view = crate::panel_view(&rt.state);
-    assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "a layer's panel covers the tools: {view:?}");
+    assert!(
+        !has(&rt, crate::tool_row::keys::TOOL_ROW),
+        "a layer's panel covers the tools: {view:?}"
+    );
     assert!(lit(&rt), "the mask is lit for a layer's panel: {view:?}");
     tap(&mut rt, CURRENT);
     assert!(layers_open(&rt.state), "from a layer: back to Layers");
-    assert!(view_of(&rt.state).flash != Flash::Off, "back from a layer flashes, as Back");
+    assert!(
+        view_of(&rt.state).flash != Flash::Off,
+        "back from a layer flashes, as Back"
+    );
     overlay_landed(&mut rt);
     rt.frame(FLASH_SECS + 0.05);
     rt.frame(1.0 / 60.0);
@@ -2794,7 +3343,10 @@ fn a_selected_layers_panel_covers_the_tool_row_and_back_returns_to_its_mask() {
         shell[3] <= (844.0_f32 / 3.0).floor() + crate::TOOL_ROW_H + 0.5,
         "{shell:?}"
     );
-    assert!((shell[1] + shell[3] - rail[1]).abs() < 0.5, "{shell:?} {rail:?}");
+    assert!(
+        (shell[1] + shell[3] - rail[1]).abs() < 0.5,
+        "{shell:?} {rail:?}"
+    );
     assert!(panel[2] > 0.0);
     let mask = rt.state.masks.open_mask().expect("a mask");
 
@@ -2804,7 +3356,10 @@ fn a_selected_layers_panel_covers_the_tool_row_and_back_returns_to_its_mask() {
     assert!(rt.state.masks.open(), "Back stays in Mask mode");
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
     assert!(layers_open(&rt.state), "the Layers panel");
-    assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "Layers covers the tools too");
+    assert!(
+        !has(&rt, crate::tool_row::keys::TOOL_ROW),
+        "Layers covers the tools too"
+    );
     escape(&mut rt);
     settled(&mut rt);
     assert!(rt.state.masks.open(), "Back closes the Layers panel");
@@ -2823,9 +3378,16 @@ fn a_mask_mode_modal_replaces_the_one_open_before_it_and_keeps_the_panel_under_i
     rt.update(|s, _| open_menu(s, mask));
     rt.update(|s, _| open_picker(s, Picker::Join));
     rt.frame(1.0 / 60.0);
-    assert_eq!(view_of(&rt.state).menu(), None, "the picker replaced the menu");
+    assert_eq!(
+        view_of(&rt.state).menu(),
+        None,
+        "the picker replaced the menu"
+    );
     assert_eq!(picker(&rt.state), Some(Picker::Join));
-    assert!(layers_open(&rt.state), "the Layers panel stays under the modal");
+    assert!(
+        layers_open(&rt.state),
+        "the Layers panel stays under the modal"
+    );
     escape(&mut rt);
     settled(&mut rt);
     assert_eq!(picker(&rt.state), None);
@@ -2868,7 +3430,10 @@ fn back_in_mask_mode_closes_what_is_open_before_leaving() {
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     back(&mut rt, "tool panel");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    for (cell, view) in [("stack", PanelView::Stack), (crate::tool_row::keys::ALL_TOOLS, PanelView::Tools)] {
+    for (cell, view) in [
+        ("stack", PanelView::Stack),
+        (crate::tool_row::keys::ALL_TOOLS, PanelView::Tools),
+    ] {
         tap(&mut rt, cell);
         settled(&mut rt);
         assert_eq!(crate::panel_view(&rt.state), view);
@@ -2977,7 +3542,8 @@ fn packed_sliders_leave_the_controls_above_them_their_touches() {
             }
             if !is_first {
                 keys.extend(
-                    [Combine::Add, Combine::Subtract, Combine::Intersect].map(|c| crate::masks::keys::combine(id, c)),
+                    [Combine::Add, Combine::Subtract, Combine::Intersect]
+                        .map(|c| crate::masks::keys::combine(id, c)),
                 );
             }
             for key in keys {
@@ -3042,13 +3608,22 @@ fn the_rail_runs_through_the_bottom_inset_under_the_tool_row() {
     let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL);
     let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
     assert!((host[1] + host[3] - 844.0).abs() < 0.5, "{host:?}");
-    assert!((rail[1] + rail[3] - (844.0 - inset)).abs() < 0.5, "{rail:?}");
-    assert!((shell[1] + shell[3] - host[1]).abs() < 0.5, "{shell:?} {host:?}");
+    assert!(
+        (rail[1] + rail[3] - (844.0 - inset)).abs() < 0.5,
+        "{rail:?}"
+    );
+    assert!(
+        (shell[1] + shell[3] - host[1]).abs() < 0.5,
+        "{shell:?} {host:?}"
+    );
     adjust(&mut rt);
     settled(&mut rt);
     rt.frame(1.0);
     let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
-    assert!((row[3] - crate::TOOL_ROW_H).abs() < 0.5, "no inset in the row: {row:?}");
+    assert!(
+        (row[3] - crate::TOOL_ROW_H).abs() < 0.5,
+        "no inset in the row: {row:?}"
+    );
     assert!((row[1] + row[3] - host[1]).abs() < 0.5, "{row:?} {host:?}");
 }
 
@@ -3101,7 +3676,10 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     tap(&mut rt, "mask-invert");
     assert!(!mask_of(&rt.state).mask.invert);
 
-    assert!(!has(&rt, crate::masks::keys::MASK_FEATHER_SWITCH), "the switch is the feather panel's");
+    assert!(
+        !has(&rt, crate::masks::keys::MASK_FEATHER_SWITCH),
+        "the switch is the feather panel's"
+    );
     let before = steps(&rt.state);
     tap(&mut rt, "mask-feather");
     settled(&mut rt);
@@ -3115,15 +3693,7 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     );
     let radius = crate::param_key(feather, param_path!("radius"));
     element_rect(&rt, &radius);
-    rt.update(|s, _| {
-        crate::set_param(
-            s,
-            feather,
-            param_path!("radius"),
-            0.3,
-            Progress::Completed,
-        )
-    });
+    rt.update(|s, _| crate::set_param(s, feather, param_path!("radius"), 0.3, Progress::Completed));
     settled(&mut rt);
     let amount = |rt: &Rt| {
         let rec = rt.state.session.doc.rec().unwrap();
@@ -3154,7 +3724,10 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
         PanelView::MaskFeather(feather)
     );
     assert_eq!(mask_of(&rt.state).mask.modifiers.len(), 1, "no second");
-    assert!(layers_open(&rt.state), "the selected mask on the rail, lit for both, goes back to Layers, then closes it");
+    assert!(
+        layers_open(&rt.state),
+        "the selected mask on the rail, lit for both, goes back to Layers, then closes it"
+    );
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     tap(&mut rt, CURRENT);
@@ -3230,7 +3803,10 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     });
     rt.frame(1.0 / 60.0);
     let o = rt.state.session.original.fit().unwrap();
-    assert_eq!(o.without, Some((mask, rt.state.session.doc.drawn_version())));
+    assert_eq!(
+        o.without,
+        Some((mask, rt.state.session.doc.drawn_version()))
+    );
     let held = o.pixels.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_eq!(held.len(), hidden.len());
     let worst = held
@@ -3249,11 +3825,18 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
         .filter(|e| e.text.is_some())
         .any(|e| e.text.as_deref() == Some("Mask off"));
     assert!(badge, "the pill says the mask is off");
-    assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "no overlay over it");
+    assert!(
+        !has(&rt, crate::masks::keys::MASK_OVERLAY),
+        "no overlay over it"
+    );
     rt.pointer_up(p.0, p.1);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.session.original.holding());
-    assert_eq!(rt.state.session.doc.rec().cloned(), rec_before, "the record is untouched");
+    assert_eq!(
+        rt.state.session.doc.rec().cloned(),
+        rec_before,
+        "the record is untouched"
+    );
     assert!(mask_of(&rt.state).enabled);
     assert!(
         rt.state
@@ -3397,14 +3980,20 @@ fn a_flash_never_shows_the_mask_as_it_was() {
             "{key}: an old image is stored"
         );
         tap(&mut rt, &key);
-        assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "{key}: not the old mask");
+        assert!(
+            !has(&rt, crate::masks::keys::MASK_OVERLAY),
+            "{key}: not the old mask"
+        );
         settle(&mut rt, "the new mask's overlay", |s| {
             s.masks
                 .shown
                 .is_some_and(|k| Some(k.content) == content_of(s, mask))
         });
         rt.frame(1.0 / 60.0);
-        assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "{key}: then the new one");
+        assert!(
+            has(&rt, crate::masks::keys::MASK_OVERLAY),
+            "{key}: then the new one"
+        );
         settled(&mut rt);
         rt.frame(FLASH_SECS + 0.1);
         settled(&mut rt);
@@ -3452,10 +4041,7 @@ fn dragging_the_feather_keeps_the_pinned_overlay() {
     tap(&mut rt, "mask-feather");
     settled(&mut rt);
     let feather = mask_of(&rt.state).mask.modifiers[0].id();
-    let k = element_rect(
-        &rt,
-        &crate::param_key(feather, param_path!("radius")),
-    );
+    let k = element_rect(&rt, &crate::param_key(feather, param_path!("radius")));
     let y = k[1] + k[3] * 0.5;
     rt.pointer_down(k[0] + k[2] * 0.5, y);
     rt.frame(1.0 / 60.0);
@@ -3463,7 +4049,10 @@ fn dragging_the_feather_keeps_the_pinned_overlay() {
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.session.doc.history().in_gesture());
-    assert!(has(&rt, crate::masks::keys::MASK_OVERLAY), "up during the drag");
+    assert!(
+        has(&rt, crate::masks::keys::MASK_OVERLAY),
+        "up during the drag"
+    );
     rt.pointer_up(k[0] + k[2] * 0.8, y);
     rt.frame(1.0 / 60.0);
 }
@@ -3500,7 +4089,19 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     settled(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, StagePt::new(195.0, 300.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        {
+            let mut by_hand = s.zoom();
+            by_hand.zoom_at(
+                2.0,
+                StagePt::new(195.0, 300.0),
+                aspect,
+                s.session.shown.frame_px,
+            );
+            s.set_view(
+                by_hand.transform(),
+                crate::session::view::How::ComesToRestAndRenders,
+            );
+        }
     });
     let tiles = |rt: &mut Rt, ns: TileNamespace| {
         settle(rt, "tiles", |s| idle(s) && s.visible_tiles_fresh(ns));
@@ -3552,7 +4153,12 @@ fn stack_leads_a_masks_tool_row_and_layers_is_the_rails() {
     let mut rt = opened_at((390.0, 844.0));
     rt.set_safe_area([0.0, 0.0, 24.0, 0.0]);
     enter_mode(&mut rt);
-    for key in ["tool-layers", CURRENT, crate::tool_row::keys::TOOL_ROW, "stack"] {
+    for key in [
+        "tool-layers",
+        CURRENT,
+        crate::tool_row::keys::TOOL_ROW,
+        "stack",
+    ] {
         assert!(!has(&rt, key), "no mask: no {key}");
     }
     add(&mut rt, "builtin.mask.radial");
@@ -3571,7 +4177,10 @@ fn stack_leads_a_masks_tool_row_and_layers_is_the_rails() {
         .collect();
     assert!(!cells.is_empty());
     for (key, r) in cells {
-        assert!(r[0] >= stack[0] + stack[2] - 0.5, "{key} {r:?} before Stack");
+        assert!(
+            r[0] >= stack[0] + stack[2] - 0.5,
+            "{key} {r:?} before Stack"
+        );
     }
     let current = element_rect(&rt, CURRENT);
     assert!(current[1] > row[1] + row[3] - 0.5, "Layers is on the rail");
@@ -3595,7 +4204,10 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     assert!(rt.state.session.doc.pending().is_none() && rt.state.open_committed_tool().is_none());
-    for (cell, view) in [("stack", PanelView::Stack), (crate::tool_row::keys::ALL_TOOLS, PanelView::Tools)] {
+    for (cell, view) in [
+        ("stack", PanelView::Stack),
+        (crate::tool_row::keys::ALL_TOOLS, PanelView::Tools),
+    ] {
         if cell == "stack" {
             toggle_stack(&mut rt);
         } else {
@@ -3635,7 +4247,10 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.05);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.session.stage.chrome_hidden);
-    assert!(!has(&rt, crate::masks::keys::MASK_LAYERS_HEADER) && !has(&rt, crate::masks::keys::MASK_RAIL));
+    assert!(
+        !has(&rt, crate::masks::keys::MASK_LAYERS_HEADER)
+            && !has(&rt, crate::masks::keys::MASK_RAIL)
+    );
 }
 
 #[test]
@@ -3649,7 +4264,10 @@ fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
     tap(&mut rt, &crate::masks::keys::mask_layer_edit(first));
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(first));
     assert_eq!(rt.state.masks.open_layer(), Some(first));
-    assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "the layer's panel covers the tool row");
+    assert!(
+        !has(&rt, crate::tool_row::keys::TOOL_ROW),
+        "the layer's panel covers the tool row"
+    );
     assert!(has(&rt, crate::masks::keys::MASK_RAIL), "over the rail");
     escape(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
@@ -3694,7 +4312,10 @@ fn add_layer_stays_in_view_under_a_long_layer_list() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(last));
     escape(&mut rt);
     rt.frame(1.0);
-    assert_eq!(element_rect(&rt, crate::masks::keys::MASK_ADD_LAYER), add_row);
+    assert_eq!(
+        element_rect(&rt, crate::masks::keys::MASK_ADD_LAYER),
+        add_row
+    );
 
     let mut rt = opened_at((390.0, 844.0));
     add(&mut rt, "builtin.mask.radial");
@@ -3726,10 +4347,17 @@ fn back_returns_to_layers_closes_them_then_leaves_the_mode() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     assert!(rt.state.masks.open());
     escape(&mut rt);
-    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden, "Back closes Layers");
+    assert_eq!(
+        crate::panel_view(&rt.state),
+        PanelView::Hidden,
+        "Back closes Layers"
+    );
     assert!(rt.state.masks.open());
     escape(&mut rt);
-    assert!(!rt.state.masks.open(), "with nothing open Back leaves the mode");
+    assert!(
+        !rt.state.masks.open(),
+        "with nothing open Back leaves the mode"
+    );
 }
 
 #[test]
@@ -3751,7 +4379,9 @@ fn the_selected_mask_has_no_glyph_or_menu_button_and_a_long_press_opens_its_acti
     let mask = rt.state.masks.open_mask().unwrap();
     let elements = rt.elements();
     let path_of = |key: &str| {
-        let e = elements.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting);
+        let e = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting);
         e.unwrap_or_else(|| panic!("no `{key}`")).path.clone()
     };
     let chip = path_of(&crate::masks::keys::mask_thumb(mask));
@@ -3788,7 +4418,11 @@ fn a_pull_up_on_a_masks_tool_row_opens_layers() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     let short: Vec<f32> = (1..=10).map(|i| 3.0 * i as f32).collect();
     pull_up(&mut rt, "stack", &short, 0.3);
-    assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden, "drops back");
+    assert_eq!(
+        crate::panel_view(&rt.state),
+        PanelView::Hidden,
+        "drops back"
+    );
     settled(&mut rt);
     assert!(has(&rt, crate::tool_row::keys::TOOL_ROW));
 
@@ -3801,13 +4435,19 @@ fn a_pull_up_on_a_masks_tool_row_opens_layers() {
         rt.frame(1.0 / 60.0);
     }
     assert!(layers_open(&rt.state), "Layers opens under the finger");
-    assert!(has(&rt, crate::tool_row::keys::TOOL_ROW), "the row holds while the finger does");
+    assert!(
+        has(&rt, crate::tool_row::keys::TOOL_ROW),
+        "the row holds while the finger does"
+    );
     rt.frame(0.3);
     rt.pointer_up(x, y - 320.0);
     rt.frame(1.0 / 60.0);
     assert!(layers_open(&rt.state));
     settled(&mut rt);
-    assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "Layers covers the row");
+    assert!(
+        !has(&rt, crate::tool_row::keys::TOOL_ROW),
+        "Layers covers the row"
+    );
 }
 
 #[test]
@@ -3824,10 +4464,20 @@ fn a_layer_of_a_missing_tool_is_named_and_explains() {
     });
     settled(&mut rt);
     let s = &rt.state;
-    assert_eq!(s.engine.get().unwrap().skipped(s.session.doc.rec().unwrap()).len(), 1);
+    assert_eq!(
+        s.engine
+            .get()
+            .unwrap()
+            .skipped(s.session.doc.rec().unwrap())
+            .len(),
+        1
+    );
     open_layers(&mut rt);
     let texts = crate::app_tests::texts(&rt);
-    assert!(texts.iter().any(|t| t == "acme.gone (missing)"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "acme.gone (missing)"),
+        "{texts:?}"
+    );
     tap(&mut rt, &crate::masks::keys::mask_layer_edit(gone));
     assert!(has(&rt, "missing-dialog"));
     assert_ne!(rt.state.masks.open_layer(), Some(gone));
@@ -3835,7 +4485,12 @@ fn a_layer_of_a_missing_tool_is_named_and_explains() {
 
 fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> Vec<u8> {
     let img = eng
-        .export_image(rec, prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8), prism_core::ExportSize::Original, None)
+        .export_image(
+            rec,
+            prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8),
+            prism_core::ExportSize::Original,
+            None,
+        )
         .expect("full-res export");
     prism_core::export::encode(&img, prism_core::ExportFormat::Jpeg { quality: 92 }, None).unwrap()
 }
@@ -3854,7 +4509,10 @@ fn the_overlay_is_a_gpu_texture_the_compositor_draws_over_the_photo() {
     );
     let (_, _, rgba) = overlay_rgba(&rt.state).unwrap();
     let alphas: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
-    assert!(alphas.contains(&0) && alphas.iter().any(|a| *a > 100), "it covers part of the photo");
+    assert!(
+        alphas.contains(&0) && alphas.iter().any(|a| *a > 100),
+        "it covers part of the photo"
+    );
 }
 
 #[test]
@@ -3869,8 +4527,13 @@ fn a_pin_whose_small_read_finds_no_coverage_reads_again_at_the_quick_size() {
     })
     .unwrap();
     assert_eq!(asked, [128.0, QUICK_LONG_EDGE]);
-    assert_eq!(at, Some(crate::geometry::UvPt::new(0.375, 0.375)), "the centroid of the one covered pixel");
-    let found_at_once = first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |_| Ok((1, vec![1.0]))).unwrap();
+    assert_eq!(
+        at,
+        Some(crate::geometry::UvPt::new(0.375, 0.375)),
+        "the centroid of the one covered pixel"
+    );
+    let found_at_once =
+        first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |_| Ok((1, vec![1.0]))).unwrap();
     assert_eq!(found_at_once, Some(crate::geometry::UvPt::new(0.5, 0.5)));
 }
 

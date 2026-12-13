@@ -216,7 +216,9 @@ impl Default for Limits {
 impl Limits {
     fn min_tile_size(&self, width: f32) -> (f32, f32) {
         (
-            (self.min_tile_w_of_width * width).max(self.min_tile_w_pt).min(width),
+            (self.min_tile_w_of_width * width)
+                .max(self.min_tile_w_pt)
+                .min(width),
             (self.min_tile_h_of_width * width).max(self.min_tile_h_pt),
         )
     }
@@ -364,9 +366,12 @@ fn lay(aspects: &[f32], width: f32, seed: u64, l: &Limits, laid: &mut Vec<Band>)
         }
     };
     let mut start: usize = laid.iter().map(|b| b.tiles.len()).sum();
-    let mut prev = laid
-        .last()
-        .map(|b| (b.template.unwrap_or(""), b.height >= l.big_band_min_height_of_width * width));
+    let mut prev = laid.last().map(|b| {
+        (
+            b.template.unwrap_or(""),
+            b.height >= l.big_band_min_height_of_width * width,
+        )
+    });
     while start < n {
         let end = n - start;
         let mut rng = Rng::new(seed, laid.len() as u64);
@@ -401,7 +406,10 @@ fn lay(aspects: &[f32], width: f32, seed: u64, l: &Limits, laid: &mut Vec<Band>)
             options.swap_remove(at).1
         };
         start += pick.tiles.len();
-        prev = Some((pick.template.unwrap_or(""), pick.height >= l.big_band_min_height_of_width * width));
+        prev = Some((
+            pick.template.unwrap_or(""),
+            pick.height >= l.big_band_min_height_of_width * width,
+        ));
         laid.push(pick);
     }
 }
@@ -651,7 +659,8 @@ mod tests {
             for (i, b) in bands.iter().enumerate() {
                 if b.template.is_some() {
                     assert!(
-                        b.height >= l.min_height_of_width * W - 1e-2 && b.height <= l.max_height_of_width * W + 1e-2
+                        b.height >= l.min_height_of_width * W - 1e-2
+                            && b.height <= l.max_height_of_width * W + 1e-2
                     );
                 }
                 if b.tiles.len() > 1 {
@@ -661,7 +670,8 @@ mod tests {
                 }
                 if let Some(next) = bands.get(i + 1) {
                     let repeat = b.template == next.template
-                        || (b.height >= l.big_band_min_height_of_width * W && next.height >= l.big_band_min_height_of_width * W);
+                        || (b.height >= l.big_band_min_height_of_width * W
+                            && next.height >= l.big_band_min_height_of_width * W);
                     if let (Some(_), Some(next_name)) = (b.template, next.template)
                         && repeat
                     {

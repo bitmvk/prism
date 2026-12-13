@@ -1,10 +1,10 @@
 use crate::common;
-use prism_core::tool::Caller;
-use prism_core::param_path;
 use common::*;
 use prism_core::color::{Cct, Chromaticity, Primaries, bradford, cct_to_xy, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId, StackEntry};
+use prism_core::param_path;
 use prism_core::params::{ParamPath, ParamValue};
+use prism_core::tool::Caller;
 use prism_core::{Engine, Pt, Size, ToolId};
 
 const WB: &str = "builtin.white_balance";
@@ -41,8 +41,7 @@ fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: ParamVa
 }
 
 fn after(eng: &Engine, rec: &EditRecord, id: InstanceId) -> [f32; 3] {
-    let p = sample_working(eng, rec, Stage::After(id), Pt::new(0.5, 0.3))
-        .unwrap();
+    let p = sample_working(eng, rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
     [p[0], p[1], p[2]]
 }
 
@@ -80,7 +79,10 @@ fn as_shot_and_custom_at_the_as_shot_values_render_the_photo_unchanged() {
 
         set(&eng, &mut rec, id, "mode", mode(CUSTOM));
         let p = rec.find(id).unwrap().params();
-        assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(white.kelvin as f32));
+        assert_eq!(
+            p.at_as::<f32>(param_path!("temperature")),
+            Some(white.kelvin as f32)
+        );
         assert_eq!(p.at_as::<f32>(param_path!("tint")), Some(white.tint as f32));
         assert_eq!(
             render(&eng, &rec).data,
@@ -118,7 +120,10 @@ fn custom_is_the_same_scene_light_on_every_photo() {
         set(&eng, &mut rec, id, "tint", ParamValue::Float(15.0));
         rec.find(id).unwrap().params().clone()
     };
-    assert_eq!(custom.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some(CUSTOM.into()));
+    assert_eq!(
+        custom.at_as::<prism_core::params::OptionKey>(param_path!("mode")),
+        Some(CUSTOM.into())
+    );
 
     let tungsten = Cct {
         kelvin: 3100.0,
@@ -140,7 +145,11 @@ fn custom_is_the_same_scene_light_on_every_photo() {
             spread(before) > 0.05,
             "{name}: the surface starts tinted {before:?}"
         );
-        rec.edit(eng.registry(), |rec| *rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()) = custom.clone());
+        rec.edit(eng.registry(), |rec| {
+            *rec.find_mut(id)
+                .unwrap()
+                .params_checked_on_drop(eng.registry()) = custom.clone()
+        });
         let out = after(&eng, &rec, id);
         assert!(spread(out) < 2e-3, "{name}: {out:?} is not neutral");
     }
@@ -181,7 +190,10 @@ fn mode_and_values_stay_linked() {
     set(&eng, &mut jpeg, id, "mode", mode(CUSTOM));
     let p = jpeg.find(id).unwrap().params().clone();
     assert_eq!(
-        (p.at_as::<f32>(param_path!("temperature")), p.at_as::<f32>(param_path!("tint"))),
+        (
+            p.at_as::<f32>(param_path!("temperature")),
+            p.at_as::<f32>(param_path!("tint"))
+        ),
         (Some(6500.0), Some(0.0))
     );
 }
@@ -215,10 +227,14 @@ fn upgraded(
     let def = eng.registry().tool(&ToolId::new(WB)).unwrap().clone();
     let mut rec = flat(eng, name, rgb, as_shot);
     let inst = rec.instance(&def).as_saved_at_version(1, |params| {
-        *params = prism_core::Params::default().with("temperature", v1.0).with("tint", v1.1);
+        *params = prism_core::Params::default()
+            .with("temperature", v1.0)
+            .with("tint", v1.1);
     });
     let id = inst.id();
-    rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    rec.edit_as_an_older_app_saved_it(|rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst))
+    });
     rec.rec = reopen(eng, &rec);
     (rec, id)
 }
@@ -236,7 +252,10 @@ fn v1_records_upgrade_to_custom_with_the_same_render() {
             continue;
         }
         assert_eq!(p.at(param_path!("mode")), Some(&mode(CUSTOM)));
-        assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(temperature));
+        assert_eq!(
+            p.at_as::<f32>(param_path!("temperature")),
+            Some(temperature)
+        );
         let lr = p.at_as::<f32>(param_path!("tint")).unwrap();
         assert!((lr - tint * -0.3).abs() < 1e-5, "{tint} → {lr}");
 
@@ -267,52 +286,107 @@ fn v1_raw_records_shift_on_upgrade() {
 #[test]
 fn the_as_shot_values_return_to_as_shot_when_the_white_is_not_a_short_decimal() {
     let eng = engine();
-    let long_decimal = Cct { kelvin: 5003.46, tint: 3.27 };
+    let long_decimal = Cct {
+        kelvin: 5003.46,
+        tint: 3.27,
+    };
     let mut rec = flat(&eng, "wb-long-decimal", [0.3; 3], Some(long_decimal));
     let id = push(&eng, &mut rec, WB, |_| {});
     let params = |rec: &EditRecord| rec.find(id).unwrap().params().clone();
-    let (as_shot_temperature, as_shot_tint) = (long_decimal.kelvin as f32, long_decimal.tint as f32);
+    let (as_shot_temperature, as_shot_tint) =
+        (long_decimal.kelvin as f32, long_decimal.tint as f32);
 
-    set(&eng, &mut rec, id, "temperature", ParamValue::Float(as_shot_temperature));
-    assert_eq!(params(&rec), defaults(&eng), "writing the as-shot Temp in As Shot keeps As Shot");
+    set(
+        &eng,
+        &mut rec,
+        id,
+        "temperature",
+        ParamValue::Float(as_shot_temperature),
+    );
+    assert_eq!(
+        params(&rec),
+        defaults(&eng),
+        "writing the as-shot Temp in As Shot keeps As Shot"
+    );
 
     set(&eng, &mut rec, id, "mode", mode(CUSTOM));
     set(&eng, &mut rec, id, "temperature", ParamValue::Float(4000.0));
     set(&eng, &mut rec, id, "tint", ParamValue::Float(20.0));
-    set(&eng, &mut rec, id, "temperature", ParamValue::Float(as_shot_temperature));
-    assert_eq!(params(&rec).at(param_path!("mode")), Some(&mode(CUSTOM)), "Tint still differs");
+    set(
+        &eng,
+        &mut rec,
+        id,
+        "temperature",
+        ParamValue::Float(as_shot_temperature),
+    );
+    assert_eq!(
+        params(&rec).at(param_path!("mode")),
+        Some(&mode(CUSTOM)),
+        "Tint still differs"
+    );
     set(&eng, &mut rec, id, "tint", ParamValue::Float(as_shot_tint));
-    assert_eq!(params(&rec), defaults(&eng), "both back at the as-shot white is As Shot");
+    assert_eq!(
+        params(&rec),
+        defaults(&eng),
+        "both back at the as-shot white is As Shot"
+    );
 }
 
 #[test]
 fn white_balance_ranges_match_the_as_shot_clamp() {
     let def = common::builtin_variant(WB);
     let range = |key: &str| match def.params.iter().find(|p| p.key == key).map(|p| &p.kind) {
-        Some(prism_core::params::ParamKind::Float { min, max, .. }) => (f64::from(*min), f64::from(*max)),
+        Some(prism_core::params::ParamKind::Float { min, max, .. }) => {
+            (f64::from(*min), f64::from(*max))
+        }
         other => panic!("{key}: {other:?}"),
     };
     assert_eq!(range("temperature"), Cct::KELVIN_RANGE);
     assert_eq!(range("tint"), Cct::TINT_RANGE);
     let d = def.default_params();
     assert_eq!(
-        (d.at_as::<f32>(param_path!("temperature")), d.at_as::<f32>(param_path!("tint"))),
-        (Some(Cct::NEUTRAL.kelvin as f32), Some(Cct::NEUTRAL.tint as f32))
+        (
+            d.at_as::<f32>(param_path!("temperature")),
+            d.at_as::<f32>(param_path!("tint"))
+        ),
+        (
+            Some(Cct::NEUTRAL.kelvin as f32),
+            Some(Cct::NEUTRAL.tint as f32)
+        )
     );
 }
 
 #[test]
 fn a_v2_white_balance_is_left_alone_and_a_change_to_nothing_it_links_writes_nothing() {
     let def = common::builtin_variant(WB);
-    let v2 = def.default_params().with("mode", mode(CUSTOM)).with("temperature", 4100.0f32).with("tint", -7.0f32);
+    let v2 = def
+        .default_params()
+        .with("mode", mode(CUSTOM))
+        .with("temperature", 4100.0f32)
+        .with("tint", -7.0f32);
     assert_eq!(value(def.callbacks.migrate(2, v2.clone())), v2);
     let mut shot = hook_ctx(1.0);
     shot.as_shot = Some(DAYLIGHT);
     let unrelated = prism_core::ParamPath::key("nothing");
-    assert!(value(def.callbacks.on_change(Caller::Plan, &v2, &shot, &unrelated, None)).is_empty());
+    assert!(
+        value(
+            def.callbacks
+                .on_change(Caller::Plan, &v2, &shot, &unrelated, None)
+        )
+        .is_empty()
+    );
     let custom_elsewhere = v2.clone().with("temperature", 3900.0f32);
-    let writes = value(def.callbacks.on_change(Caller::Plan, &custom_elsewhere, &shot, param_path!("temperature"), Some(&ParamValue::Float(4100.0))));
+    let writes = value(def.callbacks.on_change(
+        Caller::Plan,
+        &custom_elsewhere,
+        &shot,
+        param_path!("temperature"),
+        Some(&ParamValue::Float(4100.0)),
+    ));
     let mut after = custom_elsewhere.clone();
     def.params.apply_writes(&mut after, &writes).unwrap();
-    assert_eq!(after, custom_elsewhere, "a custom white away from the as-shot one stays as set");
+    assert_eq!(
+        after, custom_elsewhere,
+        "a custom white away from the as-shot one stays as set"
+    );
 }

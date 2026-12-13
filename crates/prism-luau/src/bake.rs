@@ -1,8 +1,11 @@
 use mlua::{AnyUserData, Lua, Table, UserData, UserDataMethods, UserDataRef, Value, Variadic};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
+use prism_core::host::{
+    MattingStage, Ml, MlKind, MlMask, MlQuality, MlRequest, MlRun, MlSetting, MlSettingValue,
+    MlSettings, ModelId,
+};
 use prism_core::params::{ParamKind, ParamSpec};
-use prism_core::host::{MattingStage, Ml, ModelId, MlKind, MlMask, MlRun, MlQuality, MlRequest, MlSetting, MlSettingValue, MlSettings};
 use prism_core::tool::HostValuesRead;
 use prism_core::tool::{Blob, BlobData, CpuImage, Ctx};
 use std::sync::Arc;
@@ -27,9 +30,11 @@ impl Budget {
     }
 
     fn lease(self: &Arc<Self>, bytes: usize) -> mlua::Result<Lease> {
-        let ok = self.live_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
-            live.checked_add(bytes).filter(|n| *n <= self.cap_bytes)
-        });
+        let ok = self
+            .live_bytes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
+                live.checked_add(bytes).filter(|n| *n <= self.cap_bytes)
+            });
         match ok {
             Ok(_) => Ok(Lease {
                 budget: self.clone(),
@@ -50,7 +55,9 @@ struct Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.budget.live_bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.budget
+            .live_bytes
+            .fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
 
@@ -101,7 +108,8 @@ impl Image {
 
     fn at(&self, x: f64, y: f64) -> mlua::Result<usize> {
         let (w, h) = (self.size.w as f64, self.size.h as f64);
-        if !(x.fract() == 0.0 && y.fract() == 0.0 && (0.0..w).contains(&x) && (0.0..h).contains(&y)) {
+        if !(x.fract() == 0.0 && y.fract() == 0.0 && (0.0..w).contains(&x) && (0.0..h).contains(&y))
+        {
             return Err(mlua::Error::runtime(format!(
                 "pixel ({x}, {y}) is outside the {}×{} image",
                 self.size.w, self.size.h
@@ -150,7 +158,11 @@ impl UserData for Image {
         m.add_method("channels", |_, img, ()| Ok(img.channels));
         m.add_method("get", |_, img, (x, y): (f64, f64)| {
             let i = img.at(x, y)?;
-            Ok(Variadic::from_iter(img.data[i..i + img.channels].iter().map(|v| crate::values::luau_number(*v))))
+            Ok(Variadic::from_iter(
+                img.data[i..i + img.channels]
+                    .iter()
+                    .map(|v| crate::values::luau_number(*v)),
+            ))
         });
         m.add_method_mut("set", |_, img, (x, y, v): (f64, f64, Variadic<f64>)| {
             let i = img.at(x, y)?;
@@ -178,7 +190,10 @@ impl UserData for Image {
                 let n = img.row_len();
                 let row = &img.data[y as usize * n..(y as usize + 1) * n];
                 let bytes: Vec<u8> = row.iter().flat_map(|v| v.to_le_bytes()).collect();
-                Ok((Value::Number(y as f64), Value::Buffer(lua.create_buffer(bytes)?)))
+                Ok((
+                    Value::Number(y as f64),
+                    Value::Buffer(lua.create_buffer(bytes)?),
+                ))
             })
         });
         m.add_method_mut("set_row", |_, img, (y, buf): (f64, mlua::Buffer)| {
@@ -199,7 +214,10 @@ impl UserData for Image {
             Ok(())
         });
         m.add_meta_method(mlua::MetaMethod::ToString, |_, img, ()| {
-            Ok(format!("image {}×{}×{}", img.size.w, img.size.h, img.channels))
+            Ok(format!(
+                "image {}×{}×{}",
+                img.size.w, img.size.h, img.channels
+            ))
         });
     }
 }
@@ -224,11 +242,17 @@ pub(crate) struct HostReadLog(Arc<std::sync::Mutex<HostValuesRead>>);
 
 impl HostReadLog {
     fn note(&self, setting: MlSetting, value: MlSettingValue) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).note(setting, value);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note(setting, value);
     }
 
     fn note_ml_run(&self, run: MlRun) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).note_ml_run(run);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note_ml_run(run);
     }
 
     pub(crate) fn reads(&self) -> HostValuesRead {
@@ -251,13 +275,17 @@ fn ml_and_reads(lua: &Lua, what: &str) -> mlua::Result<(Option<Arc<dyn Ml>>, Hos
         .ok_or_else(|| mlua::Error::runtime(format!("{what} is only available in bake")))?;
     match &state.ml {
         MlAccess::Declared(ml) => Ok((ml.clone(), state.host_reads.clone())),
-        MlAccess::Undeclared => Err(mlua::Error::runtime(format!("{what}: the tool's [luau] needs does not list `ml`"))),
+        MlAccess::Undeclared => Err(mlua::Error::runtime(format!(
+            "{what}: the tool's [luau] needs does not list `ml`"
+        ))),
     }
 }
 
 fn read_setting(lua: &Lua, setting: MlSetting, what: &str) -> mlua::Result<MlSettingValue> {
     let (ml, reads) = ml_and_reads(lua, what)?;
-    let value = ml.map(|ml| ml.settings().value(setting)).unwrap_or_else(|| MlSettings::default().value(setting));
+    let value = ml
+        .map(|ml| ml.settings().value(setting))
+        .unwrap_or_else(|| MlSettings::default().value(setting));
     reads.note(setting, value.clone());
     Ok(value)
 }
@@ -280,7 +308,9 @@ fn image_arg(v: &Value, what: &str, n: usize) -> mlua::Result<UserDataRef<Image>
 
 fn count(v: f64, lo: u32, hi: u32, what: &str) -> mlua::Result<u32> {
     if v.fract() != 0.0 || !(lo as f64..=hi as f64).contains(&v) {
-        return Err(mlua::Error::runtime(format!("{what} must be a whole number in {lo}..={hi}, not {v}")));
+        return Err(mlua::Error::runtime(format!(
+            "{what} must be a whole number in {lo}..={hi}, not {v}"
+        )));
     }
     Ok(v as u32)
 }
@@ -293,7 +323,9 @@ fn options(t: Option<Table>, keys: &[&str], what: &str) -> mlua::Result<Vec<Valu
         let (k, _) = pair?;
         let ok = matches!(&k, Value::String(s) if keys.iter().any(|key| s.to_str().is_ok_and(|s| &*s == *key)));
         if !ok {
-            return Err(mlua::Error::runtime(format!("{what}: unknown option {k:?}")));
+            return Err(mlua::Error::runtime(format!(
+                "{what}: unknown option {k:?}"
+            )));
         }
     }
     keys.iter().map(|k| t.raw_get(*k)).collect()
@@ -303,7 +335,10 @@ fn opt_string(v: Value, what: &str) -> mlua::Result<Option<String>> {
     match v {
         Value::Nil => Ok(None),
         Value::String(s) => Ok(Some(s.to_str()?.to_string())),
-        v => Err(mlua::Error::runtime(format!("{what} must be a string, not {}", crate::values::type_of(&v)))),
+        v => Err(mlua::Error::runtime(format!(
+            "{what} must be a string, not {}",
+            crate::values::type_of(&v)
+        ))),
     }
 }
 
@@ -323,14 +358,24 @@ pub(crate) fn register(lua: &Lua, prism: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
-fn blob(lua: &Lua, (w, h, channels, format): (f64, f64, f64, Option<String>)) -> mlua::Result<Value> {
+fn blob(
+    lua: &Lua,
+    (w, h, channels, format): (f64, f64, f64, Option<String>),
+) -> mlua::Result<Value> {
     pixels(lua, "prism.blob")?;
-    let size = Size::new(count(w, 1, MAX_SIDE, "width")?, count(h, 1, MAX_SIDE, "height")?);
+    let size = Size::new(
+        count(w, 1, MAX_SIDE, "width")?,
+        count(h, 1, MAX_SIDE, "height")?,
+    );
     let channels = count(channels, 1, 4, "channels")? as usize;
     let format = match format.as_deref() {
         None | Some("u8") => Format::U8,
         Some("f32") => Format::F32,
-        Some(f) => return Err(mlua::Error::runtime(format!("prism.blob: format must be \"u8\" or \"f32\", not {f:?}"))),
+        Some(f) => {
+            return Err(mlua::Error::runtime(format!(
+                "prism.blob: format must be \"u8\" or \"f32\", not {f:?}"
+            )));
+        }
     };
     let img = Image::make(lua, size, channels, format, |_| {})?;
     lua.create_userdata(img).map(Value::UserData)
@@ -340,7 +385,9 @@ fn blur(lua: &Lua, (src, sigma): (Value, f64)) -> mlua::Result<Value> {
     pixels(lua, "prism.blur")?;
     let src = image_arg(&src, "prism.blur", 1)?;
     if !(0.0..=MAX_SIDE as f64).contains(&sigma) {
-        return Err(mlua::Error::runtime(format!("prism.blur: sigma must be in 0..={MAX_SIDE}, not {sigma}")));
+        return Err(mlua::Error::runtime(format!(
+            "prism.blur: sigma must be in 0..={MAX_SIDE}, not {sigma}"
+        )));
     }
     let img = Image::make(lua, src.size, src.channels, src.format, |out| {
         out.copy_from_slice(&src.data);
@@ -352,7 +399,10 @@ fn blur(lua: &Lua, (src, sigma): (Value, f64)) -> mlua::Result<Value> {
 fn resize(lua: &Lua, (src, w, h): (Value, f64, f64)) -> mlua::Result<Value> {
     pixels(lua, "prism.resize")?;
     let src = image_arg(&src, "prism.resize", 1)?;
-    let to = Size::new(count(w, 1, MAX_SIDE, "width")?, count(h, 1, MAX_SIDE, "height")?);
+    let to = Size::new(
+        count(w, 1, MAX_SIDE, "width")?,
+        count(h, 1, MAX_SIDE, "height")?,
+    );
     let img = Image::make(lua, to, src.channels, src.format, |out| {
         *out = resample(&src.data, src.size, src.channels, to);
     })?;
@@ -413,7 +463,11 @@ fn ml_models(lua: &Lua, kind: String) -> mlua::Result<Table> {
     let kind = match kind.as_str() {
         "subject" => MlKind::Subject,
         "matting" => MlKind::Matting,
-        k => return Err(mlua::Error::runtime(format!("prism.ml.models: kind must be \"subject\" or \"matting\", not {k:?}"))),
+        k => {
+            return Err(mlua::Error::runtime(format!(
+                "prism.ml.models: kind must be \"subject\" or \"matting\", not {k:?}"
+            )));
+        }
     };
     let ids = ml.map(|ml| ml.models(kind)).unwrap_or_default();
     lua.create_sequence_from(ids.iter().map(ModelId::as_str))
@@ -431,7 +485,9 @@ fn ml_settings_view(lua: &Lua) -> mlua::Result<Table> {
             match read_setting(lua, setting, WHAT)? {
                 MlSettingValue::Flag(on) => Ok(Value::Boolean(on)),
                 MlSettingValue::Model(None) => Ok(Value::Nil),
-                MlSettingValue::Model(Some(id)) => Ok(Value::String(lua.create_string(id.as_str())?)),
+                MlSettingValue::Model(Some(id)) => {
+                    Ok(Value::String(lua.create_string(id.as_str())?))
+                }
             }
         })?,
     )?;
@@ -444,7 +500,9 @@ fn ml_settings_view(lua: &Lua) -> mlua::Result<Table> {
 
 fn ml_request(lua: &Lua, opts: Option<Table>, what: &str) -> mlua::Result<MlRequest> {
     let [model, quality, second_pass, matting, matting_model]: [Value; 5] =
-        options(opts, &crate::host_types::ML_REQUEST.keys(), what)?.try_into().unwrap();
+        options(opts, &crate::host_types::ML_REQUEST.keys(), what)?
+            .try_into()
+            .unwrap();
     let quality = match opt_string(quality, "quality")?.as_deref() {
         None | Some("best") => MlQuality::Best,
         Some("balanced") => MlQuality::Balanced,
@@ -458,7 +516,10 @@ fn ml_request(lua: &Lua, opts: Option<Table>, what: &str) -> mlua::Result<MlRequ
     let flag = |v: Value, name: &str| match v {
         Value::Nil => Ok(false),
         Value::Boolean(b) => Ok(b),
-        v => Err(mlua::Error::runtime(format!("{what}: {name} must be a boolean, not {}", crate::values::type_of(&v)))),
+        v => Err(mlua::Error::runtime(format!(
+            "{what}: {name} must be a boolean, not {}",
+            crate::values::type_of(&v)
+        ))),
     };
     let model = match opt_string(model, "model")? {
         Some(id) => Some(ModelId::new(id)),
@@ -468,8 +529,15 @@ fn ml_request(lua: &Lua, opts: Option<Table>, what: &str) -> mlua::Result<MlRequ
         }
     };
     let matting_model = opt_string(matting_model, "matting_model")?.map(ModelId::new);
-    let matting = flag(matting, "matting")?.then_some(MattingStage { preferred: matting_model });
-    Ok(MlRequest { model, quality, second_pass: flag(second_pass, "second_pass")?, matting })
+    let matting = flag(matting, "matting")?.then_some(MattingStage {
+        preferred: matting_model,
+    });
+    Ok(MlRequest {
+        model,
+        quality,
+        second_pass: flag(second_pass, "second_pass")?,
+        matting,
+    })
 }
 
 fn ml_run(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value, Option<String>)> {
@@ -486,14 +554,23 @@ fn ml_run(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value
         Ok(chosen) => chosen,
         Err(e) => return Ok((Value::Nil, Some(e))),
     };
-    reads.note_ml_run(MlRun { request: request.clone(), input: image.size, chose: chosen.clone() });
+    reads.note_ml_run(MlRun {
+        request: request.clone(),
+        input: image.size,
+        chose: chosen.clone(),
+    });
     let mask = match ml.run(&chosen, &request, &image, &working) {
         Ok(mask) => mask,
         Err(e) => return Ok((Value::Nil, Some(e))),
     };
     let MlMask { size, values } = mask;
     if values.len() != size.w as usize * size.h as usize || values.is_empty() {
-        let why = format!("the model returned {} values for a {}×{} mask", values.len(), size.w, size.h);
+        let why = format!(
+            "the model returned {} values for a {}×{} mask",
+            values.len(),
+            size.w,
+            size.h
+        );
         return Ok((Value::Nil, Some(why)));
     }
     let img = Image::make(lua, size, 1, Format::U8, |out| *out = values)?;
@@ -507,28 +584,51 @@ fn ml_input_size(lua: &Lua, opts: Option<Table>) -> mlua::Result<Option<u32>> {
     Ok(ml.and_then(|ml| ml.input_size(&request)))
 }
 
-pub(crate) fn blobs_from_lua(specs: &[ParamSpec], v: &Value) -> Result<Vec<(String, Blob)>, String> {
+pub(crate) fn blobs_from_lua(
+    specs: &[ParamSpec],
+    v: &Value,
+) -> Result<Vec<(String, Blob)>, String> {
     let Value::Table(t) = v else {
-        return Err(format!("bake: expected a table of images, got {}", crate::values::type_of(v)));
+        return Err(format!(
+            "bake: expected a table of images, got {}",
+            crate::values::type_of(v)
+        ));
     };
     let mut out = Vec::new();
     for pair in t.pairs::<Value, Value>() {
         let (k, v) = pair.map_err(|e| e.to_string())?;
         let key = match &k {
             Value::String(s) => s.to_str().map_err(|e| e.to_string())?.to_string(),
-            k => return Err(format!("bake: expected param keys, got {}", crate::values::type_of(k))),
+            k => {
+                return Err(format!(
+                    "bake: expected param keys, got {}",
+                    crate::values::type_of(k)
+                ));
+            }
         };
-        if !specs.iter().any(|s| s.key == key && matches!(s.kind, ParamKind::Blob)) {
+        if !specs
+            .iter()
+            .any(|s| s.key == key && matches!(s.kind, ParamKind::Blob))
+        {
             return Err(format!("bake: `{key}` is not a blob param of the tool"));
         }
-        let img = image_arg(&v, "bake", 0).map_err(|_| format!("bake: `{key}` must be an image, not {}", crate::values::type_of(&v)))?;
+        let img = image_arg(&v, "bake", 0).map_err(|_| {
+            format!(
+                "bake: `{key}` must be an image, not {}",
+                crate::values::type_of(&v)
+            )
+        })?;
         out.push((key, img.to_blob()));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
 
-fn lease_collecting_dropped_images(lua: &Lua, budget: &Arc<Budget>, bytes: usize) -> mlua::Result<Lease> {
+fn lease_collecting_dropped_images(
+    lua: &Lua,
+    budget: &Arc<Budget>,
+    bytes: usize,
+) -> mlua::Result<Lease> {
     match budget.lease(bytes) {
         Ok(l) => Ok(l),
         Err(_) => {
@@ -567,7 +667,15 @@ fn box_radii(sigma: f64) -> [usize; BOX_BLUR_PASSES] {
     })
 }
 
-fn box_lines(data: &mut [f32], lines: usize, len: usize, px_step: usize, line_step: usize, ch: usize, r: usize) {
+fn box_lines(
+    data: &mut [f32],
+    lines: usize,
+    len: usize,
+    px_step: usize,
+    line_step: usize,
+    ch: usize,
+    r: usize,
+) {
     let mut line = vec![0.0f32; len];
     let at = |j: i64| j.clamp(0, len as i64 - 1) as usize;
     let k = 1.0 / (2 * r + 1) as f64;
@@ -580,13 +688,22 @@ fn box_lines(data: &mut [f32], lines: usize, len: usize, px_step: usize, line_st
             let mut acc: f64 = (-(r as i64)..=r as i64).map(|j| line[at(j)] as f64).sum();
             for j in 0..len {
                 data[idx(j)] = (acc * k) as f32;
-                acc += line[at(j as i64 + r as i64 + 1)] as f64 - line[at(j as i64 - r as i64)] as f64;
+                acc +=
+                    line[at(j as i64 + r as i64 + 1)] as f64 - line[at(j as i64 - r as i64)] as f64;
             }
         }
     }
 }
 
-fn min_lines(data: &mut [f32], lines: usize, len: usize, px_step: usize, line_step: usize, ch: usize, r: usize) {
+fn min_lines(
+    data: &mut [f32],
+    lines: usize,
+    len: usize,
+    px_step: usize,
+    line_step: usize,
+    ch: usize,
+    r: usize,
+) {
     let nan_as_infinity = |v: f32| if v.is_nan() { f32::INFINITY } else { v };
     let mut line = vec![0.0f32; len];
     let mut increasing_candidates = std::collections::VecDeque::with_capacity(len);
@@ -599,12 +716,17 @@ fn min_lines(data: &mut [f32], lines: usize, len: usize, px_step: usize, line_st
             increasing_candidates.clear();
             for j in 0..len + r {
                 if j < len {
-                    while increasing_candidates.back().is_some_and(|&b: &usize| line[b] >= line[j]) {
+                    while increasing_candidates
+                        .back()
+                        .is_some_and(|&b: &usize| line[b] >= line[j])
+                    {
                         increasing_candidates.pop_back();
                     }
                     increasing_candidates.push_back(j);
                 }
-                let Some(out) = j.checked_sub(r) else { continue };
+                let Some(out) = j.checked_sub(r) else {
+                    continue;
+                };
                 while increasing_candidates.front().is_some_and(|&f| f + r < out) {
                     increasing_candidates.pop_front();
                 }
@@ -623,7 +745,12 @@ fn taps(src: u32, dst: u32) -> Vec<Vec<(usize, f32)>> {
             let lo = (c - s).floor() as i64 + 1;
             let hi = (c + s).ceil() as i64 - 1;
             let mut t: Vec<(usize, f32)> = (lo..=hi)
-                .map(|j| (j.clamp(0, src as i64 - 1) as usize, (1.0 - (j as f64 - c).abs() / s) as f32))
+                .map(|j| {
+                    (
+                        j.clamp(0, src as i64 - 1) as usize,
+                        (1.0 - (j as f64 - c).abs() / s) as f32,
+                    )
+                })
                 .filter(|(_, w)| *w > 0.0)
                 .collect();
             let sum: f32 = t.iter().map(|(_, w)| w).sum();
@@ -634,13 +761,19 @@ fn taps(src: u32, dst: u32) -> Vec<Vec<(usize, f32)>> {
 }
 
 fn resample(data: &[f32], size: Size, ch: usize, to: Size) -> Vec<f32> {
-    let (w, h, tw, th) = (size.w as usize, size.h as usize, to.w as usize, to.h as usize);
+    let (w, h, tw, th) = (
+        size.w as usize,
+        size.h as usize,
+        to.w as usize,
+        to.h as usize,
+    );
     let tx = taps(size.w, to.w);
     let mut rows = vec![0.0f32; tw * h * ch];
     for y in 0..h {
         for (x, t) in tx.iter().enumerate() {
             for c in 0..ch {
-                rows[(y * tw + x) * ch + c] = t.iter().map(|(j, k)| data[(y * w + j) * ch + c] * k).sum();
+                rows[(y * tw + x) * ch + c] =
+                    t.iter().map(|(j, k)| data[(y * w + j) * ch + c] * k).sum();
             }
         }
     }
@@ -661,8 +794,14 @@ mod tests {
     #[test]
     fn box_radii_add_up_to_the_variance() {
         for sigma in [0.0, 0.5, 1.0, 2.5, 10.0, 40.0] {
-            let var: f64 = box_radii(sigma).iter().map(|r| ((2 * r + 1).pow(2) - 1) as f64 / 12.0).sum();
-            assert!((var - sigma * sigma).abs() <= 1.0 + 0.05 * sigma * sigma, "{sigma}: {var}");
+            let var: f64 = box_radii(sigma)
+                .iter()
+                .map(|r| ((2 * r + 1).pow(2) - 1) as f64 / 12.0)
+                .sum();
+            assert!(
+                (var - sigma * sigma).abs() <= 1.0 + 0.05 * sigma * sigma,
+                "{sigma}: {var}"
+            );
         }
         assert_eq!(box_radii(0.0), [0, 0, 0]);
     }
@@ -690,7 +829,14 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        for (w, h, ch, r) in [(1, 1, 1, 0), (1, 1, 1, 3), (7, 5, 2, 1), (9, 4, 1, 4), (5, 6, 3, 20), (16, 3, 1, 2)] {
+        for (w, h, ch, r) in [
+            (1, 1, 1, 0),
+            (1, 1, 1, 3),
+            (7, 5, 2, 1),
+            (9, 4, 1, 4),
+            (5, 6, 3, 20),
+            (16, 3, 1, 2),
+        ] {
             let data: Vec<f32> = (0..w * h * ch)
                 .map(|_| match next() % 9 {
                     0 => f32::NAN,
@@ -714,7 +860,11 @@ mod tests {
                                 }
                             }
                         }
-                        assert_eq!(fast[(y * w + x) * ch + c], m, "{w}×{h}×{ch} r {r} at {x}, {y}, {c}");
+                        assert_eq!(
+                            fast[(y * w + x) * ch + c],
+                            m,
+                            "{w}×{h}×{ch} r {r} at {x}, {y}, {c}"
+                        );
                     }
                 }
             }
@@ -724,11 +874,23 @@ mod tests {
     #[test]
     fn resample_is_bilinear_up_and_averages_down() {
         let data: Vec<f32> = (0..12).map(|v| v as f32).collect();
-        assert_eq!(resample(&data, Size::new(4, 3), 1, Size::new(4, 3)), data, "same size: unchanged");
+        assert_eq!(
+            resample(&data, Size::new(4, 3), 1, Size::new(4, 3)),
+            data,
+            "same size: unchanged"
+        );
         let up = resample(&[0.0, 1.0], Size::new(2, 1), 1, Size::new(4, 1));
-        assert_eq!(up, vec![0.0, 0.25, 0.75, 1.0], "enlarging: bilinear between texel centres, edges clamped");
+        assert_eq!(
+            up,
+            vec![0.0, 0.25, 0.75, 1.0],
+            "enlarging: bilinear between texel centres, edges clamped"
+        );
         let down = resample(&[0.0, 0.0, 1.0, 1.0], Size::new(4, 1), 1, Size::new(2, 1));
-        assert_eq!(down, vec![0.125, 0.875], "shrinking: a tent over each pair and its neighbours");
+        assert_eq!(
+            down,
+            vec![0.125, 0.875],
+            "shrinking: a tent over each pair and its neighbours"
+        );
         let one = resample(&[0.0, 1.0, 2.0, 3.0], Size::new(4, 1), 1, Size::new(1, 1));
         assert!((one[0] - 1.5).abs() < 1e-6, "shrinking to 1 px: the mean");
     }

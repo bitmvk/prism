@@ -1,8 +1,8 @@
 use crate::cost::{Cost, pay};
 use crate::geom::{Mat3, Pt, Rect};
+use crate::shared::Shared;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use crate::shared::Shared;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -214,8 +214,21 @@ pub struct Stroke {
 impl PartialEq for Stroke {
     fn eq(&self, other: &Self) -> bool {
         pay(Cost::StrokeContentCompared);
-        let Stroke { points, radius, hardness, flow, erase } = self;
-        (points, radius, hardness, flow, erase) == (&other.points, &other.radius, &other.hardness, &other.flow, &other.erase)
+        let Stroke {
+            points,
+            radius,
+            hardness,
+            flow,
+            erase,
+        } = self;
+        (points, radius, hardness, flow, erase)
+            == (
+                &other.points,
+                &other.radius,
+                &other.hardness,
+                &other.flow,
+                &other.erase,
+            )
     }
 }
 
@@ -273,12 +286,14 @@ impl EnumOption {
 fn holds_an_unresolved_enum_index(kind: &ParamKind, v: &ParamValue) -> bool {
     match (kind, v) {
         (ParamKind::Enum { .. }, ParamValue::UnresolvedEnumIndex(_)) => true,
-        (ParamKind::Struct { fields }, ParamValue::Struct(values)) => fields
+        (ParamKind::Struct { fields }, ParamValue::Struct(values)) => fields.iter().any(|f| {
+            values
+                .get(&f.key)
+                .is_some_and(|v| holds_an_unresolved_enum_index(&f.kind, v))
+        }),
+        (ParamKind::List { item, .. }, ParamValue::List(items)) => items
             .iter()
-            .any(|f| values.get(&f.key).is_some_and(|v| holds_an_unresolved_enum_index(&f.kind, v))),
-        (ParamKind::List { item, .. }, ParamValue::List(items)) => {
-            items.iter().any(|v| holds_an_unresolved_enum_index(item, v))
-        }
+            .any(|v| holds_an_unresolved_enum_index(item, v)),
         _ => false,
     }
 }
@@ -463,7 +478,9 @@ impl ParamKind {
                     .map(|f| (f.key.clone(), f.kind.default_value()))
                     .collect(),
             ),
-            K::List { item, default_len, .. } => V::List(vec![item.default_value(); *default_len]),
+            K::List {
+                item, default_len, ..
+            } => V::List(vec![item.default_value(); *default_len]),
         }
     }
 
@@ -490,7 +507,8 @@ impl ParamKind {
                 .iter()
                 .all(|f| m.get(&f.key).is_some_and(|v| f.kind.accepts(v))),
             (K::List { item, max_len, .. }, V::List(items)) => {
-                max_len.is_none_or(|max| items.len() <= max) && items.iter().all(|v| item.accepts(v))
+                max_len.is_none_or(|max| items.len() <= max)
+                    && items.iter().all(|v| item.accepts(v))
             }
             _ => false,
         }
@@ -500,7 +518,10 @@ impl ParamKind {
 pub enum StrokeEdit<'a> {
     Begin(Stroke),
     AddPoint(StrokePoint),
-    ReplaceAfter { keep: usize, with: &'a [Shared<Stroke>] },
+    ReplaceAfter {
+        keep: usize,
+        with: &'a [Shared<Stroke>],
+    },
 }
 
 fn point_is_finite(p: &StrokePoint) -> bool {
@@ -509,7 +530,10 @@ fn point_is_finite(p: &StrokePoint) -> bool {
 
 fn stroke_is_finite(s: &Stroke) -> bool {
     pay(Cost::StrokeChecked);
-    s.radius.is_finite() && s.hardness.is_finite() && s.flow.is_finite() && s.points.iter().all(point_is_finite)
+    s.radius.is_finite()
+        && s.hardness.is_finite()
+        && s.flow.is_finite()
+        && s.points.iter().all(point_is_finite)
 }
 
 fn stroke_mut(stroke: &mut Shared<Stroke>) -> &mut Stroke {
@@ -570,7 +594,10 @@ impl Params {
     }
     #[cfg(any(test, feature = "test-util"))]
     pub fn remove(&mut self, path: &ParamPath) -> Option<ParamValue> {
-        assert!(path.segments().len() == 1, "{path}: only a top-level param is removed");
+        assert!(
+            path.segments().len() == 1,
+            "{path}: only a top-level param is removed"
+        );
         self.0.remove(path.top_key())
     }
     pub fn iter(&self) -> impl Iterator<Item = (&str, &ParamValue)> {
@@ -595,14 +622,20 @@ pub struct ParamSchema {
 
 impl ParamSchema {
     pub fn holds_an_unresolved_enum_index(&self, params: &Params) -> bool {
-        self.specs
-            .iter()
-            .any(|spec| params.0.get(&spec.key).is_some_and(|v| holds_an_unresolved_enum_index(&spec.kind, v)))
+        self.specs.iter().any(|spec| {
+            params
+                .0
+                .get(&spec.key)
+                .is_some_and(|v| holds_an_unresolved_enum_index(&spec.kind, v))
+        })
     }
 
     pub fn resolve_enum_indices(&self, params: &mut Params) {
         for spec in &self.specs {
-            let unresolved = params.0.get(&spec.key).is_some_and(|v| holds_an_unresolved_enum_index(&spec.kind, v));
+            let unresolved = params
+                .0
+                .get(&spec.key)
+                .is_some_and(|v| holds_an_unresolved_enum_index(&spec.kind, v));
             if unresolved && let Some(v) = params.0.get_mut(&spec.key) {
                 resolve_enum_index(&spec.kind, v);
             }
@@ -633,7 +666,12 @@ impl ParamSchema {
         self.replace_at(params, path, value)
     }
 
-    pub fn edit_strokes(&self, params: &mut Params, key: &str, edit: StrokeEdit) -> Result<(), ParamError> {
+    pub fn edit_strokes(
+        &self,
+        params: &mut Params,
+        key: &str,
+        edit: StrokeEdit,
+    ) -> Result<(), ParamError> {
         let path = ParamPath::key(key);
         match self.kind_at(&path) {
             Some(ParamKind::Strokes) => {}
@@ -648,7 +686,10 @@ impl ParamSchema {
         if !added_are_finite {
             return Err(ParamError::NotFinite { path: key.into() });
         }
-        let slot = params.0.entry(key.to_string()).or_insert_with(|| ParamValue::Strokes(Vec::new()));
+        let slot = params
+            .0
+            .entry(key.to_string())
+            .or_insert_with(|| ParamValue::Strokes(Vec::new()));
         let ParamValue::Strokes(strokes) = slot else {
             return Err(ParamError::WrongKind { path: key.into() });
         };
@@ -713,11 +754,17 @@ impl ParamSchema {
     }
 
     pub(crate) fn check(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {
-        let kind = kind_at(&self.specs, path).ok_or_else(|| ParamError::UnknownPath(path.to_string()))?;
+        let kind =
+            kind_at(&self.specs, path).ok_or_else(|| ParamError::UnknownPath(path.to_string()))?;
         check_value(kind, value, &path.to_string())
     }
 
-    fn replace_at(&self, params: &mut Params, path: &ParamPath, value: ParamValue) -> Result<(), ParamError> {
+    fn replace_at(
+        &self,
+        params: &mut Params,
+        path: &ParamPath,
+        value: ParamValue,
+    ) -> Result<(), ParamError> {
         let unknown = || ParamError::UnknownPath(path.to_string());
         let head = path.top_key();
         let top_level_was_absent = !params.0.contains_key(head);
@@ -735,7 +782,11 @@ impl ParamSchema {
         Ok(())
     }
 
-    pub fn apply_writes(&self, params: &mut Params, writes: &ParamWrites) -> Result<(), ParamError> {
+    pub fn apply_writes(
+        &self,
+        params: &mut Params,
+        writes: &ParamWrites,
+    ) -> Result<(), ParamError> {
         writes.refuse_overlaps()?;
         let mut next = params.clone();
         for (path, value) in writes.iter() {
@@ -745,7 +796,11 @@ impl ParamSchema {
         Ok(())
     }
 
-    pub fn for_each_blob<'a>(&self, params: &'a Params, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {
+    pub fn for_each_blob<'a>(
+        &self,
+        params: &'a Params,
+        f: &mut impl FnMut(&'a BlobRef, BlobBinding),
+    ) {
         for spec in &self.specs {
             let binding = match spec.kind {
                 ParamKind::Blob => BlobBinding::Data,
@@ -761,7 +816,10 @@ impl ParamSchema {
     pub fn all_default(&self, params: &Params) -> bool {
         self.specs.iter().all(|spec| {
             let default = &self.defaults.0[&spec.key];
-            params.0.get(&spec.key).is_none_or(|v| v.matches_default(default))
+            params
+                .0
+                .get(&spec.key)
+                .is_none_or(|v| v.matches_default(default))
         })
     }
 
@@ -784,7 +842,9 @@ impl ParamSchema {
         };
         match self.defaults.at(path) {
             Some(default) => value.matches_default(default),
-            None => kind_at(&self.specs, path).is_none_or(|k| value.matches_default(&k.default_value())),
+            None => {
+                kind_at(&self.specs, path).is_none_or(|k| value.matches_default(&k.default_value()))
+            }
         }
     }
 }
@@ -827,8 +887,14 @@ impl ParamWrites {
 
     fn refuse_overlaps(&self) -> Result<(), ParamError> {
         for (i, (a, _)) in self.0.iter().enumerate() {
-            if let Some((b, _)) = self.0[i + 1..].iter().find(|(b, _)| a.is_under(b) || b.is_under(a)) {
-                return Err(ParamError::OverlappingWrites { first: a.to_string(), second: b.to_string() });
+            if let Some((b, _)) = self.0[i + 1..]
+                .iter()
+                .find(|(b, _)| a.is_under(b) || b.is_under(a))
+            {
+                return Err(ParamError::OverlappingWrites {
+                    first: a.to_string(),
+                    second: b.to_string(),
+                });
             }
         }
         Ok(())
@@ -885,9 +951,9 @@ impl ParamValue {
 
     pub fn matches_default(&self, default: &ParamValue) -> bool {
         match (self, default) {
-            (ParamValue::Struct(fields), ParamValue::Struct(defaults)) => {
-                defaults.iter().all(|(k, d)| fields.get(k).is_none_or(|v| v.matches_default(d)))
-            }
+            (ParamValue::Struct(fields), ParamValue::Struct(defaults)) => defaults
+                .iter()
+                .all(|(k, d)| fields.get(k).is_none_or(|v| v.matches_default(d))),
             _ => self == default,
         }
     }
@@ -1035,9 +1101,11 @@ macro_rules! param_path {
             $crate::params::is_well_formed_path($dotted),
             concat!("`", $dotted, "` is a well-formed param path")
         );
-        static PATH: std::sync::LazyLock<$crate::params::ParamPath> = std::sync::LazyLock::new(|| {
-            $crate::params::ParamPath::parse($dotted).expect("the path was checked when it compiled")
-        });
+        static PATH: std::sync::LazyLock<$crate::params::ParamPath> =
+            std::sync::LazyLock::new(|| {
+                $crate::params::ParamPath::parse($dotted)
+                    .expect("the path was checked when it compiled")
+            });
         &*PATH
     }};
 }
@@ -1083,13 +1151,20 @@ pub enum ParamError {
     #[error("`{path}`: value is not finite")]
     NotFinite { path: String },
     #[error("`{path}`: {len} items is more than the {max_len} the list holds")]
-    TooLong { path: String, len: usize, max_len: usize },
+    TooLong {
+        path: String,
+        len: usize,
+        max_len: usize,
+    },
     #[error("`{first}` and `{second}` are written together, but one holds the other")]
     OverlappingWrites { first: String, second: String },
     #[error("`{path}`: the tool's on_change failed: {reason}")]
     HookFailed { path: String, reason: String },
     #[error("`{path}`: the tool's on_change wrote a bad value: {write}")]
-    OnChangeWrote { path: String, write: Box<ParamError> },
+    OnChangeWrote {
+        path: String,
+        write: Box<ParamError>,
+    },
 }
 
 pub(crate) fn kind_at<'a>(specs: &'a [ParamSpec], path: &ParamPath) -> Option<&'a ParamKind> {
@@ -1135,19 +1210,26 @@ fn floats_are_finite(v: &ParamValue) -> bool {
     }
 }
 
-fn check_changed_value(kind: &ParamKind, held: &ParamValue, changed: &ParamValue, path: &str) -> Result<(), ParamError> {
+fn check_changed_value(
+    kind: &ParamKind,
+    held: &ParamValue,
+    changed: &ParamValue,
+    path: &str,
+) -> Result<(), ParamError> {
     use ParamKind as K;
     use ParamValue as V;
     match (kind, held, changed) {
-        (K::Struct { fields }, V::Struct(held), V::Struct(changed)) => fields.iter().try_for_each(|f| {
-            let field_path = format!("{path}.{}", f.key);
-            match (held.get(&f.key), changed.get(&f.key)) {
-                (Some(h), Some(c)) => check_changed_value(&f.kind, h, c, &field_path),
-                (None, Some(c)) => check_value(&f.kind, c, &field_path),
-                (None, None) => Ok(()),
-                (Some(_), None) => Err(ParamError::MissingField { path: field_path }),
-            }
-        }),
+        (K::Struct { fields }, V::Struct(held), V::Struct(changed)) => {
+            fields.iter().try_for_each(|f| {
+                let field_path = format!("{path}.{}", f.key);
+                match (held.get(&f.key), changed.get(&f.key)) {
+                    (Some(h), Some(c)) => check_changed_value(&f.kind, h, c, &field_path),
+                    (None, Some(c)) => check_value(&f.kind, c, &field_path),
+                    (None, None) => Ok(()),
+                    (Some(_), None) => Err(ParamError::MissingField { path: field_path }),
+                }
+            })
+        }
         (K::List { item, max_len, .. }, V::List(held), V::List(changed)) => {
             if changed.len() > held.len() {
                 check_list_len(*max_len, changed, path)?;
@@ -1161,8 +1243,15 @@ fn check_changed_value(kind: &ParamKind, held: &ParamValue, changed: &ParamValue
             })
         }
         (K::Strokes, V::Strokes(held), V::Strokes(changed)) => {
-            let is_new_or_changed = |(i, stroke): &(usize, &Shared<Stroke>)| held.get(*i).is_none_or(|h| !Shared::same(h, stroke));
-            match changed.iter().enumerate().filter(is_new_or_changed).all(|(_, stroke)| stroke_is_finite(stroke)) {
+            let is_new_or_changed = |(i, stroke): &(usize, &Shared<Stroke>)| {
+                held.get(*i).is_none_or(|h| !Shared::same(h, stroke))
+            };
+            match changed
+                .iter()
+                .enumerate()
+                .filter(is_new_or_changed)
+                .all(|(_, stroke)| stroke_is_finite(stroke))
+            {
                 true => Ok(()),
                 false => Err(ParamError::NotFinite { path: path.into() }),
             }
@@ -1172,9 +1261,17 @@ fn check_changed_value(kind: &ParamKind, held: &ParamValue, changed: &ParamValue
     }
 }
 
-fn check_list_len(max_len: Option<usize>, items: &[ParamValue], path: &str) -> Result<(), ParamError> {
+fn check_list_len(
+    max_len: Option<usize>,
+    items: &[ParamValue],
+    path: &str,
+) -> Result<(), ParamError> {
     match max_len {
-        Some(max_len) if items.len() > max_len => Err(ParamError::TooLong { path: path.into(), len: items.len(), max_len }),
+        Some(max_len) if items.len() > max_len => Err(ParamError::TooLong {
+            path: path.into(),
+            len: items.len(),
+            max_len,
+        }),
         _ => Ok(()),
     }
 }
@@ -1288,7 +1385,10 @@ mod tests {
 
     fn stroke(x: f32) -> Stroke {
         Stroke {
-            points: vec![StrokePoint { at: Pt::new(x, 0.0), pressure: 1.0 }],
+            points: vec![StrokePoint {
+                at: Pt::new(x, 0.0),
+                pressure: 1.0,
+            }],
             radius: 1.0,
             hardness: 1.0,
             flow: 1.0,
@@ -1302,7 +1402,12 @@ mod tests {
             fields: vec![ParamSpec {
                 key: "hue".into(),
                 label: "Hue".into(),
-                kind: ParamKind::Float { default: 3.0, min: 0.0, max: 10.0, unit: ParamUnit::Plain },
+                kind: ParamKind::Float {
+                    default: 3.0,
+                    min: 0.0,
+                    max: 10.0,
+                    unit: ParamUnit::Plain,
+                },
                 hidden: false,
                 gesture: true,
             }],
@@ -1310,7 +1415,11 @@ mod tests {
         let list = |key: &str, default_len| ParamSpec {
             key: key.into(),
             label: key.into(),
-            kind: ParamKind::List { item: Box::new(band.clone()), default_len, max_len: None },
+            kind: ParamKind::List {
+                item: Box::new(band.clone()),
+                default_len,
+                max_len: None,
+            },
             hidden: false,
             gesture: true,
         };
@@ -1320,10 +1429,20 @@ mod tests {
             _ => None,
         };
         let stored = schema.list_item_default(&ParamPath::key("bands"));
-        assert!(matches!(stored, Some(std::borrow::Cow::Borrowed(_))), "a stored default item is borrowed");
+        assert!(
+            matches!(stored, Some(std::borrow::Cow::Borrowed(_))),
+            "a stored default item is borrowed"
+        );
         assert_eq!(hue(stored), Some(ParamValue::Float(3.0)));
-        assert_eq!(hue(schema.list_item_default(&ParamPath::key("none"))), Some(ParamValue::Float(3.0)));
-        assert!(schema.list_item_default(&ParamPath::key("missing")).is_none());
+        assert_eq!(
+            hue(schema.list_item_default(&ParamPath::key("none"))),
+            Some(ParamValue::Float(3.0))
+        );
+        assert!(
+            schema
+                .list_item_default(&ParamPath::key("missing"))
+                .is_none()
+        );
     }
 
     #[test]
@@ -1333,7 +1452,12 @@ mod tests {
             key: "picks".into(),
             label: "Picks".into(),
             kind: ParamKind::List {
-                item: Box::new(ParamKind::Float { default: 0.0, min: 0.0, max: 1.0, unit: ParamUnit::Plain }),
+                item: Box::new(ParamKind::Float {
+                    default: 0.0,
+                    min: 0.0,
+                    max: 1.0,
+                    unit: ParamUnit::Plain,
+                }),
                 default_len: 0,
                 max_len: Some(MAX_LEN),
             },
@@ -1345,18 +1469,50 @@ mod tests {
             p.set("picks", ParamValue::List(vec![ParamValue::Float(0.5); n]));
             p
         };
-        let too_long = |r: Result<(), ParamError>| matches!(r, Err(ParamError::TooLong { len: 3, max_len: MAX_LEN, .. }));
-        assert!(too_long(schema.check(&ParamPath::key("picks"), &ParamValue::List(vec![ParamValue::Float(0.5); 3]))));
-        assert_eq!(schema.check_changed(&picks(MAX_LEN), &picks(MAX_LEN - 1)), Ok(()));
-        assert!(too_long(schema.check_changed(&picks(MAX_LEN), &picks(MAX_LEN + 1))), "growing past max_len is a change");
+        let too_long = |r: Result<(), ParamError>| {
+            matches!(
+                r,
+                Err(ParamError::TooLong {
+                    len: 3,
+                    max_len: MAX_LEN,
+                    ..
+                })
+            )
+        };
+        assert!(too_long(schema.check(
+            &ParamPath::key("picks"),
+            &ParamValue::List(vec![ParamValue::Float(0.5); 3])
+        )));
+        assert_eq!(
+            schema.check_changed(&picks(MAX_LEN), &picks(MAX_LEN - 1)),
+            Ok(())
+        );
+        assert!(
+            too_long(schema.check_changed(&picks(MAX_LEN), &picks(MAX_LEN + 1))),
+            "growing past max_len is a change"
+        );
         let mut held_too_long = picks(MAX_LEN + 1);
         let same_length = held_too_long.clone();
-        held_too_long.set("picks", ParamValue::List(vec![ParamValue::Float(0.25); MAX_LEN + 1]));
-        assert_eq!(schema.check_changed(&same_length, &held_too_long), Ok(()), "a held length stays as loaded");
+        held_too_long.set(
+            "picks",
+            ParamValue::List(vec![ParamValue::Float(0.25); MAX_LEN + 1]),
+        );
+        assert_eq!(
+            schema.check_changed(&same_length, &held_too_long),
+            Ok(()),
+            "a held length stays as loaded"
+        );
         let held_five = picks(MAX_LEN + 3);
-        assert_eq!(schema.check_changed(&held_five, &picks(MAX_LEN + 2)), Ok(()), "a list held over its limit can lose an item");
+        assert_eq!(
+            schema.check_changed(&held_five, &picks(MAX_LEN + 2)),
+            Ok(()),
+            "a list held over its limit can lose an item"
+        );
         assert!(
-            matches!(schema.check_changed(&picks(MAX_LEN + 2), &held_five), Err(ParamError::TooLong { .. })),
+            matches!(
+                schema.check_changed(&picks(MAX_LEN + 2), &held_five),
+                Err(ParamError::TooLong { .. })
+            ),
             "a list over its limit cannot grow"
         );
     }
@@ -1365,15 +1521,29 @@ mod tests {
     fn stroke_edits_append_in_place_and_refuse_what_the_schema_does_not_hold() {
         let schema = stroke_schema();
         let mut p = Params::default();
-        schema.edit_strokes(&mut p, "strokes", StrokeEdit::Begin(stroke(1.0))).unwrap();
-        let point = StrokePoint { at: Pt::new(2.0, 0.0), pressure: 0.5 };
-        schema.edit_strokes(&mut p, "strokes", StrokeEdit::AddPoint(point)).unwrap();
+        schema
+            .edit_strokes(&mut p, "strokes", StrokeEdit::Begin(stroke(1.0)))
+            .unwrap();
+        let point = StrokePoint {
+            at: Pt::new(2.0, 0.0),
+            pressure: 0.5,
+        };
+        schema
+            .edit_strokes(&mut p, "strokes", StrokeEdit::AddPoint(point))
+            .unwrap();
         let strokes = |p: &Params| match p.at(&ParamPath::key("strokes")) {
             Some(ParamValue::Strokes(strokes)) => strokes.clone(),
             _ => Vec::new(),
         };
-        assert_eq!(strokes(&p)[0].points.len(), 2, "the point joins the last stroke");
-        let nan = StrokePoint { at: Pt::new(f32::NAN, 0.0), pressure: 1.0 };
+        assert_eq!(
+            strokes(&p)[0].points.len(),
+            2,
+            "the point joins the last stroke"
+        );
+        let nan = StrokePoint {
+            at: Pt::new(f32::NAN, 0.0),
+            pressure: 1.0,
+        };
         let before = p.clone();
         assert!(matches!(
             schema.edit_strokes(&mut p, "strokes", StrokeEdit::AddPoint(nan)),
@@ -1385,7 +1555,16 @@ mod tests {
         ));
         assert_eq!(p, before, "a refused stroke edit changes nothing");
         let kept = [Shared::new(stroke(3.0))];
-        schema.edit_strokes(&mut p, "strokes", StrokeEdit::ReplaceAfter { keep: 0, with: &kept }).unwrap();
+        schema
+            .edit_strokes(
+                &mut p,
+                "strokes",
+                StrokeEdit::ReplaceAfter {
+                    keep: 0,
+                    with: &kept,
+                },
+            )
+            .unwrap();
         assert_eq!(strokes(&p), kept);
     }
 

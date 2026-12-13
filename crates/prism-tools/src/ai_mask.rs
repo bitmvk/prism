@@ -1,9 +1,11 @@
+use crate::matting::{MaskValues, Upsampled};
 use prism_core::Params;
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
-use prism_core::host::{MattingChoice, Ml, MlChoice, MlKind, MlQuality, MlRequest, MlSettings, ModelId};
 pub use prism_core::host::MlMask;
-use crate::matting::{MaskValues, Upsampled};
+use prism_core::host::{
+    MattingChoice, Ml, MlChoice, MlKind, MlQuality, MlRequest, MlSettings, ModelId,
+};
 use prism_core::tool::CpuImage;
 use std::sync::Arc;
 
@@ -97,7 +99,10 @@ pub struct InstalledModels {
 
 impl InstalledModels {
     fn listed_by(runner: &dyn MaskRunner) -> Self {
-        Self { subject: runner.subject_models(), matting: runner.matting_models() }
+        Self {
+            subject: runner.subject_models(),
+            matting: runner.matting_models(),
+        }
     }
 }
 
@@ -115,7 +120,11 @@ impl MaskModels {
     }
 
     pub fn listed(runner: Arc<dyn MaskRunner>, installed: InstalledModels) -> Self {
-        Self { runner, installed, settings: MlSettings::default() }
+        Self {
+            runner,
+            installed,
+            settings: MlSettings::default(),
+        }
     }
 
     pub fn with_settings(self, settings: MlSettings) -> Self {
@@ -130,7 +139,11 @@ impl MaskModels {
                 false => Err(format!("subject model `{id}` is not installed")),
             };
         }
-        let chosen = self.settings.subject_model.as_ref().filter(|id| installed.contains(id));
+        let chosen = self
+            .settings
+            .subject_model
+            .as_ref()
+            .filter(|id| installed.contains(id));
         (chosen.or(installed.first()).cloned()).ok_or_else(|| "no subject model installed".into())
     }
 }
@@ -139,7 +152,9 @@ impl Ml for MaskModels {
     fn models(&self, kind: MlKind) -> Vec<ModelId> {
         match kind {
             MlKind::Subject => self.installed.subject.clone(),
-            MlKind::Matting => (self.installed.matting.iter()).map(|m| m.id.clone()).collect(),
+            MlKind::Matting => (self.installed.matting.iter())
+                .map(|m| m.id.clone())
+                .collect(),
         }
     }
 
@@ -151,18 +166,31 @@ impl Ml for MaskModels {
         let model = self.subject_model(request.model.as_ref())?;
         let matting = match &request.matting {
             None => MattingChoice::NotAsked,
-            Some(stage) => match matting_for(&self.installed.matting, stage.preferred.as_ref(), input) {
-                Some(fits) => MattingChoice::Runs(fits.id.clone()),
-                None => MattingChoice::Skipped(format!("no installed matting model fits a {}×{} input", input.w, input.h)),
-            },
+            Some(stage) => {
+                match matting_for(&self.installed.matting, stage.preferred.as_ref(), input) {
+                    Some(fits) => MattingChoice::Runs(fits.id.clone()),
+                    None => MattingChoice::Skipped(format!(
+                        "no installed matting model fits a {}×{} input",
+                        input.w, input.h
+                    )),
+                }
+            }
         };
         Ok(MlChoice { model, matting })
     }
 
-    fn run(&self, chosen: &MlChoice, request: &MlRequest, image: &CpuImage, working: &WorkingSpace) -> Result<MlMask, String> {
+    fn run(
+        &self,
+        chosen: &MlChoice,
+        request: &MlRequest,
+        image: &CpuImage,
+        working: &WorkingSpace,
+    ) -> Result<MlMask, String> {
         let model = &chosen.model;
         let run = |image: &CpuImage| -> Result<MlMask, String> {
-            let mask = self.runner.run(model, request.quality.into(), image, working)?;
+            let mask = self
+                .runner
+                .run(model, request.quality.into(), image, working)?;
             let n = mask.size.w as usize * mask.size.h as usize;
             if mask.values.len() != n || n == 0 {
                 return Err(format!(
@@ -174,7 +202,11 @@ impl Ml for MaskModels {
             }
             Ok(mask)
         };
-        let mask = if request.second_pass { two_pass(image, run)? } else { run(image)? };
+        let mask = if request.second_pass {
+            two_pass(image, run)?
+        } else {
+            run(image)?
+        };
         match &chosen.matting {
             MattingChoice::Runs(id) => {
                 let matting = (self.installed.matting.iter().find(|m| &m.id == id))
@@ -188,9 +220,17 @@ impl Ml for MaskModels {
     fn input_size(&self, request: &MlRequest) -> Option<u32> {
         let model = self.subject_model(request.model.as_ref()).ok()?;
         let size = self.runner.input_size(&model, request.quality.into())?;
-        let coarse = if request.second_pass { size * TWO_PASS_INPUT } else { size };
+        let coarse = if request.second_pass {
+            size * TWO_PASS_INPUT
+        } else {
+            size
+        };
         let matting_runs = request.matting.is_some() && !self.installed.matting.is_empty();
-        Some(if matting_runs { coarse.max(size * MATTING_INPUT) } else { coarse })
+        Some(if matting_runs {
+            coarse.max(size * MATTING_INPUT)
+        } else {
+            coarse
+        })
     }
 }
 
@@ -222,12 +262,15 @@ fn two_pass(
         return Ok(first);
     };
     let (iw, ih) = (input.size.w as f32, input.size.h as f32);
- let long = (bbox[2] - bbox[0]).max(bbox[3] - bbox[1]);
+    let long = (bbox[2] - bbox[0]).max(bbox[3] - bbox[1]);
     let out_texel_input_px = (long / m as f32).max(iw.max(ih) / (TWO_PASS_INPUT * m) as f32);
     if iw.max(ih) / m as f32 / out_texel_input_px < MIN_RESOLUTION_GAIN_FOR_A_SECOND_PASS {
         return Ok(first);
     }
-    let out = Size::new(((iw / out_texel_input_px).round() as u32).max(1), ((ih / out_texel_input_px).round() as u32).max(1));
+    let out = Size::new(
+        ((iw / out_texel_input_px).round() as u32).max(1),
+        ((ih / out_texel_input_px).round() as u32).max(1),
+    );
     let (tx, ty) = (iw / out.w as f32, ih / out.h as f32);
     let span = |a: f32, b: f32, texel_px: f32| ((b - a) / texel_px).ceil() as u32;
     let (mut nx, mut ny) = (span(bbox[0], bbox[2], tx), span(bbox[1], bbox[3], ty));
@@ -267,7 +310,11 @@ fn two_pass(
         first.size.h as f32 / out.h as f32,
     );
     let ramp = |k: u32, n: u32, start: u32, total: u32| {
-        let lo = if start == 0 { 1.0 } else { (k as f32 + 0.5) / BLEND };
+        let lo = if start == 0 {
+            1.0
+        } else {
+            (k as f32 + 0.5) / BLEND
+        };
         let hi = if start + n == total {
             1.0
         } else {
@@ -275,7 +322,10 @@ fn two_pass(
         };
         lo.min(hi).clamp(0.0, 1.0)
     };
-    let first_values = MaskValues { values: &first.values, size: first.size };
+    let first_values = MaskValues {
+        values: &first.values,
+        size: first.size,
+    };
     let mut values = Vec::with_capacity(out.w as usize * out.h as usize);
     for j in 0..out.h {
         for i in 0..out.w {
@@ -303,7 +353,13 @@ fn refine_edges(
 ) -> Result<MlMask, String> {
     let tile = model.tile;
     let size = input.size;
-    let upsampled = Upsampled { coarse: MaskValues { values: &coarse.values, size: coarse.size }, size };
+    let upsampled = Upsampled {
+        coarse: MaskValues {
+            values: &coarse.values,
+            size: coarse.size,
+        },
+        size,
+    };
     let values = crate::matting::matte(&upsampled, tile, |t| {
         let w = size.w as usize;
         let crop = CpuImage {
@@ -347,10 +403,7 @@ fn subject_box(mask: &MlMask, input: Size) -> Option<[f32; 4]> {
     );
     let (ax, bx) = (x0 as f32 * tx, x1 as f32 * tx);
     let (ay, by) = (y0 as f32 * ty, y1 as f32 * ty);
-    let (pad, pad_texels) = (
-        PAD,
-        PAD_TEXELS,
-    );
+    let (pad, pad_texels) = (PAD, PAD_TEXELS);
     let px = (bx - ax) * pad + pad_texels * tx;
     let py = (by - ay) * pad + pad_texels * ty;
     Some([

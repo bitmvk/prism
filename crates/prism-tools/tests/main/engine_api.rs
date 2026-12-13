@@ -1,20 +1,18 @@
 use crate::common;
-use prism_core::tool::Caller;
-use prism_core::RenderScale;
-use prism_core::render::{Display, Encoded, Render};
-use prism_core::param_path;
 use common::*;
-use prism_core::edit::{SourceId, StackEntry};
 use prism_core::Issue;
+use prism_core::RenderScale;
+use prism_core::edit::{SourceId, StackEntry};
 use prism_core::engine::ExportFormat;
-use prism_core::io::{
-    CatalogStore, EditStore, PathSource, SidecarStore,
-};
+use prism_core::io::{CatalogStore, EditStore, PathSource, SidecarStore};
+use prism_core::param_path;
 use prism_core::params::{ParamKind, ParamSpec, ParamValue};
+use prism_core::render::{Display, Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::tool::*;
 use prism_core::{
-    BitDepth, ColorSpace, Combine, DeviceLimits, OutputTarget, Primaries, Pt, Rect,
-    RegisterError, Registry, RenderRequest, Size, TransferFn, TransferTable,
+    BitDepth, ColorSpace, Combine, DeviceLimits, OutputTarget, Primaries, Pt, Rect, RegisterError,
+    Registry, RenderRequest, Size, TransferFn, TransferTable,
 };
 use std::sync::Arc;
 
@@ -42,9 +40,21 @@ fn validation_rules() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(geom)],
     );
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     assert_eq!(errors(&eng.validate(&rec)), 1);
-    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).is_err());
+    assert!(
+        eng.render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE
+            ),
+            Encoded
+        )
+        .is_err()
+    );
 
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "builtin.vignette", |p| {
@@ -58,7 +68,15 @@ fn validation_rules() {
         "{issues:?}"
     );
     assert!(
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).is_ok(),
+        eng.render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE
+            ),
+            Encoded
+        )
+        .is_ok(),
         "advisories never block"
     );
 }
@@ -67,19 +85,42 @@ fn validation_rules() {
 fn validation_ignores_tools_that_will_not_run() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "val-skipped");
-    push(&eng, &mut rec, "builtin.vignette", |p| p.set("amount", -20.0f32));
+    push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -20.0f32)
+    });
     let geometry = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let source = rec.source().id.clone();
     eng.set_gpu_skips([(source.clone(), geometry)]);
     let issues = eng.validate(&rec);
-    assert!(issues.is_empty(), "a skipped geometry is no sibling the vignette must follow: {issues:?}");
-
-    let bad = push_as_saved(&eng, &mut rec, "builtin.grain", |p| p.set("no_such_param", 1.0f32));
-    assert_eq!(errors(&eng.validate(&rec)), 1, "the unknown param is an error while grain runs");
-    eng.set_gpu_skips([(source.clone(), geometry), (source, bad)]);
-    assert_eq!(errors(&eng.validate(&rec)), 0, "a GPU-skipped tool is not validated");
     assert!(
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).is_ok(),
+        issues.is_empty(),
+        "a skipped geometry is no sibling the vignette must follow: {issues:?}"
+    );
+
+    let bad = push_as_saved(&eng, &mut rec, "builtin.grain", |p| {
+        p.set("no_such_param", 1.0f32)
+    });
+    assert_eq!(
+        errors(&eng.validate(&rec)),
+        1,
+        "the unknown param is an error while grain runs"
+    );
+    eng.set_gpu_skips([(source.clone(), geometry), (source, bad)]);
+    assert_eq!(
+        errors(&eng.validate(&rec)),
+        0,
+        "a GPU-skipped tool is not validated"
+    );
+    assert!(
+        eng.render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE
+            ),
+            Encoded
+        )
+        .is_ok(),
         "nor does it block the render"
     );
 }
@@ -106,12 +147,11 @@ fn insert_index_follows_placement() {
     assert_eq!(at(&rec, "builtin.geometry"), 1);
 }
 
-fn mosaic_record(
-    eng: &prism_core::Engine,
-    name: &str,
-    f: impl Fn(u32, u32) -> f32,
-) -> Photo {
-    add_photo(eng, mosaic_source(name, Size::new(W, H), prism_core::io::Cfa::bayer("RGGB"), f))
+fn mosaic_record(eng: &prism_core::Engine, name: &str, f: impl Fn(u32, u32) -> f32) -> Photo {
+    add_photo(
+        eng,
+        mosaic_source(name, Size::new(W, H), prism_core::io::Cfa::bayer("RGGB"), f),
+    )
 }
 
 #[test]
@@ -119,8 +159,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     let eng = engine();
     let rec = mosaic_record(&eng, "raw-gray", |_, _| 0.18);
     assert!(rec.raw().is_some());
-    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
-        .unwrap();
+    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3)).unwrap();
     let want = (srgb_encode(0.18) * 255.0).round() / 255.0;
     for c in 0..3 {
         assert!((s[c] - want).abs() <= 1.0 / 255.0 + 1e-6, "{s:?} vs {want}");
@@ -132,10 +171,12 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
         .unwrap()
         .clone();
     let mut clip = rec.instance(&def);
-    clip.params_checked_on_drop(eng.registry()).set("threshold", 0.5f32);
-    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(clip));
-    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
-        .unwrap();
+    clip.params_checked_on_drop(eng.registry())
+        .set("threshold", 0.5f32);
+    rec.edit(eng.registry(), |rec| {
+        rec.raw_mut().unwrap().tools.push(clip)
+    });
+    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3)).unwrap();
     assert!(
         (s[0] - (srgb_encode(0.5) * 255.0).round() / 255.0).abs() < 1.5 / 255.0,
         "{s:?}"
@@ -156,10 +197,11 @@ fn raw_block_instances_have_a_source_frame_context() {
     def.id = prism_core::ToolId::new("test.raw.highlight_clip");
     let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
     let seen_cb = seen.clone();
-    def.callbacks.set_on_change(Arc::new(move |_, _, ctx, _path, _was| {
-        *seen_cb.lock().unwrap() = Some(ctx.clone());
-        Ok(prism_core::params::ParamWrites::new())
-    }));
+    def.callbacks
+        .set_on_change(Arc::new(move |_, _, ctx, _path, _was| {
+            *seen_cb.lock().unwrap() = Some(ctx.clone());
+            Ok(prism_core::params::ParamWrites::new())
+        }));
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     reg.add_tool(def.clone()).unwrap();
@@ -172,11 +214,17 @@ fn raw_block_instances_have_a_source_frame_context() {
     assert!((ctx.frame.width() / ctx.frame.height() - W as f32 / H as f32).abs() < 1e-5);
 
     let mut clip = rec.instance(&def);
-    clip.params_checked_on_drop(eng.registry()).set("threshold", 0.8f32);
+    clip.params_checked_on_drop(eng.registry())
+        .set("threshold", 0.8f32);
     let clip_id = clip.id();
-    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(clip));
+    rec.edit(eng.registry(), |rec| {
+        rec.raw_mut().unwrap().tools.push(clip)
+    });
     let ctx = eng.tool_ctx(Caller::Plan, &rec, clip_id).unwrap();
-    assert_eq!(ctx.frame, eng.tool_ctx(Caller::Plan, &rec, demosaic).unwrap().frame);
+    assert_eq!(
+        ctx.frame,
+        eng.tool_ctx(Caller::Plan, &rec, demosaic).unwrap().frame
+    );
 
     eng.set_param(
         Caller::Plan,
@@ -238,7 +286,16 @@ fn export_matches_screen_and_embeds_icc() {
     );
     let file = image::DynamicImage::from_decoder(dec).unwrap().to_rgba8();
 
-    let (tex, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Display).unwrap();
+    let (tex, _) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Display,
+        )
+        .unwrap();
     let screen = prism_core::gpu::read_texture(eng.gpu(), &tex).unwrap();
     for (i, (s, f)) in screen.iter().zip(file.pixels()).enumerate() {
         let s8 = s.map(|v| (v * 255.0).round() as u8);
@@ -250,14 +307,22 @@ fn export_matches_screen_and_embeds_icc() {
     for (wide, narrow) in p16.pixels().zip(file.pixels()) {
         for c in 0..3 {
             let rounded = (wide.0[c] as f32 / 257.0).round() as i32;
-            assert!((rounded - narrow.0[c] as i32).abs() <= 1, "{wide:?} vs {narrow:?}");
+            assert!(
+                (rounded - narrow.0[c] as i32).abs() <= 1,
+                "{wide:?} vs {narrow:?}"
+            );
         }
     }
     assert!(
         p16.pixels().any(|p| p.0[..3].iter().any(|v| v % 257 != 0)),
         "a 16-bit export holds 16-bit data, not 8-bit codes widened by 257"
     );
-    export_file(&eng, &rec, &dir.join("out.jpg"), ExportFormat::Jpeg { quality: 90 });
+    export_file(
+        &eng,
+        &rec,
+        &dir.join("out.jpg"),
+        ExportFormat::Jpeg { quality: 90 },
+    );
     assert_eq!(image::open(dir.join("out.jpg")).unwrap().width(), W);
 }
 
@@ -267,12 +332,22 @@ fn export_image_sizes_to_the_long_edge_without_upscaling() {
     let eng = engine();
     let rec = pattern_record(&eng, "export-size");
     let half = eng
-        .export_image(&rec, ExportEncoder::Format(ExportFormat::Png8), ExportSize::LongEdge(32), None)
+        .export_image(
+            &rec,
+            ExportEncoder::Format(ExportFormat::Png8),
+            ExportSize::LongEdge(32),
+            None,
+        )
         .unwrap();
     assert_eq!(half.size, prism_core::Size::new(32, 24));
     assert!(matches!(half.pixels, ExportPixels::Rgb8(ref p) if p.len() == 32 * 24 * 3));
     let big = eng
-        .export_image(&rec, ExportEncoder::Format(ExportFormat::Png16), ExportSize::LongEdge(4096), None)
+        .export_image(
+            &rec,
+            ExportEncoder::Format(ExportFormat::Png16),
+            ExportSize::LongEdge(4096),
+            None,
+        )
         .unwrap();
     assert_eq!(big.size, prism_core::Size::new(W, H));
     assert!(matches!(big.pixels, ExportPixels::Rgb16(_)));
@@ -281,11 +356,26 @@ fn export_image_sizes_to_the_long_edge_without_upscaling() {
     for (name, fmt) in [
         ("out.webp", ExportFormat::WebP { quality: None }),
         ("out.tif", ExportFormat::Tiff16),
-        ("out.jxl", ExportFormat::Jxl { quality: Some(90), sixteen_bit: false }),
-        ("out.avif", ExportFormat::Avif { quality: 80, ten_bit: true }),
+        (
+            "out.jxl",
+            ExportFormat::Jxl {
+                quality: Some(90),
+                sixteen_bit: false,
+            },
+        ),
+        (
+            "out.avif",
+            ExportFormat::Avif {
+                quality: 80,
+                ten_bit: true,
+            },
+        ),
     ] {
         export_file(&eng, &rec, &dir.join(name), fmt);
-        assert!(std::fs::metadata(dir.join(name)).unwrap().len() > 0, "{name}");
+        assert!(
+            std::fs::metadata(dir.join(name)).unwrap().len() > 0,
+            "{name}"
+        );
     }
     assert_eq!(image::open(dir.join("out.tif")).unwrap().width(), W);
 }
@@ -303,12 +393,44 @@ fn cache_resumes_from_the_deepest_unchanged_entry() {
     let last = push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (_, s1) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
-    let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (_, s1) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
+    let (_, s2) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(s2.cache_hits, 1);
     assert_eq!(s2.dispatches, 0, "fully cached (first: {s1:?})");
-    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params_checked_on_drop(eng.registry()).set("amount", -40.0f32));
-    let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    rec.edit(eng.registry(), |rec| {
+        rec.find_mut(last)
+            .unwrap()
+            .params_checked_on_drop(eng.registry())
+            .set("amount", -40.0f32)
+    });
+    let (_, s3) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(
         (s3.cache_hits, s3.dispatches),
         (1, 1),
@@ -322,21 +444,40 @@ fn probe_roi_and_scale() {
     let rec = pattern_record(&eng, "probe");
     let full = render(&eng, &rec);
     assert_eq!(full.data.len() as u32, W * H);
-    assert!(full.data.iter().all(|p| (p[2] * 255.0).round() == 128.0), "blue channel is constant 128");
+    assert!(
+        full.data.iter().all(|p| (p[2] * 255.0).round() == 128.0),
+        "blue channel is constant 128"
+    );
 
     let roi = Rect::new(Pt::new(0.25, 0.125), Pt::new(0.5, 0.375));
     let (part, _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE).region(eng.region_of(&rec, roi, RenderScale::SOURCE).unwrap()), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE)
+                    .region(eng.region_of(&rec, roi, RenderScale::SOURCE).unwrap()),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     assert_eq!((part.size.w, part.size.h), (16, 16));
     assert_eq!(px(&part, 0, 0), px(&full, 16, 8));
     assert_eq!(px(&part, 15, 15), px(&full, 31, 23));
 
-    let (half, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (half, _) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(0.5)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!((half.size.w, half.size.h), (32, 24));
 
-    let s = sample_encoded(&eng, &rec, Pt::new(10.0 / 64.0, 5.0 / 64.0))
-        .unwrap();
+    let s = sample_encoded(&eng, &rec, Pt::new(10.0 / 64.0, 5.0 / 64.0)).unwrap();
     assert_eq!(s, px(&full, 10, 5));
 }
 
@@ -345,10 +486,23 @@ fn a_stale_render_is_abandoned_between_stack_entries() {
     use std::sync::atomic::{AtomicU32, Ordering};
     let eng = engine();
     let mut rec = pattern_record(&eng, "abandon");
-    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 1.0f32));
-    push(&eng, &mut rec, "builtin.geometry", |p| set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90")));
+    push(&eng, &mut rec, "builtin.tone", |p| {
+        set_field(p, "tone", "exposure", 1.0f32)
+    });
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(
+            p,
+            "crop",
+            "rotate90",
+            prism_core::params::OptionKey::new("90"),
+        )
+    });
     let err = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), &|| true), Display)
+        .render(
+            &rec,
+            &Render::preview(RenderRequest::full(RenderScale::SOURCE), &|| true),
+            Display,
+        )
         .unwrap_err();
     assert!(matches!(err, prism_core::EngineError::Abandoned), "{err}");
     let asked = AtomicU32::new(0);
@@ -356,7 +510,14 @@ fn a_stale_render_is_abandoned_between_stack_entries() {
         asked.fetch_add(1, Ordering::SeqCst);
         false
     };
-    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), &fresh), Display).is_ok());
+    assert!(
+        eng.render(
+            &rec,
+            &Render::preview(RenderRequest::full(RenderScale::SOURCE), &fresh),
+            Display
+        )
+        .is_ok()
+    );
     assert!(asked.load(Ordering::SeqCst) >= 2, "asked before each entry");
 }
 
@@ -370,17 +531,30 @@ fn a_render_superseded_while_it_waits_for_the_turn_is_abandoned_before_any_work(
     let stale = || superseded.load(Ordering::SeqCst);
     let held = eng.hold_renders();
     let result = std::thread::scope(|scope| {
-        let waiting = scope.spawn(|| eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), &stale), Display).map(drop));
+        let waiting = scope.spawn(|| {
+            eng.render(
+                &rec,
+                &Render::preview(RenderRequest::full(RenderScale::SOURCE), &stale),
+                Display,
+            )
+            .map(drop)
+        });
         let since = std::time::Instant::now();
         while eng.interactive_renders_waiting() == 0 {
-            assert!(since.elapsed() < WAIT_LIMIT, "the render never asked for the turn");
+            assert!(
+                since.elapsed() < WAIT_LIMIT,
+                "the render never asked for the turn"
+            );
             std::thread::yield_now();
         }
         superseded.store(true, Ordering::SeqCst);
         drop(held);
         waiting.join().unwrap()
     });
-    assert!(matches!(result, Err(prism_core::EngineError::Abandoned)), "{result:?}");
+    assert!(
+        matches!(result, Err(prism_core::EngineError::Abandoned)),
+        "{result:?}"
+    );
     assert_eq!(eng.upload_bytes(), 0, "the source was never uploaded");
 }
 
@@ -393,13 +567,29 @@ fn output_map_lines_up_two_records_through_their_geometry() {
 
     let mut toned = plain.clone();
     push(&eng, &mut toned, "builtin.tone", |_| {});
-    let map = eng.output_map(Caller::Plan, &plain, &toned).unwrap().unwrap();
+    let map = eng
+        .output_map(Caller::Plan, &plain, &toned)
+        .unwrap()
+        .unwrap();
     assert!(map.is_identity());
     assert!((map.to_aspect() - W as f32 / H as f32).abs() < 1e-5);
 
     let mut rotated = plain.clone();
-    rotated.edit(eng.registry(), |rotated| set_field(&mut rotated.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()), "crop", "rotate90", prism_core::params::OptionKey::new("90")));
-    let map = eng.output_map(Caller::Plan, &plain, &rotated).unwrap().unwrap();
+    rotated.edit(eng.registry(), |rotated| {
+        set_field(
+            &mut rotated
+                .find_mut(geom)
+                .unwrap()
+                .params_checked_on_drop(eng.registry()),
+            "crop",
+            "rotate90",
+            prism_core::params::OptionKey::new("90"),
+        )
+    });
+    let map = eng
+        .output_map(Caller::Plan, &plain, &rotated)
+        .unwrap()
+        .unwrap();
     assert!(!map.is_identity());
     assert!((map.to_aspect() - H as f32 / W as f32).abs() < 1e-5);
     let from = map.to_from(Caller::Plan, [0.25, 0.1]).unwrap();
@@ -407,19 +597,54 @@ fn output_map_lines_up_two_records_through_their_geometry() {
 
     let mut cropped = plain.clone();
     cropped.edit(eng.registry(), |cropped| {
-        let p = &mut cropped.find_mut(geom).unwrap().params_checked_on_drop(eng.registry());
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
-        set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)));
+        let p = &mut cropped
+            .find_mut(geom)
+            .unwrap()
+            .params_checked_on_drop(eng.registry());
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("free"),
+        );
+        set_field(
+            p,
+            "crop",
+            "rect",
+            Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)),
+        );
     });
-    let map = eng.output_map(Caller::Plan, &plain, &cropped).unwrap().unwrap();
-    assert!(close(map.to_from(Caller::Plan, [0.0, 0.0]).unwrap(), [0.25, 0.125 / 0.75]));
-    assert!(close(map.to_from(Caller::Plan, [1.0, 1.0]).unwrap(), [0.75, 0.625 / 0.75]));
-    let map = eng.output_map(Caller::Plan, &cropped, &plain).unwrap().unwrap();
-    assert!(close(map.to_from(Caller::Plan, [0.25, 0.125 / 0.75]).unwrap(), [0.0, 0.0]));
-    assert!(close(map.to_from(Caller::Plan, [0.0, 0.0]).unwrap(), [-0.5, -0.25]));
+    let map = eng
+        .output_map(Caller::Plan, &plain, &cropped)
+        .unwrap()
+        .unwrap();
+    assert!(close(
+        map.to_from(Caller::Plan, [0.0, 0.0]).unwrap(),
+        [0.25, 0.125 / 0.75]
+    ));
+    assert!(close(
+        map.to_from(Caller::Plan, [1.0, 1.0]).unwrap(),
+        [0.75, 0.625 / 0.75]
+    ));
+    let map = eng
+        .output_map(Caller::Plan, &cropped, &plain)
+        .unwrap()
+        .unwrap();
+    assert!(close(
+        map.to_from(Caller::Plan, [0.25, 0.125 / 0.75]).unwrap(),
+        [0.0, 0.0]
+    ));
+    assert!(close(
+        map.to_from(Caller::Plan, [0.0, 0.0]).unwrap(),
+        [-0.5, -0.25]
+    ));
 
     let other = pattern_record(&eng, "output-map-other");
-    assert!(eng.output_map(Caller::Plan, &plain, &other).unwrap().is_none());
+    assert!(
+        eng.output_map(Caller::Plan, &plain, &other)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -438,9 +663,16 @@ fn handles_map_through_geometry_above_and_back() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("free"),
+        );
         set_field(
             p,
             "crop",
@@ -449,7 +681,12 @@ fn handles_map_through_geometry_above_and_back() {
         );
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
+        set_field(
+            p,
+            "crop",
+            "rotate90",
+            prism_core::params::OptionKey::new("90"),
+        );
     });
 
     let hs = eng.handles(Caller::Plan, &rec, src_id).unwrap();
@@ -459,7 +696,9 @@ fn handles_map_through_geometry_above_and_back() {
         "after crop the start is at (0.15, 0.175) in a 0.5×0.5 frame; rotating 90° clockwise \
          sends (x, y) to (0.5 - y, x) = (0.325, 0.15): {start:?}"
     );
-    let back = eng.screen_to_tool(Caller::Plan, &rec, src_id, start).unwrap();
+    let back = eng
+        .screen_to_tool(Caller::Plan, &rec, src_id, start)
+        .unwrap();
     assert!(
         (back.x - 0.4).abs() < 1e-4 && (back.y - 0.3).abs() < 1e-4,
         "{back:?}"
@@ -473,10 +712,22 @@ fn handles_map_through_geometry_above_and_back() {
         .clone();
     let ctx = eng.tool_ctx(Caller::Plan, &rec, geom_id).unwrap();
     rec.edit(eng.registry(), |rec| {
-        value(def.drag(Caller::Plan, &mut rec.find_mut(geom_id).unwrap().params_checked_on_drop(eng.registry()), &ctx, "br", Pt::new(0.5, 0.5)))
+        value(
+            def.drag(
+                Caller::Plan,
+                &mut rec
+                    .find_mut(geom_id)
+                    .unwrap()
+                    .params_checked_on_drop(eng.registry()),
+                &ctx,
+                "br",
+                Pt::new(0.5, 0.5),
+            ),
+        )
     });
     assert_eq!(
-        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
+        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+            .unwrap(),
         Size::new(24, 16)
     );
 }
@@ -507,7 +758,8 @@ fn bake_tool() -> ToolDef {
                 kind: ParamKind::Blob,
                 hidden: false,
                 gesture: true,
-            }].into(),
+            }]
+            .into(),
             kind: ToolKind::Pixel {
                 wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
                        if (p.bits == 0u) { return 0.0; }\n\
@@ -561,7 +813,9 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
         vec![StackEntry::Tool(exp)],
     );
     let ms_id = ms.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     assert_eq!(
         max_diff(&render(&eng, &rec), &base),
         0.0,
@@ -595,9 +849,10 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
 fn bake_size_renders_the_input_at_the_asked_size() {
     let seen = Arc::new(std::sync::Mutex::new(None));
     let mut def = bake_tool();
-    def.callbacks.set_bake_size(Arc::new(|_: &prism_core::Params, _: &Ctx| {
-        Ok(prism_core::tool::Recorded::reading_everything(W / 2))
-    }));
+    def.callbacks
+        .set_bake_size(Arc::new(|_: &prism_core::Params, _: &Ctx| {
+            Ok(prism_core::tool::Recorded::reading_everything(W / 2))
+        }));
     let inner = def.callbacks.bake().unwrap().clone();
     let log = seen.clone();
     def.callbacks.set_bake(Arc::new(move |cx: BakeCtx| {
@@ -620,7 +875,9 @@ fn bake_size_renders_the_input_at_the_asked_size() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     eng.rebake(&mut rec, src_id).unwrap();
     assert_eq!(*seen.lock().unwrap(), Some(Size::new(W / 2, H / 2)));
     let baked = render(&eng, &rec);
@@ -651,12 +908,17 @@ fn mask_modifier_feathers_edges() {
         vec![StackEntry::Tool(exp)],
     );
     let ms_id = ms.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     let soft_count = |rec: &mut prism_core::EditRecord| {
         let mut r = rec.clone();
         eng.freeze_mask(&mut r, ms_id).unwrap();
         let frozen = &r.blobs().iter().next().unwrap().1.data;
-        (0..frozen.len()).map(|i| frozen.get(i)).filter(|v| *v > 0.05 && *v < 0.95).count()
+        (0..frozen.len())
+            .map(|i| frozen.get(i))
+            .filter(|v| *v > 0.05 && *v < 0.95)
+            .count()
     };
     let hard = soft_count(&mut rec);
     let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
@@ -664,7 +926,11 @@ fn mask_modifier_feathers_edges() {
     });
     rec.edit(eng.registry(), |rec| {
         let first = rec.stack()[0].id();
-        rec.find_mask_stack_mut(first).unwrap().mask.modifiers.push(feather)
+        rec.find_mask_stack_mut(first)
+            .unwrap()
+            .mask
+            .modifiers
+            .push(feather)
     });
     let soft = soft_count(&mut rec);
     assert!(soft > hard * 3, "hard edge {hard} px, feathered {soft} px");
@@ -711,20 +977,32 @@ fn migrate_upgrades_old_params() {
     });
     let src = layer(i, Combine::Add);
     let ms = masked(&mut rec, "m", vec![src], vec![]);
-    rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit_as_an_older_app_saved_it(|rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     assert_eq!(
         eng.skipped(&rec).iter().map(|s| s.why).collect::<Vec<_>>(),
-        [prism_core::Skip::Unmigrated { saved: 1, loaded: 2 }],
+        [prism_core::Skip::Unmigrated {
+            saved: 1,
+            loaded: 2
+        }],
         "before upgrade the old instance does not run"
     );
-    assert_eq!(errors(&eng.validate(&rec)), 0, "so its old param is not validated");
+    assert_eq!(
+        errors(&eng.validate(&rec)),
+        0,
+        "so its old param is not validated"
+    );
     rec.rec = reopen(&eng, &rec);
     let StackEntry::Masked(ms) = &rec.stack()[0] else {
         panic!()
     };
     let s = &ms.mask.layers[0].source;
     assert_eq!(
-        (s.tool_version(), s.params().at_as::<f32>(param_path!("strength"))),
+        (
+            s.tool_version(),
+            s.params().at_as::<f32>(param_path!("strength"))
+        ),
         (2, Some(0.7))
     );
     assert_eq!(errors(&eng.validate(&rec)), 0);
@@ -735,7 +1013,8 @@ fn filter_tools_read_frame_probe_data() {
     let dir = temp_dir("probe-data");
     std::fs::write(
         dir.join("tool.toml"),
-        prism_core::package::in_this_package_format(r#"
+        prism_core::package::in_this_package_format(
+            r#"
 id = "user.probe_data"
 version = 1
 name = "Probe data"
@@ -753,7 +1032,8 @@ name = "out"
 wgsl = "main.wgsl"
 raw = "every_texel"
 writes = { name = "out", format = "rgba32f" }
-"#),
+"#,
+        ),
     )
     .unwrap();
     std::fs::write(dir.join("icon.png"), [0x89, b'P', b'N', b'G']).unwrap();
@@ -789,8 +1069,7 @@ writes = { name = "out", format = "rgba32f" }
     let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
     let mut rec = flat_record(&eng, "probe-data", 0.25);
     push(&eng, &mut rec, "user.probe_data_cb", |_| {});
-    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
-        .unwrap();
+    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3)).unwrap();
     for c in 0..3 {
         assert!((srgb_decode(s[c]) - 0.5).abs() < 0.01, "{s:?}");
     }
@@ -807,7 +1086,8 @@ fn user_tool_package_from_a_folder() {
     let dir = temp_dir("pkg");
     std::fs::write(
         dir.join("tool.toml"),
-        prism_core::package::in_this_package_format(r#"
+        prism_core::package::in_this_package_format(
+            r#"
 id = "user.invert"
 version = 1
 name = "Invert"
@@ -819,7 +1099,8 @@ placement = "late"
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"
-"#),
+"#,
+        ),
     )
     .unwrap();
     std::fs::write(dir.join("icon.png"), [0x89, b'P', b'N', b'G']).unwrap();
@@ -830,8 +1111,7 @@ wgsl = "shader.wgsl"
     let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
     let mut rec = flat_record(&eng, "invert", 0.25);
     push(&eng, &mut rec, "user.invert", |_| {});
-    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
-        .unwrap();
+    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3)).unwrap();
     assert!(
         (s[0] - (srgb_encode(0.75) * 255.0).round() / 255.0).abs() < 1.5 / 255.0,
         "{s:?}"
@@ -850,7 +1130,9 @@ wgsl = "shader.wgsl"
     )
     .unwrap();
     match registry().load_dir(&dir) {
-        Err(RegisterError::Shader { msg, .. }) => assert!(msg.starts_with("shader.wgsl:1: "), "{msg}"),
+        Err(RegisterError::Shader { msg, .. }) => {
+            assert!(msg.starts_with("shader.wgsl:1: "), "{msg}")
+        }
         other => panic!("expected shader error, got {:?}", other.err()),
     }
 }
@@ -1059,14 +1341,15 @@ fn output_targets_match_the_cpu_reference() {
     ];
     for (name, peak) in targets {
         let mut rec = flat_record(&eng, "targets", 0.3);
-        rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
-            space: ColorSpace::builtin(name).unwrap(),
-            bit_depth: BitDepth::F16,
-            dither: false,
-            peak_nits: peak,
-        }));
-        let got = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
-            .unwrap();
+        rec.edit(eng.registry(), |rec| {
+            rec.set_output(OutputTarget {
+                space: ColorSpace::builtin(name).unwrap(),
+                bit_depth: BitDepth::F16,
+                dither: false,
+                peak_nits: peak,
+            })
+        });
+        let got = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3)).unwrap();
         let working = prism_core::color::rgb_matrix(&Primaries::REC709, &rec.working().primaries)
             .apply([0.3; 3]);
         let want = rec.output().encode_pixel(&rec.working(), working);
@@ -1079,14 +1362,19 @@ fn output_targets_match_the_cpu_reference() {
     }
     let mut rec = flat_record(&eng, "targets", 0.3);
     let table: Vec<f32> = (0..256).map(|i| (i as f32 / 255.0).powf(2.0)).collect();
-    rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
-        space: ColorSpace::new("table", Primaries::REC709, TransferFn::Table(TransferTable::new(table).unwrap())),
-        bit_depth: BitDepth::F16,
-        dither: false,
-        peak_nits: None,
-    }));
-    let got = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
-        .unwrap();
+    rec.edit(eng.registry(), |rec| {
+        rec.set_output(OutputTarget {
+            space: ColorSpace::new(
+                "table",
+                Primaries::REC709,
+                TransferFn::Table(TransferTable::new(table).unwrap()),
+            ),
+            bit_depth: BitDepth::F16,
+            dither: false,
+            peak_nits: None,
+        })
+    });
+    let got = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3)).unwrap();
     assert!((got[0] - 0.3f32.sqrt()).abs() < 3e-3, "{got:?}");
 }
 
@@ -1094,7 +1382,10 @@ fn output_targets_match_the_cpu_reference() {
 fn dither_varies_codes_but_keeps_the_mean() {
     let eng = engine();
     let mut rec = flat_record(&eng, "dither", 0.18);
-    let dithered = prism_core::OutputTarget { dither: true, ..rec.output().clone() };
+    let dithered = prism_core::OutputTarget {
+        dither: true,
+        ..rec.output().clone()
+    };
     rec.edit(eng.registry(), |rec| rec.set_output(dithered));
     let out = render(&eng, &rec);
     let codes: Vec<f32> = out.data.iter().map(|p| (p[0] * 255.0).round()).collect();
@@ -1108,7 +1399,8 @@ fn dither_varies_codes_but_keeps_the_mean() {
 }
 
 fn conditional_fallback_tool() -> ToolDef {
-    let manifest = prism_core::package::in_this_package_format(r#"
+    let manifest = prism_core::package::in_this_package_format(
+        r#"
 id = "test.conditional"
 version = 1
 name = "Conditional"
@@ -1152,7 +1444,8 @@ wgsl = "main.wgsl"
 raw = "every_texel"
 reads = ["b"]
 writes = { name = "out", format = "rgba32f" }
-"#);
+"#,
+    );
     let shader = "@compute @workgroup_size(8, 8)\n\
 fn main(@builtin(global_invocation_id) id: vec3u) {\n\
     let p = vec2i(id.xy);\n\
@@ -1174,7 +1467,14 @@ fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
     let mut rec = pattern_record(&eng, "missing-intermediate");
     push(&eng, &mut rec, "test.conditional", |_| {});
     let err = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .expect_err("the fallback's writer was skipped");
     assert!(
         matches!(
@@ -1205,16 +1505,42 @@ fn renaming_reuses_every_cached_result() {
         vec![StackEntry::Tool(adjustment)],
     );
     let mask_id = ms.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (before, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (before, _) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     for id in [tone, source_id, adjustment_id] {
-        rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().set_name(Some(format!("Named {}", id.number()))));
+        rec.edit(eng.registry(), |rec| {
+            rec.find_mut(id)
+                .unwrap()
+                .set_name(Some(format!("Named {}", id.number())))
+        });
     }
-    rec.edit(eng.registry(), |rec| rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into()));
-    let (after, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    rec.edit(eng.registry(), |rec| {
+        rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into())
+    });
+    let (after, stats) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(stats.dispatches, 0, "names are not render input: {stats:?}");
     assert_eq!(stats.cache_hits, 1);
     assert_eq!(before.data, after.data);
@@ -1232,7 +1558,9 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(&mut rec, "Sky", vec![], vec![]);
     let mask_id = ms.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
 
     let mut json = serde_json::to_value(&rec).unwrap();
     json["format_version"] = 1.into();
@@ -1245,14 +1573,19 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     .unwrap();
 
     let (_opened_source, mut opened) = eng.open(&src, &SidecarStore).unwrap();
-    opened.edit(eng.registry(), |opened| assert_eq!(
-        opened.find_mask_stack_mut(mask_id).unwrap().name.as_deref(),
-        Some("Sky")
-    ));
-    opened.edit(eng.registry(), |opened| opened.find_mut(tone).unwrap().set_name(Some("Warm".into())));
+    opened.edit(eng.registry(), |opened| {
+        assert_eq!(
+            opened.find_mask_stack_mut(mask_id).unwrap().name.as_deref(),
+            Some("Sky")
+        )
+    });
+    opened.edit(eng.registry(), |opened| {
+        opened.find_mut(tone).unwrap().set_name(Some("Warm".into()))
+    });
     SidecarStore.save(&img.image().id, &opened).unwrap();
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(SidecarStore::path_for(&img.image().id)).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(SidecarStore::path_for(&img.image().id)).unwrap())
+            .unwrap();
     assert_eq!(saved["format_version"], prism_core::edit::FORMAT_VERSION);
     let (_reopened_source, reopened) = eng.open(&src, &SidecarStore).unwrap();
     assert_eq!(reopened.find(tone).unwrap().name(), Some("Warm"));
@@ -1264,7 +1597,12 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
     let eng = engine();
     let mut rec = pattern_record(&eng, "format-v3-enums");
     push(&eng, &mut rec, "builtin.geometry", |p| {
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("4_5"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("4_5"),
+        );
     });
     push(&eng, &mut rec, "builtin.white_balance", |p| {
         p.set("mode", ParamValue::Enum("custom".into()));
@@ -1279,44 +1617,78 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
     stack[2]["Tool"]["tool"] = "ann.uninstalled".into();
     stack[2]["Tool"]["params"]["mode"] = serde_json::json!({ "enum": 1 });
 
-    let opened = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
-    let key = |p: &prism_core::Params, path: &str| p.at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::parse(path).unwrap());
+    let opened = eng
+        .admit(prism_core::edit::SavedRecord::from_value(json))
+        .unwrap();
+    let key = |p: &prism_core::Params, path: &str| {
+        p.at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::parse(path).unwrap())
+    };
     let geometry = opened.instances()[0].params();
     assert_eq!(key(geometry, "crop.aspect"), Some("4_5".into()));
     assert_eq!(key(geometry, "crop.rotate90"), Some("0".into()));
-    assert_eq!(key(opened.instances()[1].params(), "mode"), Some("custom".into()));
     assert_eq!(
-        opened.find(missing).unwrap().params().at(param_path!("mode")),
+        key(opened.instances()[1].params(), "mode"),
+        Some("custom".into())
+    );
+    assert_eq!(
+        opened
+            .find(missing)
+            .unwrap()
+            .params()
+            .at(param_path!("mode")),
         Some(&ParamValue::UnresolvedEnumIndex(1)),
         "an index no installed schema can name stays an unresolved index"
     );
     let saved = serde_json::to_value(&opened).unwrap();
-    assert_eq!(saved["stack"][1]["Tool"]["params"]["mode"], serde_json::json!({ "enum": "custom" }));
-    assert_eq!(saved["stack"][2]["Tool"]["params"]["mode"], serde_json::json!({ "unresolved_enum_index": 1 }));
+    assert_eq!(
+        saved["stack"][1]["Tool"]["params"]["mode"],
+        serde_json::json!({ "enum": "custom" })
+    );
+    assert_eq!(
+        saved["stack"][2]["Tool"]["params"]["mode"],
+        serde_json::json!({ "unresolved_enum_index": 1 })
+    );
 
     let mut installed = registry();
-    let mut def = installed.tool(&ToolId::new("builtin.white_balance")).unwrap().clone();
+    let mut def = installed
+        .tool(&ToolId::new("builtin.white_balance"))
+        .unwrap()
+        .clone();
     def.id = ToolId::new("ann.uninstalled");
     installed.add_tool(def).unwrap();
-    let reopened = eng.with_registry(installed).engine.admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
-    assert_eq!(key(reopened.find(missing).unwrap().params(), "mode"), Some("custom".into()));
+    let reopened = eng
+        .with_registry(installed)
+        .engine
+        .admit(prism_core::edit::SavedRecord::from_value(saved))
+        .unwrap();
+    assert_eq!(
+        key(reopened.find(missing).unwrap().params(), "mode"),
+        Some("custom".into())
+    );
 }
 
 #[test]
 fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_option_key() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "format-v3-migrate");
-    let saved_id = push(&eng, &mut rec, "builtin.white_balance", |p| p.set("temperature", 6000.0f32));
+    let saved_id = push(&eng, &mut rec, "builtin.white_balance", |p| {
+        p.set("temperature", 6000.0f32)
+    });
     let mut json = serde_json::to_value(&rec.rec).unwrap();
     json["format_version"] = 3.into();
     let tool = &mut json["stack"][0]["Tool"];
     tool["tool"] = "ann.white_balance".into();
     tool["tool_version"] = 1.into();
     tool["params"]["mode"] = serde_json::json!({ "enum": 1 });
-    let without_the_tool = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
+    let without_the_tool = eng
+        .admit(prism_core::edit::SavedRecord::from_value(json))
+        .unwrap();
     let saved = serde_json::to_value(&without_the_tool).unwrap();
 
-    let mut v2 = registry().tool(&ToolId::new("builtin.white_balance")).unwrap().clone();
+    let mut v2 = registry()
+        .tool(&ToolId::new("builtin.white_balance"))
+        .unwrap()
+        .clone();
     v2.id = ToolId::new("ann.white_balance");
     v2.version = 2;
     v2.luau = Some(prism_core::tool::LuauScript {
@@ -1330,13 +1702,21 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
     let mut installed = registry();
     installed.add_tool(v2).unwrap();
     let eng = eng.with_registry(installed).engine;
-    let opened = eng.admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
+    let opened = eng
+        .admit(prism_core::edit::SavedRecord::from_value(saved))
+        .unwrap();
     assert!(eng.skipped(&opened).is_empty());
     let migrated = opened.find(saved_id).unwrap();
     assert_eq!(migrated.tool_version(), 2);
-    assert_eq!(migrated.params().at_as::<f32>(param_path!("temperature")), Some(3000.0), "the migrate ran");
     assert_eq!(
-        migrated.params().at_as::<prism_core::params::OptionKey>(param_path!("mode")),
+        migrated.params().at_as::<f32>(param_path!("temperature")),
+        Some(3000.0),
+        "the migrate ran"
+    );
+    assert_eq!(
+        migrated
+            .params()
+            .at_as::<prism_core::params::OptionKey>(param_path!("mode")),
         Some("custom".into()),
         "the index resolved against the migrated schema"
     );
@@ -1349,7 +1729,10 @@ fn a_render_stopping_at_an_instance_outside_the_stack_is_refused() {
     let rec = pattern_record(&eng, "stop-outside");
     let mut other = rec.clone();
     let elsewhere = push(&eng, &mut other, "builtin.grain", |_| {});
-    let full = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
+    let full = Render::preview(
+        RenderRequest::full(RenderScale::SOURCE),
+        prism_core::render::NEVER_STALE,
+    );
     match eng.render(&rec, &full, WorkingAt(Stage::After(elsewhere))) {
         Err(prism_core::EngineError::UnknownInstance(id)) => assert_eq!(id, elsewhere),
         other => panic!("{:?}", other.map(|_| ())),
@@ -1360,20 +1743,33 @@ fn a_render_stopping_at_an_instance_outside_the_stack_is_refused() {
 fn a_reload_keeps_the_compiled_pipelines_of_unchanged_tools() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "reload-pipelines");
-    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
-    push(&eng, &mut rec, "builtin.vignette", |p| p.set("amount", -30.0f32));
+    push(&eng, &mut rec, "builtin.tone", |p| {
+        set_field(p, "tone", "exposure", 0.5f32)
+    });
+    push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -30.0f32)
+    });
     render(&eng, &rec);
     let compiled = eng.debug_stats().pipelines;
     assert!(compiled > 0);
     let reloaded = eng.with_registry(registry()).engine;
-    assert_eq!(reloaded.debug_stats().pipelines, compiled, "the reload starts with the compiled pipelines");
+    assert_eq!(
+        reloaded.debug_stats().pipelines,
+        compiled,
+        "the reload starts with the compiled pipelines"
+    );
     render(&reloaded, &rec);
-    assert_eq!(reloaded.debug_stats().pipelines, compiled, "no pipeline was compiled again");
+    assert_eq!(
+        reloaded.debug_stats().pipelines,
+        compiled,
+        "no pipeline was compiled again"
+    );
 }
 
 #[test]
 fn a_swapped_registry_drops_the_pipelines_of_tools_no_live_registry_holds() {
-    let manifest = prism_core::package::in_this_package_format(r#"
+    let manifest = prism_core::package::in_this_package_format(
+        r#"
 id = "test.halves"
 version = 1
 name = "Halves"
@@ -1387,32 +1783,56 @@ output = "out"
 name = "out"
 wgsl = "out.wgsl"
 writes = { name = "out", format = "rgba16f" }
-"#);
+"#,
+    );
     let shader = "fn run(ctx: PassCtx, p: Params) -> vec4f { let c = textureLoad(core_input, ctx.px, 0); return vec4f(c.rgb * 0.5, c.a); }";
-    let files: Vec<(&str, &[u8])> = vec![("tool.toml", manifest.as_bytes()), ("icon.svg", b"<svg/>"), ("out.wgsl", shader.as_bytes())];
-    let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
+    let files: Vec<(&str, &[u8])> = vec![
+        ("tool.toml", manifest.as_bytes()),
+        ("icon.svg", b"<svg/>"),
+        ("out.wgsl", shader.as_bytes()),
+    ];
+    let def =
+        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
+            .unwrap();
     let mut with_halves = registry();
     with_halves.add_tool(def).unwrap();
     let eng = prism_core::engine::KeyedEngine::new(gpu(), with_halves).engine;
     let mut rec = pattern_record(&eng, "swap-drops");
-    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
+    push(&eng, &mut rec, "builtin.tone", |p| {
+        set_field(p, "tone", "exposure", 0.5f32)
+    });
     push(&eng, &mut rec, "test.halves", |_| {});
     render(&eng, &rec);
     let with_halves = eng.debug_stats().pipelines;
 
     let swapped = eng.with_registry(registry()).engine;
-    assert_eq!(swapped.debug_stats().pipelines, with_halves, "the replaced engine still holds the halves tool");
+    assert_eq!(
+        swapped.debug_stats().pipelines,
+        with_halves,
+        "the replaced engine still holds the halves tool"
+    );
     drop(eng);
     let kept = swapped.debug_stats().pipelines;
-    assert_eq!(kept, with_halves - 1, "no live registry holds the halves tool, so its one pipeline goes");
-    rec.edit(swapped.registry(), |rec| rec.remove(prism_core::Place::Stack, rec.stack().len() - 1));
+    assert_eq!(
+        kept,
+        with_halves - 1,
+        "no live registry holds the halves tool, so its one pipeline goes"
+    );
+    rec.edit(swapped.registry(), |rec| {
+        rec.remove(prism_core::Place::Stack, rec.stack().len() - 1)
+    });
     render(&swapped, &rec);
-    assert_eq!(swapped.debug_stats().pipelines, kept, "the tools both registries hold kept their pipelines");
+    assert_eq!(
+        swapped.debug_stats().pipelines,
+        kept,
+        "the tools both registries hold kept their pipelines"
+    );
 }
 
 #[test]
 fn a_raw_pass_outside_the_catalogue_that_claims_every_texel_gets_a_zeroed_output() {
-    let manifest = prism_core::package::in_this_package_format(r#"
+    let manifest = prism_core::package::in_this_package_format(
+        r#"
 id = "test.writes_left_half"
 version = 1
 name = "Writes the left half"
@@ -1427,13 +1847,20 @@ name = "out"
 wgsl = "out.wgsl"
 raw = "every_texel"
 writes = { name = "out", format = "rgba16f" }
-"#);
+"#,
+    );
     let shader = "@compute @workgroup_size(8, 8)\nfn main(@builtin(global_invocation_id) id: vec3u) {\n\
                   let dims = textureDimensions(core_out);\n\
                   if (id.x >= dims.x / 2u || id.y >= dims.y) { return; }\n\
                   textureStore(core_out, vec2i(id.xy), textureLoad(core_input, vec2i(id.xy), 0));\n}\n";
-    let files: Vec<(&str, &[u8])> = vec![("tool.toml", manifest.as_bytes()), ("icon.svg", b"<svg/>"), ("out.wgsl", shader.as_bytes())];
-    let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
+    let files: Vec<(&str, &[u8])> = vec![
+        ("tool.toml", manifest.as_bytes()),
+        ("icon.svg", b"<svg/>"),
+        ("out.wgsl", shader.as_bytes()),
+    ];
+    let def =
+        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
+            .unwrap();
     let mut reg = registry();
     reg.add_tool(def.clone()).unwrap();
     let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
@@ -1442,8 +1869,14 @@ writes = { name = "out", format = "rgba16f" }
         let out = render(&eng, rec);
         px(&out, out.size.w - 2, out.size.h / 2)
     };
-    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 1.0f32));
+    push(&eng, &mut rec, "builtin.tone", |p| {
+        set_field(p, "tone", "exposure", 1.0f32)
+    });
     render(&eng, &rec);
     push(&eng, &mut rec, "test.writes_left_half", |_| {});
-    assert_eq!(unwritten(&rec), [0.0, 0.0, 0.0, 0.0], "a texel the pass never wrote reads as zero, never another render's pixels");
+    assert_eq!(
+        unwritten(&rec),
+        [0.0, 0.0, 0.0, 0.0],
+        "a texel the pass never wrote reads as zero, never another render's pixels"
+    );
 }

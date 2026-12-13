@@ -85,7 +85,10 @@ fn reorder_advisories_are_allowed_without_warning_ui() {
         rt.find("warning").is_none(),
         "no advisory warning note on screen"
     );
-    assert!(rt.state.toasts.shown().is_none(), "advisory does not raise a toast");
+    assert!(
+        rt.state.toasts.shown().is_none(),
+        "advisory does not raise a toast"
+    );
 }
 
 #[test]
@@ -96,7 +99,13 @@ fn lazy_tool_insertion_and_in_stack_dot() {
 
     tap(&mut rt, "tool-builtin.tone");
     assert!(instances(&rt.state).is_empty());
-    let pending_id = rt.state.session.doc.pending().expect("pending exposure").id();
+    let pending_id = rt
+        .state
+        .session
+        .doc
+        .pending()
+        .expect("pending exposure")
+        .id();
     let exp_path = param_path!("tone.exposure").clone();
     rt.frame(0.0);
 
@@ -122,7 +131,13 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     );
 
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.session.doc.pending().expect("pending exposure").id();
+    let id = rt
+        .state
+        .session
+        .doc
+        .pending()
+        .expect("pending exposure")
+        .id();
     rt.frame(1.0);
     let (sx, sy) = rt.find(&param_key(id, &exp_path)).expect("slider");
     rt.pointer_down(sx, sy);
@@ -167,27 +182,11 @@ fn lazy_tool_insertion_and_in_stack_dot() {
 
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
     let vig_id = rt.state.session.doc.pending().unwrap().id();
-    rt.update(|s, _| {
-        set_param(
-            s,
-            vig_id,
-            param_path!("amount"),
-            -0.4,
-            Progress::Completed,
-        )
-    });
+    rt.update(|s, _| set_param(s, vig_id, param_path!("amount"), -0.4, Progress::Completed));
     settle(&mut rt, "vignette promoted", idle);
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.color_grading")));
     let cg_id = rt.state.session.doc.pending().unwrap().id();
-    rt.update(|s, _| {
-        set_param(
-            s,
-            cg_id,
-            param_path!("balance"),
-            25.0,
-            Progress::Completed,
-        )
-    });
+    rt.update(|s, _| set_param(s, cg_id, param_path!("balance"), 25.0, Progress::Completed));
     settle(&mut rt, "color grading promoted", idle);
     let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
@@ -220,13 +219,20 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
 
     toggle_stack(&mut rt);
     rt.frame(0.0);
-    let (_, y_vig) = rt.find(&crate::stack_panel::keys::entry(vig_id)).expect("vig");
-    let (_, y_cg) = rt.find(&crate::stack_panel::keys::entry(cg_id)).expect("cg");
-    let (_, y_exp) = rt.find(&crate::stack_panel::keys::entry(exp_id)).expect("exp");
+    let (_, y_vig) = rt
+        .find(&crate::stack_panel::keys::entry(vig_id))
+        .expect("vig");
+    let (_, y_cg) = rt
+        .find(&crate::stack_panel::keys::entry(cg_id))
+        .expect("cg");
+    let (_, y_exp) = rt
+        .find(&crate::stack_panel::keys::entry(exp_id))
+        .expect("exp");
     assert!(y_vig < y_cg && y_cg < y_exp, "{y_vig} < {y_cg} < {y_exp}");
 
     assert!(
-        rt.find(&format!("stack-reset-{}", exp_id.number())).is_none(),
+        rt.find(&format!("stack-reset-{}", exp_id.number()))
+            .is_none(),
         "stack rows no longer have reset buttons"
     );
     tap(&mut rt, &crate::stack_panel::keys::stack_edit(exp_id));
@@ -238,7 +244,9 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     settle(&mut rt, "stack reopened", idle);
 
     let gen_before = rt.state.preview_asks.current().0;
-    let (hx, hy) = rt.find(&crate::stack_panel::keys::drag(exp_id)).expect("exp handle");
+    let (hx, hy) = rt
+        .find(&crate::stack_panel::keys::drag(exp_id))
+        .expect("exp handle");
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy - STACK_ROW_PITCH * 2.0);
     rt.frame(1.0 / 60.0);
@@ -319,7 +327,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
-        contexts_not_followed: Vec::new(),
+            contexts_not_followed: Vec::new(),
         })
     });
     settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));
@@ -338,8 +346,13 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
 
     toggle_stack(&mut rt);
     rt.frame(0.0);
-    assert!(rt.find(crate::stack_panel::keys::ENTRY_RAW).is_some(), "RAW block shown at bottom");
-    let (hx, hy) = rt.find(&crate::stack_panel::keys::drag(exp_id)).expect("exp handle");
+    assert!(
+        rt.find(crate::stack_panel::keys::ENTRY_RAW).is_some(),
+        "RAW block shown at bottom"
+    );
+    let (hx, hy) = rt
+        .find(&crate::stack_panel::keys::drag(exp_id))
+        .expect("exp handle");
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy + STACK_ROW_PITCH * 2.0);
     rt.frame(1.0 / 60.0);
@@ -369,14 +382,18 @@ fn stack_drag_animates_siblings_and_glides_on_drop() {
     let row_y = |rt: &Runtime<State>, id: InstanceId| -> f32 {
         rt.elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some(crate::stack_panel::keys::entry(id).as_str()) && !e.exiting)
+            .find(|e| {
+                e.key.as_deref() == Some(crate::stack_panel::keys::entry(id).as_str()) && !e.exiting
+            })
             .expect("stack row")
             .rect[1]
     };
     let cg_y0 = row_y(&rt, cg_id);
     let vig_y0 = row_y(&rt, vig_id);
 
-    let (hx, hy) = rt.find(&crate::stack_panel::keys::drag(vig_id)).expect("drag handle");
+    let (hx, hy) = rt
+        .find(&crate::stack_panel::keys::drag(vig_id))
+        .expect("drag handle");
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy + STACK_ROW_PITCH * 1.35);
     rt.frame(1.0 / 60.0);

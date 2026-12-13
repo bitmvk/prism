@@ -1,4 +1,4 @@
-use crate::{Pixels, svg_pixels, png_pixels};
+use crate::{Pixels, png_pixels, svg_pixels};
 use prism_core::Instance;
 use prism_core::tool::{Icon, ToolDef, ToolId};
 use std::collections::HashMap;
@@ -108,11 +108,16 @@ impl Icons {
         let ui = UiIcon::ALL
             .iter()
             .map(|&icon| {
-                let pixels = svg_pixels(icon.svg()).unwrap_or_else(|| panic!("the built-in icon {icon:?} is a drawable svg"));
+                let pixels = svg_pixels(icon.svg())
+                    .unwrap_or_else(|| panic!("the built-in icon {icon:?} is a drawable svg"));
                 (icon, pixels)
             })
             .collect();
-        Self { ui, tools: HashMap::new(), tool_options: HashMap::new() }
+        Self {
+            ui,
+            tools: HashMap::new(),
+            tool_options: HashMap::new(),
+        }
     }
 
     pub(crate) fn learn_the_icons_of<'a>(&mut self, tools: impl IntoIterator<Item = &'a ToolDef>) {
@@ -138,7 +143,8 @@ impl Icons {
             IconId::Ui(icon) => return &self.ui[&icon],
             IconId::Tool(tool) => self.tools.get(tool),
             IconId::ToolOption(tool, file) => {
-                (self.tool_options.get(tool).and_then(|o| o.get(file))).or_else(|| self.tools.get(tool))
+                (self.tool_options.get(tool).and_then(|o| o.get(file)))
+                    .or_else(|| self.tools.get(tool))
             }
         };
         tools.unwrap_or(&self.ui[&A_TOOL_WITHOUT_ITS_ICON])
@@ -159,8 +165,14 @@ mod tests {
         let icons = Icons::with_the_built_in_ones();
         let unknown = ToolId::new("tool.never.loaded");
         let placeholder = icons.pixels(A_TOOL_WITHOUT_ITS_ICON.into());
-        assert!(std::ptr::eq(icons.pixels(IconId::Tool(&unknown)), placeholder));
-        assert!(std::ptr::eq(icons.pixels(IconId::ToolOption(&unknown, "a.svg")), placeholder));
+        assert!(std::ptr::eq(
+            icons.pixels(IconId::Tool(&unknown)),
+            placeholder
+        ));
+        assert!(std::ptr::eq(
+            icons.pixels(IconId::ToolOption(&unknown, "a.svg")),
+            placeholder
+        ));
     }
 
     #[test]
@@ -170,8 +182,14 @@ mod tests {
         def.icon = Icon::Svg(UiIcon::Folder.svg().into());
         icons.learn_the_icons_of([&def]);
         let tools_icon = icons.pixels(IconId::Tool(&def.id));
-        assert!(!std::ptr::eq(tools_icon, icons.pixels(A_TOOL_WITHOUT_ITS_ICON.into())), "the tool's icon loaded");
-        assert!(std::ptr::eq(icons.pixels(IconId::ToolOption(&def.id, "missing.svg")), tools_icon));
+        assert!(
+            !std::ptr::eq(tools_icon, icons.pixels(A_TOOL_WITHOUT_ITS_ICON.into())),
+            "the tool's icon loaded"
+        );
+        assert!(std::ptr::eq(
+            icons.pixels(IconId::ToolOption(&def.id, "missing.svg")),
+            tools_icon
+        ));
     }
 
     #[test]

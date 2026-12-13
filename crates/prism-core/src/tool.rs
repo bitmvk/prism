@@ -1,13 +1,13 @@
 use crate::geom::{Pt, Rect, Size};
+use crate::host::{HostData, MlRun, MlSetting, MlSettingValue};
 use crate::params::{
     ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, ParamWrites, Params,
 };
-use serde::{Deserialize, Serialize};
-use crate::host::{HostData, MlRun, MlSetting, MlSettingValue};
 use crate::util::ContentHash;
-use std::hash::{Hash, Hasher};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::hash::{Hash, Hasher};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -107,14 +107,19 @@ pub struct DemosaicDef {
 impl ToolKind {
     pub fn pixel_wgsl(&self) -> Option<&str> {
         match self {
-            ToolKind::Pixel { wgsl } | ToolKind::RangeMask { wgsl } | ToolKind::Brush(BrushDef { wgsl, .. }) => Some(wgsl),
+            ToolKind::Pixel { wgsl }
+            | ToolKind::RangeMask { wgsl }
+            | ToolKind::Brush(BrushDef { wgsl, .. }) => Some(wgsl),
             ToolKind::Filter(g) => g.pixel.as_ref().map(|p| p.wgsl.as_str()),
             ToolKind::Geometry(_) | ToolKind::Demosaic(_) => None,
         }
     }
 
     pub fn is_pixel_shader(&self) -> bool {
-        matches!(self, ToolKind::Pixel { .. } | ToolKind::RangeMask { .. } | ToolKind::Brush(_))
+        matches!(
+            self,
+            ToolKind::Pixel { .. } | ToolKind::RangeMask { .. } | ToolKind::Brush(_)
+        )
     }
 
     pub fn graph(&self) -> Option<&FilterGraph> {
@@ -147,7 +152,9 @@ pub struct PixelShortcut {
 
 impl FilterGraph {
     pub fn pixel_covers(&self, pass: &Pass) -> bool {
-        self.pixel.as_ref().is_some_and(|p| p.covers.contains(&pass.name))
+        self.pixel
+            .as_ref()
+            .is_some_and(|p| p.covers.contains(&pass.name))
     }
 }
 
@@ -400,7 +407,8 @@ pub struct ProbeCtx {
 }
 
 pub type ProbeNeededFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<bool> + Send + Sync>;
-pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> Recorded<HookResult<ProbeValue>> + Send + Sync>;
+pub type ProbeComputeFn =
+    Arc<dyn Fn(&Params, &ProbeCtx) -> Recorded<HookResult<ProbeValue>> + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParamReads {
@@ -420,10 +428,15 @@ impl ParamReads {
         self.values_in_where(params, |_| true)
     }
 
-    pub fn values_in_where(&self, params: &Params, counts: impl Fn(&crate::params::ParamValue) -> bool) -> u64 {
+    pub fn values_in_where(
+        &self,
+        params: &Params,
+        counts: impl Fn(&crate::params::ParamValue) -> bool,
+    ) -> u64 {
         match self {
             ParamReads::Everything => {
-                let all: Vec<(&str, &crate::params::ParamValue)> = params.iter().filter(|(_, v)| counts(v)).collect();
+                let all: Vec<(&str, &crate::params::ParamValue)> =
+                    params.iter().filter(|(_, v)| counts(v)).collect();
                 (0u8, all).content_hash()
             }
             ParamReads::Paths(paths) => {
@@ -469,7 +482,10 @@ impl HostValuesRead {
 
     pub fn still_hold_for(&self, host: &HostData) -> bool {
         let now = host.ml_settings();
-        let settings_hold = self.settings.iter().all(|(&setting, read)| now.value(setting) == *read);
+        let settings_hold = self
+            .settings
+            .iter()
+            .all(|(&setting, read)| now.value(setting) == *read);
         settings_hold && self.ml_runs.iter().all(|run| run.still_holds_for(host))
     }
 
@@ -491,7 +507,8 @@ pub struct ValuesABakeRead {
 
 impl ValuesABakeRead {
     pub fn of<T>(bake: &Recorded<T>, params: &Params) -> Self {
-        let not_a_blob = |v: &&crate::params::ParamValue| !matches!(v, crate::params::ParamValue::Blob(_));
+        let not_a_blob =
+            |v: &&crate::params::ParamValue| !matches!(v, crate::params::ParamValue::Blob(_));
         let read = match &bake.reads {
             ParamReads::Everything => (params.iter())
                 .filter(|(_, v)| not_a_blob(v))
@@ -503,7 +520,10 @@ impl ValuesABakeRead {
                 .map(|(p, v)| (p.to_string(), v.cloned()))
                 .collect(),
         };
-        Self { params: read, host: bake.host.clone() }
+        Self {
+            params: read,
+            host: bake.host.clone(),
+        }
     }
 
     pub fn still_hold_for(&self, params: &Params, host: &HostData) -> bool {
@@ -528,7 +548,11 @@ impl<T> Recorded<T> {
     }
 
     pub fn reading_everything(value: T) -> Self {
-        Self { value, reads: ParamReads::Everything, host: HostValuesRead::default() }
+        Self {
+            value,
+            reads: ParamReads::Everything,
+            host: HostValuesRead::default(),
+        }
     }
 
     pub fn also_reading<U>(self, more: &Recorded<U>) -> Self {
@@ -541,11 +565,19 @@ impl<T> Recorded<T> {
             }
             _ => ParamReads::Everything,
         };
-        Self { value: self.value, reads, host: self.host.with(more.host.clone()) }
+        Self {
+            value: self.value,
+            reads,
+            host: self.host.with(more.host.clone()),
+        }
     }
 
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Recorded<U> {
-        Recorded { value: f(self.value), reads: self.reads, host: self.host }
+        Recorded {
+            value: f(self.value),
+            reads: self.reads,
+            host: self.host,
+        }
     }
 }
 
@@ -722,7 +754,10 @@ pub struct HookError {
 
 impl From<String> for HookError {
     fn from(reason: String) -> Self {
-        Self { reason, fault: HookFault::Errored }
+        Self {
+            reason,
+            fault: HookFault::Errored,
+        }
     }
 }
 
@@ -747,8 +782,10 @@ pub type PointMap = Arc<dyn Fn(Caller, &[Pt]) -> HookResult<Vec<Pt>> + Send + Sy
 pub type MapFn = Arc<dyn Fn(Caller, &Params, &Ctx) -> HookResult<PointMap> + Send + Sync>;
 pub type BoundsFn = Arc<dyn Fn(Caller, &Params, &Ctx, Rect) -> HookResult<Rect> + Send + Sync>;
 pub type HandlesFn = Arc<dyn Fn(Caller, &Params, &Ctx) -> HookResult<Vec<Handle>> + Send + Sync>;
-pub type DragFn = Arc<dyn Fn(Caller, &Params, &Ctx, &str, Pt) -> HookResult<ParamWrites> + Send + Sync>;
-pub type StrokeFn = Arc<dyn Fn(Caller, &mut Params, &Ctx, StrokeEvent) -> HookResult<()> + Send + Sync>;
+pub type DragFn =
+    Arc<dyn Fn(Caller, &Params, &Ctx, &str, Pt) -> HookResult<ParamWrites> + Send + Sync>;
+pub type StrokeFn =
+    Arc<dyn Fn(Caller, &mut Params, &Ctx, StrokeEvent) -> HookResult<()> + Send + Sync>;
 pub type LensWarpFn = Arc<dyn Fn(Caller, &Params) -> HookResult<LensWarpParts> + Send + Sync>;
 pub type IdentityFn = Arc<dyn Fn(Caller, &Params) -> HookResult<bool> + Send + Sync>;
 pub type MigrateFn = Arc<dyn Fn(u32, Params) -> HookResult<Params> + Send + Sync>;
@@ -758,14 +795,22 @@ pub struct Migrations {
     pub steps_from: std::collections::BTreeSet<u32>,
     pub run: MigrateFn,
 }
-pub type OnChangeFn =
-    Arc<dyn Fn(Caller, &Params, &Ctx, &ParamPath, Option<&ParamValue>) -> HookResult<ParamWrites> + Send + Sync>;
-pub type StatusFn = Arc<dyn Fn(Caller, &Params, &Ctx, Option<&ProbeValue>) -> HookResult<Option<String>> + Send + Sync>;
-pub type PickFn = Arc<dyn Fn(Caller, &Params, &Ctx, [f32; 3], bool) -> HookResult<Picked> + Send + Sync>;
+pub type OnChangeFn = Arc<
+    dyn Fn(Caller, &Params, &Ctx, &ParamPath, Option<&ParamValue>) -> HookResult<ParamWrites>
+        + Send
+        + Sync,
+>;
+pub type StatusFn = Arc<
+    dyn Fn(Caller, &Params, &Ctx, Option<&ProbeValue>) -> HookResult<Option<String>> + Send + Sync,
+>;
+pub type PickFn =
+    Arc<dyn Fn(Caller, &Params, &Ctx, [f32; 3], bool) -> HookResult<Picked> + Send + Sync>;
 pub type UncroppedFn = Arc<dyn Fn(Caller, &Params) -> HookResult<ParamWrites> + Send + Sync>;
 pub type WritesFn = Arc<dyn Fn(Caller, &Params, &Ctx) -> HookResult<ParamWrites> + Send + Sync>;
-pub type FillBlockedFn = Arc<dyn Fn(Caller, &Params, &Ctx) -> HookResult<Option<String>> + Send + Sync>;
-pub type FramingsFn = Arc<dyn Fn(Caller, &Params, &Ctx) -> HookResult<HashMap<String, Framing>> + Send + Sync>;
+pub type FillBlockedFn =
+    Arc<dyn Fn(Caller, &Params, &Ctx) -> HookResult<Option<String>> + Send + Sync>;
+pub type FramingsFn =
+    Arc<dyn Fn(Caller, &Params, &Ctx) -> HookResult<HashMap<String, Framing>> + Send + Sync>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picked {
@@ -876,11 +921,19 @@ pub struct HookFailure {
 
 impl HookFailure {
     pub fn of(hook: Hook, error: HookError) -> Self {
-        Self { hook, reason: error.reason, fault: error.fault }
+        Self {
+            hook,
+            reason: error.reason,
+            fault: error.fault,
+        }
     }
 
     pub fn wrote(hook: Hook, bad_write: ParamError) -> Self {
-        Self { hook, reason: format!("wrote a bad value: {bad_write}"), fault: HookFault::Errored }
+        Self {
+            hook,
+            reason: format!("wrote a bad value: {bad_write}"),
+            fault: HookFault::Errored,
+        }
     }
 }
 
@@ -893,7 +946,11 @@ pub enum HookOutcome<T> {
 }
 
 impl<T> HookOutcome<T> {
-    fn of<F: ?Sized>(hook: Hook, slot: &Option<Arc<F>>, call: impl FnOnce(&F) -> HookResult<T>) -> Self {
+    fn of<F: ?Sized>(
+        hook: Hook,
+        slot: &Option<Arc<F>>,
+        call: impl FnOnce(&F) -> HookResult<T>,
+    ) -> Self {
         match slot {
             None => HookOutcome::NotDefined,
             Some(f) => match call(f) {
@@ -937,7 +994,13 @@ impl StalledHooks {
 
     fn note(&self, hook: Hook, failure: &HookFailure) {
         if failure.fault == HookFault::TimedOut {
-            self.lock().insert(hook, HookError { reason: failure.reason.clone(), fault: failure.fault });
+            self.lock().insert(
+                hook,
+                HookError {
+                    reason: failure.reason.clone(),
+                    fault: failure.fault,
+                },
+            );
         }
     }
 
@@ -946,7 +1009,9 @@ impl StalledHooks {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Hook, HookError>> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -997,7 +1062,10 @@ impl Callbacks {
             Hook::BakeSize => self.bake_size.is_some(),
             Hook::Bake => self.bake.is_some(),
             Hook::Probe => self.frame_probe.is_some(),
-            Hook::ProbeNeeded => self.frame_probe.as_ref().is_some_and(|p| p.needed.is_some()),
+            Hook::ProbeNeeded => self
+                .frame_probe
+                .as_ref()
+                .is_some_and(|p| p.needed.is_some()),
             Hook::LensWarp => self.lens_warp.is_some(),
             Hook::Status => self.status.is_some(),
             Hook::Pick => self.pick.is_some(),
@@ -1043,7 +1111,10 @@ impl Callbacks {
     }
 
     pub fn migration_steps_from(&self) -> std::collections::BTreeSet<u32> {
-        self.migrate.as_ref().map(|m| m.steps_from.clone()).unwrap_or_default()
+        self.migrate
+            .as_ref()
+            .map(|m| m.steps_from.clone())
+            .unwrap_or_default()
     }
 
     pub fn set_bake(&mut self, f: BakeFn) {
@@ -1098,28 +1169,52 @@ impl Callbacks {
         self.fill_blocked = Some(f);
     }
 
-    pub fn fill_blocked(&self, caller: Caller, p: &Params, ctx: &Ctx) -> HookOutcome<Option<String>> {
-        self.called(caller, Hook::FillBlocked, &self.fill_blocked, |f| f(caller, p, ctx))
+    pub fn fill_blocked(
+        &self,
+        caller: Caller,
+        p: &Params,
+        ctx: &Ctx,
+    ) -> HookOutcome<Option<String>> {
+        self.called(caller, Hook::FillBlocked, &self.fill_blocked, |f| {
+            f(caller, p, ctx)
+        })
     }
 
     pub fn set_on_ctx_change(&mut self, f: WritesFn) {
         self.on_ctx_change = Some(f);
     }
 
-    pub fn framings(&self, caller: Caller, p: &Params, ctx: &Ctx) -> HookOutcome<HashMap<String, Framing>> {
-        self.called(caller, Hook::Framings, &self.framings, |f| f(caller, p, ctx))
+    pub fn framings(
+        &self,
+        caller: Caller,
+        p: &Params,
+        ctx: &Ctx,
+    ) -> HookOutcome<HashMap<String, Framing>> {
+        self.called(caller, Hook::Framings, &self.framings, |f| {
+            f(caller, p, ctx)
+        })
     }
 
     pub fn reach(&self, caller: Caller, p: &Params, ctx: &Ctx, pass: &str) -> HookOutcome<Length> {
-        self.called(caller, Hook::Reach, &self.reach, |f| f(caller, p, ctx, pass))
+        self.called(caller, Hook::Reach, &self.reach, |f| {
+            f(caller, p, ctx, pass)
+        })
     }
 
     pub fn inverse(&self, caller: Caller, p: &Params, ctx: &Ctx, at: Pt) -> HookOutcome<Pt> {
         self.inverse_each(caller, p, ctx, &[at]).map(the_only_point)
     }
 
-    pub fn inverse_each(&self, caller: Caller, p: &Params, ctx: &Ctx, points: &[Pt]) -> HookOutcome<Vec<Pt>> {
-        self.called(caller, Hook::Inverse, &self.inverse, |f| f(caller, p, ctx)?(caller, points))
+    pub fn inverse_each(
+        &self,
+        caller: Caller,
+        p: &Params,
+        ctx: &Ctx,
+        points: &[Pt],
+    ) -> HookOutcome<Vec<Pt>> {
+        self.called(caller, Hook::Inverse, &self.inverse, |f| {
+            f(caller, p, ctx)?(caller, points)
+        })
     }
 
     pub fn inverse_map(&self, caller: Caller, p: &Params, ctx: &Ctx) -> HookOutcome<PointMap> {
@@ -1127,27 +1222,53 @@ impl Callbacks {
     }
 
     pub fn forward(&self, caller: Caller, p: &Params, ctx: &Ctx, at: Pt) -> HookOutcome<Pt> {
-        self.called(caller, Hook::Forward, &self.forward, |f| f(caller, p, ctx)?(caller, &[at])).map(the_only_point)
+        self.called(caller, Hook::Forward, &self.forward, |f| {
+            f(caller, p, ctx)?(caller, &[at])
+        })
+        .map(the_only_point)
     }
 
     pub fn bounds(&self, caller: Caller, p: &Params, ctx: &Ctx, frame: Rect) -> HookOutcome<Rect> {
-        self.called(caller, Hook::Bounds, &self.bounds, |f| f(caller, p, ctx, frame))
+        self.called(caller, Hook::Bounds, &self.bounds, |f| {
+            f(caller, p, ctx, frame)
+        })
     }
 
     pub fn handles(&self, caller: Caller, p: &Params, ctx: &Ctx) -> HookOutcome<Vec<Handle>> {
         self.called(caller, Hook::Handles, &self.handles, |f| f(caller, p, ctx))
     }
 
-    pub(crate) fn drag(&self, caller: Caller, p: &Params, ctx: &Ctx, handle: &str, at: Pt) -> HookOutcome<ParamWrites> {
-        self.called(caller, Hook::Drag, &self.drag, |f| f(caller, p, ctx, handle, at))
+    pub(crate) fn drag(
+        &self,
+        caller: Caller,
+        p: &Params,
+        ctx: &Ctx,
+        handle: &str,
+        at: Pt,
+    ) -> HookOutcome<ParamWrites> {
+        self.called(caller, Hook::Drag, &self.drag, |f| {
+            f(caller, p, ctx, handle, at)
+        })
     }
 
-    pub fn stroke(&self, caller: Caller, p: &mut Params, ctx: &Ctx, ev: StrokeEvent) -> HookOutcome<()> {
-        self.called(caller, Hook::Stroke, &self.stroke, |f| f(caller, p, ctx, ev))
+    pub fn stroke(
+        &self,
+        caller: Caller,
+        p: &mut Params,
+        ctx: &Ctx,
+        ev: StrokeEvent,
+    ) -> HookOutcome<()> {
+        self.called(caller, Hook::Stroke, &self.stroke, |f| {
+            f(caller, p, ctx, ev)
+        })
     }
 
     pub fn migrate(&self, from: u32, p: Params) -> HookOutcome<Params> {
-        HookOutcome::of(Hook::Migrate, &self.migrate.as_ref().map(|m| m.run.clone()), |f| f(from, p))
+        HookOutcome::of(
+            Hook::Migrate,
+            &self.migrate.as_ref().map(|m| m.run.clone()),
+            |f| f(from, p),
+        )
     }
 
     pub fn bake(&self) -> Option<&BakeFn> {
@@ -1158,8 +1279,17 @@ impl Callbacks {
         HookOutcome::of(Hook::BakeSize, &self.bake_size, |f| f(p, ctx))
     }
 
-    pub fn on_change(&self, caller: Caller, p: &Params, ctx: &Ctx, path: &ParamPath, was: Option<&ParamValue>) -> HookOutcome<ParamWrites> {
-        self.called(caller, Hook::OnChange, &self.on_change, |f| f(caller, p, ctx, path, was))
+    pub fn on_change(
+        &self,
+        caller: Caller,
+        p: &Params,
+        ctx: &Ctx,
+        path: &ParamPath,
+        was: Option<&ParamValue>,
+    ) -> HookOutcome<ParamWrites> {
+        self.called(caller, Hook::OnChange, &self.on_change, |f| {
+            f(caller, p, ctx, path, was)
+        })
     }
 
     pub fn frame_probe(&self) -> Option<&FrameProbe> {
@@ -1174,19 +1304,42 @@ impl Callbacks {
         self.called(caller, Hook::Identity, &self.identity, |f| f(caller, p))
     }
 
-    pub fn status(&self, caller: Caller, p: &Params, ctx: &Ctx, probe: Option<&ProbeValue>) -> HookOutcome<Option<String>> {
-        self.called(caller, Hook::Status, &self.status, |f| f(caller, p, ctx, probe))
+    pub fn status(
+        &self,
+        caller: Caller,
+        p: &Params,
+        ctx: &Ctx,
+        probe: Option<&ProbeValue>,
+    ) -> HookOutcome<Option<String>> {
+        self.called(caller, Hook::Status, &self.status, |f| {
+            f(caller, p, ctx, probe)
+        })
     }
 
-    pub(crate) fn pick(&self, caller: Caller, p: &Params, ctx: &Ctx, xyz: [f32; 3], raw: bool) -> HookOutcome<Picked> {
-        self.called(caller, Hook::Pick, &self.pick, |f| f(caller, p, ctx, xyz, raw))
+    pub(crate) fn pick(
+        &self,
+        caller: Caller,
+        p: &Params,
+        ctx: &Ctx,
+        xyz: [f32; 3],
+        raw: bool,
+    ) -> HookOutcome<Picked> {
+        self.called(caller, Hook::Pick, &self.pick, |f| {
+            f(caller, p, ctx, xyz, raw)
+        })
     }
 
     fn uncropped(&self, caller: Caller, p: &Params) -> HookOutcome<ParamWrites> {
         self.called(caller, Hook::Uncropped, &self.uncropped, |f| f(caller, p))
     }
 
-    fn crop_writes(&self, caller: Caller, hook: Hook, p: &Params, ctx: &Ctx) -> HookOutcome<ParamWrites> {
+    fn crop_writes(
+        &self,
+        caller: Caller,
+        hook: Hook,
+        p: &Params,
+        ctx: &Ctx,
+    ) -> HookOutcome<ParamWrites> {
         let slot = match hook {
             Hook::Cropping => &self.cropping,
             Hook::Cropped => &self.cropped,
@@ -1227,7 +1380,11 @@ impl<'p> ProbeRunAtExecution<'p> {
         Self(probe)
     }
 
-    pub(crate) fn compute(self, p: &Params, pc: &ProbeCtx) -> Recorded<Result<ProbeValue, HookFailure>> {
+    pub(crate) fn compute(
+        self,
+        p: &Params,
+        pc: &ProbeCtx,
+    ) -> Recorded<Result<ProbeValue, HookFailure>> {
         self.0.compute(p, pc)
     }
 }
@@ -1249,14 +1406,22 @@ impl FrameProbe {
 }
 
 fn the_only_point(mapped: Vec<Pt>) -> Pt {
-    let [only]: [Pt; 1] = mapped.try_into().expect("a map hook returns one point per point it was given");
+    let [only]: [Pt; 1] = mapped
+        .try_into()
+        .expect("a map hook returns one point per point it was given");
     only
 }
 
 impl std::fmt::Debug for Callbacks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let defined: Vec<&str> = Hook::ALL.into_iter().filter(|h| self.defines(*h)).map(Hook::name).collect();
-        f.debug_struct("Callbacks").field("defined", &defined).finish()
+        let defined: Vec<&str> = Hook::ALL
+            .into_iter()
+            .filter(|h| self.defines(*h))
+            .map(Hook::name)
+            .collect();
+        f.debug_struct("Callbacks")
+            .field("defined", &defined)
+            .finish()
     }
 }
 
@@ -1367,7 +1532,9 @@ impl Tool {
             Some(ParamValue::Enum(k)) => k,
             _ => default,
         };
-        icons.get(crate::params::option_index(options, chosen)?).map(String::as_str)
+        icons
+            .get(crate::params::option_index(options, chosen)?)
+            .map(String::as_str)
     }
 
     pub fn uses_pixel_fast_path(&self, params: &Params) -> bool {
@@ -1422,7 +1589,9 @@ impl ToolDef {
             Identity::ByHook => match self.callbacks.identity(caller, params) {
                 HookOutcome::Value(identity) => Ok(identity),
                 HookOutcome::Failed(failure) => Err(failure),
-                HookOutcome::NotDefined => unreachable!("registration refuses `identity = \"hook\"` without the hook"),
+                HookOutcome::NotDefined => {
+                    unreachable!("registration refuses `identity = \"hook\"` without the hook")
+                }
             },
         }
     }
@@ -1433,18 +1602,24 @@ impl ToolDef {
     }
 
     pub fn check_hooks(&self) -> Result<(), String> {
-        let needs = |key: &str, hook: &str| format!("`{key}` in tool.toml needs `{hook}` in tool.luau");
+        let needs =
+            |key: &str, hook: &str| format!("`{key}` in tool.toml needs `{hook}` in tool.luau");
         if !self.callbacks.defines(Hook::Bake) && self.bake.is_some() {
             return Err(needs("bake", "bake"));
         }
         match (&self.pick, self.callbacks.defines(Hook::Pick)) {
             (Some(_), false) => return Err(needs("pick", "pick")),
             (None, true) => {
-                return Err("`pick` in tool.luau needs `pick = \"<param path>\"` in tool.toml".into());
+                return Err(
+                    "`pick` in tool.luau needs `pick = \"<param path>\"` in tool.toml".into(),
+                );
             }
             _ => {}
         }
-        let crop_hooks_defined = CropControls::HOOKS.iter().filter(|h| self.callbacks.defines(**h)).count();
+        let crop_hooks_defined = CropControls::HOOKS
+            .iter()
+            .filter(|h| self.callbacks.defines(**h))
+            .count();
         match (self.crop_controls(), crop_hooks_defined) {
             (Some(_), n) if n < CropControls::HOOKS.len() => {
                 return Err("`[kind.crop]` in tool.toml needs `uncropped`, `cropping` and `framings` in tool.luau".into());
@@ -1457,13 +1632,24 @@ impl ToolDef {
         let fill_declared = self.crop_controls().is_some_and(|c| c.fill.is_some());
         match (fill_declared, self.callbacks.defines(Hook::FillBlocked)) {
             (true, false) => return Err(needs("kind.crop.fill", "fill_blocked")),
-            (false, true) => return Err("`fill_blocked` in tool.luau needs `fill = \"<bool param>\"` in `[kind.crop]`".into()),
+            (false, true) => {
+                return Err(
+                    "`fill_blocked` in tool.luau needs `fill = \"<bool param>\"` in `[kind.crop]`"
+                        .into(),
+                );
+            }
             _ => {}
         }
         Ok(())
     }
 
-    pub fn map_to_output(&self, caller: Caller, params: &Params, ctx: &Ctx, at: Pt) -> Result<Pt, HookFailure> {
+    pub fn map_to_output(
+        &self,
+        caller: Caller,
+        params: &Params,
+        ctx: &Ctx,
+        at: Pt,
+    ) -> Result<Pt, HookFailure> {
         match self.callbacks.forward(caller, params, ctx, at) {
             HookOutcome::Value(p) => Ok(p),
             HookOutcome::Failed(failure) => Err(failure),
@@ -1473,7 +1659,13 @@ impl ToolDef {
         }
     }
 
-    pub fn map_to_input(&self, caller: Caller, params: &Params, ctx: &Ctx, at: Pt) -> Result<Pt, HookFailure> {
+    pub fn map_to_input(
+        &self,
+        caller: Caller,
+        params: &Params,
+        ctx: &Ctx,
+        at: Pt,
+    ) -> Result<Pt, HookFailure> {
         match self.callbacks.inverse(caller, params, ctx, at) {
             HookOutcome::Value(p) => Ok(p),
             HookOutcome::Failed(failure) => Err(failure),
@@ -1481,18 +1673,31 @@ impl ToolDef {
         }
     }
 
-    pub fn frame_bounds(&self, caller: Caller, params: &Params, ctx: &Ctx, frame: Rect) -> Result<Option<Rect>, HookFailure> {
+    pub fn frame_bounds(
+        &self,
+        caller: Caller,
+        params: &Params,
+        ctx: &Ctx,
+        frame: Rect,
+    ) -> Result<Option<Rect>, HookFailure> {
         if !self.changes_frame() {
             return Ok(None);
         }
         match self.callbacks.bounds(caller, params, ctx, frame) {
             HookOutcome::Value(r) => Ok(Some(r)),
             HookOutcome::Failed(f) => Err(f),
-            HookOutcome::NotDefined => unreachable!("registration refuses a frame-changing tool without a bounds callback"),
+            HookOutcome::NotDefined => {
+                unreachable!("registration refuses a frame-changing tool without a bounds callback")
+            }
         }
     }
 
-    pub fn reach(&self, caller: Caller, params: &Params, ctx: &Ctx) -> Result<ReachPx, HookFailure> {
+    pub fn reach(
+        &self,
+        caller: Caller,
+        params: &Params,
+        ctx: &Ctx,
+    ) -> Result<ReachPx, HookFailure> {
         let Some(g) = self.kind.graph() else {
             return Ok(ReachPx::NONE);
         };
@@ -1507,7 +1712,9 @@ impl ToolDef {
                     HookOutcome::Value(length) => length.in_render_px(ctx.scale),
                     HookOutcome::Failed(failure) => return Err(failure),
                     HookOutcome::NotDefined => {
-                        unreachable!("registration refuses a pass reaching through an undefined `reach` hook")
+                        unreachable!(
+                            "registration refuses a pass reaching through an undefined `reach` hook"
+                        )
                     }
                 },
             };
@@ -1548,25 +1755,47 @@ impl ToolDef {
         }
         let mut chosen = params.clone();
         self.params.write_computed_value(&mut chosen, path, value)?;
-        let follow_ups = match self.callbacks.on_change(caller, &chosen, &ctx_for_on_change(), path, params.at(path)) {
+        let follow_ups = match self.callbacks.on_change(
+            caller,
+            &chosen,
+            &ctx_for_on_change(),
+            path,
+            params.at(path),
+        ) {
             HookOutcome::Value(writes) => writes,
             HookOutcome::Failed(failure) => {
-                return Err(ParamError::HookFailed { path: path.to_string(), reason: failure.reason });
+                return Err(ParamError::HookFailed {
+                    path: path.to_string(),
+                    reason: failure.reason,
+                });
             }
             HookOutcome::NotDefined => unreachable!("checked above"),
         };
-        self.params.apply_writes(&mut chosen, &follow_ups).map_err(|write| ParamError::OnChangeWrote {
-            path: path.to_string(),
-            write: Box::new(write),
-        })?;
+        self.params
+            .apply_writes(&mut chosen, &follow_ups)
+            .map_err(|write| ParamError::OnChangeWrote {
+                path: path.to_string(),
+                write: Box::new(write),
+            })?;
         *params = chosen;
         Ok(())
     }
 
-    pub fn drag(&self, caller: Caller, p: &mut Params, ctx: &Ctx, handle: &str, at: Pt) -> HookOutcome<()> {
-        self.callbacks.drag(caller, p, ctx, handle, at).and_then(|writes| {
-            self.params.apply_writes(p, &writes).map_err(|e| HookFailure::wrote(Hook::Drag, e))
-        })
+    pub fn drag(
+        &self,
+        caller: Caller,
+        p: &mut Params,
+        ctx: &Ctx,
+        handle: &str,
+        at: Pt,
+    ) -> HookOutcome<()> {
+        self.callbacks
+            .drag(caller, p, ctx, handle, at)
+            .and_then(|writes| {
+                self.params
+                    .apply_writes(p, &writes)
+                    .map_err(|e| HookFailure::wrote(Hook::Drag, e))
+            })
     }
 
     pub fn uncropped(&self, caller: Caller, p: &Params) -> HookOutcome<Params> {
@@ -1574,37 +1803,66 @@ impl ToolDef {
     }
 
     pub fn cropping(&self, caller: Caller, p: &Params, ctx: &Ctx) -> HookOutcome<Params> {
-        self.written(Hook::Cropping, p, self.callbacks.crop_writes(caller, Hook::Cropping, p, ctx))
+        self.written(
+            Hook::Cropping,
+            p,
+            self.callbacks.crop_writes(caller, Hook::Cropping, p, ctx),
+        )
     }
 
     pub fn cropped(&self, caller: Caller, p: &Params, ctx: &Ctx) -> HookOutcome<ParamWrites> {
-        self.callbacks.crop_writes(caller, Hook::Cropped, p, ctx).and_then(|writes| {
-            let mut checked = p.clone();
-            self.params.apply_writes(&mut checked, &writes).map_err(|e| HookFailure::wrote(Hook::Cropped, e))?;
-            Ok(writes)
-        })
+        self.callbacks
+            .crop_writes(caller, Hook::Cropped, p, ctx)
+            .and_then(|writes| {
+                let mut checked = p.clone();
+                self.params
+                    .apply_writes(&mut checked, &writes)
+                    .map_err(|e| HookFailure::wrote(Hook::Cropped, e))?;
+                Ok(writes)
+            })
     }
 
     pub fn on_ctx_change(&self, caller: Caller, p: &Params, ctx: &Ctx) -> HookOutcome<Params> {
-        self.written(Hook::OnCtxChange, p, self.callbacks.crop_writes(caller, Hook::OnCtxChange, p, ctx))
+        self.written(
+            Hook::OnCtxChange,
+            p,
+            self.callbacks
+                .crop_writes(caller, Hook::OnCtxChange, p, ctx),
+        )
     }
 
-    fn written(&self, hook: Hook, p: &Params, writes: HookOutcome<ParamWrites>) -> HookOutcome<Params> {
+    fn written(
+        &self,
+        hook: Hook,
+        p: &Params,
+        writes: HookOutcome<ParamWrites>,
+    ) -> HookOutcome<Params> {
         writes.and_then(|writes| {
             let mut out = p.clone();
-            self.params.apply_writes(&mut out, &writes).map_err(|e| HookFailure::wrote(hook, e))?;
+            self.params
+                .apply_writes(&mut out, &writes)
+                .map_err(|e| HookFailure::wrote(hook, e))?;
             Ok(out)
         })
     }
 
-    pub fn pick(&self, caller: Caller, p: &Params, ctx: &Ctx, xyz: [f32; 3], raw: bool) -> HookOutcome<Picked> {
-        self.callbacks.pick(caller, p, ctx, xyz, raw).and_then(|picked| {
-            let mut checked = p.clone();
-            match self.params.apply_writes(&mut checked, &picked.writes) {
-                Ok(()) => Ok(picked),
-                Err(e) => Err(HookFailure::wrote(Hook::Pick, e)),
-            }
-        })
+    pub fn pick(
+        &self,
+        caller: Caller,
+        p: &Params,
+        ctx: &Ctx,
+        xyz: [f32; 3],
+        raw: bool,
+    ) -> HookOutcome<Picked> {
+        self.callbacks
+            .pick(caller, p, ctx, xyz, raw)
+            .and_then(|picked| {
+                let mut checked = p.clone();
+                match self.params.apply_writes(&mut checked, &picked.writes) {
+                    Ok(()) => Ok(picked),
+                    Err(e) => Err(HookFailure::wrote(Hook::Pick, e)),
+                }
+            })
     }
 }
 
@@ -1615,9 +1873,14 @@ mod tests {
     fn a_reach_that_times_out_on_its_first_call() -> Callbacks {
         let calls = std::sync::atomic::AtomicU32::new(0);
         let mut cb = Callbacks::default();
-        cb.set_reach(Arc::new(move |_, _, _, _| match calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
-            0 => Err(HookError { reason: "ran longer than 2000 ms".into(), fault: HookFault::TimedOut }),
-            _ => Ok(Length::RenderPx(1.0)),
+        cb.set_reach(Arc::new(move |_, _, _, _| {
+            match calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => Err(HookError {
+                    reason: "ran longer than 2000 ms".into(),
+                    fault: HookFault::TimedOut,
+                }),
+                _ => Ok(Length::RenderPx(1.0)),
+            }
         }));
         cb
     }
@@ -1627,9 +1890,23 @@ mod tests {
         let cb = a_reach_that_times_out_on_its_first_call();
         let ctx = Ctx::new(1.0, crate::geom::Size::new(8, 8), Rect::default());
         let p = Params::default();
-        assert!(matches!(cb.reach(Caller::Plan, &p, &ctx, "pass"), HookOutcome::Failed(f) if f.fault == HookFault::TimedOut));
-        assert!(matches!(cb.reach(Caller::Plan, &p, &ctx, "pass"), HookOutcome::Value(_)), "a plan-time timeout stalls nothing");
-        assert!(matches!(cb.reach(Caller::Gesture, &p, &ctx, "pass"), HookOutcome::Value(_)), "nor does it stall a gesture");
+        assert!(
+            matches!(cb.reach(Caller::Plan, &p, &ctx, "pass"), HookOutcome::Failed(f) if f.fault == HookFault::TimedOut)
+        );
+        assert!(
+            matches!(
+                cb.reach(Caller::Plan, &p, &ctx, "pass"),
+                HookOutcome::Value(_)
+            ),
+            "a plan-time timeout stalls nothing"
+        );
+        assert!(
+            matches!(
+                cb.reach(Caller::Gesture, &p, &ctx, "pass"),
+                HookOutcome::Value(_)
+            ),
+            "nor does it stall a gesture"
+        );
     }
 
     #[test]
@@ -1637,11 +1914,26 @@ mod tests {
         let cb = a_reach_that_times_out_on_its_first_call();
         let ctx = Ctx::new(1.0, crate::geom::Size::new(8, 8), Rect::default());
         let p = Params::default();
-        let HookOutcome::Failed(slow) = cb.reach(Caller::Gesture, &p, &ctx, "pass") else { panic!("the first call times out") };
-        assert_eq!(cb.reach(Caller::Gesture, &p, &ctx, "pass"), HookOutcome::Failed(slow), "stalled for the rest of the gesture");
-        assert!(matches!(cb.reach(Caller::Plan, &p, &ctx, "pass"), HookOutcome::Value(_)), "a plan never reads the stalled set");
+        let HookOutcome::Failed(slow) = cb.reach(Caller::Gesture, &p, &ctx, "pass") else {
+            panic!("the first call times out")
+        };
+        assert_eq!(
+            cb.reach(Caller::Gesture, &p, &ctx, "pass"),
+            HookOutcome::Failed(slow),
+            "stalled for the rest of the gesture"
+        );
+        assert!(
+            matches!(
+                cb.reach(Caller::Plan, &p, &ctx, "pass"),
+                HookOutcome::Value(_)
+            ),
+            "a plan never reads the stalled set"
+        );
         cb.stalled().end_gesture();
-        assert!(matches!(cb.reach(Caller::Gesture, &p, &ctx, "pass"), HookOutcome::Value(_)));
+        assert!(matches!(
+            cb.reach(Caller::Gesture, &p, &ctx, "pass"),
+            HookOutcome::Value(_)
+        ));
     }
 
     #[test]
@@ -1652,15 +1944,29 @@ mod tests {
         let settings_only = serde_json::to_value(&read).unwrap();
         assert_eq!(settings_only, serde_json::json!({ "matting": true }));
         read.note_ml_run(MlRun {
-            request: MlRequest { model: None, quality: MlQuality::Best, second_pass: false, matting: None },
+            request: MlRequest {
+                model: None,
+                quality: MlQuality::Best,
+                second_pass: false,
+                matting: None,
+            },
             input: crate::geom::Size::new(4, 3),
-            chose: MlChoice { model: "m".into(), matting: MattingChoice::Skipped("none fits".into()) },
+            chose: MlChoice {
+                model: "m".into(),
+                matting: MattingChoice::Skipped("none fits".into()),
+            },
         });
         let saved = serde_json::to_value(&read).unwrap();
-        assert_eq!(serde_json::from_value::<HostValuesRead>(saved).unwrap(), read);
+        assert_eq!(
+            serde_json::from_value::<HostValuesRead>(saved).unwrap(),
+            read
+        );
         let mut only_the_setting = HostValuesRead::default();
         only_the_setting.note(MlSetting::Matting, MlSettingValue::Flag(true));
-        assert_eq!(serde_json::from_value::<HostValuesRead>(settings_only).unwrap(), only_the_setting);
+        assert_eq!(
+            serde_json::from_value::<HostValuesRead>(settings_only).unwrap(),
+            only_the_setting
+        );
     }
 
     #[test]

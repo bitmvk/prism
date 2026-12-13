@@ -1,7 +1,7 @@
-use crate::{ButtonFeel, IntoButton};
+use super::*;
 use crate::UiIcon;
 use crate::{Button, ButtonStyle};
-use super::*;
+use crate::{ButtonFeel, IntoButton};
 
 pub(super) const INITIAL_LIBRARY_WIDTH: f32 = 390.0;
 pub(super) const GRID_GAP: f32 = 2.0;
@@ -63,7 +63,15 @@ pub(super) fn cell(s: &State, key: String, cols: usize, image: &TileImage) -> El
         .w_frac(1.0 / cols as f32)
         .aspect_ratio(1.0)
         .padding(GRID_GAP / 2.0)
-        .child(thumb_in(s, el().w_full().h_full().fill(t.card), image, SurfaceFit::Fill).a11y_hidden())
+        .child(
+            thumb_in(
+                s,
+                el().w_full().h_full().fill(t.card),
+                image,
+                SurfaceFit::Fill,
+            )
+            .a11y_hidden(),
+        )
 }
 
 pub(super) fn grid<S: 'static>(
@@ -133,27 +141,36 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
     } else {
         if !shown.photos.is_empty() && lib.batch.is_none() {
             bar.push(
-                header_button(s, "library-select", UiIcon::Select, "Select photos", false).on_press(
-                    |s: &mut State| {
+                header_button(s, "library-select", UiIcon::Select, "Select photos", false)
+                    .on_press(|s: &mut State| {
                         s.lib.selecting = true;
                         s.lib.selection.clear();
-                    },
-                ),
+                    }),
             );
         }
         let updates = crate::tool_sources::has_updates(s);
-        let label = if updates { "Settings, tool updates available" } else { "Settings" };
+        let label = if updates {
+            "Settings, tool updates available"
+        } else {
+            "Settings"
+        };
         bar.push(
-            header_button(s, crate::library_ui::keys::LIBRARY_SETTINGS, UiIcon::Settings, label, false)
-                .children(updates.then(|| {
-                    el().key(crate::library_ui::keys::LIBRARY_SETTINGS_DOT)
-                        .size(9.0, 9.0)
-                        .radius(4.5)
-                        .absolute(crate::HEADER_H - 16.0, 9.0)
-                        .fill(tok::accent(0, true))
-                        .a11y_hidden()
-                }))
-                .on_press(crate::settings_ui::open),
+            header_button(
+                s,
+                crate::library_ui::keys::LIBRARY_SETTINGS,
+                UiIcon::Settings,
+                label,
+                false,
+            )
+            .children(updates.then(|| {
+                el().key(crate::library_ui::keys::LIBRARY_SETTINGS_DOT)
+                    .size(9.0, 9.0)
+                    .radius(4.5)
+                    .absolute(crate::HEADER_H - 16.0, 9.0)
+                    .fill(tok::accent(0, true))
+                    .a11y_hidden()
+            }))
+            .on_press(crate::settings_ui::open),
         );
     }
     let body = if shown.photos.is_empty() && reading > 0 {
@@ -205,7 +222,12 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
         .fill(tok::accent(0, true))
         .press(t.press)
         .press_scale(0.96)
-        .into_button(crate::library_ui::keys::LIBRARY_ADD, "Add photos", ButtonFeel::Plain).el()
+        .into_button(
+            crate::library_ui::keys::LIBRARY_ADD,
+            "Add photos",
+            ButtonFeel::Plain,
+        )
+        .el()
         .paint_order(20)
         .child(icon(s, UiIcon::Import, 22.0).a11y_hidden())
         .child(
@@ -260,7 +282,13 @@ pub(super) fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
                 cancel,
                 delete_selected,
             );
-            out.extend(modal_layers(crate::Look::of(s), "delete", crate::Scrim::Dialog, card, [area[0], area[2]]));
+            out.extend(modal_layers(
+                crate::Look::of(s),
+                "delete",
+                crate::Scrim::Dialog,
+                card,
+                [area[0], area[2]],
+            ));
         }
         Some(LibraryConfirm::Reset) => {
             let card = dialog(
@@ -273,7 +301,13 @@ pub(super) fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
                 cancel,
                 reset_selected,
             );
-            out.extend(modal_layers(crate::Look::of(s), "reset", crate::Scrim::Dialog, card, [area[0], area[2]]));
+            out.extend(modal_layers(
+                crate::Look::of(s),
+                "reset",
+                crate::Scrim::Dialog,
+                card,
+                [area[0], area[2]],
+            ));
         }
         Some(LibraryConfirm::Paste { edited: k }) => {
             let card = dialog(
@@ -286,7 +320,13 @@ pub(super) fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
                 cancel,
                 |s: &mut State| start_batch(s, BatchKind::Paste),
             );
-            out.extend(modal_layers(crate::Look::of(s), "paste", crate::Scrim::Dialog, card, [area[0], area[2]]));
+            out.extend(modal_layers(
+                crate::Look::of(s),
+                "paste",
+                crate::Scrim::Dialog,
+                card,
+                [area[0], area[2]],
+            ));
         }
         Some(LibraryConfirm::Export { missing_tools: k }) => {
             let card = dialog(
@@ -299,7 +339,13 @@ pub(super) fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
                 cancel,
                 |s: &mut State| start_batch(s, BatchKind::Export),
             );
-            out.extend(modal_layers(crate::Look::of(s), "export-missing", crate::Scrim::Dialog, card, [area[0], area[2]]));
+            out.extend(modal_layers(
+                crate::Look::of(s),
+                "export-missing",
+                crate::Scrim::Dialog,
+                card,
+                [area[0], area[2]],
+            ));
         }
     }
     out
@@ -332,8 +378,12 @@ pub(super) fn bands_view(s: &State, scale: f32) -> El {
                     width * 0.6,
                     move |_: &State, i| {
                         let band = key_bands.bands.get(i);
-                        match band.and_then(|b| Some((b, key_bands.ids.get(b.tiles.first()?.index)?))) {
-                            Some((b, first)) => row_of_tiles_key("lib-band", *first, b.height).into(),
+                        match band
+                            .and_then(|b| Some((b, key_bands.ids.get(b.tiles.first()?.index)?)))
+                        {
+                            Some((b, first)) => {
+                                row_of_tiles_key("lib-band", *first, b.height).into()
+                            }
                             None => format!("lib-band-{i}").into(),
                         }
                     },
@@ -344,7 +394,11 @@ pub(super) fn bands_view(s: &State, scale: f32) -> El {
                         let gutter = bento::Limits::default().gutter;
                         let mut band = el().w_full().h(b.height + gutter);
                         for t in &b.tiles {
-                            if let Some(p) = build_bands.ids.get(t.index).and_then(|id| s.lib.library.get(*id)) {
+                            if let Some(p) = build_bands
+                                .ids
+                                .get(t.index)
+                                .and_then(|id| s.lib.library.get(*id))
+                            {
                                 band = band.child(library_cell(s, p, t, scale));
                             }
                         }
@@ -370,7 +424,8 @@ pub(super) fn action_bar(s: &State) -> El {
             .gap(2.0)
             .center()
             .radius(12.0)
-            .into_button(key.to_string(), label.to_string(), ButtonFeel::Plain).el()
+            .into_button(key.to_string(), label.to_string(), ButtonFeel::Plain)
+            .el()
             .opacity(if enabled { 1.0 } else { 0.4 })
             .press(t.press);
         if let Some(i) = icon_id {
@@ -414,11 +469,13 @@ pub(super) fn action_bar(s: &State) -> El {
             .on_press(ask_paste),
         )
         .child(
-            action("library-reset", Some(UiIcon::Reset), "Reset", n > 0).on_press(|s: &mut State| {
-                if !s.lib.selection.is_empty() {
-                    s.lib.confirm = Some(LibraryConfirm::Reset);
-                }
-            }),
+            action("library-reset", Some(UiIcon::Reset), "Reset", n > 0).on_press(
+                |s: &mut State| {
+                    if !s.lib.selection.is_empty() {
+                        s.lib.confirm = Some(LibraryConfirm::Reset);
+                    }
+                },
+            ),
         )
         .child(
             action("library-delete", Some(UiIcon::Remove), "Remove", n > 0).on_press(
@@ -440,19 +497,35 @@ pub(super) fn tile_px(p: &Photo, tile: &bento::Tile, scale: f32) -> f32 {
 pub(super) fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32) -> El {
     let t = tok::theme(true);
     let id = p.id;
-    let image = s.lib.thumbs.record_demand(&ThumbKey::Library(id), tile_px(p, tile, scale));
+    let image = s
+        .lib
+        .thumbs
+        .record_demand(&ThumbKey::Library(id), tile_px(p, tile, scale));
     let missing = s.lib.missing.contains(&id);
     let selected = s.lib.selection.contains(id);
     let mut c = el()
         .pin(Some(tile.x), Some(tile.y), None, None)
         .size(tile.w, tile.h)
-        .into_button(ThumbKey::Library(id).cell_key(), image.label_for(&p.name), ButtonFeel::Plain).el()
+        .into_button(
+            ThumbKey::Library(id).cell_key(),
+            image.label_for(&p.name),
+            ButtonFeel::Plain,
+        )
+        .el()
         .opacity(if missing { 0.45 } else { 1.0 })
         .child(
-            thumb_in(s, el().key(crate::library_ui::keys::lib_image(id)).w_full().h_full().fill(t.card), &image, SurfaceFit::Fill)
-                .matched(flight_id(id))
-                .matched_motion(flight_curve())
-                .a11y_hidden(),
+            thumb_in(
+                s,
+                el().key(crate::library_ui::keys::lib_image(id))
+                    .w_full()
+                    .h_full()
+                    .fill(t.card),
+                &image,
+                SurfaceFit::Fill,
+            )
+            .matched(flight_id(id))
+            .matched_motion(flight_curve())
+            .a11y_hidden(),
         )
         .on_press(move |s: &mut State| {
             if s.lib.selecting {
@@ -563,7 +636,10 @@ pub(super) fn dialog(
                 .w_full()
                 .gap(8.0)
                 .justify_end()
-                .child(value_entry::dialog_button(crate::Look::Touch, cancel_key, "Cancel", false).on_press(on_cancel))
+                .child(
+                    value_entry::dialog_button(crate::Look::Touch, cancel_key, "Cancel", false)
+                        .on_press(on_cancel),
+                )
                 .child(
                     value_entry::dialog_button(crate::Look::Touch, ok_key, ok, true)
                         .default_button()

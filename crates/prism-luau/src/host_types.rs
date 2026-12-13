@@ -46,13 +46,22 @@ impl<const N: usize> Record<N> {
 }
 
 fn table_type(fields: &[Field]) -> String {
-    let fields: Vec<String> = fields.iter().map(|f| format!("{}: {}", f.key, f.luau)).collect();
+    let fields: Vec<String> = fields
+        .iter()
+        .map(|f| format!("{}: {}", f.key, f.luau))
+        .collect();
     format!("{{ {} }}", fields.join(", "))
 }
 
-pub(crate) const RECT: Record<2> = Record { name: "Rect", fields: [field("min", "vector"), field("max", "vector")] };
+pub(crate) const RECT: Record<2> = Record {
+    name: "Rect",
+    fields: [field("min", "vector"), field("max", "vector")],
+};
 
-pub(crate) const AS_SHOT: Record<2> = Record { name: "AsShot", fields: [field("kelvin", "number"), field("tint", "number")] };
+pub(crate) const AS_SHOT: Record<2> = Record {
+    name: "AsShot",
+    fields: [field("kelvin", "number"), field("tint", "number")],
+};
 
 pub(crate) const CTX: Record<4> = Record {
     name: "Ctx",
@@ -73,7 +82,8 @@ pub(crate) enum CtxOnDemand {
 }
 
 impl CtxOnDemand {
-    pub(crate) const ALL: [Self; 4] = [Self::Lens, Self::LensProfile, Self::Shading, Self::LensWarp];
+    pub(crate) const ALL: [Self; 4] =
+        [Self::Lens, Self::LensProfile, Self::Shading, Self::LensWarp];
 
     pub(crate) const fn field(self) -> Field {
         match self {
@@ -104,26 +114,50 @@ pub(crate) const LENS: Record<7> = Record {
 
 pub(crate) const LENS_PROFILE: Record<3> = Record {
     name: "LensProfile",
-    fields: [field("lens", "string"), field("k", "vector"), field("imported", "boolean")],
+    fields: [
+        field("lens", "string"),
+        field("k", "vector"),
+        field("imported", "boolean"),
+    ],
 };
 
 pub(crate) const GAIN_GRID: Record<4> = Record {
     name: "GainGrid",
-    fields: [field("points", "vector"), field("origin", "vector"), field("spacing", "vector"), field("gains", "{ number }")],
+    fields: [
+        field("points", "vector"),
+        field("origin", "vector"),
+        field("spacing", "vector"),
+        field("gains", "{ number }"),
+    ],
 };
 
-pub(crate) const SHADING: Record<2> = Record { name: "Shading", fields: [field("period", "vector"), field("grids", "{ GainGrid }")] };
+pub(crate) const SHADING: Record<2> = Record {
+    name: "Shading",
+    fields: [field("period", "vector"), field("grids", "{ GainGrid }")],
+};
 
-pub(crate) const LENS_WARP: Record<2> = Record { name: "LensWarp", fields: [field("centre", "vector"), field("ratios", "{ { number } }")] };
+pub(crate) const LENS_WARP: Record<2> = Record {
+    name: "LensWarp",
+    fields: [field("centre", "vector"), field("ratios", "{ { number } }")],
+};
 
 pub(crate) const LENS_WARP_PARTS: Record<2> = Record {
     name: "LensWarpParts",
-    fields: [field("distortion", "boolean?"), field("chromatic_aberration", "boolean?")],
+    fields: [
+        field("distortion", "boolean?"),
+        field("chromatic_aberration", "boolean?"),
+    ],
 };
 
-pub(crate) const GRADIENT_STOP: Record<2> = Record { name: "GradientStop", fields: [field("pos", "number"), field("color", "vector")] };
+pub(crate) const GRADIENT_STOP: Record<2> = Record {
+    name: "GradientStop",
+    fields: [field("pos", "number"), field("color", "vector")],
+};
 
-pub(crate) const STROKE_POINT: Record<2> = Record { name: "StrokePoint", fields: [field("at", "vector"), field("pressure", "number")] };
+pub(crate) const STROKE_POINT: Record<2> = Record {
+    name: "StrokePoint",
+    fields: [field("at", "vector"), field("pressure", "number")],
+};
 
 pub(crate) const STROKE: Record<5> = Record {
     name: "Stroke",
@@ -138,22 +172,45 @@ pub(crate) const STROKE: Record<5> = Record {
 
 pub(crate) const STROKE_EVENT: Record<3> = Record {
     name: "StrokeEvent",
-    fields: [field("phase", "\"begin\" | \"move\" | \"end\""), field("at", "vector"), field("pressure", "number")],
+    fields: [
+        field("phase", "\"begin\" | \"move\" | \"end\""),
+        field("at", "vector"),
+        field("pressure", "number"),
+    ],
 };
 
 pub(crate) const SHAPE_POINT: &str = "point";
 
 pub(crate) const SHAPE: Record<3> = Record {
     name: "Shape",
-    fields: [field("line", "vector?"), field("ellipse", "vector?"), field("rect", "Rect?")],
+    fields: [
+        field("line", "vector?"),
+        field("ellipse", "vector?"),
+        field("rect", "Rect?"),
+    ],
 };
 
-pub(crate) const HANDLE: Record<3> = Record { name: "Handle", fields: [field("id", "string"), field("at", "vector"), field("shape", "Shape")] };
+pub(crate) const HANDLE: Record<3> = Record {
+    name: "Handle",
+    fields: [
+        field("id", "string"),
+        field("at", "vector"),
+        field("shape", "Shape"),
+    ],
+};
 
-pub(crate) const FRAMING: Record<2> =
-    Record { name: "Framing", fields: [field("width_over_height", "number?"), field("landscape", "boolean")] };
+pub(crate) const FRAMING: Record<2> = Record {
+    name: "Framing",
+    fields: [
+        field("width_over_height", "number?"),
+        field("landscape", "boolean"),
+    ],
+};
 
-pub(crate) const LENGTH: Record<2> = Record { name: "Length", fields: [field("render_px", "number?"), field("source_px", "number?")] };
+pub(crate) const LENGTH: Record<2> = Record {
+    name: "Length",
+    fields: [field("render_px", "number?"), field("source_px", "number?")],
+};
 
 pub(crate) const ML_REQUEST: Record<5> = Record {
     name: "MlRequest",
@@ -166,7 +223,11 @@ pub(crate) const ML_REQUEST: Record<5> = Record {
     ],
 };
 
-const ALIASES: [(&str, &str); 3] = [("Matrix", "{ { number } }"), ("Writes", "{ [string]: any }"), ("Image", "any")];
+const ALIASES: [(&str, &str); 3] = [
+    ("Matrix", "{ { number } }"),
+    ("Writes", "{ [string]: any }"),
+    ("Image", "any"),
+];
 
 fn hook_type(hook: Hook) -> &'static str {
     match hook {
@@ -194,12 +255,19 @@ fn hook_type(hook: Hook) -> &'static str {
 }
 
 fn hooks_declaration() -> String {
-    let fields: Vec<String> = Hook::ALL.iter().map(|&h| format!("{}: ({})?", h.name(), hook_type(h))).collect();
+    let fields: Vec<String> = Hook::ALL
+        .iter()
+        .map(|&h| format!("{}: ({})?", h.name(), hook_type(h)))
+        .collect();
     format!("type Hooks<P> = {{ {} }}", fields.join(", "))
 }
 
 fn ctx_declaration() -> String {
-    let fields: Vec<Field> = CTX.fields.into_iter().chain(CtxOnDemand::ALL.map(CtxOnDemand::field)).collect();
+    let fields: Vec<Field> = CTX
+        .fields
+        .into_iter()
+        .chain(CtxOnDemand::ALL.map(CtxOnDemand::field))
+        .collect();
     format!("type {} = {}", CTX.name, table_type(&fields))
 }
 
@@ -223,13 +291,23 @@ fn declared() -> String {
         STROKE_POINT.declaration(),
         STROKE.declaration(),
         STROKE_EVENT.declaration(),
-        format!("type {} = \"{SHAPE_POINT}\" | {}", SHAPE.name, SHAPE.table_type()),
+        format!(
+            "type {} = \"{SHAPE_POINT}\" | {}",
+            SHAPE.name,
+            SHAPE.table_type()
+        ),
         HANDLE.declaration(),
         LENGTH.declaration(),
         FRAMING.declaration(),
         ML_REQUEST.declaration(),
         hooks_declaration(),
     ];
-    let aliases = ALIASES.iter().map(|(name, luau)| format!("type {name} = {luau}"));
-    records.into_iter().chain(aliases).map(|d| d + " ").collect()
+    let aliases = ALIASES
+        .iter()
+        .map(|(name, luau)| format!("type {name} = {luau}"));
+    records
+        .into_iter()
+        .chain(aliases)
+        .map(|d| d + " ")
+        .collect()
 }

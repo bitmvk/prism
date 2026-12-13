@@ -92,7 +92,10 @@ impl Engine {
         for (source, at) in skips {
             by_source.entry(source).or_default().insert(at);
         }
-        *self.gpu_skips.lock() = by_source.into_iter().map(|(source, ids)| (source, Arc::new(ids))).collect();
+        *self.gpu_skips.lock() = by_source
+            .into_iter()
+            .map(|(source, ids)| (source, Arc::new(ids)))
+            .collect();
     }
 
     #[cfg(feature = "test-util")]

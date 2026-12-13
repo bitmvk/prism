@@ -36,12 +36,26 @@ impl CurveHistograms {
         }
     }
 
-    pub(crate) fn of(&self, session_id: SessionId, id: InstanceId, is_pending: bool) -> Option<&Arc<CurveHistogram>> {
-        self.cached.get(&(id, is_pending)).filter(|c| c.key.session_id == session_id).map(|c| &c.hist)
+    pub(crate) fn of(
+        &self,
+        session_id: SessionId,
+        id: InstanceId,
+        is_pending: bool,
+    ) -> Option<&Arc<CurveHistogram>> {
+        self.cached
+            .get(&(id, is_pending))
+            .filter(|c| c.key.session_id == session_id)
+            .map(|c| &c.hist)
     }
 
     pub(crate) fn keep(&mut self, key: ToolInputKey, is_pending: bool, hist: CurveHistogram) {
-        self.cached.insert((key.id, is_pending), Cached { key, hist: Arc::new(hist) });
+        self.cached.insert(
+            (key.id, is_pending),
+            Cached {
+                key,
+                hist: Arc::new(hist),
+            },
+        );
     }
 
     pub(crate) fn promote_pending(&mut self, id: InstanceId) {
@@ -63,8 +77,7 @@ impl CurveHistograms {
     }
 
     fn fresh(&self, key: &ToolInputKey, is_pending: bool) -> bool {
-        (self.cached.get(&(key.id, is_pending)))
-            .is_some_and(|c| c.key == *key)
+        (self.cached.get(&(key.id, is_pending))).is_some_and(|c| c.key == *key)
     }
 
     pub(crate) fn in_flight(&self) -> bool {
@@ -75,7 +88,10 @@ impl CurveHistograms {
 impl State {
     pub(crate) fn curve_histogram_for(&self, id: InstanceId) -> Option<&Arc<CurveHistogram>> {
         let is_pending = self.session.doc.is_pending(id);
-        self.session.jobs.curve_histograms.of(self.session.id(), id, is_pending)
+        self.session
+            .jobs
+            .curve_histograms
+            .of(self.session.id(), id, is_pending)
     }
 }
 
@@ -87,7 +103,9 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
 
 fn land(s: &mut State) -> bool {
     let hists = &mut s.session.jobs.curve_histograms;
-    let Some(r) = hists.job.take() else { return false };
+    let Some(r) = hists.job.take() else {
+        return false;
+    };
     let key = match hists.job.is_pending() {
         true => None,
         false => hists.in_flight.take(),
@@ -114,15 +132,31 @@ fn land(s: &mut State) -> bool {
 }
 
 fn request_for_the_open_tool(s: &mut State) {
-    let PanelView::Tool(id) = panel_view(s) else { return };
+    let PanelView::Tool(id) = panel_view(s) else {
+        return;
+    };
     if s.open_in_flight() {
         return;
     }
-    let Some(crate::state::EngineAtEpoch { eng, epoch: engine_epoch }) = s.engine.with_epoch() else { return };
+    let Some(crate::state::EngineAtEpoch {
+        eng,
+        epoch: engine_epoch,
+    }) = s.engine.with_epoch()
+    else {
+        return;
+    };
     let eng = eng.clone();
-    let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else { return };
-    let Some(inst) = s.find_instance(id).cloned() else { return };
-    if !eng.registry().tool(inst.tool()).is_some_and(tool_has_curves) {
+    let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else {
+        return;
+    };
+    let Some(inst) = s.find_instance(id).cloned() else {
+        return;
+    };
+    if !eng
+        .registry()
+        .tool(inst.tool())
+        .is_some_and(tool_has_curves)
+    {
         return;
     }
     let is_pending = s.session.doc.is_pending(id);
@@ -146,8 +180,19 @@ fn request_for_the_open_tool(s: &mut State) {
         guard(
             move || {
                 let superseded = || life.ended();
-                let hist = render_curve_histogram(&eng, &rec, &inst, binned, &superseded, &crate::readback::OffTheUiThread::on_this_worker())?;
-                Ok(Rendered { key, is_pending, hist })
+                let hist = render_curve_histogram(
+                    &eng,
+                    &rec,
+                    &inst,
+                    binned,
+                    &superseded,
+                    &crate::readback::OffTheUiThread::on_this_worker(),
+                )?;
+                Ok(Rendered {
+                    key,
+                    is_pending,
+                    hist,
+                })
             },
             |e| e,
         )
@@ -162,9 +207,17 @@ mod tests {
     fn a_tool_reload_lets_a_failed_histogram_be_asked_for_again() {
         let eng = crate::app_tests::engine_with(Vec::new());
         let mut session = Session::none(&crate::jobs::AppWake::default());
-        let key = crate::state::ToolInputKey { session_id: session.id(), id: prism_core::edit::InstanceId::for_test(1), prefix_sig: 0, engine_epoch: Default::default() };
+        let key = crate::state::ToolInputKey {
+            session_id: session.id(),
+            id: prism_core::edit::InstanceId::for_test(1),
+            prefix_sig: 0,
+            engine_epoch: Default::default(),
+        };
         session.jobs.curve_histograms.failed = Some(key);
         session.follow_a_tool_reload_rendering_nothing(&eng);
-        assert_eq!(session.jobs.curve_histograms.failed, None, "the reload may have fixed what failed");
+        assert_eq!(
+            session.jobs.curve_histograms.failed, None,
+            "the reload may have fixed what failed"
+        );
     }
 }

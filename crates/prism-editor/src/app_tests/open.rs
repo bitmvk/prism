@@ -1,5 +1,5 @@
-use crate::geometry::ImageSize;
 use super::*;
+use crate::geometry::ImageSize;
 use prism_core::tool::Caller;
 
 #[test]
@@ -24,7 +24,10 @@ fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
     let second = rt.state.session.doc.rec().unwrap().source().id.clone();
     assert_ne!(first, second, "identity follows content, not the name");
     assert_eq!(eng.source_count(), 1, "the first photo was released");
-    assert_eq!(rt.state.session.photo.name, "IMG_0001.JPG", "the display name is kept");
+    assert_eq!(
+        rt.state.session.photo.name, "IMG_0001.JPG",
+        "the display name is kept"
+    );
     assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(240, 160));
     assert!(rt.find("status").is_none(), "status bar removed");
 }
@@ -98,12 +101,16 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
         "{:?}",
         rt.state.toasts.shown()
     );
-    assert!(rt.state.session.doc.rec().is_some(), "the open photo is kept");
+    assert!(
+        rt.state.session.doc.rec().is_some(),
+        "the open photo is kept"
+    );
     assert_eq!(rt.state.session.photo.name, "test.png");
     assert_eq!(instances(&rt.state), edits, "the edit stack is kept");
     assert_eq!(
         rt.state
-            .session.doc
+            .session
+            .doc
             .rec()
             .unwrap()
             .find(id)
@@ -152,10 +159,18 @@ fn a_decode_failure_keeps_the_open_photo_and_its_source_until_another_lands() {
     settle(&mut rt, "failed open", |s| {
         toast_text(s).starts_with("Could not open") && idle(s)
     });
-    assert_eq!(rt.state.session.id(), kept, "a failed open drops only itself");
+    assert_eq!(
+        rt.state.session.id(),
+        kept,
+        "a failed open drops only itself"
+    );
     assert!(rt.state.session.doc.rec().is_some());
     assert!(rt.state.has_preview);
-    assert_eq!(rt.state.engine.get().unwrap().source_count(), 1, "the open photo's source is still held");
+    assert_eq!(
+        rt.state.engine.get().unwrap().source_count(),
+        1,
+        "the open photo's source is still held"
+    );
     open_via(&mut rt, "again.png", photo_png());
     settle(&mut rt, "recovered", |s| s.has_preview && idle(s));
     assert_eq!(
@@ -171,11 +186,20 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
     let eng = make_engine(prism_core::testing::gpu()).expect("GPU").engine;
     let session = crate::session::Session::none(&crate::jobs::AppWake::default());
     let superseded = session.life();
-    let current = open_photo_here(&eng, &superseded, FileHandle::from_bytes("a.png", photo_png())).expect("open");
+    let current = open_photo_here(
+        &eng,
+        &superseded,
+        FileHandle::from_bytes("a.png", photo_png()),
+    )
+    .expect("open");
     assert_eq!(eng.source_count(), 1);
 
     drop(session);
-    let stale = open_photo_here(&eng, &superseded, FileHandle::from_bytes("b.png", photo_png2()));
+    let stale = open_photo_here(
+        &eng,
+        &superseded,
+        FileHandle::from_bytes("b.png", photo_png2()),
+    );
     assert!(stale.is_err(), "the superseded open bails");
     assert_eq!(
         eng.source_count(),
@@ -183,7 +207,11 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
         "it never cleared or replaced the source"
     );
     let size = eng
-        .render_size(Caller::Plan, &current.rec, RenderRequest::full(prism_core::RenderScale::SOURCE))
+        .render_size(
+            Caller::Plan,
+            &current.rec,
+            RenderRequest::full(prism_core::RenderScale::SOURCE),
+        )
         .expect("the current photo's source is intact");
     assert_eq!((size.w, size.h), (320, 200));
 }
@@ -193,7 +221,14 @@ fn a_superseded_open_result_is_ignored() {
     let mut rt = opened();
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let kept = rt.state.session.doc.rec().unwrap().source().id.clone();
-    let stale_gen = rt.state.opening.insert(crate::session::Opening::new(&crate::jobs::AppWake::default(), None)).id();
+    let stale_gen = rt
+        .state
+        .opening
+        .insert(crate::session::Opening::new(
+            &crate::jobs::AppWake::default(),
+            None,
+        ))
+        .id();
     rt.update(|s, _| {
         s.opening = Some(crate::session::Opening::new(&s.wake, None));
     });
@@ -210,7 +245,7 @@ fn a_superseded_open_result_is_ignored() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
-        contexts_not_followed: Vec::new(),
+            contexts_not_followed: Vec::new(),
         }))
     });
     rt.update(|s, _| s.open_result(Err(OpenErr::in_the_engine("stale", stale_gen))));
@@ -244,7 +279,7 @@ fn a_superseded_open_result_is_ignored() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
-        contexts_not_followed: Vec::new(),
+            contexts_not_followed: Vec::new(),
         }))
     });
     settle(&mut rt, "fresh open lands", idle);
@@ -259,7 +294,11 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     assert_eq!(panel_view(&s), PanelView::Hidden, "nothing to show");
     s.session.doc.open(record_with(id, "builtin.tone"));
     s.open_the_committed_tool(id);
-    assert_eq!(panel_view(&s), PanelView::Hidden, "no panel without the engine that draws it");
+    assert_eq!(
+        panel_view(&s),
+        PanelView::Hidden,
+        "no panel without the engine that draws it"
+    );
     s.close_panels();
     s.engine.put(keyed_engine_with(vec![]));
     assert_eq!(
@@ -292,12 +331,17 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     );
     s.close_the_tool();
 
-    s.open_panel(EditorPanel::Raw { lens_profiles: false });
+    s.open_panel(EditorPanel::Raw {
+        lens_profiles: false,
+    });
     assert_eq!(panel_view(&s), PanelView::Hidden);
     let rec = s.session.doc.record_behind_the_apps_back();
     rec.edit(&Registry::new(DeviceLimits::DESKTOP), |rec| {
         let demosaic = Instance::for_test(rec.alloc_id(), ToolId::new("builtin.demosaic.bilinear"));
-        rec.set_raw(Some(prism_core::edit::RawBlock { demosaic, tools: Vec::new() }));
+        rec.set_raw(Some(prism_core::edit::RawBlock {
+            demosaic,
+            tools: Vec::new(),
+        }));
     });
     assert_eq!(panel_view(&s), PanelView::Raw);
     s.open_the_committed_tool(id);
@@ -374,7 +418,10 @@ fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
     open_via(&mut rt, "huge.dng", synthetic_dng(1200, 1000));
     settle(&mut rt, "proxied raw open", |s| s.has_preview && idle(s));
     assert!(rt.find("status").is_none(), "status bar removed");
-    assert!(rt.state.toasts.shown().is_none(), "no error toast on proxied open");
+    assert!(
+        rt.state.toasts.shown().is_none(),
+        "no error toast on proxied open"
+    );
 
     let crop = crop_to_half(&mut rt);
     rt.update(|s, _| remove_entry(s, crop));
@@ -395,19 +442,29 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
     let first = rt.state.open_committed_tool().expect("geometry selected");
     tap(&mut rt, &crate::tool_panel::keys::tab(first, "geometry"));
     rt.frame(0.0);
-    assert_eq!(rt.state.session.picks.tab(first), Some(1), "Geometry tab is open");
+    assert_eq!(
+        rt.state.session.picks.tab(first),
+        Some(1),
+        "Geometry tab is open"
+    );
 
     open_via(&mut rt, "second.png", photo_png2());
     settle(&mut rt, "second photo", |s| {
         s.session.photo.name == "second.png" && s.has_preview && idle(s)
     });
-    assert!(rt.state.session.picks.is_empty(), "per-photo tab state was dropped");
+    assert!(
+        rt.state.session.picks.is_empty(),
+        "per-photo tab state was dropped"
+    );
     assert!(rt.state.session.shown.fit.crop_view().is_none());
     assert!(rt.state.session.picks.is_empty());
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added on new photo", idle);
-    let second = rt.state.open_committed_tool().expect("geometry selected again");
+    let second = rt
+        .state
+        .open_committed_tool()
+        .expect("geometry selected again");
     let eng = rt.state.engine.cloned().unwrap();
     let def = eng
         .registry()
@@ -475,7 +532,10 @@ fn opening_a_panel_never_clips_the_shrinking_photo() {
     }
     assert!(animated, "the panel opening animated the stage");
     assert!(checked > 10, "the photo was drawn while the panel opened");
-    assert!(rt.state.session.stage.anim.is_none(), "the animation settled");
+    assert!(
+        rt.state.session.stage.anim.is_none(),
+        "the animation settled"
+    );
 }
 
 struct HeldPhoto {
@@ -497,8 +557,16 @@ fn the_first_open_shows_opening_instead_of_the_empty_state() {
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     assert!(texts(&rt).iter().any(|t| t == "No photo yet"));
     let (release, held) = std::sync::mpsc::channel::<()>();
-    let photo = HeldPhoto { bytes: photo_png(), released: Mutex::new(held) };
-    rt.update(|s, _| s.open(rune::FileHandle::from_provider("photo.png".to_string(), photo)));
+    let photo = HeldPhoto {
+        bytes: photo_png(),
+        released: Mutex::new(held),
+    };
+    rt.update(|s, _| {
+        s.open(rune::FileHandle::from_provider(
+            "photo.png".to_string(),
+            photo,
+        ))
+    });
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
     }
@@ -519,7 +587,10 @@ fn the_first_open_shows_opening_instead_of_the_empty_state() {
 fn an_export_shows_progress_until_its_bytes_land() {
     let mut rt = opened();
     rt.frame(0.0);
-    assert!(rt.find(crate::stage::keys::RENDER_INDICATOR).is_none(), "idle: no indicator");
+    assert!(
+        rt.find(crate::stage::keys::RENDER_INDICATOR).is_none(),
+        "idle: no indicator"
+    );
     let held = rt.state.engine.get().unwrap().hold_renders();
     export_now(&mut rt);
     for _ in 0..5 {
@@ -583,10 +654,7 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     assert_eq!(role, "button");
 
     for (key, min_h) in [
-        (
-            "instance-dropdown-builtin.tone".to_string(),
-            PANEL_HEADER_H,
-        ),
+        ("instance-dropdown-builtin.tone".to_string(), PANEL_HEADER_H),
         (crate::tool_panel::keys::instance_option(id1), 48.0),
         (crate::tool_panel::keys::instance_delete(id1), 48.0),
     ] {
@@ -603,12 +671,18 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.5);
     let id = rt.state.session.doc.pending().expect("pending Tone").id();
-    tap(&mut rt, &crate::widgets::keys::value(&param_key(id, &exp_path)));
+    tap(
+        &mut rt,
+        &crate::widgets::keys::value(&param_key(id, &exp_path)),
+    );
     let field = rt.state.value_entry.field().cloned().expect("dialog open");
     assert_eq!(field.label, "Exposure");
     assert_eq!(rt.state.value_entry.typed(), "+0.00");
     assert!(rt.find("value-entry-dialog").is_some());
-    assert!(rt.find(crate::value_entry::keys::VALUE_ENTRY_FIELD).is_some());
+    assert!(
+        rt.find(crate::value_entry::keys::VALUE_ENTRY_FIELD)
+            .is_some()
+    );
     let range = rt
         .elements()
         .into_iter()
@@ -630,10 +704,16 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
         "an invalid value keeps the dialog open"
     );
     type_value(&mut rt, "9");
-    assert_eq!(error(&rt).as_deref(), Some("Must be between -5.00 and +5.00 EV"));
+    assert_eq!(
+        error(&rt).as_deref(),
+        Some("Must be between -5.00 and +5.00 EV")
+    );
     tap(&mut rt, "value-entry-ok");
     assert!(rt.state.value_entry.is_open());
-    assert!(rt.state.session.doc.pending().is_some(), "nothing was written");
+    assert!(
+        rt.state.session.doc.pending().is_some(),
+        "nothing was written"
+    );
 
     type_value(&mut rt, "+1.5 EV");
     assert_eq!(error(&rt), None);
@@ -649,7 +729,10 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
 
     rt.update(|s, _| set_param(s, id, &exp_path, 1.504, Progress::Completed));
     settle(&mut rt, "fine exposure", idle);
-    tap(&mut rt, &crate::widgets::keys::value(&param_key(id, &exp_path)));
+    tap(
+        &mut rt,
+        &crate::widgets::keys::value(&param_key(id, &exp_path)),
+    );
     assert_eq!(rt.state.value_entry.typed(), "+1.50");
     let field = rt.state.value_entry.field().cloned().unwrap();
     assert!(value_entry::check(&rt.state, &field, "1.5 abc").is_err());
@@ -664,7 +747,10 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     rt.update(|s, _| set_param(s, id, &exp_path, 1.5, Progress::Completed));
     settle(&mut rt, "exposure restored", idle);
 
-    tap(&mut rt, &crate::widgets::keys::value(&param_key(id, &exp_path)));
+    tap(
+        &mut rt,
+        &crate::widgets::keys::value(&param_key(id, &exp_path)),
+    );
     assert_eq!(rt.state.value_entry.typed(), "+1.50");
     type_value(&mut rt, "-2");
     tap(&mut rt, "value-entry-cancel");
@@ -673,7 +759,13 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
 
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.white_balance")));
     rt.frame(0.5);
-    let wb = rt.state.session.doc.pending().expect("pending White Balance").id();
+    let wb = rt
+        .state
+        .session
+        .doc
+        .pending()
+        .expect("pending White Balance")
+        .id();
     let temp = param_path!("temperature").clone();
     tap(&mut rt, &crate::widgets::keys::value(&param_key(wb, &temp)));
     assert_eq!(rt.state.value_entry.typed(), "6500");
@@ -749,7 +841,12 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
 
 fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> Vec<u8> {
     let img = eng
-        .export_image(rec, prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8), prism_core::ExportSize::Original, None)
+        .export_image(
+            rec,
+            prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8),
+            prism_core::ExportSize::Original,
+            None,
+        )
         .expect("full-res export");
     prism_core::export::encode(&img, prism_core::ExportFormat::Jpeg { quality: 92 }, None).unwrap()
 }

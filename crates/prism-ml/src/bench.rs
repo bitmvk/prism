@@ -93,14 +93,15 @@ impl BenchSpec {
             version: raw.version,
             photo: raw.photo,
             mask: raw.mask,
-            cases: (raw.cases.into_iter())
-                .filter_map(readable_case)
-                .collect(),
+            cases: (raw.cases.into_iter()).filter_map(readable_case).collect(),
         })
     }
 
     pub fn fetch(url: &str) -> Result<Self> {
-        Self::parse(&crate::http::read_whole(&mut crate::http::get(url)?, MAX_SPEC_BYTES)?)
+        Self::parse(&crate::http::read_whole(
+            &mut crate::http::get(url)?,
+            MAX_SPEC_BYTES,
+        )?)
     }
 
     pub fn groups(&self) -> Vec<&str> {
@@ -122,8 +123,8 @@ impl BenchSpec {
     }
 
     fn extras(&self, group: &str) -> Vec<(&'static str, &Download)> {
-        let matting = (self.runnable(group).iter())
-            .any(|c| c.entry.manifest.kind == crate::Kind::Matting);
+        let matting =
+            (self.runnable(group).iter()).any(|c| c.entry.manifest.kind == crate::Kind::Matting);
         match &self.mask {
             Some(m) if matting => vec![(MASK, m)],
             _ => Vec::new(),
@@ -151,10 +152,7 @@ impl BenchSpec {
     ) -> Result<()> {
         let total = self.missing_bytes(store, group);
         std::fs::create_dir_all(store.dir())?;
-        crate::store::check_space(
-            store.dir(),
-            total,
-        )?;
+        crate::store::check_space(store.dir(), total)?;
         let mut done = 0u64;
         for (name, file) in std::iter::once((PHOTO, &self.photo)).chain(self.extras(group)) {
             let path = store.dir().join(name);
@@ -162,10 +160,20 @@ impl BenchSpec {
                 continue;
             }
             let mut resp = crate::http::get(&file.url)?;
-            let mut body = resp.body_mut().with_config().limit(MAX_EXTRA_FILE_BYTES).reader();
+            let mut body = resp
+                .body_mut()
+                .with_config()
+                .limit(MAX_EXTRA_FILE_BYTES)
+                .reader();
             let base = done;
             let part = crate::store::download_part_of(store.dir(), name);
-            crate::store::download_to_part(&part, &mut body, &file.sha256, &|d| progress(base + d, total), cancel)?;
+            crate::store::download_to_part(
+                &part,
+                &mut body,
+                &file.sha256,
+                &|d| progress(base + d, total),
+                cancel,
+            )?;
             std::fs::rename(&part, &path)?;
             done += file.bytes;
             progress(done, total);
@@ -206,8 +214,8 @@ impl BenchSpec {
             for accel in accels {
                 let label = format!("{} · {}", m.name, accel.name());
                 let result = if m.kind == crate::Kind::Matting {
-                    let input = matting_inputs
-                        .get_or_insert_with(|| MattingInput::new(store, &srgb, size));
+                    let input =
+                        matting_inputs.get_or_insert_with(|| MattingInput::new(store, &srgb, size));
                     match input {
                         Ok(input) => run_matting_case(store, m, accel, input),
                         Err(e) => Err(MlError::Runtime(e.to_string())),
@@ -224,9 +232,7 @@ impl BenchSpec {
                                 t.mae = Some(i.band_diff(r, &mask));
                             }
                         }
-                        None if c.reference && accel == Accelerator::Cpu => {
-                            reference = Some(mask)
-                        }
+                        None if c.reference && accel == Accelerator::Cpu => reference = Some(mask),
                         None => {}
                     }
                     t
@@ -266,13 +272,18 @@ struct MattingInput {
 
 impl MattingInput {
     fn new(store: &ModelStore, srgb: &[[f32; 3]], size: Size) -> Result<Self> {
-        let mask = std::fs::read(store.dir().join(MASK))
-            .map_err(|_| MlError::Runtime("no mask for matting: the test spec has none, or it isn't downloaded".into()))?;
+        let mask = std::fs::read(store.dir().join(MASK)).map_err(|_| {
+            MlError::Runtime(
+                "no mask for matting: the test spec has none, or it isn't downloaded".into(),
+            )
+        })?;
         let mask = ::image::load_from_memory(&mask)
             .map_err(|e| MlError::Runtime(format!("the test mask: {e}")))?
             .to_luma8();
         if (mask.width(), mask.height()) != (size.w, size.h) {
-            return Err(MlError::Runtime("the test mask isn't the photo's size".into()));
+            return Err(MlError::Runtime(
+                "the test mask isn't the photo's size".into(),
+            ));
         }
         let s = MATTING_LONG_EDGE_PX as f32 / size.w.max(size.h) as f32;
         let to = Size::new(
@@ -280,7 +291,10 @@ impl MattingInput {
             (size.h as f32 * s).round() as u32,
         );
         let m: Vec<[f32; 1]> = mask.pixels().map(|p| [p.0[0] as f32 / 255.0]).collect();
-        let m: Vec<f32> = image::resample(&m, size, to).into_iter().map(|p| p[0]).collect();
+        let m: Vec<f32> = image::resample(&m, size, to)
+            .into_iter()
+            .map(|p| p[0])
+            .collect();
         let trimap = matting::trimap(&m, to, matting::band_radius(to));
         let dist = matting::distances(&trimap, to);
         Ok(Self {
@@ -345,7 +359,14 @@ fn run_matting_case(
             msg
         })
     };
-    let alpha = matting::matte_with(&input.trimap, &input.dist, &input.coarse, input.size, tile, &mut run);
+    let alpha = matting::matte_with(
+        &input.trimap,
+        &input.dist,
+        &input.coarse,
+        input.size,
+        tile,
+        &mut run,
+    );
     let alpha = match (alpha, failed) {
         (_, Some(e)) => return Err(e),
         (Err(e), None) => return Err(MlError::Runtime(e)),
@@ -447,7 +468,10 @@ mod tests {
             let (mut connection, _) = listener.accept().unwrap();
             let mut request = [0u8; 1024];
             let _ = connection.read(&mut request);
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
             connection.write_all(head.as_bytes()).unwrap();
             connection.write_all(body).unwrap();
         });
@@ -455,7 +479,10 @@ mod tests {
     }
 
     fn spec_with_the_photo_at(url: &str, sha256: &str) -> BenchSpec {
-        let json = format!(r#"{{"version":1,"photo":{{"url":"{url}","sha256":"{sha256}","bytes":{}}},"cases":[]}}"#, PHOTO_BYTES.len());
+        let json = format!(
+            r#"{{"version":1,"photo":{{"url":"{url}","sha256":"{sha256}","bytes":{}}},"cases":[]}}"#,
+            PHOTO_BYTES.len()
+        );
         BenchSpec::parse(json.as_bytes()).unwrap()
     }
 
@@ -466,20 +493,30 @@ mod tests {
     }
 
     fn how_the_file_runs(m: &crate::Manifest) -> crate::Manifest {
-        crate::Manifest { id: "listing".into(), name: String::new(), description: String::new(), license: String::new(), ..m.clone() }
+        crate::Manifest {
+            id: "listing".into(),
+            name: String::new(),
+            description: String::new(),
+            license: String::new(),
+            ..m.clone()
+        }
     }
 
     #[test]
     fn a_bench_case_of_a_catalog_file_runs_it_as_the_catalog_says() {
-        let bench: serde_json::Value = serde_json::from_str(include_str!("../../../models/bench.json")).unwrap();
-        let catalog: serde_json::Value = serde_json::from_str(include_str!("../../../models/catalog.json")).unwrap();
+        let bench: serde_json::Value =
+            serde_json::from_str(include_str!("../../../models/bench.json")).unwrap();
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../../../models/catalog.json")).unwrap();
         let catalog: Vec<CatalogEntry> = (catalog["models"].as_array().unwrap().iter())
             .map(|e| serde_json::from_value(e.clone()).unwrap())
             .collect();
         let mut compared = 0;
         for case in bench["cases"].as_array().unwrap() {
             let case: BenchCase = serde_json::from_value(case.clone()).unwrap();
-            let Some(listed) = catalog.iter().find(|e| e.sha256 == case.entry.sha256) else { continue };
+            let Some(listed) = catalog.iter().find(|e| e.sha256 == case.entry.sha256) else {
+                continue;
+            };
             assert_eq!(
                 how_the_file_runs(&case.entry.manifest),
                 how_the_file_runs(&listed.manifest),
@@ -487,7 +524,12 @@ mod tests {
                 case.entry.manifest.id,
                 listed.manifest.id
             );
-            assert_eq!((&case.entry.url, case.entry.bytes), (&listed.url, listed.bytes), "{}", case.entry.manifest.id);
+            assert_eq!(
+                (&case.entry.url, case.entry.bytes),
+                (&listed.url, listed.bytes),
+                "{}",
+                case.entry.manifest.id
+            );
             compared += 1;
         }
         assert!(compared > 0, "some bench cases run catalog files");
@@ -497,8 +539,14 @@ mod tests {
     #[test]
     fn a_bench_run_times_a_fresh_open_for_every_case_and_leaves_no_session_open() {
         let store = a_bench_folder("fresh-opens");
-        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx")).unwrap();
-        let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx"),
+        )
+        .unwrap();
+        let sha: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let case = |reference: bool| {
             format!(
                 r#"{{"model":"g","id":"test.bench","name":"Bench","kind":"subject","input":{{"name":"input","sizes":[32]}},
@@ -506,18 +554,41 @@ mod tests {
                 bytes.len()
             )
         };
-        let json = format!(r#"{{"version":1,"photo":{{"url":"","sha256":"","bytes":0}},"cases":[{},{}]}}"#, case(true), case(false));
+        let json = format!(
+            r#"{{"version":1,"photo":{{"url":"","sha256":"","bytes":0}},"cases":[{},{}]}}"#,
+            case(true),
+            case(false)
+        );
         let spec = BenchSpec::parse(json.as_bytes()).unwrap();
         assert_eq!(spec.cases.len(), 2, "both cases read");
         let manifest = &spec.cases[0].entry.manifest;
-        store.install_from(manifest, &sha, &mut bytes.as_slice(), bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)).unwrap();
-        ::image::RgbImage::from_pixel(32, 32, ::image::Rgb([128, 128, 128])).save_with_format(store.dir().join(PHOTO), ::image::ImageFormat::Png).unwrap();
+        store
+            .install_from(
+                manifest,
+                &sha,
+                &mut bytes.as_slice(),
+                bytes.len() as u64,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        ::image::RgbImage::from_pixel(32, 32, ::image::Rgb([128, 128, 128]))
+            .save_with_format(store.dir().join(PHOTO), ::image::ImageFormat::Png)
+            .unwrap();
         let opened_before = crate::store::sessions_opened();
         let mut rows = Vec::new();
         spec.run(&store, "g", &mut |r| rows.push(r)).unwrap();
         assert!(rows.iter().all(|r| r.result.is_ok()), "{rows:?}");
-        assert_eq!(crate::store::sessions_opened() - opened_before, 2, "each case times its own open");
-        assert_eq!(store.sessions_kept(), 0, "the bench keeps no session after its run");
+        assert_eq!(
+            crate::store::sessions_opened() - opened_before,
+            2,
+            "each case times its own open"
+        );
+        assert_eq!(
+            store.sessions_kept(),
+            0,
+            "the bench keeps no session after its run"
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -527,14 +598,29 @@ mod tests {
         let wrong = spec_with_the_photo_at(&serve_once(PHOTO_BYTES), &"0".repeat(64));
         let failed = wrong.download(&store, "none", &|_, _| {}, &AtomicBool::new(false));
         assert!(matches!(failed, Err(MlError::Checksum)), "{failed:?}");
-        let left: Vec<_> = std::fs::read_dir(store.dir()).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
-        assert!(left.is_empty(), "a photo that failed its checksum leaves nothing: {left:?}");
+        let left: Vec<_> = std::fs::read_dir(store.dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .collect();
+        assert!(
+            left.is_empty(),
+            "a photo that failed its checksum leaves nothing: {left:?}"
+        );
 
-        let sha: String = Sha256::digest(PHOTO_BYTES).iter().map(|b| format!("{b:02x}")).collect();
+        let sha: String = Sha256::digest(PHOTO_BYTES)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let right = spec_with_the_photo_at(&serve_once(PHOTO_BYTES), &sha);
-        right.download(&store, "none", &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        right
+            .download(&store, "none", &|_, _| {}, &AtomicBool::new(false))
+            .unwrap();
         assert_eq!(std::fs::read(store.dir().join(PHOTO)).unwrap(), PHOTO_BYTES);
-        assert!(!crate::store::download_part_of(store.dir(), PHOTO).exists(), "the part file was renamed");
+        assert!(
+            !crate::store::download_part_of(store.dir(), PHOTO).exists(),
+            "the part file was renamed"
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 }

@@ -1,8 +1,8 @@
-use prism_core::tool::Caller;
-use crate::document::{Progress};
 use super::*;
 use crate::crop_frame::shown_value;
+use crate::document::Progress;
 use crate::geometry::{StagePt, StageRect, StageSize};
+use prism_core::tool::Caller;
 
 #[derive(Clone)]
 struct Target {
@@ -116,17 +116,24 @@ pub(crate) fn on_canvas(
     let is_geom_crop =
         uncropped.is_some() && targets.iter().any(|t| matches!(t.kind, TargetKind::Rect));
     let display_frame = match &uncropped {
-        Some(p) if is_geom_crop => s.hook_defined(def, def.callbacks.bounds(Caller::Gesture, p, &tool_ctx, frame))?.unwrap_or(frame),
+        Some(p) if is_geom_crop => s
+            .hook_defined(
+                def,
+                def.callbacks.bounds(Caller::Gesture, p, &tool_ctx, frame),
+            )?
+            .unwrap_or(frame),
         _ => frame,
     };
     if is_geom_crop
-        && let Some(handles) = s.hook_defined(def, def.callbacks.handles(Caller::Gesture, inst.params(), &tool_ctx))?
-        && let Some(eff_r) = handles
-            .into_iter()
-            .find_map(|h| match h.shape {
-                HandleShape::Rect(r) => Some(r),
-                _ => None,
-            })
+        && let Some(handles) = s.hook_defined(
+            def,
+            def.callbacks
+                .handles(Caller::Gesture, inst.params(), &tool_ctx),
+        )?
+        && let Some(eff_r) = handles.into_iter().find_map(|h| match h.shape {
+            HandleShape::Rect(r) => Some(r),
+            _ => None,
+        })
         && let Some(t) = targets
             .iter_mut()
             .find(|t| matches!(t.kind, TargetKind::Rect))
@@ -164,7 +171,9 @@ pub(crate) fn on_canvas(
         .w_full()
         .h_full()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
-            let img = s.zoom().image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
+            let img = s
+                .zoom()
+                .image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
             match d.phase {
                 Phase::Down => {
                     let hits = handle_hits(&drag_targets, display_frame, img);
@@ -174,7 +183,9 @@ pub(crate) fn on_canvas(
                             d.data = -1.0;
                             return;
                         }
-                        s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
+                        s.end_photo_gesture(
+                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
+                        );
                         s.cancel_original_speculation();
                         s.hold_crop_tiles();
                         d.data = 0.0;
@@ -194,7 +205,9 @@ pub(crate) fn on_canvas(
                         }
                         return;
                     };
-                    s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
+                    s.end_photo_gesture(
+                        crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
+                    );
                     s.cancel_original_speculation();
                     if is_geom_crop {
                         s.hold_crop_tiles();
@@ -344,8 +357,7 @@ pub(crate) fn on_canvas(
                     let draft = s.session.view.crop.draft.take().map(|(_, rect)| rect);
                     if d.cancelled() {
                         if moved
-                            && let Some(now) =
-                                draft.or_else(|| shown_value(s, id, &target.path))
+                            && let Some(now) = draft.or_else(|| shown_value(s, id, &target.path))
                         {
                             set_param_value(s, id, &target.path, now, Progress::Completed);
                         }
@@ -418,7 +430,16 @@ fn apply_geometry_crop_drag(
     let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
     let tool = s.find_instance(id)?.tool().clone();
     crate::crop_frame::write_crop_rect(s, &tool, &mut params, cd.start_val.clone())?;
-    s.hook_value(def, def.drag(Caller::Gesture, &mut params, tool_ctx, crop_handle_id(cd.comp), p))?;
+    s.hook_value(
+        def,
+        def.drag(
+            Caller::Gesture,
+            &mut params,
+            tool_ctx,
+            crop_handle_id(cd.comp),
+            p,
+        ),
+    )?;
     params.at(&def.crop_controls()?.rect).cloned()
 }
 
@@ -606,7 +627,11 @@ pub(crate) fn photo_lines(
         .live_rect(&lines.rect)
         .live_scale(&lines.counter)
         .shape_with(move |[w, h], dpr| {
-            let f = if stage.width > 0.0 { w / stage.width } else { 1.0 };
+            let f = if stage.width > 0.0 {
+                w / stage.width
+            } else {
+                1.0
+            };
             build(img.scaled(f), [w, h], dpr)
         })
         .transition(rune::Transition::none())
@@ -655,7 +680,9 @@ pub(crate) fn local_to_image(x: f32, y: f32, frame: Rect, img: StageRect) -> Pt 
         return frame.min;
     }
     Pt::new(
-        (frame.min.x + (x - img.origin.x) / img.size.width * frame.width()).clamp(frame.min.x, frame.max.x),
-        (frame.min.y + (y - img.origin.y) / img.size.height * frame.height()).clamp(frame.min.y, frame.max.y),
+        (frame.min.x + (x - img.origin.x) / img.size.width * frame.width())
+            .clamp(frame.min.x, frame.max.x),
+        (frame.min.y + (y - img.origin.y) / img.size.height * frame.height())
+            .clamp(frame.min.y, frame.max.y),
     )
 }

@@ -10,18 +10,29 @@ struct AndroidPins {
 fn android_pins_of_the_workspace(manifest: &Path) -> AndroidPins {
     let workspace_manifest = manifest.join("../../Cargo.toml");
     println!("cargo:rerun-if-changed={}", workspace_manifest.display());
-    let text = std::fs::read_to_string(&workspace_manifest).expect("prism-jxl is built inside the Prism workspace");
+    let text = std::fs::read_to_string(&workspace_manifest)
+        .expect("prism-jxl is built inside the Prism workspace");
     let workspace: toml::Table = text.parse().expect("the workspace Cargo.toml parses");
     let android = &workspace["workspace"]["metadata"]["android"];
     AndroidPins {
-        ndk: android["ndk"].as_str().expect("workspace.metadata.android.ndk is a version string").to_string(),
-        min_api: android["min_api"].as_integer().expect("workspace.metadata.android.min_api is an API level"),
+        ndk: android["ndk"]
+            .as_str()
+            .expect("workspace.metadata.android.ndk is a version string")
+            .to_string(),
+        min_api: android["min_api"]
+            .as_integer()
+            .expect("workspace.metadata.android.min_api is an API level"),
     }
 }
 
 const OUT_DIR_DEPTH_BELOW_PROFILE_DIR: usize = 3;
 
-const LIBJXL_PARTS_THE_BUILD_USES: [&str; 4] = ["libjxl/CMakeLists.txt", "libjxl/cmake", "libjxl/lib", "libjxl/third_party"];
+const LIBJXL_PARTS_THE_BUILD_USES: [&str; 4] = [
+    "libjxl/CMakeLists.txt",
+    "libjxl/cmake",
+    "libjxl/lib",
+    "libjxl/third_party",
+];
 
 const CMAKE_CACHE: &str = "CMakeCache.txt";
 
@@ -32,7 +43,10 @@ fn main() {
     let target = env::var("TARGET").unwrap();
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    for p in ["build.rs", "shim"].into_iter().chain(LIBJXL_PARTS_THE_BUILD_USES) {
+    for p in ["build.rs", "shim"]
+        .into_iter()
+        .chain(LIBJXL_PARTS_THE_BUILD_USES)
+    {
         println!("cargo:rerun-if-changed={p}");
     }
     for v in [
@@ -128,8 +142,16 @@ fn main() {
         &cmake,
     );
 
-    for dir in ["", "libjxl/lib", "libjxl/third_party/highway", "libjxl/third_party/brotli"] {
-        println!("cargo:rustc-link-search=native={}", build.join(dir).display());
+    for dir in [
+        "",
+        "libjxl/lib",
+        "libjxl/third_party/highway",
+        "libjxl/third_party/brotli",
+    ] {
+        println!(
+            "cargo:rustc-link-search=native={}",
+            build.join(dir).display()
+        );
     }
     for lib in static_libs_dependents_first() {
         println!("cargo:rustc-link-lib=static={lib}");
@@ -154,17 +176,24 @@ fn configure_when_its_arguments_changed(cfg: &mut Command, cmake: &str, build: &
     let stamp = configure_stamp_beside(build);
     let configured = build.join(CMAKE_CACHE).is_file();
     if configured && std::fs::read_to_string(&stamp).is_ok_and(|last| last == arguments) {
-        println!("prism-jxl: CMake configure skipped, its arguments are those of {}", stamp.display());
+        println!(
+            "prism-jxl: CMake configure skipped, its arguments are those of {}",
+            stamp.display()
+        );
         return;
     }
     println!("prism-jxl: CMake configure runs");
     let _ = std::fs::remove_file(&stamp);
     run(cfg, cmake);
-    std::fs::write(&stamp, arguments).expect("prism-jxl: the configure stamp is written beside the build directory");
+    std::fs::write(&stamp, arguments)
+        .expect("prism-jxl: the configure stamp is written beside the build directory");
 }
 
 fn configure_stamp_beside(build: &Path) -> PathBuf {
-    let mut name = build.file_name().expect("the CMake build directory has a name").to_os_string();
+    let mut name = build
+        .file_name()
+        .expect("the CMake build directory has a name")
+        .to_os_string();
     name.push(".configure-arguments");
     build.with_file_name(name)
 }

@@ -1,6 +1,6 @@
-use crate::{IconId, UiIcon};
-use crate::{IntoButton, ButtonFeel};
 use super::*;
+use crate::{ButtonFeel, IntoButton};
+use crate::{IconId, UiIcon};
 use rune::PointerPress;
 
 const DEPTH_INDENT: f32 = 16.0;
@@ -9,7 +9,10 @@ const TOGGLE_W: f32 = 22.0;
 pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let t = tok::theme(true);
     let place = place(s);
-    let mut c = col().key(crate::desktop::keys::DESK_STACK_LIST).w_full().gap(1.0);
+    let mut c = col()
+        .key(crate::desktop::keys::DESK_STACK_LIST)
+        .w_full()
+        .gap(1.0);
     let top_first: Vec<&StackEntry> = rec.entries_at(place).iter().rev().collect();
     let raw = rec.raw().filter(|_| place == Place::Stack);
     if top_first.is_empty() && raw.is_none() {
@@ -50,7 +53,11 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 } else {
                     Color::TRANSPARENT
                 })
-                .into_button("desk-entry-raw", format!("RAW, {demosaic}"), ButtonFeel::Row)
+                .into_button(
+                    "desk-entry-raw",
+                    format!("RAW, {demosaic}"),
+                    ButtonFeel::Row,
+                )
                 .el()
                 .child(icon(s, UiIcon::Raw, ROW_ICON).opacity(0.7))
                 .child(
@@ -62,7 +69,9 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                         .truncate(),
                 )
                 .on_press(|s: &mut State| {
-                    s.open_panel(EditorPanel::Raw { lens_profiles: false });
+                    s.open_panel(EditorPanel::Raw {
+                        lens_profiles: false,
+                    });
                 }),
         );
     }
@@ -83,8 +92,12 @@ fn entry_row(
         StackEntry::Tool(inst) => crate::tool_sources_ui::row_flag(s, eng, inst),
         StackEntry::Masked(_) => None,
     };
-    let missing = flag.as_ref().is_some_and(crate::tool_sources_ui::RowFlag::skipped);
-    let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(s, eng, rec, entry));
+    let missing = flag
+        .as_ref()
+        .is_some_and(crate::tool_sources_ui::RowFlag::skipped);
+    let name = flag
+        .map(crate::tool_sources_ui::RowFlag::into_label)
+        .unwrap_or_else(|| entry_label(s, eng, rec, entry));
     let (icon_id, enabled) = match entry {
         StackEntry::Tool(inst) => (IconId::Tool(inst.tool()), inst.enabled()),
         StackEntry::Masked(m) => (IconId::Ui(UiIcon::Mask), m.enabled),
@@ -117,7 +130,11 @@ fn entry_row(
         .center()
         .radius(4.0)
         .group_opacity(0.0, 1.0)
-        .into_button(format!("desk-entry-delete-{}", id.number()), format!("Delete {name}"), ButtonFeel::Row)
+        .into_button(
+            format!("desk-entry-delete-{}", id.number()),
+            format!("Delete {name}"),
+            ButtonFeel::Row,
+        )
         .help("Delete (Del)")
         .el()
         .child(icon(s, UiIcon::Close, 13.0))
@@ -136,7 +153,11 @@ fn entry_row(
             Color::TRANSPARENT
         })
         .hover_group()
-        .into_button(crate::desktop::keys::desk_entry(id), name.clone(), ButtonFeel::Row)
+        .into_button(
+            crate::desktop::keys::desk_entry(id),
+            name.clone(),
+            ButtonFeel::Row,
+        )
         .el()
         .child(toggle)
         .child(icon(s, icon_id, ROW_ICON).opacity(if enabled && !missing { 1.0 } else { 0.45 }))

@@ -1,7 +1,7 @@
 use crate::params::BlobRef;
+use crate::shared::Shared;
 use crate::tool::Blob;
 use std::collections::{BTreeMap, BTreeSet};
-use crate::shared::Shared;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
@@ -34,7 +34,9 @@ pub struct Blobs(Shared<BTreeMap<BlobRef, Stored>>);
 
 impl Blobs {
     pub(crate) fn from_saved(blobs: BTreeMap<BlobRef, Blob>) -> Self {
-        Self(Shared::new(blobs.into_iter().map(|(r, b)| (r, Stored::of(b))).collect()))
+        Self(Shared::new(
+            blobs.into_iter().map(|(r, b)| (r, Stored::of(b))).collect(),
+        ))
     }
 
     fn stored_mut(&mut self) -> &mut BTreeMap<BlobRef, Stored> {
@@ -55,8 +57,12 @@ impl Blobs {
     }
 
     pub(crate) fn merge(&mut self, other: &Blobs) {
-        let missing: Vec<(BlobRef, Stored)> =
-            other.0.iter().filter(|(r, b)| self.0.get(*r) != Some(*b)).map(|(r, b)| (r.clone(), b.clone())).collect();
+        let missing: Vec<(BlobRef, Stored)> = other
+            .0
+            .iter()
+            .filter(|(r, b)| self.0.get(*r) != Some(*b))
+            .map(|(r, b)| (r.clone(), b.clone()))
+            .collect();
         if !missing.is_empty() {
             self.stored_mut().extend(missing);
         }
@@ -121,17 +127,31 @@ mod tests {
         assert_eq!(a.content_of(&name), again.content_of(&name));
         let mut put = Blobs::default();
         let r = put.put(one_value(0.25));
-        assert_eq!(put.content_of(&r), a.content_of(&name), "a blob put by content has the same key as one loaded by name");
+        assert_eq!(
+            put.content_of(&r),
+            a.content_of(&name),
+            "a blob put by content has the same key as one loaded by name"
+        );
     }
 
     #[test]
     fn stores_compare_by_the_content_key_without_reading_pixels() {
         let name = BlobRef("named-by-hand".into());
-        let mut same_key_other_pixels = Blobs::from_saved(BTreeMap::from([(name.clone(), one_value(0.25))]));
+        let mut same_key_other_pixels =
+            Blobs::from_saved(BTreeMap::from([(name.clone(), one_value(0.25))]));
         let original = same_key_other_pixels.clone();
-        let stored = same_key_other_pixels.stored_mut().get_mut(&name).expect("the blob just saved");
+        let stored = same_key_other_pixels
+            .stored_mut()
+            .get_mut(&name)
+            .expect("the blob just saved");
         stored.blob = Arc::new(one_value(0.75));
-        assert_eq!(same_key_other_pixels, original, "two stores holding one content key are equal whatever the pixels behind it");
-        assert_ne!(Blobs::from_saved(BTreeMap::from([(name, one_value(0.75))])), original);
+        assert_eq!(
+            same_key_other_pixels, original,
+            "two stores holding one content key are equal whatever the pixels behind it"
+        );
+        assert_ne!(
+            Blobs::from_saved(BTreeMap::from([(name, one_value(0.75))])),
+            original
+        );
     }
 }

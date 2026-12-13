@@ -1,12 +1,12 @@
-use crate::geometry::ImageSize;
 use super::*;
+use crate::geometry::ImageSize;
 use crate::tool_row::{DEFAULT_PINS, MASKS_CELL, tool_order};
+use prism_core::Params;
 use prism_core::edit::SourceRef;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::ParamSpec;
 use prism_core::params::{Curve, RangeVal, WheelVal};
 use prism_core::util::hash_bytes;
-use prism_core::{Params};
 use rune::{Env, Runtime};
 use std::sync::atomic::Ordering;
 
@@ -21,7 +21,8 @@ pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
             let image = crate::gpu_image::shown_image(&rt.state, &frame, slot.mark)?;
             let rect = if slot.data[1] > 0.5 {
                 let (w, h) = image.size();
-                crate::geometry::Aspect::of_frame(ImageSize::new(w, h)).fitted_in_device_px(slot.rect)
+                crate::geometry::Aspect::of_frame(ImageSize::new(w, h))
+                    .fitted_in_device_px(slot.rect)
             } else {
                 slot.rect
             };
@@ -48,11 +49,17 @@ impl Shell for DesktopTest {
 }
 
 pub(crate) fn phone_app() -> AppSpec<State> {
-    AppSpec { setup: Some(setup_woken_for_the_harness), ..app_spec::<PhoneTest>() }
+    AppSpec {
+        setup: Some(setup_woken_for_the_harness),
+        ..app_spec::<PhoneTest>()
+    }
 }
 
 pub(crate) fn desktop_app() -> AppSpec<State> {
-    AppSpec { setup: Some(setup_woken_for_the_harness), ..app_spec::<DesktopTest>() }
+    AppSpec {
+        setup: Some(setup_woken_for_the_harness),
+        ..app_spec::<DesktopTest>()
+    }
 }
 
 #[derive(Default)]
@@ -73,7 +80,10 @@ impl AppWakes {
 
     fn wait_past(&self, rung: u64, at_most: std::time::Duration) -> bool {
         let count = self.rung.lock().unwrap();
-        let (count, _) = self.rang.wait_timeout_while(count, at_most, |count| *count == rung).unwrap();
+        let (count, _) = self
+            .rang
+            .wait_timeout_while(count, at_most, |count| *count == rung)
+            .unwrap();
         *count != rung
     }
 }
@@ -88,28 +98,45 @@ fn this_threads_app_wakes() -> Arc<AppWakes> {
 
 fn setup_woken_for_the_harness(s: &mut State, waker: rune::Waker) {
     let wakes = this_threads_app_wakes();
-    setup(s, Arc::new(move || {
-        waker();
-        wakes.ring();
-    }));
+    setup(
+        s,
+        Arc::new(move || {
+            waker();
+            wakes.ring();
+        }),
+    );
 }
 
 const SETTLE_GIVES_UP_AFTER_FRAMES: usize = 3000;
 const SETTLE_GIVES_UP_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 const A_FRAME_WAITS_FOR_A_JOB_AT_MOST: std::time::Duration = std::time::Duration::from_millis(10);
 
-pub(crate) fn settle_until(rt: &mut Runtime<State>, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
+pub(crate) fn settle_until(
+    rt: &mut Runtime<State>,
+    what: &str,
+    done: impl Fn(&Runtime<State>) -> bool,
+) {
     let mut stepper = Stepper::new(1.0 / 60.0);
     loop {
         stepper.step(rt);
         if done(rt) {
             return;
         }
-        assert!(!stepper.gave_up(), "timed out waiting for {what}; toast: {:?}", rt.state.toasts.shown());
+        assert!(
+            !stepper.gave_up(),
+            "timed out waiting for {what}; toast: {:?}",
+            rt.state.toasts.shown()
+        );
     }
 }
 
-fn settle_frames(rt: &mut Runtime<State>, what: &str, dt: f64, done: impl Fn(&State) -> bool, mut check: impl FnMut(&Runtime<State>, usize)) {
+fn settle_frames(
+    rt: &mut Runtime<State>,
+    what: &str,
+    dt: f64,
+    done: impl Fn(&State) -> bool,
+    mut check: impl FnMut(&Runtime<State>, usize),
+) {
     let mut stepper = Stepper::new(dt);
     for step in 0.. {
         stepper.step(rt);
@@ -117,7 +144,11 @@ fn settle_frames(rt: &mut Runtime<State>, what: &str, dt: f64, done: impl Fn(&St
         if done(&rt.state) {
             return;
         }
-        assert!(!stepper.gave_up(), "timed out waiting for {what}; toast: {:?}", rt.state.toasts.shown());
+        assert!(
+            !stepper.gave_up(),
+            "timed out waiting for {what}; toast: {:?}",
+            rt.state.toasts.shown()
+        );
     }
 }
 
@@ -137,12 +168,24 @@ enum NextFrame {
 
 impl Stepper {
     fn new(dt: f64) -> Self {
-        Self { wakes: this_threads_app_wakes(), dt, next: NextFrame::AdvancesTheClock, rung_before_the_last_frame: 0, steps: 0, started: std::time::Instant::now() }
+        Self {
+            wakes: this_threads_app_wakes(),
+            dt,
+            next: NextFrame::AdvancesTheClock,
+            rung_before_the_last_frame: 0,
+            steps: 0,
+            started: std::time::Instant::now(),
+        }
     }
 
     fn step(&mut self, rt: &mut Runtime<State>) {
         if self.steps > 0 {
-            self.next = wait_for_a_job_unless_the_clock_is_due(rt, &self.wakes, self.rung_before_the_last_frame, self.dt);
+            self.next = wait_for_a_job_unless_the_clock_is_due(
+                rt,
+                &self.wakes,
+                self.rung_before_the_last_frame,
+                self.dt,
+            );
         }
         self.rung_before_the_last_frame = self.wakes.rung();
         rt.frame(match self.next {
@@ -153,11 +196,17 @@ impl Stepper {
     }
 
     fn gave_up(&self) -> bool {
-        self.steps >= SETTLE_GIVES_UP_AFTER_FRAMES || self.started.elapsed() >= SETTLE_GIVES_UP_AFTER
+        self.steps >= SETTLE_GIVES_UP_AFTER_FRAMES
+            || self.started.elapsed() >= SETTLE_GIVES_UP_AFTER
     }
 }
 
-fn wait_for_a_job_unless_the_clock_is_due(rt: &Runtime<State>, wakes: &AppWakes, rung: u64, dt: f64) -> NextFrame {
+fn wait_for_a_job_unless_the_clock_is_due(
+    rt: &Runtime<State>,
+    wakes: &AppWakes,
+    rung: u64,
+    dt: f64,
+) -> NextFrame {
     if rt.next_wake().is_some_and(|wake| wake.as_secs_f64() <= dt) {
         return NextFrame::AdvancesTheClock;
     }
@@ -202,8 +251,7 @@ fn runtime() -> Runtime<State> {
 }
 
 fn runtime_at(size: (f32, f32)) -> Runtime<State> {
-    let mut rt = crate::app_hooks(phone_app())
-        .headless_runtime(size, Env::new(true, 3.0));
+    let mut rt = crate::app_hooks(phone_app()).headless_runtime(size, Env::new(true, 3.0));
     rt.state.lib.show(library_ui::Screen::Editor);
     rt
 }
@@ -266,7 +314,10 @@ pub(super) fn stage_settled(s: &State) -> bool {
     let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.5);
     s.session.stage.anim.is_none_or(|a| a.held)
         && (t.stage().is_none()
-            || (near(&t.chrome.to_array(), &chrome_target(s, s.safe_bottom_pt()).to_array()) && near(&t.covers.to_array(), &covers_target(s).to_array())))
+            || (near(
+                &t.chrome.to_array(),
+                &chrome_target(s, s.safe_bottom_pt()).to_array(),
+            ) && near(&t.covers.to_array(), &covers_target(s).to_array())))
 }
 
 pub(super) fn past_stage_motion(rt: &mut Runtime<State>) {
@@ -276,7 +327,10 @@ pub(super) fn past_stage_motion(rt: &mut Runtime<State>) {
         }
         rt.frame(1.0 / 60.0);
     }
-    panic!("the stage never settled: {:?}", rt.state.session.stage.target);
+    panic!(
+        "the stage never settled: {:?}",
+        rt.state.session.stage.target
+    );
 }
 
 pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
@@ -406,8 +460,13 @@ pub(super) fn scroll_into_every_scroller_around(rt: &mut Runtime<State>, key: &s
     }
 }
 
-fn scroll_that_reveals(elements: &[rune::ElementInfo], key: &str) -> Option<((f32, f32), (f32, f32))> {
-    let target = elements.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting)?;
+fn scroll_that_reveals(
+    elements: &[rune::ElementInfo],
+    key: &str,
+) -> Option<((f32, f32), (f32, f32))> {
+    let target = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)?;
     let r = target.rect;
     let mut parent = target.parent;
     while let Some(at) = parent {
@@ -417,7 +476,8 @@ fn scroll_that_reveals(elements: &[rune::ElementInfo], key: &str) -> Option<((f3
         let off_axis = |axis: usize| {
             let (start, len, r_start, r_len) = (p[axis], p[axis + 2], r[axis], r[axis + 2]);
             let outside = r_start < start || r_start + r_len > start + len;
-            (scroller.scroll_axes[axis] && outside && r_len <= len).then_some((start + len * 0.5) - (r_start + r_len * 0.5))
+            (scroller.scroll_axes[axis] && outside && r_len <= len)
+                .then_some((start + len * 0.5) - (r_start + r_len * 0.5))
         };
         let (dx, dy) = (off_axis(0), off_axis(1));
         if dx.is_some() || dy.is_some() {
@@ -463,7 +523,10 @@ pub(super) fn open_via(rt: &mut Runtime<State>, name: &str, bytes: Vec<u8>) {
     rt.update(|s, _| s.open(FileHandle::from_bytes(name, bytes)));
 }
 
-pub(crate) fn opened_then_switched_to(size: (f32, f32), layout: crate::state::Layout) -> Runtime<State> {
+pub(crate) fn opened_then_switched_to(
+    size: (f32, f32),
+    layout: crate::state::Layout,
+) -> Runtime<State> {
     let mut rt = opened_at(size);
     rt.update(|s, _| crate::editor::set_layout(s, layout));
     settle(&mut rt, "the switched layout", idle);
@@ -483,7 +546,9 @@ pub(super) fn opened_with(size: (f32, f32), extra: Vec<ToolDef>) -> Runtime<Stat
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     if !extra.is_empty() {
-        rt.state.engine.put(crate::app_tests::keyed_engine_with(extra));
+        rt.state
+            .engine
+            .put(crate::app_tests::keyed_engine_with(extra));
     }
     assert!(
         rt.state.icons.knows_the_tool(&ToolId::new("builtin.tone")),
@@ -499,7 +564,8 @@ pub(super) fn opened_with(size: (f32, f32), extra: Vec<ToolDef>) -> Runtime<Stat
 }
 
 fn instances(s: &State) -> Vec<(String, bool)> {
-    s.session.doc
+    s.session
+        .doc
         .rec()
         .unwrap()
         .stack()
@@ -566,7 +632,11 @@ fn record_with(id: InstanceId, tool: &str) -> EditRecord {
         id: SourceId("panel-test".into()),
         content_hash: 0,
     };
-    EditRecord::assembled_for_test(source, None, vec![StackEntry::Tool(Instance::for_test(id, ToolId::new(tool)))])
+    EditRecord::assembled_for_test(
+        source,
+        None,
+        vec![StackEntry::Tool(Instance::for_test(id, ToolId::new(tool)))],
+    )
 }
 
 const A_POINTER_HELD_BY_THE_TEST: &str = "a pointer held down by the test";
@@ -583,13 +653,21 @@ pub(crate) fn a_pointer_is_held(s: &State) -> bool {
     s.drag_moved.contains(A_POINTER_HELD_BY_THE_TEST)
 }
 
-pub(crate) fn land_a_tool_reload(rt: &mut Runtime<State>, reloaded: prism_core::engine::KeyedEngine) {
+pub(crate) fn land_a_tool_reload(
+    rt: &mut Runtime<State>,
+    reloaded: prism_core::engine::KeyedEngine,
+) {
     let before_the_reload = rt.state.engine.epoch();
     rt.update(move |s, _| crate::tool_sources::reload_to(s, reloaded));
-    settle(rt, "the reload lands through the tools poll", move |s| s.engine.epoch() != before_the_reload);
+    settle(rt, "the reload lands through the tools poll", move |s| {
+        s.engine.epoch() != before_the_reload
+    });
 }
 
-pub(crate) fn edit_behind_the_apps_back<T>(rec: &mut EditRecord, change: impl FnOnce(&mut RecordEdit<'_>) -> T) -> T {
+pub(crate) fn edit_behind_the_apps_back<T>(
+    rec: &mut EditRecord,
+    change: impl FnOnce(&mut RecordEdit<'_>) -> T,
+) -> T {
     rec.edit(&Registry::new(DeviceLimits::DESKTOP), change)
 }
 
@@ -597,8 +675,13 @@ pub(crate) fn engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Engine {
     keyed_engine_with(extra_or_replacing_builtins).engine
 }
 
-pub(crate) fn keyed_engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> prism_core::engine::KeyedEngine {
-    prism_core::engine::KeyedEngine::new(prism_core::testing::gpu(), registry_with(extra_or_replacing_builtins))
+pub(crate) fn keyed_engine_with(
+    extra_or_replacing_builtins: Vec<ToolDef>,
+) -> prism_core::engine::KeyedEngine {
+    prism_core::engine::KeyedEngine::new(
+        prism_core::testing::gpu(),
+        registry_with(extra_or_replacing_builtins),
+    )
 }
 
 pub(crate) fn registry_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Registry {
@@ -703,7 +786,13 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         let Some(key) = e.key.as_deref() else {
             continue;
         };
-        if !matches!(key, crate::stage::keys::PREVIEW | crate::stage::keys::PREVIEW_CLIP | crate::stage::keys::PREVIEW_FIT) && !key.starts_with("tile-") {
+        if !matches!(
+            key,
+            crate::stage::keys::PREVIEW
+                | crate::stage::keys::PREVIEW_CLIP
+                | crate::stage::keys::PREVIEW_FIT
+        ) && !key.starts_with("tile-")
+        {
             continue;
         }
         assert!(
@@ -788,7 +877,9 @@ pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
 pub(super) fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
     tap(rt, &crate::tool_panel::keys::guides_open(id));
     settle(rt, "guided panel", |s| {
-        idle(s) && s.session.guides.open_instance() == Some(id) && s.session.shown.fit.crop_view() == crop_view(s)
+        idle(s)
+            && s.session.guides.open_instance() == Some(id)
+            && s.session.shown.fit.crop_view() == crop_view(s)
     });
     rt.frame(0.0);
 }
@@ -828,7 +919,8 @@ fn press_done(rt: &mut Runtime<State>, id: InstanceId) {
 
 fn guide_count(rt: &Runtime<State>, id: InstanceId) -> usize {
     rt.state
-        .session.doc
+        .session
+        .doc
         .rec()
         .and_then(|rec| rec.find(id))
         .map(|i| instance_guides(&rt.state, i))
@@ -836,21 +928,46 @@ fn guide_count(rt: &Runtime<State>, id: InstanceId) -> usize {
 }
 
 fn guides_of(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {
-    rt.state.find_instance(id).map(|i| instance_guides(&rt.state, i)).unwrap()
+    rt.state
+        .find_instance(id)
+        .map(|i| instance_guides(&rt.state, i))
+        .unwrap()
 }
 
-fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], crate::geometry::StageRect) {
+fn open_crop(
+    rt: &mut Runtime<State>,
+    crop: Rect,
+) -> (InstanceId, [f32; 2], crate::geometry::StageRect) {
     open_crop_of(rt, "builtin.geometry", crop)
 }
 
-fn open_crop_of(rt: &mut Runtime<State>, tool: &str, crop: Rect) -> (InstanceId, [f32; 2], crate::geometry::StageRect) {
+fn open_crop_of(
+    rt: &mut Runtime<State>,
+    tool: &str,
+    crop: Rect,
+) -> (InstanceId, [f32; 2], crate::geometry::StageRect) {
     rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
     settle(rt, "the crop tool added", idle);
-    let id = rt.state.open_committed_tool().expect("the crop tool selected");
+    let id = rt
+        .state
+        .open_committed_tool()
+        .expect("the crop tool selected");
     rt.update(|s, _| {
         let path = |k: &str| param_path!("crop").clone().field(k);
-        set_param_value(s, id, &path("aspect"), ParamValue::Enum("free".into()), Progress::Completed);
-        set_param_value(s, id, &path("rect"), ParamValue::Rect(crop), Progress::Completed);
+        set_param_value(
+            s,
+            id,
+            &path("aspect"),
+            ParamValue::Enum("free".into()),
+            Progress::Completed,
+        );
+        set_param_value(
+            s,
+            id,
+            &path("rect"),
+            ParamValue::Rect(crop),
+            Progress::Completed,
+        );
     });
     settle(rt, "cropped", idle);
     rt.frame(0.0);
@@ -859,10 +976,10 @@ fn open_crop_of(rt: &mut Runtime<State>, tool: &str, crop: Rect) -> (InstanceId,
     });
     rt.frame(0.0);
     let stage = element_rect(rt, crate::stage::keys::PREVIEW);
-    let img = rt
-        .state
-        .zoom()
-        .image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
+    let img = rt.state.zoom().image_rect(
+        crate::geometry::StageSize::new(stage[2], stage[3]),
+        rt.state.preview_aspect(),
+    );
     (id, [stage[0], stage[1]], img)
 }
 
@@ -995,7 +1112,11 @@ mod tool_panel;
 
 pub(crate) fn builtin_variant(id: &str) -> prism_core::tool::ToolDef {
     let mut def = (prism_tools::catalogue::PACKAGES.iter())
-        .map(|package| package.def().unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir)))
+        .map(|package| {
+            package
+                .def()
+                .unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir))
+        })
         .find(|def| def.id.0 == id)
         .unwrap_or_else(|| panic!("{id} is not a built-in tool"));
     prism_tools::attach_hooks(&mut def).unwrap_or_else(|e| panic!("{id}: {e}"));

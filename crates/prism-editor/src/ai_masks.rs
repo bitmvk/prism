@@ -1,18 +1,18 @@
-use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
 use crate::Unavailable;
-use crate::document::{Change};
-use crate::{choose_in_record, report_refusal_of};
+use crate::document::Change;
 use crate::jobs::Jobs;
+use crate::settings::Refine;
 use crate::settings::Targets;
 use crate::settings_ui::radio_row;
+use crate::{ButtonFeel, IntoButton};
 use crate::{State, ToastKind, tok, type_};
+use crate::{choose_in_record, report_refusal_of};
 use prism_core::edit::InstanceId;
+use prism_core::host::{MlSettings, ModelId};
 use prism_core::params::ParamValue;
 use prism_ml::{Accelerator, Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
-use crate::settings::Refine;
-use prism_core::host::{MlSettings, ModelId};
 use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality};
 use rune::{El, col, el, row, text};
 use std::collections::HashMap;
@@ -146,7 +146,10 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
         );
         return;
     };
-    let matting = s.ai.installed.iter().filter(|m| m.manifest.kind == prism_ml::Kind::Matting);
+    let matting =
+        s.ai.installed
+            .iter()
+            .filter(|m| m.manifest.kind == prism_ml::Kind::Matting);
     for m in s.ai.installed_model(&model).into_iter().chain(matting) {
         store.set_targets(m.manifest.file(), enabled(&targets(s, &m.manifest)));
     }
@@ -165,7 +168,10 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     };
     let ask = crate::bakes::Ask {
         timing,
-        params_to_set: vec![(param_path!("model").clone(), ai_mask::model_param(Some(&model)))],
+        params_to_set: vec![(
+            param_path!("model").clone(),
+            ai_mask::model_param(Some(&model)),
+        )],
         own_undo_step: true,
         failure_toast_prefix: Some("Couldn't make the mask"),
     };
@@ -180,9 +186,9 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
 
 pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     let mut changed = false;
-    if (s.ai.run.as_ref()).is_some_and(|r| {
-        (s.bakes.running.get(&r.layer)).is_none_or(|q| q.seq != r.seq)
-    }) {
+    if (s.ai.run.as_ref())
+        .is_some_and(|r| (s.bakes.running.get(&r.layer)).is_none_or(|q| q.seq != r.seq))
+    {
         s.ai.run = None;
         changed = true;
     }
@@ -209,13 +215,19 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
             Ok(Ok(())) => replace_the_installed_models(s),
             Ok(Err(e)) if matches!(e.cause(), prism_ml::MlError::Cancelled) => {}
             Ok(Err(e)) => {
-                s.toast_what_happened(format!("Couldn't download the model: {e}"), ToastKind::Error);
+                s.toast_what_happened(
+                    format!("Couldn't download the model: {e}"),
+                    ToastKind::Error,
+                );
                 if e.removed_the_installed_model() {
                     replace_the_installed_models(s);
                 }
             }
             Err(panicked) => {
-                s.toast_what_happened(format!("Couldn't download the model: {panicked}"), ToastKind::Error);
+                s.toast_what_happened(
+                    format!("Couldn't download the model: {panicked}"),
+                    ToastKind::Error,
+                );
                 replace_the_installed_models(s);
             }
         }
@@ -292,7 +304,11 @@ const REFINES: [(Refine, &str, &str); 4] = [
     (Refine::Off, "Off", "off"),
     (Refine::TwoPass, "2 passes", "two-pass"),
     (Refine::Matting, "Matting", "matting"),
-    (Refine::TwoPassMatting, "2 passes + matting", "two-pass-matting"),
+    (
+        Refine::TwoPassMatting,
+        "2 passes + matting",
+        "two-pass-matting",
+    ),
 ];
 
 const REFINE_ABOUT: &str = "2 passes runs the model a second time on the area around the subject, for finer edges. It takes about twice as long. Matting refines the edge (hair, fur) with a matting model, downloaded below; it takes longer still. Applies to new masks and Redo mask.";
@@ -304,8 +320,7 @@ fn refine_label(r: Refine) -> &'static str {
 }
 
 fn model_name(s: &State, id: &ModelId) -> String {
-    s.ai
-        .installed_model(id)
+    s.ai.installed_model(id)
         .map_or_else(|| id.to_string(), |m| m.manifest.name.clone())
 }
 
@@ -331,13 +346,19 @@ pub(crate) fn settings_page(s: &State) -> Vec<El> {
     let mut out = vec![note(
         "Subject and Background masks run a model on this device. Download the models you want to use; they stay on the device and work offline.",
     )];
-    let mut masks = vec![EdgeChoice::refine(s).settings_row(|s| EdgeChoice::refine(s).settings_dialog())];
+    let mut masks =
+        vec![EdgeChoice::refine(s).settings_row(|s| EdgeChoice::refine(s).settings_dialog())];
     if let Some(matting) = EdgeChoice::matting_if_offered(s) {
         masks.push(matting.settings_row(|s| EdgeChoice::matting(s).settings_dialog()));
     }
     if let Some(default) = default_model(s).filter(|_| !default_candidates(s).is_empty()) {
         let name = model_name(s, &default);
-        masks.push(choice_row(crate::ai_masks::keys::SETTINGS_AI_DEFAULT, "Default model", name, default_choices));
+        masks.push(choice_row(
+            crate::ai_masks::keys::SETTINGS_AI_DEFAULT,
+            "Default model",
+            name,
+            default_choices,
+        ));
     }
     out.push(section("Masks"));
     out.push(group(masks));
@@ -377,11 +398,19 @@ pub(crate) fn settings_page(s: &State) -> Vec<El> {
         };
         if let Some((label, detail, active)) = status {
             let press: Option<crate::settings_ui::Press> = if active {
-                Some(std::rc::Rc::new(|s: &mut State, _: &mut rune::Tx| load_catalog(s)))
+                Some(std::rc::Rc::new(|s: &mut State, _: &mut rune::Tx| {
+                    load_catalog(s)
+                }))
             } else {
                 None
             };
-            rows.push(action_row("settings-ai-catalog", label, detail, Tone::Plain, press));
+            rows.push(action_row(
+                "settings-ai-catalog",
+                label,
+                detail,
+                Tone::Plain,
+                press,
+            ));
         }
         if !rows.is_empty() {
             out.push(group(rows));
@@ -446,13 +475,25 @@ struct EdgeChoice {
 impl EdgeChoice {
     fn refine(s: &State) -> Self {
         let options = (REFINES.into_iter())
-            .map(|(r, label, k)| EdgeOption { key: k.into(), label: label.into(), on: s.settings.ai_refine == r, pick: EdgePick::Refine(r) })
+            .map(|(r, label, k)| EdgeOption {
+                key: k.into(),
+                label: label.into(),
+                on: s.settings.ai_refine == r,
+                pick: EdgePick::Refine(r),
+            })
             .collect();
-        Self { title: "Edge refinement", about: REFINE_ABOUT, settings_key: "settings-ai-refine", card_key: "ai-refine", options }
+        Self {
+            title: "Edge refinement",
+            about: REFINE_ABOUT,
+            settings_key: "settings-ai-refine",
+            card_key: "ai-refine",
+            options,
+        }
     }
 
     fn matting_if_offered(s: &State) -> Option<Self> {
-        let offered = s.settings.ai_refine.matting() && !prism_ml::matting_files_gpu_ones_first(&s.ai.installed).is_empty();
+        let offered = s.settings.ai_refine.matting()
+            && !prism_ml::matting_files_gpu_ones_first(&s.ai.installed).is_empty();
         offered.then(|| Self::matting(s))
     }
 
@@ -463,14 +504,29 @@ impl EdgeChoice {
             .map(|m| {
                 let id = m.manifest.id.clone();
                 let on = chosen.as_ref() == Some(&id);
-                EdgeOption { key: id.to_string(), label: m.manifest.name.clone(), on, pick: EdgePick::Matting(id) }
+                EdgeOption {
+                    key: id.to_string(),
+                    label: m.manifest.name.clone(),
+                    on,
+                    pick: EdgePick::Matting(id),
+                }
             })
             .collect();
-        Self { title: "Matting model", about: MATTING_ABOUT, settings_key: "settings-ai-matting", card_key: "ai-matting", options }
+        Self {
+            title: "Matting model",
+            about: MATTING_ABOUT,
+            settings_key: "settings-ai-matting",
+            card_key: "ai-matting",
+            options,
+        }
     }
 
     fn chosen_label(&self) -> String {
-        self.options.iter().find(|o| o.on).map(|o| o.label.clone()).unwrap_or_default()
+        self.options
+            .iter()
+            .find(|o| o.on)
+            .map(|o| o.label.clone())
+            .unwrap_or_default()
     }
 
     fn settings_row(&self, build: fn(&State) -> crate::settings_ui::Choices) -> El {
@@ -484,7 +540,14 @@ impl EdgeChoice {
             message: Some(self.about.into()),
             key,
             options: (self.options.into_iter())
-                .map(|o| crate::settings_ui::Choice::new(format!("{key}-{}", o.key), o.label, o.on, move |s| o.pick.apply(s)))
+                .map(|o| {
+                    crate::settings_ui::Choice::new(
+                        format!("{key}-{}", o.key),
+                        o.label,
+                        o.on,
+                        move |s| o.pick.apply(s),
+                    )
+                })
                 .collect(),
             extra: Vec::new(),
             ok: None,
@@ -496,12 +559,21 @@ impl EdgeChoice {
         let key = self.card_key;
         let rows = self.options.into_iter().map(|o| {
             let pick = o.pick;
-            radio_row(format!("{key}-{}", o.key), &o.label, None, o.on).on_press(move |s: &mut State| pick.apply(s))
+            radio_row(format!("{key}-{}", o.key), &o.label, None, o.on)
+                .on_press(move |s: &mut State| pick.apply(s))
         });
         [
             text(self.title).font(type_::TITLE).color(t.text).pt(8.0),
-            text(self.about).font(type_::LABEL).color(t.text_secondary).wrap(),
-            col().key(crate::settings_ui::keys::list(key)).w_full().role("radiogroup").label(self.title).children(rows),
+            text(self.about)
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap(),
+            col()
+                .key(crate::settings_ui::keys::list(key))
+                .w_full()
+                .role("radiogroup")
+                .label(self.title)
+                .children(rows),
         ]
     }
 }
@@ -552,12 +624,7 @@ fn model_row(
         (!runs).then(|| CANT_RUN.to_string()),
     ];
     for line in notes.into_iter().flatten() {
-        info = info.child(
-            text(line)
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
+        info = info.child(text(line).font(type_::LABEL).color(t.text_secondary).wrap());
     }
     let owned = id.clone();
     let remove = |owned: ModelId| {
@@ -583,13 +650,21 @@ fn model_row(
                 .child(remove(owned))
         }
         (None, Some(_), _) => remove(owned),
-        (None, None, Some(_)) if !runs => {
-            row_button(keys::settings_ai_download(id), "Download", Some(Tone::Plain))
-                .disabled(true)
-        }
-        (None, None, Some(e)) => row_button(keys::settings_ai_download(id), "Download", Some(Tone::Plain))
-            .on_press(move |s: &mut State| download(s, e.clone())),
-        (None, None, None) => unreachable!("a model row is built only for a model that is installed or in the catalog, as its manifest above shows"),
+        (None, None, Some(_)) if !runs => row_button(
+            keys::settings_ai_download(id),
+            "Download",
+            Some(Tone::Plain),
+        )
+        .disabled(true),
+        (None, None, Some(e)) => row_button(
+            keys::settings_ai_download(id),
+            "Download",
+            Some(Tone::Plain),
+        )
+        .on_press(move |s: &mut State| download(s, e.clone())),
+        (None, None, None) => unreachable!(
+            "a model row is built only for a model that is installed or in the catalog, as its manifest above shows"
+        ),
     };
     Some(
         row()
@@ -616,9 +691,14 @@ fn ml_settings(s: &State) -> MlSettings {
 }
 
 pub(crate) fn replace_the_installed_models(s: &mut State) {
-    s.ai.installed = (s.ai.store.as_ref()).map(|store| store.installed()).unwrap_or_default();
+    s.ai.installed = (s.ai.store.as_ref())
+        .map(|store| store.installed())
+        .unwrap_or_default();
     let listed = prism_ml::mask_models_in(&s.ai.installed);
-    s.ai.models = s.ai.store.clone().map(|store| MaskModels::listed(store, listed));
+    s.ai.models =
+        s.ai.store
+            .clone()
+            .map(|store| MaskModels::listed(store, listed));
     if let Some(models) = the_installed_models_as_chosen(s) {
         hand_the_engine(s, models);
     }
@@ -628,7 +708,10 @@ fn give_the_engine_a_changed_choice_of_models(s: &mut State) {
     let Some(models) = the_installed_models_as_chosen(s) else {
         return;
     };
-    if s.engine.get().is_some_and(|eng| the_engine_runs_the_same_choice_of_models(eng, &*models)) {
+    if s.engine
+        .get()
+        .is_some_and(|eng| the_engine_runs_the_same_choice_of_models(eng, &*models))
+    {
         return;
     }
     hand_the_engine(s, models);
@@ -636,20 +719,27 @@ fn give_the_engine_a_changed_choice_of_models(s: &mut State) {
 
 fn the_installed_models_as_chosen(s: &State) -> Option<std::sync::Arc<MaskModels>> {
     let models = s.ai.models.as_ref()?;
-    Some(std::sync::Arc::new(models.clone().with_settings(ml_settings(s))))
+    Some(std::sync::Arc::new(
+        models.clone().with_settings(ml_settings(s)),
+    ))
 }
 
 fn hand_the_engine(s: &mut State, models: std::sync::Arc<MaskModels>) {
     s.change_the_engines_host_data(|_, eng, key| eng.set_ml(Some(models), key), |_| {});
 }
 
-fn the_engine_runs_the_same_choice_of_models(eng: &prism_core::Engine, models: &dyn prism_core::host::Ml) -> bool {
+fn the_engine_runs_the_same_choice_of_models(
+    eng: &prism_core::Engine,
+    models: &dyn prism_core::host::Ml,
+) -> bool {
     let host_data = eng.host_data();
     let Some(given) = host_data.ml() else {
         return false;
     };
     given.settings() == models.settings()
-        && prism_core::host::MlKind::ALL.into_iter().all(|kind| given.models(kind) == models.models(kind))
+        && prism_core::host::MlKind::ALL
+            .into_iter()
+            .all(|kind| given.models(kind) == models.models(kind))
 }
 
 fn change_ml_settings(s: &mut State, change: impl FnOnce(&mut crate::settings::Settings)) {
@@ -659,12 +749,13 @@ fn change_ml_settings(s: &mut State, change: impl FnOnce(&mut crate::settings::S
 }
 
 pub(crate) fn matting_choice(s: &State) -> Option<ModelId> {
-    let models: Vec<ai_mask::MattingModel> = (prism_ml::matting_files_gpu_ones_first(&s.ai.installed).into_iter())
-        .map(|m| ai_mask::MattingModel {
-            id: m.manifest.id.clone(),
-            tile: m.manifest.input.sizes[0],
-        })
-        .collect();
+    let models: Vec<ai_mask::MattingModel> =
+        (prism_ml::matting_files_gpu_ones_first(&s.ai.installed).into_iter())
+            .map(|m| ai_mask::MattingModel {
+                id: m.manifest.id.clone(),
+                tile: m.manifest.input.sizes[0],
+            })
+            .collect();
     let any = prism_core::geom::Size::new(u32::MAX, u32::MAX);
     ai_mask::matting_for(&models, s.settings.ai_matting.as_ref(), any).map(|m| m.id.clone())
 }
@@ -704,7 +795,9 @@ fn resolve(stored: Option<&Targets>, defaults: Targets) -> Targets {
 }
 
 fn enabled(t: &Targets) -> Vec<Accelerator> {
-    t.iter().filter_map(|t| t.on.then_some(t.accelerator)).collect()
+    t.iter()
+        .filter_map(|t| t.on.then_some(t.accelerator))
+        .collect()
 }
 
 fn toggle_target(t: &mut Targets, a: Accelerator) -> bool {
@@ -867,9 +960,7 @@ fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
                     }
                 })
         } else {
-            option
-                .unavailable()
-                .label(format!("{name}: {CANT_RUN}"))
+            option.unavailable().label(format!("{name}: {CANT_RUN}"))
         };
         let more = runs.then(|| {
             let mid = mid.clone();
@@ -891,7 +982,12 @@ fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
     let body = col().w_full().gap(8.0).child(list).child(note(
         "More models can be downloaded in the Library's Settings.",
     ));
-    Some(card(crate::Look::of(s), "ai-models-menu", "Model".into(), body))
+    Some(card(
+        crate::Look::of(s),
+        "ai-models-menu",
+        "Model".into(),
+        body,
+    ))
 }
 
 fn model_menu(s: &State, layer: InstanceId, model: &ModelId) -> Option<[El; 2]> {
@@ -915,7 +1011,12 @@ fn model_menu(s: &State, layer: InstanceId, model: &ModelId) -> Option<[El; 2]> 
         .has_popup(rune::HasPopup::Dialog)
         .on_press(move |s: &mut State| s.ai.popup = Some(Popup::InferOn(layer, owned.clone())));
     let body = col().w_full().gap(2.0).child(make_default).child(infer_on);
-    Some(card(crate::Look::of(s), "ai-model-menu", m.manifest.name.clone(), body))
+    Some(card(
+        crate::Look::of(s),
+        "ai-model-menu",
+        m.manifest.name.clone(),
+        body,
+    ))
 }
 
 fn targets_card(s: &State, model: &ModelId) -> Option<[El; 2]> {
@@ -991,7 +1092,11 @@ fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
     let inst = s.find_instance(id)?;
     let t = tok::theme(true);
     let mut sections: Vec<El> = EdgeChoice::refine(s).card_section().into();
-    sections.extend(EdgeChoice::matting_if_offered(s).into_iter().flat_map(EdgeChoice::card_section));
+    sections.extend(
+        EdgeChoice::matting_if_offered(s)
+            .into_iter()
+            .flat_map(EdgeChoice::card_section),
+    );
     let current = layer_model(s, inst);
     if (current.as_ref().and_then(|m| s.ai.installed_model(m)))
         .is_some_and(|m| m.manifest.has_quality())
@@ -1017,7 +1122,12 @@ fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
         sections.push(crate::segmented_control(buttons));
     }
     let body = col().w_full().gap(4.0).px(4.0).children(sections);
-    Some(card(crate::Look::of(s), "ai-dialog", "Mask settings".into(), body))
+    Some(card(
+        crate::Look::of(s),
+        "ai-dialog",
+        "Mask settings".into(),
+        body,
+    ))
 }
 
 fn model_picker(s: &State, id: InstanceId) -> El {
@@ -1037,7 +1147,12 @@ fn model_picker(s: &State, id: InstanceId) -> El {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(keys::ai_model_dropdown(id), format!("Model: {name}"), ButtonFeel::Plain).el()
+        .into_button(
+            keys::ai_model_dropdown(id),
+            format!("Model: {name}"),
+            ButtonFeel::Plain,
+        )
+        .el()
         .has_popup(rune::HasPopup::Dialog)
         .expanded(open)
         .child(
@@ -1116,8 +1231,13 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
             ),
         );
     }
-    let make =
-        crate::value_entry::dialog_button(crate::Look::of(s), &crate::ai_masks::keys::ai_make(id), "Make mask", true).w_full();
+    let make = crate::value_entry::dialog_button(
+        crate::Look::of(s),
+        &crate::ai_masks::keys::ai_make(id),
+        "Make mask",
+        true,
+    )
+    .w_full();
     let make = if s.bakes.running.contains_key(&id) {
         make.unavailable()
     } else {
@@ -1154,8 +1274,8 @@ pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
     let run = s.ai.run.as_ref()?;
     let req = (s.bakes.running.get(&run.layer)).filter(|q| q.seq == run.seq)?;
     let t = tok::theme(true);
-    let name =
-        (s.ai.installed_model(&run.model)).map_or_else(|| run.model.to_string(), |m| m.manifest.name.clone());
+    let name = (s.ai.installed_model(&run.model))
+        .map_or_else(|| run.model.to_string(), |m| m.manifest.name.clone());
     let (progress, line) = crate::bakes::estimate(req, s.clock);
     let detail = format!("{name} · {line}");
     let mut card = col()
@@ -1192,13 +1312,18 @@ pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
         card = card.child(crate::bakes::progress_bar("ai-run-progress".into(), p));
     }
     card = card.child(
-        crate::value_entry::dialog_button(crate::Look::of(s), "ai-run-cancel", "Cancel", false).on_press(
-            |s: &mut State| {
+        crate::value_entry::dialog_button(crate::Look::of(s), "ai-run-cancel", "Cancel", false)
+            .on_press(|s: &mut State| {
                 cancel_run(s);
-            },
-        ),
+            }),
     );
-    Some(crate::modal_layers(crate::Look::of(s), "ai-run", crate::Scrim::Dialog, card, [0.0; 2]))
+    Some(crate::modal_layers(
+        crate::Look::of(s),
+        "ai-run",
+        crate::Scrim::Dialog,
+        card,
+        [0.0; 2],
+    ))
 }
 
 #[cfg(test)]

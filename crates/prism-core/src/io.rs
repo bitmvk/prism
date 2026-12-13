@@ -31,7 +31,8 @@ pub(crate) fn check_megapixels(
     height: u32,
     max_megapixels: u32,
 ) -> Result<(), IoError> {
-    if max_megapixels > 0 && width as u64 * height as u64 > max_megapixels as u64 * PX_PER_MEGAPIXEL {
+    if max_megapixels > 0 && width as u64 * height as u64 > max_megapixels as u64 * PX_PER_MEGAPIXEL
+    {
         return Err(IoError::TooLarge {
             width,
             height,
@@ -255,9 +256,18 @@ impl GainGrid {
         }
         let expected = cell_count(points);
         if gains.len() as u64 != expected {
-            return Err(GainMapError::GainCount { points, expected, found: gains.len() });
+            return Err(GainMapError::GainCount {
+                points,
+                expected,
+                found: gains.len(),
+            });
         }
-        Ok(GainGrid { points, origin, spacing, gains })
+        Ok(GainGrid {
+            points,
+            origin,
+            spacing,
+            gains,
+        })
     }
 
     pub fn points(&self) -> [u32; 2] {
@@ -309,13 +319,20 @@ impl GainMap {
         }
         let expected = cell_count(period);
         if grids.len() as u64 != expected {
-            return Err(GainMapError::GridCount { period, expected, found: grids.len() });
+            return Err(GainMapError::GridCount {
+                period,
+                expected,
+                found: grids.len(),
+            });
         }
         Ok(GainMap { period, grids })
     }
 
     pub fn single(grid: GainGrid) -> GainMap {
-        GainMap { period: [1, 1], grids: vec![grid] }
+        GainMap {
+            period: [1, 1],
+            grids: vec![grid],
+        }
     }
 
     pub fn period(&self) -> [u32; 2] {
@@ -392,7 +409,6 @@ impl SourceImage {
             _ => 1,
         }
     }
-
 
     pub(crate) fn cfa_period(&self) -> u32 {
         match &self.pixels {
@@ -531,10 +547,17 @@ mod saved_record_tests {
     }
 
     fn tool(id: u64) -> StackEntry {
-        StackEntry::Tool(Instance::for_test(InstanceId(id), crate::tool::ToolId::new("t")))
+        StackEntry::Tool(Instance::for_test(
+            InstanceId(id),
+            crate::tool::ToolId::new("t"),
+        ))
     }
 
-    fn load_saved(name: &str, stack: Vec<StackEntry>, next_id: u64) -> Result<EditRecord, RecordError> {
+    fn load_saved(
+        name: &str,
+        stack: Vec<StackEntry>,
+        next_id: u64,
+    ) -> Result<EditRecord, RecordError> {
         let rec = EditRecord::new(SourceRef {
             id: SourceId(name.into()),
             content_hash: 0,
@@ -561,7 +584,9 @@ mod saved_record_tests {
             let StackEntry::Tool(unbaked) = tool(rec.alloc_id().number()) else {
                 unreachable!()
             };
-            let baked = unbaked.with_saved_params(|p| p.set("bitmap", crate::params::ParamValue::Blob(Some(r.clone()))));
+            let baked = unbaked.with_saved_params(|p| {
+                p.set("bitmap", crate::params::ParamValue::Blob(Some(r.clone())))
+            });
             rec.set_stack(vec![StackEntry::Tool(baked)]);
             r
         });
@@ -576,9 +601,16 @@ mod saved_record_tests {
         let (saved, blob) = saved_with_blob_key(5, "siphash-key-from-format-5");
         let loaded = admit(saved).unwrap();
         let new = blob.content_ref();
-        assert_eq!(loaded.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&new]);
         assert_eq!(
-            loaded.find(InstanceId(1)).unwrap().params().at(param_path!("bitmap")),
+            loaded.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(),
+            [&new]
+        );
+        assert_eq!(
+            loaded
+                .find(InstanceId(1))
+                .unwrap()
+                .params()
+                .at(param_path!("bitmap")),
             Some(&crate::params::ParamValue::Blob(Some(new)))
         );
     }
@@ -588,7 +620,11 @@ mod saved_record_tests {
         let (saved, _) = saved_with_blob_key(crate::edit::FORMAT_VERSION, "key-as-saved");
         let loaded = admit(saved).unwrap();
         assert_eq!(
-            loaded.blobs().iter().map(|(r, _)| r.0.as_str()).collect::<Vec<_>>(),
+            loaded
+                .blobs()
+                .iter()
+                .map(|(r, _)| r.0.as_str())
+                .collect::<Vec<_>>(),
             ["key-as-saved"]
         );
     }
@@ -624,7 +660,12 @@ mod saved_record_tests {
             let StackEntry::Tool(unbaked) = tool(rec.alloc_id().number()) else {
                 unreachable!()
             };
-            let baked = unbaked.with_saved_params(|p| p.set("bitmap", crate::params::ParamValue::Blob(Some(used.clone()))));
+            let baked = unbaked.with_saved_params(|p| {
+                p.set(
+                    "bitmap",
+                    crate::params::ParamValue::Blob(Some(used.clone())),
+                )
+            });
             rec.set_stack(vec![StackEntry::Tool(baked)]);
             (used, orphan)
         });
@@ -641,7 +682,12 @@ mod saved_record_tests {
             id: SourceId("orphan-saved".into()),
             content_hash: 0,
         });
-        let orphan = crate::tool::Blob { width: 1, height: 1, channels: 1, data: crate::tool::BlobData::U8(vec![3]) };
+        let orphan = crate::tool::Blob {
+            width: 1,
+            height: 1,
+            channels: 1,
+            data: crate::tool::BlobData::U8(vec![3]),
+        };
         rec.edit_as_an_older_app_saved_it(|rec| rec.put_blob(orphan));
         let _ = serde_json::to_value(&rec);
     }
@@ -654,7 +700,10 @@ mod saved_record_tests {
     #[test]
     fn a_saved_record_using_an_id_twice_is_a_typed_load_error() {
         let err = load_saved("twice", vec![tool(1), tool(1)], 3).unwrap_err();
-        assert!(matches!(err, RecordError::Ids(IdError::Duplicate(id)) if id == InstanceId(1)), "{err}");
+        assert!(
+            matches!(err, RecordError::Ids(IdError::Duplicate(id)) if id == InstanceId(1)),
+            "{err}"
+        );
     }
 
     #[test]
@@ -663,16 +712,26 @@ mod saved_record_tests {
             id: SourceId("save-twice".into()),
             content_hash: 0,
         });
-        let mut rec = EditRecord::assembled_for_test(rec.source().clone(), None, vec![tool(1), tool(1)]);
+        let mut rec =
+            EditRecord::assembled_for_test(rec.source().clone(), None, vec![tool(1), tool(1)]);
         rec.next_id = 3;
         let err = serde_json::to_vec(&rec).unwrap_err();
-        assert!(err.to_string().contains("instance id 1 is used twice"), "{err}");
+        assert!(
+            err.to_string().contains("instance id 1 is used twice"),
+            "{err}"
+        );
     }
 
     #[test]
     fn a_saved_record_with_an_id_at_or_past_next_id_is_a_typed_load_error() {
         let err = load_saved("past", vec![tool(3)], 3).unwrap_err();
-        assert!(matches!(err, RecordError::Ids(IdError::NotBelowNext { next_id: 3, .. })), "{err}");
+        assert!(
+            matches!(
+                err,
+                RecordError::Ids(IdError::NotBelowNext { next_id: 3, .. })
+            ),
+            "{err}"
+        );
     }
 }
 
@@ -681,18 +740,36 @@ mod gain_map_tests {
     use super::*;
 
     fn flat(points: [u32; 2]) -> GainGrid {
-        GainGrid::new(points, [0.0, 0.0], [1.0, 1.0], vec![1.0; (points[0] * points[1]) as usize])
-            .unwrap()
+        GainGrid::new(
+            points,
+            [0.0, 0.0],
+            [1.0, 1.0],
+            vec![1.0; (points[0] * points[1]) as usize],
+        )
+        .unwrap()
     }
 
     #[test]
     fn a_gain_map_holds_one_grid_per_cell_of_a_nonempty_period() {
-        assert_eq!(GainMap::new([0, 1], vec![]), Err(GainMapError::EmptyPeriod([0, 1])));
+        assert_eq!(
+            GainMap::new([0, 1], vec![]),
+            Err(GainMapError::EmptyPeriod([0, 1]))
+        );
         assert_eq!(
             GainMap::new([2, 2], vec![flat([1, 1]); 3]),
-            Err(GainMapError::GridCount { period: [2, 2], expected: 4, found: 3 })
+            Err(GainMapError::GridCount {
+                period: [2, 2],
+                expected: 4,
+                found: 3
+            })
         );
-        assert_eq!(GainMap::new([2, 1], vec![flat([1, 1]); 2]).unwrap().grids().len(), 2);
+        assert_eq!(
+            GainMap::new([2, 1], vec![flat([1, 1]); 2])
+                .unwrap()
+                .grids()
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -703,7 +780,11 @@ mod gain_map_tests {
         );
         assert_eq!(
             GainGrid::new([2, 2], [0.0; 2], [1.0; 2], vec![1.0; 3]),
-            Err(GainMapError::GainCount { points: [2, 2], expected: 4, found: 3 })
+            Err(GainMapError::GainCount {
+                points: [2, 2],
+                expected: 4,
+                found: 3
+            })
         );
     }
 }

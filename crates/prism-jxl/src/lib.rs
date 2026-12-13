@@ -210,7 +210,10 @@ mod tests {
             b"JXL ",
             "an Exif box needs the container format around the codestream"
         );
-        let at = jxl.windows(4).position(|w| w == b"Exif").expect("an Exif box");
+        let at = jxl
+            .windows(4)
+            .position(|w| w == b"Exif")
+            .expect("an Exif box");
         assert_eq!(&jxl[at + 8..at + 8 + exif.len()], exif);
 
         let px8: Vec<u8> = px.iter().map(|v| (v >> 8) as u8).collect();

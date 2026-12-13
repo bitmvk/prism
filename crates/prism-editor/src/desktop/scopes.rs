@@ -1,8 +1,8 @@
+use super::Side;
 use crate::State;
 use crate::editor::Histogram;
 use crate::readback::{OffTheUiThread, PreviewConsumers, PreviewLook, PreviewPixels};
 use crate::state::Layout;
-use super::Side;
 use rune::Pixels;
 use std::sync::Arc;
 
@@ -98,7 +98,14 @@ pub(crate) struct LookConsumers {
 }
 
 impl LookConsumers {
-    pub(crate) const NONE: Self = Self { navigator: false, scope: None, clip: ClipMarks { shadows: false, highlights: false } };
+    pub(crate) const NONE: Self = Self {
+        navigator: false,
+        scope: None,
+        clip: ClipMarks {
+            shadows: false,
+            highlights: false,
+        },
+    };
 
     pub(crate) fn any(self) -> bool {
         self != Self::NONE
@@ -122,7 +129,10 @@ pub(crate) fn look_consumers(s: &State) -> LookConsumers {
     LookConsumers {
         navigator: s.desk.sides.shown(Side::Left),
         scope: s.desk.sides.shown(Side::Right).then_some(s.desk.scope.mode),
-        clip: ClipMarks { shadows: s.desk.scope.show_shadows, highlights: s.desk.scope.show_highlights },
+        clip: ClipMarks {
+            shadows: s.desk.scope.show_shadows,
+            highlights: s.desk.scope.show_highlights,
+        },
     }
 }
 
@@ -166,7 +176,12 @@ pub(crate) struct BuiltFromTheLook {
 }
 
 impl BuiltFromTheLook {
-    pub(crate) fn build(clip_source: ClipSource, of: Arc<PreviewLook>, built_for: LookConsumers, _: &OffTheUiThread) -> Self {
+    pub(crate) fn build(
+        clip_source: ClipSource,
+        of: Arc<PreviewLook>,
+        built_for: LookConsumers,
+        _: &OffTheUiThread,
+    ) -> Self {
         let image = |iw: usize, ih: usize, data: Vec<u8>| {
             let px = Pixels::new();
             px.set(iw as u32, ih as u32, data);
@@ -182,12 +197,28 @@ impl BuiltFromTheLook {
         let clip_overlay = built_for.clip.any().then(|| {
             let (w, h, rgba) = clip_source.rgba();
             let (ow, oh, overlay) = downsample(w, h, rgba, OVERLAY_EDGE);
-            image(ow as usize, oh as usize, clip_map(&overlay, built_for.clip.shadows, built_for.clip.highlights))
+            image(
+                ow as usize,
+                oh as usize,
+                clip_map(&overlay, built_for.clip.shadows, built_for.clip.highlights),
+            )
         });
-        Self { of, clip_source, built_for, thumb, graph, clip_overlay }
+        Self {
+            of,
+            clip_source,
+            built_for,
+            thumb,
+            graph,
+            clip_overlay,
+        }
     }
 
-    fn shows(&self, look: &Arc<PreviewLook>, clip_source: &ClipSource, wanted: LookConsumers) -> bool {
+    fn shows(
+        &self,
+        look: &Arc<PreviewLook>,
+        clip_source: &ClipSource,
+        wanted: LookConsumers,
+    ) -> bool {
         Arc::ptr_eq(&self.of, look)
             && wanted.covered_by(self.built_for)
             && (!wanted.clip.any() || self.clip_source.same(clip_source))
@@ -202,7 +233,10 @@ pub(crate) struct Scopes {
 
 impl Scopes {
     pub(crate) fn graph(&self, mode: Mode) -> Option<&Pixels> {
-        self.graph.as_ref().filter(|(m, _)| *m == mode).map(|(_, px)| px)
+        self.graph
+            .as_ref()
+            .filter(|(m, _)| *m == mode)
+            .map(|(_, px)| px)
     }
 }
 
@@ -212,7 +246,11 @@ fn published(s: &State) -> Option<&Arc<PreviewLook>> {
 
 fn built(s: &State) -> Option<&BuiltFromTheLook> {
     let look = published(s)?;
-    s.session.published.built.as_ref().filter(|b| Arc::ptr_eq(&b.of, look))
+    s.session
+        .published
+        .built
+        .as_ref()
+        .filter(|b| Arc::ptr_eq(&b.of, look))
 }
 
 pub(crate) fn preview_consumers(s: &State) -> PreviewConsumers {
@@ -243,7 +281,9 @@ pub(crate) fn scopes(s: &State) -> Option<Scopes> {
 pub(crate) fn clip_overlay(s: &State) -> Option<Pixels> {
     let wanted = look_consumers(s).clip;
     let built = built(s)?;
-    (wanted.any() && built.built_for.clip == wanted).then(|| built.clip_overlay.clone()).flatten()
+    (wanted.any() && built.built_for.clip == wanted)
+        .then(|| built.clip_overlay.clone())
+        .flatten()
 }
 
 #[cfg(test)]
@@ -268,10 +308,20 @@ pub(crate) fn build_what_the_look_shows(s: &mut State) -> crate::Needs {
         && !s.session.jobs.look_builds.in_flight()
     {
         let clip_source = ClipSource::of(&look, s.session.published.pixels.as_ref());
-        let shows = s.session.published.built.as_ref().is_some_and(|b| b.shows(&look, &clip_source, wanted));
+        let shows = s
+            .session
+            .published
+            .built
+            .as_ref()
+            .is_some_and(|b| b.shows(&look, &clip_source, wanted));
         if !shows {
             s.session.jobs.look_builds.request(move || {
-                BuiltFromTheLook::build(clip_source, look, wanted, &OffTheUiThread::on_this_worker())
+                BuiltFromTheLook::build(
+                    clip_source,
+                    look,
+                    wanted,
+                    &OffTheUiThread::on_this_worker(),
+                )
             });
         }
     }

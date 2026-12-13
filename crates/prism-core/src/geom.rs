@@ -186,7 +186,11 @@ pub fn homography(from: [Pt; 4], to: [Pt; 4]) -> Option<Mat3> {
         augmented_8x9[2 * i + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v];
     }
     for col in 0..8 {
-        let piv = (col..8).max_by(|&i, &j| augmented_8x9[i][col].abs().total_cmp(&augmented_8x9[j][col].abs()))?;
+        let piv = (col..8).max_by(|&i, &j| {
+            augmented_8x9[i][col]
+                .abs()
+                .total_cmp(&augmented_8x9[j][col].abs())
+        })?;
         if augmented_8x9[piv][col].abs() < SINGULAR_PIVOT {
             return None;
         }
@@ -200,7 +204,9 @@ pub fn homography(from: [Pt; 4], to: [Pt; 4]) -> Option<Mat3> {
             }
         }
     }
-    let h: Vec<f64> = (0..8).map(|i| augmented_8x9[i][8] / augmented_8x9[i][i]).collect();
+    let h: Vec<f64> = (0..8)
+        .map(|i| augmented_8x9[i][8] / augmented_8x9[i][i])
+        .collect();
     Some(Mat3([
         [h[0], h[1], h[2]],
         [h[3], h[4], h[5]],

@@ -1,20 +1,20 @@
-use crate::edit::{EditRecord, InstanceId, index_holding, index_holding_mask};
-use crate::color::{BitDepth, OutputTarget, WorkingSpace};
 use crate::cache::Hold;
+use crate::cache::{Key, ProxyContentKey, WorkingInputs};
+use crate::color::{BitDepth, OutputTarget, WorkingSpace};
+use crate::edit::{EditRecord, InstanceId, index_holding, index_holding_mask};
 use crate::engine::{
     EncodeTarget, Engine, ReadView, RenderRequest, RenderStats, Spaces, display_texture,
 };
 use crate::error::{EngineError, Result};
-use crate::host::HostData;
+use crate::exec::proxy_content_key;
 use crate::exec::{Exec, Region, Stop, Switches};
 use crate::geom::Size;
 use crate::gpu::{Stitcher, TileTarget, rgba_f32};
+use crate::host::HostData;
 use crate::io::SourceImage;
-use crate::cache::{Key, ProxyContentKey, WorkingInputs};
-use crate::exec::proxy_content_key;
+use crate::lock::{Leaf, TurnClass};
 use crate::resolve::{Resolved, RunView};
 use std::sync::{Arc, OnceLock};
-use crate::lock::{Leaf, TurnClass};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Purpose {
@@ -59,7 +59,8 @@ pub(crate) struct SourceInputs {
 
 impl SourceInputs {
     pub(crate) fn proxy_content(&self, res: RunView) -> &Key<ProxyContentKey> {
-        self.proxy_content.get_or_init(|| proxy_content_key(&self.working, res))
+        self.proxy_content
+            .get_or_init(|| proxy_content_key(&self.working, res))
     }
 }
 
@@ -93,7 +94,10 @@ impl<'a> RenderCtx<'a> {
     pub(crate) fn inputs_of(&self, src: &Arc<SourceImage>, res: &Resolved) -> Arc<SourceInputs> {
         let record_key = (res.working_key(), res.raw_key());
         let mut sources = self.sources.lock();
-        if let Some(known) = sources.iter().find(|s| Arc::ptr_eq(&s.src, src) && s.record_key == record_key) {
+        if let Some(known) = sources
+            .iter()
+            .find(|s| Arc::ptr_eq(&s.src, src) && s.record_key == record_key)
+        {
             return known.clone();
         }
         let inputs = Arc::new(SourceInputs {
@@ -136,7 +140,13 @@ impl<'a> Render<'a> {
     }
 
     pub fn live_preview(view: RenderRequest, dragged: InstanceId, stale: Cancel<'a>) -> Self {
-        Self::new(view, Purpose::Preview { live: Some(dragged) }).cancel_when(stale)
+        Self::new(
+            view,
+            Purpose::Preview {
+                live: Some(dragged),
+            },
+        )
+        .cancel_when(stale)
     }
 
     pub fn final_render(view: RenderRequest) -> Self {
@@ -285,7 +295,11 @@ impl Target for Encoded {
     fn collect(self, run: Run) -> Result<Pixels<EncodedIn>> {
         let space = EncodedIn(run.rec.output().space.clone());
         let depth = run.rec.output().bit_depth;
-        let (size, data) = run.encoded(depth, wgpu::TextureFormat::Rgba32Float, bytemuck::pod_read_unaligned)?;
+        let (size, data) = run.encoded(
+            depth,
+            wgpu::TextureFormat::Rgba32Float,
+            bytemuck::pod_read_unaligned,
+        )?;
         Ok(Pixels { size, data, space })
     }
 }
@@ -299,7 +313,9 @@ impl Target for Rgb8 {
     }
 
     fn collect(self, run: Run) -> Result<(Size, Vec<u8>)> {
-        let (size, codes) = run.encoded(BitDepth::U8, wgpu::TextureFormat::Rgba8Uint, |b| [b[0], b[1], b[2]])?;
+        let (size, codes) = run.encoded(BitDepth::U8, wgpu::TextureFormat::Rgba8Uint, |b| {
+            [b[0], b[1], b[2]]
+        })?;
         Ok((size, codes.into_flattened()))
     }
 }
@@ -399,8 +415,13 @@ impl<T: Target> Target for Developed<T> {
     type Output = T::Output;
 
     fn stop(&self) -> StopAt {
-        assert!(self.0.stop().0.is_none(), "a developed render collects what a whole render would, only stopped before the stack");
-        StopAt(Some(Stop::BeforeStack { raw_tools: Stop::EVERY_RAW_TOOL }))
+        assert!(
+            self.0.stop().0.is_none(),
+            "a developed render collects what a whole render would, only stopped before the stack"
+        );
+        StopAt(Some(Stop::BeforeStack {
+            raw_tools: Stop::EVERY_RAW_TOOL,
+        }))
     }
 
     fn collect(self, run: Run) -> Result<T::Output> {
@@ -442,12 +463,19 @@ impl Target for WorkingAt {
 }
 
 impl Run<'_, '_> {
-    fn tiles_unencoded<T: Copy + Default>(self, take: impl Fn([f32; 4]) -> T) -> Result<(Size, Vec<T>)> {
+    fn tiles_unencoded<T: Copy + Default>(
+        self,
+        take: impl Fn([f32; 4]) -> T,
+    ) -> Result<(Size, Vec<T>)> {
         let Run { eng, ex, out, .. } = self;
         let mut stitch = Stitcher::new(out);
         eng.render_tiles_from(ex, out, |work, frame_px, rect, _| {
             let rgba = rgba_f32(frame_px.img.format())?;
-            Ok(stitch.place(work, frame_px.img.texture(), frame_px.origin, rect, |b| take(rgba(b)))?)
+            Ok(
+                stitch.place(work, frame_px.img.texture(), frame_px.origin, rect, |b| {
+                    take(rgba(b))
+                })?,
+            )
         })?;
         Ok(stitch.finish())
     }
@@ -528,7 +556,10 @@ impl Engine {
     ) -> Result<(T::Output, RenderStats)> {
         let ctx = RenderCtx::new(self, render.purpose.turn_class(), render.cancel);
         let res = self.resolve_with(rec, render.identity_tools);
-        let crate::exec::Planned { plan, result: rendered } = ctx.run_planned(&res, src, view, stop, Switches::of(render.purpose), |ex| {
+        let crate::exec::Planned {
+            plan,
+            result: rendered,
+        } = ctx.run_planned(&res, src, view, stop, Switches::of(render.purpose), |ex| {
             let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
             let output = into.collect(Run {
                 eng: self,
@@ -546,9 +577,11 @@ impl Engine {
             self.settle_failures_of_plan(plan, &res);
         }
         match (render.purpose, rendered) {
-            (Purpose::Export, Ok(_)) if !failed.is_empty() => Err(EngineError::ToolsFailedInExport(
-                crate::error::FailedTools(failed.into_iter().map(|f| (f.tool, f.failure)).collect()),
-            )),
+            (Purpose::Export, Ok(_)) if !failed.is_empty() => {
+                Err(EngineError::ToolsFailedInExport(crate::error::FailedTools(
+                    failed.into_iter().map(|f| (f.tool, f.failure)).collect(),
+                )))
+            }
             (_, rendered) => rendered,
         }
     }

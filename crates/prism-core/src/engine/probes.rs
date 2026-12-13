@@ -36,7 +36,14 @@ impl<'r> ProbeWalk<'_, 'r> {
                 continue;
             };
             let input = Stop::BeforeStack { raw_tools: i };
-            self.visit(probe, inst, def, input, res.raw_key_of_first(i), NOTHING_RENDERED)?;
+            self.visit(
+                probe,
+                inst,
+                def,
+                input,
+                res.raw_key_of_first(i),
+                NOTHING_RENDERED,
+            )?;
         }
         Ok(())
     }
@@ -55,7 +62,14 @@ impl<'r> ProbeWalk<'_, 'r> {
                             && let Some(probe) = def.callbacks.frame_probe()
                         {
                             let before = res.key_rendered_before(inst.id());
-                            self.visit(probe, inst, def, Stop::Before(inst.id()), res.raw_key(), before)?;
+                            self.visit(
+                                probe,
+                                inst,
+                                def,
+                                Stop::Before(inst.id()),
+                                res.raw_key(),
+                                before,
+                            )?;
                         }
                     }
                 }
@@ -72,12 +86,26 @@ impl<'r> ProbeWalk<'_, 'r> {
         Ok(false)
     }
 
-    fn visit(&mut self, probe: &'r FrameProbe, inst: &'r Instance, def: &'r ToolDef, input: Stop, raw_key: u64, entries_key: u64) -> Result<()> {
+    fn visit(
+        &mut self,
+        probe: &'r FrameProbe,
+        inst: &'r Instance,
+        def: &'r ToolDef,
+        input: Stop,
+        raw_key: u64,
+        entries_key: u64,
+    ) -> Result<()> {
         if self.only.is_some_and(|id| id != inst.id()) {
             return Ok(());
         }
         let ctx = self.layout.ctx_of(def, inst.id(), self.probe_scale);
-        let key = Engine::probe_input_key_for_entries(self.src, self.res.run_view(), raw_key, entries_key, self.layout.host_data.generation());
+        let key = Engine::probe_input_key_for_entries(
+            self.src,
+            self.res.run_view(),
+            raw_key,
+            entries_key,
+            self.layout.host_data.generation(),
+        );
         let needed = match probe.needed(inst.params(), &ctx) {
             HookOutcome::Value(needed) => needed,
             HookOutcome::NotDefined => true,
@@ -87,7 +115,15 @@ impl<'r> ProbeWalk<'_, 'r> {
             }
         };
         let site_key = key.derive((inst.id(), &def.id, def.content_key(), needed));
-        self.found.push(ProbeSite { probe: ProbeRunAtExecution::of(probe), inst, input, key, site_key, needed, ctx });
+        self.found.push(ProbeSite {
+            probe: ProbeRunAtExecution::of(probe),
+            inst,
+            input,
+            key,
+            site_key,
+            needed,
+            ctx,
+        });
         Ok(())
     }
 }
@@ -118,11 +154,31 @@ pub(crate) fn probe_sites<'r>(
 }
 
 impl RenderCtx<'_> {
-    pub(crate) fn layout(&self, caller: Caller, res: &Resolved, src: &SourceImage, scale: ReadScale) -> Result<Arc<Layout>> {
-        self.layout_at(caller, res, src, LayoutAt { scale, raw_tools: res.raw_tool_count() })
+    pub(crate) fn layout(
+        &self,
+        caller: Caller,
+        res: &Resolved,
+        src: &SourceImage,
+        scale: ReadScale,
+    ) -> Result<Arc<Layout>> {
+        self.layout_at(
+            caller,
+            res,
+            src,
+            LayoutAt {
+                scale,
+                raw_tools: res.raw_tool_count(),
+            },
+        )
     }
 
-    pub(crate) fn layout_at(&self, caller: Caller, res: &Resolved, src: &SourceImage, at: LayoutAt) -> Result<Arc<Layout>> {
+    pub(crate) fn layout_at(
+        &self,
+        caller: Caller,
+        res: &Resolved,
+        src: &SourceImage,
+        at: LayoutAt,
+    ) -> Result<Arc<Layout>> {
         let key = Layout::key_for(res, src, at, &self.host_data);
         if let Some(layout) = self.eng.caches.get(&key, &self.hold) {
             layout.mark_failures(res);
@@ -140,11 +196,13 @@ impl RenderCtx<'_> {
     }
 
     pub(crate) fn uniforms(&self, res: &Resolved, layout: &Layout) -> Result<Arc<Uniforms>> {
-        self.eng.caches.get_or_build(layout.uniforms_key(), &self.hold, || {
-            let uniforms = Uniforms::build(res, layout)?;
-            let bytes = uniforms.bytes();
-            Ok((uniforms, bytes))
-        })
+        self.eng
+            .caches
+            .get_or_build(layout.uniforms_key(), &self.hold, || {
+                let uniforms = Uniforms::build(res, layout)?;
+                let bytes = uniforms.bytes();
+                Ok((uniforms, bytes))
+            })
     }
 }
 
@@ -176,7 +234,11 @@ impl Engine {
         for src in [Some(full), binned].into_iter().flatten() {
             let layout = ctx.layout(Caller::Plan, &res, &src, ReadScale::SOURCE)?;
             let sites = probe_sites(&res, &src, &layout, Some(Stop::After(inst)), Some(inst))?;
-            let computed = |site: &ProbeSite| match self.caches.probe_outcome(&site.site_key, site.inst.params(), &ctx.hold) {
+            let computed = |site: &ProbeSite| match self.caches.probe_outcome(
+                &site.site_key,
+                site.inst.params(),
+                &ctx.hold,
+            ) {
                 Some(ProbeOutcome::Computed(value)) => Some(value),
                 _ => None,
             };

@@ -1,10 +1,10 @@
-use crate::{IntoButton, ButtonFeel};
 use super::scopes::{Channel, Clipping, Mode, Scopes, clipping, scopes};
-use crate::kept::{Kept, Versioned};
-use std::sync::Arc;
 use super::*;
 use crate::editor::Histogram;
+use crate::kept::{Kept, Versioned};
+use crate::{ButtonFeel, IntoButton};
 use rune::LineCap;
+use std::sync::Arc;
 
 const HEIGHT: f32 = 104.0;
 const BINS: usize = 256;
@@ -89,13 +89,12 @@ fn graph(sc: &Scopes, shown: &Versioned<Shown>, mode: Mode, width: f32) -> El {
             if let Some(px) = sc.graph(mode) {
                 graph = graph.child(el().w(width).h(HEIGHT).absolute(0.0, 0.0).pixels(px));
             }
-            graph
-                .child(
-                    el().w(width)
-                        .h(HEIGHT)
-                        .absolute(0.0, 0.0)
-                        .shape_with(move |[w, h], _| level_grid(w, h, thirds)),
-                )
+            graph.child(
+                el().w(width)
+                    .h(HEIGHT)
+                    .absolute(0.0, 0.0)
+                    .shape_with(move |[w, h], _| level_grid(w, h, thirds)),
+            )
         }
         Mode::Vector => {
             let side = HEIGHT - 8.0;
@@ -104,12 +103,11 @@ fn graph(sc: &Scopes, shown: &Versioned<Shown>, mode: Mode, width: f32) -> El {
                 scope = scope.child(el().size(side, side).absolute(0.0, 0.0).pixels(px));
             }
             el().w(width).h(HEIGHT).center().a11y_hidden().child(
-                scope
-                    .child(
-                        el().size(side, side)
-                            .absolute(0.0, 0.0)
-                            .shape_with(|[w, h], _| vector_grid(w, h)),
-                    ),
+                scope.child(
+                    el().size(side, side)
+                        .absolute(0.0, 0.0)
+                        .shape_with(|[w, h], _| vector_grid(w, h)),
+                ),
             )
         }
     }
@@ -179,44 +177,48 @@ fn clip_triangle(s: &State, shadows: bool, clipped: bool, width: f32) -> El {
     };
     let what = if shadows { "shadow" } else { "highlight" };
     let x = if shadows { 0.0 } else { width - TRIANGLE_HIT };
-    let key = if shadows { "desk-clip-shadows" } else { "desk-clip-highlights" };
+    let key = if shadows {
+        "desk-clip-shadows"
+    } else {
+        "desk-clip-highlights"
+    };
     el().size(TRIANGLE_HIT, TRIANGLE_HIT)
-    .absolute(x, 0.0)
-    .into_button(key, format!("Show {what} clipping"), ButtonFeel::Plain)
-    .selected(on)
-    .help(format!(
-        "{} {what} clipping on the photo (J)",
-        if on { "Hide" } else { "Show" }
-    ))
-    .el()
-    .cursor(Cursor::Pointer)
-    .child(
-        el().size(TRIANGLE, TRIANGLE)
-            .absolute(3.0, 3.0)
-            .a11y_hidden()
-            .shape_with(move |[w, h], _| {
-                let pts = if shadows {
-                    vec![[0.0, 0.0], [w, 0.0], [0.0, h]]
-                } else {
-                    vec![[0.0, 0.0], [w, 0.0], [w, h]]
-                };
-                let shape = Shape::new().fill(pts.clone(), fill);
-                if on {
-                    let mut ring = pts;
-                    ring.push(ring[0]);
-                    shape.stroke(ring, 1.5, Color::WHITE)
-                } else {
-                    shape
-                }
-            }),
-    )
-    .on_press(move |s: &mut State| {
-        let v = s.desk.scope;
-        match shadows {
-            true => super::scopes::show_clipping(s, !v.show_shadows, v.show_highlights),
-            false => super::scopes::show_clipping(s, v.show_shadows, !v.show_highlights),
-        }
-    })
+        .absolute(x, 0.0)
+        .into_button(key, format!("Show {what} clipping"), ButtonFeel::Plain)
+        .selected(on)
+        .help(format!(
+            "{} {what} clipping on the photo (J)",
+            if on { "Hide" } else { "Show" }
+        ))
+        .el()
+        .cursor(Cursor::Pointer)
+        .child(
+            el().size(TRIANGLE, TRIANGLE)
+                .absolute(3.0, 3.0)
+                .a11y_hidden()
+                .shape_with(move |[w, h], _| {
+                    let pts = if shadows {
+                        vec![[0.0, 0.0], [w, 0.0], [0.0, h]]
+                    } else {
+                        vec![[0.0, 0.0], [w, 0.0], [w, h]]
+                    };
+                    let shape = Shape::new().fill(pts.clone(), fill);
+                    if on {
+                        let mut ring = pts;
+                        ring.push(ring[0]);
+                        shape.stroke(ring, 1.5, Color::WHITE)
+                    } else {
+                        shape
+                    }
+                }),
+        )
+        .on_press(move |s: &mut State| {
+            let v = s.desk.scope;
+            match shadows {
+                true => super::scopes::show_clipping(s, !v.show_shadows, v.show_highlights),
+                false => super::scopes::show_clipping(s, v.show_shadows, !v.show_highlights),
+            }
+        })
 }
 
 fn controls(s: &State) -> El {
@@ -319,7 +321,12 @@ pub(crate) fn shown_by_look() -> ShownByLook {
 }
 
 fn shown(s: &State, hist: &Arc<Histogram>, channel: Channel) -> Versioned<Shown> {
-    s.desk.histogram.get((OfLook(hist.clone()), channel), || Shown { curves: Curves::of(hist, channel), clipping: clipping(hist) })
+    s.desk
+        .histogram
+        .get((OfLook(hist.clone()), channel), || Shown {
+            curves: Curves::of(hist, channel),
+            clipping: clipping(hist),
+        })
 }
 
 #[derive(PartialEq)]

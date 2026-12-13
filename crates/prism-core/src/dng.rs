@@ -214,9 +214,7 @@ pub(crate) fn to_gain_map(lists: &[(Stage, Layout, Vec<OpcodeGainMap>)]) -> Opti
         .iter()
         .map(|(_, _, m)| m.points_h as u64 * m.points_v as u64)
         .max()?;
-    if most_points_per_cell * (pw * ph) as u64
-        > ProbeValue::MAX_DATA as u64
-    {
+    if most_points_per_cell * (pw * ph) as u64 > ProbeValue::MAX_DATA as u64 {
         return None;
     }
     let frame_space_planes: Vec<Vec<GainGrid>> = maps
@@ -572,9 +570,9 @@ fn opcode_model<'a>(
     }
     let (c, m) = f.centre(first.centre);
     if m <= 0.0
-        || warps
-            .iter()
-            .any(|w| tangential_shift_bound_px(m, w.tangential) > MAX_DROPPED_TANGENTIAL_SHIFT_STAGE_PX)
+        || warps.iter().any(|w| {
+            tangential_shift_bound_px(m, w.tangential) > MAX_DROPPED_TANGENTIAL_SHIFT_STAGE_PX
+        })
     {
         return None;
     }
@@ -771,7 +769,11 @@ pub(crate) mod tests {
     #[test]
     fn malformed_lists_keep_what_parsed() {
         let full = bayer_maps(40, 30);
-        assert_eq!(parse_gain_maps(&full[..full.len() - 3]).len(), 3, "truncated inside the last map: the first three survive");
+        assert_eq!(
+            parse_gain_maps(&full[..full.len() - 3]).len(),
+            3,
+            "truncated inside the last map: the first three survive"
+        );
         assert!(parse_gain_maps(&[]).is_empty());
         assert!(parse_gain_maps(&[0, 0, 0]).is_empty());
         let bad = gain_map_params(
@@ -889,7 +891,11 @@ pub(crate) mod tests {
             cfa_period: [2, 2],
         };
         let gm = to_gain_map(&[(Stage::Rgb, layout, maps)]).unwrap();
-        assert_eq!(gm.period(), [2, 2], "pitch 1, but per-colour planes repeat with the CFA");
+        assert_eq!(
+            gm.period(),
+            [2, 2],
+            "pitch 1, but per-colour planes repeat with the CFA"
+        );
         let size = Size::new(4, 4);
         assert_eq!(gm.gain_at(0, 0, size), 2.0);
         assert_eq!(gm.gain_at(1, 0, size), 3.0);
@@ -1133,7 +1139,11 @@ pub(crate) mod tests {
         assert_eq!(skip.len(), 1);
         let f = skip[0].planes[0].factor(0.5);
         assert!((f - (1.0 + 0.05 * 0.125)).abs() < 1e-12, "{f}");
-        assert_eq!(skip[0].planes[0].factor(1.0), skip[0].planes[0].factor(0.8), "past the valid radius the polynomial holds its value there");
+        assert_eq!(
+            skip[0].planes[0].factor(1.0),
+            skip[0].planes[0].factor(0.8),
+            "past the valid radius the polynomial holds its value there"
+        );
         let both = parse_warps(&list_with_flags(&[
             (WARP_RECTILINEAR2_ID, 0, wr2.clone()),
             (WARP_RECTILINEAR_ID, 1, wr.clone()),
@@ -1212,10 +1222,22 @@ pub(crate) mod tests {
         };
         let plain = [0.97, 0.03, 0.0, 0.0, 0.0, 0.0];
         assert!(warp(&[plain], [0.5, 0.5]).is_some());
-        assert!(warp(&[[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]).is_none(), "identity (e.g. a Sigma fp or a manual lens)");
-        assert!(warp(&[[0.97, 0.03, 0.0, 0.0, 1e-3, 0.0]], [0.5, 0.5]).is_none(), "tangential terms the radial model cannot carry (~5 px at the corner)");
-        assert!(warp(&[[0.97, 0.03, 0.0, 0.0, 1e-6, 0.0]], [0.5, 0.5]).is_some(), "a tiny tangential part is dropped");
-        assert!(warp(&[plain, plain], [0.5, 0.5]).is_none(), "two planes is neither one nor three");
+        assert!(
+            warp(&[[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]).is_none(),
+            "identity (e.g. a Sigma fp or a manual lens)"
+        );
+        assert!(
+            warp(&[[0.97, 0.03, 0.0, 0.0, 1e-3, 0.0]], [0.5, 0.5]).is_none(),
+            "tangential terms the radial model cannot carry (~5 px at the corner)"
+        );
+        assert!(
+            warp(&[[0.97, 0.03, 0.0, 0.0, 1e-6, 0.0]], [0.5, 0.5]).is_some(),
+            "a tiny tangential part is dropped"
+        );
+        assert!(
+            warp(&[plain, plain], [0.5, 0.5]).is_none(),
+            "two planes is neither one nor three"
+        );
         let mut short = rectilinear_params(&[plain], [0.5, 0.5]);
         short.pop();
         assert!(parse_warps(&opcode_list(&[(WARP_RECTILINEAR_ID, short)])).is_empty());
@@ -1250,7 +1272,10 @@ pub(crate) mod tests {
             orientation: Orient::Rotate90,
         };
         let grid = vignette_grid(&[(v[0].clone(), f)]).unwrap();
-        assert!((grid.gain_at(0.5, 0.5) - 1.0).abs() < 1e-4, "the centre is flat; a corner gets the full polynomial at r ≈ 1");
+        assert!(
+            (grid.gain_at(0.5, 0.5) - 1.0).abs() < 1e-4,
+            "the centre is flat; a corner gets the full polynomial at r ≈ 1"
+        );
         let r2 = (150.5f64.powi(2) + 100.5f64.powi(2)) / (150f64.powi(2) + 100f64.powi(2));
         let want = 1.0 + 0.4 * r2 - 0.1 * r2 * r2 + 0.05 * r2 * r2 * r2;
         assert!((grid.gain_at(0.0, 0.0) as f64 - want).abs() < 1e-3);
@@ -1261,7 +1286,10 @@ pub(crate) mod tests {
         let corner = grid.gain_at(0.0, 0.0);
         assert!((both.grids()[1].gain_at(0.0, 0.0) - 2.0 * corner).abs() < 1e-4);
         assert!((both.grids()[0].gain_at(0.5, 0.5) - 1.0).abs() < 1e-4);
-        assert!(parse_vignettes(&opcode_list(&[(FIX_VIGNETTE_RADIAL_ID, vec![0; 55])])).is_empty(), "malformed parameters are ignored");
+        assert!(
+            parse_vignettes(&opcode_list(&[(FIX_VIGNETTE_RADIAL_ID, vec![0; 55])])).is_empty(),
+            "malformed parameters are ignored"
+        );
     }
 
     #[test]
@@ -1279,7 +1307,10 @@ pub(crate) mod tests {
             )]));
             vignette_grid(&[(v[0].clone(), f)])
         };
-        assert!(grid([0.0005, 0.0, 0.0, 0.0, 0.0]).is_none(), "neutral (all within 0.1 % of 1), and gains outside the tool's range");
+        assert!(
+            grid([0.0005, 0.0, 0.0, 0.0, 0.0]).is_none(),
+            "neutral (all within 0.1 % of 1), and gains outside the tool's range"
+        );
         assert!(grid([9.0, 0.0, 0.0, 0.0, 0.0]).is_none());
         assert!(grid([-0.9, 0.0, 0.0, 0.0, 0.0]).is_none());
         let radial = grid([0.4, 0.0, 0.0, 0.0, 0.0]).unwrap();

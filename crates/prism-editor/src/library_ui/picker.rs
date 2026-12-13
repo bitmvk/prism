@@ -1,11 +1,10 @@
-use crate::{ButtonFeel, IntoButton};
-use crate::UiIcon;
 use super::*;
+use crate::UiIcon;
+use crate::{ButtonFeel, IntoButton};
 
 pub(super) const PICKER_COLS: usize = 4;
 pub(super) const DAY_SECS: i64 = 24 * 60 * 60;
 pub(super) const SMALLEST_BUCKET_ON_SCREEN_PX: f32 = 0.0;
-
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Within {
@@ -214,7 +213,12 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
         .center_y()
         .hover(t.hover)
         .press(t.press)
-        .into_button(crate::library_ui::keys::PICKER_LOCATION, format!("Location: {location}"), ButtonFeel::Plain).el()
+        .into_button(
+            crate::library_ui::keys::PICKER_LOCATION,
+            format!("Location: {location}"),
+            ButtonFeel::Plain,
+        )
+        .el()
         .child(
             text(location.to_string())
                 .font(TextStyle::new(17.0, 600.0))
@@ -300,10 +304,12 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             .grow(1.0),
         )
         .children((n > 0).then(|| {
-            value_entry::dialog_button(crate::Look::of(s), "picker-clear", "Clear", false).on_press(|s: &mut State| {
-                s.lib.picker.selected.clear();
-                s.lib.picker.copied.clear();
-            })
+            value_entry::dialog_button(crate::Look::of(s), "picker-clear", "Clear", false).on_press(
+                |s: &mut State| {
+                    s.lib.picker.selected.clear();
+                    s.lib.picker.copied.clear();
+                },
+            )
         }))
         .child(
             accent_button("picker-done", "Done")
@@ -321,24 +327,46 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
     }
     let mut out = page(area, bar, content.child(stack).child(done));
     match p.sheet {
-        Some(PickerSheet::Albums) => out = out.children(sheet(crate::Look::of(s), "albums", albums_sheet(s), area[2])),
-        Some(PickerSheet::Filter) => out = out.children(sheet(crate::Look::of(s), "filters", filter_sheet(s), area[2])),
+        Some(PickerSheet::Albums) => {
+            out = out.children(sheet(
+                crate::Look::of(s),
+                "albums",
+                albums_sheet(s),
+                area[2],
+            ))
+        }
+        Some(PickerSheet::Filter) => {
+            out = out.children(sheet(
+                crate::Look::of(s),
+                "filters",
+                filter_sheet(s),
+                area[2],
+            ))
+        }
         None => {}
     }
     out
 }
 
 pub(super) fn pick_cell(s: &State, item: &MediaItem) -> El {
-    let image = s.lib.thumbs.record_demand(&ThumbKey::Media(item.uri.clone()), SMALLEST_BUCKET_ON_SCREEN_PX);
+    let image = s.lib.thumbs.record_demand(
+        &ThumbKey::Media(item.uri.clone()),
+        SMALLEST_BUCKET_ON_SCREEN_PX,
+    );
     let order = s.lib.picker.selected.iter().position(|u| *u == item.uri);
     let uri = item.uri.clone();
     let imported = s.lib.library.contains_uri(&item.uri);
-    let mut c = cell(s, ThumbKey::Media(item.uri.clone()).cell_key(), PICKER_COLS, &image)
-        .label(image.label_for(&item.name))
-        .role("checkbox")
-        .checked(order.is_some())
-        .on_press(move |s: &mut State| toggle_pick(s, &uri))
-        .child(check_mark(s, order.is_some(), order.map(|n| n + 1)));
+    let mut c = cell(
+        s,
+        ThumbKey::Media(item.uri.clone()).cell_key(),
+        PICKER_COLS,
+        &image,
+    )
+    .label(image.label_for(&item.name))
+    .role("checkbox")
+    .checked(order.is_some())
+    .on_press(move |s: &mut State| toggle_pick(s, &uri))
+    .child(check_mark(s, order.is_some(), order.map(|n| n + 1)));
     if order.is_some() {
         c = c.border(3.0, tok::accent(0, true));
     }
@@ -421,8 +449,13 @@ pub(super) fn partial_access_banner() -> El {
                 .grow(1.0),
         )
         .child(
-            value_entry::dialog_button(crate::Look::Touch, "picker-allow-more", "Allow more", false)
-                .on_press(|s: &mut State| s.lib.media.request_access()),
+            value_entry::dialog_button(
+                crate::Look::Touch,
+                "picker-allow-more",
+                "Allow more",
+                false,
+            )
+            .on_press(|s: &mut State| s.lib.media.request_access()),
         )
 }
 
@@ -490,7 +523,12 @@ pub(super) fn albums_sheet(s: &State) -> El {
         .center_y()
         .hover(t.hover)
         .press(t.press)
-        .into_button(crate::library_ui::keys::ALBUM_FILES, "Other files", ButtonFeel::Plain).el()
+        .into_button(
+            crate::library_ui::keys::ALBUM_FILES,
+            "Other files",
+            ButtonFeel::Plain,
+        )
+        .el()
         .child(
             el().size(44.0, 44.0)
                 .radius(8.0)
@@ -570,7 +608,10 @@ pub(super) fn album_row(
     let t = tok::theme(true);
     let mut thumb = el().size(44.0, 44.0).radius(8.0).fill(t.bg).a11y_hidden();
     if let Some(uri) = cover {
-        let image = s.lib.thumbs.record_demand(&ThumbKey::Media(uri.to_string()), SMALLEST_BUCKET_ON_SCREEN_PX);
+        let image = s.lib.thumbs.record_demand(
+            &ThumbKey::Media(uri.to_string()),
+            SMALLEST_BUCKET_ON_SCREEN_PX,
+        );
         thumb = thumb_in(s, thumb, &image, SurfaceFit::Fill);
     }
     row()
@@ -587,7 +628,8 @@ pub(super) fn album_row(
         })
         .hover(t.hover)
         .press(t.press)
-        .into_button(key, format!("{name}, {count} photos"), ButtonFeel::Plain).el()
+        .into_button(key, format!("{name}, {count} photos"), ButtonFeel::Plain)
+        .el()
         .child(thumb)
         .child(
             col()
@@ -676,12 +718,11 @@ pub(super) fn filter_sheet(s: &State) -> El {
                 )
                 .child(spacer())
                 .child(
-                    value_entry::dialog_button(crate::Look::of(s), "filter-reset", "Reset", false).on_press(
-                        |s: &mut State| {
+                    value_entry::dialog_button(crate::Look::of(s), "filter-reset", "Reset", false)
+                        .on_press(|s: &mut State| {
                             s.lib.picker.filter = Filter::default();
                             s.lib.refilter();
-                        },
-                    ),
+                        }),
                 ),
         )
         .child(section("Type"))

@@ -59,15 +59,32 @@ pub(crate) fn img_bytes(img: &Img) -> u64 {
 impl<'a> Exec<'a> {
     pub(crate) fn tiles(&self, out: Region) -> Result<Vec<Tile>> {
         let limit = self.eng.max_tile() as i32;
-        let planned = plan_tiles(out, limit, TileBound::TextureSize, |tile| self.requirements(tile), |r| r.max_dim)?;
-        Ok(planned.into_iter().map(|(region, reqs)| Tile::new(region, reqs)).collect())
+        let planned = plan_tiles(
+            out,
+            limit,
+            TileBound::TextureSize,
+            |tile| self.requirements(tile),
+            |r| r.max_dim,
+        )?;
+        Ok(planned
+            .into_iter()
+            .map(|(region, reqs)| Tile::new(region, reqs))
+            .collect())
     }
 
     pub(super) fn whole_out(&self) -> Region {
-        Engine::out_region(self.pass.out_frame(), self.pass.long_edge, ReadView::whole(self.pass.scale))
+        Engine::out_region(
+            self.pass.out_frame(),
+            self.pass.long_edge,
+            ReadView::whole(self.pass.scale),
+        )
     }
 
-    pub(crate) fn each_tile(&mut self, out: Region, mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>) -> Result<()> {
+    pub(crate) fn each_tile(
+        &mut self,
+        out: Region,
+        mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>,
+    ) -> Result<()> {
         for tile in self.tiles(out)? {
             let rect = tile.region.intersect(out);
             if rect.is_empty() {
@@ -87,7 +104,13 @@ impl<'a> Exec<'a> {
         let mut stitch = Stitcher::new(out);
         self.each_tile(out, |ex, frame_px, rect| {
             let rgba = rgba_f32(frame_px.img.format())?;
-            Ok(stitch.place(&mut ex.work, frame_px.img.texture(), frame_px.origin, rect, rgba)?)
+            Ok(stitch.place(
+                &mut ex.work,
+                frame_px.img.texture(),
+                frame_px.origin,
+                rect,
+                rgba,
+            )?)
         })?;
         self.eng.gpu().wait()?;
         let (size, data) = stitch.finish();

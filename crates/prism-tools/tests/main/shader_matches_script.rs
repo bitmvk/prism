@@ -1,8 +1,8 @@
 use crate::common;
-use prism_core::tool::Caller;
 use common::*;
 use prism_core::params::{ParamKind, ParamSpec};
 use prism_core::render::{Render, Stage, WorkingAt};
+use prism_core::tool::Caller;
 use prism_core::tool::{Ctx, ToolDef, ToolKind};
 use prism_core::{Engine, InstanceId, ParamValue, Params, Pt, RenderRequest, RenderScale, Size};
 
@@ -27,11 +27,18 @@ fn moved_float(default: f32, min: f32, max: f32) -> f32 {
 
 fn changed_values(spec: &ParamSpec) -> Vec<(String, ParamValue)> {
     match &spec.kind {
-        ParamKind::Float { default, min, max, .. } => {
-            vec![(format!("{}", moved_float(*default, *min, *max)), ParamValue::Float(moved_float(*default, *min, *max)))]
+        ParamKind::Float {
+            default, min, max, ..
+        } => {
+            vec![(
+                format!("{}", moved_float(*default, *min, *max)),
+                ParamValue::Float(moved_float(*default, *min, *max)),
+            )]
         }
         ParamKind::Bool { default } => vec![(format!("{}", !default), ParamValue::Bool(!default))],
-        ParamKind::Enum { default, options, .. } => (options.iter())
+        ParamKind::Enum {
+            default, options, ..
+        } => (options.iter())
             .filter(|o| o.key != *default)
             .map(|o| (o.key.to_string(), ParamValue::Enum(o.key.clone())))
             .collect(),
@@ -41,10 +48,16 @@ fn changed_values(spec: &ParamSpec) -> Vec<(String, ParamValue)> {
 
 fn one_change_at_a_time(def: &ToolDef) -> Vec<Variant> {
     let defaults = def.default_params();
-    let mut variants = vec![Variant { name: "defaults".into(), params: defaults.clone() }];
+    let mut variants = vec![Variant {
+        name: "defaults".into(),
+        params: defaults.clone(),
+    }];
     for spec in def.params.iter() {
         let fields: Vec<(Option<&str>, &ParamSpec)> = match &spec.kind {
-            ParamKind::Struct { fields } => fields.iter().map(|f| (Some(spec.key.as_str()), f)).collect(),
+            ParamKind::Struct { fields } => fields
+                .iter()
+                .map(|f| (Some(spec.key.as_str()), f))
+                .collect(),
             _ => vec![(None, spec)],
         };
         for (group, field) in fields {
@@ -55,7 +68,10 @@ fn one_change_at_a_time(def: &ToolDef) -> Vec<Variant> {
                     None => params.set(&field.key, value),
                 }
                 let path = group.map_or(field.key.clone(), |g| format!("{g}.{}", field.key));
-                variants.push(Variant { name: format!("{path} = {shown}"), params });
+                variants.push(Variant {
+                    name: format!("{path} = {shown}"),
+                    params,
+                });
             }
         }
     }
@@ -63,7 +79,10 @@ fn one_change_at_a_time(def: &ToolDef) -> Vec<Variant> {
 }
 
 fn working_pixels(eng: &Engine, rec: &prism_core::EditRecord, at: Stage) -> (Vec<[f32; 4]>, Size) {
-    let full = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
+    let full = Render::preview(
+        RenderRequest::full(RenderScale::SOURCE),
+        prism_core::render::NEVER_STALE,
+    );
     let (px, _) = eng.render(rec, &full, WorkingAt(at)).unwrap();
     (px.data, px.size)
 }
@@ -98,11 +117,17 @@ impl RampDecoder {
 
 fn clear_of_the_border(texel: Pt) -> bool {
     let margin = TEXELS_KEPT_CLEAR_OF_THE_CLAMPED_BORDER;
-    texel.x >= margin && texel.y >= margin && texel.x <= RAMP.w as f32 - 1.0 - margin && texel.y <= RAMP.h as f32 - 1.0 - margin
+    texel.x >= margin
+        && texel.y >= margin
+        && texel.x <= RAMP.w as f32 - 1.0 - margin
+        && texel.y <= RAMP.h as f32 - 1.0 - margin
 }
 
 fn worst_disagreement_in_texels(eng: &Engine, def: &ToolDef, variant: &Variant) -> (f32, usize) {
-    let mut rec = add_photo(eng, rgb_source(&format!("ramp {}", variant.name), RAMP, position_ramp));
+    let mut rec = add_photo(
+        eng,
+        rgb_source(&format!("ramp {}", variant.name), RAMP, position_ramp),
+    );
     let id: InstanceId = push(eng, &mut rec, &def.id.0, |p| *p = variant.params.clone());
     let (before, _) = working_pixels(eng, &rec, Stage::Before(id));
     let (after, out) = working_pixels(eng, &rec, Stage::After(id));
@@ -110,12 +135,25 @@ fn worst_disagreement_in_texels(eng: &Engine, def: &ToolDef, variant: &Variant) 
     let ctx: Ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let texels_per_pt = RAMP.w.max(RAMP.h) as f32;
     let centres: Vec<Pt> = (0..out.h)
-        .flat_map(|y| (0..out.w).map(move |x| Pt::new((x as f32 + 0.5) / texels_per_pt, (y as f32 + 0.5) / texels_per_pt)))
+        .flat_map(|y| {
+            (0..out.w).map(move |x| {
+                Pt::new(
+                    (x as f32 + 0.5) / texels_per_pt,
+                    (y as f32 + 0.5) / texels_per_pt,
+                )
+            })
+        })
         .collect();
-    let scripted = value(def.callbacks.inverse_each(Caller::Plan, &variant.params, &ctx, &centres));
+    let scripted = value(
+        def.callbacks
+            .inverse_each(Caller::Plan, &variant.params, &ctx, &centres),
+    );
     let (mut worst, mut compared) = (0.0f32, 0);
     for (i, script_pt) in scripted.into_iter().enumerate() {
-        let script_texel = Pt::new(script_pt.x * texels_per_pt - 0.5, script_pt.y * texels_per_pt - 0.5);
+        let script_texel = Pt::new(
+            script_pt.x * texels_per_pt - 0.5,
+            script_pt.y * texels_per_pt - 0.5,
+        );
         if !clear_of_the_border(script_texel) {
             continue;
         }
@@ -133,11 +171,19 @@ fn every_geometry_tool_samples_where_its_script_says_its_inverse_lands() {
         .map(|t| &**t.def())
         .filter(|def| matches!(def.kind, ToolKind::Geometry(_)))
         .collect();
-    assert!(!geometry_tools.is_empty(), "the built-ins include a geometry tool");
+    assert!(
+        !geometry_tools.is_empty(),
+        "the built-ins include a geometry tool"
+    );
     for def in geometry_tools {
         for variant in one_change_at_a_time(def) {
             let (worst, compared) = worst_disagreement_in_texels(&eng, def, &variant);
-            assert!(compared > 0, "{} with {}: no output pixel lands inside the input", def.id.0, variant.name);
+            assert!(
+                compared > 0,
+                "{} with {}: no output pixel lands inside the input",
+                def.id.0,
+                variant.name
+            );
             assert!(
                 worst <= TEXELS_F32_ROUNDING_MAY_SEPARATE_SHADER_AND_SCRIPT,
                 "{} with {}: the shader samples {worst} texels away from the script's inverse",

@@ -8,7 +8,10 @@ fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, Vec<u8>) {
         b.channels
     );
     fn opaque_alpha<T: Copy>(texels: &[T], opaque: T) -> Vec<T> {
-        texels.chunks(3).flat_map(|c| [c[0], c[1], c[2], opaque]).collect()
+        texels
+            .chunks(3)
+            .flat_map(|c| [c[0], c[1], c[2], opaque])
+            .collect()
     }
     match &b.data {
         BlobData::F32(values) => {
@@ -81,7 +84,13 @@ pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
         no_rows: Arc::new(upload_atlas(gpu, 1, &vec![[NOTHING; 4]; ATLAS_WIDTH])),
         no_luts: Arc::new(lut_volume(gpu, NO_LUTS, None)),
         no_data: Arc::new(storage(gpu, bytemuck::cast_slice(&[NOTHING]))),
-        no_probe_data: Img::upload_pod(gpu, ONE_TEXEL, wgpu::TextureFormat::R32Float, &[NOTHING], "no probe data"),
+        no_probe_data: Img::upload_pod(
+            gpu,
+            ONE_TEXEL,
+            wgpu::TextureFormat::R32Float,
+            &[NOTHING],
+            "no probe data",
+        ),
         value_of_each_code: Img::upload_pod(
             gpu,
             Size::new(BlobTexels::CODE_COUNT as u32, 1),
@@ -131,7 +140,11 @@ impl Engine {
     }
 
     fn assert_its_key(&self, key: &HostDataKey) {
-        assert_eq!(key.engine, self.id, "the host-data key of engine {:?} was used on engine {:?}", key.engine, self.id);
+        assert_eq!(
+            key.engine, self.id,
+            "the host-data key of engine {:?} was used on engine {:?}",
+            key.engine, self.id
+        );
     }
 
     pub fn set_ml(&self, ml: Option<Arc<dyn crate::host::Ml>>, key: &HostDataKey) {
@@ -140,7 +153,11 @@ impl Engine {
         *data = data.with_ml(ml);
     }
 
-    pub fn set_lens_profiles(&self, lens_profiles: Option<Arc<dyn crate::host::LensProfiles>>, key: &HostDataKey) {
+    pub fn set_lens_profiles(
+        &self,
+        lens_profiles: Option<Arc<dyn crate::host::LensProfiles>>,
+        key: &HostDataKey,
+    ) {
         self.assert_its_key(key);
         let mut data = self.host_data.lock();
         *data = data.with_lens_profiles(lens_profiles);
@@ -154,40 +171,52 @@ impl Engine {
         let k = &self.constants;
         let atlas = match res.atlas_content() {
             None => k.no_rows.clone(),
-            Some(content) => self.caches.get_or_make(Key::<AtlasKey>::of_content(content), hold, || {
-                let img = upload_atlas(&self.gpu, res.atlas_rows(), &res.atlas_texels());
-                let bytes = crate::exec::img_bytes(&img);
-                (img, bytes)
-            }),
+            Some(content) => {
+                self.caches
+                    .get_or_make(Key::<AtlasKey>::of_content(content), hold, || {
+                        let img = upload_atlas(&self.gpu, res.atlas_rows(), &res.atlas_texels());
+                        let bytes = crate::exec::img_bytes(&img);
+                        (img, bytes)
+                    })
+            }
         };
         let luts = match res.lut_content() {
             None => k.no_luts.clone(),
-            Some(content) => self.caches.get_or_make(Key::<LutKey>::of_content(content), hold, || {
-                let volume = lut_volume(&self.gpu, res.luts(), Some(&res.lut_texels()));
-                let bytes = (res.luts() * LUT_TEXELS * RGBA32F_TEXEL_BYTES) as u64;
-                (volume, bytes)
-            }),
+            Some(content) => {
+                self.caches
+                    .get_or_make(Key::<LutKey>::of_content(content), hold, || {
+                        let volume = lut_volume(&self.gpu, res.luts(), Some(&res.lut_texels()));
+                        let bytes = (res.luts() * LUT_TEXELS * RGBA32F_TEXEL_BYTES) as u64;
+                        (volume, bytes)
+                    })
+            }
         };
         let data = match res.data_content() {
             None => k.no_data.clone(),
-            Some(content) => self.caches.get_or_make(Key::<DataKey>::of_content(content), hold, || {
-                let bytes = bytemuck::cast_slice::<f32, u8>(&res.data);
-                (storage(&self.gpu, bytes), bytes.len() as u64)
-            }),
+            Some(content) => {
+                self.caches
+                    .get_or_make(Key::<DataKey>::of_content(content), hold, || {
+                        let bytes = bytemuck::cast_slice::<f32, u8>(&res.data);
+                        (storage(&self.gpu, bytes), bytes.len() as u64)
+                    })
+            }
         };
         CoreRes { atlas, luts, data }
     }
 
     pub(super) fn transfer_table(&self, transfer: &TransferFn, hold: &Hold) -> Arc<Img> {
         let content = ("transfer table", transfer).content_hash();
-        self.caches.get_or_make(Key::<AtlasKey>::of_content(content), hold, || {
-            let mut table = Resources::default();
-            let tf = transfer.clone();
-            table.push_row(content, move |x| [tf.encode(x as f64) as f32, 0.0, 0.0, 0.0]);
-            let img = upload_atlas(&self.gpu, table.atlas_rows(), &table.atlas_texels());
-            let bytes = crate::exec::img_bytes(&img);
-            (img, bytes)
-        })
+        self.caches
+            .get_or_make(Key::<AtlasKey>::of_content(content), hold, || {
+                let mut table = Resources::default();
+                let tf = transfer.clone();
+                table.push_row(content, move |x| {
+                    [tf.encode(x as f64) as f32, 0.0, 0.0, 0.0]
+                });
+                let img = upload_atlas(&self.gpu, table.atlas_rows(), &table.atlas_texels());
+                let bytes = crate::exec::img_bytes(&img);
+                (img, bytes)
+            })
     }
 
     pub(crate) fn unit(
@@ -199,7 +228,11 @@ impl Engine {
             return Ok(u.clone());
         }
         let mut u = build()?;
-        u.made_from = key.tools().into_iter().filter_map(|id| self.registry().shaders_of(id)).collect();
+        u.made_from = key
+            .tools()
+            .into_iter()
+            .filter_map(|id| self.registry().shaders_of(id))
+            .collect();
         let u = Arc::new(u);
         self.units.lock().insert(key, u.clone());
         Ok(u)
@@ -221,6 +254,12 @@ impl Engine {
         let b = rec.blobs().get(r)?;
         let (format, texels) = blob_texels(b);
         self.blob_uploads.fetch_add(1, Ordering::Relaxed);
-        Some(Img::upload_read_only(&self.gpu, Size::new(b.width, b.height), format, &texels, "blob"))
+        Some(Img::upload_read_only(
+            &self.gpu,
+            Size::new(b.width, b.height),
+            format,
+            &texels,
+            "blob",
+        ))
     }
 }

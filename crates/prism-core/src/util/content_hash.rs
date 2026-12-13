@@ -348,6 +348,9 @@ mod tests {
         let moved = (vec!["a".to_string()], vec!["bc".to_string()]);
         assert_ne!(split.content_hash(), moved.content_hash());
         assert_ne!(Some(0u32).content_hash(), None::<u32>.content_hash());
-        assert_ne!((vec![1u8], vec![2u8]).content_hash(), (vec![1u8, 2], Vec::<u8>::new()).content_hash());
+        assert_ne!(
+            (vec![1u8], vec![2u8]).content_hash(),
+            (vec![1u8, 2], Vec::<u8>::new()).content_hash()
+        );
     }
 }

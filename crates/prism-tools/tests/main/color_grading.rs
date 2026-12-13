@@ -1,7 +1,7 @@
 use crate::common;
 
-use prism_core::param_path;
 use common::*;
+use prism_core::param_path;
 use prism_core::params::WheelVal;
 use prism_core::{BitDepth, EditRecord, Engine, InstanceId, OutputTarget, StackEntry, ToolId};
 
@@ -64,10 +64,12 @@ impl Grey {
     fn new(name: &str) -> Self {
         let eng = engine();
         let mut rec = flat_record(&eng, name, 0.2);
-        rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
-            bit_depth: BitDepth::U16,
-            ..OutputTarget::default()
-        }));
+        rec.edit(eng.registry(), |rec| {
+            rec.set_output(OutputTarget {
+                bit_depth: BitDepth::U16,
+                ..OutputTarget::default()
+            })
+        });
         let base = Self::lab(&eng, &rec);
         Self { eng, rec, base }
     }
@@ -95,7 +97,8 @@ impl Grey {
     }
 
     fn grade(&mut self, wheel: &str, hue: f32, sat: f32) -> InstanceId {
-        self.rec.edit(self.eng.registry(), |rec| rec.set_stack(Vec::new()));
+        self.rec
+            .edit(self.eng.registry(), |rec| rec.set_stack(Vec::new()));
         push(&self.eng, &mut self.rec, TOOL, |p| {
             p.set(wheel, WheelVal { hue, sat, lum: 0.0 })
         })
@@ -131,10 +134,12 @@ fn global_wheel_applies_equally_across_all_tones() {
     for (name, level) in [("dark", 0.04f32), ("mid", 0.2), ("bright", 0.65)] {
         let eng = engine();
         let mut rec = flat_record(&eng, &format!("grading-global-{name}"), level);
-        rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
-            bit_depth: BitDepth::U16,
-            ..OutputTarget::default()
-        }));
+        rec.edit(eng.registry(), |rec| {
+            rec.set_output(OutputTarget {
+                bit_depth: BitDepth::U16,
+                ..OutputTarget::default()
+            })
+        });
         let base = Grey::lab(&eng, &rec);
         for balance in [-80.0f32, 0.0, 80.0] {
             rec.edit(eng.registry(), |rec| rec.set_stack(Vec::new()));
@@ -190,7 +195,10 @@ fn v1_edits_keep_their_tint_direction() {
             inst.params().at_as::<WheelVal>(param_path!("global")),
             Some(WheelVal::default())
         );
-        let new: WheelVal = inst.params().at_as(&prism_core::ParamPath::key(wheel)).unwrap();
+        let new: WheelVal = inst
+            .params()
+            .at_as(&prism_core::ParamPath::key(wheel))
+            .unwrap();
         assert!(
             (0.0..360.0).contains(&new.hue),
             "{old}° became {}°",
@@ -250,7 +258,8 @@ fn v2_edits_upgrade_to_v3_with_default_global() {
     untouched = untouched.as_saved_at_version(2, |params| {
         params.remove(&prism_core::ParamPath::key("global"));
     });
-    grey.rec.edit_as_an_older_app_saved_it(|rec| rec.set_stack(vec![StackEntry::Tool(untouched)]));
+    grey.rec
+        .edit_as_an_older_app_saved_it(|rec| rec.set_stack(vec![StackEntry::Tool(untouched)]));
     grey.rec.rec = reopen(&grey.eng, &grey.rec);
     let StackEntry::Tool(inst) = &grey.rec.stack()[0] else {
         panic!("the graded instance");
@@ -273,8 +282,11 @@ fn upgrading_leaves_wheels_without_a_tint_alone() {
         sat: 0.0,
         lum: 0.3,
     };
-    inst.params_checked_on_drop(eng.registry()).set("midtones", luminance_only);
-    rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    inst.params_checked_on_drop(eng.registry())
+        .set("midtones", luminance_only);
+    rec.edit_as_an_older_app_saved_it(|rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst))
+    });
     rec.rec = reopen(&eng, &rec);
     let StackEntry::Tool(inst) = &rec.stack()[0] else {
         panic!("the graded instance");

@@ -1,8 +1,8 @@
-use crate::{ButtonFeel, IntoButton};
-use crate::document::{Progress};
 use super::{Slider, SliderFit, SliderScale, SliderTrack};
+use crate::document::Progress;
 use crate::value_entry::{self, ValueField};
 use crate::value_format::is_whole_step;
+use crate::{ButtonFeel, IntoButton};
 use crate::{Field, State, current_scalar, param_key, set_param};
 use prism_core::edit::InstanceId;
 use rune::{
@@ -24,7 +24,6 @@ const FONT: TextStyle = TextStyle::new(12.5, 400.0);
 const VALUE_FONT: TextStyle = TextStyle::new(12.5, 500.0);
 const NOTCHES_PER_RANGE: f32 = 100.0;
 pub(crate) const NUDGE_SETTLE: Duration = Duration::from_millis(350);
-
 
 impl SliderScale {
     fn knob_centre(self, v: f32, track_w: f32) -> f32 {
@@ -101,7 +100,11 @@ pub(crate) fn slider(sl: Slider) -> El {
         pick,
         fit,
     } = sl;
-    assert_eq!(fit, SliderFit::Pointer, "a touch slider is drawn by widgets::slider");
+    assert_eq!(
+        fit,
+        SliderFit::Pointer,
+        "a touch slider is drawn by widgets::slider"
+    );
     let value_text = format.label(value);
     let scale = SliderScale::new(range, step);
     let modified = scale.differs(value, default);
@@ -267,7 +270,12 @@ pub(crate) fn slider(sl: Slider) -> El {
         .hover(t.hover)
         .press(t.press)
         .cursor(Cursor::Text)
-        .into_button(crate::widgets::keys::value(&key), format!("{label} {value_text}, enter a value"), ButtonFeel::Plain).el()
+        .into_button(
+            crate::widgets::keys::value(&key),
+            format!("{label} {value_text}, enter a value"),
+            ButtonFeel::Plain,
+        )
+        .el()
         .help("Click to type a value")
         .child(
             text(value_text)

@@ -25,14 +25,19 @@ impl SharedConstants {
             if let SharedConstant::Numbers(numbers) = value
                 && numbers.is_empty()
             {
-                return Err(PackageError::Invalid(format!("constant `{name}`: a list holds at least one number")));
+                return Err(PackageError::Invalid(format!(
+                    "constant `{name}`: a list holds at least one number"
+                )));
             }
         }
         Ok(self)
     }
 
     pub(crate) fn not_declared_again_in_luau(&self, luau: &str) -> Result<(), PackageError> {
-        match locals_declared_in(luau).into_iter().find(|local| self.0.contains_key(*local)) {
+        match locals_declared_in(luau)
+            .into_iter()
+            .find(|local| self.0.contains_key(*local))
+        {
             Some(name) => Err(PackageError::Invalid(format!(
                 "constant `{name}` in tool.toml's `[constants]` clashes with `local {name}` in tool.luau"
             ))),
@@ -102,7 +107,9 @@ pub(crate) fn locals_declared_in(luau: &str) -> Vec<&str> {
 
 fn is_a_constant_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_uppercase())
-        && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn as_f32(x: f64) -> f32 {
@@ -122,7 +129,10 @@ mod tests {
     use super::*;
 
     fn parsed(toml_text: &str) -> SharedConstants {
-        toml::from_str::<SharedConstants>(toml_text).unwrap().checked().unwrap()
+        toml::from_str::<SharedConstants>(toml_text)
+            .unwrap()
+            .checked()
+            .unwrap()
     }
 
     #[test]
@@ -141,11 +151,27 @@ mod tests {
     #[test]
     fn a_script_local_with_a_constants_name_is_refused_naming_both() {
         let c = parsed("LIMIT = 2\nSTEP = 0.5\n");
-        assert!(c.not_declared_again_in_luau("local OTHER = 1\nlocal function f() return LIMIT end\n").is_ok());
-        for clash in ["local LIMIT = 3\n", "local A, LIMIT = 1, 2\n", "local function LIMIT() end\n", "\tlocal STEP: number = 1\n"] {
+        assert!(
+            c.not_declared_again_in_luau("local OTHER = 1\nlocal function f() return LIMIT end\n")
+                .is_ok()
+        );
+        for clash in [
+            "local LIMIT = 3\n",
+            "local A, LIMIT = 1, 2\n",
+            "local function LIMIT() end\n",
+            "\tlocal STEP: number = 1\n",
+        ] {
             let refused = c.not_declared_again_in_luau(clash).unwrap_err().to_string();
-            let name = if clash.contains("STEP") { "STEP" } else { "LIMIT" };
-            assert!(refused.contains(&format!("constant `{name}`")) && refused.contains(&format!("`local {name}`")), "{clash}: {refused}");
+            let name = if clash.contains("STEP") {
+                "STEP"
+            } else {
+                "LIMIT"
+            };
+            assert!(
+                refused.contains(&format!("constant `{name}`"))
+                    && refused.contains(&format!("`local {name}`")),
+                "{clash}: {refused}"
+            );
         }
     }
 

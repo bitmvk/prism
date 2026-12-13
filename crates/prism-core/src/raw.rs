@@ -227,7 +227,8 @@ fn decode_jpeg_at_least(b: &[u8], min_px: u32) -> Option<image::DynamicImage> {
 }
 
 fn no_colour_frame_can_follow(marker: u8) -> bool {
-    let lossless_or_arithmetic_frame = matches!(marker, 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
+    let lossless_or_arithmetic_frame =
+        matches!(marker, 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
     let scan_end_or_second_start = matches!(marker, 0xD0..=0xDA);
     let lengthless_marker = matches!(marker, 0x00 | 0x01);
     lossless_or_arithmetic_frame || scan_end_or_second_start || lengthless_marker
@@ -637,10 +638,7 @@ fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Optio
         .unwrap_or([0, 0, raw.width, raw.height]);
     let layouts: Vec<(Stage, Layout, Vec<crate::dng::OpcodeGainMap>)> = lists
         .iter()
-        .zip([
-            (Stage::Cfa, active_area),
-            (Stage::Rgb, active_area),
-        ])
+        .zip([(Stage::Cfa, active_area), (Stage::Rgb, active_area)])
         .filter_map(|(list, (stage, [sx, sy, sw, sh]))| {
             let maps = crate::dng::parse_gain_maps(list.as_deref()?);
             let inside = dev.x0 >= sx
@@ -697,7 +695,9 @@ fn decode_real(src: &RawSource) -> Result<Option<RawImage>, IoError> {
 fn bin_factor(w: u32, h: u32, period: u32, max_megapixels: u32) -> u32 {
     let period = period.max(1);
     let mut n = period;
-    while (w.div_ceil(n) as u64) * (h.div_ceil(n) as u64) > max_megapixels as u64 * crate::io::PX_PER_MEGAPIXEL {
+    while (w.div_ceil(n) as u64) * (h.div_ceil(n) as u64)
+        > max_megapixels as u64 * crate::io::PX_PER_MEGAPIXEL
+    {
         n += period;
     }
     n
@@ -909,19 +909,20 @@ impl Develop {
         let cam = cam_to_xyz(raw);
 
         let bl = &raw.blacklevel;
-        let (black_level_periodic_table_in_source_space, bl_w, bl_h, bl_cpp) = if bl.levels.len() <= 1 {
-            (
-                vec![bl.levels.first().map(|r| r.as_f32()).unwrap_or(0.0)],
-                1usize,
-                1usize,
-                1usize,
-            )
-        } else {
-            let bw = bl.width.max(1);
-            let bh = bl.height.max(1);
-            let bc = bl.cpp.max(1);
-            (bl.levels.iter().map(|r| r.as_f32()).collect(), bw, bh, bc)
-        };
+        let (black_level_periodic_table_in_source_space, bl_w, bl_h, bl_cpp) =
+            if bl.levels.len() <= 1 {
+                (
+                    vec![bl.levels.first().map(|r| r.as_f32()).unwrap_or(0.0)],
+                    1usize,
+                    1usize,
+                    1usize,
+                )
+            } else {
+                let bw = bl.width.max(1);
+                let bh = bl.height.max(1);
+                let bc = bl.cpp.max(1);
+                (bl.levels.iter().map(|r| r.as_f32()).collect(), bw, bh, bc)
+            };
         let whitelevel = [
             white_level(raw, 0),
             white_level(raw, 1),
@@ -1318,11 +1319,31 @@ mod tests {
 
     #[test]
     fn bin_factor_keeps_the_binned_source_under_the_cap_at_a_valid_cfa_period() {
-        assert_eq!(bin_factor(16000, 12500, 2, 64), 2, "200 MP Bayer (2×2), 64 MP cap → n = 2 (200 / 4 = 50 ≤ 64)");
-        assert_eq!(bin_factor(25000, 20000, 2, 64), 4, "500 MP, 64 MP cap → n = 4 (500 / 16 = 31.25)");
-        assert_eq!(bin_factor(16000, 12500, 6, 64), 6, "x-Trans (6×6) at 200 MP: the smallest valid bin is a multiple of 6, so n = 6 (a 2×2 bin would misalign the pattern; see the module docs)");
-        assert_eq!(bin_factor(4000, 3000, 2, 64), 2, "a multiple-of-2 bin that already fits stays at the period (no over-reduction)");
-        assert_eq!(bin_factor(16000, 12500, 1, 64), 2, "non-mosaic period 1: any integer n is valid");
+        assert_eq!(
+            bin_factor(16000, 12500, 2, 64),
+            2,
+            "200 MP Bayer (2×2), 64 MP cap → n = 2 (200 / 4 = 50 ≤ 64)"
+        );
+        assert_eq!(
+            bin_factor(25000, 20000, 2, 64),
+            4,
+            "500 MP, 64 MP cap → n = 4 (500 / 16 = 31.25)"
+        );
+        assert_eq!(
+            bin_factor(16000, 12500, 6, 64),
+            6,
+            "x-Trans (6×6) at 200 MP: the smallest valid bin is a multiple of 6, so n = 6 (a 2×2 bin would misalign the pattern; see the module docs)"
+        );
+        assert_eq!(
+            bin_factor(4000, 3000, 2, 64),
+            2,
+            "a multiple-of-2 bin that already fits stays at the period (no over-reduction)"
+        );
+        assert_eq!(
+            bin_factor(16000, 12500, 1, 64),
+            2,
+            "non-mosaic period 1: any integer n is valid"
+        );
     }
 
     #[test]
@@ -1480,11 +1501,31 @@ mod tests {
 
     #[test]
     fn quick_bin_factor_picks_valid_cfa_multiples() {
-        assert_eq!(quick_bin_factor(Size::new(8192, 6144), 2), Some(4), "50 MP Bayer (period 2) -> bin 4 (2048×1536, 16× fewer pixels)");
-        assert_eq!(quick_bin_factor(Size::new(6000, 4000), 2), Some(2), "24 MP Bayer -> bin 2 (3000×2000)");
-        assert_eq!(quick_bin_factor(Size::new(4000, 3000), 2), Some(2), "12 MP Bayer -> bin 2 (2000×1500)");
-        assert_eq!(quick_bin_factor(Size::new(1800, 900), 2), None, "small photo -> skipped");
-        assert_eq!(quick_bin_factor(Size::new(8192, 6144), 6), Some(6), "50 MP X-Trans (period 6) -> bin 6 (1366×1024)");
+        assert_eq!(
+            quick_bin_factor(Size::new(8192, 6144), 2),
+            Some(4),
+            "50 MP Bayer (period 2) -> bin 4 (2048×1536, 16× fewer pixels)"
+        );
+        assert_eq!(
+            quick_bin_factor(Size::new(6000, 4000), 2),
+            Some(2),
+            "24 MP Bayer -> bin 2 (3000×2000)"
+        );
+        assert_eq!(
+            quick_bin_factor(Size::new(4000, 3000), 2),
+            Some(2),
+            "12 MP Bayer -> bin 2 (2000×1500)"
+        );
+        assert_eq!(
+            quick_bin_factor(Size::new(1800, 900), 2),
+            None,
+            "small photo -> skipped"
+        );
+        assert_eq!(
+            quick_bin_factor(Size::new(8192, 6144), 6),
+            Some(6),
+            "50 MP X-Trans (period 6) -> bin 6 (1366×1024)"
+        );
     }
 
     #[test]
@@ -1583,7 +1624,11 @@ mod tests {
         let root_extra_len: usize = root_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
         let raw_data_at = root_extra_at + root_extra_len;
         let after_raw = raw_data_at + raw_pixels.len() * 2;
-        root_tags.iter_mut().find(|t| t.0 == STRIP_OFFSETS).unwrap().3 = long(raw_data_at as u32);
+        root_tags
+            .iter_mut()
+            .find(|t| t.0 == STRIP_OFFSETS)
+            .unwrap()
+            .3 = long(raw_data_at as u32);
         if preview.is_some() {
             root_tags.iter_mut().find(|t| t.0 == SUB_IFDS).unwrap().3 = long(after_raw as u32);
         }
@@ -1623,7 +1668,12 @@ mod tests {
                 (IMAGE_LENGTH, 4, 1, long(ph)),
                 (BITS_PER_SAMPLE, 3, 3, short(&[8, 8, 8])),
                 (COMPRESSION, 3, 1, short(&[JPEG_COMPRESSION])),
-                (PHOTOMETRIC_INTERPRETATION, 3, 1, short(&[PHOTOMETRIC_YCBCR])),
+                (
+                    PHOTOMETRIC_INTERPRETATION,
+                    3,
+                    1,
+                    short(&[PHOTOMETRIC_YCBCR]),
+                ),
                 (STRIP_OFFSETS, 4, 1, long(PATCHED_BELOW)),
                 (SAMPLES_PER_PIXEL, 3, 1, short(&[3])),
                 (ROWS_PER_STRIP, 4, 1, long(ph)),
@@ -1635,7 +1685,11 @@ mod tests {
             let sub_extra_at = after_raw + sub_ifd_len;
             let sub_extra_len: usize = sub_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
             let jpeg_at = sub_extra_at + sub_extra_len;
-            sub_tags.iter_mut().find(|t| t.0 == STRIP_OFFSETS).unwrap().3 = long(jpeg_at as u32);
+            sub_tags
+                .iter_mut()
+                .find(|t| t.0 == STRIP_OFFSETS)
+                .unwrap()
+                .3 = long(jpeg_at as u32);
             write_ifd(&mut out, sub_tags, sub_extra_at);
             assert_eq!(out.len(), jpeg_at);
             out.extend_from_slice(jpeg);
@@ -1749,7 +1803,10 @@ mod tests {
                 let px = |x: u32, y: u32| &rgba[((y * w + x) * 4) as usize..][..3];
                 let x = if red_at.0 { w - 2 } else { 1 };
                 let y = if red_at.1 { h - 2 } else { 1 };
-                assert!(px(x, y)[0] > 150 && px(x, y)[2] < 100, "o {o}, min {min_px}");
+                assert!(
+                    px(x, y)[0] > 150 && px(x, y)[2] < 100,
+                    "o {o}, min {min_px}"
+                );
             }
         }
         let bare = Arc::new(test_files::orf(1, &[]));
@@ -1805,15 +1862,27 @@ mod tests {
         };
         let same = Arc::new(dng_with_thumbnail(40, 20, green, &[&quadrant_jpeg(40, 20)]));
         assert!(rawler::get_decoder(&RawSource::new_from_shared_vec(same.clone())).is_ok());
-        assert_eq!(decodes(&same, u32::MAX), (0, 40, 20, false), "rawler's, no decode");
+        assert_eq!(
+            decodes(&same, u32::MAX),
+            (0, 40, 20, false),
+            "rawler's, no decode"
+        );
         let more = Arc::new(dng_with_thumbnail(
             40,
             20,
             green,
             &[&quadrant_jpeg(16, 8), &quadrant_jpeg(80, 40)],
         ));
-        assert_eq!(decodes(&more, u32::MAX), (1, 80, 40, true), "the larger JPEG");
-        assert_eq!(decodes(&more, 10), (1, 16, 8, true), "the smallest big enough");
+        assert_eq!(
+            decodes(&more, u32::MAX),
+            (1, 80, 40, true),
+            "the larger JPEG"
+        );
+        assert_eq!(
+            decodes(&more, 10),
+            (1, 16, 8, true),
+            "the smallest big enough"
+        );
         assert_eq!(decodes(&more, 30), (1, 40, 20, true), "80 at 1/2 scale");
     }
 
@@ -1879,7 +1948,8 @@ mod tests {
                         continue;
                     }
                 };
-                let mean = rgba.chunks(4).map(|p| p[1] as u64).sum::<u64>() / (rgba.len() / 4) as u64;
+                let mean =
+                    rgba.chunks(4).map(|p| p[1] as u64).sum::<u64>() / (rgba.len() / 4) as u64;
                 eprintln!(
                     "{name} @{min_px}: before {before:?} {before_t:.0?} {:.1} MB; \
                      after {size:?} {after_t:.0?} {:.1} MB, {decodes} JPEG decode(s), mean G {mean}",
@@ -1933,7 +2003,11 @@ mod tests {
         let (size, rgba) = embedded_preview(dng_with_prev)
             .unwrap()
             .expect("embedded preview extracted");
-        assert_eq!(size, Size::new(32, 64), "orientation 6 swaps 64×32 -> 32×64");
+        assert_eq!(
+            size,
+            Size::new(32, 64),
+            "orientation 6 swaps 64×32 -> 32×64"
+        );
         assert_eq!(rgba.len(), (32 * 64 * 4) as usize);
         let tr = ((4 * 32 + 27) * 4) as usize;
         assert!(
@@ -2050,7 +2124,11 @@ mod tests {
                 };
                 let got = gm.gain_at(x as u32, y as u32, img.size);
                 assert!((got - want).abs() < 1e-4, "({x},{y}): {got} vs {want}");
-                assert_eq!(m.cfa.color_at(x as u32, y as u32) == 0, site == 0, "the R site of the frame's CFA is the one carrying the ramp");
+                assert_eq!(
+                    m.cfa.color_at(x as u32, y as u32) == 0,
+                    site == 0,
+                    "the R site of the frame's CFA is the one carrying the ramp"
+                );
             }
         }
         let binned = bin_source_image(&img, 2);

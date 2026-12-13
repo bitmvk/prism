@@ -51,7 +51,9 @@ impl Plan {
 }
 
 pub(super) fn entries(dir: &Path) -> Vec<std::fs::DirEntry> {
-    std::fs::read_dir(dir).map(|r| r.flatten().collect()).unwrap_or_default()
+    std::fs::read_dir(dir)
+        .map(|r| r.flatten().collect())
+        .unwrap_or_default()
 }
 
 pub(super) struct Cleanup {
@@ -61,7 +63,10 @@ pub(super) struct Cleanup {
 
 impl Cleanup {
     pub(super) fn new(plan: Plan, finished: Written) -> Self {
-        Self { acts: plan.0.into(), finished }
+        Self {
+            acts: plan.0.into(),
+            finished,
+        }
     }
 
     fn take_a_step(&mut self) -> bool {
@@ -78,8 +83,15 @@ impl Cleanup {
         self.acts.is_empty()
     }
 
-    pub(super) fn into_job(mut self, key: WriterJob, queue: QueueForTheRunningJobs<WriterJob, Written>) -> Job<Written> {
-        assert!(key.is_cleanup(), "only a cleanup runs in steps behind the records: {key:?}");
+    pub(super) fn into_job(
+        mut self,
+        key: WriterJob,
+        queue: QueueForTheRunningJobs<WriterJob, Written>,
+    ) -> Job<Written> {
+        assert!(
+            key.is_cleanup(),
+            "only a cleanup runs in steps behind the records: {key:?}"
+        );
         Box::new(move || {
             if self.take_a_step() {
                 return Ok(self.finished);

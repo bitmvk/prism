@@ -47,9 +47,17 @@ impl Region {
         Self { x, y, w, h }
     }
     pub(crate) fn covering(view: Rect, long_edge: f32, scale: ReadScale) -> Self {
-        let size = FrameExtent { pt: [view.width(), view.height()] }.px(long_edge, scale);
+        let size = FrameExtent {
+            pt: [view.width(), view.height()],
+        }
+        .px(long_edge, scale);
         let origin = |v: f32| (v * long_edge * scale.get()).round() as i32;
-        Self::new(origin(view.min.x), origin(view.min.y), size.w as i32, size.h as i32)
+        Self::new(
+            origin(view.min.x),
+            origin(view.min.y),
+            size.w as i32,
+            size.h as i32,
+        )
     }
     pub(super) fn from_bounds(x0: i32, y0: i32, x1: i32, y1: i32) -> Self {
         Self::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))

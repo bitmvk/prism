@@ -10,8 +10,8 @@ pub mod platform {
     pub use crate::export::{ExportLocation, i420, unique_name};
     pub use crate::media::host as host_media;
     pub use crate::media::{
-        Access, Exists, Media, MediaItem, MediaKind, MemoryWarnings, PLATFORM_FIELD_END, PLATFORM_RECORD_END, Thumb,
-        media_store_id, parse_media_store, sort_newest_first,
+        Access, Exists, Media, MediaItem, MediaKind, MemoryWarnings, PLATFORM_FIELD_END,
+        PLATFORM_RECORD_END, Thumb, media_store_id, parse_media_store, sort_newest_first,
     };
     pub use prism_core::ExportImage;
 }
@@ -21,12 +21,17 @@ const THE_BUILT_IN_CROPPING_TOOL: &str = "builtin.geometry";
 pub fn cropping_tool_id(s: &State) -> Option<ToolId> {
     let registry = s.engine.get()?.registry();
     let crops = |t: &&prism_core::tool::ToolDef| t.crop_controls().is_some();
-    let built_in = registry.tool(&ToolId::new(THE_BUILT_IN_CROPPING_TOOL)).filter(crops);
-    built_in.or_else(|| registry.tools().find(crops)).map(|t| t.id.clone())
+    let built_in = registry
+        .tool(&ToolId::new(THE_BUILT_IN_CROPPING_TOOL))
+        .filter(crops);
+    built_in
+        .or_else(|| registry.tools().find(crops))
+        .map(|t| t.id.clone())
 }
 
 pub(crate) fn the_cropping_tool_is_open(s: &State) -> bool {
-    crate::stage::the_open_crop_tool(s).is_some_and(|(_, def)| Some(&def.id) == cropping_tool_id(s).as_ref())
+    crate::stage::the_open_crop_tool(s)
+        .is_some_and(|(_, def)| Some(&def.id) == cropping_tool_id(s).as_ref())
 }
 
 #[derive(Clone, Debug, PartialEq)]

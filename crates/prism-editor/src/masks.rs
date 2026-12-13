@@ -1,44 +1,43 @@
 use crate::UiIcon;
-use crate::geometry::{StagePt, StageRect, StageSize, UvPt};
-use crate::document::{DrawnVersion, OverlayDrawnVersion};
-use crate::jobs::{AppWake, Background};
 use crate::document::ContentVersion;
-use crate::kept::{Kept, Versioned};
-use prism_core::tool::Caller;
 use crate::document::{Change, Progress};
-use prism_core::render::{Cancel, Coverage, MaskOverlay, Render};
-use crate::render::{SUPERSEDED, render_failure};
+use crate::document::{DrawnVersion, OverlayDrawnVersion};
+use crate::geometry::{StagePt, StageRect, StageSize, UvPt};
 use crate::gpu_image::GpuImage;
+use crate::jobs::{AppWake, Background};
+use crate::kept::{Kept, Versioned};
+use crate::params::ChoiceRefused;
+use crate::render::{SUPERSEDED, render_failure};
 use crate::{
-    Ctl, HEADER_H, PANEL_HEADER_H, RUNE_TOUCH_SLOP_PT, PREVIEW_LONG_EDGE,
-    PanelParts, PanelView, Place, QUICK_LONG_EDGE, STACK_ROW_GAP, STACK_ROW_H, Field,
-    StageLayout, State, ToastKind, entry_button, entry_row, eyedropper,
-    guard, header_button, history, icon, instance_header, instance_name, reorder_handle,
-    reorder_row, segment_button, segmented_control, tool_label,
-    value_entry, widgets, choose_in_record, report_refusal_of,
+    Ctl, Field, HEADER_H, PANEL_HEADER_H, PREVIEW_LONG_EDGE, PanelParts, PanelView, Place,
+    QUICK_LONG_EDGE, RUNE_TOUCH_SLOP_PT, STACK_ROW_GAP, STACK_ROW_H, StageLayout, State, ToastKind,
+    choose_in_record, entry_button, entry_row, eyedropper, guard, header_button, history, icon,
+    instance_header, instance_name, reorder_handle, reorder_row, report_refusal_of, segment_button,
+    segmented_control, tool_label, value_entry, widgets,
 };
-use prism_core::edit::{
-    Combine, EditRecord, HeldParams, InstanceId, Mask, MaskLayer, MaskStack, Node, RecordEdit, StackEntry,
-    index_of_entry, walk_entries,
-};
-use prism_core::util::ContentHash;
-use std::ops::ControlFlow;
-use prism_core::engine::RenderRequest;
 use prism_core::RenderScale;
+use prism_core::edit::{
+    Combine, EditRecord, HeldParams, InstanceId, Mask, MaskLayer, MaskStack, Node, RecordEdit,
+    StackEntry, index_of_entry, walk_entries,
+};
+use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, StrokeEdit};
-use crate::params::ChoiceRefused;
+use prism_core::render::{Cancel, Coverage, MaskOverlay, Render};
+use prism_core::tool::Caller;
 use prism_core::tool::{
     Category, Ctx, Hook, HookFailure, InputKind, StrokeEvent, ToolDef, ToolId, ToolOutput,
 };
+use prism_core::util::ContentHash;
 use prism_core::{Engine, Instance, Params};
 use rune::tok::{self, type_};
 use rune::{
-    Color, Drag, Edge, El, HasPopup, Live, Phase, ScrollSpec, Shape, Transition,
-    Tx, col, el, row, text,
+    Color, Drag, Edge, El, HasPopup, Live, Phase, ScrollSpec, Shape, Transition, Tx, col, el, row,
+    text,
 };
 use rune_kit::Kit;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -62,7 +61,12 @@ pub(crate) fn layer_tools(eng: &Engine) -> Vec<&ToolDef> {
                 && !AI_LAYER_TYPES.iter().any(|t| t.tool == d.id.0)
         })
         .collect();
-    let rank = |d: &ToolDef| LAYER_ORDER.iter().position(|t| *t == d.id.0).unwrap_or(LAYER_ORDER.len());
+    let rank = |d: &ToolDef| {
+        LAYER_ORDER
+            .iter()
+            .position(|t| *t == d.id.0)
+            .unwrap_or(LAYER_ORDER.len())
+    };
     defs.sort_by(|a, b| (rank(a), &a.name, &a.id).cmp(&(rank(b), &b.name, &b.id)));
     defs
 }
@@ -142,10 +146,7 @@ pub(crate) struct Masks {
 enum LayerChange {
     Toggle(InstanceId),
     Delete(InstanceId),
-    Move {
-        from: usize,
-        to: usize,
-    },
+    Move { from: usize, to: usize },
 }
 
 impl LayerChange {
@@ -500,7 +501,9 @@ impl MaskNames {
     }
 
     pub(crate) fn default_for(rec: &EditRecord, id: InstanceId) -> String {
-        Self::with_the_own_name_of(rec, Some(id)).title(id).to_string()
+        Self::with_the_own_name_of(rec, Some(id))
+            .title(id)
+            .to_string()
     }
 
     fn with_the_own_name_of(rec: &EditRecord, plain: Option<InstanceId>) -> Self {
@@ -511,7 +514,8 @@ impl MaskNames {
                 .map(str::to_string)
         };
         let masks = all_masks(rec);
-        let mut taken: std::collections::HashSet<String> = masks.iter().filter_map(|m| own(m)).collect();
+        let mut taken: std::collections::HashSet<String> =
+            masks.iter().filter_map(|m| own(m)).collect();
         Self(
             masks
                 .iter()
@@ -532,7 +536,10 @@ impl MaskNames {
     }
 
     pub(crate) fn title(&self, id: InstanceId) -> &str {
-        self.0.iter().find_map(|(m, n)| (*m == id).then_some(n.as_str())).unwrap_or_default()
+        self.0
+            .iter()
+            .find_map(|(m, n)| (*m == id).then_some(n.as_str()))
+            .unwrap_or_default()
     }
 
     fn first_free(&self, base: &str) -> String {
@@ -546,7 +553,13 @@ impl MaskNames {
 impl State {
     pub(crate) fn mask_names(&self) -> Versioned<MaskNames> {
         let content = self.session.doc.content_version();
-        self.masks.names.get(content, || self.session.doc.rec().map(MaskNames::of).unwrap_or(MaskNames(Vec::new())))
+        self.masks.names.get(content, || {
+            self.session
+                .doc
+                .rec()
+                .map(MaskNames::of)
+                .unwrap_or(MaskNames(Vec::new()))
+        })
     }
 }
 
@@ -632,7 +645,9 @@ fn add_layer_with(
     s.apply(Change::COMPLETED, |rec| {
         let layer = new_layer(rec, &def, combine);
         let id = layer.source.id();
-        let Some(m) = rec.find_mask_stack_mut(mask) else { return };
+        let Some(m) = rec.find_mask_stack_mut(mask) else {
+            return;
+        };
         m.mask.layers.push(layer);
         make_first_enabled_layer_add(m);
         added = Some(id);
@@ -706,7 +721,8 @@ fn feather_back(s: &mut State) {
 
 fn toggle_feather(s: &mut State, mask: InstanceId) {
     let has = s
-        .session.doc
+        .session
+        .doc
         .rec()
         .and_then(|r| r.find_mask_stack(mask))
         .and_then(feather_of)
@@ -730,7 +746,8 @@ fn delete_mask(s: &mut State, id: InstanceId) {
     crate::remove_entry(s, id);
     if s.masks.open_mask() == Some(id) {
         let next = s
-            .session.doc
+            .session
+            .doc
             .rec()
             .and_then(|r| top_masks(r).last().map(|m| m.id()));
         select_mask(s, next);
@@ -781,7 +798,8 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
         });
     }
     let mask = mask.or_else(|| {
-        s.session.doc
+        s.session
+            .doc
             .rec()
             .and_then(|r| top_masks(r).last().map(|m| m.id()))
     });
@@ -871,7 +889,10 @@ pub(crate) fn close_menu(s: &mut State) -> bool {
 }
 
 pub(crate) fn close_picker(s: &mut State) -> bool {
-    s.masks.view.as_mut().is_some_and(|v| v.take_picker().is_some())
+    s.masks
+        .view
+        .as_mut()
+        .is_some_and(|v| v.take_picker().is_some())
 }
 
 pub(crate) fn close_panels_of_mode(s: &mut State) {
@@ -924,7 +945,10 @@ pub(crate) fn covers_tools(s: &State) -> bool {
 }
 
 pub(crate) fn feather_open(s: &State) -> bool {
-    s.masks.view.as_ref().is_some_and(|v| v.panel == Panel::Feather)
+    s.masks
+        .view
+        .as_ref()
+        .is_some_and(|v| v.panel == Panel::Feather)
 }
 
 pub(crate) fn choose_type(s: &mut State, picker: Picker, key: &str) {
@@ -959,7 +983,12 @@ fn pick(s: &mut State, tool: &ToolId) {
     }
 }
 
-pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, model: Option<prism_core::host::ModelId>) {
+pub(crate) fn add_ai_layer(
+    s: &mut State,
+    ty: LayerType,
+    join: Option<Combine>,
+    model: Option<prism_core::host::ModelId>,
+) {
     let tool = ToolId::new(ty.tool);
     let mut chosen = None;
     let init = |eng: &Engine, rec: &mut RecordEdit<'_>, id: InstanceId| {
@@ -968,14 +997,21 @@ pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, 
             l.source.set_name(Some(ty.name.to_string()));
         }
         let model = prism_tools::ai_mask::model_param(model.as_ref());
-        chosen = Some((id, choose_in_record(eng, rec, id, param_path!("model"), model)));
+        chosen = Some((
+            id,
+            choose_in_record(eng, rec, id, param_path!("model"), model),
+        ));
     };
     match join {
         Some(combine) => add_layer_with(s, &tool, combine, init),
         None => {
             if let Some((mask, id)) = create_mask_with(s, &tool, init) {
                 select_mask(s, Some(mask));
-                if let Some(def) = s.engine.cloned().and_then(|e| e.registry().tool(&tool).cloned()) {
+                if let Some(def) = s
+                    .engine
+                    .cloned()
+                    .and_then(|e| e.registry().tool(&tool).cloned())
+                {
                     layer_added(s, id, &def);
                 }
             }
@@ -997,11 +1033,20 @@ fn pick_ai(s: &mut State, ty: LayerType) {
 }
 
 pub(crate) fn cancel_first_layer_dialog(s: &mut State) -> bool {
-    s.masks.view.as_mut().and_then(View::take_first_layer_confirm).is_some()
+    s.masks
+        .view
+        .as_mut()
+        .and_then(View::take_first_layer_confirm)
+        .is_some()
 }
 
 fn confirm_first_layer(s: &mut State) {
-    let Some(c) = s.masks.view.as_mut().and_then(View::take_first_layer_confirm) else {
+    let Some(c) = s
+        .masks
+        .view
+        .as_mut()
+        .and_then(View::take_first_layer_confirm)
+    else {
         return;
     };
     if c.dont_show {
@@ -1065,7 +1110,9 @@ pub(crate) fn restored(s: &mut State) {
     v.handle = None;
     v.place = None;
     let (mask, open) = (v.mask, s.masks.open_layer());
-    let Some(rec) = s.session.doc.rec() else { return };
+    let Some(rec) = s.session.doc.rec() else {
+        return;
+    };
     if mask.is_none_or(|m| rec.find_mask_stack(m).is_none()) {
         let next = top_masks(rec).last().map(|m| m.id());
         select_mask(s, next);
@@ -1119,9 +1166,7 @@ pub(crate) fn open_layer(s: &mut State, id: InstanceId) {
 }
 
 fn adjusting(s: &State) -> bool {
-    s.masks.adjusted().is_some()
-        && s.session.doc.history().in_gesture()
-        && !feather_open(s)
+    s.masks.adjusted().is_some() && s.session.doc.history().in_gesture() && !feather_open(s)
 }
 
 impl View {
@@ -1209,7 +1254,11 @@ fn selection(s: &State) -> Option<(Mask, bool)> {
 }
 
 fn flash(s: &mut State, tx: &mut Tx) -> bool {
-    let (rev, gesture, clock) = (s.session.doc.drawn_version(), s.session.doc.history().in_gesture(), s.clock);
+    let (rev, gesture, clock) = (
+        s.session.doc.drawn_version(),
+        s.session.doc.history().in_gesture(),
+        s.clock,
+    );
     let mut changed = false;
     if !gesture && s.masks.view.as_ref().is_some_and(|v| v.seen_rev != rev) {
         let now = selection(s);
@@ -1278,11 +1327,19 @@ fn render_overlay(
         color: OVERLAY_RGB,
         opacity: OVERLAY_ALPHA,
     };
-    let (tex, _) = eng.render(rec, &Render::preview(req, stale), overlay).map_err(render_failure)?;
+    let (tex, _) = eng
+        .render(rec, &Render::preview(req, stale), overlay)
+        .map_err(render_failure)?;
     Ok(GpuImage::of(eng.gpu(), tex, None))
 }
 
-fn mask_request(eng: &Engine, rec: &EditRecord, long_edge: f32, develop: f32, binned: bool) -> Result<RenderRequest, String> {
+fn mask_request(
+    eng: &Engine,
+    rec: &EditRecord,
+    long_edge: f32,
+    develop: f32,
+    binned: bool,
+) -> Result<RenderRequest, String> {
     let frame = eng
         .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
@@ -1301,7 +1358,9 @@ fn coverage_centroid(
 ) -> Result<Option<UvPt>, String> {
     first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |long_edge| {
         let req = mask_request(eng, rec, long_edge, long_edge, binned)?;
-        let ((size, coverage), _) = eng.render(rec, &Render::preview(req, stale), Coverage(mask)).map_err(render_failure)?;
+        let ((size, coverage), _) = eng
+            .render(rec, &Render::preview(req, stale), Coverage(mask))
+            .map_err(render_failure)?;
         Ok((size.w, coverage))
     })
 }
@@ -1328,7 +1387,9 @@ fn content_of(s: &State, mask: InstanceId) -> Option<u64> {
     }
     let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
     let c = mask_content(eng, rec, rec.find_mask_stack(mask)?);
-    s.masks.content.set(Some((s.session.doc.drawn_version(), mask, c)));
+    s.masks
+        .content
+        .set(Some((s.session.doc.drawn_version(), mask, c)));
     Some(c)
 }
 
@@ -1343,13 +1404,18 @@ fn request_overlay(s: &mut State) {
     };
     let Some(eng) = s.engine.cloned() else { return };
     let m = &s.masks;
-    if !m.shown.is_some_and(|k| k.same(key)) && !overlay_up(s) && !s.session.doc.history().in_gesture() {
+    if !m.shown.is_some_and(|k| k.same(key))
+        && !overlay_up(s)
+        && !s.session.doc.history().in_gesture()
+    {
         key.long_edge = key.long_edge.min(QUICK_LONG_EDGE as u32);
     }
     if m.overlay_req.is_pending() || m.shown == Some(key) || m.failed == Some(key) {
         return;
     }
-    let Some(rec) = s.session.doc.snapshot() else { return };
+    let Some(rec) = s.session.doc.snapshot() else {
+        return;
+    };
     let (epochs, life) = (s.masks.epoch.clone(), s.session.life());
     let binned = s.session.shown.uses_binned_stage;
     let edit_rev = s.session.doc.drawn_version();
@@ -1357,10 +1423,7 @@ fn request_overlay(s: &mut State) {
     s.masks.overlay_req.request(move || {
         guard(
             move || {
-                let stale = || {
-                    epochs.load(Ordering::SeqCst) != key.epoch
-                        || life.ended()
-                };
+                let stale = || epochs.load(Ordering::SeqCst) != key.epoch || life.ended();
                 let img = render_overlay(
                     &eng,
                     &rec,
@@ -1500,19 +1563,35 @@ fn uv_in_frame(p: Pt, frame: Rect) -> UvPt {
     if frame.width() <= 0.0 || frame.height() <= 0.0 {
         return UvPt::new(0.0, 0.0);
     }
-    UvPt::new((p.x - frame.min.x) / frame.width(), (p.y - frame.min.y) / frame.height())
+    UvPt::new(
+        (p.x - frame.min.x) / frame.width(),
+        (p.y - frame.min.y) / frame.height(),
+    )
 }
 
 fn frame_in_points(eng: &Engine, rec: &EditRecord) -> Option<Rect> {
     let long = eng.source_size(rec).ok()?.long_edge().max(1) as f32;
-    let px = eng.render_size(Caller::Gesture, rec, RenderRequest::full(RenderScale::SOURCE)).ok()?;
+    let px = eng
+        .render_size(
+            Caller::Gesture,
+            rec,
+            RenderRequest::full(RenderScale::SOURCE),
+        )
+        .ok()?;
     Some(Rect::from_size(px.w as f32 / long, px.h as f32 / long))
 }
 
 fn handles_centre(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<UvPt> {
     let frame_pt = frame_in_points(eng, rec)?;
-    let handles = eng.handles(Caller::Gesture, rec, inst.id()).unwrap_or_default();
-    let at = |id: &str| handles.iter().find(|h| h.id == id).map(|h| uv_in_frame(h.at, frame_pt));
+    let handles = eng
+        .handles(Caller::Gesture, rec, inst.id())
+        .unwrap_or_default();
+    let at = |id: &str| {
+        handles
+            .iter()
+            .find(|h| h.id == id)
+            .map(|h| uv_in_frame(h.at, frame_pt))
+    };
     match (at("center"), at("start"), at("end")) {
         (Some(c), _, _) => Some(c),
         (None, Some(a), Some(b)) => Some(UvPt::new((a.u + b.u) * 0.5, (a.v + b.v) * 0.5)),
@@ -1536,14 +1615,23 @@ fn centroid(w: u32, coverage: &[f32]) -> Option<UvPt> {
 }
 
 fn reads_pixels(eng: &Engine, m: &MaskStack) -> bool {
-    m.mask.layers.iter().filter(|l| l.source.enabled()).any(|l| {
-        eng.registry()
-            .tool(l.source.tool())
-            .is_some_and(|d| !d.callbacks.defines(Hook::Stroke) && !d.callbacks.defines(Hook::Drag))
-    })
+    m.mask
+        .layers
+        .iter()
+        .filter(|l| l.source.enabled())
+        .any(|l| {
+            eng.registry().tool(l.source.tool()).is_some_and(|d| {
+                !d.callbacks.defines(Hook::Stroke) && !d.callbacks.defines(Hook::Drag)
+            })
+        })
 }
 
-fn pin_key(eng: &Engine, rec: &EditRecord, m: &MaskStack, session_id: crate::session::SessionId) -> PinKey {
+fn pin_key(
+    eng: &Engine,
+    rec: &EditRecord,
+    m: &MaskStack,
+    session_id: crate::session::SessionId,
+) -> PinKey {
     PinKey {
         mask: m.id(),
         content: mask_content(eng, rec, m),
@@ -1552,16 +1640,31 @@ fn pin_key(eng: &Engine, rec: &EditRecord, m: &MaskStack, session_id: crate::ses
 }
 
 fn mask_content(eng: &Engine, rec: &EditRecord, m: &MaskStack) -> u64 {
-    let is_geometry = |i: &Instance| eng.registry().tool(i.tool()).is_some_and(|d| d.is_geometry());
+    let is_geometry = |i: &Instance| {
+        eng.registry()
+            .tool(i.tool())
+            .is_some_and(|d| d.is_geometry())
+    };
     let geometry: Vec<&Instance> = (rec.stack().iter())
         .filter_map(|e| match e {
             StackEntry::Tool(i) if is_geometry(i) => Some(i),
             _ => None,
         })
         .collect();
-    let pixels_before = reads_pixels(eng, m)
-        .then(|| rec.stack().iter().take_while(|e| e.id() != m.id()).collect::<Vec<_>>());
-    (&m.mask, mask_path(rec.stack(), m.id()), geometry, &rec.raw(), pixels_before).content_hash()
+    let pixels_before = reads_pixels(eng, m).then(|| {
+        rec.stack()
+            .iter()
+            .take_while(|e| e.id() != m.id())
+            .collect::<Vec<_>>()
+    });
+    (
+        &m.mask,
+        mask_path(rec.stack(), m.id()),
+        geometry,
+        &rec.raw(),
+        pixels_before,
+    )
+        .content_hash()
 }
 
 fn mask_path(entries: &[StackEntry], id: InstanceId) -> Vec<usize> {
@@ -1585,7 +1688,11 @@ pub(crate) fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &Ma
 
 fn pin_keys(s: &mut State) -> &[PinKey] {
     let session_id = s.session.id();
-    let of = Some((s.session.doc.drawn_version(), s.session.doc.overlay_drawn_version(), session_id));
+    let of = Some((
+        s.session.doc.drawn_version(),
+        s.session.doc.overlay_drawn_version(),
+        session_id,
+    ));
     if s.masks.pin_keys_of != of {
         s.masks.pin_keys = match (s.engine.get(), s.session.doc.rec()) {
             (Some(eng), Some(rec)) => top_masks(rec)
@@ -1599,7 +1706,10 @@ fn pin_keys(s: &mut State) -> &[PinKey] {
 }
 
 fn pins_visible(s: &State) -> bool {
-    s.masks.adjusted().is_some() && !s.session.stage.chrome_hidden && !s.session.original.holding() && !gesture_live(s)
+    s.masks.adjusted().is_some()
+        && !s.session.stage.chrome_hidden
+        && !s.session.original.holding()
+        && !gesture_live(s)
 }
 
 fn land_pin(s: &mut State, asked: Option<PinKey>, r: Result<Pin, String>) -> bool {
@@ -1671,7 +1781,9 @@ fn poll_pins(s: &mut State) -> bool {
 }
 
 fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
-    let Some(rec) = s.session.doc.snapshot() else { return };
+    let Some(rec) = s.session.doc.snapshot() else {
+        return;
+    };
     let life = s.session.life();
     let binned = s.session.shown.uses_binned_stage;
     s.masks.pin_asked = Some(key);
@@ -1681,7 +1793,14 @@ fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
                 let superseded = || life.ended();
                 Ok(Pin {
                     key,
-                    at: coverage_centroid(&eng, &rec, key.mask, binned, &superseded, &crate::readback::OffTheUiThread::on_this_worker())?,
+                    at: coverage_centroid(
+                        &eng,
+                        &rec,
+                        key.mask,
+                        binned,
+                        &superseded,
+                        &crate::readback::OffTheUiThread::on_this_worker(),
+                    )?,
                 })
             },
             |e| e,
@@ -1714,12 +1833,16 @@ impl Mapping {
             (at.x - img.origin.x) / img.size.width * self.frame_pt.width(),
             (at.y - img.origin.y) / img.size.height * self.frame_pt.height(),
         );
-        let p = eng.screen_to_tool(Caller::Gesture, &self.rec, self.id, p).ok()?;
+        let p = eng
+            .screen_to_tool(Caller::Gesture, &self.rec, self.id, p)
+            .ok()?;
         (p.x.is_finite() && p.y.is_finite()).then_some(p)
     }
 
     fn handles(&self, eng: &Engine, img: StageRect) -> Vec<(String, StagePt)> {
-        let handles = eng.handles(Caller::Gesture, &self.rec, self.id).unwrap_or_default();
+        let handles = eng
+            .handles(Caller::Gesture, &self.rec, self.id)
+            .unwrap_or_default();
         handles
             .into_iter()
             .map(|h| (h.id, widgets::image_to_local(h.at, self.frame_pt, img)))
@@ -1727,7 +1850,9 @@ impl Mapping {
     }
 
     fn handles_uv(&self, eng: &Engine) -> Vec<(String, UvPt)> {
-        let handles = eng.handles(Caller::Gesture, &self.rec, self.id).unwrap_or_default();
+        let handles = eng
+            .handles(Caller::Gesture, &self.rec, self.id)
+            .unwrap_or_default();
         handles
             .into_iter()
             .map(|h| (h.id, uv_in_frame(h.at, self.frame_pt)))
@@ -1748,7 +1873,12 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
     s.apply_a_step_the_mask_overlay_draws_without_rendering_the_photo(f);
 }
 
-fn brush_radius_pt(params: &Params, zoom: &crate::ZoomView, stage: StageSize, aspect: crate::geometry::Aspect) -> f32 {
+fn brush_radius_pt(
+    params: &Params,
+    zoom: &crate::ZoomView,
+    stage: StageSize,
+    aspect: crate::geometry::Aspect,
+) -> f32 {
     let fit = zoom.fit_rect(stage, aspect);
     params.at_as::<f32>(param_path!("size")).unwrap_or(0.0) * fit.size.width.max(fit.size.height)
 }
@@ -1775,7 +1905,9 @@ fn paint(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut 
     s.masks.cursor.set([at.x - radius, at.y - radius]);
     match d.phase {
         Phase::Down => {
-            s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
+            s.end_photo_gesture(
+                crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
+            );
             begin_stroke(s, at, stage, aspect, tx.clock().max(s.clock));
         }
         Phase::Move => {
@@ -1806,7 +1938,13 @@ fn paint(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut 
     }
 }
 
-fn begin_stroke(s: &mut State, at: StagePt, stage: StageSize, aspect: crate::geometry::Aspect, now: f64) {
+fn begin_stroke(
+    s: &mut State,
+    at: StagePt,
+    stage: StageSize,
+    aspect: crate::geometry::Aspect,
+    now: f64,
+) {
     end_stroke(s);
     let Some(eng) = s.engine.cloned() else { return };
     let Some(map) = layer_mapping(s) else { return };
@@ -1832,14 +1970,20 @@ fn begin_stroke(s: &mut State, at: StagePt, stage: StageSize, aspect: crate::geo
     let base = strokes_of(&scratch).len();
     if let Some(key) = strokes_key(&scratch).map(str::to_string) {
         let cleared = StrokeEdit::ReplaceAfter { keep: 0, with: &[] };
-        def.params.edit_strokes(&mut scratch, &key, cleared).expect("the key holds this tool's strokes");
+        def.params
+            .edit_strokes(&mut scratch, &key, cleared)
+            .expect("the key holds this tool's strokes");
     }
     let radius = brush_radius_pt(l.source.params(), &s.zoom(), stage, aspect);
     if let Some(ParamKind::Float { max, .. }) =
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)
         && let Some(r) = tool_length(&map, &eng, at, radius, img)
     {
-        let _ = def.params.write_computed_value(&mut scratch, param_path!("size"), ParamValue::Float(r.min(*max)));
+        let _ = def.params.write_computed_value(
+            &mut scratch,
+            param_path!("size"),
+            ParamValue::Float(r.min(*max)),
+        );
     }
     let layer = map.id;
     if let Some(v) = &mut s.masks.view {
@@ -1886,7 +2030,9 @@ fn stroke_point(
         pressure: FULL_PRESSURE,
     };
     let def = st.def.clone();
-    let stroked = def.callbacks.stroke(Caller::Gesture, &mut st.scratch, &st.ctx, ev);
+    let stroked = def
+        .callbacks
+        .stroke(Caller::Gesture, &mut st.scratch, &st.ctx, ev);
     st.dirty = true;
     if s.hook_value(&def, stroked).is_none()
         && let Some(v) = &mut s.masks.view
@@ -1906,7 +2052,10 @@ fn strokes_of(params: &Params) -> &[prism_core::shared::Shared<Stroke>] {
 }
 
 fn strokes_key(params: &Params) -> Option<&str> {
-    params.iter().find(|(_, v)| matches!(v, ParamValue::Strokes(_))).map(|(k, _)| k)
+    params
+        .iter()
+        .find(|(_, v)| matches!(v, ParamValue::Strokes(_)))
+        .map(|(k, _)| k)
 }
 
 fn write_strokes(
@@ -1916,10 +2065,20 @@ fn write_strokes(
     base: usize,
     live: &[prism_core::shared::Shared<Stroke>],
 ) -> Result<(), ChoiceRefused> {
-    let inst = rec.find_mut(layer).ok_or(ChoiceRefused::UnknownInstance(layer))?;
-    let def = eng.registry().tool(inst.tool()).ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool().clone()))?;
-    let Some(key) = strokes_key(inst.params()).map(str::to_string) else { return Ok(()) };
-    let edit = StrokeEdit::ReplaceAfter { keep: base, with: live };
+    let inst = rec
+        .find_mut(layer)
+        .ok_or(ChoiceRefused::UnknownInstance(layer))?;
+    let def = eng
+        .registry()
+        .tool(inst.tool())
+        .ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool().clone()))?;
+    let Some(key) = strokes_key(inst.params()).map(str::to_string) else {
+        return Ok(());
+    };
+    let edit = StrokeEdit::ReplaceAfter {
+        keep: base,
+        with: live,
+    };
     Ok(inst.change_params(def, |params| def.params.edit_strokes(params, &key, edit))?)
 }
 
@@ -1940,7 +2099,9 @@ fn flush_stroke(s: &mut State) {
     let live = strokes_of(&st.scratch).to_vec();
     let Some(eng) = s.engine.cloned() else { return };
     let mut written = Ok(());
-    edit_live(s, |rec| written = write_strokes(&eng, rec, layer, base, &live));
+    edit_live(s, |rec| {
+        written = write_strokes(&eng, rec, layer, base, &live)
+    });
     if let Err(refused) = written {
         abandon_stroke(s, refused);
     }
@@ -1951,13 +2112,21 @@ fn abandon_stroke(s: &mut State, refused: ChoiceRefused) {
         return;
     };
     let mut put_back = Ok(());
-    s.apply(Change::COMPLETED, |rec| put_back = put_back_stroke_start(rec, st.layer, st.start));
+    s.apply(Change::COMPLETED, |rec| {
+        put_back = put_back_stroke_start(rec, st.layer, st.start)
+    });
     report_refusal_of(s, st.layer, Err(refused), Progress::Completed);
     report_refusal_of(s, st.layer, put_back, Progress::Completed);
 }
 
-fn put_back_stroke_start(rec: &mut RecordEdit<'_>, layer: InstanceId, start: HeldParams) -> Result<(), ChoiceRefused> {
-    let inst = rec.find_mut(layer).ok_or(ChoiceRefused::UnknownInstance(layer))?;
+fn put_back_stroke_start(
+    rec: &mut RecordEdit<'_>,
+    layer: InstanceId,
+    start: HeldParams,
+) -> Result<(), ChoiceRefused> {
+    let inst = rec
+        .find_mut(layer)
+        .ok_or(ChoiceRefused::UnknownInstance(layer))?;
     inst.put_back(start).map_err(ChoiceRefused::PutBack)
 }
 
@@ -1986,7 +2155,9 @@ fn cancel_stroke(s: &mut State) {
         && let Some(eng) = s.engine.cloned()
     {
         let mut written = Ok(());
-        s.apply(Change::COMPLETED, |rec| written = write_strokes(&eng, rec, st.layer, st.strokes_before, &[]));
+        s.apply(Change::COMPLETED, |rec| {
+            written = write_strokes(&eng, rec, st.layer, st.strokes_before, &[])
+        });
         report_refusal_of(s, st.layer, written, Progress::Completed);
     }
 }
@@ -2021,7 +2192,9 @@ fn drag_handles(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx
                 return;
             }
             d.data = 1.0;
-            s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
+            s.end_photo_gesture(
+                crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
+            );
             s.cancel_original_speculation();
         }
         _ if d.data < 0.0 => crate::handle_photo_drag(s, d, aspect, tx),
@@ -2054,7 +2227,9 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
     let Some(map) = layer_mapping(s) else {
         return false;
     };
-    let img = s.zoom().image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
+    let img = s
+        .zoom()
+        .image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
     let handles = map.handles(&eng, img);
     let hit = hit_handle(&handles, StagePt::at_drag(d));
     let place = s
@@ -2068,9 +2243,11 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
     let Some((_, l, def)) = current_layer(s) else {
         return false;
     };
-    let (true, Some(def), Ok(ctx)) =
-        (def.callbacks.defines(Hook::Drag), eng.registry().tool_arc(&def.id), eng.tool_ctx(Caller::Gesture, &map.rec, map.id))
-    else {
+    let (true, Some(def), Ok(ctx)) = (
+        def.callbacks.defines(Hook::Drag),
+        eng.registry().tool_arc(&def.id),
+        eng.tool_ctx(Caller::Gesture, &map.rec, map.id),
+    ) else {
         return false;
     };
     let start = l.source.held_params();
@@ -2095,11 +2272,18 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
     true
 }
 
-fn dragged_params(h: &HandleDrag, eng: &Engine, by: StagePt) -> Option<Result<Params, HookFailure>> {
-    let to = h
-        .map
-        .to_tool(eng, h.press_screen_pt + by, h.img)?;
-    let drag = |p: &mut Params, id: &str, at: Pt| h.def.drag(Caller::Gesture, p, &h.ctx, id, at).defined().map(drop);
+fn dragged_params(
+    h: &HandleDrag,
+    eng: &Engine,
+    by: StagePt,
+) -> Option<Result<Params, HookFailure>> {
+    let to = h.map.to_tool(eng, h.press_screen_pt + by, h.img)?;
+    let drag = |p: &mut Params, id: &str, at: Pt| {
+        h.def
+            .drag(Caller::Gesture, p, &h.ctx, id, at)
+            .defined()
+            .map(drop)
+    };
     let mut p = h.start.params().clone();
     if let Some(id) = &h.id {
         return Some(drag(&mut p, id, to).map(|()| p));
@@ -2189,7 +2373,12 @@ pub(crate) fn finish_gesture_where_it_is(s: &mut State) {
 }
 
 fn gradient_shape(handles: &[(String, StagePt)], reach: f32) -> Shape {
-    let at = |id: &str| handles.iter().find(|(h, _)| h == id).map(|(_, p)| p.to_array());
+    let at = |id: &str| {
+        handles
+            .iter()
+            .find(|(h, _)| h == id)
+            .map(|(_, p)| p.to_array())
+    };
     let line = |s: Shape, pts: Vec<[f32; 2]>, alpha: f32| {
         s.stroke(pts.clone(), 3.0, Color::BLACK.alpha(0.35 * alpha))
             .stroke(pts, 1.5, Color::WHITE.alpha(alpha))
@@ -2343,7 +2532,11 @@ pub(crate) mod keys {
     }
 
     pub(crate) fn combine(id: InstanceId, combine: Combine) -> String {
-        format!("combine-{}-{}", id.number(), super::panels::combine_name(combine))
+        format!(
+            "combine-{}-{}",
+            id.number(),
+            super::panels::combine_name(combine)
+        )
     }
 
     pub(crate) fn mask_thumb(id: InstanceId) -> String {

@@ -1,16 +1,16 @@
 use crate::UiIcon;
 use crate::Unavailable;
 use crate::follow_context::ContextsAt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use crate::kept::{Kept, Versioned};
 use crate::needs::Needs;
 use crate::{State, eyedropper, header_button, masks, open_tool, value_entry};
 use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, StackEntry, walk_entries};
-use std::ops::ControlFlow;
 use prism_core::params::{ParamKind, ParamSpec, ParamValue};
 use prism_core::{Engine, Instance};
 use rune::{El, Tx};
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const UNDO_STEPS_PER_PHOTO: usize = 100;
@@ -102,7 +102,6 @@ impl History {
         self.pending_stand_in = Some((pending, selected));
     }
 
-
     fn steps(&self, dir: Dir) -> &Vec<Step> {
         match dir {
             Dir::Undo => &self.undo,
@@ -121,7 +120,11 @@ impl History {
         }
     }
 
-    pub(crate) fn before_edit(&mut self, rec: &Arc<EditRecord>, its_contexts: impl FnOnce() -> ContextsAt) {
+    pub(crate) fn before_edit(
+        &mut self,
+        rec: &Arc<EditRecord>,
+        its_contexts: impl FnOnce() -> ContextsAt,
+    ) {
         self.quiet_since = None;
         if !self.in_gesture {
             self.undo.push(Step::of(rec, its_contexts()));
@@ -150,13 +153,25 @@ impl History {
             None => "Edit".into(),
         });
         self.redo.clear();
-        let mut bytes: usize = self.undo.iter().map(|s| stroke_bytes(s.before.stack())).sum();
-        while self.undo.len() > UNDO_STEPS_PER_PHOTO || (bytes > UNDO_STROKE_BYTES_MAX && self.undo.len() > 1) {
+        let mut bytes: usize = self
+            .undo
+            .iter()
+            .map(|s| stroke_bytes(s.before.stack()))
+            .sum();
+        while self.undo.len() > UNDO_STEPS_PER_PHOTO
+            || (bytes > UNDO_STROKE_BYTES_MAX && self.undo.len() > 1)
+        {
             bytes -= stroke_bytes(self.undo.remove(0).before.stack());
         }
     }
 
-    pub(crate) fn take(&mut self, dir: Dir, steps: usize, now: &Arc<EditRecord>, now_contexts: impl FnOnce() -> ContextsAt) -> Option<(Arc<EditRecord>, ContextsAt)> {
+    pub(crate) fn take(
+        &mut self,
+        dir: Dir,
+        steps: usize,
+        now: &Arc<EditRecord>,
+        now_contexts: impl FnOnce() -> ContextsAt,
+    ) -> Option<(Arc<EditRecord>, ContextsAt)> {
         let (from, to) = match dir {
             Dir::Undo => (&mut self.undo, &mut self.redo),
             Dir::Redo => (&mut self.redo, &mut self.undo),
@@ -168,8 +183,13 @@ impl History {
         self.steps_version = StepsVersion::next();
         let mut at = (now.clone(), now_contexts());
         for step in from.drain(from.len() - steps..).rev() {
-            let (before, its_contexts) = std::mem::replace(&mut at, (step.before, step.its_contexts));
-            to.push(Step { before, its_contexts, label: step.label });
+            let (before, its_contexts) =
+                std::mem::replace(&mut at, (step.before, step.its_contexts));
+            to.push(Step {
+                before,
+                its_contexts,
+                label: step.label,
+            });
         }
         Some(at)
     }
@@ -211,7 +231,11 @@ pub(crate) fn gesture_live(s: &State) -> bool {
         || s.curve_drag.is_some()
         || s.canvas_drag.is_some()
         || s.session.drags.stack.is_some()
-        || s.session.drags.photo.as_ref().is_some_and(crate::photo_gesture::PhotoGesture::edits_the_photo)
+        || s.session
+            .drags
+            .photo
+            .as_ref()
+            .is_some_and(crate::photo_gesture::PhotoGesture::edits_the_photo)
         || masks::gesture_live(s)
 }
 
@@ -255,7 +279,9 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> Needs {
     if let Some(eng) = s.engine.get() {
         eng.end_gesture();
     }
-    restore(s, |session, applier, eng| session.abandon_gesture(applier, eng));
+    restore(s, |session, applier, eng| {
+        session.abandon_gesture(applier, eng)
+    });
     s.end_drags();
     take_steps(s, dir, 1);
     Needs::REBUILD
@@ -277,16 +303,26 @@ fn poll_quiet(s: &mut State, tx: &mut Tx) -> Needs {
 }
 
 fn take_steps(s: &mut State, dir: Dir, steps: usize) {
-    restore(s, |session, applier, eng| session.take_history_steps(applier, dir, steps, eng));
+    restore(s, |session, applier, eng| {
+        session.take_history_steps(applier, dir, steps, eng)
+    });
 }
 
-fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, crate::state::ByAStateApplier, &Engine) -> bool) {
+fn restore(
+    s: &mut State,
+    change: impl FnOnce(&mut crate::session::Session, crate::state::ByAStateApplier, &Engine) -> bool,
+) {
     let open = s.open_tool_id();
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool().clone()));
     let pending = s.session.doc.pending().map(|p| p.id());
     let selected = s.open_committed_tool();
-    let guided = (s.session.guides.open_instance(), s.session.guides.selected());
-    s.restore_from_the_history(change, |s| follow_what_the_history_restored(s, tool, pending, selected, guided));
+    let guided = (
+        s.session.guides.open_instance(),
+        s.session.guides.selected(),
+    );
+    s.restore_from_the_history(change, |s| {
+        follow_what_the_history_restored(s, tool, pending, selected, guided)
+    });
 }
 
 fn follow_what_the_history_restored(
@@ -312,7 +348,10 @@ fn follow_what_the_history_restored(
         let replaced = selected.expect("a selected id that is now missing");
         open_tool(s, &tool);
         if let Some(pending) = s.session.doc.pending().map(|p| p.id()) {
-            s.session.doc.history_mut().remember_pending_stand_in(pending, replaced);
+            s.session
+                .doc
+                .history_mut()
+                .remember_pending_stand_in(pending, replaced);
         }
     }
     if let (Some(id), selected) = guided
@@ -323,9 +362,13 @@ fn follow_what_the_history_restored(
     }
 }
 
-fn take_the_tool_a_stand_in_was_standing_for(s: &mut State, pending: Option<InstanceId>) -> Option<InstanceId> {
+fn take_the_tool_a_stand_in_was_standing_for(
+    s: &mut State,
+    pending: Option<InstanceId>,
+) -> Option<InstanceId> {
     let (stand_in, selected) = s.session.doc.history().pending_stand_in?;
-    let still_standing_in = pending == Some(stand_in) && s.session.doc.pending().map(|p| p.id()) == Some(stand_in);
+    let still_standing_in =
+        pending == Some(stand_in) && s.session.doc.pending().map(|p| p.id()) == Some(stand_in);
     let resolved = still_standing_in && s.find_instance(selected).is_some();
     if resolved || !still_standing_in {
         s.session.doc.history_mut().pending_stand_in = None;
@@ -342,7 +385,10 @@ pub(crate) fn can_step(s: &State, dir: Dir) -> bool {
 }
 
 pub(crate) fn jump(s: &mut State, dir: Dir, steps: usize, tx: &mut Tx) {
-    if gesture_live(s) || s.session.doc.history().in_gesture || s.session.guides.edits.pending().is_some() {
+    if gesture_live(s)
+        || s.session.doc.history().in_gesture
+        || s.session.guides.edits.pending().is_some()
+    {
         return;
     }
     take_steps(s, dir, steps);
@@ -357,7 +403,12 @@ pub(crate) fn labels(s: &State) -> Versioned<Labels> {
         if guides_pending {
             done.push("Guides".into());
         }
-        let undone = h.redo.iter().rev().filter_map(|st| st.label.clone()).collect();
+        let undone = h
+            .redo
+            .iter()
+            .rev()
+            .filter_map(|st| st.label.clone())
+            .collect();
         Labels { done, undone }
     })
 }
@@ -407,7 +458,15 @@ fn items(rec: &EditRecord) -> Vec<(InstanceId, Item<'_>)> {
             Node::Instance(i, _) => (Some(i), None),
             Node::Mask(m) => (None, Some(m)),
         };
-        out.push((n.id(), Item { parent, index, tool, mask }));
+        out.push((
+            n.id(),
+            Item {
+                parent,
+                index,
+                tool,
+                mask,
+            },
+        ));
         ControlFlow::Continue(())
     });
     out
@@ -470,16 +529,20 @@ fn instance_label(eng: &Engine, rec: &EditRecord, before: &Instance, after: &Ins
     }
     eng.registry()
         .tool(after.tool())
-        .and_then(|d| changed_label(&d.params, &|k| before.params().at(&prism_core::ParamPath::key(k)), &|k| after.params().at(&prism_core::ParamPath::key(k))))
+        .and_then(|d| {
+            changed_label(
+                &d.params,
+                &|k| before.params().at(&prism_core::ParamPath::key(k)),
+                &|k| after.params().at(&prism_core::ParamPath::key(k)),
+            )
+        })
         .unwrap_or_else(name)
 }
 
 type ValueOf<'a> = &'a dyn Fn(&str) -> Option<&'a ParamValue>;
 
 fn changed_label(specs: &[ParamSpec], before: ValueOf, after: ValueOf) -> Option<String> {
-    let mut changed = specs
-        .iter()
-        .filter(|p| before(&p.key) != after(&p.key));
+    let mut changed = specs.iter().filter(|p| before(&p.key) != after(&p.key));
     let (spec, None) = (changed.next()?, changed.next()) else {
         return None;
     };
@@ -488,7 +551,9 @@ fn changed_label(specs: &[ParamSpec], before: ValueOf, after: ValueOf) -> Option
             ParamKind::Struct { fields, .. },
             Some(ParamValue::Struct(b)),
             Some(ParamValue::Struct(a)),
-        ) => changed_label(fields, &|k| b.get(k), &|k| a.get(k)).or_else(|| Some(spec.label.clone())),
+        ) => {
+            changed_label(fields, &|k| b.get(k), &|k| a.get(k)).or_else(|| Some(spec.label.clone()))
+        }
         _ => Some(spec.label.clone()),
     }
 }

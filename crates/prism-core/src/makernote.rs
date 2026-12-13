@@ -123,12 +123,14 @@ fn fuji_gains(bytes: &[u8], frame: &SensorFrame) -> Option<Radial> {
     }
     let [cw, ch] = frame.crop;
     let half_diag = 0.5 * ((cw as f64).powi(2) + (ch as f64).powi(2)).sqrt();
-    let scale_matches_frame =
-        (scale * FUJI_KNOTS as f64 - half_diag).abs() <= half_diag * 0.005;
+    let scale_matches_frame = (scale * FUJI_KNOTS as f64 - half_diag).abs() <= half_diag * 0.005;
     if !scale_matches_frame {
         return None;
     }
-    let gains: Vec<f32> = illumination.iter().map(|percent| (100.0 / percent) as f32).collect();
+    let gains: Vec<f32> = illumination
+        .iter()
+        .map(|percent| (100.0 / percent) as f32)
+        .collect();
     if gains
         .iter()
         .any(|g| !g.is_finite() || !(0.25..=4.0).contains(g))
@@ -217,11 +219,7 @@ fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
         .iter()
         .map(|v| *v as f32 / OLYMPUS_UNITY as f32)
         .collect();
-    if (gains[0] - 1.0).abs() > 0.01
-        || gains
-            .iter()
-            .any(|g| !(0.25..=8.0).contains(g))
-    {
+    if (gains[0] - 1.0).abs() > 0.01 || gains.iter().any(|g| !(0.25..=8.0).contains(g)) {
         return None;
     }
     if is_neutral(&gains, 1.01) {
@@ -270,8 +268,8 @@ impl<'a> OlympusNote<'a> {
         const LONG: u16 = 4;
         const UNDEFINED: u16 = 7;
         let e = note.entry(ifd, IMAGE_PROCESSING)?;
-        let field_is_sub_ifd_offset = matches!((e.typ, e.count), (IFD | LONG, 1))
-            || (e.typ == UNDEFINED && e.count > 4);
+        let field_is_sub_ifd_offset =
+            matches!((e.typ, e.count), (IFD | LONG, 1)) || (e.typ == UNDEFINED && e.count > 4);
         if !field_is_sub_ifd_offset {
             return None;
         }
@@ -351,10 +349,7 @@ pub(crate) fn fuji_ifd(bytes: &[u8]) -> Option<IFD> {
         return None;
     }
     const RAF_TIFF_POINTER_OFFSET: usize = 100;
-    let base = be_u32_at(
-        bytes,
-        RAF_TIFF_POINTER_OFFSET,
-    )?;
+    let base = be_u32_at(bytes, RAF_TIFF_POINTER_OFFSET)?;
     let tiff = GenericTiffReader::new_with_buffer(bytes, base, 0, None).ok()?;
     let root = tiff.root_ifd();
     let mut cursor = Cursor::new(bytes);
@@ -536,7 +531,10 @@ mod tests {
 
     #[test]
     fn short_sony_tables_are_rejected() {
-        assert!(shading(&sony_file(&[2, 0], Some(257), true), &sony_frame()).is_none(), "count 2 means one sample; a second one does not exist");
+        assert!(
+            shading(&sony_file(&[2, 0], Some(257), true), &sony_frame()).is_none(),
+            "count 2 means one sample; a second one does not exist"
+        );
     }
 
     #[test]
@@ -654,7 +652,10 @@ mod tests {
         assert!(shading(&raf(&fuji_radii(), &neutral, 3749.0, true), &fuji_frame()).is_none());
         let falloff = [100.0, 95.0, 90.0, 85.0, 80.0, 75.0, 70.0, 65.0, 60.0];
         assert!(shading(&raf(&fuji_radii(), &falloff, 3000.0, true), &fuji_frame()).is_none());
-        assert!(shading(&raf(&fuji_radii(), &falloff, 3816.0, true), &fuji_frame()).is_none(), "the full raw's half-diagonal (3816) is not the decoded crop's (3749)");
+        assert!(
+            shading(&raf(&fuji_radii(), &falloff, 3816.0, true), &fuji_frame()).is_none(),
+            "the full raw's half-diagonal (3816) is not the decoded crop's (3749)"
+        );
     }
 
     #[test]
@@ -808,8 +809,14 @@ mod tests {
 
     #[test]
     fn olympus_tables_without_lens_data_are_ignored() {
-        assert!(shading(&orf(&[0; 16], None, false, true), &olympus_frame()).is_none(), "no lens or a fixed-lens body: all zeros");
-        assert!(shading(&orf(&[8192; 16], None, false, true), &olympus_frame()).is_none(), "e-5 (Four Thirds) writes unity knots");
+        assert!(
+            shading(&orf(&[0; 16], None, false, true), &olympus_frame()).is_none(),
+            "no lens or a fixed-lens body: all zeros"
+        );
+        assert!(
+            shading(&orf(&[8192; 16], None, false, true), &olympus_frame()).is_none(),
+            "e-5 (Four Thirds) writes unity knots"
+        );
         let ramp: Vec<u16> = (8193..=8208).collect();
         assert!(shading(&orf(&ramp, None, false, true), &olympus_frame()).is_none());
         let mut shifted = OLYMPUS_CURVE;

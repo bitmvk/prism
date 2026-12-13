@@ -1,8 +1,8 @@
 use prism_core::RenderScale;
-use prism_core::tool::Caller;
-use prism_core::render::{Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::{DeviceLimits, Engine, GpuContext, Primaries, Registry, RenderRequest};
 use std::time::Instant;
 
@@ -24,18 +24,30 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
         .clone();
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst))
+    });
     id
 }
 
 fn preview(eng: &Engine, rec: &EditRecord, long_edge: f32) -> f64 {
     let t = Instant::now();
-    let editing = eng.render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let editing = eng
+        .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
+        .unwrap();
     let _full = eng.source_original_size(rec).unwrap();
     let proxy_scale = (PREVIEW_LONG_EDGE / editing.long_edge().max(1) as f32).min(1.0);
     let scale = (long_edge / editing.long_edge().max(1) as f32).min(1.0);
     let (px, _) = eng
-        .render(rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(proxy_scale)), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(scale))
+                    .develop_at(RenderScale::new(proxy_scale)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     std::hint::black_box(px.data.len());
     t.elapsed().as_secs_f64() * 1000.0
@@ -95,8 +107,11 @@ fn main() {
         let [x0, y0] = frame.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = frame.map(|v| v * (1.0 + keep) / 2.0);
         rec.edit(eng.registry(), |rec| {
-            if let Some(prism_core::ParamValue::Struct(crop)) =
-                rec.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()).value_mut("crop")
+            if let Some(prism_core::ParamValue::Struct(crop)) = rec
+                .find_mut(geom)
+                .unwrap()
+                .params_checked_on_drop(eng.registry())
+                .value_mut("crop")
             {
                 crop.insert(
                     "rect".into(),
@@ -108,7 +123,9 @@ fn main() {
             }
         });
     }
-    let editing = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let editing = eng
+        .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+        .unwrap();
     eprintln!("crop {keep}: editing frame {}×{}", editing.w, editing.h);
 
     let t = Instant::now();
@@ -129,7 +146,9 @@ fn main() {
         .stack()
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if *i.tool() == prism_core::ToolId::new("builtin.tone") => Some(i.id()),
+            StackEntry::Tool(i) if *i.tool() == prism_core::ToolId::new("builtin.tone") => {
+                Some(i.id())
+            }
             _ => None,
         })
         .expect("tone in the stack");
@@ -138,7 +157,12 @@ fn main() {
     for i in 0..n {
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
         rec.edit(eng.registry(), |rec| {
-            if let Some(prism_core::ParamValue::Struct(tone)) = rec.find_mut(exposure).unwrap().params_checked_on_drop(eng.registry()).value_mut("tone") {
+            if let Some(prism_core::ParamValue::Struct(tone)) = rec
+                .find_mut(exposure)
+                .unwrap()
+                .params_checked_on_drop(eng.registry())
+                .value_mut("tone")
+            {
                 tone.insert("exposure".into(), prism_core::ParamValue::Float(v));
             }
         });

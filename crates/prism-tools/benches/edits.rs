@@ -1,9 +1,9 @@
-use prism_core::RenderScale;
-use prism_core::tool::Caller;
-use prism_core::render::{Encoded, Render};
 use prism_core::Primaries;
+use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::{DeviceLimits, Engine, GpuContext, Registry, RenderRequest, Size};
 use std::time::Instant;
 
@@ -52,7 +52,9 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
         .clone();
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst))
+    });
     id
 }
 
@@ -71,7 +73,10 @@ fn main() {
     let h = env_u32("BENCH_H", 6144);
     let n = env_u32("BENCH_N", 300);
     let long = env_u32("BENCH_LONG", 1600) as f32;
-    let cache_mb = env_u64("BENCH_CACHE_MB", prism_core::engine::PHONE_CACHE_TOTAL >> 20);
+    let cache_mb = env_u64(
+        "BENCH_CACHE_MB",
+        prism_core::engine::PHONE_CACHE_TOTAL >> 20,
+    );
     let tile = env_u32("BENCH_TILE", 2048);
     let tools: Vec<String> = std::env::var("BENCH_TOOLS")
         .unwrap_or_else(|_| "exposure,tone,presence,sharpen".into())
@@ -156,9 +161,15 @@ fn main() {
         rec.edit(eng.registry(), |rec| {
             let inst = rec.find_mut(*id).unwrap();
             match name.as_str() {
-                "tone" => inst.params_checked_on_drop(eng.registry()).set("contrast", 25.0f32),
-                "presence" => inst.params_checked_on_drop(eng.registry()).set("saturation", 40.0f32),
-                "sharpen" => inst.params_checked_on_drop(eng.registry()).set("amount", 120.0f32),
+                "tone" => inst
+                    .params_checked_on_drop(eng.registry())
+                    .set("contrast", 25.0f32),
+                "presence" => inst
+                    .params_checked_on_drop(eng.registry())
+                    .set("saturation", 40.0f32),
+                "sharpen" => inst
+                    .params_checked_on_drop(eng.registry())
+                    .set("amount", 120.0f32),
                 _ => {}
             }
         });
@@ -179,8 +190,11 @@ fn main() {
         let [x0, y0] = frame.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = frame.map(|v| v * (1.0 + keep) / 2.0);
         rec.edit(eng.registry(), |rec| {
-            if let Some(prism_core::ParamValue::Struct(crop)) =
-                rec.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()).value_mut("crop")
+            if let Some(prism_core::ParamValue::Struct(crop)) = rec
+                .find_mut(geom)
+                .unwrap()
+                .params_checked_on_drop(eng.registry())
+                .value_mut("crop")
             {
                 crop.insert(
                     "rect".into(),
@@ -198,7 +212,9 @@ fn main() {
         .map(|(_, id)| *id)
         .expect("exposure tool required");
 
-    let full = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let full = eng
+        .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+        .unwrap();
     let scale = if long > 0.0 {
         (long / full.long_edge().max(1) as f32).min(1.0)
     } else {
@@ -221,12 +237,26 @@ fn main() {
     for i in 0..n {
         let iu = i as usize;
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
-        rec.edit(eng.registry(), |rec| rec.find_mut(exposure).unwrap().params_checked_on_drop(eng.registry()).set("exposure", v));
-        let _full = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+        rec.edit(eng.registry(), |rec| {
+            rec.find_mut(exposure)
+                .unwrap()
+                .params_checked_on_drop(eng.registry())
+                .set("exposure", v)
+        });
+        let _full = eng
+            .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+            .unwrap();
         let up0 = eng.debug_stats().gpu.uploaded_bytes;
         let t = Instant::now();
         let (px, st) = eng
-            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded)
+            .render(
+                &rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::new(scale)),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Encoded,
+            )
             .unwrap_or_else(|e| panic!("render {i}: {e}"));
         let _rgba: Vec<u8> = px
             .data
@@ -272,7 +302,16 @@ fn main() {
     let d = eng.debug_stats();
     eprintln!("final state: {d:?}");
     let t = Instant::now();
-    let (_, st) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (_, st) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(scale)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     eprintln!(
         "unchanged re-render: {:.1}ms, hits {} dispatches {}",
         t.elapsed().as_secs_f64() * 1000.0,

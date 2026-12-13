@@ -1,7 +1,7 @@
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
-use prism_core::tool::Caller;
 use prism_core::param_path;
+use prism_core::tool::Caller;
 const GUIDE_MAX: usize = 4;
 use super::*;
 
@@ -12,13 +12,18 @@ fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, Sta
     let def = eng.registry().tool(inst.tool()).unwrap();
     let ctx = eng.tool_ctx(Caller::Plan, rec, id).unwrap();
     let params = inst.params().clone();
-    let crop = def.callbacks.bounds(Caller::Gesture, &params, &ctx, ctx.frame).defined().unwrap().unwrap();
+    let crop = def
+        .callbacks
+        .bounds(Caller::Gesture, &params, &ctx, ctx.frame)
+        .defined()
+        .unwrap()
+        .unwrap();
     let out_frame = Rect::from_size(crop.width(), crop.height());
     let preview = element_rect(rt, crate::stage::keys::PREVIEW);
-    let img = rt
-        .state
-        .zoom()
-        .image_rect(crate::geometry::StageSize::new(preview[2], preview[3]), rt.state.preview_aspect());
+    let img = rt.state.zoom().image_rect(
+        crate::geometry::StageSize::new(preview[2], preview[3]),
+        rt.state.preview_aspect(),
+    );
     (params, ctx, out_frame, img)
 }
 
@@ -33,7 +38,10 @@ fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 
     let inst = rt.state.find_instance(id).unwrap();
     let def = eng.registry().tool(inst.tool()).unwrap();
     let segments = guide_screen_segments(&instance_guides(&rt.state, inst), out_frame, img, |at| {
-        def.callbacks.forward(Caller::Gesture, &params, &ctx, at).defined().unwrap()
+        def.callbacks
+            .forward(Caller::Gesture, &params, &ctx, at)
+            .defined()
+            .unwrap()
     });
     let (a, b) = segments[0].expect("guide 0 is shown");
     let preview = element_rect(rt, crate::stage::keys::PREVIEW);
@@ -50,7 +58,10 @@ fn guide_segment_on_photo(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f3
     let def = eng.registry().tool(inst.tool()).unwrap();
     let preview = element_rect(rt, crate::stage::keys::PREVIEW);
     let segments = guide_screen_segments(&instance_guides(&rt.state, inst), out_frame, img, |at| {
-        def.callbacks.forward(Caller::Gesture, &params, &ctx, at).defined().unwrap()
+        def.callbacks
+            .forward(Caller::Gesture, &params, &ctx, at)
+            .defined()
+            .unwrap()
     });
     let (a, b) = segments
         .into_iter()
@@ -74,24 +85,22 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     assert!(
-        rt.find(&param_key(
-            id,
-            param_path!("geometry.guide_vertical")
-        ))
-        .is_none(),
+        rt.find(&param_key(id, param_path!("geometry.guide_vertical")))
+            .is_none(),
         "the solved guide fields are hidden"
     );
     assert!(
-        rt.find(&param_key(
-            id,
-            param_path!("geometry.vertical")
-        ))
-        .is_some(),
+        rt.find(&param_key(id, param_path!("geometry.vertical")))
+            .is_some(),
         "the manual slider is shown"
     );
 
     open_guided_panel(&mut rt, id);
-    assert_eq!(rt.state.session.guides.open_instance(), Some(id), "Guided panel open");
+    assert_eq!(
+        rt.state.session.guides.open_instance(),
+        Some(id),
+        "Guided panel open"
+    );
     assert!(
         rt.find(&crate::guided::keys::guide_canvas(id)).is_some(),
         "the guide input layer mounts while armed"
@@ -115,7 +124,9 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
                 .iter()
                 .any(|k| {
                     i.params()
-                        .at_as::<f32>(&prism_core::ParamPath::parse(&format!("geometry.{k}")).unwrap())
+                        .at_as::<f32>(
+                            &prism_core::ParamPath::parse(&format!("geometry.{k}")).unwrap(),
+                        )
                         .is_some_and(|v| v != 0.0)
                 })
         }),
@@ -133,7 +144,11 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         "Constrain crop is on"
     );
     settle(&mut rt, "guided panel", idle);
-    let before = rt.state.find_instance(id).map(|i| instance_guides(&rt.state, i)).unwrap();
+    let before = rt
+        .state
+        .find_instance(id)
+        .map(|i| instance_guides(&rt.state, i))
+        .unwrap();
     let (params_before, ctx, out_frame, img) = guide_mapping(&rt, id);
     let preview = element_rect(&rt, crate::stage::keys::PREVIEW);
     let a = handle_centre(&rt, &crate::guided::keys::guide_handle(0));
@@ -148,7 +163,11 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         .unwrap()
         .clone();
     let expected = clamp_to_frame(
-        def.callbacks.inverse(Caller::Gesture, &params_before, &ctx, out).defined().unwrap().unwrap(),
+        def.callbacks
+            .inverse(Caller::Gesture, &params_before, &ctx, out)
+            .defined()
+            .unwrap()
+            .unwrap(),
         ctx.frame,
     );
     rt.frame(1.0);
@@ -157,7 +176,11 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     rt.pointer_up(target[0], target[1]);
     rt.frame(1.0 / 60.0);
     press_done(&mut rt, id);
-    let after = rt.state.find_instance(id).map(|i| instance_guides(&rt.state, i)).unwrap();
+    let after = rt
+        .state
+        .find_instance(id)
+        .map(|i| instance_guides(&rt.state, i))
+        .unwrap();
     assert_eq!(after.len(), GUIDE_MAX, "endpoint drag keeps the guide");
     let k = (0..GUIDE_MAX)
         .find(|&i| after[i] != before[i])
@@ -210,9 +233,10 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         assert_eq!(guide_count(&rt, id), n, "the list's delete removes a guide");
     }
     assert!(
-        rt.state
-            .find_instance(id)
-            .is_some_and(|i| i.params().at_as::<f32>(param_path!("geometry.guide_rotate")) == Some(0.0)),
+        rt.state.find_instance(id).is_some_and(|i| i
+            .params()
+            .at_as::<f32>(param_path!("geometry.guide_rotate"))
+            == Some(0.0)),
         "deleting every guide resets the solved offsets"
     );
 }
@@ -292,12 +316,7 @@ fn geometry_scale_reset_refits_in_the_same_edit() {
     rt.update(|s, _| {
         let rotate = param_path!("geometry.rotate").clone();
         set_param(s, id, &rotate, 10.0, Progress::Completed);
-        let fit = current_scalar(
-            s,
-            id,
-            param_path!("geometry.scale"),
-        )
-        .unwrap();
+        let fit = current_scalar(s, id, param_path!("geometry.scale")).unwrap();
         assert!(fit > 100.0, "Rotate auto-fits: {fit}");
         let scale = param_path!("geometry.scale").clone();
         set_param(s, id, &scale, fit + 30.0, Progress::Completed);
@@ -316,7 +335,11 @@ fn guided_upright_armed_blocks_the_tap_toggle() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        {
+            let mut by_hand = s.zoom();
+            by_hand.zoom_at(2.5, stage.centre(), aspect, s.session.shown.frame_px);
+            s.set_view(by_hand.transform(), s.view_how_now());
+        }
     });
     rt.frame(1.0 / 60.0);
     assert!(
@@ -390,8 +413,10 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
 
 fn solved(rt: &Runtime<State>, id: InstanceId) -> [f32; 3] {
     let p = rt.state.find_instance(id).unwrap().params();
-    ["guide_vertical", "guide_horizontal", "guide_rotate"]
-        .map(|k| p.at_as::<f32>(&prism_core::ParamPath::parse(&format!("geometry.{k}")).unwrap()).unwrap())
+    ["guide_vertical", "guide_horizontal", "guide_rotate"].map(|k| {
+        p.at_as::<f32>(&prism_core::ParamPath::parse(&format!("geometry.{k}")).unwrap())
+            .unwrap()
+    })
 }
 
 fn solution_diff(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -440,7 +465,10 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     assert!(guides_of(&rt, id).is_empty(), "drawing needs Add guide");
 
     draw_guide(&mut rt, id, 0);
-    assert!(!rt.state.session.guides.armed(), "drawing a guide disarms Add guide");
+    assert!(
+        !rt.state.session.guides.armed(),
+        "drawing a guide disarms Add guide"
+    );
     assert_eq!(guides_of(&rt, id).len(), 1);
     assert_eq!(rt.state.session.guides.selected(), Some(0));
     assert_eq!(
@@ -453,7 +481,11 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     );
     rt.frame(1.0);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.session.guides.flash_until_secs(), 0.0, "the flash ends");
+    assert_eq!(
+        rt.state.session.guides.flash_until_secs(),
+        0.0,
+        "the flash ends"
+    );
     let alone = solved(&rt, id);
 
     draw_guide_from(&mut rt, id, 0.8, 0.76);
@@ -504,13 +536,19 @@ fn guide_extensions_reach_the_image_edges() {
     let ext = guide_extensions(pt(60.0, 40.0), pt(60.0, 50.0), img);
     assert_eq!(
         ext,
-        vec![(pt(60.0, 20.0), pt(60.0, 40.0)), (pt(60.0, 50.0), pt(60.0, 70.0))]
+        vec![
+            (pt(60.0, 20.0), pt(60.0, 40.0)),
+            (pt(60.0, 50.0), pt(60.0, 70.0))
+        ]
     );
     let ext = guide_extensions(pt(50.0, 40.0), pt(55.0, 45.0), img);
     assert_eq!(ext.len(), 2);
     assert_eq!(ext[0].0, StagePt::new(30.0, 20.0));
     assert_eq!(ext[1].1, StagePt::new(80.0, 70.0));
-    assert!(guide_extensions(pt(0.0, 0.0), pt(5.0, 0.0), img).is_empty(), "off the image: nothing to draw");
+    assert!(
+        guide_extensions(pt(0.0, 0.0), pt(5.0, 0.0), img).is_empty(),
+        "off the image: nothing to draw"
+    );
     assert_eq!(
         guide_extensions(pt(0.0, 40.0), pt(5.0, 40.0), img),
         vec![(pt(10.0, 40.0), pt(110.0, 40.0))]
@@ -532,7 +570,11 @@ fn guided_selection_clears_on_undo_back_and_tab_change() {
     tap(&mut rt, "undo");
     settle(&mut rt, "undo add", idle);
     assert_eq!(guide_count(&rt, id), 0);
-    assert_eq!(rt.state.session.guides.selected(), None, "undo cleared the selection");
+    assert_eq!(
+        rt.state.session.guides.selected(),
+        None,
+        "undo cleared the selection"
+    );
     assert_eq!(rt.state.session.guides.flash_until_secs(), 0.0);
 
     draw_guide(&mut rt, id, 0);
@@ -549,7 +591,11 @@ fn guided_selection_clears_on_undo_back_and_tab_change() {
     );
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(0.0);
-    assert_eq!(rt.state.session.guides.open_instance(), None, "Back left the Guided panel");
+    assert_eq!(
+        rt.state.session.guides.open_instance(),
+        None,
+        "Back left the Guided panel"
+    );
     assert_eq!(rt.state.session.guides.selected(), None);
     assert_eq!(rt.state.session.guides.flash_until_secs(), 0.0);
     assert!(rt.find(&crate::tool_panel::keys::guides_open(id)).is_some());
@@ -559,7 +605,11 @@ fn guided_selection_clears_on_undo_back_and_tab_change() {
     assert_eq!(rt.state.session.guides.selected(), Some(0));
     rt.update(|s, _| s.close_panels());
     rt.frame(0.0);
-    assert_eq!(rt.state.session.guides.open_instance(), None, "closing left the Guided panel");
+    assert_eq!(
+        rt.state.session.guides.open_instance(),
+        None,
+        "closing left the Guided panel"
+    );
     assert_eq!(rt.state.session.guides.selected(), None);
     assert_eq!(rt.state.session.guides.flash_until_secs(), 0.0);
 }
@@ -572,7 +622,10 @@ fn add_guide_hint_at_four_guides_after_redo() {
     for n in 0..GUIDE_MAX {
         draw_guide(&mut rt, id, n);
     }
-    assert!(!rt.state.session.guides.armed(), "each guide puts Add guide away");
+    assert!(
+        !rt.state.session.guides.armed(),
+        "each guide puts Add guide away"
+    );
     tap(&mut rt, "undo");
     settle(&mut rt, "undo", idle);
     assert_eq!(guide_count(&rt, id), GUIDE_MAX - 1);
@@ -595,14 +648,20 @@ fn guided_panel_constrain_crop_toggle() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     open_guided_panel(&mut rt, id);
-    assert_eq!(crop_view(&rt.state), None, "the Guided panel shows the cropped edit");
+    assert_eq!(
+        crop_view(&rt.state),
+        None,
+        "the Guided panel shows the cropped edit"
+    );
     let path = param_path!("geometry.constrain").clone();
     let toggle = param_key(id, &path);
     let get = |rt: &Runtime<State>| {
         let p = rt.state.find_instance(id).unwrap().params();
         (
-            p.at_as::<bool>(param_path!("geometry.constrain")).unwrap_or(false),
-            p.at_as::<f32>(param_path!("geometry.scale")).unwrap_or(100.0),
+            p.at_as::<bool>(param_path!("geometry.constrain"))
+                .unwrap_or(false),
+            p.at_as::<f32>(param_path!("geometry.scale"))
+                .unwrap_or(100.0),
         )
     };
     assert!(switch_on(&mut rt, &toggle), "on by default");
@@ -615,13 +674,20 @@ fn guided_panel_constrain_crop_toggle() {
     rt.frame(0.0);
     let t = element_rect(&rt, &toggle);
     let last_row = element_rect(&rt, "guide-row-0");
-    assert!(t[1] > last_row[1], "the switch {t:?} follows the guides {last_row:?}");
+    assert!(
+        t[1] > last_row[1],
+        "the switch {t:?} follows the guides {last_row:?}"
+    );
     let panel = element_rect(&rt, &crate::guided::keys::panel_guided(id));
     assert!(
         (t[1] + t[3] - (panel[1] + panel[3])).abs() < 1.0,
         "the switch {t:?} ends the panel {panel:?}"
     );
-    assert_eq!(get(&rt), (false, 100.0), "off: 100 %, empty corners allowed");
+    assert_eq!(
+        get(&rt),
+        (false, 100.0),
+        "off: 100 %, empty corners allowed"
+    );
     assert!(!switch_on(&mut rt, &toggle), "the guide did not turn it on");
 
     tap(&mut rt, &toggle);
@@ -651,7 +717,10 @@ fn guide_handles_stay_on_their_endpoints() {
     open_guided_panel(&mut rt, id);
     let (_, _, _, img) = guide_mapping(&rt, id);
     let preview = element_rect(&rt, crate::stage::keys::PREVIEW);
-    let (x0, x1) = (img.origin.x + img.size.width * 0.3, img.origin.x + img.size.width * 0.38);
+    let (x0, x1) = (
+        img.origin.x + img.size.width * 0.3,
+        img.origin.x + img.size.width * 0.38,
+    );
     let (y0, y1) = (img.origin.y + 1.0, img.origin.y + img.size.height - 1.0);
     tap(&mut rt, &crate::guided::keys::guide_add(id));
     rt.frame(1.0);
@@ -678,7 +747,10 @@ fn guide_handles_stay_on_their_endpoints() {
     let (a, b) = first_guide_segment(&rt, id);
     let shown = handles(&rt);
     assert_eq!(shown.len(), 2, "{shown:?}");
-    assert!(near(shown[0], a) && near(shown[1], b), "{shown:?} on {a:?} {b:?}");
+    assert!(
+        near(shown[0], a) && near(shown[1], b),
+        "{shown:?} on {a:?} {b:?}"
+    );
 
     rt.update(|s, _| {
         let scale = param_path!("geometry.scale").clone();
@@ -732,7 +804,10 @@ fn add_guide_arms_one_guide_per_tap() {
         assert!(rt.state.session.guides.armed(), "tap {n} arms drawing");
         drag(&mut rt, 0.2 + 0.3 * n as f32);
         assert_eq!(guide_count(&rt, id), n + 1, "one guide per tap");
-        assert!(!rt.state.session.guides.armed(), "guide {n} puts drawing away");
+        assert!(
+            !rt.state.session.guides.armed(),
+            "guide {n} puts drawing away"
+        );
         drag(&mut rt, 0.35 + 0.3 * n as f32);
         assert_eq!(guide_count(&rt, id), n + 1, "drawing needs another tap");
     }
@@ -748,7 +823,14 @@ fn input_under(rt: &Runtime<State>, id: InstanceId, at: [f32; 2]) -> Pt {
         .tool(rt.state.find_instance(id).unwrap().tool())
         .unwrap()
         .clone();
-    clamp_to_frame(def.callbacks.inverse(Caller::Gesture, &params, &ctx, out).defined().unwrap().unwrap(), ctx.frame)
+    clamp_to_frame(
+        def.callbacks
+            .inverse(Caller::Gesture, &params, &ctx, out)
+            .defined()
+            .unwrap()
+            .unwrap(),
+        ctx.frame,
+    )
 }
 
 fn shown_guides(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {
@@ -785,9 +867,17 @@ fn added_and_moved_guides_wait_for_done() {
     sketch_guide_from(&mut rt, id, 0.2, 0.32);
     settle(&mut rt, "sketched", idle);
     rt.frame(0.0);
-    assert_eq!(guide_count(&rt, id), 0, "the record keeps the applied (no) guides");
+    assert_eq!(
+        guide_count(&rt, id),
+        0,
+        "the record keeps the applied (no) guides"
+    );
     assert_eq!(solved(&rt, id), [0.0; 3], "the photo is not aligned yet");
-    assert_eq!(shown_guides(&rt, id).len(), 1, "the panel shows the new guide");
+    assert_eq!(
+        shown_guides(&rt, id).len(),
+        1,
+        "the panel shows the new guide"
+    );
     assert!(rt.find("guide-row-0").is_some());
     let done = element_rect(&rt, &done_key(id));
     let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
@@ -839,7 +929,11 @@ fn added_and_moved_guides_wait_for_done() {
     rt.pointer_up(h[0] + 10.0, h[1] + 30.0);
     settle(&mut rt, "moved", idle);
     assert_eq!(guides_of(&rt, id), before, "the move is not applied yet");
-    assert_ne!(shown_guides(&rt, id)[0].start, before[0].start, "but it shows");
+    assert_ne!(
+        shown_guides(&rt, id)[0].start,
+        before[0].start,
+        "but it shows"
+    );
 
     tap(&mut rt, &done_key(id));
     settle(&mut rt, "done again", idle);
@@ -898,29 +992,56 @@ fn leaving_with_unapplied_guides_asks() {
 
         leave(&mut rt, id, how);
         rt.frame(0.0);
-        assert!(rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG).is_some(), "{how:?} asks");
-        assert_eq!(rt.state.session.guides.open_instance(), Some(id), "{how:?}: still in the panel");
-        assert!(!rt.state.export_form.is_open(), "{how:?}: nothing else opened");
+        assert!(
+            rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG)
+                .is_some(),
+            "{how:?} asks"
+        );
+        assert_eq!(
+            rt.state.session.guides.open_instance(),
+            Some(id),
+            "{how:?}: still in the panel"
+        );
+        assert!(
+            !rt.state.export_form.is_open(),
+            "{how:?}: nothing else opened"
+        );
         tap(&mut rt, "guides-leave-cancel");
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
-        assert!(rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG).is_none());
-        assert_eq!(rt.state.session.guides.open_instance(), Some(id), "{how:?}: Cancel stays");
+        assert!(
+            rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG)
+                .is_none()
+        );
+        assert_eq!(
+            rt.state.session.guides.open_instance(),
+            Some(id),
+            "{how:?}: Cancel stays"
+        );
         assert_eq!(shown_guides(&rt, id).len(), 2, "{how:?}: still pending");
         if matches!(how, Leave::Swipe) {
             let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
             let frame = element_rect(&rt, crate::chrome::keys::PANEL_FRAME);
-            assert!((frame[1] - shell[1]).abs() < 0.5, "{frame:?} back in {shell:?}");
+            assert!(
+                (frame[1] - shell[1]).abs() < 0.5,
+                "{frame:?} back in {shell:?}"
+            );
         }
 
         leave(&mut rt, id, how);
         tap(&mut rt, "guides-leave-discard");
-        settle(&mut rt, "discarded", |s| idle(s) || s.session.doc.rec().is_none());
+        settle(&mut rt, "discarded", |s| {
+            idle(s) || s.session.doc.rec().is_none()
+        });
         assert!(left(&rt.state, how), "{how:?}: Discard leaves");
         assert!(rt.state.session.guides.edits.pending().is_none());
         if !matches!(how, Leave::Library) {
-            assert_eq!(guides_of(&rt, id), applied, "{how:?}: back to the last Done");
+            assert_eq!(
+                guides_of(&rt, id),
+                applied,
+                "{how:?}: back to the last Done"
+            );
         }
     }
 
@@ -932,7 +1053,10 @@ fn leaving_with_unapplied_guides_asks() {
     leave(&mut rt, id, Leave::Export);
     tap(&mut rt, "guides-leave-apply");
     settle(&mut rt, "applied", idle);
-    assert!(rt.state.export_form.is_open(), "Apply goes on to the export panel");
+    assert!(
+        rt.state.export_form.is_open(),
+        "Apply goes on to the export panel"
+    );
     assert_eq!(guide_count(&rt, id), 1, "which exports the applied guides");
     assert_ne!(solved(&rt, id), [0.0; 3]);
     assert_eq!(
@@ -967,7 +1091,11 @@ fn remember_my_choice_sets_the_setting() {
         leave(&mut rt, id, Leave::Back);
         settle(&mut rt, "left", idle);
         rt.frame(0.0);
-        assert!(rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG).is_none(), "{want:?}: no dialog");
+        assert!(
+            rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG)
+                .is_none(),
+            "{want:?}: no dialog"
+        );
         assert!(rt.state.session.guides.open_instance().is_none());
         let after = guide_count(&rt, id);
         match want {
@@ -989,7 +1117,9 @@ fn unapplied_guides_setting_decides_leaving() {
         settle(&mut rt, "sketched", idle);
         leave(&mut rt, id, Leave::ToolRow);
         rt.frame(0.0);
-        let asked = rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG).is_some();
+        let asked = rt
+            .find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG)
+            .is_some();
         assert_eq!(asked, want == settings::UnappliedGuides::Ask, "{want:?}");
         if asked {
             tap(&mut rt, "guides-leave-cancel");
@@ -1017,7 +1147,10 @@ fn a_photo_tap_keeps_the_guided_panel_and_its_guides() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(rt.state.session.guides.open_instance(), Some(id));
-    assert!(rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG).is_none());
+    assert!(
+        rt.find(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG)
+            .is_none()
+    );
     assert_eq!(shown_guides(&rt, id).len(), 1, "still pending");
 }
 
@@ -1065,7 +1198,10 @@ fn undo_during_a_guide_drag_keeps_the_guides_dropped() {
     rt.update(|s, tx| history::step(s, history::Dir::Undo, tx));
     rt.pointer_up(h[0] + 10.0, h[1] + 30.0);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.session.guides.edits.pending().is_none(), "the release staged nothing");
+    assert!(
+        rt.state.session.guides.edits.pending().is_none(),
+        "the release staged nothing"
+    );
     assert!(shown_guides(&rt, id).is_empty());
 }
 
@@ -1098,7 +1234,10 @@ fn a_drag_off_the_guides_adjusts_the_sliders() {
     draw_guide(&mut rt, id, 0);
     settle(&mut rt, "guide applied", idle);
     assert_eq!(guide_count(&rt, id), 1);
-    assert!(!rt.state.session.guides.armed(), "drawing disarms Add guide");
+    assert!(
+        !rt.state.session.guides.armed(),
+        "drawing disarms Add guide"
+    );
     let before = rt.state.find_instance(id).unwrap().params().clone();
 
     let r = element_rect(&rt, &crate::guided::keys::guide_canvas(id));
@@ -1124,13 +1263,48 @@ fn a_drag_off_the_guides_adjusts_the_sliders() {
 fn scale_written_as_exactly_100_with_constrain_on_refits_even_mid_drag() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
-    let scale = |rt: &Runtime<State>| rt.state.find_instance(id).unwrap().params().at_as::<f32>(param_path!("geometry.scale")).unwrap();
-    rt.update(|s, _| set_param(s, id, param_path!("geometry.vertical"), 30.0, Progress::Completed));
+    let scale = |rt: &Runtime<State>| {
+        rt.state
+            .find_instance(id)
+            .unwrap()
+            .params()
+            .at_as::<f32>(param_path!("geometry.scale"))
+            .unwrap()
+    };
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            param_path!("geometry.vertical"),
+            30.0,
+            Progress::Completed,
+        )
+    });
     let fit = scale(&rt);
-    assert!(fit > 100.0, "Constrain crop is on by default and Vertical uncovers the crop: {fit}");
-    rt.update(|s, _| set_param(s, id, param_path!("geometry.scale"), 100.0, Progress::GestureStep));
-    assert_eq!(scale(&rt), fit, "a drag through exactly 100 refits to the fit");
-    let manual = rt.state.find_instance(id).unwrap().params().at_as::<bool>(param_path!("geometry.scale_manual"));
+    assert!(
+        fit > 100.0,
+        "Constrain crop is on by default and Vertical uncovers the crop: {fit}"
+    );
+    rt.update(|s, _| {
+        set_param(
+            s,
+            id,
+            param_path!("geometry.scale"),
+            100.0,
+            Progress::GestureStep,
+        )
+    });
+    assert_eq!(
+        scale(&rt),
+        fit,
+        "a drag through exactly 100 refits to the fit"
+    );
+    let manual = rt
+        .state
+        .find_instance(id)
+        .unwrap()
+        .params()
+        .at_as::<bool>(param_path!("geometry.scale_manual"));
     assert_eq!(manual, Some(false));
 }
 
@@ -1141,18 +1315,37 @@ fn losing_the_window_focus_mid_guide_drag_leaves_no_unsettled_pending_guide_and_
     open_guided_panel(&mut rt, id);
     sketch_guide_from(&mut rt, id, 0.2, 0.3);
     settle(&mut rt, "a guide sketched and pending", idle);
-    assert!(rt.state.session.guides.edits.pending().is_some(), "the sketched guide waits for Done");
+    assert!(
+        rt.state.session.guides.edits.pending().is_some(),
+        "the sketched guide waits for Done"
+    );
     tap(&mut rt, &crate::guided::keys::guide_add(id));
     rt.frame(0.0);
     let r = element_rect(&rt, &crate::guided::keys::guide_canvas(id));
     rt.pointer_down(r[0] + r[2] * 0.6, r[1] + r[3] * 0.4);
     rt.pointer_move(r[0] + r[2] * 0.7, r[1] + r[3] * 0.6);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.session.guides.drag().is_some(), "a second guide is being drawn");
+    assert!(
+        rt.state.session.guides.drag().is_some(),
+        "a second guide is being drawn"
+    );
     rt.window_focus(false);
     rt.frame(0.0);
-    assert!(rt.state.session.guides.edits.pending().is_none(), "no pending guide is left unsettled");
-    assert!(rt.state.session.guides.drag().is_none(), "no half guide drag is left");
-    assert!(!rt.state.session.doc.gesture_running(), "no half gesture is left");
-    assert_eq!(guide_count(&rt, id), 1, "the sketched guide was applied and the half drawn one dropped");
+    assert!(
+        rt.state.session.guides.edits.pending().is_none(),
+        "no pending guide is left unsettled"
+    );
+    assert!(
+        rt.state.session.guides.drag().is_none(),
+        "no half guide drag is left"
+    );
+    assert!(
+        !rt.state.session.doc.gesture_running(),
+        "no half gesture is left"
+    );
+    assert_eq!(
+        guide_count(&rt, id),
+        1,
+        "the sketched guide was applied and the half drawn one dropped"
+    );
 }

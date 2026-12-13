@@ -7,12 +7,22 @@ use std::borrow::Cow;
 pub enum ExportFormat {
     Png8,
     Png16,
-    Jpeg { quality: u8 },
-    WebP { quality: Option<u8> },
+    Jpeg {
+        quality: u8,
+    },
+    WebP {
+        quality: Option<u8>,
+    },
     Tiff8,
     Tiff16,
-    Jxl { quality: Option<u8>, sixteen_bit: bool },
-    Avif { quality: u8, ten_bit: bool },
+    Jxl {
+        quality: Option<u8>,
+        sixteen_bit: bool,
+    },
+    Avif {
+        quality: u8,
+        ten_bit: bool,
+    },
 }
 
 impl ExportFormat {
@@ -277,7 +287,11 @@ fn unsharp<T: Sample>(px: &mut [T], w: usize, h: usize, sigma: f32, amount: f32,
     for y in 0..h {
         while rows_blurred_into_ring <= (y + r).min(h - 1) {
             let slot = rows_blurred_into_ring % n;
-            hblur(px, rows_blurred_into_ring, &mut ring[slot * w * 3..(slot + 1) * w * 3]);
+            hblur(
+                px,
+                rows_blurred_into_ring,
+                &mut ring[slot * w * 3..(slot + 1) * w * 3],
+            );
             rows_blurred_into_ring += 1;
         }
         out_row.iter_mut().for_each(|v| *v = 0.0);
@@ -302,13 +316,20 @@ pub enum ExportError {
     #[error("export: the image is empty")]
     Empty,
     #[error("export: {format:?} holds {:?}-bit samples but the image has {given:?}-bit ones", .format.depth())]
-    DepthMismatch { format: ExportFormat, given: ExportDepth },
+    DepthMismatch {
+        format: ExportFormat,
+        given: ExportDepth,
+    },
     #[error("export ({codec}): images are at most {max_side} pixels a side")]
     TooLarge { codec: Codec, max_side: u32 },
     #[error("export ({codec}): the colour space has no CICP {missing}")]
     NoCicp { codec: Codec, missing: CicpPart },
     #[error("export ({codec}): cannot embed {metadata}: {reason}")]
-    Embed { codec: Codec, metadata: Metadata, reason: String },
+    Embed {
+        codec: Codec,
+        metadata: Metadata,
+        reason: String,
+    },
     #[error("export ({codec}): {reason}")]
     Encoder { codec: Codec, reason: String },
 }
@@ -365,11 +386,27 @@ impl std::fmt::Display for Metadata {
 }
 
 fn encoder_failed(codec: Codec) -> impl Fn(&dyn std::fmt::Display) -> EngineError {
-    move |e| ExportError::Encoder { codec, reason: e.to_string() }.into()
+    move |e| {
+        ExportError::Encoder {
+            codec,
+            reason: e.to_string(),
+        }
+        .into()
+    }
 }
 
-fn embed_failed(codec: Codec, metadata: Metadata) -> impl Fn(&dyn std::fmt::Display) -> EngineError {
-    move |e| ExportError::Embed { codec, metadata, reason: e.to_string() }.into()
+fn embed_failed(
+    codec: Codec,
+    metadata: Metadata,
+) -> impl Fn(&dyn std::fmt::Display) -> EngineError {
+    move |e| {
+        ExportError::Embed {
+            codec,
+            metadata,
+            reason: e.to_string(),
+        }
+        .into()
+    }
 }
 
 fn depth_mismatch(format: ExportFormat, given: ExportDepth) -> EngineError {
@@ -398,7 +435,8 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                 ($enc:expr) => {{
                     let mut enc = $enc;
                     if let Some(icc) = icc {
-                        enc.set_icc_profile(icc).map_err(|e| embed_failed(Codec::Image, Metadata::Icc)(&e))?;
+                        enc.set_icc_profile(icc)
+                            .map_err(|e| embed_failed(Codec::Image, Metadata::Icc)(&e))?;
                     }
                     if let Some(exif) = exif {
                         enc.set_exif_metadata(exif.to_vec())
@@ -412,7 +450,9 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                 ExportFormat::Jpeg { quality } => write_with_image_crate_encoder_and_metadata!(
                     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
                 ),
-                _ => write_with_image_crate_encoder_and_metadata!(image::codecs::png::PngEncoder::new(&mut out)),
+                _ => write_with_image_crate_encoder_and_metadata!(
+                    image::codecs::png::PngEncoder::new(&mut out)
+                ),
             }
             Ok(out)
         }
@@ -472,7 +512,9 @@ fn jxl_enum(space: &ColorSpace) -> Option<(prism_jxl::Primaries, prism_jxl::Tran
         TransferFn::Srgb => T::Srgb,
         TransferFn::Linear => T::Linear,
         TransferFn::Parametric(c) if *c == BT709_CURVE => T::Bt709,
-        TransferFn::Gamma(g) => T::Gamma { decode_exponent: *g },
+        TransferFn::Gamma(g) => T::Gamma {
+            decode_exponent: *g,
+        },
         _ => return None,
     };
     Some((p, t))
@@ -487,9 +529,14 @@ enum Cicp {
 
 fn cicp_primaries(p: &Primaries) -> Option<Cicp> {
     let close = |a: &Primaries, b: &Primaries| {
-        [(a.r(), b.r()), (a.g(), b.g()), (a.b(), b.b()), (a.white(), b.white())]
-            .iter()
-            .all(|(x, y)| (x.x - y.x).abs() < 1e-4 && (x.y - y.y).abs() < 1e-4)
+        [
+            (a.r(), b.r()),
+            (a.g(), b.g()),
+            (a.b(), b.b()),
+            (a.white(), b.white()),
+        ]
+        .iter()
+        .all(|(x, y)| (x.x - y.x).abs() < 1e-4 && (x.y - y.y).abs() < 1e-4)
     };
     [
         (Primaries::REC709, Cicp::Bt709),
@@ -505,7 +552,11 @@ fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec
     #![allow(unsafe_code)]
     const WEBP_MAX_SIDE: u32 = 16383;
     if w > WEBP_MAX_SIDE || h > WEBP_MAX_SIDE {
-        return Err(ExportError::TooLarge { codec: Codec::WebP, max_side: WEBP_MAX_SIDE }.into());
+        return Err(ExportError::TooLarge {
+            codec: Codec::WebP,
+            max_side: WEBP_MAX_SIDE,
+        }
+        .into());
     }
     let mut out: *mut u8 = std::ptr::null_mut();
     let stride = w as i32 * 3;
@@ -533,7 +584,9 @@ fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec
         }
     };
     if len == 0 || out.is_null() {
-        return Err(encoder_failed(Codec::WebP)(&"libwebp could not encode the image"));
+        return Err(encoder_failed(Codec::WebP)(
+            &"libwebp could not encode the image",
+        ));
     }
     let bytes = unsafe { std::slice::from_raw_parts(out, len) }.to_vec();
     unsafe { libwebp_sys::WebPFree(out.cast()) };
@@ -592,9 +645,7 @@ struct ExifEntry {
 
 const POINTER_TAGS: &[u16] = &[0x8769, 0x8825, 0xA005, 0x0201, 0x0202, 0x927C];
 
-const TIFF_IFD0_KEEP: &[u16] = &[
-    0x010E, 0x010F, 0x0110, 0x0131, 0x0132, 0x013B, 0x8298,
-];
+const TIFF_IFD0_KEEP: &[u16] = &[0x010E, 0x010F, 0x0110, 0x0131, 0x0132, 0x013B, 0x8298];
 
 fn exif_dirs(t: &[u8]) -> Option<[Vec<ExifEntry>; 3]> {
     let le = match t.get(..4)? {
@@ -604,11 +655,19 @@ fn exif_dirs(t: &[u8]) -> Option<[Vec<ExifEntry>; 3]> {
     };
     let u16_at = |at: usize| -> Option<u16> {
         let b: [u8; 2] = t.get(at..at + 2)?.try_into().ok()?;
-        Some(if le { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+        Some(if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
     };
     let u32_at = |at: usize| -> Option<u32> {
         let b: [u8; 4] = t.get(at..at + 4)?.try_into().ok()?;
-        Some(if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+        Some(if le {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
     };
     let read = |off: usize| -> Option<(Vec<ExifEntry>, Option<u32>, Option<u32>)> {
         let n = u16_at(off)? as usize;
@@ -632,7 +691,11 @@ fn exif_dirs(t: &[u8]) -> Option<[Vec<ExifEntry>; 3]> {
                 _ => continue,
             };
             let len = unit * count as usize;
-            let at = if len <= 4 { e + 8 } else { u32_at(e + 8)? as usize };
+            let at = if len <= 4 {
+                e + 8
+            } else {
+                u32_at(e + 8)? as usize
+            };
             let Some(raw) = t.get(at..at.checked_add(len)?) else {
                 continue;
             };
@@ -652,7 +715,10 @@ fn exif_dirs(t: &[u8]) -> Option<[Vec<ExifEntry>; 3]> {
         Some((out, exif, gps))
     };
     let (ifd0, exif_at, gps_at) = read(u32_at(4)? as usize)?;
-    let sub = |at: Option<u32>| at.and_then(|a| read(a as usize)).map_or(Vec::new(), |r| r.0);
+    let sub = |at: Option<u32>| {
+        at.and_then(|a| read(a as usize))
+            .map_or(Vec::new(), |r| r.0)
+    };
     let ifd0 = ifd0
         .into_iter()
         .filter(|e| TIFF_IFD0_KEEP.contains(&e.tag))
@@ -682,8 +748,9 @@ fn tiff(
         let mut d = enc.extra_directory().map_err(tf)?;
         let mut dir = tiff::Directory::empty();
         for e in entries {
-            let ty = Type::from_u16(e.typ)
-                .ok_or_else(|| embed_failed(Codec::Tiff, Metadata::Exif)(&format!("unknown EXIF type {}", e.typ)))?;
+            let ty = Type::from_u16(e.typ).ok_or_else(|| {
+                embed_failed(Codec::Tiff, Metadata::Exif)(&format!("unknown EXIF type {}", e.typ))
+            })?;
             let entry = d.write_entry_bytes(ty, &e.data).map_err(tf)?;
             dir.extend([(Tag::from_u16_exhaustive(e.tag), entry)]);
         }
@@ -745,18 +812,30 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
     use avif_serialize::constants as c;
     use rav1e::prelude::*;
     let (w, h) = (img.size.w as usize, img.size.h as usize);
-    let prim = cicp_primaries(&img.space.primaries)
-        .ok_or(ExportError::NoCicp { codec: Codec::Avif, missing: CicpPart::Primaries })?;
+    let prim = cicp_primaries(&img.space.primaries).ok_or(ExportError::NoCicp {
+        codec: Codec::Avif,
+        missing: CicpPart::Primaries,
+    })?;
     let transfer = match &img.space.transfer {
-        TransferFn::Srgb => (TransferCharacteristics::SRGB, c::TransferCharacteristics::Srgb),
-        TransferFn::Parametric(p) if *p == BT709_CURVE => {
-            (TransferCharacteristics::BT709, c::TransferCharacteristics::Bt709)
-        }
+        TransferFn::Srgb => (
+            TransferCharacteristics::SRGB,
+            c::TransferCharacteristics::Srgb,
+        ),
+        TransferFn::Parametric(p) if *p == BT709_CURVE => (
+            TransferCharacteristics::BT709,
+            c::TransferCharacteristics::Bt709,
+        ),
         TransferFn::Linear => (
             TransferCharacteristics::Linear,
             c::TransferCharacteristics::Linear,
         ),
-        _ => return Err(ExportError::NoCicp { codec: Codec::Avif, missing: CicpPart::Transfer }.into()),
+        _ => {
+            return Err(ExportError::NoCicp {
+                codec: Codec::Avif,
+                missing: CicpPart::Transfer,
+            }
+            .into());
+        }
     };
     let (primaries, kr_kb, matrix) = match prim {
         Cicp::Bt709 => (
@@ -772,7 +851,10 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
         Cicp::Bt2020 => (
             (ColorPrimaries::BT2020, c::ColorPrimaries::Bt2020),
             (0.2627, 0.0593),
-            (MatrixCoefficients::BT2020NCL, c::MatrixCoefficients::Bt2020Ncl),
+            (
+                MatrixCoefficients::BT2020NCL,
+                c::MatrixCoefficients::Bt2020Ncl,
+            ),
         ),
     };
     let depth = if ten_bit { 10 } else { 8 };
@@ -808,15 +890,24 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
         let px = img.rgb16_for(fmt)?;
         av1_frame::<u16>(&cfg, w, h, |i| {
             let p = &px[i * 3..i * 3 + 3];
-            full_range_ycbcr_of_samples_0_to_1(p[0] as f32 / 65535.0, p[1] as f32 / 65535.0, p[2] as f32 / 65535.0)
-                .map(|v| v as u16)
+            full_range_ycbcr_of_samples_0_to_1(
+                p[0] as f32 / 65535.0,
+                p[1] as f32 / 65535.0,
+                p[2] as f32 / 65535.0,
+            )
+            .map(|v| v as u16)
         })
         .map_err(av1)?
     } else {
         let px = img.rgb8_for(fmt)?;
         av1_frame::<u8>(&cfg, w, h, |i| {
             let p = &px[i * 3..i * 3 + 3];
-            full_range_ycbcr_of_samples_0_to_1(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0).map(|v| v as u8)
+            full_range_ycbcr_of_samples_0_to_1(
+                p[0] as f32 / 255.0,
+                p[1] as f32 / 255.0,
+                p[2] as f32 / 255.0,
+            )
+            .map(|v| v as u8)
         })
         .map_err(av1)?
     };
@@ -925,7 +1016,9 @@ mod tests {
             }
             let px = std::slice::from_raw_parts(p, (w * h * 3) as usize).to_vec();
             libwebp_sys::WebPFree(p as *mut _);
-            Ok(image::RgbImage::from_raw(w as u32, h as u32, px).unwrap().into())
+            Ok(image::RgbImage::from_raw(w as u32, h as u32, px)
+                .unwrap()
+                .into())
         }
     }
 
@@ -951,9 +1044,7 @@ mod tests {
             assert_eq!(sixteen, fmt.depth() == ExportDepth::Sixteen, "{fmt:?}");
             let lossless = matches!(
                 fmt,
-                ExportFormat::Png8
-                    | ExportFormat::Tiff8
-                    | ExportFormat::WebP { quality: None }
+                ExportFormat::Png8 | ExportFormat::Tiff8 | ExportFormat::WebP { quality: None }
             );
             if lossless {
                 assert_eq!(
@@ -963,7 +1054,11 @@ mod tests {
                 );
             }
             if matches!(fmt, ExportFormat::Png16 | ExportFormat::Tiff16) {
-                assert_eq!(dec.to_rgb16().into_raw(), img.rgb16_for(fmt).unwrap(), "{fmt:?}");
+                assert_eq!(
+                    dec.to_rgb16().into_raw(),
+                    img.rgb16_for(fmt).unwrap(),
+                    "{fmt:?}"
+                );
             }
         }
     }
@@ -977,10 +1072,22 @@ mod tests {
             ExportFormat::WebP { quality: None },
             ExportFormat::Tiff8,
             ExportFormat::Tiff16,
-            ExportFormat::Jxl { quality: None, sixteen_bit: false },
-            ExportFormat::Jxl { quality: None, sixteen_bit: true },
-            ExportFormat::Avif { quality: 80, ten_bit: false },
-            ExportFormat::Avif { quality: 80, ten_bit: true },
+            ExportFormat::Jxl {
+                quality: None,
+                sixteen_bit: false,
+            },
+            ExportFormat::Jxl {
+                quality: None,
+                sixteen_bit: true,
+            },
+            ExportFormat::Avif {
+                quality: 80,
+                ten_bit: false,
+            },
+            ExportFormat::Avif {
+                quality: 80,
+                ten_bit: true,
+            },
         ] {
             let other = match fmt.depth() {
                 ExportDepth::Eight => ExportDepth::Sixteen,
@@ -1031,7 +1138,12 @@ mod tests {
     #[test]
     fn webp_carries_icc_and_exif_chunks() {
         let img = gradient(8, 8, ExportDepth::Eight);
-        let file = encode(&img, ExportFormat::WebP { quality: Some(80) }, Some(&exif())).unwrap();
+        let file = encode(
+            &img,
+            ExportFormat::WebP { quality: Some(80) },
+            Some(&exif()),
+        )
+        .unwrap();
         assert_eq!(&file[12..16], b"VP8X");
         assert_eq!(file[20] & 0x28, 0x28, "ICC and EXIF flags");
         let riff = u32::from_le_bytes(file[4..8].try_into().unwrap()) as usize;
@@ -1085,7 +1197,12 @@ mod tests {
         let at = |x: usize| out[(3 * w as usize + x) * 3];
         assert_eq!(at(0), 60, "flat stays");
         assert_eq!(at(19), 180, "flat stays");
-        assert!(at(9) < 60 && at(10) > 180, "the edge overshoots: {} {}", at(9), at(10));
+        assert!(
+            at(9) < 60 && at(10) > 180,
+            "the edge overshoots: {} {}",
+            at(9),
+            at(10)
+        );
         let weak = Sharpening {
             medium: SharpenMedium::Screen,
             amount: SharpenAmount::Low,

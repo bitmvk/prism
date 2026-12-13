@@ -1,10 +1,10 @@
-use crate::geometry::UvRect;
 use crate::geometry::ImageSize;
+use crate::geometry::UvRect;
 use prism_core::tool::Caller;
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 use std::time::Instant;
 
 use prism_core::engine::display_texture;
@@ -14,8 +14,8 @@ use rune::render::{CLIP_WGSL, EffectSite};
 use rune::{El, ImageFilter};
 use wgpu::util::DeviceExt;
 
-use crate::state::State;
 use crate::stage::crop_view;
+use crate::state::State;
 
 #[derive(Clone, Default)]
 pub(crate) struct GpuImage(Option<Arc<Shown>>);
@@ -38,7 +38,11 @@ impl GpuImage {
         Self(None)
     }
 
-    pub(crate) fn of(gpu: &GpuContext, tex: wgpu::Texture, placed: Option<Arc<EditRecord>>) -> Self {
+    pub(crate) fn of(
+        gpu: &GpuContext,
+        tex: wgpu::Texture,
+        placed: Option<Arc<EditRecord>>,
+    ) -> Self {
         Self(Some(Arc::new(Shown {
             mark: NEXT_MARK.fetch_add(1, Ordering::Relaxed),
             tex,
@@ -73,7 +77,11 @@ impl GpuImage {
         self.crop_all(&[rect], placed).pop().unwrap_or_default()
     }
 
-    pub(crate) fn crop_all(&self, rects: &[[u32; 4]], placed: Option<Arc<EditRecord>>) -> Vec<Self> {
+    pub(crate) fn crop_all(
+        &self,
+        rects: &[[u32; 4]],
+        placed: Option<Arc<EditRecord>>,
+    ) -> Vec<Self> {
         let Some(s) = &self.0 else {
             return rects.iter().map(|_| Self::new()).collect();
         };
@@ -120,12 +128,22 @@ impl GpuImage {
 
     pub(crate) fn sampled_every(&self, eng: &prism_core::Engine, stride: u32) -> Option<Self> {
         let s = self.0.as_ref()?;
-        Some(Self::of(&s.gpu, eng.display_sampled_every(&s.tex, stride), None))
+        Some(Self::of(
+            &s.gpu,
+            eng.display_sampled_every(&s.tex, stride),
+            None,
+        ))
     }
 
-    pub(crate) fn to_rgba(&self, _: &crate::readback::OffTheUiThread) -> Option<(u32, u32, Vec<u8>)> {
+    pub(crate) fn to_rgba(
+        &self,
+        _: &crate::readback::OffTheUiThread,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         let s = self.0.as_ref()?;
-        crate::test_seam::note(crate::test_seam::Seen::ReadBack { width: s.tex.width(), height: s.tex.height() });
+        crate::test_seam::note(crate::test_seam::Seen::ReadBack {
+            width: s.tex.width(),
+            height: s.tex.height(),
+        });
         let rgba = prism_core::gpu::read_texture_raw(&s.gpu, &s.tex).ok()?;
         Some((s.tex.width(), s.tex.height(), rgba))
     }
@@ -192,26 +210,53 @@ impl<'s> FrameFacts<'s> {
     }
 }
 
-pub(crate) fn shown_image<'s>(s: &'s State, frame: &FrameFacts, mark: u32) -> Option<ShownImage<'s>> {
+pub(crate) fn shown_image<'s>(
+    s: &'s State,
+    frame: &FrameFacts,
+    mark: u32,
+) -> Option<ShownImage<'s>> {
     let fills = frame.fit_fills_the_crop_view;
-    let shown = |img: &GpuImage, uv: crate::geometry::UvRect, arrival: Option<&'s crate::tiles::Arrival>, warps: bool, drawn: Drawn| {
+    let shown = |img: &GpuImage,
+                 uv: crate::geometry::UvRect,
+                 arrival: Option<&'s crate::tiles::Arrival>,
+                 warps: bool,
+                 drawn: Drawn| {
         let sh = img.0.as_ref().filter(|sh| sh.mark == mark)?;
         Some(ShownImage {
             tex: sh.tex.clone(),
             uv,
-            warp: sh.placed.as_ref().filter(|_| warps).and_then(|r| s.warp_for(r)),
+            warp: sh
+                .placed
+                .as_ref()
+                .filter(|_| warps)
+                .and_then(|r| s.warp_for(r)),
             arrival,
             fills,
             drawn,
         })
     };
     let whole = UvRect::WHOLE;
-    let overlay = || frame.mask_overlay.and_then(|o| shown(o, whole, None, false, Drawn::OverWhatIsBelow));
+    let overlay = || {
+        frame
+            .mask_overlay
+            .and_then(|o| shown(o, whole, None, false, Drawn::OverWhatIsBelow))
+    };
     let preview = || shown(&s.preview, whole, None, true, Drawn::Opaque);
-    let original = || s.session.original.fit().and_then(|o| shown(&o.pixels, whole, None, o.without.is_some(), Drawn::Opaque));
+    let original = || {
+        s.session
+            .original
+            .fit()
+            .and_then(|o| shown(&o.pixels, whole, None, o.without.is_some(), Drawn::Opaque))
+    };
     let tile = || {
         let tile = s.session.rendered.tiles.showing(mark)?;
-        shown(&tile.pixels, tile.uv, Some(&tile.arrival), true, Drawn::Opaque)
+        shown(
+            &tile.pixels,
+            tile.uv,
+            Some(&tile.arrival),
+            true,
+            Drawn::Opaque,
+        )
     };
     overlay().or_else(preview).or_else(original).or_else(tile)
 }
@@ -225,18 +270,31 @@ pub(crate) fn drawn_over_what_is_below(s: &State, img: &GpuImage) -> bool {
 
 #[cfg(test)]
 pub(crate) fn preview_warp(s: &State) -> Option<Arc<Warp>> {
-    s.preview.0.as_ref()?.placed.as_ref().and_then(|r| s.warp_for(r))
+    s.preview
+        .0
+        .as_ref()?
+        .placed
+        .as_ref()
+        .and_then(|r| s.warp_for(r))
 }
 
 #[cfg(test)]
 pub(crate) fn preview_fills(s: &State) -> bool {
-    s.preview.mark().and_then(|mark| shown_image(s, &FrameFacts::of(s), mark)).is_some_and(|i| i.fills)
+    s.preview
+        .mark()
+        .and_then(|mark| shown_image(s, &FrameFacts::of(s), mark))
+        .is_some_and(|i| i.fills)
 }
 
 #[cfg(test)]
 pub(crate) fn original_fit_warped(s: &State) -> bool {
-    let Some(o) = s.session.original.fit() else { return false };
-    o.pixels.mark().and_then(|mark| shown_image(s, &FrameFacts::of(s), mark)).is_some_and(|i| i.warp.is_some())
+    let Some(o) = s.session.original.fit() else {
+        return false;
+    };
+    o.pixels
+        .mark()
+        .and_then(|mark| shown_image(s, &FrameFacts::of(s), mark))
+        .is_some_and(|i| i.warp.is_some())
 }
 
 pub(crate) const WARP_CELLS: usize = 24;
@@ -268,7 +326,11 @@ impl Warp {
         self.from[j * (WARP_CELLS + 1) + i]
     }
 
-    pub(crate) fn mesh_in_its_frame(&self, uv: crate::geometry::UvRect, fill: bool) -> Vec<[f32; 4]> {
+    pub(crate) fn mesh_in_its_frame(
+        &self,
+        uv: crate::geometry::UvRect,
+        fill: bool,
+    ) -> Vec<[f32; 4]> {
         let n = WARP_CELLS;
         let at = |i: usize, j: usize| {
             let mut q = self.from[j * (n + 1) + i];
@@ -282,12 +344,14 @@ impl Warp {
         for j in 0..n {
             for i in 0..n {
                 let c = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
-                let (lo, hi) = c.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), v| {
-                    (
-                        [lo[0].min(v[2]), lo[1].min(v[3])],
-                        [hi[0].max(v[2]), hi[1].max(v[3])],
-                    )
-                });
+                let (lo, hi) = c
+                    .iter()
+                    .fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), v| {
+                        (
+                            [lo[0].min(v[2]), lo[1].min(v[3])],
+                            [hi[0].max(v[2]), hi[1].max(v[3])],
+                        )
+                    });
                 let misses = hi[0] < uv.u0 || lo[0] > uv.u1 || hi[1] < uv.v0 || lo[1] > uv.v1;
                 if (misses && !fill) || c.iter().any(|v| !v[2].is_finite() || !v[3].is_finite()) {
                     continue;
@@ -406,7 +470,9 @@ pub(crate) struct PhotoCompositor {
 }
 
 fn fade_in_opacity(since: Option<Instant>, now: Instant) -> f32 {
-    since.map_or(1.0, |t| (now.duration_since(t).as_secs_f32() / FADE.as_secs_f32()).min(1.0))
+    since.map_or(1.0, |t| {
+        (now.duration_since(t).as_secs_f32() / FADE.as_secs_f32()).min(1.0)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -498,7 +564,10 @@ impl Gpu {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attrs,
         })];
-        let make = |entry: &str, fragment: &str, buffers: &[Option<wgpu::VertexBufferLayout<'_>>], topology| {
+        let make = |entry: &str,
+                    fragment: &str,
+                    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+                    topology| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("photo"),
                 layout: Some(&layout),
@@ -530,7 +599,12 @@ impl Gpu {
         };
         let pipe = Pipelines {
             quad: make("vs", "fs", &[], wgpu::PrimitiveTopology::TriangleStrip),
-            warped: make("vs_mesh", "fs", &mesh_buffer, wgpu::PrimitiveTopology::TriangleList),
+            warped: make(
+                "vs_mesh",
+                "fs",
+                &mesh_buffer,
+                wgpu::PrimitiveTopology::TriangleList,
+            ),
             over: make("vs", "fs_over", &[], wgpu::PrimitiveTopology::TriangleStrip),
         };
         self.pipelines.push((format, pipe));
@@ -547,7 +621,10 @@ impl Gpu {
     }
 
     fn next_site_of(&mut self, mark: u32) -> DrawSite {
-        let mut site = DrawSite { mark, nth_in_the_frame: 0 };
+        let mut site = DrawSite {
+            mark,
+            nth_in_the_frame: 0,
+        };
         while !self.drawn_this_frame.insert(site) {
             site.nth_in_the_frame += 1;
         }
@@ -640,7 +717,8 @@ impl Gpu {
                 (*frame, [u0, v0, u1 - u0, v1 - v0])
             }
             None if fit => (
-                crate::geometry::Aspect::of_frame(ImageSize::of_pair((tex.width(), tex.height()))).fitted_in_device_px(i.rect),
+                crate::geometry::Aspect::of_frame(ImageSize::of_pair((tex.width(), tex.height())))
+                    .fitted_in_device_px(i.rect),
                 [0.0, 0.0, 1.0, 1.0],
             ),
             None => (i.rect, [0.0, 0.0, 1.0, 1.0]),
@@ -650,7 +728,12 @@ impl Gpu {
             rect,
             clip: i.clip,
             fade: i.fade,
-            frame: [site.origin[0], site.origin[1], site.size[0] as f32, site.size[1] as f32],
+            frame: [
+                site.origin[0],
+                site.origin[1],
+                site.size[0] as f32,
+                site.size[1] as f32,
+            ],
             srgb_blend: flag(site.srgb_blend),
             nearest: site.data[SITE_DATA_NEAREST],
             fade_in_opacity: opacity,
@@ -722,7 +805,8 @@ impl Compositor<State> for PhotoCompositor {
     }
 
     fn animating(&self) -> bool {
-        self.fading_until.is_some_and(|until| Instant::now() < until)
+        self.fading_until
+            .is_some_and(|until| Instant::now() < until)
     }
 
     fn release_gpu(&mut self) {
@@ -736,7 +820,12 @@ impl Compositor<State> for PhotoCompositor {
 
 #[derive(Default)]
 pub(crate) struct ViewGeometry {
-    key: Option<(crate::session::SessionId, crate::document::DrawnVersion, Option<crate::stage::CropView>, Option<crate::state::EngineEpoch>)>,
+    key: Option<(
+        crate::session::SessionId,
+        crate::document::DrawnVersion,
+        Option<crate::stage::CropView>,
+        Option<crate::state::EngineEpoch>,
+    )>,
     record: Option<Arc<EditRecord>>,
     aspect: Option<crate::geometry::Aspect>,
     placements: Vec<(Arc<EditRecord>, Placement)>,
@@ -752,14 +841,21 @@ pub(crate) enum Placement {
 impl State {
     fn view_geometry(&self) -> std::cell::RefMut<'_, ViewGeometry> {
         let at = self.engine.with_epoch();
-        let key = (self.session.id(), self.session.doc.drawn_version(), crate::stage::crop_view(self), at.map(|at| at.epoch));
+        let key = (
+            self.session.id(),
+            self.session.doc.drawn_version(),
+            crate::stage::crop_view(self),
+            at.map(|at| at.epoch),
+        );
         let eng = at.map(|at| at.eng);
         let mut g = self.view_geometry.borrow_mut();
         if g.key != Some(key) {
             let record = self.view_record(key.2);
             let aspect = eng.zip(record.as_ref()).and_then(|(eng, rec)| {
                 let map = eng.output_map(Caller::Gesture, rec, rec).ok().flatten()?;
-                Some(map.to_aspect()).filter(|a| a.is_finite() && *a > 0.0).map(crate::geometry::Aspect::of_ratio)
+                Some(map.to_aspect())
+                    .filter(|a| a.is_finite() && *a > 0.0)
+                    .map(crate::geometry::Aspect::of_ratio)
             });
             *g = ViewGeometry {
                 key: Some(key),
@@ -790,10 +886,14 @@ impl State {
         }
         let p = match (self.engine.get(), &g.record) {
             (_, Some(now)) if Arc::ptr_eq(now, placed) || now == placed => Placement::Same,
-            (Some(eng), Some(now)) => match eng.output_map(Caller::Gesture, placed, now).ok().flatten() {
-                Some(map) => Warp::new(&map).map_or(Placement::Same, |w| Placement::Warped(Arc::new(w))),
-                None => Placement::Unknown,
-            },
+            (Some(eng), Some(now)) => {
+                match eng.output_map(Caller::Gesture, placed, now).ok().flatten() {
+                    Some(map) => {
+                        Warp::new(&map).map_or(Placement::Same, |w| Placement::Warped(Arc::new(w)))
+                    }
+                    None => Placement::Unknown,
+                }
+            }
             _ => Placement::Unknown,
         };
         g.placements.push((placed.clone(), p.clone()));
@@ -827,7 +927,11 @@ mod tests {
             let gpu = prism_core::testing::gpu();
             let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("compositor test target"),
-                size: wgpu::Extent3d { width: TARGET.0, height: TARGET.1, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: TARGET.0,
+                    height: TARGET.1,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -859,7 +963,10 @@ mod tests {
                         view: &view,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
                     })],
                     ..Default::default()
                 });
@@ -881,7 +988,14 @@ mod tests {
                         backdrop: None,
                         fade_stops: [0.0, 0.0],
                     };
-                    self.photo.draw(&self.gpu.device, &self.gpu.queue, &mut pass, &site, image, 1.0);
+                    self.photo.draw(
+                        &self.gpu.device,
+                        &self.gpu.queue,
+                        &mut pass,
+                        &site,
+                        image,
+                        1.0,
+                    );
                 }
             }
             self.photo.end_frame();
@@ -889,7 +1003,8 @@ mod tests {
         }
 
         fn alpha_at(&self, x: u32, y: u32) -> u8 {
-            let rgba = prism_core::gpu::read_texture_raw(&self.gpu, &self.tex).expect("the target reads back");
+            let rgba = prism_core::gpu::read_texture_raw(&self.gpu, &self.tex)
+                .expect("the target reads back");
             rgba[((y * TARGET.0 + x) * 4 + 3) as usize]
         }
     }
@@ -907,8 +1022,13 @@ mod tests {
 
     fn an_unmoving_warp() -> Arc<Warp> {
         let n = WARP_CELLS;
-        let from = (0..=n).flat_map(|j| (0..=n).map(move |i| [i as f32 / n as f32, j as f32 / n as f32])).collect();
-        Arc::new(Warp { aspect: crate::geometry::Aspect::SQUARE, from })
+        let from = (0..=n)
+            .flat_map(|j| (0..=n).map(move |i| [i as f32 / n as f32, j as f32 / n as f32]))
+            .collect();
+        Arc::new(Warp {
+            aspect: crate::geometry::Aspect::SQUARE,
+            from,
+        })
     }
 
     fn photo_buffers_made() -> usize {
@@ -948,8 +1068,16 @@ mod tests {
         target.frame(&image, mark, &[LEFT_SITE]);
         let first = photo_buffers_made();
         target.frame(&image, mark, &[RIGHT_SITE]);
-        assert_eq!(photo_buffers_made(), first, "the frame rect is a uniform, so a zoom step makes no vertex buffer");
-        assert_eq!(target.alpha_at(48, 16), 255, "the mesh is drawn at the new rect");
+        assert_eq!(
+            photo_buffers_made(),
+            first,
+            "the frame rect is a uniform, so a zoom step makes no vertex buffer"
+        );
+        assert_eq!(
+            target.alpha_at(48, 16),
+            255,
+            "the mesh is drawn at the new rect"
+        );
         assert_eq!(target.alpha_at(8, 8), 0, "and not at the old one");
     }
 

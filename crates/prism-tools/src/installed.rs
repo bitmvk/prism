@@ -13,17 +13,25 @@ const CURRENT_REV_FILE: &str = "current";
 const RELEASED_FILE: &str = ".released";
 
 pub fn is_builtin(id: &str) -> bool {
-    static IDS: std::sync::OnceLock<std::collections::BTreeSet<String>> = std::sync::OnceLock::new();
+    static IDS: std::sync::OnceLock<std::collections::BTreeSet<String>> =
+        std::sync::OnceLock::new();
     IDS.get_or_init(|| {
         (crate::catalogue::PACKAGES.iter())
-            .map(|p| p.def().unwrap_or_else(|e| panic!("built-in package {}: {e}", p.dir)).tool.id.0)
+            .map(|p| {
+                p.def()
+                    .unwrap_or_else(|e| panic!("built-in package {}: {e}", p.dir))
+                    .tool
+                    .id
+                    .0
+            })
             .collect()
     })
     .contains(id)
 }
 
 fn supersedes_builtin(version: u32, builtin_version: u32, released: Option<&str>) -> bool {
-    version > builtin_version || (version == builtin_version && released.is_some_and(released_after_this_app))
+    version > builtin_version
+        || (version == builtin_version && released.is_some_and(released_after_this_app))
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -56,7 +64,10 @@ fn verified(entry: &Entry, zip: &[u8]) -> Result<(Files, ValidatedTool), Install
     if zip.len() as u64 != entry.bytes {
         return Err(InstallError::Checksum);
     }
-    let got: String = Sha256::digest(zip).iter().map(|b| format!("{b:02x}")).collect();
+    let got: String = Sha256::digest(zip)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     if !got.eq_ignore_ascii_case(&entry.sha256) {
         return Err(InstallError::Checksum);
     }
@@ -88,7 +99,9 @@ pub fn unzip(zip: &[u8]) -> Result<Files, InstallError> {
             continue;
         }
         if f.is_symlink() || !f.is_file() {
-            return Err(InstallError::Malformed(format!("`{name}` isn't a plain file")));
+            return Err(InstallError::Malformed(format!(
+                "`{name}` isn't a plain file"
+            )));
         }
         let mut bytes = Vec::new();
         (&mut f)
@@ -105,7 +118,9 @@ pub fn unzip(zip: &[u8]) -> Result<Files, InstallError> {
 }
 
 fn refuse_compiled_shader_binaries(files: &Files) -> Result<(), InstallError> {
-    const EXTENSIONS: [&str; 8] = ["spv", "spirv", "dxil", "dxbc", "cso", "metallib", "air", "naga"];
+    const EXTENSIONS: [&str; 8] = [
+        "spv", "spirv", "dxil", "dxbc", "cso", "metallib", "air", "naga",
+    ];
     const SPIRV_LITTLE_ENDIAN: &[u8] = &[0x03, 0x02, 0x23, 0x07];
     const SPIRV_BIG_ENDIAN: &[u8] = &[0x07, 0x23, 0x02, 0x03];
     const DXBC: &[u8] = b"DXBC";
@@ -147,9 +162,12 @@ fn load(files: &Files) -> Result<ValidatedTool, InstallError> {
 type LoadedByRevDir = std::collections::HashMap<PathBuf, ValidatedTool>;
 
 fn loaded_by_rev_dir() -> std::sync::MutexGuard<'static, LoadedByRevDir> {
-    static LOADED: std::sync::OnceLock<std::sync::Mutex<LoadedByRevDir>> = std::sync::OnceLock::new();
+    static LOADED: std::sync::OnceLock<std::sync::Mutex<LoadedByRevDir>> =
+        std::sync::OnceLock::new();
     let loaded = LOADED.get_or_init(Default::default);
-    loaded.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    loaded
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn load_rev_dir(dir: &Path, id: &str) -> Result<ValidatedTool, String> {
@@ -218,12 +236,19 @@ impl Store {
         })
     }
 
-    pub fn install(&self, namespace: &str, entry: &Entry, zip: &[u8], limits: DeviceLimits) -> Result<(), InstallError> {
+    pub fn install(
+        &self,
+        namespace: &str,
+        entry: &Entry,
+        zip: &[u8],
+        limits: DeviceLimits,
+    ) -> Result<(), InstallError> {
         if let Some(age) = entry.unfit() {
             return Err(InstallError::ForOtherApp(age));
         }
         let (files, tool) = verified(entry, zip)?;
-        tool.fits(limits).map_err(|e| InstallError::Invalid(e.to_string()))?;
+        tool.fits(limits)
+            .map_err(|e| InstallError::Invalid(e.to_string()))?;
         let dir = self.tool_dir(namespace, &entry.id);
         std::fs::create_dir_all(&dir)?;
         let tmp = dir.join(format!(".{}.part", entry.rev));
@@ -345,23 +370,26 @@ pub fn registry(
 pub fn pack(files: &Files) -> (Vec<u8>, String) {
     use std::io::Write;
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored);
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for (name, bytes) in files {
         w.start_file(name.as_str(), opts).expect("zip entry");
         w.write_all(bytes).expect("zip write");
     }
     let zip = w.finish().expect("zip").into_inner();
-    let sha = Sha256::digest(&zip).iter().map(|b| format!("{b:02x}")).collect();
+    let sha = Sha256::digest(&zip)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     (zip, sha)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_core::tool::Caller;
     use crate::sources::Requires;
     use prism_core::package::PACKAGE_FORMAT;
+    use prism_core::tool::Caller;
 
     fn verify(entry: &Entry, zip: &[u8]) -> Result<Files, InstallError> {
         verified(entry, zip).map(|(files, _)| files)
@@ -372,9 +400,20 @@ mod tests {
         for package in crate::catalogue::PACKAGES {
             let packed = package.packed().unwrap();
             let e = entry(&packed.def.id.0, 1, &packed.zip, &packed.sha256);
-            let files = verify(&e, &packed.zip).unwrap_or_else(|err| panic!("{}: {err}", package.dir));
-            assert_eq!(files, package.files(), "{}: the zip holds exactly the catalogued files", package.dir);
-            assert_eq!(pack(&files).1, packed.sha256, "{}: packing is reproducible", package.dir);
+            let files =
+                verify(&e, &packed.zip).unwrap_or_else(|err| panic!("{}: {err}", package.dir));
+            assert_eq!(
+                files,
+                package.files(),
+                "{}: the zip holds exactly the catalogued files",
+                package.dir
+            );
+            assert_eq!(
+                pack(&files).1,
+                packed.sha256,
+                "{}: packing is reproducible",
+                package.dir
+            );
         }
     }
 
@@ -384,8 +423,14 @@ mod tests {
             .replace("version = 1", &format!("version = {version}"));
         Files::from([
             ("tool.toml".into(), toml.into_bytes()),
-            ("icon.svg".into(), include_bytes!("../tools/grain/icon.svg").to_vec()),
-            ("shader.wgsl".into(), include_bytes!("../tools/grain/shader.wgsl").to_vec()),
+            (
+                "icon.svg".into(),
+                include_bytes!("../tools/grain/icon.svg").to_vec(),
+            ),
+            (
+                "shader.wgsl".into(),
+                include_bytes!("../tools/grain/shader.wgsl").to_vec(),
+            ),
         ])
     }
 
@@ -439,7 +484,13 @@ mod tests {
 
     #[test]
     fn paths_leaving_the_package_are_refused() {
-        for bad in ["../evil.wgsl", "/etc/evil", "a/../../evil", "a\\evil", "C:/evil"] {
+        for bad in [
+            "../evil.wgsl",
+            "/etc/evil",
+            "a/../../evil",
+            "a\\evil",
+            "C:/evil",
+        ] {
             let mut files = grain("Grain", 1);
             files.insert(bad.into(), b"x".to_vec());
             let (zip, e) = packed(&files, 1);
@@ -502,7 +553,10 @@ mod tests {
     #[test]
     fn a_package_whose_wgsl_doesnt_compile_is_refused() {
         let mut files = grain("Grain", 1);
-        files.insert("shader.wgsl".into(), b"fn apply(px: vec4f) -> nope {}".to_vec());
+        files.insert(
+            "shader.wgsl".into(),
+            b"fn apply(px: vec4f) -> nope {}".to_vec(),
+        );
         let (zip, e) = packed(&files, 1);
         assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(_))));
     }
@@ -520,12 +574,24 @@ mod tests {
         let (zip, e) = packed(&grain_luau(STATUS), 1);
         assert!(e.runs_here());
         let store = Store::new(temp("luau"));
-        store.install("builtin", &e, &zip, DeviceLimits::MOBILE).unwrap();
+        store
+            .install("builtin", &e, &zip, DeviceLimits::MOBILE)
+            .unwrap();
         let loaded = store.load(&|_| true);
         let def = loaded[0].1.as_ref().unwrap().def();
         let p = def.default_params().with("size", 2.0f32);
-        let ctx = prism_core::tool::Ctx::new(1.5, prism_core::geom::Size::new(10, 10), Default::default());
-        assert_eq!(def.callbacks.status(Caller::Plan, &p, &ctx, None).defined().unwrap(), Some(Some("grain 9".into())));
+        let ctx = prism_core::tool::Ctx::new(
+            1.5,
+            prism_core::geom::Size::new(10, 10),
+            Default::default(),
+        );
+        assert_eq!(
+            def.callbacks
+                .status(Caller::Plan, &p, &ctx, None)
+                .defined()
+                .unwrap(),
+            Some(Some("grain 9".into()))
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -538,15 +604,24 @@ mod tests {
         assert!(!newer.runs_here());
         let store = Store::new(temp("format-next"));
         let needs_newer = Err(InstallError::ForOtherApp(PackageAge::NeedsNewerApp));
-        assert_eq!(store.install("builtin", &newer, &zip, DeviceLimits::MOBILE), needs_newer);
+        assert_eq!(
+            store.install("builtin", &newer, &zip, DeviceLimits::MOBILE),
+            needs_newer
+        );
         let mut files = grain_luau(STATUS);
         let toml = String::from_utf8(files["tool.toml"].clone()).unwrap();
         let older = toml.replace(&format!("package = {PACKAGE_FORMAT}\n"), "");
         files.insert("tool.toml".into(), older.into_bytes());
         let (zip, e) = packed(&files, 1);
-        assert_eq!(verify(&e, &zip), Err(InstallError::ForOtherApp(PackageAge::MadeForOlderApp)), "the index says current, the package says older");
+        assert_eq!(
+            verify(&e, &zip),
+            Err(InstallError::ForOtherApp(PackageAge::MadeForOlderApp)),
+            "the index says current, the package says older"
+        );
         let (zip, e) = packed(&grain_luau("return { status = 3 }"), 1);
-        assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("not a function")));
+        assert!(
+            matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("not a function"))
+        );
     }
 
     #[test]
@@ -567,10 +642,23 @@ mod tests {
             uncropped = none, cropping = none, framings = none, fill_blocked = function() return nil end }";
         let mut geo = ToolDef::from_files(&files(luau)).unwrap();
         crate::attach_hooks(&mut geo).unwrap();
-        let ctx = prism_core::tool::Ctx::new(1.0, prism_core::geom::Size::new(10, 10), Default::default());
+        let ctx = prism_core::tool::Ctx::new(
+            1.0,
+            prism_core::geom::Size::new(10, 10),
+            Default::default(),
+        );
         let pt = prism_core::geom::Pt::new(0.25, 0.25);
-        let mapped = geo.callbacks.inverse(Caller::Plan, &geo.default_params(), &ctx, pt).defined().unwrap().unwrap();
-        assert_eq!(mapped, prism_core::geom::Pt::new(9.0, 9.0), "the package's own inverse");
+        let mapped = geo
+            .callbacks
+            .inverse(Caller::Plan, &geo.default_params(), &ctx, pt)
+            .defined()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            mapped,
+            prism_core::geom::Pt::new(9.0, 9.0),
+            "the package's own inverse"
+        );
         let mut broken = ToolDef::from_files(&files("return {")).unwrap();
         assert!(crate::attach_hooks(&mut broken).is_err());
     }
@@ -588,7 +676,10 @@ mod tests {
             ToolDef::from_files(&|n| match n {
                 "tool.toml" => Some(toml.clone().into_bytes()),
                 "i.svg" => Some(b"<svg/>".to_vec()),
-                "s.wgsl" => Some(b"fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".to_vec()),
+                "s.wgsl" => Some(
+                    b"fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }"
+                        .to_vec(),
+                ),
                 "tool.luau" => luau.clone().map(String::into_bytes),
                 _ => None,
             })
@@ -607,7 +698,11 @@ mod tests {
         crate::attach_hooks(&mut manual).unwrap();
         assert_eq!(manual.bake_mode(), Some(BakeMode::Manual));
         let subject = crate::builtin(crate::ai_mask::SUBJECT).def();
-        assert_eq!(subject.bake_mode(), Some(BakeMode::Manual), "the AI mask declares a manual bake");
+        assert_eq!(
+            subject.bake_mode(),
+            Some(BakeMode::Manual),
+            "the AI mask declares a manual bake"
+        );
     }
 
     #[test]
@@ -618,14 +713,24 @@ mod tests {
         let before = assembled();
         let (reg, errors) = registry(DeviceLimits::MOBILE, Vec::new());
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(assembled() - before, 0, "the built-ins are validated once per process and shared");
+        assert_eq!(
+            assembled() - before,
+            0,
+            "the built-ins are validated once per process and shared"
+        );
         assert_eq!(reg.tools().count(), crate::builtins().len() + 1);
 
         let before = assembled();
         let (zip, mut e) = packed(&grain("Grain r", 1), 1);
         e.released = Some("999.0.0".into());
-        store.install("builtin", &e, &zip, DeviceLimits::MOBILE).unwrap();
-        assert_eq!(assembled() - before, 1, "installing grain assembles its one pixel unit");
+        store
+            .install("builtin", &e, &zip, DeviceLimits::MOBILE)
+            .unwrap();
+        assert_eq!(
+            assembled() - before,
+            1,
+            "installing grain assembles its one pixel unit"
+        );
 
         let before = assembled();
         let reload = |store: &Store| {
@@ -636,20 +741,34 @@ mod tests {
         };
         let (reg, errors) = reload(&store);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(reg.tool(&ToolId::new("builtin.grain")).unwrap().name, "Grain r");
+        assert_eq!(
+            reg.tool(&ToolId::new("builtin.grain")).unwrap().name,
+            "Grain r"
+        );
         reload(&store);
-        assert_eq!(assembled() - before, 0, "a reload after the install assembles nothing");
+        assert_eq!(
+            assembled() - before,
+            0,
+            "a reload after the install assembles nothing"
+        );
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
     #[test]
     fn a_package_is_installed_only_where_its_workgroups_fit() {
-        let tiny = DeviceLimits { max_workgroup_invocations: 1 };
+        let tiny = DeviceLimits {
+            max_workgroup_invocations: 1,
+        };
         let (zip, e) = packed(&grain("Grain", 1), 1);
         let store = Store::new(temp("limits"));
         let refused = store.install("builtin", &e, &zip, tiny).unwrap_err();
-        assert!(matches!(&refused, InstallError::Invalid(m) if m.contains("limit 1")), "{refused:?}");
-        store.install("builtin", &e, &zip, DeviceLimits::MOBILE).unwrap();
+        assert!(
+            matches!(&refused, InstallError::Invalid(m) if m.contains("limit 1")),
+            "{refused:?}"
+        );
+        store
+            .install("builtin", &e, &zip, DeviceLimits::MOBILE)
+            .unwrap();
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -659,11 +778,24 @@ mod tests {
         let store = Store::new(&dir);
         let (zip, mut e) = packed(&grain("Grain", 1), 1);
         e.released = Some("0.10.200".into());
-        store.install("builtin", &e, &zip, DeviceLimits::MOBILE).unwrap();
-        assert_eq!(store.get("builtin", "builtin.grain").unwrap().released.as_deref(), Some("0.10.200"));
+        store
+            .install("builtin", &e, &zip, DeviceLimits::MOBILE)
+            .unwrap();
+        assert_eq!(
+            store
+                .get("builtin", "builtin.grain")
+                .unwrap()
+                .released
+                .as_deref(),
+            Some("0.10.200")
+        );
         forget_loaded_under(&dir);
         let loaded = store.load(&|_| true);
-        assert!(loaded[0].1.is_ok(), "the remembered release is not part of the package: {:?}", loaded[0].1.as_ref().err());
+        assert!(
+            loaded[0].1.is_ok(),
+            "the remembered release is not part of the package: {:?}",
+            loaded[0].1.as_ref().err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -673,11 +805,16 @@ mod tests {
         let store = Store::new(&dir);
         for rev in [3, 4, 5] {
             let (zip, e) = packed(&grain(&format!("Grain r{rev}"), 1), rev);
-            store.install("builtin", &e, &zip, DeviceLimits::MOBILE).unwrap();
+            store
+                .install("builtin", &e, &zip, DeviceLimits::MOBILE)
+                .unwrap();
         }
         let p = store.get("builtin", "builtin.grain").unwrap();
         assert_eq!((p.rev, p.previous), (5, Some(4)));
-        assert!(!dir.join("builtin/builtin.grain/3").exists(), "only the rev in use and the one before it are kept");
+        assert!(
+            !dir.join("builtin/builtin.grain/3").exists(),
+            "only the rev in use and the one before it are kept"
+        );
         assert_eq!(store.revert("builtin", "builtin.grain"), Ok(4));
         let p = store.get("builtin", "builtin.grain").unwrap();
         assert_eq!((p.rev, p.previous), (4, None));
@@ -687,8 +824,16 @@ mod tests {
         assert_eq!(loaded[0].1.as_ref().unwrap().def().name, "Grain r4");
         assert!(store.load(&|ns| ns != "builtin").is_empty());
         let (zip, e) = packed(&grain("Grain", 1), 6);
-        assert!(store.install("builtin", &e, &zip[..zip.len() - 1], DeviceLimits::MOBILE).is_err());
-        assert_eq!(store.get("builtin", "builtin.grain").unwrap().rev, 4, "a failed install changes nothing");
+        assert!(
+            store
+                .install("builtin", &e, &zip[..zip.len() - 1], DeviceLimits::MOBILE)
+                .is_err()
+        );
+        assert_eq!(
+            store.get("builtin", "builtin.grain").unwrap().rev,
+            4,
+            "a failed install changes nothing"
+        );
         store.remove_namespace("builtin").unwrap();
         assert!(store.installed().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -702,33 +847,63 @@ mod tests {
         };
         let loaded = |released: Option<&str>| {
             let tool = ValidatedTool::new(named("Grain r")).unwrap();
-            let (reg, errors) = registry(DeviceLimits::MOBILE, vec![(tool, released.map(str::to_string))]);
+            let (reg, errors) = registry(
+                DeviceLimits::MOBILE,
+                vec![(tool, released.map(str::to_string))],
+            );
             assert!(errors.is_empty(), "{errors:?}");
-            reg.tool(&ToolId::new("builtin.grain")).unwrap().name.clone()
+            reg.tool(&ToolId::new("builtin.grain"))
+                .unwrap()
+                .name
+                .clone()
         };
         assert_eq!(loaded(Some("999.0.0")), "Grain r");
-        for older_or_same in [Some(crate::sources::APP_VERSION), Some("0.0.1"), Some("not a version"), None] {
+        for older_or_same in [
+            Some(crate::sources::APP_VERSION),
+            Some("0.0.1"),
+            Some("not a version"),
+            None,
+        ] {
             assert_eq!(loaded(older_or_same), "Grain", "{older_or_same:?}");
         }
 
         let mut v2 = grain("Grain v2", 2);
         let toml = String::from_utf8(v2["tool.toml"].clone()).unwrap() + "\n";
         v2.insert("tool.toml".into(), toml.into_bytes());
-        v2.insert("tool.luau".into(), b"return { migrate = { [1] = function(p) return {} end } }".to_vec());
+        v2.insert(
+            "tool.luau".into(),
+            b"return { migrate = { [1] = function(p) return {} end } }".to_vec(),
+        );
         let mut def = ToolDef::from_files(&|n| v2.get(n).cloned()).unwrap();
         crate::attach_hooks(&mut def).unwrap();
-        let (reg, errors) = registry(DeviceLimits::MOBILE, vec![(ValidatedTool::new(def).unwrap(), None)]);
+        let (reg, errors) = registry(
+            DeviceLimits::MOBILE,
+            vec![(ValidatedTool::new(def).unwrap(), None)],
+        );
         assert!(errors.is_empty(), "{errors:?}");
         let g = reg.tool(&ToolId::new("builtin.grain")).unwrap();
-        assert_eq!((g.name.as_str(), g.version), ("Grain v2", 2), "a newer schema version replaces it whenever released");
+        assert_eq!(
+            (g.name.as_str(), g.version),
+            ("Grain v2", 2),
+            "a newer schema version replaces it whenever released"
+        );
 
-        let geometry = crate::catalogue::PACKAGES.iter().find(|p| p.dir == "geometry").unwrap();
+        let geometry = crate::catalogue::PACKAGES
+            .iter()
+            .find(|p| p.dir == "geometry")
+            .unwrap();
         let mut geo = geometry.def().unwrap();
         assert!(!geo.callbacks.defines(prism_core::tool::Hook::Inverse));
         crate::attach_hooks(&mut geo).unwrap();
-        let (reg, errors) = registry(DeviceLimits::MOBILE, vec![(ValidatedTool::new(geo).unwrap(), Some("999.0.0".into()))]);
+        let (reg, errors) = registry(
+            DeviceLimits::MOBILE,
+            vec![(ValidatedTool::new(geo).unwrap(), Some("999.0.0".into()))],
+        );
         assert!(errors.is_empty(), "{errors:?}");
         let g = reg.tool(&ToolId::new("builtin.geometry")).unwrap();
-        assert!(g.callbacks.defines(prism_core::tool::Hook::Inverse) && g.callbacks.defines(prism_core::tool::Hook::Drag));
+        assert!(
+            g.callbacks.defines(prism_core::tool::Hook::Inverse)
+                && g.callbacks.defines(prism_core::tool::Hook::Drag)
+        );
     }
 }

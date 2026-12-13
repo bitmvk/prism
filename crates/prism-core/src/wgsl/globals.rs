@@ -75,7 +75,9 @@ impl CoreBinding {
 
     fn wgsl_var(self) -> String {
         match self {
-            CoreBinding::Globals => format!("var<uniform> core_globals: {}", CoreGlobals::WGSL_NAME),
+            CoreBinding::Globals => {
+                format!("var<uniform> core_globals: {}", CoreGlobals::WGSL_NAME)
+            }
             CoreBinding::Input => "var core_input: texture_2d<f32>".into(),
             CoreBinding::Atlas => "var core_atlas: texture_2d<f32>".into(),
             CoreBinding::Luts => "var core_luts: texture_3d<f32>".into(),
@@ -97,12 +99,17 @@ impl CoreBinding {
         };
         const STAGED_IN_THE_UNIFORM_RING: bool = true;
         let ty = match self {
-            CoreBinding::Globals => buffer(wgpu::BufferBindingType::Uniform, STAGED_IN_THE_UNIFORM_RING),
+            CoreBinding::Globals => {
+                buffer(wgpu::BufferBindingType::Uniform, STAGED_IN_THE_UNIFORM_RING)
+            }
             CoreBinding::Input | CoreBinding::Atlas | CoreBinding::ProbeData => {
                 texture(wgpu::TextureViewDimension::D2)
             }
             CoreBinding::Luts => texture(wgpu::TextureViewDimension::D3),
-            CoreBinding::Data => buffer(wgpu::BufferBindingType::Storage { read_only: true }, !STAGED_IN_THE_UNIFORM_RING),
+            CoreBinding::Data => buffer(
+                wgpu::BufferBindingType::Storage { read_only: true },
+                !STAGED_IN_THE_UNIFORM_RING,
+            ),
         };
         wgpu::BindGroupLayoutEntry {
             binding: self.index(),
@@ -114,7 +121,12 @@ impl CoreBinding {
 }
 
 impl WgslEnum for Blend {
-    const ALL: &'static [Self] = &[Blend::Normal, Blend::Luminosity, Blend::Color, Blend::Multiply];
+    const ALL: &'static [Self] = &[
+        Blend::Normal,
+        Blend::Luminosity,
+        Blend::Color,
+        Blend::Multiply,
+    ];
 
     fn wgsl_name(self) -> &'static str {
         match self {
@@ -143,7 +155,13 @@ pub fn prelude() -> &'static str {
     static PRELUDE: OnceLock<String> = OnceLock::new();
     PRELUDE.get_or_init(|| {
         let bindings: String = (CoreBinding::ALL.iter())
-            .map(|b| format!("@group({CORE_GROUP}) @binding({}) {};\n", b.index(), b.wgsl_var()))
+            .map(|b| {
+                format!(
+                    "@group({CORE_GROUP}) @binding({}) {};\n",
+                    b.index(),
+                    b.wgsl_var()
+                )
+            })
             .collect();
         let param_structs: String = (core_param_structs().iter())
             .map(|t| struct_decl(t) + "\n")
@@ -173,8 +191,9 @@ mod tests {
     fn every_core_binding_is_declared_at_its_index() {
         let module = super::super::parse(prelude()).expect("the prelude parses");
         for b in CoreBinding::ALL {
-            let declared = (module.global_variables.iter())
-                .find(|(_, g)| g.binding.as_ref().map(|r| (r.group, r.binding)) == Some((CORE_GROUP, b.index())));
+            let declared = (module.global_variables.iter()).find(|(_, g)| {
+                g.binding.as_ref().map(|r| (r.group, r.binding)) == Some((CORE_GROUP, b.index()))
+            });
             assert!(declared.is_some(), "{b:?} is declared at its index");
         }
     }

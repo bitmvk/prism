@@ -1,8 +1,8 @@
+use crate::CropView;
+use crate::desktop::scopes::{BuiltFromTheLook, ClipSource, LookConsumers};
 use crate::document::DrawnVersion;
 use crate::editor::{Histogram, histogram_of};
 use crate::gpu_image::GpuImage;
-use crate::CropView;
-use crate::desktop::scopes::{BuiltFromTheLook, ClipSource, LookConsumers};
 use crate::render::Quality;
 use prism_core::Engine;
 use std::cell::Cell;
@@ -52,7 +52,13 @@ impl PreviewPixels {
         worker: &OffTheUiThread,
     ) -> Option<Arc<Self>> {
         let (width, height, rgba) = image.to_rgba(worker)?;
-        Some(Arc::new(Self { edit_rev, crop_view, width, height, rgba }))
+        Some(Arc::new(Self {
+            edit_rev,
+            crop_view,
+            width,
+            height,
+            rgba,
+        }))
     }
 }
 
@@ -84,7 +90,14 @@ impl PreviewLook {
         }
         let sampled = image.sampled_every(eng, look_stride(w, h))?;
         let (width, height, rgba) = sampled.to_rgba(worker)?;
-        Some(Self::of_samples(edit_rev, crop_view, w.max(h), width, height, rgba))
+        Some(Self::of_samples(
+            edit_rev,
+            crop_view,
+            w.max(h),
+            width,
+            height,
+            rgba,
+        ))
     }
 
     pub(crate) fn sampled_from(pixels: &PreviewPixels) -> Option<Arc<Self>> {
@@ -98,10 +111,22 @@ impl PreviewLook {
         for y in (0..h).step_by(stride as usize) {
             for x in (0..w).step_by(stride as usize) {
                 let i = ((y * w + x) * 4) as usize;
-                rgba.extend_from_slice(&[pixels.rgba[i], pixels.rgba[i + 1], pixels.rgba[i + 2], u8::MAX]);
+                rgba.extend_from_slice(&[
+                    pixels.rgba[i],
+                    pixels.rgba[i + 1],
+                    pixels.rgba[i + 2],
+                    u8::MAX,
+                ]);
             }
         }
-        Some(Self::of_samples(pixels.edit_rev, pixels.crop_view, w.max(h), width, height, rgba))
+        Some(Self::of_samples(
+            pixels.edit_rev,
+            pixels.crop_view,
+            w.max(h),
+            width,
+            height,
+            rgba,
+        ))
     }
 
     fn of_samples(
@@ -113,7 +138,15 @@ impl PreviewLook {
         rgba: Vec<u8>,
     ) -> Arc<Self> {
         let histogram = Arc::new(histogram_of(width, height, &rgba));
-        Arc::new(Self { edit_rev, crop_view, width, height, rgba, histogram, sampled_from_long_edge })
+        Arc::new(Self {
+            edit_rev,
+            crop_view,
+            width,
+            height,
+            rgba,
+            histogram,
+            sampled_from_long_edge,
+        })
     }
 
     fn may_replace(&self, published: Option<&Self>, crop_view_now: Option<CropView>) -> bool {
@@ -125,7 +158,9 @@ impl PreviewLook {
         };
         match self.edit_rev.cmp(&published.edit_rev) {
             std::cmp::Ordering::Less => false,
-            std::cmp::Ordering::Equal => self.sampled_from_long_edge >= published.sampled_from_long_edge,
+            std::cmp::Ordering::Equal => {
+                self.sampled_from_long_edge >= published.sampled_from_long_edge
+            }
             std::cmp::Ordering::Greater => true,
         }
     }
@@ -195,16 +230,33 @@ impl Readbacks {
     ) -> Self {
         let (look, pixels, shown) = match wanted {
             ReadbacksWanted::Nothing => return Self::default(),
-            ReadbacksWanted::Look(shown) => (PreviewLook::read(eng, image, edit_rev, crop_view, worker), None, shown),
+            ReadbacksWanted::Look(shown) => (
+                PreviewLook::read(eng, image, edit_rev, crop_view, worker),
+                None,
+                shown,
+            ),
             ReadbacksWanted::PixelsAndTheirLook(shown) => {
                 let pixels = PreviewPixels::read(image, edit_rev, crop_view, worker);
-                (pixels.as_deref().and_then(PreviewLook::sampled_from), pixels, shown)
+                (
+                    pixels.as_deref().and_then(PreviewLook::sampled_from),
+                    pixels,
+                    shown,
+                )
             }
         };
         let built = look.as_ref().filter(|_| shown.any()).map(|look| {
-            BuiltFromTheLook::build(ClipSource::of(look, pixels.as_ref()), look.clone(), shown, worker)
+            BuiltFromTheLook::build(
+                ClipSource::of(look, pixels.as_ref()),
+                look.clone(),
+                shown,
+                worker,
+            )
         });
-        Self { look, pixels, built }
+        Self {
+            look,
+            pixels,
+            built,
+        }
     }
 }
 
@@ -216,8 +268,16 @@ pub(crate) struct Published {
 }
 
 impl Published {
-    pub(crate) fn publish(&mut self, readbacks: Readbacks, crop_view_now: Option<CropView>) -> bool {
-        if readbacks.look.as_ref().is_some_and(|look| !look.may_replace(self.look.as_deref(), crop_view_now)) {
+    pub(crate) fn publish(
+        &mut self,
+        readbacks: Readbacks,
+        crop_view_now: Option<CropView>,
+    ) -> bool {
+        if readbacks
+            .look
+            .as_ref()
+            .is_some_and(|look| !look.may_replace(self.look.as_deref(), crop_view_now))
+        {
             return false;
         }
         if let Some(look) = readbacks.look {

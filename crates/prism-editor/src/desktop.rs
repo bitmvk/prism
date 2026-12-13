@@ -1,10 +1,10 @@
+use super::*;
 use crate::IconId;
 use crate::UiIcon;
-use crate::{IntoButton, ButtonFeel};
-use crate::{Button, ButtonStyle};
 use crate::Unavailable;
-use super::*;
 use crate::history::Dir;
+use crate::{Button, ButtonStyle};
+use crate::{ButtonFeel, IntoButton};
 use prism_core::edit::StackEntry;
 use rune::{Cursor, PopupItem, PopupMenu, PopupMenuRequest, Shape};
 
@@ -260,19 +260,31 @@ fn with_clipping(
     })
 }
 
-pub(crate) fn bar_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, help: &str) -> El {
-    Button::new(key, help, ButtonStyle::DeskIcon { size: BAR_BUTTON, radius: 6.0, icon: BAR_ICON }).icon(s, icon_id).help(help).el()
+pub(crate) fn bar_button<'i>(
+    s: &State,
+    key: &str,
+    icon_id: impl Into<IconId<'i>>,
+    help: &str,
+) -> El {
+    Button::new(
+        key,
+        help,
+        ButtonStyle::DeskIcon {
+            size: BAR_BUTTON,
+            radius: 6.0,
+            icon: BAR_ICON,
+        },
+    )
+    .icon(s, icon_id)
+    .help(help)
+    .el()
 }
 
 fn top_bar(s: &State) -> El {
     let t = tok::theme(true);
     let has_photo = s.session.doc.rec().is_some();
     let dimmed = |e: El, on: bool| {
-        if on {
-            e
-        } else {
-            e.unavailable()
-        }
+        if on { e } else { e.unavailable() }
     };
     let history_button = |key: &str, icon_id: UiIcon, help: &str, dir: Dir| {
         let b = bar_button(s, key, icon_id, help);
@@ -427,7 +439,11 @@ impl SectionId {
     }
 
     fn is_open(self, s: &State) -> bool {
-        s.desk.sections_open.get(&self).copied().unwrap_or(self.open_by_default())
+        s.desk
+            .sections_open
+            .get(&self)
+            .copied()
+            .unwrap_or(self.open_by_default())
     }
 }
 
@@ -549,7 +565,10 @@ fn shown_above_the_tool_list(s: &State, view: PanelView) -> bool {
     match view {
         PanelView::Hidden | PanelView::Stack | PanelView::Tools => false,
         PanelView::Tool(id) => !tool_list::opens_in_place(s, id),
-        PanelView::Raw | PanelView::Layer(_) | PanelView::MaskFeather(_) | PanelView::MaskLayers(_) => true,
+        PanelView::Raw
+        | PanelView::Layer(_)
+        | PanelView::MaskFeather(_)
+        | PanelView::MaskLayers(_) => true,
     }
 }
 

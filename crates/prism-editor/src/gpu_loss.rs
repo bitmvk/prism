@@ -20,13 +20,26 @@ pub(crate) fn blame(s: &mut State) -> Option<String> {
     for g in suspects {
         s.gpu_loss.skips.insert((g.source, g.at), g.tool);
     }
-    let open_photo_holds_blamed = s.session.doc.rec().is_some_and(|r| r.source().id == first.source);
-    s.gpu_loss.reopen = s.lib.editing.filter(|_| open_photo_holds_blamed).map(|id| (id, first.at));
+    let open_photo_holds_blamed = s
+        .session
+        .doc
+        .rec()
+        .is_some_and(|r| r.source().id == first.source);
+    s.gpu_loss.reopen = s
+        .lib
+        .editing
+        .filter(|_| open_photo_holds_blamed)
+        .map(|id| (id, first.at));
     Some(name)
 }
 
-fn third_party_suspects_if_any(mut suspects: Vec<prism_core::GpuSuspect>) -> Vec<prism_core::GpuSuspect> {
-    if suspects.iter().any(|g| !g.tool.0.starts_with(BUILTIN_ID_PREFIX)) {
+fn third_party_suspects_if_any(
+    mut suspects: Vec<prism_core::GpuSuspect>,
+) -> Vec<prism_core::GpuSuspect> {
+    if suspects
+        .iter()
+        .any(|g| !g.tool.0.starts_with(BUILTIN_ID_PREFIX))
+    {
         suspects.retain(|g| !g.tool.0.starts_with(BUILTIN_ID_PREFIX));
     }
     suspects

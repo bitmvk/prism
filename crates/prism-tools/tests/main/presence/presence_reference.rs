@@ -18,12 +18,16 @@ pub fn dark_channel_airlight(probe: &ProbeCtx) -> [f32; 4] {
         .collect();
 
     let r = ((w.max(h) as f32 * 0.015).round() as isize).clamp(1, 3);
-    let within = |at: usize, len: usize| (at as isize - r).max(0) as usize..=(at as isize + r).min(len as isize - 1) as usize;
+    let within = |at: usize, len: usize| {
+        (at as isize - r).max(0) as usize..=(at as isize + r).min(len as isize - 1) as usize
+    };
     let mut dark = vec![0.0f32; n];
     for y in 0..h {
         for x in 0..w {
             let window = within(y, h).flat_map(|yi| within(x, w).map(move |xi| yi * w + xi));
-            dark[y * w + x] = window.map(|i| dark_channel_before_patch_min[i]).fold(f32::INFINITY, f32::min);
+            dark[y * w + x] = window
+                .map(|i| dark_channel_before_patch_min[i])
+                .fold(f32::INFINITY, f32::min);
         }
     }
 

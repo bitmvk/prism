@@ -1,7 +1,10 @@
 use crate::IconId;
 use crate::desktop::{hover_fill, press_fill};
 use crate::settings_ui::Tone;
-use crate::{DANGER, HEADER_H, Look, PANEL_HEADER_H, PANEL_ICON, State, TOOL_CELL_H, TOOL_ICON, TOOL_LABEL, icon};
+use crate::{
+    DANGER, HEADER_H, Look, PANEL_HEADER_H, PANEL_ICON, State, TOOL_CELL_H, TOOL_ICON, TOOL_LABEL,
+    icon,
+};
 use rune::tok::{self, TextStyle, type_};
 use rune::{Color, El, col, el, row, text};
 
@@ -54,16 +57,32 @@ const ROW_TEXT: TextStyle = TextStyle::new(14.0, 600.0);
 const UNSELECTED_ICON_SEGMENT_OPACITY: f32 = 0.7;
 
 impl Button {
-    pub(crate) fn new(key: impl Into<String>, label: impl Into<String>, style: ButtonStyle) -> Self {
+    pub(crate) fn new(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        style: ButtonStyle,
+    ) -> Self {
         Self::of(key.into(), label.into(), Drawn::Style(style))
     }
 
-    pub(crate) fn around(key: impl Into<String>, label: impl Into<String>, feel: ButtonFeel, body: El) -> Self {
+    pub(crate) fn around(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        feel: ButtonFeel,
+        body: El,
+    ) -> Self {
         Self::of(key.into(), label.into(), Drawn::Around(feel, body))
     }
 
     fn of(key: String, label: String, drawn: Drawn) -> Self {
-        Self { key, label, drawn, icon: None, selected: None, help: None }
+        Self {
+            key,
+            label,
+            drawn,
+            icon: None,
+            selected: None,
+            help: None,
+        }
     }
 
     pub(crate) fn icon<'i>(mut self, s: &State, icon_id: impl Into<IconId<'i>>) -> Self {
@@ -85,7 +104,14 @@ impl Button {
     }
 
     pub(crate) fn el(self) -> El {
-        let Self { key, label, drawn, icon, selected, help } = self;
+        let Self {
+            key,
+            label,
+            drawn,
+            icon,
+            selected,
+            help,
+        } = self;
         let shown_selected = selected.unwrap_or(false);
         let (body, feel, announced) = match drawn {
             Drawn::Style(style) => {
@@ -116,9 +142,17 @@ impl Button {
 
 fn style_feel(style: &ButtonStyle, selected: bool) -> Feel {
     let t = tok::theme(true);
-    let feel = |press_scale| Feel { hover: Some(t.hover), press: Some(t.press), press_scale };
+    let feel = |press_scale| Feel {
+        hover: Some(t.hover),
+        press: Some(t.press),
+        press_scale,
+    };
     let unless_selected = |press_scale| Feel {
-        hover: Some(if selected { Color::TRANSPARENT } else { t.hover }),
+        hover: Some(if selected {
+            Color::TRANSPARENT
+        } else {
+            t.hover
+        }),
         press: Some(t.press),
         press_scale: Some(press_scale),
     };
@@ -129,18 +163,42 @@ fn style_feel(style: &ButtonStyle, selected: bool) -> Feel {
         ButtonStyle::Pill => unless_selected(0.96),
         ButtonStyle::Dialog { look, .. } => feel(Some(if look.pointer() { 1.0 } else { 0.96 })),
         ButtonStyle::MenuItem => feel(None),
-        ButtonStyle::Text => Feel { hover: None, press: Some(t.press), press_scale: None },
-        ButtonStyle::DeskIcon { .. } => Feel { hover: Some(hover_fill()), press: Some(press_fill()), press_scale: None },
+        ButtonStyle::Text => Feel {
+            hover: None,
+            press: Some(t.press),
+            press_scale: None,
+        },
+        ButtonStyle::DeskIcon { .. } => Feel {
+            hover: Some(hover_fill()),
+            press: Some(press_fill()),
+            press_scale: None,
+        },
     }
 }
 
 fn around_feel(feel: ButtonFeel, selected: bool) -> Feel {
-    let hover_only = |c| Feel { hover: Some(c), press: None, press_scale: None };
+    let hover_only = |c| Feel {
+        hover: Some(c),
+        press: None,
+        press_scale: None,
+    };
     match feel {
         ButtonFeel::Row => hover_only(hover_fill()),
-        ButtonFeel::Action => Feel { hover: Some(hover_fill()), press: Some(press_fill()), press_scale: None },
-        ButtonFeel::Plain => Feel { hover: None, press: None, press_scale: None },
-        ButtonFeel::Chip => hover_only(if selected { tok::accent(0, true) } else { hover_fill() }),
+        ButtonFeel::Action => Feel {
+            hover: Some(hover_fill()),
+            press: Some(press_fill()),
+            press_scale: None,
+        },
+        ButtonFeel::Plain => Feel {
+            hover: None,
+            press: None,
+            press_scale: None,
+        },
+        ButtonFeel::Chip => hover_only(if selected {
+            tok::accent(0, true)
+        } else {
+            hover_fill()
+        }),
         ButtonFeel::OpenFile => hover_only(Color::WHITE.alpha(0.1)),
     }
 }
@@ -166,11 +224,23 @@ fn draw(style: ButtonStyle, label: &str, icon: Option<El>, selected: bool) -> El
     let accent = tok::accent(0, true);
     let selected_text = |label: &str| {
         text(label.to_string())
-            .font(if selected { SELECTED_TEXT } else { type_::LABEL })
-            .color(if selected { Color::WHITE } else { t.text_secondary })
+            .font(if selected {
+                SELECTED_TEXT
+            } else {
+                type_::LABEL
+            })
+            .color(if selected {
+                Color::WHITE
+            } else {
+                t.text_secondary
+            })
             .nowrap()
     };
-    let active_fill = if selected { t.control_off } else { Color::TRANSPARENT };
+    let active_fill = if selected {
+        t.control_off
+    } else {
+        Color::TRANSPARENT
+    };
     match style {
         ButtonStyle::Header => el()
             .size(HEADER_H, HEADER_H)
@@ -202,7 +272,11 @@ fn draw(style: ButtonStyle, label: &str, icon: Option<El>, selected: bool) -> El
             .children(icon),
         ButtonStyle::Entry => el().size(48.0, 48.0).radius(12.0).center().children(icon),
         ButtonStyle::IconSegment => {
-            let shown = if selected { 1.0 } else { UNSELECTED_ICON_SEGMENT_OPACITY };
+            let shown = if selected {
+                1.0
+            } else {
+                UNSELECTED_ICON_SEGMENT_OPACITY
+            };
             let visual = el()
                 .w_full()
                 .h_full()
@@ -211,7 +285,12 @@ fn draw(style: ButtonStyle, label: &str, icon: Option<El>, selected: bool) -> El
                 .fill(if selected { accent } else { Color::TRANSPARENT })
                 .a11y_hidden()
                 .children(icon.map(|i| i.opacity(shown)));
-            el().grow(1.0).min_w(44.0).h(48.0).py(9.0).center().child(visual)
+            el().grow(1.0)
+                .min_w(44.0)
+                .h(48.0)
+                .py(9.0)
+                .center()
+                .child(visual)
         }
         ButtonStyle::Segment => {
             let visual = el()
@@ -223,7 +302,12 @@ fn draw(style: ButtonStyle, label: &str, icon: Option<El>, selected: bool) -> El
                 .fill(if selected { accent } else { Color::TRANSPARENT })
                 .a11y_hidden()
                 .child(selected_text(label));
-            el().grow(1.0).min_w(44.0).h(48.0).py(9.0).center().child(visual)
+            el().grow(1.0)
+                .min_w(44.0)
+                .h(48.0)
+                .py(9.0)
+                .center()
+                .child(visual)
         }
         ButtonStyle::Pill => {
             let visual = el()
@@ -274,7 +358,13 @@ fn draw(style: ButtonStyle, label: &str, icon: Option<El>, selected: bool) -> El
                 .radius(18.0)
                 .center()
                 .fill(fill)
-                .child(text(label.to_string()).font(ROW_TEXT).color(color).nowrap().a11y_hidden())
+                .child(
+                    text(label.to_string())
+                        .font(ROW_TEXT)
+                        .color(color)
+                        .nowrap()
+                        .a11y_hidden(),
+                )
         }
         ButtonStyle::MenuItem => row()
             .w_full()
@@ -284,7 +374,12 @@ fn draw(style: ButtonStyle, label: &str, icon: Option<El>, selected: bool) -> El
             .center_y()
             .radius(12.0)
             .children(icon.map(El::a11y_hidden))
-            .child(text(label.to_string()).font(type_::BODY).color(t.text).a11y_hidden()),
+            .child(
+                text(label.to_string())
+                    .font(type_::BODY)
+                    .color(t.text)
+                    .a11y_hidden(),
+            ),
         ButtonStyle::Text => el().h(HEADER_H).px(12.0).center().child(
             text(label.to_string())
                 .font(ROW_TEXT)
@@ -292,16 +387,28 @@ fn draw(style: ButtonStyle, label: &str, icon: Option<El>, selected: bool) -> El
                 .a11y_hidden()
                 .nowrap(),
         ),
-        ButtonStyle::DeskIcon { size, radius, .. } => el().size(size, size).radius(radius).center().children(icon),
+        ButtonStyle::DeskIcon { size, radius, .. } => {
+            el().size(size, size).radius(radius).center().children(icon)
+        }
     }
 }
 
 pub(crate) trait IntoButton {
-    fn into_button(self, key: impl Into<String>, label: impl Into<String>, feel: ButtonFeel) -> Button;
+    fn into_button(
+        self,
+        key: impl Into<String>,
+        label: impl Into<String>,
+        feel: ButtonFeel,
+    ) -> Button;
 }
 
 impl IntoButton for El {
-    fn into_button(self, key: impl Into<String>, label: impl Into<String>, feel: ButtonFeel) -> Button {
+    fn into_button(
+        self,
+        key: impl Into<String>,
+        label: impl Into<String>,
+        feel: ButtonFeel,
+    ) -> Button {
         Button::around(key, label, feel, self)
     }
 }

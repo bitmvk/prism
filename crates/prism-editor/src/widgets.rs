@@ -1,28 +1,28 @@
-use crate::{ButtonFeel, IntoButton};
-use prism_core::tool::Caller;
-use crate::document::{Progress};
+use crate::document::Progress;
+use crate::ramp_bakes::{Ramp, RampBakes};
 use crate::value_entry::{self, ValueField};
 use crate::value_format::{ValueFormat, is_whole_step};
+use crate::{ButtonFeel, IntoButton};
 use crate::{
-    CanvasDrag, Ctl, DOUBLE_TAP_WINDOW_SECS, Field, State, current_bool,
-    current_scalar, current_value, param_key, set_param, set_param_value,
+    CanvasDrag, Ctl, DOUBLE_TAP_WINDOW_SECS, Field, State, current_bool, current_scalar,
+    current_value, param_key, set_param, set_param_value,
 };
+use prism_core::Params;
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::geom::{Mat3, Pt, Rect, Size};
 use prism_core::params::{
-    Curve, EnumOption, OptionKey, ParamKind, ParamPath, ParamSpec, ParamValue, PathSeg, RangeVal, ParamUnit,
-    WheelVal,
+    Curve, EnumOption, OptionKey, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, PathSeg,
+    RangeVal, WheelVal,
 };
+use prism_core::tool::Caller;
 use prism_core::tool::{Ctx, HandleShape, Hook, ToolDef};
-use std::sync::Arc;
-use crate::ramp_bakes::{Ramp, RampBakes};
-use prism_core::Params;
 use rune::{
-    Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Phase, Pixels, Shadow,
-    Live, Shape, Spring, TextStyle, Tx, canvas_with, col, el, row, text, tok, tok::type_,
+    Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Live, Phase, Pixels, Shadow,
+    Shape, Spring, TextStyle, Tx, canvas_with, col, el, row, text, tok, tok::type_,
 };
 use rune_kit::{ColorPicker, Hsv};
 use std::f32::consts::TAU;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 mod canvas;
@@ -124,7 +124,9 @@ pub(crate) struct PanelFling {
 impl PanelFling {
     pub(crate) fn track(&mut self, t: f64, at: f32) {
         self.clock_and_offset.push((t, at));
-        while self.clock_and_offset.len() > 2 && self.clock_and_offset[1].0 < t - FLING_SPEED_WINDOW_SECS {
+        while self.clock_and_offset.len() > 2
+            && self.clock_and_offset[1].0 < t - FLING_SPEED_WINDOW_SECS
+        {
             self.clock_and_offset.remove(0);
         }
     }
@@ -134,7 +136,9 @@ impl PanelFling {
         let samples = std::mem::take(&mut self.clock_and_offset);
         self.run = None;
         self.panel = Some(of);
-        let Some(&(t0, p0)) = samples.iter().find(|(st, _)| *st >= t - FLING_SPEED_WINDOW_SECS - 1e-9)
+        let Some(&(t0, p0)) = samples
+            .iter()
+            .find(|(st, _)| *st >= t - FLING_SPEED_WINDOW_SECS - 1e-9)
         else {
             return;
         };
@@ -284,16 +288,31 @@ struct MatrixTap {
 
 impl MatrixCellTaps {
     fn is_a_double_tap(&self, cell_key: &str, now: f64) -> bool {
-        self.single_tap.as_ref().is_some_and(|t| t.cell_key == cell_key && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - t.at_secs)))
+        self.single_tap.as_ref().is_some_and(|t| {
+            t.cell_key == cell_key && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - t.at_secs))
+        })
     }
 
     fn tapped(&mut self, cell_key: &str, now: f64, field: ValueField) {
-        self.single_tap = Some(MatrixTap { cell_key: cell_key.to_string(), at_secs: now, field });
+        self.single_tap = Some(MatrixTap {
+            cell_key: cell_key.to_string(),
+            at_secs: now,
+            field,
+        });
     }
 
-    pub(crate) fn take_a_single_tap_whose_window_passed(&mut self, clock: f64) -> Option<ValueField> {
-        let passed = self.single_tap.as_ref().is_some_and(|t| clock - t.at_secs > DOUBLE_TAP_WINDOW_SECS);
-        passed.then(|| self.single_tap.take()).flatten().map(|t| t.field)
+    pub(crate) fn take_a_single_tap_whose_window_passed(
+        &mut self,
+        clock: f64,
+    ) -> Option<ValueField> {
+        let passed = self
+            .single_tap
+            .as_ref()
+            .is_some_and(|t| clock - t.at_secs > DOUBLE_TAP_WINDOW_SECS);
+        passed
+            .then(|| self.single_tap.take())
+            .flatten()
+            .map(|t| t.field)
     }
 
     pub(crate) fn forget(&mut self) {
@@ -332,7 +351,11 @@ impl SliderThumbTaps {
 
     fn released_on_the_thumb(&mut self, key: &str, now: f64, x: f32) {
         if now - self.pressed_secs <= DOUBLE_TAP_WINDOW_SECS {
-            self.released = Some(ThumbTap { slider_key: key.to_string(), released_secs: now, x_pt: x });
+            self.released = Some(ThumbTap {
+                slider_key: key.to_string(),
+                released_secs: now,
+                x_pt: x,
+            });
         }
     }
 
@@ -588,7 +611,11 @@ pub(crate) fn slider(sl: Slider) -> El {
                     };
                     s.drag_moved.insert(key.clone());
                     let travel = (d.w - SLIDER_KNOB_D).max(1.0);
-                    let dx = if d.direction() == Direction::Rtl { -dx } else { dx };
+                    let dx = if d.direction() == Direction::Rtl {
+                        -dx
+                    } else {
+                        dx
+                    };
                     let next = scale.snap(d.data + (dx / travel) * span);
                     tx.instant();
                     set_param(s, id, &drag_path, next, Progress::GestureStep);
@@ -628,7 +655,11 @@ pub(crate) fn slider(sl: Slider) -> El {
                         return;
                     }
                     let travel = (d.w - SLIDER_KNOB_D).max(1.0);
-                    let dx = if d.direction() == Direction::Rtl { -dx } else { dx };
+                    let dx = if d.direction() == Direction::Rtl {
+                        -dx
+                    } else {
+                        dx
+                    };
                     let next = scale.snap(start + (dx / travel) * span);
                     set_param(s, id, &drag_path, next, Progress::Completed);
                 }
@@ -708,7 +739,12 @@ fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
         .radius(8.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(keys::value(&param_key(field.id, &field.path)), format!("{} {value_text}, enter a value", field.label), ButtonFeel::Plain).el()
+        .into_button(
+            keys::value(&param_key(field.id, &field.path)),
+            format!("{} {value_text}, enter a value", field.label),
+            ButtonFeel::Plain,
+        )
+        .el()
         .child(
             text(value_text.to_string())
                 .font(TextStyle::new(type_::BODY.size, type_::LABEL.weight))
@@ -741,7 +777,13 @@ pub(crate) fn toggle(
         } else {
             1.0
         };
-        set_param(s, id, Field::param(toggle_path.clone()), next, Progress::Completed);
+        set_param(
+            s,
+            id,
+            Field::param(toggle_path.clone()),
+            next,
+            Progress::Completed,
+        );
     })
 }
 
@@ -881,7 +923,12 @@ pub(crate) struct Param<'a, V> {
 
 pub(crate) fn wheel(ctl: &Ctl, p: Param<WheelVal>) -> El {
     let (width, fit) = (ctl.width, ctl.fit);
-    let Param { path, label, value, default } = p;
+    let Param {
+        path,
+        label,
+        value,
+        default,
+    } = p;
     let t = tok::theme(true);
     let size = wheel_size(width);
     col()
@@ -950,7 +997,12 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.96)
-            .into_button(el_key, format!("Select the {} wheel", entry.label), ButtonFeel::Plain).el()
+            .into_button(
+                el_key,
+                format!("Select the {} wheel", entry.label),
+                ButtonFeel::Plain,
+            )
+            .el()
             .on_press(move |s: &mut State| s.session.picks.select_wheel(id, &group_key, i))
             .child(disc_el)
             .child(
@@ -963,7 +1015,9 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
         selector = selector.child(tab);
     }
     let entry = &wheels[pick];
-    let sliders = |width: f32, fit: SliderFit| wheel_sliders(ctl, entry.path, entry.value, entry.default, width, fit);
+    let sliders = |width: f32, fit: SliderFit| {
+        wheel_sliders(ctl, entry.path, entry.value, entry.default, width, fit)
+    };
     let disc = |size: f32| {
         wheel_disc(
             ctl,
@@ -991,7 +1045,9 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
     let rows_room = room - WHEEL_TABS_H;
     let track_h = (rows_room / 3.0 - CONTROL_LABEL_H).clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
     let rows_h = 3.0 * (CONTROL_LABEL_H + track_h);
-    let size = rows_h.min(width * 0.42).clamp(WHEEL_DISC_MIN_PT, WHEEL_DISC_MAX_PT);
+    let size = rows_h
+        .min(width * 0.42)
+        .clamp(WHEEL_DISC_MIN_PT, WHEEL_DISC_MAX_PT);
     let slider_w = (width - size - WHEEL_SIDE_GAP).max(SLIDER_KNOB_D);
     group.child(
         row()
@@ -1010,9 +1066,20 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
 const HUE_RANGE: (f32, f32) = (0.0, 360.0);
 const LUMINANCE_RANGE: (f32, f32) = (-1.0, 1.0);
 
-fn wheel_sliders(ctl: &Ctl, path: &ParamPath, value: WheelVal, default: WheelVal, width: f32, fit: SliderFit) -> [El; 3] {
+fn wheel_sliders(
+    ctl: &Ctl,
+    path: &ParamPath,
+    value: WheelVal,
+    default: WheelVal,
+    width: f32,
+    fit: SliderFit,
+) -> [El; 3] {
     let (ramps, id, scale) = (&ctl.state.ramps, ctl.id, ctl.scale);
-    let hue_dim = if value.sat == 0.0 { HUE_IDLE_OPACITY } else { 1.0 };
+    let hue_dim = if value.sat == 0.0 {
+        HUE_IDLE_OPACITY
+    } else {
+        1.0
+    };
     [
         slider(Slider {
             id,
@@ -1068,11 +1135,17 @@ fn wheel_hue_track(ramps: &RampBakes, width: f32, scale: f32) -> Pixels {
         ((width * scale).round() as u32).clamp(32, 2048),
         ((GRADIENT_BAR_H * scale).round() as u32).clamp(4, 48),
     ];
-    ramps.get(Ramp::WheelHueTrack, size, |w, h| bake_horizontal_gradient(w, h, |t| wheel_color(t * 360.0, 1.0)))
+    ramps.get(Ramp::WheelHueTrack, size, |w, h| {
+        bake_horizontal_gradient(w, h, |t| wheel_color(t * 360.0, 1.0))
+    })
 }
 
 fn wheel_readout(value: &WheelVal) -> String {
-    format!("{} · {}", ValueFormat::WHOLE_DEGREES.label(value.hue), ValueFormat::WHOLE_PERCENT_OF_ONE.label(value.sat))
+    format!(
+        "{} · {}",
+        ValueFormat::WHOLE_DEGREES.label(value.hue),
+        ValueFormat::WHOLE_PERCENT_OF_ONE.label(value.sat)
+    )
 }
 
 pub(crate) fn wheel_swatch_key(id: InstanceId, parent: Option<&ParamPath>, index: usize) -> String {
@@ -1195,7 +1268,13 @@ fn wheel_disc(
                     let mut next = live_wheel(s).unwrap_or(start);
                     next.hue = hue;
                     next.sat = sat;
-                    set_param_value(s, id, &disc_path, ParamValue::Wheel(next), Progress::Completed);
+                    set_param_value(
+                        s,
+                        id,
+                        &disc_path,
+                        ParamValue::Wheel(next),
+                        Progress::Completed,
+                    );
                 }
             }
         })
@@ -1246,8 +1325,14 @@ fn wheel_puck(w: WheelVal, [width, height]: [f32; 2]) -> Shape {
     let at = wheel_point(w.hue, w.sat, c, wheel_radius(width.min(height)));
     let shadow = [at[0] + 0.6, at[1] + 1.8];
     Shape::new()
-        .fill(circle(shadow, PUCK_OUTER_R_PT + 0.8), Color::BLACK.alpha(0.05))
-        .fill(circle(shadow, PUCK_OUTER_R_PT + 0.2), Color::BLACK.alpha(0.07))
+        .fill(
+            circle(shadow, PUCK_OUTER_R_PT + 0.8),
+            Color::BLACK.alpha(0.05),
+        )
+        .fill(
+            circle(shadow, PUCK_OUTER_R_PT + 0.2),
+            Color::BLACK.alpha(0.07),
+        )
         .fill(circle(at, PUCK_OUTER_R_PT), PUCK_RING)
         .fill(circle(at, PUCK_FACE_R_PT), Color::WHITE)
         .fill(circle(at, PUCK_DOT_R_PT), PUCK_DOT)
@@ -1345,7 +1430,10 @@ fn wheel_tables() -> &'static WheelTables {
         };
         WheelTables {
             sat: sample(&WHEEL_SAT_FOURIER_COEF),
-            val: sample(&WHEEL_VAL_FOURIER_COEF).iter().map(|v| v.max(0.0)).collect(),
+            val: sample(&WHEEL_VAL_FOURIER_COEF)
+                .iter()
+                .map(|v| v.max(0.0))
+                .collect(),
         }
     })
 }
@@ -1429,7 +1517,9 @@ fn bake_horizontal_gradient(w: u32, h: u32, sample: impl Fn(f32) -> Color) -> Pi
 
 fn hue_strip_pixels(ramps: &RampBakes, w_px: u32, h_px: u32) -> Pixels {
     let size = [w_px.clamp(32, 2048), h_px.clamp(4, 64)];
-    ramps.get(Ramp::HueStrip, size, |w, h| bake_horizontal_gradient(w, h, |t| oklch_vivid(t * 360.0)))
+    ramps.get(Ramp::HueStrip, size, |w, h| {
+        bake_horizontal_gradient(w, h, |t| oklch_vivid(t * 360.0))
+    })
 }
 
 fn hue_delta(a: f32, b: f32) -> f32 {
@@ -1456,10 +1546,17 @@ fn hsl_track_pixels(
         cur_hue: cur_hue.round() as i32,
         next_hue: next_hue.round() as i32,
     };
-    ramps.get(ramp, [w_px.clamp(32, 2048), h_px.clamp(4, 48)], |w, h| bake_hsl_track(kind, [prev_hue, cur_hue, next_hue], w, h))
+    ramps.get(ramp, [w_px.clamp(32, 2048), h_px.clamp(4, 48)], |w, h| {
+        bake_hsl_track(kind, [prev_hue, cur_hue, next_hue], w, h)
+    })
 }
 
-fn bake_hsl_track(kind: HslTrackKind, [prev_hue, cur_hue, next_hue]: [f32; 3], w: u32, h: u32) -> Pixels {
+fn bake_hsl_track(
+    kind: HslTrackKind,
+    [prev_hue, cur_hue, next_hue]: [f32; 3],
+    w: u32,
+    h: u32,
+) -> Pixels {
     let band = oklch_vivid(cur_hue);
     match kind {
         HslTrackKind::Hue => {
@@ -1535,8 +1632,17 @@ pub(crate) struct Bands<'a> {
 
 pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
     let (state, id, width, scale) = (ctl.state, ctl.id, ctl.width, ctl.scale);
-    let Bands { path: parent, names, fields, items } = bands;
-    assert_eq!(names.len(), items.len(), "band_group names every band it shows");
+    let Bands {
+        path: parent,
+        names,
+        fields,
+        items,
+    } = bands;
+    assert_eq!(
+        names.len(),
+        items.len(),
+        "band_group names every band it shows"
+    );
     let fit = ctl.fit.unpacked();
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
@@ -1553,7 +1659,11 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         })
         .collect();
 
-    let def = state.engine.get().zip(state.find_instance(id)).and_then(|(eng, i)| eng.registry().tool(i.tool()));
+    let def = state
+        .engine
+        .get()
+        .zip(state.find_instance(id))
+        .and_then(|(eng, i)| eng.registry().tool(i.tool()));
     let item_default = def.and_then(|d| d.params.list_item_default(parent));
     let field_default = |key: &str| match item_default.as_deref() {
         Some(ParamValue::Struct(defaults)) => defaults.get(key),
@@ -1569,7 +1679,9 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         let swatch = oklch_vivid(hues[i]);
         let modified = match item {
             ParamValue::Struct(map) => (fields.iter().filter(|f| !f.hidden)).any(|f| {
-                map.get(&f.key).zip(field_default(&f.key)).is_some_and(|(v, default)| !v.matches_default(default))
+                map.get(&f.key)
+                    .zip(field_default(&f.key))
+                    .is_some_and(|(v, default)| !v.matches_default(default))
             }),
             _ => false,
         };
@@ -1605,7 +1717,12 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.94)
-            .into_button(band_swatch_key(id, parent, i), format!("Select {name} band"), ButtonFeel::Plain).el()
+            .into_button(
+                band_swatch_key(id, parent, i),
+                format!("Select {name} band"),
+                ButtonFeel::Plain,
+            )
+            .el()
             .on_press(move |s: &mut State| s.session.picks.select_band(id, &group_key, i))
             .child(disc_el);
         cell = if n <= 8 {
@@ -1654,7 +1771,10 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
     };
     for f in fields.iter().filter(|f| !f.hidden) {
         let field_path = Field::param(parent.clone().index(pick).field(&f.key));
-        let Some(fv) = map.and_then(|m| m.get(&f.key)).or_else(|| field_default(&f.key)) else {
+        let Some(fv) = map
+            .and_then(|m| m.get(&f.key))
+            .or_else(|| field_default(&f.key))
+        else {
             continue;
         };
         if let (
@@ -1670,7 +1790,11 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         {
             let track = match hsl_field_kind(&f.key, &f.label) {
                 Some(kind) => SliderTrack::Gradient(hsl_track_pixels(
-                    &state.ramps, kind, [prev_hue, cur_hue, next_hue], track_w_px, track_h_px,
+                    &state.ramps,
+                    kind,
+                    [prev_hue, cur_hue, next_hue],
+                    track_w_px,
+                    track_h_px,
                 )),
                 None => SliderTrack::Standard,
             };
@@ -1904,7 +2028,11 @@ pub(crate) fn curve_tab_key(id: InstanceId, parent: Option<&ParamPath>, index: u
     format!("curve-{}-{group}-{index}", id.number())
 }
 
-pub(crate) fn curve_modified_key(id: InstanceId, parent: Option<&ParamPath>, index: usize) -> String {
+pub(crate) fn curve_modified_key(
+    id: InstanceId,
+    parent: Option<&ParamPath>,
+    index: usize,
+) -> String {
     let group = group_key(parent);
     format!("curve-modified-{}-{group}-{index}", id.number())
 }
@@ -1972,7 +2100,12 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.95)
-            .into_button(curve_tab_key(id, parent, i), format!("Select {} curve", entry.label), ButtonFeel::Plain).el()
+            .into_button(
+                curve_tab_key(id, parent, i),
+                format!("Select {} curve", entry.label),
+                ButtonFeel::Plain,
+            )
+            .el()
             .on_press(move |s: &mut State| s.session.picks.select_curve(id, &group_key, i))
             .child(visual);
         if modified {
@@ -2004,7 +2137,12 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
         .child(selector.scroll_x())
         .child(curve_with_style(
             ctl,
-            Param { path: entry.path, label: entry.label, value: entry.value, default: entry.default },
+            Param {
+                path: entry.path,
+                label: entry.label,
+                value: entry.value,
+                default: entry.default,
+            },
             entry.periodic,
             CurveLook {
                 stroke,
@@ -2103,8 +2241,18 @@ pub(crate) fn curve(ctl: &Ctl, p: Param<&Curve>, periodic: bool) -> El {
 
 fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook) -> El {
     let (id, width, scale) = (ctl.id, ctl.width, ctl.scale);
-    let Param { path, label, value, default } = p;
-    let CurveLook { stroke, histogram, hist_kind, frame } = look;
+    let Param {
+        path,
+        label,
+        value,
+        default,
+    } = p;
+    let CurveLook {
+        stroke,
+        histogram,
+        hist_kind,
+        frame,
+    } = look;
     let t = tok::theme(true);
     let height = frame.height;
     let path = path.clone();
@@ -2141,10 +2289,22 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
                     if let Some(i) = hit {
                         if let Some(p) = default_point(&c, &default, i) {
                             place_curve_point(&mut c, i, p.x, p.y, periodic);
-                            set_param_value(s, id, &path, ParamValue::Curve(c), Progress::Completed);
+                            set_param_value(
+                                s,
+                                id,
+                                &path,
+                                ParamValue::Curve(c),
+                                Progress::Completed,
+                            );
                         } else if !is_curve_endpoint(&c, i, periodic) {
                             c.points.remove(i);
-                            set_param_value(s, id, &path, ParamValue::Curve(c), Progress::Completed);
+                            set_param_value(
+                                s,
+                                id,
+                                &path,
+                                ParamValue::Curve(c),
+                                Progress::Completed,
+                            );
                         }
                     } else {
                         set_param_value(
@@ -2163,9 +2323,16 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
                     Some(i) => i as f32,
                     None => match curve_line_hit(&c, periodic, d.x, d.y, rect, HIT_R) {
                         Some(x) => {
-                            c.points.push(Pt::new(x, c.eval(x, periodic).clamp(0.0, 1.0)));
+                            c.points
+                                .push(Pt::new(x, c.eval(x, periodic).clamp(0.0, 1.0)));
                             tx.instant();
-                            set_param_value(s, id, &path, ParamValue::Curve(c.clone()), Progress::GestureStep);
+                            set_param_value(
+                                s,
+                                id,
+                                &path,
+                                ParamValue::Curve(c.clone()),
+                                Progress::GestureStep,
+                            );
                             (c.points.len() - 1) as f32
                         }
                         None => -1.0,
@@ -2218,10 +2385,18 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
                     return;
                 }
                 if d.data >= 0.0 {
-                    let added = start.as_ref().is_some_and(|o| o.points.len() < c.points.len());
+                    let added = start
+                        .as_ref()
+                        .is_some_and(|o| o.points.len() < c.points.len());
                     if d.dx.hypot(d.dy) < DRAG_SLOP && (!moved || added) {
                         if added {
-                            set_param_value(s, id, &path, ParamValue::Curve(c), Progress::Completed);
+                            set_param_value(
+                                s,
+                                id,
+                                &path,
+                                ParamValue::Curve(c),
+                                Progress::Completed,
+                            );
                         }
                         d.data = 0.0;
                         return;
@@ -2620,7 +2795,12 @@ pub(crate) const RANGE_H: f32 = SLIDER_ROW_H * 2.0;
 
 pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
     let (id, width, fit) = (ctl.id, ctl.width, ctl.fit);
-    let Param { path, label, value, default } = p;
+    let Param {
+        path,
+        label,
+        value,
+        default,
+    } = p;
     let t = tok::theme(true);
     let key = param_key(id, path);
     let bar_path = path.clone();
@@ -2686,7 +2866,13 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                         r.hi = v.max(r.lo);
                     }
                     tx.instant();
-                    set_param_value(s, id, &bar_path, ParamValue::Range(r), Progress::GestureStep);
+                    set_param_value(
+                        s,
+                        id,
+                        &bar_path,
+                        ParamValue::Range(r),
+                        Progress::GestureStep,
+                    );
                 }
                 Phase::Up => {
                     let Some(handle) = RangeHandleDrag::from_drag_data(d.data) else {
@@ -2704,7 +2890,13 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                             } else {
                                 r.hi = start.max(r.lo);
                             }
-                            set_param_value(s, id, &bar_path, ParamValue::Range(r), Progress::Completed);
+                            set_param_value(
+                                s,
+                                id,
+                                &bar_path,
+                                ParamValue::Range(r),
+                                Progress::Completed,
+                            );
                         }
                         return;
                     };
@@ -2720,7 +2912,13 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                         } else {
                             r.hi = v.max(r.lo);
                         }
-                        set_param_value(s, id, &bar_path, ParamValue::Range(r), Progress::Completed);
+                        set_param_value(
+                            s,
+                            id,
+                            &bar_path,
+                            ParamValue::Range(r),
+                            Progress::Completed,
+                        );
                         return;
                     }
                     let v = (start + dx / span).clamp(0.0, 1.0);
@@ -2873,7 +3071,12 @@ fn color_picker_height(width: f32) -> f32 {
 
 pub(crate) fn color(ctl: &Ctl, p: Param<[f32; 3]>, pick: Option<El>) -> El {
     let (k, id, width) = (ctl.k, ctl.id, ctl.width);
-    let Param { path, label, value, default } = p;
+    let Param {
+        path,
+        label,
+        value,
+        default,
+    } = p;
     let t = tok::theme(true);
     let linear = Color {
         r: value[0],
@@ -2924,8 +3127,7 @@ pub(crate) fn color(ctl: &Ctl, p: Param<[f32; 3]>, pick: Option<El>) -> El {
                 )
                 .children(pick)
                 .child(
-                    el()
-                        .min_w(64.0)
+                    el().min_w(64.0)
                         .h(48.0)
                         .px(16.0)
                         .radius(12.0)
@@ -2935,7 +3137,12 @@ pub(crate) fn color(ctl: &Ctl, p: Param<[f32; 3]>, pick: Option<El>) -> El {
                         .hover(t.hover)
                         .press(t.press)
                         .press_scale(0.96)
-                        .into_button(keys::reset(&param_key(id, path)), format!("Reset {label}"), ButtonFeel::Plain).el()
+                        .into_button(
+                            keys::reset(&param_key(id, path)),
+                            format!("Reset {label}"),
+                            ButtonFeel::Plain,
+                        )
+                        .el()
                         .child(text("Reset").font(type_::LABEL).color(t.text))
                         .on_press(move |s: &mut State| {
                             set_param_value(
@@ -2960,7 +3167,12 @@ pub(crate) const MATRIX_H: f32 = CONTROL_LABEL_H + (MATRIX_GAP + MATRIX_CELL_H) 
 
 pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
     let (id, width) = (ctl.id, ctl.width);
-    let Param { path, label, value, default } = p;
+    let Param {
+        path,
+        label,
+        value,
+        default,
+    } = p;
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let gap = MATRIX_GAP;
@@ -3013,7 +3225,8 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                     match d.phase {
                         Phase::Down => {
                             s.drag_moved.remove(&cell_key);
-                            let is_double = d.clicks >= 2 || s.matrix_taps.is_a_double_tap(&cell_key, now);
+                            let is_double =
+                                d.clicks >= 2 || s.matrix_taps.is_a_double_tap(&cell_key, now);
                             if is_double {
                                 s.matrix_taps.forget();
                                 m.0[row_i][col_i] = def_v;
@@ -3194,7 +3407,10 @@ pub(crate) fn aspect_picker(
         let inst = state.find_instance(id)?;
         let def = state.cropping_tool(id)?;
         let ctx = state.tool_ctx_cached(inst)?;
-        state.hook_value(def, def.callbacks.framings(Caller::Gesture, inst.params(), &ctx))
+        state.hook_value(
+            def,
+            def.callbacks.framings(Caller::Gesture, inst.params(), &ctx),
+        )
     };
     let framings = framings_of_the_tool().unwrap_or_default();
     let framing = |key: &OptionKey| framings.get(key.as_str()).copied();
@@ -3212,7 +3428,9 @@ pub(crate) fn aspect_picker(
                 .role("radio")
                 .checked(selected)
                 .label(format!("Orientation {}", o.label))
-                .on_press(move |s: &mut State| set_param_value(s, id, &p, option.clone(), Progress::Completed))
+                .on_press(move |s: &mut State| {
+                    set_param_value(s, id, &p, option.clone(), Progress::Completed)
+                })
         })
         .collect();
     let orient_bar = crate::segmented_control(orient_buttons)
@@ -3291,7 +3509,9 @@ pub(crate) fn aspect_picker(
                 .child(label_el)
                 .on_press({
                     let option = ParamValue::Enum(opt.key.clone());
-                    move |s: &mut State| set_param_value(s, id, &p, option.clone(), Progress::Completed)
+                    move |s: &mut State| {
+                        set_param_value(s, id, &p, option.clone(), Progress::Completed)
+                    }
                 });
             r = r.child(cell);
         }
@@ -3321,7 +3541,11 @@ mod tests {
 
     #[test]
     fn the_wheel_readout_shows_whole_degrees_and_a_whole_percent() {
-        let value = WheelVal { hue: 212.4, sat: 0.256, ..WheelVal::default() };
+        let value = WheelVal {
+            hue: 212.4,
+            sat: 0.256,
+            ..WheelVal::default()
+        };
         assert_eq!(wheel_readout(&value), "212° · 26%");
     }
 
@@ -3334,10 +3558,17 @@ mod tests {
     fn range_handle_drag_survives_the_f32_drag_data_round_trip_at_both_ends() {
         for start in [0.0, 0.25, 1.0] {
             for handle in [RangeHandleDrag::Lo { start }, RangeHandleDrag::Hi { start }] {
-                assert_eq!(RangeHandleDrag::from_drag_data(handle.to_drag_data()), Some(handle));
+                assert_eq!(
+                    RangeHandleDrag::from_drag_data(handle.to_drag_data()),
+                    Some(handle)
+                );
             }
         }
-        assert_eq!(RangeHandleDrag::from_drag_data(f32::NAN), None, "NaN marks a touch on a neighbouring label line");
+        assert_eq!(
+            RangeHandleDrag::from_drag_data(f32::NAN),
+            None,
+            "NaN marks a touch on a neighbouring label line"
+        );
     }
 }
 

@@ -29,7 +29,8 @@ impl<'a> Exec<'a> {
             k = self.entry_key(&k, e).then(produced);
             entry_keys.push(k.clone());
         }
-        let caching = Stop::needs_the_whole_developed_base(self.pass.stop, self.rec()) && self.pass.switches.caching;
+        let caching = Stop::needs_the_whole_developed_base(self.pass.stop, self.rec())
+            && self.pass.switches.caching;
         let cache_search_end = match self.pass.stop {
             Some(Stop::MaskOf(id)) => index_holding_mask(entries, id).unwrap_or(entries.len()),
             Some(Stop::BeforeStack { .. }) => 0,
@@ -105,7 +106,14 @@ impl<'a> Exec<'a> {
         }
         let keys = caching.then_some(entry_keys);
         let input_key = caching.then_some(base_key);
-        self.stack_indexed(entries, start, img, keys.as_deref(), input_key.as_ref(), true)
+        self.stack_indexed(
+            entries,
+            start,
+            img,
+            keys.as_deref(),
+            input_key.as_ref(),
+            true,
+        )
     }
 
     pub fn run_tile(&mut self, tile: Tile) -> Result<FramePixels> {
@@ -114,9 +122,13 @@ impl<'a> Exec<'a> {
         match (self.flow_with(reqs)?, self.pass.stop) {
             (Flow::Done(f), None) => Ok(f),
             (Flow::Stopped(mask), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile, true),
-            (Flow::Stopped(mask), Some(Stop::MaskInItsFrame(id))) => self.finish_mask(mask, id, tile, false),
+            (Flow::Stopped(mask), Some(Stop::MaskInItsFrame(id))) => {
+                self.finish_mask(mask, id, tile, false)
+            }
             (Flow::Stopped(f), Some(_)) => Ok(f),
-            (Flow::Done(_), Some(stop)) => unreachable!("a render reaches its stop {stop:?}: render checks the stop is in the stack"),
+            (Flow::Done(_), Some(stop)) => unreachable!(
+                "a render reaches its stop {stop:?}: render checks the stop is in the stack"
+            ),
             (Flow::Stopped(_), None) => unreachable!("a render without a stop runs to the end"),
         }
     }
@@ -127,9 +139,12 @@ impl<'a> Exec<'a> {
 
     fn cache_put(&self, key: Key<FrameKey>, f: &FramePixels) {
         let bytes = img_bytes(&f.img);
-        self.eng
-            .caches
-            .put(key, (f.img.clone(), f.frame.pt, f.origin), bytes, &self.ctx.hold);
+        self.eng.caches.put(
+            key,
+            (f.img.clone(), f.frame.pt, f.origin),
+            bytes,
+            &self.ctx.hold,
+        );
     }
 
     pub(super) fn stack(
@@ -166,21 +181,31 @@ impl<'a> Exec<'a> {
             let stops_after = |e: &StackEntry| stop == Some(Stop::After(e.id()));
             let stops_before = |e: &StackEntry| stop == Some(Stop::Before(e.id()));
             match &entries[i] {
-                StackEntry::Tool(inst) if stop == Some(Stop::Before(inst.id())) => return Ok(Flow::Stopped(img)),
+                StackEntry::Tool(inst) if stop == Some(Stop::Before(inst.id())) => {
+                    return Ok(Flow::Stopped(img));
+                }
                 StackEntry::Tool(inst) if self.res.noop(inst) => i += 1,
                 StackEntry::Tool(inst) => {
                     let def = self.res.tool(inst)?;
                     let pixel = is_pixel_run(def, inst);
                     let joins = |t: &Instance| -> Result<bool> {
                         let d = self.res.tool(t)?;
-                        Ok(if pixel { is_pixel_run(d, t) } else { d.is_geometry() })
+                        Ok(if pixel {
+                            is_pixel_run(d, t)
+                        } else {
+                            d.is_geometry()
+                        })
                     };
                     let has_room = |group: &[&Instance]| !pixel || group.len() < MAX_FUSED;
                     if pixel || def.is_geometry() {
                         let mut group = vec![inst];
                         let mut last_idx = i;
                         i += 1;
-                        while i < n && has_room(&group) && !stops_after(&entries[i - 1]) && !stops_before(&entries[i]) {
+                        while i < n
+                            && has_room(&group)
+                            && !stops_after(&entries[i - 1])
+                            && !stops_before(&entries[i])
+                        {
                             match &entries[i] {
                                 StackEntry::Tool(t) if self.res.noop(t) => i += 1,
                                 StackEntry::Tool(t) if joins(t)? => {
@@ -192,7 +217,9 @@ impl<'a> Exec<'a> {
                             }
                         }
                         if !pixel {
-                            let last = group.last().expect("a geometry group starts with its first tool");
+                            let last = group
+                                .last()
+                                .expect("a geometry group starts with its first tool");
                             let out_frame = self.pass.plan.layout.frames_out[&last.id()];
                             let out_region = match (&self.pass.reqs, top) {
                                 (Some(r), true) => r.need_out[last_idx],
@@ -200,7 +227,8 @@ impl<'a> Exec<'a> {
                             };
                             img = self.run_geometry(&group, &img, out_frame, out_region)?;
                         } else {
-                            let out = self.run_pixel(&group, &img, false, false, self.pass.scale)?;
+                            let out =
+                                self.run_pixel(&group, &img, false, false, self.pass.scale)?;
                             img = FramePixels { img: out, ..img };
                         }
                     } else {

@@ -1,8 +1,8 @@
-use crate::{ButtonFeel, IntoButton};
+use super::*;
 use crate::IconId;
 use crate::UiIcon;
 use crate::{Button, ButtonStyle};
-use super::*;
+use crate::{ButtonFeel, IntoButton};
 
 pub(crate) const STACK_DRAG_ANIM_SECS: f32 = 0.18;
 
@@ -290,7 +290,9 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
                     .opacity(0.7),
             )
             .on_press(|s: &mut State| {
-                s.open_panel(EditorPanel::Raw { lens_profiles: false });
+                s.open_panel(EditorPanel::Raw {
+                    lens_profiles: false,
+                });
             });
         list = list.child(raw_row);
     }
@@ -319,12 +321,26 @@ pub(crate) fn stack_row(
         StackEntry::Tool(inst) => crate::tool_sources_ui::row_flag(s, eng, inst),
         StackEntry::Masked(_) => None,
     };
-    let missing = flag.as_ref().is_some_and(crate::tool_sources_ui::RowFlag::skipped);
-    let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(s, eng, rec, entry));
+    let missing = flag
+        .as_ref()
+        .is_some_and(crate::tool_sources_ui::RowFlag::skipped);
+    let name = flag
+        .map(crate::tool_sources_ui::RowFlag::into_label)
+        .unwrap_or_else(|| entry_label(s, eng, rec, entry));
     let delete_label = format!("Delete {name}");
     let (icon_id, enabled, edit_icon, edit_label) = match entry {
-        StackEntry::Tool(inst) => (IconId::Tool(inst.tool()), inst.enabled(), UiIcon::Raw, "Edit tool"),
-        StackEntry::Masked(m) => (IconId::Ui(UiIcon::Mask), m.enabled, UiIcon::Mask, "Edit mask"),
+        StackEntry::Tool(inst) => (
+            IconId::Tool(inst.tool()),
+            inst.enabled(),
+            UiIcon::Raw,
+            "Edit tool",
+        ),
+        StackEntry::Masked(m) => (
+            IconId::Ui(UiIcon::Mask),
+            m.enabled,
+            UiIcon::Mask,
+            "Edit mask",
+        ),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
     let mask = match place {
@@ -345,30 +361,33 @@ pub(crate) fn stack_row(
             switch_instance(s, id);
         }
     };
-    entry_row(crate::stack_panel::keys::entry(id), s.open_committed_tool() == Some(id))
-        .child(handle)
-        .child(icon(s, icon_id, 20.0).opacity(if missing { 0.4 } else { 1.0 }))
-        .child(rename::name_button(s, id, name, enabled && !missing).h(48.0))
-        .child(
-            el().key(crate::stack_panel::keys::entry_open(id))
-                .grow(1.0)
-                .h(48.0)
-                .a11y_hidden()
-                .on_press(edit),
+    entry_row(
+        crate::stack_panel::keys::entry(id),
+        s.open_committed_tool() == Some(id),
+    )
+    .child(handle)
+    .child(icon(s, icon_id, 20.0).opacity(if missing { 0.4 } else { 1.0 }))
+    .child(rename::name_button(s, id, name, enabled && !missing).h(48.0))
+    .child(
+        el().key(crate::stack_panel::keys::entry_open(id))
+            .grow(1.0)
+            .h(48.0)
+            .a11y_hidden()
+            .on_press(edit),
+    )
+    .child(row_btn(keys::stack_edit(id), edit_icon, edit_label).on_press(edit))
+    .child(
+        row_btn(
+            keys::toggle(id),
+            if enabled { UiIcon::On } else { UiIcon::Off },
+            "Enable or disable",
         )
-        .child(row_btn(keys::stack_edit(id), edit_icon, edit_label).on_press(edit))
-        .child(
-            row_btn(
-                keys::toggle(id),
-                if enabled { UiIcon::On } else { UiIcon::Off },
-                "Enable or disable",
-            )
-            .on_press(move |s: &mut State| toggle_entry(s, id)),
-        )
-        .child(
-            row_btn(keys::remove(id), UiIcon::Close, &delete_label)
-                .on_press(move |s: &mut State| remove_entry(s, id)),
-        )
+        .on_press(move |s: &mut State| toggle_entry(s, id)),
+    )
+    .child(
+        row_btn(keys::remove(id), UiIcon::Close, &delete_label)
+            .on_press(move |s: &mut State| remove_entry(s, id)),
+    )
 }
 
 pub(crate) type Pitches = std::rc::Rc<[f32]>;
@@ -425,10 +444,10 @@ pub(crate) fn drag_handle(
 ) -> El {
     let t = tok::theme(true);
     let is_dragged = drag.is_some_and(|d| d.row == row);
-    el()
-        .size(32.0, 48.0)
+    el().size(32.0, 48.0)
         .center()
-        .into_button(row.key(), format!("Reorder {name}"), ButtonFeel::Plain).el()
+        .into_button(row.key(), format!("Reorder {name}"), ButtonFeel::Plain)
+        .el()
         .touch_drags_at_once()
         .shape_with(move |sz, _| {
             widgets::grip_shape(
@@ -473,7 +492,13 @@ pub(crate) fn drag_handle(
         })
 }
 
-pub(crate) fn reorder_row(drag: Option<StackDrag>, row: DragRow, index: usize, n: usize, r: El) -> El {
+pub(crate) fn reorder_row(
+    drag: Option<StackDrag>,
+    row: DragRow,
+    index: usize,
+    n: usize,
+    r: El,
+) -> El {
     let Some(d) = drag.filter(|d| d.row == row) else {
         let shift = drag.map_or(0.0, |d| {
             let to = d.to_display.min(n.saturating_sub(1));
@@ -585,7 +610,12 @@ pub(crate) fn entry_name(name: String, enabled: bool) -> El {
         .truncate()
 }
 
-pub(crate) fn entry_button<'i>(s: &State, key: String, ic: impl Into<IconId<'i>>, label: &str) -> El {
+pub(crate) fn entry_button<'i>(
+    s: &State,
+    key: String,
+    ic: impl Into<IconId<'i>>,
+    label: &str,
+) -> El {
     Button::new(key, label, ButtonStyle::Entry).icon(s, ic).el()
 }
 

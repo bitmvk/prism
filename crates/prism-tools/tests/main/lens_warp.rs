@@ -1,15 +1,14 @@
 use crate::common;
 
-use prism_core::tool::Caller;
-use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
-use prism_core::param_path;
 use common::{Photo, add_photo, engine, max_diff, mosaic_source, push, reopen};
+use prism_core::RenderScale;
+use prism_core::param_path;
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 type Pixels = prism_core::render::Pixels<prism_core::render::EncodedIn>;
 use prism_core::io::{Cfa, LensWarp};
 use prism_core::{
-    BitDepth, ColorSpace, EditRecord, Engine, OutputTarget, ParamValue,
-    RenderRequest, Size, ToolId,
+    BitDepth, ColorSpace, EditRecord, Engine, OutputTarget, ParamValue, RenderRequest, Size, ToolId,
 };
 use std::sync::Arc;
 
@@ -50,20 +49,18 @@ fn record_of(
     let mut img = mosaic_source(name, Size::new(w_px, h_px), Cfa::bayer("RGGB"), sensor);
     img.lens_warp = w.map(Arc::new);
     let mut rec = add_photo(eng, img);
-    rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
-        space: ColorSpace::builtin("linear-srgb").unwrap(),
-        bit_depth: BitDepth::F16,
-        dither: false,
-        peak_nits: None,
-    }));
+    rec.edit(eng.registry(), |rec| {
+        rec.set_output(OutputTarget {
+            space: ColorSpace::builtin("linear-srgb").unwrap(),
+            bit_depth: BitDepth::F16,
+            dither: false,
+            peak_nits: None,
+        })
+    });
     rec
 }
 
-fn with_tool(
-    eng: &Engine,
-    mut rec: Photo,
-    f: impl FnOnce(&mut prism_core::Params),
-) -> Photo {
+fn with_tool(eng: &Engine, mut rec: Photo, f: impl FnOnce(&mut prism_core::Params)) -> Photo {
     let def = eng.registry().tool(&ToolId::new(TOOL)).unwrap().clone();
     let mut inst = rec.instance(&def);
     f(&mut inst.params_checked_on_drop(eng.registry()));
@@ -72,9 +69,13 @@ fn with_tool(
 }
 
 fn render_at(eng: &Engine, rec: &EditRecord, req: RenderRequest) -> Pixels {
-    eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .0
+    eng.render(
+        rec,
+        &Render::preview(req, prism_core::render::NEVER_STALE),
+        Encoded,
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+    .0
 }
 
 fn render(eng: &Engine, rec: &EditRecord) -> Pixels {
@@ -212,10 +213,19 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     );
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let on = ParamValue::Bool(true);
-    eng.set_param(Caller::Plan, &mut rec, id, param_path!("geometry.constrain"), on)
-        .unwrap();
+    eng.set_param(
+        Caller::Plan,
+        &mut rec,
+        id,
+        param_path!("geometry.constrain"),
+        on,
+    )
+    .unwrap();
     let inst = rec.find(id).unwrap();
-    let scale = inst.params().at_as::<f32>(param_path!("geometry.scale")).unwrap();
+    let scale = inst
+        .params()
+        .at_as::<f32>(param_path!("geometry.scale"))
+        .unwrap();
     assert!(scale > 100.5, "fit scale {scale}");
     let out = render(&eng, &rec);
     let white = out
@@ -228,8 +238,14 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     let mut rec = record(&eng, "warp-constrain-none", Some(pincushion()));
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let on = ParamValue::Bool(true);
-    eng.set_param(Caller::Plan, &mut rec, id, param_path!("geometry.constrain"), on)
-        .unwrap();
+    eng.set_param(
+        Caller::Plan,
+        &mut rec,
+        id,
+        param_path!("geometry.constrain"),
+        on,
+    )
+    .unwrap();
     let scale = rec
         .find(id)
         .unwrap()
@@ -248,12 +264,17 @@ fn version_one_instances_keep_vignetting_only() {
     inst = inst.as_saved_at_version(1, |params| {
         *params = prism_core::Params::default();
     });
-    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(inst));
+    rec.edit(eng.registry(), |rec| {
+        rec.raw_mut().unwrap().tools.push(inst)
+    });
     rec.rec = reopen(&eng, &rec);
     let p = rec.raw().unwrap().tools[0].params();
     assert_eq!(p.at_as::<bool>(param_path!("vignetting")), Some(true));
     assert_eq!(p.at_as::<bool>(param_path!("distortion")), Some(false));
-    assert_eq!(p.at_as::<bool>(param_path!("chromatic_aberration")), Some(false));
+    assert_eq!(
+        p.at_as::<bool>(param_path!("chromatic_aberration")),
+        Some(false)
+    );
     let plain = with_tool(
         &eng,
         record(&eng, "warp-migrate-plain", Some(barrel())),
@@ -328,7 +349,11 @@ fn a_preview_proxy_developed_in_tiles_matches_one_developed_whole() {
         |_| {},
     );
     let tiled = render_at(&eng, &rec, req);
-    assert!(max_diff(&whole, &tiled) < 1e-5, "{}", max_diff(&whole, &tiled));
+    assert!(
+        max_diff(&whole, &tiled) < 1e-5,
+        "{}",
+        max_diff(&whole, &tiled)
+    );
 }
 
 #[test]
@@ -381,7 +406,11 @@ fn downscaled_warps_average_the_stretched_footprint() {
         |_| {},
     );
     let full = render(&eng, &rec);
-    let quarter = render_at(&eng, &rec, RenderRequest::full(RenderScale::new(0.25)).develop_at(RenderScale::new(0.25)));
+    let quarter = render_at(
+        &eng,
+        &rec,
+        RenderRequest::full(RenderScale::new(0.25)).develop_at(RenderScale::new(0.25)),
+    );
     let (qw, qh) = (quarter.size.w, quarter.size.h);
     let (mut se, mut n) = (0.0f64, 0usize);
     for y in 0..qh {
@@ -414,8 +443,11 @@ fn downscaled_warps_average_the_stretched_footprint() {
     let rms = (se / n.max(1) as f64).sqrt();
     eprintln!("downscale rms vs averaged full size: {rms:.4} over {n} samples");
     assert!(n > 1000, "{n}");
-    assert!(rms < 0.0018, "0.0008 with the stretched footprint; a fixed `inv` box (the footprint without the warp) \
-         gives 0.0033 here: aliasing: rms {rms}");
+    assert!(
+        rms < 0.0018,
+        "0.0008 with the stretched footprint; a fixed `inv` box (the footprint without the warp) \
+         gives 0.0033 here: aliasing: rms {rms}"
+    );
 }
 
 #[test]
@@ -425,7 +457,15 @@ fn vignetting_off_skips_the_tools_pixel_pass() {
         let rec = with_tool(&eng, record(&eng, "warp-skip", Some(barrel())), |p| {
             p.set("vignetting", vignetting);
         });
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap()
+        eng.render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap()
     };
     let (on_px, on) = stats(true);
     let (off_px, off) = stats(false);
@@ -435,5 +475,9 @@ fn vignetting_off_skips_the_tools_pixel_pass() {
         off.dispatches,
         on.dispatches
     );
-    assert!(max_diff(&on_px, &off_px) < 1e-3, "the flat test scene has no vignetting estimate to apply either way: {}", max_diff(&on_px, &off_px));
+    assert!(
+        max_diff(&on_px, &off_px) < 1e-3,
+        "the flat test scene has no vignetting estimate to apply either way: {}",
+        max_diff(&on_px, &off_px)
+    );
 }

@@ -1,8 +1,8 @@
-use crate::{ButtonFeel, IntoButton};
-use crate::UiIcon;
-use prism_core::tool::Caller;
 use super::*;
+use crate::UiIcon;
 use crate::geometry::{StagePt, StageRect, StageSize};
+use crate::{ButtonFeel, IntoButton};
+use prism_core::tool::Caller;
 
 pub(crate) const GUIDE_FLASH_SECS: f64 = 0.6;
 
@@ -178,11 +178,16 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(crate::guided::keys::guide_add(id), if full {
-            format!("Add guide, at most {at_most}")
-        } else {
-            "Add guide".to_string()
-        }, ButtonFeel::Plain).el()
+        .into_button(
+            crate::guided::keys::guide_add(id),
+            if full {
+                format!("Add guide, at most {at_most}")
+            } else {
+                "Add guide".to_string()
+            },
+            ButtonFeel::Plain,
+        )
+        .el()
         .opacity(if full { 0.38 } else { 1.0 })
         .child(icon(s, UiIcon::Add, 20.0).a11y_hidden())
         .child(
@@ -224,7 +229,13 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
             Some((def, ctx))
         });
     let shown = |at: Pt| match &map {
-        Some((def, ctx)) => s.hook_value(def, def.callbacks.forward(Caller::Gesture, inst.params(), ctx, at)).unwrap_or(at),
+        Some((def, ctx)) => s
+            .hook_value(
+                def,
+                def.callbacks
+                    .forward(Caller::Gesture, inst.params(), ctx, at),
+            )
+            .unwrap_or(at),
         None => at,
     };
     for (i, guide) in guides.iter().enumerate() {
@@ -241,55 +252,70 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
             s.session.guides.flash_until_secs = s.clock + GUIDE_FLASH_SECS;
         };
         list = list.child(
-            entry_row(format!("guide-row-{i}"), s.session.guides.selected == Some(i))
-                .child(
-                    entry_name(name.clone(), guide.enabled)
-                        .into_button(format!("guide-name-{i}"), format!("Select {name}"), ButtonFeel::Plain).el()
-                        .on_press(select),
-                )
-                .child(
-                    entry_button(
-                        s,
-                        format!("guide-toggle-{i}"),
-                        if guide.enabled { UiIcon::On } else { UiIcon::Off },
-                        if guide.enabled {
-                            "Hide guide"
-                        } else {
-                            "Show guide"
-                        },
+            entry_row(
+                format!("guide-row-{i}"),
+                s.session.guides.selected == Some(i),
+            )
+            .child(
+                entry_name(name.clone(), guide.enabled)
+                    .into_button(
+                        format!("guide-name-{i}"),
+                        format!("Select {name}"),
+                        ButtonFeel::Plain,
                     )
-                    .on_press(move |s: &mut State| {
-                        let Some(mut guides) =
-                            s.find_instance(id).map(|i| pending_guides::shown(s, i))
-                        else {
-                            return;
-                        };
-                        if let Some(g) = guides.get_mut(i) {
-                            g.enabled = !g.enabled;
-                            pending_guides::apply(s, id, &guides);
-                        }
-                    }),
+                    .el()
+                    .on_press(select),
+            )
+            .child(
+                entry_button(
+                    s,
+                    format!("guide-toggle-{i}"),
+                    if guide.enabled {
+                        UiIcon::On
+                    } else {
+                        UiIcon::Off
+                    },
+                    if guide.enabled {
+                        "Hide guide"
+                    } else {
+                        "Show guide"
+                    },
                 )
-                .child(
-                    entry_button(s, format!("guide-delete-{i}"), UiIcon::Remove, "Delete guide")
-                        .on_press(move |s: &mut State| {
-                            let Some(mut guides) =
-                                s.find_instance(id).map(|i| pending_guides::shown(s, i))
-                            else {
-                                return;
-                            };
-                            if i < guides.len() {
-                                guides.remove(i);
-                                let selected = match s.session.guides.selected {
-                                    Some(sel) if sel == i => None,
-                                    Some(sel) if sel > i => Some(sel - 1),
-                                    other => other,
-                                };
-                                pending_guides::apply(s, id, &guides);
-                                select_guide(s, id, selected);
-                            }
-                        }),
-                ),
+                .on_press(move |s: &mut State| {
+                    let Some(mut guides) = s.find_instance(id).map(|i| pending_guides::shown(s, i))
+                    else {
+                        return;
+                    };
+                    if let Some(g) = guides.get_mut(i) {
+                        g.enabled = !g.enabled;
+                        pending_guides::apply(s, id, &guides);
+                    }
+                }),
+            )
+            .child(
+                entry_button(
+                    s,
+                    format!("guide-delete-{i}"),
+                    UiIcon::Remove,
+                    "Delete guide",
+                )
+                .on_press(move |s: &mut State| {
+                    let Some(mut guides) = s.find_instance(id).map(|i| pending_guides::shown(s, i))
+                    else {
+                        return;
+                    };
+                    if i < guides.len() {
+                        guides.remove(i);
+                        let selected = match s.session.guides.selected {
+                            Some(sel) if sel == i => None,
+                            Some(sel) if sel > i => Some(sel - 1),
+                            other => other,
+                        };
+                        pending_guides::apply(s, id, &guides);
+                        select_guide(s, id, selected);
+                    }
+                }),
+            ),
         );
     }
     let fill = fill_path(s, id).and_then(|path| {
@@ -312,9 +338,10 @@ fn label_at(def: &ToolDef, path: &ParamPath) -> Option<String> {
     let top = def.params.iter().find(|p| p.key == path.top_key())?;
     match (&top.kind, path.segments()) {
         (_, [_]) => Some(top.label.clone()),
-        (ParamKind::Struct { fields }, [_, PathSeg::Key(key)]) => {
-            fields.iter().find(|f| f.key == *key).map(|f| f.label.clone())
-        }
+        (ParamKind::Struct { fields }, [_, PathSeg::Key(key)]) => fields
+            .iter()
+            .find(|f| f.key == *key)
+            .map(|f| f.label.clone()),
         _ => None,
     }
 }
@@ -378,7 +405,11 @@ pub(crate) fn guides_value(guides: &[Guide]) -> ParamValue {
 }
 
 pub(crate) fn write_guides(s: &mut State, id: InstanceId, guides: &[Guide], progress: Progress) {
-    let Some(path) = s.find_instance(id).and_then(|i| line_guides(s, i)).map(|g| g.lines.clone()) else {
+    let Some(path) = s
+        .find_instance(id)
+        .and_then(|i| line_guides(s, i))
+        .map(|g| g.lines.clone())
+    else {
         return;
     };
     set_param_value(s, id, &path, guides_value(guides), progress);
@@ -395,8 +426,13 @@ pub(crate) fn guide_screen_segments(
     guides
         .iter()
         .map(|guide| {
-            let (a, b) = guide.enabled.then(|| Some((forward(guide.start)?, forward(guide.end)?)))??;
-            Some((widgets::image_to_local(a, out_frame, img), widgets::image_to_local(b, out_frame, img)))
+            let (a, b) = guide
+                .enabled
+                .then(|| Some((forward(guide.start)?, forward(guide.end)?)))??;
+            Some((
+                widgets::image_to_local(a, out_frame, img),
+                widgets::image_to_local(b, out_frame, img),
+            ))
         })
         .collect()
 }
@@ -427,7 +463,10 @@ pub(crate) fn line_range(a: StagePt, b: StagePt, r: StageRect) -> Option<(f32, f
 }
 
 pub(crate) fn handle_on_stage(p: StagePt, stage: StageSize) -> bool {
-    p.x.is_finite() && p.y.is_finite() && (0.0..=stage.width).contains(&p.x) && (0.0..=stage.height).contains(&p.y)
+    p.x.is_finite()
+        && p.y.is_finite()
+        && (0.0..=stage.width).contains(&p.x)
+        && (0.0..=stage.height).contains(&p.y)
 }
 
 pub(crate) fn clip_rect(a: StageRect, b: StageRect) -> StageRect {
@@ -551,30 +590,52 @@ pub(crate) fn guide_canvas(
         return None;
     }
     let selected = s.session.guides.selected.filter(|_| armed);
-    let flash = ((s.session.guides.flash_until_secs - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
+    let flash =
+        ((s.session.guides.flash_until_secs - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
     if !(def.callbacks.defines(Hook::Forward) && def.callbacks.defines(Hook::Inverse)) {
         return None;
     }
     let def = s.engine.get()?.registry().tool_arc(&def.id)?;
-    let drag = s.session.guides.drag.as_ref().filter(|cd| cd.instance == id);
+    let drag = s
+        .session
+        .guides
+        .drag
+        .as_ref()
+        .filter(|cd| cd.instance == id);
     let (draw_guides, draw_params) = match drag {
         Some(cd) => (cd.guides.clone(), cd.params_at_down.clone()),
         None => (guides.clone(), inst.params().clone()),
     };
     let out_frame = s
-        .hook_defined(&def, def.callbacks.bounds(Caller::Gesture, &draw_params, &ctx, ctx.frame))?
+        .hook_defined(
+            &def,
+            def.callbacks
+                .bounds(Caller::Gesture, &draw_params, &ctx, ctx.frame),
+        )?
         .map(|r| Rect::from_size(r.width().max(1e-4), r.height().max(1e-4)))
         .unwrap_or(ctx.frame);
-    let forward_of = |params: &Params, at: Pt| s.hook_value(&def, def.callbacks.forward(Caller::Gesture, params, &ctx, at));
+    let forward_of = |params: &Params, at: Pt| {
+        s.hook_value(
+            &def,
+            def.callbacks.forward(Caller::Gesture, params, &ctx, at),
+        )
+    };
     let drawn: Vec<Option<(Pt, Pt)>> = (draw_guides.iter())
-        .map(|guide| Some((forward_of(&draw_params, guide.start)?, forward_of(&draw_params, guide.end)?)))
+        .map(|guide| {
+            Some((
+                forward_of(&draw_params, guide.start)?,
+                forward_of(&draw_params, guide.end)?,
+            ))
+        })
         .collect();
     let lines = s.line_layer(lay);
     let handles: Vec<StagePt> = if hide_visuals {
         Vec::new()
     } else {
         let img = lines.img;
-        let segments = guide_screen_segments(&draw_guides, out_frame, img, |at| forward_of(&draw_params, at));
+        let segments = guide_screen_segments(&draw_guides, out_frame, img, |at| {
+            forward_of(&draw_params, at)
+        });
         segments
             .into_iter()
             .flatten()
@@ -651,17 +712,29 @@ pub(crate) fn guide_canvas(
     let drag_ctx = ctx.clone();
     let inverse_def = def.clone();
     let inverse_at = move |s: &State, params: &Params, out: Pt| {
-        let at = s.hook_value(&inverse_def, inverse_def.callbacks.inverse(Caller::Gesture, params, &drag_ctx, out))?;
+        let at = s.hook_value(
+            &inverse_def,
+            inverse_def
+                .callbacks
+                .inverse(Caller::Gesture, params, &drag_ctx, out),
+        )?;
         Some(clamp_to_frame(at, drag_ctx.frame))
     };
-    let forward_at = move |s: &State, params: &Params, at: Pt| s.hook_value(&def, def.callbacks.forward(Caller::Gesture, params, &ctx, at));
+    let forward_at = move |s: &State, params: &Params, at: Pt| {
+        s.hook_value(
+            &def,
+            def.callbacks.forward(Caller::Gesture, params, &ctx, at),
+        )
+    };
     let input = el()
         .key(crate::guided::keys::guide_canvas(id))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
-            let img = s.zoom().image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
+            let img = s
+                .zoom()
+                .image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
             match d.phase {
                 Phase::Down => {
                     s.session.guides.drag = None;
@@ -671,12 +744,15 @@ pub(crate) fn guide_canvas(
                     };
                     let params = inst.params().clone();
                     let committed = pending_guides::shown(s, inst);
-                    let segments =
-                        guide_screen_segments(&committed, out_frame, img, |at| forward_at(s, &params, at));
+                    let segments = guide_screen_segments(&committed, out_frame, img, |at| {
+                        forward_at(s, &params, at)
+                    });
                     if d.clicks >= 2
                         && let Some(i) = nearest_guide(&segments, d.x, d.y)
                     {
-                        s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
+                        s.end_photo_gesture(
+                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
+                        );
                         s.cancel_original_speculation();
                         if i < committed.len() {
                             let mut guides = committed;
@@ -686,9 +762,12 @@ pub(crate) fn guide_canvas(
                         }
                         return;
                     }
-                    if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, StageSize::of_dragged(d), d.x, d.y)
+                    if let Some((index, endpoint)) =
+                        nearest_guide_endpoint(&segments, StageSize::of_dragged(d), d.x, d.y)
                     {
-                        s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
+                        s.end_photo_gesture(
+                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
+                        );
                         s.cancel_original_speculation();
                         select_guide(s, id, Some(index));
                         s.session.guides.drag = Some(GuideDrag {
@@ -711,8 +790,13 @@ pub(crate) fn guide_canvas(
                     let Some(at) = inverse_at(s, &params, out) else {
                         return;
                     };
-                    if s.session.guides.open == Some(id) && s.session.guides.armed && committed.len() < at_most {
-                        s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
+                    if s.session.guides.open == Some(id)
+                        && s.session.guides.armed
+                        && committed.len() < at_most
+                    {
+                        s.end_photo_gesture(
+                            crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
+                        );
                         s.cancel_original_speculation();
                         s.session.guides.drag = Some(GuideDrag {
                             instance: id,
@@ -835,7 +919,9 @@ pub(crate) fn guide_canvas(
 pub(crate) fn poll_guide_selection(s: &mut State, clock: f64) -> Needs {
     let mut needs = Needs::NOTHING;
     if s.session.guides.selected.is_some()
-        && s.session.guides.open
+        && s.session
+            .guides
+            .open
             .and_then(|id| s.find_instance(id))
             .is_none_or(|i| pending_guides::shown(s, i).len() != s.session.guides.selected_len)
     {

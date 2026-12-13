@@ -18,7 +18,9 @@ pub(crate) struct PhotoTap {
 enum ChromeToggle {
     #[default]
     NotAsked,
-    DueOnceNoSecondTapCame { tapped_at: f64 },
+    DueOnceNoSecondTapCame {
+        tapped_at: f64,
+    },
 }
 
 #[derive(Default)]
@@ -40,7 +42,12 @@ impl Taps {
         self.chrome_toggle = ChromeToggle::NotAsked;
     }
 
-    pub(crate) fn pressed_for_a_second_tap(&mut self, now: f64, at: StagePt, on_photo: impl FnOnce() -> bool) -> bool {
+    pub(crate) fn pressed_for_a_second_tap(
+        &mut self,
+        now: f64,
+        at: StagePt,
+        on_photo: impl FnOnce() -> bool,
+    ) -> bool {
         self.cancel_the_chrome_toggle();
         let second = self.last.is_some_and(|last| {
             (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - last.at_secs))
@@ -59,13 +66,21 @@ impl Taps {
     }
 
     #[must_use = "the caller wakes the app when the chrome toggle comes due"]
-    pub(crate) fn released(&mut self, tap_on_the_photo: Option<PhotoTap>, toggles_the_chrome_at: Option<f64>) -> Option<Duration> {
+    pub(crate) fn released(
+        &mut self,
+        tap_on_the_photo: Option<PhotoTap>,
+        toggles_the_chrome_at: Option<f64>,
+    ) -> Option<Duration> {
         self.last = tap_on_the_photo;
         self.chrome_toggle = match toggles_the_chrome_at {
             Some(tapped_at) => ChromeToggle::DueOnceNoSecondTapCame { tapped_at },
             None => ChromeToggle::NotAsked,
         };
-        toggles_the_chrome_at.map(|_| Duration::from_secs_f64(DOUBLE_TAP_WINDOW_SECS + A_DUE_TOGGLE_WAKES_AFTER_THE_WINDOW_BY_SECS))
+        toggles_the_chrome_at.map(|_| {
+            Duration::from_secs_f64(
+                DOUBLE_TAP_WINDOW_SECS + A_DUE_TOGGLE_WAKES_AFTER_THE_WINDOW_BY_SECS,
+            )
+        })
     }
 
     pub(crate) fn take_a_due_chrome_toggle(&mut self, clock: f64) -> bool {

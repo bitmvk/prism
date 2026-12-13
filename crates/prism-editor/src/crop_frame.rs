@@ -1,21 +1,25 @@
-use crate::geometry::UvRect;
+use crate::document::Progress;
 use crate::geometry::StagePt;
-use prism_core::tool::Caller;
-use crate::document::{Progress};
+use crate::geometry::UvRect;
+use crate::session::view::{CroppingInputs, How, ViewTransform};
 use crate::{
-    CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt,
-    Rect, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
+    CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt, Rect, State, Tx,
+    ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
 };
 use prism_core::edit::Instance;
 use prism_core::params::ParamPath;
+use prism_core::tool::Caller;
 use prism_core::tool::{HandleShape, ToolDef, ToolId};
 use std::borrow::Cow;
 use std::time::Duration;
-use crate::session::view::{CroppingInputs, How, ViewTransform};
 
 impl State {
     pub(crate) fn cropping_tool(&self, id: InstanceId) -> Option<&ToolDef> {
-        let def = self.engine.get()?.registry().tool(self.find_instance(id)?.tool())?;
+        let def = self
+            .engine
+            .get()?
+            .registry()
+            .tool(self.find_instance(id)?.tool())?;
         def.crop_controls().is_some().then_some(def)
     }
 
@@ -29,7 +33,11 @@ impl State {
 
     fn cropping_outcome(&self, id: InstanceId) -> Option<Option<Params>> {
         let engine_epoch = self.engine.with_epoch().map(|at| at.epoch);
-        let inputs = CroppingInputs { content: self.session.doc.content_version(), instance: id, engine_epoch };
+        let inputs = CroppingInputs {
+            content: self.session.doc.content_version(),
+            instance: id,
+            engine_epoch,
+        };
         self.session.view.cropping.for_inputs(inputs, || {
             self.session.doc.rec()?;
             let inst = self.find_instance(id)?;
@@ -42,7 +50,13 @@ impl State {
     pub(crate) fn drawn_instance(&self, id: InstanceId) -> Option<Cow<'_, Instance>> {
         let inst = self.find_instance(id)?;
         let view = self.crop_view_params(id);
-        let draft = self.session.view.crop.draft.as_ref().filter(|(d, _)| *d == id);
+        let draft = self
+            .session
+            .view
+            .crop
+            .draft
+            .as_ref()
+            .filter(|(d, _)| *d == id);
         if view.is_none() && draft.is_none() {
             return Some(Cow::Borrowed(inst));
         }
@@ -55,7 +69,12 @@ impl State {
     }
 }
 
-pub(crate) fn write_crop_rect(s: &State, tool: &ToolId, params: &mut Params, rect: ParamValue) -> Option<()> {
+pub(crate) fn write_crop_rect(
+    s: &State,
+    tool: &ToolId,
+    params: &mut Params,
+    rect: ParamValue,
+) -> Option<()> {
     let def = s.engine.get()?.registry().tool(tool)?;
     let path = &def.crop_controls()?.rect;
     def.params.write_computed_value(params, path, rect).ok()
@@ -68,7 +87,11 @@ pub(crate) fn shown_value(s: &State, id: InstanceId, path: &ParamPath) -> Option
     crate::current_value(s, id, path).cloned()
 }
 
-pub(crate) fn draft_value<'a>(s: &'a State, id: InstanceId, path: &ParamPath) -> Option<&'a ParamValue> {
+pub(crate) fn draft_value<'a>(
+    s: &'a State,
+    id: InstanceId,
+    path: &ParamPath,
+) -> Option<&'a ParamValue> {
     let (d, rect) = s.session.view.crop.draft.as_ref()?;
     (*d == id && rect_path(s, id).as_ref() == Some(path)).then_some(rect)
 }
@@ -100,7 +123,10 @@ pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
 
 fn rects_equal_up_to_float_noise(a: &Rect, b: &Rect) -> bool {
     let close = |x: f32, y: f32| (x - y).abs() <= 1e-5 * x.abs().max(y.abs()).max(1.0);
-    close(a.min.x, b.min.x) && close(a.min.y, b.min.y) && close(a.max.x, b.max.x) && close(a.max.y, b.max.y)
+    close(a.min.x, b.min.x)
+        && close(a.min.y, b.min.y)
+        && close(a.max.x, b.max.x)
+        && close(a.max.y, b.max.y)
 }
 
 const MIN_CROP_SIDE_OF_FRAME_SHORT_SIDE: f32 = 0.02;
@@ -143,7 +169,9 @@ pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> b
         return false;
     };
     if s.session.view.gesture_running() || clock < at + CROP_ORPHAN_SECS {
-        tx.wake_after(Duration::from_secs_f64((at + CROP_ORPHAN_SECS - clock).max(0.0)));
+        tx.wake_after(Duration::from_secs_f64(
+            (at + CROP_ORPHAN_SECS - clock).max(0.0),
+        ));
         return false;
     }
     commit_crop_draft(s);
@@ -156,9 +184,16 @@ fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
     let ctx = s.tool_ctx_cached(inst)?;
     let drawn = s.drawn_instance(id)?;
     let uncropped = s.hook_value(def, def.uncropped(Caller::Gesture, drawn.params()))?;
-    let frame = s.hook_value(def, def.callbacks.bounds(Caller::Gesture, &uncropped, &ctx, ctx.frame))?;
+    let frame = s.hook_value(
+        def,
+        def.callbacks
+            .bounds(Caller::Gesture, &uncropped, &ctx, ctx.frame),
+    )?;
     let rect = s
-        .hook_value(def, def.callbacks.handles(Caller::Gesture, drawn.params(), &ctx))?
+        .hook_value(
+            def,
+            def.callbacks.handles(Caller::Gesture, drawn.params(), &ctx),
+        )?
         .into_iter()
         .find_map(|h| match h.shape {
             HandleShape::Rect(r) => Some(r),
@@ -180,11 +215,18 @@ fn box_uv(rect: Rect, frame: Rect) -> (UvRect, crate::geometry::Aspect) {
     )
 }
 
-fn framed(s: &State, uv: crate::geometry::UvRect, aspect: crate::geometry::Aspect) -> (f32, StagePt) {
+fn framed(
+    s: &State,
+    uv: crate::geometry::UvRect,
+    aspect: crate::geometry::Aspect,
+) -> (f32, StagePt) {
     let stage = s.zoom().stage_size();
     let fit = s.zoom().fit_rect(stage, aspect);
     let inset = s.zoom().inset_in(stage);
-    let (bw, bh) = (fit.size.width * (uv.u1 - uv.u0), fit.size.height * (uv.v1 - uv.v0));
+    let (bw, bh) = (
+        fit.size.width * (uv.u1 - uv.u0),
+        fit.size.height * (uv.v1 - uv.v0),
+    );
     if bw <= 0.0 || bh <= 0.0 {
         return (1.0, StagePt::ORIGIN);
     }
@@ -197,7 +239,11 @@ fn framed(s: &State, uv: crate::geometry::UvRect, aspect: crate::geometry::Aspec
     let (w, h) = (fit.size.width * z, fit.size.height * z);
     let centre = [(uv.u0 + uv.u1) * 0.5, (uv.v0 + uv.v1) * 0.5];
     let pan = StagePt::new(w * (0.5 - centre[0]), h * (0.5 - centre[1]));
-    (z, s.zoom().clamp_pan(stage, crate::geometry::StageSize::new(w, h), pan))
+    (
+        z,
+        s.zoom()
+            .clamp_pan(stage, crate::geometry::StageSize::new(w, h), pan),
+    )
 }
 
 fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool {
@@ -243,8 +289,15 @@ pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
         s.session.view.crop.framed = None;
         return false;
     };
-    let entering = !s.session.view.crop.framed.is_some_and(|(at, _, _)| at == id);
-    if (!entering && (s.session.shown.fit.crop_view() != Some(CropView::Crop(id)) || s.session.stage.anim.is_some()))
+    let entering = !s
+        .session
+        .view
+        .crop
+        .framed
+        .is_some_and(|(at, _, _)| at == id);
+    if (!entering
+        && (s.session.shown.fit.crop_view() != Some(CropView::Crop(id))
+            || s.session.stage.anim.is_some()))
         || s.canvas_drag.is_some()
         || s.session.view.gesture_running()
         || s.session.view.animation().is_some()
@@ -344,12 +397,18 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
 
 fn pinch_point(s: &State, at: StagePt, frame: Rect, r: Rect) -> Option<Pt> {
     let stage = s.zoom().stage_size();
-    let img = s.zoom().image_rect(stage, crate::geometry::Aspect::width_per_height(frame.width(), frame.height()));
+    let img = s.zoom().image_rect(
+        stage,
+        crate::geometry::Aspect::width_per_height(frame.width(), frame.height()),
+    );
     if img.size.is_empty() || !(at.x.is_finite() && at.y.is_finite()) {
         return None;
     }
     let p = crate::widgets::local_to_image(at.x, at.y, frame, img);
-    Some(Pt::new(p.x.clamp(r.min.x, r.max.x), p.y.clamp(r.min.y, r.max.y)))
+    Some(Pt::new(
+        p.x.clamp(r.min.x, r.max.x),
+        p.y.clamp(r.min.y, r.max.y),
+    ))
 }
 
 fn frame_after_pinch(s: &mut State, id: InstanceId, tx: &mut Tx) {

@@ -44,8 +44,15 @@ pub fn srgb_tensor(srgb: &[[f32; 3]], size: Size, spec: &InputSpec, to: Size) ->
     out
 }
 
-fn area_average_taps_when_shrinking(o: u32, n_from: u32, src_px_per_dst_px: f32) -> Vec<(usize, f32)> {
-    let (a, b) = (o as f32 * src_px_per_dst_px, (o + 1) as f32 * src_px_per_dst_px);
+fn area_average_taps_when_shrinking(
+    o: u32,
+    n_from: u32,
+    src_px_per_dst_px: f32,
+) -> Vec<(usize, f32)> {
+    let (a, b) = (
+        o as f32 * src_px_per_dst_px,
+        (o + 1) as f32 * src_px_per_dst_px,
+    );
     let mut taps = Vec::new();
     let mut i = a.floor() as u32;
     while (i as f32) < b && i < n_from {
@@ -56,11 +63,7 @@ fn area_average_taps_when_shrinking(o: u32, n_from: u32, src_px_per_dst_px: f32)
     taps
 }
 
-fn center_aligned_bilinear_taps(
-    o: u32,
-    n_from: u32,
-    src_px_per_dst_px: f32,
-) -> Vec<(usize, f32)> {
+fn center_aligned_bilinear_taps(o: u32, n_from: u32, src_px_per_dst_px: f32) -> Vec<(usize, f32)> {
     let p = ((o as f32 + 0.5) * src_px_per_dst_px - 0.5).clamp(0.0, (n_from - 1) as f32);
     let i = p.floor() as usize;
     let f = p - i as f32;
@@ -84,11 +87,7 @@ pub fn resample<const C: usize>(src: &[[f32; C]], from: Size, to: Size) -> Vec<[
                 if src_px_per_dst_px > 1.0 {
                     area_average_taps_when_shrinking(o, n_from, src_px_per_dst_px)
                 } else {
-                    center_aligned_bilinear_taps(
-                        o,
-                        n_from,
-                        src_px_per_dst_px,
-                    )
+                    center_aligned_bilinear_taps(o, n_from, src_px_per_dst_px)
                 }
             })
             .collect()
@@ -129,7 +128,11 @@ mod tests {
         );
         let src: Vec<[f32; 1]> = (0..4).map(|x| [x as f32]).collect();
         let got = resample(&src, Size::new(4, 1), Size::new(2, 1));
-        assert_eq!(got, vec![[0.5], [2.5]], "a 4 px ramp halves to its 2 px means");
+        assert_eq!(
+            got,
+            vec![[0.5], [2.5]],
+            "a 4 px ramp halves to its 2 px means"
+        );
     }
 
     #[test]

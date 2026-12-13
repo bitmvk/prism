@@ -38,11 +38,7 @@ impl Catalog {
                 Self::VERSION
             )));
         }
-        let models = raw
-            .models
-            .into_iter()
-            .filter_map(runnable_entry)
-            .collect();
+        let models = raw.models.into_iter().filter_map(runnable_entry).collect();
         Ok(Self {
             version: raw.version,
             models,
@@ -56,9 +52,7 @@ impl Catalog {
 
 const MAX_CATALOG_BYTES: u64 = 4 << 20;
 
-fn runnable_entry(
-    raw: serde_json::Value,
-) -> Option<CatalogEntry> {
+fn runnable_entry(raw: serde_json::Value) -> Option<CatalogEntry> {
     let entry = serde_json::from_value::<CatalogEntry>(raw).ok()?;
     let valid = entry.manifest.validate().is_ok() && is_sha256(&entry.sha256);
     (valid && entry.manifest.format.runs_here()).then_some(entry)

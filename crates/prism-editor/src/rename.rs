@@ -1,7 +1,7 @@
-use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
-use crate::document::{Change};
+use crate::document::Change;
 use crate::value_entry::{dialog_button, dialog_card, dialog_field};
+use crate::{ButtonFeel, IntoButton};
 use crate::{State, default_instance_name, icon, masks};
 use prism_core::edit::InstanceId;
 use rune::tok::{self, TextStyle, type_};
@@ -62,7 +62,9 @@ fn own_name(name: Option<&str>) -> Option<String> {
 }
 
 pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
-    let Some(rec) = s.session.doc.rec() else { return };
+    let Some(rec) = s.session.doc.rec() else {
+        return;
+    };
     let r = if let Some(m) = rec.find_mask_stack(id) {
         Rename {
             id,
@@ -88,7 +90,10 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
     let mut edit = TextEdit::new(r.custom_at_open.clone().unwrap_or_default());
     edit.anchor = 0;
     edit.focus = edit.text.len();
-    s.rename = Renaming { open: Some(r), text: edit };
+    s.rename = Renaming {
+        open: Some(r),
+        text: edit,
+    };
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,7 +104,10 @@ pub(crate) struct InlineAt {
 
 impl InlineAt {
     pub(crate) fn over(s: &State, id: InstanceId, anchor: String) -> Option<Self> {
-        Some(Self { anchor, rect: s.session.name_rects.of(id)? })
+        Some(Self {
+            anchor,
+            rect: s.session.name_rects.of(id)?,
+        })
     }
 }
 
@@ -112,7 +120,8 @@ impl NameRects {
     }
 
     pub(crate) fn keep_only_the_rows_of(&mut self, rec: &prism_core::EditRecord) {
-        self.0.retain(|id, _| rec.find(*id).is_some() || rec.find_mask_stack(*id).is_some());
+        self.0
+            .retain(|id, _| rec.find(*id).is_some() || rec.find_mask_stack(*id).is_some());
     }
 }
 
@@ -179,7 +188,12 @@ fn inline(s: &State, font: TextStyle) -> Option<El> {
             .border(1.0, tok::accent(0, true))
             .help("Enter saves, Esc cancels. Leave empty for the default name.")
             .child(input)
-            .anchored(at.anchor.clone(), Side::Bottom, Align::Start, -(at.rect[3] + INLINE_H) * 0.5)
+            .anchored(
+                at.anchor.clone(),
+                Side::Bottom,
+                Align::Start,
+                -(at.rect[3] + INLINE_H) * 0.5,
+            )
             .modal(true, apply),
     )
 }
@@ -189,7 +203,9 @@ pub(crate) fn close(s: &mut State) {
 }
 
 pub(crate) fn apply(s: &mut State) {
-    let Some(r) = s.rename.open.take() else { return };
+    let Some(r) = s.rename.open.take() else {
+        return;
+    };
     let typed: String = s
         .rename
         .text
@@ -226,7 +242,12 @@ pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool
         .radius(8.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(crate::rename::keys::rename(id), format!("Rename {name}"), ButtonFeel::Plain).el()
+        .into_button(
+            crate::rename::keys::rename(id),
+            format!("Rename {name}"),
+            ButtonFeel::Plain,
+        )
+        .el()
         .child(
             text(name)
                 .font(type_::BODY)
@@ -270,15 +291,33 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
             .on_press(apply),
     ];
     let opened = r.opened_at_clock;
-    let label = format!("{title}: {}", r.custom_at_open.as_deref().unwrap_or(&r.default_placeholder));
-    let card = dialog_card(crate::Look::of(s), "rename-dialog", label, title, body, buttons)
-        .modal_tx(true, move |s: &mut State, tx| {
-            let past_double_tap = tx.clock().max(s.clock) - opened > crate::DOUBLE_TAP_WINDOW_SECS;
-            if past_double_tap {
-                close(s);
-            }
-        });
-    Some(crate::modal_layers(crate::Look::of(s), "rename", crate::Scrim::Dialog, card, avoid))
+    let label = format!(
+        "{title}: {}",
+        r.custom_at_open
+            .as_deref()
+            .unwrap_or(&r.default_placeholder)
+    );
+    let card = dialog_card(
+        crate::Look::of(s),
+        "rename-dialog",
+        label,
+        title,
+        body,
+        buttons,
+    )
+    .modal_tx(true, move |s: &mut State, tx| {
+        let past_double_tap = tx.clock().max(s.clock) - opened > crate::DOUBLE_TAP_WINDOW_SECS;
+        if past_double_tap {
+            close(s);
+        }
+    });
+    Some(crate::modal_layers(
+        crate::Look::of(s),
+        "rename",
+        crate::Scrim::Dialog,
+        card,
+        avoid,
+    ))
 }
 
 #[cfg(test)]

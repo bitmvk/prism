@@ -1,18 +1,18 @@
+use crate::edit::BlobContent;
+use crate::error::{ToolFailure, ToolFailures};
 use crate::exec::{CachedFramePixels, LayerRaster, RangeInput};
 use crate::gpu::{Img, LutVolume, ScratchPool};
 use crate::io::SourceImage;
-use crate::edit::BlobContent;
+use crate::lock::Leaf;
+use crate::params::Params;
 use crate::plan::{Layout, Uniforms};
 use crate::resolve::RunView;
-use crate::error::{ToolFailure, ToolFailures};
-use crate::params::Params;
 use crate::tool::{CpuImage, ParamReads, ProbeValue, Recorded};
 use crate::util::{ContentHash, Lru, mix};
 use std::any::Any;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::sync::Arc;
-use crate::lock::Leaf;
 
 pub(crate) struct Key<K> {
     source: Arc<str>,
@@ -39,7 +39,10 @@ impl<K> Key<K> {
 
     pub(crate) fn of_content(content: u64) -> Self {
         static SHARED_BY_EVERY_SOURCE: std::sync::OnceLock<Arc<str>> = std::sync::OnceLock::new();
-        Self::new(SHARED_BY_EVERY_SOURCE.get_or_init(|| "".into()).clone(), content)
+        Self::new(
+            SHARED_BY_EVERY_SOURCE.get_or_init(|| "".into()).clone(),
+            content,
+        )
     }
 }
 
@@ -133,7 +136,12 @@ impl DevelopInputs {
         Self::with_raw_key(src, res, res.raw_key(), data_gen)
     }
 
-    pub(crate) fn with_raw_key(src: &SourceImage, res: RunView, raw_key: u64, data_gen: u64) -> Self {
+    pub(crate) fn with_raw_key(
+        src: &SourceImage,
+        res: RunView,
+        raw_key: u64,
+        data_gen: u64,
+    ) -> Self {
         WorkingInputs::of(src, res, data_gen).developed_by(raw_key)
     }
 
@@ -221,7 +229,9 @@ impl ProbeOutcomes {
     const KEPT_PER_SITE: usize = 8;
 
     fn position_for(&self, params: &Params) -> Option<usize> {
-        self.0.iter().position(|o| o.reads.values_in(params) == o.values_read)
+        self.0
+            .iter()
+            .position(|o| o.reads.values_in(params) == o.values_read)
     }
 
     fn promoted(&self, at: usize) -> Self {
@@ -237,7 +247,12 @@ impl ProbeOutcomes {
             reads: recorded.reads,
             outcome: recorded.value,
         };
-        Self(std::iter::once(newest).chain(self.0.iter().cloned()).take(Self::KEPT_PER_SITE).collect())
+        Self(
+            std::iter::once(newest)
+                .chain(self.0.iter().cloned())
+                .take(Self::KEPT_PER_SITE)
+                .collect(),
+        )
     }
 
     fn bytes(&self) -> u64 {
@@ -246,7 +261,12 @@ impl ProbeOutcomes {
 }
 
 impl Caches {
-    pub(crate) fn probe_outcome(&self, site: &Key<ProbeSiteKey>, params: &Params, hold: &Hold) -> Option<ProbeOutcome> {
+    pub(crate) fn probe_outcome(
+        &self,
+        site: &Key<ProbeSiteKey>,
+        params: &Params,
+        hold: &Hold,
+    ) -> Option<ProbeOutcome> {
         let outcomes = self.get(site, hold)?;
         let at = outcomes.position_for(params)?;
         let hit = outcomes.0[at].outcome.clone();
@@ -258,8 +278,17 @@ impl Caches {
         Some(hit)
     }
 
-    pub(crate) fn remember_probe(&self, site: Key<ProbeSiteKey>, params: &Params, recorded: Recorded<ProbeOutcome>, hold: &Hold) {
-        let earlier = self.get(&site, hold).map(|o| (*o).clone()).unwrap_or_default();
+    pub(crate) fn remember_probe(
+        &self,
+        site: Key<ProbeSiteKey>,
+        params: &Params,
+        recorded: Recorded<ProbeOutcome>,
+        hold: &Hold,
+    ) {
+        let earlier = self
+            .get(&site, hold)
+            .map(|o| (*o).clone())
+            .unwrap_or_default();
         let outcomes = earlier.with(params, recorded);
         let bytes = outcomes.bytes();
         drop(self.put(site, outcomes, bytes, hold));
@@ -378,7 +407,11 @@ impl Store {
         let scaled = |share: u64| (share as u128 * total as u128 / table.total() as u128) as u64;
         match self {
             Store::Frames => {
-                let rest: u64 = Store::ALL.iter().filter(|&&s| s != Store::Frames).map(|&s| scaled(table.share(s))).sum();
+                let rest: u64 = Store::ALL
+                    .iter()
+                    .filter(|&&s| s != Store::Frames)
+                    .map(|&s| scaled(table.share(s)))
+                    .sum();
                 total.saturating_sub(rest + scaled(table.binned_sources_reserve()))
             }
             other => scaled(table.share(other)),
@@ -386,9 +419,9 @@ impl Store {
     }
 }
 
-
 const BAKED_MASK_BYTES_PER_PX: u64 = 1;
-const LARGEST_SOURCE_PX: u64 = crate::io::SourceImage::DEFAULT_MAX_MEGAPIXELS as u64 * crate::io::PX_PER_MEGAPIXEL;
+const LARGEST_SOURCE_PX: u64 =
+    crate::io::SourceImage::DEFAULT_MAX_MEGAPIXELS as u64 * crate::io::PX_PER_MEGAPIXEL;
 const LARGEST_BLOB_TEXTURE: u64 = (LARGEST_SOURCE_PX * BAKED_MASK_BYTES_PER_PX).div_ceil(MIB) * MIB;
 
 #[derive(Clone, Copy)]
@@ -665,7 +698,13 @@ impl Caches {
         Some(hold.keep_if_read_again::<K>(hit))
     }
 
-    pub(crate) fn put<K: Cached>(&self, key: Key<K>, value: K::Value, bytes: u64, hold: &Hold) -> Arc<K::Value> {
+    pub(crate) fn put<K: Cached>(
+        &self,
+        key: Key<K>,
+        value: K::Value,
+        bytes: u64,
+        hold: &Hold,
+    ) -> Arc<K::Value> {
         let value = hold.keep_if_read_again::<K>(Arc::new(value));
         K::lru(self).lock().put(key, value.clone(), bytes);
         value
@@ -695,7 +734,11 @@ impl Caches {
         }
     }
 
-    pub(crate) fn scratch_texture(&self, size: crate::geom::Size, format: wgpu::TextureFormat) -> Option<Img> {
+    pub(crate) fn scratch_texture(
+        &self,
+        size: crate::geom::Size,
+        format: wgpu::TextureFormat,
+    ) -> Option<Img> {
         self.scratch.lock().take(size, format)
     }
 
@@ -711,14 +754,21 @@ impl Caches {
         self.scratch.lock().kept_elsewhere(img);
     }
 
-    pub(crate) fn blob_texture(&self, blob: &BlobContent, hold: &Hold, build: impl FnOnce() -> Option<Img>) -> Option<Arc<Img>> {
+    pub(crate) fn blob_texture(
+        &self,
+        blob: &BlobContent,
+        hold: &Hold,
+        build: impl FnOnce() -> Option<Img>,
+    ) -> Option<Arc<Img>> {
         let hit = self.blob_textures.lock().get(blob);
         if let Some(hit) = hit {
             return Some(hold.keep(hit));
         }
         let img = hold.keep(Arc::new(build()?));
         let bytes = crate::exec::img_bytes(&img);
-        self.blob_textures.lock().put(blob.clone(), img.clone(), bytes);
+        self.blob_textures
+            .lock()
+            .put(blob.clone(), img.clone(), bytes);
         Some(img)
     }
 
@@ -816,22 +866,32 @@ mod tests {
             Store::ProbeStats => crate::tool::ProbeValue::MAX_DATA as u64 * 4,
             Store::Layouts => LAYOUT_OF_A_LONG_STACK,
             Store::Uniforms => LAYOUT_OF_A_LONG_STACK,
-            Store::Atlases => CURVE_ROWS_IN_ONE_PLAN * crate::wgsl::ATLAS_WIDTH as u64 * RGBA32F_BYTES,
+            Store::Atlases => {
+                CURVE_ROWS_IN_ONE_PLAN * crate::wgsl::ATLAS_WIDTH as u64 * RGBA32F_BYTES
+            }
             Store::Luts => LUTS_IN_ONE_PLAN * crate::wgsl::LUT_TEXELS as u64 * RGBA32F_BYTES,
-            Store::DataBuffers => STROKE_DABS_OF_A_LONG_PAINTING * crate::wgsl::DAB_LEN as u64 * R32F_BYTES,
+            Store::DataBuffers => {
+                STROKE_DABS_OF_A_LONG_PAINTING * crate::wgsl::DAB_LEN as u64 * R32F_BYTES
+            }
             Store::Proxies => {
                 let long = PHONE_PREVIEW_PROXY_LONG_EDGE;
                 long * (long * 3).div_ceil(4) * RGBA16F_BYTES
             }
             Store::Scratch => square(PHONE_MAX_TILE_SIDE, RGBA32F_BYTES),
-            Store::AnalysisBases => ANALYSIS_BASES_KEPT_TOGETHER * square(ANALYSIS_LONG_EDGE, RGBA16F_BYTES),
+            Store::AnalysisBases => {
+                ANALYSIS_BASES_KEPT_TOGETHER * square(ANALYSIS_LONG_EDGE, RGBA16F_BYTES)
+            }
         }
     }
 
     #[test]
     fn the_binned_sources_reserve_holds_the_largest_phone_source_binned() {
         for total in [PHONE_CACHE_TOTAL, DESKTOP_CACHE_TOTAL] {
-            assert!(binned_sources_reserve_of(total) >= binned_bytes_of(PHONE_LARGEST_SOURCE), "at {} MiB", total / MIB);
+            assert!(
+                binned_sources_reserve_of(total) >= binned_bytes_of(PHONE_LARGEST_SOURCE),
+                "at {} MiB",
+                total / MIB
+            );
         }
     }
 
@@ -844,9 +904,20 @@ mod tests {
 
     #[test]
     fn the_shares_sum_to_the_total() {
-        for total in [0, 1 << 10, 64 * MIB, PHONE_CACHE_TOTAL, DESKTOP_CACHE_TOTAL, 3 * PHONE_CACHE_TOTAL + 7] {
+        for total in [
+            0,
+            1 << 10,
+            64 * MIB,
+            PHONE_CACHE_TOTAL,
+            DESKTOP_CACHE_TOTAL,
+            3 * PHONE_CACHE_TOTAL + 7,
+        ] {
             let sum: u64 = Store::ALL.iter().map(|s| s.share_of(total)).sum();
-            assert_eq!(sum + binned_sources_reserve_of(total), total, "shares of {total}");
+            assert_eq!(
+                sum + binned_sources_reserve_of(total),
+                total,
+                "shares of {total}"
+            );
         }
     }
 
@@ -879,7 +950,11 @@ mod tests {
     #[test]
     fn the_pool_holds_everything_one_encoder_releases() {
         for total in [PHONE_CACHE_TOTAL, DESKTOP_CACHE_TOTAL] {
-            assert!(Store::Scratch.share_of(total) >= crate::gpu::ENCODER_RETAINS_AT_MOST, "at {} MiB", total / MIB);
+            assert!(
+                Store::Scratch.share_of(total) >= crate::gpu::ENCODER_RETAINS_AT_MOST,
+                "at {} MiB",
+                total / MIB
+            );
         }
     }
 
@@ -904,11 +979,22 @@ mod tests {
         let caches = Caches::new(0);
         let key = || Key::<UploadKey>::new("s".into(), 1);
         let hold = Hold::new(&caches);
-        let upload = Img::new(&gpu, crate::geom::Size::new(4, 4), wgpu::TextureFormat::R32Float, "upload");
+        let upload = Img::new(
+            &gpu,
+            crate::geom::Size::new(4, 4),
+            wgpu::TextureFormat::R32Float,
+            "upload",
+        );
         drop(caches.put(key(), upload, 1 << 20, &hold));
-        assert!(hold.held.lock().is_empty(), "the render's hold does not keep it");
+        assert!(
+            hold.held.lock().is_empty(),
+            "the render's hold does not keep it"
+        );
         caches.trim();
-        assert!(!caches.uploads.lock().contains(&key()), "trimmed while the render still runs, once its tile let go");
+        assert!(
+            !caches.uploads.lock().contains(&key()),
+            "trimmed while the render still runs, once its tile let go"
+        );
     }
 
     #[test]
@@ -923,16 +1009,39 @@ mod tests {
         };
         let reads_a = || crate::tool::ParamReads::Paths(vec![crate::params::ParamPath::key("a")]);
         let remember = |a: f32| {
-            let outcome = ProbeOutcome::Computed(Arc::new(ProbeValue { stat: [a, 0.0, 0.0, 0.0], data: Vec::new() }));
-            caches.remember_probe(site(), &params_with(a), Recorded::new(outcome, reads_a(), Default::default()), &hold);
+            let outcome = ProbeOutcome::Computed(Arc::new(ProbeValue {
+                stat: [a, 0.0, 0.0, 0.0],
+                data: Vec::new(),
+            }));
+            caches.remember_probe(
+                site(),
+                &params_with(a),
+                Recorded::new(outcome, reads_a(), Default::default()),
+                &hold,
+            );
         };
         for a in 0..ProbeOutcomes::KEPT_PER_SITE {
             remember(a as f32);
         }
-        assert!(caches.probe_outcome(&site(), &params_with(0.0), &hold).is_some(), "the oldest is still kept");
+        assert!(
+            caches
+                .probe_outcome(&site(), &params_with(0.0), &hold)
+                .is_some(),
+            "the oldest is still kept"
+        );
         remember(100.0);
-        assert!(caches.probe_outcome(&site(), &params_with(0.0), &hold).is_some(), "read again, it moved ahead of the others");
-        assert!(caches.probe_outcome(&site(), &params_with(1.0), &hold).is_none(), "the least recently read went instead");
+        assert!(
+            caches
+                .probe_outcome(&site(), &params_with(0.0), &hold)
+                .is_some(),
+            "read again, it moved ahead of the others"
+        );
+        assert!(
+            caches
+                .probe_outcome(&site(), &params_with(1.0), &hold)
+                .is_none(),
+            "the least recently read went instead"
+        );
     }
 
     #[test]
@@ -946,8 +1055,14 @@ mod tests {
         };
         let computed = Recorded::reading_everything(ProbeOutcome::Computed(Arc::new(value)));
         caches.remember_probe(key(), &Params::default(), computed, &hold);
-        assert!(caches.probe_stats.lock().contains(&key()), "over a zero budget, still held by the render");
+        assert!(
+            caches.probe_stats.lock().contains(&key()),
+            "over a zero budget, still held by the render"
+        );
         drop(hold);
-        assert!(!caches.probe_stats.lock().contains(&key()), "trimmed when the render's hold ends");
+        assert!(
+            !caches.probe_stats.lock().contains(&key()),
+            "trimmed when the render's hold ends"
+        );
     }
 }

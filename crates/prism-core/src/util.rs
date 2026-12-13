@@ -173,7 +173,9 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
     pub fn trim(&mut self) {
         let mut idx = self.least_recent;
         while self.used_bytes > self.budget_bytes && idx != NO_ENTRY {
-            let entry = self.entries[idx].as_ref().expect("the recency list links only live entries");
+            let entry = self.entries[idx]
+                .as_ref()
+                .expect("the recency list links only live entries");
             let newer = entry.prev;
             if !is_held_outside(&entry.value) {
                 self.remove(idx);
@@ -187,4 +189,3 @@ fn is_held_outside<V>(value: &std::sync::Arc<V>) -> bool {
     const ONLY_THE_CACHE: usize = 1;
     std::sync::Arc::strong_count(value) > ONLY_THE_CACHE
 }
-

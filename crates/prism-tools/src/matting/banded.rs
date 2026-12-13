@@ -1,6 +1,6 @@
 use super::{
-    BG, FG, HARD_AT, NO_SITE, Tile, UNKNOWN, UNSURE_STRICTLY_BETWEEN, band_radius, dilate_ellipse, felzenszwalb_huttenlocher_1d,
-    margin, ramp, refused_as_smaller_than_the_tile, tile_grid,
+    BG, FG, HARD_AT, NO_SITE, Tile, UNKNOWN, UNSURE_STRICTLY_BETWEEN, band_radius, dilate_ellipse,
+    felzenszwalb_huttenlocher_1d, margin, ramp, refused_as_smaller_than_the_tile, tile_grid,
 };
 use prism_core::geom::Size;
 
@@ -40,9 +40,14 @@ impl MaskRows for Upsampled<'_> {
 
     fn span(&self, x: u32, y: u32, out: &mut [f32]) {
         let coarse = self.coarse.size;
-        let (fx, fy) = (coarse.w as f32 / self.size.w as f32, coarse.h as f32 / self.size.h as f32);
+        let (fx, fy) = (
+            coarse.w as f32 / self.size.w as f32,
+            coarse.h as f32 / self.size.h as f32,
+        );
         for (i, o) in out.iter_mut().enumerate() {
-            *o = self.coarse.sample(((x + i as u32) as f32 + 0.5) * fx, (y as f32 + 0.5) * fy);
+            *o = self
+                .coarse
+                .sample(((x + i as u32) as f32 + 0.5) * fx, (y as f32 + 0.5) * fy);
         }
     }
 }
@@ -67,7 +72,10 @@ impl Bits {
     const WORD: usize = 64;
 
     fn new(w: usize, h: usize) -> Self {
-        Self { words: vec![0; (w * h).div_ceil(Self::WORD)], w }
+        Self {
+            words: vec![0; (w * h).div_ceil(Self::WORD)],
+            w,
+        }
     }
 
     fn set(&mut self, x: usize, y: usize) {
@@ -91,7 +99,12 @@ struct Area {
 
 impl Area {
     fn spanning(x0: usize, y0: usize, x1: usize, y1: usize) -> Self {
-        Self { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+        Self {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        }
     }
 
     fn contains(&self, x: usize, y: usize) -> bool {
@@ -167,7 +180,12 @@ impl Band {
         if x0 == usize::MAX {
             return None;
         }
-        let area = Area::spanning(x0.saturating_sub(r), y0.saturating_sub(r), (x1 + r).min(c.w), (y1 + r).min(c.h));
+        let area = Area::spanning(
+            x0.saturating_sub(r),
+            y0.saturating_sub(r),
+            (x1 + r).min(c.w),
+            (y1 + r).min(c.h),
+        );
         let mut seeds = vec![false; area.w * area.h];
         for y in y0..y1 {
             for x in x0..x1 {
@@ -179,19 +197,30 @@ impl Band {
         let mut trimap = Vec::with_capacity(area.w * area.h);
         for y in area.y..area.y + area.h {
             for x in area.x..area.x + area.w {
-                trimap.push(if unknown[area.index(x, y)] { UNKNOWN } else { c.sure(x, y) });
+                trimap.push(if unknown[area.index(x, y)] {
+                    UNKNOWN
+                } else {
+                    c.sure(x, y)
+                });
             }
         }
         Some(Self { area, trimap })
     }
 
     fn at(&self, c: &Classified, x: usize, y: usize) -> u8 {
-        if self.area.contains(x, y) { self.trimap[self.area.index(x, y)] } else { c.sure(x, y) }
+        if self.area.contains(x, y) {
+            self.trimap[self.area.index(x, y)]
+        } else {
+            c.sure(x, y)
+        }
     }
 
     fn holds_unknown_in(&self, tile: Area) -> bool {
         let (x0, y0) = (tile.x.max(self.area.x), tile.y.max(self.area.y));
-        let (x1, y1) = ((tile.x + tile.w).min(self.area.x + self.area.w), (tile.y + tile.h).min(self.area.y + self.area.h));
+        let (x1, y1) = (
+            (tile.x + tile.w).min(self.area.x + self.area.w),
+            (tile.y + tile.h).min(self.area.y + self.area.h),
+        );
         (y0..y1).any(|y| (x0..x1).any(|x| self.trimap[self.area.index(x, y)] == UNKNOWN))
     }
 }
@@ -207,8 +236,16 @@ struct ColumnDistances {
 impl ColumnDistances {
     fn to(kind: u8, c: &Classified, band: &Band, rows: Area) -> Self {
         let (w, h) = (c.w, c.h);
-        assert!(h < NOT_REACHED as usize, "a column distance fits a u16 below the not-reached marker");
-        let rows = Area { x: 0, y: rows.y, w, h: rows.h };
+        assert!(
+            h < NOT_REACHED as usize,
+            "a column distance fits a u16 below the not-reached marker"
+        );
+        let rows = Area {
+            x: 0,
+            y: rows.y,
+            w,
+            h: rows.h,
+        };
         let mut plane = vec![NOT_REACHED; w * rows.h];
         let (mut f, mut d) = (vec![0.0f64; h], vec![0.0f64; h]);
         let (mut v, mut z) = (vec![0usize; h], vec![0.0f64; h + 1]);
@@ -226,7 +263,10 @@ impl ColumnDistances {
                 }
             }
         }
-        Self { rows, rows_to_a_site: any_site.then_some(plane) }
+        Self {
+            rows,
+            rows_to_a_site: any_site.then_some(plane),
+        }
     }
 
     fn row_distances(&self, y: usize, columns: Area, scratch: &mut RowScratch, out: &mut [f32]) {
@@ -257,7 +297,12 @@ struct RowScratch {
 
 impl RowScratch {
     fn of(w: usize) -> Self {
-        Self { f: vec![0.0; w], d: vec![0.0; w], v: vec![0; w], z: vec![0.0; w + 1] }
+        Self {
+            f: vec![0.0; w],
+            d: vec![0.0; w],
+            v: vec![0; w],
+            z: vec![0.0; w + 1],
+        }
     }
 }
 
@@ -273,17 +318,32 @@ pub fn matte(
     let c = Classified::of(mask);
     let (w, h) = (c.w, c.h);
     let Some(band) = Band::around_the_seeds(&c, band_radius(size) as usize) else {
-        return Ok((0..h).flat_map(|y| (0..w).map(move |x| (y, x))).map(|(y, x)| sure_value(c.sure(x, y))).collect());
+        return Ok((0..h)
+            .flat_map(|y| (0..w).map(move |x| (y, x)))
+            .map(|(y, x)| sure_value(c.sure(x, y)))
+            .collect());
     };
     let (t, m) = (tile as usize, margin(tile));
     let tiles: Vec<Area> = (tile_grid(size.h, tile, m).into_iter())
-        .flat_map(|y| tile_grid(size.w, tile, m).into_iter().map(move |x| Area { x: x as usize, y: y as usize, w: t, h: t }))
+        .flat_map(|y| {
+            tile_grid(size.w, tile, m).into_iter().map(move |x| Area {
+                x: x as usize,
+                y: y as usize,
+                w: t,
+                h: t,
+            })
+        })
         .filter(|a| band.holds_unknown_in(*a))
         .collect();
     let covered = tiles.iter().fold(None, |acc: Option<Area>, a| {
         Some(match acc {
             None => *a,
-            Some(b) => Area::spanning(b.x.min(a.x), b.y.min(a.y), (b.x + b.w).max(a.x + a.w), (b.y + b.h).max(a.y + a.h)),
+            Some(b) => Area::spanning(
+                b.x.min(a.x),
+                b.y.min(a.y),
+                (b.x + b.w).max(a.x + a.w),
+                (b.y + b.h).max(a.y + a.h),
+            ),
         })
     });
     let mut out: Vec<f32> = vec![0.0; w * h];
@@ -294,14 +354,35 @@ pub fn matte(
         let mut band_rows: Option<(usize, Vec<f32>)> = None;
         let mut crop = vec![0.0f32; 2 * t * t];
         let mut coarse = vec![0.0f32; t * t];
-        let blended: Vec<BlendedTile> = tiles.iter().map(|a| BlendedTile::at(*a, tile, m, size)).collect();
-        for BlendedTile { area: a, down: wy, across: wx } in &blended {
+        let blended: Vec<BlendedTile> = tiles
+            .iter()
+            .map(|a| BlendedTile::at(*a, tile, m, size))
+            .collect();
+        for BlendedTile {
+            area: a,
+            down: wy,
+            across: wx,
+        } in &blended
+        {
             if band_rows.as_ref().is_none_or(|(y, _)| *y != a.y) {
-                let mut rows = band_rows.take().map(|(_, r)| r).unwrap_or_else(|| vec![0.0; 2 * t * covered.w]);
+                let mut rows = band_rows
+                    .take()
+                    .map(|(_, r)| r)
+                    .unwrap_or_else(|| vec![0.0; 2 * t * covered.w]);
                 for j in 0..t {
                     let (bg, fg) = rows.split_at_mut(t * covered.w);
-                    to_bg.row_distances(a.y + j, covered, &mut scratch, &mut bg[j * covered.w..(j + 1) * covered.w]);
-                    to_fg.row_distances(a.y + j, covered, &mut scratch, &mut fg[j * covered.w..(j + 1) * covered.w]);
+                    to_bg.row_distances(
+                        a.y + j,
+                        covered,
+                        &mut scratch,
+                        &mut bg[j * covered.w..(j + 1) * covered.w],
+                    );
+                    to_fg.row_distances(
+                        a.y + j,
+                        covered,
+                        &mut scratch,
+                        &mut fg[j * covered.w..(j + 1) * covered.w],
+                    );
                 }
                 band_rows = Some((a.y, rows));
             }
@@ -309,15 +390,29 @@ pub fn matte(
             for kind in 0..2 {
                 for j in 0..t {
                     let src = kind * t * covered.w + j * covered.w + (a.x - covered.x);
-                    crop[kind * t * t + j * t..kind * t * t + (j + 1) * t].copy_from_slice(&rows[src..src + t]);
+                    crop[kind * t * t + j * t..kind * t * t + (j + 1) * t]
+                        .copy_from_slice(&rows[src..src + t]);
                 }
             }
             for j in 0..t {
-                mask.span(a.x as u32, (a.y + j) as u32, &mut coarse[j * t..(j + 1) * t]);
+                mask.span(
+                    a.x as u32,
+                    (a.y + j) as u32,
+                    &mut coarse[j * t..(j + 1) * t],
+                );
             }
-            let alpha = run(Tile { x: a.x as u32, y: a.y as u32, size: tile, dist: &crop, coarse: &coarse })?;
+            let alpha = run(Tile {
+                x: a.x as u32,
+                y: a.y as u32,
+                size: tile,
+                dist: &crop,
+                coarse: &coarse,
+            })?;
             if alpha.len() != t * t {
-                return Err(format!("the matting model returned {} values for a {tile} px tile", alpha.len()));
+                return Err(format!(
+                    "the matting model returned {} values for a {tile} px tile",
+                    alpha.len()
+                ));
             }
             for j in 0..t {
                 for i in 0..t {
@@ -328,11 +423,15 @@ pub fn matte(
         }
         drop((to_bg, to_fg, band_rows));
         for y in 0..h {
-            let tiles_on_this_row: Vec<&BlendedTile> = blended.iter().filter(|b| y >= b.area.y && y < b.area.y + t).collect();
+            let tiles_on_this_row: Vec<&BlendedTile> = blended
+                .iter()
+                .filter(|b| y >= b.area.y && y < b.area.y + t)
+                .collect();
             for x in 0..w {
                 let o = y * w + x;
                 out[o] = match band.at(&c, x, y) {
-                    UNKNOWN => (out[o] / blend_weight_at(&tiles_on_this_row, x, y).max(1e-6)).clamp(0.0, 1.0),
+                    UNKNOWN => (out[o] / blend_weight_at(&tiles_on_this_row, x, y).max(1e-6))
+                        .clamp(0.0, 1.0),
                     sure => sure_value(sure),
                 };
             }
@@ -366,7 +465,10 @@ impl BlendedTile {
 
 fn blend_weight_at(tiles_on_the_row: &[&BlendedTile], x: usize, y: usize) -> f32 {
     let mut sum = 0.0f32;
-    for b in tiles_on_the_row.iter().filter(|b| x >= b.area.x && x < b.area.x + b.area.w) {
+    for b in tiles_on_the_row
+        .iter()
+        .filter(|b| x >= b.area.x && x < b.area.x + b.area.w)
+    {
         sum += b.down[y - b.area.y] * b.across[x - b.area.x];
     }
     sum

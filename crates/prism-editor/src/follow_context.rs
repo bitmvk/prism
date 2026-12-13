@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use prism_core::edit::{EditRecord, Instance, InstanceId, Node, RecordEdit, Role, StackEntry, walk_entries};
+use prism_core::edit::{
+    EditRecord, Instance, InstanceId, Node, RecordEdit, Role, StackEntry, walk_entries,
+};
 use prism_core::error::{EngineError, ToolFailure};
 use prism_core::tool::{Caller, Ctx, Hook, HookFailure, HookFault, HookOutcome, ToolId};
 use prism_core::{Engine, Params};
@@ -48,17 +50,32 @@ impl ContextsAt {
 
 fn context_not_worked_out(error: EngineError) -> WhyNotFollowed {
     let fault = match &error {
-        EngineError::Tool { failure: ToolFailure::Hook(failure), .. } | EngineError::InstanceFailed { failure: ToolFailure::Hook(failure), .. } => failure.fault,
+        EngineError::Tool {
+            failure: ToolFailure::Hook(failure),
+            ..
+        }
+        | EngineError::InstanceFailed {
+            failure: ToolFailure::Hook(failure),
+            ..
+        } => failure.fault,
         _ => HookFault::Errored,
     };
-    WhyNotFollowed::ContextNotWorkedOut { fault, error: error.to_string() }
+    WhyNotFollowed::ContextNotWorkedOut {
+        fault,
+        error: error.to_string(),
+    }
 }
 
 pub(crate) struct ParamsOfFollowingTools(HashMap<InstanceId, Params>);
 
 impl ParamsOfFollowingTools {
     fn of(eng: &Engine, rec: &EditRecord) -> Self {
-        Self(following_tools(eng, rec).into_iter().filter_map(|id| Some((id, rec.find(id)?.params().clone()))).collect())
+        Self(
+            following_tools(eng, rec)
+                .into_iter()
+                .filter_map(|id| Some((id, rec.find(id)?.params().clone())))
+                .collect(),
+        )
     }
 
     fn edited_since(&self, id: InstanceId, params: &Params) -> bool {
@@ -108,8 +125,17 @@ impl ContextsSeen {
         Self::Computed(ContextsAt::computed_now(eng, caller, rec))
     }
 
-    pub(crate) fn during_a_gesture_step(eng: &Engine, start: Arc<GestureStartContexts>, now: &EditRecord, following: GestureFollowing) -> Self {
-        Self::DuringAGesture { start, this_step: ParamsOfFollowingTools::of(eng, now), following }
+    pub(crate) fn during_a_gesture_step(
+        eng: &Engine,
+        start: Arc<GestureStartContexts>,
+        now: &EditRecord,
+        following: GestureFollowing,
+    ) -> Self {
+        Self::DuringAGesture {
+            start,
+            this_step: ParamsOfFollowingTools::of(eng, now),
+            following,
+        }
     }
 
     pub(crate) fn before_the_record_changes(rec: &Arc<EditRecord>) -> Self {
@@ -120,9 +146,20 @@ impl ContextsSeen {
         matches!(self, Self::DuringAGesture { this_step, .. } if this_step.edited_since(id, params))
     }
 
-    fn follow_from(&self, eng: &Engine, caller: Caller, now: &EditRecord, id: InstanceId) -> Option<FollowFrom> {
+    fn follow_from(
+        &self,
+        eng: &Engine,
+        caller: Caller,
+        now: &EditRecord,
+        id: InstanceId,
+    ) -> Option<FollowFrom> {
         let params = now.find(id)?.params();
-        let from = |params: &Params, ctx_before| Some(FollowFrom { params: params.clone(), ctx_before });
+        let from = |params: &Params, ctx_before| {
+            Some(FollowFrom {
+                params: params.clone(),
+                ctx_before,
+            })
+        };
         match self {
             Self::Unknown => from(params, None),
             Self::Computed(ContextsAt(seen)) => {
@@ -139,9 +176,14 @@ impl ContextsSeen {
                 }
                 from(params, eng.tool_ctx(caller, before, id).ok())
             }
-            Self::DuringAGesture { start, this_step, following } => {
+            Self::DuringAGesture {
+                start,
+                this_step,
+                following,
+            } => {
                 let (at_start, ctx_at_start) = start.contexts.0.get(&id)?;
-                let edited_earlier_in_the_gesture = following.edited_by_the_user.contains(&id) || (!following.followed.contains(&id) && at_start != params);
+                let edited_earlier_in_the_gesture = following.edited_by_the_user.contains(&id)
+                    || (!following.followed.contains(&id) && at_start != params);
                 if this_step.edited_since(id, params) || edited_earlier_in_the_gesture {
                     return None;
                 }
@@ -154,16 +196,37 @@ impl ContextsSeen {
     }
 }
 
-pub(crate) fn context_inputs_may_differ(eng: &Engine, before: &EditRecord, after: &EditRecord, id: InstanceId) -> bool {
-    fn frame_changers_before<'r>(eng: &Engine, rec: &'r EditRecord, id: InstanceId) -> Option<Vec<&'r Instance>> {
+pub(crate) fn context_inputs_may_differ(
+    eng: &Engine,
+    before: &EditRecord,
+    after: &EditRecord,
+    id: InstanceId,
+) -> bool {
+    fn frame_changers_before<'r>(
+        eng: &Engine,
+        rec: &'r EditRecord,
+        id: InstanceId,
+    ) -> Option<Vec<&'r Instance>> {
         let inst = rec.find(id)?;
-        let tools = crate::stack::entries_rendered_before(rec, inst).into_iter().filter_map(|e| match e {
-            StackEntry::Tool(i) => Some(i),
-            StackEntry::Masked(_) => None,
-        });
-        Some(tools.filter(|i| eng.registry().tool(i.tool()).is_some_and(|def| def.changes_frame())).collect())
+        let tools = crate::stack::entries_rendered_before(rec, inst)
+            .into_iter()
+            .filter_map(|e| match e {
+                StackEntry::Tool(i) => Some(i),
+                StackEntry::Masked(_) => None,
+            });
+        Some(
+            tools
+                .filter(|i| {
+                    eng.registry()
+                        .tool(i.tool())
+                        .is_some_and(|def| def.changes_frame())
+                })
+                .collect(),
+        )
     }
-    before.source() != after.source() || before.raw() != after.raw() || frame_changers_before(eng, before, id) != frame_changers_before(eng, after, id)
+    before.source() != after.source()
+        || before.raw() != after.raw()
+        || frame_changers_before(eng, before, id) != frame_changers_before(eng, after, id)
 }
 
 pub(crate) struct ContextNotFollowed {
@@ -181,12 +244,19 @@ impl crate::state::State {
         let Some(eng) = self.engine.cloned() else {
             return;
         };
-        for ContextNotFollowed { tool, why } in not_followed.into_iter().chain(self.session.doc.take_contexts_not_followed()) {
-            let Some(def) = eng.registry().tool(&tool) else { continue };
+        for ContextNotFollowed { tool, why } in not_followed
+            .into_iter()
+            .chain(self.session.doc.take_contexts_not_followed())
+        {
+            let Some(def) = eng.registry().tool(&tool) else {
+                continue;
+            };
             let mut failures = self.hook_failures.borrow_mut();
             match why {
                 WhyNotFollowed::HookFailed(failure) => failures.note(def, &failure),
-                WhyNotFollowed::ContextNotWorkedOut { fault, error } => failures.note_context_not_worked_out(def, fault, error),
+                WhyNotFollowed::ContextNotWorkedOut { fault, error } => {
+                    failures.note_context_not_worked_out(def, fault, error)
+                }
             }
         }
     }
@@ -197,7 +267,10 @@ fn following_tools(eng: &Engine, rec: &EditRecord) -> Vec<InstanceId> {
     walk_entries(rec.stack(), |n, _| {
         if let Node::Instance(i, Role::Tool) = n
             && i.enabled()
-            && eng.registry().tool(i.tool()).is_some_and(|def| def.callbacks.defines(Hook::OnCtxChange))
+            && eng
+                .registry()
+                .tool(i.tool())
+                .is_some_and(|def| def.callbacks.defines(Hook::OnCtxChange))
         {
             ids.push(i.id());
         }
@@ -227,9 +300,16 @@ pub(crate) fn follow_and_say_what_was_written(
     rec: &mut RecordEdit<'_>,
     seen: &ContextsSeen,
 ) -> Followed {
-    let mut out = Followed { not_followed: Vec::new(), written: Vec::new(), edited_by_the_user: Vec::new() };
+    let mut out = Followed {
+        not_followed: Vec::new(),
+        written: Vec::new(),
+        edited_by_the_user: Vec::new(),
+    };
     for id in following_tools(eng, rec) {
-        if rec.find(id).is_some_and(|i| seen.edited_by_the_user_this_step(id, i.params())) {
+        if rec
+            .find(id)
+            .is_some_and(|i| seen.edited_by_the_user_this_step(id, i.params()))
+        {
             out.edited_by_the_user.push(id);
         }
         let Some(FollowFrom { params, ctx_before }) = seen.follow_from(eng, caller, rec, id) else {
@@ -239,7 +319,10 @@ pub(crate) fn follow_and_say_what_was_written(
             Ok(ctx) => ctx,
             Err(error) => {
                 if let Some(i) = rec.find(id) {
-                    out.not_followed.push(ContextNotFollowed { tool: i.tool().clone(), why: context_not_worked_out(error) });
+                    out.not_followed.push(ContextNotFollowed {
+                        tool: i.tool().clone(),
+                        why: context_not_worked_out(error),
+                    });
                 }
                 continue;
             }
@@ -255,7 +338,10 @@ pub(crate) fn follow_and_say_what_was_written(
             false => match def.on_ctx_change(caller, &params, &ctx) {
                 HookOutcome::Value(followed) => followed,
                 HookOutcome::Failed(failure) => {
-                    out.not_followed.push(ContextNotFollowed { tool: def.id.clone(), why: WhyNotFollowed::HookFailed(failure) });
+                    out.not_followed.push(ContextNotFollowed {
+                        tool: def.id.clone(),
+                        why: WhyNotFollowed::HookFailed(failure),
+                    });
                     continue;
                 }
                 HookOutcome::NotDefined => continue,

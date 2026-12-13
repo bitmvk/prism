@@ -1,10 +1,10 @@
 use crate::common;
-use prism_core::{Region, RenderScale};
-use prism_core::render::{Display, Encoded, Render};
 use common::*;
 use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::engine::RenderStats;
 use prism_core::render::EncodedIn;
+use prism_core::render::{Display, Encoded, Render};
+use prism_core::{Region, RenderScale};
 type Pixels = prism_core::render::Pixels<EncodedIn>;
 use prism_core::io::Cfa;
 use prism_core::params::Curve;
@@ -34,10 +34,7 @@ fn textured(eng: &Engine, name: &str) -> Photo {
         .flat_map(|y| (0..TW).map(move |x| texture(x, y)))
         .map(|c| [c[0], c[1], c[2], 1.0])
         .collect();
-    add_photo(
-        eng,
-        rgba_texels_source(name, Size::new(TW, TH), data)
-    )
+    add_photo(eng, rgba_texels_source(name, Size::new(TW, TH), data))
 }
 
 fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> Photo {
@@ -47,7 +44,7 @@ fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> Photo {
         .collect();
     add_photo(
         eng,
-        mosaic_texels_source(name, Size::new(TW, TH), cfa, data)
+        mosaic_texels_source(name, Size::new(TW, TH), cfa, data),
     )
 }
 
@@ -64,7 +61,12 @@ fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
     });
     push(eng, rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 7.0f32);
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("free"),
+        );
         set_field(
             p,
             "crop",
@@ -100,7 +102,9 @@ fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
         vec![StackEntry::Tool(curve), StackEntry::Tool(sharpen)],
     );
     ms.mask.modifiers.push(feather);
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     push(eng, rec, "builtin.grain", |p| p.set("amount", 40.0f32));
     push(eng, rec, "builtin.vignette", |p| p.set("amount", -50.0f32));
 }
@@ -116,8 +120,12 @@ fn render_with(
     }
     eng.set_proxy_enabled(false);
     let rec = build(&eng);
-    eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded)
-        .unwrap_or_else(|e| panic!("{e}"))
+    eng.render(
+        &rec,
+        &Render::preview(req, prism_core::render::NEVER_STALE),
+        Encoded,
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn assert_same(a: &Pixels, b: &Pixels, what: &str) {
@@ -163,7 +171,11 @@ fn tiled_roi_and_screen_path_match() {
     let at = |fraction_of_width: f32| (fraction_of_width * TW as f32).round() as u32;
     let (ox, oy) = (at(0.2), at(0.1));
     let region = Region::new(ox as i32, oy as i32, at(0.5) as i32, at(0.35) as i32);
-    let (part, s) = render_with(Some(320), build, RenderRequest::full(RenderScale::SOURCE).region(region));
+    let (part, s) = render_with(
+        Some(320),
+        build,
+        RenderRequest::full(RenderScale::SOURCE).region(region),
+    );
     assert!(s.tiles > 1);
     for y in 0..part.size.h {
         for x in 0..part.size.w {
@@ -175,7 +187,16 @@ fn tiled_roi_and_screen_path_match() {
     let eng = engine();
     eng.set_max_tile(320);
     let rec = build(&eng);
-    let (tex, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Display).unwrap();
+    let (tex, stats) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Display,
+        )
+        .unwrap();
     assert!(stats.tiles > 1);
     let screen = prism_core::gpu::read_texture(eng.gpu(), &tex).unwrap();
     let codes = (DRIVER_TOL * 255.0).ceil() as u8;
@@ -224,21 +245,14 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
         6,
         6,
         vec![
-            1, 1, 0, 1, 1, 2,
-            1, 1, 2, 1, 1, 0,
-            2, 0, 1, 0, 2, 1,
-            1, 1, 2, 1, 1, 0,
-            1, 1, 0, 1, 1, 2,
-            0, 2, 1, 2, 0, 1,
+            1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1, 1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1,
+            2, 0, 2, 1, 2, 0, 1,
         ],
     );
     assert_eq!(ids(&xtrans), ["builtin.demosaic.bilinear"]);
 
     let mut rec = mosaiced(&eng, "pick", Cfa::bayer("RGGB"));
-    assert_eq!(
-        rec.raw().unwrap().demosaic.tool().0,
-        "builtin.demosaic.mhc"
-    );
+    assert_eq!(rec.raw().unwrap().demosaic.tool().0, "builtin.demosaic.mhc");
     let mhc = render(&eng, &rec);
     check_against_reference(&mhc, &Cfa::bayer("RGGB"), reference_mhc, "mhc");
     eng.set_demosaic(&mut rec, &ToolId::new("builtin.demosaic.bilinear"))
@@ -275,7 +289,8 @@ fn user_demosaic_package() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("tool.toml"),
-        prism_core::package::in_this_package_format(r#"
+        prism_core::package::in_this_package_format(
+            r#"
 id = "user.demosaic.superpixel"
 version = 1
 name = "Superpixel (half detail)"
@@ -295,7 +310,8 @@ wgsl = "main.wgsl"
 raw = "every_texel"
 reach = { render_px = 1 }
 writes = { name = "out", format = "rgba32f" }
-"#),
+"#,
+        ),
     )
     .unwrap();
     std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
@@ -340,7 +356,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         );
     }
     eng.set_max_tile(96);
-    let tiled = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let tiled = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert!(tiled.1.tiles > 1);
     assert_same(&out, &tiled.0, "user demosaic tiled");
 }
@@ -451,7 +476,11 @@ fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
         let mut rec = textured(&eng, "busy-partial");
         busy_stack(&eng, &mut rec);
         let (px, stats) = eng
-            .render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), WorkingAt(at(&rec)))
+            .render(
+                &rec,
+                &Render::final_render(RenderRequest::full(RenderScale::SOURCE)),
+                WorkingAt(at(&rec)),
+            )
             .unwrap_or_else(|e| panic!("max tile {max_tile:?}: {e}"));
         (px, stats)
     };
@@ -464,8 +493,10 @@ fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
         Stage::After(masked.expect("the busy stack has a mask stack").entries()[0].id())
     };
     type StopIn = dyn Fn(&EditRecord) -> Stage;
-    let stops: [(&str, &StopIn); 2] =
-        [("before grain", &before_grain), ("after the masked curve", &after_the_masked_curve)];
+    let stops: [(&str, &StopIn); 2] = [
+        ("before grain", &before_grain),
+        ("after the masked curve", &after_the_masked_curve),
+    ];
     for (name, at) in stops {
         let (whole, s1) = working_at(None, at);
         let (tiled, s2) = working_at(Some(TILE), at);
@@ -477,7 +508,10 @@ fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
             .zip(&tiled.data)
             .flat_map(|(a, b)| (0..4).map(move |c| (a[c] - b[c]).abs()))
             .fold(0.0f32, f32::max);
-        assert!(worst < DRIVER_TOL, "{name}: read in {TILE} px tiles it differs from the whole by {worst}");
+        assert!(
+            worst < DRIVER_TOL,
+            "{name}: read in {TILE} px tiles it differs from the whole by {worst}"
+        );
     }
 }
 
@@ -489,15 +523,24 @@ fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_stil
     let eng = engine();
     eng.set_max_tile(SMALL_TILE);
     let mut rec = pattern_record(&eng, "turn-classes");
-    push(&eng, &mut rec, "builtin.vignette", |p| p.set("amount", -30.0f32));
+    push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -30.0f32)
+    });
     let full = || Render::final_render(RenderRequest::full(RenderScale::SOURCE));
     let (alone, _) = eng.render(&rec, &full(), Encoded).unwrap();
-    let (started, interactive_ran, background_saw_it) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
+    let (started, interactive_ran, background_saw_it) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+    );
     let wait_for_an_interactive_render = || {
         if !started.swap(true, Ordering::SeqCst) {
             let since = std::time::Instant::now();
             while eng.interactive_renders_waiting() == 0 {
-                assert!(since.elapsed() < WAIT_LIMIT, "the interactive render never asked for the turn");
+                assert!(
+                    since.elapsed() < WAIT_LIMIT,
+                    "the interactive render never asked for the turn"
+                );
                 std::thread::yield_now();
             }
         }
@@ -511,16 +554,37 @@ fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_stil
         false
     };
     let (background, stats) = std::thread::scope(|scope| {
-        let background = scope.spawn(|| eng.render(&rec, &full().cancel_when(&wait_for_an_interactive_render), Encoded).unwrap());
+        let background = scope.spawn(|| {
+            eng.render(
+                &rec,
+                &full().cancel_when(&wait_for_an_interactive_render),
+                Encoded,
+            )
+            .unwrap()
+        });
         while !started.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), &note_interactive_ran), Encoded).unwrap();
+        eng.render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                &note_interactive_ran,
+            ),
+            Encoded,
+        )
+        .unwrap();
         background.join().unwrap()
     });
     assert!(stats.tiles > 4, "the background render is tiled: {stats:?}");
-    assert!(background_saw_it.load(Ordering::SeqCst), "the interactive render finished while the background one still had tiles to do");
-    assert_eq!(background.data, alone.data, "giving the turn away between tiles leaves the result unchanged");
+    assert!(
+        background_saw_it.load(Ordering::SeqCst),
+        "the interactive render finished while the background one still had tiles to do"
+    );
+    assert_eq!(
+        background.data, alone.data,
+        "giving the turn away between tiles leaves the result unchanged"
+    );
 }
 
 #[test]
@@ -578,7 +642,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
     .unwrap();
     let build = |eng: &Engine| {
         let mut rec = mosaiced(eng, "raw-reach-y", Cfa::bayer("BGGR"));
-        eng.set_demosaic(&mut rec, &ToolId::new("user.demosaic.column_mean")).unwrap();
+        eng.set_demosaic(&mut rec, &ToolId::new("user.demosaic.column_mean"))
+            .unwrap();
         rec
     };
     let render_tiled = |max_tile: Option<u32>| {
@@ -590,8 +655,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
             eng.set_max_tile(t);
         }
         let rec = build(&eng);
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
-            .unwrap_or_else(|e| panic!("{e}"))
+        eng.render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
     };
     let (whole, _) = render_tiled(None);
     let (tiled, stats) = render_tiled(Some(96));

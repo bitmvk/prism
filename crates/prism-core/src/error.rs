@@ -40,9 +40,18 @@ pub enum EngineError {
     #[error("`{tool}` {failure}")]
     Tool { tool: ToolId, failure: ToolFailure },
     #[error("`{tool}` {failure}")]
-    InstanceFailed { at: InstanceId, tool: ToolId, failure: ToolFailure },
+    InstanceFailed {
+        at: InstanceId,
+        tool: ToolId,
+        failure: ToolFailure,
+    },
     #[error("{label} {failure}")]
-    DemosaicFailed { at: InstanceId, tool: ToolId, label: String, failure: ToolFailure },
+    DemosaicFailed {
+        at: InstanceId,
+        tool: ToolId,
+        label: String,
+        failure: ToolFailure,
+    },
     #[error("render abandoned: no longer wanted")]
     Abandoned,
     #[error("not exported, a tool failed: {0}")]
@@ -63,7 +72,11 @@ pub struct FailedTools(pub Vec<(ToolId, ToolFailure)>);
 
 impl std::fmt::Display for FailedTools {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let each: Vec<String> = self.0.iter().map(|(tool, failure)| format!("`{tool}` {failure}")).collect();
+        let each: Vec<String> = self
+            .0
+            .iter()
+            .map(|(tool, failure)| format!("`{tool}` {failure}"))
+            .collect();
         f.write_str(&each.join("; "))
     }
 }
@@ -128,9 +141,13 @@ pub enum ToolFailure {
     ProbeTooLarge { got: usize, limit: usize },
     #[error("bake failed: {0}")]
     Bake(String),
-    #[error("pass `{pass}` reads `{texture}`, which no pass left available (its writer was skipped)")]
+    #[error(
+        "pass `{pass}` reads `{texture}`, which no pass left available (its writer was skipped)"
+    )]
     PassInputSkipped { pass: String, texture: String },
-    #[error("pass `{pass}` falls back to `{texture}`, which no pass left available (its writer was skipped)")]
+    #[error(
+        "pass `{pass}` falls back to `{texture}`, which no pass left available (its writer was skipped)"
+    )]
     FallbackSkipped { pass: String, texture: String },
     #[error("did not produce its `out` texture")]
     NoOutput,
@@ -140,8 +157,14 @@ pub enum ToolFailure {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Issue {
-    Error { at: Option<InstanceId>, problem: Problem },
-    Advisory { at: InstanceId, advice: Advice },
+    Error {
+        at: Option<InstanceId>,
+        problem: Problem,
+    },
+    Advisory {
+        at: InstanceId,
+        advice: Advice,
+    },
 }
 
 impl std::fmt::Display for Issue {
@@ -184,7 +207,13 @@ pub enum Problem {
     #[error("`{0}` changes the frame; not allowed inside a mask")]
     ChangesFrameInMask(ToolId),
     #[error("blob `{blob}` is malformed ({width}×{height}×{channels}, {values} values)")]
-    MalformedBlob { blob: String, width: u32, height: u32, channels: u8, values: usize },
+    MalformedBlob {
+        blob: String,
+        width: u32,
+        height: u32,
+        channels: u8,
+        values: usize,
+    },
     #[error("raw block present iff the source is a raw mosaic")]
     RawBlockMismatch,
 }
@@ -200,7 +229,9 @@ pub enum Advice {
 }
 
 #[derive(Default)]
-pub(crate) struct ToolFailures(crate::lock::Leaf<std::collections::HashMap<(SourceId, InstanceId), Advice>>);
+pub(crate) struct ToolFailures(
+    crate::lock::Leaf<std::collections::HashMap<(SourceId, InstanceId), Advice>>,
+);
 
 impl ToolFailures {
     pub(crate) fn remember(&self, at: (SourceId, InstanceId), tool: ToolId, failure: ToolFailure) {
@@ -227,7 +258,10 @@ impl ToolFailures {
         failures
             .iter()
             .filter(|((s, at), _)| s == source && present(*at))
-            .map(|((_, at), advice)| Issue::Advisory { at: *at, advice: advice.clone() })
+            .map(|((_, at), advice)| Issue::Advisory {
+                at: *at,
+                advice: advice.clone(),
+            })
             .collect()
     }
 }

@@ -45,7 +45,12 @@ fn budget_function(f: &mut Function, counter: Handle<GlobalVariable>, limit: u32
     f.body = body;
 }
 
-fn prepend_check_to_every_loop(block: &mut Block, f: &mut Function, counter: Handle<GlobalVariable>, limit: u32) {
+fn prepend_check_to_every_loop(
+    block: &mut Block,
+    f: &mut Function,
+    counter: Handle<GlobalVariable>,
+    limit: u32,
+) {
     for stmt in block.iter_mut() {
         match stmt {
             Statement::Loop {
@@ -53,7 +58,10 @@ fn prepend_check_to_every_loop(block: &mut Block, f: &mut Function, counter: Han
             } => {
                 prepend_check_to_every_loop(body, f, counter, limit);
                 prepend_check_to_every_loop(continuing, f, counter, limit);
-                body.splice(0..0, count_iteration_then_break_past_limit(f, counter, limit));
+                body.splice(
+                    0..0,
+                    count_iteration_then_break_past_limit(f, counter, limit),
+                );
             }
             Statement::Block(b) => prepend_check_to_every_loop(b, f, counter, limit),
             Statement::If { accept, reject, .. } => {
@@ -70,7 +78,11 @@ fn prepend_check_to_every_loop(block: &mut Block, f: &mut Function, counter: Han
     }
 }
 
-fn count_iteration_then_break_past_limit(f: &mut Function, counter: Handle<GlobalVariable>, limit: u32) -> Block {
+fn count_iteration_then_break_past_limit(
+    f: &mut Function,
+    counter: Handle<GlobalVariable>,
+    limit: u32,
+) -> Block {
     let ex = &mut f.expressions;
     let mut add = |e: Expression| ex.append(e, Span::UNDEFINED);
     let ptr = add(Expression::GlobalVariable(counter));
@@ -151,6 +163,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             .global_variables
             .iter()
             .find(|(_, g)| g.name.as_deref() == Some(ITERATIONS_COUNTER_SHARED_BY_ALL_LOOPS));
-        assert!(counter.is_some(), "one private counter per invocation, shared by every loop and function");
+        assert!(
+            counter.is_some(),
+            "one private counter per invocation, shared by every loop and function"
+        );
     }
 }

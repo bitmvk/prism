@@ -1,4 +1,4 @@
-use crate::document::{Progress};
+use crate::document::Progress;
 use crate::{State, set_param_value};
 use prism_core::edit::InstanceId;
 use prism_core::params::{EnumOption, OptionKey, ParamKind, ParamPath, ParamValue, Params};
@@ -14,7 +14,8 @@ pub(crate) fn is_white_balance(tool: &ToolId) -> bool {
 
 fn values(p: &Params) -> (f32, f32) {
     (
-        p.at_as::<f32>(param_path!("temperature")).unwrap_or_default(),
+        p.at_as::<f32>(param_path!("temperature"))
+            .unwrap_or_default(),
         p.at_as::<f32>(param_path!("tint")).unwrap_or_default(),
     )
 }
@@ -23,7 +24,12 @@ fn modes(def: &ToolDef) -> (&[EnumOption], Option<&OptionKey>) {
     def.params
         .iter()
         .find_map(|p| match (&p.key[..], &p.kind) {
-            ("mode", ParamKind::Enum { options, default, .. }) => Some((&options[..], Some(default))),
+            (
+                "mode",
+                ParamKind::Enum {
+                    options, default, ..
+                },
+            ) => Some((&options[..], Some(default))),
             _ => None,
         })
         .unwrap_or_default()
@@ -48,10 +54,16 @@ pub(crate) fn shown_as_shot(def: &ToolDef, p: &Params, ctx: &Ctx, path: &ParamPa
 
 pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
     let (options, _) = modes(def);
-    let mode = s.find_instance(id).and_then(|i| i.params().at_as::<OptionKey>(param_path!("mode")));
+    let mode = s
+        .find_instance(id)
+        .and_then(|i| i.params().at_as::<OptionKey>(param_path!("mode")));
     let buttons = options.iter().enumerate().map(|(n, o)| {
         let chosen = mode.as_ref() == Some(&o.key);
-        let mut b = crate::segment_button(crate::white_balance::keys::wb_mode_option(id, n), &o.label, chosen);
+        let mut b = crate::segment_button(
+            crate::white_balance::keys::wb_mode_option(id, n),
+            &o.label,
+            chosen,
+        );
         if !chosen {
             let key = o.key.clone();
             b = b.on_press(move |s: &mut State| {

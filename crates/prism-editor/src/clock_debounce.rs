@@ -14,7 +14,10 @@ enum Waiting<T> {
 
 impl<T> ClockDebounce<T> {
     pub(crate) const fn after(wait: Duration) -> Self {
-        Self { wait, waiting: Waiting::Nothing }
+        Self {
+            wait,
+            waiting: Waiting::Nothing,
+        }
     }
 
     pub(crate) fn request(&mut self, value: T) {
@@ -32,7 +35,10 @@ impl<T> ClockDebounce<T> {
     pub(crate) fn take_due(&mut self, clock: f64, tx: &mut Tx) -> Option<T> {
         self.waiting = match std::mem::replace(&mut self.waiting, Waiting::Nothing) {
             Waiting::Nothing => return None,
-            Waiting::RequestedSinceThePoll(value) => Waiting::Until { due: clock + self.wait.as_secs_f64(), value },
+            Waiting::RequestedSinceThePoll(value) => Waiting::Until {
+                due: clock + self.wait.as_secs_f64(),
+                value,
+            },
             Waiting::Until { due, value } if clock >= due => return Some(value),
             until => until,
         };
@@ -60,7 +66,11 @@ mod tests {
     fn a_request_is_due_once_the_clock_has_passed_its_wait_from_the_poll_that_saw_it() {
         let mut d = ClockDebounce::after(WAIT);
         d.request(1);
-        assert_eq!(polled(&mut d, 10.0), None, "the wait starts at the poll that sees the request");
+        assert_eq!(
+            polled(&mut d, 10.0),
+            None,
+            "the wait starts at the poll that sees the request"
+        );
         assert_eq!(polled(&mut d, 10.2), None);
         assert!(d.is_pending());
         assert_eq!(polled(&mut d, 10.25), Some(1));
@@ -75,7 +85,11 @@ mod tests {
         assert_eq!(polled(&mut d, 0.0), None);
         d.request(2);
         assert_eq!(polled(&mut d, 0.2), None);
-        assert_eq!(polled(&mut d, 0.3), None, "the newer request waits from the poll that saw it");
+        assert_eq!(
+            polled(&mut d, 0.3),
+            None,
+            "the newer request waits from the poll that saw it"
+        );
         assert_eq!(polled(&mut d, 0.45), Some(2));
         d.request(3);
         d.cancel();

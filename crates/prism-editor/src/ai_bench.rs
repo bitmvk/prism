@@ -87,25 +87,25 @@ fn start(s: &mut State) {
     }
     let (shared, wake) = (b.shared.clone(), b.wake.clone());
     let spawned = crate::test_seam::spawn("prism-ai-bench", move || {
-            let result = crate::guard(
-                || BenchSpec::fetch(BENCH_URL).map_err(|e| e.to_string()),
-                |e| e,
-            );
-            let mut sh = lock(&shared);
-            sh.phase = match result {
-                Ok(spec) => {
-                    let models = (spec.groups().into_iter())
-                        .map(|m| (m.to_string(), spec.missing_bytes(&store, m)))
-                        .collect();
-                    sh.spec = Some(Arc::new(spec));
-                    Phase::Choose(models)
-                }
-                Err(e) => Phase::Failed(e),
-            };
-            sh.rev += 1;
-            drop(sh);
-            wake.wake();
-        });
+        let result = crate::guard(
+            || BenchSpec::fetch(BENCH_URL).map_err(|e| e.to_string()),
+            |e| e,
+        );
+        let mut sh = lock(&shared);
+        sh.phase = match result {
+            Ok(spec) => {
+                let models = (spec.groups().into_iter())
+                    .map(|m| (m.to_string(), spec.missing_bytes(&store, m)))
+                    .collect();
+                sh.spec = Some(Arc::new(spec));
+                Phase::Choose(models)
+            }
+            Err(e) => Phase::Failed(e),
+        };
+        sh.rev += 1;
+        drop(sh);
+        wake.wake();
+    });
     if let Err(e) = spawned {
         let mut sh = lock(&s.ai_bench.shared);
         sh.phase = Phase::Failed(e.to_string());
@@ -138,40 +138,40 @@ fn run_model(s: &mut State, model: &str) {
         sh.rev += 1;
     };
     let spawned = crate::test_seam::spawn("prism-ai-bench", move || {
-            let result = crate::guard(
-                || -> Result<(), String> {
-                    let last = std::sync::atomic::AtomicU64::new(u64::MAX);
-                    let progress = |done: u64, total: u64| {
-                        set(&shared, Phase::Downloading(done, total));
-                        let step = (done * 100).checked_div(total).unwrap_or(0);
-                        if last.swap(step, Ordering::Relaxed) != step {
-                            wake();
-                        }
-                    };
-                    spec.download(&store, &model, &progress, &cancel)
-                        .map_err(|e| e.to_string())?;
-                    set(&shared, Phase::Running);
-                    wake();
-                    spec.run(&store, &model, &mut |r| {
-                        let mut sh = lock(&shared);
-                        sh.rows.push(r);
-                        sh.rev += 1;
-                        drop(sh);
+        let result = crate::guard(
+            || -> Result<(), String> {
+                let last = std::sync::atomic::AtomicU64::new(u64::MAX);
+                let progress = |done: u64, total: u64| {
+                    set(&shared, Phase::Downloading(done, total));
+                    let step = (done * 100).checked_div(total).unwrap_or(0);
+                    if last.swap(step, Ordering::Relaxed) != step {
                         wake();
-                    })
-                    .map_err(|e| e.to_string())
-                },
-                |e| e,
-            );
-            set(
-                &shared,
-                match result {
-                    Ok(()) => Phase::Done,
-                    Err(e) => Phase::Failed(e),
-                },
-            );
-            wake();
-        });
+                    }
+                };
+                spec.download(&store, &model, &progress, &cancel)
+                    .map_err(|e| e.to_string())?;
+                set(&shared, Phase::Running);
+                wake();
+                spec.run(&store, &model, &mut |r| {
+                    let mut sh = lock(&shared);
+                    sh.rows.push(r);
+                    sh.rev += 1;
+                    drop(sh);
+                    wake();
+                })
+                .map_err(|e| e.to_string())
+            },
+            |e| e,
+        );
+        set(
+            &shared,
+            match result {
+                Ok(()) => Phase::Done,
+                Err(e) => Phase::Failed(e),
+            },
+        );
+        wake();
+    });
     if let Err(e) = spawned {
         let mut sh = lock(&s.ai_bench.shared);
         sh.phase = Phase::Failed(e.to_string());
@@ -249,8 +249,7 @@ pub(crate) fn section(s: &State) -> Vec<El> {
     }
     if let Phase::Choose(models) = &shared.phase {
         for (i, (name, bytes)) in models.iter().enumerate() {
-            let detail =
-                (*bytes > 0).then(|| format!("{:.0} MB to download", *bytes as f64 / 1e6));
+            let detail = (*bytes > 0).then(|| format!("{:.0} MB to download", *bytes as f64 / 1e6));
             let name = name.clone();
             let label = format!("Test {name}");
             rows.push(action_row(
@@ -258,7 +257,9 @@ pub(crate) fn section(s: &State) -> Vec<El> {
                 &label,
                 detail,
                 Tone::Plain,
-                Some(Rc::new(move |s: &mut State, _: &mut rune::Tx| run_model(s, &name))),
+                Some(Rc::new(move |s: &mut State, _: &mut rune::Tx| {
+                    run_model(s, &name)
+                })),
             ));
         }
     }
@@ -311,7 +312,11 @@ fn result_row(i: usize, r: &BenchRow) -> El {
                 secs(tm.load_s)
             );
             if let (Some(iou), Some(mae)) = (tm.iou, tm.mae) {
-                let what = if tm.tiles.is_some() { "band diff" } else { "mean diff" };
+                let what = if tm.tiles.is_some() {
+                    "band diff"
+                } else {
+                    "mean diff"
+                };
                 d += &format!("\nIoU {iou:.3} · {what} {mae:.4}");
             }
             if tm.fully_accelerated == Some(false) {

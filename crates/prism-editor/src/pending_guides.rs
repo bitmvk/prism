@@ -1,6 +1,6 @@
-use crate::{ButtonFeel, IntoButton};
 use crate::UiIcon;
-use crate::document::{Progress};
+use crate::document::Progress;
+use crate::{ButtonFeel, IntoButton};
 use std::rc::Rc;
 
 use prism_core::edit::{Instance, InstanceId};
@@ -43,7 +43,12 @@ pub(crate) fn shown(s: &State, inst: &Instance) -> Vec<Guide> {
 }
 
 pub(crate) fn pending(s: &State, id: InstanceId) -> bool {
-    s.session.guides.edits.pending.as_ref().is_some_and(|p| p.instance == id)
+    s.session
+        .guides
+        .edits
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.instance == id)
 }
 
 pub(crate) fn stage(s: &mut State, id: InstanceId, guides: Vec<Guide>) {
@@ -56,7 +61,9 @@ pub(crate) fn stage(s: &mut State, id: InstanceId, guides: Vec<Guide>) {
 
 pub(crate) fn apply(s: &mut State, id: InstanceId, guides: &[Guide]) {
     s.session.guides.edits.pending = None;
-    if s.find_instance(id).is_some_and(|i| instance_guides(s, i) != guides) {
+    if s.find_instance(id)
+        .is_some_and(|i| instance_guides(s, i) != guides)
+    {
         crate::write_guides(s, id, guides, Progress::Completed);
     }
 }
@@ -75,7 +82,12 @@ pub(crate) fn defer_until_settled(s: &mut State, then: impl Fn(&mut State) + 'st
     if s.session.guides.edits.leave.is_some() {
         return true;
     }
-    if !s.session.guides.open_instance().is_some_and(|id| pending(s, id)) {
+    if !s
+        .session
+        .guides
+        .open_instance()
+        .is_some_and(|id| pending(s, id))
+    {
         return false;
     }
     match s.settings.unapplied_guides {
@@ -130,7 +142,11 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     let Some(id) = s.session.guides.edits.pending.as_ref().map(|p| p.instance) else {
         return crate::needs::Needs::NOTHING;
     };
-    crate::needs::Needs::rebuild_if(s.session.guides.edits.leave.is_none() && s.session.guides.open_instance() != Some(id) && settle(s))
+    crate::needs::Needs::rebuild_if(
+        s.session.guides.edits.leave.is_none()
+            && s.session.guides.open_instance() != Some(id)
+            && settle(s),
+    )
 }
 
 pub(crate) fn settle(s: &mut State) -> bool {
@@ -170,7 +186,12 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
             .fill(tok::accent(0, true))
             .press(t.press)
             .press_scale(0.98)
-            .into_button(crate::guided::keys::guides_done(id), "Apply, align the photo to the guides", ButtonFeel::Plain).el()
+            .into_button(
+                crate::guided::keys::guides_done(id),
+                "Apply, align the photo to the guides",
+                ButtonFeel::Plain,
+            )
+            .el()
             .child(
                 text("Apply")
                     .font(type_::TITLE)
@@ -251,23 +272,43 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
                 .justify_end()
                 .flex_wrap()
                 .child(
-                    value_entry::dialog_button(crate::Look::of(s), "guides-leave-cancel", "Cancel", false).on_press(
-                        |s: &mut State| {
-                            cancel_dialog(s);
-                        },
-                    ),
+                    value_entry::dialog_button(
+                        crate::Look::of(s),
+                        "guides-leave-cancel",
+                        "Cancel",
+                        false,
+                    )
+                    .on_press(|s: &mut State| {
+                        cancel_dialog(s);
+                    }),
                 )
                 .child(
-                    value_entry::dialog_button(crate::Look::of(s), "guides-leave-discard", "Discard", false)
-                        .on_press(|s: &mut State| answer(s, false)),
+                    value_entry::dialog_button(
+                        crate::Look::of(s),
+                        "guides-leave-discard",
+                        "Discard",
+                        false,
+                    )
+                    .on_press(|s: &mut State| answer(s, false)),
                 )
                 .child(
-                    value_entry::dialog_button(crate::Look::of(s), "guides-leave-apply", "Apply", true)
-                        .default_button()
-                        .on_press(|s: &mut State| answer(s, true)),
+                    value_entry::dialog_button(
+                        crate::Look::of(s),
+                        "guides-leave-apply",
+                        "Apply",
+                        true,
+                    )
+                    .default_button()
+                    .on_press(|s: &mut State| answer(s, true)),
                 ),
         );
-    Some(modal_layers(crate::Look::of(s), "guides-leave", crate::Scrim::Dialog, card, [0.0; 2]))
+    Some(modal_layers(
+        crate::Look::of(s),
+        "guides-leave",
+        crate::Scrim::Dialog,
+        card,
+        [0.0; 2],
+    ))
 }
 
 pub(crate) mod keys {

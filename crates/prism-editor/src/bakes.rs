@@ -1,10 +1,10 @@
+use crate::document::Change;
 use crate::document::DrawnVersion;
-use crate::document::{Change};
 use crate::jobs::Jobs;
 use crate::{State, ToastKind, tok, type_};
 use prism_core::edit::{Instance, InstanceId};
-use prism_core::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
 use prism_core::host::HostData;
+use prism_core::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
 use prism_core::tool::{BakeMode, Blob, ParamReads, Recorded, ToolDef, ValuesABakeRead};
 use rune::{El, Tx, col, el, row, text};
 use std::collections::HashMap;
@@ -17,16 +17,27 @@ pub(crate) const AUTO_BAKE_HOLD_STILL_SECS: f64 = 0.4;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BakeTiming {
     Tool(prism_core::ToolId),
-    Mask { model: prism_core::host::ModelId, two_pass: bool, matting: Option<prism_core::host::ModelId> },
+    Mask {
+        model: prism_core::host::ModelId,
+        two_pass: bool,
+        matting: Option<prism_core::host::ModelId>,
+    },
 }
 
 impl BakeTiming {
     pub(crate) fn prefs_key(&self) -> String {
         match self {
             Self::Tool(tool) => format!("bake:{tool}"),
-            Self::Mask { model, two_pass, matting } => {
+            Self::Mask {
+                model,
+                two_pass,
+                matting,
+            } => {
                 let two_pass = if *two_pass { "+two_pass" } else { "" };
-                let matting = matting.as_ref().map(|m| format!("+matting:{m}")).unwrap_or_default();
+                let matting = matting
+                    .as_ref()
+                    .map(|m| format!("+matting:{m}"))
+                    .unwrap_or_default();
                 format!("{model}{two_pass}{matting}")
             }
         }
@@ -92,7 +103,10 @@ impl Bakes {
     }
 
     pub(crate) fn failed(&self, id: InstanceId) -> Option<&str> {
-        let f = self.errors.get(&id).filter(|_| !self.running.contains_key(&id))?;
+        let f = self
+            .errors
+            .get(&id)
+            .filter(|_| !self.running.contains_key(&id))?;
         Some(&f.message)
     }
 
@@ -106,7 +120,8 @@ impl Bakes {
         if refs.is_empty() {
             return Freshness::NotBaked;
         }
-        let stale = (inst.bake_read().as_ref()).is_some_and(|read| !read.still_hold_for(inst.params(), host));
+        let stale = (inst.bake_read().as_ref())
+            .is_some_and(|read| !read.still_hold_for(inst.params(), host));
         if stale {
             Freshness::Stale
         } else {
@@ -241,7 +256,8 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
             Ok(b) => b,
             Err(e) => {
                 let running = s.bakes.running.iter();
-                let Some((&id, req)) = running.clone().find(|(id, _)| bake_job_key(**id) == key) else {
+                let Some((&id, req)) = running.clone().find(|(id, _)| bake_job_key(**id) == key)
+                else {
                     continue;
                 };
                 Landed {
@@ -270,7 +286,7 @@ fn forget_the_previous_photos_bakes(s: &mut State, session_id: crate::session::S
     let b = &mut s.bakes;
     b.errors.clear();
     b.due.clear();
-        b.scanned = None;
+    b.scanned = None;
     b.session_id = session_id;
     b.rev += 1;
 }
@@ -307,17 +323,22 @@ fn land(s: &mut State, b: Landed) {
     let Some(def) = eng.registry().tool(inst.tool()) else {
         return;
     };
-    let baked_for_current_params = ValuesABakeRead::of(&baked, &req.params).still_hold_for(inst.params(), &eng.host_data());
+    let baked_for_current_params =
+        ValuesABakeRead::of(&baked, &req.params).still_hold_for(inst.params(), &eng.host_data());
     let stored = if req.ask.own_undo_step {
         let asked = req.ask.params_to_set.clone();
         let mut stored = Ok(false);
-        s.apply(Change::COMPLETED, |rec| stored = rec.set_baked(def, id, asked, baked));
+        s.apply(Change::COMPLETED, |rec| {
+            stored = rec.set_baked(def, id, asked, baked)
+        });
         stored
     } else {
         if !baked_for_current_params {
             return;
         }
-        let Some(stored) = s.apply_outside_undo_rendering_only_what_it_redrew(|rec| rec.set_baked(def, id, Vec::new(), baked)) else {
+        let Some(stored) = s.apply_outside_undo_rendering_only_what_it_redrew(|rec| {
+            rec.set_baked(def, id, Vec::new(), baked)
+        }) else {
             return;
         };
         stored
@@ -331,12 +352,23 @@ fn fail(s: &mut State, id: InstanceId, req: &Request, message: String) {
     if let Some(what) = req.ask.failure_toast_prefix {
         s.toast_what_happened(format!("{what}: {message}"), ToastKind::Error);
     }
-    s.bakes.errors.insert(id, Failure { sig: req.sig, message });
+    s.bakes.errors.insert(
+        id,
+        Failure {
+            sig: req.sig,
+            message,
+        },
+    );
 }
 
-fn write_asked(def: &ToolDef, inst: &mut Instance, asked: impl IntoIterator<Item = (ParamPath, ParamValue)>) {
+fn write_asked(
+    def: &ToolDef,
+    inst: &mut Instance,
+    asked: impl IntoIterator<Item = (ParamPath, ParamValue)>,
+) {
     for (path, value) in asked {
-        inst.write_param(def, &path, value).expect("a bake asks only for values of its tool's params");
+        inst.write_param(def, &path, value)
+            .expect("a bake asks only for values of its tool's params");
     }
 }
 
@@ -345,7 +377,10 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     let host = eng.host_data();
-    let now = Scanned { edit_rev: s.session.doc.drawn_version(), host_generation: host.generation() };
+    let now = Scanned {
+        edit_rev: s.session.doc.drawn_version(),
+        host_generation: host.generation(),
+    };
     if s.bakes.scanned == Some(now) && s.bakes.due.is_empty() {
         return false;
     }
@@ -361,7 +396,9 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
             stale.then(|| (inst.id(), signature(inst), timing_of(def)))
         })
         .collect();
-    s.bakes.due.retain(|id, _| wanted.iter().any(|w| w.0 == *id));
+    s.bakes
+        .due
+        .retain(|id, _| wanted.iter().any(|w| w.0 == *id));
     let live = crate::history::gesture_live(s);
     let mut changed = false;
     let mut next: Option<f64> = None;
@@ -424,7 +461,12 @@ pub(crate) fn progress_bar(key: String, p: f32) -> El {
         .radius(3.0)
         .clip_soft(0.0)
         .fill(t.control_off)
-        .child(el().h_full().grow(p.max(0.001)).radius(3.0).fill(tok::accent(0, true)))
+        .child(
+            el().h_full()
+                .grow(p.max(0.001))
+                .radius(3.0)
+                .fill(tok::accent(0, true)),
+        )
         .child(el().h_full().grow((1.0 - p).max(0.001)))
 }
 
@@ -464,7 +506,11 @@ fn status_of(s: &State, def: &ToolDef, id: InstanceId) -> Option<Status> {
             button: Some(Button::Bake(if manual { "Bake" } else { "Bake again" })),
         });
     }
-    let host = s.engine.get().map(|eng| eng.host_data()).unwrap_or_default();
+    let host = s
+        .engine
+        .get()
+        .map(|eng| eng.host_data())
+        .unwrap_or_default();
     let note = match (manual, s.bakes.freshness(def, inst, &host)) {
         (true, Freshness::NotBaked) => Some(Note::Text("Not baked yet")),
         (true, Freshness::Stale) => Some(Note::Text("Settings changed since the last bake")),
@@ -527,18 +573,26 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
             ),
         );
     }
-    c = c.children(st.button.map(|b| match b {
-        Button::Bake(label) => {
-            crate::value_entry::dialog_button(crate::Look::of(s), &crate::bakes::keys::bake(id), label, true)
-                .w_full()
-                .on_press(move |s: &mut State| bake_now(s, id))
-        }
-        Button::Cancel => {
-            crate::value_entry::dialog_button(crate::Look::of(s), &crate::bakes::keys::bake_cancel(id), "Cancel", false)
-                .w_full()
-                .on_press(move |s: &mut State| {
-                    cancel(s, id);
-                })
+    c = c.children(st.button.map(|b| {
+        match b {
+            Button::Bake(label) => crate::value_entry::dialog_button(
+                crate::Look::of(s),
+                &crate::bakes::keys::bake(id),
+                label,
+                true,
+            )
+            .w_full()
+            .on_press(move |s: &mut State| bake_now(s, id)),
+            Button::Cancel => crate::value_entry::dialog_button(
+                crate::Look::of(s),
+                &crate::bakes::keys::bake_cancel(id),
+                "Cancel",
+                false,
+            )
+            .w_full()
+            .on_press(move |s: &mut State| {
+                cancel(s, id);
+            }),
         }
     }));
     Some(c)

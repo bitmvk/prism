@@ -4,13 +4,26 @@ use crate::session::document::DrawnVersion;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Seen {
-    FitApplied { generation: u64, quality: Quality, long_edge: u32 },
-    TilesApplied { version: DrawnVersion, level: u8, quality: Quality, coarse: bool },
+    FitApplied {
+        generation: u64,
+        quality: Quality,
+        long_edge: u32,
+    },
+    TilesApplied {
+        version: DrawnVersion,
+        level: u8,
+        quality: Quality,
+        coarse: bool,
+    },
     OpenStage(OpenStage),
     CurveHistogramRequested,
     CurveHistogramRendered,
-    TileBatchSubmitted { level: u8 },
-    TileBatchRendered { visible: bool },
+    TileBatchSubmitted {
+        level: u8,
+    },
+    TileBatchRendered {
+        visible: bool,
+    },
     EyedropperPreviewStarted,
     ThreadSpawned(&'static str),
     TileNamespaceCleared,
@@ -19,7 +32,10 @@ pub(crate) enum Seen {
     PreviewPixelsPublished,
     PreviewLookPublished,
     LookOfTheZoomedPhotoPublished,
-    ReadBack { width: u32, height: u32 },
+    ReadBack {
+        width: u32,
+        height: u32,
+    },
     PhotoBufferMade,
     ThumbnailEntryTouched,
     LibraryShownComputed,
@@ -29,7 +45,10 @@ pub(crate) enum Seen {
     DeskRowsLaidOut,
     LibraryMediaUseComputed,
     LibrarySaveQueued,
-    SettingsFileWritten { file: crate::settings_writer::SettingsFile, on_the_writer_thread: bool },
+    SettingsFileWritten {
+        file: crate::settings_writer::SettingsFile,
+        on_the_writer_thread: bool,
+    },
     MaskNamesComputed,
     HistoryLabelsListed,
     DeskHistogramShaped,
@@ -73,14 +92,22 @@ pub(crate) fn wall_clock_secs() -> i64 {
 }
 
 #[cfg(not(test))]
-pub(crate) fn carried<I, T>(work: impl FnOnce(I) -> T + Send + 'static) -> impl FnOnce(I) -> T + Send + 'static {
+pub(crate) fn carried<I, T>(
+    work: impl FnOnce(I) -> T + Send + 'static,
+) -> impl FnOnce(I) -> T + Send + 'static {
     work
 }
 
 #[cfg(not(test))]
-pub(crate) fn spawn(name: &'static str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+pub(crate) fn spawn(
+    name: &'static str,
+    work: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
     note(Seen::ThreadSpawned(name));
-    std::thread::Builder::new().name(name.into()).spawn(work).map(drop)
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(work)
+        .map(drop)
 }
 
 #[cfg(test)]
@@ -136,20 +163,29 @@ mod seam {
         }
     }
 
-    pub(crate) fn spawn(name: &'static str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    pub(crate) fn spawn(
+        name: &'static str,
+        work: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<()> {
         note(Seen::ThreadSpawned(name));
         let seam = THIS_TESTS_SEAM.with(|seam| seam.borrow().clone());
         let work = move || {
             THIS_TESTS_SEAM.with(|this| *this.borrow_mut() = seam);
             work();
         };
-        std::thread::Builder::new().name(name.into()).spawn(work).map(drop)
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(work)
+            .map(drop)
     }
 
-    pub(crate) fn carried<I, T>(work: impl FnOnce(I) -> T + Send + 'static) -> impl FnOnce(I) -> T + Send + 'static {
+    pub(crate) fn carried<I, T>(
+        work: impl FnOnce(I) -> T + Send + 'static,
+    ) -> impl FnOnce(I) -> T + Send + 'static {
         let seam = THIS_TESTS_SEAM.with(|seam| seam.borrow().clone());
         move |input| {
-            let workers_own = THIS_TESTS_SEAM.with(|this| std::mem::replace(&mut *this.borrow_mut(), seam));
+            let workers_own =
+                THIS_TESTS_SEAM.with(|this| std::mem::replace(&mut *this.borrow_mut(), seam));
             let out = work(input);
             THIS_TESTS_SEAM.with(|this| *this.borrow_mut() = workers_own);
             out
@@ -188,7 +224,11 @@ mod seam {
             seam.seen
                 .iter()
                 .filter_map(|s| match *s {
-                    Seen::FitApplied { generation, quality, long_edge } => Some((generation, quality, long_edge)),
+                    Seen::FitApplied {
+                        generation,
+                        quality,
+                        long_edge,
+                    } => Some((generation, quality, long_edge)),
                     _ => None,
                 })
                 .collect()
@@ -200,7 +240,12 @@ mod seam {
             seam.seen
                 .iter()
                 .filter_map(|s| match *s {
-                    Seen::TilesApplied { version, level, quality, coarse } => Some((version, level, quality, coarse)),
+                    Seen::TilesApplied {
+                        version,
+                        level,
+                        quality,
+                        coarse,
+                    } => Some((version, level, quality, coarse)),
                     _ => None,
                 })
                 .collect()
@@ -220,7 +265,12 @@ mod seam {
     }
 
     pub(crate) fn tile_batches_submitted() -> u64 {
-        with_seam(|seam| seam.seen.iter().filter(|s| matches!(s, Seen::TileBatchSubmitted { .. })).count() as u64)
+        with_seam(|seam| {
+            seam.seen
+                .iter()
+                .filter(|s| matches!(s, Seen::TileBatchSubmitted { .. }))
+                .count() as u64
+        })
     }
 
     pub(crate) fn highest_tile_level_submitted() -> Option<u8> {
@@ -236,7 +286,12 @@ mod seam {
     }
 
     pub(crate) fn tile_batches_rendered() -> u64 {
-        with_seam(|seam| seam.seen.iter().filter(|s| matches!(s, Seen::TileBatchRendered { .. })).count() as u64)
+        with_seam(|seam| {
+            seam.seen
+                .iter()
+                .filter(|s| matches!(s, Seen::TileBatchRendered { .. }))
+                .count() as u64
+        })
     }
 
     pub(crate) fn visible_tile_batches_rendered() -> u64 {

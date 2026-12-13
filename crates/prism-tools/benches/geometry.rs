@@ -1,8 +1,8 @@
-use prism_core::tool::Caller;
 use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::{
     DeviceLimits, Engine, GpuContext, ParamPath, ParamValue, Primaries, Registry, RenderRequest,
 };
@@ -26,7 +26,9 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
         .clone();
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst))
+    });
     id
 }
 
@@ -39,11 +41,21 @@ fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, path: &str, v: ParamV
 
 fn preview(eng: &Engine, rec: &EditRecord, long_edge: f32) -> (f64, f64, Stats) {
     let t = Instant::now();
-    let frame = eng.render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let frame = eng
+        .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
+        .unwrap();
     let proxy_scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
     let scale = (long_edge / frame.long_edge().max(1) as f32).min(1.0);
     let (px, stats) = eng
-        .render(rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(proxy_scale)), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(scale))
+                    .develop_at(RenderScale::new(proxy_scale)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     std::hint::black_box(px.data.len());
     (
@@ -255,9 +267,14 @@ fn main() {
             let mut r = rec.clone();
             let def = eng.registry().tool(rec.find(geom).unwrap().tool()).unwrap();
             if crop_view
-                && let prism_core::tool::HookOutcome::Value(p) = def.uncropped(Caller::Plan, rec.find(geom).unwrap().params())
+                && let prism_core::tool::HookOutcome::Value(p) =
+                    def.uncropped(Caller::Plan, rec.find(geom).unwrap().params())
             {
-                r.edit(eng.registry(), |r| *r.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()) = p);
+                r.edit(eng.registry(), |r| {
+                    *r.find_mut(geom)
+                        .unwrap()
+                        .params_checked_on_drop(eng.registry()) = p
+                });
             }
             r
         };

@@ -1,15 +1,18 @@
 use crate::common;
-use prism_core::RenderScale;
-use prism_core::tool::Caller;
 use common::*;
+use prism_core::RenderScale;
 use prism_core::engine::ExportFormat;
+use prism_core::tool::Caller;
 use prism_core::{Pt, Rect, RenderRequest, Size};
 
 #[test]
 fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
     let eng = engine();
     let (w, h) = (1024u32, 768u32);
-    let mut rec = add_photo(&eng, flat_source("geom-export-crop", Size::new(w, h), [0.3, 0.2, 0.12]));
+    let mut rec = add_photo(
+        &eng,
+        flat_source("geom-export-crop", Size::new(w, h), [0.3, 0.2, 0.12]),
+    );
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
@@ -27,7 +30,9 @@ fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
     export_bytes(&eng, &rec, ExportFormat::Png8);
     let uploaded = eng.debug_stats().gpu.uploaded_bytes - before;
 
-    let output = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let output = eng
+        .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+        .unwrap();
     assert!(
         output.w < 64 && output.h < 64,
         "tight crop output {output:?}"

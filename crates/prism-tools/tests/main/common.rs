@@ -1,20 +1,18 @@
 #![allow(dead_code)]
 
-use prism_core::tool::Caller;
 use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
-use prism_core::edit::{
-    EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, StackEntry,
-};
 use prism_core::Size;
-use prism_core::{
-    BitDepth, ColorSpace, DeviceLimits, Engine, OutputTarget, Params,
-    Registry, RenderRequest, ToolId,
-};
+use prism_core::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
+use prism_core::render::{Encoded, Render};
 #[allow(unused_imports)]
 pub use prism_core::testing::{
-    Photo, add_photo, flat_source, gpu, mosaic_of_rgb, mosaic_source, rgb_source, rgba_texels_source, temp_dir,
-    mosaic_texels_source, with_camera_white_balance,
+    Photo, add_photo, flat_source, gpu, mosaic_of_rgb, mosaic_source, mosaic_texels_source,
+    rgb_source, rgba_texels_source, temp_dir, with_camera_white_balance,
+};
+use prism_core::tool::Caller;
+use prism_core::{
+    BitDepth, ColorSpace, DeviceLimits, Engine, OutputTarget, Params, Registry, RenderRequest,
+    ToolId,
 };
 
 pub const DRIVER_TOL: f32 = 0.01;
@@ -70,7 +68,12 @@ pub fn uv_ramp(size: Size) -> impl Fn(u32, u32) -> [f32; 3] {
 }
 
 pub fn pattern_code(x: u32, y: u32) -> [u8; 4] {
-    [(x * 255 / (W - 1)) as u8, (y * 255 / (H - 1)) as u8, 128, 255]
+    [
+        (x * 255 / (W - 1)) as u8,
+        (y * 255 / (H - 1)) as u8,
+        128,
+        255,
+    ]
 }
 
 pub fn pattern_linear(x: u32, y: u32) -> [f32; 3] {
@@ -79,7 +82,9 @@ pub fn pattern_linear(x: u32, y: u32) -> [f32; 3] {
 }
 
 pub fn pattern_u8() -> Vec<[u8; 4]> {
-    (0..H).flat_map(|y| (0..W).map(move |x| pattern_code(x, y))).collect()
+    (0..H)
+        .flat_map(|y| (0..W).map(move |x| pattern_code(x, y)))
+        .collect()
 }
 
 pub fn pattern_record(eng: &Engine, name: &str) -> Photo {
@@ -94,12 +99,14 @@ pub fn pattern_record_with_lens(
     let mut img = rgb_source(name, Size::new(W, H), pattern_linear);
     img.lens = lens.map(std::sync::Arc::new);
     let mut rec = add_photo(eng, img);
-    rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
-        space: ColorSpace::builtin("srgb").unwrap(),
-        bit_depth: BitDepth::U8,
-        dither: false,
-        peak_nits: None,
-    }));
+    rec.edit(eng.registry(), |rec| {
+        rec.set_output(OutputTarget {
+            space: ColorSpace::builtin("srgb").unwrap(),
+            bit_depth: BitDepth::U8,
+            dither: false,
+            peak_nits: None,
+        })
+    });
     rec
 }
 
@@ -131,7 +138,9 @@ pub fn push(
 ) -> InstanceId {
     let i = inst(eng, rec, tool, f);
     let id = i.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(i)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(i))
+    });
     id
 }
 
@@ -143,7 +152,9 @@ pub fn push_as_saved(
 ) -> InstanceId {
     let i = inst(eng, rec, tool, |_| {}).with_saved_params(saved);
     let id = i.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(i)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(i))
+    });
     id
 }
 
@@ -173,17 +184,34 @@ pub fn layer(source: Instance, combine: prism_core::Combine) -> MaskLayer {
     }
 }
 
-pub fn render(eng: &Engine, rec: &EditRecord) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
-    eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .0
+pub fn render(
+    eng: &Engine,
+    rec: &EditRecord,
+) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
+    eng.render(
+        rec,
+        &Render::preview(
+            RenderRequest::full(RenderScale::SOURCE),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+    .0
 }
 
-pub fn px(p: &prism_core::render::Pixels<prism_core::render::EncodedIn>, x: u32, y: u32) -> [f32; 4] {
+pub fn px(
+    p: &prism_core::render::Pixels<prism_core::render::EncodedIn>,
+    x: u32,
+    y: u32,
+) -> [f32; 4] {
     p.data[(y * p.size.w + x) as usize]
 }
 
-pub fn max_diff(a: &prism_core::render::Pixels<prism_core::render::EncodedIn>, b: &prism_core::render::Pixels<prism_core::render::EncodedIn>) -> f32 {
+pub fn max_diff(
+    a: &prism_core::render::Pixels<prism_core::render::EncodedIn>,
+    b: &prism_core::render::Pixels<prism_core::render::EncodedIn>,
+) -> f32 {
     assert_eq!(a.size, b.size);
     a.data
         .iter()
@@ -236,10 +264,16 @@ pub fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
 
 pub const MODEL_INPUT: u32 = 64;
 
-pub struct Threshold(pub std::sync::Mutex<Vec<(String, prism_tools::ai_mask::Quality, prism_core::Size)>>);
+pub struct Threshold(
+    pub std::sync::Mutex<Vec<(String, prism_tools::ai_mask::Quality, prism_core::Size)>>,
+);
 
 impl prism_tools::ai_mask::MaskRunner for Threshold {
-    fn input_size(&self, model: &prism_core::host::ModelId, _: prism_tools::ai_mask::Quality) -> Option<u32> {
+    fn input_size(
+        &self,
+        model: &prism_core::host::ModelId,
+        _: prism_tools::ai_mask::Quality,
+    ) -> Option<u32> {
         (model.as_str() == "test.threshold").then_some(MODEL_INPUT)
     }
 
@@ -271,18 +305,40 @@ impl prism_tools::ai_mask::MaskRunner for Threshold {
 
 pub use prism_core::render::Stage;
 
-fn pixel_at(px: &[[f32; 4]], size: prism_core::Size, origin: [u32; 2], long: f32, pos: prism_core::Pt) -> [f32; 4] {
-    let x = ((pos.x * long) as u32).saturating_sub(origin[0]).min(size.w - 1);
-    let y = ((pos.y * long) as u32).saturating_sub(origin[1]).min(size.h - 1);
+fn pixel_at(
+    px: &[[f32; 4]],
+    size: prism_core::Size,
+    origin: [u32; 2],
+    long: f32,
+    pos: prism_core::Pt,
+) -> [f32; 4] {
+    let x = ((pos.x * long) as u32)
+        .saturating_sub(origin[0])
+        .min(size.w - 1);
+    let y = ((pos.y * long) as u32)
+        .saturating_sub(origin[1])
+        .min(size.h - 1);
     px[(y * size.w + x) as usize]
 }
 
-pub fn sample_encoded(eng: &Engine, rec: &EditRecord, pos: prism_core::Pt) -> prism_core::Result<[f32; 4]> {
+pub fn sample_encoded(
+    eng: &Engine,
+    rec: &EditRecord,
+    pos: prism_core::Pt,
+) -> prism_core::Result<[f32; 4]> {
     let long = eng.source_size(rec)?.long_edge() as f32;
     let px1 = 1.0 / long;
     let square = prism_core::Rect::new(pos, prism_core::Pt::new(pos.x + px1, pos.y + px1));
-    let one_pixel = RenderRequest::full(RenderScale::SOURCE).region(eng.region_of(rec, square, RenderScale::SOURCE)?);
-    let (px, _) = eng.render(rec, &Render::preview(one_pixel, prism_core::render::NEVER_STALE), Encoded)?;
+    let one_pixel = RenderRequest::full(RenderScale::SOURCE).region(eng.region_of(
+        rec,
+        square,
+        RenderScale::SOURCE,
+    )?);
+    let (px, _) = eng.render(
+        rec,
+        &Render::preview(one_pixel, prism_core::render::NEVER_STALE),
+        Encoded,
+    )?;
     let origin = [(pos.x * long).round() as u32, (pos.y * long).round() as u32];
     Ok(pixel_at(&px.data, px.size, origin, long, pos))
 }
@@ -294,24 +350,48 @@ pub fn sample_working(
     pos: prism_core::Pt,
 ) -> prism_core::Result<[f32; 4]> {
     let long = eng.source_size(rec)?.long_edge() as f32;
-    let (px, _) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), prism_core::render::WorkingAt(at))?;
+    let (px, _) = eng.render(
+        rec,
+        &Render::preview(
+            RenderRequest::full(RenderScale::SOURCE),
+            prism_core::render::NEVER_STALE,
+        ),
+        prism_core::render::WorkingAt(at),
+    )?;
     Ok(pixel_at(&px.data, px.size, [0, 0], long, pos))
 }
 
 pub fn export_bytes(eng: &Engine, rec: &EditRecord, fmt: prism_core::ExportFormat) -> Vec<u8> {
     let img = eng
-        .export_image(rec, prism_core::ExportEncoder::Format(fmt), prism_core::ExportSize::Original, None)
+        .export_image(
+            rec,
+            prism_core::ExportEncoder::Format(fmt),
+            prism_core::ExportSize::Original,
+            None,
+        )
         .unwrap();
     prism_core::export::encode(&img, fmt, None).unwrap()
 }
 
-pub fn export_file(eng: &Engine, rec: &EditRecord, path: &std::path::Path, fmt: prism_core::ExportFormat) {
+pub fn export_file(
+    eng: &Engine,
+    rec: &EditRecord,
+    path: &std::path::Path,
+    fmt: prism_core::ExportFormat,
+) {
     std::fs::write(path, export_bytes(eng, rec, fmt)).unwrap();
 }
 
-pub fn raw_vignette_status(ctx: &prism_core::tool::Ctx, probe: Option<&prism_core::tool::ProbeValue>) -> Option<String> {
+pub fn raw_vignette_status(
+    ctx: &prism_core::tool::Ctx,
+    probe: Option<&prism_core::tool::ProbeValue>,
+) -> Option<String> {
     let def = prism_tools::builtin("builtin.raw.vignette").def();
-    def.callbacks.status(Caller::Plan, &def.default_params(), ctx, probe).defined().unwrap().flatten()
+    def.callbacks
+        .status(Caller::Plan, &def.default_params(), ctx, probe)
+        .defined()
+        .unwrap()
+        .flatten()
 }
 
 pub fn upper_extension(path: &std::path::Path) -> Option<String> {
@@ -357,12 +437,20 @@ impl Rng {
 }
 
 pub fn hook_ctx(scale: f32) -> prism_core::tool::Ctx {
-    prism_core::tool::Ctx::new(scale, Size::new(6000, 4000), prism_core::Rect::from_size(1.0, 2.0 / 3.0))
+    prism_core::tool::Ctx::new(
+        scale,
+        Size::new(6000, 4000),
+        prism_core::Rect::from_size(1.0, 2.0 / 3.0),
+    )
 }
 
 pub fn builtin_variant(id: &str) -> prism_core::tool::ToolDef {
     let mut def = (prism_tools::catalogue::PACKAGES.iter())
-        .map(|package| package.def().unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir)))
+        .map(|package| {
+            package
+                .def()
+                .unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir))
+        })
         .find(|def| def.id.0 == id)
         .unwrap_or_else(|| panic!("{id} is not a built-in tool"));
     prism_tools::attach_hooks(&mut def).unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -377,7 +465,10 @@ pub fn assert_option_enum_matches_manifest<T: Copy>(
     what: &str,
 ) {
     let keys: Vec<&str> = all.iter().map(|&option| key(option)).collect();
-    let prism_core::params::ParamKind::Enum { options, default, .. } = kind else {
+    let prism_core::params::ParamKind::Enum {
+        options, default, ..
+    } = kind
+    else {
         panic!("{what} is an enum in the manifest");
     };
     let manifest_keys: Vec<&str> = options.iter().map(|o| o.key.as_str()).collect();

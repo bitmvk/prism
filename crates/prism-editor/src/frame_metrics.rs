@@ -30,7 +30,13 @@ pub(crate) struct FrameMetrics {
 impl FrameMetrics {
     pub(crate) const SCALE_BEFORE_THE_FIRST_LAYOUT: f32 = 1.0;
 
-    fn record(&mut self, part: Part, rect: WindowRect, scale: f32, safe_area: Option<[f32; 4]>) -> bool {
+    fn record(
+        &mut self,
+        part: Part,
+        rect: WindowRect,
+        scale: f32,
+        safe_area: Option<[f32; 4]>,
+    ) -> bool {
         let before = *self;
         let [_, _, w, h] = rect;
         match part {
@@ -68,7 +74,11 @@ impl FrameMetrics {
     }
 
     pub(crate) fn stage_room(&self, with_chrome: bool) -> Measured<crate::geometry::StageSize> {
-        let Measured::Measured(crate::geometry::StageSize { width: w, height: h }) = self.stage else {
+        let Measured::Measured(crate::geometry::StageSize {
+            width: w,
+            height: h,
+        }) = self.stage
+        else {
             return Measured::Unmeasured;
         };
         let chrome = match (with_chrome, self.chrome_top, self.chrome_bottom) {
@@ -102,7 +112,10 @@ mod tests {
         let mut metrics = FrameMetrics::default();
         let scale = FrameMetrics::SCALE_BEFORE_THE_FIRST_LAYOUT;
         assert!(metrics.record(Part::Stage, [0.0, 0.0, 800.0, 600.0], scale, None));
-        assert!(!metrics.record(Part::Stage, [240.0, 40.0, 800.0, 600.0], scale, None), "a move syncs nothing");
+        assert!(
+            !metrics.record(Part::Stage, [240.0, 40.0, 800.0, 600.0], scale, None),
+            "a move syncs nothing"
+        );
         assert!(metrics.record(Part::Stage, [240.0, 40.0, 700.0, 600.0], scale, None));
     }
 }

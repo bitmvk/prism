@@ -1,12 +1,12 @@
 use crate::common;
-use prism_core::tool::Caller;
-use prism_core::RenderScale;
-use prism_core::render::{Encoded, Render};
-use prism_core::param_path;
 use common::*;
+use prism_core::RenderScale;
 use prism_core::color::Cct;
-use prism_core::engine::{ExportFormat};
+use prism_core::engine::ExportFormat;
 use prism_core::io::{CatalogStore, PathSource, SourcePixels};
+use prism_core::param_path;
+use prism_core::render::{Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::{Pt, RenderRequest};
 
 #[test]
@@ -37,7 +37,16 @@ fn decodes_and_renders_real_raw_files() {
             "{path:?} should be a Bayer mosaic"
         );
         assert!(rec.raw().is_some());
-        let (px, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.125)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let (px, stats) = eng
+            .render(
+                &rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::new(0.125)),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Encoded,
+            )
+            .unwrap();
         let n = px.data.len() as f32;
         let mean: Vec<f32> = (0..3)
             .map(|c| px.data.iter().map(|p| p[c]).sum::<f32>() / n)
@@ -64,7 +73,14 @@ fn decodes_and_renders_real_raw_files() {
         let (_tiled_source, trec) = tiled_eng.open(&PathSource(path.clone()), &store).unwrap();
         let t2 = std::time::Instant::now();
         let (tiled, tstats) = tiled_eng
-            .render(&trec, &Render::preview(RenderRequest::full(RenderScale::new(0.125)), prism_core::render::NEVER_STALE), Encoded)
+            .render(
+                &trec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::new(0.125)),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Encoded,
+            )
             .unwrap();
         assert!(
             tstats.tiles > 1,
@@ -89,13 +105,17 @@ fn decodes_and_renders_real_raw_files() {
                 _ => 0,
             }
         );
-        let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
-            .unwrap();
+        let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3)).unwrap();
         assert!(s.iter().all(|v| v.is_finite()));
         if let Some(out) = &out_dir {
             std::fs::create_dir_all(out).unwrap();
             let name = path.file_stem().unwrap().to_string_lossy().to_string();
-            export_file(&eng, &rec, &std::path::Path::new(out).join(format!("{name}.jpg")), ExportFormat::Jpeg { quality: 85 });
+            export_file(
+                &eng,
+                &rec,
+                &std::path::Path::new(out).join(format!("{name}.jpg")),
+                ExportFormat::Jpeg { quality: 85 },
+            );
         }
     }
 }
@@ -136,7 +156,13 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             bad.push(format!("{name}: implausible for daylight {c:?}"));
         }
         let req = RenderRequest::full(RenderScale::new(0.125));
-        let (base, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let (base, _) = eng
+            .render(
+                &rec,
+                &Render::preview(req, prism_core::render::NEVER_STALE),
+                Encoded,
+            )
+            .unwrap();
         let def = eng
             .registry()
             .tool(&prism_core::ToolId::new("builtin.white_balance"))
@@ -144,7 +170,12 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             .clone();
         let inst = rec.instance(&def);
         let id = inst.id();
-        rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, prism_core::edit::StackEntry::Tool(inst)));
+        rec.edit(eng.registry(), |rec| {
+            rec.push(
+                prism_core::Place::Stack,
+                prism_core::edit::StackEntry::Tool(inst),
+            )
+        });
         eng.set_param(
             Caller::Plan,
             &mut rec,
@@ -153,7 +184,13 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             prism_core::params::ParamValue::Enum("custom".into()),
         )
         .unwrap();
-        let (custom, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let (custom, _) = eng
+            .render(
+                &rec,
+                &Render::preview(req, prism_core::render::NEVER_STALE),
+                Encoded,
+            )
+            .unwrap();
         if custom.data != base.data {
             bad.push(format!(
                 "{name}: Custom at the as-shot white changed pixels"

@@ -1,8 +1,8 @@
 use crate::CropView;
 use crate::clock_debounce::ClockDebounce;
 use crate::readback::ReadbacksWanted;
-use crate::state::EngineEpoch;
 use crate::render::{Quality, SETTLE_MS};
+use crate::state::EngineEpoch;
 use prism_core::EditRecord;
 use rune::Tx;
 use std::sync::Arc;
@@ -75,7 +75,11 @@ pub(crate) struct AtLanding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Landed {
     Stale,
-    Answer { shown: bool, final_after_quick: bool, upgrade_the_proxy: bool },
+    Answer {
+        shown: bool,
+        final_after_quick: bool,
+        upgrade_the_proxy: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +137,9 @@ impl Preview {
     pub(crate) fn readbacks_the_current_final_ask_reads(&self) -> Option<ReadbacksWanted> {
         let current = self.current();
         match &self.asked {
-            Some((ticket, ask)) if *ticket == current && ask.quality == Quality::Final => Some(ask.readbacks),
+            Some((ticket, ask)) if *ticket == current && ask.quality == Quality::Final => {
+                Some(ask.readbacks)
+            }
             _ => None,
         }
     }
@@ -147,22 +153,41 @@ impl Preview {
         self.deferred
     }
 
-    pub(crate) fn ask(&mut self, ask: Ask, view_unchanged: bool, busy: Busy, route: impl FnOnce() -> Route) -> Asking {
+    pub(crate) fn ask(
+        &mut self,
+        ask: Ask,
+        view_unchanged: bool,
+        busy: Busy,
+        route: impl FnOnce() -> Route,
+    ) -> Asking {
         let current = self.current();
-        let asked_now = self.asked.as_ref().filter(|(t, _)| *t == current).map(|(_, a)| a);
+        let asked_now = self
+            .asked
+            .as_ref()
+            .filter(|(t, _)| *t == current)
+            .map(|(_, a)| a);
         let same_ask = asked_now.is_some_and(|a| {
             a.rec == ask.rec
                 && a.engine_epoch == ask.engine_epoch
-                && a.crop_view == ask.crop_view && a.binned == ask.binned && a.quality >= ask.quality
+                && a.crop_view == ask.crop_view
+                && a.binned == ask.binned
+                && a.quality >= ask.quality
                 && a.readbacks.reads_at_least(ask.readbacks)
         });
-        if view_unchanged && !busy.zoomed && (busy.fit_rendering || self.shown.0 == current) && same_ask {
+        if view_unchanged
+            && !busy.zoomed
+            && (busy.fit_rendering || self.shown.0 == current)
+            && same_ask
+        {
             self.deferred = false;
-            return Asking::AlreadyAsked { shown_final: self.shown == (current, Quality::Final) };
+            return Asking::AlreadyAsked {
+                shown_final: self.shown == (current, Quality::Final),
+            };
         }
         let live_fit_rendering = !busy.zoomed
             && busy.fit_rendering
-            && asked_now.is_some_and(|a| a.quality == Quality::Interactive && a.crop_view == ask.crop_view);
+            && asked_now
+                .is_some_and(|a| a.quality == Quality::Interactive && a.crop_view == ask.crop_view);
         let live_tiles_rendering = busy.zoomed && busy.live_tiles_rendering;
         if ask.quality == Quality::Interactive && (live_fit_rendering || live_tiles_rendering) {
             self.deferred = true;
@@ -192,8 +217,17 @@ impl Preview {
         self.deferred && !fit_rendering && !live_tiles_rendering
     }
 
-    pub(crate) fn landed(&mut self, landing: Landing, at: AtLanding, behind_tiles: impl FnOnce() -> bool) -> Landed {
-        let Landing { ticket, quality, usable } = landing;
+    pub(crate) fn landed(
+        &mut self,
+        landing: Landing,
+        at: AtLanding,
+        behind_tiles: impl FnOnce() -> bool,
+    ) -> Landed {
+        let Landing {
+            ticket,
+            quality,
+            usable,
+        } = landing;
         if ticket != self.current() || (ticket, quality) <= self.shown || !usable {
             return Landed::Stale;
         }

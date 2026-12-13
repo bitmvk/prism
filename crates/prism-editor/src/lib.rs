@@ -1,29 +1,30 @@
 #[macro_use]
 extern crate prism_core;
-use prism_core::edit::{
-    EditRecord, InstanceId, MaskStack, Node, RawBlock, Role, SourceId, SourceRef,
-    StackEntry, index_of_entry, walk_entries, Place, RecordEdit,
-};
+use document::{Change, Progress};
+#[cfg(test)]
+use prism_core::DeviceLimits;
 use prism_core::Issue;
+use prism_core::ParamError;
+use prism_core::edit::{
+    EditRecord, InstanceId, MaskStack, Node, Place, RawBlock, RecordEdit, Role, SourceId,
+    SourceRef, StackEntry, index_of_entry, walk_entries,
+};
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource, SourcePixels};
 use prism_core::params::{
-    Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, ParamUnit, WheelVal,
+    Curve, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, Params, PathSeg, WheelVal,
 };
 use prism_core::tool::{
-    Category, Ctx, HookOutcome, InputKind, Hook, LineGuides, ToolDef, ToolId, ToolKind, ToolOutput,
+    Category, Ctx, Hook, HookOutcome, InputKind, LineGuides, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use prism_core::{Engine, GpuContext, Instance, Registry};
-#[cfg(test)]
-use prism_core::DeviceLimits;
-use prism_core::ParamError;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
     Anim, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,
-    FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Key, KeyEvent, Live,
-    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, Shape, Transition, Tx,
-    Waker, WheelEvent, col, el, row, text,
+    FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Key, KeyEvent, Live, MagnifyEvent,
+    Phase, Pixels, ScrollSpec, Shadow, Shape, Transition, Tx, Waker, WheelEvent, col, el, row,
+    text,
 };
 use rune_kit::{Kit, Loader};
 use std::any::Any;
@@ -35,7 +36,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tool_row::{tool_bar, tool_label};
-use document::{Change, Progress};
 
 fn setup(s: &mut State, waker: Waker) {
     if let Some(warnings) = s.lib.media.memory_warnings() {
@@ -66,7 +66,9 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         library_ui::Screen::Library if !s.phone() => {
             return library_ui::desk::screen::view(s, cx.safe_area(), scale);
         }
-        library_ui::Screen::Library => return library_ui::screen::library_view(s, cx.safe_area(), scale),
+        library_ui::Screen::Library => {
+            return library_ui::screen::library_view(s, cx.safe_area(), scale);
+        }
         library_ui::Screen::Picker => return library_ui::picker::picker_view(s, cx.safe_area()),
         library_ui::Screen::Settings => return settings_ui::view(s, cx.safe_area()),
         library_ui::Screen::Editor if !s.phone() => return desktop::view(s, cx),
@@ -113,7 +115,11 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         .clip_soft(0.0)
         .frame_motion(Anim::INSTANT)
         .children(header);
-    body = body.child(frame_metrics::measures(chrome_top, Part::ChromeTop, Some(safe_area)));
+    body = body.child(frame_metrics::measures(
+        chrome_top,
+        Part::ChromeTop,
+        Some(safe_area),
+    ));
     let row = match (s.engine.get(), s.session.doc.rec()) {
         _ if !chrome => None,
         (Some(eng), Some(rec)) if mask_mode => {
@@ -122,7 +128,11 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         }
         (Some(eng), Some(rec)) => Some(tool_bar(s, eng, rec, bottom)),
         _ if s.open_in_flight() => Some(library_ui::chrome_in(
-            bottom_row(crate::tool_row::keys::TOOL_ROW, row().w_full().h(TOOL_ROW_H), bottom),
+            bottom_row(
+                crate::tool_row::keys::TOOL_ROW,
+                row().w_full().h(TOOL_ROW_H),
+                bottom,
+            ),
             12.0,
         )),
         _ => None,
@@ -137,7 +147,11 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         .frame_motion(Anim::INSTANT)
         .child(panel_shell(s, content, (below - under_panel).max(0.0)))
         .child(row.frame_motion(Anim::INSTANT));
-    body = body.child(photo).child(frame_metrics::measures(chrome_bottom, Part::ChromeBottom, Some(safe_area)));
+    body = body.child(photo).child(frame_metrics::measures(
+        chrome_bottom,
+        Part::ChromeBottom,
+        Some(safe_area),
+    ));
     let keyboard = cx.keyboard_inset();
     let keyboard = if keyboard.is_finite() {
         keyboard.max(0.0)
@@ -172,7 +186,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     library_ui::on_back(s)
 }
 
-const LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
+const LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE: std::time::Duration =
+    std::time::Duration::from_secs(30);
 
 pub fn app<S: Shell>() -> rune::App<State> {
     app_hooks(app_spec::<S>()).compositor(PhotoCompositor::default())
@@ -181,7 +196,9 @@ pub fn app<S: Shell>() -> rune::App<State> {
 pub(crate) fn app_hooks(spec: AppSpec<State>) -> rune::App<State> {
     lifecycle::follow_the_app_lifecycle(rune::App::new(spec))
         .on_popup_menu(desktop::on_popup_menu)
-        .settle_ready(LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE, |s| !s.anything_in_flight())
+        .settle_ready(LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE, |s| {
+            !s.anything_in_flight()
+        })
 }
 
 pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
@@ -203,12 +220,13 @@ use icons::{IconId, Icons, UiIcon};
 mod clock_debounce;
 mod frame_metrics;
 use frame_metrics::Part;
+mod curve_histograms;
 mod desktop;
 mod geometry;
 mod gpu_image;
 mod gpu_loss;
-mod layers;
 mod guided;
+mod layers;
 mod open;
 mod params;
 mod preview;
@@ -217,42 +235,43 @@ mod readback;
 mod render;
 mod scenes;
 mod session;
-mod curve_histograms;
 mod stack;
 mod stack_panel;
 mod stage;
 mod state;
 mod tool_panel;
-use gpu_image::PhotoCompositor;
-use needs::Needs;
-pub use scenes::*;
-use gpu_image::GpuImage;
-pub use state::*;
 use chrome::*;
+use gpu_image::GpuImage;
+use gpu_image::PhotoCompositor;
 use guided::*;
+use needs::Needs;
 use open::*;
 use params::*;
 use raw_panel::*;
 use render::*;
+pub use scenes::*;
 use stack::*;
 use stack_panel::*;
 use stage::*;
+pub use state::*;
 use tool_panel::*;
 
 mod ai_bench;
 mod ai_masks;
-mod bakes;
-mod spinner;
 mod app_data;
+mod bakes;
 mod bento;
 mod button;
-use button::{IntoButton, Button, ButtonFeel, ButtonStyle};
+mod spinner;
+use button::{Button, ButtonFeel, ButtonStyle, IntoButton};
+mod autosave;
 mod crop_frame;
 mod exif;
-mod jpeg;
 mod eyedropper;
-mod autosave;
+mod jpeg;
 use session::document;
+mod export;
+mod export_ui;
 mod follow_context;
 mod history;
 mod hook_failures;
@@ -264,12 +283,10 @@ mod library_ui;
 mod masks;
 mod media;
 mod needs;
-mod export;
-mod export_ui;
 mod pending_guides;
+mod photo_adjust;
 mod photo_gesture;
 mod photo_taps;
-mod photo_adjust;
 mod ramp_bakes;
 mod rename;
 mod settings;
@@ -287,8 +304,8 @@ mod white_balance;
 mod widgets;
 
 #[cfg(test)]
+mod app_tests;
+#[cfg(test)]
 mod editor_ui_tests;
 #[cfg(test)]
 mod library_tests;
-#[cfg(test)]
-mod app_tests;

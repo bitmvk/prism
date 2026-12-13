@@ -1,6 +1,6 @@
 use crate::gpu_image::GpuImage;
-use crate::session::document::DrawnVersion;
 use crate::session::SessionId;
+use crate::session::document::DrawnVersion;
 use prism_core::edit::{InstanceId, RawBlock};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -53,7 +53,10 @@ impl Original {
     }
 
     pub(crate) fn let_go(&mut self) -> LetGo {
-        LetGo { was_armed: std::mem::take(&mut self.armed), was_holding: std::mem::take(&mut self.holding) }
+        LetGo {
+            was_armed: std::mem::take(&mut self.armed),
+            was_holding: std::mem::take(&mut self.holding),
+        }
     }
 
     pub(crate) fn fit(&self) -> Option<&OriginalFit> {
@@ -105,7 +108,12 @@ impl Original {
 
     pub(crate) fn land(&mut self, generation: u64, session_id: SessionId, pixels: GpuImage) {
         if generation == self.wanted.load(Ordering::SeqCst) {
-            self.fit = Some(OriginalFit { pixels, session_id, raw: self.asked_raw.clone(), without: self.asked_without });
+            self.fit = Some(OriginalFit {
+                pixels,
+                session_id,
+                raw: self.asked_raw.clone(),
+                without: self.asked_without,
+            });
         }
     }
 

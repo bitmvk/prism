@@ -13,14 +13,21 @@ const INDEX_ASSET_NAME: &str = "tools.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Address {
-    GitHub { owner: String, repo: String },
-    GitLab { project: String },
+    GitHub {
+        owner: String,
+        repo: String,
+    },
+    GitLab {
+        project: String,
+    },
     Gitea {
         host: String,
         owner: String,
         repo: String,
     },
-    Index { url: String },
+    Index {
+        url: String,
+    },
 }
 
 impl Address {
@@ -105,8 +112,8 @@ impl Address {
         }
         let json: serde_json::Value = serde_json::from_slice(releases.unwrap_or_default())
             .map_err(|e| format!("the releases list can't be read: {e}"))?;
-        let release = (json.as_array().and_then(|a| a.first()))
-            .ok_or("the source has no releases")?;
+        let release =
+            (json.as_array().and_then(|a| a.first())).ok_or("the source has no releases")?;
         let named = |a: &&serde_json::Value| a["name"] == INDEX_ASSET_NAME;
         let url = match self {
             Self::GitLab { .. } => (release["assets"]["links"].as_array())
@@ -197,7 +204,8 @@ impl Index {
         let tools = (raw.tools.into_iter())
             .filter_map(|v| serde_json::from_value::<Entry>(v).ok())
             .filter(|e| {
-                e.id.strip_prefix(&prefix).is_some_and(|rest| !rest.is_empty())
+                e.id.strip_prefix(&prefix)
+                    .is_some_and(|rest| !rest.is_empty())
                     && is_name(&e.id)
                     && e.zip.starts_with("https://")
                     && is_sha256(&e.sha256)
@@ -226,7 +234,8 @@ impl Entry {
     }
 
     pub fn unfit(&self) -> Option<PackageAge> {
-        let app_fits = (self.requires.app.as_deref()).is_none_or(|v| version_at_least(APP_VERSION, v));
+        let app_fits =
+            (self.requires.app.as_deref()).is_none_or(|v| version_at_least(APP_VERSION, v));
         age_of_package_format(self.requires.package.map(i64::from))
             .or((!app_fits).then_some(PackageAge::NeedsNewerApp))
     }
@@ -262,7 +271,11 @@ pub fn version_at_least(have: &str, want: &str) -> bool {
     }
 }
 
-pub fn namespace_conflict(namespace: &str, is_default_source: bool, taken: &[&str]) -> Option<String> {
+pub fn namespace_conflict(
+    namespace: &str,
+    is_default_source: bool,
+    taken: &[&str],
+) -> Option<String> {
     if namespace == BUILTIN_NAMESPACE && !is_default_source {
         return Some("Only Prism's own source may publish built-in tools".into());
     }
@@ -282,7 +295,12 @@ mod tests {
 
     #[test]
     fn github_addresses_ask_for_the_newest_release_prereleases_included() {
-        for s in ["bitmvk/prism", "github.com/bitmvk/prism", "https://github.com/bitmvk/prism/", "bitmvk/prism.git"] {
+        for s in [
+            "bitmvk/prism",
+            "github.com/bitmvk/prism",
+            "https://github.com/bitmvk/prism/",
+            "bitmvk/prism.git",
+        ] {
             let a = addr(s);
             assert_eq!(a.text(), "bitmvk/prism", "{s}");
             assert!(a.is_default());
@@ -311,13 +329,24 @@ mod tests {
         assert!(matches!(f, Address::Gitea { .. }));
         let i = addr("https://example.net/prism/tools.json");
         assert_eq!(i.releases_url(), None);
-        assert_eq!(i.index_url(None).unwrap(), "https://example.net/prism/tools.json");
+        assert_eq!(
+            i.index_url(None).unwrap(),
+            "https://example.net/prism/tools.json"
+        );
         assert!(!i.is_default());
     }
 
     #[test]
     fn bad_addresses_are_refused() {
-        for s in ["", "http://example.net/tools.json", "https://tools.json", "prism", "a/../b", "a b/c", "a/b/c"] {
+        for s in [
+            "",
+            "http://example.net/tools.json",
+            "https://tools.json",
+            "prism",
+            "a/../b",
+            "a b/c",
+            "a/b/c",
+        ] {
             assert!(Address::parse(s).is_err(), "{s}");
         }
     }
@@ -327,12 +356,31 @@ mod tests {
         let gh = br#"[{"tag_name":"v1","assets":[
             {"name":"a.zip","browser_download_url":"https://x/a.zip"},
             {"name":"tools.json","browser_download_url":"https://x/tools.json"}]}]"#;
-        assert_eq!(addr("a/b").index_url(Some(gh)).unwrap(), "https://x/tools.json");
-        assert_eq!(addr("codeberg.org/a/b").index_url(Some(gh)).unwrap(), "https://x/tools.json");
+        assert_eq!(
+            addr("a/b").index_url(Some(gh)).unwrap(),
+            "https://x/tools.json"
+        );
+        assert_eq!(
+            addr("codeberg.org/a/b").index_url(Some(gh)).unwrap(),
+            "https://x/tools.json"
+        );
         let gl = br#"[{"assets":{"links":[{"name":"tools.json","url":"https://x/l","direct_asset_url":"https://x/d"}]}}]"#;
-        assert_eq!(addr("gitlab.com/a/b").index_url(Some(gl)).unwrap(), "https://x/d");
-        assert!(addr("a/b").index_url(Some(b"[]")).unwrap_err().contains("no releases"));
-        assert!(addr("a/b").index_url(Some(br#"[{"assets":[]}]"#)).unwrap_err().contains("no tools.json"));
+        assert_eq!(
+            addr("gitlab.com/a/b").index_url(Some(gl)).unwrap(),
+            "https://x/d"
+        );
+        assert!(
+            addr("a/b")
+                .index_url(Some(b"[]"))
+                .unwrap_err()
+                .contains("no releases")
+        );
+        assert!(
+            addr("a/b")
+                .index_url(Some(br#"[{"assets":[]}]"#))
+                .unwrap_err()
+                .contains("no tools.json")
+        );
     }
 
     const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -359,7 +407,10 @@ mod tests {
         assert_eq!(ix.name, "Prism built-ins");
         assert_eq!(ix.tools.len(), 1);
         let e = ix.entry("builtin.grain").unwrap();
-        assert_eq!((e.rev, e.bytes, e.notes.as_deref()), (7, 18234, Some("Finer.")));
+        assert_eq!(
+            (e.rev, e.bytes, e.notes.as_deref()),
+            (7, 18234, Some("Finer."))
+        );
         assert_eq!(e.requires.app.as_deref(), Some("0.10.0"));
         assert!(e.runs_here());
     }
@@ -374,30 +425,50 @@ mod tests {
             Index::parse(json.as_bytes()).unwrap().tools[0].runs_here()
         };
         assert!(parse(&format!(r#"{{"package":{PACKAGE_FORMAT}}}"#)));
-        assert!(!parse(&format!(r#"{{"package":{}}}"#, PACKAGE_FORMAT - 1)), "every older format is too old");
+        assert!(
+            !parse(&format!(r#"{{"package":{}}}"#, PACKAGE_FORMAT - 1)),
+            "every older format is too old"
+        );
         assert!(!parse(r#"{"package":2}"#));
         assert!(!parse(&format!(r#"{{"package":{}}}"#, PACKAGE_FORMAT + 1)));
-        assert!(parse(&format!(r#"{{"package":{PACKAGE_FORMAT},"luau":1}}"#)), "an index from before the Luau API number left still reads");
-        assert!(!parse(&format!(r#"{{"package":{PACKAGE_FORMAT},"app":"999.0.0"}}"#)));
+        assert!(
+            parse(&format!(r#"{{"package":{PACKAGE_FORMAT},"luau":1}}"#)),
+            "an index from before the Luau API number left still reads"
+        );
+        assert!(!parse(&format!(
+            r#"{{"package":{PACKAGE_FORMAT},"app":"999.0.0"}}"#
+        )));
     }
 
     #[test]
     fn an_entry_that_states_no_package_format_is_kept_as_made_for_an_older_prism() {
-        for entry in [entry_json("ann.x", "{}"), entry_json("ann.x", r#"{"app":"0.10.0"}"#).replace(r#","requires":{"app":"0.10.0"}"#, "")] {
+        for entry in [
+            entry_json("ann.x", "{}"),
+            entry_json("ann.x", r#"{"app":"0.10.0"}"#)
+                .replace(r#","requires":{"app":"0.10.0"}"#, ""),
+        ] {
             let json = format!(r#"{{"format":1,"name":"N","namespace":"ann","tools":[{entry}]}}"#);
             let tools = Index::parse(json.as_bytes()).unwrap().tools;
             assert_eq!(tools.len(), 1, "the entry is listed: {entry}");
-            assert_eq!(tools[0].unfit(), Some(PackageAge::MadeForOlderApp), "{entry}");
+            assert_eq!(
+                tools[0].unfit(),
+                Some(PackageAge::MadeForOlderApp),
+                "{entry}"
+            );
         }
     }
 
     #[test]
     fn an_index_of_another_format_lists_nothing() {
-        let ix = Index::parse(br#"{"format":2,"name":"Future","namespace":"ann","tools":[{"x":1}]}"#).unwrap();
+        let ix =
+            Index::parse(br#"{"format":2,"name":"Future","namespace":"ann","tools":[{"x":1}]}"#)
+                .unwrap();
         assert!(!ix.readable());
         assert!(ix.tools.is_empty());
         assert_eq!(ix.name, "Future");
-        assert!(Index::parse(br#"{"format":1,"name":"N","namespace":"Bad.NS","tools":[]}"#).is_err());
+        assert!(
+            Index::parse(br#"{"format":1,"name":"N","namespace":"Bad.NS","tools":[]}"#).is_err()
+        );
         assert!(Index::parse(b"not json").is_err());
     }
 

@@ -1,7 +1,7 @@
 use crate::geometry::StagePt;
+use crate::session::document::{ContentVersion, DrawnVersion};
 use crate::stage::ZoomAnim;
 use prism_core::edit::InstanceId;
-use crate::session::document::{ContentVersion, DrawnVersion};
 use prism_core::params::{ParamValue, Params};
 use std::cell::RefCell;
 
@@ -12,7 +12,10 @@ pub(crate) struct ViewTransform {
 }
 
 impl ViewTransform {
-    pub(crate) const FIT: Self = Self { zoom: 1.0, pan: StagePt::ORIGIN };
+    pub(crate) const FIT: Self = Self {
+        zoom: 1.0,
+        pan: StagePt::ORIGIN,
+    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +34,11 @@ pub(crate) enum GestureStepped {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CropFraming {
-    pub(crate) framed: Option<(InstanceId, crate::geometry::UvRect, crate::geometry::StageSize)>,
+    pub(crate) framed: Option<(
+        InstanceId,
+        crate::geometry::UvRect,
+        crate::geometry::StageSize,
+    )>,
     pub(crate) settle: Option<f64>,
     pub(crate) draft: Option<(InstanceId, ParamValue)>,
     pub(crate) draft_orphaned_secs: Option<f64>,
@@ -54,7 +61,11 @@ pub(crate) struct CroppingOfTheOpenTool {
 }
 
 impl CroppingOfTheOpenTool {
-    pub(crate) fn for_inputs(&self, inputs: CroppingInputs, work_out: impl FnOnce() -> CroppingOutcome) -> CroppingOutcome {
+    pub(crate) fn for_inputs(
+        &self,
+        inputs: CroppingInputs,
+        work_out: impl FnOnce() -> CroppingOutcome,
+    ) -> CroppingOutcome {
         if let Some((seen, outcome)) = &*self.worked_out.borrow()
             && *seen == inputs
         {
@@ -130,7 +141,10 @@ impl View {
                 self.gesture = true;
                 self.anim = None;
             }
-            How::AnimationFrame => assert!(self.anim.is_some(), "an animation frame with no animation running"),
+            How::AnimationFrame => assert!(
+                self.anim.is_some(),
+                "an animation frame with no animation running"
+            ),
             How::SettledWithoutRendering | How::ComesToRestAndRenders => {
                 self.gesture = false;
                 self.gesture_moved = false;
@@ -172,7 +186,10 @@ impl View {
 mod tests {
     use super::*;
 
-    const ZOOMED: ViewTransform = ViewTransform { zoom: 3.0, pan: StagePt::new(10.0, -4.0) };
+    const ZOOMED: ViewTransform = ViewTransform {
+        zoom: 3.0,
+        pan: StagePt::new(10.0, -4.0),
+    };
 
     #[test]
     fn a_settled_transform_is_laid_out_at_once() {
@@ -187,9 +204,17 @@ mod tests {
         let mut v = View::default();
         v.set(ZOOMED, How::GestureStep);
         assert!(v.is_live() && v.gesture_running());
-        assert_eq!(v.laid_out(), ViewTransform::FIT, "the gesture moves the live transform only");
+        assert_eq!(
+            v.laid_out(),
+            ViewTransform::FIT,
+            "the gesture moves the live transform only"
+        );
         v.end_gesture();
-        assert_eq!(v.laid_out(), ZOOMED, "ending it lays the photo out where it stopped");
+        assert_eq!(
+            v.laid_out(),
+            ZOOMED,
+            "ending it lays the photo out where it stopped"
+        );
     }
 
     #[test]
@@ -252,7 +277,11 @@ impl FitBase {
         self.asked_crop_view = crop_view;
     }
 
-    pub(crate) fn landed(&mut self, crop_view: Option<crate::stage::CropView>, rec: Option<std::sync::Arc<prism_core::EditRecord>>) {
+    pub(crate) fn landed(
+        &mut self,
+        crop_view: Option<crate::stage::CropView>,
+        rec: Option<std::sync::Arc<prism_core::EditRecord>>,
+    ) {
         self.crop_view = crop_view;
         self.rec = rec;
     }
@@ -280,7 +309,11 @@ impl FitBase {
         self.already_asked = (generation, version);
     }
 
-    pub(crate) fn heal_once_for(&mut self, version: DrawnVersion, crop_view: Option<crate::stage::CropView>) -> bool {
+    pub(crate) fn heal_once_for(
+        &mut self,
+        version: DrawnVersion,
+        crop_view: Option<crate::stage::CropView>,
+    ) -> bool {
         let key = Some((version, crop_view));
         if self.healed_for == key {
             return false;
@@ -306,7 +339,11 @@ impl FitBase {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_for_a_test(&mut self, crop_view: Option<crate::stage::CropView>, rec: Option<std::sync::Arc<prism_core::EditRecord>>) {
+    pub(crate) fn set_for_a_test(
+        &mut self,
+        crop_view: Option<crate::stage::CropView>,
+        rec: Option<std::sync::Arc<prism_core::EditRecord>>,
+    ) {
         self.landed(crop_view, rec);
     }
 }

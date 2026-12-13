@@ -1,7 +1,7 @@
-use prism_core::tool::Caller;
-use crate::document::DrawnVersion;
 use super::*;
+use crate::document::DrawnVersion;
 use crate::session::SessionLife;
+use prism_core::tool::Caller;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum OpenStage {
@@ -31,16 +31,28 @@ pub(crate) struct Persistence {
 impl Persistence {
     #[cfg(test)]
     pub(crate) fn unsaved() -> Self {
-        Self { store: Arc::new(Unsaved), library_photo: None }
+        Self {
+            store: Arc::new(Unsaved),
+            library_photo: None,
+        }
     }
 
-    pub(crate) fn in_the_library(library: &crate::library::Library, photo: crate::library::PhotoId) -> Self {
-        Self { store: library.store_for(photo), library_photo: Some(photo) }
+    pub(crate) fn in_the_library(
+        library: &crate::library::Library,
+        photo: crate::library::PhotoId,
+    ) -> Self {
+        Self {
+            store: library.store_for(photo),
+            library_photo: Some(photo),
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn kept_by(store: Arc<dyn EditStore>) -> Self {
-        Self { store, library_photo: None }
+        Self {
+            store,
+            library_photo: None,
+        }
     }
 }
 
@@ -98,11 +110,22 @@ pub(crate) enum OpenFailure {
 }
 
 impl OpenErr {
-    pub(crate) fn of(kind: OpenFailure, msg: impl Into<String>, session_id: crate::session::SessionId) -> Self {
-        Self { msg: msg.into(), kind, session_id }
+    pub(crate) fn of(
+        kind: OpenFailure,
+        msg: impl Into<String>,
+        session_id: crate::session::SessionId,
+    ) -> Self {
+        Self {
+            msg: msg.into(),
+            kind,
+            session_id,
+        }
     }
 
-    pub(crate) fn in_the_engine(msg: impl Into<String>, session_id: crate::session::SessionId) -> Self {
+    pub(crate) fn in_the_engine(
+        msg: impl Into<String>,
+        session_id: crate::session::SessionId,
+    ) -> Self {
         Self::of(OpenFailure::Engine, msg, session_id)
     }
 }
@@ -137,7 +160,10 @@ impl State {
         self.lib.show(library_ui::Screen::Editor);
         let raw_tools = self.raw_tools();
         self.stop_rendering_the_photo_being_replaced();
-        let opening = self.opening.insert(crate::session::Opening::new(&self.wake, persistence.library_photo));
+        let opening = self.opening.insert(crate::session::Opening::new(
+            &self.wake,
+            persistence.library_photo,
+        ));
         let life = opening.life();
         let (embedded_slot, wake) = (opening.embedded.clone(), self.wake.clone());
         let platform = self.lib.media.clone();
@@ -204,8 +230,9 @@ impl State {
         let library_photo = opening.library_photo();
         library_ui::save_now(self);
         self.preview_asks.supersede();
-        let embedded_preview_on_screen =
-            self.session.shown.open_stage == OpenStage::Embedded && self.session.shown.embedded_session == o.session_id && self.has_preview;
+        let embedded_preview_on_screen = self.session.shown.open_stage == OpenStage::Embedded
+            && self.session.shown.embedded_session == o.session_id
+            && self.has_preview;
         let emb_frame_px = self.session.shown.frame_px;
         let use_binned_stage = o.use_binned_stage;
         let session_id = o.session_id;
@@ -239,7 +266,6 @@ impl State {
         self.stop_showing_the_preview();
         self.preview = GpuImage::new();
     }
-
 }
 
 pub(crate) fn fit_embedded_rgba(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
@@ -258,7 +284,11 @@ pub(crate) fn fit_embedded_rgba(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec
     (nw, nh, resized.into_raw())
 }
 
-pub(crate) fn open_photo_here(eng: &Engine, life: &SessionLife, handle: FileHandle) -> Result<Opened, OpenErr> {
+pub(crate) fn open_photo_here(
+    eng: &Engine,
+    life: &SessionLife,
+    handle: FileHandle,
+) -> Result<Opened, OpenErr> {
     let slot = Mutex::new(None);
     open_photo_with(
         eng,
@@ -293,7 +323,11 @@ fn publish_embedded_preview_unless_edited(
     wake: &crate::jobs::AppWake,
 ) {
     let session_id = life.id();
-    let saved = store.load(&source.id).ok().flatten().and_then(|s| eng.admit(s).ok());
+    let saved = store
+        .load(&source.id)
+        .ok()
+        .flatten()
+        .and_then(|s| eng.admit(s).ok());
     if saved.as_ref().is_some_and(|r| !r.stack().is_empty()) {
         return;
     }
@@ -356,8 +390,16 @@ pub(crate) fn open_photo_with(
         wake,
     );
     bail_if_superseded(life)?;
-    let (size, source, rec, contexts_not_followed) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform, Caller::Plan)
-        .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
+    let (size, source, rec, contexts_not_followed) = open_bytes(
+        eng,
+        bytes.clone(),
+        store,
+        &key,
+        raw_tools,
+        platform,
+        Caller::Plan,
+    )
+    .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     drop(bytes);
     let use_binned_stage = should_use_binned_stage(eng, &rec, size);
@@ -381,7 +423,15 @@ pub(crate) fn open_bytes(
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
     caller: Caller,
-) -> Result<(prism_core::Size, prism_core::Source, EditRecord, Vec<crate::follow_context::ContextNotFollowed>), String> {
+) -> Result<
+    (
+        prism_core::Size,
+        prism_core::Source,
+        EditRecord,
+        Vec<crate::follow_context::ContextNotFollowed>,
+    ),
+    String,
+> {
     let src = MemorySource {
         id: key.clone(),
         bytes,
@@ -411,7 +461,12 @@ pub(crate) fn open_bytes(
                 && width as u64 * height as u64 > max_pixels
             {
                 let max_megapixels = max;
-                return Err(IoError::TooLarge { width, height, max_megapixels }.to_string());
+                return Err(IoError::TooLarge {
+                    width,
+                    height,
+                    max_megapixels,
+                }
+                .to_string());
             }
             let decoded = platform.map(|m| platform_source(m, &src.id, &src.bytes, max_pixels));
             let Some(img) = decoded.transpose()?.flatten() else {
@@ -438,7 +493,9 @@ pub(crate) fn open_bytes(
         false => Vec::new(),
     };
     if !saved {
-        rec.edit(eng.registry(), |rec| add_default_raw_tools(eng, rec, raw_tools));
+        rec.edit(eng.registry(), |rec| {
+            add_default_raw_tools(eng, rec, raw_tools)
+        });
     }
     Ok((size, handle, rec, contexts_not_followed))
 }
@@ -457,14 +514,22 @@ fn refit_record_to_other_bytes(
             Some(cfa) if rec.raw().is_none() => {
                 if let Some(def) = eng.demosaic_tools(cfa).first().copied() {
                     let demosaic = rec.instance(def);
-                    rec.set_raw(Some(RawBlock { demosaic, tools: vec![] }));
+                    rec.set_raw(Some(RawBlock {
+                        demosaic,
+                        tools: vec![],
+                    }));
                     add_default_raw_tools(eng, rec, raw_tools);
                 }
             }
             Some(_) => {}
             None => rec.set_raw(None),
         }
-        crate::follow_context::follow_a_changed_context(eng, caller, rec, &crate::follow_context::ContextsSeen::Unknown)
+        crate::follow_context::follow_a_changed_context(
+            eng,
+            caller,
+            rec,
+            &crate::follow_context::ContextsSeen::Unknown,
+        )
     })
 }
 
@@ -507,10 +572,15 @@ pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut RecordEdit<'_>, tool
         let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
             continue;
         };
-        let missing = rec.raw().is_some_and(|r| r.tools.iter().all(|t| t.tool() != &def.id));
+        let missing = rec
+            .raw()
+            .is_some_and(|r| r.tools.iter().all(|t| t.tool() != &def.id));
         if missing {
             let inst = rec.instance(def);
-            rec.raw_mut().expect("checked above: the record has a raw block").tools.push(inst);
+            rec.raw_mut()
+                .expect("checked above: the record has a raw block")
+                .tools
+                .push(inst);
         }
     }
 }

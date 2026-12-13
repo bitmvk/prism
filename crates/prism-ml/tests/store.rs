@@ -1,17 +1,16 @@
 use prism_core::RenderScale;
-use prism_core::render::{Coverage, Render};
 use prism_core::color::WorkingSpace;
 use prism_core::edit::{Mask, MaskLayer, SourceId, StackEntry};
+use prism_core::host::ModelId;
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::registry::Registry;
+use prism_core::render::{Coverage, Render};
 use prism_core::tool::CpuImage;
-use prism_core::{
-    Combine, DeviceLimits, ParamValue, Primaries, RenderRequest, Size, ToolId,
-};
+use prism_core::{Combine, DeviceLimits, ParamValue, Primaries, RenderRequest, Size, ToolId};
 use prism_ml::{
-    Accelerator, Catalog, CatalogEntry, Device, Format, InstallError, Manifest, MlError, ModelStore, RunsOn, Target,
+    Accelerator, Catalog, CatalogEntry, Device, Format, InstallError, Manifest, MlError,
+    ModelStore, RunsOn, Target,
 };
-use prism_core::host::ModelId;
 use prism_tools::ai_mask::{MaskModels, MaskRunner, Quality, SUBJECT};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -59,7 +58,10 @@ const OLDER_BUILDS_SIDECAR: &str = concat!(
 );
 
 fn installed_file(s: &prism_ml::ModelStore, id: &str) -> prism_ml::ModelFile {
-    s.get(&ModelId::new(id)).expect("the model is installed").manifest.file()
+    s.get(&ModelId::new(id))
+        .expect("the model is installed")
+        .manifest
+        .file()
 }
 
 fn manifest(aspect: &str) -> Manifest {
@@ -94,7 +96,12 @@ fn install_checks_the_sha256_and_remove_deletes() {
     let s = store("install");
     let m = manifest(r#"{"type":"stretch"}"#);
     let bad = "0".repeat(64);
-    assert!(matches!(install(&s, &m, &bad), Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::Checksum))));
+    assert!(matches!(
+        install(&s, &m, &bad),
+        Err(InstallError::BeforeTheInstalledModelWasTouched(
+            MlError::Checksum
+        ))
+    ));
     assert!(s.installed().is_empty(), "nothing kept from a bad download");
     install(&s, &m, SHA).unwrap();
     let got = s.installed();
@@ -112,15 +119,31 @@ fn a_failed_reinstall_keeps_the_installed_model_and_a_good_one_leaves_only_its_f
     let s = store("reinstall");
     let m = manifest(r#"{"type":"stretch"}"#);
     install(&s, &m, SHA).unwrap();
-    assert!(matches!(
-        install(&s, &m, &"0".repeat(64)),
-        Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::Checksum))
-    ), "a checksum failure says the installed model was not touched");
-    assert_eq!(s.installed().len(), 1, "a bad download leaves the installed model in place");
+    assert!(
+        matches!(
+            install(&s, &m, &"0".repeat(64)),
+            Err(InstallError::BeforeTheInstalledModelWasTouched(
+                MlError::Checksum
+            ))
+        ),
+        "a checksum failure says the installed model was not touched"
+    );
+    assert_eq!(
+        s.installed().len(),
+        1,
+        "a bad download leaves the installed model in place"
+    );
     install(&s, &m, SHA).unwrap();
     assert_eq!(s.installed().len(), 1);
-    let left: Vec<String> = std::fs::read_dir(s.dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(left, ["test.brightness"], "no part file or half-built folder is left behind");
+    let left: Vec<String> = std::fs::read_dir(s.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        left,
+        ["test.brightness"],
+        "no part file or half-built folder is left behind"
+    );
 }
 
 #[test]
@@ -135,7 +158,12 @@ fn cancelling_stops_the_install() {
         &|_, _| {},
         &AtomicBool::new(true),
     );
-    assert!(matches!(r, Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::Cancelled))));
+    assert!(matches!(
+        r,
+        Err(InstallError::BeforeTheInstalledModelWasTouched(
+            MlError::Cancelled
+        ))
+    ));
     assert!(s.installed().is_empty());
 }
 
@@ -158,8 +186,14 @@ fn runs_the_model_at_the_quality_size() {
             })
             .collect(),
     };
-    assert_eq!(s.input_size(&ModelId::new("test.brightness"), Quality::Fast), Some(32));
-    assert_eq!(s.input_size(&ModelId::new("test.brightness"), Quality::Best), Some(64));
+    assert_eq!(
+        s.input_size(&ModelId::new("test.brightness"), Quality::Fast),
+        Some(32)
+    );
+    assert_eq!(
+        s.input_size(&ModelId::new("test.brightness"), Quality::Best),
+        Some(64)
+    );
     let mask = s
         .run(
             &ModelId::new("test.brightness"),
@@ -200,8 +234,13 @@ fn runs_the_model_at_the_quality_size() {
         "a model keeping the frame's aspect gets a 2:1 input directly"
     );
     assert!(
-        s.run(&ModelId::new("missing"), Quality::Fast, &image, &WorkingSpace::default())
-            .is_err()
+        s.run(
+            &ModelId::new("missing"),
+            Quality::Fast,
+            &image,
+            &WorkingSpace::default()
+        )
+        .is_err()
     );
 }
 
@@ -218,13 +257,25 @@ fn a_cancelled_run_answers_cancelled() {
     s.set_cancel(token.clone());
     s.cancel(&token);
     assert!(matches!(
-        s.run_model(&ModelId::new("test.brightness"), Quality::Fast, CPU, &image, &ws),
+        s.run_model(
+            &ModelId::new("test.brightness"),
+            Quality::Fast,
+            CPU,
+            &image,
+            &ws
+        ),
         Err(MlError::Cancelled)
     ));
     s.set_cancel(Arc::new(AtomicBool::new(false)));
     assert!(
-        s.run_model(&ModelId::new("test.brightness"), Quality::Fast, CPU, &image, &ws)
-            .is_ok()
+        s.run_model(
+            &ModelId::new("test.brightness"),
+            Quality::Fast,
+            CPU,
+            &image,
+            &ws
+        )
+        .is_ok()
     );
 }
 
@@ -277,7 +328,10 @@ fn engine_bakes_a_subject_mask_with_the_store() {
     let gpu = prism_core::testing::gpu();
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
-    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = prism_core::engine::KeyedEngine::new(gpu, reg);
+    let prism_core::engine::KeyedEngine {
+        engine: eng,
+        host_data: key,
+    } = prism_core::engine::KeyedEngine::new(gpu, reg);
     eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(s.clone()))), &key);
     let (w, h) = (200u32, 120u32);
     let data = (0..h)
@@ -319,11 +373,30 @@ fn engine_bakes_a_subject_mask_with_the_store() {
         },
     );
     let ms_id = ms.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     let blobs = eng.bake(&rec, src_id, Default::default()).unwrap().value;
-    rec.edit(eng.registry(), |rec| assert!(rec.set_baked(&def, src_id, Vec::new(), prism_core::tool::Recorded::reading_everything(blobs)).unwrap()));
+    rec.edit(eng.registry(), |rec| {
+        assert!(
+            rec.set_baked(
+                &def,
+                src_id,
+                Vec::new(),
+                prism_core::tool::Recorded::reading_everything(blobs)
+            )
+            .unwrap()
+        )
+    });
     let ((size, m), _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Coverage(ms_id),
+        )
         .unwrap();
     assert_eq!(size, Size::new(w, h));
     let at = |x: u32| m[(60 * w + x) as usize];
@@ -391,12 +464,19 @@ fn real_model() {
 
 #[test]
 fn every_catalog_entry_reads_back_the_same_from_what_it_writes() {
-    let raw: serde_json::Value = serde_json::from_slice(include_bytes!("../../../models/catalog.json")).unwrap();
+    let raw: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../../models/catalog.json")).unwrap();
     for entry in raw["models"].as_array().unwrap() {
         let read: CatalogEntry = serde_json::from_value(entry.clone()).unwrap();
         let written = serde_json::to_value(&read).unwrap();
-        assert_eq!(written["id"], entry["id"], "the id is written as the bare string it was");
-        assert_eq!(serde_json::from_value::<CatalogEntry>(written).unwrap(), read);
+        assert_eq!(
+            written["id"], entry["id"],
+            "the id is written as the bare string it was"
+        );
+        assert_eq!(
+            serde_json::from_value::<CatalogEntry>(written).unwrap(),
+            read
+        );
     }
 }
 
@@ -404,7 +484,8 @@ fn every_catalog_entry_reads_back_the_same_from_what_it_writes() {
 fn an_installed_model_s_manifest_is_written_as_older_builds_wrote_it() {
     let s = store("sidecar-bytes");
     install(&s, &manifest(r#"{"type":"stretch"}"#), SHA).unwrap();
-    let written = std::fs::read_to_string(s.dir().join("test.brightness").join("manifest.json")).unwrap();
+    let written =
+        std::fs::read_to_string(s.dir().join("test.brightness").join("manifest.json")).unwrap();
     assert_eq!(written, OLDER_BUILDS_SIDECAR);
     let _ = std::fs::remove_dir_all(s.dir());
 }
@@ -434,7 +515,15 @@ fn a_download_larger_than_the_free_space_is_refused() {
     let m = manifest(r#"{"type":"stretch"}"#);
     let mut src: &[u8] = MODEL;
     let r = s.install_from(&m, SHA, &mut src, free, &|_, _| {}, &AtomicBool::new(false));
-    assert!(matches!(r, Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::NoSpace { .. }))), "{r:?}");
+    assert!(
+        matches!(
+            r,
+            Err(InstallError::BeforeTheInstalledModelWasTouched(
+                MlError::NoSpace { .. }
+            ))
+        ),
+        "{r:?}"
+    );
     assert!(s.installed().is_empty());
 }
 
@@ -569,8 +658,14 @@ fn adopt_takes_the_catalog_manifest_for_the_same_file() {
         sha256: SHA.into(),
         bytes,
     };
-    assert!(!s.adopt(&[entry("Brightness", MODEL.len() as u64)]), "unchanged");
-    assert!(!s.adopt(&[entry("Other file", 7)]), "another file: Update downloads it");
+    assert!(
+        !s.adopt(&[entry("Brightness", MODEL.len() as u64)]),
+        "unchanged"
+    );
+    assert!(
+        !s.adopt(&[entry("Other file", 7)]),
+        "another file: Update downloads it"
+    );
     assert!(s.adopt(&[entry("Brightness 16-bit", MODEL.len() as u64)]));
     assert_eq!(s.installed()[0].manifest.name, "Brightness 16-bit");
     let _ = std::fs::remove_dir_all(s.dir());
@@ -649,9 +744,19 @@ fn a_model_runs_on_the_targets_it_is_given() {
         data: vec![[0.5, 0.5, 0.5, 1.0]; 64],
     };
     let ws = WorkingSpace::default();
-    let e = (s.run_model(&ModelId::new("test.brightness"), Quality::Fast, &[], &image, &ws)).unwrap_err();
+    let e = (s.run_model(
+        &ModelId::new("test.brightness"),
+        Quality::Fast,
+        &[],
+        &image,
+        &ws,
+    ))
+    .unwrap_err();
     assert!(e.to_string().contains("can't run Brightness"), "{e}");
-    assert!(s.run(&ModelId::new("test.brightness"), Quality::Fast, &image, &ws).is_ok());
+    assert!(
+        s.run(&ModelId::new("test.brightness"), Quality::Fast, &image, &ws)
+            .is_ok()
+    );
     s.set_targets(installed_file(&s, "test.brightness"), Vec::new());
     assert!(
         s.run(&ModelId::new("test.brightness"), Quality::Fast, &image, &ws)
@@ -660,7 +765,8 @@ fn a_model_runs_on_the_targets_it_is_given() {
 }
 
 #[test]
-fn a_store_opened_over_a_leftover_unfinished_folder_or_download_removes_them_and_lists_the_same_models() {
+fn a_store_opened_over_a_leftover_unfinished_folder_or_download_removes_them_and_lists_the_same_models()
+ {
     let s = store("leftovers");
     install(&s, &manifest(r#"{"type":"stretch"}"#), SHA).unwrap();
     let listed = s.installed();
@@ -669,7 +775,14 @@ fn a_store_opened_over_a_leftover_unfinished_folder_or_download_removes_them_and
     std::fs::write(unfinished.join("model.onnx"), MODEL).unwrap();
     std::fs::write(s.dir().join(".test.other.part"), MODEL).unwrap();
     let reopened = ModelStore::new(s.dir());
-    let left: Vec<String> = std::fs::read_dir(reopened.dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(left, ["test.brightness"], "no unfinished folder or download is left");
+    let left: Vec<String> = std::fs::read_dir(reopened.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        left,
+        ["test.brightness"],
+        "no unfinished folder or download is left"
+    );
     assert_eq!(reopened.installed(), listed);
 }

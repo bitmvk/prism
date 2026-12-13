@@ -1,8 +1,8 @@
 use crate::common;
-use prism_core::tool::Caller;
 use prism_core::color::WorkingSpace;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, Params};
+use prism_core::tool::Caller;
 use prism_core::tool::{BakeCtx, CpuImage, Ctx, ToolDef};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -21,7 +21,9 @@ fn per_call(n: u32, mut f: impl FnMut()) -> Duration {
 }
 
 fn example(name: &str) -> ToolDef {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
     let mut def = ToolDef::from_dir(&dir).unwrap();
     prism_tools::attach_hooks(&mut def).unwrap();
     def
@@ -45,8 +47,19 @@ fn hook_calls() {
     let ctx = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     let spot = example("spotlight");
     let p = spot.default_params();
-    let handles = |p: &prism_core::Params, c: &Ctx| spot.callbacks.handles(Caller::Gesture, p, c).defined().unwrap().unwrap();
-    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| spot.drag(Caller::Gesture, p, c, id, at).defined().unwrap().unwrap();
+    let handles = |p: &prism_core::Params, c: &Ctx| {
+        spot.callbacks
+            .handles(Caller::Gesture, p, c)
+            .defined()
+            .unwrap()
+            .unwrap()
+    };
+    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| {
+        spot.drag(Caller::Gesture, p, c, id, at)
+            .defined()
+            .unwrap()
+            .unwrap()
+    };
     let t_handles = per_call(20_000, || {
         std::hint::black_box(handles(&p, &ctx));
     });
@@ -55,7 +68,16 @@ fn hook_calls() {
     let t_drag = per_call(20_000, || {
         i += 1;
         let x = 0.2 + (i % 100) as f32 * 0.005;
-        drag(&mut q, &ctx, if i.is_multiple_of(2) { "center" } else { "edge" }, Pt::new(x, 0.4));
+        drag(
+            &mut q,
+            &ctx,
+            if i.is_multiple_of(2) {
+                "center"
+            } else {
+                "edge"
+            },
+            Pt::new(x, 0.4),
+        );
     });
     let (pres, pp) = presence();
     let halo = |p: &prism_core::Params, c: &Ctx| pres.reach(Caller::Plan, p, c).unwrap();
@@ -102,7 +124,8 @@ kind = "blob"
 "#;
 
 fn bake_toml() -> &'static str {
-    static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| prism_core::package::in_this_package_format(BAKE_TOML_BODY));
+    static STATED: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| prism_core::package::in_this_package_format(BAKE_TOML_BODY));
     &STATED
 }
 
@@ -137,11 +160,16 @@ fn bake_loop_1mp() {
     prism_luau::attach(&mut def, &prism_luau::Host::without_capabilities()).unwrap();
     let bake = def.callbacks.bake().unwrap().clone();
     let size = Size::new(1000, 1000);
-    let data: Vec<[f32; 4]> = (0..1_000_000).map(|i| [(i % 1000) as f32 / 1000.0, 0.5, 0.25, 1.0]).collect();
+    let data: Vec<[f32; 4]> = (0..1_000_000)
+        .map(|i| [(i % 1000) as f32 / 1000.0, 0.5, 0.25, 1.0])
+        .collect();
     let best = (0..3)
         .map(|_| {
             let cx = BakeCtx {
-                input: CpuImage { size, data: data.clone() },
+                input: CpuImage {
+                    size,
+                    data: data.clone(),
+                },
                 working: WorkingSpace::default(),
                 ctx: Ctx::new(1.0, size, Rect::from_size(1.0, 1.0)),
                 params: def.default_params(),
@@ -181,8 +209,14 @@ fn guide(start: Pt, end: Pt) -> ParamValue {
 fn luau_on_change(def: &ToolDef) -> impl Fn(&mut Params, &Ctx, &prism_core::ParamPath) + '_ {
     |p, c, path| {
         let unchanged = p.at(path).cloned();
-        let writes = value(def.callbacks.on_change(Caller::Gesture, p, c, path, unchanged.as_ref()));
-        def.params.apply_writes(p, &writes).unwrap_or_else(|e| panic!("{}'s on_change wrote {e}", def.name));
+        let writes =
+            value(
+                def.callbacks
+                    .on_change(Caller::Gesture, p, c, path, unchanged.as_ref()),
+            );
+        def.params
+            .apply_writes(p, &writes)
+            .unwrap_or_else(|e| panic!("{}'s on_change wrote {e}", def.name));
     }
 }
 
@@ -195,19 +229,44 @@ fn geometry_hook_calls() {
     let inverse = |p: &Params, c: &Ctx, at: Pt| value(cb.inverse(Caller::Gesture, p, c, at));
     let forward = |p: &Params, c: &Ctx, at: Pt| value(cb.forward(Caller::Gesture, p, c, at));
     let handles = |p: &Params, c: &Ctx| value(cb.handles(Caller::Gesture, p, c));
-    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| value(geometry.drag(Caller::Gesture, p, c, id, at));
+    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| {
+        value(geometry.drag(Caller::Gesture, p, c, id, at))
+    };
     let mut p = geometry.default_params();
-    for (key, v) in [("vertical", 20.0f32), ("horizontal", -10.0), ("rotate", 5.0), ("distortion", 15.0), ("scale", 130.0)] {
+    for (key, v) in [
+        ("vertical", 20.0f32),
+        ("horizontal", -10.0),
+        ("rotate", 5.0),
+        ("distortion", 15.0),
+        ("scale", 130.0),
+    ] {
         set_field(&mut p, "geometry", key, v);
     }
-    set_field(&mut p, "crop", "rect", Rect::new(Pt::new(0.1, 0.1), Pt::new(0.8, 0.6)));
+    set_field(
+        &mut p,
+        "crop",
+        "rect",
+        Rect::new(Pt::new(0.1, 0.1), Pt::new(0.8, 0.6)),
+    );
     let at = Pt::new(0.3, 0.4);
     let luau_only = |what: &str, lua: std::time::Duration| {
         println!("{what:<34} luau {lua:>10.2?}");
     };
-    luau_only("geometry inverse, per point", per_call(20_000, || { std::hint::black_box(inverse(&p, &c, at)); }));
-    luau_only("geometry forward, per point", per_call(20_000, || { std::hint::black_box(forward(&p, &c, at)); }));
-    let region_samples: Vec<Pt> = (0..36).map(|k| Pt::new(0.1 + 0.02 * k as f32, 0.2 + 0.01 * k as f32)).collect();
+    luau_only(
+        "geometry inverse, per point",
+        per_call(20_000, || {
+            std::hint::black_box(inverse(&p, &c, at));
+        }),
+    );
+    luau_only(
+        "geometry forward, per point",
+        per_call(20_000, || {
+            std::hint::black_box(forward(&p, &c, at));
+        }),
+    );
+    let region_samples: Vec<Pt> = (0..36)
+        .map(|k| Pt::new(0.1 + 0.02 * k as f32, 0.2 + 0.01 * k as f32))
+        .collect();
     let mut other = p.clone();
     set_field(&mut other, "geometry", "vertical", 21.0f32);
     let alternating = [&p, &other];
@@ -219,7 +278,12 @@ fn geometry_hook_calls() {
     luau_only(
         "geometry inverse, 36 region samples, params changing every call",
         per_call(2_000, || {
-            std::hint::black_box(value(cb.inverse_each(Caller::Plan, next_params(), &c, &region_samples)));
+            std::hint::black_box(value(cb.inverse_each(
+                Caller::Plan,
+                next_params(),
+                &c,
+                &region_samples,
+            )));
         }),
     );
     let mut i = 0u32;
@@ -227,22 +291,42 @@ fn geometry_hook_calls() {
     let t_lua = per_call(20_000, || {
         i += 1;
         drop(std::hint::black_box(handles(&r, &c)));
-        drag(&mut r, &c, "br", Pt::new(0.7 + (i % 100) as f32 * 0.001, 0.55));
+        drag(
+            &mut r,
+            &c,
+            "br",
+            Pt::new(0.7 + (i % 100) as f32 * 0.001, 0.55),
+        );
     });
     luau_only("geometry crop drag (handles + drag)", t_lua);
     let on_change = luau_on_change(&geometry);
     let path = prism_core::param_path!("geometry.vertical").clone();
     let mut r = p.clone();
-    luau_only("geometry on_change (Constrain fit)", per_call(200, || on_change(&mut r, &c, &path)));
+    luau_only(
+        "geometry on_change (Constrain fit)",
+        per_call(200, || on_change(&mut r, &c, &path)),
+    );
 
     let mut p = geometry.default_params();
     set_field(&mut p, "geometry", "distortion", 72.43039f32);
     set_field(&mut p, "geometry", "rotate", -42.816757f32);
     set_field(&mut p, "geometry", "offset_y", -99.999f32);
-    let guides = [((0.1509797, 0.99527466), (0.9266524, 0.15361863)), ((0.77961403, 0.8033347), (0.0068434477, 0.8595406)), ((0.5386829, 0.8320712), (0.94304526, 0.25980955))];
+    let guides = [
+        ((0.1509797, 0.99527466), (0.9266524, 0.15361863)),
+        ((0.77961403, 0.8033347), (0.0068434477, 0.8595406)),
+        ((0.5386829, 0.8320712), (0.94304526, 0.25980955)),
+    ];
     let guides = guides.map(|(a, b)| guide(Pt::new(a.0, a.1), Pt::new(b.0, b.1)));
-    set_field(&mut p, "geometry", "guides", ParamValue::List(guides.to_vec()));
+    set_field(
+        &mut p,
+        "geometry",
+        "guides",
+        ParamValue::List(guides.to_vec()),
+    );
     let square = Ctx::new(0.25, Size::new(4000, 4000), Rect::from_size(1.0, 1.0));
     let path = prism_core::param_path!("geometry.guides").clone();
-    luau_only("geometry on_change (guide solve, worst)", per_call(20, || on_change(&mut p.clone(), &square, &path)));
+    luau_only(
+        "geometry on_change (guide solve, worst)",
+        per_call(20, || on_change(&mut p.clone(), &square, &path)),
+    );
 }

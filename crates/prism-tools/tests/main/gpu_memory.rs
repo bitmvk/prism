@@ -1,6 +1,6 @@
 use crate::common;
-use prism_core::RenderScale;
 use common::*;
+use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::gpu::ENCODER_RETAINS_AT_MOST;
 use prism_core::params::{Stroke, StrokePoint};
@@ -61,9 +61,17 @@ fn a_proxy_build_over_many_develop_tiles_keeps_one_tiles_upload_alive() {
     let rec = gradient(&eng, "memory-proxy", Size::new(4096, 3072));
     let view = RenderRequest::full(RenderScale::new(0.05)).develop_at(RenderScale::new(0.1));
     let peak = peak_while(&eng, || {
-        eng.render(&rec, &Render::preview(view, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        eng.render(
+            &rec,
+            &Render::preview(view, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     });
-    assert!(eng.debug_stats().proxy_builds == 1, "the preview went through a proxy");
+    assert!(
+        eng.debug_stats().proxy_builds == 1,
+        "the preview went through a proxy"
+    );
     assert_within(peak, 2 * tile_texture(MAX_TILE), "a proxy build");
 }
 
@@ -75,10 +83,18 @@ fn a_many_tile_export_of_a_long_stack_releases_each_steps_textures() {
     long_sharpen_stack(&eng, &mut rec);
     let peak = peak_while(&eng, || {
         let png = ExportEncoder::Format(ExportFormat::Png16);
-        eng.export_image(&rec, png, ExportSize::Original, None).unwrap();
+        eng.export_image(&rec, png, ExportSize::Original, None)
+            .unwrap();
     });
-    assert!(eng.debug_stats().gpu.submits > 4, "the export ran over several tiles");
-    assert_within(peak, TEXTURES_ONE_SHARPEN_PASS_BINDS * tile_texture(MAX_TILE), "a tiled export");
+    assert!(
+        eng.debug_stats().gpu.submits > 4,
+        "the export ran over several tiles"
+    );
+    assert_within(
+        peak,
+        TEXTURES_ONE_SHARPEN_PASS_BINDS * tile_texture(MAX_TILE),
+        "a tiled export",
+    );
 }
 
 #[test]
@@ -88,9 +104,18 @@ fn a_long_stack_at_the_largest_tile_releases_each_steps_textures() {
     let mut rec = gradient(&eng, "memory-stack", Size::new(MAX_TILE, MAX_TILE));
     long_sharpen_stack(&eng, &mut rec);
     let peak = peak_while(&eng, || {
-        eng.render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Working).unwrap();
+        eng.render(
+            &rec,
+            &Render::final_render(RenderRequest::full(RenderScale::SOURCE)),
+            Working,
+        )
+        .unwrap();
     });
-    assert_within(peak, TEXTURES_ONE_SHARPEN_PASS_BINDS * tile_texture(MAX_TILE), "a long stack");
+    assert_within(
+        peak,
+        TEXTURES_ONE_SHARPEN_PASS_BINDS * tile_texture(MAX_TILE),
+        "a long stack",
+    );
 }
 
 #[test]
@@ -106,7 +131,10 @@ fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
     let dabs_far_apart = (2 * bound).div_ceil(chunk_bytes_at_least) as usize;
     let eng = small_cache_engine(SIDE);
     let mut rec = gradient(&eng, "memory-dabs", Size::new(SIDE, SIDE));
-    let corners = [Pt::new(NEAR_CORNER, NEAR_CORNER), Pt::new(1.0 - NEAR_CORNER, 1.0 - NEAR_CORNER)];
+    let corners = [
+        Pt::new(NEAR_CORNER, NEAR_CORNER),
+        Pt::new(1.0 - NEAR_CORNER, 1.0 - NEAR_CORNER),
+    ];
     assert!(
         corners[0].dist(corners[1]) > DAB_RADIUS,
         "each dab is its own chunk, so a stroke that kept its chunks would hold twice the bound"
@@ -123,12 +151,28 @@ fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
             erase: false,
         })
         .collect();
-    let brush = inst(&eng, &mut rec, "builtin.mask.brush", |p| p.set("strokes", strokes));
-    let inside = inst(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
-    let ms = masked(&mut rec, "dabs", vec![layer(brush, prism_core::Combine::Add)], vec![StackEntry::Tool(inside)]);
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    let brush = inst(&eng, &mut rec, "builtin.mask.brush", |p| {
+        p.set("strokes", strokes)
+    });
+    let inside = inst(&eng, &mut rec, "builtin.tone", |p| {
+        set_field(p, "tone", "exposure", 0.5f32)
+    });
+    let ms = masked(
+        &mut rec,
+        "dabs",
+        vec![layer(brush, prism_core::Combine::Add)],
+        vec![StackEntry::Tool(inside)],
+    );
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     let peak = peak_while(&eng, || {
-        eng.render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Working).unwrap();
+        eng.render(
+            &rec,
+            &Render::final_render(RenderRequest::full(RenderScale::SOURCE)),
+            Working,
+        )
+        .unwrap();
     });
     assert_within(peak, bound_step, "a long stroke");
 }
@@ -141,12 +185,20 @@ fn four_threads_of_tiled_final_renders_peak_like_one_render() {
     let record = |eng: &Engine, name: &str| {
         let mut rec = gradient(eng, name, Size::new(512, 384));
         for _ in 0..SHARPENS {
-            push(eng, &mut rec, "builtin.sharpen", |p| p.set("amount", 50.0f32));
+            push(eng, &mut rec, "builtin.sharpen", |p| {
+                p.set("amount", 50.0f32)
+            });
         }
         rec
     };
     let tiled_final_render = |eng: &Engine, rec: &EditRecord| {
-        let (_, stats) = eng.render(rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Working).unwrap();
+        let (_, stats) = eng
+            .render(
+                rec,
+                &Render::final_render(RenderRequest::full(RenderScale::SOURCE)),
+                Working,
+            )
+            .unwrap();
         assert!(stats.tiles > 4, "the render is tiled: {stats:?}");
     };
     let alone = small_cache_engine(MAX_TILE);
@@ -162,7 +214,12 @@ fn four_threads_of_tiled_final_renders_peak_like_one_render() {
         });
     });
     let margin = TEXTURES_ONE_SHARPEN_PASS_BINDS * tile_texture(MAX_TILE);
-    assert!(four <= one + margin, "four threads peaked at {} MiB, one render alone at {} MiB", four / MIB, one / MIB);
+    assert!(
+        four <= one + margin,
+        "four threads peaked at {} MiB, one render alone at {} MiB",
+        four / MIB,
+        one / MIB
+    );
 }
 
 #[test]
@@ -172,16 +229,27 @@ fn an_interactive_render_between_a_background_renders_tiles_peaks_within_both_re
     let record = |eng: &Engine, name: &str| {
         let mut rec = gradient(eng, name, Size::new(1024, 768));
         for _ in 0..SHARPENS {
-            push(eng, &mut rec, "builtin.sharpen", |p| p.set("amount", 50.0f32));
+            push(eng, &mut rec, "builtin.sharpen", |p| {
+                p.set("amount", 50.0f32)
+            });
         }
         rec
     };
     let background = |eng: &Engine, rec: &EditRecord| {
-        let (_, stats) = eng.render(rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Working).unwrap();
+        let (_, stats) = eng
+            .render(
+                rec,
+                &Render::final_render(RenderRequest::full(RenderScale::SOURCE)),
+                Working,
+            )
+            .unwrap();
         assert!(stats.tiles > 4, "the background render is tiled: {stats:?}");
     };
     let interactive = |eng: &Engine, rec: &EditRecord| {
-        let preview = Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE);
+        let preview = Render::preview(
+            RenderRequest::full(RenderScale::new(0.5)),
+            prism_core::render::NEVER_STALE,
+        );
         eng.render(rec, &preview, Working).unwrap();
     };
     let alone = small_cache_engine(MAX_TILE);
@@ -206,10 +274,14 @@ fn an_interactive_render_between_a_background_renders_tiles_peaks_within_both_re
                 std::thread::yield_now();
             }
             interactive(&both, &rec);
-            finished_before_the_background = !background_done.load(std::sync::atomic::Ordering::SeqCst);
+            finished_before_the_background =
+                !background_done.load(std::sync::atomic::Ordering::SeqCst);
         });
     });
-    assert!(finished_before_the_background, "the interactive render ran between the background render's tiles");
+    assert!(
+        finished_before_the_background,
+        "the interactive render ran between the background render's tiles"
+    );
     assert!(
         peak <= background_alone + interactive_alone,
         "interleaved renders peaked at {} MiB; the background alone at {} MiB and the interactive alone at {} MiB",

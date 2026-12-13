@@ -1,9 +1,9 @@
+use super::*;
 use crate::IconId;
 use crate::UiIcon;
-use crate::{IntoButton, ButtonFeel};
-use crate::{Button, ButtonStyle};
-use super::*;
 use crate::masks::{self, AI_LAYER_TYPES, Picker, layer_tools};
+use crate::{Button, ButtonStyle};
+use crate::{ButtonFeel, IntoButton};
 use prism_core::edit::{Combine, MaskStack};
 use rune::{Edge, GrowthSpec, Transition};
 
@@ -110,7 +110,18 @@ fn adjustments(s: &State, k: &Kit, mask: InstanceId, width: f32, scale: f32) -> 
 }
 
 fn icon_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, help: &str) -> El {
-    Button::new(key, help, ButtonStyle::DeskIcon { size: ICON_BUTTON, radius: 5.0, icon: ICON }).icon(s, icon_id).help(help).el()
+    Button::new(
+        key,
+        help,
+        ButtonStyle::DeskIcon {
+            size: ICON_BUTTON,
+            radius: 5.0,
+            icon: ICON,
+        },
+    )
+    .icon(s, icon_id)
+    .help(help)
+    .el()
 }
 
 fn chevron(s: &State, open: bool) -> El {
@@ -163,7 +174,11 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .center_y()
         .radius(5.0)
         .expanded(open)
-        .into_button(crate::desktop::keys::desk_mask(id), name.clone(), ButtonFeel::Row)
+        .into_button(
+            crate::desktop::keys::desk_mask(id),
+            name.clone(),
+            ButtonFeel::Row,
+        )
         .el()
         .child(chevron(s, open))
         .child(
@@ -305,7 +320,11 @@ fn parts(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .center_y()
         .radius(5.0)
         .expanded(feather_open)
-        .into_button(format!("desk-mask-feather-{}", m.id().number()), "Feather", ButtonFeel::Row)
+        .into_button(
+            format!("desk-mask-feather-{}", m.id().number()),
+            "Feather",
+            ButtonFeel::Row,
+        )
         .el()
         .child(chevron(s, feather_open))
         .child(
@@ -329,7 +348,8 @@ fn parts(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .child(feather);
     if feather_open
         && let Some(f) = masks::feather_of(m)
-        && let Some(PanelParts { body, footer, .. }) = masks::feather_panel(s, f.id(), k, width, scale)
+        && let Some(PanelParts { body, footer, .. }) =
+            masks::feather_panel(s, f.id(), k, width, scale)
     {
         fb = fb.child(reveal(body, footer));
     }
@@ -378,7 +398,11 @@ fn part(
         .center_y()
         .radius(5.0)
         .expanded(open)
-        .into_button(crate::desktop::keys::desk_mask_part(id), name.clone(), ButtonFeel::Row)
+        .into_button(
+            crate::desktop::keys::desk_mask_part(id),
+            name.clone(),
+            ButtonFeel::Row,
+        )
         .el()
         .child(chevron(s, open))
         .child(
@@ -424,7 +448,10 @@ fn part(
         .w_full()
         .clip_rounded(0.0)
         .child(head);
-    if open && let Some(PanelParts { body, footer, .. }) = masks::layer_panel(s, id, k, width - 12.0, scale) {
+    if open
+        && let Some(PanelParts { body, footer, .. }) =
+            masks::layer_panel(s, id, k, width - 12.0, scale)
+    {
         c = c.child(reveal(body, footer));
     }
     c
@@ -432,7 +459,8 @@ fn part(
 
 pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
     let is_mask = s
-        .session.doc
+        .session
+        .doc
         .rec()
         .is_some_and(|rec| masks::top_masks(rec).any(|m| m.id() == id));
     if !is_mask || !s.desk.sides.shown(Side::Right) || tabs::Tab::of(s) != tabs::Tab::Masks {
@@ -446,7 +474,12 @@ fn mask_name_key(id: InstanceId) -> String {
 }
 
 fn mask_menu(s: &mut State, id: InstanceId, at: rune::PointerPress, tx: &mut Tx) {
-    let enabled = s.session.doc.rec().and_then(|rec| rec.find_mask_stack(id)).is_none_or(|m| m.enabled);
+    let enabled = s
+        .session
+        .doc
+        .rec()
+        .and_then(|rec| rec.find_mask_stack(id))
+        .is_none_or(|m| m.enabled);
     let menu = context_menu([
         ("rename", "Rename…".to_string(), true),
         (

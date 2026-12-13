@@ -1,10 +1,10 @@
 use crate::common;
-use prism_core::RenderScale;
-use prism_core::render::{Coverage, Encoded, Render};
 use common::*;
+use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, SourceId};
 use prism_core::engine::ExportFormat;
 use prism_core::io::{CatalogStore, MemorySource};
+use prism_core::render::{Coverage, Encoded, Render};
 use prism_core::{BitDepth, ColorSpace, Engine, OutputTarget, RenderRequest, Size};
 use std::sync::Arc;
 
@@ -203,13 +203,25 @@ fn a_binned_source_keeps_the_sensor_color() {
             let tag = format!("oc-color-{name}-{cap}");
             let (eng, mut rec) = open_dng(&tag, cap, bytes.clone());
             assert_eq!(eng.source_size(&rec).unwrap(), size, "{tag}");
-            rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
-                space: ColorSpace::builtin("srgb").unwrap(),
-                bit_depth: BitDepth::U8,
-                dither: false,
-                peak_nits: None,
-            }));
-            let out = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap().0;
+            rec.edit(eng.registry(), |rec| {
+                rec.set_output(OutputTarget {
+                    space: ColorSpace::builtin("srgb").unwrap(),
+                    bit_depth: BitDepth::U8,
+                    dither: false,
+                    peak_nits: None,
+                })
+            });
+            let out = eng
+                .render(
+                    &rec,
+                    &Render::preview(
+                        RenderRequest::full(RenderScale::SOURCE),
+                        prism_core::render::NEVER_STALE,
+                    ),
+                    Encoded,
+                )
+                .unwrap()
+                .0;
             for y in 8..out.size.h - 8 {
                 for x in 8..out.size.w - 8 {
                     let got = px(&out, x, y);
@@ -245,11 +257,25 @@ fn a_binned_mosaic_matches_the_full_resolution_one_downscaled() {
     let (binned_eng, binned) = open_capped("oc-binned", 1, &sensor);
 
     let a = full_eng
-        .render(&full, &Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &full,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(0.5)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap()
         .0;
     let b = binned_eng
-        .render(&binned, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &binned,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap()
         .0;
     assert_eq!(a.size, b.size);
@@ -299,7 +325,16 @@ fn over_cap_dng_exports_at_full_resolution_like_the_uncapped_render() {
         );
         sharpen(&binned_eng, &mut rec);
         binned_eng.set_max_tile(256);
-        let _ = binned_eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let _ = binned_eng
+            .render(
+                &rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::SOURCE),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Encoded,
+            )
+            .unwrap();
         let png = export_bytes(&binned_eng, &rec, ExportFormat::Png16);
         assert_eq!(
             png_size(&png),
@@ -330,15 +365,32 @@ fn halos_scale_with_the_source_bin() {
             set_field(p, "presence", "clarity", 60.0f32)
         });
     }
-    let output = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..binned.output().clone() };
+    let output = prism_core::OutputTarget {
+        bit_depth: BitDepth::F16,
+        ..binned.output().clone()
+    };
     binned.edit(binned_eng.registry(), |r| r.set_output(output));
 
     let whole = binned_eng
-        .render(&binned, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &binned,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap()
         .0;
     let reference = full_eng
-        .render(&full, &Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &full,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(0.5)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap()
         .0;
     let worst = max_diff(&reference, &whole);
@@ -346,7 +398,14 @@ fn halos_scale_with_the_source_bin() {
 
     binned_eng.set_max_tile(120);
     let (tiled, stats) = binned_eng
-        .render(&binned, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &binned,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     assert!(stats.tiles > 1, "should tile: {stats:?}");
     let d = max_diff(&whole, &tiled);
@@ -366,11 +425,25 @@ fn detail_sizes_scale_with_the_source_bin() {
     }
 
     let a = full_eng
-        .render(&full, &Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &full,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(0.5)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap()
         .0;
     let b = binned_eng
-        .render(&binned, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &binned,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap()
         .0;
     assert_eq!(a.size, b.size);
@@ -399,7 +472,9 @@ fn range_mask_export_matches_the_binned_preview() {
     });
     let base = rec.clone();
     let mut everywhere = rec.clone();
-    everywhere.edit(eng.registry(), |everywhere| everywhere.push(prism_core::Place::Stack, StackEntry::Tool(darken.clone())));
+    everywhere.edit(eng.registry(), |everywhere| {
+        everywhere.push(prism_core::Place::Stack, StackEntry::Tool(darken.clone()))
+    });
     let ms = masked(
         &mut rec,
         "range",
@@ -407,10 +482,19 @@ fn range_mask_export_matches_the_binned_preview() {
         vec![StackEntry::Tool(darken)],
     );
     let ms_id = ms.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
 
     let ((size, preview), _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::SOURCE),
+                prism_core::render::NEVER_STALE,
+            ),
+            Coverage(ms_id),
+        )
         .unwrap();
     assert_eq!(size, Size::new(W / 2, H / 2));
 

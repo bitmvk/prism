@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::library::Meta;
 use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, text_input};
@@ -221,7 +220,8 @@ pub(crate) fn poll(s: &mut State) -> bool {
     for (folder, r) in s.lib.desk.scans.take_done() {
         match r {
             Ok(found) => {
-                s.lib.add_photos(&found, OncePlaced::SayAddedFrom { folder });
+                s.lib
+                    .add_photos(&found, OncePlaced::SayAddedFrom { folder });
             }
             Err(e) => s.toast_what_happened(format!("Can't read {folder}: {e}"), ToastKind::Error),
         }
@@ -258,7 +258,12 @@ fn in_linked_folder(p: &Photo, folders: &[String]) -> bool {
     folders.iter().any(|f| under(&p.uri, f))
 }
 
-fn in_collection(collection: &Collection, p: &Photo, folders: &[String], this_hour: HourNumber) -> bool {
+fn in_collection(
+    collection: &Collection,
+    p: &Photo,
+    folders: &[String],
+    this_hour: HourNumber,
+) -> bool {
     match collection {
         Collection::All => true,
         Collection::Edited => p.edited,
@@ -294,18 +299,28 @@ fn query(s: &State) -> DeskQuery {
 }
 
 fn matches(lib: &Library, q: &DeskQuery, p: &Photo, this_hour: HourNumber) -> bool {
-    in_collection(&q.collection, p, &q.folders, this_hour) && q.chip.keeps(p) && matches_query(lib, p, &q.text)
+    in_collection(&q.collection, p, &q.folders, this_hour)
+        && q.chip.keeps(p)
+        && matches_query(lib, p, &q.text)
 }
 
 pub(super) fn select(lib: &Library, q: &DeskQuery, this_hour: HourNumber) -> Shown {
-    let mut out: Vec<&Photo> = lib.placed().filter(|p| matches(lib, q, p, this_hour)).collect();
+    let mut out: Vec<&Photo> = lib
+        .placed()
+        .filter(|p| matches(lib, q, p, this_hour))
+        .collect();
     match q.sort {
         Sort::Taken => out.sort_by_cached_key(|p| std::cmp::Reverse((when_of(lib, p), p.id))),
         Sort::Added => out.sort_by_key(|p| std::cmp::Reverse((p.added, p.id))),
         Sort::Name => out.sort_by_cached_key(|p| p.name.to_lowercase()),
     }
     let day_taken = |p: &Photo| (q.sort == Sort::Taken).then(|| DayNumber::of(when_of(lib, p)));
-    Shown { photos: out.into_iter().map(|p| ShownPhoto::of(p, day_taken(p))).collect() }
+    Shown {
+        photos: out
+            .into_iter()
+            .map(|p| ShownPhoto::of(p, day_taken(p)))
+            .collect(),
+    }
 }
 
 pub(super) fn reading(lib: &Library, q: &DeskQuery, this_hour: HourNumber) -> usize {
@@ -320,15 +335,24 @@ fn reading_shown(s: &State) -> usize {
     s.lib.reading(ShownQuery::Desk(query(s)))
 }
 
-fn count(lib: &Library, folders: &[String], collection: &Collection, this_hour: HourNumber) -> DeskCounts {
+fn count(
+    lib: &Library,
+    folders: &[String],
+    collection: &Collection,
+    this_hour: HourNumber,
+) -> DeskCounts {
     let mut counts = DeskCounts {
         folders: folders
             .iter()
-            .map(|f| FolderCount { folder: f.clone(), ..FolderCount::default() })
+            .map(|f| FolderCount {
+                folder: f.clone(),
+                ..FolderCount::default()
+            })
             .collect(),
         ..DeskCounts::default()
     };
-    let mut subfolders: Vec<std::collections::BTreeMap<String, PlacedAndReading>> = vec![Default::default(); folders.len()];
+    let mut subfolders: Vec<std::collections::BTreeMap<String, PlacedAndReading>> =
+        vec![Default::default(); folders.len()];
     let prefixes: Vec<String> = folders.iter().map(|f| folder_prefix(f)).collect();
     for p in lib.photos_placed_or_held() {
         let held = lib.is_held(p.id);
@@ -338,7 +362,10 @@ fn count(lib: &Library, folders: &[String], collection: &Collection, this_hour: 
             };
             counts.folders[i].photos.add(held);
             if let Some((first, _)) = rest.split_once(MAIN_SEPARATOR) {
-                subfolders[i].entry(format!("{prefix}{first}")).or_default().add(held);
+                subfolders[i]
+                    .entry(format!("{prefix}{first}"))
+                    .or_default()
+                    .add(held);
             }
         }
         if held {
@@ -365,8 +392,16 @@ fn counts(s: &State) -> Versioned<DeskCounts> {
     let folders = s.app_data.linked_folders();
     let collection = &s.lib.desk.collection;
     let this_hour = HourNumber::now();
-    let key = (lib.revision(), this_hour, folders.to_vec(), collection.clone());
-    s.lib.desk.counts.get(key, || count(lib, folders, collection, this_hour))
+    let key = (
+        lib.revision(),
+        this_hour,
+        folders.to_vec(),
+        collection.clone(),
+    );
+    s.lib
+        .desk
+        .counts
+        .get(key, || count(lib, folders, collection, this_hour))
 }
 
 pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
@@ -435,7 +470,9 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Left | Key::Up if plain => step_focus(s, -1),
         Key::Right | Key::Down if plain => step_focus(s, 1),
-        Key::Delete if plain && !s.lib.selection.is_empty() => s.lib.confirm = Some(LibraryConfirm::Delete),
+        Key::Delete if plain && !s.lib.selection.is_empty() => {
+            s.lib.confirm = Some(LibraryConfirm::Delete)
+        }
         _ => return false,
     }
     true
@@ -459,13 +496,21 @@ mod tests {
             aspect: Some(0.1),
         };
         let (w, h) = info_preview_box(&tall);
-        assert_eq!(h, w / INFO_PREVIEW_ASPECTS_SHOWN.start(), "the box is as tall as the panel's limit allows");
-        assert!(tall.aspect_within(&GRID_ASPECTS_SHOWN) < *INFO_PREVIEW_ASPECTS_SHOWN.start(), "the grid's limit is wider");
+        assert_eq!(
+            h,
+            w / INFO_PREVIEW_ASPECTS_SHOWN.start(),
+            "the box is as tall as the panel's limit allows"
+        );
+        assert!(
+            tall.aspect_within(&GRID_ASPECTS_SHOWN) < *INFO_PREVIEW_ASPECTS_SHOWN.start(),
+            "the grid's limit is wider"
+        );
     }
 
     #[test]
     fn rows_fill_the_width_and_the_last_row_keeps_its_height() {
-        let a = [(1, 1.5), (2, 1.5), (3, 1.0), (4, 1.0)].map(|(id, aspect)| (PhotoId::numbered(id), aspect));
+        let a = [(1, 1.5), (2, 1.5), (3, 1.0), (4, 1.0)]
+            .map(|(id, aspect)| (PhotoId::numbered(id), aspect));
         let rows = justify(&a, 400.0, 100.0, 4.0);
         let Item::Row { h, tiles } = &rows[0] else {
             panic!()

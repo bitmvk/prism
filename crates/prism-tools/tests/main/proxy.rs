@@ -1,11 +1,11 @@
 use crate::common;
-use prism_core::RenderScale;
-use prism_core::tool::Caller;
-use prism_core::render::{Encoded, Render, Rgb16};
-use prism_core::param_path;
 use common::*;
+use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::io::Cfa;
+use prism_core::param_path;
+use prism_core::render::{Encoded, Render, Rgb16};
+use prism_core::tool::Caller;
 use prism_core::{BitDepth, Engine, Pt, Rect, RenderRequest, Size};
 
 const TW: u32 = 320;
@@ -21,7 +21,7 @@ fn mosaiced(eng: &Engine, name: &str) -> Photo {
         .collect();
     add_photo(
         eng,
-        mosaic_texels_source(name, Size::new(TW, TH), Cfa::bayer("RGGB"), data)
+        mosaic_texels_source(name, Size::new(TW, TH), Cfa::bayer("RGGB"), data),
     )
 }
 
@@ -46,9 +46,21 @@ fn preview_proxy_matches_direct_develop_within_f16() {
     stack(&eng, &mut rec);
     let req = RenderRequest::full(RenderScale::new(0.25));
 
-    let (with_proxy, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (with_proxy, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     eng.set_proxy_enabled(false);
-    let (direct, stats) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (direct, stats) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     eng.set_proxy_enabled(true);
     assert!(
         stats.dispatches > 0 && stats.cache_hits == 0,
@@ -61,11 +73,26 @@ fn preview_proxy_matches_direct_develop_within_f16() {
         "U8 output differs by more than a code: {worst}"
     );
 
-    let output = prism_core::OutputTarget { bit_depth: prism_core::BitDepth::F16, ..rec.output().clone() };
+    let output = prism_core::OutputTarget {
+        bit_depth: prism_core::BitDepth::F16,
+        ..rec.output().clone()
+    };
     rec.edit(eng.registry(), |r| r.set_output(output));
-    let (with_proxy, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (with_proxy, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     eng.set_proxy_enabled(false);
-    let (direct, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (direct, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     eng.set_proxy_enabled(true);
     assert_eq!(with_proxy.size, direct.size);
     let worst = with_proxy
@@ -89,11 +116,26 @@ fn interactive_frame_from_finer_proxy_matches_direct_and_reuses_it() {
     let req = RenderRequest::full(RenderScale::new(0.25));
 
     eng.set_proxy_enabled(false);
-    let (direct, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (direct, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     eng.set_proxy_enabled(true);
 
     let builds = eng.debug_stats().proxy_builds;
-    let (interactive, _) = eng.render(&rec, &Render::preview(req.develop_at(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (interactive, _) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                req.develop_at(RenderScale::new(0.5)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(interactive.size, direct.size);
     let worst = max_diff(&interactive, &direct);
     assert!(
@@ -106,7 +148,16 @@ fn interactive_frame_from_finer_proxy_matches_direct_and_reuses_it() {
         "the finer proxy was developed once"
     );
 
-    let (again, _) = eng.render(&rec, &Render::preview(req.develop_at(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (again, _) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                req.develop_at(RenderScale::new(0.5)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, builds + 1);
     assert_eq!(again.data, interactive.data);
 }
@@ -141,8 +192,15 @@ fn sixteen_bit_output_of_an_8_bit_record_survives_a_readback_split_across_tiles(
     let whole = render_at(WHOLE_FRAME_TILE);
     let tiled = render_at(SPLITTING_TILE);
     assert_eq!(whole.0, tiled.0);
-    assert!(whole.1 == tiled.1, "16-bit readback differs once split across tiles");
-    let off_the_8_bit_grid = whole.1.iter().filter(|&&v| v % EIGHT_TO_SIXTEEN_BIT_STEP != 0).count();
+    assert!(
+        whole.1 == tiled.1,
+        "16-bit readback differs once split across tiles"
+    );
+    let off_the_8_bit_grid = whole
+        .1
+        .iter()
+        .filter(|&&v| v % EIGHT_TO_SIXTEEN_BIT_STEP != 0)
+        .count();
     assert!(
         off_the_8_bit_grid > whole.1.len() / 2,
         "Rgb16 quantizes to 16 bits whatever the record's output depth: {off_the_8_bit_grid} of {}",
@@ -157,9 +215,21 @@ fn full_scale_is_identical_with_or_without_proxy() {
     stack(&eng, &mut rec);
     let req = RenderRequest::full(RenderScale::SOURCE);
 
-    let (with_proxy, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (with_proxy, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     eng.set_proxy_enabled(false);
-    let (direct, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (direct, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     eng.set_proxy_enabled(true);
 
     assert_eq!(with_proxy.size, direct.size);
@@ -174,13 +244,25 @@ fn proxy_over_max_tile_is_developed_in_tiles() {
     let req = RenderRequest::full(RenderScale::new(0.5));
     let eng = engine();
     let rec = tiling_record(&eng, "proxy-tiled");
-    let (whole, s1) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (whole, s1) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(s1.tiles, 1);
 
     let eng = engine();
     eng.set_max_tile(64);
     let rec = tiling_record(&eng, "proxy-tiled");
-    let (tiled, s2) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (tiled, s2) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     let d = eng.debug_stats();
     assert_eq!(
         (d.proxy_builds, d.proxy_bytes),
@@ -209,7 +291,7 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, Photo, f32) {
         .collect();
     let mut rec = add_photo(
         &eng,
-        mosaic_texels_source(name, Size::new(W, H), Cfa::bayer("RGGB"), data)
+        mosaic_texels_source(name, Size::new(W, H), Cfa::bayer("RGGB"), data),
     );
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
@@ -225,7 +307,9 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, Photo, f32) {
             Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
         );
     });
-    let frame = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let frame = eng
+        .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
+        .unwrap();
     (eng, rec, 1600.0 / frame.long_edge() as f32)
 }
 
@@ -235,7 +319,12 @@ const ANDROID_CACHE: u64 = 64 << 20;
 fn cropped_50mp_preview_reuses_one_proxy() {
     let (eng, mut rec, scale) = android_50mp("proxy-50mp-60", 0.6);
     let req = RenderRequest::full(RenderScale::new(scale));
-    eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    eng.render(
+        &rec,
+        &Render::preview(req, prism_core::render::NEVER_STALE),
+        Encoded,
+    )
+    .unwrap();
     let d = eng.debug_stats();
     assert_eq!(d.proxy_builds, 1);
     assert!(
@@ -248,14 +337,25 @@ fn cropped_50mp_preview_reuses_one_proxy() {
         StackEntry::Tool(i) => i.id(),
         StackEntry::Masked(_) => unreachable!(),
     };
-    rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(exposure).unwrap().params_checked_on_drop(eng.registry()),
-        "tone",
-        "exposure",
-        0.6f32,
-    ));
+    rec.edit(eng.registry(), |rec| {
+        set_field(
+            &mut rec
+                .find_mut(exposure)
+                .unwrap()
+                .params_checked_on_drop(eng.registry()),
+            "tone",
+            "exposure",
+            0.6f32,
+        )
+    });
     let before = eng.debug_stats();
-    let (out, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (out, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(out.size.long_edge(), 1600);
     let d = eng.debug_stats();
     assert_eq!(d.proxy_builds, 1);
@@ -266,7 +366,13 @@ fn cropped_50mp_preview_reuses_one_proxy() {
     );
 
     eng.set_proxy_enabled(false);
-    let (direct, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (direct, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     let worst = max_diff(&out, &direct);
     assert!(worst < 1.5 / 255.0, "proxy differs from direct by {worst}");
 }
@@ -275,8 +381,14 @@ fn cropped_50mp_preview_reuses_one_proxy() {
 fn proxy_over_the_byte_cap_is_built_as_large_as_fits() {
     const CAP: u64 = ANDROID_CACHE;
     let (eng, rec, scale) = android_50mp("proxy-50mp-30", 0.3);
-    let interactive = RenderRequest::full(RenderScale::new(scale / 2.0)).develop_at(RenderScale::new(scale));
-    eng.render(&rec, &Render::preview(interactive, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let interactive =
+        RenderRequest::full(RenderScale::new(scale / 2.0)).develop_at(RenderScale::new(scale));
+    eng.render(
+        &rec,
+        &Render::preview(interactive, prism_core::render::NEVER_STALE),
+        Encoded,
+    )
+    .unwrap();
     let built = eng.debug_stats();
     assert_eq!(built.proxy_builds, 1);
     assert!(
@@ -286,14 +398,25 @@ fn proxy_over_the_byte_cap_is_built_as_large_as_fits() {
     );
 
     let uploaded_before = eng.debug_stats().gpu.uploaded_bytes;
-    eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    eng.render(
+        &rec,
+        &Render::preview(
+            RenderRequest::full(RenderScale::new(scale)),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
     let d = eng.debug_stats();
     assert_eq!(
         (d.proxy_builds, d.proxy_bytes),
         (1, built.proxy_bytes),
         "the final frame is finer than any proxy that fits"
     );
-    assert!(d.gpu.uploaded_bytes > uploaded_before, "the final frame develops the source");
+    assert!(
+        d.gpu.uploaded_bytes > uploaded_before,
+        "the final frame develops the source"
+    );
 }
 
 #[test]
@@ -302,18 +425,41 @@ fn proxy_reuse_across_densities() {
     let mut rec = mosaiced(&eng, "proxy-coarse");
     stack(&eng, &mut rec);
 
-    eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.25)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    eng.render(
+        &rec,
+        &Render::preview(
+            RenderRequest::full(RenderScale::new(0.25)),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, 1);
 
     let frame = RenderRequest::full(RenderScale::new(0.4));
-    let (interactive, _) = eng.render(&rec, &Render::preview(frame.develop_at(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (interactive, _) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                frame.develop_at(RenderScale::new(0.5)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(
         eng.debug_stats().proxy_builds,
         1,
         "the 0.25 proxy is sampled up"
     );
     eng.set_proxy_enabled(false);
-    let (direct, _) = eng.render(&rec, &Render::preview(frame, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (direct, _) = eng
+        .render(
+            &rec,
+            &Render::preview(frame, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     eng.set_proxy_enabled(true);
     assert_eq!(interactive.size, direct.size);
     let mean = mean_diff(&interactive, &direct);
@@ -324,7 +470,13 @@ fn proxy_reuse_across_densities() {
         "upsampled interactive frame vs direct: mean {mean}, max {worst}"
     );
 
-    let (fin, _) = eng.render(&rec, &Render::preview(frame, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (fin, _) = eng
+        .render(
+            &rec,
+            &Render::preview(frame, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(
         eng.debug_stats().proxy_builds,
         2,
@@ -333,19 +485,48 @@ fn proxy_reuse_across_densities() {
     let worst = max_diff(&fin, &direct);
     assert!(worst < 0.02, "final frame differs from direct by {worst}");
 
-    eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.3)), prism_core::render::NEVER_STALE), Encoded).unwrap();
-    eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.2)).develop_at(RenderScale::new(0.3)), prism_core::render::NEVER_STALE), Encoded)
-        .unwrap();
+    eng.render(
+        &rec,
+        &Render::preview(
+            RenderRequest::full(RenderScale::new(0.3)),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
+    eng.render(
+        &rec,
+        &Render::preview(
+            RenderRequest::full(RenderScale::new(0.2)).develop_at(RenderScale::new(0.3)),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, 2, "the 0.5 proxy is reused");
 
     eng.clear_caches();
     let mut other = mosaiced(&eng, "proxy-coarse-2");
     stack(&eng, &mut other);
-    eng.render(&other, &Render::preview(RenderRequest::full(RenderScale::new(0.25)), prism_core::render::NEVER_STALE), Encoded)
-        .unwrap();
+    eng.render(
+        &other,
+        &Render::preview(
+            RenderRequest::full(RenderScale::new(0.25)),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
     let builds = eng.debug_stats().proxy_builds;
-    eng.render(&other, &Render::preview(RenderRequest::full(RenderScale::new(0.6)).develop_at(RenderScale::new(0.7)), prism_core::render::NEVER_STALE), Encoded)
-        .unwrap();
+    eng.render(
+        &other,
+        &Render::preview(
+            RenderRequest::full(RenderScale::new(0.6)).develop_at(RenderScale::new(0.7)),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
     assert_eq!(
         eng.debug_stats().proxy_builds,
         builds + 1,
@@ -353,7 +534,10 @@ fn proxy_reuse_across_densities() {
     );
 }
 
-fn mean_diff(a: &prism_core::render::Pixels<prism_core::render::EncodedIn>, b: &prism_core::render::Pixels<prism_core::render::EncodedIn>) -> f32 {
+fn mean_diff(
+    a: &prism_core::render::Pixels<prism_core::render::EncodedIn>,
+    b: &prism_core::render::Pixels<prism_core::render::EncodedIn>,
+) -> f32 {
     assert_eq!(a.size, b.size);
     let sum: f64 = a
         .data
@@ -374,11 +558,11 @@ fn grating(eng: &Engine, name: &str, f: f32) -> Photo {
             [v, v, v, 1.0]
         })
         .collect();
-    let mut rec = add_photo(
-        eng,
-        rgba_texels_source(name, Size::new(GW, GH), data)
-    );
-    let output = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    let mut rec = add_photo(eng, rgba_texels_source(name, Size::new(GW, GH), data));
+    let output = prism_core::OutputTarget {
+        bit_depth: BitDepth::F16,
+        ..rec.output().clone()
+    };
     rec.edit(eng.registry(), |r| r.set_output(output));
     rec
 }
@@ -415,14 +599,28 @@ fn proxy_sampling_keeps_fine_detail_without_aliasing() {
         let eng = engine();
         let scale = 0.5 / stride;
         let rec = grating(&eng, &format!("grating-{stride}-{f_out}"), f_out * scale);
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+        eng.render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(0.5)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
         let built = eng.debug_stats();
         let req = if interactive {
             RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(0.5))
         } else {
             RenderRequest::full(RenderScale::new(scale))
         };
-        let (got, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let (got, _) = eng
+            .render(
+                &rec,
+                &Render::preview(req, prism_core::render::NEVER_STALE),
+                Encoded,
+            )
+            .unwrap();
         let d = eng.debug_stats();
         assert_eq!(
             (d.proxy_builds, d.proxy_bytes),
@@ -430,7 +628,16 @@ fn proxy_sampling_keeps_fine_detail_without_aliasing() {
             "stride {stride}: sampled from the 0.5 proxy"
         );
         eng.set_proxy_enabled(false);
-        let (want, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let (want, _) = eng
+            .render(
+                &rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::new(scale)),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Encoded,
+            )
+            .unwrap();
         assert_eq!(got.size, want.size);
         let (a_got, a_want) = (amplitude(&got, f_out), amplitude(&want, f_out));
         println!(
@@ -460,18 +667,43 @@ fn a_much_denser_proxy_is_sampled_down_and_replaced() {
     let eng = engine();
     let mut rec = mosaiced(&eng, "proxy-ratchet");
     stack(&eng, &mut rec);
-    eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    eng.render(
+        &rec,
+        &Render::preview(
+            RenderRequest::full(RenderScale::new(0.5)),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
     let big = eng.debug_stats();
     assert_eq!(big.proxy_builds, 1);
 
-    eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.3)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    eng.render(
+        &rec,
+        &Render::preview(
+            RenderRequest::full(RenderScale::new(0.3)),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
     assert_eq!(
         eng.debug_stats().proxy_bytes,
         big.proxy_bytes,
         "one step: kept"
     );
 
-    let (got, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.2)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (got, _) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(0.2)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     let d = eng.debug_stats();
     assert_eq!(d.proxy_builds, 1, "derived, not developed");
     assert!(
@@ -484,7 +716,14 @@ fn a_much_denser_proxy_is_sampled_down_and_replaced() {
     let mut other = mosaiced(&fresh, "proxy-ratchet");
     stack(&fresh, &mut other);
     let (want, _) = fresh
-        .render(&other, &Render::preview(RenderRequest::full(RenderScale::new(0.2)), prism_core::render::NEVER_STALE), Encoded)
+        .render(
+            &other,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(0.2)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
         .unwrap();
     assert_eq!(
         fresh.debug_stats().proxy_bytes,
@@ -497,7 +736,15 @@ fn a_much_denser_proxy_is_sampled_down_and_replaced() {
         "derived vs developed 0.25 proxy: {worst}"
     );
 
-    eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.2)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    eng.render(
+        &rec,
+        &Render::preview(
+            RenderRequest::full(RenderScale::new(0.2)),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
     assert_eq!(eng.debug_stats().proxy_bytes, d.proxy_bytes);
     assert_eq!(eng.debug_stats().proxy_builds, 1);
 }
@@ -511,7 +758,12 @@ fn proxy_matches_direct_with_geometry() {
     });
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 9.0f32);
-        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+        set_field(
+            p,
+            "crop",
+            "aspect",
+            prism_core::params::OptionKey::new("free"),
+        );
         set_field(
             p,
             "crop",
@@ -521,9 +773,21 @@ fn proxy_matches_direct_with_geometry() {
     });
     let req = RenderRequest::full(RenderScale::new(0.5));
 
-    let (with_proxy, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (with_proxy, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     eng.set_proxy_enabled(false);
-    let (direct, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (direct, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     eng.set_proxy_enabled(true);
 
     assert_eq!(with_proxy.size, direct.size);
@@ -546,7 +810,7 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
         .collect();
     let mut rec = add_photo(
         &eng,
-        mosaic_texels_source("binned-4k", Size::new(W, H), Cfa::bayer("RGGB"), data)
+        mosaic_texels_source("binned-4k", Size::new(W, H), Cfa::bayer("RGGB"), data),
     );
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.35f32)
@@ -560,10 +824,18 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
     });
 
     let scale = 1600.0 / W as f32;
-    let req_binned = RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(scale)).binned();
+    let req_binned = RenderRequest::full(RenderScale::new(scale))
+        .develop_at(RenderScale::new(scale))
+        .binned();
     let req_full = RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(scale));
 
-    let (binned_px, _) = eng.render(&rec, &Render::preview(req_binned, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (binned_px, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req_binned, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(binned_px.size, Size::new(1600, 1200));
     let after_binned = eng.debug_stats().proxy_builds;
     assert_eq!(after_binned, 1);
@@ -572,16 +844,33 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
         StackEntry::Tool(i) => i.id(),
         StackEntry::Masked(_) => unreachable!(),
     };
-    rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(exp_id).unwrap().params_checked_on_drop(eng.registry()),
-        "tone",
-        "exposure",
-        0.6f32,
-    ));
-    let (binned_edited, _) = eng.render(&rec, &Render::preview(req_binned, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    rec.edit(eng.registry(), |rec| {
+        set_field(
+            &mut rec
+                .find_mut(exp_id)
+                .unwrap()
+                .params_checked_on_drop(eng.registry()),
+            "tone",
+            "exposure",
+            0.6f32,
+        )
+    });
+    let (binned_edited, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req_binned, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, after_binned);
 
-    let (full_edited, _) = eng.render(&rec, &Render::preview(req_full, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (full_edited, _) = eng
+        .render(
+            &rec,
+            &Render::preview(req_full, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
     assert_eq!(binned_edited.size, full_edited.size);
     assert_eq!(eng.debug_stats().proxy_builds, after_binned + 1);
     let worst = max_diff(&binned_edited, &full_edited);
@@ -597,17 +886,23 @@ fn rebuilt_raw_block_reuses_the_proxy_as_its_key_ignores_instance_ids() {
     let mut rec = mosaiced(&eng, "proxy-raw-ids");
     let demosaic = rec.raw().unwrap().demosaic.tool().clone();
     let req = RenderRequest::full(RenderScale::new(0.5));
-    eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    eng.render(
+        &rec,
+        &Render::preview(req, prism_core::render::NEVER_STALE),
+        Encoded,
+    )
+    .unwrap();
     let builds = eng.debug_stats().proxy_builds;
 
     let before = rec.raw().unwrap().demosaic.id();
     eng.set_demosaic(&mut rec, &demosaic).unwrap();
-    assert_ne!(
-        rec.raw().unwrap().demosaic.id(),
-        before,
-        "a fresh instance"
-    );
-    eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    assert_ne!(rec.raw().unwrap().demosaic.id(), before, "a fresh instance");
+    eng.render(
+        &rec,
+        &Render::preview(req, prism_core::render::NEVER_STALE),
+        Encoded,
+    )
+    .unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, builds, "no second develop");
 }
 
@@ -617,18 +912,31 @@ fn crop_commit_timing_50mp() {
     for keep in [0.9f32, 0.7, 0.5, 0.3] {
         let (eng, mut rec, _) = android_50mp(&format!("proxy-commit-{keep}"), 1.0);
         let fit = |eng: &Engine, rec: &EditRecord, long: f32| {
-            let frame = eng.render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+            let frame = eng
+                .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
+                .unwrap();
             let f = (1600.0 / frame.long_edge() as f32).min(1.0);
             (
-                RenderRequest::full(RenderScale::new((long / frame.long_edge() as f32).min(1.0))).develop_at(RenderScale::new(f)),
+                RenderRequest::full(RenderScale::new((long / frame.long_edge() as f32).min(1.0)))
+                    .develop_at(RenderScale::new(f)),
                 f,
             )
         };
         let (req, _) = fit(&eng, &rec, 1600.0);
         let t = std::time::Instant::now();
-        eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        eng.render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
         let open_ms = t.elapsed().as_secs_f64() * 1e3;
-        eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        eng.render(
+            &rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
         let before = eng.debug_stats().proxy_builds;
         let geom = match &rec.stack()[1] {
             StackEntry::Tool(i) => i.id(),
@@ -638,20 +946,35 @@ fn crop_commit_timing_50mp() {
         let side = [1.0, h / w];
         let [x0, y0] = side.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = side.map(|v| v * (1.0 + keep) / 2.0);
-        rec.edit(eng.registry(), |rec| set_field(
-            &mut rec.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()),
-            "crop",
-            "rect",
-            Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
-        ));
+        rec.edit(eng.registry(), |rec| {
+            set_field(
+                &mut rec
+                    .find_mut(geom)
+                    .unwrap()
+                    .params_checked_on_drop(eng.registry()),
+                "crop",
+                "rect",
+                Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
+            )
+        });
         let (progressive, _) = fit(&eng, &rec, 800.0);
         let t = std::time::Instant::now();
-        eng.render(&rec, &Render::preview(progressive, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        eng.render(
+            &rec,
+            &Render::preview(progressive, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
         let progressive_ms = t.elapsed().as_secs_f64() * 1e3;
         let mid = eng.debug_stats().proxy_builds;
         let (fin, f) = fit(&eng, &rec, 1600.0);
         let t = std::time::Instant::now();
-        eng.render(&rec, &Render::preview(fin, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        eng.render(
+            &rec,
+            &Render::preview(fin, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
         let final_ms = t.elapsed().as_secs_f64() * 1e3;
         let d = eng.debug_stats();
         println!(
@@ -671,19 +994,39 @@ fn proxy_peak_bytes_50mp() {
     let (eng, mut rec, fit) = android_50mp("proxy-peak", 1.0);
     let mut peak = 0u64;
     let run = |eng: &Engine, rec: &EditRecord, req: RenderRequest, peak: &mut u64| {
-        eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        eng.render(
+            rec,
+            &Render::preview(req, prism_core::render::NEVER_STALE),
+            Encoded,
+        )
+        .unwrap();
         *peak = (*peak).max(eng.debug_stats().proxy_bytes);
     };
-    run(&eng, &rec, RenderRequest::full(RenderScale::new(fit)), &mut peak);
+    run(
+        &eng,
+        &rec,
+        RenderRequest::full(RenderScale::new(fit)),
+        &mut peak,
+    );
     println!(
         "open at fit ({fit:.3}): peak {:.1} MB, {} builds",
         mb(peak),
         eng.debug_stats().proxy_builds
     );
     for s in [2.0 * fit, 4.0 * fit] {
-        run(&eng, &rec, RenderRequest::full(RenderScale::new(s)), &mut peak);
+        run(
+            &eng,
+            &rec,
+            RenderRequest::full(RenderScale::new(s)),
+            &mut peak,
+        );
     }
-    run(&eng, &rec, RenderRequest::full(RenderScale::new(fit)), &mut peak);
+    run(
+        &eng,
+        &rec,
+        RenderRequest::full(RenderScale::new(fit)),
+        &mut peak,
+    );
     println!(
         "zoom to 100% and back: peak {:.1} MB, now {:.1} MB, {} builds",
         mb(peak),
@@ -707,12 +1050,17 @@ fn proxy_peak_bytes_50mp() {
         .params()
         .at_as::<Rect>(param_path!("crop.rect"))
         .unwrap();
-    rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()),
-        "crop",
-        "rect",
-        Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
-    ));
+    rec.edit(eng.registry(), |rec| {
+        set_field(
+            &mut rec
+                .find_mut(geom)
+                .unwrap()
+                .params_checked_on_drop(eng.registry()),
+            "crop",
+            "rect",
+            Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
+        )
+    });
     let cropped = 1600.0
         / eng
             .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
@@ -724,14 +1072,29 @@ fn proxy_peak_bytes_50mp() {
         RenderRequest::full(RenderScale::new(cropped / 2.0)).develop_at(RenderScale::new(cropped)),
         &mut peak,
     );
-    run(&eng, &rec, RenderRequest::full(RenderScale::new(cropped)), &mut peak);
-    rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()),
-        "crop",
-        "rect",
-        full_rect,
-    ));
-    run(&eng, &rec, RenderRequest::full(RenderScale::new(fit)), &mut peak);
+    run(
+        &eng,
+        &rec,
+        RenderRequest::full(RenderScale::new(cropped)),
+        &mut peak,
+    );
+    rec.edit(eng.registry(), |rec| {
+        set_field(
+            &mut rec
+                .find_mut(geom)
+                .unwrap()
+                .params_checked_on_drop(eng.registry()),
+            "crop",
+            "rect",
+            full_rect,
+        )
+    });
+    run(
+        &eng,
+        &rec,
+        RenderRequest::full(RenderScale::new(fit)),
+        &mut peak,
+    );
     println!(
         "40% crop ({cropped:.3}) then leave: peak {:.1} MB, now {:.1} MB, {} builds",
         mb(peak),
@@ -746,14 +1109,42 @@ fn a_proxy_build_and_an_export_over_many_tiles_keep_uploads_within_their_share()
     eng.set_max_tile(128);
     eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL / 128);
     let rec = tiling_record(&eng, "uploads-per-tile");
-    let (_, preview) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.75)), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (_, preview) = eng
+        .render(
+            &rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(0.75)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Encoded,
+        )
+        .unwrap();
     let d = eng.debug_stats();
     assert_eq!(d.proxy_builds, 1, "the preview developed a proxy");
-    assert!(d.upload_bytes <= d.upload_share, "proxy build: {} > {}", d.upload_bytes, d.upload_share);
-    let (_, export) = eng.render(&rec, &Render::export(RenderRequest::full(RenderScale::SOURCE)), Rgb16).unwrap();
-    assert!(preview.tiles > 1 && export.tiles > 3, "both span many tiles: {preview:?} {export:?}");
+    assert!(
+        d.upload_bytes <= d.upload_share,
+        "proxy build: {} > {}",
+        d.upload_bytes,
+        d.upload_share
+    );
+    let (_, export) = eng
+        .render(
+            &rec,
+            &Render::export(RenderRequest::full(RenderScale::SOURCE)),
+            Rgb16,
+        )
+        .unwrap();
+    assert!(
+        preview.tiles > 1 && export.tiles > 3,
+        "both span many tiles: {preview:?} {export:?}"
+    );
     let d = eng.debug_stats();
-    assert!(d.upload_bytes <= d.upload_share, "export: {} > {}", d.upload_bytes, d.upload_share);
+    assert!(
+        d.upload_bytes <= d.upload_share,
+        "export: {} > {}",
+        d.upload_bytes,
+        d.upload_share
+    );
 }
 
 #[test]
@@ -762,15 +1153,24 @@ fn two_renders_of_a_large_rgb_source_bin_it_once_at_the_phone_budget() {
     const H: u32 = 2700;
     let eng = engine();
     eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
-    let pixels = (0..W * H).map(|i| [0.1 + 0.8 * (i % W) as f32 / W as f32, 0.4, 0.3, 1.0]).collect();
+    let pixels = (0..W * H)
+        .map(|i| [0.1 + 0.8 * (i % W) as f32 / W as f32, 0.4, 0.3, 1.0])
+        .collect();
     let rec = add_photo(
         &eng,
-        rgba_texels_source("binned-once", Size::new(W, H), pixels)
+        rgba_texels_source("binned-once", Size::new(W, H), pixels),
     );
-    let preview = Render::preview(RenderRequest::full(RenderScale::new(0.1)).binned(), prism_core::render::NEVER_STALE);
+    let preview = Render::preview(
+        RenderRequest::full(RenderScale::new(0.1)).binned(),
+        prism_core::render::NEVER_STALE,
+    );
     eng.render(&rec, &preview, Encoded).unwrap();
     eng.render(&rec, &preview, Encoded).unwrap();
-    assert_eq!(eng.debug_stats().source_bins, 1, "the binned source outlives the render that made it");
+    assert_eq!(
+        eng.debug_stats().source_bins,
+        1,
+        "the binned source outlives the render that made it"
+    );
 }
 
 #[test]
@@ -779,9 +1179,17 @@ fn four_concurrent_first_renders_of_a_large_source_bin_it_once() {
     const H: u32 = 2700;
     const FIRST_RENDERS: usize = 4;
     let eng = engine();
-    let pixels = (0..W * H).map(|i| [0.1 + 0.8 * (i % W) as f32 / W as f32, 0.4, 0.3, 1.0]).collect();
-    let rec = add_photo(&eng, rgba_texels_source("binned-by-four", Size::new(W, H), pixels));
-    let preview = Render::preview(RenderRequest::full(RenderScale::new(0.1)).binned(), prism_core::render::NEVER_STALE);
+    let pixels = (0..W * H)
+        .map(|i| [0.1 + 0.8 * (i % W) as f32 / W as f32, 0.4, 0.3, 1.0])
+        .collect();
+    let rec = add_photo(
+        &eng,
+        rgba_texels_source("binned-by-four", Size::new(W, H), pixels),
+    );
+    let preview = Render::preview(
+        RenderRequest::full(RenderScale::new(0.1)).binned(),
+        prism_core::render::NEVER_STALE,
+    );
     let start = std::sync::Barrier::new(FIRST_RENDERS);
     std::thread::scope(|scope| {
         for _ in 0..FIRST_RENDERS {
@@ -791,7 +1199,11 @@ fn four_concurrent_first_renders_of_a_large_source_bin_it_once() {
             });
         }
     });
-    assert_eq!(eng.debug_stats().source_bins, 1, "one build per source, however many renders ask at once");
+    assert_eq!(
+        eng.debug_stats().source_bins,
+        1,
+        "one build per source, however many renders ask at once"
+    );
 }
 
 #[test]
@@ -801,13 +1213,32 @@ fn a_developed_render_is_the_base_of_a_full_render_at_the_same_scale_from_the_sa
     let mut bare = rec.clone();
     bare.edit(eng.registry(), |r| r.set_stack(Vec::new()));
     stack(&eng, &mut rec);
-    let preview = Render::preview(RenderRequest::full(RenderScale::new(0.25)), prism_core::render::NEVER_STALE);
+    let preview = Render::preview(
+        RenderRequest::full(RenderScale::new(0.25)),
+        prism_core::render::NEVER_STALE,
+    );
     eng.render(&rec, &preview, Encoded).unwrap();
-    let (builds, direct) = (eng.debug_stats().proxy_builds, eng.debug_stats().direct_develops);
-    let (developed, _) = eng.render(&rec, &preview, prism_core::render::Developed(Encoded)).unwrap();
-    assert_eq!(eng.debug_stats().proxy_builds, builds, "the developed render reads the full render's proxy");
-    assert_eq!(eng.debug_stats().direct_develops, direct, "and develops nothing from the source");
+    let (builds, direct) = (
+        eng.debug_stats().proxy_builds,
+        eng.debug_stats().direct_develops,
+    );
+    let (developed, _) = eng
+        .render(&rec, &preview, prism_core::render::Developed(Encoded))
+        .unwrap();
+    assert_eq!(
+        eng.debug_stats().proxy_builds,
+        builds,
+        "the developed render reads the full render's proxy"
+    );
+    assert_eq!(
+        eng.debug_stats().direct_develops,
+        direct,
+        "and develops nothing from the source"
+    );
     let (base, _) = eng.render(&bare, &preview, Encoded).unwrap();
     assert_eq!(developed.size, base.size);
-    assert_eq!(developed.data, base.data, "the developed render is the full render's base");
+    assert_eq!(
+        developed.data, base.data,
+        "the developed render is the full render's base"
+    );
 }

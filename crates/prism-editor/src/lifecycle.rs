@@ -31,7 +31,10 @@ pub(crate) struct MemoryWarningAnswers {
 
 impl Default for MemoryWarningAnswers {
     fn default() -> Self {
-        Self { answered_up_to: 0, app_is_visible: true }
+        Self {
+            answered_up_to: 0,
+            app_is_visible: true,
+        }
     }
 }
 
@@ -75,8 +78,10 @@ pub(crate) fn follow_the_app_visibility(s: &mut State, visible: bool) {
 impl State {
     pub(crate) fn trim_what_can_be_rebuilt(&mut self) {
         self.lib.trim_the_thumbnails_to_their_open_photo_budget();
-        let on_screen: HashSet<TileRef> =
-            [TileNamespace::Edited, TileNamespace::Original].into_iter().flat_map(|ns| self.on_screen_tiles(ns).protected).collect();
+        let on_screen: HashSet<TileRef> = [TileNamespace::Edited, TileNamespace::Original]
+            .into_iter()
+            .flat_map(|ns| self.on_screen_tiles(ns).protected)
+            .collect();
         self.session.rendered.tiles.drop_the_unprotected(&on_screen);
         self.ramps.forget_the_bakes();
         if self.bakes.running.is_empty()
@@ -111,7 +116,12 @@ impl State {
         let library_written = self.lib.library.wait_until_written(deadline);
         let settings_written = self.app_data.writer.wait_until_written(deadline);
         crate::library_ui::land_writes(self, self.clock);
-        for message in self.app_data.writer.land(self.clock).failed_for_the_first_time {
+        for message in self
+            .app_data
+            .writer
+            .land(self.clock)
+            .failed_for_the_first_time
+        {
             self.toast_what_happened(message, ToastKind::Error);
         }
         let records = self.lib.library.records_not_on_disk_yet();
@@ -147,7 +157,11 @@ mod tests {
     }
 
     fn memory_runs_low(s: &State) {
-        s.lib.media.memory_warnings().expect("the test media tells memory warnings").memory_ran_low();
+        s.lib
+            .media
+            .memory_warnings()
+            .expect("the test media tells memory warnings")
+            .memory_ran_low();
     }
 
     #[test]

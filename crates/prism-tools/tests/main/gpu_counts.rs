@@ -1,11 +1,13 @@
 use crate::common;
-use prism_core::RenderScale;
 use common::*;
+use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, InstanceId, StackEntry};
 use prism_core::gpu::GpuCounts;
 use prism_core::params::{Curve, Stroke, StrokePoint};
 use prism_core::render::{Encoded, Render};
-use prism_core::{Engine, ExportEncoder, ExportFormat, ExportSize, ParamValue, Pt, RenderRequest, Size};
+use prism_core::{
+    Engine, ExportEncoder, ExportFormat, ExportSize, ParamValue, Pt, RenderRequest, Size,
+};
 
 const SIDE: Size = Size::new(256, 192);
 const TILE: u32 = 128;
@@ -52,18 +54,41 @@ fn studio_record(eng: &Engine, name: &str) -> (Photo, InstanceId) {
         )
     });
     let lut = identity_cube();
-    push(eng, &mut rec, "builtin.lut", |p| p.set("lut", ParamValue::Blob(Some(lut.content_ref()))));
+    push(eng, &mut rec, "builtin.lut", |p| {
+        p.set("lut", ParamValue::Blob(Some(lut.content_ref())))
+    });
     rec.edit(eng.registry(), |rec| rec.put_blob(lut));
-    let brush = inst(eng, &mut rec, "builtin.mask.brush", |p| p.set("strokes", vec![stroke()]));
-    let inside = inst(eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
-    let ms = masked(&mut rec, "brushed", vec![layer(brush, prism_core::Combine::Add)], vec![StackEntry::Tool(inside)]);
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
-    let slider = push(eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.1f32));
+    let brush = inst(eng, &mut rec, "builtin.mask.brush", |p| {
+        p.set("strokes", vec![stroke()])
+    });
+    let inside = inst(eng, &mut rec, "builtin.tone", |p| {
+        set_field(p, "tone", "exposure", 0.5f32)
+    });
+    let ms = masked(
+        &mut rec,
+        "brushed",
+        vec![layer(brush, prism_core::Combine::Add)],
+        vec![StackEntry::Tool(inside)],
+    );
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
+    let slider = push(eng, &mut rec, "builtin.tone", |p| {
+        set_field(p, "tone", "exposure", 0.1f32)
+    });
     (rec, slider)
 }
 
 fn preview(eng: &Engine, rec: &EditRecord) {
-    eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    eng.render(
+        rec,
+        &Render::preview(
+            RenderRequest::full(RenderScale::SOURCE),
+            prism_core::render::NEVER_STALE,
+        ),
+        Encoded,
+    )
+    .unwrap();
 }
 
 fn counts(eng: &Engine) -> GpuCounts {
@@ -95,7 +120,17 @@ fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
     let (mut rec, slider) = studio_record(&eng, "counts-slider");
     preview(&eng, &rec);
     let before = counts(&eng);
-    rec.edit(eng.registry(), |rec| set_field(&mut rec.find_mut(slider).unwrap().params_checked_on_drop(eng.registry()), "tone", "exposure", 0.2f32));
+    rec.edit(eng.registry(), |rec| {
+        set_field(
+            &mut rec
+                .find_mut(slider)
+                .unwrap()
+                .params_checked_on_drop(eng.registry()),
+            "tone",
+            "exposure",
+            0.2f32,
+        )
+    });
     preview(&eng, &rec);
     let want = GpuCounts {
         textures_created: 12,
@@ -114,7 +149,13 @@ fn what_a_tiled_export_creates_and_uploads() {
     let (rec, _) = studio_record(&eng, "counts-export");
     preview(&eng, &rec);
     let before = counts(&eng);
-    eng.export_image(&rec, ExportEncoder::Format(ExportFormat::Png8), ExportSize::Original, None).unwrap();
+    eng.export_image(
+        &rec,
+        ExportEncoder::Format(ExportFormat::Png8),
+        ExportSize::Original,
+        None,
+    )
+    .unwrap();
     let want = GpuCounts {
         textures_created: 17,
         buffers_created: 2,

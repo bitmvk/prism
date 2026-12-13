@@ -60,9 +60,16 @@ impl SettingsWriter {
         }
     }
 
-    pub(crate) fn write(&mut self, file: SettingsFile, write: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
+    pub(crate) fn write(
+        &mut self,
+        file: SettingsFile,
+        write: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+    ) {
         self.next_seq += 1;
-        let held = HeldWrite { seq: self.next_seq, write: Arc::new(write) };
+        let held = HeldWrite {
+            seq: self.next_seq,
+            write: Arc::new(write),
+        };
         queue(&self.writer, file, &held);
         self.not_on_disk_yet.insert(file, held);
     }
@@ -83,7 +90,11 @@ impl SettingsWriter {
         for (file, r) in self.writer.take_done() {
             match r {
                 Ok(seq) => {
-                    if self.not_on_disk_yet.get(&file).is_some_and(|h| h.seq == seq) {
+                    if self
+                        .not_on_disk_yet
+                        .get(&file)
+                        .is_some_and(|h| h.seq == seq)
+                    {
                         self.not_on_disk_yet.remove(&file);
                     }
                     if !self.not_on_disk_yet.contains_key(&file) {
@@ -106,7 +117,13 @@ impl SettingsWriter {
             true => FailureCause::AlreadyReported,
             false => FailureCause::New,
         };
-        self.failed.insert(file, FailedWrite { why, retry_at: Some(clock + RETRY_A_FAILED_SAVE_AFTER_SECS) });
+        self.failed.insert(
+            file,
+            FailedWrite {
+                why,
+                retry_at: Some(clock + RETRY_A_FAILED_SAVE_AFTER_SECS),
+            },
+        );
         cause
     }
 
@@ -117,7 +134,8 @@ impl SettingsWriter {
                 continue;
             };
             if clock < retry_at {
-                next_retry_in = Some(next_retry_in.map_or(retry_at - clock, |n| n.min(retry_at - clock)));
+                next_retry_in =
+                    Some(next_retry_in.map_or(retry_at - clock, |n| n.min(retry_at - clock)));
                 continue;
             }
             failed.retry_at = None;
@@ -161,7 +179,9 @@ impl SettingsWriter {
 
     #[cfg(test)]
     pub(crate) fn flush(&mut self, clock: f64) -> Vec<String> {
-        let landed = self.writer.wait_until_idle(Instant::now() + Duration::from_secs(2));
+        let landed = self
+            .writer
+            .wait_until_idle(Instant::now() + Duration::from_secs(2));
         assert!(landed, "settings writes never finished");
         self.take_the_finished_writes(clock)
     }
@@ -202,7 +222,10 @@ mod tests {
     use crate::test_seam::{self, Seen};
 
     fn app_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("prism-settings-writer-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "prism-settings-writer-{}-{name}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -212,7 +235,10 @@ mod tests {
         [true, false]
             .into_iter()
             .flat_map(|on_the_writer_thread| {
-                let seen = Seen::SettingsFileWritten { file: SettingsFile::Settings, on_the_writer_thread };
+                let seen = Seen::SettingsFileWritten {
+                    file: SettingsFile::Settings,
+                    on_the_writer_thread,
+                };
                 std::iter::repeat_n(on_the_writer_thread, test_seam::count(seen))
             })
             .collect()
@@ -229,7 +255,8 @@ mod tests {
         let mut s = State::with_data_in(&dir);
         toggle_keep_location(&mut s);
         assert!(
-            s.in_flight().any(|f| f == crate::render::InFlight::SettingsWrite),
+            s.in_flight()
+                .any(|f| f == crate::render::InFlight::SettingsWrite),
             "an unsaved setting is owed work"
         );
         assert!(s.app_data.writer.flush(0.0).is_empty());
@@ -251,11 +278,16 @@ mod tests {
         assert!(s.app_data.writer.flush(0.0).is_empty());
         let writes = settings_writes().len();
         assert!((1..=2).contains(&writes), "{writes} writes for ten changes");
-        assert_eq!(s.data_on_disk().settings().keep_location, s.settings.keep_location);
+        assert_eq!(
+            s.data_on_disk().settings().keep_location,
+            s.settings.keep_location
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn a_write_that_fails_while(fails: &Arc<std::sync::atomic::AtomicBool>) -> impl Fn() -> Result<(), String> + Send + Sync + 'static {
+    fn a_write_that_fails_while(
+        fails: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> impl Fn() -> Result<(), String> + Send + Sync + 'static {
         let fails = fails.clone();
         move || match fails.load(std::sync::atomic::Ordering::SeqCst) {
             true => Err("the disk is full".to_string()),
@@ -271,17 +303,36 @@ mod tests {
         let settings_fail = Arc::new(AtomicBool::new(true));
         let told = |file: SettingsFile| vec![file.failure_message("the disk is full")];
 
-        writer.write(SettingsFile::ToolSources, a_write_that_fails_while(&tool_sources_fail));
+        writer.write(
+            SettingsFile::ToolSources,
+            a_write_that_fails_while(&tool_sources_fail),
+        );
         assert_eq!(writer.flush(0.0), told(SettingsFile::ToolSources));
-        writer.write(SettingsFile::Settings, a_write_that_fails_while(&settings_fail));
-        assert_eq!(writer.flush(0.0), told(SettingsFile::Settings), "told while the tool sources fail for the same reason");
+        writer.write(
+            SettingsFile::Settings,
+            a_write_that_fails_while(&settings_fail),
+        );
+        assert_eq!(
+            writer.flush(0.0),
+            told(SettingsFile::Settings),
+            "told while the tool sources fail for the same reason"
+        );
 
         settings_fail.store(false, Ordering::SeqCst);
-        writer.write(SettingsFile::Settings, a_write_that_fails_while(&settings_fail));
+        writer.write(
+            SettingsFile::Settings,
+            a_write_that_fails_while(&settings_fail),
+        );
         assert!(writer.flush(0.0).is_empty());
         settings_fail.store(true, Ordering::SeqCst);
-        writer.write(SettingsFile::Settings, a_write_that_fails_while(&settings_fail));
-        writer.write(SettingsFile::ToolSources, a_write_that_fails_while(&tool_sources_fail));
+        writer.write(
+            SettingsFile::Settings,
+            a_write_that_fails_while(&settings_fail),
+        );
+        writer.write(
+            SettingsFile::ToolSources,
+            a_write_that_fails_while(&tool_sources_fail),
+        );
         assert_eq!(
             writer.flush(0.0),
             told(SettingsFile::Settings),
@@ -289,10 +340,16 @@ mod tests {
         );
 
         tool_sources_fail.store(false, Ordering::SeqCst);
-        writer.write(SettingsFile::ToolSources, a_write_that_fails_while(&tool_sources_fail));
+        writer.write(
+            SettingsFile::ToolSources,
+            a_write_that_fails_while(&tool_sources_fail),
+        );
         assert!(writer.flush(0.0).is_empty());
         tool_sources_fail.store(true, Ordering::SeqCst);
-        writer.write(SettingsFile::ToolSources, a_write_that_fails_while(&tool_sources_fail));
+        writer.write(
+            SettingsFile::ToolSources,
+            a_write_that_fails_while(&tool_sources_fail),
+        );
         assert_eq!(writer.flush(0.0), told(SettingsFile::ToolSources));
     }
 
@@ -310,13 +367,29 @@ mod tests {
         let bound = Duration::from_millis(30);
         let started = Instant::now();
         s.put_on_disk_what_is_not_there_yet(bound);
-        assert!(started.elapsed() >= bound, "exit waited for the busy writer up to its bound");
-        assert_eq!(settings_writes(), [true], "the retry was not run on the exiting thread");
+        assert!(
+            started.elapsed() >= bound,
+            "exit waited for the busy writer up to its bound"
+        );
+        assert_eq!(
+            settings_writes(),
+            [true],
+            "the retry was not run on the exiting thread"
+        );
 
         drop(release);
         assert!(s.app_data.writer.flush(0.0).is_empty());
-        assert_eq!(settings_writes(), [true, true], "the retry ran on the writer thread");
-        assert_eq!(AppData::load(Some(&dir), &AppWake::default()).settings().keep_location, s.settings.keep_location);
+        assert_eq!(
+            settings_writes(),
+            [true, true],
+            "the retry ran on the writer thread"
+        );
+        assert_eq!(
+            AppData::load(Some(&dir), &AppWake::default())
+                .settings()
+                .keep_location,
+            s.settings.keep_location
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -333,8 +406,14 @@ mod tests {
         assert!(told[0].starts_with("Couldn't save settings"), "{told:?}");
         toggle_keep_location(&mut s);
         toggle_keep_location(&mut s);
-        assert!(s.app_data.writer.flush(1.0).is_empty(), "the same failure is told once");
-        assert!(s.app_data.writer.owes_a_write(), "the write is held until it lands");
+        assert!(
+            s.app_data.writer.flush(1.0).is_empty(),
+            "the same failure is told once"
+        );
+        assert!(
+            s.app_data.writer.owes_a_write(),
+            "the write is held until it lands"
+        );
 
         std::fs::remove_dir(&blocked).unwrap();
         let early = s.app_data.writer.land(2.0);
@@ -343,7 +422,10 @@ mod tests {
         assert_eq!(s.app_data.writer.land(due).retry_after, None);
         assert!(s.app_data.writer.flush(due).is_empty());
         assert!(!s.app_data.writer.owes_a_write());
-        assert_eq!(s.data_on_disk().settings().keep_location, s.settings.keep_location);
+        assert_eq!(
+            s.data_on_disk().settings().keep_location,
+            s.settings.keep_location
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

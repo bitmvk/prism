@@ -35,7 +35,9 @@ fn enums_saved_by_option_key(json: &mut Value, registry: &Registry) -> Result<()
             return;
         };
         for (key, value) in params {
-            let kind = def.and_then(|d| d.params.iter().find(|s| s.key == *key)).map(|s| &s.kind);
+            let kind = def
+                .and_then(|d| d.params.iter().find(|s| s.key == *key))
+                .map(|s| &s.kind);
             enum_index_to_key(kind, value);
         }
     });
@@ -52,7 +54,9 @@ fn enum_index_to_key(kind: Option<&ParamKind>, value: &mut Value) {
                 return;
             };
             let key = match kind {
-                Some(ParamKind::Enum { options, .. }) => options.get(index as usize).map(|o| o.key.as_str()),
+                Some(ParamKind::Enum { options, .. }) => {
+                    options.get(index as usize).map(|o| o.key.as_str())
+                }
                 _ => None,
             };
             *value = match key {
@@ -62,11 +66,18 @@ fn enum_index_to_key(kind: Option<&ParamKind>, value: &mut Value) {
         }
         ("struct", Some(ParamKind::Struct { fields })) => {
             for (key, field) in inner.as_object_mut().into_iter().flatten() {
-                enum_index_to_key(fields.iter().find(|f| f.key == *key).map(|f| &f.kind), field);
+                enum_index_to_key(
+                    fields.iter().find(|f| f.key == *key).map(|f| &f.kind),
+                    field,
+                );
             }
         }
         ("struct", _) => {
-            for field in inner.as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
+            for field in inner
+                .as_object_mut()
+                .into_iter()
+                .flat_map(|o| o.values_mut())
+            {
                 enum_index_to_key(None, field);
             }
         }
@@ -85,7 +96,12 @@ fn enum_index_to_key(kind: Option<&ParamKind>, value: &mut Value) {
 
 fn luts_saved_as_blobs(json: &mut Value, _: &Registry) -> Result<(), String> {
     for_each_saved_instance(json, &mut |inst| {
-        for value in inst.get_mut("params").and_then(Value::as_object_mut).into_iter().flat_map(|p| p.values_mut()) {
+        for value in inst
+            .get_mut("params")
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flat_map(|p| p.values_mut())
+        {
             lut_tag_to_blob(value);
         }
     });
@@ -106,8 +122,16 @@ fn lut_tag_to_blob(value: &mut Value) {
         return;
     };
     match tag.as_str() {
-        "struct" => inner.as_object_mut().into_iter().flat_map(|o| o.values_mut()).for_each(lut_tag_to_blob),
-        "list" => inner.as_array_mut().into_iter().flatten().for_each(lut_tag_to_blob),
+        "struct" => inner
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|o| o.values_mut())
+            .for_each(lut_tag_to_blob),
+        "list" => inner
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .for_each(lut_tag_to_blob),
         _ => {}
     }
 }
@@ -118,13 +142,19 @@ fn blobs_keyed_by_a_fixed_hash(json: &mut Value, _: &Registry) -> Result<(), Str
     };
     let mut renamed = BTreeMap::new();
     for (old, blob) in std::mem::take(saved) {
-        let LoadedBlob(parsed) = serde_json::from_value(blob.clone()).map_err(|e| format!("blob `{old}`: {e}"))?;
+        let LoadedBlob(parsed) =
+            serde_json::from_value(blob.clone()).map_err(|e| format!("blob `{old}`: {e}"))?;
         let new = parsed.content_ref().0;
         saved.insert(new.clone(), blob);
         renamed.insert(old, new);
     }
     for_each_saved_instance(json, &mut |inst| {
-        for value in inst.get_mut("params").and_then(Value::as_object_mut).into_iter().flat_map(|p| p.values_mut()) {
+        for value in inst
+            .get_mut("params")
+            .and_then(Value::as_object_mut)
+            .into_iter()
+            .flat_map(|p| p.values_mut())
+        {
             rename_blob_refs(value, &renamed);
         }
     });
@@ -136,9 +166,16 @@ fn bakes_saved_with_the_values_they_read(json: &mut Value, _: &Registry) -> Resu
         let Some(params) = inst.get("params").and_then(Value::as_object) else {
             return;
         };
-        let (blobs, values): (Vec<_>, Vec<_>) = params.iter().partition(|(_, v)| saved_blob(v).is_some());
-        if blobs.iter().any(|(_, v)| saved_blob(v).is_some_and(|r| !r.is_null())) {
-            let read: serde_json::Map<String, Value> = values.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let (blobs, values): (Vec<_>, Vec<_>) =
+            params.iter().partition(|(_, v)| saved_blob(v).is_some());
+        if blobs
+            .iter()
+            .any(|(_, v)| saved_blob(v).is_some_and(|r| !r.is_null()))
+        {
+            let read: serde_json::Map<String, Value> = values
+                .into_iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
             inst["bake_read"] = serde_json::json!({ "params": read });
         }
     });
@@ -147,12 +184,18 @@ fn bakes_saved_with_the_values_they_read(json: &mut Value, _: &Registry) -> Resu
 
 const BAKE_READ_SECTIONS: [&str; 2] = ["params", "host"];
 
-fn flat_bake_reads_from_dev_builds_nested_under_params(json: &mut Value, _: &Registry) -> Result<(), String> {
+fn flat_bake_reads_from_dev_builds_nested_under_params(
+    json: &mut Value,
+    _: &Registry,
+) -> Result<(), String> {
     for_each_saved_instance(json, &mut |inst| {
         let Some(read) = inst.get_mut("bake_read").and_then(Value::as_object_mut) else {
             return;
         };
-        let already_nested = read.contains_key(BAKE_READ_SECTIONS[0]) && read.keys().all(|k| BAKE_READ_SECTIONS.contains(&k.as_str()));
+        let already_nested = read.contains_key(BAKE_READ_SECTIONS[0])
+            && read
+                .keys()
+                .all(|k| BAKE_READ_SECTIONS.contains(&k.as_str()));
         if !already_nested {
             let flat = std::mem::take(read);
             read.insert(BAKE_READ_SECTIONS[0].into(), Value::Object(flat));
@@ -162,11 +205,18 @@ fn flat_bake_reads_from_dev_builds_nested_under_params(json: &mut Value, _: &Reg
 }
 
 fn saved_blob(value: &Value) -> Option<&Value> {
-    value.as_object().filter(|o| o.len() == 1).and_then(|o| o.get("blob"))
+    value
+        .as_object()
+        .filter(|o| o.len() == 1)
+        .and_then(|o| o.get("blob"))
 }
 
 fn rename_blob_refs(value: &mut Value, renamed: &BTreeMap<String, String>) {
-    let Some((tag, inner)) = value.as_object_mut().filter(|o| o.len() == 1).and_then(|o| o.iter_mut().next()) else {
+    let Some((tag, inner)) = value
+        .as_object_mut()
+        .filter(|o| o.len() == 1)
+        .and_then(|o| o.iter_mut().next())
+    else {
         return;
     };
     match tag.as_str() {
@@ -175,8 +225,16 @@ fn rename_blob_refs(value: &mut Value, renamed: &BTreeMap<String, String>) {
                 *inner = Value::String(new.clone());
             }
         }
-        "struct" => inner.as_object_mut().into_iter().flat_map(|o| o.values_mut()).for_each(|v| rename_blob_refs(v, renamed)),
-        "list" => inner.as_array_mut().into_iter().flatten().for_each(|v| rename_blob_refs(v, renamed)),
+        "struct" => inner
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|o| o.values_mut())
+            .for_each(|v| rename_blob_refs(v, renamed)),
+        "list" => inner
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .for_each(|v| rename_blob_refs(v, renamed)),
         _ => {}
     }
 }
@@ -190,7 +248,12 @@ fn for_each_saved_instance(json: &mut Value, f: &mut impl FnMut(&mut Value)) {
         if let Some(demosaic) = raw.get_mut("demosaic") {
             f(demosaic);
         }
-        for t in raw.get_mut("tools").and_then(Value::as_array_mut).into_iter().flatten() {
+        for t in raw
+            .get_mut("tools")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
             f(t);
         }
     }
@@ -205,12 +268,22 @@ fn for_each_saved_entry_instance(entries: &mut Value, f: &mut impl FnMut(&mut Va
             f(inst);
         } else if let Some(masked) = entry.get_mut("Masked") {
             if let Some(mask) = masked.get_mut("mask") {
-                for layer in mask.get_mut("layers").and_then(Value::as_array_mut).into_iter().flatten() {
+                for layer in mask
+                    .get_mut("layers")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
                     if let Some(source) = layer.get_mut("source") {
                         f(source);
                     }
                 }
-                for m in mask.get_mut("modifiers").and_then(Value::as_array_mut).into_iter().flatten() {
+                for m in mask
+                    .get_mut("modifiers")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
                     f(m);
                 }
             }
@@ -229,7 +302,9 @@ pub enum RecordError {
     Ids(#[from] IdError),
     #[error("edit record has no `{VERSION_FIELD}`")]
     NoVersion,
-    #[error("edit record was saved in format {saved} by a newer app; this one reads up to {FORMAT_VERSION}")]
+    #[error(
+        "edit record was saved in format {saved} by a newer app; this one reads up to {FORMAT_VERSION}"
+    )]
     NewerFormat { saved: u64 },
     #[error("edit record format {saved} predates format {FIRST_FORMAT_VERSION}")]
     UnknownFormat { saved: u64 },
@@ -275,8 +350,10 @@ impl SavedRecord {
             return Err(RecordError::UnknownFormat { saved });
         }
         let saved = saved as u32;
-        for (from, migrate) in (saved..).zip(&MIGRATIONS[(saved - FIRST_FORMAT_VERSION) as usize..]) {
-            migrate(&mut json, registry).map_err(|reason| RecordError::Migration { from, reason })?;
+        for (from, migrate) in (saved..).zip(&MIGRATIONS[(saved - FIRST_FORMAT_VERSION) as usize..])
+        {
+            migrate(&mut json, registry)
+                .map_err(|reason| RecordError::Migration { from, reason })?;
         }
         let mut rec = EditRecord::from_current_format(json)?;
         rec.admit_loaded()?;
@@ -314,7 +391,10 @@ mod tests {
     #[test]
     fn a_record_from_a_newer_app_is_refused() {
         let err = open(saved_at(FORMAT_VERSION as u64 + 1)).unwrap_err();
-        assert!(matches!(err, RecordError::NewerFormat { saved } if saved == FORMAT_VERSION as u64 + 1), "{err}");
+        assert!(
+            matches!(err, RecordError::NewerFormat { saved } if saved == FORMAT_VERSION as u64 + 1),
+            "{err}"
+        );
     }
 
     #[test]
@@ -325,7 +405,10 @@ mod tests {
         }))
         .unwrap();
         json.as_object_mut().unwrap().remove(VERSION_FIELD);
-        assert!(matches!(open(SavedRecord::from_value(json)), Err(RecordError::NoVersion)));
+        assert!(matches!(
+            open(SavedRecord::from_value(json)),
+            Err(RecordError::NoVersion)
+        ));
     }
 
     #[test]
@@ -344,9 +427,16 @@ mod tests {
             { "Tool": { "params": { "mask": { "blob": "abc" }, "amount": { "float": 0.5 } } } },
             { "Tool": { "params": { "mask": { "blob": null }, "amount": { "float": 0.5 } } } },
         ] });
-        bakes_saved_with_the_values_they_read(&mut json, &Registry::new(DeviceLimits::DESKTOP)).unwrap();
-        assert_eq!(json["stack"][0]["Tool"]["bake_read"], serde_json::json!({ "params": { "amount": { "float": 0.5 } } }));
-        assert!(json["stack"][1]["Tool"].get("bake_read").is_none(), "an instance never baked read nothing");
+        bakes_saved_with_the_values_they_read(&mut json, &Registry::new(DeviceLimits::DESKTOP))
+            .unwrap();
+        assert_eq!(
+            json["stack"][0]["Tool"]["bake_read"],
+            serde_json::json!({ "params": { "amount": { "float": 0.5 } } })
+        );
+        assert!(
+            json["stack"][1]["Tool"].get("bake_read").is_none(),
+            "an instance never baked read nothing"
+        );
     }
 
     #[test]
@@ -358,10 +448,24 @@ mod tests {
             { "Tool": { "params": {}, "bake_read": {} } },
             { "Tool": { "params": {} } },
         ] });
-        flat_bake_reads_from_dev_builds_nested_under_params(&mut json, &Registry::new(DeviceLimits::DESKTOP)).unwrap();
-        assert_eq!(json["stack"][0]["Tool"]["bake_read"], serde_json::json!({ "params": { "amount": { "float": 0.5 }, "gone": null } }));
-        assert_eq!(json["stack"][1]["Tool"]["bake_read"], nested, "a nested read is kept as it is");
-        assert_eq!(json["stack"][2]["Tool"]["bake_read"], serde_json::json!({ "params": {} }), "a bake that read nothing read no params");
+        flat_bake_reads_from_dev_builds_nested_under_params(
+            &mut json,
+            &Registry::new(DeviceLimits::DESKTOP),
+        )
+        .unwrap();
+        assert_eq!(
+            json["stack"][0]["Tool"]["bake_read"],
+            serde_json::json!({ "params": { "amount": { "float": 0.5 }, "gone": null } })
+        );
+        assert_eq!(
+            json["stack"][1]["Tool"]["bake_read"], nested,
+            "a nested read is kept as it is"
+        );
+        assert_eq!(
+            json["stack"][2]["Tool"]["bake_read"],
+            serde_json::json!({ "params": {} }),
+            "a bake that read nothing read no params"
+        );
         assert!(json["stack"][3]["Tool"].get("bake_read").is_none());
     }
 

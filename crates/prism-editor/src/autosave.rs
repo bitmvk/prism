@@ -37,7 +37,9 @@ impl Autosave {
 
     pub(crate) fn take_unsaved(&mut self, version: ContentVersion, again: bool) -> bool {
         let no_other_version_on_its_way = self.queued == self.saved;
-        if (version == self.saved && no_other_version_on_its_way) || (!again && version == self.queued) {
+        if (version == self.saved && no_other_version_on_its_way)
+            || (!again && version == self.queued)
+        {
             return false;
         }
         self.queued = version;
@@ -59,7 +61,9 @@ impl Autosave {
         if rested >= GESTURE_REST_BEFORE_SAVING_SECS {
             SaveDue::Now
         } else {
-            SaveDue::After(Duration::from_secs_f64(GESTURE_REST_BEFORE_SAVING_SECS - rested))
+            SaveDue::After(Duration::from_secs_f64(
+                GESTURE_REST_BEFORE_SAVING_SECS - rested,
+            ))
         }
     }
 }

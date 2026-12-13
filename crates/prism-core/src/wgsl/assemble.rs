@@ -2,7 +2,7 @@ pub use super::WORKING;
 use super::budget;
 use super::globals::OUTPUT_GROUP;
 use super::{
-    ShaderError, prelude, check_tool_names, line_marker, mangle_names, tool_decls, validate,
+    ShaderError, check_tool_names, line_marker, mangle_names, prelude, tool_decls, validate,
     validate_module, without_comments,
 };
 use crate::tool::{FilterGraph, Pass, PassForm, TexFormat, TexRef, Tool, ToolKind};
@@ -36,8 +36,12 @@ impl ShaderUnitId {
     fn of(content: ShaderContent) -> Self {
         use std::hash::{BuildHasher, BuildHasherDefault};
         let content_hash =
-            BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(&content);
-        ShaderUnitId { content: crate::shared::Shared::new(content), content_hash }
+            BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
+                .hash_one(&content);
+        ShaderUnitId {
+            content: crate::shared::Shared::new(content),
+            content_hash,
+        }
     }
 
     pub(crate) fn content_hash(&self) -> u64 {
@@ -57,8 +61,7 @@ impl ShaderUnitId {
 
 impl PartialEq for ShaderUnitId {
     fn eq(&self, other: &Self) -> bool {
-        self.content_hash == other.content_hash
-            && self.content == other.content
+        self.content_hash == other.content_hash && self.content == other.content
     }
 }
 
@@ -90,12 +93,20 @@ impl ToolShaders {
     pub(crate) fn of(units: &[ShaderUnit]) -> Self {
         use std::hash::{BuildHasher, BuildHasherDefault};
         let hashes: Vec<u64> = units.iter().map(|u| u.id.content_hash()).collect();
-        Self(BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(hashes))
+        Self(
+            BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
+                .hash_one(hashes),
+        )
     }
 }
 
 impl ShaderUnit {
-    pub(crate) fn core(src: String, module: naga::Module, g1: Vec<Bind>, g2: Vec<Bind>) -> ShaderUnit {
+    pub(crate) fn core(
+        src: String,
+        module: naga::Module,
+        g1: Vec<Bind>,
+        g2: Vec<Bind>,
+    ) -> ShaderUnit {
         let workgroup = module.entry_points[0].workgroup_size;
         let entry = module.entry_points[0].name.clone();
         ShaderUnit {
@@ -226,8 +237,9 @@ fn validate_tool_unit(
 
 fn check_tool_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
     static INTERNAL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let internal = INTERNAL
-        .get_or_init(|| regex::Regex::new(&format!(r"\b(core_globals|{}\w*)", super::GENERATED_PREFIX)).unwrap());
+    let internal = INTERNAL.get_or_init(|| {
+        regex::Regex::new(&format!(r"\b(core_globals|{}\w*)", super::GENERATED_PREFIX)).unwrap()
+    });
     let (mut file, mut n) = (label.to_string(), 0);
     for (code, raw) in without_comments(wgsl).lines().zip(wgsl.lines()) {
         if let Some((f, l)) = super::marker(raw) {
@@ -240,7 +252,11 @@ fn check_tool_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
         }
         let at = |what: String| ShaderError::from(format!("{file}:{n}: {what}"));
         for word in ["enable", "requires"] {
-            if code.trim_start().strip_prefix(word).is_some_and(|r| r.starts_with([' ', '\t'])) {
+            if code
+                .trim_start()
+                .strip_prefix(word)
+                .is_some_and(|r| r.starts_with([' ', '\t']))
+            {
                 return Err(at(format!("tool shaders may not use `{word}` directives")));
             }
         }
@@ -311,7 +327,13 @@ pub fn pixel_unit(
         generated_code_marker(),
         output_decls(&outputs),
     ));
-    validate_tool_unit(src, g1, outputs.map(|(_, b)| b).to_vec(), "core_main", tools)
+    validate_tool_unit(
+        src,
+        g1,
+        outputs.map(|(_, b)| b).to_vec(),
+        "core_main",
+        tools,
+    )
 }
 
 pub(crate) fn dab_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
@@ -338,7 +360,13 @@ pub(crate) fn dab_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
         generated_code_marker(),
         output_decls(&outputs),
     );
-    validate_tool_unit(src, g1, outputs.map(|(_, b)| b).to_vec(), "core_main", &[def])
+    validate_tool_unit(
+        src,
+        g1,
+        outputs.map(|(_, b)| b).to_vec(),
+        "core_main",
+        &[def],
+    )
 }
 
 pub fn geometry_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
@@ -346,7 +374,10 @@ pub fn geometry_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
     let mut g1 = Vec::new();
     for (i, def) in tools.iter().enumerate() {
         let ToolKind::Geometry(g) = &def.kind else {
-            return Err(ShaderError::from(format!("{} is not a Geometry tool", def.id)));
+            return Err(ShaderError::from(format!(
+                "{} is not a Geometry tool",
+                def.id
+            )));
         };
         let (block, binds) = tool_block(def, i, g1.len() as u32, &g.inverse_wgsl)?;
         src.push_str(&format!("\n{block}\n"));
@@ -377,7 +408,13 @@ pub fn geometry_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
         generated_code_marker(),
         output_decls(&outputs),
     ));
-    validate_tool_unit(src, g1, outputs.map(|(_, b)| b).to_vec(), "core_main", tools)
+    validate_tool_unit(
+        src,
+        g1,
+        outputs.map(|(_, b)| b).to_vec(),
+        "core_main",
+        tools,
+    )
 }
 
 fn decl_of<'a>(graph: &'a FilterGraph, name: &str) -> Option<&'a crate::tool::TexDecl> {
@@ -395,7 +432,12 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         PassForm::Raw(_) => "params",
         PassForm::Run => "core_internal_params",
     };
-    let mut src = format!("{}\n{}\n{}\n", line_marker(1, "<prelude>"), prelude(), generated_code_marker());
+    let mut src = format!(
+        "{}\n{}\n{}\n",
+        line_marker(1, "<prelude>"),
+        prelude(),
+        generated_code_marker()
+    );
     let (decls, n) = tool_decls(&def.params, 0, uniform);
     src.push_str(&format!("{decls}\n"));
     let g1: Vec<Bind> = std::iter::once(Bind::Uniform)
@@ -424,8 +466,13 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         run_texture_args.push(name.clone());
         outputs.push((name, Bind::Texture));
     }
-    outputs.push(("core_out".into(), Bind::StorageTex(tex_format(pass.writes.format))));
-    let named: Vec<(&str, Bind)> = (outputs.iter()).map(|(n, b)| (n.as_str(), b.clone())).collect();
+    outputs.push((
+        "core_out".into(),
+        Bind::StorageTex(tex_format(pass.writes.format)),
+    ));
+    let named: Vec<(&str, Bind)> = (outputs.iter())
+        .map(|(n, b)| (n.as_str(), b.clone()))
+        .collect();
     src.push_str(&output_decls(&named));
     let g2: Vec<Bind> = outputs.into_iter().map(|(_, b)| b).collect();
     let label = format!("{} pass {}", def.id, pass.name);
@@ -462,7 +509,11 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
     let unit = validate_tool_unit(src, g1, g2, entry, &[def])?;
     let generated_names = ["core_out", "core_mask", "core_main"];
     let names = super::declared_names(&unit.module);
-    check_tool_names(names.iter().filter(|n| !generated_names.contains(&n.as_str())))?;
+    check_tool_names(
+        names
+            .iter()
+            .filter(|n| !generated_names.contains(&n.as_str())),
+    )?;
     Ok(unit)
 }
 

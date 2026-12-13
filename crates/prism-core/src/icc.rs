@@ -216,9 +216,7 @@ fn trc_tag(tf: &TransferFn) -> Vec<u8> {
             f: 0.,
         }),
         TransferFn::Parametric(p) => para(*p),
-        other => {
-            table(&|v| other.decode(v))
-        }
+        other => table(&|v| other.decode(v)),
     }
 }
 

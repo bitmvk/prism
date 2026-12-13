@@ -8,7 +8,8 @@ fn the_panel_appears_and_disappears_from_real_taps() {
     tap(&mut rt, "tool-builtin.tone");
     let id = rt
         .state
-        .session.doc
+        .session
+        .doc
         .pending()
         .expect("exposure opened pending")
         .id();
@@ -17,7 +18,13 @@ fn the_panel_appears_and_disappears_from_real_taps() {
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "icon closes");
     tap(&mut rt, "tool-builtin.tone");
-    let reopened = rt.state.session.doc.pending().expect("tone pending again").id();
+    let reopened = rt
+        .state
+        .session
+        .doc
+        .pending()
+        .expect("tone pending again")
+        .id();
     assert_eq!(panel_view(&rt.state), PanelView::Tool(reopened));
     close_panel(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "× closes");
@@ -116,16 +123,27 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
 
     rt.update(|s, _| s.toast_what_happened("Exported test.jpg", ToastKind::Info));
     rt.frame(1.0 / 60.0);
-    assert!(rt.find(crate::chrome::keys::TOAST).is_some(), "toast appears over photo");
+    assert!(
+        rt.find(crate::chrome::keys::TOAST).is_some(),
+        "toast appears over photo"
+    );
     rt.frame(1.5);
-    assert!(rt.state.toasts.shown().is_some(), "toast still visible at 1.5 s");
+    assert!(
+        rt.state.toasts.shown().is_some(),
+        "toast still visible at 1.5 s"
+    );
     rt.frame(2.0);
-    assert!(rt.state.toasts.shown().is_none(), "toast auto-dismisses after ~3 s");
+    assert!(
+        rt.state.toasts.shown().is_none(),
+        "toast auto-dismisses after ~3 s"
+    );
 
     let aspect = rt.state.preview_aspect();
     let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        let mut by_hand = s.zoom();
+        by_hand.zoom_at(2.0, stage.centre(), aspect, s.session.shown.frame_px);
+        s.set_view(by_hand.transform(), s.view_how_now());
     });
     rt.frame(1.0 / 60.0);
     let fit_hit = rt
@@ -164,10 +182,7 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     );
     tap(&mut rt, &crate::tool_panel::keys::tab(geom_id, "geometry"));
     rt.frame(1.0 / 60.0);
-    let toggle_key = param_key(
-        geom_id,
-        param_path!("geometry.constrain"),
-    );
+    let toggle_key = param_key(geom_id, param_path!("geometry.constrain"));
     let toggle_el = rt
         .elements()
         .into_iter()
@@ -252,7 +267,10 @@ fn switching_tools_moves_the_photo_smoothly() {
     }
     let moved = panel(&rt) - wb_panel;
     assert!(moved.abs() > 10.0, "the panels differ in height: {moved}");
-    assert!(rt.state.session.stage.anim.is_none(), "the animation finished");
+    assert!(
+        rt.state.session.stage.anim.is_none(),
+        "the animation finished"
+    );
     assert!(
         ((start[1] - last[1]) - moved * 0.5).abs() < 1.0,
         "{start:?} -> {last:?} for a {moved} pt taller panel"
@@ -284,9 +302,15 @@ fn a_panel_opening_moves_and_scales_the_photo_on_one_curve() {
         rt.frame(1.0 / 60.0);
         frames.push(drawn_photo(&rt));
     }
-    assert!(rt.state.session.stage.anim.is_none(), "the animation finished");
+    assert!(
+        rt.state.session.stage.anim.is_none(),
+        "the animation finished"
+    );
     let end = *frames.last().unwrap();
-    assert!(end[2] < start[2] - 10.0, "the photo shrank: {start:?} -> {end:?}");
+    assert!(
+        end[2] < start[2] - 10.0,
+        "the photo shrank: {start:?} -> {end:?}"
+    );
     assert!(end[1] < start[1] - 10.0, "and moved: {start:?} -> {end:?}");
     let mut last = 0.0;
     for (i, r) in frames.iter().enumerate() {
@@ -298,7 +322,10 @@ fn a_panel_opening_moves_and_scales_the_photo_on_one_curve() {
             (y - w).abs() < 0.03,
             "frame {i}: place and size apart ({y} vs {w}): {r:?}"
         );
-        assert!(y >= last - 0.01 && y <= 1.01, "frame {i}: never back or past: {y}");
+        assert!(
+            y >= last - 0.01 && y <= 1.01,
+            "frame {i}: never back or past: {y}"
+        );
         last = y;
     }
     assert!(
@@ -319,12 +346,18 @@ fn a_panel_opening_runs_the_view_at_most_once_a_frame_while_the_chrome_reports_i
         let before = rt.present_view_commits();
         rt.frame(1.0 / 60.0);
         let commits = rt.present_view_commits() - before;
-        assert!(commits <= 1, "frame {animated}: the layout reports commit with the frame's poll, not again: {commits}");
+        assert!(
+            commits <= 1,
+            "frame {animated}: the layout reports commit with the frame's poll, not again: {commits}"
+        );
         animated += 1;
         assert!(animated < 120, "the animation finishes");
     }
     assert!(animated > 1, "the panel animated");
-    assert_ne!(rt.state.metrics, metrics, "the chrome reported its new layout");
+    assert_ne!(
+        rt.state.metrics, metrics,
+        "the chrome reported its new layout"
+    );
 }
 
 #[test]
@@ -335,7 +368,13 @@ fn closing_a_photo_while_the_stage_moves_leaves_no_live_transform_behind() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.session.stage.anim.is_some(), "the stage is moving");
     rt.update(|s, _| s.end_session());
-    assert_eq!((rt.state.zoom_live_scale.get(), rt.state.zoom_live_offset.get()), (1.0, [0.0, 0.0]));
+    assert_eq!(
+        (
+            rt.state.zoom_live_scale.get(),
+            rt.state.zoom_live_offset.get()
+        ),
+        (1.0, [0.0, 0.0])
+    );
 }
 
 #[test]
@@ -349,19 +388,34 @@ fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
     tap(&mut rt, crate::tool_row::keys::MASKS_TOOL);
     assert!(rt.state.masks.open());
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "no panel opens");
-    let mut frames = vec![(drawn_photo(&rt), element_rect(&rt, crate::tool_row::keys::TOOL_ROW)[1])];
+    let mut frames = vec![(
+        drawn_photo(&rt),
+        element_rect(&rt, crate::tool_row::keys::TOOL_ROW)[1],
+    )];
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
         let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
         let rail = element_rect(&rt, crate::masks::keys::MASK_RAIL_HOST);
-        assert!((row[1] + row[3] - rail[1]).abs() < 0.5, "the rail rides under the row");
+        assert!(
+            (row[1] + row[3] - rail[1]).abs() < 0.5,
+            "the rail rides under the row"
+        );
         frames.push((drawn_photo(&rt), row[1]));
     }
-    assert!(rt.state.session.stage.anim.is_none(), "the animation finished");
+    assert!(
+        rt.state.session.stage.anim.is_none(),
+        "the animation finished"
+    );
     let (end, row_end) = *frames.last().unwrap();
     let rail = crate::masks::RAIL_H;
-    assert!((row_start - row_end - rail).abs() < 0.5, "the row rose by the rail");
-    assert!(end[1] < start[1] - 10.0, "the photo moved up: {start:?} -> {end:?}");
+    assert!(
+        (row_start - row_end - rail).abs() < 0.5,
+        "the row rose by the rail"
+    );
+    assert!(
+        end[1] < start[1] - 10.0,
+        "the photo moved up: {start:?} -> {end:?}"
+    );
     let mut last = 0.0;
     for (i, (r, row)) in frames.iter().enumerate() {
         let row_p = (row_start - row) / rail;
@@ -372,7 +426,10 @@ fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
             (y - row_p).abs() < 0.03,
             "frame {i}: the photo ({y}) and the row ({row_p}) apart"
         );
-        assert!(y >= last - 0.01 && y <= 1.01, "frame {i}: never back or past: {y}");
+        assert!(
+            y >= last - 0.01 && y <= 1.01,
+            "frame {i}: never back or past: {y}"
+        );
         last = y;
     }
 }
@@ -442,11 +499,17 @@ fn a_pulled_panel_follows_the_finger_and_the_release_carries_on() {
     let moves: Vec<f32> = (1..=8).map(|i| 12.0 * i as f32).collect();
     let (x, y, pulled) = pull(&mut rt, &moves);
     for ((h, photo), dy) in pulled.iter().zip(&moves) {
-        assert!((open_h - h - dy).abs() < 0.5, "the panel follows: {h} at {dy}");
+        assert!(
+            (open_h - h - dy).abs() < 0.5,
+            "the panel follows: {h} at {dy}"
+        );
         let p = progress_of(open, closed, *photo);
         let want = dy / open_h;
         for v in p.iter().flatten() {
-            assert!((v - want).abs() < 0.02, "the photo follows: {p:?} at {want}");
+            assert!(
+                (v - want).abs() < 0.02,
+                "the photo follows: {p:?} at {want}"
+            );
         }
     }
     rt.frame(0.3);
@@ -458,11 +521,15 @@ fn a_pulled_panel_follows_the_finger_and_the_release_carries_on() {
         hs.push(shell_h(&rt));
     }
     assert!(
-        hs.windows(2).all(|w| w[1] >= w[0] - 0.01 && w[1] - w[0] < 30.0),
+        hs.windows(2)
+            .all(|w| w[1] >= w[0] - 0.01 && w[1] - w[0] < 30.0),
         "back up from where it was, smoothly: {hs:?}"
     );
     assert_eq!(*hs.last().unwrap(), open_h);
-    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "it stays");
+    assert!(
+        matches!(panel_view(&rt.state), PanelView::Tool(_)),
+        "it stays"
+    );
 
     let moves: Vec<f32> = (1..=16).map(|i| 10.0 * i as f32).collect();
     let (x, y, pulled) = pull(&mut rt, &moves);
@@ -497,7 +564,10 @@ fn a_flicked_panel_goes_the_way_of_the_flick() {
     assert!(120.0 / open_h > 0.4);
     rt.pointer_up(x, y + 120.0);
     settled(&mut rt);
-    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "reopened");
+    assert!(
+        matches!(panel_view(&rt.state), PanelView::Tool(_)),
+        "reopened"
+    );
     assert_eq!(shell_h(&rt), open_h);
     let (x, y, _) = pull(&mut rt, &[15.0, 30.0, 45.0]);
     rt.pointer_up(x, y + 45.0);
@@ -546,10 +616,18 @@ fn back_with_an_open_tool_whose_tool_left_the_registry_leaves_the_editor_in_one_
     let mut builtins_only = prism_core::registry::Registry::new(open.registry().limits());
     builtins_only.install(&prism_tools::Builtins).unwrap();
     land_a_tool_reload(&mut rt, open.with_registry(builtins_only));
-    assert_eq!(panel_view(&rt.state), PanelView::Hidden, "its panel is hidden");
+    assert_eq!(
+        panel_view(&rt.state),
+        PanelView::Hidden,
+        "its panel is hidden"
+    );
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.lib.screen(), library_ui::Screen::Library, "Back leaves the editor: nothing it could close shows");
+    assert_eq!(
+        rt.state.lib.screen(),
+        library_ui::Screen::Library,
+        "Back leaves the editor: nothing it could close shows"
+    );
 }
 
 #[test]
@@ -559,7 +637,11 @@ fn back_with_a_tool_open_and_no_engine_leaves_the_editor_in_one_press() {
     settle(&mut rt, "the tool is in", idle);
     assert!(rt.state.open_tool_id().is_some(), "the tool is open");
     rt.state.engine.lose();
-    assert_eq!(panel_view(&rt.state), PanelView::Hidden, "no engine shows no panel");
+    assert_eq!(
+        panel_view(&rt.state),
+        PanelView::Hidden,
+        "no engine shows no panel"
+    );
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.lib.screen(), library_ui::Screen::Library);
@@ -572,11 +654,18 @@ fn back_with_the_desktop_sides_hidden_still_closes_the_open_tool_first() {
     settle(&mut rt, "the tool is in", idle);
     rt.update(|s, _| s.desk.sides.toggle_all());
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.open_tool_id().is_some(), "the tool is open behind the hidden sides");
+    assert!(
+        rt.state.open_tool_id().is_some(),
+        "the tool is open behind the hidden sides"
+    );
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.open_tool_id(), None, "Back closes the tool");
-    assert_eq!(rt.state.lib.screen(), library_ui::Screen::Editor, "and stays in the editor");
+    assert_eq!(
+        rt.state.lib.screen(),
+        library_ui::Screen::Editor,
+        "and stays in the editor"
+    );
 }
 
 #[test]
@@ -587,7 +676,11 @@ fn the_desktop_shells_state_stays_inert_while_the_phone_edits() {
     let desk = &rt.state.desk;
     assert_eq!(desk.sides, crate::desktop::Sides::default());
     assert_eq!(desk.scope, crate::desktop::scopes::ScopeView::default());
-    assert!(desk.sections_open.is_empty() && desk.pointer_nudge.is_none() && desk.popup_request.is_none());
+    assert!(
+        desk.sections_open.is_empty()
+            && desk.pointer_nudge.is_none()
+            && desk.popup_request.is_none()
+    );
 }
 
 #[test]
@@ -596,7 +689,12 @@ fn tap_scrolls_whatever_scroller_holds_its_target_even_one_it_was_never_told_of(
     let last_row = |rt: &Runtime<State>| {
         rt.elements()
             .into_iter()
-            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("desk-tool-builtin.")))
+            .filter(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("desk-tool-builtin."))
+            })
             .max_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))
             .expect("the desk's tool list")
     };
@@ -613,8 +711,19 @@ fn tap_scrolls_whatever_scroller_holds_its_target_even_one_it_was_never_told_of(
         panic!("the tool list scrolls");
     };
     let key = last_row(&rt).key.unwrap();
-    assert!(last_row(&rt).rect[1] > scroller_bottom(&rt), "the last tool starts out of sight");
+    assert!(
+        last_row(&rt).rect[1] > scroller_bottom(&rt),
+        "the last tool starts out of sight"
+    );
     crate::app_tests::scroll_into_every_scroller_around(&mut rt, &key);
-    let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting).unwrap();
-    assert!(row.rect[1] + row.rect[3] <= scroller_bottom(&rt) + 0.5, "scrolled into sight: {:?}", row.rect);
+    let row = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+        .unwrap();
+    assert!(
+        row.rect[1] + row.rect[3] <= scroller_bottom(&rt) + 0.5,
+        "scrolled into sight: {:?}",
+        row.rect
+    );
 }

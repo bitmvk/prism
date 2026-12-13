@@ -87,7 +87,10 @@ impl std::ops::Add for StagePt {
     type Output = Self;
 
     fn add(self, by: Self) -> Self {
-        Self { x: self.x + by.x, y: self.y + by.y }
+        Self {
+            x: self.x + by.x,
+            y: self.y + by.y,
+        }
     }
 }
 
@@ -95,7 +98,10 @@ impl std::ops::Sub for StagePt {
     type Output = Self;
 
     fn sub(self, by: Self) -> Self {
-        Self { x: self.x - by.x, y: self.y - by.y }
+        Self {
+            x: self.x - by.x,
+            y: self.y - by.y,
+        }
     }
 }
 
@@ -103,7 +109,10 @@ impl std::ops::Mul<f32> for StagePt {
     type Output = Self;
 
     fn mul(self, by: f32) -> Self {
-        Self { x: self.x * by, y: self.y * by }
+        Self {
+            x: self.x * by,
+            y: self.y * by,
+        }
     }
 }
 
@@ -143,15 +152,26 @@ impl StageRect {
     }
 
     pub(crate) const fn of_size(size: StageSize) -> Self {
-        Self { origin: StagePt::ORIGIN, size }
+        Self {
+            origin: StagePt::ORIGIN,
+            size,
+        }
     }
 
     pub(crate) const fn of_xywh([x, y, width, height]: [f32; 4]) -> Self {
-        Self { origin: StagePt::new(x, y), size: StageSize::new(width, height) }
+        Self {
+            origin: StagePt::new(x, y),
+            size: StageSize::new(width, height),
+        }
     }
 
     pub(crate) fn to_xywh(self) -> [f32; 4] {
-        [self.origin.x, self.origin.y, self.size.width, self.size.height]
+        [
+            self.origin.x,
+            self.origin.y,
+            self.size.width,
+            self.size.height,
+        ]
     }
 
     pub(crate) fn right(self) -> f32 {
@@ -167,11 +187,15 @@ impl StageRect {
     }
 
     pub(crate) fn contains(self, p: StagePt) -> bool {
-        (self.origin.x..=self.right()).contains(&p.x) && (self.origin.y..=self.bottom()).contains(&p.y)
+        (self.origin.x..=self.right()).contains(&p.x)
+            && (self.origin.y..=self.bottom()).contains(&p.y)
     }
 
     pub(crate) fn at_uv(self, uv: UvPt) -> StagePt {
-        StagePt::new(self.origin.x + uv.u * self.size.width, self.origin.y + uv.v * self.size.height)
+        StagePt::new(
+            self.origin.x + uv.u * self.size.width,
+            self.origin.y + uv.v * self.size.height,
+        )
     }
 
     pub(crate) fn scaled(self, by: f32) -> Self {
@@ -188,7 +212,12 @@ pub(crate) struct StageInsets {
 }
 
 impl StageInsets {
-    pub(crate) const NONE: Self = Self { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 };
+    pub(crate) const NONE: Self = Self {
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+    };
 
     pub(crate) fn to_array(self) -> [f32; 4] {
         [self.top, self.right, self.bottom, self.left]
@@ -202,7 +231,10 @@ pub(crate) struct StageChrome {
 }
 
 impl StageChrome {
-    pub(crate) const NONE: Self = Self { above: 0.0, below: 0.0 };
+    pub(crate) const NONE: Self = Self {
+        above: 0.0,
+        below: 0.0,
+    };
 
     pub(crate) const fn new(above: f32, below: f32) -> Self {
         Self { above, below }
@@ -223,7 +255,10 @@ impl StagePt {
     }
 
     pub(crate) fn start_of_drag(d: &rune::Drag) -> Self {
-        Self { x: d.start_x, y: d.start_y }
+        Self {
+            x: d.start_x,
+            y: d.start_y,
+        }
     }
 
     pub(crate) fn travel_of_drag(d: &rune::Drag) -> Self {
@@ -233,7 +268,10 @@ impl StagePt {
 
 impl StageSize {
     pub(crate) fn of_dragged(d: &rune::Drag) -> Self {
-        Self { width: d.w, height: d.h }
+        Self {
+            width: d.w,
+            height: d.h,
+        }
     }
 }
 
@@ -244,7 +282,10 @@ pub(crate) struct ImageSize {
 }
 
 impl ImageSize {
-    pub(crate) const EMPTY: Self = Self { width: 0, height: 0 };
+    pub(crate) const EMPTY: Self = Self {
+        width: 0,
+        height: 0,
+    };
 
     pub(crate) const fn new(width: u32, height: u32) -> Self {
         Self { width, height }
@@ -280,7 +321,12 @@ pub(crate) struct UvRect {
 }
 
 impl UvRect {
-    pub(crate) const WHOLE: Self = Self { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
+    pub(crate) const WHOLE: Self = Self {
+        u0: 0.0,
+        v0: 0.0,
+        u1: 1.0,
+        v1: 1.0,
+    };
 
     pub(crate) const fn new(u0: f32, v0: f32, u1: f32, v1: f32) -> Self {
         Self { u0, v0, u1, v1 }

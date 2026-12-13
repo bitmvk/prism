@@ -3,7 +3,8 @@ use rune::{Color, Cycle, El, LineCap, LoopSpec, Shape, canvas_with, el};
 
 const RAY_HUES_OKLCH_DEG: [f32; 6] = [25.0, 65.0, 105.0, 150.0, 245.0, 300.0];
 const FAN_HALF_ANGLE_RAD: f32 = 0.5;
-static RAY_OPACITY_DIM_FLASH_FADE: [(f32, f32); 4] = [(0.0, 0.15), (0.1, 1.0), (0.55, 0.15), (1.0, 0.15)];
+static RAY_OPACITY_DIM_FLASH_FADE: [(f32, f32); 4] =
+    [(0.0, 0.15), (0.1, 1.0), (0.55, 0.15), (1.0, 0.15)];
 const FAN_SWEEP_SECS: f32 = 1.2;
 const PRISM_TURN_SECS: f64 = 2.8;
 
@@ -11,7 +12,8 @@ pub(crate) fn prism_spinner(key: &str, size: f32, prism_body_fill: Color) -> El 
     let line = (size * 0.035).max(1.5);
     let mut root = el().key(key.to_string()).size(size, size).a11y_hidden();
     for (k, hue) in RAY_HUES_OKLCH_DEG.iter().copied().enumerate() {
-        let angle = -FAN_HALF_ANGLE_RAD + 2.0 * FAN_HALF_ANGLE_RAD * k as f32 / (RAY_HUES_OKLCH_DEG.len() - 1) as f32;
+        let angle = -FAN_HALF_ANGLE_RAD
+            + 2.0 * FAN_HALF_ANGLE_RAD * k as f32 / (RAY_HUES_OKLCH_DEG.len() - 1) as f32;
         let color = oklch(0.74, 0.17, hue);
         root = root.child(
             canvas_with(move |[w, h], _| {

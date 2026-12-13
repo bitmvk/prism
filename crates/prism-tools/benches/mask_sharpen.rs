@@ -1,12 +1,12 @@
-use prism_core::tool::Caller;
 use prism_core::RenderScale;
-use prism_core::render::{Coverage, Encoded, Render};
-use prism_core::param_path;
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::param_path;
+use prism_core::render::{Coverage, Encoded, Render};
+use prism_core::tool::Caller;
 use prism_core::{
-    Combine, DeviceLimits, GpuContext, ParamValue, Primaries, Pt, Rect,
-    Registry, RenderRequest, Size, ToolId,
+    Combine, DeviceLimits, GpuContext, ParamValue, Primaries, Pt, Rect, Registry, RenderRequest,
+    Size, ToolId,
 };
 use std::time::Instant;
 
@@ -68,21 +68,25 @@ fn main() {
     let color = tool(&mut rec, "builtin.mask.color");
     let tone = tool(&mut rec, "builtin.tone");
     let tone_id = tone.id();
-    let ms = rec.mask_stack(
-        "mask 1",
-        Mask {
-            layers: vec![MaskLayer {
-                source: color,
-                combine: Combine::Add,
-                density: 1.0,
-                invert: false,
-            }],
-            ..Mask::default()
-        },
-    ).with_entries(vec![StackEntry::Tool(tone)]);
+    let ms = rec
+        .mask_stack(
+            "mask 1",
+            Mask {
+                layers: vec![MaskLayer {
+                    source: color,
+                    combine: Combine::Add,
+                    density: 1.0,
+                    invert: false,
+                }],
+                ..Mask::default()
+            },
+        )
+        .with_entries(vec![StackEntry::Tool(tone)]);
     let mask_id = ms.id();
-    
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
+
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
     eng.set_param(
         Caller::Plan,
         &mut rec,
@@ -93,7 +97,9 @@ fn main() {
     .unwrap();
     let sharpen = tool(&mut rec, "builtin.sharpen");
     let sharpen_id: InstanceId = sharpen.id();
-    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(sharpen)));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(sharpen))
+    });
     let set_amount = |rec: &mut EditRecord, v: f32| {
         eng.set_param(
             Caller::Plan,
@@ -107,10 +113,19 @@ fn main() {
 
     let long = w.max(h) as f32;
     let fit = (1600.0 / long).min(1.0);
-    let fit_req = |edge: f32| RenderRequest::full(RenderScale::new((edge / long).min(1.0))).develop_at(RenderScale::new(fit));
+    let fit_req = |edge: f32| {
+        RenderRequest::full(RenderScale::new((edge / long).min(1.0)))
+            .develop_at(RenderScale::new(fit))
+    };
     let time = |what: &str, rec: &EditRecord, req: RenderRequest| {
         let t = Instant::now();
-        let (prism_core::render::Pixels { size, .. }, st) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let (prism_core::render::Pixels { size, .. }, st) = eng
+            .render(
+                rec,
+                &Render::preview(req, prism_core::render::NEVER_STALE),
+                Encoded,
+            )
+            .unwrap();
         let s = eng.debug_stats();
         println!(
             "{what:<34} {:>8.1} ms  {}×{} tiles={} disp={} hits={} base={:.0}ms cache={}MB/{} up={}MB pipes={} units={}",
@@ -155,7 +170,13 @@ fn main() {
     for a in [70.0, 80.0] {
         set_amount(&mut rec, a);
         let t = Instant::now();
-        let ((_, _), st) = eng.render(&rec, &Render::preview(fit_req(1600.0), prism_core::render::NEVER_STALE), Coverage(mask_id)).unwrap();
+        let ((_, _), st) = eng
+            .render(
+                &rec,
+                &Render::preview(fit_req(1600.0), prism_core::render::NEVER_STALE),
+                Coverage(mask_id),
+            )
+            .unwrap();
         println!(
             "{:<34} {:>8.1} ms  disp={} hits={}",
             format!("mask overlay after sharpen {a}"),

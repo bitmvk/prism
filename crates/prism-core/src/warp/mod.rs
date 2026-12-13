@@ -26,9 +26,7 @@ pub(crate) fn from_fn(
     }
     let ratios = [0, 1, 2].map(|p| {
         (0..SAMPLES)
-            .map(|i| {
-                captured_over_corrected_radius(p, i as f32 / (SAMPLES - 1) as f32) as f32
-            })
+            .map(|i| captured_over_corrected_radius(p, i as f32 / (SAMPLES - 1) as f32) as f32)
             .collect::<Vec<f32>>()
     });
     let w = LensWarp {
@@ -94,9 +92,7 @@ fn plausible_lens_correction(w: &LensWarp) -> bool {
             let captured_radius = |j: usize| j as f32 / (n - 1) as f32 * t[j];
             captured_radius(i) > captured_radius(i - 1)
         });
-        n >= 2
-            && t.iter().all(|k| k.is_finite() && (lo..=hi).contains(k))
-            && captured_radius_grows
+        n >= 2 && t.iter().all(|k| k.is_finite() && (lo..=hi).contains(k)) && captured_radius_grows
     })
 }
 
@@ -188,13 +184,20 @@ mod tests {
         assert!((w.ratio(1, 1.0) - 1.04).abs() < 1e-6);
         assert!((w.ratio(1, 0.5) - 1.01).abs() < 1e-4);
         let size = [4.0, 2.0];
-        assert_eq!(w.source(1, size, [2.0, 1.0]), [2.0, 1.0], "the centre stays");
+        assert_eq!(
+            w.source(1, size, [2.0, 1.0]),
+            [2.0, 1.0],
+            "the centre stays"
+        );
         let q = w.source(1, size, [4.0, 2.0]);
         assert!(
             (q[0] - (2.0 + 2.0 * 1.04)).abs() < 1e-5 && (q[1] - (1.0 + 1.04)).abs() < 1e-5,
             "a corner moves outwards along its diagonal"
         );
-        assert!(!w.covers(size, [4.0, 2.0]), "the pushed-out corner is blank");
+        assert!(
+            !w.covers(size, [4.0, 2.0]),
+            "the pushed-out corner is blank"
+        );
         assert!(w.covers(size, [2.0, 1.0]));
         assert!((w.max_radius(size) - 5f32.sqrt()).abs() < 1e-6);
     }
@@ -221,10 +224,20 @@ mod tests {
         assert!(Arc::ptr_eq(&select(&w, on(true, true)).unwrap(), &w));
         assert!(select(&w, on(false, false)).is_none());
         let d = select(&w, on(true, false)).unwrap();
-        assert_eq!(d.captured_over_corrected_radius[0], w.captured_over_corrected_radius[1]);
-        assert_eq!(d.captured_over_corrected_radius[2], w.captured_over_corrected_radius[1]);
+        assert_eq!(
+            d.captured_over_corrected_radius[0],
+            w.captured_over_corrected_radius[1]
+        );
+        assert_eq!(
+            d.captured_over_corrected_radius[2],
+            w.captured_over_corrected_radius[1]
+        );
         let ca = select(&w, on(false, true)).unwrap();
-        assert!(ca.captured_over_corrected_radius[1].iter().all(|k| *k == 1.0));
+        assert!(
+            ca.captured_over_corrected_radius[1]
+                .iter()
+                .all(|k| *k == 1.0)
+        );
         let size = [3.0, 2.0];
         let p = [2.9, 1.9];
         let g = w.source(1, size, p);
@@ -243,7 +256,8 @@ mod tests {
 
     #[test]
     fn fill_frame_divides_by_the_largest_edge_ratio_of_any_plane() {
-        let off_centre_pincushion_with_red_largest_at_the_corner = |p: usize, r: f64| (1.0 + 0.1 * r * r) * [1.002, 1.0, 0.999][p];
+        let off_centre_pincushion_with_red_largest_at_the_corner =
+            |p: usize, r: f64| (1.0 + 0.1 * r * r) * [1.002, 1.0, 0.999][p];
         let w = fill_frame(
             [0.45, 0.55],
             [300.0, 200.0],
@@ -253,7 +267,10 @@ mod tests {
         let size = [300.0, 200.0];
         for i in 0..300 {
             for p in [[i as f32 + 0.5, 0.5], [i as f32 + 0.5, 199.5]] {
-                assert!(w.covers(size, p), "every edge pixel centre is covered: {p:?}");
+                assert!(
+                    w.covers(size, p),
+                    "every edge pixel centre is covered: {p:?}"
+                );
                 for plane in [0, 2] {
                     let q = w.source(plane, size, p);
                     assert!(q[0] >= 0.0 && q[0] <= 300.0 && q[1] >= 0.0 && q[1] <= 200.0);

@@ -31,8 +31,13 @@ impl Opened {
         &self.image
     }
 
-    pub(crate) fn binned(&self, bin: impl FnOnce(&SourceImage) -> Option<SourceImage>) -> Option<Arc<SourceImage>> {
-        self.binned.get_or_init(|| bin(&self.image).map(Arc::new)).clone()
+    pub(crate) fn binned(
+        &self,
+        bin: impl FnOnce(&SourceImage) -> Option<SourceImage>,
+    ) -> Option<Arc<SourceImage>> {
+        self.binned
+            .get_or_init(|| bin(&self.image).map(Arc::new))
+            .clone()
     }
 
     pub(crate) fn binned_if_built(&self) -> Option<Arc<SourceImage>> {
@@ -45,7 +50,9 @@ impl Drop for Opened {
         let id = &self.image.id.0;
         let released = {
             let mut open = self.table.open.lock();
-            let still_this_one = open.get(id).is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self));
+            let still_this_one = open
+                .get(id)
+                .is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self));
             if still_this_one {
                 open.remove(id);
             }
@@ -72,7 +79,10 @@ impl SourceTable {
         let id = image.id.0.clone();
         let mut open = self.open.lock();
         let live = open.get(&id).and_then(Weak::upgrade);
-        if let Some(same) = live.as_ref().filter(|live| live.image.content_hash == image.content_hash) {
+        if let Some(same) = live
+            .as_ref()
+            .filter(|live| live.image.content_hash == image.content_hash)
+        {
             let shared = Source(same.clone());
             drop(open);
             return shared;
@@ -97,11 +107,20 @@ impl SourceTable {
 
     #[cfg(feature = "test-util")]
     pub(crate) fn len(&self) -> usize {
-        self.open.lock().values().filter(|w| w.strong_count() > 0).count()
+        self.open
+            .lock()
+            .values()
+            .filter(|w| w.strong_count() > 0)
+            .count()
     }
 
     fn forget_everywhere(&self, id: &str) {
-        let following: Vec<Arc<Caches>> = self.caches.lock().iter().filter_map(Weak::upgrade).collect();
+        let following: Vec<Arc<Caches>> = self
+            .caches
+            .lock()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
         for caches in following {
             caches.forget_source(id);
         }

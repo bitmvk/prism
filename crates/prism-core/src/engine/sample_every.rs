@@ -99,7 +99,9 @@ impl Engine {
                 view_formats: &[],
             })
             .handed_to_the_caller();
-        let pass = self.sample_every.get_or_init(|| SampleEvery::new(&gpu.device));
+        let pass = self
+            .sample_every
+            .get_or_init(|| SampleEvery::new(&gpu.device));
         let mut uniform = [0u8; STRIDE_UNIFORM_BYTES];
         uniform[..4].copy_from_slice(&stride.to_le_bytes());
         let stride_buffer = crate::gpu::uniform(gpu, &uniform);
@@ -109,11 +111,15 @@ impl Engine {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&display.create_view(&Default::default())),
+                    resource: wgpu::BindingResource::TextureView(
+                        &display.create_view(&Default::default()),
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&sampled.create_view(&Default::default())),
+                    resource: wgpu::BindingResource::TextureView(
+                        &sampled.create_view(&Default::default()),
+                    ),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -121,12 +127,23 @@ impl Engine {
                 },
             ],
         });
-        let mut commands = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sample every") });
+        let mut commands = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("sample every"),
+            });
         {
-            let mut compute = commands.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sample every"), timestamp_writes: None });
+            let mut compute = commands.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("sample every"),
+                timestamp_writes: None,
+            });
             compute.set_pipeline(&pass.pipeline);
             compute.set_bind_group(0, &group, &[]);
-            compute.dispatch_workgroups(size.w.div_ceil(WORKGROUP_SIDE), size.h.div_ceil(WORKGROUP_SIDE), 1);
+            compute.dispatch_workgroups(
+                size.w.div_ceil(WORKGROUP_SIDE),
+                size.h.div_ceil(WORKGROUP_SIDE),
+                1,
+            );
         }
         gpu.submit([commands.finish()]);
         sampled
@@ -142,15 +159,23 @@ mod tests {
     fn sampling_every_third_texel_copies_exactly_those_texels_with_opaque_alpha() {
         const STRIDE: u32 = 3;
         let gpu = crate::testing::gpu();
-        let eng = crate::engine::KeyedEngine::new(gpu.clone(), Registry::new(DeviceLimits::DESKTOP)).engine;
+        let eng =
+            crate::engine::KeyedEngine::new(gpu.clone(), Registry::new(DeviceLimits::DESKTOP))
+                .engine;
         let (w, h) = (10u32, 7u32);
         let code = |x: u32, y: u32| [(x * 20) as u8, (y * 30) as u8, (x + y) as u8, 7u8];
-        let texels: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| code(x, y))).collect();
+        let texels: Vec<u8> = (0..h)
+            .flat_map(|y| (0..w).flat_map(move |x| code(x, y)))
+            .collect();
         let display = super::super::display_texture(&gpu, Size::new(w, h));
         gpu.queue.write_texture(
             display.as_image_copy(),
             &texels,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: None,
+            },
             display.size(),
         );
         let sampled = eng.display_sampled_every(&display, STRIDE);
@@ -158,10 +183,12 @@ mod tests {
         assert_eq!((sampled.width(), sampled.height()), (size.w, size.h));
         let read = crate::gpu::read_texture_raw(&gpu, &sampled).unwrap();
         let expected: Vec<u8> = (0..size.h)
-            .flat_map(|y| (0..size.w).flat_map(move |x| {
-                let [r, g, b, _] = code(x * STRIDE, y * STRIDE);
-                [r, g, b, u8::MAX]
-            }))
+            .flat_map(|y| {
+                (0..size.w).flat_map(move |x| {
+                    let [r, g, b, _] = code(x * STRIDE, y * STRIDE);
+                    [r, g, b, u8::MAX]
+                })
+            })
             .collect();
         assert_eq!(read, expected);
     }

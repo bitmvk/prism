@@ -285,7 +285,9 @@ fn webp_exif(file: &[u8]) -> Option<&[u8]> {
 
 pub(crate) fn jpeg_exif(jpeg: &[u8]) -> Option<&[u8]> {
     crate::jpeg::header_segments_before_sos(jpeg)
-        .find(|s| s.marker == jpeg_marker::APP1_CODE && s.payload(jpeg).starts_with(EXIF_APP1_HEADER))
+        .find(|s| {
+            s.marker == jpeg_marker::APP1_CODE && s.payload(jpeg).starts_with(EXIF_APP1_HEADER)
+        })
         .map(|s| &s.payload(jpeg)[EXIF_APP1_HEADER.len()..])
         .filter(|t| Tiff::new(t).is_some())
 }
@@ -348,14 +350,7 @@ fn rebuild(ifd0: &[u8], exif: Option<&[u8]>, gps: Option<&[u8]>) -> Option<Vec<u
         entries
             .iter()
             .filter(|e| keep(e.tag))
-            .map(|e| {
-                (
-                    e.tag,
-                    e.typ,
-                    e.count,
-                    t.b[e.value.clone()].to_vec(),
-                )
-            })
+            .map(|e| (e.tag, e.typ, e.count, t.b[e.value.clone()].to_vec()))
             .collect()
     };
     fn pointed_or_own_block_ifd<'a>(
@@ -391,7 +386,8 @@ fn rebuild(ifd0: &[u8], exif: Option<&[u8]>, gps: Option<&[u8]>) -> Option<Vec<u
             )
         })
     });
-    let gps = pointed_or_own_block_ifd(t, &entries, gps, tag::GPS_IFD).map(|(st, e)| copy(&st, &e, &|_| true));
+    let gps = pointed_or_own_block_ifd(t, &entries, gps, tag::GPS_IFD)
+        .map(|(st, e)| copy(&st, &e, &|_| true));
     Some(write_tiff(t.le, main, exif, gps))
 }
 
@@ -458,7 +454,11 @@ fn write_tiff(le: bool, main: Fields, exif: Option<Fields>, gps: Option<Fields>)
 }
 
 fn add_zero_pixel_size_fields(exif_ifd: &mut Fields, le: bool) {
-    let zero = if le { 0u32.to_le_bytes() } else { 0u32.to_be_bytes() };
+    let zero = if le {
+        0u32.to_le_bytes()
+    } else {
+        0u32.to_be_bytes()
+    };
     for t in [tag::PIXEL_X, tag::PIXEL_Y] {
         exif_ifd.retain(|x| x.0 != t);
         exif_ifd.push((t, field_type::LONG, 1, zero.to_vec()));
@@ -497,7 +497,10 @@ pub(crate) fn for_export(tiff: &[u8], width: u32, height: u32, keep_gps: bool) -
                     .find(|e| e.tag == tag && e.typ == field_type::LONG && e.count == 1)
             };
             if let (Some(o), Some(l)) = (get(tag::THUMB_OFFSET), get(tag::THUMB_LENGTH)) {
-                let (o, l) = (t.u32(o.value.start)? as usize, t.u32(l.value.start)? as usize);
+                let (o, l) = (
+                    t.u32(o.value.start)? as usize,
+                    t.u32(l.value.start)? as usize,
+                );
                 if let Some(end) = o.checked_add(l).filter(|&end| end <= out.len()) {
                     out[o..end].fill(0);
                     if end == out.len() && o >= TIFF_HEADER_BYTES {
@@ -665,7 +668,10 @@ pub(crate) mod tests {
         let t = extract(&raw).unwrap();
         assert!(t.starts_with(b"MM"));
         assert_eq!(field(&t, None, 0x010F).unwrap(), b"Nikon\0");
-        assert!(field(&t, None, STRIP_OFFSETS).is_none(), "no image-data tags");
+        assert!(
+            field(&t, None, STRIP_OFFSETS).is_none(),
+            "no image-data tags"
+        );
         assert_eq!(
             field(&t, None, tag::ORIENTATION).unwrap(),
             1u16.to_be_bytes()
@@ -779,10 +785,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_short_size_field_keeps_its_value_for_an_export_wider_than_65535() {
-        let main: Fields = vec![(tag::IMAGE_WIDTH, field_type::SHORT, 1, 640u16.to_le_bytes().to_vec())];
+        let main: Fields = vec![(
+            tag::IMAGE_WIDTH,
+            field_type::SHORT,
+            1,
+            640u16.to_le_bytes().to_vec(),
+        )];
         let t = write_tiff(true, main, None, None);
         let out = for_export(&t, 70000, 10, false).unwrap();
-        assert_eq!(field(&out, None, tag::IMAGE_WIDTH).unwrap(), 640u16.to_le_bytes());
+        assert_eq!(
+            field(&out, None, tag::IMAGE_WIDTH).unwrap(),
+            640u16.to_le_bytes()
+        );
     }
 
     #[test]

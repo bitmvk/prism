@@ -1,21 +1,19 @@
-use crate::{ButtonFeel, IntoButton};
+use crate::DANGER;
 use crate::UiIcon;
-use crate::{Button, ButtonStyle};
 use crate::Unavailable;
 use crate::export::{
-    Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation,
-    SharpenChoice, SizeChoice,
+    Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, SharpenChoice,
+    SizeChoice,
 };
 use crate::export_ui::{self, EdgeEntry, amount_key, medium_key, quality_key, space_key};
 use crate::library_ui::{self, Screen};
 use crate::settings::{PhotoDrag, Settings, UnappliedGuides};
-use crate::DANGER;
 use crate::value_entry::{dialog_button, dialog_card};
+use crate::{Button, ButtonStyle};
+use crate::{ButtonFeel, IntoButton};
 use crate::{State, ToastKind, header_button, icon, modal_layers};
 use rune::tok::{self, TextStyle, type_};
-use rune::{
-    Color, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text,
-};
+use rune::{Color, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -200,12 +198,21 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
         }
     } else {
         let c = open.unwrap_or(&CATEGORIES[0]);
-        let list = (scroller(keys::SETTINGS_LIST, bottom).w(LIST_W).min_w(LIST_W).grow(0.0))
-            .child(list(s, Some(c.id)));
+        let list = (scroller(keys::SETTINGS_LIST, bottom)
+            .w(LIST_W)
+            .min_w(LIST_W)
+            .grow(0.0))
+        .child(list(s, Some(c.id)));
         let detail = page_body(s, c, bottom, true).w(0.0).min_w(0.0).grow(1.0);
         (
             "Settings".to_string(),
-            row().w_full().grow(1.0).min_h(0.0).gap(8.0).child(list).child(detail),
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(8.0)
+                .child(list)
+                .child(detail),
         )
     };
     let bar = row()
@@ -255,7 +262,9 @@ fn scroller(key: &str, bottom: f32) -> El {
 }
 
 fn list(s: &State, selected: Option<&str>) -> El {
-    let rows = CATEGORIES.iter().map(|c| category_row(s, c, selected == Some(c.id)));
+    let rows = CATEGORIES
+        .iter()
+        .map(|c| category_row(s, c, selected == Some(c.id)));
     col().w_full().pt(8.0).child(group(rows.collect()))
 }
 
@@ -278,7 +287,8 @@ fn category_row(s: &State, c: &'static Category, selected: bool) -> El {
         .py(12.0)
         .gap(16.0)
         .center_y()
-        .into_button(keys::settings_cat(id), c.title, ButtonFeel::Plain).el()
+        .into_button(keys::settings_cat(id), c.title, ButtonFeel::Plain)
+        .el()
         .description(summary.clone())
         .hover(t.hover)
         .press(t.press)
@@ -345,12 +355,7 @@ fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
     });
     let mut body: Vec<El> = Vec::new();
     if let Some(m) = c.message {
-        body.push(
-            text(m)
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
+        body.push(text(m).font(type_::LABEL).color(t.text_secondary).wrap());
     }
     body.push(
         col()
@@ -361,8 +366,15 @@ fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
             .children(rows),
     );
     body.extend(c.extra);
-    let cancel = dialog_button(crate::Look::Touch, "settings-dialog-cancel", "Cancel", false).on_press(close_dialog);
-    let card = dialog_card(crate::Look::Touch,
+    let cancel = dialog_button(
+        crate::Look::Touch,
+        "settings-dialog-cancel",
+        "Cancel",
+        false,
+    )
+    .on_press(close_dialog);
+    let card = dialog_card(
+        crate::Look::Touch,
         "settings-dialog",
         c.title.to_string(),
         c.title,
@@ -370,7 +382,13 @@ fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
         std::iter::once(cancel).chain(c.ok).collect(),
     )
     .modal(true, close_dialog);
-    modal_layers(crate::Look::Touch, "settings-dialog", crate::Scrim::Dialog, card, avoid)
+    modal_layers(
+        crate::Look::Touch,
+        "settings-dialog",
+        crate::Scrim::Dialog,
+        card,
+        avoid,
+    )
 }
 
 const ROW_TITLE: TextStyle = TextStyle::new(16.0, 500.0);
@@ -480,7 +498,12 @@ pub(crate) fn unavailable_row(key: &str, title: &str, why: impl Into<String>) ->
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(title.to_string()).font(ROW_TITLE).color(t.text).a11y_hidden())
+                .child(
+                    text(title.to_string())
+                        .font(ROW_TITLE)
+                        .color(t.text)
+                        .a11y_hidden(),
+                )
                 .child(
                     text(why)
                         .key(keys::na(key))
@@ -499,7 +522,13 @@ pub(crate) fn switch_row(
     on: bool,
     set: fn(&mut State, bool),
 ) -> El {
-    switch_row_with(key, title, detail, on, Rc::new(move |s: &mut State| set(s, !on)))
+    switch_row_with(
+        key,
+        title,
+        detail,
+        on,
+        Rc::new(move |s: &mut State| set(s, !on)),
+    )
 }
 
 pub(crate) fn switch_row_with(
@@ -687,7 +716,11 @@ fn guides_choices(s: &State) -> Choices {
 }
 
 fn raw_summary(s: &State) -> String {
-    let on = if s.settings.raw_vignette_correction { "on" } else { "off" };
+    let on = if s.settings.raw_vignette_correction {
+        "on"
+    } else {
+        "off"
+    };
     format!("Vignette correction {on}")
 }
 
@@ -714,7 +747,6 @@ fn export_summary(s: &State) -> String {
     parts.join(" · ")
 }
 
-
 fn size_label(size: SizeChoice) -> String {
     match size {
         SizeChoice::Original => "Original size".into(),
@@ -738,38 +770,95 @@ fn export_page(s: &State) -> Vec<El> {
     };
     let rules = export_rules(s);
     let quality = match rules.quality {
-        Ok(q) => choice_row(crate::settings_ui::keys::SETTING_EXPORT_QUALITY, "Quality", q.shown.label(), quality_choices),
-        Err(why) => unavailable_row(crate::settings_ui::keys::SETTING_EXPORT_QUALITY, "Quality", why),
+        Ok(q) => choice_row(
+            crate::settings_ui::keys::SETTING_EXPORT_QUALITY,
+            "Quality",
+            q.shown.label(),
+            quality_choices,
+        ),
+        Err(why) => unavailable_row(
+            crate::settings_ui::keys::SETTING_EXPORT_QUALITY,
+            "Quality",
+            why,
+        ),
     };
     let depth = match rules.high_depth {
         Ok(high) => {
-            let v = if c.depth == BitDepthChoice::High { high } else { "8-bit" };
-            choice_row(crate::settings_ui::keys::SETTING_EXPORT_DEPTH, "Bit depth", v, depth_choices)
+            let v = if c.depth == BitDepthChoice::High {
+                high
+            } else {
+                "8-bit"
+            };
+            choice_row(
+                crate::settings_ui::keys::SETTING_EXPORT_DEPTH,
+                "Bit depth",
+                v,
+                depth_choices,
+            )
         }
-        Err(why) => unavailable_row(crate::settings_ui::keys::SETTING_EXPORT_DEPTH, "Bit depth", why),
+        Err(why) => unavailable_row(
+            crate::settings_ui::keys::SETTING_EXPORT_DEPTH,
+            "Bit depth",
+            why,
+        ),
     };
     let space = match rules.space {
-        Ok(()) => choice_row(crate::settings_ui::keys::SETTING_EXPORT_SPACE, "Colour space", c.space.label(), space_choices),
-        Err(why) => unavailable_row(crate::settings_ui::keys::SETTING_EXPORT_SPACE, "Colour space", why),
+        Ok(()) => choice_row(
+            crate::settings_ui::keys::SETTING_EXPORT_SPACE,
+            "Colour space",
+            c.space.label(),
+            space_choices,
+        ),
+        Err(why) => unavailable_row(
+            crate::settings_ui::keys::SETTING_EXPORT_SPACE,
+            "Colour space",
+            why,
+        ),
     };
     let amount = match rules.sharpening {
-        Some((_, a)) => choice_row(crate::settings_ui::keys::SETTING_EXPORT_AMOUNT, "Sharpening amount", a.label(), amount_choices),
-        None => unavailable_row(crate::settings_ui::keys::SETTING_EXPORT_AMOUNT, "Sharpening amount", export_ui::SHARPENING_IS_OFF),
+        Some((_, a)) => choice_row(
+            crate::settings_ui::keys::SETTING_EXPORT_AMOUNT,
+            "Sharpening amount",
+            a.label(),
+            amount_choices,
+        ),
+        None => unavailable_row(
+            crate::settings_ui::keys::SETTING_EXPORT_AMOUNT,
+            "Sharpening amount",
+            export_ui::SHARPENING_IS_OFF,
+        ),
     };
     vec![
-        note("Every export starts from these; the export panel changes only its own export. Library exports use them as they are."),
+        note(
+            "Every export starts from these; the export panel changes only its own export. Library exports use them as they are.",
+        ),
         section("Saving"),
-        group(vec![choice_row(crate::settings_ui::keys::SETTING_EXPORT_WHERE, "Export location", location, location_choices)]),
+        group(vec![choice_row(
+            crate::settings_ui::keys::SETTING_EXPORT_WHERE,
+            "Export location",
+            location,
+            location_choices,
+        )]),
         section("File"),
         group(vec![
-            choice_row(crate::settings_ui::keys::SETTING_EXPORT_FORMAT, "Format", fmt.label(), format_choices),
+            choice_row(
+                crate::settings_ui::keys::SETTING_EXPORT_FORMAT,
+                "Format",
+                fmt.label(),
+                format_choices,
+            ),
             quality,
             depth,
             space,
         ]),
         section("Size and sharpening"),
         group(vec![
-            choice_row(crate::settings_ui::keys::SETTING_EXPORT_SIZE, "Size", size_label(c.size), size_choices),
+            choice_row(
+                crate::settings_ui::keys::SETTING_EXPORT_SIZE,
+                "Size",
+                size_label(c.size),
+                size_choices,
+            ),
             choice_row(
                 crate::settings_ui::keys::SETTING_EXPORT_SHARPEN,
                 "Output sharpening",
@@ -779,15 +868,13 @@ fn export_page(s: &State) -> Vec<El> {
             amount,
         ]),
         section("Metadata"),
-        group(vec![
-            switch_row(
-                crate::settings_ui::keys::SETTING_EXPORT_LOCATION,
-                "Keep location",
-                "Keep the original's GPS position in the file.",
-                c.keep_location,
-                |s, on| apply_export(s, &|c| c.keep_location = on),
-            ),
-        ]),
+        group(vec![switch_row(
+            crate::settings_ui::keys::SETTING_EXPORT_LOCATION,
+            "Keep location",
+            "Keep the original's GPS position in the file.",
+            c.keep_location,
+            |s, on| apply_export(s, &|c| c.keep_location = on),
+        )]),
     ]
 }
 
@@ -830,7 +917,9 @@ fn format_choices(s: &State) -> Choices {
     let mut c = export_choices(
         "Format",
         crate::settings_ui::keys::SETTING_EXPORT_FORMAT,
-        formats.iter().map(|&f| (f, f.extension().to_string(), f.label())),
+        formats
+            .iter()
+            .map(|&f| (f, f.extension().to_string(), f.label())),
         s.settings.export_format,
         |c, f| c.format = f,
     );
@@ -841,11 +930,19 @@ fn format_choices(s: &State) -> Choices {
 }
 
 fn quality_choices(s: &State) -> Choices {
-    let qualities = export_rules(s).quality.unwrap_or_else(|_| export_ui::Qualities { offered: Vec::new(), shown: s.settings.export_choice().quality });
+    let qualities = export_rules(s)
+        .quality
+        .unwrap_or_else(|_| export_ui::Qualities {
+            offered: Vec::new(),
+            shown: s.settings.export_choice().quality,
+        });
     export_choices(
         "Quality",
         crate::settings_ui::keys::SETTING_EXPORT_QUALITY,
-        qualities.offered.into_iter().map(|q| (q, quality_key(q).to_string(), q.label())),
+        qualities
+            .offered
+            .into_iter()
+            .map(|q| (q, quality_key(q).to_string(), q.label())),
         qualities.shown,
         |c, q| c.quality = q,
     )
@@ -923,13 +1020,15 @@ fn amount_choices(s: &State) -> Choices {
 fn size_choices(s: &State) -> Choices {
     let typing = EdgeEntry::SettingsSizeDialog.of(s).is_some();
     let size = s.settings.export_size;
-    let mut options = vec![Choice::new(
-        "setting-export-size-original".into(),
-        "Original",
-        !typing && size == SizeChoice::Original,
-        |s| apply_export(s, &|c| c.size = SizeChoice::Original),
-    )
-    .detail("Photos are never enlarged.")];
+    let mut options = vec![
+        Choice::new(
+            "setting-export-size-original".into(),
+            "Original",
+            !typing && size == SizeChoice::Original,
+            |s| apply_export(s, &|c| c.size = SizeChoice::Original),
+        )
+        .detail("Photos are never enlarged."),
+    ];
     options.extend(SizeChoice::PRESETS.into_iter().map(|px| {
         Choice::new(
             format!("setting-export-size-{px}"),
@@ -943,10 +1042,12 @@ fn size_choices(s: &State) -> Choices {
         stays: true,
         pick: Rc::new(move |s, _| {
             let size = s.settings.export_size;
-            s.lib.settings.size_edge.get_or_insert_with(|| rune::TextEdit::new(match size {
-                SizeChoice::LongEdge(px) => px.to_string(),
-                SizeChoice::Original => String::new(),
-            }));
+            s.lib.settings.size_edge.get_or_insert_with(|| {
+                rune::TextEdit::new(match size {
+                    SizeChoice::LongEdge(px) => px.to_string(),
+                    SizeChoice::Original => String::new(),
+                })
+            });
         }),
         ..Choice::new(
             "setting-export-size-custom".into(),
@@ -957,7 +1058,8 @@ fn size_choices(s: &State) -> Choices {
     };
     options.push(custom);
     let ok = typing.then(|| {
-        let valid = EdgeEntry::SettingsSizeDialog.of(s)
+        let valid = EdgeEntry::SettingsSizeDialog
+            .of(s)
             .is_some_and(|e| export_ui::edge_error(&e.text).is_none());
         let ok = dialog_button(crate::Look::of(s), "setting-export-size-ok", "OK", true);
         if valid {
@@ -971,10 +1073,15 @@ fn size_choices(s: &State) -> Choices {
         message: Some("Long edge in pixels.".into()),
         key: crate::settings_ui::keys::SETTING_EXPORT_SIZE,
         options,
-        extra: export_ui::edge_field(s, "setting-export", EdgeEntry::SettingsSizeDialog, |s, f| {
-            apply_export(s, f);
-            close_dialog(s);
-        }),
+        extra: export_ui::edge_field(
+            s,
+            "setting-export",
+            EdgeEntry::SettingsSizeDialog,
+            |s, f| {
+                apply_export(s, f);
+                close_dialog(s);
+            },
+        ),
         ok,
     }
 }
@@ -1008,7 +1115,11 @@ fn location_choices(s: &State) -> Choices {
         pick: Rc::new(choose_export_folder),
         ..Choice::new(
             "setting-export-where-folder".into(),
-            if other { "Choose another folder…" } else { "Choose a folder…" },
+            if other {
+                "Choose another folder…"
+            } else {
+                "Choose a folder…"
+            },
             false,
             |_| {},
         )
@@ -1089,8 +1200,16 @@ fn about_page(_: &State) -> Vec<El> {
     vec![
         section("Prism"),
         group(vec![
-            info_row("settings-about-version", "Version", env!("CARGO_PKG_VERSION")),
-            info_row("settings-about-license", "Licence", env!("CARGO_PKG_LICENSE")),
+            info_row(
+                "settings-about-version",
+                "Version",
+                env!("CARGO_PKG_VERSION"),
+            ),
+            info_row(
+                "settings-about-license",
+                "Licence",
+                env!("CARGO_PKG_LICENSE"),
+            ),
         ]),
         section("Links"),
         group(vec![
@@ -1168,6 +1287,10 @@ mod tests {
         EdgeEntry::SettingsSizeDialog.type_into(&mut s, "3000");
         close_dialog(&mut s);
         assert!(EdgeEntry::SettingsSizeDialog.of(&s).is_none());
-        assert_eq!(EdgeEntry::ExportPanel.of(&s).map(|e| e.text.as_str()), Some("2400"), "a size half typed in the export panel stays");
+        assert_eq!(
+            EdgeEntry::ExportPanel.of(&s).map(|e| e.text.as_str()),
+            Some("2400"),
+            "a size half typed in the export panel stays"
+        );
     }
 }
