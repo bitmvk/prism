@@ -314,6 +314,7 @@ pub(crate) enum Written {
     Record { queued_by: Option<SessionSave> },
     RecordWriteFailed { why: String },
     RecordOfARemovedPhotoSkipped,
+    RecordRemoved,
     Cleanup,
     CleanupGoesOn,
     Upright,
@@ -344,10 +345,14 @@ struct FailedWrite {
     retry_at: Option<f64>,
 }
 
-struct QueuedSave {
+struct Queued {
     seq: u64,
-    rec: Arc<EditRecord>,
-    queued_by: Option<SessionSave>,
+    change: QueuedChange,
+}
+
+enum QueuedChange {
+    Save { rec: Arc<EditRecord>, queued_by: Option<SessionSave> },
+    Removal,
 }
 
 struct HeldSave<S: std::borrow::Borrow<LibraryStore>> {
@@ -369,7 +374,7 @@ impl<S: std::borrow::Borrow<LibraryStore>> HeldSave<S> {
 
 pub(crate) struct LibraryStore {
     disk: Option<CatalogStore>,
-    not_on_disk_yet: Mutex<HashMap<String, QueuedSave>>,
+    not_on_disk_yet: Mutex<HashMap<String, Queued>>,
     seq: AtomicU64,
 }
 
@@ -383,25 +388,31 @@ impl LibraryStore {
     }
 
     fn hold(&self, key: &SourceId, rec: &Arc<EditRecord>, queued_by: Option<SessionSave>) -> u64 {
+        self.queue(key, QueuedChange::Save { rec: Arc::clone(rec), queued_by })
+    }
+
+    fn hold_the_removal(&self, key: &SourceId) -> u64 {
+        self.queue(key, QueuedChange::Removal)
+    }
+
+    fn queue(&self, key: &SourceId, change: QueuedChange) -> u64 {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        lock(&self.not_on_disk_yet).insert(
-            key.0.clone(),
-            QueuedSave {
-                seq,
-                rec: Arc::clone(rec),
-                queued_by,
-            },
-        );
+        lock(&self.not_on_disk_yet).insert(key.0.clone(), Queued { seq, change });
         seq
     }
 
     fn held(&self) -> Vec<(SourceId, Arc<EditRecord>, Option<SessionSave>)> {
         let held = lock(&self.not_on_disk_yet);
-        held.iter().map(|(key, q)| (SourceId(key.clone()), Arc::clone(&q.rec), q.queued_by)).collect()
+        held.iter()
+            .filter_map(|(key, q)| match &q.change {
+                QueuedChange::Save { rec, queued_by } => Some((SourceId(key.clone()), Arc::clone(rec), *queued_by)),
+                QueuedChange::Removal => None,
+            })
+            .collect()
     }
 
     fn holds_any(&self) -> bool {
-        !lock(&self.not_on_disk_yet).is_empty()
+        lock(&self.not_on_disk_yet).values().any(|q| matches!(q.change, QueuedChange::Save { .. }))
     }
 
     fn release(&self, source: &str, seq: u64) {
@@ -415,11 +426,7 @@ impl LibraryStore {
     }
 
     fn holds_unwritten(&self, key: &SourceId) -> bool {
-        lock(&self.not_on_disk_yet).contains_key(&key.0)
-    }
-
-    fn forget(&self, source: &str) {
-        lock(&self.not_on_disk_yet).remove(source);
+        lock(&self.not_on_disk_yet).get(&key.0).is_some_and(|q| matches!(q.change, QueuedChange::Save { .. }))
     }
 
     fn write(&self, key: &SourceId, rec: &EditRecord) -> Result<(), String> {
@@ -433,8 +440,10 @@ impl LibraryStore {
 
 impl EditStore for LibraryStore {
     fn load(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
-        if let Some(q) = lock(&self.not_on_disk_yet).get(&id.0) {
-            return Ok(Some(SavedRecord::current(EditRecord::clone(&q.rec))));
+        match lock(&self.not_on_disk_yet).get(&id.0).map(|q| &q.change) {
+            Some(QueuedChange::Save { rec, .. }) => return Ok(Some(SavedRecord::current(EditRecord::clone(rec)))),
+            Some(QueuedChange::Removal) => return Ok(None),
+            None => {}
         }
         match &self.disk {
             Some(disk) => disk.load(id),
@@ -676,7 +685,6 @@ pub(crate) struct Library {
     revision: LibraryRevision,
     store: Arc<LibraryStore>,
     live: Arc<Mutex<ThumbGenerationById>>,
-    sources_in_use: Arc<Mutex<HashSet<String>>>,
     thumbs_written: Arc<AtomicUsize>,
     writer: Jobs<WriterJob, Written>,
     failed_write: Option<FailedWrite>,
@@ -759,7 +767,6 @@ impl Library {
         let disk = dir.as_ref().map(|d| CatalogStore {
             dir: d.join(EDITS_DIR),
         });
-        let sources_in_use = photos.iter().filter_map(|p| p.source.clone()).collect();
         let mut lib = Self {
             dir,
             next_id,
@@ -772,7 +779,6 @@ impl Library {
             revision: LibraryRevision::default(),
             store: Arc::new(LibraryStore::new(disk)),
             live: Arc::new(Mutex::new(HashMap::new())),
-            sources_in_use: Arc::new(Mutex::new(sources_in_use)),
             thumbs_written: Arc::new(AtomicUsize::new(0)),
             writer: wake.pool("prism-library-writer", ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED),
             failed_write: None,
@@ -961,12 +967,8 @@ impl Library {
         self.meta.remove(&id);
         self.held.read_or_gone(id);
         self.photos_changed();
-        let record = photo
-            .source
-            .filter(|s| !self.photos.iter().any(|p| p.source.as_ref() == Some(s)));
-        if let Some(source) = &record {
-            self.store.forget(source);
-            lock(&self.sources_in_use).remove(source);
+        if let Some(source) = photo.source.filter(|s| !self.photos.iter().any(|p| p.source.as_ref() == Some(s))) {
+            self.remove_the_record(SourceId(source));
         }
         let (thumbs, copy) = (
             self.dir
@@ -977,18 +979,8 @@ impl Library {
                 .map(str::to_string)
                 .zip(self.originals_dir()),
         );
-        let record = record.zip(self.store.disk.as_ref().map(|d| d.dir.clone()));
-        let (live, sources_in_use) = (self.live.clone(), self.sources_in_use.clone());
+        let live = self.live.clone();
         let mut plan = Plan::default();
-        if let Some((source, dir)) = record {
-            let live = live.clone();
-            plan.then(move |_| {
-                let _held = lock(&live);
-                if !lock(&sources_in_use).contains(&source) {
-                    remove_file(&CatalogStore { dir }.path_for(&SourceId(source)));
-                }
-            });
-        }
         plan.then_for_each(thumbs.into_iter().chain(copy.map(|(name, dir)| dir.join(name))), move |path| {
             let _held = lock(&live);
             remove_file(&path);
@@ -1012,18 +1004,24 @@ impl Library {
         }
         self.photos_changed();
         self.save();
-        self.store.forget(&key);
-        if let Some(dir) = self.store.disk.as_ref().map(|d| d.dir.clone()) {
-            let path = CatalogStore { dir }.path_for(&SourceId(key.clone()));
-            self.queue_write(
-                WriterJob::Record(SourceId(key.clone())),
-                Box::new(move || {
-                    remove_file(&path);
-                    Ok(Written::Cleanup)
-                }),
-            );
-        }
+        self.remove_the_record(SourceId(key));
         sharing.iter().map(|&i| self.photos[i].id).collect()
+    }
+
+    fn remove_the_record(&self, key: SourceId) {
+        let seq = self.store.hold_the_removal(&key);
+        let Some(path) = self.store.disk.as_ref().map(|d| d.path_for(&key)) else {
+            return;
+        };
+        let store = self.store.clone();
+        self.queue_write(
+            WriterJob::Record(key.clone()),
+            Box::new(move || {
+                remove_file(&path);
+                store.release(&key.0, seq);
+                Ok(Written::RecordRemoved)
+            }),
+        );
     }
 
     pub(crate) fn record_of(p: &Photo) -> Option<&str> {
@@ -1090,7 +1088,6 @@ impl Library {
         let p = &mut self.photos[at];
         let before = (p.source.clone(), p.opened_as.clone(), p.edited);
         let source = p.source.get_or_insert_with(|| opened.0.clone()).clone();
-        lock(&self.sources_in_use).insert(source.clone());
         let last = p.opened_as.clone().unwrap_or_else(|| source.clone());
         p.opened_as = (opened.0 != source).then(|| opened.0.clone());
         p.edited = edited;
@@ -1883,6 +1880,54 @@ mod tests {
         assert_eq!(upright.last(), Some(&Written::Upright));
         assert_eq!(upright.iter().filter(|w| **w == Written::Upright).count(), 1);
         assert!(again.thumbs_ready());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_photo_imported_again_while_its_removal_waits_opens_unedited_and_its_new_edit_reaches_the_disk() {
+        let dir = temp_dir("imported-again-opens-unedited");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let source = record("photo-a").source().id.clone();
+        let edited_as = |content_hash| Arc::new(EditRecord::new(SourceRef { id: source.clone(), content_hash }));
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        lib.note_opened(PhotoId(1), &source, true);
+        lib.save_record(PhotoId(1), &edited_as(1), ContentVersion::next());
+        lib.flush();
+        let hold = lib.hold_the_writer_until_dropped();
+        let end_the_cleanup = lib.hold_the_cleanup_until_dropped();
+        lib.remove(PhotoId(1));
+        let again = lib.import(&[pair("a")], 0, OncePlaced::Nothing)[0];
+        lib.note_opened(again, &source, false);
+        assert!(lib.store_for(again).load(&source).unwrap().is_none(), "the photo imported again opens without the removed photo's edits");
+        lib.save_record(again, &edited_as(2), ContentVersion::next());
+        drop(hold);
+        drop(end_the_cleanup);
+        lib.flush();
+        let on_disk = std::fs::read_to_string(CatalogStore { dir: dir.join("library/edits") }.path_for(&source)).unwrap();
+        assert!(on_disk.contains("\"content_hash\": 2"), "the new photo's edit is on disk: {on_disk}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_removed_photos_record_is_gone_from_the_store_at_once_and_from_the_disk_once_written() {
+        let dir = temp_dir("record-removed");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let rec = record("photo-a");
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        lib.note_opened(PhotoId(1), &rec.source().id, true);
+        lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
+        lib.flush();
+        let hold = lib.hold_the_writer_until_dropped();
+        let end_the_cleanup = lib.hold_the_cleanup_until_dropped();
+        lib.remove(PhotoId(1));
+        assert!(lib.store.load(&rec.source().id).unwrap().is_none(), "the store answers nothing while the removal waits");
+        drop(hold);
+        assert!(lib.wait_until_written(std::time::Instant::now() + std::time::Duration::from_secs(5)));
+        let path = CatalogStore { dir: dir.join("library/edits") }.path_for(&rec.source().id);
+        assert!(!path.exists(), "the record is removed in the user-data order, not behind the cleanups");
+        assert_eq!(lib.records_not_on_disk_yet(), 0);
+        drop(end_the_cleanup);
+        lib.flush();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
