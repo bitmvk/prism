@@ -2,7 +2,22 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PINNED_NDK_VERSION: &str = "29.0.14206865";
+struct AndroidPins {
+    ndk: String,
+    min_api: i64,
+}
+
+fn android_pins_of_the_workspace(manifest: &Path) -> AndroidPins {
+    let workspace_manifest = manifest.join("../../Cargo.toml");
+    println!("cargo:rerun-if-changed={}", workspace_manifest.display());
+    let text = std::fs::read_to_string(&workspace_manifest).expect("prism-jxl is built inside the Prism workspace");
+    let workspace: toml::Table = text.parse().expect("the workspace Cargo.toml parses");
+    let android = &workspace["workspace"]["metadata"]["android"];
+    AndroidPins {
+        ndk: android["ndk"].as_str().expect("workspace.metadata.android.ndk is a version string").to_string(),
+        min_api: android["min_api"].as_integer().expect("workspace.metadata.android.min_api is an API level"),
+    }
+}
 
 const OUT_DIR_DEPTH_BELOW_PROFILE_DIR: usize = 3;
 
@@ -72,10 +87,12 @@ fn main() {
         cfg.arg("-G").arg("Ninja");
     }
     if os == "android" {
-        let ndk = find_ndk(&target).unwrap_or_else(|| {
+        let pins = android_pins_of_the_workspace(&manifest);
+        let ndk = find_ndk(&target, &pins.ndk).unwrap_or_else(|| {
             panic!(
                 "prism-jxl: no Android NDK found for {target}: set ANDROID_NDK_HOME or install \
-                 NDK {PINNED_NDK_VERSION}"
+                 NDK {}",
+                pins.ndk
             )
         });
         let abi = match arch.as_str() {
@@ -90,7 +107,7 @@ fn main() {
             ndk.join("build/cmake/android.toolchain.cmake").display()
         ))
         .arg(format!("-DANDROID_ABI={abi}"))
-        .arg("-DANDROID_PLATFORM=android-26")
+        .arg(format!("-DANDROID_PLATFORM=android-{}", pins.min_api))
         .arg("-DANDROID_STL=c++_static");
     }
     run(&mut cfg, &cmake);
@@ -157,7 +174,7 @@ fn which(bin: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn find_ndk(target: &str) -> Option<PathBuf> {
+fn find_ndk(target: &str, pinned_ndk_version: &str) -> Option<PathBuf> {
     let is_ndk = |p: &Path| p.join("build/cmake/android.toolchain.cmake").is_file();
     for v in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"] {
         if let Some(p) = env::var_os(v).map(PathBuf::from).filter(|p| is_ndk(p)) {
@@ -174,5 +191,5 @@ fn find_ndk(target: &str) -> Option<PathBuf> {
     let sdk = env::var_os("ANDROID_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join("Android/Sdk")))?;
-    Some(sdk.join("ndk").join(PINNED_NDK_VERSION)).filter(|p| is_ndk(p))
+    Some(sdk.join("ndk").join(pinned_ndk_version)).filter(|p| is_ndk(p))
 }

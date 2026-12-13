@@ -3496,6 +3496,7 @@ dependencies = [
  "prism-editor",
  "prism-lint",
  "rune",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -3552,6 +3553,7 @@ name = "prism-jxl"
 version = "0.10.147+arm64-fix"
 dependencies = [
  "prism-lint",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]

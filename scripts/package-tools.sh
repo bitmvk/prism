@@ -3,10 +3,9 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-usage: scripts/package-tools.sh <version> [--upload]
-  <version>  the release, as in Cargo.toml and the tag without its `v` (0.10.150+grain)
-  --upload   uploads the zips and tools.json to the release `v<version>`; without it the
-             zips and tools.json are only written
+usage: scripts/package-tools.sh [--upload]
+  --upload   uploads the zips and tools.json to the release `v<version>`, the version
+             Cargo.toml names; without it the zips and tools.json are only written
 Writes one zip per built-in tool, packed from the catalogue the prism-tools build scans out of
 crates/prism-tools/tools, and a tools.json index to dist/tools/<version>/. A tool keeps the rev
 and release of the previous index while its zip is unchanged; a changed zip takes the next rev
@@ -16,17 +15,15 @@ USAGE
 }
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION=""
 UPLOAD=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --upload) UPLOAD=1 ;;
-    -*) echo "unknown argument: $1" >&2; exit 2 ;;
-    *) [ -z "$VERSION" ] || { echo "one version only" >&2; exit 2; }; VERSION="$1" ;;
+    *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
-[ -n "$VERSION" ] || { usage >&2; exit 2; }
+VERSION="$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["workspace"]["package"]["version"])' "$ROOT/Cargo.toml")"
 
 TAG="v$VERSION"
 OUT="$ROOT/dist/tools/$VERSION"

@@ -7,6 +7,10 @@ edition = "2024"
 license = "MIT"
 version = "0.10.147+arm64-fix"
 
+[workspace.metadata.android]
+ndk = "29.0.14206865"
+min_api = 26
+
 [workspace.dependencies]
 wgpu = { version = "=30.0.1", features = ["naga-ir"] }
 naga = { version = "=30.0.1", features = ["wgsl-in"] }

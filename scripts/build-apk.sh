@@ -20,8 +20,26 @@ case "$ABI" in
   *) echo "unsupported ABI: $ABI" >&2; exit 2 ;;
 esac
 
+workspace_value() {
+  python3 -I -c 'import sys, tomllib
+value = tomllib.load(open(sys.argv[1], "rb"))
+for key in sys.argv[2].split("."):
+    value = value[key]
+print(value)' "$ROOT/Cargo.toml" "$1"
+}
+VERSION="$(workspace_value workspace.package.version)"
+PINNED_NDK_VERSION="$(workspace_value workspace.metadata.android.ndk)"
+MIN_ANDROID_API="$(workspace_value workspace.metadata.android.min_api)"
+MANIFEST="$ROOT/crates/prism-android/AndroidManifest.xml"
+manifest_attribute() {
+  awk -F'"' -v attribute="$1=" 'index($0, attribute) {print $2; exit}' "$MANIFEST"
+}
+MANIFEST_VERSION="$(manifest_attribute android:versionName)"
+[ "$MANIFEST_VERSION" = "$VERSION" ] || { echo "AndroidManifest.xml versionName is $MANIFEST_VERSION, Cargo.toml says $VERSION" >&2; exit 1; }
+MANIFEST_MIN_API="$(manifest_attribute android:minSdkVersion)"
+[ "$MANIFEST_MIN_API" = "$MIN_ANDROID_API" ] || { echo "AndroidManifest.xml minSdkVersion is $MANIFEST_MIN_API, Cargo.toml says $MIN_ANDROID_API" >&2; exit 1; }
+
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
-PINNED_NDK_VERSION=29.0.14206865
 NDK="${ANDROID_NDK_HOME:-$SDK/ndk/$PINNED_NDK_VERSION}"
 [ -d "$NDK" ] || { echo "no NDK at $NDK: install NDK $PINNED_NDK_VERSION or set ANDROID_NDK_HOME" >&2; exit 2; }
 PLATFORM_DIR="$(ls -1d "$SDK"/platforms/android-* | sort -V | tail -n 1)"
@@ -34,7 +52,7 @@ for f in "$ANDROID_JAR" "$BUILD_TOOLS/aapt2" "$BUILD_TOOLS/d8" "$KOTLINC" "$KOTL
 done
 
 NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-CC_PATH="$(ls -1 "$NDK_BIN/$TARGET"26-clang 2>/dev/null || ls -1 "$NDK_BIN/$TARGET"*-clang | sort -V | tail -n 1)"
+CC_PATH="$(ls -1 "$NDK_BIN/$TARGET$MIN_ANDROID_API"-clang 2>/dev/null || ls -1 "$NDK_BIN/$TARGET"*-clang | sort -V | tail -n 1)"
 TARGET_ENV="${TARGET//-/_}"
 TARGET_UPPER="$(printf '%s' "$TARGET_ENV" | tr '[:lower:]' '[:upper:]')"
 export "CC_${TARGET_ENV}=$CC_PATH"
@@ -45,12 +63,10 @@ export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$CC_PATH"
 COMPILER_RT_BUILTINS="$(ls -1 "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*/lib/linux/libclang_rt.builtins-"${TARGET%%-*}"-android.a | tail -n 1)"
 export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-C link-arg=$COMPILER_RT_BUILTINS"
 
-VERSION="$(awk -F'"' '/android:versionName=/{print $2; exit}' "$ROOT/crates/prism-android/AndroidManifest.xml")"
 echo "Building prism-android $VERSION ($TARGET, release)..."
 cargo build --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" -p prism-android --lib --release
 SO="${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/release/libprism_android.so"
 
-MIN_ANDROID_API=26
 STUBS="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$TARGET/$MIN_ANDROID_API"
 NM="$NDK_BIN/llvm-nm"
 MISSING="$(comm -23 \
@@ -68,13 +84,14 @@ RUNE_DIR="$(cargo metadata --manifest-path "$ROOT/Cargo.toml" --format-version 1
 OUT="${CARGO_TARGET_DIR:-$ROOT/target}/android/$ABI"
 rm -rf "$OUT" && mkdir -p "$OUT/dex" "$OUT/apk/lib/$ABI"
 echo "Compiling Rune's Kotlin host and Prism's activity..."
-"$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "$RUNE_DIR"/android/src/main/java/dev/rune/*.kt \
-  "$ROOT"/crates/prism-android/android/app/prism/editor/*.kt
-"$BUILD_TOOLS/d8" --release --lib "$ANDROID_JAR" --min-api 26 --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
+shopt -s globstar
+"$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "$RUNE_DIR"/android/src/main/java/dev/rune/**/*.kt \
+  "$ROOT"/crates/prism-android/android/app/prism/editor/**/*.kt
+"$BUILD_TOOLS/d8" --release --lib "$ANDROID_JAR" --min-api "$MIN_ANDROID_API" --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
 
 echo "Packaging..."
 "$BUILD_TOOLS/aapt2" compile --dir "$ROOT/crates/prism-android/res" -o "$OUT/res.zip"
-"$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$ROOT/crates/prism-android/AndroidManifest.xml" \
+"$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" \
   -R "$OUT/res.zip" --auto-add-overlay -o "$OUT/unaligned.apk"
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
 cp "$SO" "$OUT/apk/lib/$ABI/libprism_android.so"

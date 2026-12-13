@@ -16,5 +16,8 @@ rune.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
+[dev-dependencies]
+toml.workspace = true
+
 [build-dependencies]
 prism-lint = { path = "../prism-lint" }
