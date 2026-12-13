@@ -26,6 +26,12 @@ pub(crate) enum Loaded {
     Skipped,
 }
 
+pub(crate) enum Developer {
+    Ready(Develop),
+    NotYet,
+    Never,
+}
+
 pub(crate) type DevelopFn = Box<dyn FnOnce(&Develop, u32) -> Result<Option<Thumb>, String> + Send>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -245,6 +251,7 @@ pub(crate) struct Thumbs {
     jobs: Jobs<JobKey, Loaded>,
     develops: Jobs<JobKey, Loaded>,
     to_develop: Vec<(JobKey, Option<Thumb>, DevelopFn)>,
+    a_developer_may_come: bool,
     on_screen: Arc<Mutex<HashSet<ThumbKey>>>,
     entries: RefCell<HashMap<ThumbKey, Entry>>,
     next_generation: Cell<u64>,
@@ -262,6 +269,7 @@ impl Thumbs {
             jobs: wake.pool("prism-thumbs", THUMB_LOADER_THREADS),
             develops: wake.pool("prism-develop", 1),
             to_develop: Vec::new(),
+            a_developer_may_come: true,
             on_screen: Arc::default(),
             entries: RefCell::default(),
             next_generation: Cell::new(0),
@@ -646,10 +654,14 @@ impl Thumbs {
         }
     }
 
-    pub(crate) fn queue_develops(&mut self, develop: Option<Develop>) {
-        let Some(d) = develop.filter(|_| self.starts_work()) else {
+    pub(crate) fn queue_develops(&mut self, developer: Developer) {
+        self.a_developer_may_come = !matches!(developer, Developer::Never);
+        let Developer::Ready(d) = developer else {
             return;
         };
+        if !self.starts_work() {
+            return;
+        }
         for (job, shown, f) in std::mem::take(&mut self.to_develop) {
             let Some(slot) = self.slot_of(&job) else {
                 continue;
@@ -778,7 +790,7 @@ impl Thumbs {
     }
 
     pub(crate) fn in_flight(&self) -> bool {
-        let owes_a_develop = self.starts_work() && !self.to_develop.is_empty();
+        let owes_a_develop = self.starts_work() && self.a_developer_may_come && !self.to_develop.is_empty();
         self.jobs.busy() || self.develops.busy() || owes_a_develop
     }
 
@@ -1378,7 +1390,7 @@ mod tests {
         land_until(&mut t, "the stand-in", |t, _| !t.to_develop.is_empty());
         assert_eq!(width(&preview), Some(1), "the stand-in shows while it waits");
         let mut tx = Tx::default();
-        t.queue_develops(None);
+        t.queue_develops(Developer::NotYet);
         let free = Develop::for_a_test();
         let mut clock = 0.0;
         for _ in 0..2000 {
@@ -1387,13 +1399,32 @@ mod tests {
             let _ = t.record_preview_demand(&PHOTO, 2048.0);
             t.queue_wanted(clock, &mut Tx::default(), stand_in);
             t.land(clock, &mut tx);
-            t.queue_develops(Some(free.clone()));
+            t.queue_develops(Developer::Ready(free.clone()));
             if width(&preview) == Some(2048) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("the preview never sharpened");
+    }
+
+    #[test]
+    fn develops_waiting_for_an_engine_that_cannot_start_are_not_owed_work() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let stand_in = |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+            Some(Box::new(|| {
+                let develop: DevelopFn = Box::new(|_, _| Ok(None));
+                Ok(Loaded::Develop(Some(thumb(3)), develop))
+            }))
+        };
+        let _ = t.record_demand(&PHOTO, 0.0);
+        t.queue_wanted(0.0, &mut Tx::default(), stand_in);
+        land_until(&mut t, "the stand-in", |t, _| !t.to_develop.is_empty());
+        t.queue_develops(Developer::NotYet);
+        assert!(t.in_flight(), "an engine that may still come is waited for");
+        t.queue_develops(Developer::Never);
+        assert!(!t.in_flight(), "an engine that cannot start is not");
+        assert!(!t.to_develop.is_empty(), "the develop is kept in case a GPU arrives");
     }
 
     #[test]
@@ -1417,10 +1448,10 @@ mod tests {
             let _ = t.record_demand(&PHOTO, 600.0);
             t.queue_wanted(clock, &mut Tx::default(), decode(&decoded));
             land_until(&mut t, "the decode", |t, _| !t.to_develop.is_empty());
-            t.queue_develops(None);
+            t.queue_develops(Developer::NotYet);
         }
         assert_eq!(decoded.load(std::sync::atomic::Ordering::SeqCst), 1, "decoded once while the engine is busy");
-        t.queue_develops(Some(Develop::for_a_test()));
+        t.queue_develops(Developer::Ready(Develop::for_a_test()));
         land_until(&mut t, "the develop", |t, _| t.loaded_bucket(&PHOTO).is_some_and(|b| b > BELOW_EVERY_BUCKET));
         assert_eq!(decoded.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
