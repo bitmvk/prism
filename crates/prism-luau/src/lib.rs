@@ -19,7 +19,7 @@ use prism_core::tool::{
     HostCapability, LuauScript, ProbeCtx, ProbeValue, Recorded, ToolDef,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -178,6 +178,7 @@ struct Meter {
     stop_at_ns_since_epoch: Arc<AtomicU64>,
     stop_after: Arc<AtomicU64>,
     epoch: Instant,
+    cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
 
 impl Meter {
@@ -188,7 +189,17 @@ impl Meter {
             stop_at_ns_since_epoch: Arc::new(AtomicU64::new(NO_DEADLINE)),
             stop_after: Arc::new(AtomicU64::new(NO_DEADLINE)),
             epoch: Instant::now(),
+            cancel: Arc::default(),
         }
+    }
+
+    fn stopped_by(&self, cancel: Option<Arc<AtomicBool>>) {
+        *self.cancel.lock().unwrap_or_else(|e| e.into_inner()) = cancel;
+    }
+
+    fn cancelled(&self) -> bool {
+        (self.cancel.lock().unwrap_or_else(|e| e.into_inner()).as_ref())
+            .is_some_and(|c| c.load(Ordering::Relaxed))
     }
 
     fn metered<R>(&self, budget: Steps, stop_after: Duration, f: impl FnOnce() -> R) -> R {
@@ -215,9 +226,14 @@ impl Meter {
                 "ran past its budget of {budget} steps"
             ))));
         }
-        if left.is_multiple_of(STEPS_PER_BACKSTOP_CHECK)
-            && self.epoch.elapsed().as_nanos() as u64
-                > self.stop_at_ns_since_epoch.load(Ordering::Relaxed)
+        if !left.is_multiple_of(STEPS_PER_BACKSTOP_CHECK) {
+            return Ok(());
+        }
+        if self.cancelled() {
+            return Err(mlua::Error::runtime("cancelled"));
+        }
+        if self.epoch.elapsed().as_nanos() as u64
+            > self.stop_at_ns_since_epoch.load(Ordering::Relaxed)
         {
             let ms = self.stop_after.load(Ordering::Relaxed);
             return Err(mlua::Error::external(TimedOut(format!(
@@ -251,7 +267,29 @@ impl Vm {
     }
 }
 
-fn load(script: &LuauScript, schema: &ParamSchema, limits: Limits) -> Result<Vm, String> {
+enum Compiled {
+    Bytecode(Vec<u8>),
+    SourceThatDoesNotCompile(String),
+}
+
+impl Compiled {
+    fn of(script: &LuauScript) -> Self {
+        let source = format!("{}{}", host_types::declarations(), script.source);
+        match compiler().compile(&source) {
+            Ok(bytecode) => Self::Bytecode(bytecode),
+            Err(_) => Self::SourceThatDoesNotCompile(source),
+        }
+    }
+
+    fn chunk(&self) -> &[u8] {
+        match self {
+            Self::Bytecode(bytecode) => bytecode,
+            Self::SourceThatDoesNotCompile(source) => source.as_bytes(),
+        }
+    }
+}
+
+fn load(compiled: &Compiled, schema: &ParamSchema, limits: Limits) -> Result<Vm, String> {
     let err = |e: mlua::Error| format!("tool.luau: {}", describe(&e, limits.heap_bytes));
     let libs = StdLib::MATH
         | StdLib::STRING
@@ -286,12 +324,8 @@ fn load(script: &LuauScript, schema: &ParamSchema, limits: Limits) -> Result<Vm,
 
     let meter = Meter::new();
     let m = meter.clone();
-    lua.set_interrupt(move |lua| {
+    lua.set_interrupt(move |_| {
         m.step()?;
-        if (lua.app_data_ref::<bake::BakeState>()).is_some_and(|s| s.cancel.load(Ordering::Relaxed))
-        {
-            return Err(mlua::Error::runtime("cancelled"));
-        }
         Ok(VmState::Continue)
     });
     lua.set_app_data(bake::Budget::new(limits.live_image_bytes));
@@ -303,8 +337,7 @@ fn load(script: &LuauScript, schema: &ParamSchema, limits: Limits) -> Result<Vm,
         limits,
         cache: Cache::default(),
     };
-    let source = format!("{}{}", host_types::declarations(), script.source);
-    let chunk = vm.lua.load(source).set_name("=tool.luau");
+    let chunk = vm.lua.load(compiled.chunk()).set_name("=tool.luau");
     let top = chunk.into_function().map_err(err)?;
     let returned: Value = vm.metered(|| top.call(())).map_err(err)?;
     let Value::Table(table) = returned else {
@@ -353,7 +386,11 @@ fn load(script: &LuauScript, schema: &ParamSchema, limits: Limits) -> Result<Vm,
 
 fn load_hooks(def: &ToolDef) -> Result<Vm, String> {
     let script = def.luau.as_ref().ok_or("the tool has no tool.luau")?;
-    let vm = load(script, &def.params, HOOK_LIMITS)?;
+    load_hooks_compiled(def, &Compiled::of(script))
+}
+
+fn load_hooks_compiled(def: &ToolDef, compiled: &Compiled) -> Result<Vm, String> {
+    let vm = load(compiled, &def.params, HOOK_LIMITS)?;
     if vm.hooks.contains_key(&Hook::Stroke) && strokes_param(&def.params).is_none() {
         return Err("tool.luau: `stroke` needs exactly one `strokes` param in tool.toml".into());
     }
@@ -383,7 +420,8 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
         return Ok(());
     };
     let host = host.narrowed_to(&def.name, &luau.needs)?;
-    let vm = load_hooks(def)?;
+    let compiled = Compiled::of(&luau);
+    let vm = load_hooks_compiled(def, &compiled)?;
     let mut has: Vec<Hook> = vm.hooks.keys().copied().collect();
     if !vm.migrations.is_empty() {
         has.push(Hook::Migrate);
@@ -393,7 +431,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
         name: def.name.clone(),
         specs: Arc::new(def.params.clone()),
         pool: Pool::new(vm),
-        luau,
+        compiled,
         bake_vm: Mutex::new(None),
         bake_limits,
         host,
@@ -418,7 +456,6 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     );
                     a.lua.set_app_data(bake::BakeState {
                         ml: s.host.ml_for(ctx),
-                        cancel: Default::default(),
                         host_reads: host_reads.clone(),
                     });
                     let r = f.call::<Value>(args);
@@ -786,7 +823,7 @@ struct Script {
     name: String,
     specs: Arc<ParamSchema>,
     pool: Pool,
-    luau: LuauScript,
+    compiled: Compiled,
     bake_vm: Mutex<Option<Vm>>,
     bake_limits: Limits,
     host: Host,
@@ -867,7 +904,7 @@ impl Script {
 
     fn lease(&self, which: impl WhichVm) -> HookResult<VmLease<'_>> {
         self.pool
-            .lease(which, || load(&self.luau, &self.specs, HOOK_LIMITS))
+            .lease(which, || load(&self.compiled, &self.specs, HOOK_LIMITS))
             .map_err(|refused| match refused {
                 LeaseRefused::DidNotLoad(e) => HookError {
                     reason: format!("{}'s Luau did not load: {e}", self.name),
@@ -895,7 +932,7 @@ impl Script {
     ) -> Result<Vec<(String, Blob)>, String> {
         let mut slot = self.bake_vm.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
-            *slot = Some(load(&self.luau, &self.specs, self.bake_limits)?);
+            *slot = Some(load(&self.compiled, &self.specs, self.bake_limits)?);
         }
         let vm = slot.as_ref().expect("loaded above");
         let func = vm.hooks.get(&Hook::Bake).ok_or("tool.luau has no bake")?;
@@ -905,9 +942,9 @@ impl Script {
         });
         lua.set_app_data(bake::BakeState {
             ml: self.host.ml_for(&cx.ctx),
-            cancel: cx.cancel.clone(),
             host_reads: host_reads.clone(),
         });
+        vm.meter.stopped_by(Some(cx.cancel.clone()));
         let r = vm.metered(|| {
             let input = lua.create_userdata(bake::Image::input(cx.input))?;
             let p = values::recording_reads(
@@ -920,6 +957,7 @@ impl Script {
             let out = func.call::<Value>((input, p, ctx))?;
             conv(bake::blobs_from_lua(&self.specs, &out))
         });
+        vm.meter.stopped_by(None);
         lua.remove_app_data::<bake::BakeState>();
         lua.remove_app_data::<bake::Pixels>();
         return_images_to_budget(lua);
@@ -1138,7 +1176,7 @@ impl Drop for VmLease<'_> {
 
 #[derive(Default)]
 struct Cache {
-    params: Option<(BTreeMap<String, ParamValue>, Table)>,
+    params: Option<(values::ShownParams, Table)>,
     ctx: Option<(CtxKey, Value)>,
     inputs: InputsSeen,
     point_maps: HashMap<Hook, (InputsSeen, Function)>,
@@ -1209,17 +1247,23 @@ struct Args<'a> {
 
 impl Args<'_> {
     fn read_only_params(&mut self, p: &Params) -> mlua::Result<Table> {
-        self.read_only(Box::new(p.iter()))
+        self.read_only(values::ShownParams {
+            params: p.clone(),
+            hidden: None,
+        })
     }
 
     fn read_only_params_without(&mut self, p: &Params, hidden: &str) -> mlua::Result<Table> {
-        self.read_only(Box::new(p.iter().filter(move |(k, _)| *k != hidden)))
+        self.read_only(values::ShownParams {
+            params: p.clone(),
+            hidden: Some(hidden.to_string()),
+        })
     }
 
-    fn read_only(&mut self, entries: values::Entries) -> mlua::Result<Table> {
+    fn read_only(&mut self, shown: values::ShownParams) -> mlua::Result<Table> {
         let r = match &mut self.cache.params {
             Some((old, t)) => {
-                values::update_params(self.lua, self.specs, old, t, entries).map(|table| {
+                values::update_params(self.lua, self.specs, old, t, shown).map(|table| {
                     if table == values::ParamsTable::Updated {
                         self.cache.inputs.changed();
                     }
@@ -1228,17 +1272,10 @@ impl Args<'_> {
             }
             None => {
                 self.cache.inputs.changed();
-                let entries: Vec<_> = entries.collect();
-                let seen = entries
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), (*v).clone()))
-                    .collect();
-                values::entries_to_lua(self.lua, self.specs, Box::new(entries.into_iter())).inspect(
-                    |t| {
-                        values::freeze(&Value::Table(t.clone()));
-                        self.cache.params = Some((seen, t.clone()));
-                    },
-                )
+                values::entries_to_lua(self.lua, self.specs, shown.entries()).inspect(|t| {
+                    values::freeze(&Value::Table(t.clone()));
+                    self.cache.params = Some((shown, t.clone()));
+                })
             }
         };
         if r.is_err() {

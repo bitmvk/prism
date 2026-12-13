@@ -392,7 +392,7 @@ impl ModelStore {
             let session = self.load_on(&m, accel)?;
             self.infer(&m, &session, size, &data)
         })?;
-        mask_from_output(&m, &shape, &values)
+        mask_from_output(&m, &shape, values)
     }
 
     fn load_on(&self, m: &Manifest, accel: Accelerator) -> Result<Session> {
@@ -479,7 +479,7 @@ impl ModelStore {
             let session = self.load_on(&m, accel)?;
             self.infer_matting(&m, &session, &data, dist)
         })?;
-        let alpha = mask_from_output(&m, &out.shape, &out.values)?.values;
+        let alpha = mask_from_output(&m, &out.shape, out.values)?.values;
         Ok(MattedTile {
             alpha,
             trimap: out.fed_distance_maps,
@@ -588,8 +588,7 @@ impl ModelStore {
             crate::Layout::Nchw => vec![1, 3, h, w],
             crate::Layout::Nhwc => vec![1, h, w, 3],
         };
-        let ort_owns_its_input = data.to_vec();
-        let input = ort::value::Tensor::from_array((shape, ort_owns_its_input))?;
+        let input = ort::value::TensorRef::from_array_view((shape, data))?;
         let mut sess = lock(sess);
         let in_name = match &m.input.name {
             Some(n) => n.clone(),
@@ -690,7 +689,7 @@ pub(crate) fn open_session(path: &Path) -> Result<ort::session::Session> {
     Ok(b.commit_from_file(path)?)
 }
 
-pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> Result<MlMask> {
+pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: Vec<f32>) -> Result<MlMask> {
     let (c, h, w, nhwc) = match dims {
         [h, w] | [1, h, w] => (1, *h, *w, false),
         [1, a, b, d] => {
@@ -712,32 +711,25 @@ pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> 
             "output {dims:?} has no channel {ch}"
         )));
     }
-    let mut v: Vec<f32> = (0..h * w)
-        .map(|i| {
-            if nhwc {
-                values[i * c + ch]
-            } else {
-                values[ch * h * w + i]
-            }
-        })
-        .collect();
-    if m.output.activation == Activation::Sigmoid {
-        v.iter_mut().for_each(|x| *x = 1.0 / (1.0 + (-*x).exp()));
-    }
+    let mut v = match (c, nhwc) {
+        (1, _) => values,
+        (_, true) => (values.iter().skip(ch).step_by(c).copied()).collect(),
+        (_, false) => values[ch * h * w..(ch + 1) * h * w].to_vec(),
+    };
+    let sigmoid = m.output.activation == Activation::Sigmoid;
+    let activated = |x: f32| if sigmoid { 1.0 / (1.0 + (-x).exp()) } else { x };
+    let in_unit_range = |x: f32| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
     if m.output.normalize == Normalize::MinMax {
-        let (lo, hi) = v
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
-        let span = (hi - lo).max(1e-6);
-        v.iter_mut().for_each(|x| *x = (*x - lo) / span);
-    }
-    v.iter_mut().for_each(|x| {
-        *x = if x.is_finite() {
-            x.clamp(0.0, 1.0)
-        } else {
-            0.0
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for x in v.iter_mut() {
+            *x = activated(*x);
+            (lo, hi) = (lo.min(*x), hi.max(*x));
         }
-    });
+        let span = (hi - lo).max(1e-6);
+        v.iter_mut().for_each(|x| *x = in_unit_range((*x - lo) / span));
+    } else {
+        v.iter_mut().for_each(|x| *x = in_unit_range(activated(*x)));
+    }
     Ok(MlMask {
         size: Size::new(w as u32, h as u32),
         values: v,

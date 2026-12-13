@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 const TOOLS_DIR: &str = "tools";
 const MANIFEST_FILE: &str = "tool.toml";
+const MANIFEST_ID_KEY: &str = "id";
 const SHARED_MODULES_DIR: &str = "shared";
 const APP_CORE_MODULES_DIR: &str = "core";
 const INCLUDE_DIRECTIVE: &str = "#include";
@@ -35,9 +36,10 @@ fn main() {
             dir.strip_prefix(&tools)
                 .expect("a package lies under tools/"),
         );
+        let id = manifest_id(&dir.join(MANIFEST_FILE));
         writeln!(
             source,
-            "    Package {{\n        dir: {name:?},\n        files: &["
+            "    Package {{\n        dir: {name:?},\n        id: {id:?},\n        files: &["
         )
         .unwrap();
         for (file, path) in files {
@@ -54,6 +56,24 @@ fn main() {
     let out =
         PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join(CATALOGUE_FILE);
     std::fs::write(out, source).expect("the catalogue is written to OUT_DIR");
+}
+
+fn manifest_id(manifest: &Path) -> String {
+    let text = std::fs::read_to_string(manifest)
+        .unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
+    let table: toml::Table = text
+        .parse()
+        .unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
+    table
+        .get(MANIFEST_ID_KEY)
+        .and_then(toml::Value::as_str)
+        .unwrap_or_else(|| {
+            panic!(
+                "{}: a built-in manifest states its `{MANIFEST_ID_KEY}`",
+                manifest.display()
+            )
+        })
+        .to_string()
 }
 
 fn package_dirs(tools: &Path) -> Vec<PathBuf> {

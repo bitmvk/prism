@@ -74,33 +74,61 @@ fn opencv_ellipse_half_widths_per_row(r: u32) -> Vec<usize> {
         .collect()
 }
 
+fn worker_count() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+fn rows_per_worker(h: usize) -> usize {
+    h.div_ceil(worker_count()).max(1)
+}
+
 fn dilate_ellipse(seed: &[bool], size: Size, r: u32) -> Vec<bool> {
     let (w, h) = (size.w as usize, size.h as usize);
     let rows = opencv_ellipse_half_widths_per_row(r);
     let r = r as usize;
     let mut prefix = vec![0u32; h * (w + 1)];
     let mut row_any = vec![false; h];
-    for y in 0..h {
-        let p = &mut prefix[y * (w + 1)..(y + 1) * (w + 1)];
-        for x in 0..w {
-            p[x + 1] = p[x] + seed[y * w + x] as u32;
-        }
-        row_any[y] = p[w] > 0;
-    }
-    let mut out = vec![false; w * h];
-    for y in 0..h {
-        let ys = y.saturating_sub(r)..(y + r + 1).min(h);
-        if !ys.clone().any(|yy| row_any[yy]) {
-            continue;
-        }
-        for x in 0..w {
-            out[y * w + x] = ys.clone().any(|yy| {
-                let half = rows[yy + r - y];
-                let p = &prefix[yy * (w + 1)..];
-                p[(x + half + 1).min(w)] > p[x.saturating_sub(half)]
+    let band = rows_per_worker(h);
+    std::thread::scope(|scope| {
+        for ((prefix, row_any), seed) in (prefix.chunks_mut(band * (w + 1)))
+            .zip(row_any.chunks_mut(band))
+            .zip(seed.chunks(band * w))
+        {
+            scope.spawn(move || {
+                for ((p, any), seed) in (prefix.chunks_mut(w + 1))
+                    .zip(row_any.iter_mut())
+                    .zip(seed.chunks(w))
+                {
+                    for x in 0..w {
+                        p[x + 1] = p[x] + seed[x] as u32;
+                    }
+                    *any = p[w] > 0;
+                }
             });
         }
-    }
+    });
+    let mut out = vec![false; w * h];
+    let (prefix, row_any, rows) = (&prefix, &row_any, &rows);
+    std::thread::scope(|scope| {
+        for (chunk, out) in out.chunks_mut(band * w).enumerate() {
+            scope.spawn(move || {
+                for (dy, out) in out.chunks_mut(w).enumerate() {
+                    let y = chunk * band + dy;
+                    let ys = y.saturating_sub(r)..(y + r + 1).min(h);
+                    if !ys.clone().any(|yy| row_any[yy]) {
+                        continue;
+                    }
+                    for (x, o) in out.iter_mut().enumerate() {
+                        *o = ys.clone().any(|yy| {
+                            let half = rows[yy + r - y];
+                            let p = &prefix[yy * (w + 1)..];
+                            p[(x + half + 1).min(w)] > p[x.saturating_sub(half)]
+                        });
+                    }
+                }
+            });
+        }
+    });
     out
 }
 

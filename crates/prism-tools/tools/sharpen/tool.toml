@@ -23,12 +23,6 @@ name = "blur_v"
 wgsl = "blur_v.wgsl"
 reach = { param = "radius", times = 3.0, render_px = 2, along = "y" }
 reads = ["h"]
-writes = { name = "blur", format = "rgba16f" }
-
-[[kind.passes]]
-name = "combine"
-wgsl = "combine.wgsl"
-reads = ["blur"]
 writes = { name = "out", format = "rgba32f" }
 
 [[params]]

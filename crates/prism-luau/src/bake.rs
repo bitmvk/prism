@@ -8,6 +8,7 @@ use prism_core::host::{
 use prism_core::params::{ParamKind, ParamSpec};
 use prism_core::tool::HostValuesRead;
 use prism_core::tool::{Blob, BlobData, CpuImage, Ctx};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -91,12 +92,12 @@ impl Image {
         size: Size,
         channels: usize,
         format: Format,
-        fill: impl FnOnce(&mut Vec<f32>),
+        values: impl FnOnce() -> Vec<f32>,
     ) -> mlua::Result<Self> {
         let n = size.w as usize * size.h as usize * channels;
         let lease = lease_collecting_dropped_images(lua, &budget(lua)?, n * size_of::<f32>())?;
-        let mut data = vec![0.0; n];
-        fill(&mut data);
+        let data = values();
+        assert_eq!(data.len(), n, "an image holds one value per channel of every pixel");
         Ok(Self {
             size,
             channels,
@@ -152,6 +153,15 @@ impl Image {
     }
 }
 
+const _: () = assert!(
+    cfg!(target_endian = "little"),
+    "a Luau buffer holds little-endian f32s, which are a row's bytes as they lie in memory only on a little-endian target"
+);
+
+fn little_endian_bytes(row: &[f32]) -> &[u8] {
+    bytemuck::cast_slice(row)
+}
+
 impl UserData for Image {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("size", |_, img, ()| Ok((img.size.w, img.size.h)));
@@ -189,10 +199,9 @@ impl UserData for Image {
                 let img = ud.borrow::<Image>()?;
                 let n = img.row_len();
                 let row = &img.data[y as usize * n..(y as usize + 1) * n];
-                let bytes: Vec<u8> = row.iter().flat_map(|v| v.to_le_bytes()).collect();
                 Ok((
                     Value::Number(y as f64),
-                    Value::Buffer(lua.create_buffer(bytes)?),
+                    Value::Buffer(lua.create_buffer(little_endian_bytes(row))?),
                 ))
             })
         });
@@ -206,12 +215,9 @@ impl UserData for Image {
                     buf.len()
                 )));
             }
-            let bytes = buf.to_vec();
             let row = &mut img.data[y * n..(y + 1) * n];
-            for (d, b) in row.iter_mut().zip(bytes.as_chunks::<4>().0) {
-                *d = f32::from_le_bytes(*b);
-            }
-            Ok(())
+            std::io::Read::read_exact(&mut buf.cursor(), bytemuck::cast_slice_mut(row))
+                .map_err(mlua::Error::external)
         });
         m.add_meta_method(mlua::MetaMethod::ToString, |_, img, ()| {
             Ok(format!(
@@ -233,7 +239,6 @@ pub(crate) enum MlAccess {
 
 pub(crate) struct BakeState {
     pub ml: MlAccess,
-    pub cancel: Arc<std::sync::atomic::AtomicBool>,
     pub host_reads: HostReadLog,
 }
 
@@ -377,7 +382,8 @@ fn blob(
             )));
         }
     };
-    let img = Image::make(lua, size, channels, format, |_| {})?;
+    let n = size.w as usize * size.h as usize * channels;
+    let img = Image::make(lua, size, channels, format, || vec![0.0; n])?;
     lua.create_userdata(img).map(Value::UserData)
 }
 
@@ -389,9 +395,10 @@ fn blur(lua: &Lua, (src, sigma): (Value, f64)) -> mlua::Result<Value> {
             "prism.blur: sigma must be in 0..={MAX_SIDE}, not {sigma}"
         )));
     }
-    let img = Image::make(lua, src.size, src.channels, src.format, |out| {
-        out.copy_from_slice(&src.data);
-        gaussian(out, src.size, src.channels, sigma);
+    let img = Image::make(lua, src.size, src.channels, src.format, || {
+        let mut out = src.data.clone();
+        gaussian(&mut out, src.size, src.channels, sigma);
+        out
     })?;
     lua.create_userdata(img).map(Value::UserData)
 }
@@ -403,8 +410,8 @@ fn resize(lua: &Lua, (src, w, h): (Value, f64, f64)) -> mlua::Result<Value> {
         count(w, 1, MAX_SIDE, "width")?,
         count(h, 1, MAX_SIDE, "height")?,
     );
-    let img = Image::make(lua, to, src.channels, src.format, |out| {
-        *out = resample(&src.data, src.size, src.channels, to);
+    let img = Image::make(lua, to, src.channels, src.format, || {
+        resample(&src.data, src.size, src.channels, to)
     })?;
     lua.create_userdata(img).map(Value::UserData)
 }
@@ -449,11 +456,10 @@ fn min_filter(lua: &Lua, (src, radius): (Value, f64)) -> mlua::Result<Value> {
     pixels(lua, "prism.min_filter")?;
     let src = image_arg(&src, "prism.min_filter", 1)?;
     let r = count(radius, 0, MAX_SIDE, "radius")? as usize;
-    let img = Image::make(lua, src.size, src.channels, src.format, |out| {
-        out.copy_from_slice(&src.data);
-        let (w, h, ch) = (src.size.w as usize, src.size.h as usize, src.channels);
-        min_lines(out, h, w, ch, w * ch, ch, r);
-        min_lines(out, w, h, w * ch, ch, ch, r);
+    let img = Image::make(lua, src.size, src.channels, src.format, || {
+        let mut out = src.data.clone();
+        min_filter_both_axes(&mut out, src.size, src.channels, r);
+        out
     })?;
     lua.create_userdata(img).map(Value::UserData)
 }
@@ -573,7 +579,7 @@ fn ml_run(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value
         );
         return Ok((Value::Nil, Some(why)));
     }
-    let img = Image::make(lua, size, 1, Format::U8, |out| *out = values)?;
+    let img = Image::make(lua, size, 1, Format::U8, || values)?;
     Ok((Value::UserData(lua.create_userdata(img)?), None))
 }
 
@@ -639,14 +645,22 @@ fn lease_collecting_dropped_images(
 }
 
 fn gaussian(data: &mut [f32], size: Size, ch: usize, sigma: f64) {
-    let (w, h) = (size.w as usize, size.h as usize);
     for r in box_radii(sigma) {
         if r == 0 {
             continue;
         }
-        box_lines(data, h, w, ch, w * ch, ch, r);
-        box_lines(data, w, h, w * ch, ch, ch, r);
+        filter_lines(data, size, ch, Along::Rows, |line, out, _| box_line(line, r, out));
+        filter_lines(data, size, ch, Along::Columns, |line, out, _| box_line(line, r, out));
     }
+}
+
+fn min_filter_both_axes(data: &mut [f32], size: Size, ch: usize, r: usize) {
+    filter_lines(data, size, ch, Along::Rows, |line, out, candidates| {
+        min_line(line, r, candidates, out)
+    });
+    filter_lines(data, size, ch, Along::Columns, |line, out, candidates| {
+        min_line(line, r, candidates, out)
+    });
 }
 
 const BOX_BLUR_PASSES: usize = 3;
@@ -667,72 +681,142 @@ fn box_radii(sigma: f64) -> [usize; BOX_BLUR_PASSES] {
     })
 }
 
-fn box_lines(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Along {
+    Rows,
+    Columns,
+}
+
+const VALUES_WORTH_A_THREAD: usize = 1 << 16;
+
+fn workers_for(values: usize, lines: usize) -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(values / VALUES_WORTH_A_THREAD)
+        .clamp(1, lines.max(1))
+}
+
+type LineFilter<'f> = dyn Fn(&[f32], &mut [f32], &mut VecDeque<usize>) + Sync + 'f;
+
+struct LineScratch {
+    line: Vec<f32>,
+    filtered: Vec<f32>,
+    candidates: VecDeque<usize>,
+}
+
+impl LineScratch {
+    fn of(len: usize) -> Self {
+        Self {
+            line: vec![0.0; len],
+            filtered: vec![0.0; len],
+            candidates: VecDeque::with_capacity(len),
+        }
+    }
+
+    fn filter(&mut self, filter: &LineFilter<'_>) {
+        filter(&self.line, &mut self.filtered, &mut self.candidates);
+    }
+}
+
+fn filter_lines(
     data: &mut [f32],
-    lines: usize,
-    len: usize,
-    px_step: usize,
-    line_step: usize,
+    size: Size,
     ch: usize,
-    r: usize,
+    along: Along,
+    filter: impl Fn(&[f32], &mut [f32], &mut VecDeque<usize>) + Sync,
 ) {
-    let mut line = vec![0.0f32; len];
-    let at = |j: i64| j.clamp(0, len as i64 - 1) as usize;
-    let k = 1.0 / (2 * r + 1) as f64;
-    for i in 0..lines {
-        for c in 0..ch {
-            let idx = |j: usize| i * line_step + j * px_step + c;
-            for (j, v) in line.iter_mut().enumerate() {
-                *v = data[idx(j)];
+    let (w, h) = (size.w as usize, size.h as usize);
+    let row_len = w * ch;
+    if row_len == 0 || h == 0 {
+        return;
+    }
+    let filter: &LineFilter<'_> = &filter;
+    match along {
+        Along::Rows => {
+            let band_rows = h.div_ceil(workers_for(data.len(), h));
+            std::thread::scope(|scope| {
+                for band in data.chunks_mut(band_rows * row_len) {
+                    scope.spawn(move || {
+                        let mut s = LineScratch::of(w);
+                        for row in band.chunks_mut(row_len) {
+                            for c in 0..ch {
+                                for (v, px) in s.line.iter_mut().zip(row.chunks(ch)) {
+                                    *v = px[c];
+                                }
+                                s.filter(filter);
+                                for (px, v) in row.chunks_mut(ch).zip(&s.filtered) {
+                                    px[c] = *v;
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        Along::Columns => {
+            let band_px = w.div_ceil(workers_for(data.len(), w));
+            let mut bands: Vec<Vec<&mut [f32]>> = Vec::new();
+            for row in data.chunks_mut(row_len) {
+                for (i, segment) in row.chunks_mut(band_px * ch).enumerate() {
+                    if bands.len() == i {
+                        bands.push(Vec::with_capacity(h));
+                    }
+                    bands[i].push(segment);
+                }
             }
-            let mut acc: f64 = (-(r as i64)..=r as i64).map(|j| line[at(j)] as f64).sum();
-            for j in 0..len {
-                data[idx(j)] = (acc * k) as f32;
-                acc +=
-                    line[at(j as i64 + r as i64 + 1)] as f64 - line[at(j as i64 - r as i64)] as f64;
-            }
+            std::thread::scope(|scope| {
+                for mut band in bands {
+                    scope.spawn(move || {
+                        let mut s = LineScratch::of(h);
+                        let values = band.first().map_or(0, |segment| segment.len());
+                        for k in 0..values {
+                            for (v, segment) in s.line.iter_mut().zip(band.iter()) {
+                                *v = segment[k];
+                            }
+                            s.filter(filter);
+                            for (segment, v) in band.iter_mut().zip(&s.filtered) {
+                                segment[k] = *v;
+                            }
+                        }
+                    });
+                }
+            });
         }
     }
 }
 
-fn min_lines(
-    data: &mut [f32],
-    lines: usize,
-    len: usize,
-    px_step: usize,
-    line_step: usize,
-    ch: usize,
-    r: usize,
-) {
+fn box_line(line: &[f32], r: usize, out: &mut [f32]) {
+    let len = line.len();
+    let at = |j: i64| j.clamp(0, len as i64 - 1) as usize;
+    let k = 1.0 / (2 * r + 1) as f64;
+    let mut acc: f64 = (-(r as i64)..=r as i64).map(|j| line[at(j)] as f64).sum();
+    for (j, o) in out.iter_mut().enumerate() {
+        *o = (acc * k) as f32;
+        acc += line[at(j as i64 + r as i64 + 1)] as f64 - line[at(j as i64 - r as i64)] as f64;
+    }
+}
+
+fn min_line(line: &[f32], r: usize, increasing_candidates: &mut VecDeque<usize>, out: &mut [f32]) {
     let nan_as_infinity = |v: f32| if v.is_nan() { f32::INFINITY } else { v };
-    let mut line = vec![0.0f32; len];
-    let mut increasing_candidates = std::collections::VecDeque::with_capacity(len);
-    for i in 0..lines {
-        for c in 0..ch {
-            let idx = |j: usize| i * line_step + j * px_step + c;
-            for (j, v) in line.iter_mut().enumerate() {
-                *v = nan_as_infinity(data[idx(j)]);
+    let len = line.len();
+    increasing_candidates.clear();
+    for j in 0..len + r {
+        if j < len {
+            while increasing_candidates
+                .back()
+                .is_some_and(|&b: &usize| nan_as_infinity(line[b]) >= nan_as_infinity(line[j]))
+            {
+                increasing_candidates.pop_back();
             }
-            increasing_candidates.clear();
-            for j in 0..len + r {
-                if j < len {
-                    while increasing_candidates
-                        .back()
-                        .is_some_and(|&b: &usize| line[b] >= line[j])
-                    {
-                        increasing_candidates.pop_back();
-                    }
-                    increasing_candidates.push_back(j);
-                }
-                let Some(out) = j.checked_sub(r) else {
-                    continue;
-                };
-                while increasing_candidates.front().is_some_and(|&f| f + r < out) {
-                    increasing_candidates.pop_front();
-                }
-                data[idx(out)] = line[increasing_candidates[0]];
-            }
+            increasing_candidates.push_back(j);
         }
+        let Some(at) = j.checked_sub(r) else {
+            continue;
+        };
+        while increasing_candidates.front().is_some_and(|&f| f + r < at) {
+            increasing_candidates.pop_front();
+        }
+        out[at] = nan_as_infinity(line[increasing_candidates[0]]);
     }
 }
 
@@ -769,21 +853,39 @@ fn resample(data: &[f32], size: Size, ch: usize, to: Size) -> Vec<f32> {
     );
     let tx = taps(size.w, to.w);
     let mut rows = vec![0.0f32; tw * h * ch];
-    for y in 0..h {
-        for (x, t) in tx.iter().enumerate() {
-            for c in 0..ch {
-                rows[(y * tw + x) * ch + c] =
-                    t.iter().map(|(j, k)| data[(y * w + j) * ch + c] * k).sum();
-            }
+    let band_rows = h.div_ceil(workers_for(rows.len(), h));
+    std::thread::scope(|scope| {
+        for (band, out) in rows.chunks_mut(band_rows * tw * ch).enumerate() {
+            let tx = &tx;
+            scope.spawn(move || {
+                for (dy, out) in out.chunks_mut(tw * ch).enumerate() {
+                    let y = band * band_rows + dy;
+                    for (x, t) in tx.iter().enumerate() {
+                        for c in 0..ch {
+                            out[x * ch + c] =
+                                t.iter().map(|(j, k)| data[(y * w + j) * ch + c] * k).sum();
+                        }
+                    }
+                }
+            });
         }
-    }
+    });
     let ty = taps(size.h, to.h);
     let mut out = vec![0.0f32; tw * th * ch];
-    for (y, t) in ty.iter().enumerate() {
-        for x in 0..tw * ch {
-            out[y * tw * ch + x] = t.iter().map(|(j, k)| rows[j * tw * ch + x] * k).sum();
+    let band_rows = th.div_ceil(workers_for(out.len(), th));
+    std::thread::scope(|scope| {
+        for (band, out) in out.chunks_mut(band_rows * tw * ch).enumerate() {
+            let (ty, rows) = (&ty, &rows);
+            scope.spawn(move || {
+                for (dy, out) in out.chunks_mut(tw * ch).enumerate() {
+                    let t = &ty[band * band_rows + dy];
+                    for (x, o) in out.iter_mut().enumerate() {
+                        *o = t.iter().map(|(j, k)| rows[j * tw * ch + x] * k).sum();
+                    }
+                }
+            });
         }
-    }
+    });
     out
 }
 
@@ -821,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn min_lines_matches_a_naive_minimum() {
+    fn the_min_filter_matches_a_naive_minimum_in_every_band_of_rows_and_columns() {
         let mut seed = 7u64;
         let mut next = move || {
             seed ^= seed << 13;
@@ -836,6 +938,7 @@ mod tests {
             (9, 4, 1, 4),
             (5, 6, 3, 20),
             (16, 3, 1, 2),
+            (300, 260, 1, 2),
         ] {
             let data: Vec<f32> = (0..w * h * ch)
                 .map(|_| match next() % 9 {
@@ -845,8 +948,7 @@ mod tests {
                 })
                 .collect();
             let mut fast = data.clone();
-            min_lines(&mut fast, h, w, ch, w * ch, ch, r);
-            min_lines(&mut fast, w, h, w * ch, ch, ch, r);
+            min_filter_both_axes(&mut fast, Size::new(w as u32, h as u32), ch, r);
             let at = |x: usize, y: usize, c: usize| data[(y * w + x) * ch + c];
             for y in 0..h {
                 for x in 0..w {

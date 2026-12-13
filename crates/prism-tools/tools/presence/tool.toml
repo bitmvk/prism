@@ -99,15 +99,7 @@ name = "texture_v"
 wgsl = "texture_v.wgsl"
 reach = { hook = true, along = "y" }
 raw = "every_texel"
-reads = ["tex_h"]
-writes = { name = "tex_blur", format = "rgba32f" }
-when = ["presence.texture"]
-
-[[kind.passes]]
-name = "texture_combine"
-wgsl = "texture_combine.wgsl"
-raw = "every_texel"
-reads = ["s1", "tex_blur"]
+reads = ["s1", "tex_h"]
 writes = { name = "s2", format = "rgba32f" }
 when = ["presence.texture"]
 fallback = "s1"

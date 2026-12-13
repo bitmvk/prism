@@ -2,7 +2,7 @@ use prism_core::Engine;
 use prism_core::host::{LensProfile, LensProfiles};
 use prism_core::io::LensInfo;
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const DATA: &[u8] = include_bytes!("../data/lensfun/vignetting.lf.z");
@@ -415,14 +415,15 @@ impl LensProfileSource {
 
     pub fn profile(&self, info: &LensInfo) -> Option<Profile> {
         let query = ProfileQuery::of(info);
-        let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(known) = memo.get(&query) {
+        let memo = || self.memo.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(known) = memo().get(&query) {
             return known.clone();
         }
+        let found = profile(info, &self.user_layers);
+        let mut memo = memo();
         if memo.len() >= MEMOISED_QUERIES_MAX {
             memo.clear();
         }
-        let found = profile(info, &self.user_layers);
         memo.insert(query, found.clone());
         found
     }
@@ -491,10 +492,14 @@ impl Db {
         }
         let elements = |tag: &'static str| root.descendants().filter(move |n| n.has_tag_name(tag));
         let declared: Vec<String> = elements("mount").filter_map(|m| text(m, "name")).collect();
-        let interchangeable = |mount: &str| {
-            declared.iter().any(|d| d == mount)
-                || db().cameras.iter().any(|c| !c.fixed && c.mount == mount)
-        };
+        let interchangeable_mounts: HashSet<&str> = (declared.iter().map(String::as_str))
+            .chain(
+                (db().cameras.iter())
+                    .filter(|c| !c.fixed)
+                    .map(|c| c.mount.as_str()),
+            )
+            .collect();
+        let interchangeable = |mount: &str| interchangeable_mounts.contains(mount);
         let mut out = Db::default();
         for cam in elements("camera") {
             let (Some(maker), Some(model), Some(mount), Some(crop)) = (
@@ -739,7 +744,6 @@ fn words(s: &str) -> Vec<String> {
         Digit,
     }
     let s = s.to_lowercase().replace("1:", " f");
-    let chars: Vec<char> = s.chars().collect();
     let class = |c: char| {
         if c.is_ascii_digit() {
             Some(Class::Digit)
@@ -752,21 +756,23 @@ fn words(s: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut cur_class = None;
-    for (i, &c) in chars.iter().enumerate() {
-        let prev = i.checked_sub(1).and_then(|j| class(chars[j]));
-        let next = chars.get(i + 1).and_then(|&n| class(n));
+    let mut previous_class = None;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        let this_class = class(c);
+        let next = chars.peek().and_then(|&n| class(n));
+        let prev = std::mem::replace(&mut previous_class, this_class);
         let joins = (c == '.' && prev == Some(Class::Digit) && next == Some(Class::Digit))
             || (c == '-' && prev.is_some() && prev == next);
         if joins {
             cur.push(c);
             continue;
         }
-        let cl = class(c);
-        if (cl.is_none() || cl != cur_class) && !cur.is_empty() {
+        if (this_class.is_none() || this_class != cur_class) && !cur.is_empty() {
             out.push(std::mem::take(&mut cur));
         }
-        cur_class = cl;
-        if cl.is_some() {
+        cur_class = this_class;
+        if this_class.is_some() {
             cur.push(c);
         }
     }

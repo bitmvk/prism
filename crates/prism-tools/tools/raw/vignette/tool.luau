@@ -82,13 +82,52 @@ local function negative_zero_first(a: number, b: number): boolean
 	return a < b or (a == 0 and b == 0 and 1 / a < 0 and 1 / b > 0)
 end
 
-local function median_sorting_in_place(v: { number }): number
-	table.sort(v, negative_zero_first)
+local function kth_in_place(v: { number }, k: number): number
+	local lo, hi = 1, #v
+	while lo < hi do
+		local pivot = v[(lo + hi) // 2]
+		local i, j = lo, hi
+		while i <= j do
+			while negative_zero_first(v[i], pivot) do
+				i += 1
+			end
+			while negative_zero_first(pivot, v[j]) do
+				j -= 1
+			end
+			if i <= j then
+				v[i], v[j] = v[j], v[i]
+				i += 1
+				j -= 1
+			end
+		end
+		if k <= j then
+			hi = j
+		elseif k >= i then
+			lo = i
+		else
+			break
+		end
+	end
+	return v[k]
+end
+
+local function first_from(v: { number }, from: number): number
+	local m = v[from]
+	for i = from + 1, #v do
+		if negative_zero_first(v[i], m) then
+			m = v[i]
+		end
+	end
+	return m
+end
+
+local function median_reordering_in_place(v: { number }): number
 	local n = #v
 	if n % 2 == 1 then
-		return v[n // 2 + 1]
+		return kth_in_place(v, n // 2 + 1)
 	end
-	return r32(0.5 * r32(v[n // 2] + v[n // 2 + 1]))
+	local lower = kth_in_place(v, n // 2)
+	return r32(0.5 * r32(lower + first_from(v, n // 2 + 1)))
 end
 
 local function last_largest_pivot_row(a: { { number } }, col: number, terms: number): number
@@ -206,17 +245,20 @@ local function log_luminance_nan_where_unusable(img: Image, w: number, h: number
 end
 
 local function box_blurred_3x3(lum: { number }, w: number, h: number): { number }
+	local across = table.create(w * h, 0 / 0)
+	for y = 0, h - 1 do
+		local row = y * w + 1
+		for x = 1, w - 2 do
+			local i = row + x
+			across[i] = r32(r32(lum[i - 1] + lum[i]) + lum[i + 1])
+		end
+	end
 	local smooth = table.create(w * h, 0 / 0)
 	for y = 1, h - 2 do
+		local row = y * w + 1
 		for x = 1, w - 2 do
-			local s = 0
-			for dy = -1, 1 do
-				local base = (y + dy) * w + x + 1
-				for dx = -1, 1 do
-					s = r32(s + lum[base + dx])
-				end
-			end
-			smooth[y * w + x + 1] = r32(s / 9)
+			local i = row + x
+			smooth[i] = r32(r32(r32(across[i - w] + across[i]) + across[i + w]) / 9)
 		end
 	end
 	return smooth
@@ -279,16 +321,16 @@ local function ring_slopes_beyond_the_sectors_disagreement(cells: { { number } }
 		for sector = 1, SECTORS do
 			local c = cells[ring * SECTORS + sector]
 			if #c >= SLOPES_PER_CELL_MIN then
-				table.insert(sector_medians, median_sorting_in_place(c))
+				table.insert(sector_medians, median_reordering_in_place(c))
 			end
 		end
 		if #sector_medians >= SECTORS_PER_RING_MIN then
-			local m = median_sorting_in_place(sector_medians)
+			local m = median_reordering_in_place(sector_medians)
 			local deviations = table.create(#sector_medians)
 			for i, x in sector_medians do
 				deviations[i] = math.abs(r32(x - m))
 			end
-			local spread = median_sorting_in_place(deviations)
+			local spread = median_reordering_in_place(deviations)
 			slopes[ring + 1] = sign_with_negative_zero(m) * math.max(r32(math.abs(m) - r32(SECTOR_SPREAD_DISCOUNT * spread)), 0)
 			known += 1
 		end
@@ -299,7 +341,7 @@ end
 local function confidence_every_direction_darkens_alike(by_direction: { { number } }): number?
 	local strongest, weakest = 0, F32_MAX
 	for _, slopes in by_direction do
-		local fall = math.max(-median_sorting_in_place(slopes), 0)
+		local fall = math.max(-median_reordering_in_place(slopes), 0)
 		strongest = math.max(strongest, fall)
 		weakest = math.min(weakest, fall)
 	end

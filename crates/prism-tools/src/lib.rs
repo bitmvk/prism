@@ -38,17 +38,27 @@ fn unregistered(package: &catalogue::Package) -> ToolDef {
     def
 }
 
+fn validated(package: &catalogue::Package) -> ValidatedTool {
+    let def = unregistered(package);
+    let id = def.id.clone();
+    ValidatedTool::from_the_checked_catalogue(def)
+        .unwrap_or_else(|e| panic!("built-in tool {id}: {e}"))
+}
+
 pub fn builtins() -> &'static [ValidatedTool] {
     static BUILTINS: std::sync::OnceLock<Vec<ValidatedTool>> = std::sync::OnceLock::new();
     BUILTINS.get_or_init(|| {
-        (catalogue::PACKAGES.iter())
-            .map(|package| {
-                let def = unregistered(package);
-                let id = def.id.clone();
-                ValidatedTool::from_the_checked_catalogue(def)
-                    .unwrap_or_else(|e| panic!("built-in tool {id}: {e}"))
-            })
-            .collect()
+        let packages = catalogue::PACKAGES;
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let per_thread = packages.len().div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (packages.chunks(per_thread))
+                .map(|chunk| scope.spawn(|| chunk.iter().map(validated).collect::<Vec<_>>()))
+                .collect();
+            (workers.into_iter())
+                .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        })
     })
 }
 

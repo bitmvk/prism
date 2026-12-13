@@ -17,13 +17,7 @@ pub fn is_builtin(id: &str) -> bool {
         std::sync::OnceLock::new();
     IDS.get_or_init(|| {
         (crate::catalogue::PACKAGES.iter())
-            .map(|p| {
-                p.def()
-                    .unwrap_or_else(|e| panic!("built-in package {}: {e}", p.dir))
-                    .tool
-                    .id
-                    .0
-            })
+            .map(|p| p.id.to_string())
             .collect()
     })
     .contains(id)

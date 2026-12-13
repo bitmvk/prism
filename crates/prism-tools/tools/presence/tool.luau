@@ -70,22 +70,70 @@ local function dark_channel(img: Image, w: number, h: number): Image
 	return prism.min_filter(dark, radius)
 end
 
+local function kept_before(m_a: number, at_a: number, m_b: number, at_b: number): boolean
+	return m_a > m_b or (m_a == m_b and at_a < at_b)
+end
+
+local function sift_down_weakest_first(heap_m: { number }, heap_at: { number }, size: number, from: number)
+	local i = from
+	local m, at = heap_m[i], heap_at[i]
+	while true do
+		local child = 2 * i
+		if child > size then
+			break
+		end
+		if child < size and kept_before(heap_m[child], heap_at[child], heap_m[child + 1], heap_at[child + 1]) then
+			child += 1
+		end
+		if not kept_before(m, at, heap_m[child], heap_at[child]) then
+			break
+		end
+		heap_m[i], heap_at[i] = heap_m[child], heap_at[child]
+		i = child
+	end
+	heap_m[i], heap_at[i] = m, at
+end
+
+local function sift_up_weakest_first(heap_m: { number }, heap_at: { number }, from: number)
+	local i = from
+	local m, at = heap_m[i], heap_at[i]
+	while i > 1 do
+		local parent = i // 2
+		if not kept_before(heap_m[parent], heap_at[parent], m, at) then
+			break
+		end
+		heap_m[i], heap_at[i] = heap_m[parent], heap_at[parent]
+		i = parent
+	end
+	heap_m[i], heap_at[i] = m, at
+end
+
 local function brightest_in_order_ties_by_position(dark: Image, w: number, k: number): { number }
-	local top_dark: { number }, top_at: { number } = table.create(k), table.create(k)
+	local heap_m: { number }, heap_at: { number } = table.create(k), table.create(k)
 	local count = 0
 	for y, row in dark:rows() do
 		for x = 0, w - 1 do
 			local m = buffer.readf32(row, x * F32_BYTES)
-			if count < k or m > top_dark[k] then
-				local at = if count < k then count + 1 else k
-				count = at
-				while at > 1 and m > top_dark[at - 1] do
-					top_dark[at], top_at[at] = top_dark[at - 1], top_at[at - 1]
-					at -= 1
-				end
-				top_dark[at], top_at[at] = m, y * w + x
+			if count < k then
+				count += 1
+				heap_m[count], heap_at[count] = m, y * w + x
+				sift_up_weakest_first(heap_m, heap_at, count)
+			elseif m > heap_m[1] then
+				heap_m[1], heap_at[1] = m, y * w + x
+				sift_down_weakest_first(heap_m, heap_at, count, 1)
 			end
 		end
+	end
+	local order = table.create(count)
+	for i = 1, count do
+		order[i] = i
+	end
+	table.sort(order, function(a: number, b: number): boolean
+		return kept_before(heap_m[a], heap_at[a], heap_m[b], heap_at[b])
+	end)
+	local top_at = table.create(count)
+	for i, slot in order do
+		top_at[i] = heap_at[slot]
 	end
 	return top_at
 end
