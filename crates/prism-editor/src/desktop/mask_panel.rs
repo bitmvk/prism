@@ -163,7 +163,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .center_y()
         .radius(5.0)
         .expanded(open)
-        .into_button(format!("desk-mask-{}", id.number()), name.clone(), ButtonFeel::Row)
+        .into_button(crate::desktop::keys::desk_mask(id), name.clone(), ButtonFeel::Row)
         .el()
         .child(chevron(s, open))
         .child(
@@ -196,7 +196,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .child(
             icon_button(
                 s,
-                &format!("desk-mask-eye-{}", id.number()),
+                &crate::desktop::keys::desk_mask_eye(id),
                 if enabled { UiIcon::On } else { UiIcon::Off },
                 if enabled {
                     "Hide this mask"
@@ -237,12 +237,12 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
                     Some(
                         icon_button(
                             s,
-                            &format!("desk-mask-add-{}", id.number()),
+                            &crate::desktop::keys::desk_mask_add(id),
                             UiIcon::Add,
                             "Add a part",
                         )
                         .on_press(move |s: &mut State, tx: &mut Tx| {
-                            let key = format!("desk-mask-add-{}", id.number());
+                            let key = crate::desktop::keys::desk_mask_add(id);
                             type_menu(s, &key, Picker::Join, tx)
                         }),
                     ),
@@ -378,7 +378,7 @@ fn part(
         .center_y()
         .radius(5.0)
         .expanded(open)
-        .into_button(format!("desk-mask-part-{}", id.number()), name.clone(), ButtonFeel::Row)
+        .into_button(crate::desktop::keys::desk_mask_part(id), name.clone(), ButtonFeel::Row)
         .el()
         .child(chevron(s, open))
         .child(
@@ -406,7 +406,7 @@ fn part(
         .children(open.then(|| {
             icon_button(
                 s,
-                &format!("desk-mask-part-delete-{}", id.number()),
+                &crate::desktop::keys::desk_mask_part_delete(id),
                 UiIcon::Remove,
                 "Delete this part",
             )
@@ -420,7 +420,7 @@ fn part(
             }
         });
     let mut c = col()
-        .key(format!("desk-mask-part-block-{}", id.number()))
+        .key(crate::desktop::keys::desk_mask_part_block(id))
         .w_full()
         .clip_rounded(0.0)
         .child(head);

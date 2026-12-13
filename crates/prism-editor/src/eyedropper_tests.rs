@@ -739,7 +739,7 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     let shown = |rt: &Rt, key: &str| crate::current_scalar(&rt.state, id, &ParamPath::key(key));
     assert_eq!(shown(&rt, "temperature"), Some(5210.0));
     assert_eq!(shown(&rt, "tint"), Some(12.0));
-    assert!(!has_key(&rt, &format!("wb-relative-{}", id.number())));
+    assert!(!has_key(&rt, &crate::white_balance::keys::wb_relative(id)));
 
     rt.update(|s, _| {
         set_param(
@@ -805,7 +805,7 @@ fn white_balance_notes_a_file_without_an_as_shot_white() {
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
-    assert!(has_key(&rt, &format!("wb-relative-{}", id.number())));
+    assert!(has_key(&rt, &crate::white_balance::keys::wb_relative(id)));
     let temp = param_path!("temperature").clone();
     assert_eq!(crate::current_scalar(&rt.state, id, &temp), Some(6500.0));
     tap(&mut rt, &format!("wb-mode-{}-1", id.number()));

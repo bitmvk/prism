@@ -73,7 +73,7 @@ pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
             text(format!(
                 "This file has no as-shot white: {temperature:.0} K and tint {tint:.0} leave its colors as they are."
             ))
-            .key(format!("wb-relative-{}", id.number()))
+            .key(crate::white_balance::keys::wb_relative(id))
             .font(type_::LABEL)
             .color(tok::theme(true).text_secondary)
             .w_full()
@@ -101,5 +101,13 @@ pub(crate) fn slider_default(def: &ToolDef, ctx: &Ctx, key: &str) -> Option<f32>
         "temperature" => Some(temperature),
         "tint" => Some(tint),
         _ => None,
+    }
+}
+
+pub(crate) mod keys {
+    use prism_core::edit::InstanceId;
+
+    pub(crate) fn wb_relative(id: InstanceId) -> String {
+        format!("wb-relative-{}", id.number())
     }
 }

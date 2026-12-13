@@ -136,13 +136,13 @@ fn entry_row(
             Color::TRANSPARENT
         })
         .hover_group()
-        .into_button(format!("desk-entry-{}", id.number()), name.clone(), ButtonFeel::Row)
+        .into_button(crate::desktop::keys::desk_entry(id), name.clone(), ButtonFeel::Row)
         .el()
         .child(toggle)
         .child(icon(s, icon_id, ROW_ICON).opacity(if enabled && !missing { 1.0 } else { 0.45 }))
         .child(
             rename::reports_its_name_rect(row(), id)
-                .key(entry_name_key(id))
+                .key(crate::desktop::keys::desk_entry_name(id))
                 .grow(1.0)
                 .min_w(0.0)
                 .h(ROW_H)
@@ -169,11 +169,7 @@ pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
     if !s.sides.shown(Side::Left) {
         return None;
     }
-    rename::InlineAt::over(s, id, entry_name_key(id))
-}
-
-pub(super) fn entry_name_key(id: InstanceId) -> String {
-    format!("desk-entry-name-{}", id.number())
+    rename::InlineAt::over(s, id, crate::desktop::keys::desk_entry_name(id))
 }
 
 fn rename_in_place(s: &mut State, id: InstanceId, tx: &mut Tx) {

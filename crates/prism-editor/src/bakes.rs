@@ -469,7 +469,7 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
     }
     let t = tok::theme(true);
     let mut c = col()
-        .key(format!("bake-status-{}", id.number()))
+        .key(crate::bakes::keys::bake_status(id))
         .w_full()
         .py(STATUS_PAD);
     match st.note {
@@ -477,7 +477,7 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
             c = c.child(
                 row().w_full().h(NOTE_H).center_y().child(
                     text(line)
-                        .key(format!("bake-note-{}", id.number()))
+                        .key(crate::bakes::keys::bake_note(id))
                         .font(type_::LABEL)
                         .color(t.text_secondary)
                         .min_w(0.0)
@@ -488,7 +488,7 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
         Some(Note::Progress(p, line)) => {
             let mut note = col().w_full().h(NOTE_H).gap(4.0).justify_center().child(
                 text(line)
-                    .key(format!("bake-progress-text-{}", id.number()))
+                    .key(crate::bakes::keys::bake_progress_text(id))
                     .font(type_::LABEL)
                     .color(t.text_secondary)
                     .min_w(0.0)
@@ -505,7 +505,7 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
         c = c.child(
             el().w_full().h(ERROR_H).clip_soft(0.0).child(
                 text(e)
-                    .key(format!("bake-error-{}", id.number()))
+                    .key(crate::bakes::keys::bake_error(id))
                     .font(type_::LABEL)
                     .color(t.text_secondary)
                     .wrap(),
@@ -514,12 +514,12 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
     }
     c = c.children(st.button.map(|b| match b {
         Button::Bake(label) => {
-            crate::value_entry::dialog_button(crate::Look::of(s), &format!("bake-{}", id.number()), label, true)
+            crate::value_entry::dialog_button(crate::Look::of(s), &crate::bakes::keys::bake(id), label, true)
                 .w_full()
                 .on_press(move |s: &mut State| bake_now(s, id))
         }
         Button::Cancel => {
-            crate::value_entry::dialog_button(crate::Look::of(s), &format!("bake-cancel-{}", id.number()), "Cancel", false)
+            crate::value_entry::dialog_button(crate::Look::of(s), &crate::bakes::keys::bake_cancel(id), "Cancel", false)
                 .w_full()
                 .on_press(move |s: &mut State| {
                     cancel(s, id);
@@ -547,3 +547,31 @@ const BUTTON_H: f32 = 48.0;
 #[cfg(test)]
 #[path = "bakes_tests.rs"]
 pub(crate) mod tests;
+
+pub(crate) mod keys {
+    use prism_core::edit::InstanceId;
+
+    pub(crate) fn bake(id: InstanceId) -> String {
+        format!("bake-{}", id.number())
+    }
+
+    pub(crate) fn bake_note(id: InstanceId) -> String {
+        format!("bake-note-{}", id.number())
+    }
+
+    pub(crate) fn bake_status(id: InstanceId) -> String {
+        format!("bake-status-{}", id.number())
+    }
+
+    pub(crate) fn bake_cancel(id: InstanceId) -> String {
+        format!("bake-cancel-{}", id.number())
+    }
+
+    pub(crate) fn bake_progress_text(id: InstanceId) -> String {
+        format!("bake-progress-text-{}", id.number())
+    }
+
+    pub(crate) fn bake_error(id: InstanceId) -> String {
+        format!("bake-error-{}", id.number())
+    }
+}

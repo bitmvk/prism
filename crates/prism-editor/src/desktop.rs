@@ -668,3 +668,39 @@ impl Shortcut {
 #[cfg(test)]
 #[path = "desktop_tests.rs"]
 mod tests;
+
+pub(crate) mod keys {
+    use prism_core::edit::InstanceId;
+
+    pub(crate) fn desk_mask_add(id: InstanceId) -> String {
+        format!("desk-mask-add-{}", id.number())
+    }
+
+    pub(crate) fn desk_mask(id: InstanceId) -> String {
+        format!("desk-mask-{}", id.number())
+    }
+
+    pub(crate) fn desk_mask_eye(id: InstanceId) -> String {
+        format!("desk-mask-eye-{}", id.number())
+    }
+
+    pub(crate) fn desk_mask_part(id: InstanceId) -> String {
+        format!("desk-mask-part-{}", id.number())
+    }
+
+    pub(crate) fn desk_mask_part_delete(id: InstanceId) -> String {
+        format!("desk-mask-part-delete-{}", id.number())
+    }
+
+    pub(crate) fn desk_mask_part_block(id: InstanceId) -> String {
+        format!("desk-mask-part-block-{}", id.number())
+    }
+
+    pub(crate) fn desk_entry(id: InstanceId) -> String {
+        format!("desk-entry-{}", id.number())
+    }
+
+    pub(crate) fn desk_entry_name(id: InstanceId) -> String {
+        format!("desk-entry-name-{}", id.number())
+    }
+}

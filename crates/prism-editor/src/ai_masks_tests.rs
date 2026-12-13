@@ -115,7 +115,7 @@ fn background_waits_for_make_mask_then_runs_its_model() {
     assert!(!baked(&rt));
     assert_eq!(overlay_peak(&rt), 0, "it selects nothing before its mask");
 
-    tap(&mut rt, &format!("ai-make-{}", id.number()));
+    tap(&mut rt, &crate::ai_masks::keys::ai_make(id));
     assert!(rt.state.bakes.running.contains_key(&id));
     assert!(rt.state.ai.run.is_some(), "the progress dialog shows");
     assert_eq!(overlay_peak(&rt), 0, "nor while its model runs");
@@ -135,7 +135,7 @@ fn background_waits_for_make_mask_then_runs_its_model() {
         "the run is timed"
     );
 
-    tap(&mut rt, &format!("ai-make-{}", id.number()));
+    tap(&mut rt, &crate::ai_masks::keys::ai_make(id));
     assert!(rt.state.ai.run.is_some());
     let req = &rt.state.bakes.running[&id];
     assert!(req.expected_secs.is_some(), "the second run shows progress");
@@ -204,7 +204,7 @@ fn without_a_model_the_layer_says_to_download_one() {
     assert!(status_note(&rt.state, id).unwrap().contains("download"));
     assert!(!baked(&rt));
     rt.frame(1.0 / 60.0);
-    assert!(crate::app_tests::element_rect(&rt, &format!("ai-status-{}", id.number()))[3] > 0.0);
+    assert!(crate::app_tests::element_rect(&rt, &crate::ai_masks::keys::ai_status(id))[3] > 0.0);
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn the_settings_dialog_changes_quality() {
     let mut rt = opened();
     with_store(&mut rt, "dialog", false);
     let id = add_ai(&mut rt, "subject");
-    tap(&mut rt, &format!("ai-settings-{}", id.number()));
+    tap(&mut rt, &crate::ai_masks::keys::ai_settings(id));
     assert_eq!(rt.state.ai.popup, Some(Popup::Settings(id)));
     rt.frame(1.0 / 60.0);
     tap(&mut rt, "ai-refine-two-pass");
@@ -289,7 +289,7 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
     let mut rt = crate::app_tests::opened_at((320.0, 700.0));
     with_store(&mut rt, "radio", false);
     let id = add_ai(&mut rt, "subject");
-    tap(&mut rt, &format!("ai-settings-{}", id.number()));
+    tap(&mut rt, &crate::ai_masks::keys::ai_settings(id));
     rt.frame(1.0);
     check(&rt, "ai-refine", Refine::Off);
     tap(&mut rt, "ai-refine-two-pass-matting");
@@ -325,7 +325,7 @@ fn the_model_dropdown_switches_the_layers_model() {
     install(&mut rt.state, OTHER_ID, "Other");
     let id = add_ai(&mut rt, "subject");
     assert_eq!(ai_mask::model_of(layer(&rt).params()), MODEL_ID);
-    let dropdown = format!("ai-model-dropdown-{}", id.number());
+    let dropdown = crate::ai_masks::keys::ai_model_dropdown(id);
     tap(&mut rt, &dropdown);
     assert_eq!(rt.state.ai.popup, Some(Popup::Models(id)));
     assert!(rt.find("ai-models-menu").is_some());
@@ -352,7 +352,7 @@ fn the_model_menu_makes_default_and_opens_infer_on() {
     install(&mut rt.state, OTHER_ID, "Other");
     let id = add_ai(&mut rt, "subject");
     let more = |rt: &mut Rt| {
-        tap(rt, &format!("ai-model-dropdown-{}", id.number()));
+        tap(rt, &crate::ai_masks::keys::ai_model_dropdown(id));
         tap(rt, &format!("ai-model-more-{OTHER_ID}"));
         assert_eq!(rt.state.ai.popup, Some(Popup::More(id, OTHER_ID.into())));
     };
@@ -571,7 +571,7 @@ fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
     with_store(&mut rt, "no-matting", false);
     set_refine(&mut rt.state, Refine::Matting);
     let id = add_ai(&mut rt, "subject");
-    tap(&mut rt, &format!("ai-make-{}", id.number()));
+    tap(&mut rt, &crate::ai_masks::keys::ai_make(id));
     let toast = crate::app_tests::toast_text(&rt.state);
     assert!(
         toast.contains("No matting model") && toast.contains("Settings"),
@@ -591,7 +591,7 @@ fn a_made_mask_goes_stale_when_a_setting_its_bake_read_changes_and_not_otherwise
     let mut rt = opened();
     with_store(&mut rt, "stale-setting", false);
     let id = add_ai(&mut rt, "subject");
-    tap(&mut rt, &format!("ai-make-{}", id.number()));
+    tap(&mut rt, &crate::ai_masks::keys::ai_make(id));
     bakes_land(&mut rt);
     assert!(baked(&rt));
     let freshness = |rt: &Rt| {
@@ -623,7 +623,7 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
         rt.state.ai.installed.push(Installed { manifest, bytes: 1 });
     }
     let id = add_ai(&mut rt, "subject");
-    tap(&mut rt, &format!("ai-settings-{}", id.number()));
+    tap(&mut rt, &crate::ai_masks::keys::ai_settings(id));
     rt.frame(1.0);
     assert!(rt.find("ai-matting-list").is_none(), "hidden without matting");
 
@@ -716,7 +716,7 @@ fn removing_the_subject_model_a_mask_was_made_with_makes_the_mask_stale() {
     with_store(&mut rt, "removed-model", false);
     install(&mut rt.state, OTHER_ID, "Other");
     let id = add_ai(&mut rt, "subject");
-    tap(&mut rt, &format!("ai-make-{}", id.number()));
+    tap(&mut rt, &crate::ai_masks::keys::ai_make(id));
     bakes_land(&mut rt);
     assert!(baked(&rt));
     assert_eq!(freshness_of(&rt, id), crate::bakes::Freshness::Current);
@@ -762,7 +762,7 @@ fn building_a_bake_panel_reads_no_model_directory() {
     with_store(&mut rt, "panel-reads-no-disk", false);
     let id = bakes::add(&mut rt, bakes::VIGNETTE_MANUAL);
     bakes::open_panel(&mut rt, bakes::VIGNETTE_MANUAL);
-    tap(&mut rt, &format!("bake-{}", id.number()));
+    tap(&mut rt, &crate::bakes::keys::bake(id));
     bakes_land(&mut rt);
     let counted = Arc::new(ListsCounted { store: rt.state.ai.store.clone().unwrap(), lists: Default::default() });
     let models = MaskModels::new(counted.clone()).with_settings(ml_settings(&rt.state));
@@ -771,7 +771,7 @@ fn building_a_bake_panel_reads_no_model_directory() {
     let eng = rt.state.engine.cloned().unwrap();
     rt.state.apply(crate::Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("amount", 10.0f32));
     settled(&mut rt);
-    assert!(rt.find(&format!("bake-status-{}", id.number())).is_some(), "the panel shows the bake's status");
+    assert!(rt.find(&crate::bakes::keys::bake_status(id)).is_some(), "the panel shows the bake's status");
     assert_eq!(freshness_of(&rt, id), crate::bakes::Freshness::Current);
     assert_eq!(counted.lists.load(Ordering::SeqCst), listed_for_the_snapshot, "view builds read the snapshot, not the store");
 }

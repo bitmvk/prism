@@ -434,7 +434,7 @@ fn the_plus_in_the_masks_header_makes_an_empty_mask_and_opens_it() {
     );
     assert_eq!(rt.state.masks.open_mask(), Some(id));
     assert!(
-        shown(&rt, &format!("desk-mask-add-{}", id.number())),
+        shown(&rt, &crate::desktop::keys::desk_mask_add(id)),
         "the new mask opens with its parts"
     );
 }
@@ -445,7 +445,7 @@ fn deleting_the_last_part_keeps_the_mask_on_desktop() {
     step(&mut rt, "desk-tab-masks");
     step(&mut rt, "desk-mask-new");
     let id = masks_of(&rt)[0];
-    step(&mut rt, &format!("desk-mask-add-{}", id.number()));
+    step(&mut rt, &crate::desktop::keys::desk_mask_add(id));
     choose(&mut rt, "builtin.mask.radial");
     let part = {
         let rec = rt.state.session.doc.rec().unwrap();
@@ -461,7 +461,7 @@ fn deleting_the_last_part_keeps_the_mask_on_desktop() {
         crate::PanelView::Layer(part),
         "a new part opens to its settings"
     );
-    step(&mut rt, &format!("desk-mask-part-delete-{}", part.number()));
+    step(&mut rt, &crate::desktop::keys::desk_mask_part_delete(part));
     assert_eq!(masks_of(&rt), [id]);
 }
 
@@ -471,9 +471,9 @@ fn the_plus_inside_a_mask_adds_a_part_and_a_part_opens_to_its_settings() {
     step(&mut rt, "desk-tab-masks");
     step(&mut rt, "desk-mask-new");
     let id = masks_of(&rt)[0];
-    step(&mut rt, &format!("desk-mask-add-{}", id.number()));
+    step(&mut rt, &crate::desktop::keys::desk_mask_add(id));
     choose(&mut rt, "builtin.mask.radial");
-    step(&mut rt, &format!("desk-mask-add-{}", id.number()));
+    step(&mut rt, &crate::desktop::keys::desk_mask_add(id));
     choose(&mut rt, "builtin.mask.linear");
     let rec = rt.state.session.doc.rec().unwrap();
     let m = rec.find_mask_stack(id).unwrap();
@@ -485,11 +485,11 @@ fn the_plus_inside_a_mask_adds_a_part_and_a_part_opens_to_its_settings() {
         .collect();
     assert_eq!(tools, ["builtin.mask.radial", "builtin.mask.linear"]);
     let first = m.mask.layers[0].source.id();
-    let first_key = format!("desk-mask-part-{}", first.number());
+    let first_key = crate::desktop::keys::desk_mask_part(first);
     step(&mut rt, &first_key);
     assert_eq!(crate::panel_view(&rt.state), crate::PanelView::Layer(first));
     let head = crate::app_tests::element_rect(&rt, &first_key)[3];
-    let block = crate::app_tests::element_rect(&rt, &format!("desk-mask-part-block-{}", first.number()))[3];
+    let block = crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_mask_part_block(first))[3];
     assert!(
         block > head + 20.0,
         "the part's settings open under its row"
@@ -579,7 +579,7 @@ fn f2_and_double_click_rename_a_stack_row_in_place_over_the_name_it_reported() {
     rt.update(|s, _| crate::add_tool(s, &crate::ToolId::new("builtin.tone")));
     settle(&mut rt, "idle", crate::app_tests::idle);
     let id = rt.state.open_committed_tool().expect("tone selected");
-    let row = format!("desk-entry-{}", id.number());
+    let row = crate::desktop::keys::desk_entry(id);
     let name = |rt: &Rt| rt.state.find_instance(id).unwrap().name().map(str::to_string);
 
     press(&mut rt, Key::Function(2), Mods::default());
@@ -594,7 +594,7 @@ fn f2_and_double_click_rename_a_stack_row_in_place_over_the_name_it_reported() {
             && field[0] + field[2] <= at[0] + at[2],
         "the field sits on the row: {field:?} in {at:?}"
     );
-    let name_rect = crate::app_tests::element_rect(&rt, &format!("desk-entry-name-{}", id.number()));
+    let name_rect = crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_entry_name(id));
     assert_eq!((field[0], field[2]), (name_rect[0], name_rect[2]), "it covers the name the row reported");
     rt.update(|s, _| s.rename.type_name("Warm look"));
     press(&mut rt, Key::Enter, Mods::default());
@@ -634,7 +634,7 @@ fn a_menu_item_takes_a_click_held_across_frames() {
     step(&mut rt, "desk-tab-masks");
     step(&mut rt, "desk-mask-new");
     let id = masks_of(&rt)[0];
-    click_held(&mut rt, &format!("desk-mask-add-{}", id.number()));
+    click_held(&mut rt, &crate::desktop::keys::desk_mask_add(id));
     click_held(&mut rt, "desk-popup-item-builtin.mask.radial");
     let rec = rt.state.session.doc.rec().unwrap();
     let m = rec.find_mask_stack(id).unwrap();
@@ -655,7 +655,7 @@ fn a_hidden_mask_shows_its_eye_closed() {
             .any(|(_, n)| n.label() == Some(label))
     };
     assert!(eye_says(&rt, "Hide this mask"));
-    step(&mut rt, &format!("desk-mask-eye-{}", id.number()));
+    step(&mut rt, &crate::desktop::keys::desk_mask_eye(id));
     let rec = rt.state.session.doc.rec().unwrap();
     assert!(!rec.find_mask_stack(id).unwrap().enabled);
     assert!(eye_says(&rt, "Show this mask"), "the eye offers to show the hidden mask");
@@ -685,7 +685,7 @@ fn deleting_the_open_mask_from_the_desktop_menu_drops_its_pending_tool_with_its_
     let mask = open_a_pending_tool_in_a_new_mask(&mut rt);
     let pending = rt.state.session.doc.pending().expect("the tool opens pending").id();
     rt.state.session.picks.select_wheel(pending, "wheels", 2);
-    secondary_click(&mut rt, &format!("desk-mask-{}", mask.number()));
+    secondary_click(&mut rt, &crate::desktop::keys::desk_mask(mask));
     choose(&mut rt, "delete");
     assert!(masks_of(&rt).is_empty());
     assert!(rt.state.session.doc.pending().is_none());
@@ -816,13 +816,13 @@ fn scrolling_the_desktop_stack_list_does_not_rebuild_the_view_for_the_name_rows_
     rt.frame(1.0);
     let list = crate::app_tests::element_rect(&rt, "desk-left-scroll");
     let (x, y) = (list[0] + list[2] * 0.5, list[1] + list[3] * 0.5);
-    let row_before = crate::app_tests::element_rect(&rt, &stack_list::entry_name_key(first));
+    let row_before = crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_entry_name(first));
     let before = count(ViewBuilt);
     for _ in 0..20 {
         rt.wheel_xy(x, y, 0.0, -12.0);
         rt.frame(1.0 / 60.0);
     }
-    let row_after = crate::app_tests::element_rect(&rt, &stack_list::entry_name_key(first));
+    let row_after = crate::app_tests::element_rect(&rt, &crate::desktop::keys::desk_entry_name(first));
     assert!(row_after[1] < row_before[1], "the list scrolled: {row_before:?} -> {row_after:?}");
     assert!(count(ViewBuilt) - before <= 2, "{} view builds over 20 scrolled frames", count(ViewBuilt) - before);
 }

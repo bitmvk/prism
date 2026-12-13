@@ -1058,7 +1058,7 @@ fn model_picker(s: &State, id: InstanceId) -> El {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(format!("ai-model-dropdown-{}", id.number()), format!("Model: {name}"), ButtonFeel::Plain).el()
+        .into_button(crate::ai_masks::keys::ai_model_dropdown(id), format!("Model: {name}"), ButtonFeel::Plain).el()
         .has_popup(rune::HasPopup::Dialog)
         .expanded(open)
         .child(
@@ -1084,7 +1084,7 @@ fn model_picker(s: &State, id: InstanceId) -> El {
         .child(
             crate::panel_button(
                 s,
-                format!("ai-settings-{}", id.number()),
+                crate::ai_masks::keys::ai_settings(id),
                 UiIcon::Settings,
                 "Mask settings",
             )
@@ -1114,7 +1114,7 @@ fn failed(s: &State, id: InstanceId) -> bool {
 pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
     let t = tok::theme(true);
     let mut c = col()
-        .key(format!("ai-status-{}", id.number()))
+        .key(crate::ai_masks::keys::ai_status(id))
         .w_full()
         .py(STATUS_PAD)
         .child(model_picker(s, id));
@@ -1141,7 +1141,7 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
         );
     }
     let make =
-        crate::value_entry::dialog_button(crate::Look::of(s), &format!("ai-make-{}", id.number()), "Make mask", true).w_full();
+        crate::value_entry::dialog_button(crate::Look::of(s), &crate::ai_masks::keys::ai_make(id), "Make mask", true).w_full();
     let make = if s.bakes.running.contains_key(&id) {
         make.unavailable()
     } else {
@@ -1228,3 +1228,23 @@ pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
 #[cfg(test)]
 #[path = "ai_masks_tests.rs"]
 mod tests;
+
+pub(crate) mod keys {
+    use prism_core::edit::InstanceId;
+
+    pub(crate) fn ai_make(id: InstanceId) -> String {
+        format!("ai-make-{}", id.number())
+    }
+
+    pub(crate) fn ai_settings(id: InstanceId) -> String {
+        format!("ai-settings-{}", id.number())
+    }
+
+    pub(crate) fn ai_model_dropdown(id: InstanceId) -> String {
+        format!("ai-model-dropdown-{}", id.number())
+    }
+
+    pub(crate) fn ai_status(id: InstanceId) -> String {
+        format!("ai-status-{}", id.number())
+    }
+}
