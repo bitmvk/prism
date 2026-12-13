@@ -39,17 +39,64 @@ pub type Progress<'a> = &'a dyn Fn(u64, u64);
 pub struct ModelStore {
     dir: PathBuf,
     installed: RwLock<Vec<Installed>>,
-    session: Mutex<Option<(ModelId, Accelerator, Session)>>,
+    sessions: Mutex<OpenSessions>,
     running: Mutex<Running>,
     unsupported: Mutex<HashMap<(ModelId, Accelerator), String>>,
     targets: Mutex<HashMap<ModelFile, Vec<Accelerator>>>,
 }
 
 #[derive(Clone)]
-enum Session {
+pub(crate) enum Session {
     #[cfg(not(target_os = "android"))]
     Ort(Arc<Mutex<ort::session::Session>>),
     LiteRt(Arc<Mutex<litert::Model>>),
+}
+
+impl Session {
+    pub(crate) fn fully_accelerated(&self) -> Option<bool> {
+        match self {
+            #[cfg(not(target_os = "android"))]
+            Session::Ort(_) => None,
+            Session::LiteRt(model) => Some(lock(model).fully_accelerated),
+        }
+    }
+}
+
+const SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE: usize = 2;
+
+#[derive(Default)]
+struct OpenSessions {
+    least_recently_used_first: Vec<(ModelId, Accelerator, Session)>,
+    forgotten: u64,
+}
+
+impl OpenSessions {
+    fn take_out(&mut self, id: &ModelId, accelerator: Accelerator) -> Option<Session> {
+        let at = (self.least_recently_used_first.iter()).position(|(k, a, _)| k == id && *a == accelerator)?;
+        let used = self.least_recently_used_first.remove(at);
+        let session = used.2.clone();
+        self.least_recently_used_first.push(used);
+        Some(session)
+    }
+
+    fn keep(&mut self, id: ModelId, accelerator: Accelerator, session: Session) -> Vec<Session> {
+        self.least_recently_used_first.retain(|(k, a, _)| !(*k == id && *a == accelerator));
+        self.least_recently_used_first.push((id, accelerator, session));
+        let over = self.least_recently_used_first.len().saturating_sub(SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE);
+        self.least_recently_used_first.drain(..over).map(|(_, _, s)| s).collect()
+    }
+
+    fn forget(&mut self, id: &ModelId) -> Vec<Session> {
+        self.forgotten += 1;
+        let (forgotten, kept) = std::mem::take(&mut self.least_recently_used_first).into_iter().partition(|(k, _, _)| k == id);
+        self.least_recently_used_first = kept;
+        forgotten.into_iter().map(|(_, _, s): (ModelId, Accelerator, Session)| s).collect()
+    }
+
+    #[cfg(test)]
+    fn kept(&self) -> Vec<(ModelId, Accelerator)> {
+        (self.least_recently_used_first.iter()).map(|(k, a, _)| (k.clone(), *a)).collect()
+    }
 }
 
 #[derive(Default)]
@@ -66,7 +113,7 @@ impl ModelStore {
         Self {
             installed: RwLock::new(read_what_is_installed(&dir)),
             dir,
-            session: Mutex::new(None),
+            sessions: Mutex::default(),
             running: Mutex::default(),
             unsupported: Mutex::default(),
             targets: Mutex::default(),
@@ -130,11 +177,8 @@ impl ModelStore {
     }
 
     fn forget_what_was_known_of(&self, id: &ModelId) {
-        let mut s = lock(&self.session);
-        if s.as_ref().is_some_and(|(k, _, _)| k == id) {
-            *s = None;
-        }
-        drop(s);
+        let closed_outside_the_lock = lock(&self.sessions).forget(id);
+        drop(closed_outside_the_lock);
         lock(&self.unsupported).retain(|(model, _), _| model != id);
         lock(&self.targets).retain(|file, _| file.id != *id);
     }
@@ -258,29 +302,26 @@ impl ModelStore {
         })
     }
 
-    fn session(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
-        let mut s = lock(&self.session);
-        if let Some((k, a, sess)) = s.as_ref()
-            && *k == m.id
-            && *a == accelerator
-        {
-            return Ok(sess.clone());
+    pub(crate) fn session(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
+        let mut sessions = lock(&self.sessions);
+        if let Some(open) = sessions.take_out(&m.id, accelerator) {
+            return Ok(open);
         }
-        drop(s.take());
-        let sess = self.open(m, accelerator)?;
-        *s = Some((m.id.clone(), accelerator, sess.clone()));
-        Ok(sess)
-    }
-
-    pub(crate) fn load(&self, m: &Manifest, accelerator: Accelerator) -> Result<Option<bool>> {
-        Ok(match self.session(m, accelerator)? {
-            #[cfg(not(target_os = "android"))]
-            Session::Ort(_) => None,
-            Session::LiteRt(model) => Some(lock(&model).fully_accelerated),
-        })
+        let forgotten_before_the_open = sessions.forgotten;
+        drop(sessions);
+        let opened = self.open(m, accelerator)?;
+        let mut sessions = lock(&self.sessions);
+        if sessions.forgotten == forgotten_before_the_open {
+            let closed_outside_the_lock = sessions.keep(m.id.clone(), accelerator, opened.clone());
+            drop(sessions);
+            drop(closed_outside_the_lock);
+        }
+        Ok(opened)
     }
 
     fn open(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
+        #[cfg(test)]
+        SESSIONS_OPENED.with(|opened| opened.set(opened.get() + 1));
         let path = self.folder(&m.id).join(m.format.file_name());
         Ok(match m.format {
             #[cfg(not(target_os = "android"))]
@@ -321,25 +362,25 @@ impl ModelStore {
         let size = image::input_size(&m.input, image.size, m.size_for(quality));
         let data = image::tensor(image, working, &m.input, size);
         let (shape, values) = try_in_order(&m.name, targets, |accel| {
-            self.load_on(&m, accel)?;
-            self.infer(&m, accel, size, data.clone())
+            let session = self.load_on(&m, accel)?;
+            self.infer(&m, &session, size, data.clone())
         })?;
         mask_from_output(&m, &shape, &values)
     }
 
-    fn load_on(&self, m: &Manifest, accel: Accelerator) -> Result<()> {
+    fn load_on(&self, m: &Manifest, accel: Accelerator) -> Result<Session> {
         let key = (m.id.clone(), accel);
         if let Some(e) = lock(&self.unsupported).get(&key) {
             return Err(MlError::Runtime(e.clone()));
         }
-        match self.load(m, accel) {
+        match self.session(m, accel) {
             Err(MlError::Cancelled) => Err(MlError::Cancelled),
             Err(e) => {
                 eprintln!("prism: {} does not load on the {}: {e}", m.name, accel.name());
                 lock(&self.unsupported).insert(key, reason(&e));
                 Err(e)
             }
-            Ok(_) => Ok(()),
+            Ok(session) => Ok(session),
         }
     }
 
@@ -384,8 +425,8 @@ impl ModelStore {
             return Err(MlError::Runtime(format!("this device can't run {}", m.name)));
         }
         let out = try_in_order(&m.name, &targets, |accel| {
-            self.load_on(&m, accel)?;
-            self.infer_matting(&m, accel, &data, dist)
+            let session = self.load_on(&m, accel)?;
+            self.infer_matting(&m, &session, &data, dist)
         })?;
         let alpha = mask_from_output(&m, &out.shape, &out.values)?.values;
         Ok(MattedTile {
@@ -397,20 +438,20 @@ impl ModelStore {
     pub(crate) fn infer_matting(
         &self,
         m: &Manifest,
-        accelerator: Accelerator,
+        session: &Session,
         image: &[f32],
         dist: &[f32],
     ) -> Result<MattingOutput> {
-        let fed_distance_maps = match self.session(m, accelerator)? {
+        let fed_distance_maps = match session {
             #[cfg(not(target_os = "android"))]
             Session::Ort(_) => true,
-            Session::LiteRt(model) => lock(&model).input_names().iter().any(|n| n == MATTING_DIST),
+            Session::LiteRt(model) => lock(model).input_names().iter().any(|n| n == MATTING_DIST),
         };
         let name = m.input.name.as_deref().unwrap_or(MATTING_IMAGE);
         let (shape, values) = if fed_distance_maps {
-            self.infer_named(m, accelerator, &[(name, image), (MATTING_DIST, dist)])?
+            self.infer_named(m, session, &[(name, image), (MATTING_DIST, dist)])?
         } else {
-            self.infer_named(m, accelerator, &[(name, image)])?
+            self.infer_named(m, session, &[(name, image)])?
         };
         Ok(MattingOutput {
             shape,
@@ -419,21 +460,21 @@ impl ModelStore {
         })
     }
 
-    pub(crate) fn infer_named(
+    fn infer_named(
         &self,
         m: &Manifest,
-        accelerator: Accelerator,
+        session: &Session,
         inputs: &[(&str, &[f32])],
     ) -> Result<(Vec<usize>, Vec<f32>)> {
         let token = lock(&self.running).token.clone();
-        match self.session(m, accelerator)? {
+        match session {
             #[cfg(not(target_os = "android"))]
             Session::Ort(_) => Err(MlError::Runtime(format!(
                 "{} has several inputs; only LiteRT runs it",
                 m.name
             ))),
             Session::LiteRt(model) => {
-                let mut model = lock(&model);
+                let mut model = lock(model);
                 model.set_cancel(token);
                 model.run_named(inputs, m.output.index)
             }
@@ -467,16 +508,16 @@ impl ModelStore {
     pub(crate) fn infer(
         &self,
         m: &Manifest,
-        accelerator: Accelerator,
+        session: &Session,
         size: Size,
         data: Vec<f32>,
     ) -> Result<(Vec<usize>, Vec<f32>)> {
         let token = lock(&self.running).token.clone();
-        match self.session(m, accelerator)? {
+        match session {
             #[cfg(not(target_os = "android"))]
-            Session::Ort(sess) => self.run_ort(m, &sess, size, data),
+            Session::Ort(sess) => self.run_ort(m, sess, size, data),
             Session::LiteRt(model) => {
-                let mut model = lock(&model);
+                let mut model = lock(model);
                 model.set_cancel(token);
                 model.run(&data, m.output.index)
             }
@@ -805,6 +846,7 @@ fn read_the_model_folder(folder: &Path, id: &ModelId) -> Option<Installed> {
 #[cfg(test)]
 thread_local! {
     static DIRECTORY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SESSIONS_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn read_the_directory(dir: &Path) -> std::io::Result<std::fs::ReadDir> {
@@ -894,6 +936,62 @@ mod tests {
         assert!(store.get(&id).is_none() && store.installed().is_empty(), "the removal is listed");
         assert_eq!(directory_reads(), reads);
         assert!(ModelStore::new(store.dir()).installed().is_empty(), "the disk agrees with the list");
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    fn a_store_with_two_subject_models(name: &str) -> (ModelStore, [ModelId; 2]) {
+        let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ModelStore::new(&dir);
+        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx")).unwrap();
+        let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let ids = ["test.first", "test.second"].map(|id| {
+            let manifest: Manifest = serde_json::from_str(&format!(
+                r#"{{"id":"{id}","name":"{id}","kind":"subject","input":{{"name":"input","sizes":[32]}},"output":{{"activation":"sigmoid"}}}}"#
+            ))
+            .unwrap();
+            let mut src = bytes.as_slice();
+            store.install_from(&manifest, &sha, &mut src, bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+            manifest.id
+        });
+        (store, ids)
+    }
+
+    fn sessions_opened() -> usize {
+        SESSIONS_OPENED.with(std::cell::Cell::get)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_bake_that_alternates_its_subject_and_matting_models_opens_each_once() {
+        let (store, [first, second]) = a_store_with_two_subject_models("sessions-kept");
+        let image = CpuImage { size: Size::new(32, 32), data: vec![[0.5, 0.5, 0.5, 1.0]; 32 * 32] };
+        let before = sessions_opened();
+        for _ in 0..3 {
+            for id in [&first, &second] {
+                store.run_model(id, Quality::Balanced, &[Cpu], &image, &WorkingSpace::default()).unwrap();
+            }
+        }
+        assert_eq!(sessions_opened() - before, 2, "each model was opened once");
+        assert_eq!(lock(&store.sessions).kept(), [(first, Cpu), (second.clone(), Cpu)]);
+        store.remove(&second).unwrap();
+        assert_eq!(lock(&store.sessions).kept().len(), 1, "removing a model closes its session");
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_third_model_closes_the_session_used_longest_ago() {
+        let (store, [first, second]) = a_store_with_two_subject_models("sessions-capped");
+        let open = store.session(&store.get(&first).unwrap().manifest, Cpu).unwrap();
+        let mut sessions = OpenSessions::default();
+        let third = ModelId::new("test.third");
+        assert!(sessions.keep(first.clone(), Cpu, open.clone()).is_empty());
+        assert!(sessions.keep(second.clone(), Cpu, open.clone()).is_empty());
+        assert!(sessions.take_out(&first, Cpu).is_some());
+        let closed = sessions.keep(third.clone(), Cpu, open);
+        assert_eq!(closed.len(), 1, "at most {SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE} sessions stay open");
+        assert_eq!(sessions.kept(), [(first, Cpu), (third, Cpu)], "the one used longest ago closed");
         let _ = std::fs::remove_dir_all(store.dir());
     }
 

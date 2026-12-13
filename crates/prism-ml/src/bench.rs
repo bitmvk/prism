@@ -328,7 +328,8 @@ fn run_matting_case(
 ) -> Result<(Timing, Vec<f32>)> {
     let tile = m.input.sizes[0];
     let t = Instant::now();
-    let fully_accelerated = store.load(m, accel)?;
+    let session = store.session(m, accel)?;
+    let fully_accelerated = session.fully_accelerated();
     let load = t.elapsed().as_secs_f32();
     let w = input.size.w as usize;
     let mut times = Vec::new();
@@ -345,7 +346,7 @@ fn run_matting_case(
         let data = image::srgb_tensor(&crop, sz, &m.input, sz);
         let start = Instant::now();
         let out = store
-            .infer_matting(m, accel, &data, t.dist)
+            .infer_matting(m, &session, &data, t.dist)
             .and_then(|out| {
                 let mut alpha = mask_from_output(m, &out.shape, &out.values)?.values;
                 if !out.fed_distance_maps {
@@ -398,13 +399,14 @@ fn run_case(
     let to = image::input_size(&m.input, size, edge);
     let data = image::srgb_tensor(srgb, size, &m.input, to);
     let t = Instant::now();
-    let fully_accelerated = store.load(m, accel)?;
+    let session = store.session(m, accel)?;
+    let fully_accelerated = session.fully_accelerated();
     let load = t.elapsed().as_secs_f32();
     let mut times = Vec::new();
     let mut mask = None;
     for _ in 0..=TIMED_RUNS_AFTER_THE_FIRST {
         let t = Instant::now();
-        let (dims, values) = store.infer(m, accel, to, data.clone())?;
+        let (dims, values) = store.infer(m, &session, to, data.clone())?;
         times.push(t.elapsed().as_secs_f32());
         if mask.is_none() {
             mask = Some(mask_from_output(m, &dims, &values)?.values);
