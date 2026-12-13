@@ -2491,7 +2491,7 @@ fn photos_fly_between_their_tile_and_the_stage() {
     let (mut rt, dir) = flight_library("flight");
     let id = photo_id(&rt.state, "fake:f0");
     let tile_key = ThumbKey::Library(id).cell_key();
-    let image_key = format!("lib-image-{id}");
+    let image_key = crate::library_ui::keys::lib_image(id);
     let tile = shown_tile(&mut rt, id);
 
     press_still(&mut rt, &tile_key);
@@ -2537,7 +2537,7 @@ fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
     let (mut rt, dir) = flight_library("flight-deep");
     let id = photo_id(&rt.state, "fake:f16");
     let tile_key = ThumbKey::Library(id).cell_key();
-    let image_key = format!("lib-image-{id}");
+    let image_key = crate::library_ui::keys::lib_image(id);
     let tile = shown_tile(&mut rt, id);
 
     press_still(&mut rt, &tile_key);

@@ -1492,3 +1492,15 @@ pub(crate) fn source_of(s: &State, id: PhotoId) -> Option<prism_core::edit::Sour
         .clone()
         .map(prism_core::edit::SourceId)
 }
+
+pub(crate) mod keys {
+    use crate::library::PhotoId;
+
+    pub(crate) fn lib_image(id: PhotoId) -> String {
+        format!("lib-image-{id}")
+    }
+
+    pub(crate) fn desk_lib_item(index: usize) -> String {
+        format!("desk-lib-item-{index}")
+    }
+}

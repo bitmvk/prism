@@ -43,20 +43,20 @@ pub(super) fn list(s: &State) -> El {
         r
     };
     let undo_to = |at: usize| Some((Dir::Undo, current - at));
-    let mut c = col().key("desk-history-list").w_full().gap(1.0).child(item(
-        "desk-history-0".into(),
+    let mut c = col().key(crate::desktop::keys::DESK_HISTORY_LIST).w_full().gap(1.0).child(item(
+        crate::desktop::keys::desk_history(0),
         "Opened",
         0,
         undo_to(0),
     ));
     for (i, label) in done.iter().enumerate() {
         let at = i + 1;
-        c = c.child(item(format!("desk-history-{at}"), label, at, undo_to(at)));
+        c = c.child(item(crate::desktop::keys::desk_history(at), label, at, undo_to(at)));
     }
     for (j, label) in undone.iter().enumerate() {
         let at = current + j + 1;
         c = c.child(item(
-            format!("desk-history-{at}"),
+            crate::desktop::keys::desk_history(at),
             label,
             at,
             Some((Dir::Redo, j + 1)),

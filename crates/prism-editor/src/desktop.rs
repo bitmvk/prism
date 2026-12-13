@@ -694,6 +694,12 @@ mod tests;
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
 
+    pub(crate) const DESK_HISTORY_LIST: &str = "desk-history-list";
+
+    pub(crate) fn desk_history(at: usize) -> String {
+        format!("desk-history-{at}")
+    }
+
     pub(crate) fn desk_mask_add(id: InstanceId) -> String {
         format!("desk-mask-add-{}", id.number())
     }

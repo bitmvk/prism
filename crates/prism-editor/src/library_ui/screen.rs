@@ -449,7 +449,7 @@ pub(super) fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32)
         .into_button(ThumbKey::Library(id).cell_key(), image.label_for(&p.name), ButtonFeel::Plain).el()
         .opacity(if missing { 0.45 } else { 1.0 })
         .child(
-            thumb_in(s, el().key(format!("lib-image-{id}")).w_full().h_full().fill(t.card), &image, SurfaceFit::Fill)
+            thumb_in(s, el().key(crate::library_ui::keys::lib_image(id)).w_full().h_full().fill(t.card), &image, SurfaceFit::Fill)
                 .matched(flight_id(id))
                 .matched_motion(flight_curve())
                 .a11y_hidden(),

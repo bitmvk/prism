@@ -705,9 +705,9 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
                         Some(Item::Day { label, .. }) => format!("desk-lib-day-{label}").into(),
                         Some(Item::Row { h, tiles }) => match tiles.first() {
                             Some(first) => row_of_tiles_key("desk-lib-row", first.0, *h).into(),
-                            None => format!("desk-lib-item-{i}").into(),
+                            None => crate::library_ui::keys::desk_lib_item(i).into(),
                         },
-                        None => format!("desk-lib-item-{i}").into(),
+                        None => crate::library_ui::keys::desk_lib_item(i).into(),
                     },
                     move |s: &State, i| match build_items.get(i) {
                         Some(Item::Day { label, count }) => day_head(label, *count),

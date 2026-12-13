@@ -794,13 +794,13 @@ fn the_side_panels_list_history_and_shape_the_histogram_only_when_their_input_ch
 #[test]
 fn a_side_section_closes_and_opens_from_its_head_and_remembers_it_by_its_id() {
     let mut rt = desk();
-    assert!(shown(&rt, "desk-history-list"), "history starts open");
+    assert!(shown(&rt, crate::desktop::keys::DESK_HISTORY_LIST), "history starts open");
     tap(&mut rt, "desk-section-history-head");
-    assert!(!shown(&rt, "desk-history-list"));
+    assert!(!shown(&rt, crate::desktop::keys::DESK_HISTORY_LIST));
     assert_eq!(rt.state.desk.sections_open.get(&crate::desktop::SectionId::History), Some(&false));
     assert!(shown(&rt, "desk-stack-list"), "the other sections stay as they were");
     tap(&mut rt, "desk-section-history-head");
-    assert!(shown(&rt, "desk-history-list"));
+    assert!(shown(&rt, crate::desktop::keys::DESK_HISTORY_LIST));
 }
 
 #[test]
