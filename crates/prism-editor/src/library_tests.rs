@@ -26,6 +26,7 @@ struct FakeMedia {
     exports: crate::media::ExportSink,
     gate: Mutex<HashSet<String>>,
     gate_opened: std::sync::Condvar,
+    let_through_once: Mutex<HashSet<String>>,
     held: Mutex<Vec<String>>,
     panics: Mutex<HashSet<String>>,
 }
@@ -47,6 +48,12 @@ impl FakeMedia {
 
     fn release(&self) {
         self.gate.lock().unwrap().clear();
+        self.gate_opened.notify_all();
+    }
+
+    fn let_one_open_through(&self, uri: &str) {
+        let _gate = self.gate.lock().unwrap();
+        self.let_through_once.lock().unwrap().insert(uri.to_string());
         self.gate_opened.notify_all();
     }
 
@@ -138,7 +145,7 @@ impl Media for FakeMedia {
         let mut gate = self.gate.lock().unwrap();
         if gate.contains(uri) {
             self.held.lock().unwrap().push(uri.to_string());
-            while gate.contains(uri) {
+            while gate.contains(uri) && !self.let_through_once.lock().unwrap().remove(uri) {
                 gate = self.gate_opened.wait(gate).unwrap();
             }
         }
@@ -2025,6 +2032,30 @@ fn on_an_engine_of_its_own(rt: &mut Rt) {
         s.start_engine(its_own);
     });
     settle(rt, "its own engine", |s| s.engine.get().is_some() && idle(s));
+}
+
+#[test]
+fn a_photo_whose_job_loses_the_engine_twice_is_failed_and_the_batch_goes_on_with_the_next() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    on_an_engine_of_its_own(&mut rt);
+    select_three_and_export(&mut rt, &media);
+    rt.state.engine.get().unwrap().gpu().mark_lost();
+    let another = prism_core::GpuContext::headless().expect("another GPU of its own to lose");
+    rt.update(|s, _| {
+        s.engine.lose();
+        s.start_engine(another);
+    });
+    settle(&mut rt, "the other engine", |s| s.engine.get().is_some());
+    media.let_one_open_through("fake:a");
+    settle(&mut rt, "the photo under way again", |_| media.held.lock().unwrap().len() == 2);
+    rt.state.engine.get().unwrap().gpu().mark_lost();
+    media.release();
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
+    let said = toast_text(&rt.state).to_string();
+    assert!(said.starts_with("Exported 2 photos; 1 failed: "), "{said}");
+    assert!(said.ends_with(crate::library_ui::batch::THE_GPU_RESET_ON_IT_TWICE), "{said}");
+    assert_eq!(media.exports.files.lock().unwrap().len(), 2);
 }
 
 #[test]

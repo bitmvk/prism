@@ -31,6 +31,7 @@ pub(crate) enum Run {
 }
 
 pub(crate) const A_BATCH_WAITS_FOR_THE_GPU_AT_MOST: Duration = Duration::from_secs(30);
+pub(crate) const THE_GPU_RESET_ON_IT_TWICE: &str = "the GPU reset twice while it was worked on";
 
 pub(crate) struct Batch {
     pub(crate) kind: BatchKind,
@@ -46,6 +47,7 @@ pub(crate) struct Batch {
     pub(super) heic_as_jpeg: bool,
     pub(super) waits_for_the_gpu_since: Option<f64>,
     pub(super) run: Run,
+    pub(super) put_back_once_the_gpu_reset: HashSet<PhotoId>,
 }
 
 impl Batch {
@@ -254,6 +256,7 @@ pub(super) fn start_batch(s: &mut State, kind: BatchKind) {
         heic_as_jpeg: kind == BatchKind::Export && batch_choice(s).1,
         waits_for_the_gpu_since: None,
         run: Run::Going,
+        put_back_once_the_gpu_reset: HashSet::new(),
     });
     start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
@@ -444,7 +447,11 @@ fn land_batch(s: &mut State) -> bool {
         b.in_flight -= 1;
         match r {
             Ok(Done::TheEngineWasLost) => match b.run {
-                Run::Going => b.todo.push_front(id),
+                Run::Going if b.put_back_once_the_gpu_reset.insert(id) => b.todo.push_front(id),
+                Run::Going => {
+                    let name = s.lib.library.get(id).map_or_else(|| "a photo".to_string(), |p| p.name.clone());
+                    b.failed.push(format!("{name}: {THE_GPU_RESET_ON_IT_TWICE}"));
+                }
                 Run::StopPressed => b.skipped.push(NotStarted::StoppedBeforeItsTurn),
             },
             Ok(Done::Exported { warning }) => {
@@ -623,6 +630,7 @@ mod tests {
             heic_as_jpeg: false,
             waits_for_the_gpu_since: None,
             run: Run::Going,
+            put_back_once_the_gpu_reset: HashSet::new(),
         }
     }
 
