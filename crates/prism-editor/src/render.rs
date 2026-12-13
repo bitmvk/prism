@@ -40,7 +40,7 @@ pub(crate) type LastTileRender = (u64, Arc<EditRecord>, Option<CropView>, Qualit
 
 impl State {
     pub(crate) fn base_is_current(&self, next_crop_view: Option<CropView>) -> bool {
-        self.session.shown.base_crop_view == next_crop_view && self.session.shown.base_frame_px == self.session.shown.frame_px
+        self.session.shown.fit.crop_view() == next_crop_view && self.session.shown.base_frame_px == self.session.shown.frame_px
     }
 
     pub(crate) fn preview_aspect(&self) -> crate::geometry::Aspect {
@@ -122,7 +122,7 @@ impl State {
         let frame_px = self.session.shown.base_frame_px;
         tiles::OnScreen {
             protected: self.visible_tile_slots(ns),
-            crop: self.session.shown.base_crop_view,
+            crop: self.session.shown.fit.crop_view(),
             frame_px,
             drawn: self.session.doc.drawn_version(),
             visible_uv: (z.is_zoomed() && !frame_px.is_empty()).then(|| z.visible_uv(crate::geometry::Aspect::of_frame(frame_px))),
@@ -142,9 +142,9 @@ impl State {
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
-                out.insert(tiles::TileGrid { namespace: ns, crop: self.session.shown.base_crop_view, frame_px: self.session.shown.base_frame_px, level }.tile(tx, ty));
+                out.insert(tiles::TileGrid { namespace: ns, crop: self.session.shown.fit.crop_view(), frame_px: self.session.shown.base_frame_px, level }.tile(tx, ty));
                 if ns == tiles::TileNamespace::Original {
-                    out.insert(tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: self.session.shown.base_crop_view, frame_px: self.session.shown.base_frame_px, level }.tile(tx, ty));
+                    out.insert(tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: self.session.shown.fit.crop_view(), frame_px: self.session.shown.base_frame_px, level }.tile(tx, ty));
                 }
             }
         }
@@ -156,7 +156,7 @@ impl State {
             let (cx0, cx1, cy0, cy1) = pyramid.visible_tile_range(coarse, uv);
             for ty in cy0..=cy1 {
                 for tx in cx0..=cx1 {
-                    out.insert(tiles::TileGrid { namespace: ns, crop: self.session.shown.base_crop_view, frame_px: self.session.shown.base_frame_px, level: coarse }.tile(tx, ty));
+                    out.insert(tiles::TileGrid { namespace: ns, crop: self.session.shown.fit.crop_view(), frame_px: self.session.shown.base_frame_px, level: coarse }.tile(tx, ty));
                 }
             }
         }
@@ -175,7 +175,7 @@ impl State {
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
-                let slot = tiles::TileGrid { namespace: ns, crop: self.session.shown.base_crop_view, frame_px: self.session.shown.base_frame_px, level }.tile(tx, ty);
+                let slot = tiles::TileGrid { namespace: ns, crop: self.session.shown.fit.crop_view(), frame_px: self.session.shown.base_frame_px, level }.tile(tx, ty);
                 let drawn = self.session.doc.drawn_version();
                 if !self.session.rendered.slot_is_fresh(&slot, drawn, self.engine.epoch()) {
                     return false;
@@ -198,7 +198,7 @@ impl State {
             let mut uniform = true;
             'check: for ty in ly0..=ly1 {
                 for tx in lx0..=lx1 {
-                    let slot = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: self.session.shown.base_crop_view, frame_px: self.session.shown.base_frame_px, level: lvl }.tile(tx, ty);
+                    let slot = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: self.session.shown.fit.crop_view(), frame_px: self.session.shown.base_frame_px, level: lvl }.tile(tx, ty);
                     if self.session.rendered.given_up_tiles.has_given_up(&slot, self.session.doc.drawn_version(), self.engine.epoch()) {
                         continue;
                     }
@@ -206,7 +206,7 @@ impl State {
                         uniform = false;
                         break 'check;
                     };
-                    if tile.edit_rev < self.session.shown.fit_preview_rev || tile.pixels.size() == (0, 0) {
+                    if tile.edit_rev < self.session.shown.fit.drawn() || tile.pixels.size() == (0, 0) {
                         uniform = false;
                         break 'check;
                     }
@@ -282,8 +282,8 @@ impl State {
         });
         if from_a_final_pass
             && version == self.session.doc.drawn_version()
-            && self.session.shown.fit_preview_rev < version
-            && self.session.shown.base_crop_view == grid.crop
+            && self.session.shown.fit.drawn() < version
+            && self.session.shown.fit.crop_view() == grid.crop
             && self.session.shown.base_frame_px == grid.frame_px
         {
             self.session.rendered.a_commit_wants_the_fit_refreshed = true;
@@ -309,7 +309,7 @@ impl State {
                 })
             }
         };
-        let crop_view = self.session.shown.base_crop_view;
+        let crop_view = self.session.shown.fit.crop_view();
         let pyramid = tiles::Pyramid::new(frame_px);
         let aspect = crate::geometry::Aspect::of_frame(frame_px);
         let visible_uv = z.visible_uv(aspect);
@@ -490,7 +490,7 @@ impl State {
     }
 
     pub(crate) fn refresh_fit_in_background(&mut self) {
-        let next_crop_view = self.session.shown.base_crop_view;
+        let next_crop_view = self.session.shown.fit.crop_view();
         let Some(ticket) = self.ask_a_final_while_zoomed(next_crop_view, Route::Fit { slow_final: false }) else {
             return;
         };
@@ -666,7 +666,7 @@ impl State {
         };
         let session_id = self.session.id();
         let edit_rev = self.session.doc.drawn_version();
-        let next_crop_view = self.session.shown.base_crop_view;
+        let next_crop_view = self.session.shown.fit.crop_view();
         let life = self.session.life();
         let drag_long_edge = self.drag_long_edge();
         let readbacks = self.readbacks_of_the_preview(Quality::Final);
@@ -723,7 +723,7 @@ impl State {
     }
 
     fn fit_has_the_shown_geometry(&self, p: &PreviewOut) -> bool {
-        self.has_preview && p.frame_px == self.session.shown.base_frame_px && p.crop_view == self.session.shown.base_crop_view
+        self.has_preview && p.frame_px == self.session.shown.base_frame_px && p.crop_view == self.session.shown.fit.crop_view()
     }
 
     fn fit_is_behind_sharper_tiles(&self, p: &PreviewOut) -> bool {
@@ -753,7 +753,7 @@ impl State {
         let Some(eng) = self.engine.get() else {
             return false;
         };
-        self.session.shown.base_rec
+        self.session.shown.fit.rec()
             .as_ref()
             .zip(rec)
             .is_some_and(|(base, rec)| only_geometry_differs(eng, base, rec).is_some())
@@ -768,10 +768,10 @@ impl State {
     }
 
     pub(crate) fn show_rough_crop(&mut self, id: InstanceId) -> bool {
-        if self.session.shown.base_crop_view != Some(CropView::Crop(id))
+        if self.session.shown.fit.crop_view() != Some(CropView::Crop(id))
             || !self.has_preview
-            || self.session.shown.base_rec.is_none()
-            || self.session.shown.base_rec != self.view_record(Some(CropView::Crop(id)))
+            || self.session.shown.fit.rec().is_none()
+            || self.session.shown.fit.rec() != self.view_record(Some(CropView::Crop(id))).as_ref()
         {
             return false;
         }
@@ -846,8 +846,7 @@ impl State {
         self.set_preview(cropped);
         self.session.shown.frame_px = ImageSize::new(frame.w, frame.h);
         self.session.shown.base_frame_px = self.session.shown.frame_px;
-        self.session.shown.base_crop_view = None;
-        self.session.shown.base_rec = None;
+        self.session.shown.fit.cropped_by_the_stage();
         true
     }
 
@@ -857,7 +856,7 @@ impl State {
         };
         let eng = eng.clone();
         let next_crop_view = crop_view(self);
-        self.session.shown.shown_crop_view = next_crop_view;
+        self.session.shown.fit.ask_for(next_crop_view);
         let binned = self.session.shown.uses_binned_stage;
         if quality == Quality::Final {
             self.session.drags.geometry = None;
@@ -892,7 +891,7 @@ impl State {
         }
         let zoomed = self.effective_tile_zoom().is_zoomed();
         let view_unchanged =
-            allow_zoom && next_crop_view.is_some() && self.has_preview && self.session.shown.base_crop_view == next_crop_view;
+            allow_zoom && next_crop_view.is_some() && self.has_preview && self.session.shown.fit.crop_view() == next_crop_view;
         let current = self.preview_asks.current();
         if view_unchanged
             && zoomed
@@ -910,7 +909,7 @@ impl State {
         let may_use_tiles = allow_zoom
             && zoomed
             && self.has_preview
-            && self.session.shown.base_crop_view == next_crop_view
+            && self.session.shown.fit.crop_view() == next_crop_view
             && !self.base_shows_other_geometry(Some(&*rec));
         let base_frame_px = self.session.shown.base_frame_px;
         let mut tile_frame = None;
@@ -933,9 +932,9 @@ impl State {
             }
         };
         match self.preview_asks.ask(ask, view_unchanged, busy, route) {
-            Asking::AlreadyAsked { shown_final: true } => self.session.shown.fit_preview_rev = self.session.doc.drawn_version(),
+            Asking::AlreadyAsked { shown_final: true } => self.session.shown.fit.shows_the_final_of(self.session.doc.drawn_version()),
             Asking::AlreadyAsked { shown_final: false } => {
-                self.session.shown.fit_requested = (current.0, self.session.doc.drawn_version());
+                self.session.shown.fit.already_asked_for(current.0, self.session.doc.drawn_version());
             }
             Asking::Deferred => {}
             Asking::Tiles { ticket } => {
@@ -954,7 +953,7 @@ impl State {
     }
 
     fn geometry_drag_base(&self, eng: &Engine, rec: &EditRecord) -> Option<EditRecord> {
-        let id = [self.session.drags.geometry.as_ref().map(|base| &base.rec), self.session.shown.base_rec.as_ref()]
+        let id = [self.session.drags.geometry.as_ref().map(|base| &base.rec), self.session.shown.fit.rec()]
             .into_iter()
             .flatten()
             .find_map(|from| only_geometry_differs(eng, from, rec))?;
@@ -1785,10 +1784,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                         long_edge: landed_long_edge,
                     });
                     if p.quality == Quality::Final {
-                        s.session.shown.fit_preview_rev = s.session.shown.fit_preview_rev.max(p.edit_rev);
-                        if s.session.shown.fit_requested.0 == p.generation {
-                            s.session.shown.fit_preview_rev = s.session.shown.fit_preview_rev.max(s.session.shown.fit_requested.1);
-                        }
+                        s.session.shown.fit.a_final_landed(p.generation, p.edit_rev);
                         if p.binned {
                             s.set_open_stage(OpenStage::Binned);
                             if prev_stage == OpenStage::Binned {
@@ -1803,8 +1799,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                             };
                         }
                     }
-                    s.session.shown.base_crop_view = p.crop_view;
-                    s.session.shown.base_rec = p.rec;
+                    s.session.shown.fit.landed(p.crop_view, p.rec);
                 }
                 if final_after_quick {
                     s.request_fit_render(
@@ -1889,9 +1884,8 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                         s.set_preview(p.image);
                         s.publish_readbacks(p.readbacks);
                         s.has_preview = true;
-                        s.session.shown.fit_preview_rev = s.session.shown.fit_preview_rev.max(p.edit_rev);
-                        s.session.shown.base_crop_view = p.crop_view;
-                        s.session.shown.base_rec = p.rec;
+                        s.session.shown.fit.drew_at_least(p.edit_rev);
+                        s.session.shown.fit.landed(p.crop_view, p.rec);
                     }
                     s.session.rendered.last_fit_final_ms = p.stack_ms;
                     s.set_open_stage(OpenStage::Full);
@@ -2186,15 +2180,15 @@ fn poll_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
 }
 
 fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
-    if !s.has_preview || s.session.doc.rec().is_none() || crop_view(s) == s.session.shown.shown_crop_view {
+    if !s.has_preview || s.session.doc.rec().is_none() || crop_view(s) == s.session.shown.fit.asked_crop_view() {
         return Needs::NOTHING;
     }
-    if let Some(CropView::Crop(id)) = s.session.shown.shown_crop_view {
+    if let Some(CropView::Crop(id)) = s.session.shown.fit.asked_crop_view() {
         crop_frame::leave(s, id);
     }
     s.session.doc.redraw();
     let is_crop = |v: Option<CropView>| matches!(v, Some(CropView::Crop(_)));
-    if (is_crop(crop_view(s)) || is_crop(s.session.shown.shown_crop_view))
+    if (is_crop(crop_view(s)) || is_crop(s.session.shown.fit.asked_crop_view()))
         && (s.zoom().is_zoomed() || s.session.view.animation().is_some())
     {
         s.clear_zoom();
@@ -2206,7 +2200,7 @@ fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
     if s.zoom().is_zoomed() {
         s.render_fit(Quality::Final);
     } else {
-        let rough = match (crop_view(s), s.session.shown.shown_crop_view) {
+        let rough = match (crop_view(s), s.session.shown.fit.asked_crop_view()) {
             (None, Some(CropView::Crop(id))) if panel_view(s) != PanelView::Tool(id) => {
                 s.show_rough_crop(id)
             }
@@ -2266,13 +2260,15 @@ pub(crate) fn heal_fit_base(s: &mut State) -> bool {
         || s.engine.get().is_none()
         || s.session.jobs.rendered.is_pending()
         || s.session.original.holding()
-        || s.session.shown.fit_heal_rev == Some((s.session.doc.drawn_version(), crop_view(s)))
-        || crop_view(s) != s.session.shown.shown_crop_view
-        || s.session.shown.base_crop_view == crop_view(s)
+        || crop_view(s) != s.session.shown.fit.asked_crop_view()
+        || s.session.shown.fit.crop_view() == crop_view(s)
     {
         return false;
     }
-    s.session.shown.fit_heal_rev = Some((s.session.doc.drawn_version(), crop_view(s)));
+    let (drawn, crop_view_now) = (s.session.doc.drawn_version(), crop_view(s));
+    if !s.session.shown.fit.heal_once_for(drawn, crop_view_now) {
+        return false;
+    }
     s.render_fit(Quality::Final);
     true
 }

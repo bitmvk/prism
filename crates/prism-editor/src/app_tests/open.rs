@@ -402,7 +402,7 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
         s.session.photo.name == "second.png" && s.has_preview && idle(s)
     });
     assert!(rt.state.session.picks.is_empty(), "per-photo tab state was dropped");
-    assert!(rt.state.session.shown.base_crop_view.is_none());
+    assert!(rt.state.session.shown.fit.crop_view().is_none());
     assert!(rt.state.session.picks.is_empty());
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));

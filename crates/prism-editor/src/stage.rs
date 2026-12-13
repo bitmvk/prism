@@ -577,7 +577,7 @@ impl State {
     }
 
     fn render_the_fit_an_animation_ends_at(&mut self) {
-        if self.session.doc.rec().is_some() && (self.session.shown.fit_preview_rev != self.session.doc.drawn_version() || !self.has_preview) {
+        if self.session.doc.rec().is_some() && (self.session.shown.fit.drawn() != self.session.doc.drawn_version() || !self.has_preview) {
             self.render_fit(Quality::Final);
         }
     }
@@ -727,12 +727,12 @@ impl State {
             && self.session.doc.rec().is_some()
             && self.engine.get().is_some()
             && self.effective_tile_zoom().is_zoomed()
-            && self.session.shown.base_crop_view == next_crop_view
+            && self.session.shown.fit.crop_view() == next_crop_view
             && self.session.shown.base_frame_px.width > 0
             && self.session.shown.base_frame_px.height > 0
         {
-            self.session.shown.shown_crop_view = next_crop_view;
-            let refit = (self.session.jobs.rendered.is_pending() && self.session.shown.fit_preview_rev != self.session.doc.drawn_version())
+            self.session.shown.fit.ask_for(next_crop_view);
+            let refit = (self.session.jobs.rendered.is_pending() && self.session.shown.fit.drawn() != self.session.doc.drawn_version())
                 || self.base_shows_other_geometry(self.preview_record().as_deref());
             let Some(ticket) = self.ask_a_final_while_zoomed(next_crop_view, crate::preview::Route::Tiles) else {
                 return;
@@ -875,7 +875,7 @@ impl State {
         if self.session.doc.rec().is_none() {
             return;
         }
-        if self.session.shown.fit_preview_rev != self.session.doc.drawn_version() || !self.has_preview {
+        if self.session.shown.fit.drawn() != self.session.doc.drawn_version() || !self.has_preview {
             self.render(Quality::Final);
         } else {
             self.preview_asks.supersede();
@@ -1319,7 +1319,7 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
     let inst = s.find_instance(id)?;
     let def = eng.registry().tool(inst.tool())?;
     let specs = visible_specs(s, id, def);
-    if !inst.enabled() || s.session.shown.base_crop_view != crop_view(s) {
+    if !inst.enabled() || s.session.shown.fit.crop_view() != crop_view(s) {
         return None;
     }
     let ctx = s.tool_ctx_cached(inst)?;
@@ -1407,7 +1407,7 @@ pub(crate) fn photo_stage(
                     .a11y_hidden(),
             );
             let display_frame = s.session.shown.base_frame_px;
-            let display_crop = s.session.shown.base_crop_view;
+            let display_crop = s.session.shown.fit.crop_view();
             if display_frame.width > 0 && display_frame.height > 0 {
                 let pyramid = tiles::Pyramid::new(display_frame);
                 let visible_uv = baked_zoom.visible_uv(aspect);
@@ -1486,7 +1486,7 @@ pub(crate) fn photo_stage(
                             scale_layer,
                             lvl,
                             tiles::TileNamespace::Edited,
-                            s.session.shown.fit_preview_rev,
+                            s.session.shown.fit.drawn(),
                             false,
                         );
                     }
@@ -1494,7 +1494,7 @@ pub(crate) fn photo_stage(
                         scale_layer,
                         target_level,
                         tiles::TileNamespace::Edited,
-                        s.session.shown.fit_preview_rev,
+                        s.session.shown.fit.drawn(),
                         false,
                     );
                 }

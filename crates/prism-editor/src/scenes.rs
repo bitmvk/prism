@@ -158,7 +158,7 @@ pub fn scene_photo(s: &mut State) {
         tap_tool(s, &ToolId::new("builtin.white_balance"));
         eyedropper::scene(s);
     }
-    s.session.shown.shown_crop_view = crop_view(s);
+    s.session.shown.fit.ask_for(crop_view(s));
     let ticket = s.preview_asks.supersede();
     s.clear_render_busy();
     let p = render_preview(
@@ -166,16 +166,16 @@ pub fn scene_photo(s: &mut State) {
         &s.preview_record().unwrap(),
         ticket.0,
         Quality::Final,
-        s.session.shown.shown_crop_view,
+        s.session.shown.fit.asked_crop_view(),
         s.session.doc.drawn_version(),
     )
     .expect("render");
     s.set_preview(p.image);
     s.session.shown.frame_px = p.frame_px;
     s.session.shown.base_frame_px = p.frame_px;
-    s.session.shown.fit_preview_rev = s.session.doc.drawn_version();
-    s.session.shown.base_crop_view = s.session.shown.shown_crop_view;
-    s.session.shown.base_rec = p.rec;
+    s.session.shown.fit.shows_the_final_of(s.session.doc.drawn_version());
+    let asked = s.session.shown.fit.asked_crop_view();
+    s.session.shown.fit.landed(asked, p.rec);
     s.has_preview = true;
     if std::env::var("PRISM_SNAP_INSTANCES").is_ok() {
         add_tool(s, &ToolId::new("builtin.tone"));
@@ -220,7 +220,7 @@ pub fn scene_photo(s: &mut State) {
         let on_screen = s.on_screen_tiles(tiles::TileNamespace::Edited);
         let job = tiles::TileBatchJob {
             eng: eng.clone(),
-            grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: s.session.shown.shown_crop_view, frame_px: s.session.shown.frame_px, level },
+            grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: s.session.shown.fit.asked_crop_view(), frame_px: s.session.shown.frame_px, level },
             version: s.session.doc.drawn_version(),
             generation: ticket.0,
             tx0,

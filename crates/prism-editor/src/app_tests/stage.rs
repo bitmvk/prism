@@ -301,7 +301,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     settle(&mut rt, "uncropped base and tiles", |s| {
         idle(s)
             && crop_view(s) == Some(CropView::Crop(id))
-            && s.session.shown.base_crop_view == Some(CropView::Crop(id))
+            && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
             && s.zoom().is_zoomed()
             && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
@@ -413,7 +413,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
         |s| {
             idle(s)
                 && crop_view(s) == Some(CropView::Crop(id))
-                && s.session.shown.base_crop_view == Some(CropView::Crop(id))
+                && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
         },
     );
     rt.frame(0.0);
@@ -2636,7 +2636,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
         let id = rt.state.open_committed_tool().expect("geometry selected");
         rt.frame(0.0);
         settle(&mut rt, "crop view", |s| {
-            idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
+            idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
         });
         rt.frame(0.0);
         assert!(rt.find(&format!("on-canvas-{}", id.number())).is_some());
@@ -2779,13 +2779,13 @@ fn re_entering_the_crop_view_frames_the_box_at_once() {
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    settle(&mut rt, "left the crop view", |s| idle(s) && s.session.shown.base_crop_view.is_none());
+    settle(&mut rt, "left the crop view", |s| idle(s) && s.session.shown.fit.crop_view().is_none());
     assert!(!rt.state.zoom().is_zoomed());
     rt.update(|s, _| crate::editor::select_instance(s, id));
     rt.frame(0.0);
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
     assert_ne!(
-        rt.state.session.shown.base_crop_view,
+        rt.state.session.shown.fit.crop_view(),
         Some(CropView::Crop(id)),
         "the uncropped photo is still rendering"
     );
@@ -2794,7 +2794,7 @@ fn re_entering_the_crop_view_frames_the_box_at_once() {
         !crate::gpu_image::preview_fills(&rt.state),
         "no white around the cropped photo mid-switch"
     );
-    settle(&mut rt, "uncropped photo", |s| idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id)));
+    settle(&mut rt, "uncropped photo", |s| idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id)));
     assert_framed(&rt, id, "once it lands");
 }
 
@@ -3590,11 +3590,11 @@ fn entering_the_crop_view_frames_a_small_crop() {
     let (id, _, _) = open_crop(&mut rt, crop);
     tap(&mut rt, &format!("tab-{}-geometry", id.number()));
     settle(&mut rt, "geometry tab", |s| {
-        idle(s) && s.session.shown.base_crop_view == crop_view(s)
+        idle(s) && s.session.shown.fit.crop_view() == crop_view(s)
     });
     tap(&mut rt, &format!("tab-{}-crop", id.number()));
     settle(&mut rt, "crop view again", |s| {
-        idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
     });
     rt.frame(0.0);
     assert_framed(&rt, id, "a small crop on entry");
@@ -3684,7 +3684,7 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.frame(0.0);
     settle(&mut rt, "crop view", |s| {
-        idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
     });
     rt.frame(0.0);
     let before = crop_rect_of(&rt, id);
@@ -3726,12 +3726,12 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
         s.session.picks.open_tab(id, geometry_tab);
         assert_eq!(crop_view(s), None);
         assert!(s.show_rough_crop(id), "the rough crop applies");
-        assert_eq!(s.session.shown.base_crop_view, None);
+        assert_eq!(s.session.shown.fit.crop_view(), None);
         assert_eq!(s.session.shown.frame_px, ImageSize::new(160, 128));
     });
     let (w, h, rough) = rt.state.preview.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test()).unwrap();
     assert_eq!((w, h), (160, 128), "the crop box's share of the preview");
-    rt.update(|s, _| s.session.shown.shown_crop_view = Some(CropView::Crop(id)));
+    rt.update(|s, _| s.session.shown.fit.ask_for(Some(CropView::Crop(id))));
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "cropped render", idle);
     let (fw, fh, real) = rt.state.preview.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test()).unwrap();
@@ -3797,10 +3797,10 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
     rt.update(|s, _| s.reset_zoom());
     settle(&mut rt, "zoomed out", idle);
     let s = &rt.state;
-    assert_eq!(s.session.shown.fit_preview_rev, s.session.doc.drawn_version(), "the fit layer is current");
-    assert_eq!(s.session.shown.base_crop_view, Some(CropView::Crop(id)));
+    assert_eq!(s.session.shown.fit.drawn(), s.session.doc.drawn_version(), "the fit layer is current");
+    assert_eq!(s.session.shown.fit.crop_view(), Some(CropView::Crop(id)));
     assert!(
-        s.session.shown.base_rec == s.preview_record(),
+        s.session.shown.fit.rec() == s.preview_record().as_ref(),
         "the fit base shows the refit crop view"
     );
 }
@@ -3905,17 +3905,16 @@ fn a_crop_view_with_a_lost_base_render_heals() {
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
     rt.update(|s, _| {
-        s.session.shown.base_crop_view = None;
-        s.session.shown.fit_heal_rev = None;
+        s.session.shown.fit.forget_the_crop_view_and_the_heal_for_a_test();
     });
     assert!(!rt.state.session.jobs.rendered.is_pending());
     let landed = crate::test_seam::fits_applied().len();
     settle(&mut rt, "healed", |s| {
-        idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
     });
     assert!(crate::test_seam::fits_applied().len() > landed, "poll re-rendered the fit");
     assert_eq!(
-        rt.state.session.shown.fit_heal_rev,
+        rt.state.session.shown.fit.healed_for(),
         Some((rt.state.session.doc.drawn_version(), Some(CropView::Crop(id))))
     );
 }

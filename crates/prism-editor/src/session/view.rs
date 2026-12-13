@@ -1,7 +1,7 @@
 use crate::geometry::StagePt;
 use crate::stage::ZoomAnim;
 use prism_core::edit::InstanceId;
-use crate::session::document::ContentVersion;
+use crate::session::document::{ContentVersion, DrawnVersion};
 use prism_core::params::{ParamValue, Params};
 use std::cell::RefCell;
 
@@ -218,5 +218,95 @@ mod tests {
     #[should_panic(expected = "no animation running")]
     fn an_animation_frame_needs_an_animation() {
         View::default().set(ZOOMED, How::AnimationFrame);
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct FitBase {
+    rec: Option<std::sync::Arc<prism_core::EditRecord>>,
+    crop_view: Option<crate::stage::CropView>,
+    asked_crop_view: Option<crate::stage::CropView>,
+    healed_for: Option<(DrawnVersion, Option<crate::stage::CropView>)>,
+    drawn: DrawnVersion,
+    already_asked: (u64, DrawnVersion),
+}
+
+impl FitBase {
+    pub(crate) fn crop_view(&self) -> Option<crate::stage::CropView> {
+        self.crop_view
+    }
+
+    pub(crate) fn rec(&self) -> Option<&std::sync::Arc<prism_core::EditRecord>> {
+        self.rec.as_ref()
+    }
+
+    pub(crate) fn asked_crop_view(&self) -> Option<crate::stage::CropView> {
+        self.asked_crop_view
+    }
+
+    pub(crate) fn drawn(&self) -> DrawnVersion {
+        self.drawn
+    }
+
+    pub(crate) fn ask_for(&mut self, crop_view: Option<crate::stage::CropView>) {
+        self.asked_crop_view = crop_view;
+    }
+
+    pub(crate) fn landed(&mut self, crop_view: Option<crate::stage::CropView>, rec: Option<std::sync::Arc<prism_core::EditRecord>>) {
+        self.crop_view = crop_view;
+        self.rec = rec;
+    }
+
+    pub(crate) fn cropped_by_the_stage(&mut self) {
+        self.landed(None, None);
+    }
+
+    pub(crate) fn drew_at_least(&mut self, version: DrawnVersion) {
+        self.drawn = self.drawn.max(version);
+    }
+
+    pub(crate) fn a_final_landed(&mut self, generation: u64, version: DrawnVersion) {
+        self.drew_at_least(version);
+        if self.already_asked.0 == generation {
+            self.drew_at_least(self.already_asked.1);
+        }
+    }
+
+    pub(crate) fn shows_the_final_of(&mut self, version: DrawnVersion) {
+        self.drawn = version;
+    }
+
+    pub(crate) fn already_asked_for(&mut self, generation: u64, version: DrawnVersion) {
+        self.already_asked = (generation, version);
+    }
+
+    pub(crate) fn heal_once_for(&mut self, version: DrawnVersion, crop_view: Option<crate::stage::CropView>) -> bool {
+        let key = Some((version, crop_view));
+        if self.healed_for == key {
+            return false;
+        }
+        self.healed_for = key;
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn healed_for(&self) -> Option<(DrawnVersion, Option<crate::stage::CropView>)> {
+        self.healed_for
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_what_it_drew_for_a_test(&mut self) {
+        self.drawn = DrawnVersion::default();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_the_crop_view_and_the_heal_for_a_test(&mut self) {
+        self.crop_view = None;
+        self.healed_for = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_for_a_test(&mut self, crop_view: Option<crate::stage::CropView>, rec: Option<std::sync::Arc<prism_core::EditRecord>>) {
+        self.landed(crop_view, rec);
     }
 }

@@ -476,7 +476,7 @@ pub(crate) fn layers_height(s: &State) -> f32 {
 
 pub(crate) fn canvas(s: &State, lay: &StageLayout, showing_original: bool) -> Option<(El, El)> {
     let v = s.masks.view.as_ref()?;
-    if s.session.shown.base_crop_view != crate::crop_view(s) {
+    if s.session.shown.fit.crop_view() != crate::crop_view(s) {
         return Some((full(el()), full(el())));
     }
     let visuals = full(el().key("mask-visuals")).child(overlay_layer(s, lay));

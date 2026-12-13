@@ -122,12 +122,7 @@ pub(crate) struct Session {
 pub(crate) struct ShownPreview {
     pub(crate) frame_px: crate::geometry::ImageSize,
     pub(crate) base_frame_px: crate::geometry::ImageSize,
-    pub(crate) fit_preview_rev: crate::document::DrawnVersion,
-    pub(crate) fit_requested: (u64, crate::document::DrawnVersion),
-    pub(crate) fit_heal_rev: Option<(crate::document::DrawnVersion, Option<crate::stage::CropView>)>,
-    pub(crate) base_crop_view: Option<crate::stage::CropView>,
-    pub(crate) base_rec: Option<Arc<prism_core::EditRecord>>,
-    pub(crate) shown_crop_view: Option<crate::stage::CropView>,
+    pub(crate) fit: crate::session::view::FitBase,
     pub(crate) open_stage: crate::open::OpenStage,
     pub(crate) uses_binned_stage: bool,
     pub(crate) embedded_session: SessionId,

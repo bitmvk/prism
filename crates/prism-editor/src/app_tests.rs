@@ -243,7 +243,7 @@ pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<
         for tx in tx0..=tx1 {
             out.push(tiles::TileRef {
                 namespace: ns,
-                crop: s.session.shown.base_crop_view,
+                crop: s.session.shown.fit.crop_view(),
                 frame_px: s.session.shown.base_frame_px,
                 level,
                 tx,
@@ -800,7 +800,7 @@ pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
     let id = rt.state.open_committed_tool().expect("geometry selected");
     tap(rt, &format!("tab-{}-geometry", id.number()));
     settle(rt, "geometry tab preview", |s| {
-        idle(s) && s.session.shown.base_crop_view == crop_view(s)
+        idle(s) && s.session.shown.fit.crop_view() == crop_view(s)
     });
     id
 }
@@ -808,7 +808,7 @@ pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
 pub(super) fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
     tap(rt, &crate::tool_panel::keys::guides_open(id));
     settle(rt, "guided panel", |s| {
-        idle(s) && s.session.guides.open_instance() == Some(id) && s.session.shown.base_crop_view == crop_view(s)
+        idle(s) && s.session.guides.open_instance() == Some(id) && s.session.shown.fit.crop_view() == crop_view(s)
     });
     rt.frame(0.0);
 }
@@ -871,7 +871,7 @@ fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], crat
     settle(rt, "cropped", idle);
     rt.frame(0.0);
     settle(rt, "crop view render", |s| {
-        idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
     });
     rt.frame(0.0);
     let stage = element_rect(rt, "preview");

@@ -290,7 +290,8 @@ fn an_roi_is_never_requested_from_a_stale_fit_base() {
     );
     s.session.shown.base_frame_px = ImageSize::new(400, 600);
     assert!(s.base_is_current(None));
-    s.session.shown.base_crop_view = Some(CropView::Crop(InstanceId::for_test(1)));
+    let rec = s.session.shown.fit.rec().cloned();
+    s.session.shown.fit.set_for_a_test(Some(CropView::Crop(InstanceId::for_test(1))), rec);
     assert!(!s.base_is_current(None), "a different crop view is stale");
     assert!(s.base_is_current(Some(CropView::Crop(InstanceId::for_test(1)))));
 }
@@ -1254,7 +1255,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     });
 
     let old_rev = rt.state.session.doc.drawn_version();
-    let fit_rev_before = rt.state.session.shown.fit_preview_rev;
+    let fit_rev_before = rt.state.session.shown.fit.drawn();
     let vis_slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!vis_slots.is_empty());
     let old_mean: f64 = {
@@ -1291,7 +1292,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
         }
     }
     assert_eq!(
-        rt.state.session.shown.fit_preview_rev, fit_rev_before,
+        rt.state.session.shown.fit.drawn(), fit_rev_before,
         "editing while zoomed does not re-render fit base"
     );
 
@@ -1671,7 +1672,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     let half = vis_slots.len() / 2;
     let level = vis_slots[0].level;
     let frame_px = rt.state.session.shown.base_frame_px;
-    let crop_v = rt.state.session.shown.base_crop_view;
+    let crop_v = rt.state.session.shown.fit.crop_view();
     for slot in &vis_slots[..half] {
         let cur = rt.state.session.rendered.tiles.get(slot).unwrap();
         let (tw, th) = cur.pixels.size();
@@ -1871,12 +1872,12 @@ fn fit_layer_and_tiles_stay_consistent() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     let old_rev = rt.state.session.doc.drawn_version();
-    assert_eq!(rt.state.session.shown.fit_preview_rev, old_rev);
+    assert_eq!(rt.state.session.shown.fit.drawn(), old_rev);
     let old_fit_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
 
     let fake_gen = rt.state.preview_asks.supersede().0;
     let frame_px = rt.state.session.shown.base_frame_px;
-    let crop_v = rt.state.session.shown.base_crop_view;
+    let crop_v = rt.state.session.shown.fit.crop_view();
     rt.update(|s, _| {
         s.session.shown.render_in_flight = Some(fake_gen);
         s.session.jobs.rendered.request(move || {
@@ -1901,7 +1902,7 @@ fn fit_layer_and_tiles_stay_consistent() {
         !s.session.jobs.rendered.is_pending()
     });
     assert_eq!(
-        rt.state.session.shown.fit_preview_rev, old_rev,
+        rt.state.session.shown.fit.drawn(), old_rev,
         "fit layer must never advance to a newer rev than the tiles above it"
     );
     assert_eq!(
@@ -1920,15 +1921,15 @@ fn fit_layer_and_tiles_stay_consistent() {
             assert_photo_visible_this_frame(rt, &format!("fit consistency frame {step}"));
             if let Some(tile_rev) = rt.state.displayed_edited_tile_rev() {
                 assert!(
-                    rt.state.session.shown.fit_preview_rev <= tile_rev,
+                    rt.state.session.shown.fit.drawn() <= tile_rev,
                     "frame {step}: fit_preview_rev ({:?}) exceeded displayed tile rev ({tile_rev:?})",
-                    rt.state.session.shown.fit_preview_rev
+                    rt.state.session.shown.fit.drawn()
                 );
             }
         },
     );
     assert_eq!(
-        rt.state.session.shown.fit_preview_rev, new_rev,
+        rt.state.session.shown.fit.drawn(), new_rev,
         "after zoomed Final edit settles, fit layer catches up to match tiles"
     );
     assert_eq!(rt.state.displayed_edited_tile_rev(), Some(new_rev));
@@ -2431,7 +2432,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
         crate::test_seam::fits_applied()
     );
     assert_eq!(
-        rt.state.session.shown.fit_preview_rev, rt.state.session.doc.drawn_version(),
+        rt.state.session.shown.fit.drawn(), rt.state.session.doc.drawn_version(),
         "a deduped nudge must leave the fit layer marked current"
     );
 }
@@ -3320,7 +3321,11 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
         .clone();
     let depends_on_frame = |def: &ToolDef| eng.registry().output_depends_on_frame(&def.id).unwrap();
     assert!(depends_on_frame(&vignette) && !depends_on_frame(&curve));
-    let current = |s: &mut State| s.session.shown.base_rec = s.view_record(Some(CropView::Crop(id)));
+    let current = |s: &mut State| {
+        let rec = s.view_record(Some(CropView::Crop(id)));
+        let crop_view = s.session.shown.fit.crop_view();
+        s.session.shown.fit.set_for_a_test(crop_view, rec);
+    };
     let pop = |rec: &mut RecordEdit<'_>| drop(rec.remove(Place::Stack, rec.stack().len() - 1));
     rt.update(|s, _| {
         let registry = eng.registry();
@@ -3398,12 +3403,12 @@ fn no_rough_crop_from_a_stale_base() {
     rt.frame(1.0 / 60.0);
     assert_eq!(crop_view(&rt.state), None);
     assert_eq!(
-        rt.state.session.shown.base_crop_view,
+        rt.state.session.shown.fit.crop_view(),
         Some(CropView::Crop(id)),
         "the uncropped base stays until the real render lands"
     );
     settle(&mut rt, "cropped render", idle);
-    assert_eq!(rt.state.session.shown.base_crop_view, None);
+    assert_eq!(rt.state.session.shown.fit.crop_view(), None);
 }
 
 #[test]
@@ -3521,7 +3526,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
         rt.frame(1.0 / 60.0);
     }
     settle(&mut rt, "drag base", idle_but(InFlight::CropSettle));
-    assert_eq!(rt.state.session.shown.base_rec.as_ref(), Some(&base));
+    assert_eq!(rt.state.session.shown.fit.rec(), Some(&base));
     assert!(preview_warp(&rt.state).is_some(), "the base is warped to the drag");
 
     rt.update(|s, _| {
@@ -3531,7 +3536,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     assert!(rt.state.session.drags.geometry.is_none());
     assert!(generation(&rt.state) > started, "the release renders");
     settle(&mut rt, "release", idle);
-    assert_eq!(rt.state.session.shown.base_rec, rt.state.preview_record());
+    assert_eq!(rt.state.session.shown.fit.rec(), rt.state.preview_record().as_ref());
     assert!(preview_warp(&rt.state).is_none());
 
     rt.update(|s, _| {
@@ -3545,7 +3550,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     settle(&mut rt, "a drag ended without a Final", |s| {
         s.session.drags.geometry.is_none() && idle(s)
     });
-    assert_eq!(rt.state.session.shown.base_rec, rt.state.preview_record());
+    assert_eq!(rt.state.session.shown.fit.rec(), rt.state.preview_record().as_ref());
 }
 
 #[test]
@@ -4125,7 +4130,7 @@ fn a_view_moved_onto_staged_tiles_commits_and_draws_them() {
     let level = visible[0].level;
     let frame_px = rt.state.session.shown.base_frame_px;
     let (gx, gy) = tiles::Pyramid::new(frame_px).grid_dims(level);
-    let grid = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: rt.state.session.shown.base_crop_view, frame_px, level };
+    let grid = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: rt.state.session.shown.fit.crop_view(), frame_px, level };
     rt.update(|s, _| {
         for ty in 0..gy {
             for tx in 0..gx {
@@ -4182,7 +4187,7 @@ fn a_view_moved_onto_staged_final_tiles_is_not_idle_until_the_fit_refresh_has_be
     let level = visible[0].level;
     let frame_px = rt.state.session.shown.base_frame_px;
     let (gx, gy) = tiles::Pyramid::new(frame_px).grid_dims(level);
-    let grid = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: rt.state.session.shown.base_crop_view, frame_px, level };
+    let grid = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: rt.state.session.shown.fit.crop_view(), frame_px, level };
     rt.update(|s, _| {
         for ty in 0..gy {
             for tx in 0..gx {
@@ -4195,7 +4200,7 @@ fn a_view_moved_onto_staged_final_tiles_is_not_idle_until_the_fit_refresh_has_be
         let aspect = s.preview_aspect();
         s.change_view(crate::session::view::How::SettledWithoutRendering, |z| z.set_pan(StagePt::new(-1e6, -1e6), aspect));
         s.session.rendered.last_committed_tile = Default::default();
-        s.session.shown.fit_preview_rev = crate::document::DrawnVersion::default();
+        s.session.shown.fit.forget_what_it_drew_for_a_test();
         s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
         assert!(s.session.rendered.a_commit_wants_the_fit_refreshed);
         assert!(
@@ -4216,7 +4221,7 @@ fn a_view_moved_onto_staged_final_tiles_asks_for_the_fit_refresh_and_drops_a_lat
     let level = visible[0].level;
     let frame_px = rt.state.session.shown.base_frame_px;
     let (gx, gy) = tiles::Pyramid::new(frame_px).grid_dims(level);
-    let grid = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: rt.state.session.shown.base_crop_view, frame_px, level };
+    let grid = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: rt.state.session.shown.fit.crop_view(), frame_px, level };
     rt.update(|s, _| {
         for ty in 0..gy {
             for tx in 0..gx {
@@ -4229,7 +4234,7 @@ fn a_view_moved_onto_staged_final_tiles_asks_for_the_fit_refresh_and_drops_a_lat
         let aspect = s.preview_aspect();
         s.change_view(crate::session::view::How::SettledWithoutRendering, |z| z.set_pan(StagePt::new(-1e6, -1e6), aspect));
         s.session.rendered.last_committed_tile = Default::default();
-        s.session.shown.fit_preview_rev = crate::document::DrawnVersion::default();
+        s.session.shown.fit.forget_what_it_drew_for_a_test();
         s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
         assert!(s.session.rendered.a_commit_wants_the_fit_refreshed, "the commit asks for the background fit refresh");
         let drawn = s.session.doc.drawn_version();

@@ -584,7 +584,7 @@ impl Ctl<'_> {
 
 pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
     let a = armed(s)?;
-    if s.session.shown.base_crop_view != crate::crop_view(s) {
+    if s.session.shown.fit.crop_view() != crate::crop_view(s) {
         return None;
     }
     let aspect = lay.aspect;
