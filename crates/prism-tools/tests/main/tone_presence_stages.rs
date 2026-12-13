@@ -1,0 +1,958 @@
+use crate::common;
+use prism_core::tool::Caller;
+use prism_core::RenderScale;
+use prism_core::render::{Encoded, Render, Rgb8};
+use common::*;
+use prism_core::edit::EditRecord;
+type Pixels = prism_core::render::Pixels<prism_core::render::EncodedIn>;
+use prism_core::io::Cfa;
+use prism_core::{
+    BitDepth, Engine, ParamPath, ParamValue, Pt, Rect, RenderRequest, Size,
+};
+
+const TW: u32 = 384;
+const TH: u32 = 240;
+
+#[derive(Clone, Copy)]
+struct Pair {
+    tone: prism_core::InstanceId,
+    presence: prism_core::InstanceId,
+}
+
+impl Pair {
+    fn push(eng: &Engine, rec: &mut EditRecord) -> Self {
+        Self {
+            tone: push(eng, rec, "builtin.tone", |_| {}),
+            presence: push(eng, rec, "builtin.presence", |_| {}),
+        }
+    }
+
+    fn set(self, eng: &Engine, rec: &mut EditRecord, path: &str, v: f32) {
+        let id = if path.starts_with("presence.") {
+            self.presence
+        } else {
+            self.tone
+        };
+        set_path(eng, rec, id, path, v);
+    }
+}
+
+fn set_path(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path: &str, v: f32) {
+    eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), ParamValue::Float(v))
+        .unwrap_or_else(|e| panic!("set {path} = {v}: {e}"));
+}
+
+fn ratio(eng: &Engine, rec: &EditRecord, id: prism_core::InstanceId, c: usize) -> f32 {
+    let before = sample_working(eng, rec, Stage::Before(id), Pt::new(0.5, 0.3))
+        .unwrap();
+    let after = sample_working(eng, rec, Stage::After(id), Pt::new(0.5, 0.3))
+        .unwrap();
+    after[c] / before[c]
+}
+
+fn rich_scene(eng: &Engine, name: &str, w: u32, h: u32) -> Photo {
+    let data = (0..h)
+        .flat_map(|y| {
+            (0..w).map(move |x| {
+                let fx = x as f32 / w as f32;
+                let fy = y as f32 / h as f32;
+                let wave = 0.72 + 0.28 * (x as f32 * 0.4).sin() * (y as f32 * 0.35).cos();
+                let block = if (x / 19 + y / 15).is_multiple_of(2) {
+                    1.0
+                } else {
+                    0.42
+                };
+                let d = wave * block;
+                [
+                    (0.04 + 0.85 * fx) * d,
+                    (0.06 + 0.70 * fy) * d,
+                    (0.75 - 0.65 * fx) * d,
+                    1.0,
+                ]
+            })
+        })
+        .collect();
+    let mut rec = add_photo(
+        eng,
+        rgba_texels_source(name, Size::new(w, h), data)
+    );
+    let f16 = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |rec| rec.set_output(f16));
+    rec
+}
+
+fn raw_scene(eng: &Engine, name: &str) -> Photo {
+    let cfa = Cfa::bayer("RGGB");
+    let data = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let fx = x as f32 / W as f32;
+            let fy = y as f32 / H as f32;
+            let rgb = [0.1 + 0.6 * fx, 0.12 + 0.5 * fy, 0.5 - 0.3 * fx];
+            rgb[cfa.color_at(x, y) as usize]
+        })
+        .collect();
+    let mut rec = add_photo(
+        eng,
+        with_camera_white_balance(mosaic_texels_source(name, Size::new(W, H), cfa, data), [1.6, 1.0, 1.4])
+    );
+    let f16 = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |rec| rec.set_output(f16));
+    rec
+}
+
+#[test]
+fn tone_presence_stages_match_their_known_math() {
+    let eng = engine();
+
+    for ev in [-1.75f32, 0.65, 2.25] {
+        let mut rec = flat_record(&eng, "tp-exp", 0.18);
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        set_path(&eng, &mut rec, id, "tone.exposure", ev);
+        for c in 0..3 {
+            let got = ratio(&eng, &rec, id, c);
+            let want = ev.exp2();
+            assert!(
+                (got - want).abs() <= 1e-3 * want,
+                "exposure {ev} channel {c}: ratio {got} vs {want}"
+            );
+        }
+    }
+
+    let tone = |name: &str, value: f32, path: &str, slider: f32, want: f32| {
+        let mut rec = flat_record(&eng, name, value);
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        set_path(&eng, &mut rec, id, path, slider);
+        for c in 0..3 {
+            let got = ratio(&eng, &rec, id, c);
+            assert!(
+                (got - want).abs() <= 2e-3,
+                "{path} {slider} on {value} channel {c}: ratio {got} vs {want}"
+            );
+        }
+    };
+    tone("tp-contrast-hi", 0.18 * 4.0, "tone.contrast", 100.0, 2.0);
+    tone("tp-contrast-lo", 0.18 / 4.0, "tone.contrast", 100.0, 0.5);
+    tone(
+        "tp-highlights",
+        0.18 * 16.0,
+        "tone.highlights",
+        -100.0,
+        0.5,
+    );
+    tone("tp-shadows", 0.18 / 16.0, "tone.shadows", 100.0, 2.0);
+    tone("tp-whites", 0.18 * 16.0, "tone.whites", 100.0, 2.0);
+    tone("tp-blacks", 0.18 / 64.0, "tone.blacks", -100.0, 0.5);
+
+    {
+        let mut rec = flat_record(&eng, "tp-wb-neutral", 0.3);
+        let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
+        let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        assert_eq!(before, after, "6500 K / 0 tint must be neutral");
+    }
+    {
+        let mut cool = flat_record(&eng, "tp-wb-cool", 0.3);
+        let id = push(&eng, &mut cool, "builtin.white_balance", |_| {});
+        set_path(&eng, &mut cool, id, "temperature", 4000.0);
+        assert!(
+            ratio(&eng, &cool, id, 2) > ratio(&eng, &cool, id, 0),
+            "a lower scene temperature must make the corrected image bluer"
+        );
+
+        let mut warm = flat_record(&eng, "tp-wb-warm", 0.3);
+        let id = push(&eng, &mut warm, "builtin.white_balance", |_| {});
+        set_path(&eng, &mut warm, id, "temperature", 9000.0);
+        assert!(
+            ratio(&eng, &warm, id, 2) < ratio(&eng, &warm, id, 0),
+            "a higher scene temperature must make the corrected image warmer"
+        );
+
+        let mut green = flat_record(&eng, "tp-wb-tint", 0.3);
+        let id = push(&eng, &mut green, "builtin.white_balance", |_| {});
+        set_path(&eng, &mut green, id, "tint", 18.0);
+        assert!(
+            ratio(&eng, &green, id, 1) < ratio(&eng, &green, id, 0),
+            "positive (Lightroom) tint names a green light: the image turns magenta"
+        );
+    }
+    {
+        let base = raw_scene(&eng, "tp-wb-raw");
+        let mut rec = raw_scene(&eng, "tp-wb-raw");
+        let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
+        set_path(&eng, &mut rec, id, "temperature", 4200.0);
+        set_path(&eng, &mut rec, id, "tint", 30.0);
+        let d = max_diff(&render(&eng, &base), &render(&eng, &rec));
+        assert!(d > 0.01, "raw White Balance changed nothing: {d}");
+    }
+
+    {
+        let mut rec = rich_scene(&eng, "tp-grey", 96, 64);
+        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
+        set_path(&eng, &mut rec, id, "presence.saturation", -100.0);
+        for (x, y) in [(8, 8), (48, 32), (90, 60)] {
+            let c = sample_working(&eng, &rec,
+                    Stage::After(id),
+                    Pt::new(x as f32 / 96.0, y as f32 / 64.0),
+                )
+                .unwrap();
+            let d = (c[0] - c[1])
+                .abs()
+                .max((c[1] - c[2]).abs())
+                .max((c[0] - c[2]).abs());
+            assert!(d < 1.5e-3, "the OKLab matrices are rounded to 10 digits; a neutral round trip leaves a ~1e-3 \
+                 relative channel spread (the same for every neutral colour): saturation -100 \
+                 left chroma {d} at ({x},{y})");
+        }
+    }
+    let spread = |name: &str, rgb: [f32; 3], vibrance: f32| {
+        let data = vec![[rgb[0], rgb[1], rgb[2], 1.0]; (W * H) as usize];
+        let mut rec = add_photo(
+        &eng,
+        rgba_texels_source(name, Size::new(W, H), data)
+    );
+        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
+        set_path(&eng, &mut rec, id, "presence.vibrance", vibrance);
+        let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        let s = |c: [f32; 4]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+        s(after) / s(before).max(1e-6)
+    };
+    let low = spread("tp-vib-low", [0.30, 0.34, 0.30], 100.0);
+    let high = spread("tp-vib-high", [0.80, 0.02, 0.02], 100.0);
+    assert!(
+        low > 1.2 && high < 1.05,
+        "vibrance must favour low chroma: low {low:.3}, high {high:.3}"
+    );
+
+    {
+        let mut flat = flat_record(&eng, "tp-clarity-flat", 0.18);
+        let id = push(&eng, &mut flat, "builtin.presence", |_| {});
+        set_path(&eng, &mut flat, id, "presence.clarity", 70.0);
+        let before = eng
+            .render(&flat, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+            .unwrap()
+            .0;
+        let mut untouched = flat.clone();
+        untouched.edit(eng.registry(), |untouched| untouched.set_stack(Vec::new()));
+        let plain = eng
+            .render(&untouched, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+            .unwrap()
+            .0;
+        let d = max_diff(&before, &plain);
+        assert!(d < 1e-6, "clarity must not change a flat frame: {d}");
+
+        let mut rec = rich_scene(&eng, "tp-clarity", 128, 96);
+        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
+        set_path(&eng, &mut rec, id, "presence.clarity", 70.0);
+        let after = render(&eng, &rec);
+        let base = rich_scene(&eng, "tp-clarity", 128, 96);
+        let d = max_diff(&render(&eng, &base), &after);
+        assert!(d > 0.01, "clarity must change structured content: {d}");
+    }
+}
+
+#[test]
+fn presence_post_path_matches_one_instance_per_stage() {
+    const PRE: [(&str, f32); 8] = [
+        ("tone.exposure", 0.6),
+        ("levels.black_point", 2.0),
+        ("levels.white_point", 95.0),
+        ("tone.contrast", 30.0),
+        ("tone.highlights", -35.0),
+        ("tone.shadows", 45.0),
+        ("tone.whites", 15.0),
+        ("tone.blacks", -20.0),
+    ];
+
+    fn record(eng: &Engine, name: &str, effects: &[&[(&str, f32)]]) -> Photo {
+        let mut rec = rich_scene(eng, name, 256, 192);
+        let tone = push(eng, &mut rec, "builtin.tone", |_| {});
+        for (k, v) in PRE {
+            set_path(eng, &mut rec, tone, k, v);
+        }
+        for group in effects {
+            let id = push(eng, &mut rec, "builtin.presence", |_| {});
+            for &(k, v) in *group {
+                set_path(eng, &mut rec, id, k, v);
+            }
+        }
+        rec
+    }
+
+    let eng = engine();
+    let vib: &[(&str, f32)] = &[("presence.vibrance", 35.0), ("presence.saturation", -15.0)];
+    for effect in [
+        ("presence.texture", 60.0),
+        ("presence.clarity", 50.0),
+        ("presence.dehaze", 55.0),
+    ] {
+        let mut all = vec![effect];
+        all.extend_from_slice(vib);
+        let a = record(&eng, "eq-chain", &[&all]);
+        let b = record(&eng, "eq-chain", &[&[effect], vib]);
+        let d = max_diff(&render(&eng, &a), &render(&eng, &b));
+        assert!(d <= 1e-6, "{}: one Presence vs one per stage: diff {d}", effect.0);
+    }
+}
+
+#[test]
+fn tone_presence_black_and_white_points_remap_before_tone() {
+    let eng = engine();
+    let remap = |black: f32, white: f32, v: f32| -> f32 {
+        ((v - black / 100.0) / ((white - black) / 100.0).max(1e-3)).max(0.0)
+    };
+
+    {
+        let mut rec = flat_record(&eng, "levels-default", 0.3);
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        assert_eq!(before, after);
+    }
+
+    {
+        let mut rec = flat_record(&eng, "levels-remap", 0.6);
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        set_path(&eng, &mut rec, id, "levels.black_point", 20.0);
+        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        for (c, got) in after.iter().take(3).enumerate() {
+            assert!(
+                (got - remap(20.0, 100.0, 0.6)).abs() < 1e-5,
+                "channel {c}: {got} vs {}",
+                remap(20.0, 100.0, 0.6)
+            );
+        }
+
+        let mut rec = flat_record(&eng, "levels-white", 0.3);
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        set_path(&eng, &mut rec, id, "levels.white_point", 50.0);
+        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        for (c, got) in after.iter().take(3).enumerate() {
+            assert!(
+                (got - 2.0 * 0.3).abs() < 1e-5,
+                "white 50 %: channel {c} {got} vs {}",
+                2.0 * 0.3
+            );
+        }
+    }
+
+    for (black, white) in [(100.0f32, 0.0f32), (100.0, 100.0), (0.0, 0.0)] {
+        let mut rec = pattern_record(&eng, "levels-extreme");
+        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        set_path(&eng, &mut rec, id, "levels.black_point", black);
+        set_path(&eng, &mut rec, id, "levels.white_point", white);
+        let a = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        assert!(
+            a.iter().all(|v| v.is_finite() && *v >= 0.0),
+            "black {black} white {white}: {a:?}"
+        );
+        let out = render(&eng, &rec);
+        assert!(out.data.iter().flatten().all(|v| v.is_finite()));
+    }
+}
+
+#[test]
+fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
+    let eng = engine();
+    let mut rec = rich_scene(&eng, "dehaze-airlight", 512, 384);
+    push(&eng, &mut rec, "builtin.white_balance", |p| {
+        p.set("mode", ParamValue::Enum("custom".into()));
+        p.set("temperature", 7000.0f32);
+    });
+    let pair = Pair::push(&eng, &mut rec);
+    for (k, v) in [
+        ("tone.exposure", 0.4),
+        ("tone.contrast", 20.0),
+        ("presence.dehaze", 65.0),
+    ] {
+        pair.set(&eng, &mut rec, k, v);
+    }
+    let fit = RenderRequest::full(RenderScale::new(0.5));
+
+    eng.set_proxy_enabled(false);
+    let (direct, _) = eng.render(&rec, &Render::preview(fit, prism_core::render::NEVER_STALE), Encoded).unwrap();
+
+    eng.set_proxy_enabled(true);
+    let (first, _) = eng.render(&rec, &Render::preview(fit, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    assert_eq!(eng.debug_stats().proxy_builds, 1, "the fit proxy was built");
+
+    eng.clear_caches();
+    let (second, _) = eng.render(&rec, &Render::preview(fit, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    assert_eq!(
+        second.data, first.data,
+        "the airlight changed once the preview proxy existed"
+    );
+
+    let d = max_diff(&first, &direct);
+    assert!(d < 0.02, "proxy fit differs from direct by {d}");
+
+    eng.clear_caches();
+    let (full, _) = eng.render(&rec, &Render::preview(fit, prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let roi = Rect::new(Pt::new(0.25, 0.25), Pt::new(0.75, 0.75));
+    let (part, _) = eng
+        .render(&rec, &Render::preview(fit.region(eng.region_of(&rec, roi, fit.scale).unwrap()), prism_core::render::NEVER_STALE), Encoded)
+        .unwrap();
+    let (ox, oy) = (
+        (0.25f32 * 512.0 * 0.5).round() as u32,
+        (0.25f32 * 512.0 * 0.5).round() as u32,
+    );
+    let mut worst = 0.0f32;
+    for y in 0..part.size.h {
+        for x in 0..part.size.w {
+            let a = px(&part, x, y);
+            let b = px(&full, ox + x, oy + y);
+            for c in 0..3 {
+                worst = worst.max((a[c] - b[c]).abs());
+            }
+        }
+    }
+    assert!(worst < DRIVER_TOL, "dehaze fit ROI differs from full by {worst}");
+
+    eng.set_proxy_enabled(true);
+    eng.clear_caches();
+    let (cached_full, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    eng.set_proxy_enabled(false);
+    eng.clear_caches();
+    let (direct_full, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    assert_eq!(
+        cached_full.data, direct_full.data,
+        "full-scale render changed its airlight because a proxy was cached"
+    );
+
+    eng.set_proxy_enabled(true);
+    let ((size, rgb8), _) = eng.render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Rgb8).unwrap();
+    assert_eq!(size, cached_full.size);
+    for (i, b) in rgb8.iter().enumerate() {
+        let want = cached_full.data[i / 3][i % 3].clamp(0.0, 1.0) * 255.0;
+        assert!(
+            (*b as f32 - want).abs() <= 1.0,
+            "export code {b} vs cached render {want}"
+        );
+    }
+}
+
+#[test]
+fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
+    let eng = engine();
+
+    let mut rec = rich_scene(&eng, "tp-fuse", 96, 64);
+    push(&eng, &mut rec, "builtin.white_balance", |p| {
+        p.set("mode", ParamValue::Enum("custom".into()));
+        p.set("temperature", 5500.0f32);
+    });
+    let pair = Pair::push(&eng, &mut rec);
+    pair.set(&eng, &mut rec, "tone.exposure", 0.5);
+    pair.set(&eng, &mut rec, "tone.contrast", 20.0);
+    pair.set(&eng, &mut rec, "presence.vibrance", 25.0);
+    push(&eng, &mut rec, "builtin.vignette", |p| {
+        p.set("amount", -30.0f32)
+    });
+    let (_, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    assert_eq!(
+        stats.pixel_units, 1,
+        "White Balance + Tone + pixel-only Presence + Vignette must fuse into 1 pixel unit: {stats:?}"
+    );
+
+    let mut tex_only = rich_scene(&eng, "tp-tex-only", 96, 64);
+    let id = push(&eng, &mut tex_only, "builtin.presence", |_| {});
+    set_path(&eng, &mut tex_only, id, "presence.texture", 40.0);
+    let (_, s_tex) = eng
+        .render(&tex_only, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+        .unwrap();
+
+    let mut all_fx = rich_scene(&eng, "tp-all-fx", 96, 64);
+    let id = push(&eng, &mut all_fx, "builtin.presence", |_| {});
+    set_path(&eng, &mut all_fx, id, "presence.texture", 40.0);
+    set_path(&eng, &mut all_fx, id, "presence.clarity", 40.0);
+    set_path(&eng, &mut all_fx, id, "presence.dehaze", 40.0);
+    let (_, s_all) = eng
+        .render(&all_fx, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+        .unwrap();
+
+    assert_eq!(
+        s_tex.dispatches, 4,
+        "base resample (1) + texture_h + texture_v + texture_combine (3) = 4 dispatches: \
+         texture-only Presence must skip dehaze, clarity, post and filter_blend: {s_tex:?}"
+    );
+    assert!(
+        s_all.dispatches > s_tex.dispatches + 8,
+        "enabling clarity + dehaze must dispatch their passes ({s_all:?} vs {s_tex:?})"
+    );
+}
+
+#[test]
+fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
+    type TileCase<'a> = (&'a str, &'a [(&'a str, f32)], u32, Option<u32>);
+    let cases: &[TileCase] = &[
+        ("texture+", &[("presence.texture", 70.0)], 240, Some(320)),
+        ("texture-", &[("presence.texture", -65.0)], 240, Some(320)),
+        ("clarity+", &[("presence.clarity", 60.0)], 288, Some(352)),
+        ("dehaze+", &[("presence.dehaze", 65.0)], 288, Some(352)),
+        ("dehaze-", &[("presence.dehaze", -55.0)], 288, Some(352)),
+        (
+            "all",
+            &[
+                ("tone.exposure", 0.3),
+                ("tone.contrast", 18.0),
+                ("presence.vibrance", 25.0),
+                ("presence.dehaze", 45.0),
+                ("presence.texture", 50.0),
+                ("presence.clarity", 40.0),
+            ],
+            368,
+            None,
+        ),
+    ];
+
+    for (label, edits, cap_full, cap_half) in cases {
+        let mut scales = vec![(1.0f32, *cap_full)];
+        if let Some(c) = cap_half {
+            scales.push((0.5f32, *c));
+        }
+        for (scale, tile_cap) in scales {
+            let run = |tile_limit: Option<u32>| {
+                let eng = engine();
+                if let Some(t) = tile_limit {
+                    eng.set_max_tile(t);
+                }
+                eng.set_proxy_enabled(false);
+                let mut rec = rich_scene(&eng, &format!("tile-{label}-{scale}"), TW, TH);
+                let pair = Pair::push(&eng, &mut rec);
+                for &(k, v) in *edits {
+                    pair.set(&eng, &mut rec, k, v);
+                }
+                eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded).unwrap()
+            };
+            let (whole, s1) = run(None);
+            assert_eq!(s1.tiles, 1, "{label} scale {scale}: expected 1 whole tile");
+            let (tiled, s2) = run(Some(tile_cap));
+            assert!(
+                s2.tiles > 1,
+                "{label} scale {scale} max_tile {tile_cap}: expected multiple tiles ({s2:?})"
+            );
+            let d = max_diff(&whole, &tiled);
+            let dehaze = edits.iter().any(|(k, _)| *k == "presence.dehaze");
+            let tol = if dehaze { DEHAZE_TOL } else { DRIVER_TOL };
+            assert!(
+                d < tol,
+                "{label} scale {scale}: tiled ({} tiles) differs from untiled by {d}",
+                s2.tiles
+            );
+        }
+    }
+
+    let eng = engine();
+    eng.set_proxy_enabled(false);
+    let mut rec = rich_scene(&eng, "dehaze-roi", TW, TH);
+    let id = push(&eng, &mut rec, "builtin.presence", |_| {});
+    set_path(&eng, &mut rec, id, "presence.dehaze", 60.0);
+    let (full, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let roi = Rect::new(Pt::new(0.25, 0.15), Pt::new(0.75, 0.55));
+    let (part, _) = eng
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE).region(eng.region_of(&rec, roi, RenderScale::SOURCE).unwrap()), prism_core::render::NEVER_STALE), Encoded)
+        .unwrap();
+    let (ox, oy) = (
+        (0.25 * TW as f32).round() as u32,
+        (0.15 * TW as f32).round() as u32,
+    );
+    let mut worst = 0.0f32;
+    for y in 0..part.size.h {
+        for x in 0..part.size.w {
+            let a = px(&part, x, y);
+            let b = px(&full, ox + x, oy + y);
+            for c in 0..3 {
+                worst = worst.max((a[c] - b[c]).abs());
+            }
+        }
+    }
+    assert!(
+        worst < DRIVER_TOL,
+        "bit exact on most drivers; Mesa 26.2's lavapipe differs by 0.0014. A probe that missed \
+         the ROI would move the airlight, and the whole region, by far more: dehaze ROI differs \
+         from full render by {worst}"
+    );
+}
+
+fn mean_dark_channel(img: &Pixels) -> f32 {
+    img.data
+        .iter()
+        .map(|p| p[0].min(p[1]).min(p[2]))
+        .sum::<f32>()
+        / img.data.len() as f32
+}
+
+fn luma_stddev(img: &Pixels) -> f32 {
+    let lumas: Vec<f32> = img
+        .data
+        .iter()
+        .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+        .collect();
+    let mean = lumas.iter().sum::<f32>() / lumas.len() as f32;
+    let var = lumas.iter().map(|&l| (l - mean) * (l - mean)).sum::<f32>() / lumas.len() as f32;
+    var.sqrt()
+}
+
+#[test]
+fn dehaze_reduces_haze_and_negative_dehaze_adds_it() {
+    let eng = engine();
+    let (w, h) = (256u32, 192u32);
+    let airlight = [0.75f32, 0.78, 0.85];
+    let data: Vec<[f32; 4]> = (0..h)
+        .flat_map(|y| {
+            (0..w).map(move |x| {
+                let fx = x as f32 / w as f32;
+                let fy = y as f32 / h as f32;
+                if fy < 0.25 {
+                    [airlight[0], airlight[1], airlight[2], 1.0]
+                } else {
+                    let checker = if ((x / 16) + (y / 16)).is_multiple_of(2) {
+                        1.0
+                    } else {
+                        0.08
+                    };
+                    let j = [
+                        (0.03 + 0.65 * fx) * checker,
+                        (0.04 + 0.55 * (1.0 - fx)) * checker,
+                        0.02 + 0.35 * ((x as f32 * 0.2).sin() * 0.5 + 0.5) * checker,
+                    ];
+                    let t = 0.35 + 0.25 * ((fy - 0.25) / 0.75);
+                    [
+                        j[0] * t + airlight[0] * (1.0 - t),
+                        j[1] * t + airlight[1] * (1.0 - t),
+                        j[2] * t + airlight[2] * (1.0 - t),
+                        1.0,
+                    ]
+                }
+            })
+        })
+        .collect();
+
+    let make = |name: &str| {
+        let mut rec = add_photo(
+        &eng,
+        rgba_texels_source(name, Size::new(w, h), data.clone())
+    );
+        let f16 = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |rec| rec.set_output(f16));
+        rec
+    };
+
+    let base_rec = make("hazy-base");
+    let base = render(&eng, &base_rec);
+
+    let mut pos_rec = make("hazy-pos");
+    let pid = push(&eng, &mut pos_rec, "builtin.presence", |_| {});
+    set_path(&eng, &mut pos_rec, pid, "presence.dehaze", 80.0);
+    let dehazed = render(&eng, &pos_rec);
+
+    let mut neg_rec = make("hazy-neg");
+    let nid = push(&eng, &mut neg_rec, "builtin.presence", |_| {});
+    set_path(&eng, &mut neg_rec, nid, "presence.dehaze", -70.0);
+    let hazier = render(&eng, &neg_rec);
+
+    let dc_base = mean_dark_channel(&base);
+    let dc_pos = mean_dark_channel(&dehazed);
+    let dc_neg = mean_dark_channel(&hazier);
+    let sd_base = luma_stddev(&base);
+    let sd_pos = luma_stddev(&dehazed);
+    let sd_neg = luma_stddev(&hazier);
+
+    assert!(
+        dc_pos < dc_base - 0.08,
+        "positive dehaze must lower dark channel: base={dc_base:.4}, dehazed={dc_pos:.4}"
+    );
+    assert!(
+        sd_pos > sd_base * 1.25,
+        "positive dehaze must increase contrast: base={sd_base:.4}, dehazed={sd_pos:.4}"
+    );
+    assert!(
+        dc_neg > dc_base + 0.04,
+        "negative dehaze must raise dark channel: base={dc_base:.4}, hazier={dc_neg:.4}"
+    );
+    assert!(
+        sd_neg < sd_base * 0.85,
+        "negative dehaze must reduce contrast: base={sd_base:.4}, hazier={sd_neg:.4}"
+    );
+}
+
+#[test]
+fn texture_changes_mid_frequencies_more_than_high_or_low() {
+    let eng = engine();
+    let (w, h) = (256u32, 64u32);
+
+    let response = |period_px: f32, texture: f32| -> (f32, f32) {
+        let freq = std::f32::consts::TAU / period_px;
+        let data: Vec<[f32; 4]> = (0..h)
+            .flat_map(|_| {
+                (0..w).map(move |x| {
+                    let v = 0.18 * (0.35 * (x as f32 * freq).sin()).exp2();
+                    [v, v, v, 1.0]
+                })
+            })
+            .collect();
+        let name = format!("tex-p{period_px}-t{texture}");
+        let mut rec = add_photo(
+        &eng,
+        rgba_texels_source(&name, Size::new(w, h), data)
+    );
+        let f16 = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |rec| rec.set_output(f16));
+        let before = render(&eng, &rec);
+        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
+        set_path(&eng, &mut rec, id, "presence.texture", texture);
+        let after = render(&eng, &rec);
+
+        let mut diff_sq = 0.0f64;
+        let mut base_var = 0.0f64;
+        let mut out_var = 0.0f64;
+        let mut count = 0.0f64;
+        let mid_srgb = 0.18f64.powf(1.0 / 2.4) * 1.055 - 0.055;
+        for y in 16..h - 16 {
+            for x in 32..w - 32 {
+                let b = px(&before, x, y)[1] as f64;
+                let a = px(&after, x, y)[1] as f64;
+                diff_sq += (a - b) * (a - b);
+                base_var += (b - mid_srgb) * (b - mid_srgb);
+                out_var += (a - mid_srgb) * (a - mid_srgb);
+                count += 1.0;
+            }
+        }
+        let rms_delta = (diff_sq / count).sqrt() as f32;
+        let amp_ratio = (out_var / base_var.max(1e-12)).sqrt() as f32;
+        (rms_delta, amp_ratio)
+    };
+
+    let (hi_pos, _) = response(2.5, 80.0);
+    let (mid_pos, mid_amp_pos) = response(16.0, 80.0);
+    let (lo_pos, _) = response(128.0, 80.0);
+
+    assert!(
+        mid_pos > hi_pos * 4.0 && mid_pos > lo_pos * 4.0,
+        "positive texture must peak strongly at mid frequencies: hi={hi_pos:.5}, mid={mid_pos:.5}, lo={lo_pos:.5}"
+    );
+    assert!(
+        mid_amp_pos > 1.5,
+        "positive texture must boost mid-frequency amplitude: ratio={mid_amp_pos:.3}"
+    );
+
+    let (hi_neg, _) = response(2.5, -80.0);
+    let (mid_neg, mid_amp_neg) = response(16.0, -80.0);
+    let (lo_neg, _) = response(128.0, -80.0);
+
+    assert!(
+        mid_neg > hi_neg * 4.0 && mid_neg > lo_neg * 4.0,
+        "negative texture must peak strongly at mid frequencies: hi={hi_neg:.5}, mid={mid_neg:.5}, lo={lo_neg:.5}"
+    );
+    assert!(
+        mid_amp_neg < 0.65 && mid_amp_neg > 0.1,
+        "negative texture must soften mid-frequency amplitude without inverting: ratio={mid_amp_neg:.3}"
+    );
+}
+
+#[test]
+fn render_tone_presence_visual_crops() {
+    let Ok(out_dir) = std::env::var("PRISM_BASIC_DEMO_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(out_dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let eng = engine();
+
+    let (w, h) = (960u32, 640u32);
+    let hash2 = |ix: i32, iy: i32| -> f32 {
+        let mut n = (ix.wrapping_mul(374_761_393) ^ iy.wrapping_mul(668_265_263)) as u32;
+        n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+        ((n ^ (n >> 16)) & 0xffff) as f32 / 65535.0
+    };
+    let smooth_noise = |x: f32, y: f32| -> f32 {
+        let (ix, iy) = (x.floor() as i32, y.floor() as i32);
+        let (fx, fy) = (x - ix as f32, y - iy as f32);
+        let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+        let a = hash2(ix, iy) * (1.0 - ux) + hash2(ix + 1, iy) * ux;
+        let b = hash2(ix, iy + 1) * (1.0 - ux) + hash2(ix + 1, iy + 1) * ux;
+        a * (1.0 - uy) + b * uy
+    };
+    let fbm = |x: f32, y: f32| -> f32 {
+        0.55 * smooth_noise(x, y)
+            + 0.28 * smooth_noise(x * 2.1, y * 2.1)
+            + 0.17 * smooth_noise(x * 4.3, y * 4.3)
+    };
+
+    let airlight = [0.68f32, 0.74, 0.84];
+    let mut data = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        let fy = y as f32 / h as f32;
+        for x in 0..w {
+            let fx = x as f32 / w as f32;
+            let ridge_far =
+                0.34 - 0.10 * (fx * 5.2 + 0.5).sin().abs() - 0.04 * smooth_noise(fx * 9.0, 1.3);
+            let ridge_mid =
+                0.50 - 0.09 * (fx * 7.5 + 1.8).cos().abs() - 0.05 * smooth_noise(fx * 14.0, 4.7);
+            let ridge_near =
+                0.68 - 0.05 * (fx * 4.0 + 0.2).sin() - 0.03 * smooth_noise(fx * 18.0, 9.1);
+
+            let (j, t) = if fy < ridge_far {
+                let sky_t = (fy / ridge_far.max(0.01)).clamp(0.0, 1.0);
+                let sky = [
+                    0.35 + 0.35 * sky_t,
+                    0.48 + 0.28 * sky_t,
+                    0.76 + 0.12 * sky_t,
+                ];
+                (sky, 0.25)
+            } else if fy < ridge_mid {
+                let tex = 0.65 + 0.7 * fbm(x as f32 / 14.0, y as f32 / 14.0);
+                ([0.07 * tex, 0.12 * tex, 0.14 * tex], 0.32)
+            } else if fy < ridge_near {
+                let foliage = 0.55
+                    + 0.45 * smooth_noise(x as f32 / 8.0, y as f32 / 8.0)
+                    + 0.25 * smooth_noise(x as f32 / 3.5, y as f32 / 3.5);
+                let shade = 0.75 + 0.25 * (fx * 12.0 + fy * 4.0).sin();
+                (
+                    [
+                        0.09 * foliage * shade,
+                        0.18 * foliage * shade,
+                        0.08 * foliage * shade,
+                    ],
+                    0.50,
+                )
+            } else {
+                let med = smooth_noise(x as f32 / 7.0, y as f32 / 7.0);
+                let fine = hash2(x as i32, y as i32) - 0.5;
+                let rock = (0.45 + 0.85 * med + 0.06 * fine).clamp(0.05, 1.5);
+                ([0.22 * rock, 0.20 * rock, 0.15 * rock], 0.78)
+            };
+            data.push([
+                j[0] * t + airlight[0] * (1.0 - t),
+                j[1] * t + airlight[1] * (1.0 - t),
+                j[2] * t + airlight[2] * (1.0 - t),
+                1.0,
+            ]);
+        }
+    }
+
+    let make = |name: &str| {
+        add_photo(
+        &eng,
+        rgba_texels_source(name, Size::new(w, h), data.clone())
+    )
+    };
+
+    let to_rgb8 = |p: &Pixels| -> image::RgbImage {
+        image::RgbImage::from_fn(p.size.w, p.size.h, |x, y| {
+            let c = px(p, x, y);
+            image::Rgb([
+                (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+            ])
+        })
+    };
+
+    let base_rec = make("demo-base");
+    let base_px = render(&eng, &base_rec);
+    to_rgb8(&base_px)
+        .save(dir.join("hazy_landscape.png"))
+        .unwrap();
+
+    let mut dz_rec = make("demo-dehaze");
+    let did = push(&eng, &mut dz_rec, "builtin.presence", |_| {});
+    set_path(&eng, &mut dz_rec, did, "presence.dehaze", 75.0);
+    let dz_px = render(&eng, &dz_rec);
+
+    let mut tx_rec = make("demo-texture");
+    let tid = push(&eng, &mut tx_rec, "builtin.presence", |_| {});
+    set_path(&eng, &mut tx_rec, tid, "presence.texture", 85.0);
+    let tx_px = render(&eng, &tx_rec);
+
+    let save_split =
+        |before: &Pixels, after: &Pixels, rx: u32, ry: u32, cw: u32, ch: u32, name: &str| {
+            let gap = 4u32;
+            let out = image::RgbImage::from_fn(cw * 2 + gap, ch, |x, y| {
+                if x >= cw && x < cw + gap {
+                    return image::Rgb([230, 230, 230]);
+                }
+                let (src, sx) = if x < cw {
+                    (before, rx + x)
+                } else {
+                    (after, rx + (x - cw - gap))
+                };
+                let c = px(src, sx, ry + y);
+                image::Rgb([
+                    (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                ])
+            });
+            out.save(dir.join(name)).unwrap();
+        };
+
+    save_split(
+        &base_px,
+        &dz_px,
+        160,
+        120,
+        400,
+        320,
+        "dehaze_before_after.png",
+    );
+    save_split(
+        &base_px,
+        &tx_px,
+        240,
+        320,
+        400,
+        300,
+        "texture_before_after.png",
+    );
+}
+
+#[test]
+fn tone_and_presence_schemas_match_lightroom_section_order() {
+    use prism_core::params::ParamKind;
+    use prism_core::tool::ToolId;
+    let eng = engine();
+    let sections = |id: &str| -> Vec<(String, Vec<String>)> {
+        let def = eng.registry().tool(&ToolId::new(id)).unwrap();
+        def.params
+            .iter()
+            .map(|p| {
+                let ParamKind::Struct { fields } = &p.kind else {
+                    panic!("{} is not a struct", p.key);
+                };
+                (p.key.clone(), fields.iter().map(|f| f.key.clone()).collect())
+            })
+            .collect()
+    };
+    let own = |v: &[(&str, &[&str])]| -> Vec<(String, Vec<String>)> {
+        v.iter()
+            .map(|(k, f)| (k.to_string(), f.iter().map(|x| x.to_string()).collect()))
+            .collect()
+    };
+    assert_eq!(
+        sections("builtin.tone"),
+        own(&[
+            (
+                "tone",
+                &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"]
+            ),
+            ("levels", &["black_point", "white_point"]),
+        ])
+    );
+    assert_eq!(
+        sections("builtin.presence"),
+        own(&[(
+            "presence",
+            &["texture", "clarity", "dehaze", "vibrance", "saturation"]
+        )])
+    );
+}

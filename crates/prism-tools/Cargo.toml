@@ -25,5 +25,33 @@ serde_json.workspace = true
 toml.workspace = true
 wgpu.workspace = true
 
+[[bench]]
+name = "brush"
+harness = false
+
+[[bench]]
+name = "edits"
+harness = false
+
+[[bench]]
+name = "geometry"
+harness = false
+
+[[bench]]
+name = "mask_sharpen"
+harness = false
+
+[[bench]]
+name = "preview_quality"
+harness = false
+
+[[bench]]
+name = "progressive"
+harness = false
+
+[[bench]]
+name = "range_mask"
+harness = false
+
 [build-dependencies]
 prism-lint = { path = "../prism-lint" }
