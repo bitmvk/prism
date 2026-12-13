@@ -203,6 +203,23 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
 }
 
 #[test]
+fn an_undo_and_its_redo_render_the_record_they_restore() {
+    let mut rt = opened();
+    let id = tone(&mut rt, 0.0);
+    settled(&mut rt);
+    let pixels = |rt: &Rt| rt.state.preview.with_rgba(|_, _, px| px.to_vec()).unwrap();
+    let unedited = pixels(&rt);
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.5, Progress::Completed));
+    settled(&mut rt);
+    let edited = pixels(&rt);
+    assert_ne!(edited, unedited, "the edit drew");
+    undo(&mut rt);
+    assert_eq!(pixels(&rt), unedited, "the undo drew the record it restored");
+    redo(&mut rt);
+    assert_eq!(pixels(&rt), edited, "the redo drew the record it restored");
+}
+
+#[test]
 fn undo_during_a_live_drag_cancels_it_first() {
     let mut rt = opened();
     let id = tone(&mut rt, 0.5);

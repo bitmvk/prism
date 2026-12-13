@@ -255,7 +255,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> Needs {
     if let Some(eng) = s.engine.get() {
         eng.end_gesture();
     }
-    restore(s, |session, eng| session.abandon_gesture(eng));
+    restore(s, |session, applier, eng| session.abandon_gesture(applier, eng));
     s.end_drags();
     take_steps(s, dir, 1);
     Needs::REBUILD
@@ -277,19 +277,25 @@ fn poll_quiet(s: &mut State, tx: &mut Tx) -> Needs {
 }
 
 fn take_steps(s: &mut State, dir: Dir, steps: usize) {
-    restore(s, |session, eng| session.take_history_steps(dir, steps, eng));
+    restore(s, |session, applier, eng| session.take_history_steps(applier, dir, steps, eng));
 }
 
-fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, &Engine) -> bool) {
+fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, crate::state::ByAStateApplier, &Engine) -> bool) {
     let open = s.open_tool_id();
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool().clone()));
     let pending = s.session.doc.pending().map(|p| p.id());
     let selected = s.open_committed_tool();
     let guided = (s.session.guides.open_instance(), s.session.guides.selected());
-    let Some(eng) = s.engine.cloned() else { return };
-    if !change(&mut s.session, &eng) {
-        return;
-    }
+    s.restore_from_the_history(change, |s| follow_what_the_history_restored(s, tool, pending, selected, guided));
+}
+
+fn follow_what_the_history_restored(
+    s: &mut State,
+    tool: Option<prism_core::tool::ToolId>,
+    pending: Option<InstanceId>,
+    selected: Option<InstanceId>,
+    guided: (Option<InstanceId>, Option<usize>),
+) {
     value_entry::close(s);
     s.instance_menu = false;
     s.session.drags.stack = None;
@@ -315,7 +321,6 @@ fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, &Eng
     {
         s.session.guides.reopen(id, selected);
     }
-    s.render_document();
 }
 
 fn take_the_tool_a_stand_in_was_standing_for(s: &mut State, pending: Option<InstanceId>) -> Option<InstanceId> {

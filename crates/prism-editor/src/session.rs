@@ -253,16 +253,26 @@ impl Session {
         out
     }
 
-    pub(crate) fn take_history_steps(&mut self, dir: crate::history::Dir, steps: usize, eng: &prism_core::Engine) -> bool {
+    pub(crate) fn take_history_steps(&mut self, _: crate::state::ByAStateApplier, dir: crate::history::Dir, steps: usize, eng: &prism_core::Engine) -> bool {
         let document::Applied { out, pending } = self.doc.take_history_steps(dir, steps, eng);
         self.follow_the_pending_tool(pending);
         out.is_some()
     }
 
-    pub(crate) fn abandon_gesture(&mut self, eng: &prism_core::Engine) -> bool {
+    pub(crate) fn abandon_gesture(&mut self, _: crate::state::ByAStateApplier, eng: &prism_core::Engine) -> bool {
         let document::Applied { out, pending } = self.doc.abandon_gesture(eng);
         self.follow_the_pending_tool(pending);
         out.is_some()
+    }
+
+    pub(crate) fn commit_pending<T>(
+        &mut self,
+        _: crate::state::ByAStateApplier,
+        eng: &prism_core::Engine,
+        change: document::Change,
+        set: impl FnOnce(&mut prism_core::edit::Instance) -> Result<(), T>,
+    ) -> Option<Result<(), T>> {
+        self.doc.commit_pending(eng, change, set)
     }
 
     fn follow_the_pending_tool(&mut self, after: document::PendingAfterChange) -> Option<PendingDropped> {

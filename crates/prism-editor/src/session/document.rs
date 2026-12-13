@@ -501,7 +501,7 @@ impl Document {
         }
     }
 
-    pub(crate) fn commit_pending<T>(
+    pub(in crate::session) fn commit_pending<T>(
         &mut self,
         eng: &Engine,
         change: Change,

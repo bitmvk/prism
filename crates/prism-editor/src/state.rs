@@ -449,12 +449,25 @@ impl State {
         let eng = self.engine.cloned()?;
         let id = self.session.doc.pending()?.id();
         self.matrix_taps.forget();
-        let out = self.session.doc.commit_pending(&eng, change, set)?;
+        let out = self.session.commit_pending(ByAStateApplier(()), &eng, change, set)?;
         if out.is_ok() {
             self.session.jobs.curve_histograms.promote_pending(id);
             self.after_document_change();
         }
         Some(out)
+    }
+
+    pub(crate) fn restore_from_the_history(
+        &mut self,
+        change: impl FnOnce(&mut crate::session::Session, ByAStateApplier, &prism_core::Engine) -> bool,
+        follow: impl FnOnce(&mut Self),
+    ) {
+        let Some(eng) = self.engine.cloned() else { return };
+        if !change(&mut self.session, ByAStateApplier(()), &eng) {
+            return;
+        }
+        follow(self);
+        self.render_document();
     }
 
     fn after_document_change(&mut self) {
