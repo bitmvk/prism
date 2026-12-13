@@ -640,6 +640,7 @@ pub(crate) struct Library {
     revision: LibraryRevision,
     store: Arc<LibraryStore>,
     live: Arc<Mutex<ThumbGenerationById>>,
+    sources_in_use: Arc<Mutex<HashSet<String>>>,
     thumbs_written: Arc<AtomicUsize>,
     writer: Jobs<WriterJob, Written>,
     failed_write: Option<FailedWrite>,
@@ -722,6 +723,7 @@ impl Library {
         let disk = dir.as_ref().map(|d| CatalogStore {
             dir: d.join(EDITS_DIR),
         });
+        let sources_in_use = photos.iter().filter_map(|p| p.source.clone()).collect();
         let mut lib = Self {
             dir,
             next_id,
@@ -734,6 +736,7 @@ impl Library {
             revision: LibraryRevision::default(),
             store: Arc::new(LibraryStore::new(disk)),
             live: Arc::new(Mutex::new(HashMap::new())),
+            sources_in_use: Arc::new(Mutex::new(sources_in_use)),
             thumbs_written: Arc::new(AtomicUsize::new(0)),
             writer: wake.pool("prism-library-writer", ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED),
             failed_write: None,
@@ -927,6 +930,7 @@ impl Library {
             .filter(|s| !self.photos.iter().any(|p| p.source.as_ref() == Some(s)));
         if let Some(source) = &record {
             self.store.forget(source);
+            lock(&self.sources_in_use).remove(source);
         }
         let (thumbs, copy) = (
             self.dir
@@ -938,12 +942,14 @@ impl Library {
                 .zip(self.originals_dir()),
         );
         let record = record.zip(self.store.disk.as_ref().map(|d| d.dir.clone()));
-        let live = self.live.clone();
+        let (live, sources_in_use) = (self.live.clone(), self.sources_in_use.clone());
         self.queue_write(
             WriterJob::RemovePhotoFiles(id),
             Box::new(move || {
                 let _held = lock(&live);
-                if let Some((source, dir)) = record {
+                if let Some((source, dir)) = record
+                    && !lock(&sources_in_use).contains(&source)
+                {
                     remove_file(&CatalogStore { dir }.path_for(&SourceId(source)));
                 }
                 for thumb in &thumbs {
@@ -1051,6 +1057,7 @@ impl Library {
         let p = &mut self.photos[at];
         let before = (p.source.clone(), p.opened_as.clone(), p.edited);
         let source = p.source.get_or_insert_with(|| opened.0.clone()).clone();
+        lock(&self.sources_in_use).insert(source.clone());
         let last = p.opened_as.clone().unwrap_or_else(|| source.clone());
         p.opened_as = (opened.0 != source).then(|| opened.0.clone());
         p.edited = edited;
@@ -1146,6 +1153,10 @@ impl Library {
         self.writer.wait_until_none_of(deadline, |job| !job.is_cleanup())
     }
 
+    pub(crate) fn wait_until_cleaned_up(&self, deadline: std::time::Instant) -> bool {
+        self.writer.wait_until_idle(deadline)
+    }
+
     fn queue_write(&self, job: WriterJob, write: crate::jobs::Job<Written>) {
         match job.is_cleanup() {
             true => self.writer.push_back(job, write),
@@ -1177,6 +1188,16 @@ impl Library {
         self.writer.push_back(WriterJob::HeldByATest, Box::new(move || {
             let _ = held.recv();
             Ok(Written::Upright)
+        }));
+        release
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_the_cleanup_until_dropped(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        self.writer.push_back(WriterJob::Sweep, Box::new(move || {
+            let _ = held.recv();
+            Ok(Written::Cleanup)
         }));
         release
     }
@@ -1798,6 +1819,29 @@ mod tests {
         let done = lib.flush();
         let order: Vec<&WriterJob> = done.iter().map(|(job, _)| job).filter(|job| **job != WriterJob::HeldByATest).collect();
         assert_eq!(order.last(), Some(&&WriterJob::Sweep), "the record and the index it changed go ahead of the cleanup: {order:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_photo_removed_and_imported_again_keeps_the_edit_made_while_the_removal_waited_behind_a_cleanup() {
+        let dir = temp_dir("removed-and-imported-again");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let source = record("photo-a").source().id.clone();
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        lib.note_opened(PhotoId(1), &source, true);
+        lib.save_record(PhotoId(1), &Arc::new(record("photo-a")), ContentVersion::next());
+        lib.flush();
+        let hold = lib.hold_the_writer_until_dropped();
+        let end_the_cleanup = lib.hold_the_cleanup_until_dropped();
+        lib.remove(PhotoId(1));
+        let again = lib.import(&[pair("a")], 0, OncePlaced::Nothing)[0];
+        lib.note_opened(again, &source, true);
+        lib.save_record(again, &Arc::new(record("photo-a")), ContentVersion::next());
+        drop(hold);
+        drop(end_the_cleanup);
+        lib.flush();
+        let edits = CatalogStore { dir: dir.join("library/edits") };
+        assert!(edits.load(&source).unwrap().is_some(), "the removal of the first photo does not delete the second's record");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

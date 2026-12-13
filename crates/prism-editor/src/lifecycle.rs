@@ -9,7 +9,7 @@ pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT: Duration = Duration::from_
 pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_PAUSE: Duration = Duration::from_millis(250);
 
 pub(crate) fn follow_the_app_lifecycle(app: rune::App<State>) -> rune::App<State> {
-    app.on_close(|s, _| s.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT))
+    app.on_close(|s, _| s.put_on_disk_and_clean_up_before_exit())
         .on_focus(follow_the_app_focus)
         .on_visibility(|s, visible, _| follow_the_app_visibility(s, visible))
         .on_memory_warning(|s, _| {
@@ -84,6 +84,16 @@ impl State {
     fn settle_and_put_on_disk_as_the_app_goes_to_the_background(&mut self) {
         crate::pending_guides::settle(self);
         self.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_PAUSE);
+    }
+
+    pub(crate) fn put_on_disk_and_clean_up_before_exit(&mut self) {
+        let deadline = Instant::now() + LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT;
+        self.put_on_disk_what_is_not_there_yet(LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT);
+        if !self.lib.library.wait_until_cleaned_up(deadline) {
+            eprintln!(
+                "prism: the library's cleanup is still running {LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT:?} after exit asked; the files it had yet to delete stay"
+            );
+        }
     }
 
     pub(crate) fn put_on_disk_what_is_not_there_yet(&mut self, at_most: Duration) {
