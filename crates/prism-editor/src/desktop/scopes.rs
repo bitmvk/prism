@@ -228,7 +228,6 @@ pub(crate) fn preview_consumers(s: &State) -> PreviewConsumers {
 pub(crate) fn show_clipping(s: &mut State, shadows: bool, highlights: bool) {
     s.scope.show_shadows = shadows;
     s.scope.show_highlights = highlights;
-    s.the_look_consumers_changed();
 }
 
 pub(crate) fn scopes(s: &State) -> Option<Scopes> {

@@ -775,7 +775,7 @@ fn a_frame_with_several_masks_names_them_once_and_a_second_frame_not_at_all() {
 #[test]
 fn the_side_panels_list_history_and_shape_the_histogram_only_when_their_input_changes() {
     use crate::test_seam::{Seen::{DeskHistogramShaped, HistoryLabelsListed}, count};
-    let mut rt = crate::app_tests::opened_with_the_layout_first((1440.0, 900.0), crate::Layout::Desktop);
+    let mut rt = crate::app_tests::opened_then_switched_to((1440.0, 900.0), crate::Layout::Desktop);
     settle(&mut rt, "the look published", |s| scopes::scopes(s).is_some() && crate::app_tests::idle(s));
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);

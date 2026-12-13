@@ -134,7 +134,17 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
 }
 
 fn opened_on_the_desktop() -> Runtime<State> {
-    opened_with_the_layout_first((390.0, 844.0), crate::state::Layout::Desktop)
+    opened_then_switched_to((390.0, 844.0), crate::state::Layout::Desktop)
+}
+
+#[test]
+fn a_photo_opened_on_the_phone_publishes_its_look_once_the_shell_switches_to_the_desktop() {
+    let mut rt = opened();
+    assert!(rt.state.session.published.look.is_none(), "nothing on the phone shows the look");
+    rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
+    settle(&mut rt, "the desktop's panels shown", |s| crate::desktop::scopes::scopes(s).is_some() && idle(s));
+    let drawn = rt.state.session.doc.drawn_version();
+    assert_eq!(rt.state.session.published.look.as_ref().unwrap().edit_rev, drawn, "the look of the photo as drawn");
 }
 
 fn readbacks_of_a_settled_edit(rt: &mut Runtime<State>) -> Vec<(u32, u32)> {

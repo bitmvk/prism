@@ -147,7 +147,6 @@ pub struct Histogram {
 
 pub fn show_the_photo_histogram(s: &mut State, shown: bool) {
     s.shell_shows_the_histogram = shown;
-    s.the_look_consumers_changed();
 }
 
 pub fn photo_histogram(s: &State) -> Option<Arc<Histogram>> {

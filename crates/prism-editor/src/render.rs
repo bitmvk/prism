@@ -566,12 +566,6 @@ impl State {
         });
     }
 
-    pub(crate) fn the_look_consumers_changed(&mut self) {
-        if !self.zoom().is_zoomed() {
-            self.render_document();
-        }
-    }
-
     fn what_the_zoomed_view_owes(&self) -> ReadbacksWanted {
         let consumers = crate::desktop::scopes::preview_consumers(self);
         let drawn = self.session.doc.drawn_version();
@@ -1663,6 +1657,7 @@ const POLLED: &[Polled] = &[
     Polled { poll: |s, p| poll_guide_selection(s, p.clock), owes: |s| s.session.guides.flashing().then_some(InFlight::GuideFlash) },
     Polled { poll: |s, p| poll_crop(s, p.clock, p.tx), owes: |s| s.session.view.crop.settle.is_some().then_some(InFlight::CropSettle) },
     Polled { poll: |s, _| render_once_the_geometry_drag_ends(s), owes: ONLY_REACTS_WITHIN_THE_POLL },
+    Polled { poll: |s, _| render_once_the_settled_preview_owes_more_readbacks(s), owes: ONLY_REACTS_WITHIN_THE_POLL },
     Polled {
         poll: |s, p| {
             p.stale_zoom_tiles = notice_stale_zoom_tiles(s);
@@ -2255,6 +2250,16 @@ fn render_once_the_geometry_drag_ends(s: &mut State) -> Needs {
         return Needs::NOTHING;
     }
     s.render(Quality::Final);
+    Needs::REBUILD
+}
+
+fn render_once_the_settled_preview_owes_more_readbacks(s: &mut State) -> Needs {
+    let owed = s.readbacks_of_the_preview(Quality::Final);
+    let owed_before = std::mem::replace(&mut s.readbacks_a_settled_preview_owes, owed);
+    if owed_before.reads_at_least(owed) || !s.has_preview || s.zoom().is_zoomed() {
+        return Needs::NOTHING;
+    }
+    s.render_document();
     Needs::REBUILD
 }
 
