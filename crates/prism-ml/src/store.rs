@@ -168,8 +168,17 @@ impl ModelStore {
     }
 
     pub fn close_the_kept_sessions(&self) {
-        let closed_outside_the_lock = lock(&self.sessions).forget_where(|_| true);
-        drop(closed_outside_the_lock);
+        let forgotten = lock(&self.sessions).forget_where(|_| true);
+        self.close_outside_the_locks(forgotten);
+    }
+
+    fn close_outside_the_locks(&self, sessions: Vec<Session>) {
+        #[cfg(test)]
+        if !sessions.is_empty() {
+            let installed_locked = self.installed.try_write().is_err();
+            SESSIONS_CLOSED_UNDER_THE_INSTALLED_LOCK.with(|closed| closed.set(closed.get() || installed_locked));
+        }
+        drop(sessions);
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -184,14 +193,17 @@ impl ModelStore {
         installed.retain(|i| i.manifest.id != *id);
         installed.extend(read_the_model_folder(&folder, id));
         installed.sort_by(by_name);
-        self.forget_what_was_known_of(id);
+        let forgotten = self.forget_what_was_known_of(id);
+        drop(installed);
+        self.close_outside_the_locks(forgotten);
         changed
     }
 
-    fn forget_what_was_known_of(&self, id: &ModelId) {
-        let closed_outside_the_lock = lock(&self.sessions).forget_where(|kept| kept == id);
-        drop(closed_outside_the_lock);
+    #[must_use = "the forgotten sessions are closed outside the locks"]
+    fn forget_what_was_known_of(&self, id: &ModelId) -> Vec<Session> {
+        let forgotten = lock(&self.sessions).forget_where(|kept| kept == id);
         lock(&self.unsupported).retain(|(model, _), _| model != id);
+        forgotten
     }
 
     pub fn install(
@@ -291,13 +303,13 @@ impl ModelStore {
         let forgotten_before_the_open = sessions.forgotten;
         let closed_to_make_room = sessions.make_room_for_one();
         drop(sessions);
-        drop(closed_to_make_room);
+        self.close_outside_the_locks(closed_to_make_room);
         let opened = self.open(m, accelerator)?;
         let mut sessions = lock(&self.sessions);
         if sessions.forgotten == forgotten_before_the_open {
-            let closed_outside_the_lock = sessions.keep(m.id.clone(), accelerator, opened.clone());
+            let over_the_cap = sessions.keep(m.id.clone(), accelerator, opened.clone());
             drop(sessions);
-            drop(closed_outside_the_lock);
+            self.close_outside_the_locks(over_the_cap);
         }
         Ok(opened)
     }
@@ -900,6 +912,7 @@ thread_local! {
     static DIRECTORY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SESSIONS_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SESSIONS_KEPT_WHEN_ONE_LAST_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SESSIONS_CLOSED_UNDER_THE_INSTALLED_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -1118,6 +1131,17 @@ mod tests {
         let adopted = store.get(&id).unwrap().manifest;
         assert!(!adopted.targets().is_empty(), "the file would run somewhere by default");
         assert_eq!(store.targets_of(&adopted), Vec::<Accelerator>::new(), "the user's choice survives the adopt");
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn removing_a_model_closes_its_session_after_the_installed_list_is_unlocked() {
+        let (store, [first, _]) = a_store_with_two_subject_models("close-after-unlock");
+        store.session(&store.get(&first).unwrap().manifest, Cpu).unwrap();
+        store.remove(&first).unwrap();
+        assert_eq!(store.sessions_kept(), 0, "the removal closed the session");
+        assert!(!SESSIONS_CLOSED_UNDER_THE_INSTALLED_LOCK.with(std::cell::Cell::get), "no session closed while the list was locked");
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
