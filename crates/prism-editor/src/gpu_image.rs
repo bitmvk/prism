@@ -403,6 +403,7 @@ struct U {
 @group(0) @binding(1) var img: texture_2d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
 @group(0) @binding(3) var nearest_sampler: sampler;
+@group(0) @binding(4) var img_decoded: texture_2d<f32>;
 const HIGHLIGHT_MARK: vec4f = vec4f(1.0, 40.0 / 255.0, 40.0 / 255.0, 220.0 / 255.0);
 const SHADOW_MARK: vec4f = vec4f(40.0 / 255.0, 110.0 / 255.0, 1.0, 220.0 / 255.0);
 struct V { @builtin(position) pos: vec4f, @location(0) q: vec2f }
@@ -421,18 +422,6 @@ fn clip_pos(p: vec2f) -> vec4f {
 fn srgb_decode(x: vec3f) -> vec3f {
     return select(pow((x + 0.055) / 1.055, vec3f(2.4)), x / 12.92, x <= vec3f(0.04045));
 }
-fn texel_in_blend_space(p: vec2i, size: vec2i) -> vec3f {
-    let c = textureLoad(img, clamp(p, vec2i(0), size - 1), 0).rgb;
-    return select(srgb_decode(c), c, u.srgb_blend > 0.5);
-}
-fn bilinear_in_blend_space(p: vec2f, size: vec2i) -> vec3f {
-    let q = p - 0.5;
-    let i = vec2i(floor(q));
-    let f = q - floor(q);
-    let top = mix(texel_in_blend_space(i, size), texel_in_blend_space(i + vec2i(1, 0), size), f.x);
-    let bottom = mix(texel_in_blend_space(i + vec2i(0, 1), size), texel_in_blend_space(i + vec2i(1, 1), size), f.x);
-    return mix(top, bottom, f.y);
-}
 @fragment fn fs(v: V) -> @location(0) vec4f {
     let part = u.part_xywh_of_image_frame;
     let uv = (v.q - part.xy) / part.zw;
@@ -446,24 +435,18 @@ fn bilinear_in_blend_space(p: vec2f, size: vec2i) -> vec3f {
     }
     var rgb: vec3f;
     if (u.srgb_blend > 0.5) {
-        rgb = sampled_in_encoded_space(uv);
+        rgb = sampled(img, uv);
     } else {
-        let size = vec2i(textureDimensions(img));
-        let p = uv * vec2f(size);
-        if (u.nearest > 0.5) {
-            rgb = texel_in_blend_space(vec2i(floor(p)), size);
-        } else {
-            rgb = bilinear_in_blend_space(p, size);
-        }
+        rgb = sampled(img_decoded, uv);
     }
     let o = a * u.fade_in_opacity;
     return vec4f(rgb * o, o);
 }
-fn sampled_in_encoded_space(uv: vec2f) -> vec3f {
+fn sampled(t: texture_2d<f32>, uv: vec2f) -> vec3f {
     if (u.nearest > 0.5) {
-        return textureSampleLevel(img, nearest_sampler, uv, 0.0).rgb;
+        return textureSampleLevel(t, nearest_sampler, uv, 0.0).rgb;
     }
-    return textureSampleLevel(img, linear_sampler, uv, 0.0).rgb;
+    return textureSampleLevel(t, linear_sampler, uv, 0.0).rgb;
 }
 @fragment fn fs_clip_marks(v: V) -> @location(0) vec4f {
     let part = u.part_xywh_of_image_frame;
@@ -617,6 +600,14 @@ impl Gpu {
                 entry(
                     3,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                entry(
+                    4,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                 ),
             ],
         });
@@ -784,6 +775,10 @@ impl Gpu {
         if !self.slots.contains_key(&drawn_at) {
             let buffer = self.uniform_buffer(device);
             let view = tex.create_view(&Default::default());
+            let decoded = tex.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(tex.format().add_srgb_suffix()),
+                ..Default::default()
+            });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("photo"),
                 layout: &self.layout,
@@ -803,6 +798,10 @@ impl Gpu {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&decoded),
                     },
                 ],
             });
@@ -1358,6 +1357,51 @@ mod tests {
                 "nearest {nearest}: {got:?}"
             );
         }
+    }
+
+    fn decoded(code: u8) -> f32 {
+        let x = code as f32 / 255.0;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    #[test]
+    fn a_photo_blended_in_linear_light_is_decoded_then_filtered_by_the_hardware() {
+        let mut target = Target::new();
+        const BRIGHT: u8 = 200;
+        let image = GpuImage::upload(
+            &target.gpu,
+            2,
+            1,
+            &[[0, 0, 0, 255], [BRIGHT, BRIGHT, BRIGHT, 255]].concat(),
+        );
+        let mark = image.mark().expect("an uploaded image has a mark");
+        let image = shown(&image, None);
+        target.frame(&image, mark, &[LEFT_SITE]);
+        for x in 0..16u32 {
+            let f = (((x as f32 + 0.5) / 16.0) * 2.0 - 0.5).clamp(0.0, 1.0);
+            let want = f * decoded(BRIGHT) * 255.0;
+            let got = target.rgba_at(x, 8)[0] as f32;
+            assert!((got - want).abs() <= 2.0, "x {x}: got {got}, want {want}");
+        }
+        let mid = target.rgba_at(8, 8)[0] as f32;
+        let mixed_in_encoded_space = decoded((BRIGHT as f32 * 0.5625) as u8) * 255.0;
+        assert!(
+            mid - mixed_in_encoded_space > 20.0,
+            "texels mix after decoding, not before: {mid} vs {mixed_in_encoded_space}"
+        );
+        target.site_data[SITE_DATA_NEAREST] = flag(true);
+        target.frame(&image, mark, &[LEFT_SITE]);
+        let want = decoded(BRIGHT) * 255.0;
+        assert_eq!(target.rgba_at(4, 8)[0], 0, "nearest takes the left texel");
+        let got = target.rgba_at(12, 8)[0] as f32;
+        assert!(
+            (got - want).abs() <= 1.0,
+            "nearest decodes: {got} vs {want}"
+        );
     }
 
     #[test]

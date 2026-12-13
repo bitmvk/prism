@@ -96,7 +96,7 @@ impl Engine {
                 usage: wgpu::TextureUsages::STORAGE_BINDING
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
+                view_formats: crate::gpu::srgb_view_of(wgpu::TextureFormat::Rgba8Unorm),
             })
             .handed_to_the_caller();
         let pass = self
