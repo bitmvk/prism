@@ -1,3 +1,4 @@
+use crate::Unavailable;
 use crate::document::{Change};
 use crate::{choose_in_record, report_refusal_of};
 use crate::jobs::Jobs;
@@ -603,8 +604,7 @@ fn model_row(
         (None, Some(_), _) => remove(owned),
         (None, None, Some(_)) if !runs => {
             row_button(key("download"), "Download", Some(Tone::Plain))
-                .disabled(true)
-                .opacity(0.5)
+                .unavailable()
         }
         (None, None, Some(e)) => row_button(key("download"), "Download", Some(Tone::Plain))
             .on_press(move |s: &mut State| download(s, e.clone())),
@@ -613,7 +613,7 @@ fn model_row(
     Some(
         row()
             .key(format!("settings-ai-model-{id}"))
-            .opacity(if runs { 1.0 } else { 0.45 })
+            .shown_unavailable(!runs)
             .w_full()
             .min_h(56.0)
             .px(16.0)
@@ -894,8 +894,7 @@ fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
                 })
         } else {
             option
-                .disabled(true)
-                .opacity(0.45)
+                .unavailable()
                 .label(format!("{name}: {CANT_RUN}"))
         };
         let more = runs.then(|| {
@@ -928,8 +927,7 @@ fn model_menu(s: &State, layer: InstanceId, model: &str) -> Option<[El; 2]> {
     let make_default = if is_default {
         crate::masks::menu_item(s, "ai-make-default", "ui:check", "Default model")
             .checked(true)
-            .disabled(true)
-            .opacity(0.45)
+            .unavailable()
     } else {
         crate::masks::menu_item(s, "ai-make-default", "ui:check", "Make default").on_press(
             move |s: &mut State| {
@@ -984,7 +982,7 @@ fn targets_card(s: &State, model: &str) -> Option<[El; 2]> {
         let owned = model.to_string();
         let last_target_on = on && on_count == 1;
         let switch = if last_target_on {
-            switch.disabled(true).opacity(0.45)
+            switch.unavailable()
         } else {
             switch.on_press(move |s: &mut State| {
                 edit_targets(s, &owned, |t| {
@@ -1156,7 +1154,7 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
     let make =
         crate::value_entry::dialog_button(crate::Look::of(s), &format!("ai-make-{}", id.number()), "Make mask", true).w_full();
     let make = if s.bakes.running.contains_key(&id) {
-        make.disabled(true).opacity(0.45)
+        make.unavailable()
     } else {
         make.on_press(move |s: &mut State| bake(s, id))
     };

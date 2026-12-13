@@ -1,3 +1,4 @@
+use crate::Unavailable;
 use super::*;
 use crate::tool_row::open_cell;
 
@@ -143,7 +144,7 @@ pub(super) fn bar(s: &State) -> El {
             bar.child(if editing {
                 b.on_press(move |s: &mut State| tab.go(s))
             } else {
-                b.disabled(true).opacity(0.38)
+                b.unavailable()
             })
         },
     )

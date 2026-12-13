@@ -1,3 +1,4 @@
+use crate::Unavailable;
 use crate::document::{Progress};
 use crate::{DANGER, Field, Look, State, current_value, set_at, set_param};
 use prism_core::ParamError;
@@ -337,7 +338,7 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let ok = if valid {
         ok.on_press(apply)
     } else {
-        ok.disabled(true).opacity(0.38)
+        ok.unavailable()
     };
     let body = vec![
         text(range)

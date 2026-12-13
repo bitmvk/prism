@@ -1,3 +1,4 @@
+use crate::Unavailable;
 use super::*;
 use crate::history::Dir;
 use prism_core::edit::StackEntry;
@@ -254,7 +255,7 @@ fn top_bar(s: &State) -> El {
         if on {
             e
         } else {
-            e.disabled(true).opacity(0.35)
+            e.unavailable()
         }
     };
     let history_button = |key: &str, icon_id: &str, help: &str, dir: Dir| {

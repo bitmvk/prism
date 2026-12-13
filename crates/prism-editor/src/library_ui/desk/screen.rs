@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::{hover_fill, selected_fill};
 
 pub(super) const SIDEBAR_W: f32 = 236.0;
 pub(super) const INFO_W: f32 = 284.0;
@@ -86,13 +87,6 @@ pub(super) fn items(s: &State, photos: &[ShownPhoto], width: f32) -> Vec<Item> {
     out
 }
 
-pub(super) fn hover_fill() -> Color {
-    Color::WHITE.alpha(0.06)
-}
-
-pub(super) fn selected_fill() -> Color {
-    tok::accent(0, true).alpha(0.22)
-}
 
 pub(super) fn section(title: &str) -> El {
     let t = tok::theme(true);

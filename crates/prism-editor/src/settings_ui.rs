@@ -1,3 +1,4 @@
+use crate::Unavailable;
 use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality,
     FileFormat, SharpenChoice, SizeChoice,
@@ -472,8 +473,7 @@ pub(crate) fn unavailable_row(key: &str, title: &str, why: impl Into<String>) ->
     base(key)
         .label(title.to_string())
         .description(why.clone())
-        .disabled(true)
-        .opacity(0.5)
+        .unavailable()
         .child(
             col()
                 .grow(1.0)
@@ -549,7 +549,7 @@ pub(crate) fn action_row(
             .hover(t.hover)
             .press(t.press)
             .on_press(move |s: &mut State, tx: &mut Tx| f(s, tx)),
-        None => r.disabled(true).opacity(0.5),
+        None => r.unavailable(),
     }
 }
 
@@ -999,7 +999,7 @@ fn size_choices(s: &State) -> Choices {
         if valid {
             ok.on_press(take_edge)
         } else {
-            ok.disabled(true).opacity(0.38)
+            ok.unavailable()
         }
     });
     Choices {

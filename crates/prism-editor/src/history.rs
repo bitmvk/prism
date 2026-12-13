@@ -1,3 +1,4 @@
+use crate::Unavailable;
 use crate::follow_context::ContextsAt;
 use std::sync::Arc;
 use crate::needs::Needs;
@@ -454,7 +455,7 @@ pub(crate) fn buttons(s: &State) -> [El; 2] {
     let button = |key, icon, label, dir| {
         let b = header_button(s, key, icon, label, false);
         if !can_step(s, dir) {
-            b.disabled(true).opacity(0.4)
+            b.unavailable()
         } else {
             b.on_press(move |s: &mut State, tx: &mut Tx| step(s, dir, tx))
         }

@@ -1,3 +1,4 @@
+use crate::Unavailable;
 use super::*;
 use crate::tool_row::{CATEGORIES, Cell, offered, open_cell};
 use rune::{Edge, GrowthSpec, Transition};
@@ -179,7 +180,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     };
     let live = |e: El| {
         if pending {
-            e.disabled(true).opacity(0.38)
+            e.unavailable()
         } else {
             e
         }

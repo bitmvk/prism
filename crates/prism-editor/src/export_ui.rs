@@ -1,3 +1,4 @@
+use crate::Unavailable;
 use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportQuality, FileFormat, Medium,
     SharpenChoice, SizeChoice,
@@ -605,7 +606,7 @@ fn form(s: &State, p: &Panel) -> Form {
     };
     let go = dialog_button(crate::Look::of(s), "export-go", if warned { "Export anyway" } else { "Export" }, true);
     let go = match blocked(s) {
-        Some(_) => go.disabled(true).opacity(0.38),
+        Some(_) => go.unavailable(),
         None => go.on_press(export),
     };
     let footer = row()

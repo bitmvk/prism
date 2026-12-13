@@ -718,3 +718,14 @@ fn letters_typed_into_a_focused_name_field_are_not_tab_shortcuts() {
     assert!(shown(&rt, "rename-inline"), "the field stays open");
     assert!(rt.state.rename.typed().ends_with("rmjz"), "the field took the letters: {:?}", rt.state.rename.typed());
 }
+
+#[test]
+fn an_unavailable_control_has_one_look_on_the_desktop_and_the_phone() {
+    let opacity_of = |rt: &Rt, key: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.opacity).expect(key)
+    };
+    let rt = desk();
+    assert_eq!(opacity_of(&rt, "undo"), crate::UNAVAILABLE_OPACITY, "the desktop's undo with nothing to undo");
+    let phone = crate::app_tests::opened();
+    assert_eq!(opacity_of(&phone, "undo"), crate::UNAVAILABLE_OPACITY, "the phone's undo with nothing to undo");
+}

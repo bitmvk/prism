@@ -525,7 +525,7 @@ pub(crate) fn header(s: &State) -> El {
     let open =
         header_button(s, "library", "ui:back", "Library", false).on_press(library_ui::show_library);
     let export = header_button(s, "export", "ui:export", "Export", false)
-        .opacity(if has_photo { 1.0 } else { 0.4 })
+        .shown_unavailable(!has_photo)
         .on_press(|s: &mut State| s.open_export_panel());
     takes_presses(row())
         .key("header")
@@ -1275,4 +1275,24 @@ pub(crate) fn toast_host(s: &State, safe_top: f32) -> Option<El> {
             .paint_order(25)
             .child(pill),
     )
+}
+
+pub(crate) const UNAVAILABLE_OPACITY: f32 = 0.38;
+
+pub(crate) trait Unavailable {
+    fn unavailable(self) -> Self;
+    fn shown_unavailable(self, unavailable: bool) -> Self;
+}
+
+impl Unavailable for El {
+    fn unavailable(self) -> El {
+        self.disabled(true).opacity(UNAVAILABLE_OPACITY)
+    }
+
+    fn shown_unavailable(self, unavailable: bool) -> El {
+        match unavailable {
+            true => self.opacity(UNAVAILABLE_OPACITY),
+            false => self,
+        }
+    }
 }

@@ -1,3 +1,4 @@
+use crate::Unavailable;
 use crate::settings_ui::{
     Choices, Press, Tone, action_row, group, info_row, note, row_button, section,
 };
@@ -171,7 +172,7 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
         .py(12.0)
         .gap(16.0)
         .center_y()
-        .opacity(if ok { 1.0 } else { 0.5 })
+        .shown_unavailable(!ok)
         .child(lines)
         .child(switch)
 }
@@ -302,7 +303,7 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
     }
     row()
         .key(key("row"))
-        .opacity(if st.unfit.is_none() { 1.0 } else { 0.45 })
+        .shown_unavailable(st.unfit.is_some())
         .w_full()
         .min_h(56.0)
         .px(16.0)
@@ -368,7 +369,7 @@ pub(crate) fn add_choices(s: &State) -> Choices {
                             .key(format!("settings-sources-offer-{}", e.id))
                             .font(type_::BODY)
                             .color(t.text)
-                            .opacity(if e.runs_here() { 1.0 } else { 0.5 })
+                            .shown_unavailable(!e.runs_here())
                             .wrap(),
                     );
                 }
@@ -382,14 +383,13 @@ pub(crate) fn add_choices(s: &State) -> Choices {
         Adding::Typing | Adding::Failed(_) => {
             let b = dialog_button(crate::Look::of(s), "settings-sources-look", "Look up", true);
             if s.sources.field.text.trim().is_empty() {
-                b.disabled(true).opacity(0.38)
+                b.unavailable()
             } else {
                 b.on_press(ts::look_up)
             }
         }
         Adding::Looking(_) => dialog_button(crate::Look::of(s), "settings-sources-look", "Looking…", true)
-            .disabled(true)
-            .opacity(0.38),
+            .unavailable(),
         Adding::Found(..) => dialog_button(crate::Look::of(s), "settings-sources-ok", "Add", true).on_press(ts::add),
         Adding::Confirm(..) => {
             dialog_button(crate::Look::of(s), "settings-sources-ok", "Add source", true).on_press(ts::add)
@@ -510,7 +510,7 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
             true,
         );
         buttons.push(if installing {
-            b.disabled(true).opacity(0.38)
+            b.unavailable()
         } else {
             b.on_press(move |s: &mut State| ts::install(s, &address, &tool))
         });
