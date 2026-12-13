@@ -284,12 +284,8 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.0);
     past_stage_motion(rt);
     uncover_tool_row(rt, key);
-    reveal_tool_cell(rt, key);
-    reveal_in_panel(rt, key);
     reveal_in_layers(rt, key);
-    reveal_in(rt, "export-options", key, 0.0);
-    reveal_in(rt, "settings-body", key, 80.0);
-    reveal_in(rt, "settings-dialog-body", key, 0.0);
+    scroll_into_every_scroller_around(rt, key);
     come_to_rest(rt, key);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
     rt.pointer_down(x, y);
@@ -396,38 +392,41 @@ pub(super) fn reveal_in_layers(rt: &mut Runtime<State>, key: &str) {
             press(rt, masks::CURRENT);
         }
     }
-    reveal_in(rt, "mask-layers", key, 0.0);
-    reveal_in_panel(rt, key);
+    scroll_into_every_scroller_around(rt, key);
 }
 
-pub(super) fn reveal_in_panel(rt: &mut Runtime<State>, key: &str) {
-    reveal_in(rt, "panel", key, PANEL_PAD_B);
-}
+const SCROLLS_TO_REVEAL_A_TARGET_AT_MOST: usize = 4;
 
-fn reveal_in(rt: &mut Runtime<State>, scroller: &str, key: &str, pad_b: f32) {
-    let live = |rt: &Runtime<State>, k: &str| {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(k) && !e.exiting)
-    };
-    let (Some(panel), Some(e)) = (live(rt, scroller), live(rt, key)) else {
-        return;
-    };
-    if !e.path.starts_with(&panel.path) || e.path == panel.path || e.rect[3] > panel.rect[3] {
-        return;
+pub(super) fn scroll_into_every_scroller_around(rt: &mut Runtime<State>, key: &str) {
+    for _ in 0..SCROLLS_TO_REVEAL_A_TARGET_AT_MOST {
+        let Some((at, by)) = scroll_that_reveals(&rt.elements(), key) else {
+            return;
+        };
+        rt.wheel_xy(at.0, at.1, by.0, by.1);
+        rt.frame(1.0);
     }
-    let (p, r) = (panel.rect, e.rect);
-    let below = r[1] + r[3] - (p[1] + p[3] - pad_b);
-    let above = p[1] - r[1];
-    let dy = if below > 0.0 {
-        -below
-    } else if above > 0.0 {
-        above
-    } else {
-        return;
-    };
-    rt.wheel_xy(p[0] + p[2] * 0.5, p[1] + p[3] * 0.5, 0.0, dy);
-    rt.frame(1.0);
+}
+
+fn scroll_that_reveals(elements: &[rune::ElementInfo], key: &str) -> Option<((f32, f32), (f32, f32))> {
+    let target = elements.iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting)?;
+    let r = target.rect;
+    let mut parent = target.parent;
+    while let Some(at) = parent {
+        let scroller = &elements[at];
+        parent = scroller.parent;
+        let p = scroller.rect;
+        let off_axis = |axis: usize| {
+            let (start, len, r_start, r_len) = (p[axis], p[axis + 2], r[axis], r[axis + 2]);
+            let outside = r_start < start || r_start + r_len > start + len;
+            (scroller.scroll_axes[axis] && outside && r_len <= len).then(|| (start + len * 0.5) - (r_start + r_len * 0.5))
+        };
+        let (dx, dy) = (off_axis(0), off_axis(1));
+        if dx.is_some() || dy.is_some() {
+            let centre = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
+            return Some((centre, (dx.unwrap_or(0.0), dy.unwrap_or(0.0))));
+        }
+    }
+    None
 }
 
 fn uncover_tool_row(rt: &mut Runtime<State>, key: &str) {
@@ -445,28 +444,6 @@ fn uncover_tool_row(rt: &mut Runtime<State>, key: &str) {
         rt.frame(1.0 / 60.0);
         past_stage_motion(rt);
     }
-}
-
-fn reveal_tool_cell(rt: &mut Runtime<State>, key: &str) {
-    let row_key = if key.starts_with("tools-tab-") {
-        "tools-tabs"
-    } else {
-        "tools"
-    };
-    if !(key.starts_with("tool-") || key.starts_with("tools-tab-"))
-        || rt.find(row_key).is_none()
-        || rt.find(key).is_none()
-    {
-        return;
-    }
-    let row = element_rect(rt, row_key);
-    let cell = element_rect(rt, key);
-    if cell[0] >= row[0] && cell[0] + cell[2] <= row[0] + row[2] {
-        return;
-    }
-    let (x, y) = (row[0] + row[2] * 0.5, row[1] + row[3] * 0.5);
-    rt.wheel_xy(x, y, x - (cell[0] + cell[2] * 0.5), 0.0);
-    rt.frame(1.0);
 }
 
 pub(super) fn reveal_panel_row(rt: &mut Runtime<State>, key: &str) {

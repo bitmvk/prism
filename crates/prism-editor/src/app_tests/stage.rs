@@ -3337,7 +3337,7 @@ fn a_held_crop_panel_control_holds_the_sharp_tiles() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     let key = param_key(id, param_path!("crop.straighten"));
-    reveal_in_panel(&mut rt, &key);
+    scroll_into_every_scroller_around(&mut rt, &key);
     let (cx, cy) = rt.find(&key).expect("Straighten");
     rt.frame(1.0);
     rt.pointer_down(cx - 60.0, cy);

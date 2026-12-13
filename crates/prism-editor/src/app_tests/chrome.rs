@@ -564,3 +564,32 @@ fn the_desktop_shells_state_stays_inert_while_the_phone_edits() {
     assert_eq!(desk.scope, crate::desktop::scopes::ScopeView::default());
     assert!(desk.sections_open.is_empty() && desk.pointer_nudge.is_none() && desk.popup_request.is_none());
 }
+
+#[test]
+fn tap_scrolls_whatever_scroller_holds_its_target_even_one_it_was_never_told_of() {
+    let mut rt = opened_then_switched_to((1200.0, 360.0), crate::state::Layout::Desktop);
+    let last_row = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("desk-tool-builtin.")))
+            .max_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))
+            .expect("the desk's tool list")
+    };
+    let scroller_bottom = |rt: &Runtime<State>| {
+        let row = last_row(rt);
+        let elements = rt.elements();
+        let mut at = row.parent;
+        while let Some(i) = at {
+            if elements[i].scroll_axes[1] {
+                return elements[i].rect[1] + elements[i].rect[3];
+            }
+            at = elements[i].parent;
+        }
+        panic!("the tool list scrolls");
+    };
+    let key = last_row(&rt).key.unwrap();
+    assert!(last_row(&rt).rect[1] > scroller_bottom(&rt), "the last tool starts out of sight");
+    crate::app_tests::scroll_into_every_scroller_around(&mut rt, &key);
+    let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting).unwrap();
+    assert!(row.rect[1] + row.rect[3] <= scroller_bottom(&rt) + 0.5, "scrolled into sight: {:?}", row.rect);
+}

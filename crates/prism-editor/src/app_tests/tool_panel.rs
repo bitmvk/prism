@@ -810,7 +810,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     );
 
     rt.frame(1.0);
-    reveal_in_panel(&mut rt, &param_key(id, &hue));
+    scroll_into_every_scroller_around(&mut rt, &param_key(id, &hue));
     let h = element_rect(&rt, &param_key(id, &hue));
     let (x, y) = (h[0] + h[2] - 4.0, h[1] + h[3] * 0.5);
     rt.pointer_down(x, y);
@@ -1053,7 +1053,7 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
         "Saturation slider reflects puck sat"
     );
 
-    reveal_in_panel(&mut rt, &param_key(id, &sat_path));
+    scroll_into_every_scroller_around(&mut rt, &param_key(id, &sat_path));
     let (sx, sy) = rt.find(&param_key(id, &sat_path)).unwrap();
     rt.frame(1.0);
     rt.pointer_down(sx, sy);
@@ -1708,7 +1708,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     });
     settle(&mut rt, "master interior point", idle);
     let gk = format!("{}-graph", param_key(id, &master_path));
-    reveal_in_panel(&mut rt, &gk);
+    scroll_into_every_scroller_around(&mut rt, &gk);
     let gr = rt
         .elements()
         .into_iter()
@@ -1896,7 +1896,7 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     };
     let graph = |rt: &mut Runtime<State>, path: &ParamPath| {
         let gk = format!("{}-graph", param_key(id, path));
-        reveal_in_panel(rt, &gk);
+        scroll_into_every_scroller_around(rt, &gk);
         element_rect(rt, &gk)
     };
     let at = |gr: [f32; 4], x: f32, y: f32| {
@@ -2926,7 +2926,7 @@ fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
     };
     assert_eq!(scale(&rt), 100.0, "straighten leaves empty corners");
     let vertical = param_path!("geometry.vertical").clone();
-    reveal_in_panel(&mut rt, &param_key(id, &vertical));
+    scroll_into_every_scroller_around(&mut rt, &param_key(id, &vertical));
     rt.frame(0.0);
     let (cx, cy) = rt.find(&param_key(id, &vertical)).expect("Vertical slider");
     rt.frame(1.0);
