@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+python3 -I -c 'import tomllib' 2>/dev/null || { echo "$(basename "$0") needs python3 3.11 or newer (it reads Cargo.toml with tomllib)" >&2; exit 1; }
 
 usage() {
   cat <<'USAGE'
