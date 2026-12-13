@@ -386,6 +386,7 @@ struct Queued {
     change: QueuedChange,
 }
 
+#[derive(Clone)]
 enum QueuedChange {
     Save {
         rec: Arc<EditRecord>,
@@ -450,22 +451,15 @@ impl LibraryStore {
         seq
     }
 
-    fn held(&self) -> Vec<(SourceId, Arc<EditRecord>, Option<SessionSave>)> {
-        let held = lock(&self.not_on_disk_yet);
-        held.iter()
-            .filter_map(|(key, q)| match &q.change {
-                QueuedChange::Save { rec, queued_by } => {
-                    Some((SourceId(key.clone()), Arc::clone(rec), *queued_by))
-                }
-                QueuedChange::Removal => None,
-            })
+    fn held(&self) -> Vec<(SourceId, QueuedChange)> {
+        lock(&self.not_on_disk_yet)
+            .iter()
+            .map(|(key, q)| (SourceId(key.clone()), q.change.clone()))
             .collect()
     }
 
     fn holds_any(&self) -> bool {
-        lock(&self.not_on_disk_yet)
-            .values()
-            .any(|q| matches!(q.change, QueuedChange::Save { .. }))
+        !lock(&self.not_on_disk_yet).is_empty()
     }
 
     fn release(&self, source: &str, seq: u64) {
@@ -1118,7 +1112,9 @@ impl Library {
         self.queue_write(
             WriterJob::Record(key.clone()),
             Box::new(move || {
-                remove_file(&path);
+                if let Err(e) = remove_unless_gone(&path) {
+                    return Ok(Written::RecordWriteFailed { why: e.to_string() });
+                }
                 store.release(&key.0, seq);
                 Ok(Written::RecordRemoved)
             }),
@@ -1320,8 +1316,13 @@ impl Library {
     }
 
     fn write_held_records_again(&self) {
-        for (key, rec, queued_by) in self.store.held() {
-            self.queue_record_write(key, &rec, queued_by);
+        for (key, change) in self.store.held() {
+            match change {
+                QueuedChange::Save { rec, queued_by } => {
+                    self.queue_record_write(key, &rec, queued_by)
+                }
+                QueuedChange::Removal => self.remove_the_record(key),
+            }
         }
     }
 
@@ -1493,10 +1494,15 @@ impl Library {
     }
 }
 
+fn remove_unless_gone(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 fn remove_file(path: &Path) {
-    if let Err(e) = std::fs::remove_file(path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
+    if let Err(e) = remove_unless_gone(path) {
         eprintln!("prism: can't delete {}: {e}", path.display());
     }
 }

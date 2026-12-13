@@ -1587,6 +1587,7 @@ pub(crate) fn land_writes(s: &mut State, clock: f64) -> bool {
                     s.lib.autosave.landed_in_the_order_queued(by.rev);
                 }
             }
+            Ok(Written::RecordRemoved) => s.lib.library.record_write_landed(),
             Ok(Written::RecordWriteFailed { why }) => {
                 let message = format!("Edits not saved: {why}");
                 if s.lib.library.record_write_failed(why, clock) == FailureCause::New {
