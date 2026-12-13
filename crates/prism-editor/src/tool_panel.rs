@@ -712,7 +712,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             .radius(12.0)
             .hover(t.hover)
             .press(t.press)
-            .into_button(format!("instance-dropdown-{}", inst.tool().0), format!(
+            .into_button(keys::instance_dropdown(&inst.tool().0), format!(
                 "{title_text}, {committed} {} in the {}",
                 if committed == 1 {
                     "instance"
@@ -1135,6 +1135,10 @@ impl State {
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
+
+    pub(crate) fn instance_dropdown(tool: &impl std::fmt::Display) -> String {
+        format!("instance-dropdown-{tool}")
+    }
 
     pub(crate) fn tab(id: InstanceId, section: &str) -> String {
         format!("tab-{}-{section}", id.number())

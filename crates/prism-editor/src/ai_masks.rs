@@ -848,7 +848,7 @@ fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
         let runs = m.manifest.can_run();
         let is_default = mid == default;
         let mut option = row()
-            .key(format!("ai-model-option-{mid}"))
+            .key(keys::ai_model_option(&mid))
             .grow(1.0)
             .min_w(0.0)
             .h(crate::STACK_ROW_H)
@@ -891,7 +891,7 @@ fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
             let mid = mid.clone();
             crate::entry_button(
                 s,
-                format!("ai-model-more-{mid}"),
+                keys::ai_model_more(&mid),
                 UiIcon::More,
                 &format!("More for {name}"),
             )
@@ -1057,7 +1057,7 @@ fn model_picker(s: &State, id: InstanceId) -> El {
         .radius(12.0)
         .hover(t.hover)
         .press(t.press)
-        .into_button(crate::ai_masks::keys::ai_model_dropdown(id), format!("Model: {name}"), ButtonFeel::Plain).el()
+        .into_button(keys::ai_model_dropdown(id), format!("Model: {name}"), ButtonFeel::Plain).el()
         .has_popup(rune::HasPopup::Dialog)
         .expanded(open)
         .child(
@@ -1245,6 +1245,14 @@ pub(crate) mod keys {
 
     pub(crate) fn ai_status(id: InstanceId) -> String {
         format!("ai-status-{}", id.number())
+    }
+
+    pub(crate) fn ai_model_option(model: &str) -> String {
+        format!("ai-model-option-{model}")
+    }
+
+    pub(crate) fn ai_model_more(model: &str) -> String {
+        format!("ai-model-more-{model}")
     }
 
     pub(crate) fn settings_ai_default(model: &str) -> String {

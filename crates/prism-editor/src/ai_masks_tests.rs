@@ -88,7 +88,7 @@ fn add_ai(rt: &mut Rt, key: &str) -> InstanceId {
     crate::masks::tests::enter_mode(rt);
     tap(rt, "mask-new");
     settled(rt);
-    tap(rt, &format!("mask-type-{key}"));
+    tap(rt, &crate::masks::keys::mask_type(&key));
     settled(rt);
     rt.state.masks.open_layer().expect("a layer is selected")
 }
@@ -329,8 +329,8 @@ fn the_model_dropdown_switches_the_layers_model() {
     tap(&mut rt, &dropdown);
     assert_eq!(rt.state.ai.popup, Some(Popup::Models(id)));
     assert!(rt.find("ai-models-menu").is_some());
-    assert!(rt.find(&format!("ai-model-option-{MODEL_ID}")).is_some());
-    tap(&mut rt, &format!("ai-model-option-{OTHER_ID}"));
+    assert!(rt.find(&crate::ai_masks::keys::ai_model_option(MODEL_ID)).is_some());
+    tap(&mut rt, &crate::ai_masks::keys::ai_model_option(OTHER_ID));
     assert_eq!(ai_mask::model_of(layer(&rt).params()), OTHER_ID);
     assert_eq!(rt.state.ai.popup, None, "choosing closes the list");
     assert!(
@@ -353,7 +353,7 @@ fn the_model_menu_makes_default_and_opens_infer_on() {
     let id = add_ai(&mut rt, "subject");
     let more = |rt: &mut Rt| {
         tap(rt, &crate::ai_masks::keys::ai_model_dropdown(id));
-        tap(rt, &format!("ai-model-more-{OTHER_ID}"));
+        tap(rt, &crate::ai_masks::keys::ai_model_more(OTHER_ID));
         assert_eq!(rt.state.ai.popup, Some(Popup::More(id, OTHER_ID.into())));
     };
     more(&mut rt);

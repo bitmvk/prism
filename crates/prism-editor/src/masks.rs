@@ -2318,7 +2318,15 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
 pub(crate) mod tests;
 
 pub(crate) mod keys {
-    use prism_core::edit::InstanceId;
+    use prism_core::edit::{Combine, InstanceId};
+
+    pub(crate) fn mask_type(kind: &impl std::fmt::Display) -> String {
+        format!("mask-type-{kind}")
+    }
+
+    pub(crate) fn combine(id: InstanceId, combine: Combine) -> String {
+        format!("combine-{}-{}", id.number(), super::panels::combine_name(combine))
+    }
 
     pub(crate) fn mask_thumb(id: InstanceId) -> String {
         format!("mask-thumb-{}", id.number())

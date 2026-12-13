@@ -781,7 +781,7 @@ fn toggle_button(s: &State, id: InstanceId, enabled: bool, label: &str) -> El {
     .on_press(move |s: &mut State| crate::toggle_entry(s, id))
 }
 
-fn combine_name(c: Combine) -> &'static str {
+pub(in crate::masks) fn combine_name(c: Combine) -> &'static str {
     match c {
         Combine::Add => "Add",
         Combine::Subtract => "Subtract",
@@ -792,7 +792,7 @@ fn combine_name(c: Combine) -> &'static str {
 const COMBINES: [Combine; 3] = [Combine::Add, Combine::Subtract, Combine::Intersect];
 
 fn combine_control(
-    key: &str,
+    id: InstanceId,
     value: Combine,
     fixed: bool,
     set: impl Fn(&mut State, Combine) + Clone + 'static,
@@ -802,7 +802,7 @@ fn combine_control(
         .map(|c| {
             let name = combine_name(c);
             let set = set.clone();
-            let b = segment_button(format!("{key}-{name}"), name, c == value);
+            let b = segment_button(crate::masks::keys::combine(id, c), name, c == value);
             if fixed {
                 b.disabled(true)
             } else {
@@ -844,7 +844,7 @@ pub(crate) fn layer_panel(
             .w_full()
             .gap(4.0)
             .child(el().grow(1.0).min_w(0.0).child(combine_control(
-                &format!("combine-{}", id.number()),
+                id,
                 l.combine,
                 first,
                 move |s, combine| {
@@ -965,7 +965,7 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
         cells.push(
             crate::tool_cell_w(
                 s,
-                format!("mask-type-{}", def.id),
+                crate::masks::keys::mask_type(&def.id),
                 &def.id,
                 tool_label(def),
                 &def.name,
@@ -980,7 +980,7 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
             continue;
         };
         cells.push(
-            crate::tool_cell_w(s, format!("mask-type-{}", ty.key), ty.icon(&def.id), ty.name, ty.name, false, cell_w)
+            crate::tool_cell_w(s, crate::masks::keys::mask_type(&ty.key), ty.icon(&def.id), ty.name, ty.name, false, cell_w)
                 .on_press(move |s: &mut State| pick_ai(s, ty)),
         );
     }

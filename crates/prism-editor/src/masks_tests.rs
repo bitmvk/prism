@@ -87,7 +87,7 @@ pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
         tap(rt, "mask-new");
         settled(rt);
     }
-    tap(rt, &format!("mask-type-{tool}"));
+    tap(rt, &crate::masks::keys::mask_type(&tool));
     settled(rt);
     layer_of(&rt.state)
 }
@@ -109,7 +109,7 @@ pub(crate) fn add_layer_of(rt: &mut Rt, tool: &str) -> InstanceId {
     settled(rt);
     tap(rt, "mask-add-layer");
     settled(rt);
-    tap(rt, &format!("mask-type-{tool}"));
+    tap(rt, &crate::masks::keys::mask_type(&tool));
     settled(rt);
     layer_of(&rt.state)
 }
@@ -296,7 +296,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     assert_eq!(picker(&rt.state), Some(Picker::Create));
     element_rect(&rt, "mask-picker");
     for tool in layer_tool_ids(&rt.state) {
-        element_rect(&rt, &format!("mask-type-{tool}"));
+        element_rect(&rt, &crate::masks::keys::mask_type(&tool));
     }
     escape(&mut rt);
     assert_eq!(picker(&rt.state), None);
@@ -460,8 +460,8 @@ fn plus_adds_a_layer_from_the_dialog_and_the_layer_panel_changes_its_combine() {
         "a new layer always adds"
     );
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(added));
-    tap(&mut rt, &format!("combine-{}-Subtract", added.number()));
-    tap(&mut rt, &format!("combine-{}-Intersect", added.number()));
+    tap(&mut rt, &crate::masks::keys::combine(added, Combine::Subtract));
+    tap(&mut rt, &crate::masks::keys::combine(added, Combine::Intersect));
     assert_eq!(combines(&rt)[2], (added, Combine::Intersect));
 }
 
@@ -2029,7 +2029,7 @@ pub(crate) fn temp_app_dir(name: &str) -> std::path::PathBuf {
 fn subtracting_second_layer(rt: &mut Rt) -> Vec<InstanceId> {
     add(rt, "builtin.mask.radial");
     let second = add_layer_of(rt, "builtin.mask.linear");
-    tap(rt, &format!("combine-{}-Subtract", second.number()));
+    tap(rt, &crate::masks::keys::combine(second, Combine::Subtract));
     settled(rt);
     layer_ids(&rt.state)
 }
@@ -2047,7 +2047,7 @@ fn delete_from_dropdown(rt: &mut Rt, id: InstanceId) {
     tap_off_name(rt, &crate::masks::keys::mask_layer_open(id));
     settled(rt);
     let tool = rt.state.find_instance(id).unwrap().tool().0.clone();
-    tap(rt, &format!("instance-dropdown-{tool}"));
+    tap(rt, &crate::tool_panel::keys::instance_dropdown(&tool));
     settled(rt);
     tap(rt, &crate::tool_panel::keys::instance_delete(id));
 }
@@ -2689,7 +2689,7 @@ fn the_type_dialog_fits_a_narrow_phone() {
     let keys = (layer_tool_ids(&rt.state).into_iter())
         .chain(AI_LAYER_TYPES.iter().map(|t| t.key.to_string()));
     let cells: Vec<[f32; 4]> = keys
-        .map(|k| element_rect(&rt, &format!("mask-type-{k}")))
+        .map(|k| element_rect(&rt, &crate::masks::keys::mask_type(&k)))
         .collect();
     assert_eq!(cells.len(), 7);
     for (i, r) in cells.iter().enumerate() {
@@ -2977,7 +2977,7 @@ fn packed_sliders_leave_the_controls_above_them_their_touches() {
             }
             if !is_first {
                 keys.extend(
-                    ["Add", "Subtract", "Intersect"].map(|c| format!("combine-{}-{c}", id.number())),
+                    [Combine::Add, Combine::Subtract, Combine::Intersect].map(|c| crate::masks::keys::combine(id, c)),
                 );
             }
             for key in keys {

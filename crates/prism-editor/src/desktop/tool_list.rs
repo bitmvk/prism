@@ -181,7 +181,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     if committed > 1 {
         out.push(
             action(
-                format!("instance-dropdown-{}", inst.tool().0),
+                crate::tool_panel::keys::instance_dropdown(&inst.tool().0),
                 UiIcon::Chevron,
                 format!("Switch between {committed} {}", def.name),
             )
