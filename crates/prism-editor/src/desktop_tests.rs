@@ -828,6 +828,21 @@ fn scrolling_the_desktop_stack_list_does_not_rebuild_the_view_for_the_name_rows_
 }
 
 #[test]
+fn a_second_tool_with_crop_controls_does_not_select_the_geometry_tab() {
+    let mut rt = desk();
+    let mut second = crate::app_tests::builtin_variant("builtin.geometry");
+    second.id = ToolId::new("test.second_geometry");
+    rt.update(|s, _| s.engine.put(crate::app_tests::keyed_engine_with(vec![second])));
+    rt.frame(0.0);
+    rt.update(|s, _| crate::add_tool(s, &ToolId::new("test.second_geometry")));
+    settle(&mut rt, "the second crop tool is in", crate::app_tests::idle);
+    let open = rt.state.open_committed_tool().expect("the second crop tool is open");
+    assert!(rt.state.cropping_tool(open).is_some(), "it has crop controls");
+    assert!(crate::stage::the_open_crop_tool(&rt.state).is_none(), "it is not the cropping tool");
+    assert_eq!(tabs::Tab::of(&rt.state), tabs::Tab::Edit);
+}
+
+#[test]
 fn the_geometry_tab_and_the_phones_crop_view_name_the_same_open_crop_tool() {
     let mut rt = desk();
     tap(&mut rt, "desk-tab-geometry");
