@@ -429,6 +429,30 @@ impl State {
         Some(out)
     }
 
+    pub(crate) fn apply_outside_undo_rendering_only_what_it_redrew<T>(&mut self, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
+        let eng = self.engine.cloned()?;
+        let drawn_before = self.session.doc.drawn_version();
+        let out = self.session.apply(&eng, Change::OUTSIDE_UNDO, f)?;
+        self.report_contexts_not_followed(Vec::new());
+        if self.session.doc.drawn_version() != drawn_before {
+            self.render_document();
+        }
+        Some(out)
+    }
+
+    pub(crate) fn apply_a_step_the_mask_overlay_draws_without_rendering_the_photo<T>(&mut self, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
+        let eng = self.engine.cloned()?;
+        self.session.apply(&eng, Change::recorded(crate::Progress::GestureStepDrawnByAnOverlay), f)
+    }
+
+    pub(crate) fn follow_the_changed_host_before_the_engine_redraws(&mut self, seen: &crate::follow_context::ContextsSeen) {
+        let Some(eng) = self.engine.cloned() else {
+            return;
+        };
+        self.session.apply_since(&eng, Change::OUTSIDE_UNDO, seen, |_| {});
+        self.report_contexts_not_followed(Vec::new());
+    }
+
     pub(crate) fn commit_pending<T>(&mut self, change: Change, set: impl FnOnce(&mut Instance) -> Result<(), T>) -> Option<Result<(), T>> {
         let eng = self.engine.cloned()?;
         let id = self.session.doc.pending()?.id();

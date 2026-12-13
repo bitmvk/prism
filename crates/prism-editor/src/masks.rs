@@ -1745,8 +1745,7 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
         s.apply(Change::GESTURE_STEP, f);
         return;
     }
-    let Some(eng) = s.engine.cloned() else { return };
-    let _ = s.session.apply(&eng, Change::recorded(Progress::GestureStepDrawnByAnOverlay), f);
+    s.apply_a_step_the_mask_overlay_draws_without_rendering_the_photo(f);
 }
 
 fn brush_radius_pt(params: &Params, zoom: &crate::ZoomView, stage: StageSize, aspect: crate::geometry::Aspect) -> f32 {

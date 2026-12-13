@@ -22,7 +22,7 @@ pub fn scene_photo(s: &mut State) {
     s.lib.show(library_ui::Screen::Editor);
     let set = |s: &mut State, path: &ParamPath, v: ParamValue| {
         if let Some(id) = s.open_committed_tool() {
-            s.session.apply(&eng, Change::OUTSIDE_UNDO, |rec| crate::choose_in_record(&eng, rec, id, path, v)).expect("an open photo").expect("scene value");
+            s.apply_outside_undo_rendering_only_what_it_redrew(|rec| crate::choose_in_record(&eng, rec, id, path, v)).expect("an open photo").expect("scene value");
         }
     };
     if std::env::var("PRISM_SNAP_TONE").is_ok() {

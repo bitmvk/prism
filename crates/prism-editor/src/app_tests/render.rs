@@ -4261,3 +4261,20 @@ fn a_view_moved_onto_staged_final_tiles_asks_for_the_fit_refresh_and_drops_a_lat
         );
     });
 }
+
+#[test]
+fn a_change_outside_undo_renders_only_when_it_changed_what_is_drawn() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    let id = rt.state.open_committed_tool().unwrap();
+    settle(&mut rt, "the tool is in", idle);
+    rt.update(|s, _| {
+        s.apply_outside_undo_rendering_only_what_it_redrew(|_| {});
+    });
+    assert!(!rt.state.session.jobs.rendered.in_flight(), "nothing drawn changed, nothing renders");
+    rt.update(|s, _| {
+        s.apply_outside_undo_rendering_only_what_it_redrew(|rec| rec.find_mut(id).unwrap().set_opacity(0.5));
+    });
+    assert!(rt.state.session.jobs.rendered.in_flight(), "the changed photo renders");
+    settle(&mut rt, "rendered", idle);
+}

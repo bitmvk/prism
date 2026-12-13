@@ -31,8 +31,7 @@ impl State {
         let seen = self.session.doc.rec().map(|rec| crate::follow_context::ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, rec));
         self.change_the_engines_host_data(|s, eng, key| s.app_data.apply_lens_profiles(eng, key), |s| {
             if let Some(seen) = seen {
-                s.session.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
-                s.report_contexts_not_followed(Vec::new());
+                s.follow_the_changed_host_before_the_engine_redraws(&seen);
             }
             s.session.original.forget();
             s.session.jobs.original_rendered.cancel();

@@ -298,13 +298,9 @@ fn land(s: &mut State, b: Landed) {
         if !baked_for_current_params {
             return;
         }
-        let before = s.session.doc.drawn_version();
-        let Some(stored) = s.session.apply(&eng, Change::OUTSIDE_UNDO, |rec| rec.set_baked(def, id, Vec::new(), baked)) else {
+        let Some(stored) = s.apply_outside_undo_rendering_only_what_it_redrew(|rec| rec.set_baked(def, id, Vec::new(), baked)) else {
             return;
         };
-        if s.session.doc.drawn_version() != before {
-            s.render_document();
-        }
         stored
     };
     if let Err(e) = stored {
