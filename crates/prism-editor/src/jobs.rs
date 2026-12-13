@@ -30,7 +30,7 @@ impl AppWake {
         Background { latest: Latest::new(self.waker()), answer_not_taken: AtomicBool::new(false) }
     }
 
-    pub(crate) fn pool<K: PartialEq + Send + 'static, T: Send + 'static>(&self, name: &'static str, threads: usize) -> Jobs<K, T> {
+    pub(crate) fn pool<K: Clone + PartialEq + Send + 'static, T: Send + 'static>(&self, name: &'static str, threads: usize) -> Jobs<K, T> {
         Jobs::new(name, threads, self.clone())
     }
 }
@@ -75,7 +75,7 @@ struct Shared<K, T> {
     settled: Condvar,
     done: Mutex<Vec<(K, Result<T, String>)>>,
     wake: AppWake,
-    running: AtomicUsize,
+    running: Mutex<Vec<K>>,
     closed: AtomicBool,
 }
 
@@ -90,7 +90,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-impl<K: PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
+impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
     fn new(name: &'static str, threads: usize, wake: AppWake) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -99,7 +99,7 @@ impl<K: PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
                 settled: Condvar::new(),
                 done: Mutex::new(Vec::new()),
                 wake,
-                running: AtomicUsize::new(0),
+                running: Mutex::new(Vec::new()),
                 closed: AtomicBool::new(false),
             }),
             name,
@@ -113,6 +113,19 @@ impl<K: PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
         match q.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = job,
             None => q.push_back((key, job)),
+        }
+        drop(q);
+        self.wake_worker();
+    }
+
+    pub(crate) fn push_ahead_of(&self, key: K, job: Job<T>, waits_behind: impl Fn(&K) -> bool) {
+        let mut q = lock(&self.shared.queue);
+        match q.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = job,
+            None => {
+                let at = q.iter().position(|(k, _)| waits_behind(k)).unwrap_or(q.len());
+                q.insert(at, (key, job));
+            }
         }
         drop(q);
         self.wake_worker();
@@ -134,14 +147,19 @@ impl<K: PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
 
     pub(crate) fn busy(&self) -> bool {
         !lock(&self.shared.queue).is_empty()
-            || self.shared.running.load(Ordering::SeqCst) > 0
+            || !lock(&self.shared.running).is_empty()
             || !lock(&self.shared.done).is_empty()
     }
 
     pub(crate) fn wait_until_idle(&self, deadline: Instant) -> bool {
+        self.wait_until_none_of(deadline, |_| true)
+    }
+
+    pub(crate) fn wait_until_none_of(&self, deadline: Instant, waited_for: impl Fn(&K) -> bool) -> bool {
         let mut q = lock(&self.shared.queue);
         loop {
-            if q.is_empty() && self.shared.running.load(Ordering::SeqCst) == 0 {
+            let running = lock(&self.shared.running).iter().any(&waited_for);
+            if !running && !q.iter().any(|(k, _)| waited_for(k)) {
                 return true;
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -173,13 +191,13 @@ impl<K: PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
     }
 }
 
-fn run<K, T>(shared: &Shared<K, T>) {
+fn run<K: Clone + PartialEq, T>(shared: &Shared<K, T>) {
     loop {
         let (key, job) = {
             let mut q = lock(&shared.queue);
             loop {
                 if let Some(j) = q.pop_front() {
-                    shared.running.fetch_add(1, Ordering::SeqCst);
+                    lock(&shared.running).push(j.0.clone());
                     break j;
                 }
                 if shared.closed.load(Ordering::SeqCst) {
@@ -189,9 +207,13 @@ fn run<K, T>(shared: &Shared<K, T>) {
             }
         };
         let r = crate::guard(job, |p| p);
+        let finished = key.clone();
         lock(&shared.done).push((key, r));
         let q = lock(&shared.queue);
-        shared.running.fetch_sub(1, Ordering::SeqCst);
+        let mut running = lock(&shared.running);
+        let at = running.iter().position(|k| *k == finished).expect("a running job's key is listed as running");
+        running.remove(at);
+        drop(running);
         drop(q);
         shared.settled.notify_all();
         shared.wake.wake();
@@ -227,7 +249,7 @@ mod tests {
                 Ok(0)
             }),
         );
-        while jobs.shared.running.load(Ordering::SeqCst) == 0 {
+        while lock(&jobs.shared.running).is_empty() {
             std::thread::yield_now();
         }
         jobs.push_back("a".into(), Box::new(|| Ok(1)));

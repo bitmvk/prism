@@ -121,6 +121,17 @@ pub(crate) enum WriterJob {
     HeldByATest,
 }
 
+impl WriterJob {
+    fn is_cleanup(&self) -> bool {
+        match self {
+            Self::RemovePhotoFiles(_) | Self::Upright | Self::Sweep => true,
+            Self::Library | Self::Record(_) => false,
+            #[cfg(test)]
+            Self::HeldByATest => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Photo {
     pub(crate) id: PhotoId,
@@ -928,7 +939,7 @@ impl Library {
         );
         let record = record.zip(self.store.disk.as_ref().map(|d| d.dir.clone()));
         let live = self.live.clone();
-        self.writer.push_back(
+        self.queue_write(
             WriterJob::RemovePhotoFiles(id),
             Box::new(move || {
                 let _held = lock(&live);
@@ -964,7 +975,7 @@ impl Library {
         self.store.forget(&key);
         if let Some(dir) = self.store.disk.as_ref().map(|d| d.dir.clone()) {
             let path = CatalogStore { dir }.path_for(&SourceId(key.clone()));
-            self.writer.push_back(
+            self.queue_write(
                 WriterJob::Record(SourceId(key.clone())),
                 Box::new(move || {
                     remove_file(&path);
@@ -1079,7 +1090,7 @@ impl Library {
     fn queue_record_write(&self, key: SourceId, rec: &Arc<EditRecord>, queued_by: Option<SessionSave>) {
         let held = HeldSave::of(self.store.clone(), &key, rec, queued_by);
         let (live, rec) = (self.live.clone(), Arc::clone(rec));
-        self.writer.push_back(
+        self.queue_write(
             WriterJob::Record(key.clone()),
             Box::new(move || {
                 let live = lock(&live);
@@ -1131,7 +1142,14 @@ impl Library {
     }
 
     pub(crate) fn wait_until_written(&self, deadline: std::time::Instant) -> bool {
-        self.writer.wait_until_idle(deadline)
+        self.writer.wait_until_none_of(deadline, |job| !job.is_cleanup())
+    }
+
+    fn queue_write(&self, job: WriterJob, write: crate::jobs::Job<Written>) {
+        match job.is_cleanup() {
+            true => self.writer.push_back(job, write),
+            false => self.writer.push_ahead_of(job, write, WriterJob::is_cleanup),
+        }
     }
 
     pub(crate) fn records_not_on_disk_yet(&self) -> usize {
@@ -1173,7 +1191,7 @@ impl Library {
             photos: self.photos.clone(),
         };
         let path = dir.join(LIBRARY_FILE);
-        self.writer.push_back(
+        self.queue_write(
             WriterJob::Library,
             Box::new(move || {
                 let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
@@ -1195,7 +1213,7 @@ impl Library {
             .collect();
         let done = self.upright.clone();
         done.store(false, Ordering::SeqCst);
-        self.writer.push_back(
+        self.queue_write(
             WriterJob::Upright,
             Box::new(move || {
                 let mark = dir.join(THUMBS_UPRIGHT_MARK);
@@ -1249,7 +1267,7 @@ impl Library {
             .collect();
         let live = self.live.clone();
         let started = std::time::SystemTime::now();
-        self.writer.push_back(
+        self.queue_write(
             WriterJob::Sweep,
             Box::new(move || {
                 let entries = |d: &Path| -> Vec<std::fs::DirEntry> {
@@ -1753,6 +1771,33 @@ mod tests {
         assert!(picks.join("new.jpg").exists(), "only once");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&lib_dir);
+    }
+
+    #[test]
+    fn a_record_saved_behind_a_long_cleanup_reaches_the_disk_first_and_the_flush_waits_for_it_alone() {
+        let dir = temp_dir("records-first");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        lib.flush();
+        let hold = lib.hold_the_writer_until_dropped();
+        let (end_the_cleanup, cleanup_may_end) = std::sync::mpsc::channel::<()>();
+        lib.writer.push_back(WriterJob::Sweep, Box::new(move || {
+            let _ = cleanup_may_end.recv();
+            Ok(Written::Cleanup)
+        }));
+        let rec = record("photo-a");
+        lib.note_opened(PhotoId(1), &rec.source().id, true);
+        lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
+        drop(hold);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert!(lib.wait_until_written(deadline), "the flush does not wait for the cleanup still running");
+        let edits = CatalogStore { dir: dir.join("library/edits") };
+        assert!(edits.load(&rec.source().id).unwrap().is_some(), "the record is on disk while the cleanup runs");
+        drop(end_the_cleanup);
+        let done = lib.flush();
+        let order: Vec<&WriterJob> = done.iter().map(|(job, _)| job).filter(|job| **job != WriterJob::HeldByATest).collect();
+        assert_eq!(order.last(), Some(&&WriterJob::Sweep), "the record and the index it changed go ahead of the cleanup: {order:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
