@@ -13,16 +13,26 @@ pub(crate) enum Ramp {
     HslTrack { kind: u8, prev_hue: i32, cur_hue: i32, next_hue: i32 },
 }
 
+impl Ramp {
+    fn is_a_disc(self) -> bool {
+        self == Ramp::Wheel
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Bucket {
     ramp: Ramp,
-    w: u32,
-    h: u32,
+    baked_px: [u32; 2],
 }
 
 impl Bucket {
     fn of(ramp: Ramp, [w, h]: [u32; 2]) -> Self {
-        Self { ramp, w: w / SIZE_BUCKET_PX, h: h / SIZE_BUCKET_PX }
+        let top_of_its_bucket = |px: u32| px.div_ceil(SIZE_BUCKET_PX).max(1) * SIZE_BUCKET_PX;
+        let baked_px = match ramp.is_a_disc() {
+            true => [top_of_its_bucket(w.max(h)); 2],
+            false => [top_of_its_bucket(w), h],
+        };
+        Self { ramp, baked_px }
     }
 }
 
@@ -42,9 +52,11 @@ impl RampBakes {
         let used = self.uses.get() + 1;
         self.uses.set(used);
         let mut baked = self.baked.borrow_mut();
-        let entry = baked.entry(Bucket::of(ramp, size_px)).or_insert_with(|| {
+        let bucket = Bucket::of(ramp, size_px);
+        let entry = baked.entry(bucket).or_insert_with(|| {
             crate::test_seam::note(crate::test_seam::Seen::RampBaked);
-            Baked { pixels: bake(size_px[0], size_px[1]), last_used: used }
+            let [w, h] = bucket.baked_px;
+            Baked { pixels: bake(w, h), last_used: used }
         });
         entry.last_used = used;
         let pixels = entry.pixels.clone();
@@ -73,16 +85,44 @@ mod tests {
     }
 
     #[test]
-    fn a_resize_step_within_a_bucket_reuses_the_bake_drawn_at_the_first_size() {
+    fn a_bucket_is_baked_once_at_its_top_edge_whatever_size_asked_first() {
+        for first in [641, 659, 672] {
+            let bakes = RampBakes::default();
+            let mut baked = Vec::new();
+            for w in [first, 650, 672, 641] {
+                bakes.get(Ramp::HueStrip, [w, 12], |w, h| {
+                    baked.push([w, h]);
+                    blank(w, h)
+                });
+            }
+            assert_eq!(baked, [[672, 12]], "one bake at the bucket's top, never drawn larger than baked");
+        }
+    }
+
+    #[test]
+    fn two_track_heights_never_share_a_bake() {
         let bakes = RampBakes::default();
         let mut baked = Vec::new();
-        for w in [640, 641, 650, 659] {
-            bakes.get(Ramp::HueStrip, [w, 12], |w, h| {
-                baked.push(w);
+        for h in [8, 30] {
+            bakes.get(Ramp::WheelHueTrack, [300, h], |w, h| {
+                baked.push([w, h]);
                 blank(w, h)
             });
         }
-        assert_eq!(baked, [640], "one bake, at the size first asked for");
+        assert_eq!(baked, [[320, 8], [320, 30]]);
+    }
+
+    #[test]
+    fn a_disc_is_baked_square_at_the_top_of_its_size_bucket() {
+        let bakes = RampBakes::default();
+        let mut baked = Vec::new();
+        for side in [260, 280, 288] {
+            bakes.get(Ramp::Wheel, [side, side], |w, h| {
+                baked.push([w, h]);
+                blank(w, h)
+            });
+        }
+        assert_eq!(baked, [[288, 288]]);
     }
 
     #[test]
