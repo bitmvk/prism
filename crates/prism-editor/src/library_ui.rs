@@ -439,7 +439,7 @@ impl LibraryUi {
         self.shown.get((lib.revision(), today, query.clone()), || match &query {
             ShownQuery::EveryPlacedPhoto => Shown {
                 photos: lib.placed().map(|p| ShownPhoto::of(p, None)).collect(),
-                reading: lib.held().count(),
+                reading: lib.held_count(),
             },
             ShownQuery::Desk(q) => desk::select(lib, q, today),
         })
@@ -1291,14 +1291,26 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         }
     }
     changed |= crate::settings_ui::land_folder_pick(s, tx);
+    let held_before = s.lib.library.held_count();
     changed |= s.lib.commit_aspects(clock, tx);
     changed |= s.lib.place_pieces_read(clock, tx);
+    if s.lib.library.held_count() < held_before {
+        keep_the_phone_library_at_its_top_if_it_was(s, tx);
+    }
     s.lib.read_aspects();
     for placed in s.lib.library.take_placed_imports() {
         changed = true;
         carry_out_once_placed(s, placed);
     }
     crate::needs::Needs::rebuild_if(changed)
+}
+
+const SCROLLED_LESS_THAN_THIS_IS_AT_THE_TOP: f32 = 0.5;
+
+fn keep_the_phone_library_at_its_top_if_it_was(s: &State, tx: &mut Tx) {
+    if s.phone() && s.lib.screen() == Screen::Library && s.lib.scroll_y.get() < SCROLLED_LESS_THAN_THIS_IS_AT_THE_TOP {
+        tx.scroll_to_y("library-scroll", 0.0);
+    }
 }
 
 fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {

@@ -981,6 +981,10 @@ impl Library {
         !self.held.photos.is_empty()
     }
 
+    pub(crate) fn held_count(&self) -> usize {
+        self.held.photos.len()
+    }
+
     pub(crate) fn held_with_aspect_unread(&self) -> impl Iterator<Item = PhotoId> + '_ {
         self.held.unread_together_imports_first()
     }

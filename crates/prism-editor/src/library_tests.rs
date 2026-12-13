@@ -3043,6 +3043,45 @@ fn a_first_import_on_the_phone_says_its_photos_are_being_read() {
 }
 
 #[test]
+fn the_reading_line_on_the_phone_is_drawn_over_the_grid_and_moves_nothing() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:b"]);
+    settle(&mut rt, "imported", idle);
+    rt.frame(1.0 / 60.0);
+    let grid = rect_of(&rt, "library-scroll");
+    media.hold(&["fake:c"]);
+    import(&mut rt, &["fake:c", "fake:d"]);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "library-reading"));
+    assert_eq!(rect_of(&rt, "library-scroll"), grid, "the grid keeps its viewport while photos are read");
+    media.release();
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "library-reading"));
+    assert_eq!(rect_of(&rt, "library-scroll"), grid);
+}
+
+#[test]
+fn photos_placed_while_the_phone_library_is_at_its_top_are_what_the_reader_sees() {
+    let (media, uris) = numbered_photos(60);
+    let (older, newer) = uris.split_at(58);
+    let mut rt = app_on(media.clone(), None);
+    pick_and_import(&mut rt, older);
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
+    rt.frame(1.0 / 60.0);
+    let top = rect_of(&rt, "library-scroll")[1];
+    let last = tile_of(&rt, older.last().unwrap()).map(|r| r[1] + r[3]);
+    assert!(last.is_none_or(|bottom| bottom > rect_of(&rt, "library-scroll")[3] + top), "the grid scrolls");
+    pick_and_import(&mut rt, newer);
+    settle(&mut rt, "the newer photos placed", |s| !s.lib.library.holds_any() && idle(s));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let newest = tile_of(&rt, &newer[0]).expect("the newest photo has a tile");
+    assert!(newest[1] >= top - 0.5, "the newest photo is in view: {newest:?} under {top}");
+}
+
+#[test]
 fn select_all_while_an_import_is_held_selects_none_of_it() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);

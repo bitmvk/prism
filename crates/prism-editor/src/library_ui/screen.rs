@@ -180,11 +180,17 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
                     .wrap(),
             )
     } else {
-        col()
-            .w_full()
+        el().w_full()
             .h_full()
-            .children((shown.reading > 0).then(|| reading_line(shown.reading).px(16.0).py(6.0)))
             .child(bands_view(s, scale))
+            .children((shown.reading > 0).then(|| {
+                reading_line(shown.reading)
+                    .px(16.0)
+                    .py(6.0)
+                    .fill(t.bg)
+                    .pin(Some(0.0), Some(0.0), Some(0.0), None)
+                    .paint_order(10)
+            }))
     };
     let add = row()
         .key("library-add")
@@ -309,8 +315,7 @@ pub(super) fn bands_view(s: &State, scale: f32) -> El {
     col()
         .key("library-scroll")
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
+        .h_full()
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
