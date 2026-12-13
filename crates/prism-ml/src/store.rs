@@ -86,9 +86,14 @@ impl OpenSessions {
         self.least_recently_used_first.drain(..over).map(|(_, _, s)| s).collect()
     }
 
-    fn forget(&mut self, id: &ModelId) -> Vec<Session> {
+    fn make_room_for_one(&mut self) -> Vec<Session> {
+        let over = (self.least_recently_used_first.len() + 1).saturating_sub(SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE);
+        self.least_recently_used_first.drain(..over).map(|(_, _, s)| s).collect()
+    }
+
+    fn forget_where(&mut self, forgotten: impl Fn(&ModelId) -> bool) -> Vec<Session> {
         self.forgotten += 1;
-        let (forgotten, kept) = std::mem::take(&mut self.least_recently_used_first).into_iter().partition(|(k, _, _)| k == id);
+        let (forgotten, kept) = std::mem::take(&mut self.least_recently_used_first).into_iter().partition(|(k, _, _)| forgotten(k));
         self.least_recently_used_first = kept;
         forgotten.into_iter().map(|(_, _, s): (ModelId, Accelerator, Session)| s).collect()
     }
@@ -162,6 +167,16 @@ impl ModelStore {
         read(&self.installed).iter().find(|i| i.manifest.id == *id).cloned()
     }
 
+    pub fn close_the_kept_sessions(&self) {
+        let closed_outside_the_lock = lock(&self.sessions).forget_where(|_| true);
+        drop(closed_outside_the_lock);
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn sessions_kept(&self) -> usize {
+        lock(&self.sessions).least_recently_used_first.len()
+    }
+
     fn change_the_installed_model<T>(&self, id: &ModelId, change_on_disk: impl FnOnce(&Path) -> T) -> T {
         let mut installed = write(&self.installed);
         let folder = self.folder(id);
@@ -174,7 +189,7 @@ impl ModelStore {
     }
 
     fn forget_what_was_known_of(&self, id: &ModelId) {
-        let closed_outside_the_lock = lock(&self.sessions).forget(id);
+        let closed_outside_the_lock = lock(&self.sessions).forget_where(|kept| kept == id);
         drop(closed_outside_the_lock);
         lock(&self.unsupported).retain(|(model, _), _| model != id);
         lock(&self.targets).retain(|file, _| file.id != *id);
@@ -273,7 +288,9 @@ impl ModelStore {
             return Ok(open);
         }
         let forgotten_before_the_open = sessions.forgotten;
+        let closed_to_make_room = sessions.make_room_for_one();
         drop(sessions);
+        drop(closed_to_make_room);
         let opened = self.open(m, accelerator)?;
         let mut sessions = lock(&self.sessions);
         if sessions.forgotten == forgotten_before_the_open {
@@ -284,9 +301,11 @@ impl ModelStore {
         Ok(opened)
     }
 
-    fn open(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
+    pub(crate) fn open(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
         #[cfg(test)]
         SESSIONS_OPENED.with(|opened| opened.set(opened.get() + 1));
+        #[cfg(test)]
+        SESSIONS_KEPT_WHEN_ONE_LAST_OPENED.with(|kept| kept.set(self.sessions_kept()));
         let path = self.folder(&m.id).join(m.format.file_name());
         Ok(match m.format {
             #[cfg(not(target_os = "android"))]
@@ -867,6 +886,12 @@ fn read_the_model_folder(folder: &Path, id: &ModelId) -> Option<Installed> {
 thread_local! {
     static DIRECTORY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SESSIONS_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SESSIONS_KEPT_WHEN_ONE_LAST_OPENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn sessions_opened() -> usize {
+    SESSIONS_OPENED.with(std::cell::Cell::get)
 }
 
 fn read_the_directory(dir: &Path) -> std::io::Result<std::fs::ReadDir> {
@@ -960,12 +985,17 @@ mod tests {
     }
 
     fn a_store_with_two_subject_models(name: &str) -> (ModelStore, [ModelId; 2]) {
+        let (store, [first, second, _]) = a_store_with_three_subject_models(name);
+        (store, [first, second])
+    }
+
+    fn a_store_with_three_subject_models(name: &str) -> (ModelStore, [ModelId; 3]) {
         let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = ModelStore::new(&dir);
         let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx")).unwrap();
         let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-        let ids = ["test.first", "test.second"].map(|id| {
+        let ids = ["test.first", "test.second", "test.third"].map(|id| {
             let manifest: Manifest = serde_json::from_str(&format!(
                 r#"{{"id":"{id}","name":"{id}","kind":"subject","input":{{"name":"input","sizes":[32]}},"output":{{"activation":"sigmoid"}}}}"#
             ))
@@ -975,10 +1005,6 @@ mod tests {
             manifest.id
         });
         (store, ids)
-    }
-
-    fn sessions_opened() -> usize {
-        SESSIONS_OPENED.with(std::cell::Cell::get)
     }
 
     #[cfg(not(target_os = "android"))]
@@ -1012,6 +1038,39 @@ mod tests {
         let closed = sessions.keep(third.clone(), Cpu, open);
         assert_eq!(closed.len(), 1, "at most {SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE} sessions stay open");
         assert_eq!(sessions.kept(), [(first, Cpu), (third, Cpu)], "the one used longest ago closed");
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_session_opened_into_a_full_cache_closes_the_one_used_longest_ago_before_it_opens() {
+        let (store, ids) = a_store_with_three_subject_models("room-before-the-open");
+        let manifests = ids.clone().map(|id| store.get(&id).unwrap().manifest);
+        store.session(&manifests[0], Cpu).unwrap();
+        store.session(&manifests[1], Cpu).unwrap();
+        store.session(&manifests[2], Cpu).unwrap();
+        let kept_while_opening = SESSIONS_KEPT_WHEN_ONE_LAST_OPENED.with(std::cell::Cell::get);
+        assert_eq!(kept_while_opening, SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE - 1, "the peak is the cap");
+        assert_eq!(lock(&store.sessions).kept(), [(ids[1].clone(), Cpu), (ids[2].clone(), Cpu)]);
+        let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn closing_the_kept_sessions_keeps_none_and_not_one_whose_open_began_before() {
+        let (store, [first, second]) = a_store_with_two_subject_models("close-the-kept");
+        let (first, second) = (store.get(&first).unwrap().manifest, store.get(&second).unwrap().manifest);
+        store.session(&first, Cpu).unwrap();
+        let mut sessions = lock(&store.sessions);
+        let forgotten_before_an_open = sessions.forgotten;
+        drop(sessions);
+        store.close_the_kept_sessions();
+        assert_eq!(store.sessions_kept(), 0, "the kept sessions are closed");
+        sessions = lock(&store.sessions);
+        assert_ne!(sessions.forgotten, forgotten_before_an_open, "an open that began before the close is not kept");
+        drop(sessions);
+        store.session(&second, Cpu).unwrap();
+        assert_eq!(store.sessions_kept(), 1, "an open after the close is kept");
         let _ = std::fs::remove_dir_all(store.dir());
     }
 

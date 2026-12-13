@@ -35,6 +35,8 @@ rune = { workspace = true, features = ["native-file-dialog"] }
 
 [dev-dependencies]
 prism-core = { path = "../prism-core", features = ["test-util"] }
+prism-ml = { path = "../prism-ml", features = ["test-util"] }
+sha2 = "0.10"
 rune = { workspace = true, features = ["test-support"] }
 
 [build-dependencies]

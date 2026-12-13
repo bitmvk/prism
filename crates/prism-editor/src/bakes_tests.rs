@@ -641,3 +641,42 @@ fn a_bake_timing_keeps_the_prefs_key_older_builds_saved_its_seconds_under() {
     assert_eq!(mask(false, Some("fba-512")).prefs_key(), "isnet-general+matting:fba-512");
     assert_eq!(BakeTiming::Tool(prism_core::ToolId::new("builtin.mask.subject")).prefs_key(), "bake:builtin.mask.subject");
 }
+
+fn a_model_store_with_a_session_kept(name: &str) -> Arc<prism_ml::ModelStore> {
+    let dir = std::env::temp_dir().join(format!("prism-editor-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Arc::new(prism_ml::ModelStore::new(&dir));
+    let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../prism-ml/tests/fixtures/brightness.onnx")).unwrap();
+    let sha: String = <sha2::Sha256 as sha2::Digest>::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let manifest: prism_ml::Manifest = serde_json::from_str(
+        r#"{"id":"test.subject","name":"Subject","kind":"subject","input":{"name":"input","sizes":[32]},"output":{"activation":"sigmoid"}}"#,
+    )
+    .unwrap();
+    store.install_from(&manifest, &sha, &mut bytes.as_slice(), bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+    let image = prism_core::tool::CpuImage { size: prism_core::geom::Size::new(32, 32), data: vec![[0.5, 0.5, 0.5, 1.0]; 32 * 32] };
+    store.run_model(&manifest.id, ModelQuality::Balanced, &[prism_ml::Accelerator::Cpu], &image, &Default::default()).unwrap();
+    assert_eq!(store.sessions_kept(), 1, "running the model keeps its session");
+    store
+}
+
+#[cfg(not(target_os = "android"))]
+#[test]
+fn trimming_what_can_be_rebuilt_closes_the_model_sessions_unless_a_bake_runs() {
+    let (def, fx) = rust_tool(AUTO, Some(BakeMode::Auto));
+    let mut rt = with_tools(vec![def]);
+    let baking = add(&mut rt, AUTO);
+    bakes_land(&mut rt);
+    let models = a_model_store_with_a_session_kept("trim-sessions");
+    rt.state.ai.store = Some(models.clone());
+    fx.hold.store(true, Ordering::SeqCst);
+    set_amount(&mut rt, baking, 0.5, Progress::Completed);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.bakes.running.contains_key(&baking), "a bake runs");
+    rt.state.trim_what_can_be_rebuilt();
+    assert_eq!(models.sessions_kept(), 1, "a running bake keeps the sessions it may need");
+    fx.hold.store(false, Ordering::SeqCst);
+    bakes_land(&mut rt);
+    rt.state.trim_what_can_be_rebuilt();
+    assert_eq!(models.sessions_kept(), 0, "with no bake running the sessions close");
+    let _ = std::fs::remove_dir_all(models.dir());
+}

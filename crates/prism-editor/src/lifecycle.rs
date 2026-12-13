@@ -79,6 +79,11 @@ impl State {
             [TileNamespace::Edited, TileNamespace::Original].into_iter().flat_map(|ns| self.on_screen_tiles(ns).protected).collect();
         self.session.rendered.tiles.drop_the_unprotected(&on_screen);
         self.ramps.forget_the_bakes();
+        if self.bakes.running.is_empty()
+            && let Some(models) = &self.ai.store
+        {
+            models.close_the_kept_sessions();
+        }
     }
 
     fn settle_and_put_on_disk_as_the_app_goes_to_the_background(&mut self) {

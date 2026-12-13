@@ -312,7 +312,7 @@ fn run_matting_case(
 ) -> Result<(Timing, Vec<f32>)> {
     let tile = m.input.sizes[0];
     let t = Instant::now();
-    let session = store.session(m, accel)?;
+    let session = store.open(m, accel)?;
     let fully_accelerated = session.fully_accelerated();
     let load = t.elapsed().as_secs_f32();
     let w = input.size.w as usize;
@@ -383,7 +383,7 @@ fn run_case(
     let to = image::input_size(&m.input, size, edge);
     let data = image::srgb_tensor(srgb, size, &m.input, to);
     let t = Instant::now();
-    let session = store.session(m, accel)?;
+    let session = store.open(m, accel)?;
     let fully_accelerated = session.fully_accelerated();
     let load = t.elapsed().as_secs_f32();
     let mut times = Vec::new();
@@ -491,6 +491,34 @@ mod tests {
             compared += 1;
         }
         assert!(compared > 0, "some bench cases run catalog files");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_bench_run_times_a_fresh_open_for_every_case_and_leaves_no_session_open() {
+        let store = a_bench_folder("fresh-opens");
+        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx")).unwrap();
+        let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let case = |reference: bool| {
+            format!(
+                r#"{{"model":"g","id":"test.bench","name":"Bench","kind":"subject","input":{{"name":"input","sizes":[32]}},
+                    "output":{{"activation":"sigmoid"}},"url":"","sha256":"{sha}","bytes":{},"accelerators":["cpu"],"reference":{reference}}}"#,
+                bytes.len()
+            )
+        };
+        let json = format!(r#"{{"version":1,"photo":{{"url":"","sha256":"","bytes":0}},"cases":[{},{}]}}"#, case(true), case(false));
+        let spec = BenchSpec::parse(json.as_bytes()).unwrap();
+        assert_eq!(spec.cases.len(), 2, "both cases read");
+        let manifest = &spec.cases[0].entry.manifest;
+        store.install_from(manifest, &sha, &mut bytes.as_slice(), bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        ::image::RgbImage::from_pixel(32, 32, ::image::Rgb([128, 128, 128])).save_with_format(store.dir().join(PHOTO), ::image::ImageFormat::Png).unwrap();
+        let opened_before = crate::store::sessions_opened();
+        let mut rows = Vec::new();
+        spec.run(&store, "g", &mut |r| rows.push(r)).unwrap();
+        assert!(rows.iter().all(|r| r.result.is_ok()), "{rows:?}");
+        assert_eq!(crate::store::sessions_opened() - opened_before, 2, "each case times its own open");
+        assert_eq!(store.sessions_kept(), 0, "the bench keeps no session after its run");
+        let _ = std::fs::remove_dir_all(store.dir());
     }
 
     #[test]

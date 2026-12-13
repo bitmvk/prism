@@ -3542,6 +3542,7 @@ dependencies = [
  "rune-kit",
  "serde",
  "serde_json",
+ "sha2",
  "twox-hash",
  "wgpu",
 ]

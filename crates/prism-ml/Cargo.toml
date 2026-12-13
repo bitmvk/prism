@@ -5,6 +5,9 @@ license.workspace = true
 version.workspace = true
 publish = false
 
+[features]
+test-util = []
+
 [dependencies]
 prism-core = { path = "../prism-core" }
 prism-tools = { path = "../prism-tools" }
