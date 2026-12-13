@@ -452,12 +452,12 @@ impl EdgeChoice {
     }
 
     fn matting_if_offered(s: &State) -> Option<Self> {
-        let offered = s.settings.ai_refine.matting() && !matting_files(s).is_empty();
+        let offered = s.settings.ai_refine.matting() && !prism_ml::matting_files_gpu_ones_first(&s.ai.installed).is_empty();
         offered.then(|| Self::matting(s))
     }
 
     fn matting(s: &State) -> Self {
-        let files = matting_files(s);
+        let files = prism_ml::matting_files_gpu_ones_first(&s.ai.installed);
         let chosen = matting_choice(s);
         let options = (files.into_iter())
             .map(|m| {
@@ -658,16 +658,8 @@ fn change_ml_settings(s: &mut State, change: impl FnOnce(&mut crate::settings::S
     give_the_engine_a_changed_choice_of_models(s);
 }
 
-fn matting_files(s: &State) -> Vec<&Installed> {
-    let mut files: Vec<&Installed> = (s.ai.installed.iter())
-        .filter(|m| m.manifest.kind == Kind::Matting && m.manifest.can_run())
-        .collect();
-    files.sort_by_key(|m| m.manifest.runs_on != prism_ml::RunsOn::Gpu);
-    files
-}
-
 pub(crate) fn matting_choice(s: &State) -> Option<ModelId> {
-    let models: Vec<ai_mask::MattingModel> = (matting_files(s).into_iter())
+    let models: Vec<ai_mask::MattingModel> = (prism_ml::matting_files_gpu_ones_first(&s.ai.installed).into_iter())
         .map(|m| ai_mask::MattingModel {
             id: m.manifest.id.clone(),
             tile: m.manifest.input.sizes[0],
@@ -698,12 +690,13 @@ fn resolve(stored: Option<&Targets>, defaults: Targets) -> Targets {
         return defaults;
     };
     let mut out: Targets = Vec::new();
-    for &(a, on) in stored.iter().chain(&defaults) {
-        if defaults.iter().any(|d| d.0 == a) && !out.iter().any(|o| o.0 == a) {
-            out.push((a, on));
+    for &t in stored.iter().chain(&defaults) {
+        let a = t.accelerator;
+        if defaults.iter().any(|d| d.accelerator == a) && !out.iter().any(|o| o.accelerator == a) {
+            out.push(t);
         }
     }
-    if out.iter().any(|t| t.1) {
+    if out.iter().any(|t| t.on) {
         out
     } else {
         defaults
@@ -711,14 +704,14 @@ fn resolve(stored: Option<&Targets>, defaults: Targets) -> Targets {
 }
 
 fn enabled(t: &Targets) -> Vec<Accelerator> {
-    t.iter().filter_map(|&(a, on)| on.then_some(a)).collect()
+    t.iter().filter_map(|t| t.on.then_some(t.accelerator)).collect()
 }
 
 fn toggle_target(t: &mut Targets, a: Accelerator) -> bool {
-    let on_count = t.iter().filter(|x| x.1).count();
-    match t.iter_mut().find(|x| x.0 == a) {
-        Some(x) if !(x.1 && on_count == 1) => {
-            x.1 = !x.1;
+    let on_count = t.iter().filter(|x| x.on).count();
+    match t.iter_mut().find(|x| x.accelerator == a) {
+        Some(x) if !(x.on && on_count == 1) => {
+            x.on = !x.on;
             true
         }
         _ => false,
@@ -929,14 +922,14 @@ fn targets_card(s: &State, model: &ModelId) -> Option<[El; 2]> {
     let m = s.ai.installed_model(model)?;
     let list = targets(s, &m.manifest);
     let n = list.len();
-    let on_count = list.iter().filter(|t| t.1).count();
+    let on_count = list.iter().filter(|t| t.on).count();
     let drag = s.session.drags.stack;
     let t = tok::theme(true);
     let mut rows = col()
         .key("ai-targets-list")
         .w_full()
         .gap(crate::STACK_ROW_GAP);
-    for (i, &(a, on)) in list.iter().enumerate() {
+    for (i, &prism_ml::Target { accelerator: a, on }) in list.iter().enumerate() {
         let did = crate::DragRow::AiTarget(a);
         let key = target_key(a);
         let owned = model.clone();

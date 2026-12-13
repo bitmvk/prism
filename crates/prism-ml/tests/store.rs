@@ -9,7 +9,7 @@ use prism_core::{
     Combine, DeviceLimits, ParamValue, Primaries, RenderRequest, Size, ToolId,
 };
 use prism_ml::{
-    Accelerator, Catalog, CatalogEntry, Device, Format, InstallError, Manifest, MlError, ModelStore, RunsOn,
+    Accelerator, Catalog, CatalogEntry, Device, Format, InstallError, Manifest, MlError, ModelStore, RunsOn, Target,
 };
 use prism_core::host::ModelId;
 use prism_tools::ai_mask::{MaskModels, MaskRunner, Quality, SUBJECT};
@@ -616,7 +616,7 @@ fn each_file_lists_the_targets_it_runs_on() {
         npu: false,
         npu_a16w8: false,
     };
-    assert_eq!(onnx.targets_on(desktop), [(Cpu, true)]);
+    assert_eq!(onnx.targets_on(desktop), [Target::on(Cpu)]);
     assert!(
         gpu.targets_on(desktop).is_empty(),
         "not this build's format"
@@ -624,13 +624,13 @@ fn each_file_lists_the_targets_it_runs_on() {
     assert!(onnx.targets_on(phone(true, true)).is_empty());
     assert_eq!(
         gpu.targets_on(phone(false, false)),
-        [(Gpu, true), (Cpu, true)]
+        [Target::on(Gpu), Target::on(Cpu)]
     );
     assert_eq!(
         gpu.targets_on(phone(true, false)),
-        [(Gpu, true), (Cpu, true), (Npu, false)]
+        [Target::on(Gpu), Target::on(Cpu), Target::off(Npu)]
     );
-    assert_eq!(npu.targets_on(phone(true, true)), [(Npu, true)]);
+    assert_eq!(npu.targets_on(phone(true, true)), [Target::on(Npu)]);
     assert!(npu.targets_on(phone(true, false)).is_empty());
     assert!(npu.targets_on(phone(false, false)).is_empty());
     let files = [onnx.file(), gpu.file(), npu.file()];

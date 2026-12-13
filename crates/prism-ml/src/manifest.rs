@@ -1,4 +1,4 @@
-use crate::litert::Accelerator;
+use crate::litert::{Accelerator, Target};
 use crate::{MlError, Result};
 use prism_core::host::ModelId;
 use serde::{Deserialize, Serialize};
@@ -175,11 +175,11 @@ impl Device {
     }
 }
 
-fn eight_bit_file_targets(d: Device) -> Vec<(Accelerator, bool)> {
+fn eight_bit_file_targets(d: Device) -> Vec<Target> {
     if !d.npu_a16w8 {
         Vec::new()
     } else {
-        vec![(Accelerator::Npu, true)]
+        vec![Target::on(Accelerator::Npu)]
     }
 }
 
@@ -188,22 +188,22 @@ impl Manifest {
         !self.targets().is_empty()
     }
 
-    pub fn targets(&self) -> Vec<(Accelerator, bool)> {
+    pub fn targets(&self) -> Vec<Target> {
         self.targets_on(Device::here())
     }
 
-    pub fn targets_on(&self, d: Device) -> Vec<(Accelerator, bool)> {
+    pub fn targets_on(&self, d: Device) -> Vec<Target> {
         use Accelerator::*;
         if self.format != d.format {
             return Vec::new();
         }
         match (self.format, self.runs_on) {
             (_, RunsOn::Npu) => eight_bit_file_targets(d),
-            (Format::Onnx, RunsOn::Gpu) => vec![(Cpu, true)],
+            (Format::Onnx, RunsOn::Gpu) => vec![Target::on(Cpu)],
             (Format::Tflite, RunsOn::Gpu) => {
-                let mut t = vec![(Gpu, true), (Cpu, true)];
+                let mut t = vec![Target::on(Gpu), Target::on(Cpu)];
                 if d.npu {
-                    t.push((Npu, false));
+                    t.push(Target::off(Npu));
                 }
                 t
             }

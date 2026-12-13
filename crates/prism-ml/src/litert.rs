@@ -33,6 +33,35 @@ impl Accelerator {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(from = "(Accelerator, bool)", into = "(Accelerator, bool)")]
+pub struct Target {
+    pub accelerator: Accelerator,
+    pub on: bool,
+}
+
+impl Target {
+    pub const fn on(accelerator: Accelerator) -> Self {
+        Self { accelerator, on: true }
+    }
+
+    pub const fn off(accelerator: Accelerator) -> Self {
+        Self { accelerator, on: false }
+    }
+}
+
+impl From<(Accelerator, bool)> for Target {
+    fn from((accelerator, on): (Accelerator, bool)) -> Self {
+        Self { accelerator, on }
+    }
+}
+
+impl From<Target> for (Accelerator, bool) {
+    fn from(t: Target) -> Self {
+        (t.accelerator, t.on)
+    }
+}
+
 type Status = c_int;
 type Handle = *mut c_void;
 const OK: Status = 0;

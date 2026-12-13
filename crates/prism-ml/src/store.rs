@@ -363,7 +363,7 @@ impl ModelStore {
         let data = image::tensor(image, working, &m.input, size);
         let (shape, values) = try_in_order(&m.name, targets, |accel| {
             let session = self.load_on(&m, accel)?;
-            self.infer(&m, &session, size, data.clone())
+            self.infer(&m, &session, size, &data)
         })?;
         mask_from_output(&m, &shape, &values)
     }
@@ -389,7 +389,7 @@ impl ModelStore {
             return t.clone();
         }
         (m.targets().into_iter())
-            .filter_map(|(a, on)| on.then_some(a))
+            .filter_map(|t| t.on.then_some(t.accelerator))
             .collect()
     }
 
@@ -510,7 +510,7 @@ impl ModelStore {
         m: &Manifest,
         session: &Session,
         size: Size,
-        data: Vec<f32>,
+        data: &[f32],
     ) -> Result<(Vec<usize>, Vec<f32>)> {
         let token = lock(&self.running).token.clone();
         match session {
@@ -519,7 +519,7 @@ impl ModelStore {
             Session::LiteRt(model) => {
                 let mut model = lock(model);
                 model.set_cancel(token);
-                model.run(&data, m.output.index)
+                model.run(data, m.output.index)
             }
         }
     }
@@ -530,14 +530,15 @@ impl ModelStore {
         m: &Manifest,
         sess: &Mutex<ort::session::Session>,
         size: Size,
-        data: Vec<f32>,
+        data: &[f32],
     ) -> Result<(Vec<usize>, Vec<f32>)> {
         let (h, w) = (size.h as usize, size.w as usize);
         let shape = match m.input.layout {
             crate::Layout::Nchw => vec![1, 3, h, w],
             crate::Layout::Nhwc => vec![1, h, w, 3],
         };
-        let input = ort::value::Tensor::from_array((shape, data))?;
+        let ort_owns_its_input = data.to_vec();
+        let input = ort::value::Tensor::from_array((shape, ort_owns_its_input))?;
         let mut sess = lock(sess);
         let in_name = match &m.input.name {
             Some(n) => n.clone(),
@@ -724,14 +725,26 @@ fn unsqueeze_to_frame_aspect_at_model_resolution(mask: MlMask, frame: Size) -> M
     MlMask { size: to, values }
 }
 
+fn runnable(installed: &[Installed], kind: Kind) -> impl Iterator<Item = &Installed> {
+    (installed.iter()).filter(move |i| i.manifest.kind == kind && i.manifest.can_run())
+}
+
+pub fn matting_files_gpu_ones_first(installed: &[Installed]) -> Vec<&Installed> {
+    let mut matting: Vec<&Installed> = runnable(installed, Kind::Matting).collect();
+    put_gpu_files_before_npu_ones(&mut matting);
+    matting
+}
+
+fn put_gpu_files_before_npu_ones(files: &mut [&Installed]) {
+    files.sort_by_key(|i| i.manifest.runs_on != RunsOn::Gpu);
+}
+
 pub fn mask_models_in(installed: &[Installed]) -> InstalledModels {
-    let runnable = |kind: Kind| (installed.iter()).map(|i| &i.manifest).filter(move |m| m.kind == kind && m.can_run());
-    let mut matting: Vec<&Manifest> = runnable(Kind::Matting).collect();
-    let gpu_files_before_npu_ones = |m: &&Manifest| m.runs_on != RunsOn::Gpu;
-    matting.sort_by_key(gpu_files_before_npu_ones);
     InstalledModels {
-        subject: runnable(Kind::Subject).map(|m| m.id.clone()).collect(),
-        matting: (matting.into_iter()).map(|m| MattingModel { tile: m.input.sizes[0], id: m.id.clone() }).collect(),
+        subject: runnable(installed, Kind::Subject).map(|i| i.manifest.id.clone()).collect(),
+        matting: (matting_files_gpu_ones_first(installed).into_iter())
+            .map(|i| MattingModel { tile: i.manifest.input.sizes[0], id: i.manifest.id.clone() })
+            .collect(),
     }
 }
 
@@ -993,6 +1006,23 @@ mod tests {
         assert_eq!(closed.len(), 1, "at most {SESSIONS_KEPT_FOR_THE_SUBJECT_AND_MATTING_MODELS_OF_A_BAKE} sessions stay open");
         assert_eq!(sessions.kept(), [(first, Cpu), (third, Cpu)], "the one used longest ago closed");
         let _ = std::fs::remove_dir_all(store.dir());
+    }
+
+    #[test]
+    fn gpu_files_come_before_npu_ones_and_keep_their_order_otherwise() {
+        let file = |id: &str, runs_on: &str| Installed {
+            manifest: serde_json::from_str(&format!(
+                r#"{{"id":"{id}","name":"{id}","kind":"matting","format":"tflite","runs_on":"{runs_on}",
+                    "input":{{"name":"image","sizes":[64]}},"output":{{"channel":0}}}}"#
+            ))
+            .unwrap(),
+            bytes: 1,
+        };
+        let installed = [file("a.npu", "npu"), file("b.gpu", "gpu"), file("c.npu", "npu"), file("d.gpu", "gpu")];
+        let mut files: Vec<&Installed> = installed.iter().collect();
+        put_gpu_files_before_npu_ones(&mut files);
+        let order: Vec<&str> = files.iter().map(|i| i.manifest.id.as_str()).collect();
+        assert_eq!(order, ["b.gpu", "d.gpu", "a.npu", "c.npu"]);
     }
 
     #[test]

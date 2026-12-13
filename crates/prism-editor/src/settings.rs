@@ -26,7 +26,7 @@ const AI_REFINE: &str = "settings.ai_refine";
 const AI_TARGETS: &str = "settings.ai_targets";
 const AI_MATTING: &str = "settings.ai_matting";
 
-pub(crate) type Targets = Vec<(Accelerator, bool)>;
+pub(crate) type Targets = Vec<prism_ml::Target>;
 
 fn prefs_key(file: &ModelFile) -> String {
     let format = match file.format {
@@ -294,6 +294,7 @@ pub(crate) fn save(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prism_ml::Target;
 
     #[test]
     fn each_field_has_its_own_key_and_a_bad_one_takes_its_default() {
@@ -376,13 +377,13 @@ mod tests {
         let mut s = Settings::load(&p);
         assert!(s.ai_targets.is_empty());
         let file = |runs_on| ModelFile { id: ModelId::new("m"), format: Format::Tflite, runs_on };
-        s.ai_targets.insert(file(RunsOn::Gpu), vec![(Cpu, true), (Gpu, false), (Npu, true)]);
-        s.ai_targets.insert(file(RunsOn::Npu), vec![(Npu, true)]);
+        s.ai_targets.insert(file(RunsOn::Gpu), vec![Target::on(Cpu), Target::off(Gpu), Target::on(Npu)]);
+        s.ai_targets.insert(file(RunsOn::Npu), vec![Target::on(Npu)]);
         s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert_eq!(
             Settings::load(&p).ai_targets[&file(RunsOn::Gpu)],
-            [(Cpu, true), (Gpu, false), (Npu, true)]
+            [Target::on(Cpu), Target::off(Gpu), Target::on(Npu)]
         );
     }
 
@@ -406,7 +407,7 @@ mod tests {
         assert_eq!(loaded.default_model, Some(ModelId::new("isnet-general")));
         assert_eq!(
             loaded.ai_targets[&ModelFile { id: ModelId::new("isnet-general-8bit"), format: Format::Tflite, runs_on: RunsOn::Npu }],
-            [(Accelerator::Npu, true)]
+            [Target::on(Accelerator::Npu)]
         );
         let mut rewritten = Prefs::at(dir.join("rewritten.json"));
         loaded.store_changed_fields(&Settings::default(), &mut rewritten).unwrap();

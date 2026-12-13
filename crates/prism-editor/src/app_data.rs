@@ -368,7 +368,7 @@ mod tests {
             |k| k.settings.default_model = Some("isnet".into()),
             |k| k.settings.ai_refine = Refine::TwoPass,
             |k| k.settings.ai_matting = Some("modnet".into()),
-            |k| k.settings.ai_targets = [(prism_ml::ModelFile { id: "isnet".into(), format: prism_ml::Format::Tflite, runs_on: prism_ml::RunsOn::Gpu }, vec![(prism_ml::Accelerator::Gpu, true)])].into(),
+            |k| k.settings.ai_targets = [(prism_ml::ModelFile { id: "isnet".into(), format: prism_ml::Format::Tflite, runs_on: prism_ml::RunsOn::Gpu }, vec![prism_ml::Target::on(prism_ml::Accelerator::Gpu)])].into(),
             |k| k.hide_first_layer_warning = true,
             |k| k.model_secs = [("isnet".to_string(), 1.5)].into(),
             |k| k.linked_folders = vec!["content://linked".into()],

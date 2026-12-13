@@ -406,7 +406,7 @@ fn run_case(
     let mut mask = None;
     for _ in 0..=TIMED_RUNS_AFTER_THE_FIRST {
         let t = Instant::now();
-        let (dims, values) = store.infer(m, &session, to, data.clone())?;
+        let (dims, values) = store.infer(m, &session, to, &data)?;
         times.push(t.elapsed().as_secs_f32());
         if mask.is_none() {
             mask = Some(mask_from_output(m, &dims, &values)?.values);

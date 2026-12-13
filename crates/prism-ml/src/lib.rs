@@ -8,13 +8,13 @@ mod runtime;
 mod store;
 
 pub use catalog::{CATALOG_URL, Catalog, CatalogEntry, fetch};
-pub use litert::Accelerator;
+pub use litert::{Accelerator, Target};
 pub use manifest::{
     Activation, Aspect, Device, Format, InputSpec, Kind, Layout, MATTING_DIST, MATTING_IMAGE,
     Manifest, ModelFile, Normalize, OutputSpec, RunsOn,
 };
 use prism_core::host::ModelId;
-pub use store::{Installed, ModelStore, Progress, free_bytes, mask_models_in};
+pub use store::{Installed, ModelStore, Progress, free_bytes, mask_models_in, matting_files_gpu_ones_first};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MlError {

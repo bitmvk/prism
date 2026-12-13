@@ -3,7 +3,7 @@ use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
 use crate::app_tests::{opened, settle, tap};
 use prism_core::host::ModelId;
-use prism_ml::{InstallError, Manifest, MlError};
+use prism_ml::{InstallError, Manifest, MlError, Target};
 use rune::{Key, KeyEvent};
 
 const MODEL: &[u8] = include_bytes!("../../prism-ml/tests/fixtures/brightness.onnx");
@@ -377,7 +377,7 @@ fn the_model_menu_makes_default_and_opens_infer_on() {
     let m = manifest_of(&rt, OTHER_ID);
     assert_eq!(
         targets(&rt.state, &m),
-        [(Accelerator::Cpu, true)],
+        [Target::on(Accelerator::Cpu)],
         "the last target stays on"
     );
 }
@@ -385,30 +385,30 @@ fn the_model_menu_makes_default_and_opens_infer_on() {
 #[test]
 fn targets_keep_the_users_order_and_one_stays_on() {
     use Accelerator::*;
-    let gpu_file = vec![(Gpu, true), (Cpu, true), (Npu, false)];
+    let gpu_file = vec![Target::on(Gpu), Target::on(Cpu), Target::off(Npu)];
     assert_eq!(resolve(None, gpu_file.clone()), gpu_file);
-    let stored = vec![(Npu, true), (Cpu, false)];
+    let stored = vec![Target::on(Npu), Target::off(Cpu)];
     assert_eq!(
         resolve(Some(&stored), gpu_file.clone()),
-        [(Npu, true), (Cpu, false), (Gpu, true)]
+        [Target::on(Npu), Target::off(Cpu), Target::on(Gpu)]
     );
-    let no_npu = vec![(Gpu, true), (Cpu, true)];
+    let no_npu = vec![Target::on(Gpu), Target::on(Cpu)];
     assert_eq!(
         resolve(Some(&stored), no_npu.clone()),
-        [(Cpu, false), (Gpu, true)]
+        [Target::off(Cpu), Target::on(Gpu)]
     );
-    let only_npu = vec![(Npu, true), (Gpu, false), (Cpu, false)];
+    let only_npu = vec![Target::on(Npu), Target::off(Gpu), Target::off(Cpu)];
     assert_eq!(resolve(Some(&only_npu), no_npu.clone()), no_npu);
 
-    let mut t = vec![(Gpu, true), (Cpu, false)];
+    let mut t = vec![Target::on(Gpu), Target::off(Cpu)];
     assert!(!toggle_target(&mut t, Gpu), "the last one on stays on");
     assert!(toggle_target(&mut t, Cpu));
     assert!(toggle_target(&mut t, Gpu));
-    assert_eq!(t, [(Gpu, false), (Cpu, true)]);
+    assert_eq!(t, [Target::off(Gpu), Target::on(Cpu)]);
     assert_eq!(enabled(&t), [Cpu]);
     let mut t = gpu_file;
     move_target(&mut t, 2, 0);
-    assert_eq!(t, [(Npu, false), (Gpu, true), (Cpu, true)]);
+    assert_eq!(t, [Target::off(Npu), Target::on(Gpu), Target::on(Cpu)]);
 }
 
 #[test]
@@ -416,15 +416,15 @@ fn targets_are_saved_per_file() {
     let mut rt = opened();
     with_store(&mut rt, "targets-saved", false);
     edit_targets(&mut rt.state, &ModelId::new(MODEL_ID), |t| {
-        t.push((Accelerator::Npu, false))
+        t.push(Target::off(Accelerator::Npu))
     });
     let m = manifest_of(&rt, MODEL_ID);
     let saved = rt.state.app_data.settings();
     assert_eq!(
         saved.ai_targets.get(&m.file()),
-        Some(&vec![(Accelerator::Cpu, true), (Accelerator::Npu, false)])
+        Some(&vec![Target::on(Accelerator::Cpu), Target::off(Accelerator::Npu)])
     );
-    assert_eq!(targets(&rt.state, &m), [(Accelerator::Cpu, true)]);
+    assert_eq!(targets(&rt.state, &m), [Target::on(Accelerator::Cpu)]);
 }
 
 #[test]
