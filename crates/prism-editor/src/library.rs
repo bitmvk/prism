@@ -9,6 +9,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use cleanup::{Cleanup, Plan};
+
+mod cleanup;
 
 pub(crate) const LIBRARY_VERSION: u32 = 1;
 const LIBRARY_DIR: &str = "library";
@@ -312,6 +315,7 @@ pub(crate) enum Written {
     RecordWriteFailed { why: String },
     RecordOfARemovedPhotoSkipped,
     Cleanup,
+    CleanupGoesOn,
     Upright,
 }
 
@@ -580,32 +584,64 @@ fn read_used(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     Some(t)
 }
 
-fn trim_thumbs(dir: &Path, cap: u64) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut total = 0;
-    let mut large = Vec::new();
-    for e in entries.flatten() {
-        let Ok(meta) = e.metadata() else { continue };
-        total += meta.len();
+struct ThumbOnDisk {
+    used: std::time::SystemTime,
+    len: u64,
+    path: PathBuf,
+    larger_than_the_smallest_bucket: bool,
+}
+
+impl ThumbOnDisk {
+    fn of(e: &std::fs::DirEntry) -> Option<Self> {
+        let meta = e.metadata().ok()?;
         let name = e.file_name().to_string_lossy().into_owned();
         let bucket = name
             .strip_suffix(".jpg")
             .and_then(|n| n.split_once('-'))
             .and_then(|(_, b)| b.parse::<u32>().ok());
-        if bucket.is_some_and(|b| b > THUMB_BUCKETS[0]) {
-            let used = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-            large.push((used, meta.len(), e.path()));
-        }
+        Some(Self {
+            used: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+            len: meta.len(),
+            path: e.path(),
+            larger_than_the_smallest_bucket: bucket.is_some_and(|b| b > THUMB_BUCKETS[0]),
+        })
     }
-    large.sort();
-    for (_, len, path) in large {
+}
+
+fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64) -> Vec<PathBuf> {
+    let mut total: u64 = thumbs.iter().map(|t| t.len).sum();
+    let mut large: Vec<ThumbOnDisk> = thumbs.into_iter().filter(|t| t.larger_than_the_smallest_bucket).collect();
+    large.sort_by(|a, b| (a.used, a.len, &a.path).cmp(&(b.used, b.len, &b.path)));
+    let mut trimmed = Vec::new();
+    for t in large {
         if total <= cap {
             break;
         }
+        total -= t.len;
+        trimmed.push(t.path);
+    }
+    trimmed
+}
+
+fn trim_thumbs(dir: &Path, cap: u64) {
+    let thumbs = cleanup::entries(dir).iter().filter_map(ThumbOnDisk::of).collect();
+    for path in thumbs_to_trim(thumbs, cap) {
         remove_file(&path);
-        total -= len;
+    }
+}
+
+impl Plan {
+    fn then_trim_thumbs(&mut self, dir: PathBuf, cap: u64) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let tally = seen.clone();
+        self.then_for_each_entry_of(dir, move |e| lock(&tally).extend(ThumbOnDisk::of(&e)));
+        self.then(move |plan| plan.then_remove_each(thumbs_to_trim(std::mem::take(&mut *lock(&seen)), cap)));
+    }
+}
+
+fn mark(path: &Path, what: &str) {
+    if let Err(e) = write_atomic(path, b"") {
+        eprintln!("prism: can't mark {what}: {e}");
     }
 }
 
@@ -943,24 +979,21 @@ impl Library {
         );
         let record = record.zip(self.store.disk.as_ref().map(|d| d.dir.clone()));
         let (live, sources_in_use) = (self.live.clone(), self.sources_in_use.clone());
-        self.queue_write(
-            WriterJob::RemovePhotoFiles(id),
-            Box::new(move || {
+        let mut plan = Plan::default();
+        if let Some((source, dir)) = record {
+            let live = live.clone();
+            plan.then(move |_| {
                 let _held = lock(&live);
-                if let Some((source, dir)) = record
-                    && !lock(&sources_in_use).contains(&source)
-                {
+                if !lock(&sources_in_use).contains(&source) {
                     remove_file(&CatalogStore { dir }.path_for(&SourceId(source)));
                 }
-                for thumb in &thumbs {
-                    remove_file(thumb);
-                }
-                if let Some((name, dir)) = copy {
-                    remove_file(&dir.join(name));
-                }
-                Ok(Written::Cleanup)
-            }),
-        );
+            });
+        }
+        plan.then_for_each(thumbs.into_iter().chain(copy.map(|(name, dir)| dir.join(name))), move |path| {
+            let _held = lock(&live);
+            remove_file(&path);
+        });
+        self.queue_cleanup(WriterJob::RemovePhotoFiles(id), Cleanup::new(plan, Written::Cleanup));
         self.save();
     }
 
@@ -1158,10 +1191,13 @@ impl Library {
     }
 
     fn queue_write(&self, job: WriterJob, write: crate::jobs::Job<Written>) {
-        match job.is_cleanup() {
-            true => self.writer.push_back(job, write),
-            false => self.writer.push_ahead_of(job, write, WriterJob::is_cleanup),
-        }
+        assert!(!job.is_cleanup(), "a cleanup is queued as a Cleanup, in steps: {job:?}");
+        self.writer.push_ahead_of(job, write, WriterJob::is_cleanup);
+    }
+
+    fn queue_cleanup(&self, job: WriterJob, cleanup: Cleanup) {
+        let write = cleanup.into_job(job.clone(), self.writer.queue_for_the_running_jobs());
+        self.writer.push_back(job, write);
     }
 
     pub(crate) fn records_not_on_disk_yet(&self) -> usize {
@@ -1227,51 +1263,35 @@ impl Library {
         let Some(dir) = self.dir.clone() else {
             return;
         };
-        let unedited: Vec<(PhotoId, Vec<PathBuf>)> = self
-            .photos
-            .iter()
-            .filter(|p| !p.edited)
-            .map(|p| (p.id, thumb_files(&dir.join(THUMBS_DIR), p.id)))
-            .collect();
+        let unedited: Vec<PhotoId> = self.photos.iter().filter(|p| !p.edited).map(|p| p.id).collect();
         let done = self.upright.clone();
         done.store(false, Ordering::SeqCst);
-        self.queue_write(
-            WriterJob::Upright,
-            Box::new(move || {
-                let mark = dir.join(THUMBS_UPRIGHT_MARK);
-                if !mark.exists() {
-                    for path in unedited.iter().flat_map(|(_, files)| files) {
-                        remove_file(path);
+        let thumbs = dir.join(THUMBS_DIR);
+        let mut plan = Plan::default();
+        let upright = dir.join(THUMBS_UPRIGHT_MARK);
+        let unedited_files: Vec<PathBuf> = unedited.iter().flat_map(|&id| thumb_files(&thumbs, id)).collect();
+        let picks = dir.join(PICKER_DECODED_THUMBS_DIR);
+        plan.then(move |plan| {
+            if !upright.exists() {
+                plan.then_remove_each(unedited_files);
+                plan.then_remove_the_dir(picks, "the picker's thumbnails");
+                plan.then(move |_| mark(&upright, "the thumbnails upright"));
+            }
+        });
+        let sharp = dir.join(THUMBS_SHARP_MARK);
+        plan.then(move |plan| {
+            if !sharp.exists() {
+                let buckets = unedited.into_iter().flat_map(|id| THUMB_BUCKETS.map(|b| (b, thumb_file(&thumbs, id, ThumbFile::Bucket(b)))));
+                plan.then_for_each(buckets, |(b, path): (u32, PathBuf)| {
+                    if image::image_dimensions(&path).is_ok_and(|(w, h)| !sharp_at(w.max(h), b)) {
+                        remove_file(&path);
                     }
-                    if let Err(e) = std::fs::remove_dir_all(dir.join(PICKER_DECODED_THUMBS_DIR))
-                        && e.kind() != std::io::ErrorKind::NotFound
-                    {
-                        eprintln!("prism: can't empty the picker's thumbnails: {e}");
-                    }
-                    if let Err(e) = write_atomic(&mark, b"") {
-                        eprintln!("prism: can't mark the thumbnails upright: {e}");
-                    }
-                }
-                let mark = dir.join(THUMBS_SHARP_MARK);
-                if !mark.exists() {
-                    for &(id, _) in &unedited {
-                        for b in THUMB_BUCKETS {
-                            let path = thumb_file(&dir.join(THUMBS_DIR), id, ThumbFile::Bucket(b));
-                            if image::image_dimensions(&path)
-                                .is_ok_and(|(w, h)| !sharp_at(w.max(h), b))
-                            {
-                                remove_file(&path);
-                            }
-                        }
-                    }
-                    if let Err(e) = write_atomic(&mark, b"") {
-                        eprintln!("prism: can't mark the thumbnails sharp: {e}");
-                    }
-                }
-                done.store(true, Ordering::SeqCst);
-                Ok(Written::Upright)
-            }),
-        );
+                });
+                plan.then(move |_| mark(&sharp, "the thumbnails sharp"));
+            }
+        });
+        plan.then(move |_| done.store(true, Ordering::SeqCst));
+        self.queue_cleanup(WriterJob::Upright, Cleanup::new(plan, Written::Upright));
     }
 
     pub(crate) fn thumbs_ready(&self) -> bool {
@@ -1289,55 +1309,37 @@ impl Library {
             .collect();
         let live = self.live.clone();
         let started = std::time::SystemTime::now();
-        self.queue_write(
-            WriterJob::Sweep,
-            Box::new(move || {
-                let entries = |d: &Path| -> Vec<std::fs::DirEntry> {
-                    std::fs::read_dir(d)
-                        .map(|r| r.flatten().collect())
-                        .unwrap_or_default()
-                };
-                {
-                    let live = lock(&live);
-                    for e in entries(&dir.join(THUMBS_DIR)) {
-                        let name = e.file_name().to_string_lossy().into_owned();
-                        let id = thumb_file_id(&name);
-                        if id.is_none_or(|id| !live.contains_key(&id)) {
-                            remove_file(&e.path());
-                        }
-                    }
-                }
-                trim_thumbs(&dir.join(THUMBS_DIR), THUMB_DISK_CAP_BYTES);
-                for e in entries(&dir.join(COPIED_ORIGINALS_DIR)) {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let older_than_this_launch = e
-                        .metadata()
-                        .and_then(|m| m.modified())
-                        .is_ok_and(|t| t < started);
-                    if older_than_this_launch && !copies.contains(&name) {
-                        remove_file(&e.path());
-                    }
-                }
-                let mark = dir.join(PICKS_BUCKETED_MARK);
-                if !mark.exists() {
-                    if let Err(e) = std::fs::remove_dir_all(dir.join(PICKER_DECODED_THUMBS_DIR))
-                        && e.kind() != std::io::ErrorKind::NotFound
-                    {
-                        eprintln!("prism: can't empty the picker's thumbnails: {e}");
-                    }
-                    if let Err(e) = write_atomic(&mark, b"") {
-                        eprintln!("prism: can't mark the picker's thumbnails: {e}");
-                    }
-                }
-                let picks = entries(&dir.join(PICKER_DECODED_THUMBS_DIR));
-                if picks.len() > MAX_PICKER_THUMBS_CACHED {
-                    for e in picks {
-                        remove_file(&e.path());
-                    }
-                }
-                Ok(Written::Cleanup)
-            }),
-        );
+        let mut plan = Plan::default();
+        plan.then_for_each_entry_of(dir.join(THUMBS_DIR), move |e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let live = lock(&live);
+            if thumb_file_id(&name).is_none_or(|id| !live.contains_key(&id)) {
+                remove_file(&e.path());
+            }
+        });
+        plan.then_trim_thumbs(dir.join(THUMBS_DIR), THUMB_DISK_CAP_BYTES);
+        plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let older_than_this_launch = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < started);
+            if older_than_this_launch && !copies.contains(&name) {
+                remove_file(&e.path());
+            }
+        });
+        let (bucketed, picks) = (dir.join(PICKS_BUCKETED_MARK), dir.join(PICKER_DECODED_THUMBS_DIR));
+        let picks_to_count = picks.clone();
+        plan.then(move |plan| {
+            if !bucketed.exists() {
+                plan.then_remove_the_dir(picks, "the picker's thumbnails");
+                plan.then(move |_| mark(&bucketed, "the picker's thumbnails"));
+            }
+        });
+        plan.then(move |plan| {
+            let picks = cleanup::entries(&picks_to_count);
+            if picks.len() > MAX_PICKER_THUMBS_CACHED {
+                plan.then_remove_each(picks.iter().map(std::fs::DirEntry::path));
+            }
+        });
+        self.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan, Written::Cleanup));
     }
 
     #[cfg(test)]
@@ -1819,6 +1821,68 @@ mod tests {
         let done = lib.flush();
         let order: Vec<&WriterJob> = done.iter().map(|(job, _)| job).filter(|job| **job != WriterJob::HeldByATest).collect();
         assert_eq!(order.last(), Some(&&WriterJob::Sweep), "the record and the index it changed go ahead of the cleanup: {order:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_record_saved_while_a_cleanup_over_many_photos_runs_is_on_disk_within_the_pause_wait_before_the_cleanup_ends() {
+        let dir = temp_dir("record-between-cleanup-steps");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let many: Vec<(String, String)> = (0..4 * cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST).map(|i| pair(&format!("p{i}"))).collect();
+        lib.import(&many, 0, OncePlaced::Nothing);
+        lib.flush();
+        let (started, cleanup_started) = std::sync::mpsc::channel::<()>();
+        let (record_queued, the_record_is_queued) = std::sync::mpsc::channel::<()>();
+        let (end_the_cleanup, cleanup_may_end) = std::sync::mpsc::channel::<()>();
+        let cleanup_may_end = Arc::new(Mutex::new(cleanup_may_end));
+        let mut plan = Plan::default();
+        plan.then(move |_| {
+            started.send(()).unwrap();
+            let _ = the_record_is_queued.recv();
+        });
+        let first_step_ends_on_its_own = cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST - 1;
+        plan.then_for_each(0..first_step_ends_on_its_own, |_| {});
+        plan.then_for_each(lib.photos.iter().map(|p| p.id).collect::<Vec<_>>(), move |_| {
+            let _ = lock(&cleanup_may_end).recv();
+        });
+        lib.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan, Written::Cleanup));
+        cleanup_started.recv().unwrap();
+        let rec = record("photo-a");
+        lib.note_opened(PhotoId(1), &rec.source().id, true);
+        lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
+        drop(record_queued);
+        let pause_wait = std::time::Instant::now() + crate::lifecycle::LONGEST_WAIT_FOR_THE_WRITES_ON_PAUSE;
+        assert!(lib.wait_until_written(pause_wait), "the record waits behind one step of the cleanup, not all of it");
+        let edits = CatalogStore { dir: dir.join("library/edits") };
+        assert!(edits.load(&rec.source().id).unwrap().is_some(), "the record is on disk");
+        assert!(lib.writing(), "the cleanup has not ended");
+        drop(end_the_cleanup);
+        let done = lib.flush();
+        let sweep_steps = done.iter().filter(|(job, _)| *job == WriterJob::Sweep).count();
+        assert!(sweep_steps > 1, "the cleanup ran in steps: {done:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_upright_cleanup_of_many_photos_runs_in_bounded_steps_and_lands_upright_once_at_the_end() {
+        let dir = temp_dir("upright-in-steps");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let many: Vec<(String, String)> = (0..4 * cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST).map(|i| pair(&format!("p{i}"))).collect();
+        lib.import(&many, 0, OncePlaced::Nothing);
+        lib.flush();
+        std::fs::remove_file(dir.join(LIBRARY_DIR).join(THUMBS_UPRIGHT_MARK)).unwrap();
+        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let upright: Vec<Written> = again
+            .flush()
+            .into_iter()
+            .filter(|(job, _)| *job == WriterJob::Upright)
+            .map(|(_, written)| written.unwrap())
+            .collect();
+        let files = many.len() * thumb_files(&dir, PhotoId(1)).len();
+        assert!(upright.len() > files / cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST, "one step per bounded piece: {upright:?}");
+        assert_eq!(upright.last(), Some(&Written::Upright));
+        assert_eq!(upright.iter().filter(|w| **w == Written::Upright).count(), 1);
+        assert!(again.thumbs_ready());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,7 +1,7 @@
 use rune::{Latest, Waker};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
 pub(crate) type Job<T> = Box<dyn FnOnce() -> Result<T, String> + Send>;
@@ -131,6 +131,10 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
         self.wake_worker();
     }
 
+    pub(crate) fn queue_for_the_running_jobs(&self) -> QueueForTheRunningJobs<K, T> {
+        QueueForTheRunningJobs(Arc::downgrade(&self.shared))
+    }
+
     pub(crate) fn with_queue<R>(&self, f: impl FnOnce(&mut VecDeque<(K, Job<T>)>) -> R) -> R {
         let r = f(&mut lock(&self.shared.queue));
         self.wake_worker();
@@ -188,6 +192,30 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
         if spawned.is_ok() {
             self.spawned.fetch_add(1, Ordering::SeqCst);
         }
+    }
+}
+
+pub(crate) struct QueueForTheRunningJobs<K, T>(Weak<Shared<K, T>>);
+
+impl<K, T> Clone for QueueForTheRunningJobs<K, T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<K: PartialEq, T> QueueForTheRunningJobs<K, T> {
+    pub(crate) fn push_ahead_of_unless_queued(&self, key: K, job: Job<T>, waits_behind: impl Fn(&K) -> bool) {
+        let Some(shared) = self.0.upgrade() else {
+            return;
+        };
+        let mut q = lock(&shared.queue);
+        if q.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        let at = q.iter().position(|(k, _)| waits_behind(k)).unwrap_or(q.len());
+        q.insert(at, (key, job));
+        drop(q);
+        shared.work.notify_all();
     }
 }
 
