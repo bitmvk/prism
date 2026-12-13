@@ -71,16 +71,22 @@ impl KeptSettings {
 
 struct SettingsOnDisk {
     prefs: Prefs,
-    written: KeptSettings,
 }
 
 impl SettingsOnDisk {
     fn write(&mut self, wanted: &KeptSettings) -> Result<(), String> {
-        wanted
-            .store_changed_fields(&self.written, &mut self.prefs)
-            .map_err(|e| e.to_string())?;
-        self.written = wanted.clone();
-        Ok(())
+        let in_memory = KeptSettings::load(&self.prefs);
+        let stored = wanted.store_changed_fields(&in_memory, &mut self.prefs);
+        if stored.is_err() {
+            self.forget_the_values_that_did_not_reach_the_disk();
+        }
+        stored.map_err(|e| e.to_string())
+    }
+
+    fn forget_the_values_that_did_not_reach_the_disk(&mut self) {
+        let path = self.prefs.path().map(Path::to_path_buf);
+        let path = path.expect("the settings prefs are backed by a file, the only kind whose save can fail");
+        self.prefs = Prefs::at(path);
     }
 }
 
@@ -122,7 +128,7 @@ impl AppData {
         let kept = KeptSettings::load(&prefs);
         Self {
             dir: Some(dir.to_path_buf()),
-            on_disk: Some(Arc::new(Mutex::new(SettingsOnDisk { prefs, written: kept.clone() }))),
+            on_disk: Some(Arc::new(Mutex::new(SettingsOnDisk { prefs }))),
             kept,
             writer: SettingsWriter::new(wake),
             lens_profiles,
@@ -295,6 +301,7 @@ impl crate::State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export::{BitDepthChoice, ColorSpaceChoice, ExportLocation, ExportQuality, FileFormat, SharpenChoice, SizeChoice};
 
     const SAMPLE_XML: &str = r#"<lensdatabase><camera><maker>A</maker><model>B</model>
         <mount>X</mount><cropfactor>1</cropfactor></camera></lensdatabase>"#;
@@ -329,6 +336,116 @@ mod tests {
         assert_eq!(back.photo_drag, PhotoDrag::default());
         assert_eq!(back.pinned_tools, set.pinned_tools);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn a_change_to_each_kept_field() -> Vec<fn(&mut KeptSettings)> {
+        use crate::export::{Amount, Medium};
+        use crate::settings::{PhotoDrag, Refine, UnappliedGuides};
+        vec![
+            |k| k.settings.photo_drag = PhotoDrag::AdjustWhenNotZoomed,
+            |k| k.settings.pinned_tools = Some(vec!["masks".into()]),
+            |k| k.settings.export_format = FileFormat::Png,
+            |k| k.settings.export_quality = ExportQuality::Maximum,
+            |k| k.settings.export_bit_depth = BitDepthChoice::High,
+            |k| k.settings.export_size = SizeChoice::LongEdge(2048),
+            |k| k.settings.export_color_space = ColorSpaceChoice::DisplayP3,
+            |k| k.settings.export_sharpening = SharpenChoice::On(Medium::Screen, Amount::High),
+            |k| k.settings.export_location = ExportLocation::Folder { uri: "content://f".into(), name: "f".into() },
+            |k| k.settings.raw_vignette_correction = !k.settings.raw_vignette_correction,
+            |k| k.settings.keep_location = !k.settings.keep_location,
+            |k| k.settings.unapplied_guides = UnappliedGuides::Discard,
+            |k| k.settings.default_model = Some("isnet".into()),
+            |k| k.settings.ai_refine = Refine::TwoPass,
+            |k| k.settings.ai_matting = Some("modnet".into()),
+            |k| k.settings.ai_targets = [("isnet".to_string(), vec![(prism_ml::Accelerator::Gpu, true)])].into(),
+            |k| k.hide_first_layer_warning = true,
+            |k| k.model_secs = [("isnet".to_string(), 1.5)].into(),
+            |k| k.linked_folders = vec!["content://linked".into()],
+        ]
+    }
+
+    #[test]
+    fn the_kept_field_changes_cover_every_field() {
+        let unchanged = KeptSettings::default();
+        let mut all = KeptSettings::default();
+        for change in a_change_to_each_kept_field() {
+            change(&mut all);
+        }
+        let KeptSettings {
+            settings:
+                Settings {
+                    photo_drag,
+                    pinned_tools,
+                    export_format,
+                    export_quality,
+                    export_bit_depth,
+                    export_size,
+                    export_color_space,
+                    export_sharpening,
+                    export_location,
+                    raw_vignette_correction,
+                    keep_location,
+                    unapplied_guides,
+                    default_model,
+                    ai_refine,
+                    ai_matting,
+                    ai_targets,
+                },
+            hide_first_layer_warning,
+            model_secs,
+            linked_folders,
+        } = all;
+        let s = &unchanged.settings;
+        assert_ne!(photo_drag, s.photo_drag);
+        assert_ne!(pinned_tools, s.pinned_tools);
+        assert_ne!(export_format, s.export_format);
+        assert_ne!(export_quality, s.export_quality);
+        assert_ne!(export_bit_depth, s.export_bit_depth);
+        assert_ne!(export_size, s.export_size);
+        assert_ne!(export_color_space, s.export_color_space);
+        assert_ne!(export_sharpening, s.export_sharpening);
+        assert_ne!(export_location, s.export_location);
+        assert_ne!(raw_vignette_correction, s.raw_vignette_correction);
+        assert_ne!(keep_location, s.keep_location);
+        assert_ne!(unapplied_guides, s.unapplied_guides);
+        assert_ne!(default_model, s.default_model);
+        assert_ne!(ai_refine, s.ai_refine);
+        assert_ne!(ai_matting, s.ai_matting);
+        assert_ne!(ai_targets, s.ai_targets);
+        assert_ne!(hide_first_layer_warning, unchanged.hide_first_layer_warning);
+        assert_ne!(model_secs, unchanged.model_secs);
+        assert_ne!(linked_folders, unchanged.linked_folders);
+    }
+
+    #[test]
+    fn a_value_whose_save_failed_is_not_written_later_once_the_user_changed_it_back() {
+        let changes = a_change_to_each_kept_field();
+        for (at, change) in changes.iter().enumerate() {
+            let dir = std::env::temp_dir().join(format!("prism-appdata-changed-back-{}-{at}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut data = AppData::load(Some(&dir), &AppWake::default());
+            let failing_disk = dir.join(SETTINGS_FILE);
+            std::fs::create_dir_all(&failing_disk).unwrap();
+
+            change(&mut data.kept);
+            data.write_the_kept_settings();
+            assert_eq!(data.writer.flush(0.0).len(), 1, "field {at}: the save onto a failing disk failed");
+            std::fs::remove_dir(&failing_disk).unwrap();
+
+            data.kept = KeptSettings::default();
+            data.write_the_kept_settings();
+            let another = changes[(at + 1) % changes.len()];
+            another(&mut data.kept);
+            data.write_the_kept_settings();
+            assert!(data.writer.flush(0.0).is_empty(), "field {at}: the disk works again");
+
+            let mut wanted = KeptSettings::default();
+            another(&mut wanted);
+            assert_eq!(KeptSettings::load(&Prefs::at(&failing_disk)), wanted, "field {at}: the file");
+            assert_eq!(AppData::load(Some(&dir), &AppWake::default()).kept, wanted, "field {at}: a fresh load");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
