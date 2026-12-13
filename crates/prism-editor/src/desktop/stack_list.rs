@@ -140,8 +140,8 @@ fn entry_row(
         .child(toggle)
         .child(icon(s, icon_id, ROW_ICON).opacity(if enabled && !missing { 1.0 } else { 0.45 }))
         .child(
-            row()
-                .key(format!("desk-entry-name-{}", id.number()))
+            rename::reports_its_name_rect(row(), id)
+                .key(entry_name_key(id))
                 .grow(1.0)
                 .min_w(0.0)
                 .h(ROW_H)
@@ -165,21 +165,14 @@ fn entry_row(
 }
 
 pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
-    let rec = s.session.doc.rec()?;
     if !s.sides.shown(Side::Left) {
         return None;
     }
-    let depth = if rec.stack().iter().any(|e| e.id() == id) {
-        0.0
-    } else {
-        DEPTH_INDENT
-    };
-    let lead = depth + TOGGLE_W + 4.0 + ROW_ICON + 4.0;
-    Some(rename::InlineAt {
-        anchor: format!("desk-entry-name-{}", id.number()),
-        anchor_h: ROW_H,
-        width: (s.sides.content_w(Side::Left) - lead - 4.0 - TOGGLE_W).max(60.0),
-    })
+    rename::InlineAt::over(s, id, entry_name_key(id))
+}
+
+fn entry_name_key(id: InstanceId) -> String {
+    format!("desk-entry-name-{}", id.number())
 }
 
 fn rename_in_place(s: &mut State, id: InstanceId, tx: &mut Tx) {

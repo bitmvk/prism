@@ -92,8 +92,30 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InlineAt {
     pub anchor: String,
-    pub anchor_h: f32,
-    pub width: f32,
+    pub rect: [f32; 4],
+}
+
+impl InlineAt {
+    pub(crate) fn over(s: &State, id: InstanceId, anchor: String) -> Option<Self> {
+        Some(Self { anchor, rect: s.name_rects.of(id)? })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct NameRects(std::collections::HashMap<InstanceId, [f32; 4]>);
+
+impl NameRects {
+    fn of(&self, id: InstanceId) -> Option<[f32; 4]> {
+        self.0.get(&id).copied()
+    }
+}
+
+pub(crate) fn reports_its_name_rect(name: El, id: InstanceId) -> El {
+    name.on_layout_tx(move |s: &mut State, rect, tx| {
+        if s.name_rects.0.insert(id, rect) == Some(rect) {
+            tx.live_only();
+        }
+    })
 }
 
 pub(crate) fn open_inline(s: &mut State, id: InstanceId, at: InlineAt, tx: &mut Tx) {
@@ -143,7 +165,7 @@ fn inline(s: &State, font: TextStyle) -> Option<El> {
             .key("rename-inline")
             .role("dialog")
             .label("Rename")
-            .w(at.width)
+            .w(at.rect[2])
             .h(INLINE_H)
             .px(4.0)
             .center_y()
@@ -152,7 +174,7 @@ fn inline(s: &State, font: TextStyle) -> Option<El> {
             .border(1.0, tok::accent(0, true))
             .help("Enter saves, Esc cancels. Leave empty for the default name.")
             .child(input)
-            .anchored(at.anchor.clone(), Side::Bottom, Align::Start, -(at.anchor_h + INLINE_H) * 0.5)
+            .anchored(at.anchor.clone(), Side::Bottom, Align::Start, -(at.rect[3] + INLINE_H) * 0.5)
             .modal(true, apply),
     )
 }

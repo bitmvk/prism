@@ -574,7 +574,7 @@ fn escape_ends_the_shown_original_before_it_steps_back_from_the_panels() {
 }
 
 #[test]
-fn f2_and_double_click_rename_a_stack_row_in_place() {
+fn f2_and_double_click_rename_a_stack_row_in_place_over_the_name_it_reported() {
     let mut rt = desk();
     rt.update(|s, _| crate::add_tool(s, &crate::ToolId::new("builtin.tone")));
     settle(&mut rt, "idle", crate::app_tests::idle);
@@ -594,6 +594,8 @@ fn f2_and_double_click_rename_a_stack_row_in_place() {
             && field[0] + field[2] <= at[0] + at[2],
         "the field sits on the row: {field:?} in {at:?}"
     );
+    let name_rect = crate::app_tests::element_rect(&rt, &format!("desk-entry-name-{}", id.number()));
+    assert_eq!((field[0], field[2]), (name_rect[0], name_rect[2]), "it covers the name the row reported");
     rt.update(|s, _| s.rename.type_name("Warm look"));
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(name(&rt).as_deref(), Some("Warm look"), "Enter saves");

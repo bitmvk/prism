@@ -176,8 +176,8 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
                 .a11y_hidden(),
         )
         .child(
-            row()
-                .key(format!("desk-mask-name-{}", id.number()))
+            rename::reports_its_name_rect(row(), id)
+                .key(mask_name_key(id))
                 .grow(1.0)
                 .min_w(0.0)
                 .h(MASK_ROW_H)
@@ -435,13 +435,11 @@ pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
     if !is_mask || !s.sides.shown(Side::Right) || tabs::Tab::of(s) != tabs::Tab::Masks {
         return None;
     }
-    let lead = 6.0 + CHEVRON + 8.0 + SWATCH + 8.0;
-    let trail = 8.0 + ICON_BUTTON + 6.0;
-    Some(rename::InlineAt {
-        anchor: format!("desk-mask-name-{}", id.number()),
-        anchor_h: MASK_ROW_H,
-        width: (s.sides.content_w(Side::Right) - 2.0 * SIDE_PAD - lead - trail).max(60.0),
-    })
+    rename::InlineAt::over(s, id, mask_name_key(id))
+}
+
+fn mask_name_key(id: InstanceId) -> String {
+    format!("desk-mask-name-{}", id.number())
 }
 
 fn mask_menu(s: &mut State, id: InstanceId, at: rune::PointerPress, tx: &mut Tx) {
