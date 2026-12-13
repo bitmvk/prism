@@ -361,9 +361,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
     let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return None;
     };
-    let Some(m) = current(s).filter(|m| m.id() == id) else {
-        return None;
-    };
+    let m = current(s).filter(|m| m.id() == id)?;
     let t = tok::theme(true);
     let drag = s.session.drags.stack;
     let n = m.mask.layers.len();
@@ -848,18 +846,9 @@ pub(crate) fn layer_panel(
     width: f32,
     scale: f32,
 ) -> Option<PanelParts> {
-    let Some((m, l, def)) = current_layer(s).filter(|(_, l, _)| l.source.id() == id) else {
-        return None;
-    };
+    let (m, l, def) = current_layer(s).filter(|(_, l, _)| l.source.id() == id)?;
     let first = is_first(m, id);
-    let ctl = Ctl {
-        k,
-        id,
-        width,
-        scale,
-        fit: crate::slider_fit(s),
-        state: s,
-    };
+    let ctl = Ctl::new(k, id, width, scale, s);
     let header = instance_header(s, def, &l.source);
     let mut c = col().key(format!("panel-layer-{}", id.number())).w_full().child(
         row()
@@ -1067,9 +1056,7 @@ pub(crate) fn feather_panel(
     let (Some(inst), Some(eng)) = (s.find_instance(id), s.engine.get()) else {
         return None;
     };
-    let Some(def) = eng.registry().tool(inst.tool()) else {
-        return None;
-    };
+    let def = eng.registry().tool(inst.tool())?;
     let t = tok::theme(true);
     let header = row()
         .w_full()
@@ -1100,14 +1087,7 @@ pub(crate) fn feather_panel(
                     }
                 }),
         );
-    let ctl = Ctl {
-        k,
-        id,
-        width,
-        scale,
-        fit: crate::slider_fit(s),
-        state: s,
-    };
+    let ctl = Ctl::new(k, id, width, scale, s);
     Some(PanelParts::new(
         header.key("mask-feather-header"),
         col()

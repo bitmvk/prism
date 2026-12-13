@@ -151,14 +151,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
     let def = every_kind_tool();
     let rec = s.session.doc.rec().unwrap();
     let inst = rec.find(InstanceId::for_test(1)).unwrap();
-    let ctl = Ctl {
-        k: &k,
-        id: inst.id(),
-        width: 330.0,
-        scale: 1.0,
-        fit: widgets::SliderFit::TOUCH,
-        state: s,
-    };
+    let ctl = Ctl::new(&k, inst.id(), 330.0, 1.0, s);
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0));
     let (handles_vis, handles_in) = widgets::on_canvas(
         s,

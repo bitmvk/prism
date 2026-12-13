@@ -107,6 +107,12 @@ pub(crate) struct Ctl<'a> {
     pub(crate) state: &'a State,
 }
 
+impl<'a> Ctl<'a> {
+    pub(crate) fn new(k: &'a Kit, id: InstanceId, width: f32, scale: f32, state: &'a State) -> Self {
+        Self { k, id, width, scale, fit: slider_fit(state), state }
+    }
+}
+
 pub(crate) struct ParamSlider<'a> {
     pub(crate) path: &'a Field,
     pub(crate) label: &'a str,
@@ -779,23 +785,12 @@ pub(crate) fn tool_panel(
     width: f32,
     scale: f32,
 ) -> Option<PanelParts> {
-    let Some(inst) = s.find_instance(id) else {
-        return None;
-    };
-    let Some(def) = eng.registry().tool(inst.tool()) else {
-        return None;
-    };
+    let inst = s.find_instance(id)?;
+    let def = eng.registry().tool(inst.tool())?;
     if s.session.guides.open_instance() == Some(id) && guides_tab_open(s, id, def) {
         return Some(guided_panel(s, inst));
     }
-    let ctl = Ctl {
-        k,
-        id,
-        width,
-        scale,
-        fit: slider_fit(s),
-        state: s,
-    };
+    let ctl = Ctl::new(k, id, width, scale, s);
     let mut c = col().key(format!("panel-tool-{}", id.number())).w_full();
     if white_balance::is_white_balance(inst.tool()) {
         c = c.child(white_balance::rows(s, def, id, width));
@@ -1063,7 +1058,7 @@ pub(crate) fn packed_rows(s: &State) -> Option<(Rows, f32)> {
     Some((rows, rows.track_h(panel_room(s))))
 }
 
-pub(crate) fn slider_fit(s: &State) -> widgets::SliderFit {
+fn slider_fit(s: &State) -> widgets::SliderFit {
     if !s.phone() {
         return widgets::SliderFit::Pointer;
     }

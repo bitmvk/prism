@@ -381,6 +381,13 @@ impl SliderFit {
         track_h: SLIDER_TRACK_H,
     };
 
+    pub(crate) fn unpacked(self) -> Self {
+        match self {
+            SliderFit::Touch { .. } => SliderFit::TOUCH,
+            SliderFit::Pointer => SliderFit::Pointer,
+        }
+    }
+
     pub(crate) fn row_h(self) -> f32 {
         match self {
             Self::Touch { track_h } => CONTROL_LABEL_H + track_h,
@@ -971,11 +978,7 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
         )
     };
     let group = col().w_full().child(selector);
-    let fit = if state.phone() {
-        SliderFit::TOUCH
-    } else {
-        SliderFit::Pointer
-    };
+    let fit = ctl.fit.unpacked();
     let stacked = WHEEL_TABS_H + 8.0 + wheel_size(width) + 3.0 * fit.row_h();
     if stacked <= room {
         return group
@@ -1533,11 +1536,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
     let (state, id, width, scale) = (ctl.state, ctl.id, ctl.width, ctl.scale);
     let Bands { path: parent, names, fields, items } = bands;
     assert_eq!(names.len(), items.len(), "band_group names every band it shows");
-    let fit = if state.phone() {
-        SliderFit::TOUCH
-    } else {
-        SliderFit::Pointer
-    };
+    let fit = ctl.fit.unpacked();
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let n = items.len();
