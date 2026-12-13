@@ -21,6 +21,10 @@ fn android_pins_of_the_workspace(manifest: &Path) -> AndroidPins {
 
 const OUT_DIR_DEPTH_BELOW_PROFILE_DIR: usize = 3;
 
+const LIBJXL_PARTS_THE_BUILD_USES: [&str; 4] = ["libjxl/CMakeLists.txt", "libjxl/cmake", "libjxl/lib", "libjxl/third_party"];
+
+const CMAKE_CACHE: &str = "CMakeCache.txt";
+
 fn main() {
     prism_lint::deny_comments_in_build_script(&["build.rs", "src", "shim", "Cargo.toml"]);
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -28,7 +32,7 @@ fn main() {
     let target = env::var("TARGET").unwrap();
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    for p in ["build.rs", "shim", "libjxl"] {
+    for p in ["build.rs", "shim"].into_iter().chain(LIBJXL_PARTS_THE_BUILD_USES) {
         println!("cargo:rerun-if-changed={p}");
     }
     for v in [
@@ -42,7 +46,7 @@ fn main() {
     }
 
     let cmake = env::var("CMAKE").unwrap_or_else(|_| "cmake".into());
-    let build = cmake_build_dir_shared_across_profile(&out);
+    let build = cmake_build_dir_of_this_profile_and_target(&out);
     std::fs::create_dir_all(&build).unwrap();
 
     let mut cfg = Command::new(&cmake);
@@ -110,7 +114,7 @@ fn main() {
         .arg(format!("-DANDROID_PLATFORM=android-{}", pins.min_api))
         .arg("-DANDROID_STL=c++_static");
     }
-    run(&mut cfg, &cmake);
+    configure_when_its_arguments_changed(&mut cfg, &cmake, &build);
 
     let jobs = env::var("NUM_JOBS").unwrap_or_else(|_| "4".into());
     run(
@@ -141,7 +145,31 @@ fn main() {
     }
 }
 
-fn cmake_build_dir_shared_across_profile(out_dir: &Path) -> PathBuf {
+fn configure_when_its_arguments_changed(cfg: &mut Command, cmake: &str, build: &Path) {
+    let arguments: Vec<String> = std::iter::once(cfg.get_program())
+        .chain(cfg.get_args())
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let arguments = arguments.join("\n");
+    let stamp = configure_stamp_beside(build);
+    let configured = build.join(CMAKE_CACHE).is_file();
+    if configured && std::fs::read_to_string(&stamp).is_ok_and(|last| last == arguments) {
+        println!("prism-jxl: CMake configure skipped, its arguments are those of {}", stamp.display());
+        return;
+    }
+    println!("prism-jxl: CMake configure runs");
+    let _ = std::fs::remove_file(&stamp);
+    run(cfg, cmake);
+    std::fs::write(&stamp, arguments).expect("prism-jxl: the configure stamp is written beside the build directory");
+}
+
+fn configure_stamp_beside(build: &Path) -> PathBuf {
+    let mut name = build.file_name().expect("the CMake build directory has a name").to_os_string();
+    name.push(".configure-arguments");
+    build.with_file_name(name)
+}
+
+fn cmake_build_dir_of_this_profile_and_target(out_dir: &Path) -> PathBuf {
     out_dir
         .ancestors()
         .nth(OUT_DIR_DEPTH_BELOW_PROFILE_DIR)
