@@ -8,6 +8,7 @@ use crate::{ButtonFeel, IntoButton};
 use prism_core::edit::StackEntry;
 use rune::{Cursor, PopupItem, PopupMenu, PopupMenuRequest, Shape};
 
+mod fold;
 pub(crate) mod histogram;
 mod history_list;
 mod mask_panel;
@@ -365,6 +366,15 @@ fn top_bar(s: &State) -> El {
         .child(el().w(8.0))
         .child(dimmed(before_after, has_photo))
         .child(export)
+        .child(
+            bar_button(
+                s,
+                keys::DESK_SETTINGS,
+                UiIcon::Settings,
+                "Settings (Ctrl+,)",
+            )
+            .on_press(crate::settings_ui::open),
+        )
         .child(side_button(
             Side::Right,
             "desk-toggle-right",
@@ -489,7 +499,13 @@ pub(crate) fn section(s: &State, id: SectionId, title: &str, body: impl FnOnce()
         .key(key.to_string())
         .w_full()
         .child(head)
-        .children(open.then(|| col().w_full().px(SIDE_PAD).pb(10.0).child(body())))
+        .children(open.then(|| {
+            fold::body(col())
+                .w_full()
+                .px(SIDE_PAD)
+                .pb(10.0)
+                .child(body())
+        }))
         .child(el().w_full().h(1.0).fill(t.separator).a11y_hidden())
 }
 
@@ -720,6 +736,7 @@ pub(crate) mod keys {
     pub(crate) const DESK_NAVIGATOR_FRAME: &str = "desk-navigator-frame";
     pub(crate) const DESK_NAVIGATOR_PHOTO: &str = "desk-navigator-photo";
     pub(crate) const DESK_OPEN_PANEL: &str = "desk-open-panel";
+    pub(crate) const DESK_SETTINGS: &str = "desk-settings";
     pub(crate) const DESK_STACK_LIST: &str = "desk-stack-list";
     pub(crate) const DESK_TOOL_LIST: &str = "desk-tool-list";
 

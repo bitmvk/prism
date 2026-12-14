@@ -82,7 +82,15 @@ pub(crate) fn hairline() -> El {
 }
 
 pub(crate) fn disclosure(s: &State, owner: &str) -> El {
-    icon(s, UiIcon::ChevronRight, Metrics::of(s).trailing_icon)
+    disclosure_of(s, owner, UiIcon::ChevronRight)
+}
+
+fn drop_down_disclosure(s: &State, owner: &str) -> El {
+    disclosure_of(s, owner, UiIcon::Chevron)
+}
+
+fn disclosure_of(s: &State, owner: &str, chevron: UiIcon) -> El {
+    icon(s, chevron, Metrics::of(s).trailing_icon)
         .key(keys::chevron(owner))
         .opacity(DISCLOSURE_OPACITY)
         .a11y_hidden()
@@ -244,11 +252,16 @@ pub(crate) fn choice_row(
     build: fn(&State) -> Choices,
 ) -> El {
     let value = value.into();
+    let drops_down = build(s).drops_down(s);
     interactive(base(s, key).into_button(key, title, ButtonFeel::Plain).el())
         .description(value.clone())
         .child(leading_title(s, title))
         .child(trailing_value(s, key, value))
-        .child(disclosure(s, key))
+        .child(if drops_down {
+            drop_down_disclosure(s, key)
+        } else {
+            disclosure(s, key)
+        })
         .on_press(move |s: &mut State| open_dialog(s, build))
 }
 

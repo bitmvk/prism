@@ -5287,3 +5287,136 @@ fn releasing_a_slow_geometry_drag_goes_from_the_warped_preview_straight_to_the_f
         "the release shows no 400 px quick render over the warped preview"
     );
 }
+
+fn big_desk() -> Runtime<State> {
+    let mut rt = big_opened();
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
+    rt.set_viewport((1440.0, 900.0), 1.0);
+    rt.frame(1.0);
+    settle(&mut rt, "the desktop layout", idle);
+    rt
+}
+
+fn on_screen_fit_long_edge(s: &State) -> f32 {
+    s.zoom().fit_long_edge_px(s.preview_aspect())
+}
+
+fn a_slow_interactive_render() -> u64 {
+    crate::drag_detail::DESK_DRAG_SLOW_MS as u64 + 30
+}
+
+#[test]
+fn a_desktop_drag_renders_the_fit_at_its_full_on_screen_size() {
+    let mut rt = big_desk();
+    let on_screen = on_screen_fit_long_edge(&rt.state);
+    assert!(
+        on_screen > PREVIEW_LONG_EDGE * DRAG_SCREEN_SHARE && on_screen < PREVIEW_LONG_EDGE,
+        "the window shows the photo between a phone's drag size and the preview's: {on_screen}"
+    );
+    assert_eq!(rt.state.drag_long_edge(), on_screen);
+    rt.update(|s, _| {
+        s.apply(Change::GESTURE_STEP, |_| {});
+    });
+    settle(&mut rt, "a full-size interactive frame", |s| {
+        (preview_long_edge(s) as f32 - on_screen).abs() <= 1.0
+    });
+}
+
+#[test]
+fn a_phone_drag_still_renders_a_third_of_its_on_screen_size_however_slow() {
+    let mut rt = big_opened();
+    let on_screen = on_screen_fit_long_edge(&rt.state);
+    let a_third = (on_screen * DRAG_SCREEN_SHARE).clamp(1.0, PREVIEW_LONG_EDGE);
+    assert_eq!(rt.state.drag_long_edge(), a_third);
+    rt.update(|s, _| s.an_interactive_render_took(a_slow_interactive_render()));
+    assert_eq!(rt.state.drag_long_edge(), a_third);
+    assert_eq!(rt.state.drag_detail().level_drop, DRAG_LEVEL_DROP);
+}
+
+#[test]
+fn a_slow_desktop_drag_steps_down_its_detail_and_fast_ones_bring_it_back() {
+    let mut rt = big_desk();
+    let on_screen = on_screen_fit_long_edge(&rt.state);
+    assert_eq!(rt.state.drag_detail().level_drop, 0);
+    rt.update(|s, _| s.an_interactive_render_took(a_slow_interactive_render()));
+    assert_eq!(rt.state.drag_long_edge(), on_screen * 0.5);
+    assert_eq!(rt.state.drag_detail().level_drop, 2);
+    rt.update(|s, _| s.an_interactive_render_took(1));
+    assert_eq!(rt.state.drag_long_edge(), on_screen);
+    assert_eq!(rt.state.drag_detail().level_drop, 0);
+}
+
+#[test]
+fn a_new_photo_on_the_desktop_starts_dragging_at_full_detail() {
+    let mut rt = big_desk();
+    rt.update(|s, _| s.an_interactive_render_took(a_slow_interactive_render()));
+    assert_eq!(rt.state.drag_detail(), crate::drag_detail::DragDetail::HALF);
+    open_via(&mut rt, "test.png", photo_png());
+    settle(&mut rt, "the next photo", |s| s.has_preview && idle(s));
+    assert_eq!(rt.state.drag_detail(), crate::drag_detail::DragDetail::FULL);
+}
+
+fn first_interactive_tile_level(rt: &mut Runtime<State>, exposure: InstanceId, value: f32) -> u8 {
+    rt.update(|s, _| {
+        crate::test_seam::forget(|seen| {
+            matches!(seen, crate::test_seam::Seen::TilesApplied { .. })
+        });
+        set_param(
+            s,
+            exposure,
+            param_path!("tone.exposure"),
+            value,
+            Progress::GestureStep,
+        );
+    });
+    let drawn = rt.state.session.doc.drawn_version();
+    let interactive = move || {
+        crate::test_seam::tiles_applied()
+            .into_iter()
+            .find(|&(rev, _, q, coarse)| rev == drawn && q == Quality::Interactive && !coarse)
+    };
+    settle(rt, "interactive tiles", |_| interactive().is_some());
+    interactive().map(|(_, level, ..)| level).unwrap()
+}
+
+#[test]
+fn a_zoomed_desktop_drag_renders_its_tiles_at_the_target_level_until_it_is_slow() {
+    let mut rt = big_desk();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    settle(&mut rt, "exposure", idle);
+    let exposure = rt.state.open_committed_tool().expect("exposure selected");
+    let aspect = rt.state.preview_aspect();
+    let stage = rt.state.zoom().stage_size();
+    rt.update(|s, _| {
+        let one_to_one = s.zoom().one_to_one_zoom(s.session.shown.frame_px);
+        let mut by_hand = s.zoom();
+        by_hand.zoom_at(one_to_one, stage.centre(), aspect, s.session.shown.frame_px);
+        s.set_view(by_hand.transform(), s.view_how_now());
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed settled", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    let pyramid = tiles::Pyramid::new(rt.state.session.shown.base_frame_px);
+    let target = pyramid.target_level(rt.state.zoom().displayed_width_px(aspect));
+    assert!(target >= 1, "a coarser level exists to step down to");
+
+    rt.update(|s, _| s.session.rendered.desk_drag_detail = Default::default());
+    assert_eq!(
+        first_interactive_tile_level(&mut rt, exposure, 0.8),
+        target,
+        "a fast desktop drags at the tiles it settles on"
+    );
+    settle(&mut rt, "the drag's tiles", idle);
+
+    rt.update(|s, _| {
+        s.session.rendered.desk_drag_detail = Default::default();
+        s.an_interactive_render_took(a_slow_interactive_render());
+    });
+    assert_eq!(
+        first_interactive_tile_level(&mut rt, exposure, 1.2),
+        target.saturating_sub(crate::drag_detail::DragDetail::HALF.level_drop),
+        "a slow one drops to coarser tiles"
+    );
+    settle(&mut rt, "the drag's tiles", idle);
+}

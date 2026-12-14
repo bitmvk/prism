@@ -2,6 +2,8 @@ use crate::{Pixels, png_pixels, svg_pixels};
 use prism_core::Instance;
 use prism_core::tool::{Icon, ToolDef, ToolId};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, OnceLock};
 
 macro_rules! ui_icons {
     ($($icon:ident => $file:literal,)*) => {
@@ -103,15 +105,71 @@ pub(crate) struct Icons {
     tool_options: HashMap<ToolId, HashMap<String, Pixels>>,
 }
 
-impl Icons {
-    pub(crate) fn with_the_built_in_ones() -> Self {
-        let ui = UiIcon::ALL
+fn svg_rgba(svg: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let px = svg_pixels(svg)?;
+    px.with_rgba(|w, h, rgba| (w, h, rgba.to_vec()))
+}
+
+fn png_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let px = png_pixels(png)?;
+    px.with_rgba(|w, h, rgba| (w, h, rgba.to_vec()))
+}
+
+fn pixels_from_rgba((w, h, rgba): &(u32, u32, Vec<u8>)) -> Pixels {
+    let px = Pixels::new();
+    px.set(*w, *h, rgba.clone());
+    px
+}
+
+fn cached_ui_rgba() -> &'static HashMap<UiIcon, (u32, u32, Vec<u8>)> {
+    static UI: OnceLock<HashMap<UiIcon, (u32, u32, Vec<u8>)>> = OnceLock::new();
+    UI.get_or_init(|| {
+        UiIcon::ALL
             .iter()
             .map(|&icon| {
-                let pixels = svg_pixels(icon.svg())
+                let rgba = svg_rgba(icon.svg())
                     .unwrap_or_else(|| panic!("the built-in icon {icon:?} is a drawable svg"));
-                (icon, pixels)
+                (icon, rgba)
             })
+            .collect()
+    })
+}
+
+fn raster_cached(icon: &Icon) -> Option<Pixels> {
+    static RASTER: OnceLock<Mutex<HashMap<u64, Option<(u32, u32, Vec<u8>)>>>> = OnceLock::new();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    match icon {
+        Icon::Svg(svg) => {
+            0u8.hash(&mut hasher);
+            svg.hash(&mut hasher);
+        }
+        Icon::Raster(png) => {
+            1u8.hash(&mut hasher);
+            png.hash(&mut hasher);
+        }
+    }
+    let key = hasher.finish();
+    let cache = RASTER.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(found) = cache.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+        return found.as_ref().map(pixels_from_rgba);
+    }
+    let built = match icon {
+        Icon::Svg(svg) => svg_rgba(svg),
+        Icon::Raster(png) => png_rgba(png),
+    };
+    let out = built.as_ref().map(pixels_from_rgba);
+    cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key, built);
+    out
+}
+
+impl Icons {
+    pub(crate) fn with_the_built_in_ones() -> Self {
+        let ui = cached_ui_rgba()
+            .iter()
+            .map(|(&icon, rgba)| (icon, pixels_from_rgba(rgba)))
             .collect();
         Self {
             ui,
@@ -121,17 +179,13 @@ impl Icons {
     }
 
     pub(crate) fn learn_the_icons_of<'a>(&mut self, tools: impl IntoIterator<Item = &'a ToolDef>) {
-        let raster = |icon: &Icon| match icon {
-            Icon::Svg(svg) => svg_pixels(svg),
-            Icon::Raster(png) => png_pixels(png),
-        };
         for def in tools {
-            if let Some(p) = raster(&def.icon) {
+            if let Some(p) = raster_cached(&def.icon) {
                 self.tools.insert(def.id.clone(), p);
             }
             let options = self.tool_options.entry(def.id.clone()).or_default();
             for (file, icon) in &def.option_icons {
-                if let Some(p) = raster(icon) {
+                if let Some(p) = raster_cached(icon) {
                     options.insert(file.clone(), p);
                 }
             }

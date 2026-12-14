@@ -41,11 +41,16 @@ opt-level = 2
 [profile.release]
 opt-level = 3
 lto = "thin"
-codegen-units = 4
+codegen-units = 16
 strip = true
 
 [profile.release-android]
 inherits = "release"
+lto = "thin"
+codegen-units = 16
+
+[profile.release-android-small]
+inherits = "release-android"
 lto = "fat"
 codegen-units = 1
 

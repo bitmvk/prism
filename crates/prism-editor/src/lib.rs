@@ -56,7 +56,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     library_ui::a_view_build_begins(s);
     test_seam::note(test_seam::Seen::ViewBuilt);
     let safe_area = cx.safe_area();
-    let root = screen(s, cx).children(toast_host(s, safe_area[0]));
+    let avoid = layers::avoiding_the_keyboard(cx);
+    let root = screen(s, cx)
+        .children(settings_ui::overlay(s, avoid))
+        .children(toast_host(s, safe_area[0]));
     frame_metrics::measures(root, Part::Window, Some(safe_area))
 }
 
@@ -165,6 +168,13 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.phone() && settings_ui::is_the_shortcut(ev) {
+        settings_ui::toggle(s);
+        return true;
+    }
+    if settings_ui::floats_over_the_screen(s) {
+        return false;
+    }
     let desk_editor = !s.phone() && s.lib.screen() == library_ui::Screen::Editor;
     if desk_editor && desktop::on_key(s, ev, tx) {
         return true;
@@ -221,6 +231,8 @@ mod frame_metrics;
 use frame_metrics::Part;
 mod curve_histograms;
 mod desktop;
+mod drag_detail;
+mod dropdown;
 mod geometry;
 mod gpu_image;
 mod gpu_loss;

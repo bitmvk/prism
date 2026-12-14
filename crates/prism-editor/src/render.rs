@@ -1,5 +1,6 @@
 use super::*;
 use crate::document::DrawnVersion;
+use crate::drag_detail::DragDetail;
 use crate::geometry::ImageSize;
 use crate::preview::{Ask, Asking, AtLanding, Busy, Landed, Landing, Route, Settle, Ticket};
 use crate::readback::ReadbacksWanted;
@@ -57,6 +58,14 @@ impl State {
         }
     }
 
+    pub(crate) fn drag_detail(&self) -> DragDetail {
+        if self.phone() {
+            DragDetail::PHONE
+        } else {
+            self.session.rendered.desk_drag_detail.now()
+        }
+    }
+
     pub(crate) fn drag_long_edge(&self) -> f32 {
         let on_screen = self.zoom().fit_long_edge_px(self.preview_aspect());
         let on_screen = if on_screen > 0.0 {
@@ -64,7 +73,16 @@ impl State {
         } else {
             PREVIEW_LONG_EDGE
         };
-        (on_screen * DRAG_SCREEN_SHARE).clamp(1.0, PREVIEW_LONG_EDGE)
+        (on_screen * self.drag_detail().screen_share).clamp(1.0, PREVIEW_LONG_EDGE)
+    }
+
+    pub(crate) fn an_interactive_render_took(&mut self, ms: u64) {
+        if !self.phone() {
+            self.session
+                .rendered
+                .desk_drag_detail
+                .an_interactive_render_took(ms);
+        }
     }
 
     pub(crate) fn waiting_on_open_or_export(&self) -> bool {
@@ -174,7 +192,7 @@ impl State {
         }
         let lower = [
             tiles::Pyramid::coarse_level(level),
-            level.saturating_sub(DRAG_LEVEL_DROP),
+            level.saturating_sub(self.drag_detail().level_drop),
         ];
         for coarse in lower
             .into_iter()
@@ -398,7 +416,7 @@ impl State {
         let unsettled = ns == tiles::TileNamespace::Edited && self.crop_unsettled();
         let dragging = ns == tiles::TileNamespace::Edited && quality == Quality::Interactive;
         let level = if dragging {
-            target.saturating_sub(DRAG_LEVEL_DROP)
+            target.saturating_sub(self.drag_detail().level_drop)
         } else if unsettled {
             tiles::Pyramid::coarse_level(target)
         } else {
@@ -1617,7 +1635,7 @@ pub(crate) fn render_preview(
     crop_view: Option<CropView>,
     edit_rev: DrawnVersion,
 ) -> Result<PreviewOut, String> {
-    let drag_long_edge = PREVIEW_LONG_EDGE * DRAG_SCREEN_SHARE;
+    let drag_long_edge = PREVIEW_LONG_EDGE * DragDetail::PHONE.screen_share;
     render_preview_with(
         eng,
         rec,
@@ -2273,6 +2291,9 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                         quality: p.quality,
                         long_edge: landed_long_edge,
                     });
+                    if p.quality == Quality::Interactive {
+                        s.an_interactive_render_took(p.elapsed_ms);
+                    }
                     if p.quality == Quality::Final {
                         s.session.shown.fit.a_final_landed(p.generation, p.edit_rev);
                         if p.binned {
@@ -2623,6 +2644,7 @@ pub(crate) fn land_tiles(s: &mut State) -> Needs {
                     && !batch.is_coarse_pass
                 {
                     saw_interactive = true;
+                    s.an_interactive_render_took(batch.elapsed_ms);
                 }
                 let from_a_final_pass = !batch.is_coarse_pass && batch.quality == Quality::Final;
                 for tile in batch.tiles {
@@ -2840,12 +2862,6 @@ mod quality_and_constants_tests {
      {
         assert!(Quality::Quick < Quality::Interactive);
         assert!(Quality::Interactive < Quality::Final);
-    }
-
-    #[test]
-    fn drag_level_drop_is_the_whole_number_of_sqrt2_levels_nearest_the_drag_screen_share() {
-        let levels = (1.0 / DRAG_SCREEN_SHARE).log(std::f32::consts::SQRT_2);
-        assert_eq!(DRAG_LEVEL_DROP, levels.round() as u8);
     }
 
     #[test]

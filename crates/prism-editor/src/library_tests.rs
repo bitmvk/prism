@@ -2171,6 +2171,188 @@ fn desktop_settings_head_the_open_category_beside_its_sidebar() {
     );
 }
 
+fn press_command(rt: &mut Rt, c: char) {
+    rt.key(KeyEvent {
+        key: Key::Command(c),
+        mods: rune::Mods {
+            cmd: true,
+            ctrl: true,
+            ..Default::default()
+        },
+    });
+    rt.frame(1.0 / 60.0);
+}
+
+fn settings_float(rt: &Rt) -> bool {
+    crate::settings_ui::floats_over_the_screen(&rt.state)
+        && has(rt, crate::settings_ui::keys::SETTINGS_OVERLAY)
+}
+
+fn click_at(rt: &mut Rt, x: f32, y: f32) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn desktop_settings_float_over_the_library_which_stays_underneath() {
+    use crate::settings_ui::keys;
+    let mut rt = desk_on(phone());
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    assert!(settings_float(&rt));
+    assert_eq!(
+        rt.state.lib.screen(),
+        Screen::Library,
+        "the library stays the screen"
+    );
+    assert!(
+        has(&rt, crate::library_ui::keys::LIBRARY_SETTINGS),
+        "the library is still drawn underneath"
+    );
+    let [x, y, w, h] = rect_of(&rt, keys::SETTINGS_OVERLAY);
+    assert_eq!(
+        (w, h),
+        (860.0, 620.0),
+        "a roomy window keeps the card's own size"
+    );
+    assert!(
+        (x + w / 2.0 - 700.0).abs() < 1.0 && (y + h / 2.0 - 450.0).abs() < 1.0,
+        "the card is centred: {:?}",
+        [x, y, w, h]
+    );
+    assert_eq!(text_of(&rt, keys::SETTINGS_TITLE), "Settings");
+    tap(&mut rt, keys::SETTINGS_BACK);
+    assert!(!settings_float(&rt), "the close button closes Settings");
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
+}
+
+#[test]
+fn desktop_settings_fit_inside_a_small_window() {
+    use crate::settings_ui::keys;
+    let mut rt = desk_on(phone());
+    let window = (700.0, 480.0);
+    rt.set_viewport(window, 1.0);
+    rt.frame(0.0);
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    let [x, y, w, h] = rect_of(&rt, keys::SETTINGS_OVERLAY);
+    assert!(
+        x >= 15.5 && y >= 7.5 && x + w <= window.0 - 15.5 && y + h <= window.1 - 7.5,
+        "the card keeps a margin inside the window: {:?}",
+        [x, y, w, h]
+    );
+    assert!(has(&rt, keys::SETTINGS_LIST) && has(&rt, keys::SETTINGS_BODY));
+}
+
+#[test]
+fn a_click_outside_desktop_settings_closes_them() {
+    let mut rt = desk_on(phone());
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    let [x, _, _, _] = rect_of(&rt, crate::settings_ui::keys::SETTINGS_OVERLAY);
+    click_at(&mut rt, x / 2.0, 450.0);
+    assert!(!settings_float(&rt));
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
+}
+
+#[test]
+fn ctrl_comma_opens_and_closes_settings_over_the_desktop_library() {
+    let mut rt = desk_on(phone());
+    press_command(&mut rt, ',');
+    assert!(settings_float(&rt));
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
+    press_command(&mut rt, ',');
+    assert!(!settings_float(&rt));
+    press_command(&mut rt, ',');
+    assert!(settings_float(&rt), "and opens them again");
+}
+
+#[test]
+fn ctrl_comma_does_nothing_on_a_phone() {
+    let mut rt = app_on(phone(), None);
+    press_command(&mut rt, ',');
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
+    assert!(!crate::settings_ui::is_open(&rt.state));
+}
+
+#[test]
+fn library_shortcuts_wait_while_desktop_settings_float_over_it() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
+    rt.set_viewport((1400.0, 900.0), 1.0);
+    rt.frame(0.0);
+    assert!(rt.state.lib.selection.is_empty());
+    press_command(&mut rt, ',');
+    press_command(&mut rt, 'a');
+    assert!(
+        rt.state.lib.selection.is_empty(),
+        "Select all doesn't reach the library under Settings"
+    );
+    press_command(&mut rt, ',');
+    press_command(&mut rt, 'a');
+    assert_eq!(rt.state.lib.selection.len(), 2, "it does once they close");
+}
+
+#[test]
+fn escape_closes_a_desktop_settings_dropdown_then_the_settings() {
+    use crate::settings_ui::keys;
+    let mut rt = desk_on(phone());
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-export");
+    tap(&mut rt, keys::SETTING_EXPORT_QUALITY);
+    assert!(has(&rt, "settings-dialog"), "the choices drop down");
+    escape(&mut rt);
+    assert!(!has(&rt, "settings-dialog"));
+    assert!(settings_float(&rt), "Escape closed only the dropdown");
+    assert!(
+        has(&rt, "settings-page-export"),
+        "on the page it was opened from"
+    );
+    escape(&mut rt);
+    assert!(!settings_float(&rt));
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
+}
+
+#[test]
+fn a_click_outside_a_desktop_settings_dropdown_closes_only_the_dropdown() {
+    use crate::settings_ui::keys;
+    let mut rt = desk_on(phone());
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-export");
+    tap(&mut rt, keys::SETTING_EXPORT_QUALITY);
+    assert!(has(&rt, "settings-dialog"));
+    let [x, _, _, _] = rect_of(&rt, keys::SETTINGS_OVERLAY);
+    click_at(&mut rt, x / 2.0, 450.0);
+    assert!(!has(&rt, "settings-dialog"));
+    assert!(settings_float(&rt), "Settings stay open under the dropdown");
+}
+
+#[test]
+fn a_desktop_settings_dropdown_and_dialog_take_clicks_above_the_settings() {
+    use crate::settings_ui::keys;
+    let mut rt = desk_on(phone());
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-export");
+    choose(&mut rt, keys::SETTING_EXPORT_QUALITY, "maximum");
+    assert_eq!(
+        rt.state.settings.export_quality,
+        crate::export::ExportQuality::Maximum,
+        "a dropdown option over Settings takes the click"
+    );
+    choose(&mut rt, keys::SETTING_EXPORT_SIZE, "custom");
+    assert!(
+        has(&rt, "setting-export-size-field"),
+        "the size dialog opens over Settings"
+    );
+    rt.update(|s, _| crate::export_ui::EdgeEntry::SettingsSizeDialog.type_into(s, "3000"));
+    tap(&mut rt, "setting-export-size-ok");
+    assert_eq!(
+        rt.state.settings.export_size,
+        crate::export::SizeChoice::LongEdge(3000)
+    );
+    assert!(settings_float(&rt), "and closing it leaves Settings open");
+}
+
 #[test]
 fn settings_summaries_follow_the_values() {
     let mut rt = app_on(phone(), None);
@@ -5187,4 +5369,53 @@ fn pausing_puts_on_disk_an_import_copy_that_finished_but_was_not_taken_yet() {
         "the pause took the copy and the index on disk lists it"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn on_the_desktop_a_settings_choice_drops_down_under_its_row_and_a_typed_one_stays_a_dialog() {
+    use crate::app_tests::{LinesUp, hangs_below};
+    use crate::settings_ui::keys;
+    let mut rt = desk_on(phone());
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-export");
+    tap(&mut rt, keys::SETTING_EXPORT_FORMAT);
+    rt.frame(1.0);
+    assert!(has(&rt, "settings-dialog"));
+    hangs_below(
+        &rt,
+        "settings-dialog",
+        keys::SETTING_EXPORT_FORMAT,
+        LinesUp::End,
+    );
+    assert!(!has(&rt, "settings-dialog-scrim"), "nothing dims the page");
+    assert!(
+        !has(&rt, "settings-dialog-cancel"),
+        "a click outside or Escape cancels"
+    );
+    assert!(has(&rt, &keys::list(keys::SETTING_EXPORT_FORMAT)));
+    let png = format!("{}-png", keys::SETTING_EXPORT_FORMAT);
+    let jpeg = format!("{}-jpg", keys::SETTING_EXPORT_FORMAT);
+    assert_eq!(
+        crate::app_tests::element_rect(&rt, &jpeg)[3],
+        crate::dropdown::ROW_H,
+        "a choice without a detail takes one compact row"
+    );
+    tap(&mut rt, &png);
+    assert!(!has(&rt, "settings-dialog"), "picking closes it");
+    assert_eq!(
+        rt.state.settings.export_format,
+        crate::export::FileFormat::Png
+    );
+
+    tap(&mut rt, keys::SETTING_EXPORT_FORMAT);
+    escape(&mut rt);
+    assert!(!has(&rt, "settings-dialog"), "Escape closes it");
+    assert!(has(&rt, "settings-page-export"), "and only it");
+
+    tap(&mut rt, keys::SETTING_EXPORT_SIZE);
+    rt.frame(1.0);
+    assert!(
+        has(&rt, "settings-dialog-scrim") && has(&rt, "settings-dialog-cancel"),
+        "a choice that can take a typed size stays a dialog"
+    );
 }

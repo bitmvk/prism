@@ -1,5 +1,5 @@
 use super::*;
-use crate::app_tests::{opened, settle, tap};
+use crate::app_tests::{LinesUp, hangs_below, opened, settle, tap};
 use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
 use prism_core::host::ModelId;
@@ -1177,4 +1177,127 @@ fn an_install_that_fails_after_the_old_model_is_gone_leaves_neither_the_app_nor_
         "the app no longer lists a model whose files are gone"
     );
     assert!(!has_it(&rt), "the engine is handed what the store holds");
+}
+
+fn desk_ai(name: &str) -> (Rt, InstanceId) {
+    let mut rt = crate::app_tests::opened_at((1440.0, 900.0));
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
+    rt.frame(1.0);
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    with_store(&mut rt, name, false);
+    install(&mut rt.state, OTHER_ID, "Other");
+    let step = |rt: &mut Rt, key: &str| {
+        tap(rt, key);
+        settle(rt, "idle", crate::app_tests::idle);
+        rt.frame(1.0);
+    };
+    step(&mut rt, "desk-tab-masks");
+    step(&mut rt, "desk-mask-new");
+    let mask = rt.state.masks.open_mask().expect("the new mask is open");
+    step(&mut rt, &crate::desktop::keys::desk_mask_add(mask));
+    step(
+        &mut rt,
+        &format!("desk-popup-item-{}", crate::masks::AI_LAYER_TYPES[0].key),
+    );
+    let id = rt
+        .state
+        .masks
+        .open_layer()
+        .expect("the subject part is open");
+    (rt, id)
+}
+
+fn shown_now(rt: &Rt, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+fn escape(rt: &mut Rt) {
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn on_the_desktop_the_model_picker_drops_down_under_its_button_without_dimming_the_editor() {
+    let (mut rt, id) = desk_ai("desk-models");
+    let dropdown = crate::ai_masks::keys::ai_model_dropdown(id);
+    tap(&mut rt, &dropdown);
+    assert_eq!(rt.state.ai.popup, Some(Popup::Models(id)));
+    rt.frame(1.0);
+    hangs_below(&rt, "ai-models-menu", &dropdown, LinesUp::Start);
+    assert!(!shown_now(&rt, "ai-models-menu-scrim"), "no scrim");
+    assert!(!shown_now(&rt, "ai-models-menu-close"), "no close button");
+    let other = ModelId::new(OTHER_ID);
+    assert_eq!(
+        crate::app_tests::element_rect(&rt, &keys::ai_model_option(&other))[3],
+        crate::dropdown::ROW_H
+    );
+    tap(&mut rt, &keys::ai_model_option(&other));
+    assert_eq!(ai_mask::model_of(layer(&rt).params()), Some(other.clone()));
+    assert_eq!(rt.state.ai.popup, None, "choosing closes the list");
+
+    tap(&mut rt, &dropdown);
+    escape(&mut rt);
+    assert_eq!(rt.state.ai.popup, None, "Escape closes the list");
+    assert!(rt.state.masks.open(), "and only the list");
+}
+
+#[test]
+fn on_the_desktop_more_and_infer_on_open_in_the_dropdown_and_step_back_to_the_models() {
+    let (mut rt, id) = desk_ai("desk-more");
+    let dropdown = crate::ai_masks::keys::ai_model_dropdown(id);
+    let other = ModelId::new(OTHER_ID);
+    tap(&mut rt, &dropdown);
+    tap(&mut rt, &keys::ai_model_more(&other));
+    assert_eq!(rt.state.ai.popup, Some(Popup::More(id, other.clone())));
+    rt.frame(1.0);
+    hangs_below(&rt, "ai-model-menu", &dropdown, LinesUp::Start);
+    assert!(!shown_now(&rt, "ai-model-menu-scrim"));
+    tap(&mut rt, "ai-model-menu-back");
+    assert_eq!(
+        rt.state.ai.popup,
+        Some(Popup::Models(id)),
+        "back to the list"
+    );
+
+    tap(&mut rt, &keys::ai_model_more(&other));
+    tap(&mut rt, "ai-infer-on");
+    assert_eq!(rt.state.ai.popup, Some(Popup::InferOn(id, other.clone())));
+    rt.frame(1.0);
+    hangs_below(&rt, "ai-targets", &dropdown, LinesUp::EitherEdge);
+    assert!(shown_now(&rt, "ai-targets-list"));
+    assert!(shown_now(&rt, "ai-target-switch-cpu"));
+    tap(&mut rt, "ai-targets-back");
+    assert_eq!(rt.state.ai.popup, Some(Popup::More(id, other.clone())));
+    tap(&mut rt, "ai-make-default");
+    assert_eq!(rt.state.settings.default_model, Some(other));
+    assert_eq!(rt.state.ai.popup, None);
+}
+
+#[test]
+fn on_the_desktop_mask_settings_open_under_the_gear_and_a_click_outside_closes_them() {
+    let (mut rt, id) = desk_ai("desk-settings");
+    let gear = crate::ai_masks::keys::ai_settings(id);
+    tap(&mut rt, &gear);
+    assert_eq!(rt.state.ai.popup, Some(Popup::Settings(id)));
+    rt.frame(1.0);
+    hangs_below(&rt, "ai-dialog", &gear, LinesUp::End);
+    assert!(!shown_now(&rt, "ai-dialog-scrim"));
+    tap(&mut rt, "ai-refine-two-pass");
+    assert_eq!(rt.state.settings.ai_refine, Refine::TwoPass);
+    assert_eq!(
+        rt.state.ai.popup,
+        Some(Popup::Settings(id)),
+        "it stays open"
+    );
+
+    let [x, y, w, h] = crate::app_tests::element_rect(&rt, "ai-dialog");
+    let (ox, oy) = (x - 40.0, y + h + 40.0);
+    assert!(ox > 0.0 && oy < 900.0 && w > 0.0);
+    rt.pointer_down(ox, oy);
+    rt.pointer_up(ox, oy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.ai.popup, None, "a click outside closes them");
+    assert!(rt.state.masks.open());
 }

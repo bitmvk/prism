@@ -11,9 +11,9 @@ use crate::export::{
 use crate::export_ui::{self, EdgeEntry, amount_key, medium_key, quality_key, space_key};
 use crate::library_ui::{self, Screen};
 use crate::settings::{PhotoDrag, Settings, UnappliedGuides};
-use crate::value_entry::{dialog_button, dialog_card};
+use crate::value_entry::{dialog_button, dialog_card, dialog_shadow};
 use crate::{ButtonFeel, IntoButton};
-use crate::{Look, State, ToastKind, header_button, icon, modal_layers};
+use crate::{Look, State, ToastKind, header_button, icon, modal_layers, takes_presses};
 pub(crate) use rows::{
     Metrics, Tone, action_row, badge_fill, base as row_base, choice_row, disclosure, framed_icon,
     group, hairline, info_row, interactive, lede, note, row_button, section, section_with,
@@ -149,6 +149,7 @@ pub(crate) struct Nav {
     pub(crate) size_edge: Option<rune::TextEdit>,
     source: Option<String>,
     direction: NavDirection,
+    over_the_screen: bool,
 }
 
 impl Nav {
@@ -193,6 +194,20 @@ pub(crate) struct Choices {
     pub(crate) back: Option<fn(&mut State)>,
 }
 
+impl Choices {
+    pub(crate) fn picks_one_from_a_list(&self) -> bool {
+        !self.options.is_empty()
+            && self.options.iter().all(|o| !o.stays)
+            && self.extra.is_empty()
+            && self.ok.is_none()
+            && self.back.is_none()
+    }
+
+    pub(crate) fn drops_down(&self, s: &State) -> bool {
+        crate::dropdown::opens_anchored(s) && self.picks_one_from_a_list()
+    }
+}
+
 pub(crate) type Press = Rc<dyn Fn(&mut State, &mut Tx)>;
 
 pub(crate) struct Choice {
@@ -228,8 +243,12 @@ impl Choice {
 }
 
 pub(crate) fn open(s: &mut State) {
-    s.lib.show(Screen::Settings);
     s.lib.settings = Nav::default();
+    if s.phone() {
+        s.lib.show(Screen::Settings);
+    } else {
+        s.lib.settings.over_the_screen = true;
+    }
     if s.ai.store.is_some()
         && matches!(
             s.ai.catalog,
@@ -248,9 +267,38 @@ pub(crate) fn back(s: &mut State) {
     } else if s.phone() && s.lib.settings.page.is_some() {
         go_to_the_category_list(s);
     } else {
-        s.lib.settings = Nav::default();
+        close(s);
+    }
+}
+
+pub(crate) fn close(s: &mut State) {
+    if s.lib.settings.dialog.is_some() {
+        close_dialog(s);
+    }
+    s.lib.settings = Nav::default();
+    if s.lib.screen() == Screen::Settings {
         library_ui::show_library(s);
     }
+}
+
+pub(crate) fn floats_over_the_screen(s: &State) -> bool {
+    s.lib.settings.over_the_screen
+}
+
+pub(crate) fn is_open(s: &State) -> bool {
+    s.lib.screen() == Screen::Settings || floats_over_the_screen(s)
+}
+
+pub(crate) fn toggle(s: &mut State) {
+    if is_open(s) {
+        close(s);
+    } else {
+        open(s);
+    }
+}
+
+pub(crate) fn is_the_shortcut(ev: &rune::KeyEvent) -> bool {
+    ev.key == rune::Key::Command(SHORTCUT)
 }
 
 fn open_page(s: &mut State, id: &'static str) {
@@ -276,6 +324,13 @@ fn close_dialog(s: &mut State) {
 }
 
 const SETTINGS_TITLE: &str = "Settings";
+const SHORTCUT: char = ',';
+const DESK_CARD_MAX_W: f32 = 860.0;
+const DESK_CARD_MAX_H: f32 = 620.0;
+const DESK_CARD_RADIUS: f32 = 12.0;
+const DESK_BAR_PAD_LEFT: f32 = 16.0;
+const DESK_BAR_PAD_RIGHT: f32 = 6.0;
+const NO_SAFE_AREA_IN_A_CARD: f32 = 0.0;
 const SIDEBAR_W: f32 = 256.0;
 const SIDEBAR_PAD: f32 = 8.0;
 const SIDEBAR_ROW_H: f32 = 44.0;
@@ -436,12 +491,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], avoid: crate::layers::Avoid) -> El
     let t = tok::theme(true);
     let place = Place::of(s);
     let [top, right, bottom, left] = area;
-    let bar_title = if s.phone() {
-        place.title()
-    } else {
-        SETTINGS_TITLE.to_string()
-    };
-    let mut out = col()
+    col()
         .key(keys::SETTINGS_SCREEN)
         .w_full()
         .h_full()
@@ -449,25 +499,65 @@ pub(crate) fn view(s: &State, area: [f32; 4], avoid: crate::layers::Avoid) -> El
         .pr(right)
         .pl(left)
         .fill(t.bg)
-        .child(top_bar(s, bar_title));
-    let body = if s.phone() {
-        let trail = trail(&place);
-        out = out.child(phone_crumbs_bar(s, trail));
-        phone_viewport(s, &place, bottom)
-    } else {
-        el().key(keys::SETTINGS_VIEWPORT)
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(desk_split(s, &place, bottom))
-    };
-    out = out
+        .child(phone_top_bar(s, place.title()))
+        .child(phone_crumbs_bar(s, trail(&place)))
         .child(hairline().key(keys::SETTINGS_TOP_RULE))
-        .child(body);
-    if let Some(build) = s.lib.settings.dialog {
-        out = out.children(dialog(s, build(s), avoid));
+        .child(phone_viewport(s, &place, bottom))
+        .children(open_dialog_layers(s, avoid))
+}
+
+pub(crate) fn overlay(s: &State, avoid: crate::layers::Avoid) -> Vec<El> {
+    if !floats_over_the_screen(s) {
+        return Vec::new();
     }
-    out
+    let look = Look::Pointer;
+    let layers = modal_layers(
+        look,
+        keys::SETTINGS_OVERLAY,
+        crate::Scrim::Dialog,
+        desk_card(s),
+        avoid,
+    );
+    layers
+        .into_iter()
+        .chain(open_dialog_layers(s, avoid))
+        .collect()
+}
+
+fn open_dialog_layers(s: &State, avoid: crate::layers::Avoid) -> Vec<El> {
+    s.lib
+        .settings
+        .dialog
+        .map_or_else(Vec::new, |build| Vec::from(dialog(s, build(s), avoid)))
+}
+
+fn desk_card(s: &State) -> El {
+    let t = tok::theme(true);
+    let place = Place::of(s);
+    takes_presses(col())
+        .key(keys::SETTINGS_OVERLAY)
+        .role("dialog")
+        .label(SETTINGS_TITLE)
+        .w_full()
+        .max_w(DESK_CARD_MAX_W)
+        .h_full()
+        .max_h(DESK_CARD_MAX_H)
+        .radius(DESK_CARD_RADIUS)
+        .fill(t.bg)
+        .border(1.0, t.card_border)
+        .box_shadow(dialog_shadow(Look::Pointer))
+        .clip_rounded(DESK_CARD_RADIUS)
+        .modal(true, close)
+        .on_escape(|s: &mut State, _: &mut Tx| back(s))
+        .child(desk_top_bar(s))
+        .child(hairline().key(keys::SETTINGS_TOP_RULE))
+        .child(
+            el().key(keys::SETTINGS_VIEWPORT)
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(desk_split(s, &place, NO_SAFE_AREA_IN_A_CARD)),
+        )
 }
 
 fn phone_crumbs_bar(s: &State, trail: Vec<Crumb>) -> El {
@@ -501,8 +591,19 @@ fn phone_viewport(s: &State, place: &Place, bottom: f32) -> El {
         .child(route)
 }
 
-fn top_bar(s: &State, title: String) -> El {
-    let back = header_button(s, "settings-back", UiIcon::Back, "Back", false).on_press(back);
+fn bar_title(title: String) -> El {
+    text(title)
+        .key(keys::SETTINGS_TITLE)
+        .font(BAR_TITLE)
+        .color(tok::theme(true).text)
+        .role("heading")
+        .truncate()
+        .shrink()
+        .min_w(0.0)
+}
+
+fn phone_top_bar(s: &State, title: String) -> El {
+    let back = header_button(s, keys::SETTINGS_BACK, UiIcon::Back, "Back", false).on_press(back);
     row()
         .key(keys::SETTINGS_TOP_BAR)
         .w_full()
@@ -511,16 +612,28 @@ fn top_bar(s: &State, title: String) -> El {
         .center_y()
         .gap(2.0)
         .child(back)
-        .child(
-            text(title)
-                .key(keys::SETTINGS_TITLE)
-                .font(BAR_TITLE)
-                .color(tok::theme(true).text)
-                .role("heading")
-                .truncate()
-                .shrink()
-                .min_w(0.0),
-        )
+        .child(bar_title(title))
+}
+
+fn desk_top_bar(s: &State) -> El {
+    let close_button = header_button(
+        s,
+        keys::SETTINGS_BACK,
+        UiIcon::Close,
+        "Close settings",
+        false,
+    )
+    .on_press(close);
+    row()
+        .key(keys::SETTINGS_TOP_BAR)
+        .w_full()
+        .pl(DESK_BAR_PAD_LEFT)
+        .pr(DESK_BAR_PAD_RIGHT)
+        .h(crate::HEADER_H)
+        .center_y()
+        .gap(2.0)
+        .child(bar_title(SETTINGS_TITLE.to_string()).grow(1.0))
+        .child(close_button)
 }
 
 fn desk_split(s: &State, place: &Place, bottom: f32) -> El {
@@ -706,6 +819,9 @@ fn page_body(s: &State, c: &Category, bottom: f32, head: Option<El>) -> El {
 }
 
 fn dialog(s: &State, c: Choices, avoid: [f32; 2]) -> [El; 2] {
+    if c.drops_down(s) {
+        return crate::dropdown::layer(dropdown(s, c));
+    }
     let t = tok::theme(true);
     let look = Look::of(s);
     let mut body: Vec<El> = Vec::new();
@@ -766,6 +882,36 @@ fn dialog(s: &State, c: Choices, avoid: [f32; 2]) -> [El; 2] {
     )
     .modal(true, close_dialog);
     modal_layers(look, "settings-dialog", crate::Scrim::Dialog, card, avoid)
+}
+
+fn dropdown(s: &State, c: Choices) -> El {
+    let rows = c.options.into_iter().map(|o| {
+        let pick = o.pick;
+        crate::dropdown::option(s, o.key, &o.label, o.detail.as_deref(), o.on).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                close_dialog(s);
+                pick(s, tx);
+            },
+        )
+    });
+    let body = col()
+        .w_full()
+        .children(c.message.map(|m| crate::dropdown::message(&m)))
+        .child(
+            col()
+                .key(keys::list(c.key))
+                .w_full()
+                .role("radiogroup")
+                .label(c.title)
+                .children(rows),
+        );
+    crate::dropdown::card(
+        "settings-dialog",
+        c.title.to_string(),
+        crate::dropdown::Anchor::below_end(c.key),
+        close_dialog,
+        body,
+    )
 }
 
 struct RadioLook {
@@ -1546,6 +1692,8 @@ pub(crate) mod keys {
     pub(crate) const SETTINGS_LIST: &str = "settings-list";
     pub(crate) const SETTINGS_HEADING: &str = "settings-heading";
     pub(crate) const SETTINGS_SCREEN: &str = "settings-screen";
+    pub(crate) const SETTINGS_OVERLAY: &str = "settings-overlay";
+    pub(crate) const SETTINGS_BACK: &str = "settings-back";
     pub(crate) const SETTINGS_CRUMBS: &str = "settings-crumbs";
     pub(crate) const SETTINGS_CRUMB_ROOT: &str = "settings-crumb-root";
     pub(crate) const SETTINGS_CRUMBS_BAR: &str = "settings-crumbs-bar";

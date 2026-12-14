@@ -309,6 +309,30 @@ pub(super) fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
         .rect
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum LinesUp {
+    Start,
+    End,
+    EitherEdge,
+}
+
+pub(super) fn hangs_below(rt: &Runtime<State>, menu: &str, anchor: &str, lines_up: LinesUp) {
+    let m = element_rect(rt, menu);
+    let a = element_rect(rt, anchor);
+    assert!(
+        m[1] >= a[1] + a[3] && m[1] <= a[1] + a[3] + 2.0 * crate::dropdown::GAP,
+        "{menu} {m:?} hangs just below {anchor} {a:?}"
+    );
+    let starts = (m[0] - a[0]).abs() < 1.0;
+    let ends = (m[0] + m[2] - (a[0] + a[2])).abs() < 1.0;
+    let lined_up = match lines_up {
+        LinesUp::Start => starts,
+        LinesUp::End => ends,
+        LinesUp::EitherEdge => starts || ends,
+    };
+    assert!(lined_up, "{menu} {m:?} lines up with {anchor} {a:?}");
+}
+
 pub(super) fn assert_clear_of(
     rt: &Runtime<State>,
     keys: &[&str],

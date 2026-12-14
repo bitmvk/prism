@@ -2,15 +2,17 @@
 set -euo pipefail
 python3 -I -c 'import tomllib' 2>/dev/null || { echo "$(basename "$0") needs python3 3.11 or newer (it reads Cargo.toml with tomllib)" >&2; exit 1; }
 
-USAGE="usage: scripts/build-apk.sh [--abi arm64-v8a|x86_64] [--keystore PATH]"
+USAGE="usage: scripts/build-apk.sh [--abi arm64-v8a|x86_64] [--keystore PATH] [--small]"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ABI="arm64-v8a"
+PROFILE="release-android"
 KEYSTORE="${PRISM_KEYSTORE:-$HOME/.config/prism/prism-release.keystore}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --abi) shift; ABI="$1" ;;
     --keystore) shift; KEYSTORE="$1" ;;
+    --small) PROFILE="release-android-small" ;;
     *) echo "unknown argument: $1 ($USAGE)" >&2; exit 2 ;;
   esac
   shift
@@ -65,7 +67,6 @@ COMPILER_RT_BUILTINS="$(ls -1 "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/lib/c
 SHARED_LIBRARY_SIZE_LINK_ARGS="-C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=safe"
 export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-C link-arg=$COMPILER_RT_BUILTINS $SHARED_LIBRARY_SIZE_LINK_ARGS"
 
-PROFILE="release-android"
 echo "Building prism-android $VERSION ($TARGET, $PROFILE)..."
 cargo rustc --manifest-path "$ROOT/Cargo.toml" --target "$TARGET" -p prism-android --lib --profile "$PROFILE" --crate-type cdylib
 SO="${CARGO_TARGET_DIR:-$ROOT/target}/$TARGET/$PROFILE/libprism_android.so"
@@ -85,18 +86,61 @@ LITERT_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/litert/$LITERT_PLATFORM"
 RUNE_DIR="$(cargo metadata --manifest-path "$ROOT/Cargo.toml" --format-version 1 \
   | python3 -c 'import json,sys; m=json.load(sys.stdin); print(next(p["manifest_path"] for p in m["packages"] if p["name"]=="rune").rsplit("/",1)[0])')"
 OUT="${CARGO_TARGET_DIR:-$ROOT/target}/android/$ABI"
-rm -rf "$OUT" && mkdir -p "$OUT/dex" "$OUT/apk/lib/$ABI"
-echo "Compiling Rune's Kotlin host and Prism's activity..."
+CACHE="${CARGO_TARGET_DIR:-$ROOT/target}/android/cache"
+rm -rf "$OUT" && mkdir -p "$OUT/dex" "$OUT/apk/lib/$ABI" "$CACHE"
 shopt -s globstar
-"$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "$RUNE_DIR"/android/src/main/java/dev/rune/**/*.kt \
-  "$ROOT"/crates/prism-android/android/app/prism/editor/**/*.kt
-java -cp "$BUILD_TOOLS/lib/d8.jar" com.android.tools.r8.R8 --release --lib "$ANDROID_JAR" --min-api "$MIN_ANDROID_API" \
-  --pg-conf "$ROOT/crates/prism-android/android/r8-keep.pro" --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
+KT_FILES=("$RUNE_DIR"/android/src/main/java/dev/rune/**/*.kt "$ROOT"/crates/prism-android/android/app/prism/editor/**/*.kt)
+DEX_HASH="$(python3 -I - "$ANDROID_JAR" "$KOTLIN_STDLIB" "$BUILD_TOOLS" "$MIN_ANDROID_API" "$ROOT/crates/prism-android/android/r8-keep.pro" "${KT_FILES[@]}" <<'PY'
+import hashlib, sys
+h = hashlib.sha256()
+for meta in sys.argv[1:5]:
+    h.update(meta.encode()); h.update(b"\0")
+for path in sorted(sys.argv[5:]):
+    h.update(path.encode()); h.update(b"\0")
+    with open(path, "rb") as f:
+        h.update(f.read())
+print(h.hexdigest()[:16])
+PY
+)"
+CACHED_DEX="$CACHE/classes-$DEX_HASH.dex"
+if [ -f "$CACHED_DEX" ]; then
+  echo "Using cached classes.dex ($DEX_HASH)..."
+  cp "$CACHED_DEX" "$OUT/dex/classes.dex"
+else
+  echo "Compiling Rune's Kotlin host and Prism's activity..."
+  "$KOTLINC" -cp "$ANDROID_JAR" -jvm-target 11 -nowarn -d "$OUT/classes.jar" "${KT_FILES[@]}"
+  java -cp "$BUILD_TOOLS/lib/d8.jar" com.android.tools.r8.R8 --release --lib "$ANDROID_JAR" --min-api "$MIN_ANDROID_API" \
+    --pg-conf "$ROOT/crates/prism-android/android/r8-keep.pro" --output "$OUT/dex" "$OUT/classes.jar" "$KOTLIN_STDLIB"
+  cp "$OUT/dex/classes.dex" "$CACHED_DEX"
+fi
 
-echo "Packaging..."
-"$BUILD_TOOLS/aapt2" compile --dir "$ROOT/crates/prism-android/res" -o "$OUT/res.zip"
-"$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" \
-  -R "$OUT/res.zip" --auto-add-overlay -o "$OUT/unaligned.apk"
+RES_HASH="$(python3 -I - "$ANDROID_JAR" "$BUILD_TOOLS" "$MANIFEST" "$ROOT/crates/prism-android/res" <<'PY'
+import hashlib, os, sys
+h = hashlib.sha256()
+for meta in sys.argv[1:3]:
+    h.update(meta.encode()); h.update(b"\0")
+with open(sys.argv[3], "rb") as f:
+    h.update(f.read())
+for base, _, files in sorted(os.walk(sys.argv[4])):
+    for name in sorted(files):
+        p = os.path.join(base, name)
+        h.update(os.path.relpath(p, sys.argv[4]).encode()); h.update(b"\0")
+        with open(p, "rb") as f:
+            h.update(f.read())
+print(h.hexdigest()[:16])
+PY
+)"
+CACHED_BASE_APK="$CACHE/base-$RES_HASH.apk"
+if [ -f "$CACHED_BASE_APK" ]; then
+  echo "Using cached resource APK ($RES_HASH)..."
+  cp "$CACHED_BASE_APK" "$OUT/unaligned.apk"
+else
+  echo "Packaging resources..."
+  "$BUILD_TOOLS/aapt2" compile --dir "$ROOT/crates/prism-android/res" -o "$OUT/res.zip"
+  "$BUILD_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$MANIFEST" \
+    -R "$OUT/res.zip" --auto-add-overlay -o "$OUT/unaligned.apk"
+  cp "$OUT/unaligned.apk" "$CACHED_BASE_APK"
+fi
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
 "$NDK_BIN/llvm-strip" --strip-all -o "$OUT/apk/lib/$ABI/libprism_android.so" "$SO"
 cp "$LITERT_DIR"/*.so "$OUT/apk/lib/$ABI/"

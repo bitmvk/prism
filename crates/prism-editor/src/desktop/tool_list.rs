@@ -3,10 +3,9 @@ use crate::UiIcon;
 use crate::Unavailable;
 use crate::tool_row::{CATEGORIES, Cell, offered, open_cell};
 use crate::{ButtonFeel, IntoButton};
-use rune::{Edge, GrowthSpec, Transition};
+use rune::Transition;
 
 const USED_DOT: f32 = 6.0;
-const CHEVRON: f32 = 12.0;
 const ACTION: f32 = 22.0;
 const ACTION_ICON: f32 = 14.0;
 
@@ -49,7 +48,7 @@ pub(super) fn list(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         .w_full()
         .px(SIDE_PAD)
         .py(6.0)
-        .growth(GrowthSpec::default());
+        .growth(fold::stack());
     for cell in ordered {
         let Cell::Tool(def) = cell else {
             continue;
@@ -89,19 +88,7 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
         )
         .help(if open { "Collapse" } else { "Open" })
         .el()
-        .child(
-            el().key(format!("desk-chevron-{id}"))
-                .size(CHEVRON, CHEVRON)
-                .center()
-                .rotate(if open {
-                    0.0
-                } else {
-                    -std::f32::consts::FRAC_PI_2
-                })
-                .opacity(0.7)
-                .child(icon(s, UiIcon::Chevron, CHEVRON))
-                .a11y_hidden(),
-        )
+        .child(fold::chevron(s, open).key(format!("desk-chevron-{id}")))
         .child(icon(s, icon_id, ROW_ICON).key(format!("desk-icon-{id}")))
         .child(
             text(title)
@@ -127,7 +114,7 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
                 open_cell(s, &press_id);
             }
         });
-    let mut c = col()
+    let mut c = fold::row(col())
         .key(format!("desk-tool-{id}"))
         .w_full()
         .clip_rounded(0.0)
@@ -135,12 +122,11 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
     if open {
         let PanelParts { body, footer, .. } = panel(s, k, width, scale);
         c = c.child(
-            col()
+            fold::body(col())
                 .key(format!("desk-open-{id}"))
                 .w_full()
                 .pt(4.0)
                 .pb(10.0)
-                .transition(Transition::reveal(Edge::Bottom).fade_last(0.01))
                 .child(body.transition(Transition::identity()))
                 .children(footer.map(|f| f.transition(Transition::identity()))),
         );

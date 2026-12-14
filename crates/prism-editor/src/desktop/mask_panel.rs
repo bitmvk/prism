@@ -5,11 +5,10 @@ use crate::masks::{self, AI_LAYER_TYPES, Picker, layer_tools};
 use crate::{Button, ButtonStyle};
 use crate::{ButtonFeel, IntoButton};
 use prism_core::edit::{Combine, MaskStack};
-use rune::{Edge, GrowthSpec, Transition};
+use rune::Transition;
 
 const ICON_BUTTON: f32 = 22.0;
 const ICON: f32 = 14.0;
-const CHEVRON: f32 = 12.0;
 const SWATCH: f32 = 14.0;
 const SUB_H: f32 = 24.0;
 const MASK_ROW_H: f32 = ROW_H + 4.0;
@@ -53,7 +52,7 @@ pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
             .w_full()
             .px(SIDE_PAD)
             .gap(6.0)
-            .growth(GrowthSpec::default()),
+            .growth(fold::stack()),
         |c, m| c.child(mask_block(s, k, m, width, scale)),
     );
     let empty = masks::top_masks(rec).next().is_none();
@@ -124,19 +123,6 @@ fn icon_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, help: &
     .el()
 }
 
-fn chevron(s: &State, open: bool) -> El {
-    el().size(CHEVRON, CHEVRON)
-        .center()
-        .rotate(if open {
-            0.0
-        } else {
-            -std::f32::consts::FRAC_PI_2
-        })
-        .opacity(0.7)
-        .child(icon(s, UiIcon::Chevron, CHEVRON))
-        .a11y_hidden()
-}
-
 fn type_menu(s: &mut State, anchor: &str, picker: Picker, tx: &mut Tx) {
     let Some(eng) = s.engine.cloned() else {
         return;
@@ -180,7 +166,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
             ButtonFeel::Row,
         )
         .el()
-        .child(chevron(s, open))
+        .child(fold::chevron(s, open))
         .child(
             el().size(SWATCH, SWATCH)
                 .radius(3.0)
@@ -231,7 +217,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .on_secondary_press(move |s: &mut State, at: rune::PointerPress, tx: &mut Tx| {
             mask_menu(s, id, at, tx)
         });
-    let mut block = col()
+    let mut block = fold::row(col())
         .key(format!("desk-mask-block-{}", id.number()))
         .w_full()
         .radius(7.0)
@@ -241,11 +227,10 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .child(head);
     if open {
         block = block.child(
-            col()
+            fold::body(col())
                 .key(format!("desk-mask-body-{}", id.number()))
                 .w_full()
                 .pb(6.0)
-                .transition(Transition::reveal(Edge::Bottom).fade_last(0.01))
                 .child(sub_head(
                     s,
                     "Parts",
@@ -295,7 +280,7 @@ fn parts(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .key(format!("desk-mask-parts-{}", m.id().number()))
         .w_full()
         .px(4.0)
-        .growth(GrowthSpec::default());
+        .growth(fold::stack());
     if m.mask.layers.is_empty() {
         c = c.child(
             text("No parts yet. Click + to choose what this mask selects.")
@@ -326,7 +311,7 @@ fn parts(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
             ButtonFeel::Row,
         )
         .el()
-        .child(chevron(s, feather_open))
+        .child(fold::chevron(s, feather_open))
         .child(
             text("Feather")
                 .font(ROW_FONT)
@@ -341,7 +326,7 @@ fn parts(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
                 masks::open_feather(s, mask);
             }
         });
-    let mut fb = col()
+    let mut fb = fold::row(col())
         .key(format!("desk-mask-feather-block-{}", m.id().number()))
         .w_full()
         .clip_rounded(0.0)
@@ -357,12 +342,11 @@ fn parts(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
 }
 
 fn reveal(body: El, footer: Option<El>) -> El {
-    col()
+    fold::body(col())
         .w_full()
         .pl(8.0)
         .pt(2.0)
         .pb(8.0)
-        .transition(Transition::reveal(Edge::Bottom).fade_last(0.01))
         .child(body.transition(Transition::identity()))
         .children(footer.map(|f| f.transition(Transition::identity())))
 }
@@ -404,7 +388,7 @@ fn part(
             ButtonFeel::Row,
         )
         .el()
-        .child(chevron(s, open))
+        .child(fold::chevron(s, open))
         .child(
             el().size(16.0, 16.0)
                 .radius(3.0)
@@ -443,7 +427,7 @@ fn part(
                 masks::select_layer(s, id);
             }
         });
-    let mut c = col()
+    let mut c = fold::row(col())
         .key(crate::desktop::keys::desk_mask_part_block(id))
         .w_full()
         .clip_rounded(0.0)

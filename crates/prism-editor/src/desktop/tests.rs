@@ -127,6 +127,82 @@ fn after_leaving_and_reentering_the_editor_in_a_smaller_window_the_toast_stays_i
     }
 }
 
+fn settings_float(rt: &Rt) -> bool {
+    crate::settings_ui::floats_over_the_screen(&rt.state)
+        && shown(rt, crate::settings_ui::keys::SETTINGS_OVERLAY)
+}
+
+#[test]
+fn settings_float_over_the_desktop_editor_which_stays_underneath() {
+    let mut rt = desk();
+    tap(&mut rt, keys::DESK_SETTINGS);
+    assert!(settings_float(&rt));
+    assert_eq!(
+        rt.state.lib.screen(),
+        crate::library_ui::Screen::Editor,
+        "the photo stays open"
+    );
+    assert!(
+        shown(&rt, keys::DESK_CENTER),
+        "the editor is still drawn underneath"
+    );
+    tap(&mut rt, crate::settings_ui::keys::SETTINGS_BACK);
+    assert!(!settings_float(&rt));
+    assert_eq!(rt.state.lib.screen(), crate::library_ui::Screen::Editor);
+    assert!(rt.state.session.doc.rec().is_some());
+}
+
+#[test]
+fn ctrl_comma_opens_and_closes_settings_over_the_desktop_editor() {
+    let mut rt = desk();
+    press(&mut rt, Key::Command(','), ctrl(false));
+    assert!(settings_float(&rt));
+    assert_eq!(rt.state.lib.screen(), crate::library_ui::Screen::Editor);
+    press(&mut rt, Key::Command(','), ctrl(false));
+    assert!(!settings_float(&rt));
+    assert_eq!(rt.state.lib.screen(), crate::library_ui::Screen::Editor);
+}
+
+#[test]
+fn escape_closes_settings_over_the_editor_and_leaves_the_photo_open() {
+    let mut rt = desk();
+    press(&mut rt, Key::Command(','), ctrl(false));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!settings_float(&rt));
+    assert_eq!(rt.state.lib.screen(), crate::library_ui::Screen::Editor);
+}
+
+#[test]
+fn editor_shortcuts_wait_while_settings_float_over_it() {
+    let mut rt = desk();
+    open_tone(&mut rt);
+    let entries = stack_len(&rt);
+    let sides = rt.state.desk.sides;
+    let tab = tabs::Tab::of(&rt.state);
+    press(&mut rt, Key::Command(','), ctrl(false));
+    press(&mut rt, Key::Function(7), Mods::default());
+    press(&mut rt, Key::Text("m".into()), Mods::default());
+    press(&mut rt, Key::Delete, Mods::default());
+    press(&mut rt, Key::Command('z'), ctrl(false));
+    assert_eq!(
+        rt.state.desk.sides, sides,
+        "F7 doesn't hide a panel under Settings"
+    );
+    assert_eq!(
+        tabs::Tab::of(&rt.state),
+        tab,
+        "M doesn't switch tabs under Settings"
+    );
+    assert_eq!(
+        stack_len(&rt),
+        entries,
+        "neither Delete nor Undo reach the stack"
+    );
+    press(&mut rt, Key::Command(','), ctrl(false));
+    press(&mut rt, Key::Function(7), Mods::default());
+    assert_ne!(rt.state.desk.sides, sides, "they do once Settings close");
+}
+
 #[test]
 fn a_side_toggled_while_all_are_hidden_is_the_only_one_shown() {
     let mut sides = Sides::default();
@@ -1027,5 +1103,109 @@ fn the_geometry_tab_and_the_phones_crop_view_name_the_same_open_crop_tool() {
     assert_eq!(
         (tabs::Tab::of(&rt.state), crate::crop_view(&rt.state)),
         (tabs::Tab::Edit, None)
+    );
+}
+
+fn height_of(rt: &Rt, key: &str) -> f32 {
+    crate::app_tests::element_rect(rt, key)[3]
+}
+
+fn frames(rt: &mut Rt, seconds: f32) {
+    for _ in 0..(seconds * 60.0).round() as usize {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn a_desktop_tool_folds_open_and_shut_within_a_quarter_second() {
+    let mut rt = desk();
+    let tool = "desk-tool-builtin.tone";
+    let closed_h = height_of(&rt, tool);
+    open_tone(&mut rt);
+    let open_h = height_of(&rt, tool);
+    tap(&mut rt, "desk-add-builtin.tone");
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    rt.frame(1.0);
+
+    tap(&mut rt, "desk-add-builtin.tone");
+    frames(&mut rt, 0.25);
+    assert!(
+        (height_of(&rt, tool) - open_h).abs() < 1.0,
+        "open by a quarter second: {} of {open_h}",
+        height_of(&rt, tool)
+    );
+    tap(&mut rt, "desk-add-builtin.tone");
+    frames(&mut rt, 0.25);
+    assert!(
+        (height_of(&rt, tool) - closed_h).abs() < 1.0,
+        "shut by a quarter second: {} of {closed_h}",
+        height_of(&rt, tool)
+    );
+}
+
+#[test]
+fn desktop_folds_glide_on_a_short_spring_behind_a_hard_edge() {
+    let spec = fold::stack();
+    assert!(spec.spring.duration < rune::GROWTH.duration, "{spec:?}");
+    assert_eq!(spec.edge.mask_max, 0.0, "no feathered wipe");
+    assert!(spec.edge.clip, "the folding row clips at its edge");
+}
+
+fn add_second_tone(rt: &mut Rt) -> (crate::InstanceId, crate::InstanceId) {
+    let tone = crate::ToolId::new("builtin.tone");
+    rt.update(|s, _| crate::add_tool(s, &tone));
+    settle(rt, "idle", crate::app_tests::idle);
+    let first = rt.state.open_committed_tool().expect("tone is open");
+    tap(rt, &crate::tool_panel::keys::add_instance(first));
+    settle(rt, "idle", crate::app_tests::idle);
+    rt.frame(1.0);
+    let second = rt
+        .state
+        .open_committed_tool()
+        .expect("the new tone is open");
+    assert_ne!(first, second);
+    (first, second)
+}
+
+fn no_scrim(rt: &Rt, key: &str) -> bool {
+    let scrim = format!("{key}-scrim");
+    !rt.elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some(scrim.as_str()))
+}
+
+#[test]
+fn the_desktop_instance_switcher_drops_down_under_its_button_and_switches() {
+    let mut rt = desk();
+    let (first, second) = add_second_tone(&mut rt);
+    let dropdown = crate::tool_panel::keys::instance_dropdown(&"builtin.tone");
+    step(&mut rt, &dropdown);
+    assert!(rt.state.instance_menu);
+    let menu = crate::tool_panel::keys::INSTANCE_MENU;
+    assert!(no_scrim(&rt, menu), "nothing dims the editor");
+    crate::app_tests::hangs_below(&rt, menu, &dropdown, crate::app_tests::LinesUp::End);
+    assert_eq!(
+        height_of(&rt, &crate::tool_panel::keys::instance_option(first)),
+        crate::dropdown::ROW_H
+    );
+    assert!(shown(&rt, &crate::tool_panel::keys::instance_delete(first)));
+    step(&mut rt, &crate::tool_panel::keys::instance_option(first));
+    assert_eq!(rt.state.open_committed_tool(), Some(first));
+    assert!(!rt.state.instance_menu, "picking closes it");
+
+    step(&mut rt, &dropdown);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.instance_menu, "Escape closes it");
+    assert_eq!(rt.state.open_committed_tool(), Some(first));
+
+    step(&mut rt, &dropdown);
+    let [x, y, _, h] = crate::app_tests::element_rect(&rt, crate::desktop::keys::DESK_TOOL_LIST);
+    rt.pointer_down(x + 4.0, y + h + 40.0);
+    rt.pointer_up(x + 4.0, y + h + 40.0);
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    assert!(!rt.state.instance_menu, "a click outside closes it");
+    assert!(
+        rt.state.find_instance(second).is_some(),
+        "and does nothing else"
     );
 }

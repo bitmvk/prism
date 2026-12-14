@@ -151,6 +151,7 @@ pub(crate) struct Drags {
 
 #[derive(Default)]
 pub(crate) struct RenderedSoFar {
+    pub(crate) desk_drag_detail: crate::drag_detail::DeskDragDetail,
     pub(crate) last_fit_final_ms: u64,
     pub(crate) last_zoom_final_ms: u64,
     pub(crate) last_committed_tile: (crate::document::DrawnVersion, u64, u8),

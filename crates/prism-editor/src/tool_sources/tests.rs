@@ -352,6 +352,27 @@ fn a_desktop_source_page_is_headed_by_its_name_under_a_breadcrumb_back_to_the_so
 }
 
 #[test]
+fn escape_on_a_desktop_source_page_goes_back_to_the_sources_before_closing_settings() {
+    use crate::settings_ui::keys;
+    let mut rt = app();
+    with_sources(&mut rt, "escape-desk", web());
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
+    rt.set_viewport((1400.0, 900.0), 1.0);
+    rt.frame(0.0);
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-tools");
+    tap(&mut rt, "settings-source-0-open");
+    assert_eq!(text_of(&rt, keys::SETTINGS_HEADING), source_name(&rt));
+    rt.key(rune::KeyEvent::from(rune::Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(text_of(&rt, keys::SETTINGS_HEADING), "Tool sources");
+    assert!(crate::settings_ui::floats_over_the_screen(&rt.state));
+    rt.key(rune::KeyEvent::from(rune::Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert!(!crate::settings_ui::is_open(&rt.state));
+}
+
+#[test]
 fn adding_a_source_shows_its_tools_and_asks_once() {
     let mut rt = app();
     let dir = with_sources(&mut rt, "add", web());

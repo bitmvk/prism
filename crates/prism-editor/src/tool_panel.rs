@@ -724,8 +724,13 @@ pub(crate) fn instance_menu(s: &State, avoid: crate::layers::Avoid) -> Option<[E
     if holder == "stack" {
         instances.reverse();
     }
-    let t = tok::theme(true);
     let current = (s.session.doc.pending().is_none()).then_some(open);
+    if crate::dropdown::opens_anchored(s) {
+        return Some(instance_dropdown(
+            s, eng, rec, def, inst, instances, current, holder,
+        ));
+    }
+    let t = tok::theme(true);
     let mut list = col()
         .key(crate::tool_panel::keys::INSTANCE_LIST)
         .w_full()
@@ -791,6 +796,62 @@ pub(crate) fn instance_menu(s: &State, avoid: crate::layers::Avoid) -> Option<[E
         crate::Scrim::Sheet,
         card,
         avoid,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn instance_dropdown(
+    s: &State,
+    eng: &Engine,
+    rec: &EditRecord,
+    def: &ToolDef,
+    open: &Instance,
+    instances: Vec<(usize, &Instance)>,
+    current: Option<InstanceId>,
+    holder: &str,
+) -> [El; 2] {
+    use crate::dropdown;
+    let mut list = col()
+        .key(crate::tool_panel::keys::INSTANCE_LIST)
+        .w_full()
+        .role("radiogroup")
+        .label(format!("{} instances", def.name));
+    for (pos, inst) in instances {
+        let id = inst.id();
+        let name = instance_name(eng, rec, inst);
+        let is_current = current == Some(id);
+        let option = dropdown::row_body(keys::instance_option(id))
+            .role("radio")
+            .checked(is_current)
+            .label(format!(
+                "{name}, position {pos} in the {holder}{}",
+                if inst.enabled() { "" } else { ", disabled" }
+            ))
+            .child(dropdown::mark(s, is_current))
+            .child(icon(s, inst.tool(), 16.0).a11y_hidden())
+            .child(dropdown::row_name(name.clone(), inst.enabled()))
+            .child(dropdown::badge(&format!("#{pos}")))
+            .on_press(move |s: &mut State| switch_instance(s, id));
+        list = list.child(
+            dropdown::row_shell(format!("instance-row-{}", id.number()), is_current)
+                .child(option)
+                .child(
+                    dropdown::icon_button(
+                        s,
+                        keys::instance_delete(id),
+                        UiIcon::Remove,
+                        &format!("Delete {name}"),
+                    )
+                    .on_press(move |s: &mut State| delete_instance(s, id)),
+                ),
+        );
+    }
+    dropdown::layer(dropdown::card(
+        crate::tool_panel::keys::INSTANCE_MENU,
+        format!("{} instances", def.name),
+        dropdown::Anchor::below_end(keys::instance_dropdown(&open.tool().0)),
+        |s: &mut State| s.instance_menu = false,
+        list,
     ))
 }
 
