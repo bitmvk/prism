@@ -15,6 +15,10 @@ impl Engine {
         )?)
     }
 
+    pub fn raw_aspect(src: &dyn SourceIo) -> Result<Option<f32>> {
+        Ok(crate::raw::raw_aspect(Self::source_bytes(src)?)?)
+    }
+
     fn source_bytes(src: &dyn SourceIo) -> Result<Arc<Vec<u8>>> {
         Ok(match src.bytes() {
             Some(b) => b,

@@ -541,6 +541,9 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     if raw && let Some(a) = raw_preview_aspect_in_its_head(&head) {
         return Ok(a);
     }
+    if raw && let Some(a) = crate::exif::tiff_raw_aspect(&head) {
+        return Ok(a);
+    }
     let bytes = if (head.len() as u64) < HEADER_READ_BYTES {
         head
     } else {
@@ -548,9 +551,15 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     };
     let src = memory_source(bytes);
     if raw {
+        if let Some(a) = crate::exif::tiff_raw_aspect(&src.bytes) {
+            return Ok(a);
+        }
         let _one = RAW_PREVIEW_DECODE_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        if let Ok(Some(a)) = prism_core::Engine::raw_aspect(&src) {
+            return Ok(a);
+        }
         if let Ok(Some((size, _))) =
             prism_core::Engine::embedded_preview_at_least(&src, MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
         {

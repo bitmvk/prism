@@ -7,6 +7,8 @@ use crate::{ButtonFeel, IntoButton};
 pub(super) const INITIAL_LIBRARY_WIDTH: f32 = 390.0;
 pub(super) const GRID_GAP: f32 = 2.0;
 pub(super) const LIBRARY_GRID_ROOM_FOR_ADD_BUTTON: f32 = 96.0;
+pub(super) const READING_EMPTY_SPINNER_WIDTH: f32 = 152.0;
+pub(super) const READING_BANNER_SPINNER_WIDTH: f32 = 36.0;
 pub(super) const COULD_NOT_LOAD_ICON_PX: f32 = 20.0;
 pub(super) const COULD_NOT_LOAD_ICON_OPACITY: f32 = 0.6;
 
@@ -185,6 +187,13 @@ pub(crate) fn library_view(
             .w_full()
             .grow(1.0)
             .center()
+            .gap(12.0)
+            .child(crate::spinner::prism_spinner(
+                crate::library_ui::keys::LIBRARY_READING_SPINNER,
+                READING_EMPTY_SPINNER_WIDTH,
+                lib.reading_spinner.seed(),
+                lib.reading_spinner.shot(),
+            ))
             .child(reading_line(reading))
     } else if shown.photos.is_empty() {
         col()
@@ -210,12 +219,21 @@ pub(crate) fn library_view(
             .h_full()
             .child(bands_view(s, scale))
             .children((reading > 0).then(|| {
-                reading_line(reading)
+                row()
+                    .center_y()
+                    .gap(8.0)
                     .px(16.0)
                     .py(6.0)
                     .fill(t.bg)
                     .pin(Some(0.0), Some(0.0), Some(0.0), None)
                     .paint_order(10)
+                    .child(crate::spinner::prism_spinner(
+                        crate::library_ui::keys::LIBRARY_READING_SPINNER,
+                        READING_BANNER_SPINNER_WIDTH,
+                        lib.reading_spinner.seed(),
+                        lib.reading_spinner.shot(),
+                    ))
+                    .child(reading_line(reading))
             }))
     };
     let add = row()

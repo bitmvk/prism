@@ -161,3 +161,23 @@ fn a_record_removal_that_failed_on_disk_is_held_reported_and_lands_on_a_retry() 
     set_mode(0o755);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_stand_in_whose_orientation_contradicts_the_known_aspect_is_rejected() {
+    let landscape = Thumb {
+        width: 400,
+        height: 300,
+        rgba: Vec::new(),
+    };
+    let portrait = Thumb {
+        width: 300,
+        height: 400,
+        rgba: Vec::new(),
+    };
+    assert!(!stand_in_matches_aspect(&landscape, Some(0.75)));
+    assert!(!stand_in_matches_aspect(&portrait, Some(1.333)));
+    assert!(stand_in_matches_aspect(&portrait, Some(0.75)));
+    assert!(stand_in_matches_aspect(&landscape, Some(1.333)));
+    assert!(stand_in_matches_aspect(&landscape, Some(1.0)));
+    assert!(stand_in_matches_aspect(&landscape, None));
+}

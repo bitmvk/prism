@@ -228,6 +228,51 @@ fn aspect_of(w: u32, h: u32) -> f32 {
     w.max(1) as f32 / h.max(1) as f32
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ReadingSpinner {
+    started_clock: Option<f64>,
+    seed: u64,
+    shot: usize,
+}
+
+impl ReadingSpinner {
+    fn advance(&mut self, reading: bool, clock: f64, tx: &mut Tx) -> bool {
+        if !reading {
+            let was = self.started_clock.take().is_some();
+            self.shot = 0;
+            return was;
+        }
+        let started = match self.started_clock {
+            Some(at) => at,
+            None => {
+                self.seed = self.seed.wrapping_add(1);
+                self.started_clock = Some(clock);
+                self.shot = 0;
+                clock
+            }
+        };
+        let secs = clock - started;
+        tx.wake_after(Duration::from_secs_f64(
+            crate::spinner::secs_until_next_shot(secs),
+        ));
+        let shot = crate::spinner::shot_at(secs);
+        let advanced = shot != self.shot;
+        if advanced {
+            self.shot = shot;
+            tx.animated();
+        }
+        advanced
+    }
+
+    pub(crate) fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    pub(crate) fn shot(&self) -> usize {
+        self.shot
+    }
+}
+
 pub(crate) struct LibraryUi {
     screen: Screen,
     pub(crate) toast_areas: crate::chrome::ToastAreas,
@@ -270,6 +315,7 @@ pub(crate) struct LibraryUi {
     thumbs: Thumbs,
     pub(crate) desk: desk::Desk,
     flight: Option<Flight>,
+    pub(crate) reading_spinner: ReadingSpinner,
     scroll_y: Rc<std::cell::Cell<f32>>,
     restore_scroll: Option<f32>,
 }
@@ -322,6 +368,7 @@ impl LibraryUi {
             thumbs: Thumbs::new(wake),
             desk: desk::Desk::new(wake),
             flight: None,
+            reading_spinner: ReadingSpinner::default(),
             scroll_y: Rc::default(),
             restore_scroll: None,
         };
@@ -799,6 +846,20 @@ fn system_thumb(
     })
 }
 
+const ORIENTATION_MATCH_MARGIN: f32 = 0.05;
+
+fn stand_in_matches_aspect(thumb: &Thumb, known_aspect: Option<f32>) -> bool {
+    let Some(expected) = known_aspect.filter(|a| a.is_finite() && *a > 0.0) else {
+        return true;
+    };
+    let actual = aspect_of(thumb.width, thumb.height);
+    let contradicts = (expected > 1.0 + ORIENTATION_MATCH_MARGIN
+        && actual < 1.0 - ORIENTATION_MATCH_MARGIN)
+        || (expected < 1.0 - ORIENTATION_MATCH_MARGIN
+            && actual > 1.0 + ORIENTATION_MATCH_MARGIN);
+    !contradicts
+}
+
 fn original_thumb(
     media: Arc<dyn Media>,
     originals: Option<PathBuf>,
@@ -807,6 +868,7 @@ fn original_thumb(
     need: u32,
 ) -> impl FnOnce() -> Result<Loaded, String> + Send + 'static {
     let (uri, kind) = (p.uri.clone(), MediaKind::of("", &p.name));
+    let expected_aspect = (!p.edited).then_some(p.aspect).flatten();
     move || {
         let copy = Library::copy_name(&uri);
         let file = match (copy, &originals) {
@@ -846,7 +908,8 @@ fn original_thumb(
             &file,
             decoded,
             long_edge,
-        );
+        )
+        .filter(|t| stand_in_matches_aspect(t, expected_aspect));
         Ok(Loaded::Develop(
             shown,
             Box::new(move |d, bucket| d.develop(file, &AsShot, bucket)),
@@ -1465,6 +1528,10 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         changed = true;
         carry_out_once_placed(s, placed);
     }
+    changed |= s
+        .lib
+        .reading_spinner
+        .advance(s.lib.library.holds_any(), clock, tx);
     crate::needs::Needs::rebuild_if(changed)
 }
 
@@ -1666,6 +1733,7 @@ pub(crate) mod keys {
     pub(crate) const LIBRARY_EMPTY: &str = "library-empty";
     pub(crate) const LIBRARY_NO_ACCESS: &str = "library-no-access";
     pub(crate) const LIBRARY_READING: &str = "library-reading";
+    pub(crate) const LIBRARY_READING_SPINNER: &str = "library-reading-spinner";
     pub(crate) const LIBRARY_SCROLL: &str = "library-scroll";
     pub(crate) const LIBRARY_SETTINGS: &str = "library-settings";
     pub(crate) const LIBRARY_SETTINGS_DOT: &str = "library-settings-dot";

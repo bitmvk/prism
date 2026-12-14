@@ -732,7 +732,7 @@ impl Thumbs {
                 Ok(Loaded::Interim(t)) => (t, BELOW_EVERY_BUCKET),
                 Ok(Loaded::Develop(shown, develop)) => {
                     if let Some(t) = &shown {
-                        self.show(slot, &key, t.clone(), BELOW_EVERY_BUCKET, &mut landed);
+                        self.set_pixels(slot, &key, t.clone(), BELOW_EVERY_BUCKET);
                     }
                     self.ask_for_its_develop(slot, job, shown, develop);
                     continue;
@@ -750,10 +750,11 @@ impl Thumbs {
             entry.queued = None;
             if loaded == BELOW_EVERY_BUCKET {
                 self.note_failure(slot, &key, "its raw can't be developed yet", clock, tx);
+                self.set_pixels(slot, &key, t, loaded);
             } else {
                 entry.loaded();
+                self.show(slot, &key, t, loaded, &mut landed);
             }
-            self.show(slot, &key, t, loaded, &mut landed);
         }
         self.evict();
         (any, landed)
@@ -2141,5 +2142,52 @@ mod tests {
             512,
             "the small first pass needs its whole bucket"
         );
+    }
+
+    #[test]
+    fn a_stand_in_does_not_report_its_dimensions_as_a_landed_aspect() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let job = |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+            Some(Box::new(|| {
+                let stand_in = Thumb {
+                    width: 40,
+                    height: 30,
+                    rgba: vec![0; 40 * 30 * 4],
+                };
+                let develop: DevelopFn = Box::new(|_, _| {
+                    Ok(Some(Thumb {
+                        width: 30,
+                        height: 40,
+                        rgba: vec![0; 30 * 40 * 4],
+                    }))
+                });
+                Ok(Loaded::Develop(Some(stand_in), develop))
+            }))
+        };
+        t.a_view_build_begins();
+        let _ = t.record_demand(&PHOTO, 0.0);
+        t.queue_wanted(0.0, &mut Tx::default(), job);
+        let mut landed_from_stand_in = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while t.to_develop.is_empty() {
+            let (_, landed) = t.land(0.0, &mut Tx::default());
+            landed_from_stand_in.extend(landed);
+            assert!(std::time::Instant::now() < deadline, "stand-in never landed");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            landed_from_stand_in.is_empty(),
+            "stand-in dimensions must not overwrite photo aspect"
+        );
+        t.queue_develops(Developer::Ready(Develop::for_a_test()));
+        let mut landed_from_develop = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while landed_from_develop.is_empty() {
+            let (_, landed) = t.land(0.0, &mut Tx::default());
+            landed_from_develop.extend(landed);
+            assert!(std::time::Instant::now() < deadline, "develop never landed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(landed_from_develop, vec![(PHOTO, 30, 40)]);
     }
 }

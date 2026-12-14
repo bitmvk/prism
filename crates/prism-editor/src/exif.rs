@@ -1,9 +1,11 @@
 use crate::jpeg::{EXIF_APP1_HEADER, marker as jpeg_marker};
 
 mod tag {
+    pub const NEW_SUBFILE_TYPE: u16 = 0x00FE;
     pub const IMAGE_WIDTH: u16 = 0x0100;
     pub const IMAGE_LENGTH: u16 = 0x0101;
     pub const ORIENTATION: u16 = 0x0112;
+    pub const SUB_IFDS: u16 = 0x014A;
     pub const THUMB_OFFSET: u16 = 0x0201;
     pub const THUMB_LENGTH: u16 = 0x0202;
     pub const EXIF_IFD: u16 = 0x8769;
@@ -22,11 +24,13 @@ mod tag {
     pub const DATE_TIME: u16 = 0x0132;
     pub const ARTIST: u16 = 0x013B;
     pub const COPYRIGHT: u16 = 0x8298;
+    pub const DEFAULT_CROP_SIZE: u16 = 0xC620;
 }
 
 mod field_type {
     pub const SHORT: u16 = 3;
     pub const LONG: u16 = 4;
+    pub const RATIONAL: u16 = 5;
     pub const IFD: u16 = 13;
 }
 
@@ -233,10 +237,124 @@ pub(crate) fn shot(tiff: &[u8]) -> Option<Shot> {
 pub(crate) fn ifd0_orientation(tiff: &[u8]) -> Option<u16> {
     let (t, first) = Tiff::new(tiff)?;
     let (ifd0, _) = t.ifd(first)?;
-    let e = ifd0
+    orientation_of(&t, &ifd0)
+}
+
+const MAX_TIFF_IFDS_SCANNED: usize = 16;
+
+fn orientation_of(t: &Tiff<'_>, entries: &[Entry]) -> Option<u16> {
+    let e = entries
         .iter()
         .find(|e| e.tag == tag::ORIENTATION && e.typ == field_type::SHORT)?;
     t.u16(e.value.start)
+}
+
+fn whole_of(t: &Tiff<'_>, entries: &[Entry], tag: u16) -> Option<u32> {
+    let e = entries.iter().find(|e| e.tag == tag)?;
+    match e.typ {
+        field_type::SHORT => t.u16(e.value.start).map(u32::from),
+        field_type::LONG => t.u32(e.value.start),
+        _ => None,
+    }
+}
+
+fn two_positive_f32s(t: &Tiff<'_>, entries: &[Entry], tag: u16) -> Option<(f32, f32)> {
+    let e = entries.iter().find(|e| e.tag == tag && e.count == 2)?;
+    let pair = match e.typ {
+        field_type::SHORT => (
+            t.u16(e.value.start)? as f32,
+            t.u16(e.value.start + 2)? as f32,
+        ),
+        field_type::LONG => (
+            t.u32(e.value.start)? as f32,
+            t.u32(e.value.start + 4)? as f32,
+        ),
+        field_type::RATIONAL => {
+            let n0 = t.u32(e.value.start)?;
+            let d0 = t.u32(e.value.start + 4)?;
+            let n1 = t.u32(e.value.start + 8)?;
+            let d1 = t.u32(e.value.start + 12)?;
+            if d0 == 0 || d1 == 0 {
+                return None;
+            }
+            (n0 as f32 / d0 as f32, n1 as f32 / d1 as f32)
+        }
+        _ => return None,
+    };
+    (pair.0 > 0.0 && pair.1 > 0.0).then_some(pair)
+}
+
+fn sub_ifd_offsets(t: &Tiff<'_>, entries: &[Entry]) -> Vec<usize> {
+    let Some(e) = entries.iter().find(|e| {
+        e.tag == tag::SUB_IFDS && matches!(e.typ, field_type::LONG | field_type::IFD)
+    }) else {
+        return Vec::new();
+    };
+    let count = (e.count as usize).min(MAX_TIFF_IFDS_SCANNED);
+    (0..count)
+        .filter_map(|i| t.u32(e.value.start + i * 4).map(|v| v as usize))
+        .collect()
+}
+
+pub(crate) fn tiff_raw_aspect(tiff: &[u8]) -> Option<f32> {
+    let (t, first) = Tiff::new(tiff)?;
+    let mut visited = Vec::with_capacity(MAX_TIFF_IFDS_SCANNED);
+    let mut queue = std::collections::VecDeque::from([first]);
+    let mut root_orientation = None;
+    let mut best_full: Option<(f32, f32, Option<u16>)> = None;
+    let mut best_any: Option<(f32, f32, Option<u16>)> = None;
+    let mut had_out_of_bounds_sub_ifd = false;
+    while let Some(at) = queue.pop_front() {
+        if visited.len() >= MAX_TIFF_IFDS_SCANNED || visited.contains(&at) {
+            continue;
+        }
+        visited.push(at);
+        let Some((entries, next_ptr)) = t.ifd(at) else {
+            continue;
+        };
+        let ori = orientation_of(&t, &entries);
+        if at == first {
+            root_orientation = ori;
+        }
+        for sub in sub_ifd_offsets(&t, &entries) {
+            if sub >= tiff.len() {
+                had_out_of_bounds_sub_ifd = true;
+            } else {
+                queue.push_back(sub);
+            }
+        }
+        if let Some(next) = t.u32(next_ptr).filter(|&n| n != 0) {
+            queue.push_back(next as usize);
+        }
+        let dims = two_positive_f32s(&t, &entries, tag::DEFAULT_CROP_SIZE).or_else(|| {
+            let w = whole_of(&t, &entries, tag::IMAGE_WIDTH)?;
+            let h = whole_of(&t, &entries, tag::IMAGE_LENGTH)?;
+            (w > 0 && h > 0).then_some((w as f32, h as f32))
+        });
+        let Some((w, h)) = dims else {
+            continue;
+        };
+        let area = w * h;
+        if best_any.is_none_or(|(bw, bh, _)| area > bw * bh) {
+            best_any = Some((w, h, ori));
+        }
+        if whole_of(&t, &entries, tag::NEW_SUBFILE_TYPE) == Some(0)
+            && best_full.is_none_or(|(bw, bh, _)| area > bw * bh)
+        {
+            best_full = Some((w, h, ori));
+        }
+    }
+    let (w, h, ifd_ori) = match best_full {
+        Some(full) => full,
+        None if had_out_of_bounds_sub_ifd => return None,
+        None => best_any?,
+    };
+    let orientation = root_orientation.or(ifd_ori).unwrap_or(1);
+    let (w, h) = match orientation {
+        5..=8 => (h, w),
+        _ => (w, h),
+    };
+    Some(w / h)
 }
 
 pub(crate) fn extract(file: &[u8]) -> Option<Vec<u8>> {
@@ -829,5 +947,79 @@ pub(crate) mod tests {
             field(&out, Some(tag::EXIF_IFD), tag::MAKER_NOTE).unwrap(),
             b"MAKERNOT"
         );
+    }
+
+    #[test]
+    fn tiff_raw_aspect_reads_previewless_dng_and_applies_orientation_and_crop() {
+        for o in [1u16, 3, 6, 8] {
+            let main: Fields = vec![
+                (
+                    tag::NEW_SUBFILE_TYPE,
+                    field_type::LONG,
+                    1,
+                    0u32.to_le_bytes().to_vec(),
+                ),
+                (
+                    tag::IMAGE_WIDTH,
+                    field_type::LONG,
+                    1,
+                    4032u32.to_le_bytes().to_vec(),
+                ),
+                (
+                    tag::IMAGE_LENGTH,
+                    field_type::LONG,
+                    1,
+                    3024u32.to_le_bytes().to_vec(),
+                ),
+                (
+                    tag::ORIENTATION,
+                    field_type::SHORT,
+                    1,
+                    o.to_le_bytes().to_vec(),
+                ),
+            ];
+            let dng = write_tiff(true, main, None, None);
+            let want = if matches!(o, 6 | 8) {
+                3024.0 / 4032.0
+            } else {
+                4032.0 / 3024.0
+            };
+            let got = tiff_raw_aspect(&dng).unwrap();
+            assert!(
+                (got - want).abs() < 0.001,
+                "orientation {o}: got {got}, want {want}"
+            );
+        }
+        let crop_values = [4000u32.to_le_bytes(), 2000u32.to_le_bytes()].concat();
+        let cropped: Fields = vec![
+            (
+                tag::NEW_SUBFILE_TYPE,
+                field_type::LONG,
+                1,
+                0u32.to_le_bytes().to_vec(),
+            ),
+            (
+                tag::IMAGE_WIDTH,
+                field_type::LONG,
+                1,
+                4032u32.to_le_bytes().to_vec(),
+            ),
+            (
+                tag::IMAGE_LENGTH,
+                field_type::LONG,
+                1,
+                3024u32.to_le_bytes().to_vec(),
+            ),
+            (
+                tag::ORIENTATION,
+                field_type::SHORT,
+                1,
+                6u16.to_le_bytes().to_vec(),
+            ),
+            (tag::DEFAULT_CROP_SIZE, field_type::LONG, 2, crop_values),
+        ];
+        let dng = write_tiff(true, cropped, None, None);
+        let got = tiff_raw_aspect(&dng).unwrap();
+        assert!((got - 0.5).abs() < 0.001, "cropped portrait: got {got}");
     }
 }

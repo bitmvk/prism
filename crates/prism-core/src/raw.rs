@@ -110,6 +110,54 @@ pub(crate) fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Option<(Size, Vec<
     embedded_preview_at_least(bytes, u32::MAX)
 }
 
+pub(crate) fn raw_aspect(bytes: Arc<Vec<u8>>) -> Result<Option<f32>, IoError> {
+    let inspected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let src = RawSource::new_from_shared_vec(bytes);
+        let Ok(decoder) = rawler::get_decoder(&src) else {
+            return Ok(None);
+        };
+        let ifd = decoder
+            .ifd(WellKnownIFD::Raw)
+            .ok()
+            .flatten()
+            .or_else(|| decoder.ifd(WellKnownIFD::Root).ok().flatten());
+        let Some(ifd) = ifd else {
+            return Ok(None);
+        };
+        let dims = ifd
+            .get_entry(DngTag::DefaultCropSize)
+            .and_then(|e| {
+                let (w, h) = (e.force_f32(0), e.force_f32(1));
+                (w > 0.0 && h > 0.0).then_some((w, h))
+            })
+            .or_else(|| {
+                let w = ifd
+                    .get_entry(rawler::tags::TiffCommonTag::ImageWidth)?
+                    .force_f32(0);
+                let h = ifd
+                    .get_entry(rawler::tags::TiffCommonTag::ImageLength)?
+                    .force_f32(0);
+                (w > 0.0 && h > 0.0).then_some((w, h))
+            });
+        let Some((w, h)) = dims else {
+            return Ok(None);
+        };
+        let ori = file_orientation(decoder.as_ref(), &src, None).unwrap_or(Orientation::Normal);
+        let (w, h) = if orient_from_rawler(ori).transposes() {
+            (h, w)
+        } else {
+            (w, h)
+        };
+        Ok(Some(w / h))
+    }));
+    match inspected {
+        Ok(res) => res,
+        Err(_) => Err(IoError::Decode(
+            "raw header aspect decoder panicked on this file".into(),
+        )),
+    }
+}
+
 pub(crate) fn embedded_preview_at_least(
     bytes: Arc<Vec<u8>>,
     min_px: u32,

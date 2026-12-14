@@ -195,7 +195,9 @@ object PrismMedia {
         return try {
             val u = Uri.parse(uri)
             val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                a.contentResolver.loadThumbnail(u, Size(size, size), null)
+                a.contentResolver.loadThumbnail(u, Size(size, size), null)?.let {
+                    uprightIfUnrotated(a, u, it)
+                }
             } else {
                 uprightMiniThumbnail(a, u)
             }
@@ -209,6 +211,40 @@ object PrismMedia {
         } catch (e: Exception) {
             null
         }
+    }
+
+    private fun uprightIfUnrotated(a: Activity, u: Uri, bmp: Bitmap): Bitmap {
+        if (bmp.width == bmp.height) return bmp
+        val cols = arrayOf(
+            MediaStore.Images.ImageColumns.ORIENTATION,
+            MediaStore.Images.ImageColumns.WIDTH,
+            MediaStore.Images.ImageColumns.HEIGHT,
+        )
+        val meta = try {
+            a.contentResolver.query(u, cols, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    Triple(
+                        if (c.isNull(0)) 0 else c.getInt(0),
+                        if (c.isNull(1)) 0 else c.getInt(1),
+                        if (c.isNull(2)) 0 else c.getInt(2),
+                    )
+                } else {
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            null
+        } ?: return bmp
+        val degrees = ((meta.first % 360) + 360) % 360
+        if (degrees != 90 && degrees != 270) return bmp
+        val w = meta.second
+        val h = meta.third
+        val unrotated = if (w > 0 && h > 0 && w != h) {
+            (bmp.width > bmp.height) == (w > h)
+        } else {
+            bmp.width > bmp.height
+        }
+        return if (unrotated) upright(bmp, degrees) else bmp
     }
 
     private fun uprightMiniThumbnail(a: Activity, u: Uri): Bitmap? {
