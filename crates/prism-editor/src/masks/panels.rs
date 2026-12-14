@@ -1219,7 +1219,7 @@ pub(crate) fn menu_item<'i>(
         .el()
 }
 
-pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
+pub(crate) fn first_layer_dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let c = s.masks.view.as_ref()?.first_layer_confirm()?;
     let t = tok::theme(true);
     let title = "Layer will act as Add";
@@ -1276,6 +1276,6 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
         "first-layer",
         crate::Scrim::Dialog,
         card,
-        [0.0; 2],
+        avoid,
     ))
 }

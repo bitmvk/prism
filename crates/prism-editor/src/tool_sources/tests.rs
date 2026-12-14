@@ -1,5 +1,5 @@
 use super::*;
-use crate::app_tests::{opened, settle, tap, texts, toggle_stack};
+use crate::app_tests::{assert_clear_of, element_rect, opened, settle, tap, texts, toggle_stack};
 use crate::masks::tests::{Rt, temp_app_dir};
 use prism_core::edit::{Instance, StackEntry};
 use prism_core::tool::ToolId;
@@ -231,7 +231,10 @@ fn a_source_row_shows_it_opens_and_its_page_leads_back_by_breadcrumb_on_a_phone(
     tap(&mut rt, "settings-source-0-open");
     let name = source_name(&rt);
     assert_eq!(text_of(&rt, keys::SETTINGS_TITLE), name);
-    assert_eq!(text_of(&rt, keys::SETTINGS_CRUMB_CURRENT), name);
+    assert_eq!(
+        text_of(&rt, &keys::crumb_label(&keys::settings_crumb_sub("tools"))),
+        name
+    );
     assert!(has(&rt, keys::SETTINGS_CRUMB_ROOT));
     tap(&mut rt, &keys::settings_crumb("tools"));
     assert!(has(&rt, "settings-source-0-open"));
@@ -239,6 +242,85 @@ fn a_source_row_shows_it_opens_and_its_page_leads_back_by_breadcrumb_on_a_phone(
     tap(&mut rt, "settings-source-0-open");
     tap(&mut rt, keys::SETTINGS_CRUMB_ROOT);
     assert!(has(&rt, &keys::settings_cat("tools")), "back on the list");
+}
+
+fn settle_motion(rt: &mut Rt) {
+    const FRAMES_FOR_ANY_SETTINGS_MOTION: usize = 90;
+    for _ in 0..FRAMES_FOR_ANY_SETTINGS_MOTION {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn a_category_crumb_keeps_its_key_and_place_when_a_sub_page_opens_under_it() {
+    use crate::settings_ui::keys;
+    let mut rt = app();
+    with_sources(&mut rt, "crumbs-stable", web());
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-tools");
+    let tools = keys::settings_crumb("tools");
+    let tools_label = keys::crumb_label(&tools);
+    assert_eq!(text_of(&rt, &tools_label), "Tool sources");
+    settle_motion(&mut rt);
+    let before = element_rect(&rt, &tools);
+    let root_before = element_rect(&rt, keys::SETTINGS_CRUMB_ROOT);
+
+    tap(&mut rt, "settings-source-0-open");
+    let name = source_name(&rt);
+    assert_eq!(
+        text_of(&rt, &tools_label),
+        "Tool sources",
+        "the category crumb keeps its own text instead of turning into the new page's"
+    );
+    settle_motion(&mut rt);
+    let after = element_rect(&rt, &tools);
+    assert!(
+        (after[0] - before[0]).abs() < 0.5,
+        "the category crumb stays put: {before:?} -> {after:?}"
+    );
+    assert_eq!(element_rect(&rt, keys::SETTINGS_CRUMB_ROOT), root_before);
+    let sub = keys::settings_crumb_sub("tools");
+    assert_eq!(text_of(&rt, &keys::crumb_label(&sub)), name);
+    assert!(
+        has(&rt, &keys::crumb_separator(&sub)),
+        "the new crumb comes with its own separator"
+    );
+    assert!(
+        element_rect(&rt, &sub)[0] > after[0],
+        "the new crumb is added after the one it opened from"
+    );
+
+    tap(&mut rt, &tools);
+    assert_eq!(text_of(&rt, &tools_label), "Tool sources");
+    assert!(
+        !has(&rt, &sub),
+        "going back removes only the sub-page crumb"
+    );
+}
+
+#[test]
+fn the_add_source_dialog_stays_above_the_keyboard() {
+    use crate::tool_sources_ui::keys;
+    let mut rt = app();
+    with_sources(&mut rt, "add-keyboard", web());
+    let last_layout_window_h = 844.0;
+    let keyboard = 330.0;
+    rt.set_keyboard_inset(keyboard);
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-tools");
+    tap(&mut rt, keys::SETTINGS_SOURCES_ADD);
+    assert_clear_of(
+        &rt,
+        &[
+            "settings-dialog",
+            "settings-dialog-title",
+            keys::SETTINGS_SOURCES_FIELD,
+            keys::SETTINGS_SOURCES_LOOK,
+            "settings-dialog-cancel",
+        ],
+        last_layout_window_h,
+        keyboard,
+    );
 }
 
 #[test]
@@ -256,7 +338,10 @@ fn a_desktop_source_page_is_headed_by_its_name_under_a_breadcrumb_back_to_the_so
     tap(&mut rt, "settings-source-0-open");
     let name = source_name(&rt);
     assert_eq!(text_of(&rt, keys::SETTINGS_HEADING), name);
-    assert_eq!(text_of(&rt, keys::SETTINGS_CRUMB_CURRENT), name);
+    assert_eq!(
+        text_of(&rt, &keys::crumb_label(&keys::settings_crumb_sub("tools"))),
+        name
+    );
     assert!(
         !has(&rt, keys::SETTINGS_CRUMB_ROOT),
         "the sidebar already stands for Settings"
@@ -302,7 +387,7 @@ fn adding_a_source_shows_its_tools_and_asks_once() {
     let added = "codeberg.org/ann/looks";
     assert!(rt.state.sources.source(added).is_some_and(|s| s.on));
     assert_eq!(
-        rt.state.lib.settings.source.as_deref(),
+        rt.state.lib.settings.source(),
         Some(added),
         "its page opens"
     );

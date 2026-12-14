@@ -1140,7 +1140,7 @@ pub(super) fn preview(s: &State) -> Option<[El; 2]> {
     ))
 }
 
-pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
+pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::Avoid) -> El {
     let t = tok::theme(true);
     let photos = shown(s);
     let reading = reading_shown(s);
@@ -1196,7 +1196,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
         .fill(t.bg)
         .child(main)
         .child(status_bar(s, photos.photos.len()))
-        .children(confirm_layers(s, area));
+        .children(confirm_layers(s, avoid));
     if let Some(layers) = preview(s) {
         out = out.children(layers);
     }

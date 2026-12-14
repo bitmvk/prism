@@ -64,13 +64,18 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     let scale = cx.env().scale.max(0.5);
     match s.lib.screen() {
         library_ui::Screen::Library if !s.phone() => {
-            return library_ui::desk::screen::view(s, cx.safe_area(), scale);
+            let avoid = layers::avoiding_the_keyboard(cx);
+            return library_ui::desk::screen::view(s, cx.safe_area(), scale, avoid);
         }
         library_ui::Screen::Library => {
-            return library_ui::screen::library_view(s, cx.safe_area(), scale);
+            let avoid = layers::avoiding_the_keyboard(cx);
+            return library_ui::screen::library_view(s, cx.safe_area(), scale, avoid);
         }
         library_ui::Screen::Picker => return library_ui::picker::picker_view(s, cx.safe_area()),
-        library_ui::Screen::Settings => return settings_ui::view(s, cx.safe_area()),
+        library_ui::Screen::Settings => {
+            let avoid = layers::avoiding_the_keyboard(cx);
+            return settings_ui::view(s, cx.safe_area(), avoid);
+        }
         library_ui::Screen::Editor if !s.phone() => return desktop::view(s, cx),
         library_ui::Screen::Editor => {}
     }
@@ -152,13 +157,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         Part::ChromeBottom,
         Some(safe_area),
     ));
-    let keyboard = cx.keyboard_inset();
-    let keyboard = if keyboard.is_finite() {
-        keyboard.max(0.0)
-    } else {
-        0.0
-    };
-    let avoid = [top, bottom.max(keyboard)];
+    let avoid = layers::avoiding_the_keyboard(cx);
     if chrome && let Some(eng) = s.engine.get() {
         body = body.children(tool_row::drag_ghost(s, eng));
     }

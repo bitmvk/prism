@@ -175,7 +175,10 @@ fn cancel_stops_the_run() {
     with_store(&mut rt, "cancel-run", false);
     let id = add_ai(&mut rt, "subject");
     bake(&mut rt.state, id);
-    assert!(run_dialog(&rt.state).is_some(), "the progress dialog shows");
+    assert!(
+        run_dialog(&rt.state, [0.0; 2]).is_some(),
+        "the progress dialog shows"
+    );
     assert!(cancel_run(&mut rt.state));
     assert!(rt.state.ai.run.is_none() && rt.state.bakes.running.is_empty());
     for _ in 0..20 {
@@ -354,7 +357,7 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
     assert_eq!(rt.state.ai.popup, None);
     rt.update(|s, _| {
         s.lib.show(crate::library_ui::Screen::Settings);
-        s.lib.settings.page = Some("ai");
+        s.lib.settings.open_page("ai");
     });
     rt.frame(1.0);
     assert_eq!(rt.state.lib.screen(), crate::library_ui::Screen::Settings);
@@ -870,7 +873,7 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
     rt.frame(1.0 / 60.0);
     rt.update(|s, _| {
         s.lib.show(crate::library_ui::Screen::Settings);
-        s.lib.settings.page = Some("ai");
+        s.lib.settings.open_page("ai");
     });
     rt.frame(1.0);
     let detail = rt

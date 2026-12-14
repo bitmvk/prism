@@ -2023,10 +2023,87 @@ fn a_phone_settings_page_shows_breadcrumbs_whose_root_leads_back_to_the_list() {
         "the list itself has no trail"
     );
     tap(&mut rt, "settings-cat-raw");
-    assert_eq!(text_of(&rt, keys::SETTINGS_CRUMB_CURRENT), "RAW");
+    assert_eq!(
+        text_of(&rt, &keys::crumb_label(&keys::settings_crumb("raw"))),
+        "RAW"
+    );
     tap(&mut rt, keys::SETTINGS_CRUMB_ROOT);
     assert!(has(&rt, "settings-cat-raw") && !has(&rt, "settings-page-raw"));
     assert_eq!(text_of(&rt, keys::SETTINGS_TITLE), "Settings");
+}
+
+#[test]
+fn the_custom_export_size_dialog_stays_above_the_keyboard() {
+    use crate::settings_ui::keys;
+    let mut rt = app_on(phone(), None);
+    let last_layout_window_h = 844.0;
+    let keyboard = 330.0;
+    rt.set_keyboard_inset(keyboard);
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-export");
+    choose(&mut rt, keys::SETTING_EXPORT_SIZE, "custom");
+    rt.frame(1.0 / 60.0);
+    crate::app_tests::assert_clear_of(
+        &rt,
+        &[
+            "settings-dialog",
+            "settings-dialog-title",
+            "setting-export-size-field",
+            "setting-export-size-ok",
+            "settings-dialog-cancel",
+        ],
+        last_layout_window_h,
+        keyboard,
+    );
+}
+
+#[test]
+fn a_phone_settings_page_slides_in_and_the_one_it_left_slides_out_the_other_way() {
+    use crate::settings_ui::keys;
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    const SLIDE_SETTLE_FRAMES: usize = 90;
+    let root = keys::SETTINGS_ROUTE_ROOT;
+    let raw = keys::settings_route_category("raw");
+    let x_of = |rt: &Rt, key: &str, exiting: bool| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && e.exiting == exiting)
+            .map(|e| e.rect[0])
+    };
+
+    let opened_at = x_of(&rt, root, false).expect("the list shows");
+    assert!(
+        opened_at.abs() < 0.5,
+        "opening Settings only fades it in: {opened_at}"
+    );
+
+    tap(&mut rt, "settings-cat-raw");
+    rt.frame(0.08);
+    let entering = x_of(&rt, &raw, false).expect("the category page mounts");
+    let leaving = x_of(&rt, root, true).expect("the list is still on its way out");
+    assert!(
+        entering > 0.5,
+        "the page comes in from the right: {entering}"
+    );
+    assert!(leaving < -0.5, "the list leaves to the left: {leaving}");
+    for _ in 0..SLIDE_SETTLE_FRAMES {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(x_of(&rt, &raw, true).is_none() && x_of(&rt, root, true).is_none());
+
+    tap(&mut rt, keys::SETTINGS_CRUMB_ROOT);
+    rt.frame(0.08);
+    let entering = x_of(&rt, root, false).expect("the list mounts again");
+    let leaving = x_of(&rt, &raw, true).expect("the page is still on its way out");
+    assert!(
+        entering < -0.5,
+        "going back, the list comes in from the left: {entering}"
+    );
+    assert!(
+        leaving > 0.5,
+        "going back, the page leaves to the right: {leaving}"
+    );
 }
 
 #[test]

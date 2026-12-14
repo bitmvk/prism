@@ -20,7 +20,10 @@ pub(crate) use rows::{
     switch_row, switch_row_with, title_text, unavailable_row,
 };
 use rune::tok::{self, TextStyle, type_};
-use rune::{Color, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text};
+use rune::{
+    Color, Edge, El, FileDialogOptions, ScrollSpec, Spring, SpringPair, Transition, Tx, col, el,
+    row, text,
+};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -96,12 +99,88 @@ fn no_sub_page(_: &State) -> Option<String> {
     None
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NavDirection {
+    #[default]
+    Opened,
+    Forward,
+    Back,
+}
+
+impl NavDirection {
+    fn edges(self) -> Option<(Edge, Edge)> {
+        match self {
+            NavDirection::Opened => None,
+            NavDirection::Forward => Some((Edge::Trailing, Edge::Leading)),
+            NavDirection::Back => Some((Edge::Leading, Edge::Trailing)),
+        }
+    }
+
+    fn route_entrance(self) -> Transition {
+        let Some((enters_from, leaves_to)) = self.edges() else {
+            return Transition::identity();
+        };
+        Transition::asymmetric(
+            Transition::move_edge(enters_from),
+            Transition::move_edge(leaves_to),
+        )
+        .fade_last(ROUTE_FADES_ONLY_OFF_SCREEN)
+        .springs(ROUTE_SLIDE)
+    }
+
+    fn route_exit(self) -> Transition {
+        let Some((_, leaves_to)) = self.edges() else {
+            return Transition::opacity();
+        };
+        Transition::move_edge(leaves_to)
+            .fade_last(ROUTE_FADES_ONLY_OFF_SCREEN)
+            .springs(ROUTE_SLIDE)
+    }
+}
+
+const ROUTE_GLIDE: Spring = Spring::new(0.32, 0.0);
+const ROUTE_SLIDE: SpringPair = SpringPair::new(ROUTE_GLIDE, ROUTE_GLIDE);
+const ROUTE_FADES_ONLY_OFF_SCREEN: f32 = 0.01;
+
 #[derive(Default)]
 pub(crate) struct Nav {
-    pub(crate) page: Option<&'static str>,
+    page: Option<&'static str>,
     pub(crate) dialog: Option<fn(&State) -> Choices>,
     pub(crate) size_edge: Option<rune::TextEdit>,
-    pub(crate) source: Option<String>,
+    source: Option<String>,
+    direction: NavDirection,
+}
+
+impl Nav {
+    pub(crate) fn source(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+
+    pub(crate) fn direction(&self) -> NavDirection {
+        self.direction
+    }
+
+    pub(crate) fn open_page(&mut self, id: &'static str) {
+        self.page = Some(id);
+        self.source = None;
+        self.direction = NavDirection::Forward;
+    }
+
+    pub(crate) fn open_source(&mut self, address: String) {
+        self.source = Some(address);
+        self.direction = NavDirection::Forward;
+    }
+
+    pub(crate) fn close_source(&mut self) {
+        self.source = None;
+        self.direction = NavDirection::Back;
+    }
+
+    fn close_page(&mut self) {
+        self.page = None;
+        self.source = None;
+        self.direction = NavDirection::Back;
+    }
 }
 
 pub(crate) struct Choices {
@@ -175,17 +254,15 @@ pub(crate) fn back(s: &mut State) {
 }
 
 fn open_page(s: &mut State, id: &'static str) {
-    s.lib.settings.page = Some(id);
-    s.lib.settings.source = None;
+    s.lib.settings.open_page(id);
 }
 
 fn close_sub_page(s: &mut State) {
-    s.lib.settings.source = None;
+    s.lib.settings.close_source();
 }
 
 fn go_to_the_category_list(s: &mut State) {
-    s.lib.settings.page = None;
-    s.lib.settings.source = None;
+    s.lib.settings.close_page();
 }
 
 fn open_dialog(s: &mut State, build: fn(&State) -> Choices) {
@@ -219,6 +296,7 @@ const CRUMB_ARROW: f32 = 12.0;
 const CRUMB_ARROW_OPACITY: f32 = 0.4;
 const CRUMBS_H: f32 = 34.0;
 const CRUMB_PAD_X: f32 = 6.0;
+const CRUMB_ENTERS_FROM_X: f32 = 12.0;
 
 #[derive(Clone)]
 enum Place {
@@ -248,6 +326,14 @@ impl Place {
         }
     }
 
+    fn route_key(&self, nav: &Nav) -> String {
+        match self {
+            Place::Root => keys::SETTINGS_ROUTE_ROOT.to_string(),
+            Place::Category(c) => keys::settings_route_category(c.id),
+            Place::SubPage(c, _) => keys::settings_route_sub_page(c.id, nav.source().unwrap_or("")),
+        }
+    }
+
     fn title(&self) -> String {
         match self {
             Place::Root => SETTINGS_TITLE.to_string(),
@@ -269,24 +355,28 @@ fn trail(place: &Place) -> Vec<Crumb> {
         label: SETTINGS_TITLE.to_string(),
         go: Some(go_to_the_category_list),
     };
-    let current = |label: String| Crumb {
-        key: keys::SETTINGS_CRUMB_CURRENT.to_string(),
-        label,
-        go: None,
+    let category = |c: &Category, go| Crumb {
+        key: keys::settings_crumb(c.id),
+        label: c.title.to_string(),
+        go,
     };
     match place {
         Place::Root => Vec::new(),
-        Place::Category(c) => vec![root, current(c.title.to_string())],
+        Place::Category(c) => vec![root, category(c, None)],
         Place::SubPage(c, title) => vec![
             root,
+            category(c, Some(close_sub_page)),
             Crumb {
-                key: keys::settings_crumb(c.id),
-                label: c.title.to_string(),
-                go: Some(close_sub_page),
+                key: keys::settings_crumb_sub(c.id),
+                label: title.clone(),
+                go: None,
             },
-            current(title.clone()),
         ],
     }
+}
+
+fn crumb_appears() -> Transition {
+    Transition::opacity().combined(Transition::offset(CRUMB_ENTERS_FROM_X, 0.0))
 }
 
 fn crumbs(s: &State, trail: Vec<Crumb>) -> El {
@@ -303,40 +393,46 @@ fn crumbs(s: &State, trail: Vec<Crumb>) -> El {
         if i > 0 {
             out = out.child(
                 icon(s, UiIcon::ChevronRight, CRUMB_ARROW)
+                    .key(keys::crumb_separator(&c.key))
                     .opacity(CRUMB_ARROW_OPACITY)
+                    .transition(crumb_appears())
                     .a11y_hidden(),
             );
         }
-        out = out.child(match c.go {
-            Some(go) => row()
-                .px(CRUMB_PAD_X)
-                .py(3.0)
-                .radius(5.0)
-                .center_y()
-                .into_button(c.key, c.label.clone(), ButtonFeel::Action)
-                .el()
-                .child(
-                    text(c.label)
-                        .font(CRUMB)
-                        .color(t.text_secondary)
-                        .nowrap()
-                        .a11y_hidden(),
-                )
-                .on_press(go),
-            None => text(c.label)
-                .key(c.key)
-                .font(CRUMB_CURRENT)
-                .color(t.text)
-                .truncate()
-                .shrink()
-                .min_w(0.0)
-                .px(CRUMB_PAD_X),
-        });
+        out = out.child(crumb(&t, c));
     }
     out
 }
 
-pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
+fn crumb(t: &tok::Theme, c: Crumb) -> El {
+    let shell = row()
+        .px(CRUMB_PAD_X)
+        .py(3.0)
+        .radius(5.0)
+        .center_y()
+        .transition(crumb_appears());
+    let label = text(c.label.clone()).key(keys::crumb_label(&c.key));
+    match c.go {
+        Some(go) => shell
+            .into_button(c.key, c.label, ButtonFeel::Action)
+            .el()
+            .child(
+                label
+                    .font(CRUMB)
+                    .color(t.text_secondary)
+                    .nowrap()
+                    .a11y_hidden(),
+            )
+            .on_press(go),
+        None => shell
+            .key(c.key)
+            .shrink()
+            .min_w(0.0)
+            .child(label.font(CRUMB_CURRENT).color(t.text).truncate()),
+    }
+}
+
+pub(crate) fn view(s: &State, area: [f32; 4], avoid: crate::layers::Avoid) -> El {
     let t = tok::theme(true);
     let place = Place::of(s);
     let [top, right, bottom, left] = area;
@@ -356,35 +452,59 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
         .child(top_bar(s, bar_title));
     let body = if s.phone() {
         let trail = trail(&place);
-        if !trail.is_empty() {
-            out = out.child(
-                row()
-                    .w_full()
-                    .h(CRUMBS_H)
-                    .px(PHONE_PAGE_PAD_X - CRUMB_PAD_X)
-                    .center_y()
-                    .child(crumbs(s, trail)),
-            );
-        }
-        match place.category() {
-            Some(c) => page_body(s, c, bottom, None),
-            None => scroller(s, keys::SETTINGS_BODY, bottom).child(phone_category_list(s)),
-        }
+        out = out.children((!trail.is_empty()).then(|| phone_crumbs_bar(s, trail)));
+        phone_viewport(s, &place, bottom)
     } else {
-        desk_split(s, &place, bottom)
+        el().key(keys::SETTINGS_VIEWPORT)
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(desk_split(s, &place, bottom))
     };
     out = out
-        .child(hairline())
-        .child(el().w_full().grow(1.0).min_h(0.0).child(body));
+        .child(hairline().key(keys::SETTINGS_TOP_RULE))
+        .child(body);
     if let Some(build) = s.lib.settings.dialog {
-        out = out.children(dialog(s, build(s), [top, bottom]));
+        out = out.children(dialog(s, build(s), avoid));
     }
     out
+}
+
+fn phone_crumbs_bar(s: &State, trail: Vec<Crumb>) -> El {
+    row()
+        .key(keys::SETTINGS_CRUMBS_BAR)
+        .w_full()
+        .h(CRUMBS_H)
+        .px(PHONE_PAGE_PAD_X - CRUMB_PAD_X)
+        .center_y()
+        .child(crumbs(s, trail))
+}
+
+fn phone_viewport(s: &State, place: &Place, bottom: f32) -> El {
+    let direction = s.lib.settings.direction();
+    let page = match place.category() {
+        Some(c) => page_body(s, c, bottom, None),
+        None => scroller(s, keys::SETTINGS_BODY, bottom).child(phone_category_list(s)),
+    };
+    let route = col()
+        .key(place.route_key(&s.lib.settings))
+        .w_full()
+        .h_full()
+        .transition(direction.route_entrance())
+        .child(page);
+    el().key(keys::SETTINGS_VIEWPORT)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .clip_soft(0.0)
+        .child_exit(direction.route_exit())
+        .child(route)
 }
 
 fn top_bar(s: &State, title: String) -> El {
     let back = header_button(s, "settings-back", UiIcon::Back, "Back", false).on_press(back);
     row()
+        .key(keys::SETTINGS_TOP_BAR)
         .w_full()
         .px(4.0)
         .h(crate::HEADER_H)
@@ -1428,7 +1548,11 @@ pub(crate) mod keys {
     pub(crate) const SETTINGS_SCREEN: &str = "settings-screen";
     pub(crate) const SETTINGS_CRUMBS: &str = "settings-crumbs";
     pub(crate) const SETTINGS_CRUMB_ROOT: &str = "settings-crumb-root";
-    pub(crate) const SETTINGS_CRUMB_CURRENT: &str = "settings-crumb-current";
+    pub(crate) const SETTINGS_CRUMBS_BAR: &str = "settings-crumbs-bar";
+    pub(crate) const SETTINGS_VIEWPORT: &str = "settings-viewport";
+    pub(crate) const SETTINGS_TOP_RULE: &str = "settings-top-rule";
+    pub(crate) const SETTINGS_TOP_BAR: &str = "settings-top-bar";
+    pub(crate) const SETTINGS_ROUTE_ROOT: &str = "settings-route-root";
     pub(crate) const SETTING_GUIDES: &str = "setting-guides";
 
     pub(crate) fn settings_cat(id: &str) -> String {
@@ -1437,6 +1561,26 @@ pub(crate) mod keys {
 
     pub(crate) fn settings_crumb(id: &str) -> String {
         format!("settings-crumb-{id}")
+    }
+
+    pub(crate) fn settings_crumb_sub(id: &str) -> String {
+        format!("settings-crumb-sub-{id}")
+    }
+
+    pub(crate) fn crumb_label(crumb: &str) -> String {
+        format!("{crumb}-label")
+    }
+
+    pub(crate) fn crumb_separator(crumb: &str) -> String {
+        format!("{crumb}-sep")
+    }
+
+    pub(crate) fn settings_route_category(id: &str) -> String {
+        format!("settings-route-cat-{id}")
+    }
+
+    pub(crate) fn settings_route_sub_page(id: &str, source: &str) -> String {
+        format!("settings-route-sub-{id}-{source}")
     }
 
     pub(crate) fn chevron(owner: &str) -> String {

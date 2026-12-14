@@ -37,14 +37,14 @@ pub(crate) fn settings_summary(s: &State) -> String {
 }
 
 pub(crate) fn settings_page(s: &State) -> Vec<El> {
-    match (s.lib.settings.source.as_deref()).and_then(|a| s.sources.source(a)) {
+    match s.lib.settings.source().and_then(|a| s.sources.source(a)) {
         Some(src) => source_page(s, src),
         None => list_page(s),
     }
 }
 
 pub(crate) fn page_title(s: &State) -> Option<String> {
-    let src = s.sources.source(s.lib.settings.source.as_deref()?)?;
+    let src = s.sources.source(s.lib.settings.source()?)?;
     Some(src.name())
 }
 
@@ -199,7 +199,7 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
     .description(detail)
     .child(lines)
     .child(disclosure(s, &open_key))
-    .on_press(move |s: &mut State| s.lib.settings.source = Some(address.clone()));
+    .on_press(move |s: &mut State| s.lib.settings.open_source(address.clone()));
     let (address, on) = (src.address.clone(), src.on);
     let switch = interactive(
         el().key(format!("{key}-switch"))
@@ -798,7 +798,7 @@ pub(crate) fn close_missing(s: &mut State) -> bool {
     s.sources.missing.take().is_some()
 }
 
-pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
+pub(crate) fn missing_dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let id = s.sources.missing?;
     let (eng, inst) = (s.engine.get()?, s.find_instance(id)?);
     let why = eng.skip_of(s.session.doc.rec()?, inst)?;
@@ -892,7 +892,7 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
         "missing",
         crate::Scrim::Dialog,
         card,
-        [0.0; 2],
+        avoid,
     ))
 }
 

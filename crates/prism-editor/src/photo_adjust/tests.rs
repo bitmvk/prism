@@ -146,7 +146,7 @@ fn zoomed_drags_adjust_or_pan_by_the_setting() {
 
     rt.update(|s, _| {
         s.lib.show(crate::library_ui::Screen::Settings);
-        s.lib.settings.page = Some("general");
+        s.lib.settings.open_page("general");
     });
     rt.frame(1.0 / 60.0);
     tap(&mut rt, crate::settings_ui::keys::SETTING_GESTURE);

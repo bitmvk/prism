@@ -202,7 +202,7 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
     )
 }
 
-pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
+pub(crate) fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let d = s.session.guides.edits.leave.as_ref()?;
     let t = tok::theme(true);
     let look = crate::Look::of(s);
@@ -257,7 +257,7 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
         "guides-leave",
         crate::Scrim::Dialog,
         card,
-        [0.0; 2],
+        avoid,
     ))
 }
 

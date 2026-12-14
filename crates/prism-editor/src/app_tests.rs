@@ -309,6 +309,22 @@ pub(super) fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
         .rect
 }
 
+pub(super) fn assert_clear_of(
+    rt: &Runtime<State>,
+    keys: &[&str],
+    last_layout_window_h: f32,
+    inset: f32,
+) {
+    for key in keys {
+        let r = element_rect(rt, key);
+        assert!(
+            r[1] + r[3] <= last_layout_window_h - inset + 0.5,
+            "{key} is above the keyboard: {r:?}"
+        );
+        assert!(r[1] >= -0.5, "{key} is on screen: {r:?}");
+    }
+}
+
 pub(super) fn stage_settled(s: &State) -> bool {
     let t = &s.session.stage.target;
     let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.5);

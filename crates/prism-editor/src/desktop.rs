@@ -200,10 +200,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.bg)
         .child(bar)
         .child(main);
-    body.children(layers::editor_layers(s, NOTHING_TO_AVOID_ON_A_DESKTOP))
+    let avoid = [NO_SAFE_AREA_ON_A_DESKTOP, layers::keyboard_inset(cx)];
+    body.children(layers::editor_layers(s, avoid))
 }
 
-const NOTHING_TO_AVOID_ON_A_DESKTOP: layers::Avoid = [0.0, 0.0];
+const NO_SAFE_AREA_ON_A_DESKTOP: f32 = 0.0;
 
 pub(crate) fn on_popup_menu(s: &mut State, req: PopupMenuRequest, _: &mut Tx) {
     s.desk.popup_request = Some(req);

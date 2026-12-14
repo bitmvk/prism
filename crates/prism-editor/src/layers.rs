@@ -2,6 +2,20 @@ use super::*;
 
 pub(crate) type Avoid = [f32; 2];
 
+pub(crate) fn keyboard_inset(cx: &Cx<State>) -> f32 {
+    let keyboard = cx.keyboard_inset();
+    if keyboard.is_finite() {
+        keyboard.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn avoiding_the_keyboard(cx: &Cx<State>) -> Avoid {
+    let [top, _, bottom, _] = cx.safe_area();
+    [top, bottom.max(keyboard_inset(cx))]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shells {
     Both,
@@ -41,12 +55,12 @@ const EDITOR_LAYERS_BOTTOM_TO_TOP: &[Layer] = &[
         shells: Shells::Both,
     },
     Layer {
-        view: |s, _| els(ai_masks::popup(s)),
+        view: |s, avoid| els(ai_masks::popup(s, avoid)),
         close: |s, _| ai_masks::close_dialog(s),
         shells: Shells::Both,
     },
     Layer {
-        view: |s, _| els(instance_menu(s)),
+        view: |s, avoid| els(instance_menu(s, avoid)),
         close: |s, _| std::mem::take(&mut s.instance_menu),
         shells: Shells::Both,
     },
@@ -66,22 +80,22 @@ const EDITOR_LAYERS_BOTTOM_TO_TOP: &[Layer] = &[
         shells: Shells::TouchOnly,
     },
     Layer {
-        view: |s, _| els(masks::first_layer_dialog(s)),
+        view: |s, avoid| els(masks::first_layer_dialog(s, avoid)),
         close: |s, _| masks::cancel_first_layer_dialog(s),
         shells: Shells::Both,
     },
     Layer {
-        view: |s, _| els(pending_guides::dialog(s)),
+        view: |s, avoid| els(pending_guides::dialog(s, avoid)),
         close: |s, _| pending_guides::cancel_dialog(s),
         shells: Shells::Both,
     },
     Layer {
-        view: |s, _| els(ai_masks::run_dialog(s)),
+        view: |s, avoid| els(ai_masks::run_dialog(s, avoid)),
         close: |s, _| ai_masks::cancel_run(s),
         shells: Shells::Both,
     },
     Layer {
-        view: |s, _| els(tool_sources_ui::missing_dialog(s)),
+        view: |s, avoid| els(tool_sources_ui::missing_dialog(s, avoid)),
         close: |s, _| tool_sources_ui::close_missing(s),
         shells: Shells::Both,
     },

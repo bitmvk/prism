@@ -869,16 +869,16 @@ fn choose(s: &mut State, id: InstanceId, model: Option<ModelId>, quality: Option
     report_refusal_of(s, id, chosen, crate::Progress::Completed);
 }
 
-pub(crate) fn popup(s: &State) -> Option<[El; 2]> {
+pub(crate) fn popup(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     match s.ai.popup.as_ref()? {
-        Popup::Models(id) => models_menu(s, *id),
-        Popup::More(id, model) => model_menu(s, *id, model),
-        Popup::InferOn(_, model) => targets_card(s, model),
-        Popup::Settings(id) => settings_card(s, *id),
+        Popup::Models(id) => models_menu(s, *id, avoid),
+        Popup::More(id, model) => model_menu(s, *id, model, avoid),
+        Popup::InferOn(_, model) => targets_card(s, model, avoid),
+        Popup::Settings(id) => settings_card(s, *id, avoid),
     }
 }
 
-fn card(s: &State, key: &str, title: String, body: El) -> [El; 2] {
+fn card(s: &State, key: &str, title: String, body: El, avoid: crate::layers::Avoid) -> [El; 2] {
     let card = crate::value_entry::popup_card(
         s,
         key,
@@ -889,7 +889,7 @@ fn card(s: &State, key: &str, title: String, body: El) -> [El; 2] {
         },
         body,
     );
-    crate::modal_layers(crate::Look::of(s), key, crate::Scrim::Sheet, card, [0.0; 2])
+    crate::modal_layers(crate::Look::of(s), key, crate::Scrim::Sheet, card, avoid)
 }
 
 fn note(s: &str) -> El {
@@ -900,7 +900,7 @@ fn note(s: &str) -> El {
         .wrap()
 }
 
-fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
+fn models_menu(s: &State, id: InstanceId, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let inst = s.find_instance(id)?;
     let t = tok::theme(true);
     let current = layer_model(s, inst);
@@ -979,10 +979,15 @@ fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
     let body = col().w_full().gap(8.0).child(list).child(note(
         "More models can be downloaded in the Library's Settings.",
     ));
-    Some(card(s, "ai-models-menu", "Model".into(), body))
+    Some(card(s, "ai-models-menu", "Model".into(), body, avoid))
 }
 
-fn model_menu(s: &State, layer: InstanceId, model: &ModelId) -> Option<[El; 2]> {
+fn model_menu(
+    s: &State,
+    layer: InstanceId,
+    model: &ModelId,
+    avoid: crate::layers::Avoid,
+) -> Option<[El; 2]> {
     let m = s.ai.installed_model(model)?;
     let is_default = default_model(s).as_ref() == Some(model);
     let owned = model.clone();
@@ -1003,10 +1008,16 @@ fn model_menu(s: &State, layer: InstanceId, model: &ModelId) -> Option<[El; 2]> 
         .has_popup(rune::HasPopup::Dialog)
         .on_press(move |s: &mut State| s.ai.popup = Some(Popup::InferOn(layer, owned.clone())));
     let body = col().w_full().gap(2.0).child(make_default).child(infer_on);
-    Some(card(s, "ai-model-menu", m.manifest.name.clone(), body))
+    Some(card(
+        s,
+        "ai-model-menu",
+        m.manifest.name.clone(),
+        body,
+        avoid,
+    ))
 }
 
-fn targets_card(s: &State, model: &ModelId) -> Option<[El; 2]> {
+fn targets_card(s: &State, model: &ModelId, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let m = s.ai.installed_model(model)?;
     let list = targets(s, &m.manifest);
     let n = list.len();
@@ -1072,10 +1083,11 @@ fn targets_card(s: &State, model: &ModelId) -> Option<[El; 2]> {
         "ai-targets",
         format!("{} · infer on", m.manifest.name),
         body,
+        avoid,
     ))
 }
 
-fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
+fn settings_card(s: &State, id: InstanceId, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let inst = s.find_instance(id)?;
     let t = tok::theme(true);
     let mut sections: Vec<El> = EdgeChoice::refine(s)
@@ -1111,7 +1123,7 @@ fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
         sections.push(crate::segmented_control(buttons));
     }
     let body = col().w_full().gap(4.0).px(4.0).children(sections);
-    Some(card(s, "ai-dialog", "Mask settings".into(), body))
+    Some(card(s, "ai-dialog", "Mask settings".into(), body, avoid))
 }
 
 fn model_picker(s: &State, id: InstanceId) -> El {
@@ -1254,7 +1266,7 @@ pub(crate) fn cancel_run(s: &mut State) -> bool {
     true
 }
 
-pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
+pub(crate) fn run_dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let run = s.ai.run.as_ref()?;
     let req = (s.bakes.running.get(&run.layer)).filter(|q| q.seq == run.seq)?;
     let t = tok::theme(true);
@@ -1313,7 +1325,7 @@ pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
         "ai-run",
         crate::Scrim::Dialog,
         card,
-        [0.0; 2],
+        avoid,
     ))
 }
 

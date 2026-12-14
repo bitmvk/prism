@@ -1,5 +1,7 @@
 use super::*;
-use crate::app_tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
+use crate::app_tests::{
+    assert_clear_of, element_rect, idle, opened, opened_at, settle, tap, toggle_stack,
+};
 use crate::history::{self, Dir};
 use crate::masks::MaskNames;
 use crate::masks::tests::{add, adjust, done, new_mask, settled, tap_off_name};
@@ -344,17 +346,6 @@ fn default_mask_names_are_unique_across_nested_masks() {
     });
     let titles = [ids.0, ids.1, ids.2, ids.3].map(|id| MaskNames::of(&rec).title(id).to_string());
     assert_eq!(titles, ["Mask 1", "Mask 3", "Mask 2", "Mask 4"]);
-}
-
-fn assert_clear_of(rt: &Rt, keys: &[&str], last_layout_window_h: f32, inset: f32) {
-    for key in keys {
-        let r = element_rect(rt, key);
-        assert!(
-            r[1] + r[3] <= last_layout_window_h - inset + 0.5,
-            "{key} is above the keyboard: {r:?}"
-        );
-        assert!(r[1] >= -0.5, "{key} is on screen: {r:?}");
-    }
 }
 
 #[test]

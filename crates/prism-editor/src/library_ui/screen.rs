@@ -119,7 +119,12 @@ pub(super) fn accent_button(key: &str, label: &str) -> El {
     value_entry::dialog_button(crate::Look::Touch, key, label, DialogTone::Primary)
 }
 
-pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
+pub(crate) fn library_view(
+    s: &State,
+    area: [f32; 4],
+    scale: f32,
+    avoid: crate::layers::Avoid,
+) -> El {
     let t = tok::theme(true);
     let lib = &s.lib;
     let shown = lib.shown(ShownQuery::EveryPlacedPhoto);
@@ -254,7 +259,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
         ));
     }
     let stack = out_body.child(stack);
-    page(area, top_bar(bar), stack).children(confirm_layers(s, area))
+    page(area, top_bar(bar), stack).children(confirm_layers(s, avoid))
 }
 
 fn reading_line(reading: usize) -> El {
@@ -311,7 +316,7 @@ fn confirmation(n: usize, confirm: LibraryConfirm) -> Confirmation {
     }
 }
 
-pub(super) fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
+pub(super) fn confirm_layers(s: &State, avoid: crate::layers::Avoid) -> Vec<El> {
     let Some(confirm) = s.lib.confirm else {
         return Vec::new();
     };
@@ -344,7 +349,7 @@ pub(super) fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
         buttons,
     )
     .modal(true, cancel);
-    modal_layers(look, c.name, crate::Scrim::Dialog, card, [area[0], area[2]]).into()
+    modal_layers(look, c.name, crate::Scrim::Dialog, card, avoid).into()
 }
 
 pub(super) fn bands_view(s: &State, scale: f32) -> El {

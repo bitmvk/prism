@@ -490,7 +490,7 @@ fn add_source(s: &mut State, address: Address, index: Index) {
     keep(s);
     s.sources.adding = None;
     s.lib.settings.dialog = None;
-    s.lib.settings.source = Some(text);
+    s.lib.settings.open_source(text);
 }
 
 pub(crate) fn set_on(s: &mut State, address: &str, on: bool) {
@@ -516,7 +516,7 @@ pub(crate) fn remove(s: &mut State, address: &str) {
     }
     s.sources.sources.retain(|src| src.address != address);
     keep(s);
-    s.lib.settings.source = None;
+    s.lib.settings.close_source();
     reload(s);
 }
 

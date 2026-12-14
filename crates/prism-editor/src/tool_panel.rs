@@ -703,7 +703,7 @@ pub(crate) fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
     specs.iter().any(|p| !p.hidden && kind_has(&p.kind))
 }
 
-pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
+pub(crate) fn instance_menu(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return None;
     };
@@ -790,7 +790,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
         crate::tool_panel::keys::INSTANCE_MENU,
         crate::Scrim::Sheet,
         card,
-        [0.0; 2],
+        avoid,
     ))
 }
 
