@@ -1050,10 +1050,12 @@ pub(super) fn empty(s: &State, reading: usize) -> El {
             .grow(1.0)
             .center()
             .gap(12.0)
-            .child(crate::spinner::prism_spinner(
+            .child(crate::spinner::prism_spinner_for(
+                s.lib.reading_spinner.mode(),
                 "desk-lib-reading-spinner",
                 152.0,
                 s.lib.reading_spinner.seed(),
+                s.lib.reading_spinner.smooth_shot(),
                 s.lib.reading_spinner.shot(),
             ))
             .child(reading_line("desk-lib-reading", reading));

@@ -42,7 +42,7 @@ pub(crate) fn opposite(heading: Point) -> Point {
     [-heading[0], -heading[1]]
 }
 
-fn dot(a: Point, b: Point) -> f32 {
+pub(crate) fn dot(a: Point, b: Point) -> f32 {
     a[0] * b[0] + a[1] * b[1]
 }
 

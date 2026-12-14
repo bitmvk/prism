@@ -232,31 +232,45 @@ fn aspect_of(w: u32, h: u32) -> f32 {
 pub(crate) struct ReadingSpinner {
     started_clock: Option<f64>,
     seed: u64,
+    smooth_shot: usize,
     shot: usize,
+    mode: crate::spinner::SpinnerMode,
 }
 
 impl ReadingSpinner {
-    fn advance(&mut self, reading: bool, clock: f64, tx: &mut Tx) -> bool {
+    fn advance(&mut self, reading: bool, gpu_busy: bool, clock: f64, tx: &mut Tx) -> bool {
         if !reading {
             let was = self.started_clock.take().is_some();
+            self.smooth_shot = 0;
             self.shot = 0;
+            self.mode = crate::spinner::SpinnerMode::Smooth;
             return was;
         }
+        let next_mode = match gpu_busy {
+            true => crate::spinner::SpinnerMode::Stepped,
+            false => crate::spinner::SpinnerMode::Smooth,
+        };
+        let mode_changed = self.mode != next_mode;
+        self.mode = next_mode;
         let started = match self.started_clock {
             Some(at) => at,
             None => {
                 self.seed = self.seed.wrapping_add(1);
                 self.started_clock = Some(clock);
+                self.smooth_shot = 0;
                 self.shot = 0;
                 clock
             }
         };
         let secs = clock - started;
         tx.wake_after(Duration::from_secs_f64(
-            crate::spinner::secs_until_next_shot(secs),
+            crate::spinner::secs_until_next_step(self.mode, secs),
         ));
-        let shot = crate::spinner::shot_at(secs);
-        let advanced = shot != self.shot;
+        let shot = crate::spinner::step_at(self.mode, secs);
+        if self.mode == crate::spinner::SpinnerMode::Smooth {
+            self.smooth_shot = shot;
+        }
+        let advanced = shot != self.shot || mode_changed;
         if advanced {
             self.shot = shot;
             tx.animated();
@@ -264,8 +278,16 @@ impl ReadingSpinner {
         advanced
     }
 
+    pub(crate) fn mode(&self) -> crate::spinner::SpinnerMode {
+        self.mode
+    }
+
     pub(crate) fn seed(&self) -> u64 {
         self.seed
+    }
+
+    pub(crate) fn smooth_shot(&self) -> usize {
+        self.smooth_shot
     }
 
     pub(crate) fn shot(&self) -> usize {
@@ -1528,10 +1550,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         changed = true;
         carry_out_once_placed(s, placed);
     }
+    let gpu_busy = s.lib.thumbs.in_flight() || s.bakes.in_flight();
     changed |= s
         .lib
         .reading_spinner
-        .advance(s.lib.library.holds_any(), clock, tx);
+        .advance(s.lib.library.holds_any(), gpu_busy, clock, tx);
     crate::needs::Needs::rebuild_if(changed)
 }
 

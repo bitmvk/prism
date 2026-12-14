@@ -4,13 +4,36 @@ mod optics;
 use glass::{prism_body, prism_edges};
 use optics::{
     GLASS_INDEX_WHITE, Point, Prism, SPECTRUM_SLICES, Tent, between, dispersed_color, distance,
-    heading_at, layer, lerp, minus, normalized, offset, opposite, reflectance, reflected,
+    dot, heading_at, layer, lerp, minus, normalized, offset, opposite, reflectance, reflected,
     refracted, refractive_index, slice_edge,
 };
 use rune::ShapeGradient as Gradient;
-use rune::{Beat, Color, Curve, Easing, El, MotionBlur, Sequence, Shape, el};
+use rune::{Beat, Color, Curve, Easing, El, LineCap, MotionBlur, Sequence, Shape, Transition, el};
 
 const HEIGHT_PER_WIDTH: f32 = 0.84;
+const MODE_MORPH_SECS: f32 = 0.36;
+const MODE_SWITCH_ENTER_SECS: f32 = 0.32;
+const MODE_SWITCH_EXIT_SECS: f32 = 0.18;
+const STEPPED_TICK_SECS: f64 = 0.3;
+const STEPPED_TICKS: usize = 6;
+const STEPPED_PRISM_RADIUS_PER_WIDTH: f32 = 0.16;
+const STEPPED_RING_INNER_PER_WIDTH: f32 = 0.27;
+const STEPPED_RING_OUTER_ACTIVE_PER_WIDTH: f32 = 0.37;
+const STEPPED_RING_OUTER_PREV_PER_WIDTH: f32 = 0.335;
+const STEPPED_RING_OUTER_REST_PER_WIDTH: f32 = 0.31;
+const STEPPED_STROKE_ACTIVE_PER_WIDTH: f32 = 0.028;
+const STEPPED_STROKE_PREV_PER_WIDTH: f32 = 0.018;
+const STEPPED_STROKE_REST_PER_WIDTH: f32 = 0.014;
+const STEPPED_TINT_OPACITY: f32 = 0.14;
+const STEPPED_PREV_OPACITY: f32 = 0.5;
+const STEPPED_REST_OPACITY: f32 = 0.18;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SpinnerMode {
+    #[default]
+    Smooth,
+    Stepped,
+}
 
 const SHOT_SECS: f64 = 1.95;
 const PATHS: usize = 30;
@@ -289,6 +312,30 @@ fn trace(prism: &Prism, incident: Ray, width: f32) -> Vec<Stretch> {
 }
 
 impl Stretch {
+    fn across_in_slice_order(&self) -> Point {
+        let run = normalized(minus(middle(&self.to), middle(&self.from)));
+        let left_of_run = [-run[1], run[0]];
+        let last = self.from.len() - 1;
+        let red_to_violet_spread = [
+            self.from[last][0] - self.from[0][0] + self.to[last][0] - self.to[0][0],
+            self.from[last][1] - self.from[0][1] + self.to[last][1] - self.to[0][1],
+        ];
+        if dot(red_to_violet_spread, left_of_run) < 0.0 {
+            opposite(left_of_run)
+        } else {
+            left_of_run
+        }
+    }
+
+    fn shown_slice_edge(&self, ray: usize, along: f32, beam_width: f32) -> Point {
+        let lane = slice_edge(self.first_slice_edge + ray) - 0.5;
+        offset(
+            between(self.from[ray], self.to[ray], along),
+            self.across_in_slice_order(),
+            lane * beam_width,
+        )
+    }
+
     fn lit_between(
         &self,
         shape: Shape,
@@ -299,17 +346,8 @@ impl Stretch {
         let duration = (self.arrives_at - self.departs_at).max(f32::EPSILON);
         let along = |moment: f32| (moment - self.departs_at) / duration;
         let (near, far) = (along(lit.0), along(lit.1));
-        let run = normalized(minus(middle(&self.to), middle(&self.from)));
-        let across = [-run[1], run[0]];
         let slice_share = beam_width / SPECTRUM_SLICES as f32;
-        let shown = |ray: usize, along: f32| {
-            let lane = slice_edge(self.first_slice_edge + ray) - 0.5;
-            offset(
-                between(self.from[ray], self.to[ray], along),
-                across,
-                lane * beam_width,
-            )
-        };
+        let shown = |ray: usize, along: f32| self.shown_slice_edge(ray, along, beam_width);
         let opacity = |along: f32, glow: f32| {
             self.intensity.powf(SHOWN_OPACITY_GAMMA) * self.fade.at(along) * glow * PEAK_OPACITY
         };
@@ -456,26 +494,60 @@ fn random_incident_ray(center: Point, circumradius: f32, prism_angle: f32, dice:
     }
 }
 
-fn spinning_prism(key: &str, center: Point, circumradius: f32, edge_width: f32, angle: f32) -> El {
+fn nearest_upright_angle(from_angle: f32) -> f32 {
+    let third_turn = std::f32::consts::TAU / 3.0;
+    (from_angle / third_turn).round() * third_turn
+}
+
+fn morphed_prism(
+    key: &str,
+    center: Point,
+    circumradius: f32,
+    edge_width: f32,
+    angle: f32,
+    scale: f32,
+    rotate_curve: Curve,
+    blur: bool,
+    tint_color: Option<Color>,
+) -> El {
     let half = circumradius * PRISM_BOX_IN_CIRCUMRADII / 2.0;
     let size = [half * 2.0, half * 2.0];
     let upright = Prism::turned([half, half], circumradius, 0.0);
-    el().key(format!("{key}-prism"))
+    let mut node = el()
+        .key(format!("{key}-prism"))
         .absolute(center[0] - half, center[1] - half)
         .size(size[0], size[1])
         .rotate(angle)
-        .rotate_motion(Curve::tween(SPIN_SECS, SPIN_ACCELERATING_THEN_DECELERATING))
-        .motion_blur(MotionBlur::auto().with_shutter_angle(SPIN_BLUR_SHUTTER_DEG))
-        .child(layer(
-            format!("{key}-prism-body"),
-            size,
-            prism_body(&upright, edge_width),
-        ))
-        .child(layer(
-            format!("{key}-prism-edges"),
-            size,
-            prism_edges(&upright, edge_width),
-        ))
+        .rotate_motion(rotate_curve)
+        .scale(scale)
+        .scale_motion(Curve::tween(MODE_MORPH_SECS, Easing::EASE_OUT));
+    if blur {
+        node = node.motion_blur(MotionBlur::auto().with_shutter_angle(SPIN_BLUR_SHUTTER_DEG));
+    }
+    node = node.child(layer(
+        format!("{key}-prism-body"),
+        size,
+        prism_body(&upright, edge_width),
+    ));
+    if let Some(color) = tint_color {
+        let tint = Shape::new().fill(
+            vec![upright.apex, upright.base_right, upright.base_left],
+            color,
+        );
+        node = node.child(
+            layer(format!("{key}-prism-tint"), size, tint)
+                .transition(Transition::opacity())
+                .transition_motion(
+                    Curve::tween(MODE_SWITCH_ENTER_SECS, Easing::EASE_OUT),
+                    Curve::tween(MODE_SWITCH_EXIT_SECS, Easing::EASE_IN),
+                ),
+        );
+    }
+    node.child(layer(
+        format!("{key}-prism-edges"),
+        size,
+        prism_edges(&upright, edge_width),
+    ))
 }
 
 pub(crate) fn shot_at(secs_into_run: f64) -> usize {
@@ -486,32 +558,150 @@ pub(crate) fn secs_until_next_shot(secs_into_run: f64) -> f64 {
     (shot_at(secs_into_run) + 1) as f64 * SHOT_SECS - secs_into_run.max(0.0)
 }
 
-pub(crate) fn prism_spinner(key: &str, width: f32, run_seed: u64, shot: usize) -> El {
+pub(crate) fn step_at(mode: SpinnerMode, secs_into_run: f64) -> usize {
+    match mode {
+        SpinnerMode::Smooth => shot_at(secs_into_run),
+        SpinnerMode::Stepped => (secs_into_run.max(0.0) / STEPPED_TICK_SECS) as usize,
+    }
+}
+
+pub(crate) fn secs_until_next_step(mode: SpinnerMode, secs_into_run: f64) -> f64 {
+    match mode {
+        SpinnerMode::Smooth => secs_until_next_shot(secs_into_run),
+        SpinnerMode::Stepped => {
+            (step_at(mode, secs_into_run) + 1) as f64 * STEPPED_TICK_SECS - secs_into_run.max(0.0)
+        }
+    }
+}
+
+fn stepped_tick_color(index: usize) -> Color {
+    let t = index as f32 / (STEPPED_TICKS - 1) as f32;
+    dispersed_color(t, 1.0)
+}
+
+fn stepped_ticks_shape(center: Point, width: f32, active: usize) -> Shape {
+    let mut shape = Shape::new();
+    let r1 = width * STEPPED_RING_INNER_PER_WIDTH;
+    for i in 0..STEPPED_TICKS {
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / STEPPED_TICKS as f32;
+        let dir = [angle.cos(), angle.sin()];
+        let dist = (active + STEPPED_TICKS - i) % STEPPED_TICKS;
+        let (r2, stroke, opacity) = match dist {
+            0 => (
+                width * STEPPED_RING_OUTER_ACTIVE_PER_WIDTH,
+                (width * STEPPED_STROKE_ACTIVE_PER_WIDTH).max(2.5),
+                1.0,
+            ),
+            1 => (
+                width * STEPPED_RING_OUTER_PREV_PER_WIDTH,
+                (width * STEPPED_STROKE_PREV_PER_WIDTH).max(1.8),
+                STEPPED_PREV_OPACITY,
+            ),
+            _ => (
+                width * STEPPED_RING_OUTER_REST_PER_WIDTH,
+                (width * STEPPED_STROKE_REST_PER_WIDTH).max(1.4),
+                STEPPED_REST_OPACITY,
+            ),
+        };
+        let color = stepped_tick_color(i).alpha(opacity);
+        shape = shape.line(offset(center, dir, r1), offset(center, dir, r2), stroke, LineCap::Round, color);
+    }
+    shape
+}
+
+pub(crate) fn prism_spinner_for(
+    mode: SpinnerMode,
+    key: &str,
+    width: f32,
+    run_seed: u64,
+    smooth_shot: usize,
+    step: usize,
+) -> El {
     let size = [width, width * HEIGHT_PER_WIDTH];
     let circumradius = width * PRISM_CIRCUMRADIUS_PER_WIDTH;
     let center = [width / 2.0, size[1] / 2.0];
-    let angle = prism_angle_during(run_seed, shot);
-    let prism = Prism::turned(center, circumradius, angle);
     let edge_width = (width * 0.007).max(1.0);
-    let beam_width = (width * BEAM_WIDTH_PER_WIDTH).max(1.5);
-    let mut dice = Dice::for_shot(run_seed, shot % PATHS);
-    let stretches = legible_random_shot(&prism, center, circumradius, angle, width, &mut dice);
-    let whole = (stretches.iter()).map(|s| s.arrives_at).fold(0.0, f32::max);
+    let smooth_angle = prism_angle_during(run_seed, smooth_shot);
     let mut root = el()
         .key(key.to_string())
         .size(size[0], size[1])
-        .a11y_hidden()
-        .child(spinning_prism(key, center, circumradius, edge_width, angle));
-    for moment in 0..MOMENTS_PER_SHOT {
-        let tent = Tent::around(moment, MOMENTS_PER_SHOT);
-        let light = layer(
-            format!("{key}-shot-{shot}-moment-{moment}"),
-            size,
-            light_at_moment(&stretches, tent, whole, beam_width),
-        );
-        root = root.child(light.sequence(flash_when_reached(tent.peak)));
+        .a11y_hidden();
+    match mode {
+        SpinnerMode::Smooth => {
+            let prism = Prism::turned(center, circumradius, smooth_angle);
+            let beam_width = (width * BEAM_WIDTH_PER_WIDTH).max(1.5);
+            let mut dice = Dice::for_shot(run_seed, smooth_shot % PATHS);
+            let stretches =
+                legible_random_shot(&prism, center, circumradius, smooth_angle, width, &mut dice);
+            let whole = (stretches.iter()).map(|s| s.arrives_at).fold(0.0, f32::max);
+            let mut light_group = el()
+                .key(format!("{key}-smooth-light"))
+                .absolute(0.0, 0.0)
+                .size(size[0], size[1])
+                .transition(Transition::opacity())
+                .transition_motion(
+                    Curve::tween(MODE_SWITCH_ENTER_SECS, Easing::EASE_OUT),
+                    Curve::tween(MODE_SWITCH_EXIT_SECS, Easing::EASE_IN),
+                );
+            for moment in 0..MOMENTS_PER_SHOT {
+                let tent = Tent::around(moment, MOMENTS_PER_SHOT);
+                let light = layer(
+                    format!("{key}-shot-{smooth_shot}-moment-{moment}"),
+                    size,
+                    light_at_moment(&stretches, tent, whole, beam_width),
+                );
+                light_group = light_group.child(light.sequence(flash_when_reached(tent.peak)));
+            }
+            root = root
+                .child(morphed_prism(
+                    key,
+                    center,
+                    circumradius,
+                    edge_width,
+                    smooth_angle,
+                    1.0,
+                    Curve::tween(SPIN_SECS, SPIN_ACCELERATING_THEN_DECELERATING),
+                    true,
+                    None,
+                ))
+                .child(light_group);
+        }
+        SpinnerMode::Stepped => {
+            let active = step % STEPPED_TICKS;
+            let stepped_scale = STEPPED_PRISM_RADIUS_PER_WIDTH / PRISM_CIRCUMRADIUS_PER_WIDTH;
+            let upright_angle = nearest_upright_angle(smooth_angle);
+            let ticks_group = el()
+                .key(format!("{key}-stepped-ticks"))
+                .absolute(0.0, 0.0)
+                .size(size[0], size[1])
+                .transition(Transition::opacity())
+                .transition_motion(
+                    Curve::tween(MODE_SWITCH_ENTER_SECS, Easing::EASE_OUT),
+                    Curve::tween(MODE_SWITCH_EXIT_SECS, Easing::EASE_IN),
+                )
+                .child(layer(
+                    format!("{key}-ticks-{active}"),
+                    size,
+                    stepped_ticks_shape(center, width, active),
+                ));
+            root = root.child(ticks_group).child(morphed_prism(
+                key,
+                center,
+                circumradius,
+                edge_width,
+                upright_angle,
+                stepped_scale,
+                Curve::tween(MODE_MORPH_SECS, Easing::EASE_OUT),
+                false,
+                Some(stepped_tick_color(active).alpha(STEPPED_TINT_OPACITY)),
+            ));
+        }
     }
     root
+}
+
+pub(crate) fn prism_spinner(key: &str, width: f32, run_seed: u64, shot: usize) -> El {
+    prism_spinner_for(SpinnerMode::Smooth, key, width, run_seed, shot, shot)
 }
 
 #[cfg(test)]
@@ -542,6 +732,47 @@ mod tests {
         }
     }
 
+    fn lateral_order_is_kept_along(stretch: &Stretch, beam_width: f32) -> bool {
+        let across = stretch.across_in_slice_order();
+        let lateral_gap = |ray: usize, along: f32| {
+            dot(
+                minus(
+                    stretch.shown_slice_edge(ray + 1, along, beam_width),
+                    stretch.shown_slice_edge(ray, along, beam_width),
+                ),
+                across,
+            )
+        };
+        (0..stretch.from.len() - 1).all(|ray| lateral_gap(ray, 0.0) * lateral_gap(ray, 1.0) > 0.0)
+    }
+
+    #[test]
+    fn dispersed_slices_never_cross_each_other_inside_the_prism() {
+        let width = 152.0;
+        let circumradius = width * PRISM_CIRCUMRADIUS_PER_WIDTH;
+        let center = [width / 2.0, width * HEIGHT_PER_WIDTH / 2.0];
+        let beam_width = (width * BEAM_WIDTH_PER_WIDTH).max(1.5);
+        for run_seed in 0..12 {
+            for shot in 0..PATHS * 3 {
+                let angle = prism_angle_during(run_seed, shot);
+                let prism = Prism::turned(center, circumradius, angle);
+                let mut dice = Dice::for_shot(run_seed, shot % PATHS);
+                for _ in 0..MOST_REDRAWS_FOR_A_LEGIBLE_SHOT {
+                    let incident = random_incident_ray(center, circumradius, angle, &mut dice);
+                    for inside in trace(&prism, incident, width)
+                        .iter()
+                        .filter(|stretch| stretch.fade == Fade::Steady)
+                    {
+                        assert!(
+                            lateral_order_is_kept_along(inside, beam_width),
+                            "slices cross inside the prism for seed {run_seed}, shot {shot}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_prism_turns_at_least_the_shortest_spin_before_every_shot() {
         let shortest = SPIN_TURNS.0 * std::f32::consts::TAU;
@@ -551,6 +782,27 @@ mod tests {
                 turned >= shortest - 1e-3,
                 "shot {shot} turned only {turned}"
             );
+        }
+    }
+
+    #[test]
+    fn the_stepped_spinner_advances_once_per_tick_and_renders_every_tick() {
+        assert_eq!(step_at(SpinnerMode::Stepped, -0.5), 0);
+        assert_eq!(step_at(SpinnerMode::Stepped, 0.0), 0);
+        assert_eq!(step_at(SpinnerMode::Stepped, STEPPED_TICK_SECS - 0.001), 0);
+        assert_eq!(step_at(SpinnerMode::Stepped, STEPPED_TICK_SECS), 1);
+        let wait = secs_until_next_step(SpinnerMode::Stepped, STEPPED_TICK_SECS * 2.25);
+        assert!((wait - STEPPED_TICK_SECS * 0.75).abs() < 1e-9);
+        for step in 0..STEPPED_TICKS * 2 {
+            let _ = prism_spinner_for(SpinnerMode::Stepped, "spinner", 152.0, 0, 2, step);
+        }
+        let third_turn = std::f32::consts::TAU / 3.0;
+        for deg in [-170, -45, 0, 28, 75, 195, 520] {
+            let from = (deg as f32).to_radians();
+            let to = nearest_upright_angle(from);
+            assert!((to - from).abs() <= third_turn / 2.0 + 1e-4);
+            let rem = (to / third_turn).round() * third_turn - to;
+            assert!(rem.abs() < 1e-4);
         }
     }
 }
