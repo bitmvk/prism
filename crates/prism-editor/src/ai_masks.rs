@@ -35,6 +35,7 @@ pub(crate) struct Run {
     pub(crate) layer: InstanceId,
     seq: u64,
     model: ModelId,
+    light_shot: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -199,12 +200,33 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
             layer: id,
             seq,
             model,
+            light_shot: 0,
         });
     }
 }
 
-pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
-    let mut changed = false;
+fn advance_light_shot(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
+    let Some(run) = s.ai.run.as_mut() else {
+        return false;
+    };
+    let Some(req) = (s.bakes.running.get(&run.layer)).filter(|q| q.seq == run.seq) else {
+        return false;
+    };
+    let secs_into_run = clock - req.started_clock;
+    tx.wake_after(std::time::Duration::from_secs_f64(
+        crate::spinner::secs_until_next_shot(secs_into_run),
+    ));
+    let shot = crate::spinner::shot_at(secs_into_run);
+    let advanced = shot != run.light_shot;
+    if advanced {
+        run.light_shot = shot;
+        tx.animated();
+    }
+    advanced
+}
+
+pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut rune::Tx) -> crate::needs::Needs {
+    let mut changed = advance_light_shot(s, clock, tx);
     if (s.ai.run.as_ref())
         .is_some_and(|r| (s.bakes.running.get(&r.layer)).is_none_or(|q| q.seq != r.seq))
     {
@@ -1424,6 +1446,7 @@ const MODEL_ROW_H: f32 = 48.0;
 const NOTE_H: f32 = 32.0;
 const ERROR_H: f32 = 54.0;
 const MAKE_H: f32 = 48.0;
+const RUN_SPINNER_WIDTH: f32 = 152.0;
 
 pub(crate) fn cancel_run(s: &mut State) -> bool {
     let Some(run) = s.ai.run.take() else {
@@ -1458,8 +1481,9 @@ pub(crate) fn run_dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 
         .modal(true, |_: &mut State| {})
         .child(crate::spinner::prism_spinner(
             "ai-run-spinner",
-            112.0,
-            t.card,
+            RUN_SPINNER_WIDTH,
+            run.seq,
+            run.light_shot,
         ))
         .child(
             text("Making the mask")

@@ -1994,7 +1994,7 @@ const POLLED: &[Polled] = &[
         owes: |s| s.bakes.in_flight().then_some(InFlight::Bakes),
     },
     Polled {
-        poll: |s, _| ai_masks::poll(s),
+        poll: |s, p| ai_masks::poll(s, p.clock, p.tx),
         owes: |s| s.ai.in_flight().then_some(InFlight::AiMasks),
     },
     Polled {
