@@ -232,66 +232,26 @@ fn aspect_of(w: u32, h: u32) -> f32 {
 pub(crate) struct ReadingSpinner {
     started_clock: Option<f64>,
     seed: u64,
-    smooth_shot: usize,
-    shot: usize,
-    mode: crate::spinner::SpinnerMode,
+    pace: crate::spinner::Pace,
 }
 
 impl ReadingSpinner {
     fn advance(&mut self, reading: bool, gpu_busy: bool, clock: f64, tx: &mut Tx) -> bool {
         if !reading {
             let was = self.started_clock.take().is_some();
-            self.smooth_shot = 0;
-            self.shot = 0;
-            self.mode = crate::spinner::SpinnerMode::Smooth;
+            self.pace = crate::spinner::Pace::default();
             return was;
         }
-        let next_mode = match gpu_busy {
-            true => crate::spinner::SpinnerMode::Stepped,
-            false => crate::spinner::SpinnerMode::Smooth,
-        };
-        let mode_changed = self.mode != next_mode;
-        self.mode = next_mode;
-        let started = match self.started_clock {
-            Some(at) => at,
-            None => {
-                self.seed = self.seed.wrapping_add(1);
-                self.started_clock = Some(clock);
-                self.smooth_shot = 0;
-                self.shot = 0;
-                clock
-            }
-        };
-        let secs = clock - started;
-        tx.wake_after(Duration::from_secs_f64(
-            crate::spinner::secs_until_next_step(self.mode, secs),
-        ));
-        let shot = crate::spinner::step_at(self.mode, secs);
-        if self.mode == crate::spinner::SpinnerMode::Smooth {
-            self.smooth_shot = shot;
-        }
-        let advanced = shot != self.shot || mode_changed;
-        if advanced {
-            self.shot = shot;
-            tx.animated();
-        }
-        advanced
+        let started = *self.started_clock.get_or_insert_with(|| {
+            self.seed = self.seed.wrapping_add(1);
+            self.pace = crate::spinner::Pace::default();
+            clock
+        });
+        self.pace.advance(gpu_busy, clock - started, tx)
     }
 
-    pub(crate) fn mode(&self) -> crate::spinner::SpinnerMode {
-        self.mode
-    }
-
-    pub(crate) fn seed(&self) -> u64 {
-        self.seed
-    }
-
-    pub(crate) fn smooth_shot(&self) -> usize {
-        self.smooth_shot
-    }
-
-    pub(crate) fn shot(&self) -> usize {
-        self.shot
+    pub(crate) fn spinner(&self, key: &str, width: f32) -> El {
+        self.pace.spinner(key, width, self.seed)
     }
 }
 
@@ -877,8 +837,7 @@ fn stand_in_matches_aspect(thumb: &Thumb, known_aspect: Option<f32>) -> bool {
     let actual = aspect_of(thumb.width, thumb.height);
     let contradicts = (expected > 1.0 + ORIENTATION_MATCH_MARGIN
         && actual < 1.0 - ORIENTATION_MATCH_MARGIN)
-        || (expected < 1.0 - ORIENTATION_MATCH_MARGIN
-            && actual > 1.0 + ORIENTATION_MATCH_MARGIN);
+        || (expected < 1.0 - ORIENTATION_MATCH_MARGIN && actual > 1.0 + ORIENTATION_MATCH_MARGIN);
     !contradicts
 }
 

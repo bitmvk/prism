@@ -170,6 +170,48 @@ fn background_waits_for_make_mask_then_runs_its_model() {
 }
 
 #[test]
+fn the_run_spinner_steps_only_while_a_stage_runs_on_the_gpu() {
+    let mut rt = opened();
+    with_store(&mut rt, "spinner-follows-the-gpu", false);
+    let id = add_ai(&mut rt, "subject");
+    bake(&mut rt.state, id);
+    let started = rt.state.bakes.running[&id].started_clock;
+    let mut pace_at = |gpu_in_use: bool, secs_into_run: f64| {
+        pace_the_run_spinner_by(
+            &mut rt.state,
+            gpu_in_use,
+            started + secs_into_run,
+            &mut rune::Tx::default(),
+        );
+        let run = rt.state.ai.run.as_ref().expect("the run goes on");
+        (run.pace.mode(), run.pace.smooth_shot())
+    };
+    use crate::spinner::SpinnerMode::{Smooth, Stepped};
+    let (subject_on_the_npu, matting_on_the_gpu, subject_on_the_gpu, matting_on_the_cpu) = (
+        pace_at(false, 4.0),
+        pace_at(true, 4.5),
+        pace_at(true, 9.0),
+        pace_at(false, 9.5),
+    );
+    assert_eq!(subject_on_the_npu.0, Smooth);
+    assert_eq!(
+        matting_on_the_gpu,
+        (Stepped, subject_on_the_npu.1),
+        "the prism morphs from where the light left it"
+    );
+    assert_eq!(
+        subject_on_the_gpu,
+        (Stepped, subject_on_the_npu.1),
+        "ticks never turn the prism"
+    );
+    assert_eq!(matting_on_the_cpu.0, Smooth);
+    assert!(
+        run_dialog(&rt.state, [0.0; 2]).is_some(),
+        "the dialog draws every mode"
+    );
+}
+
+#[test]
 fn cancel_stops_the_run() {
     let mut rt = opened();
     with_store(&mut rt, "cancel-run", false);

@@ -35,8 +35,7 @@ pub(crate) struct Run {
     pub(crate) layer: InstanceId,
     seq: u64,
     model: ModelId,
-    light_shot: usize,
-    spinner_mode: crate::spinner::SpinnerMode,
+    pace: crate::spinner::Pace,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -183,20 +182,6 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
         );
     }
     let matting_model = matting.then(|| matting_choice(s)).flatten();
-    let uses_gpu = s
-        .ai
-        .installed_model(&model)
-        .into_iter()
-        .chain(
-            matting_model
-                .as_ref()
-                .and_then(|id| s.ai.installed_model(id)),
-        )
-        .any(|m| enabled(&targets(s, &m.manifest)).contains(&Accelerator::Gpu));
-    let spinner_mode = match uses_gpu {
-        true => crate::spinner::SpinnerMode::Stepped,
-        false => crate::spinner::SpinnerMode::Smooth,
-    };
     let timing = crate::bakes::BakeTiming::Mask {
         model: model.clone(),
         two_pass: refine.two_pass(),
@@ -216,34 +201,28 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
             layer: id,
             seq,
             model,
-            light_shot: 0,
-            spinner_mode,
+            pace: crate::spinner::Pace::default(),
         });
     }
 }
 
-fn advance_light_shot(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
+fn advance_the_run_spinner(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
+    let gpu_in_use = s.ai.store.as_ref().is_some_and(|store| store.gpu_in_use());
+    pace_the_run_spinner_by(s, gpu_in_use, clock, tx)
+}
+
+fn pace_the_run_spinner_by(s: &mut State, gpu_in_use: bool, clock: f64, tx: &mut rune::Tx) -> bool {
     let Some(run) = s.ai.run.as_mut() else {
         return false;
     };
     let Some(req) = (s.bakes.running.get(&run.layer)).filter(|q| q.seq == run.seq) else {
         return false;
     };
-    let secs_into_run = clock - req.started_clock;
-    tx.wake_after(std::time::Duration::from_secs_f64(
-        crate::spinner::secs_until_next_step(run.spinner_mode, secs_into_run),
-    ));
-    let shot = crate::spinner::step_at(run.spinner_mode, secs_into_run);
-    let advanced = shot != run.light_shot;
-    if advanced {
-        run.light_shot = shot;
-        tx.animated();
-    }
-    advanced
+    run.pace.advance(gpu_in_use, clock - req.started_clock, tx)
 }
 
 pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut rune::Tx) -> crate::needs::Needs {
-    let mut changed = advance_light_shot(s, clock, tx);
+    let mut changed = advance_the_run_spinner(s, clock, tx);
     if (s.ai.run.as_ref())
         .is_some_and(|r| (s.bakes.running.get(&r.layer)).is_none_or(|q| q.seq != r.seq))
     {
@@ -1496,14 +1475,10 @@ pub(crate) fn run_dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 
         .border(1.0, t.card_border)
         .box_shadow(crate::value_entry::dialog_shadow(look))
         .modal(true, |_: &mut State| {})
-        .child(crate::spinner::prism_spinner_for(
-            run.spinner_mode,
-            "ai-run-spinner",
-            RUN_SPINNER_WIDTH,
-            run.seq,
-            run.light_shot,
-            run.light_shot,
-        ))
+        .child(
+            run.pace
+                .spinner("ai-run-spinner", RUN_SPINNER_WIDTH, run.seq),
+        )
         .child(
             text("Making the mask")
                 .font(crate::value_entry::dialog_title_text(look))

@@ -188,13 +188,9 @@ pub(crate) fn library_view(
             .grow(1.0)
             .center()
             .gap(12.0)
-            .child(crate::spinner::prism_spinner_for(
-                lib.reading_spinner.mode(),
+            .child(lib.reading_spinner.spinner(
                 crate::library_ui::keys::LIBRARY_READING_SPINNER,
                 READING_EMPTY_SPINNER_WIDTH,
-                lib.reading_spinner.seed(),
-                lib.reading_spinner.smooth_shot(),
-                lib.reading_spinner.shot(),
             ))
             .child(reading_line(reading))
     } else if shown.photos.is_empty() {
@@ -229,13 +225,9 @@ pub(crate) fn library_view(
                     .fill(t.bg)
                     .pin(Some(0.0), Some(0.0), Some(0.0), None)
                     .paint_order(10)
-                    .child(crate::spinner::prism_spinner_for(
-                        lib.reading_spinner.mode(),
+                    .child(lib.reading_spinner.spinner(
                         crate::library_ui::keys::LIBRARY_READING_SPINNER,
                         READING_BANNER_SPINNER_WIDTH,
-                        lib.reading_spinner.seed(),
-                        lib.reading_spinner.smooth_shot(),
-                        lib.reading_spinner.shot(),
                     ))
                     .child(reading_line(reading))
             }))

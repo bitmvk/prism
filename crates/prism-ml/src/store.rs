@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 const MANIFEST_FILE: &str = "manifest.json";
@@ -45,6 +45,19 @@ pub struct ModelStore {
     running: Mutex<Running>,
     unsupported: Mutex<HashMap<(ModelId, Accelerator), String>>,
     targets: Mutex<HashMap<ModelFile, Vec<Accelerator>>>,
+    inferences_on_the_gpu: AtomicUsize,
+}
+
+pub(crate) struct Inferring<'a> {
+    on_the_gpu: Option<&'a AtomicUsize>,
+}
+
+impl Drop for Inferring<'_> {
+    fn drop(&mut self) {
+        if let Some(count) = self.on_the_gpu {
+            count.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -144,7 +157,20 @@ impl ModelStore {
             running: Mutex::default(),
             unsupported: Mutex::default(),
             targets: Mutex::default(),
+            inferences_on_the_gpu: AtomicUsize::new(0),
         }
+    }
+
+    pub fn gpu_in_use(&self) -> bool {
+        self.inferences_on_the_gpu.load(Ordering::Acquire) > 0
+    }
+
+    pub(crate) fn inferring_on(&self, accelerator: Accelerator) -> Inferring<'_> {
+        let on_the_gpu = (accelerator == Accelerator::Gpu).then(|| {
+            self.inferences_on_the_gpu.fetch_add(1, Ordering::AcqRel);
+            &self.inferences_on_the_gpu
+        });
+        Inferring { on_the_gpu }
     }
 
     pub fn set_targets(&self, file: ModelFile, targets: Vec<Accelerator>) {
@@ -527,6 +553,7 @@ impl ModelStore {
             Session::LiteRt(model) => {
                 let mut model = lock(model);
                 model.set_cancel(token);
+                let _inferring = self.inferring_on(model.accelerator);
                 model.run_named(inputs, m.output.index)
             }
         }
@@ -570,6 +597,7 @@ impl ModelStore {
             Session::LiteRt(model) => {
                 let mut model = lock(model);
                 model.set_cancel(token);
+                let _inferring = self.inferring_on(model.accelerator);
                 model.run(data, m.output.index)
             }
         }
@@ -1365,5 +1393,66 @@ mod tests {
         );
         let e = try_in_order::<()>("M", &[Npu], |a| Err(fail(a))).unwrap_err();
         assert_eq!(e.to_string(), "the model failed to run: NPU broke");
+    }
+
+    fn an_empty_store(name: &str) -> ModelStore {
+        let dir = std::env::temp_dir().join(format!("prism-ml-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ModelStore::new(&dir)
+    }
+
+    #[test]
+    fn the_gpu_is_in_use_only_while_an_inference_runs_on_it() {
+        let store = an_empty_store("gpu-in-use");
+        assert!(
+            !store.gpu_in_use(),
+            "nothing runs before the first inference"
+        );
+        for off_the_gpu in [Cpu, Npu] {
+            let _inferring = store.inferring_on(off_the_gpu);
+            assert!(
+                !store.gpu_in_use(),
+                "{} work is not GPU work",
+                off_the_gpu.name()
+            );
+        }
+        let subject = store.inferring_on(Gpu);
+        assert!(store.gpu_in_use());
+        let matting = store.inferring_on(Gpu);
+        drop(subject);
+        assert!(store.gpu_in_use(), "one GPU inference still runs");
+        drop(matting);
+        assert!(
+            !store.gpu_in_use(),
+            "the GPU is free once every inference ends"
+        );
+    }
+
+    #[test]
+    fn a_gpu_inference_that_panics_frees_the_gpu() {
+        let store = an_empty_store("gpu-panic");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _inferring = store.inferring_on(Gpu);
+            assert!(store.gpu_in_use());
+            panic!("the GPU driver broke");
+        }));
+        assert!(panicked.is_err());
+        assert!(!store.gpu_in_use());
+    }
+
+    #[test]
+    fn a_gpu_target_that_falls_back_to_the_cpu_does_not_report_the_gpu() {
+        let store = an_empty_store("gpu-fallback");
+        let mut gpu_in_use_while_running = Vec::new();
+        let ran = try_in_order("M", &[Gpu, Cpu], |a| match a {
+            Gpu => Err(MlError::Runtime("the GPU does not load M".into())),
+            _ => {
+                let _inferring = store.inferring_on(a);
+                gpu_in_use_while_running.push(store.gpu_in_use());
+                Ok(a)
+            }
+        });
+        assert_eq!(ran.unwrap(), Cpu);
+        assert_eq!(gpu_in_use_while_running, [false]);
     }
 }

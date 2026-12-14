@@ -11,22 +11,23 @@ use rune::ShapeGradient as Gradient;
 use rune::{Beat, Color, Curve, Easing, El, LineCap, MotionBlur, Sequence, Shape, Transition, el};
 
 const HEIGHT_PER_WIDTH: f32 = 0.84;
-const MODE_MORPH_SECS: f32 = 0.36;
 const MODE_SWITCH_ENTER_SECS: f32 = 0.32;
 const MODE_SWITCH_EXIT_SECS: f32 = 0.18;
 const STEPPED_TICK_SECS: f64 = 0.3;
-const STEPPED_TICKS: usize = 6;
-const STEPPED_PRISM_RADIUS_PER_WIDTH: f32 = 0.16;
-const STEPPED_RING_INNER_PER_WIDTH: f32 = 0.27;
-const STEPPED_RING_OUTER_ACTIVE_PER_WIDTH: f32 = 0.37;
-const STEPPED_RING_OUTER_PREV_PER_WIDTH: f32 = 0.335;
-const STEPPED_RING_OUTER_REST_PER_WIDTH: f32 = 0.31;
-const STEPPED_STROKE_ACTIVE_PER_WIDTH: f32 = 0.028;
-const STEPPED_STROKE_PREV_PER_WIDTH: f32 = 0.018;
-const STEPPED_STROKE_REST_PER_WIDTH: f32 = 0.014;
-const STEPPED_TINT_OPACITY: f32 = 0.14;
-const STEPPED_PREV_OPACITY: f32 = 0.5;
-const STEPPED_REST_OPACITY: f32 = 0.18;
+const MARQUEE_PHASES: usize = 3;
+const MARQUEE_PHASE_ALPHAS: [f32; MARQUEE_PHASES] = [1.0, 0.1, 0.34];
+const MARQUEE_DOT_GAP_PER_WIDTH: f32 = 0.042;
+const MARQUEE_DOT_RADIUS_PER_WIDTH: f32 = 0.0095;
+const MARQUEE_ACTIVE_RADIUS_BOOST: f32 = 1.35;
+const MARQUEE_INSIDE_RADIUS_SCALE: f32 = 0.85;
+const MARQUEE_INSIDE_ALPHA_SCALE: f32 = 0.72;
+const MARQUEE_OUTSIDE_ALPHA_SCALE: f32 = 0.95;
+const MARQUEE_GLOW_RADIUS_MULT: f32 = 2.1;
+const MARQUEE_GLOW_ALPHA: f32 = 0.24;
+const MARQUEE_MIN_DOT_GAP_PX: f32 = 4.5;
+const MARQUEE_MIN_DOT_RADIUS_PX: f32 = 1.1;
+const MARQUEE_FAN_RAYS: usize = 7;
+const MARQUEE_DOT_STUB_PX: f32 = 0.01;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SpinnerMode {
@@ -494,21 +495,13 @@ fn random_incident_ray(center: Point, circumradius: f32, prism_angle: f32, dice:
     }
 }
 
-fn nearest_upright_angle(from_angle: f32) -> f32 {
-    let third_turn = std::f32::consts::TAU / 3.0;
-    (from_angle / third_turn).round() * third_turn
-}
-
-fn morphed_prism(
+fn glass_prism_node(
     key: &str,
     center: Point,
     circumradius: f32,
     edge_width: f32,
     angle: f32,
-    scale: f32,
-    rotate_curve: Curve,
     blur: bool,
-    tint_color: Option<Color>,
 ) -> El {
     let half = circumradius * PRISM_BOX_IN_CIRCUMRADII / 2.0;
     let size = [half * 2.0, half * 2.0];
@@ -518,32 +511,16 @@ fn morphed_prism(
         .absolute(center[0] - half, center[1] - half)
         .size(size[0], size[1])
         .rotate(angle)
-        .rotate_motion(rotate_curve)
-        .scale(scale)
-        .scale_motion(Curve::tween(MODE_MORPH_SECS, Easing::EASE_OUT));
+        .rotate_motion(Curve::tween(SPIN_SECS, SPIN_ACCELERATING_THEN_DECELERATING));
     if blur {
         node = node.motion_blur(MotionBlur::auto().with_shutter_angle(SPIN_BLUR_SHUTTER_DEG));
     }
-    node = node.child(layer(
+    node.child(layer(
         format!("{key}-prism-body"),
         size,
         prism_body(&upright, edge_width),
-    ));
-    if let Some(color) = tint_color {
-        let tint = Shape::new().fill(
-            vec![upright.apex, upright.base_right, upright.base_left],
-            color,
-        );
-        node = node.child(
-            layer(format!("{key}-prism-tint"), size, tint)
-                .transition(Transition::opacity())
-                .transition_motion(
-                    Curve::tween(MODE_SWITCH_ENTER_SECS, Easing::EASE_OUT),
-                    Curve::tween(MODE_SWITCH_EXIT_SECS, Easing::EASE_IN),
-                ),
-        );
-    }
-    node.child(layer(
+    ))
+    .child(layer(
         format!("{key}-prism-edges"),
         size,
         prism_edges(&upright, edge_width),
@@ -565,6 +542,72 @@ pub(crate) fn step_at(mode: SpinnerMode, secs_into_run: f64) -> usize {
     }
 }
 
+impl SpinnerMode {
+    pub(crate) fn while_the_gpu_is(gpu_in_use: bool) -> Self {
+        match gpu_in_use {
+            true => Self::Stepped,
+            false => Self::Smooth,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pace {
+    mode: SpinnerMode,
+    smooth_shot: usize,
+    step: usize,
+}
+
+impl Pace {
+    pub(crate) fn advance(
+        &mut self,
+        gpu_in_use: bool,
+        secs_into_run: f64,
+        tx: &mut rune::Tx,
+    ) -> bool {
+        let advanced = self.follow(SpinnerMode::while_the_gpu_is(gpu_in_use), secs_into_run);
+        tx.wake_after(std::time::Duration::from_secs_f64(secs_until_next_step(
+            self.mode,
+            secs_into_run,
+        )));
+        if advanced {
+            tx.animated();
+        }
+        advanced
+    }
+
+    fn follow(&mut self, mode: SpinnerMode, secs_into_run: f64) -> bool {
+        let mode_changed = self.mode != mode;
+        self.mode = mode;
+        let step = step_at(mode, secs_into_run);
+        if mode == SpinnerMode::Smooth {
+            self.smooth_shot = step;
+        }
+        let advanced = step != self.step || mode_changed;
+        self.step = step;
+        advanced
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mode(&self) -> SpinnerMode {
+        self.mode
+    }
+
+    #[cfg(test)]
+    pub(crate) fn smooth_shot(&self) -> usize {
+        self.smooth_shot
+    }
+
+    #[cfg(test)]
+    pub(crate) fn step(&self) -> usize {
+        self.step
+    }
+
+    pub(crate) fn spinner(&self, key: &str, width: f32, run_seed: u64) -> El {
+        prism_spinner_for(self.mode, key, width, run_seed, self.smooth_shot, self.step)
+    }
+}
+
 pub(crate) fn secs_until_next_step(mode: SpinnerMode, secs_into_run: f64) -> f64 {
     match mode {
         SpinnerMode::Smooth => secs_until_next_shot(secs_into_run),
@@ -574,39 +617,136 @@ pub(crate) fn secs_until_next_step(mode: SpinnerMode, secs_into_run: f64) -> f64
     }
 }
 
-fn stepped_tick_color(index: usize) -> Color {
-    let t = index as f32 / (STEPPED_TICKS - 1) as f32;
-    dispersed_color(t, 1.0)
+fn draw_marquee_dot(shape: Shape, at: Point, radius: f32, color: Color, lit: bool) -> Shape {
+    let end = [at[0] + MARQUEE_DOT_STUB_PX, at[1]];
+    let shape = if lit {
+        shape.line(
+            at,
+            end,
+            radius * 2.0 * MARQUEE_GLOW_RADIUS_MULT,
+            LineCap::Round,
+            color.alpha(color.a * MARQUEE_GLOW_ALPHA),
+        )
+    } else {
+        shape
+    };
+    shape.line(at, end, radius * 2.0, LineCap::Round, color)
 }
 
-fn stepped_ticks_shape(center: Point, width: f32, active: usize) -> Shape {
-    let mut shape = Shape::new();
-    let r1 = width * STEPPED_RING_INNER_PER_WIDTH;
-    for i in 0..STEPPED_TICKS {
-        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / STEPPED_TICKS as f32;
-        let dir = [angle.cos(), angle.sin()];
-        let dist = (active + STEPPED_TICKS - i) % STEPPED_TICKS;
-        let (r2, stroke, opacity) = match dist {
-            0 => (
-                width * STEPPED_RING_OUTER_ACTIVE_PER_WIDTH,
-                (width * STEPPED_STROKE_ACTIVE_PER_WIDTH).max(2.5),
-                1.0,
-            ),
-            1 => (
-                width * STEPPED_RING_OUTER_PREV_PER_WIDTH,
-                (width * STEPPED_STROKE_PREV_PER_WIDTH).max(1.8),
-                STEPPED_PREV_OPACITY,
-            ),
-            _ => (
-                width * STEPPED_RING_OUTER_REST_PER_WIDTH,
-                (width * STEPPED_STROKE_REST_PER_WIDTH).max(1.4),
-                STEPPED_REST_OPACITY,
-            ),
+fn marquee_dots_along(
+    mut shape: Shape,
+    from: Point,
+    to: Point,
+    departs_at: f32,
+    arrives_at: f32,
+    dot_time_step: f32,
+    base_radius: f32,
+    fade: Fade,
+    intensity: f32,
+    color: Color,
+    phase_offset: usize,
+) -> Shape {
+    let span_time = arrives_at - departs_at;
+    if span_time <= 1e-4 || dot_time_step <= 1e-4 {
+        return shape;
+    }
+    let first_idx = (departs_at / dot_time_step).ceil().max(0.0) as usize;
+    let last_idx = (arrives_at / dot_time_step).floor().max(0.0) as usize;
+    let inside_scale = match fade {
+        Fade::Steady => MARQUEE_INSIDE_RADIUS_SCALE,
+        Fade::In | Fade::Out => 1.0,
+    };
+    let medium_alpha = match fade {
+        Fade::Steady => MARQUEE_INSIDE_ALPHA_SCALE,
+        Fade::In | Fade::Out => MARQUEE_OUTSIDE_ALPHA_SCALE,
+    };
+    for idx in first_idx..=last_idx {
+        let t = idx as f32 * dot_time_step;
+        let along = ((t - departs_at) / span_time).clamp(0.0, 1.0);
+        let at = between(from, to, along);
+        let phase = (idx + MARQUEE_PHASES - (phase_offset % MARQUEE_PHASES)) % MARQUEE_PHASES;
+        let lit = phase == 0;
+        let grow = match fade {
+            Fade::Out => 1.0 + 0.45 * along,
+            Fade::In | Fade::Steady => 1.0,
         };
-        let color = stepped_tick_color(i).alpha(opacity);
-        shape = shape.line(offset(center, dir, r1), offset(center, dir, r2), stroke, LineCap::Round, color);
+        let radius = base_radius
+            * inside_scale
+            * grow
+            * if lit { MARQUEE_ACTIVE_RADIUS_BOOST } else { 1.0 };
+        let fade_strength = match fade {
+            Fade::Steady => 1.0,
+            Fade::In => 0.2 + 0.8 * fade.at(along),
+            Fade::Out => 0.15 + 0.85 * fade.at(along),
+        };
+        let alpha = (MARQUEE_PHASE_ALPHAS[phase]
+            * medium_alpha
+            * fade_strength
+            * intensity.powf(SHOWN_OPACITY_GAMMA))
+        .clamp(0.0, 1.0);
+        if alpha > 0.02 {
+            shape = draw_marquee_dot(shape, at, radius, color.alpha(alpha), lit);
+        }
     }
     shape
+}
+
+fn photon_marquee_shape(
+    stretches: &[Stretch],
+    width: f32,
+    beam_width: f32,
+    step: usize,
+) -> Shape {
+    let dot_gap = (width * MARQUEE_DOT_GAP_PER_WIDTH).max(MARQUEE_MIN_DOT_GAP_PX);
+    let base_radius = (width * MARQUEE_DOT_RADIUS_PER_WIDTH).max(MARQUEE_MIN_DOT_RADIUS_PX);
+    let phase_offset = step % MARQUEE_PHASES;
+    stretches.iter().fold(Shape::new(), |mut shape, stretch| {
+        if stretch.from.is_empty() || stretch.to.is_empty() {
+            return shape;
+        }
+        let spread = distance(stretch.to[0], *stretch.to.last().expect("non-empty"));
+        let dispersed = spread >= beam_width * 0.6 && stretch.from.len() >= 2;
+        if !dispersed {
+            shape = marquee_dots_along(
+                shape,
+                middle(&stretch.from),
+                middle(&stretch.to),
+                stretch.departs_at,
+                stretch.arrives_at,
+                dot_gap,
+                base_radius,
+                stretch.fade,
+                stretch.intensity,
+                Color::WHITE,
+                phase_offset,
+            );
+            return shape;
+        }
+        let rays = stretch.from.len().min(MARQUEE_FAN_RAYS);
+        for k in 0..rays {
+            let ray_idx = if rays <= 1 {
+                0
+            } else {
+                k * (stretch.from.len() - 1) / (rays - 1)
+            };
+            let slice_t = slice_edge(stretch.first_slice_edge + ray_idx);
+            let color = dispersed_color(slice_t, 1.0);
+            shape = marquee_dots_along(
+                shape,
+                stretch.from[ray_idx],
+                stretch.to[ray_idx],
+                stretch.departs_at,
+                stretch.arrives_at,
+                dot_gap,
+                base_radius,
+                stretch.fade,
+                stretch.intensity,
+                color,
+                phase_offset,
+            );
+        }
+        shape
+    })
 }
 
 pub(crate) fn prism_spinner_for(
@@ -621,18 +761,18 @@ pub(crate) fn prism_spinner_for(
     let circumradius = width * PRISM_CIRCUMRADIUS_PER_WIDTH;
     let center = [width / 2.0, size[1] / 2.0];
     let edge_width = (width * 0.007).max(1.0);
+    let beam_width = (width * BEAM_WIDTH_PER_WIDTH).max(1.5);
     let smooth_angle = prism_angle_during(run_seed, smooth_shot);
+    let prism = Prism::turned(center, circumradius, smooth_angle);
+    let mut dice = Dice::for_shot(run_seed, smooth_shot % PATHS);
+    let stretches =
+        legible_random_shot(&prism, center, circumradius, smooth_angle, width, &mut dice);
     let mut root = el()
         .key(key.to_string())
         .size(size[0], size[1])
         .a11y_hidden();
     match mode {
         SpinnerMode::Smooth => {
-            let prism = Prism::turned(center, circumradius, smooth_angle);
-            let beam_width = (width * BEAM_WIDTH_PER_WIDTH).max(1.5);
-            let mut dice = Dice::for_shot(run_seed, smooth_shot % PATHS);
-            let stretches =
-                legible_random_shot(&prism, center, circumradius, smooth_angle, width, &mut dice);
             let whole = (stretches.iter()).map(|s| s.arrives_at).fold(0.0, f32::max);
             let mut light_group = el()
                 .key(format!("{key}-smooth-light"))
@@ -653,25 +793,20 @@ pub(crate) fn prism_spinner_for(
                 light_group = light_group.child(light.sequence(flash_when_reached(tent.peak)));
             }
             root = root
-                .child(morphed_prism(
+                .child(glass_prism_node(
                     key,
                     center,
                     circumradius,
                     edge_width,
                     smooth_angle,
-                    1.0,
-                    Curve::tween(SPIN_SECS, SPIN_ACCELERATING_THEN_DECELERATING),
                     true,
-                    None,
                 ))
                 .child(light_group);
         }
         SpinnerMode::Stepped => {
-            let active = step % STEPPED_TICKS;
-            let stepped_scale = STEPPED_PRISM_RADIUS_PER_WIDTH / PRISM_CIRCUMRADIUS_PER_WIDTH;
-            let upright_angle = nearest_upright_angle(smooth_angle);
-            let ticks_group = el()
-                .key(format!("{key}-stepped-ticks"))
+            let phase = step % MARQUEE_PHASES;
+            let marquee_group = el()
+                .key(format!("{key}-stepped-marquee"))
                 .absolute(0.0, 0.0)
                 .size(size[0], size[1])
                 .transition(Transition::opacity())
@@ -680,26 +815,26 @@ pub(crate) fn prism_spinner_for(
                     Curve::tween(MODE_SWITCH_EXIT_SECS, Easing::EASE_IN),
                 )
                 .child(layer(
-                    format!("{key}-ticks-{active}"),
+                    format!("{key}-marquee-{smooth_shot}-{phase}"),
                     size,
-                    stepped_ticks_shape(center, width, active),
+                    photon_marquee_shape(&stretches, width, beam_width, step),
                 ));
-            root = root.child(ticks_group).child(morphed_prism(
-                key,
-                center,
-                circumradius,
-                edge_width,
-                upright_angle,
-                stepped_scale,
-                Curve::tween(MODE_MORPH_SECS, Easing::EASE_OUT),
-                false,
-                Some(stepped_tick_color(active).alpha(STEPPED_TINT_OPACITY)),
-            ));
+            root = root
+                .child(glass_prism_node(
+                    key,
+                    center,
+                    circumradius,
+                    edge_width,
+                    smooth_angle,
+                    false,
+                ))
+                .child(marquee_group);
         }
     }
     root
 }
 
+#[cfg(test)]
 pub(crate) fn prism_spinner(key: &str, width: f32, run_seed: u64, shot: usize) -> El {
     prism_spinner_for(SpinnerMode::Smooth, key, width, run_seed, shot, shot)
 }
@@ -786,6 +921,46 @@ mod tests {
     }
 
     #[test]
+    fn the_pace_follows_the_gpu_and_keeps_the_prism_where_the_smooth_light_left_it() {
+        let mut pace = Pace::default();
+        assert!(
+            !pace.follow(SpinnerMode::Smooth, 0.0),
+            "the run starts on shot 0"
+        );
+        assert!(pace.follow(SpinnerMode::Smooth, SHOT_SECS * 2.5));
+        assert_eq!(
+            (pace.mode(), pace.smooth_shot(), pace.step()),
+            (SpinnerMode::Smooth, 2, 2)
+        );
+
+        let into_the_gpu_stage = SHOT_SECS * 2.6;
+        assert!(
+            pace.follow(SpinnerMode::Stepped, into_the_gpu_stage),
+            "switching modes redraws"
+        );
+        assert_eq!(pace.mode(), SpinnerMode::Stepped);
+        assert_eq!(
+            pace.smooth_shot(),
+            2,
+            "the prism morphs from the angle the light left"
+        );
+        assert_eq!(
+            pace.step(),
+            step_at(SpinnerMode::Stepped, into_the_gpu_stage)
+        );
+        assert!(!pace.follow(SpinnerMode::Stepped, into_the_gpu_stage + 0.001));
+        assert!(pace.follow(SpinnerMode::Stepped, into_the_gpu_stage + STEPPED_TICK_SECS));
+        assert_eq!(pace.smooth_shot(), 2, "ticks never turn the prism");
+
+        let back_off_the_gpu = SHOT_SECS * 4.1;
+        assert!(pace.follow(SpinnerMode::Smooth, back_off_the_gpu));
+        assert_eq!(
+            (pace.mode(), pace.smooth_shot(), pace.step()),
+            (SpinnerMode::Smooth, 4, 4)
+        );
+    }
+
+    #[test]
     fn the_stepped_spinner_advances_once_per_tick_and_renders_every_tick() {
         assert_eq!(step_at(SpinnerMode::Stepped, -0.5), 0);
         assert_eq!(step_at(SpinnerMode::Stepped, 0.0), 0);
@@ -793,16 +968,17 @@ mod tests {
         assert_eq!(step_at(SpinnerMode::Stepped, STEPPED_TICK_SECS), 1);
         let wait = secs_until_next_step(SpinnerMode::Stepped, STEPPED_TICK_SECS * 2.25);
         assert!((wait - STEPPED_TICK_SECS * 0.75).abs() < 1e-9);
-        for step in 0..STEPPED_TICKS * 2 {
-            let _ = prism_spinner_for(SpinnerMode::Stepped, "spinner", 152.0, 0, 2, step);
-        }
-        let third_turn = std::f32::consts::TAU / 3.0;
-        for deg in [-170, -45, 0, 28, 75, 195, 520] {
-            let from = (deg as f32).to_radians();
-            let to = nearest_upright_angle(from);
-            assert!((to - from).abs() <= third_turn / 2.0 + 1e-4);
-            let rem = (to / third_turn).round() * third_turn - to;
-            assert!(rem.abs() < 1e-4);
+        for smooth_shot in 0..4 {
+            for step in 0..MARQUEE_PHASES * 2 {
+                let _ = prism_spinner_for(
+                    SpinnerMode::Stepped,
+                    "spinner",
+                    152.0,
+                    0,
+                    smooth_shot,
+                    step,
+                );
+            }
         }
     }
 }
