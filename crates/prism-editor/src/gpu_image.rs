@@ -423,6 +423,12 @@ impl Warp {
         self.beyond_its_frame_is_beyond_the_source
     }
 
+    pub(crate) fn samples_beyond_its_frame(&self) -> bool {
+        let inside =
+            |v: f32| v.is_finite() && (-FRAME_EDGE_SLACK..=1.0 + FRAME_EDGE_SLACK).contains(&v);
+        self.from.iter().any(|q| !inside(q[0]) || !inside(q[1]))
+    }
+
     #[cfg(test)]
     pub(crate) fn point(&self, i: usize, j: usize) -> [f32; 2] {
         self.from[j * (WARP_CELLS + 1) + i]
@@ -1145,7 +1151,13 @@ impl State {
                 match eng.output_map(Caller::Gesture, placed, now).ok().flatten() {
                     Some(map) => Warp::new(&map).map_or(Placement::Same, |w| {
                         let holds = frame_holds_the_whole_source(eng, placed);
-                        Placement::Warped(Arc::new(w.from_a_frame_holding_the_whole_source(holds)))
+                        if !holds && w.samples_beyond_its_frame() {
+                            Placement::Unknown
+                        } else {
+                            Placement::Warped(Arc::new(
+                                w.from_a_frame_holding_the_whole_source(holds),
+                            ))
+                        }
                     }),
                     None => Placement::Unknown,
                 }

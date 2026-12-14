@@ -5203,7 +5203,7 @@ fn dragging_a_pending_geometry_slider_warps_the_shown_preview_instead_of_renderi
 }
 
 #[test]
-fn dragging_distortion_back_never_paints_white_around_a_stale_distorted_preview() {
+fn dragging_distortion_back_holds_the_stale_distorted_preview_unwarped_until_the_base_lands() {
     let mut rt = opened();
     let id = committed_geometry_with_distortion(&mut rt, 69.0);
     let distortion = param_path!("geometry.distortion").clone();
@@ -5225,19 +5225,39 @@ fn dragging_distortion_back_never_paints_white_around_a_stale_distorted_preview(
         "the distorted preview shows until the base lands"
     );
     assert!(
-        crate::gpu_image::preview_warp(&rt.state).is_some()
-            && crate::gpu_image::preview_fills(&rt.state),
-        "the distorted preview is warped to fill the undistorted frame"
+        crate::gpu_image::preview_warp(&rt.state).is_none(),
+        "a stale distorted preview missing the photo border is held unwarped instead of flashing a border"
     );
     assert!(
         !crate::gpu_image::preview_paints_white_beyond_its_frame(&rt.state),
-        "the distorted preview lost the photo's border: beyond it is photo, not white"
+        "no white border while holding the stale preview"
     );
     rt.update(|s, _| set_param(s, id, &distortion, 30.0, Progress::GestureStep));
     settle(&mut rt, "drag base", idle_but(InFlight::CropSettle));
     assert!(
+        crate::gpu_image::preview_warp(&rt.state).is_some(),
+        "once the undistorted base lands, the drag warps it"
+    );
+    assert!(
         crate::gpu_image::preview_paints_white_beyond_its_frame(&rt.state),
         "the landed undistorted base holds the whole photo"
+    );
+}
+
+#[test]
+fn resetting_distortion_holds_the_distorted_preview_unwarped_until_the_reset_lands() {
+    let mut rt = opened();
+    let id = committed_geometry_with_distortion(&mut rt, 69.0);
+    let distortion = param_path!("geometry.distortion").clone();
+    rt.update(|s, _| set_param(s, id, &distortion, 0.0, Progress::Completed));
+    assert!(
+        crate::gpu_image::preview_warp(&rt.state).is_none(),
+        "resetting from a distorted preview holds it full-frame until the undistorted render lands"
+    );
+    settle(&mut rt, "reset settled", idle);
+    assert!(
+        crate::gpu_image::preview_warp(&rt.state).is_none(),
+        "the landed reset preview matches the record directly"
     );
 }
 
