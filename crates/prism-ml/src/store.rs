@@ -38,6 +38,8 @@ pub struct Installed {
 
 pub type Progress<'a> = &'a dyn Fn(u64, u64);
 
+pub type BeforeGpuInference = Arc<dyn Fn() + Send + Sync>;
+
 pub struct ModelStore {
     dir: PathBuf,
     installed: RwLock<Vec<Installed>>,
@@ -46,6 +48,7 @@ pub struct ModelStore {
     unsupported: Mutex<HashMap<(ModelId, Accelerator), String>>,
     targets: Mutex<HashMap<ModelFile, Vec<Accelerator>>>,
     inferences_on_the_gpu: AtomicUsize,
+    before_gpu_inference: Mutex<Option<BeforeGpuInference>>,
 }
 
 pub(crate) struct Inferring<'a> {
@@ -158,6 +161,7 @@ impl ModelStore {
             unsupported: Mutex::default(),
             targets: Mutex::default(),
             inferences_on_the_gpu: AtomicUsize::new(0),
+            before_gpu_inference: Mutex::default(),
         }
     }
 
@@ -165,9 +169,18 @@ impl ModelStore {
         self.inferences_on_the_gpu.load(Ordering::Acquire) > 0
     }
 
+    pub fn set_before_gpu_inference(&self, hook: Option<BeforeGpuInference>) {
+        *lock(&self.before_gpu_inference) = hook;
+    }
+
     pub(crate) fn inferring_on(&self, accelerator: Accelerator) -> Inferring<'_> {
         let on_the_gpu = (accelerator == Accelerator::Gpu).then(|| {
-            self.inferences_on_the_gpu.fetch_add(1, Ordering::AcqRel);
+            let prev = self.inferences_on_the_gpu.fetch_add(1, Ordering::AcqRel);
+            if prev == 0
+                && let Some(hook) = lock(&self.before_gpu_inference).clone()
+            {
+                hook();
+            }
             &self.inferences_on_the_gpu
         });
         Inferring { on_the_gpu }
@@ -1454,5 +1467,33 @@ mod tests {
         });
         assert_eq!(ran.unwrap(), Cpu);
         assert_eq!(gpu_in_use_while_running, [false]);
+    }
+
+    #[test]
+    fn the_before_gpu_hook_runs_once_with_gpu_in_use_set_and_skips_cpu_and_npu() {
+        let store = an_empty_store("before-gpu-hook");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let saw_gpu_in_use = Arc::new(AtomicBool::new(false));
+        let store_ref = Arc::new(store);
+        let c = calls.clone();
+        let saw = saw_gpu_in_use.clone();
+        let st = store_ref.clone();
+        store_ref.set_before_gpu_inference(Some(Arc::new(move || {
+            c.fetch_add(1, Ordering::AcqRel);
+            saw.store(st.gpu_in_use(), Ordering::Release);
+        })));
+        {
+            let _cpu = store_ref.inferring_on(Cpu);
+            let _npu = store_ref.inferring_on(Npu);
+            assert_eq!(calls.load(Ordering::Acquire), 0);
+        }
+        {
+            let _first = store_ref.inferring_on(Gpu);
+            assert_eq!(calls.load(Ordering::Acquire), 1);
+            assert!(saw_gpu_in_use.load(Ordering::Acquire));
+            let _nested = store_ref.inferring_on(Gpu);
+            assert_eq!(calls.load(Ordering::Acquire), 1);
+        }
+        assert!(!store_ref.gpu_in_use());
     }
 }

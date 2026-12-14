@@ -8,26 +8,30 @@ use optics::{
     refracted, refractive_index, slice_edge,
 };
 use rune::ShapeGradient as Gradient;
-use rune::{Beat, Color, Curve, Easing, El, LineCap, MotionBlur, Sequence, Shape, Transition, el};
+use rune::{
+    Anim, Beat, Color, Curve, Easing, El, LineCap, MotionBlur, Sequence, Shape, Transition, el,
+};
 
 const HEIGHT_PER_WIDTH: f32 = 0.84;
-const MODE_SWITCH_ENTER_SECS: f32 = 0.32;
-const MODE_SWITCH_EXIT_SECS: f32 = 0.18;
+const SMOOTH_STOP_SECS: f32 = 0.15;
 const STEPPED_TICK_SECS: f64 = 0.3;
 const MARQUEE_PHASES: usize = 3;
+const MARQUEE_LAUNCH_DOTS_PER_TICK: usize = 3;
+const MARQUEE_LAUNCH_TICKS_CAP: usize = 12;
 const MARQUEE_PHASE_ALPHAS: [f32; MARQUEE_PHASES] = [1.0, 0.1, 0.34];
-const MARQUEE_DOT_GAP_PER_WIDTH: f32 = 0.042;
-const MARQUEE_DOT_RADIUS_PER_WIDTH: f32 = 0.0095;
-const MARQUEE_ACTIVE_RADIUS_BOOST: f32 = 1.35;
+const MARQUEE_DOT_GAP_PER_WIDTH: f32 = 0.052;
+const MARQUEE_DOT_RADIUS_PER_WIDTH: f32 = 0.0075;
+const MARQUEE_ACTIVE_RADIUS_BOOST: f32 = 1.3;
 const MARQUEE_INSIDE_RADIUS_SCALE: f32 = 0.85;
 const MARQUEE_INSIDE_ALPHA_SCALE: f32 = 0.72;
 const MARQUEE_OUTSIDE_ALPHA_SCALE: f32 = 0.95;
-const MARQUEE_GLOW_RADIUS_MULT: f32 = 2.1;
-const MARQUEE_GLOW_ALPHA: f32 = 0.24;
-const MARQUEE_MIN_DOT_GAP_PX: f32 = 4.5;
-const MARQUEE_MIN_DOT_RADIUS_PX: f32 = 1.1;
-const MARQUEE_FAN_RAYS: usize = 7;
+const MARQUEE_GLOW_RADIUS_MULT: f32 = 1.6;
+const MARQUEE_GLOW_ALPHA: f32 = 0.18;
+const MARQUEE_MIN_DOT_GAP_PX: f32 = 5.5;
+const MARQUEE_MIN_DOT_RADIUS_PX: f32 = 1.0;
+const MARQUEE_FAN_RAYS: usize = 5;
 const MARQUEE_DOT_STUB_PX: f32 = 0.01;
+const MARQUEE_MIN_FAN_SEPARATION_MULT: f32 = 2.6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SpinnerMode {
@@ -501,7 +505,7 @@ fn glass_prism_node(
     circumradius: f32,
     edge_width: f32,
     angle: f32,
-    blur: bool,
+    spinning: bool,
 ) -> El {
     let half = circumradius * PRISM_BOX_IN_CIRCUMRADII / 2.0;
     let size = [half * 2.0, half * 2.0];
@@ -510,10 +514,13 @@ fn glass_prism_node(
         .key(format!("{key}-prism"))
         .absolute(center[0] - half, center[1] - half)
         .size(size[0], size[1])
-        .rotate(angle)
-        .rotate_motion(Curve::tween(SPIN_SECS, SPIN_ACCELERATING_THEN_DECELERATING));
-    if blur {
-        node = node.motion_blur(MotionBlur::auto().with_shutter_angle(SPIN_BLUR_SHUTTER_DEG));
+        .rotate(angle);
+    if spinning {
+        node = node
+            .rotate_motion(Curve::tween(SPIN_SECS, SPIN_ACCELERATING_THEN_DECELERATING))
+            .motion_blur(MotionBlur::auto().with_shutter_angle(SPIN_BLUR_SHUTTER_DEG));
+    } else {
+        node = node.rotate_motion(Anim::INSTANT);
     }
     node.child(layer(
         format!("{key}-prism-body"),
@@ -556,6 +563,7 @@ pub(crate) struct Pace {
     mode: SpinnerMode,
     smooth_shot: usize,
     step: usize,
+    stepped_started_step: Option<usize>,
 }
 
 impl Pace {
@@ -577,15 +585,26 @@ impl Pace {
     }
 
     fn follow(&mut self, mode: SpinnerMode, secs_into_run: f64) -> bool {
+        let mode = match (self.mode, mode) {
+            (SpinnerMode::Stepped, _) => SpinnerMode::Stepped,
+            (_, next) => next,
+        };
         let mode_changed = self.mode != mode;
         self.mode = mode;
         let step = step_at(mode, secs_into_run);
         if mode == SpinnerMode::Smooth {
             self.smooth_shot = step;
+        } else if mode_changed {
+            self.stepped_started_step = Some(step);
         }
         let advanced = step != self.step || mode_changed;
         self.step = step;
         advanced
+    }
+
+    fn stepped_ticks_elapsed(&self) -> usize {
+        self.step
+            .saturating_sub(self.stepped_started_step.unwrap_or(self.step))
     }
 
     #[cfg(test)]
@@ -604,7 +623,15 @@ impl Pace {
     }
 
     pub(crate) fn spinner(&self, key: &str, width: f32, run_seed: u64) -> El {
-        prism_spinner_for(self.mode, key, width, run_seed, self.smooth_shot, self.step)
+        prism_spinner_for(
+            self.mode,
+            key,
+            width,
+            run_seed,
+            self.smooth_shot,
+            self.step,
+            self.stepped_ticks_elapsed(),
+        )
     }
 }
 
@@ -633,25 +660,24 @@ fn draw_marquee_dot(shape: Shape, at: Point, radius: f32, color: Color, lit: boo
     shape.line(at, end, radius * 2.0, LineCap::Round, color)
 }
 
-fn marquee_dots_along(
+fn marquee_dots_along_segment(
     mut shape: Shape,
     from: Point,
     to: Point,
-    departs_at: f32,
-    arrives_at: f32,
-    dot_time_step: f32,
+    gap: f32,
+    start_idx: usize,
+    start_carry: f32,
     base_radius: f32,
     fade: Fade,
-    intensity: f32,
     color: Color,
     phase_offset: usize,
-) -> Shape {
-    let span_time = arrives_at - departs_at;
-    if span_time <= 1e-4 || dot_time_step <= 1e-4 {
-        return shape;
+    min_distance_from_start: f32,
+    max_visible_dots: usize,
+) -> (Shape, usize, f32) {
+    let length = distance(from, to);
+    if length <= 1e-3 || gap <= 1e-3 {
+        return (shape, start_idx, start_carry);
     }
-    let first_idx = (departs_at / dot_time_step).ceil().max(0.0) as usize;
-    let last_idx = (arrives_at / dot_time_step).floor().max(0.0) as usize;
     let inside_scale = match fade {
         Fade::Steady => MARQUEE_INSIDE_RADIUS_SCALE,
         Fade::In | Fade::Out => 1.0,
@@ -660,93 +686,138 @@ fn marquee_dots_along(
         Fade::Steady => MARQUEE_INSIDE_ALPHA_SCALE,
         Fade::In | Fade::Out => MARQUEE_OUTSIDE_ALPHA_SCALE,
     };
-    for idx in first_idx..=last_idx {
-        let t = idx as f32 * dot_time_step;
-        let along = ((t - departs_at) / span_time).clamp(0.0, 1.0);
-        let at = between(from, to, along);
-        let phase = (idx + MARQUEE_PHASES - (phase_offset % MARQUEE_PHASES)) % MARQUEE_PHASES;
-        let lit = phase == 0;
-        let grow = match fade {
-            Fade::Out => 1.0 + 0.45 * along,
-            Fade::In | Fade::Steady => 1.0,
-        };
-        let radius = base_radius
-            * inside_scale
-            * grow
-            * if lit { MARQUEE_ACTIVE_RADIUS_BOOST } else { 1.0 };
-        let fade_strength = match fade {
-            Fade::Steady => 1.0,
-            Fade::In => 0.2 + 0.8 * fade.at(along),
-            Fade::Out => 0.15 + 0.85 * fade.at(along),
-        };
-        let alpha = (MARQUEE_PHASE_ALPHAS[phase]
-            * medium_alpha
-            * fade_strength
-            * intensity.powf(SHOWN_OPACITY_GAMMA))
-        .clamp(0.0, 1.0);
-        if alpha > 0.02 {
-            shape = draw_marquee_dot(shape, at, radius, color.alpha(alpha), lit);
+    let mut d = start_carry;
+    let mut idx = start_idx;
+    while d <= length {
+        if d >= min_distance_from_start && idx < max_visible_dots {
+            let along = (d / length).clamp(0.0, 1.0);
+            let at = between(from, to, along);
+            let phase = (idx + MARQUEE_PHASES - (phase_offset % MARQUEE_PHASES)) % MARQUEE_PHASES;
+            let lit = phase == 0;
+            let grow = match fade {
+                Fade::Out => 1.0 + 0.35 * along,
+                Fade::In | Fade::Steady => 1.0,
+            };
+            let radius = base_radius
+                * inside_scale
+                * grow
+                * if lit { MARQUEE_ACTIVE_RADIUS_BOOST } else { 1.0 };
+            let fade_strength = match fade {
+                Fade::Steady => 1.0,
+                Fade::In => 0.25 + 0.75 * fade.at(along),
+                Fade::Out => 0.2 + 0.8 * fade.at(along),
+            };
+            let alpha = (MARQUEE_PHASE_ALPHAS[phase] * medium_alpha * fade_strength).clamp(0.0, 1.0);
+            if alpha > 0.02 {
+                shape = draw_marquee_dot(shape, at, radius, color.alpha(alpha), lit);
+            }
         }
+        d += gap;
+        idx += 1;
     }
-    shape
+    (shape, idx, d - length)
+}
+
+fn primary_stretch_of(stretches: &[Stretch], fade: Fade) -> Option<&Stretch> {
+    stretches
+        .iter()
+        .filter(|s| s.fade == fade && !s.from.is_empty() && !s.to.is_empty())
+        .max_by(|a, b| a.intensity.total_cmp(&b.intensity))
 }
 
 fn photon_marquee_shape(
     stretches: &[Stretch],
     width: f32,
-    beam_width: f32,
     step: usize,
+    launch_ticks: usize,
 ) -> Shape {
-    let dot_gap = (width * MARQUEE_DOT_GAP_PER_WIDTH).max(MARQUEE_MIN_DOT_GAP_PX);
+    let max_visible_dots = launch_ticks.saturating_mul(MARQUEE_LAUNCH_DOTS_PER_TICK);
+    if max_visible_dots == 0 {
+        return Shape::new();
+    }
+    let gap = (width * MARQUEE_DOT_GAP_PER_WIDTH).max(MARQUEE_MIN_DOT_GAP_PX);
     let base_radius = (width * MARQUEE_DOT_RADIUS_PER_WIDTH).max(MARQUEE_MIN_DOT_RADIUS_PX);
     let phase_offset = step % MARQUEE_PHASES;
-    stretches.iter().fold(Shape::new(), |mut shape, stretch| {
-        if stretch.from.is_empty() || stretch.to.is_empty() {
-            return shape;
-        }
-        let spread = distance(stretch.to[0], *stretch.to.last().expect("non-empty"));
-        let dispersed = spread >= beam_width * 0.6 && stretch.from.len() >= 2;
-        if !dispersed {
-            shape = marquee_dots_along(
-                shape,
-                middle(&stretch.from),
-                middle(&stretch.to),
-                stretch.departs_at,
-                stretch.arrives_at,
-                dot_gap,
-                base_radius,
-                stretch.fade,
-                stretch.intensity,
-                Color::WHITE,
-                phase_offset,
-            );
-            return shape;
-        }
-        let rays = stretch.from.len().min(MARQUEE_FAN_RAYS);
+    let mut shape = Shape::new();
+    let mut idx = 0usize;
+    let mut carry = 0.0f32;
+    if let Some(incoming) = primary_stretch_of(stretches, Fade::In) {
+        (shape, idx, carry) = marquee_dots_along_segment(
+            shape,
+            middle(&incoming.from),
+            middle(&incoming.to),
+            gap,
+            idx,
+            carry,
+            base_radius,
+            Fade::In,
+            Color::WHITE,
+            phase_offset,
+            0.0,
+            max_visible_dots,
+        );
+    }
+    if let Some(inside) = primary_stretch_of(stretches, Fade::Steady) {
+        (shape, idx, carry) = marquee_dots_along_segment(
+            shape,
+            middle(&inside.from),
+            middle(&inside.to),
+            gap,
+            idx,
+            carry,
+            base_radius,
+            Fade::Steady,
+            Color::WHITE,
+            phase_offset,
+            0.0,
+            max_visible_dots,
+        );
+    }
+    if let Some(exiting) = primary_stretch_of(stretches, Fade::Out) {
+        let rays = exiting.from.len().min(MARQUEE_FAN_RAYS);
+        let fan_start_min_sep =
+            base_radius * MARQUEE_ACTIVE_RADIUS_BOOST * MARQUEE_MIN_FAN_SEPARATION_MULT;
+        let end_spread = if rays >= 2 {
+            distance(exiting.to[0], *exiting.to.last().expect("non-empty"))
+        } else {
+            0.0
+        };
+        let step_sep_at_end = if rays >= 2 {
+            end_spread / (rays - 1) as f32
+        } else {
+            fan_start_min_sep
+        };
+        let ray_len = distance(middle(&exiting.from), middle(&exiting.to));
+        let min_d = if step_sep_at_end > 1e-3 && rays >= 2 {
+            (ray_len * (fan_start_min_sep / step_sep_at_end)).min(ray_len * 0.45)
+        } else {
+            0.0
+        };
         for k in 0..rays {
             let ray_idx = if rays <= 1 {
                 0
             } else {
-                k * (stretch.from.len() - 1) / (rays - 1)
+                k * (exiting.from.len() - 1) / (rays - 1)
             };
-            let slice_t = slice_edge(stretch.first_slice_edge + ray_idx);
+            let slice_t = slice_edge(exiting.first_slice_edge + ray_idx);
             let color = dispersed_color(slice_t, 1.0);
-            shape = marquee_dots_along(
+            (shape, _, _) = marquee_dots_along_segment(
                 shape,
-                stretch.from[ray_idx],
-                stretch.to[ray_idx],
-                stretch.departs_at,
-                stretch.arrives_at,
-                dot_gap,
+                exiting.from[ray_idx],
+                exiting.to[ray_idx],
+                gap,
+                idx,
+                carry,
                 base_radius,
-                stretch.fade,
-                stretch.intensity,
+                Fade::Out,
                 color,
                 phase_offset,
+                min_d,
+                max_visible_dots,
             );
         }
-        shape
-    })
+    }
+    shape
 }
 
 pub(crate) fn prism_spinner_for(
@@ -756,6 +827,7 @@ pub(crate) fn prism_spinner_for(
     run_seed: u64,
     smooth_shot: usize,
     step: usize,
+    launch_ticks: usize,
 ) -> El {
     let size = [width, width * HEIGHT_PER_WIDTH];
     let circumradius = width * PRISM_CIRCUMRADIUS_PER_WIDTH;
@@ -778,10 +850,13 @@ pub(crate) fn prism_spinner_for(
                 .key(format!("{key}-smooth-light"))
                 .absolute(0.0, 0.0)
                 .size(size[0], size[1])
-                .transition(Transition::opacity())
+                .transition(Transition::asymmetric(
+                    Transition::none(),
+                    Transition::opacity(),
+                ))
                 .transition_motion(
-                    Curve::tween(MODE_SWITCH_ENTER_SECS, Easing::EASE_OUT),
-                    Curve::tween(MODE_SWITCH_EXIT_SECS, Easing::EASE_IN),
+                    Curve::tween(0.01, Easing::LINEAR),
+                    Curve::tween(SMOOTH_STOP_SECS, Easing::EASE_IN),
                 );
             for moment in 0..MOMENTS_PER_SHOT {
                 let tent = Tent::around(moment, MOMENTS_PER_SHOT);
@@ -805,19 +880,16 @@ pub(crate) fn prism_spinner_for(
         }
         SpinnerMode::Stepped => {
             let phase = step % MARQUEE_PHASES;
+            let launch_key = launch_ticks.min(MARQUEE_LAUNCH_TICKS_CAP);
             let marquee_group = el()
                 .key(format!("{key}-stepped-marquee"))
                 .absolute(0.0, 0.0)
                 .size(size[0], size[1])
-                .transition(Transition::opacity())
-                .transition_motion(
-                    Curve::tween(MODE_SWITCH_ENTER_SECS, Easing::EASE_OUT),
-                    Curve::tween(MODE_SWITCH_EXIT_SECS, Easing::EASE_IN),
-                )
+                .transition(Transition::none())
                 .child(layer(
-                    format!("{key}-marquee-{smooth_shot}-{phase}"),
+                    format!("{key}-marquee-{smooth_shot}-{phase}-{launch_key}"),
                     size,
-                    photon_marquee_shape(&stretches, width, beam_width, step),
+                    photon_marquee_shape(&stretches, width, step, launch_ticks),
                 ));
             root = root
                 .child(glass_prism_node(
@@ -836,7 +908,7 @@ pub(crate) fn prism_spinner_for(
 
 #[cfg(test)]
 pub(crate) fn prism_spinner(key: &str, width: f32, run_seed: u64, shot: usize) -> El {
-    prism_spinner_for(SpinnerMode::Smooth, key, width, run_seed, shot, shot)
+    prism_spinner_for(SpinnerMode::Smooth, key, width, run_seed, shot, shot, 0)
 }
 
 #[cfg(test)]
@@ -956,7 +1028,12 @@ mod tests {
         assert!(pace.follow(SpinnerMode::Smooth, back_off_the_gpu));
         assert_eq!(
             (pace.mode(), pace.smooth_shot(), pace.step()),
-            (SpinnerMode::Smooth, 4, 4)
+            (
+                SpinnerMode::Stepped,
+                2,
+                step_at(SpinnerMode::Stepped, back_off_the_gpu)
+            ),
+            "once stepped, the run stays stepped without spinning again"
         );
     }
 
@@ -976,6 +1053,7 @@ mod tests {
                     152.0,
                     0,
                     smooth_shot,
+                    step,
                     step,
                 );
             }

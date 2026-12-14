@@ -204,7 +204,11 @@ fn the_run_spinner_steps_only_while_a_stage_runs_on_the_gpu() {
         (Stepped, subject_on_the_npu.1),
         "ticks never turn the prism"
     );
-    assert_eq!(matting_on_the_cpu.0, Smooth);
+    assert_eq!(
+        matting_on_the_cpu,
+        (Stepped, subject_on_the_npu.1),
+        "once the GPU-busy animation starts, the run stays stepped without spinning again"
+    );
     assert!(
         run_dialog(&rt.state, [0.0; 2]).is_some(),
         "the dialog draws every mode"

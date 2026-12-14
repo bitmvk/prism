@@ -74,6 +74,8 @@ struct Back {
 
 pub(crate) type Download = Result<(), prism_ml::InstallError>;
 
+const GPU_HANDOFF_WAIT: std::time::Duration = std::time::Duration::from_millis(180);
+
 pub(crate) struct AiMasks {
     pub(crate) store: Option<Arc<ModelStore>>,
     installed: Vec<Installed>,
@@ -85,6 +87,7 @@ pub(crate) struct AiMasks {
     cancels: HashMap<ModelId, Arc<AtomicBool>>,
     pub(crate) run: Option<Run>,
     pub(crate) popup: Option<Popup>,
+    gpu_handoff: Arc<AtomicBool>,
     wake: crate::jobs::AppWake,
 }
 
@@ -94,7 +97,19 @@ impl AiMasks {
     }
 
     pub(crate) fn new(app_dir: Option<&std::path::Path>, wake: &crate::jobs::AppWake) -> Self {
-        let store = app_dir.map(|d| Arc::new(ModelStore::new(d.join(MODELS_DIR))));
+        let gpu_handoff = Arc::new(AtomicBool::new(false));
+        let store = app_dir.map(|d| {
+            let store = Arc::new(ModelStore::new(d.join(MODELS_DIR)));
+            let wake_on_gpu = wake.clone();
+            let handoff = gpu_handoff.clone();
+            store.set_before_gpu_inference(Some(Arc::new(move || {
+                if handoff.swap(false, Ordering::AcqRel) {
+                    wake_on_gpu.wake();
+                    std::thread::sleep(GPU_HANDOFF_WAIT);
+                }
+            })));
+            store
+        });
         let installed = store.as_ref().map(|s| s.installed()).unwrap_or_default();
         Self {
             models: store.clone().map(|store| MaskModels::new(store)),
@@ -107,6 +122,7 @@ impl AiMasks {
             cancels: HashMap::new(),
             run: None,
             popup: None,
+            gpu_handoff,
             wake: wake.clone(),
         }
     }
@@ -197,6 +213,7 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
         failure_toast_prefix: Some("Couldn't make the mask"),
     };
     if let Some(seq) = crate::bakes::start(s, id, ask) {
+        s.ai.gpu_handoff.store(true, Ordering::Release);
         s.ai.run = Some(Run {
             layer: id,
             seq,
@@ -226,6 +243,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut rune::Tx) -> crate::needs
     if (s.ai.run.as_ref())
         .is_some_and(|r| (s.bakes.running.get(&r.layer)).is_none_or(|q| q.seq != r.seq))
     {
+        s.ai.gpu_handoff.store(false, Ordering::Release);
         s.ai.run = None;
         changed = true;
     }
