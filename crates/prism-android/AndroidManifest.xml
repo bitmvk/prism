@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.prism.editor"
-    android:versionCode="50"
-    android:versionName="0.10.150+perf-size">
+    android:versionCode="51"
+    android:versionName="0.10.151+perf-size">
 
     <uses-sdk
         android:minSdkVersion="26"
