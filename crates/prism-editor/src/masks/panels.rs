@@ -1,4 +1,5 @@
 use super::*;
+use crate::DialogTone;
 use crate::IconId;
 use crate::UiIcon;
 use crate::document::Progress;
@@ -1161,7 +1162,6 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let id = s.masks.view.as_ref()?.menu()?;
     let rec = s.session.doc.rec()?;
     rec.find_mask_stack(id)?;
-    let t = tok::theme(true);
     let title = s.mask_names().title(id).to_string();
     let close = |s: &mut State| {
         close_menu(s);
@@ -1193,35 +1193,15 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
         }),
     );
     let body = col().w_full().gap(2.0).children(items);
-    let card = col()
-        .key(crate::masks::keys::MASK_MENU)
-        .role("dialog")
-        .label(title.clone())
-        .w_full()
-        .max_w(MENU_W)
-        .max_h(560.0)
-        .padding(12.0)
-        .gap(8.0)
-        .radius(20.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .modal(true, close)
-        .child(
-            text(title)
-                .font(type_::SECTION)
-                .color(t.text_secondary)
-                .px(4.0),
-        )
-        .child(
-            col()
-                .w_full()
-                .shrink()
-                .min_h(0.0)
-                .child(body)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                }),
-        );
+    let card = crate::value_entry::popup_card(
+        s,
+        crate::masks::keys::MASK_MENU,
+        title.clone(),
+        title,
+        close,
+        body,
+    )
+    .max_w(MENU_W);
     let card = col().w_full().px(8.0).items_center().child(card);
     Some(above_rail(s, crate::masks::keys::MASK_MENU, card, 8.0))
 }
@@ -1242,104 +1222,55 @@ pub(crate) fn menu_item<'i>(
 pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
     let c = s.masks.view.as_ref()?.first_layer_confirm()?;
     let t = tok::theme(true);
-    let accent = tok::accent(0, true);
     let title = "Layer will act as Add";
     let message = format!(
         "\u{201c}{}\u{201d} will act as Add because it becomes the first visible layer.",
         c.layer
     );
-    let box_ = el()
-        .size(22.0, 22.0)
-        .radius(6.0)
-        .center()
-        .fill(if c.dont_show {
-            accent
-        } else {
-            Color::TRANSPARENT
-        })
-        .border(
-            2.0,
-            if c.dont_show {
-                accent
-            } else {
-                t.text_secondary
-            },
-        )
-        .children(c.dont_show.then(|| icon(s, UiIcon::Check, 16.0)))
-        .a11y_hidden();
-    let checkbox = row()
-        .key(crate::masks::keys::FIRST_LAYER_DONT_SHOW)
-        .h(48.0)
-        .px(4.0)
-        .gap(12.0)
-        .center_y()
-        .radius(12.0)
-        .hover(t.hover)
-        .press(t.press)
-        .role("checkbox")
-        .checked(c.dont_show)
-        .label("Don't show again")
-        .child(box_)
-        .child(
-            text("Don't show again")
-                .font(type_::BODY)
-                .color(t.text)
-                .a11y_hidden(),
-        )
-        .on_press(|s: &mut State| {
-            if let Some(View {
-                modal: Modal::FirstLayerConfirm(c),
-                ..
-            }) = &mut s.masks.view
-            {
-                c.dont_show = !c.dont_show;
-            }
-        });
-    let card = col()
-        .key(crate::masks::keys::FIRST_LAYER_DIALOG)
-        .role("dialog")
-        .label(title)
-        .w_full()
-        .max_w(360.0)
-        .padding(20.0)
-        .gap(12.0)
-        .radius(20.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .modal(true, |s: &mut State| {
-            cancel_first_layer_dialog(s);
-        })
-        .child(text(title).font(type_::TITLE).color(t.text).role("heading"))
-        .child(
-            text(message)
-                .key(crate::masks::keys::FIRST_LAYER_MESSAGE)
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .wrap(),
-        )
-        .child(checkbox)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(
-                    value_entry::dialog_button(
-                        crate::Look::of(s),
-                        "first-layer-cancel",
-                        "Cancel",
-                        false,
-                    )
-                    .on_press(|s: &mut State| {
-                        cancel_first_layer_dialog(s);
-                    }),
-                )
-                .child(
-                    value_entry::dialog_button(crate::Look::of(s), "first-layer-ok", "OK", true)
-                        .default_button()
-                        .on_press(confirm_first_layer),
-                ),
-        );
+    let look = crate::Look::of(s);
+    let checkbox = value_entry::dialog_checkbox(
+        s,
+        crate::masks::keys::FIRST_LAYER_DONT_SHOW,
+        "Don't show again",
+        c.dont_show,
+    )
+    .on_press(|s: &mut State| {
+        if let Some(View {
+            modal: Modal::FirstLayerConfirm(c),
+            ..
+        }) = &mut s.masks.view
+        {
+            c.dont_show = !c.dont_show;
+        }
+    });
+    let body = vec![
+        text(message)
+            .key(crate::masks::keys::FIRST_LAYER_MESSAGE)
+            .font(type_::BODY)
+            .color(t.text_secondary)
+            .wrap(),
+        checkbox,
+    ];
+    let buttons = vec![
+        value_entry::dialog_button(look, "first-layer-cancel", "Cancel", DialogTone::Secondary)
+            .on_press(|s: &mut State| {
+                cancel_first_layer_dialog(s);
+            }),
+        value_entry::dialog_button(look, "first-layer-ok", "OK", DialogTone::Primary)
+            .default_button()
+            .on_press(confirm_first_layer),
+    ];
+    let card = value_entry::dialog_card(
+        look,
+        crate::masks::keys::FIRST_LAYER_DIALOG,
+        title.to_string(),
+        title,
+        body,
+        buttons,
+    )
+    .modal(true, |s: &mut State| {
+        cancel_first_layer_dialog(s);
+    });
     Some(crate::modal_layers(
         crate::Look::of(s),
         "first-layer",

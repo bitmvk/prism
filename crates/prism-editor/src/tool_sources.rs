@@ -447,11 +447,22 @@ fn land_lookup(s: &mut State, address: &str, r: Result<Index, String>) {
     });
 }
 
+pub(crate) fn retyped_since_found(s: &State) -> bool {
+    let Some(Adding::Found(found, _)) = &s.sources.adding else {
+        return false;
+    };
+    Address::parse(&s.sources.field.text).map(|a| a.text()) != Ok(found.text())
+}
+
+pub(crate) fn back_to_preview(s: &mut State) {
+    s.sources.adding = match s.sources.adding.take() {
+        Some(Adding::Confirm(a, ix)) => Some(Adding::Found(a, ix)),
+        other => other,
+    };
+}
+
 pub(crate) fn add(s: &mut State) {
-    let typed = Address::parse(&s.sources.field.text).map(|a| a.text());
-    if let Some(Adding::Found(a, _)) = &s.sources.adding
-        && typed.as_ref() != Ok(&a.text())
-    {
+    if retyped_since_found(s) {
         return look_up(s);
     }
     match s.sources.adding.take() {

@@ -200,15 +200,19 @@ pub(crate) fn section(s: &State) -> Vec<El> {
         Some(Rc::new(move |s: &mut State, _: &mut rune::Tx| f(s)))
     };
     let about = "Runs a model from several files (full precision, half precision, 8-bit) on this device's CPU, GPU and NPU, and lists how long each took and how close its mask is to the full-precision CPU run. Downloads the chosen model's test files the first time.";
-    let mut out = vec![section("Performance test")];
+    let mut out = vec![section(s, "Performance test")];
     let Some(store) = &b.store else {
-        out.push(group(vec![action_row(
-            crate::ai_bench::keys::SETTINGS_AI_BENCH_RUN,
-            "Run performance test",
-            Some(about.into()),
-            Tone::Plain,
-            None,
-        )]));
+        out.push(group(
+            s,
+            vec![action_row(
+                s,
+                crate::ai_bench::keys::SETTINGS_AI_BENCH_RUN,
+                "Run performance test",
+                Some(about.into()),
+                Tone::Plain,
+                None,
+            )],
+        ));
         return out;
     };
     let shared = lock(&b.shared);
@@ -218,6 +222,7 @@ pub(crate) fn section(s: &State) -> Vec<El> {
     );
     let downloading = matches!(shared.phase, Phase::Downloading(..));
     let mut rows = vec![action_row(
+        s,
         crate::ai_bench::keys::SETTINGS_AI_BENCH_RUN,
         "Run performance test",
         Some(about.into()),
@@ -226,6 +231,7 @@ pub(crate) fn section(s: &State) -> Vec<El> {
     )];
     if let Some(free) = store.dir().parent().and_then(prism_ml::free_bytes) {
         rows.push(info_row(
+            s,
             "settings-ai-bench-free",
             "Free space",
             format!("{:.1} GB on this device", free as f64 / 1e9),
@@ -245,7 +251,7 @@ pub(crate) fn section(s: &State) -> Vec<El> {
         Phase::Failed(e) => Some(format!("The test stopped: {e}")),
     };
     if let Some(st) = status {
-        rows.push(info_row("settings-ai-bench-status", "Status", st));
+        rows.push(info_row(s, "settings-ai-bench-status", "Status", st));
     }
     if let Phase::Choose(models) = &shared.phase {
         for (i, (name, bytes)) in models.iter().enumerate() {
@@ -253,6 +259,7 @@ pub(crate) fn section(s: &State) -> Vec<El> {
             let name = name.clone();
             let label = format!("Test {name}");
             rows.push(action_row(
+                s,
                 &format!("settings-ai-bench-model-{i}"),
                 &label,
                 detail,
@@ -267,25 +274,33 @@ pub(crate) fn section(s: &State) -> Vec<El> {
         rows.push(result_row(i, r));
     }
     drop(shared);
-    out.push(group(rows));
+    out.push(group(s, rows));
     if downloading {
         out.push(el().h(12.0));
-        out.push(group(vec![action_row(
-            "settings-ai-bench-cancel",
-            "Cancel download",
-            None,
-            Tone::Plain,
-            action(cancel),
-        )]));
+        out.push(group(
+            s,
+            vec![action_row(
+                s,
+                "settings-ai-bench-cancel",
+                "Cancel download",
+                None,
+                Tone::Plain,
+                action(cancel),
+            )],
+        ));
     } else if !busy {
         out.push(el().h(12.0));
-        out.push(group(vec![action_row(
-            crate::ai_bench::keys::SETTINGS_AI_BENCH_REMOVE,
-            "Remove test files",
-            Some("Frees the space the test's downloads take.".into()),
-            Tone::Danger,
-            action(remove_files),
-        )]));
+        out.push(group(
+            s,
+            vec![action_row(
+                s,
+                crate::ai_bench::keys::SETTINGS_AI_BENCH_REMOVE,
+                "Remove test files",
+                Some("Frees the space the test's downloads take.".into()),
+                Tone::Danger,
+                action(remove_files),
+            )],
+        ));
     }
     out
 }

@@ -1,6 +1,7 @@
+use crate::DialogTone;
 use crate::UiIcon;
 use crate::document::Change;
-use crate::value_entry::{dialog_button, dialog_card, dialog_field};
+use crate::value_entry::{dialog_button, dialog_card, dialog_field, dialog_field_text};
 use crate::{ButtonFeel, IntoButton};
 use crate::{State, default_instance_name, icon, masks};
 use prism_core::edit::InstanceId;
@@ -268,7 +269,7 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let r = s.rename.open.as_ref()?;
     let t = tok::theme(true);
     let title = if r.is_mask { "Rename mask" } else { "Rename" };
-    let input = text_input(&s.rename.text, TextStyle::new(17.0, 500.0))
+    let input = text_input(&s.rename.text, dialog_field_text(crate::Look::of(s)))
         .key(crate::rename::keys::RENAME_FIELD)
         .single_line()
         .label("Name")
@@ -285,8 +286,14 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
             .wrap(),
     ];
     let buttons = vec![
-        dialog_button(crate::Look::of(s), "rename-cancel", "Cancel", false).on_press(close),
-        dialog_button(crate::Look::of(s), "rename-ok", "OK", true)
+        dialog_button(
+            crate::Look::of(s),
+            "rename-cancel",
+            "Cancel",
+            DialogTone::Secondary,
+        )
+        .on_press(close),
+        dialog_button(crate::Look::of(s), "rename-ok", "OK", DialogTone::Primary)
             .default_button()
             .on_press(apply),
     ];

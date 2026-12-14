@@ -204,6 +204,68 @@ fn a_bad_download_is_refused_and_shown_on_its_row() {
     );
 }
 
+fn source_name(rt: &Rt) -> String {
+    rt.state.sources.sources[0].name()
+}
+
+fn text_of(rt: &Rt, key: &str) -> String {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .and_then(|e| e.text)
+        .unwrap_or_else(|| panic!("no text `{key}`"))
+}
+
+#[test]
+fn a_source_row_shows_it_opens_and_its_page_leads_back_by_breadcrumb_on_a_phone() {
+    use crate::settings_ui::keys;
+    let mut rt = app();
+    with_sources(&mut rt, "crumbs-phone", web());
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-tools");
+    assert!(has(&rt, &keys::chevron("settings-source-0-open")));
+    assert!(
+        !has(&rt, &keys::chevron("settings-source-0-switch")),
+        "the switch beside it flips in place"
+    );
+    tap(&mut rt, "settings-source-0-open");
+    let name = source_name(&rt);
+    assert_eq!(text_of(&rt, keys::SETTINGS_TITLE), name);
+    assert_eq!(text_of(&rt, keys::SETTINGS_CRUMB_CURRENT), name);
+    assert!(has(&rt, keys::SETTINGS_CRUMB_ROOT));
+    tap(&mut rt, &keys::settings_crumb("tools"));
+    assert!(has(&rt, "settings-source-0-open"));
+    assert_eq!(text_of(&rt, keys::SETTINGS_TITLE), "Tool sources");
+    tap(&mut rt, "settings-source-0-open");
+    tap(&mut rt, keys::SETTINGS_CRUMB_ROOT);
+    assert!(has(&rt, &keys::settings_cat("tools")), "back on the list");
+}
+
+#[test]
+fn a_desktop_source_page_is_headed_by_its_name_under_a_breadcrumb_back_to_the_sources() {
+    use crate::settings_ui::keys;
+    let mut rt = app();
+    with_sources(&mut rt, "crumbs-desk", web());
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
+    rt.set_viewport((1400.0, 900.0), 1.0);
+    rt.frame(0.0);
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-tools");
+    assert_eq!(text_of(&rt, keys::SETTINGS_HEADING), "Tool sources");
+    assert!(!has(&rt, keys::SETTINGS_CRUMBS));
+    tap(&mut rt, "settings-source-0-open");
+    let name = source_name(&rt);
+    assert_eq!(text_of(&rt, keys::SETTINGS_HEADING), name);
+    assert_eq!(text_of(&rt, keys::SETTINGS_CRUMB_CURRENT), name);
+    assert!(
+        !has(&rt, keys::SETTINGS_CRUMB_ROOT),
+        "the sidebar already stands for Settings"
+    );
+    tap(&mut rt, &keys::settings_crumb("tools"));
+    assert_eq!(text_of(&rt, keys::SETTINGS_HEADING), "Tool sources");
+    assert!(has(&rt, "settings-source-0-open"));
+}
+
 #[test]
 fn adding_a_source_shows_its_tools_and_asks_once() {
     let mut rt = app();
@@ -296,6 +358,78 @@ fn adding_a_source_shows_its_tools_and_asks_once() {
     });
     assert!(rt.state.sources.source(added).is_none());
     assert!(!dir.join("tools/ann").exists());
+}
+
+fn looked_up_ann(rt: &mut Rt) {
+    tap(rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(rt, "settings-cat-tools");
+    tap(rt, crate::tool_sources_ui::keys::SETTINGS_SOURCES_ADD);
+    rt.update(|s, _| s.sources.field = TextEdit::new("https://codeberg.org/ann/looks"));
+    tap(rt, crate::tool_sources_ui::keys::SETTINGS_SOURCES_LOOK);
+    settle(rt, "looked up", |s| {
+        matches!(s.sources.adding, Some(Adding::Found(..)))
+    });
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn back_from_the_trust_question_returns_to_the_preview_with_the_address_kept() {
+    use crate::tool_sources_ui::keys;
+    let mut rt = app();
+    with_sources(&mut rt, "add-back", web());
+    looked_up_ann(&mut rt);
+    let found = rt.state.sources.adding.clone();
+    tap(&mut rt, keys::SETTINGS_SOURCES_OK);
+    assert!(matches!(rt.state.sources.adding, Some(Adding::Confirm(..))));
+    assert!(
+        has(&rt, keys::SETTINGS_SOURCES_PREVIEW),
+        "shows what it trusts"
+    );
+    assert!(has(&rt, &keys::offer("ann.glow")));
+    tap(&mut rt, crate::settings_ui::keys::SETTINGS_DIALOG_BACK);
+    assert_eq!(rt.state.sources.adding, found, "back to the same preview");
+    assert!(
+        rt.state.lib.settings.dialog.is_some(),
+        "the dialog stays open"
+    );
+    assert_eq!(
+        rt.state.sources.field.text,
+        "https://codeberg.org/ann/looks"
+    );
+    assert!(has(&rt, keys::SETTINGS_SOURCES_FIELD));
+    assert!(has(&rt, &keys::offer("ann.glow")));
+    assert!(!rt.state.sources.warned);
+}
+
+#[test]
+fn retyping_the_address_after_a_look_up_offers_to_look_up_again_instead_of_adding() {
+    use crate::tool_sources_ui::keys;
+    let mut rt = app();
+    with_sources(&mut rt, "add-retyped", web());
+    looked_up_ann(&mut rt);
+    assert!(has(&rt, keys::SETTINGS_SOURCES_OK));
+    rt.update(|s, _| s.sources.field = TextEdit::new("codeberg.org/ann/other"));
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, keys::SETTINGS_SOURCES_OK));
+    assert!(
+        !has(&rt, keys::SETTINGS_SOURCES_PREVIEW),
+        "the old preview is gone"
+    );
+    assert!(has(&rt, keys::SETTINGS_SOURCES_LOOK));
+}
+
+#[test]
+fn a_dialog_without_choices_has_no_empty_choice_list() {
+    let mut rt = app();
+    with_sources(&mut rt, "add-no-list", web());
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-tools");
+    tap(&mut rt, crate::tool_sources_ui::keys::SETTINGS_SOURCES_ADD);
+    assert!(!has(
+        &rt,
+        &crate::settings_ui::keys::list(crate::tool_sources_ui::keys::SETTINGS_SOURCES_ADD)
+    ));
+    assert!(!has(&rt, crate::settings_ui::keys::SETTINGS_DIALOG_BACK));
 }
 
 #[test]

@@ -670,7 +670,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
         .into_iter()
         .filter(|e| !e.exiting && e.path.starts_with(&format!("{}/", menu.path)))
         .filter_map(|e| e.key)
-        .filter(|k| k.starts_with("mask-"))
+        .filter(|k| k.starts_with("mask-") && !k.starts_with(crate::masks::keys::MASK_MENU))
         .collect();
     assert_eq!(
         items,

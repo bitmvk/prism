@@ -1,4 +1,5 @@
 use super::*;
+use crate::DialogTone;
 use crate::UiIcon;
 use crate::{Button, ButtonStyle};
 use crate::{ButtonFeel, IntoButton};
@@ -115,7 +116,7 @@ pub(super) fn grid<S: 'static>(
 }
 
 pub(super) fn accent_button(key: &str, label: &str) -> El {
-    value_entry::dialog_button(crate::Look::Touch, key, label, true)
+    value_entry::dialog_button(crate::Look::Touch, key, label, DialogTone::Primary)
 }
 
 pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
@@ -264,91 +265,86 @@ fn reading_line(reading: usize) -> El {
         .color(t.text_secondary)
 }
 
-pub(super) fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
-    let lib = &s.lib;
-    let n = lib.selection.len();
-    let mut out = Vec::new();
-    let cancel = |s: &mut State| s.lib.confirm = None;
-    match lib.confirm {
-        None => {}
-        Some(LibraryConfirm::Delete) => {
-            let card = dialog(
-                "delete-dialog",
-                &format!("Remove {n} photo{} from the library?", plural(n)),
-                "Their edits are removed too. The originals stay on your phone.",
-                "delete-cancel",
-                "delete-ok",
-                "Remove",
-                cancel,
-                delete_selected,
-            );
-            out.extend(modal_layers(
-                crate::Look::of(s),
-                "delete",
-                crate::Scrim::Dialog,
-                card,
-                [area[0], area[2]],
-            ));
-        }
-        Some(LibraryConfirm::Reset) => {
-            let card = dialog(
-                "reset-dialog",
-                &format!("Reset the edits of {n} photo{}?", plural(n)),
-                "Their edits are removed. The photos stay in the library.",
-                "reset-cancel",
-                "reset-ok",
-                "Reset",
-                cancel,
-                reset_selected,
-            );
-            out.extend(modal_layers(
-                crate::Look::of(s),
-                "reset",
-                crate::Scrim::Dialog,
-                card,
-                [area[0], area[2]],
-            ));
-        }
-        Some(LibraryConfirm::Paste { edited: k }) => {
-            let card = dialog(
-                "paste-dialog",
-                &format!("Replace edits on {k} photo{}?", plural(k)),
-                "Their edits are replaced by the copied ones.",
-                "paste-cancel",
-                "paste-ok",
-                "Replace",
-                cancel,
-                |s: &mut State| start_batch(s, BatchKind::Paste),
-            );
-            out.extend(modal_layers(
-                crate::Look::of(s),
-                "paste",
-                crate::Scrim::Dialog,
-                card,
-                [area[0], area[2]],
-            ));
-        }
-        Some(LibraryConfirm::Export { missing_tools: k }) => {
-            let card = dialog(
-                "export-missing-dialog",
-                &crate::export_ui::missing_text(k),
-                "The photos export without them.",
-                "export-missing-cancel",
-                "export-missing-ok",
-                "Export anyway",
-                cancel,
-                |s: &mut State| start_batch(s, BatchKind::Export),
-            );
-            out.extend(modal_layers(
-                crate::Look::of(s),
-                "export-missing",
-                crate::Scrim::Dialog,
-                card,
-                [area[0], area[2]],
-            ));
-        }
+struct Confirmation {
+    name: &'static str,
+    heading: String,
+    message: &'static str,
+    ok: &'static str,
+    ok_tone: DialogTone,
+    on_ok: fn(&mut State),
+}
+
+fn confirmation(n: usize, confirm: LibraryConfirm) -> Confirmation {
+    match confirm {
+        LibraryConfirm::Delete => Confirmation {
+            name: "delete",
+            heading: format!("Remove {n} photo{} from the library?", plural(n)),
+            message: "Their edits are removed too. The originals stay on your phone.",
+            ok: "Remove",
+            ok_tone: DialogTone::Danger,
+            on_ok: delete_selected,
+        },
+        LibraryConfirm::Reset => Confirmation {
+            name: "reset",
+            heading: format!("Reset the edits of {n} photo{}?", plural(n)),
+            message: "Their edits are removed. The photos stay in the library.",
+            ok: "Reset",
+            ok_tone: DialogTone::Danger,
+            on_ok: reset_selected,
+        },
+        LibraryConfirm::Paste { edited: k } => Confirmation {
+            name: "paste",
+            heading: format!("Replace edits on {k} photo{}?", plural(k)),
+            message: "Their edits are replaced by the copied ones.",
+            ok: "Replace",
+            ok_tone: DialogTone::Danger,
+            on_ok: |s| start_batch(s, BatchKind::Paste),
+        },
+        LibraryConfirm::Export { missing_tools: k } => Confirmation {
+            name: "export-missing",
+            heading: crate::export_ui::missing_text(k),
+            message: "The photos export without them.",
+            ok: "Export anyway",
+            ok_tone: DialogTone::Primary,
+            on_ok: |s| start_batch(s, BatchKind::Export),
+        },
     }
-    out
+}
+
+pub(super) fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
+    let Some(confirm) = s.lib.confirm else {
+        return Vec::new();
+    };
+    let c = confirmation(s.lib.selection.len(), confirm);
+    let look = crate::Look::of(s);
+    let t = tok::theme(true);
+    let cancel = |s: &mut State| s.lib.confirm = None;
+    let message = text(c.message)
+        .font(type_::BODY)
+        .color(t.text_secondary)
+        .wrap();
+    let buttons = vec![
+        value_entry::dialog_button(
+            look,
+            &format!("{}-cancel", c.name),
+            "Cancel",
+            DialogTone::Secondary,
+        )
+        .on_press(cancel),
+        value_entry::dialog_button(look, &format!("{}-ok", c.name), c.ok, c.ok_tone)
+            .default_button()
+            .on_press(c.on_ok),
+    ];
+    let card = value_entry::dialog_card(
+        look,
+        &format!("{}-dialog", c.name),
+        c.heading.clone(),
+        &c.heading,
+        vec![message],
+        buttons,
+    )
+    .modal(true, cancel);
+    modal_layers(look, c.name, crate::Scrim::Dialog, card, [area[0], area[2]]).into()
 }
 
 pub(super) fn bands_view(s: &State, scale: f32) -> El {
@@ -595,59 +591,6 @@ pub(super) fn check_mark(s: &State, selected: bool, order: Option<usize>) -> El 
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn dialog(
-    key: &str,
-    heading: &str,
-    message: &str,
-    cancel_key: &str,
-    ok_key: &str,
-    ok: &str,
-    on_cancel: fn(&mut State),
-    on_ok: fn(&mut State),
-) -> El {
-    let t = tok::theme(true);
-    col()
-        .key(key.to_string())
-        .role("dialog")
-        .label(heading.to_string())
-        .w_full()
-        .max_w(360.0)
-        .padding(20.0)
-        .gap(12.0)
-        .radius(20.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .modal(true, on_cancel)
-        .child(
-            text(heading.to_string())
-                .font(type_::TITLE)
-                .color(t.text)
-                .role("heading")
-                .wrap(),
-        )
-        .child(
-            text(message.to_string())
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .wrap(),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .child(
-                    value_entry::dialog_button(crate::Look::Touch, cancel_key, "Cancel", false)
-                        .on_press(on_cancel),
-                )
-                .child(
-                    value_entry::dialog_button(crate::Look::Touch, ok_key, ok, true)
-                        .default_button()
-                        .on_press(on_ok),
-                ),
-        )
-}
-
 pub(super) fn message_card(key: &str, heading: &str, body: &str) -> El {
     let t = tok::theme(true);
     col()

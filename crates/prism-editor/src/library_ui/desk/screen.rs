@@ -1,4 +1,5 @@
 use super::*;
+use crate::DialogTone;
 use crate::IconId;
 use crate::UiIcon;
 use crate::chrome::Unavailable;
@@ -949,8 +950,8 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
     if let Some(dir) = Path::new(&p.uri).parent() {
         lines = lines.child(info_line("Folder", dir.display().to_string()));
     }
-    let button = |key: &str, label: &str, primary: bool| {
-        crate::value_entry::dialog_button(crate::Look::Pointer, key, label, primary).w_full()
+    let button = |key: &str, label: &str, tone: DialogTone| {
+        crate::value_entry::dialog_button(crate::Look::Pointer, key, label, tone).w_full()
     };
     panel
         .child(thumb_in(
@@ -982,18 +983,24 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
         .child(lines)
         .child(el().grow(1.0))
         .child(
-            button("desk-lib-info-edit", "Edit photo", true)
+            button("desk-lib-info-edit", "Edit photo", DialogTone::Primary)
                 .on_press(move |s: &mut State| open_photo(s, id)),
         )
         .child(
-            button("desk-lib-info-show", "Show in folder", false)
-                .on_press(move |s: &mut State, tx: &mut Tx| show_in_folder(s, id, tx)),
+            button(
+                "desk-lib-info-show",
+                "Show in folder",
+                DialogTone::Secondary,
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| show_in_folder(s, id, tx)),
         )
         .child(
-            button("desk-lib-info-export", "Export…", false).on_press(move |s: &mut State| {
-                s.lib.selection.set_all([id]);
-                ask_export(s);
-            }),
+            button("desk-lib-info-export", "Export…", DialogTone::Secondary).on_press(
+                move |s: &mut State| {
+                    s.lib.selection.set_all([id]);
+                    ask_export(s);
+                },
+            ),
         )
 }
 
@@ -1070,7 +1077,7 @@ pub(super) fn empty(s: &State, reading: usize) -> El {
                         crate::Look::Pointer,
                         "desk-lib-empty-folder",
                         "Open folder…",
-                        true,
+                        DialogTone::Primary,
                     )
                     .on_press(open_folder),
                 )
@@ -1079,7 +1086,7 @@ pub(super) fn empty(s: &State, reading: usize) -> El {
                         crate::Look::Pointer,
                         "desk-lib-empty-files",
                         "Open files…",
-                        false,
+                        DialogTone::Secondary,
                     )
                     .on_press(open_files),
                 ),

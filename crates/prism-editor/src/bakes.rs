@@ -1,3 +1,4 @@
+use crate::DialogTone;
 use crate::document::Change;
 use crate::document::DrawnVersion;
 use crate::jobs::Jobs;
@@ -610,7 +611,7 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
                 crate::Look::of(s),
                 &crate::bakes::keys::bake(id),
                 label,
-                true,
+                DialogTone::Primary,
             )
             .w_full()
             .on_press(move |s: &mut State| bake_now(s, id)),
@@ -618,7 +619,7 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
                 crate::Look::of(s),
                 &crate::bakes::keys::bake_cancel(id),
                 "Cancel",
-                false,
+                DialogTone::Secondary,
             )
             .w_full()
             .on_press(move |s: &mut State| {

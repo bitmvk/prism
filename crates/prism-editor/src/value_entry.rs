@@ -1,3 +1,5 @@
+use crate::DialogTone;
+use crate::UiIcon;
 use crate::Unavailable;
 use crate::document::Progress;
 use crate::value_format::ValueFormat;
@@ -7,7 +9,8 @@ use prism_core::ParamError;
 use prism_core::edit::InstanceId;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
-    Align, El, InputMode, Key, KeyEvent, ScrollSpec, Side, TextEdit, col, el, row, text, text_input,
+    Align, Color, El, InputMode, Key, KeyEvent, ScrollSpec, Shadow, Side, TextEdit, col, el, row,
+    text, text_input,
 };
 
 const INLINE_W: f32 = 76.0;
@@ -273,8 +276,18 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
     }
 }
 
-pub(crate) fn dialog_button(look: Look, key: &str, label: &str, primary: bool) -> El {
-    Button::new(key, label, ButtonStyle::Dialog { look, primary }).el()
+pub(crate) fn dialog_button(look: Look, key: &str, label: &str, tone: DialogTone) -> El {
+    Button::new(key, label, ButtonStyle::Dialog { look, tone }).el()
+}
+
+const POINTER_FIELD_TEXT: TextStyle = TextStyle::new(13.5, 500.0);
+const TOUCH_FIELD_TEXT: TextStyle = TextStyle::new(16.0, 500.0);
+
+pub(crate) fn dialog_field_text(look: Look) -> TextStyle {
+    match look {
+        Look::Pointer => POINTER_FIELD_TEXT,
+        Look::Touch => TOUCH_FIELD_TEXT,
+    }
 }
 
 pub(crate) fn dialog_field(look: Look, input: El, valid: bool) -> El {
@@ -301,7 +314,7 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let result = check(s, f, &s.value_entry.text.text);
     let valid = result.is_ok();
     let range = f.format.range_text(f.range);
-    let input = text_input(&s.value_entry.text, TextStyle::new(17.0, 500.0))
+    let input = text_input(&s.value_entry.text, dialog_field_text(Look::of(s)))
         .key(crate::value_entry::keys::VALUE_ENTRY_FIELD)
         .single_line()
         .input_mode(keyboard_for(f))
@@ -321,9 +334,20 @@ fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
             .wrap(),
         Ok(_) => el().key("value-entry-error-space").h(16.0).a11y_hidden(),
     };
-    let cancel =
-        dialog_button(crate::Look::of(s), "value-entry-cancel", "Cancel", false).on_press(close);
-    let ok = dialog_button(crate::Look::of(s), "value-entry-ok", "OK", true).default_button();
+    let cancel = dialog_button(
+        crate::Look::of(s),
+        "value-entry-cancel",
+        "Cancel",
+        DialogTone::Secondary,
+    )
+    .on_press(close);
+    let ok = dialog_button(
+        crate::Look::of(s),
+        "value-entry-ok",
+        "OK",
+        DialogTone::Primary,
+    )
+    .default_button();
     let ok = if valid {
         ok.on_press(apply)
     } else {
@@ -373,6 +397,28 @@ fn close_unless_within_opening_double_tap(s: &mut State, now: f64) {
     }
 }
 
+const POINTER_TITLE_TEXT: TextStyle = TextStyle::new(15.0, 600.0);
+
+pub(crate) fn dialog_title_text(look: Look) -> TextStyle {
+    match look {
+        Look::Pointer => POINTER_TITLE_TEXT,
+        Look::Touch => type_::TITLE,
+    }
+}
+
+pub(crate) fn dialog_shadow(look: Look) -> Shadow {
+    let (blur, y, darkness) = match look {
+        Look::Pointer => (24.0, 8.0, 0.5),
+        Look::Touch => (32.0, 10.0, 0.35),
+    };
+    Shadow {
+        blur,
+        y,
+        color: Color::BLACK.alpha(darkness),
+        ..Shadow::default()
+    }
+}
+
 pub(crate) fn dialog_card(
     look: Look,
     key: &str,
@@ -397,16 +443,14 @@ pub(crate) fn dialog_card(
         .radius(if pointer { 10.0 } else { 20.0 })
         .fill(t.card)
         .border(1.0, t.card_border)
+        .box_shadow(dialog_shadow(look))
         .child(
             text(title.to_string())
                 .key(format!("{key}-title"))
-                .font(if pointer {
-                    TextStyle::new(15.0, 600.0)
-                } else {
-                    type_::TITLE
-                })
+                .font(dialog_title_text(look))
                 .color(t.text)
-                .nowrap(),
+                .role("heading")
+                .wrap(),
         )
         .child(
             col()
@@ -421,6 +465,198 @@ pub(crate) fn dialog_card(
                 }),
         )
         .child(row().w_full().gap(8.0).justify_end().children(buttons))
+}
+
+struct PopupLook {
+    radius: f32,
+    padding: f32,
+    header_h: f32,
+    title: TextStyle,
+    close: f32,
+    close_radius: f32,
+    close_icon: f32,
+}
+
+const POINTER_POPUP: PopupLook = PopupLook {
+    radius: 10.0,
+    padding: 8.0,
+    header_h: 32.0,
+    title: POINTER_TITLE_TEXT,
+    close: 24.0,
+    close_radius: 6.0,
+    close_icon: 14.0,
+};
+
+const TOUCH_POPUP: PopupLook = PopupLook {
+    radius: 20.0,
+    padding: 12.0,
+    header_h: 48.0,
+    title: type_::TITLE,
+    close: 44.0,
+    close_radius: 12.0,
+    close_icon: 20.0,
+};
+
+const POPUP_MAX_W: f32 = 420.0;
+const POPUP_MAX_H: f32 = 480.0;
+
+impl PopupLook {
+    fn of(look: Look) -> &'static Self {
+        match look {
+            Look::Pointer => &POINTER_POPUP,
+            Look::Touch => &TOUCH_POPUP,
+        }
+    }
+}
+
+pub(crate) fn popup_card(
+    s: &State,
+    key: &str,
+    label: String,
+    title: String,
+    on_close: fn(&mut State),
+    body: El,
+) -> El {
+    let t = tok::theme(true);
+    let look = Look::of(s);
+    let p = PopupLook::of(look);
+    let close = Button::new(
+        format!("{key}-close"),
+        "Close",
+        ButtonStyle::DeskIcon {
+            size: p.close,
+            radius: p.close_radius,
+            icon: p.close_icon,
+        },
+    )
+    .icon(s, UiIcon::Close)
+    .el()
+    .opacity(CLOSE_ICON_OPACITY)
+    .on_press(on_close);
+    let header = row()
+        .key(format!("{key}-header"))
+        .w_full()
+        .h(p.header_h)
+        .pl(4.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(title)
+                .key(format!("{key}-title"))
+                .font(p.title)
+                .color(t.text)
+                .role("heading")
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(close);
+    crate::takes_presses(col())
+        .key(key.to_string())
+        .role("dialog")
+        .label(label)
+        .w_full()
+        .max_w(POPUP_MAX_W)
+        .max_h(POPUP_MAX_H)
+        .padding(p.padding)
+        .gap(p.padding)
+        .radius(p.radius)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .box_shadow(dialog_shadow(look))
+        .modal(true, on_close)
+        .child(header)
+        .child(crate::settings_ui::hairline())
+        .child(
+            col()
+                .w_full()
+                .shrink()
+                .min_h(0.0)
+                .child(body)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                }),
+        )
+}
+
+const CLOSE_ICON_OPACITY: f32 = 0.75;
+
+struct CheckboxLook {
+    h: f32,
+    gap: f32,
+    radius: f32,
+    box_: f32,
+    box_radius: f32,
+    box_border: f32,
+    check: f32,
+    label: TextStyle,
+}
+
+const POINTER_CHECKBOX: CheckboxLook = CheckboxLook {
+    h: 30.0,
+    gap: 8.0,
+    radius: 6.0,
+    box_: 16.0,
+    box_radius: 4.0,
+    box_border: 1.5,
+    check: 12.0,
+    label: TextStyle::new(13.0, 500.0),
+};
+
+const TOUCH_CHECKBOX: CheckboxLook = CheckboxLook {
+    h: 48.0,
+    gap: 12.0,
+    radius: 12.0,
+    box_: 22.0,
+    box_radius: 6.0,
+    box_border: 2.0,
+    check: 16.0,
+    label: type_::BODY,
+};
+
+impl CheckboxLook {
+    fn of(look: Look) -> &'static Self {
+        match look {
+            Look::Pointer => &POINTER_CHECKBOX,
+            Look::Touch => &TOUCH_CHECKBOX,
+        }
+    }
+}
+
+pub(crate) fn dialog_checkbox(s: &State, key: &str, label: &str, checked: bool) -> El {
+    let t = tok::theme(true);
+    let accent = tok::accent(0, true);
+    let c = CheckboxLook::of(Look::of(s));
+    let box_ = el()
+        .size(c.box_, c.box_)
+        .radius(c.box_radius)
+        .center()
+        .fill(if checked { accent } else { Color::TRANSPARENT })
+        .border(
+            c.box_border,
+            if checked { accent } else { t.text_secondary },
+        )
+        .children(checked.then(|| crate::icon(s, UiIcon::Check, c.check)))
+        .a11y_hidden();
+    row()
+        .key(key.to_string())
+        .h(c.h)
+        .px(4.0)
+        .gap(c.gap)
+        .center_y()
+        .radius(c.radius)
+        .hover(t.hover)
+        .press(t.press)
+        .role("checkbox")
+        .checked(checked)
+        .label(label)
+        .child(box_)
+        .child(
+            text(label.to_string())
+                .font(c.label)
+                .color(t.text)
+                .a11y_hidden(),
+        )
 }
 
 pub(crate) fn open_a_single_tap_whose_window_passed(

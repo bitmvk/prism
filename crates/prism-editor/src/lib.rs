@@ -263,7 +263,7 @@ mod bakes;
 mod bento;
 mod button;
 mod spinner;
-use button::{Button, ButtonFeel, ButtonStyle, IntoButton};
+use button::{Button, ButtonFeel, ButtonStyle, DialogTone, IntoButton};
 mod autosave;
 mod crop_frame;
 mod exif;

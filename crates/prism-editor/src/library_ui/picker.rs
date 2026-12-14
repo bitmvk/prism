@@ -1,4 +1,5 @@
 use super::*;
+use crate::DialogTone;
 use crate::UiIcon;
 use crate::{ButtonFeel, IntoButton};
 
@@ -304,12 +305,16 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             .grow(1.0),
         )
         .children((n > 0).then(|| {
-            value_entry::dialog_button(crate::Look::of(s), "picker-clear", "Clear", false).on_press(
-                |s: &mut State| {
-                    s.lib.picker.selected.clear();
-                    s.lib.picker.copied.clear();
-                },
+            value_entry::dialog_button(
+                crate::Look::of(s),
+                "picker-clear",
+                "Clear",
+                DialogTone::Secondary,
             )
+            .on_press(|s: &mut State| {
+                s.lib.picker.selected.clear();
+                s.lib.picker.copied.clear();
+            })
         }))
         .child(
             accent_button("picker-done", "Done")
@@ -421,7 +426,7 @@ pub(super) fn access_card(s: &State) -> El {
             s.lib.media.request_access();
         }))
         .children(asked.then(|| {
-            value_entry::dialog_button(crate::Look::of(s), "picker-settings", "Open settings", false).on_press(
+            value_entry::dialog_button(crate::Look::of(s), "picker-settings", "Open settings", DialogTone::Secondary).on_press(
                 |s: &mut State| {
                     if !s.lib.media.open_app_settings() {
                         s.toast_what_happened("Can't open the settings", ToastKind::Error);
@@ -453,7 +458,7 @@ pub(super) fn partial_access_banner() -> El {
                 crate::Look::Touch,
                 "picker-allow-more",
                 "Allow more",
-                false,
+                DialogTone::Secondary,
             )
             .on_press(|s: &mut State| s.lib.media.request_access()),
         )
@@ -718,11 +723,16 @@ pub(super) fn filter_sheet(s: &State) -> El {
                 )
                 .child(spacer())
                 .child(
-                    value_entry::dialog_button(crate::Look::of(s), "filter-reset", "Reset", false)
-                        .on_press(|s: &mut State| {
-                            s.lib.picker.filter = Filter::default();
-                            s.lib.refilter();
-                        }),
+                    value_entry::dialog_button(
+                        crate::Look::of(s),
+                        "filter-reset",
+                        "Reset",
+                        DialogTone::Secondary,
+                    )
+                    .on_press(|s: &mut State| {
+                        s.lib.picker.filter = Filter::default();
+                        s.lib.refilter();
+                    }),
                 ),
         )
         .child(section("Type"))

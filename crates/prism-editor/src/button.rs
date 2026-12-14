@@ -16,11 +16,38 @@ pub(crate) enum ButtonStyle {
     Segment,
     IconSegment,
     Pill,
-    Dialog { look: Look, primary: bool },
-    Row(Option<Tone>),
+    Dialog { look: Look, tone: DialogTone },
+    Row { look: Look, tone: Option<Tone> },
     MenuItem,
     Text,
     DeskIcon { size: f32, radius: f32, icon: f32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DialogTone {
+    Secondary,
+    Primary,
+    Danger,
+    QuietDanger,
+}
+
+const QUIET_DANGER_FILL_ALPHA: f32 = 0.14;
+const POINTER_SECONDARY_FILL_ALPHA: f32 = 0.08;
+
+impl DialogTone {
+    fn fill_and_text(self, look: Look) -> (Color, Color) {
+        let t = tok::theme(true);
+        match (self, look) {
+            (Self::Primary, _) => (tok::accent(0, true), Color::WHITE),
+            (Self::Danger, _) => (DANGER, Color::WHITE),
+            (Self::Secondary, Look::Pointer) => {
+                (Color::WHITE.alpha(POINTER_SECONDARY_FILL_ALPHA), t.text)
+            }
+            (Self::Secondary, Look::Touch) => (Color::TRANSPARENT, t.text),
+            (Self::QuietDanger, Look::Pointer) => (DANGER.alpha(QUIET_DANGER_FILL_ALPHA), DANGER),
+            (Self::QuietDanger, Look::Touch) => (Color::TRANSPARENT, DANGER),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +81,7 @@ struct Feel {
 
 const SELECTED_TEXT: TextStyle = TextStyle::new(12.0, 600.0);
 const ROW_TEXT: TextStyle = TextStyle::new(14.0, 600.0);
+const POINTER_ROW_TEXT: TextStyle = TextStyle::new(12.5, 600.0);
 const UNSELECTED_ICON_SEGMENT_OPACITY: f32 = 0.7;
 
 impl Button {
@@ -158,7 +186,8 @@ fn style_feel(style: &ButtonStyle, selected: bool) -> Feel {
     };
     match style {
         ButtonStyle::Header | ButtonStyle::Panel | ButtonStyle::Entry => feel(Some(0.94)),
-        ButtonStyle::ToolCell { .. } | ButtonStyle::Row(_) => feel(Some(0.96)),
+        ButtonStyle::ToolCell { .. } => feel(Some(0.96)),
+        ButtonStyle::Row { look, .. } => feel(Some(if look.pointer() { 1.0 } else { 0.96 })),
         ButtonStyle::Segment | ButtonStyle::IconSegment => unless_selected(0.97),
         ButtonStyle::Pill => unless_selected(0.96),
         ButtonStyle::Dialog { look, .. } => feel(Some(if look.pointer() { 1.0 } else { 0.96 })),
@@ -212,7 +241,7 @@ impl ButtonStyle {
             Self::Entry => 19.0,
             Self::IconSegment => 20.0,
             Self::DeskIcon { icon, .. } => *icon,
-            Self::Segment | Self::Pill | Self::Dialog { .. } | Self::Row(_) | Self::Text => {
+            Self::Segment | Self::Pill | Self::Dialog { .. } | Self::Row { .. } | Self::Text => {
                 panic!("a text button has no icon")
             }
         }
@@ -321,46 +350,46 @@ fn draw(style: ButtonStyle, label: &str, icon: Option<El>, selected: bool) -> El
                 .child(selected_text(label));
             el().min_w(48.0).h(48.0).py(7.0).center().child(visual)
         }
-        ButtonStyle::Dialog { look, primary } => {
+        ButtonStyle::Dialog { look, tone } => {
             let (h, radius, min_w, font) = if look.pointer() {
                 (30.0, 6.0, 80.0, TextStyle::new(13.0, 600.0))
             } else {
                 (48.0, 24.0, 88.0, TextStyle::new(15.0, 600.0))
             };
+            let (fill, color) = tone.fill_and_text(look);
             el().min_w(min_w)
                 .h(h)
                 .px(if look.pointer() { 14.0 } else { 16.0 })
                 .radius(radius)
                 .center()
-                .fill(if primary {
-                    accent
-                } else if look.pointer() {
-                    Color::WHITE.alpha(0.08)
-                } else {
-                    Color::TRANSPARENT
-                })
+                .fill(fill)
                 .child(
                     text(label.to_string())
                         .font(font)
-                        .color(if primary { Color::WHITE } else { t.text })
+                        .color(color)
                         .a11y_hidden(),
                 )
         }
-        ButtonStyle::Row(tone) => {
+        ButtonStyle::Row { look, tone } => {
             let (fill, color) = match tone {
                 Some(Tone::Plain) => (accent, Color::WHITE),
                 Some(Tone::Danger) => (t.control_off, DANGER),
                 None => (t.control_off, t.text),
             };
-            el().h(36.0)
-                .min_w(72.0)
-                .px(14.0)
-                .radius(18.0)
+            let (h, min_w, pad_x, radius, font) = if look.pointer() {
+                (28.0, 64.0, 12.0, 6.0, POINTER_ROW_TEXT)
+            } else {
+                (36.0, 72.0, 14.0, 18.0, ROW_TEXT)
+            };
+            el().h(h)
+                .min_w(min_w)
+                .px(pad_x)
+                .radius(radius)
                 .center()
                 .fill(fill)
                 .child(
                     text(label.to_string())
-                        .font(ROW_TEXT)
+                        .font(font)
                         .color(color)
                         .nowrap()
                         .a11y_hidden(),

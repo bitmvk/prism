@@ -4,14 +4,14 @@ use crate::{ButtonFeel, IntoButton};
 use crate::{
     Ctx, EditRecord, El, Engine, Field, HasPopup, HashMap, InputKind, Instance, InstanceId, Kit,
     PANEL_HEADER_H, PanelParts, PanelView, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue,
-    PathSeg, Progress, SECTION_H, STACK_ROW_GAP, STACK_ROW_H, ScrollSpec, State, ToolDef, ToolId,
-    ToolKind, ToolOutput, Transition, add_tool, col, delete_instance, el, entries_rendered_before,
+    PathSeg, Progress, SECTION_H, STACK_ROW_GAP, STACK_ROW_H, State, ToolDef, ToolId, ToolKind,
+    ToolOutput, Transition, add_tool, col, delete_instance, el, entries_rendered_before,
     entry_button, entry_name, entry_row, eyedropper, guided_panel, guides_tab_open, icon,
     icon_segment_button, instance_guides, instance_name, leave_guided, mask_path, masks,
     modal_layers, open_guided, panel_button, panel_room, panel_view, panel_width, param_key,
     pending_guides, pill_button, place, reset_entry, row, segment_button, segmented_control,
-    set_param_value, siblings, stack_at, switch_instance, takes_presses, text, toggle_entry, tok,
-    type_, white_balance, widgets,
+    set_param_value, siblings, stack_at, switch_instance, text, toggle_entry, tok, type_,
+    white_balance, widgets,
 };
 use crate::{IconId, UiIcon};
 use prism_core::tool::Caller;
@@ -777,35 +777,14 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
                 ),
         );
     }
-    let card = takes_presses(col())
-        .key(crate::tool_panel::keys::INSTANCE_MENU)
-        .role("dialog")
-        .label(format!("{} instances", def.name))
-        .w_full()
-        .max_w(420.0)
-        .max_h(480.0)
-        .padding(12.0)
-        .gap(8.0)
-        .radius(20.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .modal(true, |s: &mut State| s.instance_menu = false)
-        .child(
-            text(format!("{} · {order}", def.name))
-                .font(type_::SECTION)
-                .color(t.text_secondary)
-                .px(4.0),
-        )
-        .child(
-            col()
-                .w_full()
-                .shrink()
-                .min_h(0.0)
-                .child(list)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                }),
-        );
+    let card = crate::value_entry::popup_card(
+        s,
+        crate::tool_panel::keys::INSTANCE_MENU,
+        format!("{} instances", def.name),
+        format!("{} · {order}", def.name),
+        |s: &mut State| s.instance_menu = false,
+        list,
+    );
     Some(modal_layers(
         crate::Look::of(s),
         crate::tool_panel::keys::INSTANCE_MENU,

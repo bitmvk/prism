@@ -1,15 +1,18 @@
+use crate::DialogTone;
+use crate::State;
 use crate::Unavailable;
 use crate::settings_ui::{
-    Choices, Press, Tone, action_row, group, info_row, note, row_button, section,
+    Choices, Metrics, Press, Tone, action_row, badge_fill, disclosure, framed_icon, group,
+    hairline, info_row, interactive, note, row_button, section, section_with, switch_row_with,
+    title_text,
 };
 use crate::tool_sources::{self as ts, Adding, Source};
-use crate::value_entry::{dialog_button, dialog_card, dialog_field};
-use crate::{ButtonFeel, IntoButton};
-use crate::{State, icon};
+use crate::value_entry::{dialog_button, dialog_card, dialog_field, dialog_field_text};
+use crate::{ButtonFeel, IntoButton, Look, UiIcon, icon};
 use prism_core::Skip;
-use prism_tools::sources::Entry;
+use prism_tools::sources::{Address, Entry, Index};
 use rune::tok::{self, TextStyle, type_};
-use rune::{El, Tx, col, el, row, text, text_input};
+use rune::{Color, El, ScrollSpec, Tx, col, el, row, text, text_input};
 use std::rc::Rc;
 
 pub(crate) const WARNING: &str = "Tools from other sources run their own code on your photos.";
@@ -73,6 +76,11 @@ fn readable(src: &Source) -> bool {
     src.index.as_ref().is_none_or(|ix| ix.readable())
 }
 
+const ADDRESS_FORMS: &str =
+    "A GitHub owner/repo, a GitLab, Codeberg or Forgejo address, or a tools.json URL";
+const ABOUT_SOURCES: &str = "A source offers tools to download, and newer versions of them. Prism checks its sources when it opens, at most every 6 hours; nothing updates on its own.";
+const UPDATE_PILL: TextStyle = TextStyle::new(11.5, 600.0);
+
 fn list_page(s: &State) -> Vec<El> {
     let rows = (s.sources.sources.iter().enumerate())
         .map(|(i, src)| source_row(s, i, src))
@@ -84,32 +92,65 @@ fn list_page(s: &State) -> Vec<El> {
     let check: Option<Press> = (s.sources.checking.is_empty())
         .then(|| Rc::new(|s: &mut State, _: &mut Tx| ts::check_all(s)) as Press);
     vec![
-        note("A source offers tools to download, and newer versions of them. Prism checks its sources when it opens, at most every 6 hours; nothing updates on its own."),
-        section("Sources"),
-        group(rows),
-        section("Manage"),
-        group(vec![
-            action_row(
-                crate::tool_sources_ui::keys::SETTINGS_SOURCES_ADD,
-                "Add source",
-                Some("A GitHub owner/repo, a GitLab, Codeberg or Forgejo address, or a tools.json URL".into()),
-                Tone::Plain,
-                Some(add),
-            ),
-            action_row(
-                "settings-sources-check",
-                if check.is_some() { "Check now" } else { "Checking…" },
-                Some("Looks for new tools and updates".into()),
-                Tone::Plain,
-                check,
-            ),
-        ]),
+        section(s, "Sources"),
+        group(s, rows),
+        note(s, ABOUT_SOURCES),
+        section(s, "Manage"),
+        group(
+            s,
+            vec![
+                action_row(
+                    s,
+                    crate::tool_sources_ui::keys::SETTINGS_SOURCES_ADD,
+                    "Add source",
+                    Some(ADDRESS_FORMS.into()),
+                    Tone::Plain,
+                    Some(add),
+                ),
+                action_row(
+                    s,
+                    "settings-sources-check",
+                    if check.is_some() {
+                        "Check now"
+                    } else {
+                        "Checking…"
+                    },
+                    Some("Looks for new tools and updates".into()),
+                    Tone::Plain,
+                    check,
+                ),
+            ],
+        ),
     ]
+}
+
+fn updates_label(updates: usize) -> String {
+    if updates == 1 {
+        "1 update".to_string()
+    } else {
+        format!("{updates} updates")
+    }
+}
+
+fn update_pill(key: String, updates: usize) -> El {
+    el().key(key)
+        .px(7.0)
+        .py(1.0)
+        .radius(8.0)
+        .fill(tok::accent(0, true))
+        .child(
+            text(updates_label(updates))
+                .font(UPDATE_PILL)
+                .color(rune::Color::WHITE)
+                .nowrap(),
+        )
 }
 
 fn source_row(s: &State, i: usize, src: &Source) -> El {
     let t = tok::theme(true);
+    let m = Metrics::of(s);
     let key = format!("settings-source-{i}");
+    let open_key = format!("{key}-open");
     let updates = if src.on { ts::updates(s, src) } else { 0 };
     let ok = readable(src);
     let detail = if ok {
@@ -117,87 +158,90 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
     } else {
         format!("{} · {NEEDS_NEWER}", src.address)
     };
-    let badge = (updates > 0).then(|| {
-        let label = if updates == 1 {
-            "1 update".to_string()
-        } else {
-            format!("{updates} updates")
-        };
-        el().key(format!("{key}-updates"))
-            .px(8.0)
-            .py(2.0)
-            .radius(10.0)
-            .fill(tok::accent(0, true))
-            .child(
-                text(label)
-                    .font(TextStyle::new(12.0, 600.0))
-                    .color(rune::Color::WHITE)
-                    .nowrap(),
-            )
-    });
+    let pill = (updates > 0).then(|| update_pill(format!("{key}-updates"), updates));
     let address = src.address.clone();
     let lines = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .into_button(format!("{key}-open"), src.name(), ButtonFeel::Plain)
-        .el()
-        .description(detail.clone())
-        .on_press(move |s: &mut State| s.lib.settings.source = Some(address.clone()))
         .child(
             row()
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text(src.name())
-                        .font(TextStyle::new(16.0, 500.0))
-                        .color(t.text)
+                    title_text(s, &src.name(), t.text)
+                        .nowrap()
                         .truncate()
                         .shrink(),
                 )
-                .children(badge),
+                .children(pill),
         )
         .child(
-            text(detail)
+            text(detail.clone())
                 .key(crate::settings_ui::keys::detail(&key))
-                .font(TextStyle::new(13.5, 400.0))
+                .font(m.detail)
                 .color(t.text_secondary)
                 .wrap(),
         );
+    let open = interactive(
+        row()
+            .grow(1.0)
+            .min_w(0.0)
+            .self_stretch()
+            .min_h(m.row_min_h)
+            .px(m.pad_x)
+            .py(m.pad_y)
+            .gap(m.gap)
+            .center_y()
+            .into_button(open_key.clone(), src.name(), ButtonFeel::Plain)
+            .el(),
+    )
+    .description(detail)
+    .child(lines)
+    .child(disclosure(s, &open_key))
+    .on_press(move |s: &mut State| s.lib.settings.source = Some(address.clone()));
     let (address, on) = (src.address.clone(), src.on);
-    let switch = el()
-        .key(format!("{key}-switch"))
-        .role("switch")
-        .label(format!("{} on", src.name()))
-        .checked(on)
-        .child(crate::widgets::switch_track(
-            &crate::widgets::keys::track(&key),
-            on,
-        ))
-        .on_press(move |s: &mut State| ts::set_on(s, &address, !on));
+    let switch = interactive(
+        el().key(format!("{key}-switch"))
+            .self_stretch()
+            .px(m.pad_x)
+            .center()
+            .role("switch")
+            .label(format!("{} on", src.name()))
+            .checked(on),
+    )
+    .child(crate::widgets::switch_track(
+        &crate::widgets::keys::track(&key),
+        on,
+    ))
+    .on_press(move |s: &mut State| ts::set_on(s, &address, !on));
     row()
         .key(key)
         .w_full()
-        .min_h(56.0)
-        .px(16.0)
-        .py(12.0)
-        .gap(16.0)
-        .center_y()
         .shown_unavailable(!ok)
-        .child(lines)
+        .child(open)
+        .child(el().w(1.0).self_stretch().fill(t.separator).a11y_hidden())
         .child(switch)
 }
 
 fn source_page(s: &State, src: &Source) -> Vec<El> {
     let address = src.address.clone();
-    let mut about = vec![info_row(
-        "settings-source-address",
-        "Address",
-        src.address.clone(),
-    )];
+    let mut about = vec![
+        info_row(s, "settings-source-address", "Address", src.address.clone()),
+        info_row(s, "settings-source-status", "Status", check_line(s, src)),
+    ];
+    if !readable(src) {
+        about.push(info_row(
+            s,
+            "settings-source-unreadable",
+            "Its tools",
+            format!("{NEEDS_NEWER} to read them"),
+        ));
+    }
     let on = src.on;
     let toggle = address.clone();
-    about.push(crate::settings_ui::switch_row_with(
+    about.push(switch_row_with(
+        s,
         "settings-source-on",
         "Use its tools",
         if on {
@@ -208,46 +252,55 @@ fn source_page(s: &State, src: &Source) -> Vec<El> {
         on,
         Rc::new(move |s: &mut State| ts::set_on(s, &toggle, !on)),
     ));
-    let mut out = vec![section("Source"), group(about), note(&check_line(s, src))];
-    if !readable(src) {
-        out.push(note(&format!("{NEEDS_NEWER} to read this source's tools.")));
-    }
+    let mut out = vec![section(s, "Source"), group(s, about)];
     let tools = src.tools();
     let updates = ts::updates(s, src);
-    out.push(section("Tools"));
-    if updates > 0 {
+    out.push(if updates > 0 {
         let a = address.clone();
-        out.push(group(vec![action_row(
-            crate::tool_sources_ui::keys::SETTINGS_SOURCE_UPDATE_ALL,
-            &format!("Update all ({updates})"),
-            None,
-            Tone::Plain,
-            Some(Rc::new(move |s: &mut State, _: &mut Tx| {
-                ts::update_all(s, &a)
-            })),
-        )]));
-        out.push(el().h(8.0));
-    }
-    if tools.is_empty() {
-        out.push(note(if src.index.is_none() {
-            "Its tools show after the first check."
-        } else {
-            "It lists no tools."
-        }));
+        section_with(
+            s,
+            "Tools",
+            row_button(
+                s,
+                crate::tool_sources_ui::keys::SETTINGS_SOURCE_UPDATE_ALL.into(),
+                &format!("Update all ({updates})"),
+                Some(Tone::Plain),
+            )
+            .on_press(move |s: &mut State| ts::update_all(s, &a)),
+        )
     } else {
-        out.push(group(tools.iter().map(|e| tool_row(s, src, e)).collect()));
+        section(s, "Tools")
+    });
+    if tools.is_empty() {
+        out.push(note(
+            s,
+            if src.index.is_none() {
+                "Its tools show after the first check."
+            } else {
+                "It lists no tools."
+            },
+        ));
+    } else {
+        out.push(group(
+            s,
+            tools.iter().map(|e| tool_row(s, src, e)).collect(),
+        ));
     }
     if !src.is_default() {
-        out.push(note(WARNING));
         let a = address.clone();
-        out.push(section("Remove"));
-        out.push(group(vec![action_row(
-            crate::tool_sources_ui::keys::SETTINGS_SOURCE_REMOVE,
-            "Remove source",
-            Some("Deletes its tools; edits that use them keep them, left out".into()),
-            Tone::Danger,
-            Some(Rc::new(move |s: &mut State, _: &mut Tx| ts::remove(s, &a))),
-        )]));
+        out.push(section(s, "Remove"));
+        out.push(group(
+            s,
+            vec![action_row(
+                s,
+                crate::tool_sources_ui::keys::SETTINGS_SOURCE_REMOVE,
+                "Remove source",
+                Some("Deletes its tools; edits that use them keep them, left out".into()),
+                Tone::Danger,
+                Some(Rc::new(move |s: &mut State, _: &mut Tx| ts::remove(s, &a))),
+            )],
+        ));
+        out.push(note(s, WARNING));
     }
     out
 }
@@ -262,6 +315,7 @@ fn size(bytes: u64) -> String {
 
 fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
     let t = tok::theme(true);
+    let m = Metrics::of(s);
     let st = ts::status(s, src, e);
     let key = |what: &str| format!("settings-tool-{what}-{}", e.id);
     let mut detail = vec![match st.have {
@@ -276,16 +330,11 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(
-            text(e.name.clone())
-                .font(TextStyle::new(16.0, 500.0))
-                .color(t.text)
-                .wrap(),
-        )
+        .child(title_text(s, &e.name, t.text))
         .child(
             text(detail.join(" · "))
                 .key(key("detail"))
-                .font(TextStyle::new(13.5, 400.0))
+                .font(m.detail)
                 .color(t.text_secondary)
                 .wrap(),
         );
@@ -295,12 +344,12 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
         s.sources.errors.get(&e.id).cloned(),
     ];
     for line in notes.into_iter().flatten() {
-        info = info.child(text(line).font(type_::LABEL).color(t.text_secondary).wrap());
+        info = info.child(text(line).font(m.detail).color(t.text_secondary).wrap());
     }
     let (address, id) = (src.address.clone(), e.id.clone());
     let mut buttons: Vec<El> = Vec::new();
     if s.sources.installing.contains(&e.id) {
-        buttons.push(row_button(key("busy"), "Installing…", None).disabled(true));
+        buttons.push(row_button(s, key("busy"), "Installing…", None).disabled(true));
     } else if st.unfit.is_none() && (st.update || st.have == ts::Have::Nothing) {
         let label = if st.have == ts::Have::Nothing {
             "Install"
@@ -309,140 +358,392 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
         };
         let (a, i) = (address.clone(), id.clone());
         buttons.push(
-            row_button(key(&label.to_lowercase()), label, Some(Tone::Plain))
+            row_button(s, key(&label.to_lowercase()), label, Some(Tone::Plain))
                 .on_press(move |s: &mut State| ts::install(s, &a, &i)),
         );
     }
     if st.can_revert && !s.sources.installing.contains(&e.id) {
         buttons.push(
-            row_button(key("revert"), "Revert", None)
+            row_button(s, key("revert"), "Revert", None)
                 .on_press(move |s: &mut State| ts::revert(s, &address, &id)),
         );
     }
-    row()
-        .key(key("row"))
+    let actions = match crate::Look::of(s) {
+        crate::Look::Pointer => row().gap(8.0).center_y(),
+        crate::Look::Touch => col().gap(8.0).items_end(),
+    };
+    crate::settings_ui::row_base(s, &key("row"))
         .shown_unavailable(st.unfit.is_some())
-        .w_full()
-        .min_h(56.0)
-        .px(16.0)
-        .py(12.0)
-        .gap(16.0)
-        .center_y()
-        .child(icon(s, &prism_core::tool::ToolId::new(&e.id), 24.0).a11y_hidden())
+        .child(framed_icon(s, &prism_core::tool::ToolId::new(&e.id)))
         .child(info)
-        .child(col().gap(8.0).items_end().children(buttons))
+        .child(actions.children(buttons))
+}
+
+const ADD_TITLE: &str = "Add source";
+const CONFIRM_TITLE: &str = "Add this source?";
+const TRUST_ONLY: &str = "Only add sources you trust.";
+const CAUTION: Color = Color {
+    r: 0.95,
+    g: 0.68,
+    b: 0.28,
+    a: 1.0,
+};
+const CALLOUT_FILL_ALPHA: f32 = 0.10;
+const CALLOUT_BORDER_ALPHA: f32 = 0.35;
+const PROGRESS_DOT: f32 = 6.0;
+const COUNT_BADGE: TextStyle = TextStyle::new(11.5, 600.0);
+const FIELD_GAP: f32 = 6.0;
+
+struct DialogLook {
+    radius: f32,
+    pad_x: f32,
+    pad_y: f32,
+    gap: f32,
+    icon: f32,
+    offers_max_h: f32,
+}
+
+const POINTER_DIALOG: DialogLook = DialogLook {
+    radius: 6.0,
+    pad_x: 12.0,
+    pad_y: 9.0,
+    gap: 10.0,
+    icon: 15.0,
+    offers_max_h: 220.0,
+};
+
+const TOUCH_DIALOG: DialogLook = DialogLook {
+    radius: 10.0,
+    pad_x: 14.0,
+    pad_y: 11.0,
+    gap: 12.0,
+    icon: 18.0,
+    offers_max_h: 260.0,
+};
+
+impl DialogLook {
+    fn of(s: &State) -> &'static Self {
+        match Look::of(s) {
+            Look::Pointer => &POINTER_DIALOG,
+            Look::Touch => &TOUCH_DIALOG,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Callout {
+    Error,
+    Caution,
+}
+
+impl Callout {
+    fn tint(self) -> Color {
+        match self {
+            Callout::Error => crate::DANGER,
+            Callout::Caution => CAUTION,
+        }
+    }
+}
+
+fn callout(s: &State, kind: Callout, line: El) -> El {
+    let d = DialogLook::of(s);
+    let tint = kind.tint();
+    row()
+        .w_full()
+        .px(d.pad_x)
+        .py(d.pad_y)
+        .gap(d.gap)
+        .radius(d.radius)
+        .fill(tint.alpha(CALLOUT_FILL_ALPHA))
+        .border(1.0, tint.alpha(CALLOUT_BORDER_ALPHA))
+        .child(
+            icon(s, UiIcon::Alert, d.icon)
+                .pixels_tint(tint)
+                .a11y_hidden(),
+        )
+        .child(line.grow(1.0).min_w(0.0))
+}
+
+fn callout_text(s: &State, line: impl Into<String>) -> El {
+    text(line.into())
+        .font(Metrics::of(s).detail)
+        .color(tok::theme(true).text)
+        .wrap()
+}
+
+fn progress(s: &State, line: &str) -> El {
+    let t = tok::theme(true);
+    let d = DialogLook::of(s);
+    row()
+        .w_full()
+        .px(d.pad_x)
+        .py(d.pad_y)
+        .gap(d.gap)
+        .center_y()
+        .radius(d.radius)
+        .fill(badge_fill())
+        .border(1.0, t.card_border)
+        .child(
+            el().size(PROGRESS_DOT, PROGRESS_DOT)
+                .radius(PROGRESS_DOT / 2.0)
+                .fill(tok::accent(0, true))
+                .a11y_hidden(),
+        )
+        .child(
+            text(line.to_string())
+                .key(keys::SETTINGS_SOURCES_STATUS)
+                .font(Metrics::of(s).detail)
+                .color(t.text_secondary)
+                .role("status")
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
+fn field_label(s: &State, label: &str) -> El {
+    text(label.to_uppercase())
+        .font(Metrics::of(s).section)
+        .color(tok::theme(true).text_secondary)
+        .nowrap()
+        .a11y_hidden()
+}
+
+fn address_field(s: &State, invalid: bool, hint: bool) -> El {
+    let t = tok::theme(true);
+    let look = Look::of(s);
+    let input = text_input(&s.sources.field, dialog_field_text(look))
+        .key(keys::SETTINGS_SOURCES_FIELD)
+        .single_line()
+        .label("Source address")
+        .placeholder("owner/repo".to_string(), t.text_secondary)
+        .color(t.text)
+        .w_full()
+        .invalid(invalid)
+        .on_edit(|s: &mut State| &mut s.sources.field)
+        .on_submit(|s: &mut State, _| ts::look_up(s));
+    col()
+        .w_full()
+        .gap(FIELD_GAP)
+        .child(field_label(s, "Source address"))
+        .child(dialog_field(look, input, !invalid))
+        .children(hint.then(|| {
+            text(ADDRESS_FORMS)
+                .font(Metrics::of(s).detail)
+                .color(t.text_secondary)
+                .wrap()
+        }))
+}
+
+fn tools_count(ix: &Index) -> String {
+    match ix.tools.len() {
+        _ if !ix.readable() => NEEDS_NEWER.to_string(),
+        0 => "No tools".to_string(),
+        1 => "1 tool".to_string(),
+        n => format!("{n} tools"),
+    }
+}
+
+fn count_badge(line: String) -> El {
+    el().px(7.0).py(1.0).radius(8.0).fill(badge_fill()).child(
+        text(line)
+            .font(COUNT_BADGE)
+            .color(tok::theme(true).text_secondary)
+            .nowrap(),
+    )
+}
+
+fn offer_row(s: &State, e: &Entry) -> El {
+    let t = tok::theme(true);
+    let m = Metrics::of(s);
+    let d = DialogLook::of(s);
+    let mut detail = format!("rev {} · {}", e.rev, size(e.bytes));
+    if !e.runs_here() {
+        detail = format!("{NEEDS_NEWER} · {detail}");
+    }
+    col()
+        .w_full()
+        .px(d.pad_x)
+        .py(d.pad_y)
+        .gap(2.0)
+        .shown_unavailable(!e.runs_here())
+        .child(
+            text(e.name.clone())
+                .key(keys::offer(&e.id))
+                .font(m.title)
+                .color(t.text)
+                .wrap(),
+        )
+        .child(text(detail).font(m.detail).color(t.text_secondary).wrap())
+}
+
+fn offers(s: &State, ix: &Index) -> El {
+    let t = tok::theme(true);
+    let m = Metrics::of(s);
+    let d = DialogLook::of(s);
+    let quiet = |line: String| {
+        text(line)
+            .font(m.detail)
+            .color(t.text_secondary)
+            .wrap()
+            .px(d.pad_x)
+            .py(d.pad_y)
+    };
+    if !ix.readable() {
+        return quiet(format!("{NEEDS_NEWER} to read its tools."));
+    }
+    if ix.tools.is_empty() {
+        return quiet("It lists no tools.".to_string());
+    }
+    let mut list = col()
+        .key(keys::SETTINGS_SOURCES_OFFERS)
+        .w_full()
+        .max_h(d.offers_max_h)
+        .min_h(0.0)
+        .role("list")
+        .label(format!("{} offers", ix.name))
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    for (i, e) in ix.tools.iter().enumerate() {
+        if i > 0 {
+            list = list.child(hairline());
+        }
+        list = list.child(offer_row(s, e));
+    }
+    list
+}
+
+fn preview_card(s: &State, address: &Address, ix: &Index) -> El {
+    let t = tok::theme(true);
+    let m = Metrics::of(s);
+    let d = DialogLook::of(s);
+    let head = row()
+        .w_full()
+        .px(d.pad_x)
+        .py(d.pad_y)
+        .gap(d.gap)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(title_text(s, &ix.name, t.text).wrap())
+                .child(
+                    text(address.text())
+                        .font(m.detail)
+                        .color(t.text_secondary)
+                        .truncate(),
+                ),
+        )
+        .child(count_badge(tools_count(ix)));
+    col()
+        .key(keys::SETTINGS_SOURCES_PREVIEW)
+        .w_full()
+        .min_h(0.0)
+        .shrink()
+        .radius(m.group_radius)
+        .fill(t.bg)
+        .border(1.0, t.card_border)
+        .child(head)
+        .child(hairline())
+        .child(offers(s, ix))
+}
+
+fn look_up_button(s: &State) -> El {
+    let b = dialog_button(
+        Look::of(s),
+        keys::SETTINGS_SOURCES_LOOK,
+        "Look up",
+        DialogTone::Primary,
+    );
+    if s.sources.field.text.trim().is_empty() {
+        b.unavailable()
+    } else {
+        b.on_press(ts::look_up)
+    }
+}
+
+fn add_button(s: &State, label: &str) -> El {
+    dialog_button(
+        Look::of(s),
+        keys::SETTINGS_SOURCES_OK,
+        label,
+        DialogTone::Primary,
+    )
+    .on_press(ts::add)
+}
+
+fn confirm_choices(s: &State, address: &Address, ix: &Index) -> Choices {
+    let trust = format!("{WARNING} {TRUST_ONLY}");
+    Choices {
+        title: CONFIRM_TITLE,
+        message: None,
+        key: keys::SETTINGS_SOURCES_ADD,
+        options: Vec::new(),
+        extra: vec![
+            callout(s, Callout::Caution, callout_text(s, trust)),
+            preview_card(s, address, ix),
+        ],
+        ok: Some(add_button(s, "Add source")),
+        back: Some(ts::back_to_preview),
+    }
 }
 
 pub(crate) fn add_choices(s: &State) -> Choices {
-    let t = tok::theme(true);
     let adding = s.sources.adding.clone().unwrap_or(Adding::Typing);
-    let mut extra = Vec::new();
-    let confirm = matches!(adding, Adding::Confirm(..));
-    if !confirm {
-        let input = text_input(&s.sources.field, TextStyle::new(17.0, 500.0))
-            .key(crate::tool_sources_ui::keys::SETTINGS_SOURCES_FIELD)
-            .single_line()
-            .label("Address")
-            .placeholder("owner/repo".to_string(), t.text_secondary)
-            .color(t.text)
-            .w_full()
-            .on_edit(|s: &mut State| &mut s.sources.field)
-            .on_submit(|s: &mut State, _| ts::look_up(s));
-        extra.push(dialog_field(
-            crate::Look::of(s),
-            input,
-            !matches!(adding, Adding::Failed(_)),
-        ));
+    if let Adding::Confirm(address, ix) = &adding {
+        return confirm_choices(s, address, ix);
     }
-    let status = |m: String| {
-        text(m)
-            .key("settings-sources-status")
-            .font(type_::LABEL)
-            .color(t.text_secondary)
-            .role("status")
-            .wrap()
-    };
-    match &adding {
-        Adding::Typing => {}
-        Adding::Looking(_) => extra.push(status("Looking up its tools…".into())),
-        Adding::Failed(e) => extra.push(
-            text(e.clone())
-                .key("settings-sources-status")
-                .font(type_::LABEL)
-                .color(crate::DANGER)
-                .role("alert")
-                .wrap(),
+    let retyped = ts::retyped_since_found(s);
+    let (extra, ok) = match &adding {
+        Adding::Found(address, ix) if !retyped => (
+            vec![
+                address_field(s, false, false),
+                preview_card(s, address, ix),
+                callout(s, Callout::Caution, callout_text(s, WARNING)),
+            ],
+            add_button(s, "Add"),
         ),
-        Adding::Found(_, ix) | Adding::Confirm(_, ix) => {
-            if !ix.readable() {
-                extra.push(status(format!("{NEEDS_NEWER} to read its tools.")));
-            } else if ix.tools.is_empty() {
-                extra.push(status(format!("{} lists no tools.", ix.name)));
-            } else {
-                extra.push(status(format!("{} offers:", ix.name)));
-                for e in &ix.tools {
-                    let line = if e.runs_here() {
-                        e.name.clone()
-                    } else {
-                        format!("{} · {NEEDS_NEWER}", e.name)
-                    };
-                    extra.push(
-                        text(line)
-                            .key(format!("settings-sources-offer-{}", e.id))
-                            .font(type_::BODY)
-                            .color(t.text)
-                            .shown_unavailable(!e.runs_here())
-                            .wrap(),
-                    );
-                }
-            }
-            if !confirm {
-                extra.push(status(WARNING.into()));
-            }
+        Adding::Looking(_) => (
+            vec![
+                address_field(s, false, false),
+                progress(s, "Looking up its tools…"),
+            ],
+            dialog_button(
+                Look::of(s),
+                keys::SETTINGS_SOURCES_LOOK,
+                "Looking…",
+                DialogTone::Primary,
+            )
+            .unavailable(),
+        ),
+        Adding::Failed(e) => (
+            vec![
+                address_field(s, true, false),
+                callout(
+                    s,
+                    Callout::Error,
+                    callout_text(s, e.clone())
+                        .key(keys::SETTINGS_SOURCES_STATUS)
+                        .role("alert"),
+                ),
+            ],
+            look_up_button(s),
+        ),
+        Adding::Typing | Adding::Found(..) | Adding::Confirm(..) => {
+            (vec![address_field(s, false, true)], look_up_button(s))
         }
-    }
-    let ok = match &adding {
-        Adding::Typing | Adding::Failed(_) => {
-            let b = dialog_button(crate::Look::of(s), "settings-sources-look", "Look up", true);
-            if s.sources.field.text.trim().is_empty() {
-                b.unavailable()
-            } else {
-                b.on_press(ts::look_up)
-            }
-        }
-        Adding::Looking(_) => dialog_button(
-            crate::Look::of(s),
-            "settings-sources-look",
-            "Looking…",
-            true,
-        )
-        .unavailable(),
-        Adding::Found(..) => {
-            dialog_button(crate::Look::of(s), "settings-sources-ok", "Add", true).on_press(ts::add)
-        }
-        Adding::Confirm(..) => dialog_button(
-            crate::Look::of(s),
-            "settings-sources-ok",
-            "Add source",
-            true,
-        )
-        .on_press(ts::add),
     };
     Choices {
-        title: if confirm {
-            "Add this source?"
-        } else {
-            "Add source"
-        },
-        message: Some(if confirm {
-            format!("{WARNING} Only add sources you trust.")
-        } else {
-            "Type where its tools are published.".into()
-        }),
-        key: crate::tool_sources_ui::keys::SETTINGS_SOURCES_ADD,
+        title: ADD_TITLE,
+        message: None,
+        key: keys::SETTINGS_SOURCES_ADD,
         options: Vec::new(),
         extra,
         ok: Some(ok),
+        back: None,
     }
 }
 
@@ -531,38 +832,27 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
         ),
     };
     let mut buttons = vec![
-        dialog_button(crate::Look::of(s), "missing-close", "Close", false).on_press(
-            |s: &mut State| {
-                close_missing(s);
-            },
-        ),
+        dialog_button(
+            crate::Look::of(s),
+            "missing-close",
+            "Close",
+            DialogTone::Secondary,
+        )
+        .on_press(|s: &mut State| {
+            close_missing(s);
+        }),
     ];
     if why == Skip::GpuLost {
         buttons.push(
-            dialog_button(crate::Look::of(s), "missing-retry", "Retry", true)
-                .on_press(move |s: &mut State| crate::gpu_loss::retry(s, id)),
+            dialog_button(
+                crate::Look::of(s),
+                "missing-retry",
+                "Retry",
+                DialogTone::Primary,
+            )
+            .on_press(move |s: &mut State| crate::gpu_loss::retry(s, id)),
         );
-        let body = vec![text(body).font(type_::BODY).color(t.text_secondary).wrap()];
-        let card = dialog_card(
-            crate::Look::of(s),
-            "missing-dialog",
-            title.clone(),
-            &title,
-            body,
-            buttons,
-        )
-        .modal(true, |s: &mut State| {
-            close_missing(s);
-        });
-        return Some(crate::modal_layers(
-            crate::Look::of(s),
-            "missing",
-            crate::Scrim::Dialog,
-            card,
-            [0.0; 2],
-        ));
-    }
-    if let Some(address) = ts::source_listing(s, &tool) {
+    } else if let Some(address) = ts::source_listing(s, &tool) {
         let source = s
             .sources
             .source(&address)
@@ -577,7 +867,7 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
             } else {
                 format!("Install from {source}")
             },
-            true,
+            DialogTone::Primary,
         );
         buttons.push(if installing {
             b.unavailable()
@@ -611,4 +901,13 @@ pub(crate) mod keys {
     pub(crate) const SETTINGS_SOURCE_UPDATE_ALL: &str = "settings-source-update-all";
     pub(crate) const SETTINGS_SOURCES_ADD: &str = "settings-sources-add";
     pub(crate) const SETTINGS_SOURCES_FIELD: &str = "settings-sources-field";
+    pub(crate) const SETTINGS_SOURCES_LOOK: &str = "settings-sources-look";
+    pub(crate) const SETTINGS_SOURCES_OK: &str = "settings-sources-ok";
+    pub(crate) const SETTINGS_SOURCES_OFFERS: &str = "settings-sources-offers";
+    pub(crate) const SETTINGS_SOURCES_PREVIEW: &str = "settings-sources-preview";
+    pub(crate) const SETTINGS_SOURCES_STATUS: &str = "settings-sources-status";
+
+    pub(crate) fn offer(id: &str) -> String {
+        format!("settings-sources-offer-{id}")
+    }
 }

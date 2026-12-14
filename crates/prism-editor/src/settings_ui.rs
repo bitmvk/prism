@@ -1,6 +1,9 @@
-use crate::DANGER;
+mod rows;
+
+use crate::DialogTone;
 use crate::UiIcon;
 use crate::Unavailable;
+use crate::desktop::selected_fill;
 use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, SharpenChoice,
     SizeChoice,
@@ -9,9 +12,13 @@ use crate::export_ui::{self, EdgeEntry, amount_key, medium_key, quality_key, spa
 use crate::library_ui::{self, Screen};
 use crate::settings::{PhotoDrag, Settings, UnappliedGuides};
 use crate::value_entry::{dialog_button, dialog_card};
-use crate::{Button, ButtonStyle};
 use crate::{ButtonFeel, IntoButton};
-use crate::{State, ToastKind, header_button, icon, modal_layers};
+use crate::{Look, State, ToastKind, header_button, icon, modal_layers};
+pub(crate) use rows::{
+    Metrics, Tone, action_row, badge_fill, base as row_base, choice_row, disclosure, framed_icon,
+    group, hairline, info_row, interactive, lede, note, row_button, section, section_with,
+    switch_row, switch_row_with, title_text, unavailable_row,
+};
 use rune::tok::{self, TextStyle, type_};
 use rune::{Color, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text};
 use std::rc::Rc;
@@ -21,9 +28,9 @@ struct Category {
     id: &'static str,
     title: &'static str,
     icon: UiIcon,
-    hue: usize,
     summary: fn(&State) -> String,
     page: fn(&State) -> Vec<El>,
+    sub_page_title: fn(&State) -> Option<String>,
 }
 
 const CATEGORIES: &[Category] = &[
@@ -31,59 +38,63 @@ const CATEGORIES: &[Category] = &[
         id: "general",
         title: "General",
         icon: UiIcon::Settings,
-        hue: 5,
         summary: general_summary,
         page: general_page,
+        sub_page_title: no_sub_page,
     },
     Category {
         id: "editing",
         title: "Editing",
         icon: UiIcon::Edit,
-        hue: 0,
         summary: editing_summary,
         page: editing_page,
+        sub_page_title: no_sub_page,
     },
     Category {
         id: "export",
         title: "Export",
         icon: UiIcon::Export,
-        hue: 4,
         summary: export_summary,
         page: export_page,
+        sub_page_title: no_sub_page,
     },
     Category {
         id: "raw",
         title: "RAW",
         icon: UiIcon::Raw,
-        hue: 3,
         summary: raw_summary,
         page: raw_page,
+        sub_page_title: no_sub_page,
     },
     Category {
         id: "ai",
         title: "AI masks",
         icon: UiIcon::Mask,
-        hue: 1,
         summary: crate::ai_masks::settings_summary,
         page: crate::ai_masks::settings_page,
+        sub_page_title: no_sub_page,
     },
     Category {
         id: "tools",
         title: "Tool sources",
         icon: UiIcon::Import,
-        hue: 2,
         summary: crate::tool_sources_ui::settings_summary,
         page: crate::tool_sources_ui::settings_page,
+        sub_page_title: crate::tool_sources_ui::page_title,
     },
     Category {
         id: "about",
         title: "About",
         icon: UiIcon::Info,
-        hue: 5,
         summary: about_summary,
         page: about_page,
+        sub_page_title: no_sub_page,
     },
 ];
+
+fn no_sub_page(_: &State) -> Option<String> {
+    None
+}
 
 #[derive(Default)]
 pub(crate) struct Nav {
@@ -100,6 +111,7 @@ pub(crate) struct Choices {
     pub(crate) options: Vec<Choice>,
     pub(crate) extra: Vec<El>,
     pub(crate) ok: Option<El>,
+    pub(crate) back: Option<fn(&mut State)>,
 }
 
 pub(crate) type Press = Rc<dyn Fn(&mut State, &mut Tx)>;
@@ -153,9 +165,9 @@ pub(crate) fn back(s: &mut State) {
     if s.lib.settings.dialog.is_some() {
         close_dialog(s);
     } else if s.lib.settings.source.is_some() {
-        s.lib.settings.source = None;
+        close_sub_page(s);
     } else if s.phone() && s.lib.settings.page.is_some() {
-        s.lib.settings.page = None;
+        go_to_the_category_list(s);
     } else {
         s.lib.settings = Nav::default();
         library_ui::show_library(s);
@@ -164,6 +176,15 @@ pub(crate) fn back(s: &mut State) {
 
 fn open_page(s: &mut State, id: &'static str) {
     s.lib.settings.page = Some(id);
+    s.lib.settings.source = None;
+}
+
+fn close_sub_page(s: &mut State) {
+    s.lib.settings.source = None;
+}
+
+fn go_to_the_category_list(s: &mut State) {
+    s.lib.settings.page = None;
     s.lib.settings.source = None;
 }
 
@@ -177,45 +198,193 @@ fn close_dialog(s: &mut State) {
     s.sources.adding = None;
 }
 
+const SETTINGS_TITLE: &str = "Settings";
+const SIDEBAR_W: f32 = 256.0;
+const SIDEBAR_PAD: f32 = 8.0;
+const SIDEBAR_ROW_H: f32 = 44.0;
+const SIDEBAR_ROW_RADIUS: f32 = 6.0;
+const SIDEBAR_ICON: f32 = 16.0;
+const SIDEBAR_ICON_REST_OPACITY: f32 = 0.7;
+const SIDEBAR_TITLE: TextStyle = TextStyle::new(13.0, 500.0);
+const SIDEBAR_SUMMARY: TextStyle = TextStyle::new(11.5, 400.0);
+const PAGE_MAX_W: f32 = 720.0;
+const DESK_PAGE_PAD_X: f32 = 32.0;
+const PHONE_PAGE_PAD_X: f32 = 16.0;
+const PAGE_BOTTOM_ROOM: f32 = 32.0;
+const BAR_TITLE: TextStyle = TextStyle::new(17.0, 600.0);
+const DESK_HEADING: TextStyle = TextStyle::new(22.0, 600.0);
+const CRUMB: TextStyle = TextStyle::new(12.5, 500.0);
+const CRUMB_CURRENT: TextStyle = TextStyle::new(12.5, 600.0);
+const CRUMB_ARROW: f32 = 12.0;
+const CRUMB_ARROW_OPACITY: f32 = 0.4;
+const CRUMBS_H: f32 = 34.0;
+const CRUMB_PAD_X: f32 = 6.0;
+
+#[derive(Clone)]
+enum Place {
+    Root,
+    Category(&'static Category),
+    SubPage(&'static Category, String),
+}
+
+impl Place {
+    fn of(s: &State) -> Self {
+        let open = (s.lib.settings.page).and_then(|id| CATEGORIES.iter().find(|c| c.id == id));
+        let category = match open {
+            Some(c) => c,
+            None if s.phone() => return Place::Root,
+            None => &CATEGORIES[0],
+        };
+        match (category.sub_page_title)(s) {
+            Some(title) => Place::SubPage(category, title),
+            None => Place::Category(category),
+        }
+    }
+
+    fn category(&self) -> Option<&'static Category> {
+        match self {
+            Place::Root => None,
+            Place::Category(c) | Place::SubPage(c, _) => Some(c),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Place::Root => SETTINGS_TITLE.to_string(),
+            Place::Category(c) => c.title.to_string(),
+            Place::SubPage(_, title) => title.clone(),
+        }
+    }
+}
+
+struct Crumb {
+    key: String,
+    label: String,
+    go: Option<fn(&mut State)>,
+}
+
+fn trail(place: &Place) -> Vec<Crumb> {
+    let root = Crumb {
+        key: keys::SETTINGS_CRUMB_ROOT.to_string(),
+        label: SETTINGS_TITLE.to_string(),
+        go: Some(go_to_the_category_list),
+    };
+    let current = |label: String| Crumb {
+        key: keys::SETTINGS_CRUMB_CURRENT.to_string(),
+        label,
+        go: None,
+    };
+    match place {
+        Place::Root => Vec::new(),
+        Place::Category(c) => vec![root, current(c.title.to_string())],
+        Place::SubPage(c, title) => vec![
+            root,
+            Crumb {
+                key: keys::settings_crumb(c.id),
+                label: c.title.to_string(),
+                go: Some(close_sub_page),
+            },
+            current(title.clone()),
+        ],
+    }
+}
+
+fn crumbs(s: &State, trail: Vec<Crumb>) -> El {
+    let t = tok::theme(true);
+    let mut out = row()
+        .key(keys::SETTINGS_CRUMBS)
+        .w_full()
+        .min_w(0.0)
+        .gap(2.0)
+        .center_y()
+        .role("navigation")
+        .label("Breadcrumbs");
+    for (i, c) in trail.into_iter().enumerate() {
+        if i > 0 {
+            out = out.child(
+                icon(s, UiIcon::ChevronRight, CRUMB_ARROW)
+                    .opacity(CRUMB_ARROW_OPACITY)
+                    .a11y_hidden(),
+            );
+        }
+        out = out.child(match c.go {
+            Some(go) => row()
+                .px(CRUMB_PAD_X)
+                .py(3.0)
+                .radius(5.0)
+                .center_y()
+                .into_button(c.key, c.label.clone(), ButtonFeel::Action)
+                .el()
+                .child(
+                    text(c.label)
+                        .font(CRUMB)
+                        .color(t.text_secondary)
+                        .nowrap()
+                        .a11y_hidden(),
+                )
+                .on_press(go),
+            None => text(c.label)
+                .key(c.key)
+                .font(CRUMB_CURRENT)
+                .color(t.text)
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+                .px(CRUMB_PAD_X),
+        });
+    }
+    out
+}
+
 pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
     let t = tok::theme(true);
-    let nav = &s.lib.settings;
-    let open = nav
-        .page
-        .and_then(|id| CATEGORIES.iter().find(|c| c.id == id));
-    let back = header_button(s, "settings-back", UiIcon::Back, "Back", false).on_press(back);
+    let place = Place::of(s);
     let [top, right, bottom, left] = area;
-    let (heading, body) = if s.phone() {
-        match open {
-            Some(c) => (
-                crate::tool_sources_ui::page_title(s).unwrap_or_else(|| c.title.to_string()),
-                page_body(s, c, bottom, false),
-            ),
-            None => (
-                "Settings".to_string(),
-                scroller(crate::settings_ui::keys::SETTINGS_BODY, bottom).child(list(s, None)),
-            ),
+    let bar_title = if s.phone() {
+        place.title()
+    } else {
+        SETTINGS_TITLE.to_string()
+    };
+    let mut out = col()
+        .key(keys::SETTINGS_SCREEN)
+        .w_full()
+        .h_full()
+        .pt(top)
+        .pr(right)
+        .pl(left)
+        .fill(t.bg)
+        .child(top_bar(s, bar_title));
+    let body = if s.phone() {
+        let trail = trail(&place);
+        if !trail.is_empty() {
+            out = out.child(
+                row()
+                    .w_full()
+                    .h(CRUMBS_H)
+                    .px(PHONE_PAGE_PAD_X - CRUMB_PAD_X)
+                    .center_y()
+                    .child(crumbs(s, trail)),
+            );
+        }
+        match place.category() {
+            Some(c) => page_body(s, c, bottom, None),
+            None => scroller(s, keys::SETTINGS_BODY, bottom).child(phone_category_list(s)),
         }
     } else {
-        let c = open.unwrap_or(&CATEGORIES[0]);
-        let list = (scroller(keys::SETTINGS_LIST, bottom)
-            .w(LIST_W)
-            .min_w(LIST_W)
-            .grow(0.0))
-        .child(list(s, Some(c.id)));
-        let detail = page_body(s, c, bottom, true).w(0.0).min_w(0.0).grow(1.0);
-        (
-            "Settings".to_string(),
-            row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .gap(8.0)
-                .child(list)
-                .child(detail),
-        )
+        desk_split(s, &place, bottom)
     };
-    let bar = row()
+    out = out
+        .child(hairline())
+        .child(el().w_full().grow(1.0).min_h(0.0).child(body));
+    if let Some(build) = s.lib.settings.dialog {
+        out = out.children(dialog(s, build(s), [top, bottom]));
+    }
+    out
+}
+
+fn top_bar(s: &State, title: String) -> El {
+    let back = header_button(s, "settings-back", UiIcon::Back, "Back", false).on_press(back);
+    row()
         .w_full()
         .px(4.0)
         .h(crate::HEADER_H)
@@ -223,84 +392,116 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
         .gap(2.0)
         .child(back)
         .child(
-            text(heading)
-                .key(crate::settings_ui::keys::SETTINGS_TITLE)
-                .font(TextStyle::new(18.0, 600.0))
-                .color(t.text)
+            text(title)
+                .key(keys::SETTINGS_TITLE)
+                .font(BAR_TITLE)
+                .color(tok::theme(true).text)
                 .role("heading")
-                .nowrap(),
-        );
-    let stack = el().w_full().grow(1.0).min_h(0.0).child(body);
-    let mut out = col()
-        .w_full()
-        .h_full()
-        .pt(top)
-        .pr(right)
-        .pl(left)
-        .fill(t.bg)
-        .child(bar)
-        .child(stack);
-    if let Some(build) = nav.dialog {
-        out = out.children(dialog(build(s), [top, bottom]));
-    }
-    out
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        )
 }
 
-const LIST_W: f32 = 360.0;
-
-fn scroller(key: &str, bottom: f32) -> El {
-    col()
-        .key(key.to_string())
-        .w_full()
-        .grow(1.0)
+fn desk_split(s: &State, place: &Place, bottom: f32) -> El {
+    let t = tok::theme(true);
+    let c = place.category().unwrap_or(&CATEGORIES[0]);
+    let rows = CATEGORIES.iter().map(|k| sidebar_row(s, k, k.id == c.id));
+    let sidebar = col()
+        .key(keys::SETTINGS_LIST)
+        .w(SIDEBAR_W)
+        .min_w(SIDEBAR_W)
+        .h_full()
         .min_h(0.0)
-        .px(16.0)
-        .pb(bottom + 24.0)
+        .grow(0.0)
+        .px(SIDEBAR_PAD)
+        .pt(SIDEBAR_PAD)
+        .pb(bottom + SIDEBAR_PAD)
+        .gap(2.0)
+        .fill(t.card)
+        .border_sides([0.0, 1.0, 0.0, 0.0], t.separator)
+        .label("Settings categories")
+        .children(rows)
         .scroll(ScrollSpec {
             stick_bottom: false,
-        })
+        });
+    let head = desk_page_head(s, place);
+    let detail = page_body(s, c, bottom, Some(head))
+        .w(0.0)
+        .min_w(0.0)
+        .grow(1.0);
+    row()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(sidebar)
+        .child(detail)
 }
 
-fn list(s: &State, selected: Option<&str>) -> El {
-    let rows = CATEGORIES
-        .iter()
-        .map(|c| category_row(s, c, selected == Some(c.id)));
-    col().w_full().pt(8.0).child(group(rows.collect()))
-}
-
-fn category_row(s: &State, c: &'static Category, selected: bool) -> El {
+fn desk_page_head(s: &State, place: &Place) -> El {
     let t = tok::theme(true);
-    let accent = tok::accent(c.hue, true);
-    let badge = el()
-        .size(40.0, 40.0)
-        .radius(20.0)
-        .center()
-        .fill(accent)
-        .child(icon(s, c.icon, 22.0))
-        .a11y_hidden();
+    let sub_trail = match place {
+        Place::SubPage(..) => Some(trail(place).into_iter().skip(1).collect()),
+        Place::Root | Place::Category(_) => None,
+    };
+    col()
+        .w_full()
+        .pt(20.0)
+        .pb(2.0)
+        .gap(6.0)
+        .children(sub_trail.map(|t| {
+            row()
+                .w_full()
+                .px(Metrics::of(s).pad_x - CRUMB_PAD_X)
+                .child(crumbs(s, t))
+        }))
+        .child(
+            text(place.title())
+                .key(keys::SETTINGS_HEADING)
+                .font(DESK_HEADING)
+                .color(t.text)
+                .role("heading")
+                .wrap()
+                .px(Metrics::of(s).pad_x),
+        )
+}
+
+fn sidebar_row(s: &State, c: &'static Category, selected: bool) -> El {
+    let t = tok::theme(true);
     let summary = (c.summary)(s);
     let id = c.id;
-    let mut r = row()
+    let mut glyph = icon(s, c.icon, SIDEBAR_ICON).a11y_hidden();
+    glyph = if selected {
+        glyph.pixels_tint(tok::accent(0, true))
+    } else {
+        glyph.opacity(SIDEBAR_ICON_REST_OPACITY)
+    };
+    row()
         .w_full()
-        .min_h(72.0)
-        .px(16.0)
-        .py(12.0)
-        .gap(16.0)
+        .min_h(SIDEBAR_ROW_H)
+        .px(10.0)
+        .py(5.0)
+        .gap(10.0)
         .center_y()
-        .into_button(keys::settings_cat(id), c.title, ButtonFeel::Plain)
+        .radius(SIDEBAR_ROW_RADIUS)
+        .fill(if selected {
+            selected_fill()
+        } else {
+            Color::TRANSPARENT
+        })
+        .into_button(keys::settings_cat(id), c.title, ButtonFeel::Action)
+        .selected(selected)
         .el()
         .description(summary.clone())
-        .hover(t.hover)
-        .press(t.press)
-        .child(badge)
+        .child(glyph)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
+                .gap(1.0)
                 .child(
                     text(c.title.to_string())
-                        .font(ROW_TITLE)
+                        .font(SIDEBAR_TITLE)
                         .color(t.text)
                         .truncate()
                         .a11y_hidden(),
@@ -308,304 +509,219 @@ fn category_row(s: &State, c: &'static Category, selected: bool) -> El {
                 .child(
                     text(summary)
                         .key(keys::settings_cat_summary(id))
-                        .font(ROW_DETAIL)
+                        .font(SIDEBAR_SUMMARY)
                         .color(t.text_secondary)
                         .truncate()
                         .a11y_hidden(),
                 ),
         )
-        .on_press(move |s: &mut State| open_page(s, id));
-    if selected {
-        r = r.fill(accent.alpha(0.16)).checked(true);
-    }
-    r
+        .on_press(move |s: &mut State| open_page(s, id))
 }
 
-fn page_body(s: &State, c: &Category, bottom: f32, heading: bool) -> El {
+fn phone_category_list(s: &State) -> El {
+    let rows = CATEGORIES
+        .iter()
+        .map(|c| phone_category_row(s, c))
+        .collect();
+    col().w_full().pt(16.0).child(group(s, rows))
+}
+
+fn phone_category_row(s: &State, c: &'static Category) -> El {
     let t = tok::theme(true);
+    let m = Metrics::of(s);
+    let summary = (c.summary)(s);
+    let id = c.id;
+    let key = keys::settings_cat(id);
+    interactive(
+        rows::base(s, &key)
+            .into_button(key.clone(), c.title, ButtonFeel::Plain)
+            .el(),
+    )
+    .description(summary.clone())
+    .child(framed_icon(s, c.icon))
+    .child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(title_text(s, c.title, t.text))
+            .child(
+                text(summary)
+                    .key(keys::settings_cat_summary(id))
+                    .font(m.detail)
+                    .color(t.text_secondary)
+                    .truncate()
+                    .a11y_hidden(),
+            ),
+    )
+    .child(disclosure(s, &key))
+    .on_press(move |s: &mut State| open_page(s, id))
+}
+
+fn scroller(s: &State, key: &str, bottom: f32) -> El {
+    let pad_x = match Look::of(s) {
+        Look::Pointer => DESK_PAGE_PAD_X,
+        Look::Touch => PHONE_PAGE_PAD_X,
+    };
+    col()
+        .key(key.to_string())
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(pad_x)
+        .pb(bottom + PAGE_BOTTOM_ROOM)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+}
+
+fn page_body(s: &State, c: &Category, bottom: f32, head: Option<El>) -> El {
     let content = col()
         .key(format!("settings-page-{}", c.id))
         .w_full()
-        .max_w(720.0)
-        .children(heading.then(|| {
-            text(c.title.to_string())
-                .font(TextStyle::new(24.0, 600.0))
-                .color(t.text)
-                .role("heading")
-                .pt(12.0)
-                .pb(4.0)
-                .px(4.0)
-        }))
+        .max_w(PAGE_MAX_W)
+        .children(head)
         .children((c.page)(s));
-    scroller(crate::settings_ui::keys::SETTINGS_BODY, bottom).child(content)
+    scroller(s, keys::SETTINGS_BODY, bottom).child(content)
 }
 
-fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
+fn dialog(s: &State, c: Choices, avoid: [f32; 2]) -> [El; 2] {
     let t = tok::theme(true);
-    let rows = c.options.into_iter().map(|o| {
-        let (pick, stays) = (o.pick, o.stays);
-        radio_row(o.key, &o.label, o.detail.as_deref(), o.on).on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                if !stays {
-                    close_dialog(s);
-                }
-                pick(s, tx);
-            },
-        )
-    });
+    let look = Look::of(s);
     let mut body: Vec<El> = Vec::new();
     if let Some(m) = c.message {
         body.push(text(m).font(type_::LABEL).color(t.text_secondary).wrap());
     }
-    body.push(
-        col()
-            .key(keys::list(c.key))
-            .w_full()
-            .role("radiogroup")
-            .label(c.title)
-            .children(rows),
-    );
+    if !c.options.is_empty() {
+        let rows = c.options.into_iter().map(|o| {
+            let (pick, stays) = (o.pick, o.stays);
+            radio_row(look, o.key, &o.label, o.detail.as_deref(), o.on).on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    if !stays {
+                        close_dialog(s);
+                    }
+                    pick(s, tx);
+                },
+            )
+        });
+        body.push(
+            col()
+                .key(keys::list(c.key))
+                .w_full()
+                .role("radiogroup")
+                .label(c.title)
+                .children(rows),
+        );
+    }
     body.extend(c.extra);
+    let back = c.back.map(|go_back| {
+        dialog_button(
+            look,
+            keys::SETTINGS_DIALOG_BACK,
+            "Back",
+            DialogTone::Secondary,
+        )
+        .on_press(move |s: &mut State| go_back(s))
+    });
+    let push_the_rest_right = back.is_some().then(|| el().grow(1.0).a11y_hidden());
     let cancel = dialog_button(
-        crate::Look::Touch,
+        look,
         "settings-dialog-cancel",
         "Cancel",
-        false,
+        DialogTone::Secondary,
     )
     .on_press(close_dialog);
+    let buttons = (back.into_iter())
+        .chain(push_the_rest_right)
+        .chain(std::iter::once(cancel))
+        .chain(c.ok)
+        .collect();
     let card = dialog_card(
-        crate::Look::Touch,
+        look,
         "settings-dialog",
         c.title.to_string(),
         c.title,
         body,
-        std::iter::once(cancel).chain(c.ok).collect(),
+        buttons,
     )
     .modal(true, close_dialog);
-    modal_layers(
-        crate::Look::Touch,
-        "settings-dialog",
-        crate::Scrim::Dialog,
-        card,
-        avoid,
-    )
+    modal_layers(look, "settings-dialog", crate::Scrim::Dialog, card, avoid)
 }
 
-const ROW_TITLE: TextStyle = TextStyle::new(16.0, 500.0);
-const ROW_DETAIL: TextStyle = TextStyle::new(13.5, 400.0);
-const ROW_MIN_H: f32 = 56.0;
-
-pub(crate) fn section(title: &str) -> El {
-    text(title.to_string())
-        .font(TextStyle::new(14.0, 600.0))
-        .color(tok::accent(0, true))
-        .role("heading")
-        .pt(24.0)
-        .pb(8.0)
-        .px(16.0)
+struct RadioLook {
+    min_h: f32,
+    pad_x: f32,
+    pad_y: f32,
+    gap: f32,
+    radius: f32,
+    ring: f32,
+    ring_w: f32,
+    dot: f32,
+    label: TextStyle,
+    detail: TextStyle,
 }
 
-pub(crate) fn group(rows: Vec<El>) -> El {
-    let t = tok::theme(true);
-    let (outer, inner) = (20.0, 4.0);
-    let n = rows.len();
-    let rows = rows.into_iter().enumerate().map(|(i, r)| {
-        let top = if i == 0 { outer } else { inner };
-        let bottom = if i + 1 == n { outer } else { inner };
-        r.fill(t.card).corners([top, top, bottom, bottom])
-    });
-    col().w_full().gap(2.0).children(rows)
-}
+const POINTER_RADIO: RadioLook = RadioLook {
+    min_h: 36.0,
+    pad_x: 8.0,
+    pad_y: 5.0,
+    gap: 10.0,
+    radius: 6.0,
+    ring: 16.0,
+    ring_w: 1.5,
+    dot: 8.0,
+    label: TextStyle::new(13.5, 500.0),
+    detail: TextStyle::new(12.0, 400.0),
+};
 
-pub(crate) fn note(s: &str) -> El {
-    text(s.to_string())
-        .font(ROW_DETAIL)
-        .color(tok::theme(true).text_secondary)
-        .wrap()
-        .pt(10.0)
-        .px(16.0)
-}
+const TOUCH_RADIO: RadioLook = RadioLook {
+    min_h: 48.0,
+    pad_x: 8.0,
+    pad_y: 6.0,
+    gap: 14.0,
+    radius: 10.0,
+    ring: 20.0,
+    ring_w: 2.0,
+    dot: 10.0,
+    label: TextStyle::new(15.0, 500.0),
+    detail: type_::LABEL,
+};
 
-fn lines(key: &str, title: &str, detail: Option<String>, color: Color) -> El {
-    let t = tok::theme(true);
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(
-            text(title.to_string())
-                .font(ROW_TITLE)
-                .color(color)
-                .wrap()
-                .a11y_hidden(),
-        )
-        .children(detail.map(|d| {
-            text(d)
-                .key(keys::detail(key))
-                .font(ROW_DETAIL)
-                .color(t.text_secondary)
-                .wrap()
-                .a11y_hidden()
-        }))
-}
-
-pub(crate) fn info_row(key: &str, title: &str, detail: impl Into<String>) -> El {
-    let detail = detail.into();
-    base(key)
-        .label(title.to_string())
-        .description(detail.clone())
-        .child(lines(key, title, Some(detail), tok::theme(true).text))
-}
-
-fn base(key: &str) -> El {
-    row()
-        .key(key.to_string())
-        .w_full()
-        .min_h(ROW_MIN_H)
-        .px(16.0)
-        .py(12.0)
-        .gap(16.0)
-        .center_y()
-}
-
-pub(crate) fn choice_row(
-    key: &str,
-    title: &str,
-    value: impl Into<String>,
-    build: fn(&State) -> Choices,
-) -> El {
-    let t = tok::theme(true);
-    let value = value.into();
-    base(key)
-        .into_button(key, title, ButtonFeel::Plain)
-        .el()
-        .description(value.clone())
-        .hover(t.hover)
-        .press(t.press)
-        .child(lines(key, title, Some(value), t.text))
-        .on_press(move |s: &mut State| open_dialog(s, build))
-}
-
-pub(crate) fn unavailable_row(key: &str, title: &str, why: impl Into<String>) -> El {
-    let t = tok::theme(true);
-    let why = why.into();
-    base(key)
-        .label(title.to_string())
-        .description(why.clone())
-        .unavailable()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(title.to_string())
-                        .font(ROW_TITLE)
-                        .color(t.text)
-                        .a11y_hidden(),
-                )
-                .child(
-                    text(why)
-                        .key(keys::na(key))
-                        .font(ROW_DETAIL)
-                        .color(t.text_secondary)
-                        .role("note")
-                        .wrap(),
-                ),
-        )
-}
-
-pub(crate) fn switch_row(
-    key: &str,
-    title: &str,
-    detail: &str,
-    on: bool,
-    set: fn(&mut State, bool),
-) -> El {
-    switch_row_with(
-        key,
-        title,
-        detail,
-        on,
-        Rc::new(move |s: &mut State| set(s, !on)),
-    )
-}
-
-pub(crate) fn switch_row_with(
-    key: &str,
-    title: &str,
-    detail: &str,
-    on: bool,
-    flip: Rc<dyn Fn(&mut State)>,
-) -> El {
-    let t = tok::theme(true);
-    base(key)
-        .role("switch")
-        .label(title.to_string())
-        .description(detail.to_string())
-        .checked(on)
-        .hover(t.hover)
-        .press(t.press)
-        .child(lines(key, title, Some(detail.to_string()), t.text))
-        .child(crate::widgets::switch_track(key, on))
-        .on_press(move |s: &mut State| flip(s))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tone {
-    Plain,
-    Danger,
-}
-
-pub(crate) fn action_row(
-    key: &str,
-    title: &str,
-    detail: Option<String>,
-    tone: Tone,
-    on_press: Option<Press>,
-) -> El {
-    let t = tok::theme(true);
-    let color = match tone {
-        Tone::Plain => tok::accent(0, true),
-        Tone::Danger => DANGER,
-    };
-    let mut r = base(key).into_button(key, title, ButtonFeel::Plain).el();
-    if let Some(d) = &detail {
-        r = r.description(d.clone());
-    }
-    let r = r.child(lines(key, title, detail, color));
-    match on_press {
-        Some(f) => r
-            .hover(t.hover)
-            .press(t.press)
-            .on_press(move |s: &mut State, tx: &mut Tx| f(s, tx)),
-        None => r.unavailable(),
+impl RadioLook {
+    fn of(look: Look) -> &'static Self {
+        match look {
+            Look::Pointer => &POINTER_RADIO,
+            Look::Touch => &TOUCH_RADIO,
+        }
     }
 }
 
-pub(crate) fn row_button(key: String, label: &str, tone: Option<Tone>) -> El {
-    Button::new(key, label, ButtonStyle::Row(tone)).el()
-}
-
-pub(crate) fn radio_row(key: String, label: &str, detail: Option<&str>, on: bool) -> El {
+pub(crate) fn radio_row(
+    look: Look,
+    key: String,
+    label: &str,
+    detail: Option<&str>,
+    on: bool,
+) -> El {
     let t = tok::theme(true);
+    let r = RadioLook::of(look);
     let accent = tok::accent(0, true);
     let mark = el()
-        .size(20.0, 20.0)
-        .radius(10.0)
+        .size(r.ring, r.ring)
+        .radius(r.ring / 2.0)
         .center()
-        .border(2.0, if on { accent } else { t.text_secondary })
-        .children(on.then(|| el().size(10.0, 10.0).radius(5.0).fill(accent)))
+        .border(r.ring_w, if on { accent } else { t.text_secondary })
+        .children(on.then(|| el().size(r.dot, r.dot).radius(r.dot / 2.0).fill(accent)))
         .a11y_hidden();
-    let mut r = row()
+    let mut out = row()
         .key(key)
         .w_full()
-        .min_h(48.0)
-        .px(8.0)
-        .py(6.0)
-        .gap(14.0)
+        .min_h(r.min_h)
+        .px(r.pad_x)
+        .py(r.pad_y)
+        .gap(r.gap)
         .center_y()
-        .radius(10.0)
+        .radius(r.radius)
         .hover(t.hover)
         .press(t.press)
         .role("radio")
@@ -619,23 +735,23 @@ pub(crate) fn radio_row(key: String, label: &str, detail: Option<&str>, on: bool
                 .gap(1.0)
                 .child(
                     text(label.to_string())
-                        .font(TextStyle::new(15.0, 500.0))
+                        .font(r.label)
                         .color(t.text)
                         .wrap()
                         .a11y_hidden(),
                 )
                 .children(detail.map(|d| {
                     text(d.to_string())
-                        .font(type_::LABEL)
+                        .font(r.detail)
                         .color(t.text_secondary)
                         .wrap()
                         .a11y_hidden()
                 })),
         );
     if let Some(d) = detail {
-        r = r.description(d.to_string());
+        out = out.description(d.to_string());
     }
-    r
+    out
 }
 
 fn set(s: &mut State, f: impl FnOnce(&mut Settings)) {
@@ -649,13 +765,17 @@ fn general_summary(s: &State) -> String {
 
 fn general_page(s: &State) -> Vec<El> {
     vec![
-        section("Touch"),
-        group(vec![choice_row(
-            crate::settings_ui::keys::SETTING_GESTURE,
-            "Drag on the photo",
-            s.settings.photo_drag.label(),
-            photo_drag_choices,
-        )]),
+        section(s, "Touch"),
+        group(
+            s,
+            vec![choice_row(
+                s,
+                crate::settings_ui::keys::SETTING_GESTURE,
+                "Drag on the photo",
+                s.settings.photo_drag.label(),
+                photo_drag_choices,
+            )],
+        ),
     ]
 }
 
@@ -676,6 +796,7 @@ fn photo_drag_choices(s: &State) -> Choices {
             .collect(),
         extra: Vec::new(),
         ok: None,
+        back: None,
     }
 }
 
@@ -685,13 +806,17 @@ fn editing_summary(s: &State) -> String {
 
 fn editing_page(s: &State) -> Vec<El> {
     vec![
-        section("Guided Upright"),
-        group(vec![choice_row(
-            crate::settings_ui::keys::SETTING_GUIDES,
-            "Unapplied guides when leaving",
-            s.settings.unapplied_guides.label(),
-            guides_choices,
-        )]),
+        section(s, "Guided Upright"),
+        group(
+            s,
+            vec![choice_row(
+                s,
+                crate::settings_ui::keys::SETTING_GUIDES,
+                "Unapplied guides when leaving",
+                s.settings.unapplied_guides.label(),
+                guides_choices,
+            )],
+        ),
     ]
 }
 
@@ -712,6 +837,7 @@ fn guides_choices(s: &State) -> Choices {
             .collect(),
         extra: Vec::new(),
         ok: None,
+        back: None,
     }
 }
 
@@ -726,14 +852,18 @@ fn raw_summary(s: &State) -> String {
 
 fn raw_page(s: &State) -> Vec<El> {
     vec![
-        section("New RAW photos"),
-        group(vec![switch_row(
-            crate::settings_ui::keys::SETTING_VIGNETTE,
-            "Vignette correction",
-            "Turns on lens vignette correction when a RAW photo is opened for the first time.",
-            s.settings.raw_vignette_correction,
-            |s, on| set(s, |st| st.raw_vignette_correction = on),
-        )]),
+        section(s, "New RAW photos"),
+        group(
+            s,
+            vec![switch_row(
+                s,
+                crate::settings_ui::keys::SETTING_VIGNETTE,
+                "Vignette correction",
+                "Turns on lens vignette correction when a RAW photo is opened for the first time.",
+                s.settings.raw_vignette_correction,
+                |s, on| set(s, |st| st.raw_vignette_correction = on),
+            )],
+        ),
     ]
 }
 
@@ -771,12 +901,14 @@ fn export_page(s: &State) -> Vec<El> {
     let rules = export_rules(s);
     let quality = match rules.quality {
         Ok(q) => choice_row(
+            s,
             crate::settings_ui::keys::SETTING_EXPORT_QUALITY,
             "Quality",
             q.shown.label(),
             quality_choices,
         ),
         Err(why) => unavailable_row(
+            s,
             crate::settings_ui::keys::SETTING_EXPORT_QUALITY,
             "Quality",
             why,
@@ -790,6 +922,7 @@ fn export_page(s: &State) -> Vec<El> {
                 "8-bit"
             };
             choice_row(
+                s,
                 crate::settings_ui::keys::SETTING_EXPORT_DEPTH,
                 "Bit depth",
                 v,
@@ -797,6 +930,7 @@ fn export_page(s: &State) -> Vec<El> {
             )
         }
         Err(why) => unavailable_row(
+            s,
             crate::settings_ui::keys::SETTING_EXPORT_DEPTH,
             "Bit depth",
             why,
@@ -804,12 +938,14 @@ fn export_page(s: &State) -> Vec<El> {
     };
     let space = match rules.space {
         Ok(()) => choice_row(
+            s,
             crate::settings_ui::keys::SETTING_EXPORT_SPACE,
             "Colour space",
             c.space.label(),
             space_choices,
         ),
         Err(why) => unavailable_row(
+            s,
             crate::settings_ui::keys::SETTING_EXPORT_SPACE,
             "Colour space",
             why,
@@ -817,64 +953,84 @@ fn export_page(s: &State) -> Vec<El> {
     };
     let amount = match rules.sharpening {
         Some((_, a)) => choice_row(
+            s,
             crate::settings_ui::keys::SETTING_EXPORT_AMOUNT,
             "Sharpening amount",
             a.label(),
             amount_choices,
         ),
         None => unavailable_row(
+            s,
             crate::settings_ui::keys::SETTING_EXPORT_AMOUNT,
             "Sharpening amount",
             export_ui::SHARPENING_IS_OFF,
         ),
     };
     vec![
-        note(
+        lede(
+            s,
             "Every export starts from these; the export panel changes only its own export. Library exports use them as they are.",
         ),
-        section("Saving"),
-        group(vec![choice_row(
-            crate::settings_ui::keys::SETTING_EXPORT_WHERE,
-            "Export location",
-            location,
-            location_choices,
-        )]),
-        section("File"),
-        group(vec![
-            choice_row(
-                crate::settings_ui::keys::SETTING_EXPORT_FORMAT,
-                "Format",
-                fmt.label(),
-                format_choices,
-            ),
-            quality,
-            depth,
-            space,
-        ]),
-        section("Size and sharpening"),
-        group(vec![
-            choice_row(
-                crate::settings_ui::keys::SETTING_EXPORT_SIZE,
-                "Size",
-                size_label(c.size),
-                size_choices,
-            ),
-            choice_row(
-                crate::settings_ui::keys::SETTING_EXPORT_SHARPEN,
-                "Output sharpening",
-                sharpen_label(c.sharpen),
-                sharpen_choices,
-            ),
-            amount,
-        ]),
-        section("Metadata"),
-        group(vec![switch_row(
-            crate::settings_ui::keys::SETTING_EXPORT_LOCATION,
-            "Keep location",
-            "Keep the original's GPS position in the file.",
-            c.keep_location,
-            |s, on| apply_export(s, &|c| c.keep_location = on),
-        )]),
+        section(s, "Saving"),
+        group(
+            s,
+            vec![choice_row(
+                s,
+                crate::settings_ui::keys::SETTING_EXPORT_WHERE,
+                "Export location",
+                location,
+                location_choices,
+            )],
+        ),
+        section(s, "File"),
+        group(
+            s,
+            vec![
+                choice_row(
+                    s,
+                    crate::settings_ui::keys::SETTING_EXPORT_FORMAT,
+                    "Format",
+                    fmt.label(),
+                    format_choices,
+                ),
+                quality,
+                depth,
+                space,
+            ],
+        ),
+        section(s, "Size and sharpening"),
+        group(
+            s,
+            vec![
+                choice_row(
+                    s,
+                    crate::settings_ui::keys::SETTING_EXPORT_SIZE,
+                    "Size",
+                    size_label(c.size),
+                    size_choices,
+                ),
+                choice_row(
+                    s,
+                    crate::settings_ui::keys::SETTING_EXPORT_SHARPEN,
+                    "Output sharpening",
+                    sharpen_label(c.sharpen),
+                    sharpen_choices,
+                ),
+                amount,
+            ],
+        ),
+        section(s, "Metadata"),
+        group(
+            s,
+            vec![switch_row(
+                s,
+                crate::settings_ui::keys::SETTING_EXPORT_LOCATION,
+                "Keep location",
+                "Keep the original's GPS position in the file.",
+                c.keep_location,
+                |s, on| apply_export(s, &|c| c.keep_location = on),
+            )],
+        ),
     ]
 }
 
@@ -905,6 +1061,7 @@ fn export_choices<T: Copy + PartialEq + 'static>(
             .collect(),
         extra: Vec::new(),
         ok: None,
+        back: None,
     }
 }
 
@@ -1061,7 +1218,12 @@ fn size_choices(s: &State) -> Choices {
         let valid = EdgeEntry::SettingsSizeDialog
             .of(s)
             .is_some_and(|e| export_ui::edge_error(&e.text).is_none());
-        let ok = dialog_button(crate::Look::of(s), "setting-export-size-ok", "OK", true);
+        let ok = dialog_button(
+            crate::Look::of(s),
+            "setting-export-size-ok",
+            "OK",
+            DialogTone::Primary,
+        );
         if valid {
             ok.on_press(take_edge)
         } else {
@@ -1083,6 +1245,7 @@ fn size_choices(s: &State) -> Choices {
             },
         ),
         ok,
+        back: None,
     }
 }
 
@@ -1131,6 +1294,7 @@ fn location_choices(s: &State) -> Choices {
         options,
         extra: Vec::new(),
         ok: None,
+        back: None,
     }
 }
 
@@ -1189,7 +1353,7 @@ fn about_summary(_: &State) -> String {
     format!("Prism {}", env!("CARGO_PKG_VERSION"))
 }
 
-fn about_page(_: &State) -> Vec<El> {
+fn about_page(s: &State) -> Vec<El> {
     let link = |url: &'static str| -> Option<Press> {
         Some(Rc::new(move |s: &mut State, tx: &mut Tx| {
             if let Err(e) = tx.open_url(url) {
@@ -1198,37 +1362,47 @@ fn about_page(_: &State) -> Vec<El> {
         }))
     };
     vec![
-        section("Prism"),
-        group(vec![
-            info_row(
-                "settings-about-version",
-                "Version",
-                env!("CARGO_PKG_VERSION"),
-            ),
-            info_row(
-                "settings-about-license",
-                "Licence",
-                env!("CARGO_PKG_LICENSE"),
-            ),
-        ]),
-        section("Links"),
-        group(vec![
-            action_row(
-                crate::settings_ui::keys::SETTINGS_ABOUT_SOURCE,
-                "Source code",
-                Some("github.com/bitmvk/prism".into()),
-                Tone::Plain,
-                link(REPO),
-            ),
-            action_row(
-                "settings-about-notices",
-                "Open-source licences",
-                Some("The licences of the libraries and icons Prism uses".into()),
-                Tone::Plain,
-                link(NOTICES),
-            ),
-        ]),
-        note("Each AI model's licence is listed with it in AI masks."),
+        section(s, "Prism"),
+        group(
+            s,
+            vec![
+                info_row(
+                    s,
+                    "settings-about-version",
+                    "Version",
+                    env!("CARGO_PKG_VERSION"),
+                ),
+                info_row(
+                    s,
+                    "settings-about-license",
+                    "Licence",
+                    env!("CARGO_PKG_LICENSE"),
+                ),
+            ],
+        ),
+        section(s, "Links"),
+        group(
+            s,
+            vec![
+                action_row(
+                    s,
+                    crate::settings_ui::keys::SETTINGS_ABOUT_SOURCE,
+                    "Source code",
+                    Some("github.com/bitmvk/prism".into()),
+                    Tone::Plain,
+                    link(REPO),
+                ),
+                action_row(
+                    s,
+                    "settings-about-notices",
+                    "Open-source licences",
+                    Some("The licences of the libraries and icons Prism uses".into()),
+                    Tone::Plain,
+                    link(NOTICES),
+                ),
+            ],
+        ),
+        note(s, "Each AI model's licence is listed with it in AI masks."),
     ]
 }
 
@@ -1246,13 +1420,27 @@ pub(crate) mod keys {
     pub(crate) const SETTING_VIGNETTE: &str = "setting-vignette";
     pub(crate) const SETTINGS_ABOUT_SOURCE: &str = "settings-about-source";
     pub(crate) const SETTINGS_BODY: &str = "settings-body";
+    pub(crate) const SETTINGS_DIALOG_BACK: &str = "settings-dialog-back";
     pub(crate) const SETTINGS_TITLE: &str = "settings-title";
 
     pub(crate) const SETTINGS_LIST: &str = "settings-list";
+    pub(crate) const SETTINGS_HEADING: &str = "settings-heading";
+    pub(crate) const SETTINGS_SCREEN: &str = "settings-screen";
+    pub(crate) const SETTINGS_CRUMBS: &str = "settings-crumbs";
+    pub(crate) const SETTINGS_CRUMB_ROOT: &str = "settings-crumb-root";
+    pub(crate) const SETTINGS_CRUMB_CURRENT: &str = "settings-crumb-current";
     pub(crate) const SETTING_GUIDES: &str = "setting-guides";
 
     pub(crate) fn settings_cat(id: &str) -> String {
         format!("settings-cat-{id}")
+    }
+
+    pub(crate) fn settings_crumb(id: &str) -> String {
+        format!("settings-crumb-{id}")
+    }
+
+    pub(crate) fn chevron(owner: &str) -> String {
+        format!("{owner}-chevron")
     }
 
     pub(crate) fn settings_cat_summary(id: &str) -> String {

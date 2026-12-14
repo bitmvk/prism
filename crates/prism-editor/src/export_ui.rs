@@ -1,3 +1,4 @@
+use crate::DialogTone;
 use crate::UiIcon;
 use crate::Unavailable;
 use crate::export::{
@@ -668,7 +669,7 @@ fn form(s: &State, p: &Panel) -> Form {
         crate::Look::of(s),
         "export-go",
         if warned { "Export anyway" } else { "Export" },
-        true,
+        DialogTone::Primary,
     );
     let go = match blocked(s) {
         Some(_) => go.unavailable(),

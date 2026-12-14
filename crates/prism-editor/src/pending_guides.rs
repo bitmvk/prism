@@ -1,4 +1,4 @@
-use crate::UiIcon;
+use crate::DialogTone;
 use crate::document::Progress;
 use crate::{ButtonFeel, IntoButton};
 use std::rc::Rc;
@@ -7,7 +7,7 @@ use prism_core::edit::{Instance, InstanceId};
 use rune::*;
 
 use crate::settings::UnappliedGuides;
-use crate::{Guide, State, icon, instance_guides, modal_layers, tok, type_, value_entry};
+use crate::{Guide, State, instance_guides, modal_layers, tok, type_, value_entry};
 
 pub(crate) struct Pending {
     pub(crate) instance: InstanceId,
@@ -205,105 +205,55 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
 pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
     let d = s.session.guides.edits.leave.as_ref()?;
     let t = tok::theme(true);
-    let accent = tok::accent(0, true);
+    let look = crate::Look::of(s);
     let title = "Apply your guides?";
-    let box_ = el()
-        .size(22.0, 22.0)
-        .radius(6.0)
-        .center()
-        .fill(if d.remember {
-            accent
-        } else {
-            Color::TRANSPARENT
-        })
-        .border(2.0, if d.remember { accent } else { t.text_secondary })
-        .children(d.remember.then(|| icon(s, UiIcon::Check, 16.0)))
-        .a11y_hidden();
-    let remember = row()
-        .key(crate::pending_guides::keys::GUIDES_LEAVE_REMEMBER)
-        .h(48.0)
-        .px(4.0)
-        .gap(12.0)
-        .center_y()
-        .radius(12.0)
-        .hover(t.hover)
-        .press(t.press)
-        .role("checkbox")
-        .checked(d.remember)
-        .label("Remember my choice")
-        .child(box_)
-        .child(
-            text("Remember my choice")
-                .font(type_::BODY)
-                .color(t.text)
-                .a11y_hidden(),
+    let remember = value_entry::dialog_checkbox(
+        s,
+        crate::pending_guides::keys::GUIDES_LEAVE_REMEMBER,
+        "Remember my choice",
+        d.remember,
+    )
+    .on_press(|s: &mut State| {
+        if let Some(d) = &mut s.session.guides.edits.leave {
+            d.remember = !d.remember;
+        }
+    });
+    let body = vec![
+        text("Some guide changes aren't applied to the photo yet.")
+            .font(type_::BODY)
+            .color(t.text_secondary)
+            .wrap(),
+        remember,
+    ];
+    let buttons = vec![
+        value_entry::dialog_button(look, "guides-leave-cancel", "Cancel", DialogTone::Secondary)
+            .on_press(|s: &mut State| {
+                cancel_dialog(s);
+            }),
+        value_entry::dialog_button(
+            look,
+            "guides-leave-discard",
+            "Discard",
+            DialogTone::QuietDanger,
         )
-        .on_press(|s: &mut State| {
-            if let Some(d) = &mut s.session.guides.edits.leave {
-                d.remember = !d.remember;
-            }
-        });
-    let card = col()
-        .key(crate::pending_guides::keys::GUIDES_LEAVE_DIALOG)
-        .role("dialog")
-        .label(title)
-        .w_full()
-        .max_w(360.0)
-        .padding(20.0)
-        .gap(12.0)
-        .radius(20.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .modal(true, |s: &mut State| {
-            cancel_dialog(s);
-        })
-        .child(text(title).font(type_::TITLE).color(t.text).role("heading"))
-        .child(
-            text("Some guide changes aren't applied to the photo yet.")
-                .font(type_::BODY)
-                .color(t.text_secondary)
-                .wrap(),
-        )
-        .child(remember)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .justify_end()
-                .flex_wrap()
-                .child(
-                    value_entry::dialog_button(
-                        crate::Look::of(s),
-                        "guides-leave-cancel",
-                        "Cancel",
-                        false,
-                    )
-                    .on_press(|s: &mut State| {
-                        cancel_dialog(s);
-                    }),
-                )
-                .child(
-                    value_entry::dialog_button(
-                        crate::Look::of(s),
-                        "guides-leave-discard",
-                        "Discard",
-                        false,
-                    )
-                    .on_press(|s: &mut State| answer(s, false)),
-                )
-                .child(
-                    value_entry::dialog_button(
-                        crate::Look::of(s),
-                        "guides-leave-apply",
-                        "Apply",
-                        true,
-                    )
-                    .default_button()
-                    .on_press(|s: &mut State| answer(s, true)),
-                ),
-        );
+        .on_press(|s: &mut State| answer(s, false)),
+        value_entry::dialog_button(look, "guides-leave-apply", "Apply", DialogTone::Primary)
+            .default_button()
+            .on_press(|s: &mut State| answer(s, true)),
+    ];
+    let card = value_entry::dialog_card(
+        look,
+        crate::pending_guides::keys::GUIDES_LEAVE_DIALOG,
+        title.to_string(),
+        title,
+        body,
+        buttons,
+    )
+    .modal(true, |s: &mut State| {
+        cancel_dialog(s);
+    });
     Some(modal_layers(
-        crate::Look::of(s),
+        look,
         "guides-leave",
         crate::Scrim::Dialog,
         card,

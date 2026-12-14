@@ -2014,6 +2014,81 @@ fn settings_open_a_category_page_and_back_goes_to_the_list_then_the_library() {
 }
 
 #[test]
+fn a_phone_settings_page_shows_breadcrumbs_whose_root_leads_back_to_the_list() {
+    use crate::settings_ui::keys;
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    assert!(
+        !has(&rt, keys::SETTINGS_CRUMBS),
+        "the list itself has no trail"
+    );
+    tap(&mut rt, "settings-cat-raw");
+    assert_eq!(text_of(&rt, keys::SETTINGS_CRUMB_CURRENT), "RAW");
+    tap(&mut rt, keys::SETTINGS_CRUMB_ROOT);
+    assert!(has(&rt, "settings-cat-raw") && !has(&rt, "settings-page-raw"));
+    assert_eq!(text_of(&rt, keys::SETTINGS_TITLE), "Settings");
+}
+
+#[test]
+fn settings_rows_that_open_something_show_a_chevron_and_read_only_ones_do_not() {
+    use crate::settings_ui::keys;
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    assert!(
+        has(&rt, &keys::chevron(&keys::settings_cat("export"))),
+        "a category opens its page"
+    );
+    tap(&mut rt, "settings-cat-export");
+    assert!(
+        has(&rt, &keys::chevron(keys::SETTING_EXPORT_SIZE)),
+        "a choice opens its dialog"
+    );
+    assert!(
+        !has(&rt, &keys::chevron(keys::SETTING_EXPORT_LOCATION)),
+        "a switch flips in place"
+    );
+    choose(&mut rt, keys::SETTING_EXPORT_FORMAT, "png");
+    assert!(
+        has(&rt, &keys::na(keys::SETTING_EXPORT_QUALITY))
+            && !has(&rt, &keys::chevron(keys::SETTING_EXPORT_QUALITY)),
+        "an unavailable row opens nothing"
+    );
+    tap(&mut rt, keys::SETTINGS_CRUMB_ROOT);
+    tap(&mut rt, "settings-cat-about");
+    assert!(
+        !has(&rt, &keys::chevron("settings-about-version")),
+        "an info row only shows its value"
+    );
+    assert!(
+        has(&rt, &keys::chevron(keys::SETTINGS_ABOUT_SOURCE)),
+        "a link opens something"
+    );
+}
+
+#[test]
+fn desktop_settings_head_the_open_category_beside_its_sidebar() {
+    use crate::settings_ui::keys;
+    let mut rt = desk_on(phone());
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    assert_eq!(text_of(&rt, keys::SETTINGS_TITLE), "Settings");
+    assert_eq!(text_of(&rt, keys::SETTINGS_HEADING), "General");
+    tap(&mut rt, "settings-cat-raw");
+    assert_eq!(text_of(&rt, keys::SETTINGS_HEADING), "RAW");
+    assert!(
+        has(&rt, "settings-cat-general"),
+        "the sidebar stays beside the page"
+    );
+    assert!(
+        !has(&rt, keys::SETTINGS_CRUMBS),
+        "a category needs no trail beside its sidebar"
+    );
+    assert!(
+        !has(&rt, &keys::chevron(&keys::settings_cat("general"))),
+        "sidebar rows select in place"
+    );
+}
+
+#[test]
 fn settings_summaries_follow_the_values() {
     let mut rt = app_on(phone(), None);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
