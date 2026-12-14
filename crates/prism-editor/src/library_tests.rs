@@ -2022,7 +2022,13 @@ fn a_phone_settings_page_shows_breadcrumbs_whose_root_leads_back_to_the_list() {
         !has(&rt, keys::SETTINGS_CRUMBS),
         "the list itself has no trail"
     );
+    let viewport_y_at_root = rect_of(&rt, keys::SETTINGS_VIEWPORT)[1];
     tap(&mut rt, "settings-cat-raw");
+    assert_eq!(
+        rect_of(&rt, keys::SETTINGS_VIEWPORT)[1],
+        viewport_y_at_root,
+        "reserving the breadcrumb bar keeps the page from shifting down"
+    );
     assert_eq!(
         text_of(&rt, &keys::crumb_label(&keys::settings_crumb("raw"))),
         "RAW"

@@ -452,7 +452,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], avoid: crate::layers::Avoid) -> El
         .child(top_bar(s, bar_title));
     let body = if s.phone() {
         let trail = trail(&place);
-        out = out.children((!trail.is_empty()).then(|| phone_crumbs_bar(s, trail)));
+        out = out.child(phone_crumbs_bar(s, trail));
         phone_viewport(s, &place, bottom)
     } else {
         el().key(keys::SETTINGS_VIEWPORT)
@@ -477,7 +477,7 @@ fn phone_crumbs_bar(s: &State, trail: Vec<Crumb>) -> El {
         .h(CRUMBS_H)
         .px(PHONE_PAGE_PAD_X - CRUMB_PAD_X)
         .center_y()
-        .child(crumbs(s, trail))
+        .children((!trail.is_empty()).then(|| crumbs(s, trail)))
 }
 
 fn phone_viewport(s: &State, place: &Place, bottom: f32) -> El {
