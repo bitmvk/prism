@@ -1001,10 +1001,10 @@ pub(crate) fn tool_panel(
             .collect();
         c = c.child(segmented_control(buttons));
     }
-    c = c.children(crate::framing::settings_row(s, id, def));
     for child in ctl.tool_params(def, inst) {
         c = c.child(child);
     }
+    c = c.children(crate::framing::settings_row(s, id, def));
     Some(PanelParts::new(
         instance_header(s, def, inst),
         c.children(packed_tail(s)),

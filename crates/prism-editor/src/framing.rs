@@ -5,7 +5,7 @@ use crate::{
     modal_layers, panel_button, settings, the_open_crop_tool, value_entry, widgets,
 };
 use rune::shape::Shape;
-use rune::{Color, El, HasPopup, col, row};
+use rune::{Color, El, HasPopup, col};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::f32::consts::{FRAC_PI_2, GOLDEN_RATIO};
@@ -185,29 +185,28 @@ pub(crate) fn settings_row(s: &State, id: InstanceId, def: &ToolDef) -> Option<E
         true => "No lines chosen".to_string(),
         false => chosen.join(", "),
     };
-    let switch = widgets::switch_row(
-        keys::SWITCH.into(),
-        "Framing lines",
-        s.settings.framing_lines_shown,
-        false,
-        Some(&detail),
+    let choose = panel_button(
+        s,
+        keys::CHOOSE.into(),
+        UiIcon::Settings,
+        "Choose framing lines",
     )
-    .on_press(|s: &mut State| {
-        s.settings.framing_lines_shown = !s.settings.framing_lines_shown;
-        settings::save(s);
-    });
-    let choose = panel_button(s, keys::CHOOSE.into(), UiIcon::More, "Choose framing lines")
-        .has_popup(HasPopup::Dialog)
-        .expanded(s.framing_menu == Some(id))
-        .on_press(move |s: &mut State| s.framing_menu = Some(id));
+    .has_popup(HasPopup::Dialog)
+    .expanded(s.framing_menu == Some(id))
+    .on_press(move |s: &mut State| s.framing_menu = Some(id));
     Some(
-        row()
-            .key(keys::ROW)
-            .w_full()
-            .gap(4.0)
-            .center_y()
-            .child(col().grow(1.0).min_w(0.0).child(switch))
-            .child(choose),
+        widgets::switch_row_with_button(
+            keys::SWITCH.into(),
+            "Framing lines",
+            s.settings.framing_lines_shown,
+            false,
+            Some(&detail),
+            Some(choose),
+        )
+        .on_press(|s: &mut State| {
+            s.settings.framing_lines_shown = !s.settings.framing_lines_shown;
+            settings::save(s);
+        }),
     )
 }
 
@@ -266,7 +265,6 @@ pub(crate) mod keys {
     use super::FramingLine;
 
     pub(crate) const OVERLAY: &str = "framing-lines";
-    pub(crate) const ROW: &str = "framing-row";
     pub(crate) const SWITCH: &str = "framing-switch";
     pub(crate) const CHOOSE: &str = "framing-choose";
     pub(crate) const MENU: &str = "framing-menu";

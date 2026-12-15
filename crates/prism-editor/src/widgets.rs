@@ -834,6 +834,17 @@ pub(crate) fn switch_row(
     disabled: bool,
     description: Option<&str>,
 ) -> El {
+    switch_row_with_button(key, label, checked, disabled, description, None)
+}
+
+pub(crate) fn switch_row_with_button(
+    key: String,
+    label: &str,
+    checked: bool,
+    disabled: bool,
+    description: Option<&str>,
+    button_before_switch: Option<El>,
+) -> El {
     let t = tok::theme(true);
     let track = switch_track(&key, checked);
 
@@ -867,6 +878,7 @@ pub(crate) fn switch_row(
         .focusable(!disabled)
         .opacity(if disabled { 0.48 } else { 1.0 })
         .child(label_col)
+        .children(button_before_switch)
         .child(track);
     if let Some(desc) = description {
         r = r.description(desc.to_string());

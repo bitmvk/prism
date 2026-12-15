@@ -1,6 +1,8 @@
 use super::*;
 use crate::app_tests::{idle, open_geometry_tab, opened, opened_at, settle, tap};
+use crate::params::param_key;
 use crate::{add_tool, crop_view};
+use prism_core::param_path;
 use prism_core::tool::ToolId;
 use rune::Runtime;
 
@@ -96,10 +98,30 @@ fn the_switch_draws_the_lines_on_both_tabs_without_editing_the_photo() {
     assert!(rt.find(keys::OVERLAY).is_none(), "only inside the tool");
 }
 
+#[test]
+fn the_row_ends_the_panel_below_both_flips() {
+    let mut rt = opened_at((1440.0, 900.0));
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
+    open_crop_tab(&mut rt);
+    let id = rt.state.open_committed_tool().expect("geometry is open");
+    let height_of = |key: &str| {
+        rt.find(key)
+            .unwrap_or_else(|| panic!("no element `{key}`"))
+            .1
+    };
+    for flip in [param_path!("crop.flip_h"), param_path!("crop.flip_v")] {
+        assert!(height_of(&param_key(id, &flip)) < height_of(keys::SWITCH));
+    }
+}
+
 fn choose_lines_from_the_menu(rt: &mut Runtime<State>) {
     open_crop_tab(rt);
     tap(rt, keys::CHOOSE);
     rt.frame(1.0);
+    assert!(
+        !rt.state.settings.framing_lines_shown,
+        "opening the menu leaves the switch alone"
+    );
     for line in FramingLine::ALL {
         assert!(
             rt.find(&keys::choice(line)).is_some(),
@@ -122,7 +144,7 @@ fn choose_lines_from_the_menu(rt: &mut Runtime<State>) {
     });
     rt.frame(1.0);
     assert!(rt.find(keys::MENU).is_none(), "escape closes the menu");
-    assert!(rt.find(keys::ROW).is_some(), "and leaves the panel open");
+    assert!(rt.find(keys::SWITCH).is_some(), "and leaves the panel open");
 }
 
 #[test]
