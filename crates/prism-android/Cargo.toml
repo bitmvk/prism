@@ -17,6 +17,7 @@ rune.workspace = true
 jni = "0.21"
 
 [dev-dependencies]
+image.workspace = true
 toml.workspace = true
 
 [build-dependencies]

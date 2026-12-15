@@ -3420,6 +3420,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 name = "prism-android"
 version = "0.10.159+icon"
 dependencies = [
+ "image",
  "jni 0.21.1",
  "prism-editor",
  "prism-lint",

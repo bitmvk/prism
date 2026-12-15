@@ -79,7 +79,6 @@ all three must be on the PATH.
 
 ## Licenses
 
-MIT for this project. App icon based on Lucide `aperture` (ISC / Feather MIT), UI icons from
-Lucide (ISC); see `crates/prism-android/res-src/ICON_LICENSE.md` and
+MIT for this project. UI icons from Lucide (ISC); see
 `crates/prism-editor/assets/ui/LICENSE.md`. UI framework: [Rune](https://github.com/anomalyco/rune) (MIT). RAW decoding uses rawler
 (LGPL-2.1) and Prism reads DNG under Adobe's DNG patent license; see `THIRD_PARTY_NOTICES.md`.
