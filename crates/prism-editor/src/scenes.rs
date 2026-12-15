@@ -174,6 +174,15 @@ pub fn scene_photo(s: &mut State) {
             }
         }
     }
+    if let Ok(names) = std::env::var("PRISM_SNAP_FRAMING") {
+        s.settings.framing_lines_shown = true;
+        s.settings.framing_lines = (framing::FramingLine::ALL.into_iter())
+            .filter(|line| names.contains(&format!("{line:?}")))
+            .collect();
+        if names.contains("menu") {
+            s.framing_menu = s.open_committed_tool();
+        }
+    }
     if let Ok(tool) = std::env::var("PRISM_SNAP_TOOL") {
         add_tool(s, &ToolId::new(&tool));
     }

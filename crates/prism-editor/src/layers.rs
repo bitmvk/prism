@@ -65,6 +65,11 @@ const EDITOR_LAYERS_BOTTOM_TO_TOP: &[Layer] = &[
         shells: Shells::Both,
     },
     Layer {
+        view: |s, avoid| els(framing::menu(s, avoid)),
+        close: |s, _| framing::close_menu(s),
+        shells: Shells::Both,
+    },
+    Layer {
         view: |s, avoid| els(value_entry::layer(s, avoid)),
         close: |s, _| value_entry::cancel(s),
         shells: Shells::Both,

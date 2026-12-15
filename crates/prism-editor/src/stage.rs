@@ -1936,9 +1936,11 @@ pub(crate) fn photo_stage(
             );
         }
         let mut canvas_input = None;
-        if let Some((visuals, input)) =
-            canvas(s.session.original.holding() && original_pixels_ready)
-        {
+        let showing_original = s.session.original.holding() && original_pixels_ready;
+        if !showing_original {
+            scale_layer = scale_layer.children(crate::framing::overlay(s, lay));
+        }
+        if let Some((visuals, input)) = canvas(showing_original) {
             scale_layer = scale_layer.child(visuals);
             canvas_input = Some(input);
         }

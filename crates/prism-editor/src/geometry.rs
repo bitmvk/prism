@@ -198,6 +198,16 @@ impl StageRect {
         )
     }
 
+    pub(crate) fn part(self, uv: UvRect) -> Self {
+        Self::new(
+            self.at_uv(UvPt::new(uv.u0, uv.v0)),
+            StageSize::new(
+                (uv.u1 - uv.u0) * self.size.width,
+                (uv.v1 - uv.v0) * self.size.height,
+            ),
+        )
+    }
+
     pub(crate) fn scaled(self, by: f32) -> Self {
         Self::of_xywh(self.to_xywh().map(|v| v * by))
     }

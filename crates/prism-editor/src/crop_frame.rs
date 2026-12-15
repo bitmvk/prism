@@ -215,6 +215,11 @@ fn box_uv(rect: Rect, frame: Rect) -> (UvRect, crate::geometry::Aspect) {
     )
 }
 
+pub(crate) fn crop_uv(s: &State, id: InstanceId) -> Option<UvRect> {
+    let (rect, frame) = crop_box(s, id)?;
+    Some(box_uv(rect, frame).0)
+}
+
 fn framed(
     s: &State,
     uv: crate::geometry::UvRect,

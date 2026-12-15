@@ -94,6 +94,7 @@ pub struct State {
     pub(crate) ramps: crate::ramp_bakes::RampBakes,
     pub(crate) memory_warning_answers: crate::lifecycle::MemoryWarningAnswers,
     pub(crate) instance_menu: bool,
+    pub(crate) framing_menu: Option<InstanceId>,
     pub(crate) vignette_source: RefCell<
         Option<(
             prism_core::edit::SourceRef,
@@ -236,6 +237,7 @@ impl State {
             ramps: crate::ramp_bakes::RampBakes::default(),
             memory_warning_answers: Default::default(),
             instance_menu: false,
+            framing_menu: None,
             vignette_source: RefCell::new(None),
             hook_failures: RefCell::default(),
             lens_warp_available: RefCell::new(None),
@@ -341,6 +343,7 @@ impl State {
         self.close_the_tool();
         self.close_the_panels_beside_the_tool();
         self.instance_menu = false;
+        self.framing_menu = None;
         self.session.drags.stack = None;
     }
 
@@ -390,6 +393,7 @@ impl State {
         eyedropper::disarm(self);
         eyedropper::drop_answers(self);
         self.instance_menu = false;
+        self.framing_menu = None;
         self.close_the_tool();
         self.close_the_panels_beside_the_tool();
         self.end_drags();

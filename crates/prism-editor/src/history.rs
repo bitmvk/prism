@@ -334,6 +334,7 @@ fn follow_what_the_history_restored(
 ) {
     value_entry::close(s);
     s.instance_menu = false;
+    s.framing_menu = None;
     s.session.drags.stack = None;
     s.end_drags();
     s.end_original_hold();

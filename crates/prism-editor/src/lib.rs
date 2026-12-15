@@ -284,6 +284,7 @@ use session::document;
 mod export;
 mod export_ui;
 mod follow_context;
+mod framing;
 mod history;
 mod hook_failures;
 mod jobs;

@@ -3,11 +3,12 @@ use crate::export::{
     BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality, FileFormat,
     SharpenChoice, SizeChoice,
 };
+use crate::framing::FramingLine;
 use prism_core::host::ModelId;
 use prism_ml::{Format, ModelFile, RunsOn};
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct EveryChangeTried<'p> {
     prefs: &'p mut Prefs,
@@ -55,6 +56,8 @@ const EXPORT_COLOR_SPACE: &str = "settings.export_color_space";
 const EXPORT_SHARPENING: &str = "settings.export_sharpening";
 const EXPORT_LOCATION: &str = "settings.export_location";
 const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
+const FRAMING_LINES_SHOWN: &str = "settings.framing_lines_shown";
+const FRAMING_LINES: &str = "settings.framing_lines";
 const DEFAULT_MODEL: &str = "settings.subject_model";
 const AI_REFINE: &str = "settings.ai_refine";
 const AI_TARGETS: &str = "settings.ai_targets";
@@ -119,6 +122,8 @@ pub(crate) struct Settings {
     pub(crate) raw_vignette_correction: bool,
     pub(crate) keep_location: bool,
     pub(crate) unapplied_guides: UnappliedGuides,
+    pub(crate) framing_lines_shown: bool,
+    pub(crate) framing_lines: BTreeSet<FramingLine>,
     pub(crate) default_model: Option<ModelId>,
     pub(crate) ai_refine: Refine,
     pub(crate) ai_matting: Option<ModelId>,
@@ -140,6 +145,8 @@ impl Default for Settings {
             raw_vignette_correction: true,
             keep_location: false,
             unapplied_guides: UnappliedGuides::default(),
+            framing_lines_shown: false,
+            framing_lines: BTreeSet::from([FramingLine::Thirds]),
             default_model: None,
             ai_refine: Refine::Off,
             ai_matting: None,
@@ -166,6 +173,8 @@ impl Settings {
                 .unwrap_or(d.raw_vignette_correction),
             keep_location: p.get(KEEP_LOCATION).unwrap_or(d.keep_location),
             unapplied_guides: p.get(UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
+            framing_lines_shown: p.get(FRAMING_LINES_SHOWN).unwrap_or(d.framing_lines_shown),
+            framing_lines: p.get(FRAMING_LINES).unwrap_or(d.framing_lines),
             default_model: p.get(DEFAULT_MODEL),
             ai_refine: (p.get::<String>(AI_REFINE))
                 .and_then(|v| Refine::ALL.into_iter().find(|r| refine_key(*r) == v))
@@ -216,6 +225,12 @@ impl Settings {
         }
         if self.unapplied_guides != stored.unapplied_guides {
             w.set(UNAPPLIED_GUIDES, &self.unapplied_guides);
+        }
+        if self.framing_lines_shown != stored.framing_lines_shown {
+            w.set(FRAMING_LINES_SHOWN, &self.framing_lines_shown);
+        }
+        if self.framing_lines != stored.framing_lines {
+            w.set(FRAMING_LINES, &self.framing_lines);
         }
         if self.pinned_tools != stored.pinned_tools {
             match &self.pinned_tools {
@@ -364,6 +379,8 @@ mod tests {
         changed.raw_vignette_correction = false;
         changed.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
         changed.unapplied_guides = UnappliedGuides::Discard;
+        changed.framing_lines_shown = true;
+        changed.framing_lines = BTreeSet::from([FramingLine::GoldenSpiral, FramingLine::Grid]);
         changed
             .store_changed_fields(&Settings::load(&p), &mut p)
             .unwrap();
@@ -401,6 +418,8 @@ mod tests {
                 EXPORT_SHARPENING,
                 EXPORT_LOCATION,
                 UNAPPLIED_GUIDES,
+                FRAMING_LINES_SHOWN,
+                FRAMING_LINES,
                 DEFAULT_MODEL,
                 AI_REFINE,
                 AI_TARGETS,
@@ -419,6 +438,8 @@ mod tests {
                 "settings.export_sharpening",
                 "settings.export_location",
                 "settings.unapplied_guides",
+                "settings.framing_lines_shown",
+                "settings.framing_lines",
                 "settings.subject_model",
                 "settings.ai_refine",
                 "settings.ai_targets",
