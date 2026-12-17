@@ -127,15 +127,12 @@ pub(super) fn pick_thumb_job(
             }));
         }
         let file = media.open(&uri, "")?;
-        let t = match media::decode_thumbnail(&file, bucket) {
-            Ok(t) => t,
-            Err(e) if raw => {
-                return media.thumbnail(&uri, bucket)?.map(Loaded::Done).ok_or(e);
-            }
-            Err(e) => match platform_decode(media.as_ref(), &file, bucket)? {
-                Some(t) => t,
-                None => return small.map(Loaded::Done).ok_or(e),
+        let t = match raw {
+            true => match media::decode_thumbnail(&file, bucket) {
+                Ok(t) => t,
+                Err(e) => return media.thumbnail(&uri, bucket)?.map(Loaded::Done).ok_or(e),
             },
+            false => decode_non_raw_thumb(media.as_ref(), &file, bucket, small)?,
         };
         if let Some(path) = &cache
             && let Err(e) = library::write_thumb(path, t.width, t.height, &t.rgba)

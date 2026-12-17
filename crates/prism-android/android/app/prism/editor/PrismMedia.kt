@@ -210,6 +210,8 @@ object PrismMedia {
             }
         } catch (e: Exception) {
             null
+        } catch (e: OutOfMemoryError) {
+            null
         }
     }
 
@@ -614,7 +616,7 @@ object PrismMedia {
     fun heicSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && hevcEncoder() != null
 
     @JvmStatic
-    fun encodeHeic(yuv: ByteArray, width: Int, height: Int, quality: Int, exif: ByteArray?, outPath: String): String? {
+    fun encodeHeic(yuv: ByteBuffer, width: Int, height: Int, quality: Int, exif: ByteArray?, outPath: String): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return "HEIC needs Android 9 or later"
         val info = hevcEncoder() ?: return "this phone has no HEVC encoder"
         val mime = MediaFormat.MIMETYPE_VIDEO_HEVC
@@ -719,6 +721,8 @@ object PrismMedia {
             null
         } catch (e: Exception) {
             e.message ?: e.toString()
+        } catch (e: OutOfMemoryError) {
+            "out of memory"
         } finally {
             try { codec?.stop() } catch (e: Exception) {}
             codec?.release()
@@ -746,7 +750,7 @@ object PrismMedia {
         fmt.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
     }
 
-    private fun copyTile(src: ByteArray, w: Int, h: Int, dst: Image, left: Int, top: Int, tw: Int, th: Int) {
+    private fun copyTile(src: ByteBuffer, w: Int, h: Int, dst: Image, left: Int, top: Int, tw: Int, th: Int) {
         val planes = dst.planes
         for (n in 0 until 3) {
             val div = if (n == 0) 1 else 2
@@ -765,10 +769,13 @@ object PrismMedia {
                 val s = base + (top / div + y) * pw + left / div
                 val d = y * rowStride
                 if (pixelStride == 1) {
+                    val srcSlice = src.duplicate()
+                    srcSlice.position(s)
+                    srcSlice.limit(s + cw)
                     buf.position(d)
-                    buf.put(src, s, cw)
+                    buf.put(srcSlice)
                 } else {
-                    for (x in 0 until cw) buf.put(d + x * pixelStride, src[s + x])
+                    for (x in 0 until cw) buf.put(d + x * pixelStride, src.get(s + x))
                 }
             }
         }

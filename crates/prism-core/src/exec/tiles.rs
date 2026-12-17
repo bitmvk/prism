@@ -53,6 +53,24 @@ pub(crate) fn plan_tiles<C>(
     }
 }
 
+pub(crate) fn plan_tiles_with_fallback<C>(
+    area: Region,
+    preferred: i32,
+    limit: i32,
+    bound: TileBound,
+    mut plan: impl FnMut(Region) -> Result<C>,
+    need: impl Fn(&C) -> i32,
+) -> Result<Vec<(Region, C)>> {
+    if preferred < limit {
+        match plan_tiles(area, preferred, bound, &mut plan, &need) {
+            Err(EngineError::TooLargeToTile(_)) => plan_tiles(area, limit, bound, plan, need),
+            result => result,
+        }
+    } else {
+        plan_tiles(area, limit, bound, plan, need)
+    }
+}
+
 pub(crate) fn img_bytes(img: &Img) -> u64 {
     let bpp = img
         .format()
@@ -61,11 +79,65 @@ pub(crate) fn img_bytes(img: &Img) -> u64 {
     img.size.w as u64 * img.size.h as u64 * bpp as u64
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferred_tile_size_is_used_when_it_fits() {
+        let area = Region::new(0, 0, 128, 128);
+        let tiles = plan_tiles_with_fallback(
+            area,
+            64,
+            128,
+            TileBound::TextureSize,
+            |tile| Ok(tile),
+            |r| r.w.max(r.h),
+        )
+        .unwrap();
+        assert_eq!(tiles.len(), 4);
+        assert!(
+            tiles.iter().all(|(r, _)| r.w == 64 && r.h == 64),
+            "{tiles:?}"
+        );
+    }
+
+    #[test]
+    fn a_preferred_tile_too_large_falls_back_to_the_limit() {
+        let area = Region::new(0, 0, 128, 128);
+        let mut first = true;
+        let tiles = plan_tiles_with_fallback(
+            area,
+            64,
+            128,
+            TileBound::TextureSize,
+            |tile| {
+                if std::mem::take(&mut first) {
+                    Err(EngineError::TooLargeToTile(TooLargeToTile {
+                        bound: TileBound::TextureSize,
+                        limit_px: 64,
+                        tile_px: 8,
+                        need_px: 128,
+                    }))
+                } else {
+                    Ok(tile)
+                }
+            },
+            |r| r.w.max(r.h),
+        )
+        .unwrap();
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].0, area);
+    }
+}
+
 impl<'a> Exec<'a> {
     pub(crate) fn tiles(&self, out: Region) -> Result<Vec<Tile>> {
         let limit = self.eng.max_tile() as i32;
-        let planned = plan_tiles(
+        let preferred = self.eng.preferred_tile().min(self.eng.max_tile()) as i32;
+        let planned = plan_tiles_with_fallback(
             out,
+            preferred,
             limit,
             TileBound::TextureSize,
             |tile| self.requirements(tile),

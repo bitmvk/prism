@@ -83,6 +83,9 @@ impl State {
             .flat_map(|ns| self.on_screen_tiles(ns).protected)
             .collect();
         self.session.rendered.tiles.drop_the_unprotected(&on_screen);
+        if let Some(eng) = self.engine.get() {
+            eng.trim_caches();
+        }
         self.ramps.forget_the_bakes();
         if self.bakes.running.is_empty()
             && let Some(models) = &self.ai.store
@@ -202,5 +205,73 @@ mod tests {
         bake_a_ramp(&s);
         trim_once_memory_ran_low(&mut s);
         assert_eq!(s.ramps.len(), 1, "and trims once");
+    }
+
+    #[test]
+    fn trimming_drops_staged_tiles_and_releases_engine_caches() {
+        use prism_core::edit::SourceId;
+        use prism_core::io::{SourceImage, SourcePixels};
+        use prism_core::{Primaries, Size};
+        let mut s = State::with_media(None, crate::media::for_tests());
+        s.engine
+            .put(crate::render::make_engine(prism_core::testing::gpu()).expect("GPU"));
+        let eng = s.engine.cloned().expect("engine");
+        let (w, h) = (800u32, 600u32);
+        let (_source, rec) = eng
+            .add_source(SourceImage::new(
+                SourceId("trim-cache".into()),
+                7,
+                Size::new(w, h),
+                Primaries::REC709,
+                SourcePixels::Rgb(vec![[0.5, 0.5, 0.5, 1.0]; (w * h) as usize]),
+            ))
+            .expect("source");
+        let preview = crate::render::render_preview(
+            &eng,
+            &std::sync::Arc::new(rec),
+            1,
+            crate::render::Quality::Final,
+            None,
+            crate::document::DrawnVersion::next(),
+        )
+        .expect("preview");
+        assert_ne!(preview.image.size(), (0, 0));
+        assert!(eng.cache_bytes() > 0, "the render fills the engine caches");
+
+        let rev = crate::document::DrawnVersion::next();
+        let gpu = prism_core::testing::gpu();
+        let slots: Vec<TileRef> = [TileNamespace::Edited, TileNamespace::Original]
+            .into_iter()
+            .map(|namespace| TileRef {
+                namespace,
+                crop: None,
+                frame_px: crate::geometry::ImageSize::new(1024, 768),
+                level: 0,
+                tx: 0,
+                ty: 0,
+            })
+            .collect();
+        for &slot in &slots {
+            s.session.rendered.tiles.stage(
+                slot,
+                crate::tiles::StagedTile {
+                    edit_rev: rev,
+                    image: crate::gpu_image::GpuImage::upload(&gpu, 4, 4, &[200u8; 64]),
+                    uv: crate::geometry::UvRect::new(0.0, 0.0, 0.25, 0.25),
+                    from_a_final_pass: true,
+                },
+            );
+            assert!(s.session.rendered.tiles.has_staged_or_committed(&slot, rev));
+        }
+
+        s.trim_what_can_be_rebuilt();
+
+        for slot in slots {
+            assert!(
+                !s.session.rendered.tiles.has_staged_or_committed(&slot, rev),
+                "a staged tile is rebuilt once needed"
+            );
+        }
+        assert_eq!(eng.cache_bytes(), 0, "the engine caches are released");
     }
 }

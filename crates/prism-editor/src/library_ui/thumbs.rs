@@ -8,15 +8,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-const THUMB_MEMORY_CAP_BYTES: usize = 128 << 20;
 const MAX_THUMB_KEYS_REMEMBERED: usize = 4000;
 const MAX_QUEUED_THUMB_JOBS: usize = 240;
+#[cfg(test)]
 const THUMB_LOADER_THREADS: usize = 3;
 const MAX_THUMB_DEVELOP_TRIES: u32 = 3;
 pub(crate) const THUMB_RETRY_FIRST_DELAY: Duration = Duration::from_secs(1);
 const THUMB_RETRY_MAX: Duration = Duration::from_secs(60);
 const MAX_THUMB_RETRIES: u32 = 5;
 const BELOW_EVERY_BUCKET: u32 = 0;
+#[cfg(test)]
 const THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN: usize = 32 << 20;
 
 pub(crate) enum Loaded {
@@ -296,7 +297,7 @@ pub(crate) struct Thumbs {
 impl Thumbs {
     pub(crate) fn new(wake: &AppWake) -> Self {
         Self {
-            jobs: wake.pool("prism-thumbs", THUMB_LOADER_THREADS),
+            jobs: wake.pool("prism-thumbs", crate::device_memory::thumb_loader_threads()),
             develops: wake.pool("prism-develop", 1),
             to_develop: Vec::new(),
             a_developer_may_come: true,
@@ -868,9 +869,8 @@ impl Thumbs {
     }
 
     fn evict(&mut self) {
-        self.evict_until(|t| {
-            t.bytes <= THUMB_MEMORY_CAP_BYTES && t.recency.len() <= MAX_THUMB_KEYS_REMEMBERED
-        });
+        let (cap, _) = crate::device_memory::thumb_budgets();
+        self.evict_until(|t| t.bytes <= cap && t.recency.len() <= MAX_THUMB_KEYS_REMEMBERED);
     }
 
     fn evict_until(&mut self, within_budget: impl Fn(&Self) -> bool) {
@@ -984,7 +984,8 @@ impl Thumbs {
     }
 
     pub(crate) fn keep_within_the_open_photo_budget(&mut self) {
-        self.evict_until(|t| t.bytes <= THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN);
+        let (_, open_photo) = crate::device_memory::thumb_budgets();
+        self.evict_until(|t| t.bytes <= open_photo);
     }
 }
 

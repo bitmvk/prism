@@ -69,6 +69,8 @@ pub(crate) struct Opened {
 
 const CONTENT_KEY_XXH64_SEED: u64 = 0;
 
+static FULL_OPEN_DECODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(crate) fn content_key(bytes: &[u8]) -> SourceId {
     key_of(
         twox_hash::XxHash64::oneshot(CONTENT_KEY_XXH64_SEED, bytes),
@@ -160,6 +162,7 @@ impl State {
         self.lib.show(library_ui::Screen::Editor);
         let raw_tools = self.raw_tools();
         self.stop_rendering_the_photo_being_replaced();
+        self.trim_what_can_be_rebuilt();
         let opening = self.opening.insert(crate::session::Opening::new(
             &self.wake,
             persistence.library_photo,
@@ -331,7 +334,9 @@ fn publish_embedded_preview_unless_edited(
     if saved.as_ref().is_some_and(|r| !r.stack().is_empty()) {
         return;
     }
-    let Ok(Some((size, rgba))) = Engine::embedded_preview(source) else {
+    let Ok(Some((size, rgba))) =
+        Engine::embedded_preview_at_least(source, PREVIEW_LONG_EDGE as u32)
+    else {
         return;
     };
     if life.ended() {
@@ -428,6 +433,9 @@ pub(crate) fn open_photo_with(
         embedded_slot,
         wake,
     );
+    let _decode_guard = FULL_OPEN_DECODE_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     bail_if_superseded(life)?;
     let (size, source, rec, contexts_not_followed) = open_bytes(
         eng,
@@ -439,6 +447,7 @@ pub(crate) fn open_photo_with(
         Caller::Plan,
     )
     .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
+    drop(_decode_guard);
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     drop(bytes);
     let use_binned_stage = should_use_binned_stage(eng, &rec, size);
@@ -481,7 +490,7 @@ pub(crate) fn open_bytes(
             let img = handle.image().clone();
             let cfa = match &img.pixels {
                 SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
-                SourcePixels::Rgb(_) => None,
+                SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => None,
             };
             let source = SourceRef {
                 id: img.id.clone(),
@@ -572,6 +581,22 @@ fn refit_record_to_other_bytes(
     })
 }
 
+fn compact_opaque_rgba(mut rgba: Vec<u8>) -> (Vec<u8>, u8) {
+    if rgba.chunks_exact(4).all(|p| p[3] == u8::MAX) {
+        let mut dst = 0;
+        for src in (0..rgba.len()).step_by(4) {
+            rgba[dst] = rgba[src];
+            rgba[dst + 1] = rgba[src + 1];
+            rgba[dst + 2] = rgba[src + 2];
+            dst += 3;
+        }
+        rgba.truncate(dst);
+        rgba.shrink_to_fit();
+        return (rgba, 3);
+    }
+    (rgba, 4)
+}
+
 pub(crate) fn platform_source(
     platform: &dyn media::Media,
     id: &SourceId,
@@ -582,25 +607,14 @@ pub(crate) fn platform_source(
         return Ok(None);
     };
     let space = prism_core::ColorSpace::builtin("srgb").ok_or("no sRGB")?;
-    let lut: Vec<f32> = (0..=255u8)
-        .map(|v| space.transfer.decode(v as f64 / 255.0) as f32)
-        .collect();
-    let px = t
-        .rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| {
-            let c = |v: u8| lut[v as usize];
-            [c(p[0]), c(p[1]), c(p[2]), p[3] as f32 / 255.0]
-        })
-        .collect();
+    let lut: [f32; 256] = std::array::from_fn(|v| space.transfer.decode(v as f64 / 255.0) as f32);
+    let (pixels, channels) = compact_opaque_rgba(t.rgba);
     Ok(Some(prism_core::io::SourceImage::new(
         id.clone(),
         prism_core::util::hash_bytes(bytes),
         prism_core::Size::new(t.width, t.height),
         space.primaries,
-        SourcePixels::Rgb(px),
+        SourcePixels::Rgb8(prism_core::io::Rgb8Pixels::new(pixels, channels, lut)),
     )))
 }
 
@@ -621,5 +635,23 @@ pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut RecordEdit<'_>, tool
                 .tools
                 .push(inst);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_opaque_rgba_compacts_opaque_pixels_to_three_channels() {
+        let rgba = vec![1, 2, 3, 255, 4, 5, 6, 255];
+        assert_eq!(compact_opaque_rgba(rgba), (vec![1, 2, 3, 4, 5, 6], 3));
+    }
+
+    #[test]
+    fn compact_opaque_rgba_keeps_translucent_pixels_at_four_channels() {
+        let rgba = vec![1, 2, 3, 255, 4, 5, 6, 128];
+        let expected = rgba.clone();
+        assert_eq!(compact_opaque_rgba(rgba), (expected, 4));
     }
 }

@@ -160,23 +160,22 @@ fn straight_rgba_from_premultiplied_rows(b: &[u8]) -> Result<Thumb, String> {
     })
 }
 
-fn straight_rgba_after_size_header(b: &[u8]) -> Result<Thumb, String> {
-    let (Some(w), Some(h), Some(rgba)) = (
-        b.get(0..4),
-        b.get(4..SIZE_HEADER_BYTES),
-        b.get(SIZE_HEADER_BYTES..),
-    ) else {
+fn straight_rgba_after_size_header(mut b: Vec<u8>) -> Result<Thumb, String> {
+    let (Some(w), Some(h)) = (b.get(0..4), b.get(4..SIZE_HEADER_BYTES)) else {
         return Err("bad image from the platform".into());
     };
     let width = u32::from_be_bytes(w.try_into().expect("4 bytes"));
     let height = u32::from_be_bytes(h.try_into().expect("4 bytes"));
-    if rgba.len() as u64 != width as u64 * height as u64 * 4 {
+    let rgba_len = b.len() - SIZE_HEADER_BYTES;
+    if rgba_len as u64 != width as u64 * height as u64 * 4 {
         return Err("bad image from the platform".into());
     }
+    b.copy_within(SIZE_HEADER_BYTES.., 0);
+    b.truncate(rgba_len);
     Ok(Thumb {
         width,
         height,
-        rgba: rgba.to_vec(),
+        rgba: b,
     })
 }
 
@@ -258,7 +257,7 @@ impl Media for MediaStore {
             env.convert_byte_array(JByteArray::from(obj)).map(Some)
         })?;
         bytes
-            .map(|b| straight_rgba_after_size_header(&b))
+            .map(straight_rgba_after_size_header)
             .transpose()
     }
 
@@ -401,7 +400,7 @@ impl Media for MediaStore {
         let (w, h) = (img.size.w as i32, img.size.h as i32);
         let path_s = path.to_string_lossy().into_owned();
         let err = with_bridge(|env, c| {
-            let jyuv = env.byte_array_from_slice(&yuv)?;
+            let jyuv = unsafe { env.new_direct_byte_buffer(yuv.as_ptr().cast_mut(), yuv.len()) }?;
             let jexif = match exif {
                 Some(e) => JObject::from(env.byte_array_from_slice(e)?),
                 None => JObject::null(),
@@ -412,7 +411,7 @@ impl Media for MediaStore {
                 c,
                 kotlin_bridge::ENCODE_HEIC,
                 &[
-                    JValue::Object(&JObject::from(jyuv)),
+                    JValue::Object(&jyuv),
                     JValue::Int(w),
                     JValue::Int(h),
                     JValue::Int(quality as i32),
@@ -426,6 +425,7 @@ impl Media for MediaStore {
             }
             Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
         })?;
+        drop(yuv);
         let r = match err {
             Some(e) => Err(format!("HEIC: {e}")),
             None => std::fs::read(&path).map_err(|e| format!("HEIC: {e}")),

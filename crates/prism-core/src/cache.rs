@@ -407,12 +407,29 @@ impl Store {
         }
     }
 
+    const fn low_ram_phone_share(self) -> u64 {
+        match self {
+            Store::Frames => 40 * MIB,
+            Store::Proxies => 36 * MIB,
+            Store::Uploads => 20 * MIB,
+            Store::Scratch => 36 * MIB,
+            Store::RangeMasks => 24 * MIB,
+            Store::RangeInputs => 16 * MIB,
+            Store::AnalysisBases => 16 * MIB,
+            Store::MaskLayers => 12 * MIB,
+            Store::BlobTextures => 16 * MIB,
+            Store::ProbeInputs => 2 * MIB,
+            Store::ProbeStats => 2 * MIB,
+            Store::Layouts => 2 * MIB,
+            Store::Uniforms => 1 * MIB,
+            Store::Atlases => 2 * MIB,
+            Store::Luts => 3 * MIB,
+            Store::DataBuffers => 2 * MIB,
+        }
+    }
+
     pub(crate) fn share_of(self, total: u64) -> u64 {
-        let table = if total >= DESKTOP_CACHE_TOTAL {
-            ShareTable::Desktop
-        } else {
-            ShareTable::Phone
-        };
+        let table = ShareTable::for_total(total);
         let scaled = |share: u64| (share as u128 * total as u128 / table.total() as u128) as u64;
         match self {
             Store::Frames => {
@@ -435,13 +452,25 @@ const LARGEST_BLOB_TEXTURE: u64 = (LARGEST_SOURCE_PX * BAKED_MASK_BYTES_PER_PX).
 
 #[derive(Clone, Copy)]
 enum ShareTable {
+    LowRamPhone,
     Phone,
     Desktop,
 }
 
 impl ShareTable {
+    const fn for_total(total: u64) -> Self {
+        if total >= DESKTOP_CACHE_TOTAL {
+            ShareTable::Desktop
+        } else if total >= PHONE_CACHE_TOTAL {
+            ShareTable::Phone
+        } else {
+            ShareTable::LowRamPhone
+        }
+    }
+
     const fn share(self, s: Store) -> u64 {
         match self {
+            ShareTable::LowRamPhone => s.low_ram_phone_share(),
             ShareTable::Phone => s.phone_share(),
             ShareTable::Desktop => s.desktop_share(),
         }
@@ -449,6 +478,7 @@ impl ShareTable {
 
     const fn binned_sources_reserve(self) -> u64 {
         match self {
+            ShareTable::LowRamPhone => 26 * MIB,
             ShareTable::Phone => 96 * MIB,
             ShareTable::Desktop => 192 * MIB,
         }
@@ -506,7 +536,6 @@ impl OfSource for BlobContent {
 trait Budgeted {
     fn set_budget(&mut self, bytes: u64);
     fn trim(&mut self);
-    #[cfg(any(test, feature = "test-util"))]
     fn clear(&mut self);
     fn forget_source(&mut self, id: &str);
     #[cfg(any(test, feature = "test-util"))]
@@ -522,7 +551,6 @@ impl<K: Eq + Hash + Clone + OfSource, V> Budgeted for Lru<K, V> {
         Lru::trim(self);
     }
 
-    #[cfg(any(test, feature = "test-util"))]
     fn clear(&mut self) {
         Lru::clear(self);
     }
@@ -546,7 +574,6 @@ impl Budgeted for ScratchPool {
         ScratchPool::trim(self);
     }
 
-    #[cfg(any(test, feature = "test-util"))]
     fn clear(&mut self) {
         ScratchPool::clear(self);
     }
@@ -690,6 +717,14 @@ impl Caches {
         for s in Store::ALL {
             self.store(s).lock().trim();
         }
+    }
+
+    pub(crate) fn release_idle(&self) {
+        for s in Store::ALL {
+            self.store(s).lock().clear();
+        }
+        *self.readback.lock() = Readback::default();
+        self.recording_kits.lock().clear();
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -888,11 +923,7 @@ mod tests {
     }
 
     fn binned_sources_reserve_of(total: u64) -> u64 {
-        let table = if total >= DESKTOP_CACHE_TOTAL {
-            ShareTable::Desktop
-        } else {
-            ShareTable::Phone
-        };
+        let table = ShareTable::for_total(total);
         (table.binned_sources_reserve() as u128 * total as u128 / table.total() as u128) as u64
     }
 
@@ -946,6 +977,29 @@ mod tests {
     fn every_store_appears_once_in_the_share_table() {
         for (i, s) in Store::ALL.iter().enumerate() {
             assert!(!Store::ALL[..i].contains(s), "{s:?} is listed twice");
+        }
+    }
+
+    #[test]
+    fn low_ram_phones_keep_frames_and_proxies_and_shares_sum_to_the_total() {
+        for total in [256 * MIB, 384 * MIB] {
+            let at = |s: Store| s.share_of(total);
+            assert!(
+                at(Store::Frames) >= 40 * MIB,
+                "frames at {} MiB",
+                total / MIB
+            );
+            assert!(
+                at(Store::Proxies) >= 36 * MIB,
+                "proxies at {} MiB",
+                total / MIB
+            );
+            let sum: u64 = Store::ALL.iter().map(|&s| s.share_of(total)).sum();
+            assert_eq!(
+                sum + binned_sources_reserve_of(total),
+                total,
+                "shares of {total}"
+            );
         }
     }
 
@@ -1110,6 +1164,49 @@ mod tests {
         assert!(
             !caches.probe_stats.lock().contains(&key()),
             "trimmed when the render's hold ends"
+        );
+    }
+
+    #[test]
+    fn releasing_idle_caches_frees_retained_buffers_but_not_entries_a_render_holds() {
+        let gpu = crate::testing::gpu();
+        let caches = Caches::new(PHONE_CACHE_TOTAL);
+        let key = Key::<ProbeSiteKey>::new("s".into(), 1);
+        let hold = Hold::new(&caches);
+        let kept = caches.put(key.clone(), ProbeOutcomes::default(), 1, &hold);
+        let tex = Img::new(
+            &gpu,
+            crate::geom::Size::new(2, 2),
+            wgpu::TextureFormat::Rgba8Unorm,
+            "readback",
+        );
+        let mut readback = Readback::default();
+        readback
+            .rows(
+                &gpu,
+                tex.texture(),
+                crate::exec::Region::new(0, 0, 2, 2),
+                |_, _| {},
+            )
+            .unwrap();
+        caches.give_back_readback(readback);
+        caches.recording_kits.lock().push(RecordingKit::default());
+        assert!(!caches.readback.lock().is_empty());
+        assert_eq!(caches.recording_kits.lock().len(), 1);
+        caches.release_idle();
+        assert!(!caches.probe_stats.lock().contains(&key));
+        assert!(caches.readback.lock().is_empty());
+        assert!(caches.recording_kits.lock().is_empty());
+        assert_eq!(
+            Arc::strong_count(&kept),
+            2,
+            "the render's hold keeps its entry alive"
+        );
+        drop(hold);
+        assert_eq!(
+            Arc::strong_count(&kept),
+            1,
+            "the entry is freed when the render's hold drops"
         );
     }
 }

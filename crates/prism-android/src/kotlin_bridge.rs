@@ -27,7 +27,7 @@ kotlin_methods! {
     TAKE_PICKED_FOLDER = "takePickedFolder" "()Ljava/lang/String;",
     HEIC_SUPPORTED = "heicSupported" "()Z",
     RELEASE_EXPORT_FOLDER = "releaseExportFolder" "(Ljava/lang/String;)V",
-    ENCODE_HEIC = "encodeHeic" "([BIII[BLjava/lang/String;)Ljava/lang/String;",
+    ENCODE_HEIC = "encodeHeic" "(Ljava/nio/ByteBuffer;III[BLjava/lang/String;)Ljava/lang/String;",
     EXISTING_IDS = "existingIds" "()[J",
     EXPORT_NAMES = "exportNames" "(Ljava/lang/String;)[Ljava/lang/String;",
     OPEN_EXPORT_FD = "openExportFd" "(Ljava/lang/String;)I",

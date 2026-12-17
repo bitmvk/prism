@@ -202,18 +202,19 @@ impl ExportImage {
         if (w, h) == (self.size.w, self.size.h) {
             return;
         }
-        fn crop<T: Copy>(p: &[T], sw: u32, w: u32, h: u32) -> Vec<T> {
-            (0..h as usize)
-                .flat_map(|y| {
-                    let at = y * sw as usize * 3;
-                    p[at..at + w as usize * 3].iter().copied()
-                })
-                .collect()
+        fn crop<T: Copy>(p: &mut Vec<T>, sw: u32, w: u32, h: u32) {
+            let row = w as usize * 3;
+            let source_row = sw as usize * 3;
+            for y in 1..h as usize {
+                let source = y * source_row;
+                p.copy_within(source..source + row, y * row);
+            }
+            p.truncate(h as usize * row);
         }
-        self.pixels = match &self.pixels {
-            ExportPixels::Rgb8(p) => ExportPixels::Rgb8(crop(p, self.size.w, w, h)),
-            ExportPixels::Rgb16(p) => ExportPixels::Rgb16(crop(p, self.size.w, w, h)),
-        };
+        match &mut self.pixels {
+            ExportPixels::Rgb8(p) => crop(p, self.size.w, w, h),
+            ExportPixels::Rgb16(p) => crop(p, self.size.w, w, h),
+        }
         self.size = Size::new(w, h);
     }
 
@@ -945,7 +946,14 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
     enc.quantizer = quantizer;
     enc.min_quantizer = quantizer as u8;
     enc.time_base = Rational::new(1, 1);
-    enc.tiles = std::thread::available_parallelism().map_or(1, |n| n.get());
+    #[cfg(target_os = "android")]
+    {
+        enc.tiles = std::thread::available_parallelism().map_or(1, |n| n.get().min(2));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        enc.tiles = std::thread::available_parallelism().map_or(1, |n| n.get());
+    }
     let cfg = Config::new().with_encoder_config(enc);
     let (kr, kb) = kr_kb;
     let max = ((1u32 << depth) - 1) as f32;
@@ -1310,6 +1318,30 @@ mod tests {
         assert_eq!(img.size, Size::new(4, 2));
         assert_eq!(img.to_rgb8()[..12], before[..12]);
         assert_eq!(img.to_rgb8()[12..15], before[15..18]);
+    }
+
+    #[test]
+    fn crop_even_compacts_odd_width_and_height_at_both_depths() {
+        for depth in [ExportDepth::Eight, ExportDepth::Sixteen] {
+            let mut img = gradient(5, 3, depth);
+            let original = match &img.pixels {
+                ExportPixels::Rgb8(p) => p.iter().map(|&v| v as u16).collect::<Vec<_>>(),
+                ExportPixels::Rgb16(p) => p.clone(),
+            };
+            let expected: Vec<u16> = (0..2)
+                .flat_map(|y| {
+                    let at = y * 5 * 3;
+                    original[at..at + 4 * 3].to_vec()
+                })
+                .collect();
+            img.crop_even();
+            assert_eq!(img.size, Size::new(4, 2));
+            let after = match &img.pixels {
+                ExportPixels::Rgb8(p) => p.iter().map(|&v| v as u16).collect::<Vec<_>>(),
+                ExportPixels::Rgb16(p) => p.clone(),
+            };
+            assert_eq!(after, expected, "{depth:?}");
+        }
     }
 
     #[test]

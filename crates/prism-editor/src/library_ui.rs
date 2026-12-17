@@ -738,6 +738,32 @@ fn platform_decode(
     media.decode_image(&bytes, Some(long_edge), u64::MAX)
 }
 
+fn decode_non_raw_thumb(
+    media: &dyn Media,
+    file: &FileHandle,
+    long_edge: u32,
+    small: Option<Thumb>,
+) -> Result<Thumb, String> {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(Some(t)) = platform_decode(media, file, long_edge) {
+            return Ok(t);
+        }
+        media::decode_thumbnail(file, long_edge).or_else(|e| small.ok_or(e))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let decoded = media::decode_thumbnail(file, long_edge);
+        match decoded {
+            Ok(t) => Ok(t),
+            Err(e) => match platform_decode(media, file, long_edge)? {
+                Some(t) => Ok(t),
+                None => small.ok_or(e),
+            },
+        }
+    }
+}
+
 struct AsShot;
 
 impl EditStore for AsShot {
@@ -865,17 +891,11 @@ fn original_thumb(
                 Err(s) => small = s,
             }
         }
-        let decoded = media::decode_thumbnail(&file, long_edge);
         if !raw {
-            let t = match decoded {
-                Ok(t) => t,
-                Err(e) => match platform_decode(media.as_ref(), &file, long_edge)? {
-                    Some(t) => t,
-                    None => small.ok_or(e)?,
-                },
-            };
+            let t = decode_non_raw_thumb(media.as_ref(), &file, long_edge, small)?;
             return Ok(Loaded::Done(t));
         }
+        let decoded = media::decode_thumbnail(&file, long_edge);
         if decoded
             .as_ref()
             .is_ok_and(|t| t.width.max(t.height) >= need)

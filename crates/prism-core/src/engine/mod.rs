@@ -248,6 +248,7 @@ pub struct Engine {
     source_bins: AtomicU64,
     proxy_enabled: AtomicBool,
     max_tile: AtomicU32,
+    preferred_tile: AtomicU32,
     max_megapixels: AtomicU32,
     encoders: Leaf<HashMap<(Encoding, wgpu::TextureFormat), Arc<Encoder>>>,
     sample_every: std::sync::OnceLock<sample_every::SampleEvery>,
@@ -340,6 +341,7 @@ impl Engine {
             encoders: Leaf::default(),
             sample_every: std::sync::OnceLock::new(),
             max_tile: AtomicU32::new(max_tile),
+            preferred_tile: AtomicU32::new(max_tile),
             max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),
             constants,
             zero_tex,
@@ -375,6 +377,7 @@ impl Engine {
         eng.pipelines =
             crate::gpu::ServedPipelines::new(self.pipelines.cache().clone(), &eng.registry);
         eng.set_max_tile(self.max_tile());
+        eng.set_preferred_tile(self.preferred_tile());
         eng.set_max_megapixels(self.max_megapixels());
         eng.set_cache_budget(self.caches.total());
         eng.proxy_enabled

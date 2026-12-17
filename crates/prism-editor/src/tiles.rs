@@ -17,8 +17,6 @@ use crate::{CropView, PREVIEW_LONG_EDGE, Quality, guard};
 
 pub(crate) const TILE_PX: u32 = 256;
 
-#[cfg(target_os = "android")]
-pub(crate) const DEFAULT_CACHE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(not(target_os = "android"))]
 pub(crate) const DEFAULT_CACHE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
 
@@ -447,7 +445,7 @@ pub(crate) struct TileCache {
 
 impl Default for TileCache {
     fn default() -> Self {
-        Self::with_budget(DEFAULT_CACHE_BUDGET_BYTES)
+        Self::with_budget(crate::device_memory::tile_cache_budget())
     }
 }
 
@@ -700,6 +698,8 @@ impl TileCache {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
             }
         }
+        self.staged.take_namespace(TileNamespace::Edited);
+        self.staged.take_namespace(TileNamespace::Original);
     }
 
     fn evict_to_budget(&mut self, on_screen: &OnScreen) {

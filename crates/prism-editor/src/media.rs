@@ -538,6 +538,14 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     if !raw && let Ok(a) = aspect(&head) {
         return Ok(a);
     }
+    if !raw
+        && is_heif(&head)
+        && let Some((w, h)) = heif_size(&head)
+        && w > 0
+        && h > 0
+    {
+        return Ok(w as f32 / h as f32);
+    }
     if raw && let Some(a) = raw_preview_aspect_in_its_head(&head) {
         return Ok(a);
     }
@@ -1078,6 +1086,25 @@ mod tests {
         .concat();
         assert_eq!(heif_size(&file), Some((4032, 3024)));
         assert_eq!(heif_size(&ftyp(b"heic", &[])), None);
+    }
+
+    #[test]
+    fn a_heic_headers_aspect_comes_from_its_ispe_box() {
+        let ftyp = [&16u32.to_be_bytes()[..], b"ftyp", b"heic", &[0; 4]].concat();
+        let ispe = |w: u32, h: u32| {
+            [
+                &20u32.to_be_bytes()[..],
+                b"ispe",
+                &[0; 4],
+                &w.to_be_bytes(),
+                &h.to_be_bytes(),
+            ]
+            .concat()
+        };
+        let file = [ftyp, ispe(4032, 3024)].concat();
+        let handle = FileHandle::from_bytes("a.heic", file);
+        let got = header_aspect(&handle).unwrap();
+        assert!((got - 4032.0 / 3024.0).abs() < 0.001, "aspect {got}");
     }
 
     #[test]

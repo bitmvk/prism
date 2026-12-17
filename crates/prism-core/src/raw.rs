@@ -474,6 +474,33 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
             });
             SourcePixels::Rgb(out)
         }
+        SourcePixels::Rgb8(rgb8) => {
+            let mut out = vec![[0.0f32; 4]; bw * bh];
+            fill_rows_in_parallel(&mut out, bw, |by, binned_row| {
+                let y0 = by * bin_u;
+                let y1 = (y0 + bin_u).min(sh);
+                for (bx, binned) in binned_row.iter_mut().enumerate() {
+                    let x0 = bx * bin_u;
+                    let x1 = (x0 + bin_u).min(sw);
+                    let mut acc = [0.0f32; 4];
+                    let mut cnt = 0u32;
+                    for y in y0..y1 {
+                        let row = y * sw;
+                        for x in x0..x1 {
+                            let p = rgb8.pixel_at(row + x);
+                            acc[0] += p[0];
+                            acc[1] += p[1];
+                            acc[2] += p[2];
+                            acc[3] += p[3];
+                            cnt += 1;
+                        }
+                    }
+                    let inv = if cnt > 0 { 1.0 / cnt as f32 } else { 0.0 };
+                    *binned = [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv];
+                }
+            });
+            SourcePixels::Rgb(out)
+        }
     };
     let mut img = SourceImage::new(
         src.id.clone(),
@@ -1675,6 +1702,7 @@ mod tests {
                 let want: Vec<[f32; 4]> = match dev.pixels(DevData::U16(&data)).unwrap().0 {
                     SourcePixels::Mosaic(m) => m.data.iter().map(|&v| [v, 0.0, 0.0, 1.0]).collect(),
                     SourcePixels::Rgb(d) => d,
+                    SourcePixels::Rgb8(_) => panic!("developed pixels are mosaic or f32 rgb"),
                 };
                 let (ow, oh) = (dev.ow, dev.oh);
                 let full = FullRes {

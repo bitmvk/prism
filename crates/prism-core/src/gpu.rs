@@ -613,6 +613,9 @@ impl Img {
     }
 }
 
+#[cfg(target_os = "android")]
+const STAGING_CHUNK_BYTES: u64 = 8 << 20;
+#[cfg(not(target_os = "android"))]
 const STAGING_CHUNK_BYTES: u64 = 32 << 20;
 
 fn chunk_rows(row_bytes: u64) -> u32 {
@@ -681,6 +684,11 @@ impl BandLayout<'_> {
 }
 
 impl Readback {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.staging.iter().all(Option::is_none)
+    }
+
     fn staging(&mut self, gpu: &GpuContext, turn: usize, bytes: u64) -> wgpu::Buffer {
         match &self.staging[turn] {
             Some(b) if b.size() >= bytes => b.clone(),
@@ -1398,7 +1406,6 @@ impl ScratchPool {
         }
     }
 
-    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn clear(&mut self) {
         self.free.clear();
         self.free_bytes = 0;
@@ -1643,7 +1650,11 @@ impl<'a> Recording<'a> {
     }
 
     fn passed(&mut self) {
-        if self.retained_lent_bytes > ENCODER_RETAINS_AT_MOST {
+        let limit = self
+            .pool
+            .share(crate::cache::Store::Scratch)
+            .min(ENCODER_RETAINS_AT_MOST);
+        if self.retained_lent_bytes > limit {
             self.submit();
         }
     }

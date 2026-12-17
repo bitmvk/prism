@@ -359,8 +359,76 @@ impl GainMap {
 }
 
 #[derive(Clone, Debug)]
+pub struct Rgb8Pixels {
+    pub bytes: Vec<u8>,
+    pub channels: u8,
+    pub lut: Box<[f32; 256]>,
+}
+
+impl Rgb8Pixels {
+    pub fn new(bytes: Vec<u8>, channels: u8, lut: [f32; 256]) -> Self {
+        assert!(
+            matches!(channels, 1 | 2 | 3 | 4),
+            "rgb8 source has 1 to 4 channels"
+        );
+        assert_eq!(
+            bytes.len() % channels as usize,
+            0,
+            "rgb8 bytes are whole pixels"
+        );
+        Self {
+            bytes,
+            channels,
+            lut: Box::new(lut),
+        }
+    }
+
+    pub(crate) fn pixel_at(&self, index: usize) -> [f32; 4] {
+        let at = index * self.channels as usize;
+        match self.channels {
+            1 => {
+                let v = self.lut[self.bytes[at] as usize];
+                [v, v, v, 1.0]
+            }
+            2 => {
+                let v = self.lut[self.bytes[at] as usize];
+                [v, v, v, self.bytes[at + 1] as f32 / 255.0]
+            }
+            3 => [
+                self.lut[self.bytes[at] as usize],
+                self.lut[self.bytes[at + 1] as usize],
+                self.lut[self.bytes[at + 2] as usize],
+                1.0,
+            ],
+            _ => [
+                self.lut[self.bytes[at] as usize],
+                self.lut[self.bytes[at + 1] as usize],
+                self.lut[self.bytes[at + 2] as usize],
+                self.bytes[at + 3] as f32 / 255.0,
+            ],
+        }
+    }
+
+    pub(crate) fn texels_region(
+        &self,
+        width: usize,
+        xs: std::ops::Range<usize>,
+        ys: std::ops::Range<usize>,
+    ) -> Vec<[f32; 4]> {
+        let mut out = Vec::with_capacity((xs.end - xs.start) * (ys.end - ys.start));
+        for y in ys {
+            for x in xs.clone() {
+                out.push(self.pixel_at(y * width + x));
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum SourcePixels {
     Rgb(Vec<[f32; 4]>),
+    Rgb8(Rgb8Pixels),
     Mosaic(Mosaic),
 }
 
@@ -415,7 +483,7 @@ impl SourceImage {
     pub(crate) fn cfa_period(&self) -> u32 {
         match &self.pixels {
             SourcePixels::Mosaic(m) => crate::raw::lcm(m.cfa.width, m.cfa.height),
-            SourcePixels::Rgb(_) => 1,
+            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => 1,
         }
     }
 
@@ -469,6 +537,7 @@ impl SourceImage {
             .unwrap_or(image::metadata::Orientation::NoTransforms);
         let mut img =
             image::DynamicImage::from_decoder(dec).map_err(|e| IoError::Decode(e.to_string()))?;
+        drop(bytes);
         img.apply_orientation(exif_orientation);
         let space = if format == Some(image::ImageFormat::OpenExr) {
             ColorSpace::builtin("linear-srgb").unwrap()
@@ -478,73 +547,89 @@ impl SourceImage {
         };
         let size = Size::new(img.width(), img.height());
         let tf = &space.transfer;
-        let lut: Option<Vec<f32>> = (!matches!(tf, TransferFn::Linear)).then(|| {
-            (0..=65535)
-                .map(|i| tf.decode(i as f64 / 65535.0) as f32)
-                .collect()
+        let linear = matches!(tf, TransferFn::Linear);
+        let lut8: [f32; 256] = std::array::from_fn(|i| {
+            if linear {
+                i as f32 / 255.0
+            } else {
+                tf.decode(i as f64 / 255.0) as f32
+            }
         });
-        let decode = |v: f32| match &lut {
-            Some(l) => l[(v.clamp(0.0, 1.0) * 65535.0).round() as usize],
-            None => v,
-        };
-        let px = (size.w * size.h) as usize;
-        let mut data: Vec<[f32; 4]> = Vec::with_capacity(px);
-        let u8v = |v: u8| decode(v as f32 / 255.0);
-        let u16v = |v: u16| decode(v as f32 / 65535.0);
-        match img {
-            image::DynamicImage::ImageLuma8(i) => data.extend(i.pixels().map(|p| {
-                let v = u8v(p[0]);
-                [v, v, v, 1.0]
-            })),
-            image::DynamicImage::ImageLumaA8(i) => data.extend(i.pixels().map(|p| {
-                let v = u8v(p[0]);
-                [v, v, v, p[1] as f32 / 255.0]
-            })),
+        let pixels = match img {
+            image::DynamicImage::ImageLuma8(i) => {
+                SourcePixels::Rgb8(Rgb8Pixels::new(i.into_raw(), 1, lut8))
+            }
+            image::DynamicImage::ImageLumaA8(i) => {
+                SourcePixels::Rgb8(Rgb8Pixels::new(i.into_raw(), 2, lut8))
+            }
             image::DynamicImage::ImageRgb8(i) => {
-                data.extend(i.pixels().map(|p| [u8v(p[0]), u8v(p[1]), u8v(p[2]), 1.0]))
+                SourcePixels::Rgb8(Rgb8Pixels::new(i.into_raw(), 3, lut8))
             }
-            image::DynamicImage::ImageRgba8(i) => data.extend(
-                i.pixels()
-                    .map(|p| [u8v(p[0]), u8v(p[1]), u8v(p[2]), p[3] as f32 / 255.0]),
-            ),
-            image::DynamicImage::ImageLuma16(i) => data.extend(i.pixels().map(|p| {
-                let v = u16v(p[0]);
-                [v, v, v, 1.0]
-            })),
-            image::DynamicImage::ImageLumaA16(i) => data.extend(i.pixels().map(|p| {
-                let v = u16v(p[0]);
-                [v, v, v, p[1] as f32 / 65535.0]
-            })),
-            image::DynamicImage::ImageRgb16(i) => data.extend(
-                i.pixels()
-                    .map(|p| [u16v(p[0]), u16v(p[1]), u16v(p[2]), 1.0]),
-            ),
-            image::DynamicImage::ImageRgba16(i) => data.extend(
-                i.pixels()
-                    .map(|p| [u16v(p[0]), u16v(p[1]), u16v(p[2]), p[3] as f32 / 65535.0]),
-            ),
-            image::DynamicImage::ImageRgb32F(i) => data.extend(
-                i.pixels()
-                    .map(|p| [decode(p[0]), decode(p[1]), decode(p[2]), 1.0]),
-            ),
-            image::DynamicImage::ImageRgba32F(i) => data.extend(
-                i.pixels()
-                    .map(|p| [decode(p[0]), decode(p[1]), decode(p[2]), p[3]]),
-            ),
+            image::DynamicImage::ImageRgba8(i) => {
+                SourcePixels::Rgb8(Rgb8Pixels::new(i.into_raw(), 4, lut8))
+            }
             other => {
-                let rgba = other.into_rgba32f();
-                data.extend(
-                    rgba.pixels()
-                        .map(|p| [decode(p[0]), decode(p[1]), decode(p[2]), p[3]]),
-                );
+                let px = (size.w * size.h) as usize;
+                let mut data: Vec<[f32; 4]> = Vec::with_capacity(px);
+                let lut: Option<Vec<f32>> = (!linear).then(|| {
+                    (0..=65535)
+                        .map(|i| tf.decode(i as f64 / 65535.0) as f32)
+                        .collect()
+                });
+                let decode = |v: f32| match &lut {
+                    Some(l) => l[(v.clamp(0.0, 1.0) * 65535.0).round() as usize],
+                    None => v,
+                };
+                let u16v = |v: u16| match &lut {
+                    Some(l) => l[v as usize],
+                    None => v as f32 / 65535.0,
+                };
+                match other {
+                    image::DynamicImage::ImageLuma16(i) => data.extend(i.pixels().map(|p| {
+                        let v = u16v(p[0]);
+                        [v, v, v, 1.0]
+                    })),
+                    image::DynamicImage::ImageLumaA16(i) => data.extend(i.pixels().map(|p| {
+                        let v = u16v(p[0]);
+                        [v, v, v, p[1] as f32 / 65535.0]
+                    })),
+                    image::DynamicImage::ImageRgb16(i) => data.extend(
+                        i.pixels()
+                            .map(|p| [u16v(p[0]), u16v(p[1]), u16v(p[2]), 1.0]),
+                    ),
+                    image::DynamicImage::ImageRgba16(i) => data.extend(i.pixels().map(|p| {
+                        [
+                            u16v(p[0]),
+                            u16v(p[1]),
+                            u16v(p[2]),
+                            p[3] as f32 / 65535.0,
+                        ]
+                    })),
+                    image::DynamicImage::ImageRgb32F(i) => data.extend(
+                        i.pixels()
+                            .map(|p| [decode(p[0]), decode(p[1]), decode(p[2]), 1.0]),
+                    ),
+                    image::DynamicImage::ImageRgba32F(i) => data.extend(
+                        i.pixels()
+                            .map(|p| [decode(p[0]), decode(p[1]), decode(p[2]), p[3]]),
+                    ),
+                    other => {
+                        let rgba = other.into_rgba32f();
+                        data.extend(
+                            rgba.pixels()
+                                .map(|p| [decode(p[0]), decode(p[1]), decode(p[2]), p[3]]),
+                        );
+                    }
+                }
+                SourcePixels::Rgb(data)
             }
-        }
+        };
         Ok(SourceImage::new(
             id,
             content_hash,
             size,
             space.primaries,
-            SourcePixels::Rgb(data),
+            pixels,
         ))
     }
 }
@@ -745,6 +830,79 @@ mod saved_record_tests {
             ),
             "{err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod rgb8_tests {
+    use super::*;
+
+    fn linear_lut() -> [f32; 256] {
+        std::array::from_fn(|i| i as f32 / 255.0)
+    }
+
+    #[test]
+    fn rgb8_texels_region_expands_one_channel_pixels() {
+        let p = Rgb8Pixels::new(vec![0, 128, 255], 1, linear_lut());
+        let got = p.texels_region(3, 1..3, 0..1);
+        let v1 = 128.0f32 / 255.0;
+        let v2 = 1.0;
+        assert_eq!(got, vec![[v1, v1, v1, 1.0], [v2, v2, v2, 1.0]]);
+    }
+
+    #[test]
+    fn rgb8_texels_region_expands_two_channel_pixels() {
+        let p = Rgb8Pixels::new(vec![0, 255, 255, 0], 2, linear_lut());
+        let got = p.texels_region(2, 0..2, 0..1);
+        assert_eq!(
+            got,
+            vec![
+                [0.0, 0.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0, 0.0],
+            ]
+        );
+    }
+
+    #[test]
+    fn rgb8_texels_region_reads_a_subrectangle_of_three_channel_pixels() {
+        let p = Rgb8Pixels::new(
+            vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255],
+            3,
+            linear_lut(),
+        );
+        assert_eq!(
+            p.texels_region(2, 1..2, 0..2),
+            vec![[0.0, 1.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]]
+        );
+    }
+
+    #[test]
+    fn rgb8_texels_region_expands_four_channel_pixels() {
+        let p = Rgb8Pixels::new(vec![0, 0, 255, 128], 4, linear_lut());
+        assert_eq!(
+            p.texels_region(1, 0..1, 0..1),
+            vec![[0.0, 0.0, 1.0, 128.0 / 255.0]]
+        );
+    }
+
+    #[test]
+    fn an_8_bit_png_decodes_to_compact_rgb8_pixels() {
+        let img = image::RgbImage::from_raw(2, 1, vec![255, 0, 0, 0, 128, 255]).unwrap();
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let src = MemorySource {
+            id: SourceId("png".into()),
+            bytes: std::sync::Arc::new(png),
+        };
+        let decoded = SourceImage::decode(&src).unwrap();
+        let SourcePixels::Rgb8(rgb8) = &decoded.pixels else {
+            panic!("an 8-bit PNG decodes to rgb8 pixels");
+        };
+        assert_eq!(rgb8.channels, 3);
+        assert_eq!(rgb8.bytes, vec![255, 0, 0, 0, 128, 255]);
+        assert_eq!(decoded.size, Size::new(2, 1));
     }
 }
 

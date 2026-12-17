@@ -231,6 +231,7 @@ mod frame_metrics;
 use frame_metrics::Part;
 mod curve_histograms;
 mod desktop;
+mod device_memory;
 mod drag_detail;
 mod dropdown;
 mod geometry;

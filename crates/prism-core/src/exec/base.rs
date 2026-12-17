@@ -82,7 +82,10 @@ impl<'a> Exec<'a> {
             region.y as usize..region.y1() as usize,
         );
         let img = match (&src.original, &src.pixels) {
-            (Some(Original::FullRes(full_res)), SourcePixels::Rgb(_)) => {
+            (
+                Some(Original::FullRes(full_res)),
+                SourcePixels::Rgb(_) | SourcePixels::Rgb8(_),
+            ) => {
                 let texels = full_res.texels(x, y);
                 Img::upload_pod(
                     self.gpu(),
@@ -110,6 +113,16 @@ impl<'a> Exec<'a> {
                 src.size.w as usize,
                 "source",
             ),
+            (_, SourcePixels::Rgb8(rgb8)) => {
+                let texels = rgb8.texels_region(src.size.w as usize, x, y);
+                Img::upload_pod(
+                    self.gpu(),
+                    region.size(),
+                    wgpu::TextureFormat::Rgba32Float,
+                    &texels,
+                    "source",
+                )
+            }
             (_, SourcePixels::Mosaic(m)) => Img::upload_pod_region(
                 self.gpu(),
                 region.size(),
@@ -147,7 +160,9 @@ impl<'a> Exec<'a> {
             origin: sreg.origin(),
         };
         let matrix = match &src.pixels {
-            SourcePixels::Rgb(_) => rgb_matrix(&src.primaries, &self.rec().working().primaries),
+            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => {
+                rgb_matrix(&src.primaries, &self.rec().working().primaries)
+            }
             SourcePixels::Mosaic(m) => {
                 let raw = self
                     .rec()
@@ -262,8 +277,10 @@ impl<'a> Exec<'a> {
 
     pub(super) fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
         let limit = self.eng.max_tile() as i32;
-        let tiles = plan_tiles(
+        let preferred = self.eng.preferred_tile().min(self.eng.max_tile()) as i32;
+        let tiles = plan_tiles_with_fallback(
             full,
+            preferred,
             limit,
             TileBound::SourceRead,
             |tile| self.source_region_at(tile, scale),

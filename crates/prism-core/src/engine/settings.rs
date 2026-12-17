@@ -10,6 +10,15 @@ impl Engine {
         self.max_tile.load(Ordering::Relaxed)
     }
 
+    pub fn set_preferred_tile(&self, px: u32) {
+        self.preferred_tile
+            .store(px.max(2 * crate::exec::ALIGN as u32), Ordering::Relaxed);
+    }
+
+    pub fn preferred_tile(&self) -> u32 {
+        self.preferred_tile.load(Ordering::Relaxed)
+    }
+
     pub fn set_max_megapixels(&self, mp: u32) {
         self.max_megapixels.store(mp, Ordering::Relaxed);
     }
@@ -20,6 +29,10 @@ impl Engine {
 
     pub fn set_cache_budget(&self, total: u64) {
         self.caches.set_total(total);
+    }
+
+    pub fn trim_caches(&self) {
+        self.caches.release_idle();
     }
 
     pub fn cache_bytes(&self) -> u64 {
