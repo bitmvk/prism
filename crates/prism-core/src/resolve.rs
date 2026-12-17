@@ -205,6 +205,16 @@ impl<'r> Resolved<'r> {
         self.resolved(inst.id()).noop || self.failed_in_plan(inst.id())
     }
 
+    pub(crate) fn left_out(&self) -> Vec<InstanceId> {
+        let failed = self.failed_in_plan.lock();
+        let mut left_out: Vec<InstanceId> = (self.tools.iter())
+            .filter(|(id, tool)| tool.noop || failed.contains_key(id))
+            .map(|(id, _)| *id)
+            .collect();
+        left_out.sort();
+        left_out
+    }
+
     pub(crate) fn entry_noop(&self, e: &StackEntry) -> bool {
         match e {
             StackEntry::Tool(i) => self.noop(i),

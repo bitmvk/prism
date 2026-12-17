@@ -636,3 +636,56 @@ fn a_point_map_built_for_a_gesture_runs_under_the_caller_of_each_call() {
         "a render's points run under the plan, whoever built the layout: {callers:?}"
     );
 }
+
+fn out_of_memory_once() -> impl Fn() -> Result<(), prism_core::tool::HookError> {
+    let already_failed = std::sync::atomic::AtomicBool::new(false);
+    move || match already_failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        true => Ok(()),
+        false => Err(prism_core::tool::HookError {
+            reason: "the script's memory is full".into(),
+            fault: prism_core::tool::HookFault::OutOfMemory,
+        }),
+    }
+}
+
+fn assert_left_out_once_then_runs(def: &ToolDef, source: &str) {
+    let eng = engine_with(def);
+    let mut rec = pattern_record(&eng, source);
+    let without = render(&eng, &rec);
+    let inst = rec.instance(def);
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst))
+    });
+    set_amount(&eng, &mut rec, 0.25);
+    assert_eq!(
+        max_diff(&render(&eng, &rec), &without),
+        0.0,
+        "the render in which the hook ran out of memory leaves the tool out"
+    );
+    assert!(
+        max_diff(&render(&eng, &rec), &without) > 0.1,
+        "the next render of the same edit runs the tool"
+    );
+}
+
+#[test]
+fn a_tool_whose_reach_ran_out_of_memory_once_runs_in_the_next_render_of_the_same_edit() {
+    let mut def = halo_fails_above_half();
+    let fails_once = out_of_memory_once();
+    def.callbacks
+        .set_reach(std::sync::Arc::new(move |_, _, _, _| {
+            fails_once().map(|()| prism_core::tool::Length::RenderPx(2.0))
+        }));
+    assert_left_out_once_then_runs(&def, "reach-out-of-memory-once");
+}
+
+#[test]
+fn a_tool_whose_identity_ran_out_of_memory_once_runs_in_the_next_render_of_the_same_edit() {
+    let mut def = halo_fails_above_half();
+    let fails_once = out_of_memory_once();
+    def.identity = prism_core::tool::Identity::ByHook;
+    def.callbacks.set_identity(std::sync::Arc::new(move |_, _| {
+        fails_once().map(|()| false)
+    }));
+    assert_left_out_once_then_runs(&def, "identity-out-of-memory-once");
+}

@@ -198,7 +198,7 @@ impl RenderCtx<'_> {
     pub(crate) fn uniforms(&self, res: &Resolved, layout: &Layout) -> Result<Arc<Uniforms>> {
         self.eng
             .caches
-            .get_or_build(layout.uniforms_key(), &self.hold, || {
+            .get_or_build(layout.uniforms_key(res), &self.hold, || {
                 let uniforms = Uniforms::build(res, layout)?;
                 let bytes = uniforms.bytes();
                 Ok((uniforms, bytes))

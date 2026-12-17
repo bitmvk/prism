@@ -92,6 +92,7 @@ impl Layout {
     ) -> Key<LayoutKey> {
         DevelopInputs::of(src, res.run_view(), host_data.generation()).key((
             res.stack_key(),
+            res.left_out(),
             at.scale.bits(),
             at.raw_tools,
         ))
@@ -106,10 +107,11 @@ impl Layout {
     ) -> Result<Self> {
         let start = source_frame(src.size);
         let scale = at.scale;
+        let key = Self::key_for(res, src, at, &host_data);
         let mut failed = Vec::new();
         let warp = lens_warp_of(caller, res, src, at.raw_tools, &mut failed)?;
         let mut layout = Layout {
-            key: Self::key_for(res, src, at, &host_data),
+            key,
             scale,
             frames: HashMap::new(),
             frames_out: HashMap::new(),
@@ -312,8 +314,8 @@ impl Layout {
         BYTES_PER_PLACED_ID * (self.frames.len() + self.frames_out.len()) as u64
     }
 
-    pub(crate) fn uniforms_key(&self) -> Key<UniformsKey> {
-        self.key.derive(())
+    pub(crate) fn uniforms_key(&self, res: &Resolved) -> Key<UniformsKey> {
+        self.key.derive(res.left_out())
     }
 }
 
