@@ -167,6 +167,12 @@ pub(crate) fn log_path() -> Option<PathBuf> {
     Some(writer.path.clone())
 }
 
+fn sanitize_text(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c == '\n' || c == '\t' || (!c.is_control() && c != '\u{FFFD}'))
+        .collect()
+}
+
 fn snapshot_from(path: Option<&Path>, platform_info: Option<String>) -> String {
     let mut out = String::new();
     let rss = current_rss_mb()
@@ -178,16 +184,18 @@ fn snapshot_from(path: Option<&Path>, platform_info: Option<String>) -> String {
         rss
     ));
     if let Some(info) = platform_info {
-        let clean = info.replace('\0', "");
+        let clean = sanitize_text(&info);
         out.push_str(&clean);
         if !clean.ends_with('\n') {
             out.push('\n');
         }
     }
-    match path.and_then(|path| std::fs::read_to_string(path).ok()) {
-        Some(text) => {
-            let tail = retained_tail(text.as_bytes(), 16 * 1024);
-            out.push_str(&String::from_utf8_lossy(tail).replace('\0', ""));
+    out.push_str("--- diag.log ---\n");
+    match path.and_then(|path| std::fs::read(path).ok()) {
+        Some(bytes) => {
+            let tail = retained_tail(&bytes, 16 * 1024);
+            let clean = sanitize_text(&String::from_utf8_lossy(tail));
+            out.push_str(&clean);
         }
         None => out.push_str("(no diag.log yet)\n"),
     }

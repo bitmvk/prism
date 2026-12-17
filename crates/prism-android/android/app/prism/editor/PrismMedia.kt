@@ -192,7 +192,7 @@ object PrismMedia {
             val field = (tag ushr 3).toInt()
             val wire = (tag and 7L).toInt()
             when {
-                field == 7 && wire == 0 -> crashTid = r.readVarint()
+                field == 6 && wire == 0 -> crashTid = r.readVarint()
                 field == 10 && wire == 2 -> {
                     val sr = ProtoReader(r.readBytes())
                     while (sr.hasMore()) {
