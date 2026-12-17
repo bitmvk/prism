@@ -66,6 +66,7 @@ pub(crate) fn trim_once_memory_ran_low(s: &mut State) -> Needs {
 }
 
 pub(crate) fn follow_the_app_visibility(s: &mut State, visible: bool) {
+    crate::diag::log(format!("visibility visible={visible}"));
     if let Some(told) = memory_warnings_told(s) {
         s.memory_warning_answers.the_app_became(visible, told);
     }
@@ -77,6 +78,7 @@ pub(crate) fn follow_the_app_visibility(s: &mut State, visible: bool) {
 
 impl State {
     pub(crate) fn trim_what_can_be_rebuilt(&mut self) {
+        crate::diag::log("trim_what_can_be_rebuilt");
         self.lib.trim_the_thumbnails_to_their_open_photo_budget();
         let on_screen: HashSet<TileRef> = [TileNamespace::Edited, TileNamespace::Original]
             .into_iter()

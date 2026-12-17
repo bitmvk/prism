@@ -22,6 +22,7 @@ class PrismActivity : RuneActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        PrismMedia.recordTrimMemory(level)
         PrismMedia.memoryRanLow()
     }
 

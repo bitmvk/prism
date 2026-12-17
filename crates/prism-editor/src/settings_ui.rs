@@ -1668,6 +1668,32 @@ fn about_page(s: &State) -> Vec<El> {
                 ),
             ],
         ),
+        section(s, "Diagnostics"),
+        group(
+            s,
+            vec![action_row(
+                s,
+                crate::settings_ui::keys::SETTINGS_ABOUT_DIAGNOSTICS,
+                "Share diagnostic log",
+                Some("Crash reasons and recent activity for debugging".into()),
+                Tone::Plain,
+                Some(Rc::new(|s: &mut State, _tx: &mut Tx| {
+                    let text = crate::diag::snapshot(s.lib.media.as_ref());
+                    if s.lib.media.share_text("Prism diagnostic log", &text) {
+                        s.toast_what_happened("Opened share sheet", ToastKind::Info);
+                    } else if let Some(path) = crate::diag::log_path() {
+                        let export = path.with_file_name("diag-export.txt");
+                        let _ = std::fs::write(&export, &text);
+                        s.toast_what_happened(
+                            format!("Diagnostic log saved to {}", export.display()),
+                            ToastKind::Info,
+                        );
+                    } else {
+                        s.toast_what_happened("No diagnostic log available", ToastKind::Info);
+                    }
+                })),
+            )],
+        ),
         note(s, "Each AI model's licence is listed with it in AI masks."),
     ]
 }
@@ -1684,6 +1710,7 @@ pub(crate) mod keys {
     pub(crate) const SETTING_EXPORT_WHERE: &str = "setting-export-where";
     pub(crate) const SETTING_GESTURE: &str = "setting-gesture";
     pub(crate) const SETTING_VIGNETTE: &str = "setting-vignette";
+    pub(crate) const SETTINGS_ABOUT_DIAGNOSTICS: &str = "settings-about-diagnostics";
     pub(crate) const SETTINGS_ABOUT_SOURCE: &str = "settings-about-source";
     pub(crate) const SETTINGS_BODY: &str = "settings-body";
     pub(crate) const SETTINGS_DIALOG_BACK: &str = "settings-dialog-back";

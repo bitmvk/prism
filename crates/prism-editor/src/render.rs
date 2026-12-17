@@ -28,6 +28,8 @@ pub(crate) const HISTOGRAM_LONG_EDGE: f32 = 256.0;
 
 pub(crate) const MAX_TILE_SIDE_PX: u32 = 2048;
 
+const MIB_BYTES: u64 = 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Quality {
     Quick,
@@ -1448,6 +1450,10 @@ impl State {
 
     pub(crate) fn engine_lost(&mut self) {
         let blamed = crate::gpu_loss::blame(self);
+        crate::diag::log(format!(
+            "engine_lost reason={}",
+            blamed.as_deref().unwrap_or("unknown")
+        ));
         pending_guides::settle(self);
         library_ui::save_now(self);
         self.end_session();
@@ -1460,6 +1466,16 @@ impl State {
     }
 
     pub(crate) fn gpu_arrived(&mut self, gpu: GpuContext, supported: bool) {
+        let adapter = gpu.device.adapter_info();
+        let limits = gpu.device.limits();
+        crate::diag::log(format!(
+            "gpu_arrived supported={supported} name={} backend={:?} device_type={:?} max_texture_dimension_2d={} max_compute_invocations_per_workgroup={}",
+            adapter.name,
+            adapter.backend,
+            adapter.device_type,
+            limits.max_texture_dimension_2d,
+            limits.max_compute_invocations_per_workgroup
+        ));
         if let Some(old) = self.engine.get() {
             old.gpu().mark_lost();
             self.engine_lost();
@@ -1473,6 +1489,8 @@ impl State {
     }
 
     fn engine_cannot_start(&mut self, why: impl std::fmt::Display) {
+        let why = why.to_string();
+        crate::diag::log(format!("engine_cannot_start why={why}"));
         self.toast_what_happened(format!("GPU unavailable: {why}"), ToastKind::Error);
         self.engine.cannot_start();
         library_ui::batch::start_the_waiting_batch(self);
@@ -1560,19 +1578,32 @@ pub(crate) fn make_engine_with(
     let keyed = prism_core::engine::KeyedEngine::new(gpu, reg);
     let eng = &keyed.engine;
     eng.set_max_tile(MAX_TILE_SIDE_PX.min(eng.max_tile()));
-    #[cfg(target_os = "android")]
-    {
-        let ram = crate::device_memory::total_ram_bytes();
-        let preferred_tile = crate::device_memory::android_preferred_tile_side_px(ram);
-        eng.set_preferred_tile(preferred_tile.min(eng.max_tile()));
-        eng.set_cache_budget(crate::device_memory::android_engine_cache_budget(ram));
-        eng.set_max_megapixels(64);
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        eng.set_cache_budget(prism_core::engine::DESKTOP_CACHE_TOTAL);
-        eng.set_max_megapixels(128);
-    }
+    let cache_budget = {
+        #[cfg(target_os = "android")]
+        {
+            let ram = crate::device_memory::total_ram_bytes();
+            let preferred_tile = crate::device_memory::android_preferred_tile_side_px(ram);
+            eng.set_preferred_tile(preferred_tile.min(eng.max_tile()));
+            let budget = crate::device_memory::android_engine_cache_budget(ram);
+            eng.set_cache_budget(budget);
+            eng.set_max_megapixels(64);
+            budget
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let budget = prism_core::engine::DESKTOP_CACHE_TOTAL;
+            eng.set_cache_budget(budget);
+            eng.set_max_megapixels(128);
+            budget
+        }
+    };
+    crate::diag::log(format!(
+        "engine_config max_tile={} preferred_tile={} cache_mb={} max_mp={}",
+        eng.max_tile(),
+        eng.preferred_tile(),
+        cache_budget / MIB_BYTES,
+        eng.max_megapixels()
+    ));
     Ok(keyed)
 }
 

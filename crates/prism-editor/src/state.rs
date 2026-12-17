@@ -181,6 +181,9 @@ impl State {
         let icons = crate::Icons::with_the_built_in_ones();
         let wake = crate::jobs::AppWake::default();
         let app_data = app_data::AppData::load(dir, &wake);
+        if app_data.dir().is_some() {
+            crate::diag::init(app_data.dir(), media.platform_diagnostics());
+        }
         let no_storage = !cfg!(test) && app_data.dir().is_none();
         let mut s = Self {
             settings: app_data.settings(),

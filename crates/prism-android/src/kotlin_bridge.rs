@@ -33,6 +33,8 @@ kotlin_methods! {
     OPEN_EXPORT_FD = "openExportFd" "(Ljava/lang/String;)I",
     FINISH_EXPORT = "finishExport" "(Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;",
     OPEN_FD = "openFd" "(Ljava/lang/String;)I",
+    DIAGNOSTICS = "diagnostics" "()Ljava/lang/String;",
+    SHARE_TEXT = "shareText" "(Ljava/lang/String;Ljava/lang/String;)Z",
 }
 
 #[cfg(test)]

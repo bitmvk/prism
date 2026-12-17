@@ -1281,6 +1281,12 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
         return;
     }
     let opens_it = open_one && picked.len() == 1;
+    crate::diag::log(format!(
+        "import count={} open_one={} opens_it={}",
+        picked.len(),
+        open_one,
+        opens_it
+    ));
     let then = match opens_it {
         true => OncePlaced::Nothing,
         false => OncePlaced::SayImportedIfNoneSkipped {

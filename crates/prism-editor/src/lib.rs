@@ -232,6 +232,7 @@ use frame_metrics::Part;
 mod curve_histograms;
 mod desktop;
 mod device_memory;
+pub(crate) mod diag;
 mod drag_detail;
 mod dropdown;
 mod geometry;

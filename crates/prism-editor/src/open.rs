@@ -155,6 +155,7 @@ impl State {
     }
 
     pub(crate) fn open_photo(&mut self, handle: FileHandle, persistence: Persistence) {
+        crate::diag::log(format!("open_photo start name={}", handle.name()));
         let Some(eng) = self.engine.cloned() else {
             return;
         };
@@ -207,6 +208,10 @@ impl State {
             Err(e) if Some(e.session_id) != current => {}
             Ok(o) => self.land_an_open(o),
             Err(e) => {
+                crate::diag::log(format!(
+                    "open_photo failed kind={:?} msg={}",
+                    e.kind, e.msg
+                ));
                 let opening = self.opening.take().expect("a result of the open in flight");
                 if self.gpu_lost() {
                     self.engine_lost();
@@ -238,6 +243,10 @@ impl State {
             && self.has_preview;
         let emb_frame_px = self.session.shown.frame_px;
         let use_binned_stage = o.use_binned_stage;
+        crate::diag::log(format!(
+            "open_photo landed name={} binned={use_binned_stage}",
+            o.name
+        ));
         let session_id = o.session_id;
         self.close_what_belongs_to_the_photo_being_left();
         let (session, not_followed) = crate::session::Session::of_an_open(opening, o);
@@ -403,7 +412,35 @@ pub(crate) fn open_photo_with(
     platform: Option<&dyn media::Media>,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
+    let result = open_photo_with_inner(
+        eng,
+        life,
+        embedded_slot,
+        wake,
+        store,
+        raw_tools,
+        platform,
+        handle,
+    );
+    if let Err(e) = &result {
+        crate::diag::log(format!("open_photo error={}", e.msg));
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_photo_with_inner(
+    eng: &Engine,
+    life: &SessionLife,
+    embedded_slot: &Mutex<Option<EmbeddedOut>>,
+    wake: &crate::jobs::AppWake,
+    store: &dyn EditStore,
+    raw_tools: &[&str],
+    platform: Option<&dyn media::Media>,
+    handle: FileHandle,
+) -> Result<Opened, OpenErr> {
     let session_id = life.id();
+    let name = handle.name().to_string();
     let bytes: Arc<Vec<u8>> = Arc::new(handle.read_bytes().map_err(|e| {
         OpenErr::of(
             OpenFailure::Unreadable,
@@ -411,6 +448,10 @@ pub(crate) fn open_photo_with(
             session_id,
         )
     })?);
+    crate::diag::log(format!(
+        "open_photo read_bytes len={} name={name}",
+        bytes.len()
+    ));
     if bytes.is_empty() {
         return Err(OpenErr::of(
             OpenFailure::Empty,
@@ -418,7 +459,6 @@ pub(crate) fn open_photo_with(
             session_id,
         ));
     }
-    let name = handle.name().to_string();
     let key = content_key(&bytes);
     let store = &LoadedOnce::new(store);
     bail_if_superseded(life)?;
@@ -447,6 +487,15 @@ pub(crate) fn open_photo_with(
         Caller::Plan,
     )
     .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
+    let kind = match &source.image().pixels {
+        SourcePixels::Rgb8(pixels) => format!("rgb8(ch={})", pixels.channels),
+        SourcePixels::Rgb(_) => "rgb32f".to_string(),
+        SourcePixels::Mosaic(_) => "mosaic".to_string(),
+    };
+    crate::diag::log(format!(
+        "open_photo decoded size={}x{} kind={kind}",
+        size.w, size.h
+    ));
     drop(_decode_guard);
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     drop(bytes);

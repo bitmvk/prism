@@ -246,6 +246,12 @@ pub trait Media: Send + Sync {
     ) -> Result<Vec<u8>, String> {
         Err("HEIC isn't available on this device".into())
     }
+    fn platform_diagnostics(&self) -> Option<String> {
+        None
+    }
+    fn share_text(&self, _title: &str, _text: &str) -> bool {
+        false
+    }
     #[cfg(test)]
     fn exports(&self) -> Option<&ExportSink> {
         None

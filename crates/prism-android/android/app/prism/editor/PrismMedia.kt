@@ -2,6 +2,8 @@ package app.prism.editor
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -27,6 +29,9 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Size
 import java.io.File
+import java.io.FileOutputStream
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.nio.ByteBuffer
 
 object PrismMedia {
@@ -35,6 +40,11 @@ object PrismMedia {
 
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var crashHandlerInstalled = false
+
+    private const val DIAG_FILE = "diag.log"
 
     @JvmStatic
     private external fun nativeAttach()
@@ -45,10 +55,33 @@ object PrismMedia {
     @JvmStatic
     private external fun nativeMemoryRanLow()
 
+    private fun appendDiag(line: String) {
+        try {
+            val dir = appContext?.filesDir ?: activity?.filesDir ?: return
+            FileOutputStream(File(dir, DIAG_FILE), true).use {
+                it.write((line + "\n").toByteArray(Charsets.UTF_8))
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun attach(a: Activity) {
         activity = a
         appContext = a.applicationContext
+        installCrashHandler()
         nativeAttach()
+    }
+
+    private fun installCrashHandler() {
+        if (crashHandlerInstalled) return
+        crashHandlerInstalled = true
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            val sw = StringWriter()
+            e.printStackTrace(PrintWriter(sw))
+            appendDiag("[android] uncaught exception on ${t.name}:\n${sw}")
+            prev?.uncaughtException(t, e)
+        }
     }
 
     fun resumed() {
@@ -57,6 +90,76 @@ object PrismMedia {
 
     fun memoryRanLow() {
         nativeMemoryRanLow()
+    }
+
+    fun recordTrimMemory(level: Int) {
+        appendDiag("[android] onTrimMemory level=$level")
+    }
+
+    @JvmStatic
+    fun diagnostics(): String {
+        return try {
+            val ctx = appContext ?: activity
+            val sb = StringBuilder()
+            sb.append("device=${Build.MANUFACTURER} ${Build.MODEL} hardware=${Build.HARDWARE} board=${Build.BOARD}")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                sb.append(" soc=${Build.SOC_MODEL}")
+            }
+            sb.append("\nandroid=${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT} java_max_heap_mb=${Runtime.getRuntime().maxMemory() / (1024L * 1024L)}\n")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && ctx != null) {
+                val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val infos = am?.getHistoricalProcessExitReasons(ctx.packageName, 0, 5)
+                infos?.forEach { info ->
+                    sb.append("exit: reason=${exitReasonName(info.reason)}(${info.reason}) status=${info.status} importance=${info.importance} pss=${info.pss / 1024}MB rss=${info.rss / 1024}MB ts=${info.timestamp} desc=${info.description ?: ""}\n")
+                    info.traceInputStream?.use { stream ->
+                        val buf = ByteArray(2048)
+                        var n = 0
+                        while (n < buf.size) {
+                            val r = stream.read(buf, n, buf.size - n)
+                            if (r < 0) break
+                            n += r
+                        }
+                        val trace = String(buf, 0, n, Charsets.UTF_8)
+                        sb.append("trace:\n$trace\n")
+                    }
+                }
+            }
+            sb.toString()
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    private fun exitReasonName(reason: Int): String = when (reason) {
+        ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+        ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+        ApplicationExitInfo.REASON_CRASH -> "CRASH"
+        ApplicationExitInfo.REASON_ANR -> "ANR"
+        ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+        ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+        ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
+        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE_USAGE"
+        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INITIALIZATION_FAILURE"
+        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
+        ApplicationExitInfo.REASON_OTHER -> "OTHER"
+        else -> "UNKNOWN"
+    }
+
+    @JvmStatic
+    fun shareText(title: String, body: String): Boolean {
+        val a = activity ?: return false
+        a.runOnUiThread {
+            try {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    putExtra(Intent.EXTRA_TEXT, body)
+                }
+                a.startActivity(Intent.createChooser(send, title))
+            } catch (_: Exception) {
+            }
+        }
+        return true
     }
 
     fun detach(a: Activity) {

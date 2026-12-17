@@ -434,6 +434,37 @@ impl Media for MediaStore {
         r
     }
 
+    fn platform_diagnostics(&self) -> Option<String> {
+        with_bridge(|env, c| {
+            let obj = call_kotlin(env, c, kotlin_bridge::DIAGNOSTICS, &[])?.l()?;
+            if obj.is_null() {
+                return Ok(None);
+            }
+            Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
+        })
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+    }
+
+    fn share_text(&self, title: &str, text: &str) -> bool {
+        with_bridge(|env, c| {
+            let jtitle = env.new_string(title)?;
+            let jtext = env.new_string(text)?;
+            call_kotlin(
+                env,
+                c,
+                kotlin_bridge::SHARE_TEXT,
+                &[
+                    JValue::Object(&JObject::from(jtitle)),
+                    JValue::Object(&JObject::from(jtext)),
+                ],
+            )?
+            .z()
+        })
+        .unwrap_or(false)
+    }
+
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
         if self.access() != Access::Full {
             return vec![Exists::Unknown; uris.len()];
