@@ -112,15 +112,14 @@ object PrismMedia {
                 infos?.forEach { info ->
                     sb.append("exit: reason=${exitReasonName(info.reason)}(${info.reason}) status=${info.status} importance=${info.importance} pss=${info.pss / 1024}MB rss=${info.rss / 1024}MB ts=${info.timestamp} desc=${info.description ?: ""}\n")
                     info.traceInputStream?.use { stream ->
-                        val buf = ByteArray(2048)
-                        var n = 0
-                        while (n < buf.size) {
-                            val r = stream.read(buf, n, buf.size - n)
-                            if (r < 0) break
-                            n += r
+                        if (info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                            val raw = readUpTo(stream, 2 * 1024 * 1024)
+                            sb.append(decodeTombstoneProto(raw))
+                        } else {
+                            val raw = readUpTo(stream, 4096)
+                            val trace = String(raw, Charsets.UTF_8).replace("\u0000", "")
+                            sb.append("trace:\n$trace\n")
                         }
-                        val trace = String(buf, 0, n, Charsets.UTF_8)
-                        sb.append("trace:\n$trace\n")
                     }
                 }
             }
@@ -128,6 +127,161 @@ object PrismMedia {
         } catch (e: Exception) {
             ""
         }
+    }
+
+    private fun readUpTo(stream: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        var total = 0
+        while (total < maxBytes) {
+            val r = stream.read(chunk, 0, minOf(chunk.size, maxBytes - total))
+            if (r < 0) break
+            out.write(chunk, 0, r)
+            total += r
+        }
+        return out.toByteArray()
+    }
+
+    private class ProtoReader(private val data: ByteArray, private val end: Int = data.size) {
+        var pos = 0
+        fun hasMore() = pos < end
+        fun readVarint(): Long {
+            var shift = 0
+            var result = 0L
+            while (pos < end && shift < 64) {
+                val b = data[pos++].toInt() and 0xFF
+                result = result or ((b and 0x7F).toLong() shl shift)
+                if ((b and 0x80) == 0) break
+                shift += 7
+            }
+            return result
+        }
+        fun readBytes(): ByteArray {
+            val len = readVarint().toInt().coerceAtLeast(0).coerceAtMost(end - pos)
+            val slice = data.copyOfRange(pos, pos + len)
+            pos += len
+            return slice
+        }
+        fun readString(): String = String(readBytes(), Charsets.UTF_8).replace("\u0000", "")
+        fun skip(wireType: Int) {
+            when (wireType) {
+                0 -> readVarint()
+                1 -> pos = minOf(end, pos + 8)
+                2 -> {
+                    val len = readVarint().toInt().coerceAtLeast(0)
+                    pos = minOf(end, pos + len)
+                }
+                5 -> pos = minOf(end, pos + 4)
+                else -> pos = end
+            }
+        }
+    }
+
+    private fun decodeTombstoneProto(raw: ByteArray): String {
+        val sb = StringBuilder()
+        var crashTid = 0L
+        var sigName = ""
+        var sigCode = ""
+        var faultAddr = 0L
+        var abortMsg = ""
+        var cause = ""
+        val threads = LinkedHashMap<Long, ByteArray>()
+        val r = ProtoReader(raw)
+        while (r.hasMore()) {
+            val tag = r.readVarint()
+            val field = (tag ushr 3).toInt()
+            val wire = (tag and 7L).toInt()
+            when {
+                field == 7 && wire == 0 -> crashTid = r.readVarint()
+                field == 10 && wire == 2 -> {
+                    val sr = ProtoReader(r.readBytes())
+                    while (sr.hasMore()) {
+                        val st = sr.readVarint()
+                        val sf = (st ushr 3).toInt()
+                        val sw = (st and 7L).toInt()
+                        when {
+                            sf == 2 && sw == 2 -> sigName = sr.readString()
+                            sf == 4 && sw == 2 -> sigCode = sr.readString()
+                            sf == 6 && sw == 0 -> faultAddr = sr.readVarint()
+                            else -> sr.skip(sw)
+                        }
+                    }
+                }
+                field == 14 && wire == 2 -> abortMsg = r.readString()
+                field == 15 && wire == 2 -> {
+                    val cr = ProtoReader(r.readBytes())
+                    while (cr.hasMore()) {
+                        val ct = cr.readVarint()
+                        val cf = (ct ushr 3).toInt()
+                        val cw = (ct and 7L).toInt()
+                        if (cf == 1 && cw == 2 && cause.isEmpty()) cause = cr.readString() else cr.skip(cw)
+                    }
+                }
+                field == 16 && wire == 2 -> {
+                    val mr = ProtoReader(r.readBytes())
+                    var key = 0L
+                    var value: ByteArray? = null
+                    while (mr.hasMore()) {
+                        val mt = mr.readVarint()
+                        val mf = (mt ushr 3).toInt()
+                        val mw = (mt and 7L).toInt()
+                        when {
+                            mf == 1 && mw == 0 -> key = mr.readVarint()
+                            mf == 2 && mw == 2 -> value = mr.readBytes()
+                            else -> mr.skip(mw)
+                        }
+                    }
+                    if (value != null && (key == crashTid || threads.isEmpty())) {
+                        threads[key] = value
+                    }
+                }
+                else -> r.skip(wire)
+            }
+        }
+        sb.append("tombstone: tid=$crashTid sig=$sigName code=$sigCode addr=0x${java.lang.Long.toHexString(faultAddr)}")
+        if (cause.isNotEmpty()) sb.append(" cause=$cause")
+        if (abortMsg.isNotEmpty()) sb.append(" abort=$abortMsg")
+        sb.append("\n")
+        val target = threads[crashTid] ?: threads.values.firstOrNull()
+        if (target != null) {
+            val tr = ProtoReader(target)
+            var tName = ""
+            val frames = ArrayList<String>()
+            while (tr.hasMore()) {
+                val tt = tr.readVarint()
+                val tf = (tt ushr 3).toInt()
+                val tw = (tt and 7L).toInt()
+                when {
+                    tf == 2 && tw == 2 -> tName = tr.readString()
+                    tf == 4 && tw == 2 -> {
+                        val fr = ProtoReader(tr.readBytes())
+                        var relPc = 0L
+                        var fnName = ""
+                        var fnOff = 0L
+                        var fileName = ""
+                        while (fr.hasMore()) {
+                            val ft = fr.readVarint()
+                            val ff = (ft ushr 3).toInt()
+                            val fw = (ft and 7L).toInt()
+                            when {
+                                ff == 1 && fw == 0 -> relPc = fr.readVarint()
+                                ff == 4 && fw == 2 -> fnName = fr.readString()
+                                ff == 5 && fw == 0 -> fnOff = fr.readVarint()
+                                ff == 6 && fw == 2 -> fileName = fr.readString()
+                                else -> fr.skip(fw)
+                            }
+                        }
+                        val idx = frames.size.toString().padStart(2, '0')
+                        val sym = if (fnName.isNotEmpty()) " ($fnName+0x${java.lang.Long.toHexString(fnOff)})" else ""
+                        frames.add("  #$idx pc 0x${java.lang.Long.toHexString(relPc)} $fileName$sym")
+                    }
+                    else -> tr.skip(tw)
+                }
+            }
+            sb.append("crashing_thread=$tName frames=${frames.size}\n")
+            for (f in frames.take(24)) sb.append(f).append("\n")
+        }
+        return sb.toString()
     }
 
     private fun exitReasonName(reason: Int): String = when (reason) {

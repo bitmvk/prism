@@ -178,13 +178,17 @@ fn snapshot_from(path: Option<&Path>, platform_info: Option<String>) -> String {
         rss
     ));
     if let Some(info) = platform_info {
-        out.push_str(&info);
-        if !info.ends_with('\n') {
+        let clean = info.replace('\0', "");
+        out.push_str(&clean);
+        if !clean.ends_with('\n') {
             out.push('\n');
         }
     }
     match path.and_then(|path| std::fs::read_to_string(path).ok()) {
-        Some(text) => out.push_str(&text),
+        Some(text) => {
+            let tail = retained_tail(text.as_bytes(), 16 * 1024);
+            out.push_str(&String::from_utf8_lossy(tail).replace('\0', ""));
+        }
         None => out.push_str("(no diag.log yet)\n"),
     }
     out
