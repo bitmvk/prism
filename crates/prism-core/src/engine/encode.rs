@@ -120,10 +120,13 @@ impl Engine {
                 count: None,
             }],
         });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("encode"),
-            source: wgpu::ShaderSource::Wgsl(src.into()),
-        });
+        let module = crate::gpu::create_shader_module(
+            d,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("encode"),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            },
+        );
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&g0), Some(&g1)],

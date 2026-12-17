@@ -1165,6 +1165,30 @@ struct CachedPipeline {
     made_from: Vec<crate::wgsl::assemble::ToolShaders>,
 }
 
+const ARM_VENDOR_ID: u32 = 0x13B5;
+
+fn is_arm_mali_vulkan(info: &wgpu::AdapterInfo) -> bool {
+    info.backend == wgpu::Backend::Vulkan
+        && (info.vendor == ARM_VENDOR_ID
+            || info.name.contains("Mali")
+            || info.name.contains("Immortalis"))
+}
+
+pub fn create_shader_module(
+    device: &wgpu::Device,
+    desc: wgpu::ShaderModuleDescriptor<'_>,
+) -> wgpu::ShaderModule {
+    if cfg!(target_os = "android") && is_arm_mali_vulkan(&device.adapter_info()) {
+        let checks = wgpu::ShaderRuntimeChecks {
+            bounds_checks: false,
+            ..wgpu::ShaderRuntimeChecks::checked()
+        };
+        #[allow(unsafe_code)]
+        return unsafe { device.create_shader_module_trusted(desc, checks) };
+    }
+    device.create_shader_module(desc)
+}
+
 pub struct PipelineCache {
     map: Leaf<HashMap<(ShaderUnitId, bool), CachedPipeline>>,
     registries: Leaf<Vec<std::sync::Weak<RegistryShaders>>>,
@@ -1278,10 +1302,13 @@ impl PipelineCache {
             bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1]), Some(&layouts[2])],
             immediate_size: 0,
         });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(&unit.entry),
-            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(unit.shader(budget))),
-        });
+        let module = create_shader_module(
+            d,
+            wgpu::ShaderModuleDescriptor {
+                label: Some(&unit.entry),
+                source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(unit.shader(budget))),
+            },
+        );
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
             layout: Some(&pl),
@@ -1835,5 +1862,43 @@ mod tests {
             read.iter().all(|t| t[0] == 0.25),
             "b reads what was there when it recorded its pass: {read:?}"
         );
+    }
+
+    #[test]
+    fn arm_mali_vulkan_detection_matches_only_mali_and_immortalis_on_vulkan() {
+        let info = |name: &str, vendor: u32, backend: wgpu::Backend| wgpu::AdapterInfo {
+            name: name.into(),
+            vendor,
+            device: 0,
+            device_type: wgpu::DeviceType::IntegratedGpu,
+            device_pci_bus_id: String::new(),
+            driver: String::new(),
+            driver_info: String::new(),
+            backend,
+            subgroup_min_size: 4,
+            subgroup_max_size: 16,
+            transient_saves_memory: Some(false),
+            limit_bucket: None,
+        };
+        assert!(is_arm_mali_vulkan(&info(
+            "Mali-G57 MC2",
+            ARM_VENDOR_ID,
+            wgpu::Backend::Vulkan
+        )));
+        assert!(is_arm_mali_vulkan(&info(
+            "Immortalis-G715",
+            0,
+            wgpu::Backend::Vulkan
+        )));
+        assert!(!is_arm_mali_vulkan(&info(
+            "Mali-G57 MC2",
+            ARM_VENDOR_ID,
+            wgpu::Backend::Gl
+        )));
+        assert!(!is_arm_mali_vulkan(&info(
+            "Adreno (TM) 740",
+            0x5143,
+            wgpu::Backend::Vulkan
+        )));
     }
 }

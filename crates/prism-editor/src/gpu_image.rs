@@ -722,10 +722,13 @@ impl Gpu {
         if let Some(i) = self.pipelines.iter().position(|(f, _)| *f == format) {
             return i;
         }
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("photo"),
-            source: wgpu::ShaderSource::Wgsl(format!("{CLIP_WGSL}\n{SHADER}").into()),
-        });
+        let module = prism_core::gpu::create_shader_module(
+            device,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("photo"),
+                source: wgpu::ShaderSource::Wgsl(format!("{CLIP_WGSL}\n{SHADER}").into()),
+            },
+        );
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("photo"),
             bind_group_layouts: &[Some(&self.layout)],
