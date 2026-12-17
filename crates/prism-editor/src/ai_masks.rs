@@ -1421,11 +1421,13 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
     }
     if let Some(e) = s.bakes.failed(id) {
         c = c.child(
-            el().w_full().h(ERROR_H).clip_soft(0.0).child(
+            col().w_full().min_w(0.0).h(ERROR_H).clip_soft(0.0).child(
                 text(e.to_string())
                     .key(format!("ai-error-{}", id.number()))
                     .font(type_::LABEL)
                     .color(t.text_secondary)
+                    .w_full()
+                    .min_w(0.0)
                     .wrap(),
             ),
         );

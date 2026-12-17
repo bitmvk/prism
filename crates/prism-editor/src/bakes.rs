@@ -381,6 +381,7 @@ fn land(s: &mut State, b: Landed) {
 }
 
 fn fail(s: &mut State, id: InstanceId, req: &Request, message: String) {
+    crate::diag::log(&format!("bake_failed layer={} msg={message}", id.number()));
     if let Some(what) = req.ask.failure_toast_prefix {
         s.toast_what_happened(format!("{what}: {message}"), ToastKind::Error);
     }
@@ -596,11 +597,13 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
     }
     if let Some(e) = st.error {
         c = c.child(
-            el().w_full().h(ERROR_H).clip_soft(0.0).child(
+            col().w_full().min_w(0.0).h(ERROR_H).clip_soft(0.0).child(
                 text(e)
                     .key(crate::bakes::keys::bake_error(id))
                     .font(type_::LABEL)
                     .color(t.text_secondary)
+                    .w_full()
+                    .min_w(0.0)
                     .wrap(),
             ),
         );
