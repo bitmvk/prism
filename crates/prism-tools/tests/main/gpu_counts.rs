@@ -45,7 +45,7 @@ fn stroke() -> Stroke {
 
 fn studio_record(eng: &Engine, name: &str) -> (Photo, InstanceId) {
     let mut rec = gradient_source(eng, name);
-    push(eng, &mut rec, "builtin.tone_curve", |p| {
+    push(eng, &mut rec, "bitmvk.tone_curve", |p| {
         p.set(
             "master",
             ParamValue::Curve(Curve {
@@ -54,14 +54,14 @@ fn studio_record(eng: &Engine, name: &str) -> (Photo, InstanceId) {
         )
     });
     let lut = identity_cube();
-    push(eng, &mut rec, "builtin.lut", |p| {
+    push(eng, &mut rec, "bitmvk.lut", |p| {
         p.set("lut", ParamValue::Blob(Some(lut.content_ref())))
     });
     rec.edit(eng.registry(), |rec| rec.put_blob(lut));
-    let brush = inst(eng, &mut rec, "builtin.mask.brush", |p| {
+    let brush = inst(eng, &mut rec, "bitmvk.mask.brush", |p| {
         p.set("strokes", vec![stroke()])
     });
-    let inside = inst(eng, &mut rec, "builtin.tone", |p| {
+    let inside = inst(eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let ms = masked(
@@ -73,7 +73,7 @@ fn studio_record(eng: &Engine, name: &str) -> (Photo, InstanceId) {
     rec.edit(eng.registry(), |rec| {
         rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
     });
-    let slider = push(eng, &mut rec, "builtin.tone", |p| {
+    let slider = push(eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.1f32)
     });
     (rec, slider)

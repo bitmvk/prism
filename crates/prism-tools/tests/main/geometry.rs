@@ -13,7 +13,7 @@ fn geometry_identity_at_defaults() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "geom-id"));
     let mut rec = pattern_record(&eng, "geom-id");
-    push(&eng, &mut rec, "builtin.geometry", |_| {});
+    push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let (out, stats) = eng
         .render(
             &rec,
@@ -33,7 +33,7 @@ fn geometry_identity_at_defaults() {
 fn crop_and_aspect_change_output_frame_size_exactly() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-crop");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -61,7 +61,7 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
         ("original", "landscape", Size::new(64, 48)),
     ] {
         let mut rec = pattern_record(&eng, "geom-aspect");
-        push(&eng, &mut rec, "builtin.geometry", |p| {
+        push(&eng, &mut rec, "bitmvk.geometry", |p| {
             set_field(
                 p,
                 "crop",
@@ -84,7 +84,7 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
     }
 
     let mut rec = pattern_record(&eng, "geom-auto90");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -117,7 +117,7 @@ fn geom_f(rec: &prism_core::EditRecord, id: prism_core::InstanceId, path: &str) 
 fn level_one_edits_write_level_two_values_through_set_param() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-link");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
             .unwrap()
@@ -227,7 +227,7 @@ fn constrain_on_straighten_15_leaves_no_empty_pixels() {
     let grey = px(&render(&eng, &flat_record(&eng, "geom-str", 0.5)), 0, 0);
     for angle in [-35.0f32, -15.0, 7.5, 15.0, 35.0, 45.0] {
         let mut rec = flat_record(&eng, "geom-str", 0.5);
-        let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
         eng.set_param(
             Caller::Plan,
             &mut rec,
@@ -259,7 +259,7 @@ fn constrain_off_keeps_the_frame_with_white_corners_and_a_fixed_centre() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "geom-off"));
     let mut rec = pattern_record(&eng, "geom-off");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     eng.set_param(
         Caller::Plan,
         &mut rec,
@@ -296,7 +296,7 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "geom-dist"));
     let mut rec = pattern_record(&eng, "geom-dist");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "distortion", 0.0f32);
     });
     let (out, stats) = eng
@@ -314,7 +314,7 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
 
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| {
@@ -325,7 +325,7 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
     };
     for d in [-100.0f32, -40.0, 40.0, 100.0] {
         let mut rec = pattern_record(&eng, "geom-dist");
-        let id = push(&eng, &mut rec, "builtin.geometry", |p| {
+        let id = push(&eng, &mut rec, "bitmvk.geometry", |p| {
             set_field(p, "geometry", "distortion", d);
         });
         let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
@@ -365,7 +365,7 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
 fn constrain_fits_the_crop_not_the_whole_frame() {
     let eng = engine();
     let mut full = flat_record(&eng, "geom-fit-full", 0.5);
-    let full_id = push(&eng, &mut full, "builtin.geometry", |_| {});
+    let full_id = push(&eng, &mut full, "bitmvk.geometry", |_| {});
     eng.set_param(
         Caller::Plan,
         &mut full,
@@ -377,7 +377,7 @@ fn constrain_fits_the_crop_not_the_whole_frame() {
     let fit_full = geom_f(&full, full_id, "geometry.scale");
 
     let mut rec = flat_record(&eng, "geom-fit-crop", 0.5);
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let frame = eng.tool_ctx(Caller::Plan, &rec, id).unwrap().frame;
     let crop = Rect::new(
         Pt::new(
@@ -432,7 +432,7 @@ fn constrain_fits_the_crop_not_the_whole_frame() {
 fn flips_mirror_the_crop_rect_so_the_content_stays_framed() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-flip-crop");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let frame = eng.tool_ctx(Caller::Plan, &rec, id).unwrap().frame;
     let r = Rect::new(
         Pt::new(
@@ -495,7 +495,7 @@ fn rotate90_and_flips_are_exact_pixel_permutations() {
     let base = render(&eng, &pattern_record(&eng, "geom-perm"));
 
     let mut rec = pattern_record(&eng, "geom-r90");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -512,7 +512,7 @@ fn rotate90_and_flips_are_exact_pixel_permutations() {
     }
 
     let mut rec = pattern_record(&eng, "geom-r180");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -533,7 +533,7 @@ fn rotate90_and_flips_are_exact_pixel_permutations() {
     }
 
     let mut rec = pattern_record(&eng, "geom-r270");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -550,7 +550,7 @@ fn rotate90_and_flips_are_exact_pixel_permutations() {
     }
 
     let mut rec = pattern_record(&eng, "geom-flips");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "crop", "flip_h", true);
         set_field(p, "crop", "flip_v", true);
     });
@@ -572,7 +572,7 @@ fn perspective_keystone_maps_known_points_correctly() {
     let eng = engine();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| {
@@ -583,7 +583,7 @@ fn perspective_keystone_maps_known_points_correctly() {
     };
 
     let mut rec = pattern_record(&eng, "geom-persp");
-    let id = push(&eng, &mut rec, "builtin.geometry", |p| {
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "vertical", 50.0f32);
         set_field(p, "geometry", "horizontal", -40.0f32);
         set_field(p, "geometry", "rotate", 4.0f32);
@@ -611,7 +611,7 @@ fn perspective_keystone_maps_known_points_correctly() {
     }
 
     let mut rec = pattern_record(&eng, "geom-vkey");
-    let id = push(&eng, &mut rec, "builtin.geometry", |p| {
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "vertical", 100.0f32);
     });
     let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
@@ -650,7 +650,7 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
     let eng = engine();
     let build = |eng: &prism_core::Engine, name: &str| {
         let mut rec = pattern_record(eng, name);
-        push(eng, &mut rec, "builtin.geometry", |p| {
+        push(eng, &mut rec, "bitmvk.geometry", |p| {
             set_field(p, "geometry", "vertical", 30.0f32);
             set_field(p, "geometry", "horizontal", -20.0f32);
             set_field(p, "geometry", "scale", 110.0f32);
@@ -663,7 +663,7 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
             );
             set_field(p, "crop", "flip_h", true);
         });
-        push(eng, &mut rec, "builtin.geometry", |p| {
+        push(eng, &mut rec, "bitmvk.geometry", |p| {
             set_field(
                 p,
                 "crop",
@@ -731,8 +731,8 @@ fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
     };
     rec.edit(eng.registry(), |r| r.set_output(output));
 
-    let g_idx = eng.insert_index(&rec, &ToolId::new("builtin.geometry"));
-    let g = inst(&eng, &mut rec, "builtin.geometry", |_| {});
+    let g_idx = eng.insert_index(&rec, &ToolId::new("bitmvk.geometry"));
+    let g = inst(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let g_id = g.id();
     rec.edit(eng.registry(), |rec| {
         rec.insert(prism_core::Place::Stack, g_idx, StackEntry::Tool(g))
@@ -746,9 +746,9 @@ fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
     )
     .unwrap();
 
-    let v_idx = eng.insert_index(&rec, &ToolId::new("builtin.vignette"));
+    let v_idx = eng.insert_index(&rec, &ToolId::new("bitmvk.vignette"));
     assert_eq!(v_idx, 1, "vignette must insert after geometry");
-    let v = inst(&eng, &mut rec, "builtin.vignette", |p| {
+    let v = inst(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -100.0f32);
         p.set("midpoint", 50.0f32);
         p.set("feather", 50.0f32);
@@ -806,7 +806,7 @@ fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
 fn radial_mask_after_geometry_uses_post_geometry_frame() {
     let eng = engine();
     let mut rec = flat_record(&eng, "mask-after-geom", 0.18);
-    let g = push(&eng, &mut rec, "builtin.geometry", |p| {
+    let g = push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -827,13 +827,13 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
         .unwrap();
     let side_pt = out_sz.w as f32 / W as f32;
     let center = Pt::new(side_pt * 0.5, side_pt * 0.5);
-    let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
+    let src = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
         p.set("center", center);
         p.set("radius_x", side_pt * 0.25);
         p.set("radius_y", side_pt * 0.25);
         p.set("feather", 20.0f32);
     });
-    let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let exp = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)
     });
     let ms = masked(
@@ -899,7 +899,7 @@ fn all_extreme_sliders_render_finite_and_tile_exactly() {
     for (n, vals) in combos.into_iter().enumerate() {
         let build = |eng: &prism_core::Engine| {
             let mut rec = source(eng, &format!("geom-extreme-{n}"));
-            push(eng, &mut rec, "builtin.geometry", |p| {
+            push(eng, &mut rec, "bitmvk.geometry", |p| {
                 for (k, v) in keys.iter().zip(vals) {
                     set_field(p, "geometry", k, v);
                 }
@@ -952,7 +952,7 @@ fn all_extreme_sliders_render_finite_and_tile_exactly() {
 fn uncropped_params_keep_the_transform_and_drop_the_crop() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-uncrop");
-    let id = push(&eng, &mut rec, "builtin.geometry", |p| {
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -1007,7 +1007,7 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
 fn constrain_only_zooms_in_and_returns_to_100_after_the_tilt_is_removed() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-fit-up", 0.5);
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let frame = eng.tool_ctx(Caller::Plan, &rec, id).unwrap().frame;
     let crop = Rect::new(
         Pt::new(
@@ -1065,7 +1065,7 @@ fn constrain_covers_a_bowed_edge_under_distortion_and_offset() {
     let eng = engine();
     let (sw, sh) = (1024u32, 1024u32);
     let mut rec = add_photo(&eng, flat_source("geom-bowed", Size::new(sw, sh), [0.5; 3]));
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     eng.set_param(
         Caller::Plan,
         &mut rec,
@@ -1114,7 +1114,7 @@ fn constrain_covers_a_bowed_edge_under_distortion_and_offset() {
 fn flipping_an_uncropped_photo_leaves_the_crop_rect_untouched() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-flip-sentinel");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let sentinel = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0));
     for (key, flip) in [
         (param_path!("crop.flip_h"), param_path!("crop.flip_v")),
@@ -1138,7 +1138,7 @@ fn flipping_an_uncropped_photo_leaves_the_crop_rect_untouched() {
 fn whole_struct_writes_keep_straighten_and_rotate_in_sync() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-whole");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let map = |rec: &prism_core::EditRecord, key: &str| match rec
         .find(id)
         .unwrap()
@@ -1192,7 +1192,7 @@ fn whole_struct_writes_keep_straighten_and_rotate_in_sync() {
 fn a_nan_crop_rect_through_set_param_is_rejected() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-nan-set");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let before = rec.find(id).unwrap().params().clone();
     let err = eng
         .set_param(
@@ -1221,7 +1221,7 @@ fn a_nan_crop_rect_through_set_param_is_rejected() {
 fn a_hand_built_nan_crop_rect_does_not_panic() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-nan");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     rec.edit_as_an_older_app_saved_it(|rec| {
         let inst = rec.find_mut(id).unwrap();
         *inst = inst.with_saved_params(|params| {
@@ -1245,7 +1245,7 @@ fn a_hand_built_nan_crop_rect_does_not_panic() {
 fn constrain_is_only_available_when_400_percent_covers() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-can");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let can = |rec: &prism_core::EditRecord| {
         let p = rec.find(id).unwrap().params();
@@ -1355,7 +1355,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
         ),
     ]);
     let mut rec = pattern_record(&eng, "geom-migrate");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     rec.edit_as_an_older_app_saved_it(|rec| {
         let i = rec.find_mut(id).unwrap();
         *i = i.as_saved_at_version(1, |params| {
@@ -1367,7 +1367,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
     assert_eq!(i.tool_version(), current_geometry_version(&eng));
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     assert!(
         def.params.iter().all(|s| s
@@ -1418,11 +1418,11 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
     let eng = engine();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     for old_constrain in [None, Some(false), Some(true)] {
         let mut rec = pattern_record(&eng, "geom-v2-mig");
-        let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
         rec.edit_as_an_older_app_saved_it(|rec| {
             let inst = rec.find_mut(id).unwrap();
             *inst = inst.as_saved_at_version(2, |params| {
@@ -1476,7 +1476,7 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
 fn constrain_switch_alone_decides_autofit_and_straighten_never_refits() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-constrain-switch", 0.5);
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
             .unwrap();
@@ -1536,7 +1536,7 @@ fn constrain_switch_alone_decides_autofit_and_straighten_never_refits() {
 fn hand_set_scale_survives_crop_changes_while_off_and_reset_refits_while_on() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-scale-manual", 0.5);
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
             .unwrap();
@@ -1629,7 +1629,7 @@ fn guides_value_shown(guides: &[(Pt, Pt, bool)]) -> ParamValue {
 fn hidden_guides_are_left_out_of_the_solve() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-guided-hidden", 0.5);
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     eng.set_param(
         Caller::Plan,
         &mut rec,
@@ -1674,7 +1674,7 @@ fn v4_guides_migrate_to_shown_v5_guides() {
     use std::collections::BTreeMap;
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-v4-guides", 0.5);
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let guide = (Pt::new(0.20, 0.15), Pt::new(0.24, 0.60));
     eng.set_param(
         Caller::Plan,
@@ -1714,11 +1714,11 @@ fn v4_guides_migrate_to_shown_v5_guides() {
 fn crop_rect_drag_moves_the_box_inside_the_frame() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-crop-move");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let pre = [ctx.frame.width(), ctx.frame.height()];
@@ -1761,7 +1761,7 @@ fn crop_rect_drag_moves_the_box_inside_the_frame() {
 fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) {
     let eng = engine();
     let mut base = pattern_record(&eng, name);
-    let id = push(&eng, &mut base, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut base, "bitmvk.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
             .unwrap();
@@ -1789,7 +1789,7 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
     );
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let before = params(&base)
@@ -1852,7 +1852,7 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
 fn constrain_fit_follows_the_box_size() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-shrink-refit");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
             .unwrap();
@@ -1920,7 +1920,7 @@ fn crop_move_under_constrain_with_aspect_and_rotate90_reaches_the_frame() {
 fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-guided", 0.5);
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
             .unwrap();
@@ -1996,7 +1996,7 @@ fn guided_upright_solves_hidden_offsets_and_respects_constrain() {
 fn guided_upright_four_guides_solve_keystone_and_re_solve_on_move() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-guided4", 0.5);
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
             .unwrap();
@@ -2052,8 +2052,8 @@ fn keystone_uses_the_lens_focal_without_saving_it() {
     let eng = engine();
     let mut with_lens = pattern_record_with_lens(&eng, "geom-focal-a", Some(full_frame_50mm()));
     let mut without = pattern_record(&eng, "geom-focal-b");
-    let a = push(&eng, &mut with_lens, "builtin.geometry", |_| {});
-    let b = push(&eng, &mut without, "builtin.geometry", |_| {});
+    let a = push(&eng, &mut with_lens, "bitmvk.geometry", |_| {});
+    let b = push(&eng, &mut without, "bitmvk.geometry", |_| {});
     for (rec, id) in [(&mut with_lens, a), (&mut without, b)] {
         for (path, v) in [
             ("geometry.constrain", ParamValue::Bool(false)),
@@ -2077,7 +2077,7 @@ fn keystone_uses_the_lens_focal_without_saving_it() {
     let ctx = eng.tool_ctx(Caller::Plan, &with_lens, a).unwrap();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     let p = with_lens.find(a).unwrap().params();
     let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| {
@@ -2096,7 +2096,7 @@ fn guided_keystone_renders_like_manual_keystone_with_a_lens_focal() {
     let eng = engine();
     let record = |name: &str, fields: [(&str, f32); 2]| {
         let mut rec = pattern_record_with_lens(&eng, name, Some(full_frame_50mm()));
-        push(&eng, &mut rec, "builtin.geometry", |p| {
+        push(&eng, &mut rec, "bitmvk.geometry", |p| {
             for (k, v) in fields {
                 set_field(p, "geometry", k, v);
             }
@@ -2118,10 +2118,10 @@ fn guided_keystone_renders_like_manual_keystone_with_a_lens_focal() {
 fn clearing_guides_and_zeroing_sliders_returns_to_identity() {
     let eng = engine();
     let mut rec = pattern_record_with_lens(&eng, "geom-guided-identity", Some(full_frame_50mm()));
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
@@ -2148,7 +2148,7 @@ fn clearing_guides_and_zeroing_sliders_returns_to_identity() {
 fn crop_turns_after_the_transform_keep_the_guided_solution() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-guided-orient", 0.5);
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
             .unwrap();
@@ -2178,12 +2178,12 @@ fn crop_turns_after_the_transform_keep_the_guided_solution() {
 fn guided_offsets_add_to_the_manual_values_for_rendering() {
     let eng = engine();
     let mut manual = pattern_record(&eng, "geom-guided-render-a");
-    push(&eng, &mut manual, "builtin.geometry", |p| {
+    push(&eng, &mut manual, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "rotate", 10.0f32);
         set_field(p, "geometry", "scale_manual", true);
     });
     let mut guided = pattern_record(&eng, "geom-guided-render-b");
-    push(&eng, &mut guided, "builtin.geometry", |p| {
+    push(&eng, &mut guided, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "guide_rotate", 10.0f32);
         set_field(p, "geometry", "scale_manual", true);
     });
@@ -2204,10 +2204,10 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
         &eng,
         flat_source("geom-drag-cache", Size::new(256, 192), [0.3, 0.2, 0.12]),
     );
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
-    let geom = push(&eng, &mut rec, "builtin.geometry", |p| {
+    let geom = push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -2288,7 +2288,7 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
     use prism_core::params::ParamValue as V;
     let eng = engine();
     let mut fitted = flat_record(&eng, "geom-v5-fit", 0.5);
-    let fid = push(&eng, &mut fitted, "builtin.geometry", |_| {});
+    let fid = push(&eng, &mut fitted, "bitmvk.geometry", |_| {});
     eng.set_param(
         Caller::Plan,
         &mut fitted,
@@ -2337,7 +2337,7 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
     ];
     for (case, fields, stored, want) in cases {
         let mut rec = flat_record(&eng, "geom-v5-constrain", 0.5);
-        let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
         rec.edit_as_an_older_app_saved_it(|rec| {
             let inst = rec.find_mut(id).unwrap();
             *inst = inst.as_saved_at_version(5, |params| {
@@ -2438,13 +2438,13 @@ fn committing_the_crop_views_box_keeps_the_picture() {
     let eng = engine();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let cb = &def.callbacks;
     for (name, setup) in cases {
         let mut rec = pattern_record(&eng, name);
-        let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
         let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
             eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
                 .unwrap();
@@ -2513,7 +2513,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
     }
 
     let mut rec = pattern_record(&eng, "geom-view-offset");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     eng.set_param(
         Caller::Plan,
         &mut rec,
@@ -2539,7 +2539,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
 fn a_constrained_corner_drag_reaches_the_frame_corner() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-corner-covered");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let set = |rec: &mut prism_core::EditRecord, path: &str, v: ParamValue| {
         eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
             .unwrap();
@@ -2550,7 +2550,7 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let view = geometry(&eng)
@@ -2632,7 +2632,7 @@ impl WhatTheCropViewAsks<'_> {
 fn geometry(eng: &prism_core::Engine) -> WhatTheCropViewAsks<'_> {
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     assert!(
         def.crop_controls().is_some(),
@@ -2676,10 +2676,10 @@ fn reading_before_a_tool_returns_its_whole_input_frame_whatever_geometry_follows
         ("rotate", &quarter_turn),
     ] {
         let mut rec = pattern_record(&eng, name);
-        let tone = push(&eng, &mut rec, "builtin.tone", |p| {
+        let tone = push(&eng, &mut rec, "bitmvk.tone", |p| {
             set_field(p, "tone", "exposure", 0.5f32)
         });
-        push(&eng, &mut rec, "builtin.geometry", geometry);
+        push(&eng, &mut rec, "bitmvk.geometry", geometry);
         assert_ne!(
             eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
                 .unwrap(),
@@ -2706,11 +2706,11 @@ fn a_render_stopped_after_two_adjacent_geometry_tools_equals_the_final_render_of
     use prism_core::render::{Stage, Working, WorkingAt};
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-stop-fused");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "rotate", 8.0f32);
         set_field(p, "geometry", "vertical", 20.0f32);
     });
-    let second = push(&eng, &mut rec, "builtin.geometry", |p| {
+    let second = push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -2725,7 +2725,7 @@ fn a_render_stopped_after_two_adjacent_geometry_tools_equals_the_final_render_of
         );
     });
     let prefix = rec.clone();
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let render = Render::final_render(RenderRequest::full(RenderScale::SOURCE));
@@ -2748,7 +2748,7 @@ fn a_render_stopped_after_two_adjacent_geometry_tools_equals_the_final_render_of
 fn the_first_guide_takes_over_the_manual_corrections_and_later_guides_do_not() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-first-guide", 0.5);
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let manual = ["vertical", "horizontal", "rotate"]
         .map(|k| ParamPath::parse(&format!("geometry.{k}")).unwrap());
     let set_manual = |rec: &mut prism_core::EditRecord| {
@@ -2819,7 +2819,7 @@ fn a_crop_dragged_back_to_the_full_frame_is_at_its_default_and_does_not_dispatch
         |rec: &prism_core::EditRecord| eng.render(rec, &preview, Encoded).unwrap().1.dispatches;
     let empty = dispatches(&pattern_record(&eng, "geom-full-frame-empty"));
     let mut rec = pattern_record(&eng, "geom-full-frame");
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let set_rect = |rec: &mut prism_core::EditRecord, r: Rect| {
         eng.set_param(
             Caller::Plan,
@@ -2836,7 +2836,7 @@ fn a_crop_dragged_back_to_the_full_frame_is_at_its_default_and_does_not_dispatch
     set_rect(&mut rec, full_frame_in_long_edges);
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     assert_eq!(
         rec.find(id).unwrap().params(),
@@ -2850,7 +2850,7 @@ fn a_crop_dragged_back_to_the_full_frame_is_at_its_default_and_does_not_dispatch
 fn a_saved_rect_covering_every_frame_migrates_to_the_full_frame_default() {
     let def = engine()
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let mut saved = def.default_params();
@@ -2882,7 +2882,7 @@ fn a_saved_rect_covering_every_frame_migrates_to_the_full_frame_default() {
 fn a_saved_crop_rect_without_corners_migrates_to_the_full_frame_default() {
     let def = engine()
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let mut saved = def.default_params();
@@ -2900,7 +2900,7 @@ fn a_saved_crop_rect_without_corners_migrates_to_the_full_frame_default() {
 
 fn current_geometry_version(eng: &prism_core::Engine) -> u32 {
     eng.registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .version
 }
@@ -2910,7 +2910,7 @@ fn framings_give_each_aspect_choice_its_ratio_in_the_chosen_orientation() {
     let eng = engine();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     let landscape_frame = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
     let framings =
@@ -2962,7 +2962,7 @@ fn a_constrained_crop_refits_to_a_new_context_and_keeps_a_larger_hand_set_scale(
     let eng = engine();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
     let mut p = def.default_params();
@@ -2999,7 +2999,7 @@ fn a_constrained_crop_that_no_scale_can_cover_in_a_new_context_zooms_to_the_most
     let eng = engine();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
     let scale_max = match def.params.kind_at(param_path!("geometry.scale")) {
@@ -3040,7 +3040,7 @@ fn leaving_the_crop_view_keeps_constrain_for_every_covered_crop_and_lets_it_go_f
     let eng = engine();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
     let let_go = [("geometry.constrain".to_string(), ParamValue::Bool(false))];
@@ -3103,7 +3103,7 @@ fn leaving_the_crop_view_lets_constrain_go_only_when_the_crop_is_uncovered() {
     let eng = engine();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
     let mut p = def.default_params();
@@ -3134,7 +3134,7 @@ impl PerspectiveCropOfATool {
     fn of(rect: Rect, corners: [Pt; 4]) -> Self {
         let def = engine()
             .registry()
-            .tool(&ToolId::new("builtin.geometry"))
+            .tool(&ToolId::new("bitmvk.geometry"))
             .unwrap()
             .clone();
         let mut params = def.default_params();
@@ -3383,7 +3383,7 @@ fn constrain_fits_the_perspective_corners_and_not_their_rect() {
 fn v7_crops_migrate_to_the_corners_of_their_rect() {
     let def = engine()
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let mut saved = def.default_params();

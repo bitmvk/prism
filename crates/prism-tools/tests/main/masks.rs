@@ -31,7 +31,7 @@ fn gray(eng: &Engine, name: &str, size: Size, v: f32) -> Photo {
 }
 
 fn exposure(eng: &Engine, rec: &mut EditRecord) -> StackEntry {
-    StackEntry::Tool(inst(eng, rec, "builtin.tone", |p| {
+    StackEntry::Tool(inst(eng, rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     }))
 }
@@ -77,7 +77,7 @@ fn diff(a: &[f32], b: &[f32]) -> f32 {
 }
 
 fn ellipse(eng: &Engine, rec: &mut EditRecord) -> MaskLayer {
-    let src = inst(eng, rec, "builtin.mask.radial", |p| {
+    let src = inst(eng, rec, "bitmvk.mask.radial", |p| {
         p.set("center", Pt::new(0.36, 0.3));
         p.set("radius_x", 0.3f32);
         p.set("radius_y", 0.17f32);
@@ -144,7 +144,7 @@ fn render_mask_lies_where_the_render_shows_the_mask() {
             let l = ellipse(&eng, &mut rec);
             let id = push_masked(&eng, &mut rec, vec![l]);
             for t in tools {
-                push(&eng, &mut rec, "builtin.geometry", t);
+                push(&eng, &mut rec, "bitmvk.geometry", t);
             }
             let mut req = RenderRequest::full(RenderScale::new(scale));
             if let Some(roi) = roi {
@@ -192,11 +192,11 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
     let mut rec = gray(&eng, "off", Size::new(256, 192), 0.25);
     let l = ellipse(&eng, &mut rec);
     let id = push_masked(&eng, &mut rec, vec![l]);
-    let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
+    let feather = inst(&eng, &mut rec, "bitmvk.mask.feather", |p| {
         p.set("radius", 12.0f32)
     });
     edit_stack(&eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
-    push(&eng, &mut rec, "builtin.geometry", tilt);
+    push(&eng, &mut rec, "bitmvk.geometry", tilt);
     let (fresh, _fresh_photo) = engine_with(&rec);
     let roi = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.5));
     for req in [
@@ -253,7 +253,7 @@ fn nested_masks_render_their_own_mask_on_the_stack_input() {
         hi,
         feather: 0.01,
     };
-    let bright = inst(&eng, &mut rec, "builtin.mask.luminance", |p| {
+    let bright = inst(&eng, &mut rec, "bitmvk.mask.luminance", |p| {
         p.set("range", range(0.7, 1.0))
     });
     let inner = {
@@ -267,7 +267,7 @@ fn nested_masks_render_their_own_mask_on_the_stack_input() {
         )
     };
     let inner_id = inner.id();
-    let half = inst(&eng, &mut rec, "builtin.mask.linear", |p| {
+    let half = inst(&eng, &mut rec, "bitmvk.mask.linear", |p| {
         p.set("start", Pt::new(0.3, 0.3));
         p.set("end", Pt::new(0.5, 0.3));
     });
@@ -282,7 +282,7 @@ fn nested_masks_render_their_own_mask_on_the_stack_input() {
     rec.edit(eng.registry(), |rec| {
         rec.push(prism_core::Place::Stack, StackEntry::Masked(outer))
     });
-    push(&eng, &mut rec, "builtin.geometry", crop);
+    push(&eng, &mut rec, "bitmvk.geometry", crop);
 
     let m = mask(&eng, &rec, inner_id, FULL);
     let mut alone = rec.clone();
@@ -317,20 +317,20 @@ fn nested_masks_render_their_own_mask_on_the_stack_input() {
 fn render_mask_reuses_the_render_and_runs_nothing_above_but_geometry() {
     let eng = engine();
     let mut rec = gray(&eng, "reuse", Size::new(256, 192), 0.25);
-    push(&eng, &mut rec, "builtin.sharpen", |p| {
+    push(&eng, &mut rec, "bitmvk.sharpen", |p| {
         p.set("radius", 2.0f32)
     });
     let l = ellipse(&eng, &mut rec);
     let id = push_masked(&eng, &mut rec, vec![l]);
     for tool in [
-        "builtin.sharpen",
-        "builtin.grain",
-        "builtin.geometry",
-        "builtin.sharpen",
+        "bitmvk.sharpen",
+        "bitmvk.grain",
+        "bitmvk.geometry",
+        "bitmvk.sharpen",
     ] {
         push(&eng, &mut rec, tool, |p| match tool {
-            "builtin.geometry" => tilt(p),
-            "builtin.grain" => p.set("amount", 20.0f32),
+            "bitmvk.geometry" => tilt(p),
+            "bitmvk.grain" => p.set("amount", 20.0f32),
             _ => p.set("radius", 3.0f32),
         });
     }
@@ -377,18 +377,18 @@ fn render_mask_tiles_equal_untiled() {
     let build = |eng: &Engine| {
         let mut rec = gray(eng, "tiles", Size::new(256, 192), 0.25);
         let l = ellipse(eng, &mut rec);
-        let brush = inst(eng, &mut rec, "builtin.mask.brush", |p| {
+        let brush = inst(eng, &mut rec, "bitmvk.mask.brush", |p| {
             p.set(
                 "strokes",
                 vec![wave(0, false), wave(1, false), wave(2, true)],
             )
         });
         let id = push_masked(eng, &mut rec, vec![l, layer(brush, Combine::Subtract)]);
-        let feather = inst(eng, &mut rec, "builtin.mask.feather", |p| {
+        let feather = inst(eng, &mut rec, "bitmvk.mask.feather", |p| {
             p.set("radius", 5.0f32)
         });
         edit_stack(eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
-        push(eng, &mut rec, "builtin.geometry", crop);
+        push(eng, &mut rec, "bitmvk.geometry", crop);
         (rec, id)
     };
     let eng = engine();
@@ -404,7 +404,7 @@ fn render_mask_tiles_equal_untiled() {
 }
 
 fn all(eng: &Engine, rec: &mut EditRecord, combine: Combine, density: f32) -> MaskLayer {
-    let src = inst(eng, rec, "builtin.mask.luminance", |p| {
+    let src = inst(eng, rec, "bitmvk.mask.luminance", |p| {
         p.set(
             "range",
             prism_core::params::RangeVal {
@@ -534,7 +534,7 @@ fn a_mask_saved_before_the_tool_api_cleanup_loads_and_renders_the_same() {
     let mut rec = gray(&eng, "pre-cleanup", Size::new(256, 192), 0.25);
     let l = ellipse(&eng, &mut rec);
     let id = push_masked(&eng, &mut rec, vec![l]);
-    let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
+    let feather = inst(&eng, &mut rec, "bitmvk.mask.feather", |p| {
         p.set("radius", 12.0f32)
     });
     edit_stack(&eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
@@ -594,8 +594,8 @@ fn fold(strokes: &[prism_core::shared::Shared<Stroke>], pos: Pt) -> f32 {
 
 fn brush_record(eng: &Engine) -> (Photo, InstanceId, InstanceId) {
     let mut rec = gray(eng, "brush", Size::new(256, 192), 0.25);
-    push(eng, &mut rec, "builtin.geometry", crop);
-    let brush = inst(eng, &mut rec, "builtin.mask.brush", |_| {});
+    push(eng, &mut rec, "bitmvk.geometry", crop);
+    let brush = inst(eng, &mut rec, "bitmvk.mask.brush", |_| {});
     let brush_id = brush.id();
     let l = ellipse(eng, &mut rec);
     let id = push_masked(eng, &mut rec, vec![layer(brush, Combine::Add)]);
@@ -632,7 +632,7 @@ fn a_brush_saved_by_v1_opens_and_masks_the_same() {
     });
     let mut old = serde_json::to_value(&rec.rec).unwrap();
     let source = &mut old["stack"][1]["Masked"]["mask"]["layers"][0]["source"];
-    assert_eq!(source["tool"], "builtin.mask.brush");
+    assert_eq!(source["tool"], "bitmvk.mask.brush");
     source["tool_version"] = 1.into();
     let params = source["params"].as_object_mut().unwrap();
     assert_eq!(
@@ -843,12 +843,12 @@ fn feather_agrees_across_scales_at_any_radius() {
                     Pt::new(0.4 + d, 0.3)
                 }
             };
-            let edge = inst(eng, &mut rec, "builtin.mask.linear", |p| {
+            let edge = inst(eng, &mut rec, "bitmvk.mask.linear", |p| {
                 p.set("start", at(0.0));
                 p.set("end", at(1e-5));
             });
             let id = push_masked(eng, &mut rec, vec![layer(edge, Combine::Add)]);
-            let feather = inst(eng, &mut rec, "builtin.mask.feather", |p| {
+            let feather = inst(eng, &mut rec, "bitmvk.mask.feather", |p| {
                 p.set("radius", radius)
             });
             edit_stack(eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
@@ -880,12 +880,12 @@ fn feather_agrees_across_scales_at_any_radius() {
     }
     let eng = engine();
     let mut rec = gray(&eng, "feather", size, 0.25);
-    let disc = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
+    let disc = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
         p.set("center", Pt::new(0.45, 0.4));
         p.set("feather", 0.0f32);
     });
     let id = push_masked(&eng, &mut rec, vec![layer(disc, Combine::Add)]);
-    let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
+    let feather = inst(&eng, &mut rec, "bitmvk.mask.feather", |p| {
         p.set("radius", 200.0f32)
     });
     edit_stack(&eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
@@ -985,7 +985,7 @@ fn near(a: Pt, b: Pt) -> bool {
 fn radial_handles_sit_on_the_rotated_ellipse_and_drag_it() {
     let eng = engine();
     let center = Pt::new(0.45, 0.35);
-    let mut c = Canvas::new(&eng, "builtin.mask.radial", |p| {
+    let mut c = Canvas::new(&eng, "bitmvk.mask.radial", |p| {
         p.set("center", center);
         p.set("radius_x", 0.2f32);
         p.set("radius_y", 0.1f32);
@@ -1088,7 +1088,7 @@ fn a_radial_gradients_handles_mark_the_edge_and_the_fade_of_the_mask_it_renders(
         (30.0, 0.15, 0.25, 80.0, -40.0),
         (117.0, 0.3, 0.1, 60.0, 170.0),
     ] {
-        let mut c = Canvas::sized(&eng, size, "builtin.mask.radial", |p| {
+        let mut c = Canvas::sized(&eng, size, "bitmvk.mask.radial", |p| {
             p.set("center", center);
             p.set("radius_x", rx);
             p.set("radius_y", ry);
@@ -1138,7 +1138,7 @@ fn a_radial_gradients_handles_mark_the_edge_and_the_fade_of_the_mask_it_renders(
 #[test]
 fn linear_handles_move_the_ends_or_the_whole_gradient() {
     let eng = engine();
-    let mut c = Canvas::new(&eng, "builtin.mask.linear", |p| {
+    let mut c = Canvas::new(&eng, "bitmvk.mask.linear", |p| {
         p.set("start", Pt::new(0.2, 0.1));
         p.set("end", Pt::new(0.4, 0.5));
     });
@@ -1161,11 +1161,11 @@ fn linear_handles_move_the_ends_or_the_whole_gradient() {
 fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "eyedropper");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.7f32)
     });
     let pick = Pt::new(20.5 / W as f32, 30.5 / W as f32);
-    let color = inst(&eng, &mut rec, "builtin.mask.color", |p| {
+    let color = inst(&eng, &mut rec, "bitmvk.mask.color", |p| {
         p.set("tolerance", 2.0f32)
     });
     let color_id = color.id();
@@ -1200,7 +1200,7 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
             1.055 * l.powf(1.0 / 2.4) - 0.055
         }
     };
-    let range = inst(&eng, &mut rec, "builtin.mask.luminance", |p| {
+    let range = inst(&eng, &mut rec, "bitmvk.mask.luminance", |p| {
         p.set(
             "range",
             prism_core::params::RangeVal {
@@ -1300,14 +1300,14 @@ fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
         &eng,
         mosaic_source("raw-brush", size, prism_core::io::Cfa::bayer("RGGB"), ramp),
     );
-    let clip = inst(&eng, &mut rec, "builtin.raw.highlight_clip", |p| {
+    let clip = inst(&eng, &mut rec, "bitmvk.raw.highlight_clip", |p| {
         p.set("threshold", 0.9f32)
     });
     let clip_id = clip.id();
     rec.edit(eng.registry(), |rec| {
         rec.raw_mut().unwrap().tools.push(clip)
     });
-    let brush = inst(&eng, &mut rec, "builtin.mask.brush", |p| {
+    let brush = inst(&eng, &mut rec, "bitmvk.mask.brush", |p| {
         p.set("strokes", vec![wave(0, false), wave(1, false)])
     });
     push_masked(&eng, &mut rec, vec![layer(brush, Combine::Add)]);

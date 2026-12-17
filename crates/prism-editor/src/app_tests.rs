@@ -591,7 +591,7 @@ pub(super) fn opened_with(size: (f32, f32), extra: Vec<ToolDef>) -> Runtime<Stat
             .put(crate::app_tests::keyed_engine_with(extra));
     }
     assert!(
-        rt.state.icons.knows_the_tool(&ToolId::new("builtin.tone")),
+        rt.state.icons.knows_the_tool(&ToolId::new("bitmvk.tone")),
         "tool icons rasterized"
     );
     open_via(&mut rt, "test.png", photo_png());
@@ -738,7 +738,7 @@ pub(crate) fn registry_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Regist
 }
 
 pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
-    let mut def = builtin_variant("builtin.tone");
+    let mut def = builtin_variant("bitmvk.tone");
     def.id = ToolId::new(id);
     def.kind = ToolKind::Pixel {
         wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".into(),
@@ -908,7 +908,7 @@ pub(super) fn type_value(rt: &mut Runtime<State>, input: &str) {
 }
 
 pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     tap(rt, &crate::tool_panel::keys::tab(id, "geometry"));
@@ -982,7 +982,7 @@ fn open_crop(
     rt: &mut Runtime<State>,
     crop: Rect,
 ) -> (InstanceId, [f32; 2], crate::geometry::StageRect) {
-    open_crop_of(rt, "builtin.geometry", crop)
+    open_crop_of(rt, "bitmvk.geometry", crop)
 }
 
 fn open_crop_of(

@@ -25,11 +25,11 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
     let eng = engine();
     eng.set_max_tile(20);
     let mut rec = big_record(&eng, "lru-tiles");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32);
         set_field(p, "tone", "contrast", 10.0f32);
     });
-    let last = push(&eng, &mut rec, "builtin.vignette", |p| {
+    let last = push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -30.0f32)
     });
 
@@ -268,7 +268,7 @@ fn megapixel_limit_rejects_before_full_decode() {
 fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "export-mem");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
     let _ = eng
@@ -350,10 +350,10 @@ fn renders_on_many_threads_stay_exact_while_sources_tool_data_and_caches_churn()
     } = keyed_engine();
     eng.set_max_tile(64);
     let mut rec = big_record(&eng, "churn-kept");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32);
     });
-    push(&eng, &mut rec, "builtin.vignette", |p| {
+    push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -30.0f32)
     });
     let request = Render::final_render(RenderRequest::full(RenderScale::SOURCE));

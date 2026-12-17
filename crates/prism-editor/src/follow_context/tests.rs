@@ -31,7 +31,7 @@ fn edited(eng: &Engine, rec: &EditRecord, f: impl FnOnce(&mut RecordEdit<'_>)) -
 #[test]
 fn a_change_after_a_following_tool_does_not_reach_its_context() {
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (rec, ids) = record_with(&eng, &["builtin.geometry", "builtin.tone"]);
+    let (rec, ids) = record_with(&eng, &["bitmvk.geometry", "bitmvk.tone"]);
     let (geometry, tone) = (ids[0], ids[1]);
     let slid = edited(&eng, &rec, |rec| {
         let inst = rec.find_mut(tone).unwrap();
@@ -55,7 +55,7 @@ fn a_change_after_a_following_tool_does_not_reach_its_context() {
 #[test]
 fn a_slider_on_a_tool_before_a_following_tool_does_not_reach_its_context() {
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (rec, ids) = record_with(&eng, &["builtin.tone", "builtin.geometry"]);
+    let (rec, ids) = record_with(&eng, &["bitmvk.tone", "bitmvk.geometry"]);
     let (tone, geometry) = (ids[0], ids[1]);
     let slid = edited(&eng, &rec, |rec| {
         let inst = rec.find_mut(tone).unwrap();
@@ -72,7 +72,7 @@ fn a_slider_on_a_tool_before_a_following_tool_does_not_reach_its_context() {
 #[test]
 fn a_change_to_a_frame_changing_tool_before_a_following_tool_may_reach_its_context() {
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (rec, ids) = record_with(&eng, &["builtin.geometry", "builtin.geometry"]);
+    let (rec, ids) = record_with(&eng, &["bitmvk.geometry", "bitmvk.geometry"]);
     let (upstream, following) = (ids[0], ids[1]);
     let rotated = edited(&eng, &rec, |rec| {
         let inst = rec.find_mut(upstream).unwrap();
@@ -87,11 +87,11 @@ fn a_change_to_a_frame_changing_tool_before_a_following_tool_may_reach_its_conte
 fn a_stroke_on_a_mask_before_geometry_changes_no_context_input() {
     use prism_core::edit::{Combine, Mask, MaskLayer};
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (mut rec, ids) = record_with(&eng, &["builtin.geometry"]);
+    let (mut rec, ids) = record_with(&eng, &["bitmvk.geometry"]);
     let geometry = ids[0];
     let brush = eng
         .registry()
-        .tool(&ToolId::new("builtin.mask.brush"))
+        .tool(&ToolId::new("bitmvk.mask.brush"))
         .expect("a built-in brush")
         .clone();
     rec.edit(eng.registry(), |rec| {
@@ -163,7 +163,7 @@ fn a_drag_through_a_frame_the_follower_gives_up_on_leaves_it_as_it_started() {
     let eng = rt.state.engine.cloned().unwrap();
     let geometry_def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let follower_def = eng
@@ -229,7 +229,7 @@ fn a_tool_the_user_edits_during_a_drag_upstream_is_not_followed_for_the_rest_of_
     let eng = rt.state.engine.cloned().unwrap();
     let geometry_def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let follower_def = eng
@@ -297,7 +297,7 @@ fn a_tool_the_user_edits_during_a_drag_upstream_is_not_followed_for_the_rest_of_
 #[test]
 fn a_following_tool_whose_context_cannot_be_worked_out_is_reported_as_not_followed() {
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (mut rec, _) = record_with(&eng, &["builtin.geometry"]);
+    let (mut rec, _) = record_with(&eng, &["bitmvk.geometry"]);
     let not_followed = rec.edit(eng.registry(), |rec| {
         follow_a_changed_context(&eng, Caller::Gesture, rec, &ContextsSeen::Unknown)
     });
@@ -306,7 +306,7 @@ fn a_following_tool_whose_context_cannot_be_worked_out_is_reported_as_not_follow
         1,
         "a source the engine never opened has no context"
     );
-    assert_eq!(not_followed[0].tool, ToolId::new("builtin.geometry"));
+    assert_eq!(not_followed[0].tool, ToolId::new("bitmvk.geometry"));
     assert!(matches!(
         not_followed[0].why,
         WhyNotFollowed::ContextNotWorkedOut { .. }
@@ -329,7 +329,7 @@ fn a_context_unknown_when_seen_is_followed_once_it_is_known() {
     let eng = rt.state.engine.cloned().unwrap();
     let geometry_def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let follower_def = eng

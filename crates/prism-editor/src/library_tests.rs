@@ -486,7 +486,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     let source = crate::library_ui::source_of(&rt.state, id).expect("record noted");
     assert_eq!(source, rt.state.session.doc.rec().unwrap().source().id);
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let tool = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| {
         set_param(
@@ -876,7 +876,7 @@ fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
         let saved = s.lib.library.store().load(&source).ok().flatten();
         saved.and_then(|saved| s.engine.get()?.admit(saved).ok()) == s.session.doc.rec().cloned()
     };
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let tool = rt.state.session.doc.pending().unwrap().id();
     let path = param_path!("tone.exposure").clone();
 
@@ -904,7 +904,7 @@ fn a_drag_back_to_the_saved_edit_is_saved_again_over_a_rest_save_still_on_its_wa
         let saved = s.lib.library.store().load(&source).ok().flatten();
         saved.and_then(|saved| s.engine.get()?.admit(saved).ok())
     };
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let tool = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| {
         set_param(
@@ -1170,7 +1170,7 @@ fn open_from_library(rt: &mut Rt, uri: &str) {
 }
 
 fn edit_exposure(rt: &mut Rt, x: f32) {
-    tap(rt, "tool-builtin.tone");
+    tap(rt, "tool-bitmvk.tone");
     let tool = rt
         .state
         .session
@@ -2680,7 +2680,7 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
     crate::app_tests::edit_behind_the_apps_back(&mut rec, |rec| {
         let linear = Instance::for_test(
             rec.alloc_id(),
-            prism_core::ToolId("builtin.mask.linear".into()),
+            prism_core::ToolId("bitmvk.mask.linear".into()),
         );
         rec.set_stack(vec![StackEntry::Tool(linear)]);
     });
@@ -3093,7 +3093,7 @@ fn reset_removes_masks_and_tone_from_photos_and_raws() {
     edit_exposure(&mut rt, 0.8);
     settle(&mut rt, "edited", idle);
     mask_ui::new_mask(&mut rt);
-    mask_ui::add_layer_of(&mut rt, "builtin.mask.linear");
+    mask_ui::add_layer_of(&mut rt, "bitmvk.mask.linear");
     mask_ui::adjust(&mut rt);
     edit_exposure(&mut rt, -0.5);
     mask_ui::settled(&mut rt);
@@ -3110,7 +3110,7 @@ fn reset_removes_masks_and_tone_from_photos_and_raws() {
     };
     let tone = |rec: &prism_core::edit::EditRecord| {
         rec.stack().iter().any(
-            |e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool().0 == "builtin.tone"),
+            |e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool().0 == "bitmvk.tone"),
         )
     };
     let shape: Vec<String> = rec
@@ -3779,7 +3779,7 @@ fn unapplied_guides_are_settled_before_pause_gpu_loss_and_exit_saves() {
         settle(&mut rt, "open", |s| s.has_preview && idle(s));
         let photo = rt.state.lib.editing.expect("editing");
         rt.state.settings.unapplied_guides = setting;
-        tap(&mut rt, "tool-builtin.geometry");
+        tap(&mut rt, "tool-bitmvk.geometry");
         let id = rt
             .state
             .session
@@ -3810,7 +3810,7 @@ fn unapplied_guides_are_settled_before_pause_gpu_loss_and_exit_saves() {
         }
         settle(&mut rt, "saved", idle);
         assert!(rt.state.session.guides.edits.pending().is_none());
-        let lines = prism_tools::builtin("builtin.geometry")
+        let lines = prism_tools::builtin("bitmvk.geometry")
             .def()
             .line_guides()
             .expect("geometry has guides")
@@ -3989,7 +3989,7 @@ fn gpu_loss_skips_the_running_tool_until_retry() {
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     let photo = rt.state.lib.editing.expect("editing");
-    rt.update(|s, _| crate::add_tool(s, &prism_core::ToolId::new("builtin.grain")));
+    rt.update(|s, _| crate::add_tool(s, &prism_core::ToolId::new("bitmvk.grain")));
     let at = rt
         .state
         .open_committed_tool()
@@ -4012,7 +4012,7 @@ fn gpu_loss_skips_the_running_tool_until_retry() {
             .debug_hang(vec![prism_core::GpuSuspect {
                 source: source.clone(),
                 at,
-                tool: prism_core::ToolId::new("builtin.grain"),
+                tool: prism_core::ToolId::new("bitmvk.grain"),
             }]);
         s.engine_lost();
     });
@@ -5014,7 +5014,7 @@ fn closing_saves_what_the_overlay_gesture_drew(gesture: impl FnOnce(&mut Rt)) {
 fn an_overlay_brush_stroke_is_saved_when_the_photo_closes() {
     use crate::masks::tests::{add, drag, on_photo, overlay_is_on, settled};
     closing_saves_what_the_overlay_gesture_drew(|rt| {
-        add(rt, "builtin.mask.brush");
+        add(rt, "bitmvk.mask.brush");
         settled(rt);
         assert!(overlay_is_on(&rt.state));
         let (from, to) = (on_photo(rt, [0.3, 0.3]), on_photo(rt, [0.6, 0.5]));
@@ -5026,7 +5026,7 @@ fn an_overlay_brush_stroke_is_saved_when_the_photo_closes() {
 fn an_overlay_handle_drag_is_saved_when_the_photo_closes() {
     use crate::masks::tests::{add, drag, handle_at, settled, skip_placing};
     closing_saves_what_the_overlay_gesture_drew(|rt| {
-        add(rt, "builtin.mask.radial");
+        add(rt, "bitmvk.mask.radial");
         skip_placing(rt);
         settled(rt);
         assert!(crate::masks::tests::overlay_is_on(&rt.state));
@@ -5046,7 +5046,7 @@ fn switching_the_crop_view_redraws_without_queueing_a_save() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
-    rt.update(|s, _| crate::add_tool(s, &prism_core::ToolId::new("builtin.geometry")));
+    rt.update(|s, _| crate::add_tool(s, &prism_core::ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added and saved", idle);
     let geometry = rt
         .state
@@ -5169,7 +5169,7 @@ fn closing_puts_an_edit_inside_the_autosave_delay_a_failed_record_and_a_failed_s
     settle(&mut rt, "a opens", |s| {
         s.has_preview && s.lib.editing == Some(a)
     });
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let tool = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| {
         set_param(
@@ -5238,7 +5238,7 @@ fn pausing_or_stopping_the_app_puts_a_drag_step_younger_than_the_autosave_delay_
         settle(&mut rt, "imported", idle);
         open_from_library(&mut rt, "fake:a");
         let a = photo_id(&rt.state, "fake:a");
-        tap(&mut rt, "tool-builtin.tone");
+        tap(&mut rt, "tool-bitmvk.tone");
         let tool = rt.state.session.doc.pending().unwrap().id();
         rt.update(|s, _| {
             set_param(

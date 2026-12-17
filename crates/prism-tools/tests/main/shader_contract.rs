@@ -8,7 +8,7 @@ use prism_core::render::{Coverage, Render};
 use prism_core::tool::{Blob, BlobData, PassForm, PassWrites, ToolDef, ToolKind};
 use prism_core::{DeviceLimits, Engine, Registry, RenderRequest, Size, ToolId};
 
-const TOOLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tools");
+const TOOLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../prism-tools/tools");
 const RAW: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/raw_passes");
 
 fn with_raw_passes(tool: &str, dir: &str, id: &str, passes: &[&str]) -> ToolDef {
@@ -48,13 +48,13 @@ fn engine_with(extra: Vec<ToolDef>) -> Engine {
 fn run_form_passes_render_like_their_raw_originals() {
     let eng = engine_with(vec![
         with_raw_passes(
-            "builtin.sharpen",
+            "bitmvk.sharpen",
             "sharpen",
             "test.raw_sharpen",
             &["blur_h.wgsl", "blur_v.wgsl"],
         ),
         with_raw_passes(
-            "builtin.presence",
+            "bitmvk.presence",
             "presence",
             "test.raw_presence",
             &[
@@ -65,7 +65,7 @@ fn run_form_passes_render_like_their_raw_originals() {
             ],
         ),
         with_raw_passes(
-            "builtin.demosaic.bilinear",
+            "bitmvk.demosaic.bilinear",
             "demosaic/bilinear",
             "test.raw_bilinear",
             &["main.wgsl"],
@@ -81,7 +81,7 @@ fn run_form_passes_render_like_their_raw_originals() {
     };
     both("sharpen", &|rec, ns| {
         let tool = if ns == "builtin" {
-            "builtin.sharpen"
+            "bitmvk.sharpen"
         } else {
             "test.raw_sharpen"
         };
@@ -93,7 +93,7 @@ fn run_form_passes_render_like_their_raw_originals() {
     });
     both("presence", &|rec, ns| {
         let tool = if ns == "builtin" {
-            "builtin.presence"
+            "bitmvk.presence"
         } else {
             "test.raw_presence"
         };
@@ -114,7 +114,7 @@ fn run_form_passes_render_like_their_raw_originals() {
         render(&eng, &rec)
     };
     let d = max_diff(
-        &mosaic("bayer-new", "builtin.demosaic.bilinear"),
+        &mosaic("bayer-new", "bitmvk.demosaic.bilinear"),
         &mosaic("bayer-raw", "test.raw_bilinear"),
     );
     assert!(d <= FLOAT_TOL, "bilinear: {d}");
@@ -128,7 +128,7 @@ fn subject_mask(
 ) {
     let src = inst(eng, rec, tool, f);
     let src_id = src.id();
-    let boost = inst(eng, rec, "builtin.tone", |p| {
+    let boost = inst(eng, rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
     let ms = masked(
@@ -186,26 +186,26 @@ fn stressed(
     Vec<f32>,
 ) {
     let mut rec = pattern_record(eng, "stress");
-    push(eng, &mut rec, "builtin.tone", |p| {
+    push(eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
-    push(eng, &mut rec, "builtin.presence", |p| {
+    push(eng, &mut rec, "bitmvk.presence", |p| {
         set_field(p, "presence", "texture", 100.0f32);
         set_field(p, "presence", "clarity", 100.0f32);
         set_field(p, "presence", "dehaze", 100.0f32);
     });
-    push(eng, &mut rec, "builtin.grain", |p| p.set("amount", 50.0f32));
-    push(eng, &mut rec, "builtin.sharpen", |p| {
+    push(eng, &mut rec, "bitmvk.grain", |p| p.set("amount", 50.0f32));
+    push(eng, &mut rec, "bitmvk.sharpen", |p| {
         p.set("amount", 300.0f32);
         p.set("radius", 3.0f32);
     });
-    push(eng, &mut rec, "builtin.geometry", |p| {
+    push(eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "rotate", 7.0f32)
     });
-    subject_mask(eng, &mut rec, "builtin.mask.subject", |p| {
+    subject_mask(eng, &mut rec, "bitmvk.mask.subject", |p| {
         p.set("feather", 50.0f32)
     });
-    let feather = inst(eng, &mut rec, "builtin.mask.feather", |p| {
+    let feather = inst(eng, &mut rec, "bitmvk.mask.feather", |p| {
         p.set("radius", 200.0f32)
     });
     let ms_id: InstanceId = rec.stack().last().unwrap().id();
@@ -242,10 +242,10 @@ fn claims_every_texel(def: &&ToolDef) -> bool {
 }
 
 const EVERY_TEXEL_CLAIMANTS_RENDERED: [&str; 4] = [
-    "builtin.demosaic.mhc",
-    "builtin.mask.feather",
-    "builtin.mask.subject",
-    "builtin.presence",
+    "bitmvk.demosaic.mhc",
+    "bitmvk.mask.feather",
+    "bitmvk.mask.subject",
+    "bitmvk.presence",
 ];
 
 fn mhc_mosaic(eng: &Engine) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
@@ -258,7 +258,7 @@ fn mhc_mosaic(eng: &Engine) -> prism_core::render::Pixels<prism_core::render::En
         eng,
         mosaic_texels_source("mhc-marker", Size::new(W, H), cfa, data),
     );
-    eng.set_demosaic(&mut rec, &ToolId::new("builtin.demosaic.mhc"))
+    eng.set_demosaic(&mut rec, &ToolId::new("bitmvk.demosaic.mhc"))
         .unwrap();
     render(eng, &rec)
 }

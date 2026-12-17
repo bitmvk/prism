@@ -27,13 +27,13 @@ fn errors(issues: &[Issue]) -> usize {
 fn validation_rules() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "val");
-    push(&eng, &mut rec, "builtin.mask.radial", |_| {});
-    push_as_saved(&eng, &mut rec, "builtin.tone", |p| p.set("bogus", 1.0f32));
+    push(&eng, &mut rec, "bitmvk.mask.radial", |_| {});
+    push_as_saved(&eng, &mut rec, "bitmvk.tone", |p| p.set("bogus", 1.0f32));
     assert_eq!(errors(&eng.validate(&rec)), 2, "{:?}", eng.validate(&rec));
 
     let mut rec = pattern_record(&eng, "val");
-    let geom = inst(&eng, &mut rec, "builtin.geometry", |_| {});
-    let src = inst(&eng, &mut rec, "builtin.mask.radial", |_| {});
+    let geom = inst(&eng, &mut rec, "bitmvk.geometry", |_| {});
+    let src = inst(&eng, &mut rec, "bitmvk.mask.radial", |_| {});
     let ms = masked(
         &mut rec,
         "m",
@@ -57,10 +57,10 @@ fn validation_rules() {
     );
 
     let mut rec = pattern_record(&eng, "val");
-    push(&eng, &mut rec, "builtin.vignette", |p| {
+    push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -20.0f32)
     });
-    push(&eng, &mut rec, "builtin.geometry", |_| {});
+    push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let issues = eng.validate(&rec);
     assert_eq!(errors(&issues), 0);
     assert!(
@@ -85,10 +85,10 @@ fn validation_rules() {
 fn validation_ignores_tools_that_will_not_run() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "val-skipped");
-    push(&eng, &mut rec, "builtin.vignette", |p| {
+    push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -20.0f32)
     });
-    let geometry = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let geometry = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let source = rec.source().id.clone();
     eng.set_gpu_skips([(source.clone(), geometry)]);
     let issues = eng.validate(&rec);
@@ -97,7 +97,7 @@ fn validation_ignores_tools_that_will_not_run() {
         "a skipped geometry is no sibling the vignette must follow: {issues:?}"
     );
 
-    let bad = push_as_saved(&eng, &mut rec, "builtin.grain", |p| {
+    let bad = push_as_saved(&eng, &mut rec, "bitmvk.grain", |p| {
         p.set("no_such_param", 1.0f32)
     });
     assert_eq!(
@@ -129,22 +129,22 @@ fn validation_ignores_tools_that_will_not_run() {
 fn insert_index_follows_placement() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "ins");
-    push(&eng, &mut rec, "builtin.tone", |_| {});
-    push(&eng, &mut rec, "builtin.sharpen", |_| {});
+    push(&eng, &mut rec, "bitmvk.tone", |_| {});
+    push(&eng, &mut rec, "bitmvk.sharpen", |_| {});
     let at =
         |rec: &prism_core::EditRecord, t: &str| eng.insert_index(rec, &prism_core::ToolId::new(t));
-    assert_eq!(at(&rec, "builtin.tone"), 1);
-    assert_eq!(at(&rec, "builtin.tone_curve"), 1);
-    assert_eq!(at(&rec, "builtin.geometry"), 2);
+    assert_eq!(at(&rec, "bitmvk.tone"), 1);
+    assert_eq!(at(&rec, "bitmvk.tone_curve"), 1);
+    assert_eq!(at(&rec, "bitmvk.geometry"), 2);
 
     let mut rec = pattern_record(&eng, "ins-adv");
-    push(&eng, &mut rec, "builtin.geometry", |_| {});
-    assert_eq!(at(&rec, "builtin.vignette"), 1);
+    push(&eng, &mut rec, "bitmvk.geometry", |_| {});
+    assert_eq!(at(&rec, "bitmvk.vignette"), 1);
 
     let mut rec = pattern_record(&eng, "ins-adv2");
-    push(&eng, &mut rec, "builtin.tone", |_| {});
-    push(&eng, &mut rec, "builtin.vignette", |_| {});
-    assert_eq!(at(&rec, "builtin.geometry"), 1);
+    push(&eng, &mut rec, "bitmvk.tone", |_| {});
+    push(&eng, &mut rec, "bitmvk.vignette", |_| {});
+    assert_eq!(at(&rec, "bitmvk.geometry"), 1);
 }
 
 fn mosaic_record(eng: &prism_core::Engine, name: &str, f: impl Fn(u32, u32) -> f32) -> Photo {
@@ -167,7 +167,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     let mut rec = mosaic_record(&eng, "raw-white", |_, _| 1.0);
     let def = eng
         .registry()
-        .tool(&prism_core::ToolId::new("builtin.raw.highlight_clip"))
+        .tool(&prism_core::ToolId::new("bitmvk.raw.highlight_clip"))
         .unwrap()
         .clone();
     let mut clip = rec.instance(&def);
@@ -184,7 +184,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
 
     let ex = rec.instance(
         eng.registry()
-            .tool(&prism_core::ToolId::new("builtin.tone"))
+            .tool(&prism_core::ToolId::new("bitmvk.tone"))
             .unwrap(),
     );
     rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(ex));
@@ -193,7 +193,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
 
 #[test]
 fn raw_block_instances_have_a_source_frame_context() {
-    let mut def = common::builtin_variant("builtin.raw.highlight_clip");
+    let mut def = common::builtin_variant("bitmvk.raw.highlight_clip");
     def.id = prism_core::ToolId::new("test.raw.highlight_clip");
     let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
     let seen_cb = seen.clone();
@@ -262,10 +262,10 @@ fn srgb_encode(l: f32) -> f32 {
 fn export_matches_screen_and_embeds_icc() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "export");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
-    push(&eng, &mut rec, "builtin.vignette", |p| {
+    push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -40.0f32)
     });
     let dir = temp_dir("export");
@@ -384,13 +384,13 @@ fn export_image_sizes_to_the_long_edge_without_upscaling() {
 fn cache_resumes_from_the_deepest_unchanged_entry() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "cache");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    push(&eng, &mut rec, "builtin.sharpen", |p| {
+    push(&eng, &mut rec, "bitmvk.sharpen", |p| {
         p.set("amount", 50.0f32)
     });
-    let last = push(&eng, &mut rec, "builtin.vignette", |p| {
+    let last = push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -30.0f32)
     });
     let (_, s1) = eng
@@ -486,10 +486,10 @@ fn a_stale_render_is_abandoned_between_stack_entries() {
     use std::sync::atomic::{AtomicU32, Ordering};
     let eng = engine();
     let mut rec = pattern_record(&eng, "abandon");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -563,10 +563,10 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     let eng = engine();
     let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
     let mut plain = pattern_record(&eng, "output-map");
-    let geom = push(&eng, &mut plain, "builtin.geometry", |_| {});
+    let geom = push(&eng, &mut plain, "bitmvk.geometry", |_| {});
 
     let mut toned = plain.clone();
-    push(&eng, &mut toned, "builtin.tone", |_| {});
+    push(&eng, &mut toned, "bitmvk.tone", |_| {});
     let map = eng
         .output_map(Caller::Plan, &plain, &toned)
         .unwrap()
@@ -651,12 +651,12 @@ fn output_map_lines_up_two_records_through_their_geometry() {
 fn handles_map_through_geometry_above_and_back() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "handles");
-    let src = inst(&eng, &mut rec, "builtin.mask.linear", |p| {
+    let src = inst(&eng, &mut rec, "bitmvk.mask.linear", |p| {
         p.set("start", Pt::new(0.4, 0.3));
         p.set("end", Pt::new(0.6, 0.3));
     });
     let src_id = src.id();
-    let exp = inst(&eng, &mut rec, "builtin.tone", |_| {});
+    let exp = inst(&eng, &mut rec, "bitmvk.tone", |_| {});
     let ms = masked(
         &mut rec,
         "m",
@@ -666,7 +666,7 @@ fn handles_map_through_geometry_above_and_back() {
     rec.edit(eng.registry(), |rec| {
         rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
     });
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -680,7 +680,7 @@ fn handles_map_through_geometry_above_and_back() {
             Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)),
         );
     });
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -707,7 +707,7 @@ fn handles_map_through_geometry_above_and_back() {
     let geom_id = rec.stack()[1].id();
     let def = eng
         .registry()
-        .tool(&prism_core::ToolId::new("builtin.geometry"))
+        .tool(&prism_core::ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let ctx = eng.tool_ctx(Caller::Plan, &rec, geom_id).unwrap();
@@ -803,7 +803,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
     let base = render(&eng, &rec);
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
     let src_id = src.id();
-    let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let exp = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", -2.0f32)
     });
     let ms = masked(
@@ -866,7 +866,7 @@ fn bake_size_renders_the_input_at_the_asked_size() {
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
     let src_id = src.id();
     let base = render(&eng, &rec);
-    let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let exp = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", -2.0f32)
     });
     let ms = masked(
@@ -896,11 +896,11 @@ fn bake_size_renders_the_input_at_the_asked_size() {
 fn mask_modifier_feathers_edges() {
     let eng = engine();
     let mut rec = flat_record(&eng, "feather", 0.18);
-    let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
+    let src = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
         p.set("center", Pt::new(0.5, 0.375));
         p.set("feather", 0.0f32);
     });
-    let exp = inst(&eng, &mut rec, "builtin.tone", |_| {});
+    let exp = inst(&eng, &mut rec, "bitmvk.tone", |_| {});
     let ms = masked(
         &mut rec,
         "hard",
@@ -921,7 +921,7 @@ fn mask_modifier_feathers_edges() {
             .count()
     };
     let hard = soft_count(&mut rec);
-    let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
+    let feather = inst(&eng, &mut rec, "bitmvk.mask.feather", |p| {
         p.set("radius", 6.0f32)
     });
     rec.edit(eng.registry(), |rec| {
@@ -1212,7 +1212,7 @@ fn open_from_path_and_stores_roundtrip() {
     assert_eq!(img.image().size, Size::new(W, H));
     let out = render(&eng, &rec);
     assert_eq!((px(&out, 63, 47)[0] * 255.0).round() as u8, 255);
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
     SidecarStore.save(&img.image().id, &rec).unwrap();
@@ -1249,7 +1249,7 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
     for (f, invert) in cases {
         let mut rec = pattern_record(&eng, "looks");
         let lut = cube(f);
-        push(&eng, &mut rec, "builtin.lut", |p| {
+        push(&eng, &mut rec, "bitmvk.lut", |p| {
             p.set("lut", ParamValue::Blob(Some(lut.content_ref())))
         });
         rec.edit(eng.registry(), |rec| rec.put_blob(lut));
@@ -1274,7 +1274,7 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
                 .collect(),
         )
     };
-    push(&eng, &mut rec, "builtin.hsl", |p| {
+    push(&eng, &mut rec, "bitmvk.hsl", |p| {
         p.set("bands", ParamValue::List(vec![band(-100.0); 8]))
     });
     let p = px(&render(&eng, &rec), 63, 0);
@@ -1284,7 +1284,7 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
     );
 
     let mut rec = pattern_record(&eng, "looks");
-    push(&eng, &mut rec, "builtin.color_grading", |p| {
+    push(&eng, &mut rec, "bitmvk.color_grading", |p| {
         p.set(
             "shadows",
             prism_core::params::WheelVal {
@@ -1308,7 +1308,7 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
     );
 
     let mut rec = pattern_record(&eng, "looks");
-    push(&eng, &mut rec, "builtin.gradient_map", |p| {
+    push(&eng, &mut rec, "bitmvk.gradient_map", |p| {
         p.set(
             "ramp",
             prism_core::params::ColorRamp {
@@ -1489,12 +1489,12 @@ fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
 fn renaming_reuses_every_cached_result() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "rename-cache");
-    let tone = push(&eng, &mut rec, "builtin.tone", |p| {
+    let tone = push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    let source = inst(&eng, &mut rec, "builtin.mask.radial", |_| {});
+    let source = inst(&eng, &mut rec, "bitmvk.mask.radial", |_| {});
     let source_id = source.id();
-    let adjustment = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let adjustment = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", -0.5f32)
     });
     let adjustment_id = adjustment.id();
@@ -1508,7 +1508,7 @@ fn renaming_reuses_every_cached_result() {
     rec.edit(eng.registry(), |rec| {
         rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
     });
-    push(&eng, &mut rec, "builtin.vignette", |p| {
+    push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -30.0f32)
     });
     let (before, _) = eng
@@ -1555,7 +1555,7 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     image::save_buffer(&path, &bytes, W, H, image::ExtendedColorType::Rgba8).unwrap();
     let src = PathSource(path.clone());
     let (img, mut rec) = eng.open(&src, &SidecarStore).unwrap();
-    let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
+    let tone = push(&eng, &mut rec, "bitmvk.tone", |_| {});
     let ms = masked(&mut rec, "Sky", vec![], vec![]);
     let mask_id = ms.id();
     rec.edit(eng.registry(), |rec| {
@@ -1596,7 +1596,7 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
 fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_tool_is_installed() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "format-v3-enums");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -1604,13 +1604,15 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
             prism_core::params::OptionKey::new("4_5"),
         );
     });
-    push(&eng, &mut rec, "builtin.white_balance", |p| {
+    push(&eng, &mut rec, "bitmvk.white_balance", |p| {
         p.set("mode", ParamValue::Enum("custom".into()));
     });
-    let missing = push(&eng, &mut rec, "builtin.white_balance", |_| {});
+    let missing = push(&eng, &mut rec, "bitmvk.white_balance", |_| {});
     let mut json = serde_json::to_value(&rec.rec).unwrap();
     json["format_version"] = 3.into();
     let stack = json["stack"].as_array_mut().unwrap();
+    stack[0]["Tool"]["tool"] = "builtin.geometry".into();
+    stack[1]["Tool"]["tool"] = "builtin.white_balance".into();
     stack[0]["Tool"]["params"]["crop"]["struct"]["aspect"] = serde_json::json!({ "enum": 3 });
     stack[0]["Tool"]["params"]["crop"]["struct"]["rotate90"] = serde_json::json!({ "enum": 0 });
     stack[1]["Tool"]["params"]["mode"] = serde_json::json!({ "enum": 1 });
@@ -1651,7 +1653,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
 
     let mut installed = registry();
     let mut def = installed
-        .tool(&ToolId::new("builtin.white_balance"))
+        .tool(&ToolId::new("bitmvk.white_balance"))
         .unwrap()
         .clone();
     def.id = ToolId::new("ann.uninstalled");
@@ -1671,7 +1673,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
 fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_option_key() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "format-v3-migrate");
-    let saved_id = push(&eng, &mut rec, "builtin.white_balance", |p| {
+    let saved_id = push(&eng, &mut rec, "bitmvk.white_balance", |p| {
         p.set("temperature", 6000.0f32)
     });
     let mut json = serde_json::to_value(&rec.rec).unwrap();
@@ -1686,7 +1688,7 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
     let saved = serde_json::to_value(&without_the_tool).unwrap();
 
     let mut v2 = registry()
-        .tool(&ToolId::new("builtin.white_balance"))
+        .tool(&ToolId::new("bitmvk.white_balance"))
         .unwrap()
         .clone();
     v2.id = ToolId::new("ann.white_balance");
@@ -1728,7 +1730,7 @@ fn a_render_stopping_at_an_instance_outside_the_stack_is_refused() {
     let eng = engine();
     let rec = pattern_record(&eng, "stop-outside");
     let mut other = rec.clone();
-    let elsewhere = push(&eng, &mut other, "builtin.grain", |_| {});
+    let elsewhere = push(&eng, &mut other, "bitmvk.grain", |_| {});
     let full = Render::preview(
         RenderRequest::full(RenderScale::SOURCE),
         prism_core::render::NEVER_STALE,
@@ -1743,10 +1745,10 @@ fn a_render_stopping_at_an_instance_outside_the_stack_is_refused() {
 fn a_reload_keeps_the_compiled_pipelines_of_unchanged_tools() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "reload-pipelines");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    push(&eng, &mut rec, "builtin.vignette", |p| {
+    push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -30.0f32)
     });
     render(&eng, &rec);
@@ -1798,7 +1800,7 @@ writes = { name = "out", format = "rgba16f" }
     with_halves.add_tool(def).unwrap();
     let eng = prism_core::engine::KeyedEngine::new(gpu(), with_halves).engine;
     let mut rec = pattern_record(&eng, "swap-drops");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     push(&eng, &mut rec, "test.halves", |_| {});
@@ -1869,7 +1871,7 @@ writes = { name = "out", format = "rgba16f" }
         let out = render(&eng, rec);
         px(&out, out.size.w - 2, out.size.h / 2)
     };
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
     render(&eng, &rec);

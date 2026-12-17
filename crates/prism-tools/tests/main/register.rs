@@ -205,29 +205,31 @@ fn a_tools_output_depends_on_the_frame_when_its_shader_reads_placement_or_it_pro
     assert_eq!(
         depends,
         [
-            "builtin.geometry",
-            "builtin.grain",
-            "builtin.mask.brush",
-            "builtin.mask.linear",
-            "builtin.mask.radial",
-            "builtin.mask.subject",
-            "builtin.presence",
-            "builtin.raw.vignette",
-            "builtin.vignette",
+            "bitmvk.geometry",
+            "bitmvk.grain",
+            "bitmvk.mask.brush",
+            "bitmvk.mask.linear",
+            "bitmvk.mask.radial",
+            "bitmvk.mask.subject",
+            "bitmvk.presence",
+            "bitmvk.raw.vignette",
+            "bitmvk.vignette",
         ]
     );
 }
 
 fn grain_with(param: &str) -> Result<ToolDef, prism_core::package::PackageError> {
-    let toml = include_str!("../../tools/grain/tool.toml").replacen(
+    let toml = include_str!("../../../../prism-tools/tools/grain/tool.toml").replacen(
         "\n[kind]",
         &format!("\n{param}\n\n[kind]"),
         1,
     );
     ToolDef::from_files(&move |name| match name {
         "tool.toml" => Some(toml.clone().into_bytes()),
-        "icon.svg" => Some(include_bytes!("../../tools/grain/icon.svg").to_vec()),
-        "shader.wgsl" => Some(include_bytes!("../../tools/grain/shader.wgsl").to_vec()),
+        "icon.svg" => Some(include_bytes!("../../../../prism-tools/tools/grain/icon.svg").to_vec()),
+        "shader.wgsl" => {
+            Some(include_bytes!("../../../../prism-tools/tools/grain/shader.wgsl").to_vec())
+        }
         _ => None,
     })
 }

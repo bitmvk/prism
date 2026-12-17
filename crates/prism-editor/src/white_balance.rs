@@ -6,7 +6,7 @@ use prism_core::tool::{Ctx, ToolDef, ToolId};
 use rune::tok::{self, type_};
 use rune::{El, col, el, text};
 
-const WHITE_BALANCE: &str = "builtin.white_balance";
+const WHITE_BALANCE: &str = "bitmvk.white_balance";
 
 pub(crate) fn is_white_balance(tool: &ToolId) -> bool {
     tool.0 == WHITE_BALANCE

@@ -198,7 +198,7 @@ fn every_geometry_tool_samples_where_its_script_says_its_inverse_lands() {
 fn a_perspective_crop_samples_where_its_script_says_its_inverse_lands() {
     let eng = engine();
     let def = (eng.registry())
-        .tool(&prism_core::ToolId::new("builtin.geometry"))
+        .tool(&prism_core::ToolId::new("bitmvk.geometry"))
         .unwrap();
     let mut params = def.default_params();
     let perspective = prism_core::params::OptionKey::new("perspective");

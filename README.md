@@ -35,7 +35,8 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 | Crate | What it is |
 |---|---|
 | `crates/prism-core` | Color management, ICC, parameter schema → WGSL codegen, tool registry (naga-validated), edit record with masked ministacks, tiled GPU executor (wgpu), raw decoding (rawler), export |
-| `crates/prism-tools` | Built-in tools as packages under `tools/` (tone, color, curves, HSL, grading, LUT, sharpen, clarity, geometry (crop & rotate, perspective, distortion), masks, demosaic: Malvar-He-Cutler and bilinear) |
+| `prism-tools` | Submodule of [bitmvk/prism-tools](https://github.com/bitmvk/prism-tools), where every tool is developed and released: tone, color, curves, HSL, grading, LUT, sharpen, noise reduction, blur, geometry, masks, lens corrections, demosaic |
+| `crates/prism-tools` | Bundles the pinned `prism-tools` packages into the app, and installs newer ones from tool sources (`bitmvk/prism-tools` by default) |
 | `crates/prism-editor` | The editor app (Rune UI) shared by every platform: library, editor, masks, export, and the API each binary starts it with in its layout (`prism_editor::{Layout, Shell, app}`, with the platform's media through `prism_editor::editor::platform`); `cargo run -p prism-editor --bin prism-phone` runs the phone layout on desktop |
 | `crates/prism-android` | The Android app: a thin shell over `prism-editor` (entry point, MediaStore and HEIC bridge, Kotlin activity, manifest and resources) |
 | `crates/prism-ml` | The model store and inference for AI masks and matting (ONNX Runtime and LiteRT), the model catalogue's downloads, and the in-app model bench |
@@ -65,6 +66,7 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 ## Build
 
 ```sh
+git submodule update --init            # the bundled tools, in prism-tools/
 cargo test --workspace                 # needs a Vulkan device (lavapipe works)
 scripts/build-apk.sh                   # needs ANDROID_HOME (platform, build-tools, NDK) and kotlinc
 ```

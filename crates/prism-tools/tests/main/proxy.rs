@@ -26,15 +26,15 @@ fn mosaiced(eng: &Engine, name: &str) -> Photo {
 }
 
 fn stack(eng: &Engine, rec: &mut EditRecord) {
-    push(eng, rec, "builtin.tone", |p| {
+    push(eng, rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.4f32);
         set_field(p, "tone", "contrast", 15.0f32);
     });
-    push(eng, rec, "builtin.sharpen", |p| {
+    push(eng, rec, "bitmvk.sharpen", |p| {
         p.set("amount", 80.0f32);
         p.set("radius", 1.5f32);
     });
-    push(eng, rec, "builtin.presence", |p| {
+    push(eng, rec, "bitmvk.presence", |p| {
         set_field(p, "presence", "clarity", 40.0f32)
     });
 }
@@ -164,10 +164,10 @@ fn interactive_frame_from_finer_proxy_matches_direct_and_reuses_it() {
 
 fn tiling_record(eng: &Engine, name: &str) -> Photo {
     let mut rec = mosaiced(eng, name);
-    push(eng, &mut rec, "builtin.tone", |p| {
+    push(eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
-    push(eng, &mut rec, "builtin.sharpen", |p| {
+    push(eng, &mut rec, "bitmvk.sharpen", |p| {
         p.set("amount", 60.0f32);
         p.set("radius", 1.0f32);
     });
@@ -293,10 +293,10 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, Photo, f32) {
         &eng,
         mosaic_texels_source(name, Size::new(W, H), Cfa::bayer("RGGB"), data),
     );
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         let side = [1.0, H as f32 / W as f32];
         let [x0, y0] = side.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = side.map(|v| v * (1.0 + keep) / 2.0);
@@ -753,10 +753,10 @@ fn a_much_denser_proxy_is_sampled_down_and_replaced() {
 fn proxy_matches_direct_with_geometry() {
     let eng = engine();
     let mut rec = mosaiced(&eng, "proxy-geom");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.2f32)
     });
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "rotate", 9.0f32);
         set_field(
             p,
@@ -812,14 +812,14 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
         &eng,
         mosaic_texels_source("binned-4k", Size::new(W, H), Cfa::bayer("RGGB"), data),
     );
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.35f32)
     });
-    push(&eng, &mut rec, "builtin.sharpen", |p| {
+    push(&eng, &mut rec, "bitmvk.sharpen", |p| {
         p.set("amount", 80.0f32);
         p.set("radius", 2.0f32);
     });
-    push(&eng, &mut rec, "builtin.presence", |p| {
+    push(&eng, &mut rec, "bitmvk.presence", |p| {
         set_field(p, "presence", "clarity", 35.0f32)
     });
 

@@ -46,11 +46,11 @@ mod panels;
 pub(crate) use panels::*;
 
 const LAYER_ORDER: [&str; 5] = [
-    "builtin.mask.brush",
-    "builtin.mask.linear",
-    "builtin.mask.radial",
-    "builtin.mask.color",
-    "builtin.mask.luminance",
+    "bitmvk.mask.brush",
+    "bitmvk.mask.linear",
+    "bitmvk.mask.radial",
+    "bitmvk.mask.color",
+    "bitmvk.mask.luminance",
 ];
 pub(crate) fn layer_tools(eng: &Engine) -> Vec<&ToolDef> {
     let mut defs: Vec<&ToolDef> = (eng.registry().tools())
@@ -112,7 +112,7 @@ pub(crate) struct LayerType {
     pub(crate) invert: bool,
 }
 
-const FEATHER_TOOL: &str = "builtin.mask.feather";
+const FEATHER_TOOL: &str = "bitmvk.mask.feather";
 pub(crate) const OVERLAY_ALPHA: f32 = 0.5;
 pub(crate) const OVERLAY_RGB: [u8; 3] = [235, 40, 40];
 pub(crate) const FLASH_SECS: f64 = 0.8;
@@ -2434,7 +2434,7 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
             crate::set_param_value(s, id, &path, v, Progress::Completed);
         }
     };
-    let tool = |name: &str| ToolId::new(&format!("builtin.mask.{name}"));
+    let tool = |name: &str| ToolId::new(&format!("bitmvk.mask.{name}"));
     let first = if matches!(mode, "radial" | "linear" | "color") {
         mode
     } else {
@@ -2493,7 +2493,7 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
         }
         "adjust" => {
             select_mask(s, Some(mask));
-            crate::add_tool(s, &ToolId::new("builtin.tone"));
+            crate::add_tool(s, &ToolId::new("bitmvk.tone"));
         }
         _ => {}
     }

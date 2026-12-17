@@ -12,7 +12,7 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
     let eng = rt.state.engine.cloned().unwrap();
     let tools: Vec<ToolId> = tool_order(&eng).iter().map(|d| d.id.clone()).collect();
     assert!(tools.len() >= 12, "{tools:?}");
-    assert!(tools.contains(&ToolId::new("builtin.white_balance")));
+    assert!(tools.contains(&ToolId::new("bitmvk.white_balance")));
     for t in &tools {
         assert!(
             rt.state.icons.knows_the_tool(t),
@@ -43,7 +43,7 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
 
 fn every_kind_tool() -> ToolDef {
     let mut def = test_tool("test.every_kind", vec![]);
-    let temperature = (prism_tools::builtin("builtin.white_balance")
+    let temperature = (prism_tools::builtin("bitmvk.white_balance")
         .def()
         .params
         .iter())
@@ -688,7 +688,7 @@ fn wheel_hue_ramp_is_the_applied_tint() {
     let [_, base_a, base_b] = rendered(&rec);
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.color_grading"))
+        .tool(&ToolId::new("bitmvk.color_grading"))
         .unwrap()
         .clone();
     for degrees in (0..360).step_by(5) {
@@ -821,7 +821,7 @@ fn wheel_disc_has_no_colour_seams() {
 #[test]
 fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
     settle(&mut rt, "color grading", idle);
     let id = rt
         .state
@@ -919,7 +919,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
 #[test]
 fn wheel_double_tap_resets_to_default() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
     settle(&mut rt, "color grading", idle);
     let id = rt
         .state
@@ -1013,7 +1013,7 @@ fn range_and_on_canvas_math_maps_values() {
 #[test]
 fn slider_tap_on_the_thumb_does_nothing() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.open_committed_tool().expect("exposure selected");
     let path = param_path!("tone.exposure").clone();
@@ -1081,7 +1081,7 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     assert_eq!(labels, ["Shadows", "Midtones", "Highlights", "Global"]);
 
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
     settle(&mut rt, "color grading", idle);
     let id = rt
         .state
@@ -1183,7 +1183,7 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
 #[test]
 fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let path = |k: &str| param_path!("geometry").clone().field(k);
@@ -1250,7 +1250,7 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
 #[test]
 fn slider_drag_back_to_its_start_does_not_step_on_release() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.open_committed_tool().expect("exposure selected");
     let path = param_path!("tone.exposure").clone();
@@ -1388,7 +1388,7 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
 fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     let mut rt = opened();
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     rt.frame(0.0);
     let id = rt
         .state
@@ -1442,7 +1442,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
         )
     });
     settle(&mut rt, "tone edit", idle);
-    assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
+    assert_eq!(instances(&rt.state), [("bitmvk.tone".to_string(), true)]);
     assert_eq!(rt.state.open_committed_tool(), Some(id));
     assert!(rt.state.session.doc.pending().is_none());
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -1477,7 +1477,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
         Some(0.0)
     );
 
-    tap(&mut rt, "tool-builtin.presence");
+    tap(&mut rt, "tool-bitmvk.presence");
     rt.frame(0.0);
     let pid = rt
         .state
@@ -1513,8 +1513,8 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     assert_eq!(
         instances(&rt.state),
         [
-            ("builtin.tone".to_string(), true),
-            ("builtin.presence".to_string(), true)
+            ("bitmvk.tone".to_string(), true),
+            ("bitmvk.presence".to_string(), true)
         ]
     );
     let params = rt
@@ -1847,7 +1847,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
 #[test]
 fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_double_tap() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone_curve")));
     settle(&mut rt, "tone_curve added", idle);
     let id = rt.state.open_committed_tool().unwrap();
 
@@ -2044,7 +2044,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
 #[test]
 fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_point() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone_curve")));
     settle(&mut rt, "tone_curve added", idle);
     let id = rt.state.open_committed_tool().unwrap();
     let curve_of = |rt: &Runtime<State>, path: &ParamPath| match current_value(&rt.state, id, path)
@@ -2154,7 +2154,7 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
 #[test]
 fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone_curve")));
     settle(&mut rt, "tone_curve added", idle);
     let id = rt.state.open_committed_tool().unwrap();
     rt.frame(0.0);
@@ -2204,7 +2204,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let (tx, ty) = rt.find(crate::tool_row::keys::TOOLS).expect("tool row");
     rt.wheel_xy(tx, ty, -1000.0, 0.0);
     rt.frame(1.0);
-    tap(&mut rt, "tool-builtin.tone_curve");
+    tap(&mut rt, "tool-bitmvk.tone_curve");
     rt.frame(0.0);
     assert!(
         rt.find(&crate::widgets::keys::graph(&param_key(id, &hs_path)))
@@ -2260,7 +2260,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
 #[test]
 fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selection() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.hsl")));
     settle(&mut rt, "hsl added", idle);
     let id = rt.state.open_committed_tool().unwrap();
     rt.frame(0.0);
@@ -2303,7 +2303,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
 
     close_panel(&mut rt);
     rt.frame(0.0);
-    tap(&mut rt, "tool-builtin.hsl");
+    tap(&mut rt, "tool-bitmvk.hsl");
     rt.frame(0.0);
     assert_eq!(
         name_text(&rt).as_deref(),
@@ -2536,7 +2536,7 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
     use prism_core::geom::Mat3;
 
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.channel_mixer")));
     settle(&mut rt, "channel mixer added", idle);
     let id = rt
         .state
@@ -2613,7 +2613,7 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
 fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     let mut rt = opened();
 
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
     settle(&mut rt, "color grading", idle);
     let cg = rt.state.open_committed_tool().expect("color grading");
     let sat = Field::from(param_path!("shadows")).comp(1);
@@ -2643,7 +2643,7 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
         "Enter a whole number"
     );
 
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.channel_mixer")));
     settle(&mut rt, "channel mixer", idle);
     let cm = rt.state.open_committed_tool().expect("channel mixer");
     let mat = param_path!("matrix").clone();
@@ -2736,7 +2736,7 @@ fn check_slider_heads(rt: &Runtime<State>) -> usize {
 #[test]
 fn slider_values_share_the_right_edge_and_the_names_line() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let id = rt.state.open_committed_tool().unwrap();
     let tone = |k: &str| param_path!("tone").clone().field(k);
     rt.update(|s, _| {
@@ -2750,7 +2750,7 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
         8,
         "tone's six sliders and Levels' two"
     );
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
     settle(&mut rt, "color grading", idle);
     rt.frame(0.5);
     assert_eq!(
@@ -2758,7 +2758,7 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
         4,
         "hue, Saturation, Luminance, Balance"
     );
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.hsl")));
     settle(&mut rt, "hsl", idle);
     rt.frame(0.5);
     assert_eq!(check_slider_heads(&rt), 3);
@@ -2767,7 +2767,7 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
 #[test]
 fn taps_between_adjacent_sliders_reach_the_right_control() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let id = rt.state.open_committed_tool().unwrap();
     let exposure = param_path!("tone.exposure").clone();
     let contrast = param_path!("tone.contrast").clone();
@@ -2863,7 +2863,7 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
 #[test]
 fn constrain_switch_appears_only_in_geometry_section() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let constrain_path = param_path!("geometry.constrain").clone();
@@ -2894,7 +2894,7 @@ fn constrain_switch_appears_only_in_geometry_section() {
 #[test]
 fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     let mut rt = opened_at((320.0, 700.0));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let aspect_path = param_path!("crop.aspect").clone();
@@ -3215,7 +3215,7 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
             v => panic!("{v:?}"),
         };
 
-        tap(&mut rt, "tool-builtin.color_grading");
+        tap(&mut rt, "tool-bitmvk.color_grading");
         settle_frames(&mut rt);
         let id = open_id(&rt);
         for i in 0..4 {
@@ -3241,7 +3241,7 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
         }
         close_panel(&mut rt);
 
-        tap(&mut rt, "tool-builtin.tone_curve");
+        tap(&mut rt, "tool-bitmvk.tone_curve");
         settle_frames(&mut rt);
         let id = open_id(&rt);
         let r = target(&rt, &widgets::curve_tab_key(id, None, 0));
@@ -3285,7 +3285,7 @@ fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0, 844.0), (360.0, 640.0), (320.0, 700.0)] {
         let mut rt = opened_at(size);
         let cap = (size.1 / 3.0).floor();
-        for tool in ["builtin.vignette", "builtin.white_balance", "builtin.tone"] {
+        for tool in ["bitmvk.vignette", "bitmvk.white_balance", "bitmvk.tone"] {
             rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
             settle_frames(&mut rt);
             let PanelView::Tool(id) = panel_view(&rt.state) else {
@@ -3294,7 +3294,7 @@ fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
             let content = crate::tool_panel::keys::panel_tool(id);
             let keys = slider_keys(&rt.state, id);
             let fits = panel_fits(&rt, &content, &keys, cap);
-            assert_eq!(fits, tool != "builtin.tone", "{size:?}: {tool}");
+            assert_eq!(fits, tool != "bitmvk.tone", "{size:?}: {tool}");
         }
     }
 }
@@ -3351,7 +3351,7 @@ fn enum_spec(key: &str, options: &[&str]) -> ParamSpec {
 }
 
 fn geometry_with_an_aspect_this_app_does_not_know() -> ToolDef {
-    let mut def = crate::app_tests::builtin_variant("builtin.geometry");
+    let mut def = crate::app_tests::builtin_variant("bitmvk.geometry");
     let mut specs: Vec<ParamSpec> = def.params.iter().cloned().collect();
     let crop = specs.iter_mut().find(|s| s.key == "crop").unwrap();
     let ParamKind::Struct { fields } = &mut crop.kind else {
@@ -3399,7 +3399,7 @@ fn a_newer_built_in_geometry_with_an_aspect_its_script_does_not_frame_still_show
     let mut rt = opened_with_engine(keyed_engine_with(vec![
         geometry_with_an_aspect_this_app_does_not_know(),
     ]));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     reopen_with_aspect(&mut rt, "16_9");
@@ -3497,7 +3497,7 @@ fn reopen_with_aspect(rt: &mut Runtime<State>, saved_aspect: &str) {
 #[test]
 fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_opens() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     reopen_with_aspect(&mut rt, "21_9");

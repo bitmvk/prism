@@ -1,4 +1,4 @@
-use crate::sources::{Entry, released_after_this_app};
+use crate::sources::{Entry, released_after_the_bundled_tools};
 use prism_core::package::{PackageAge, PackageError};
 use prism_core::registry::{DeviceLimits, Registry, ValidatedTool};
 use prism_core::tool::{ToolDef, ToolId};
@@ -25,7 +25,11 @@ pub fn is_builtin(id: &str) -> bool {
 
 fn supersedes_builtin(version: u32, builtin_version: u32, released: Option<&str>) -> bool {
     version > builtin_version
-        || (version == builtin_version && released.is_some_and(released_after_this_app))
+        || (version == builtin_version && released.is_some_and(released_after_the_bundled_tools))
+}
+
+pub fn outdates_the_bundled_copy(installed: &Package) -> bool {
+    (installed.released.as_deref()).is_some_and(released_after_the_bundled_tools)
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -412,18 +416,18 @@ mod tests {
     }
 
     fn grain(name: &str, version: u32) -> Files {
-        let toml = include_str!("../tools/grain/tool.toml")
+        let toml = include_str!("../../../prism-tools/tools/grain/tool.toml")
             .replace("name = \"Grain\"", &format!("name = \"{name}\""))
             .replace("version = 1", &format!("version = {version}"));
         Files::from([
             ("tool.toml".into(), toml.into_bytes()),
             (
                 "icon.svg".into(),
-                include_bytes!("../tools/grain/icon.svg").to_vec(),
+                include_bytes!("../../../prism-tools/tools/grain/icon.svg").to_vec(),
             ),
             (
                 "shader.wgsl".into(),
-                include_bytes!("../tools/grain/shader.wgsl").to_vec(),
+                include_bytes!("../../../prism-tools/tools/grain/shader.wgsl").to_vec(),
             ),
         ])
     }
@@ -448,7 +452,7 @@ mod tests {
 
     fn packed(files: &Files, rev: u32) -> (Vec<u8>, Entry) {
         let (zip, sha) = pack(files);
-        let e = entry("builtin.grain", rev, &zip, &sha);
+        let e = entry("bitmvk.grain", rev, &zip, &sha);
         (zip, e)
     }
 
@@ -534,12 +538,12 @@ mod tests {
     #[test]
     fn a_package_of_another_tool_is_refused() {
         let (zip, sha) = pack(&grain("Grain", 1));
-        let e = entry("builtin.other", 1, &zip, &sha);
+        let e = entry("bitmvk.other", 1, &zip, &sha);
         assert_eq!(
             verify(&e, &zip),
             Err(InstallError::WrongId {
-                expected: "builtin.other".into(),
-                found: "builtin.grain".into()
+                expected: "bitmvk.other".into(),
+                found: "bitmvk.grain".into()
             })
         );
     }
@@ -569,7 +573,7 @@ mod tests {
         assert!(e.runs_here());
         let store = Store::new(temp("luau"));
         store
-            .install("builtin", &e, &zip, DeviceLimits::MOBILE)
+            .install("bitmvk", &e, &zip, DeviceLimits::MOBILE)
             .unwrap();
         let loaded = store.load(&|_| true);
         let def = loaded[0].1.as_ref().unwrap().def();
@@ -599,7 +603,7 @@ mod tests {
         let store = Store::new(temp("format-next"));
         let needs_newer = Err(InstallError::ForOtherApp(PackageAge::NeedsNewerApp));
         assert_eq!(
-            store.install("builtin", &newer, &zip, DeviceLimits::MOBILE),
+            store.install("bitmvk", &newer, &zip, DeviceLimits::MOBILE),
             needs_newer
         );
         let mut files = grain_luau(STATUS);
@@ -623,9 +627,15 @@ mod tests {
         let files = |luau: &'static str| {
             move |n: &str| -> Option<Vec<u8>> {
                 Some(match n {
-                    "tool.toml" => include_bytes!("../tools/geometry/tool.toml").to_vec(),
-                    "icon.svg" => include_bytes!("../tools/geometry/icon.svg").to_vec(),
-                    "inverse.wgsl" => include_bytes!("../tools/geometry/inverse.wgsl").to_vec(),
+                    "tool.toml" => {
+                        include_bytes!("../../../prism-tools/tools/geometry/tool.toml").to_vec()
+                    }
+                    "icon.svg" => {
+                        include_bytes!("../../../prism-tools/tools/geometry/icon.svg").to_vec()
+                    }
+                    "inverse.wgsl" => {
+                        include_bytes!("../../../prism-tools/tools/geometry/inverse.wgsl").to_vec()
+                    }
                     "tool.luau" => luau.as_bytes().to_vec(),
                     _ => return None,
                 })
@@ -718,7 +728,7 @@ mod tests {
         let (zip, mut e) = packed(&grain("Grain r", 1), 1);
         e.released = Some("999.0.0".into());
         store
-            .install("builtin", &e, &zip, DeviceLimits::MOBILE)
+            .install("bitmvk", &e, &zip, DeviceLimits::MOBILE)
             .unwrap();
         assert_eq!(
             assembled() - before,
@@ -736,7 +746,7 @@ mod tests {
         let (reg, errors) = reload(&store);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(
-            reg.tool(&ToolId::new("builtin.grain")).unwrap().name,
+            reg.tool(&ToolId::new("bitmvk.grain")).unwrap().name,
             "Grain r"
         );
         reload(&store);
@@ -755,13 +765,13 @@ mod tests {
         };
         let (zip, e) = packed(&grain("Grain", 1), 1);
         let store = Store::new(temp("limits"));
-        let refused = store.install("builtin", &e, &zip, tiny).unwrap_err();
+        let refused = store.install("bitmvk", &e, &zip, tiny).unwrap_err();
         assert!(
             matches!(&refused, InstallError::Invalid(m) if m.contains("limit 1")),
             "{refused:?}"
         );
         store
-            .install("builtin", &e, &zip, DeviceLimits::MOBILE)
+            .install("bitmvk", &e, &zip, DeviceLimits::MOBILE)
             .unwrap();
         let _ = std::fs::remove_dir_all(store.dir());
     }
@@ -773,11 +783,11 @@ mod tests {
         let (zip, mut e) = packed(&grain("Grain", 1), 1);
         e.released = Some("0.10.200".into());
         store
-            .install("builtin", &e, &zip, DeviceLimits::MOBILE)
+            .install("bitmvk", &e, &zip, DeviceLimits::MOBILE)
             .unwrap();
         assert_eq!(
             store
-                .get("builtin", "builtin.grain")
+                .get("bitmvk", "bitmvk.grain")
                 .unwrap()
                 .released
                 .as_deref(),
@@ -800,41 +810,42 @@ mod tests {
         for rev in [3, 4, 5] {
             let (zip, e) = packed(&grain(&format!("Grain r{rev}"), 1), rev);
             store
-                .install("builtin", &e, &zip, DeviceLimits::MOBILE)
+                .install("bitmvk", &e, &zip, DeviceLimits::MOBILE)
                 .unwrap();
         }
-        let p = store.get("builtin", "builtin.grain").unwrap();
+        let p = store.get("bitmvk", "bitmvk.grain").unwrap();
         assert_eq!((p.rev, p.previous), (5, Some(4)));
         assert!(
-            !dir.join("builtin/builtin.grain/3").exists(),
+            !dir.join("bitmvk/bitmvk.grain/3").exists(),
             "only the rev in use and the one before it are kept"
         );
-        assert_eq!(store.revert("builtin", "builtin.grain"), Ok(4));
-        let p = store.get("builtin", "builtin.grain").unwrap();
+        assert_eq!(store.revert("bitmvk", "bitmvk.grain"), Ok(4));
+        let p = store.get("bitmvk", "bitmvk.grain").unwrap();
         assert_eq!((p.rev, p.previous), (4, None));
-        assert!(store.revert("builtin", "builtin.grain").is_err());
+        assert!(store.revert("bitmvk", "bitmvk.grain").is_err());
         let loaded = store.load(&|_| true);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].1.as_ref().unwrap().def().name, "Grain r4");
-        assert!(store.load(&|ns| ns != "builtin").is_empty());
+        assert!(store.load(&|ns| ns != "bitmvk").is_empty());
         let (zip, e) = packed(&grain("Grain", 1), 6);
         assert!(
             store
-                .install("builtin", &e, &zip[..zip.len() - 1], DeviceLimits::MOBILE)
+                .install("bitmvk", &e, &zip[..zip.len() - 1], DeviceLimits::MOBILE)
                 .is_err()
         );
         assert_eq!(
-            store.get("builtin", "builtin.grain").unwrap().rev,
+            store.get("bitmvk", "bitmvk.grain").unwrap().rev,
             4,
             "a failed install changes nothing"
         );
-        store.remove_namespace("builtin").unwrap();
+        store.remove_namespace("bitmvk").unwrap();
         assert!(store.installed().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn an_installed_builtin_replaces_the_compiled_in_one_only_when_released_after_this_app() {
+    fn an_installed_builtin_replaces_the_compiled_in_one_only_when_released_after_the_bundled_tools()
+     {
         let named = |name: &str| {
             let files = grain(name, 1);
             ToolDef::from_files(&|n| files.get(n).cloned()).unwrap()
@@ -846,14 +857,11 @@ mod tests {
                 vec![(tool, released.map(str::to_string))],
             );
             assert!(errors.is_empty(), "{errors:?}");
-            reg.tool(&ToolId::new("builtin.grain"))
-                .unwrap()
-                .name
-                .clone()
+            reg.tool(&ToolId::new("bitmvk.grain")).unwrap().name.clone()
         };
         assert_eq!(loaded(Some("999.0.0")), "Grain r");
         for older_or_same in [
-            Some(crate::sources::APP_VERSION),
+            Some(crate::catalogue::BUNDLED_RELEASE),
             Some("0.0.1"),
             Some("not a version"),
             None,
@@ -875,7 +883,7 @@ mod tests {
             vec![(ValidatedTool::new(def).unwrap(), None)],
         );
         assert!(errors.is_empty(), "{errors:?}");
-        let g = reg.tool(&ToolId::new("builtin.grain")).unwrap();
+        let g = reg.tool(&ToolId::new("bitmvk.grain")).unwrap();
         assert_eq!(
             (g.name.as_str(), g.version),
             ("Grain v2", 2),
@@ -894,7 +902,7 @@ mod tests {
             vec![(ValidatedTool::new(geo).unwrap(), Some("999.0.0".into()))],
         );
         assert!(errors.is_empty(), "{errors:?}");
-        let g = reg.tool(&ToolId::new("builtin.geometry")).unwrap();
+        let g = reg.tool(&ToolId::new("bitmvk.geometry")).unwrap();
         assert!(
             g.callbacks.defines(prism_core::tool::Hook::Inverse)
                 && g.callbacks.defines(prism_core::tool::Hook::Drag)

@@ -272,7 +272,7 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
     PanelParts::new(header, list)
 }
 
-pub(crate) const VIGNETTE_CORRECTION: &str = "builtin.raw.vignette";
+pub(crate) const VIGNETTE_CORRECTION: &str = "bitmvk.raw.vignette";
 
 pub(crate) const LENS_SWITCHES: [&str; 3] = ["vignetting", "distortion", "chromatic_aberration"];
 

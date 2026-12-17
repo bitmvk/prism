@@ -20,8 +20,8 @@ struct Pair {
 impl Pair {
     fn push(eng: &Engine, rec: &mut EditRecord) -> Self {
         Self {
-            tone: push(eng, rec, "builtin.tone", |_| {}),
-            presence: push(eng, rec, "builtin.presence", |_| {}),
+            tone: push(eng, rec, "bitmvk.tone", |_| {}),
+            presence: push(eng, rec, "bitmvk.presence", |_| {}),
         }
     }
 
@@ -115,7 +115,7 @@ fn tone_presence_stages_match_their_known_math() {
 
     for ev in [-1.75f32, 0.65, 2.25] {
         let mut rec = flat_record(&eng, "tp-exp", 0.18);
-        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
         set_path(&eng, &mut rec, id, "tone.exposure", ev);
         for c in 0..3 {
             let got = ratio(&eng, &rec, id, c);
@@ -129,7 +129,7 @@ fn tone_presence_stages_match_their_known_math() {
 
     let tone = |name: &str, value: f32, path: &str, slider: f32, want: f32| {
         let mut rec = flat_record(&eng, name, value);
-        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
         set_path(&eng, &mut rec, id, path, slider);
         for c in 0..3 {
             let got = ratio(&eng, &rec, id, c);
@@ -148,14 +148,14 @@ fn tone_presence_stages_match_their_known_math() {
 
     {
         let mut rec = flat_record(&eng, "tp-wb-neutral", 0.3);
-        let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.white_balance", |_| {});
         let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3)).unwrap();
         let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
         assert_eq!(before, after, "6500 K / 0 tint must be neutral");
     }
     {
         let mut cool = flat_record(&eng, "tp-wb-cool", 0.3);
-        let id = push(&eng, &mut cool, "builtin.white_balance", |_| {});
+        let id = push(&eng, &mut cool, "bitmvk.white_balance", |_| {});
         set_path(&eng, &mut cool, id, "temperature", 4000.0);
         assert!(
             ratio(&eng, &cool, id, 2) > ratio(&eng, &cool, id, 0),
@@ -163,7 +163,7 @@ fn tone_presence_stages_match_their_known_math() {
         );
 
         let mut warm = flat_record(&eng, "tp-wb-warm", 0.3);
-        let id = push(&eng, &mut warm, "builtin.white_balance", |_| {});
+        let id = push(&eng, &mut warm, "bitmvk.white_balance", |_| {});
         set_path(&eng, &mut warm, id, "temperature", 9000.0);
         assert!(
             ratio(&eng, &warm, id, 2) < ratio(&eng, &warm, id, 0),
@@ -171,7 +171,7 @@ fn tone_presence_stages_match_their_known_math() {
         );
 
         let mut green = flat_record(&eng, "tp-wb-tint", 0.3);
-        let id = push(&eng, &mut green, "builtin.white_balance", |_| {});
+        let id = push(&eng, &mut green, "bitmvk.white_balance", |_| {});
         set_path(&eng, &mut green, id, "tint", 18.0);
         assert!(
             ratio(&eng, &green, id, 1) < ratio(&eng, &green, id, 0),
@@ -181,7 +181,7 @@ fn tone_presence_stages_match_their_known_math() {
     {
         let base = raw_scene(&eng, "tp-wb-raw");
         let mut rec = raw_scene(&eng, "tp-wb-raw");
-        let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.white_balance", |_| {});
         set_path(&eng, &mut rec, id, "temperature", 4200.0);
         set_path(&eng, &mut rec, id, "tint", 30.0);
         let d = max_diff(&render(&eng, &base), &render(&eng, &rec));
@@ -190,7 +190,7 @@ fn tone_presence_stages_match_their_known_math() {
 
     {
         let mut rec = rich_scene(&eng, "tp-grey", 96, 64);
-        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.saturation", -100.0);
         for (x, y) in [(8, 8), (48, 32), (90, 60)] {
             let c = sample_working(
@@ -215,7 +215,7 @@ fn tone_presence_stages_match_their_known_math() {
     let spread = |name: &str, rgb: [f32; 3], vibrance: f32| {
         let data = vec![[rgb[0], rgb[1], rgb[2], 1.0]; (W * H) as usize];
         let mut rec = add_photo(&eng, rgba_texels_source(name, Size::new(W, H), data));
-        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.vibrance", vibrance);
         let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3)).unwrap();
         let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
@@ -231,7 +231,7 @@ fn tone_presence_stages_match_their_known_math() {
 
     {
         let mut flat = flat_record(&eng, "tp-clarity-flat", 0.18);
-        let id = push(&eng, &mut flat, "builtin.presence", |_| {});
+        let id = push(&eng, &mut flat, "bitmvk.presence", |_| {});
         set_path(&eng, &mut flat, id, "presence.clarity", 70.0);
         let before = eng
             .render(
@@ -261,7 +261,7 @@ fn tone_presence_stages_match_their_known_math() {
         assert!(d < 1e-6, "clarity must not change a flat frame: {d}");
 
         let mut rec = rich_scene(&eng, "tp-clarity", 128, 96);
-        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.clarity", 70.0);
         let after = render(&eng, &rec);
         let base = rich_scene(&eng, "tp-clarity", 128, 96);
@@ -285,12 +285,12 @@ fn presence_post_path_matches_one_instance_per_stage() {
 
     fn record(eng: &Engine, name: &str, effects: &[&[(&str, f32)]]) -> Photo {
         let mut rec = rich_scene(eng, name, 256, 192);
-        let tone = push(eng, &mut rec, "builtin.tone", |_| {});
+        let tone = push(eng, &mut rec, "bitmvk.tone", |_| {});
         for (k, v) in PRE {
             set_path(eng, &mut rec, tone, k, v);
         }
         for group in effects {
-            let id = push(eng, &mut rec, "builtin.presence", |_| {});
+            let id = push(eng, &mut rec, "bitmvk.presence", |_| {});
             for &(k, v) in *group {
                 set_path(eng, &mut rec, id, k, v);
             }
@@ -327,7 +327,7 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
 
     {
         let mut rec = flat_record(&eng, "levels-default", 0.3);
-        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
         let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3)).unwrap();
         let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
         assert_eq!(before, after);
@@ -335,7 +335,7 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
 
     {
         let mut rec = flat_record(&eng, "levels-remap", 0.6);
-        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
         set_path(&eng, &mut rec, id, "levels.black_point", 20.0);
         let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
         for (c, got) in after.iter().take(3).enumerate() {
@@ -347,7 +347,7 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
         }
 
         let mut rec = flat_record(&eng, "levels-white", 0.3);
-        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
         set_path(&eng, &mut rec, id, "levels.white_point", 50.0);
         let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
         for (c, got) in after.iter().take(3).enumerate() {
@@ -361,7 +361,7 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
 
     for (black, white) in [(100.0f32, 0.0f32), (100.0, 100.0), (0.0, 0.0)] {
         let mut rec = pattern_record(&eng, "levels-extreme");
-        let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
         set_path(&eng, &mut rec, id, "levels.black_point", black);
         set_path(&eng, &mut rec, id, "levels.white_point", white);
         let a = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
@@ -378,7 +378,7 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
 fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     let eng = engine();
     let mut rec = rich_scene(&eng, "dehaze-airlight", 512, 384);
-    push(&eng, &mut rec, "builtin.white_balance", |p| {
+    push(&eng, &mut rec, "bitmvk.white_balance", |p| {
         p.set("mode", ParamValue::Enum("custom".into()));
         p.set("temperature", 7000.0f32);
     });
@@ -517,7 +517,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     let eng = engine();
 
     let mut rec = rich_scene(&eng, "tp-fuse", 96, 64);
-    push(&eng, &mut rec, "builtin.white_balance", |p| {
+    push(&eng, &mut rec, "bitmvk.white_balance", |p| {
         p.set("mode", ParamValue::Enum("custom".into()));
         p.set("temperature", 5500.0f32);
     });
@@ -525,7 +525,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     pair.set(&eng, &mut rec, "tone.exposure", 0.5);
     pair.set(&eng, &mut rec, "tone.contrast", 20.0);
     pair.set(&eng, &mut rec, "presence.vibrance", 25.0);
-    push(&eng, &mut rec, "builtin.vignette", |p| {
+    push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -30.0f32)
     });
     let (_, stats) = eng
@@ -544,7 +544,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     );
 
     let mut tex_only = rich_scene(&eng, "tp-tex-only", 96, 64);
-    let id = push(&eng, &mut tex_only, "builtin.presence", |_| {});
+    let id = push(&eng, &mut tex_only, "bitmvk.presence", |_| {});
     set_path(&eng, &mut tex_only, id, "presence.texture", 40.0);
     let (_, s_tex) = eng
         .render(
@@ -558,7 +558,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
         .unwrap();
 
     let mut all_fx = rich_scene(&eng, "tp-all-fx", 96, 64);
-    let id = push(&eng, &mut all_fx, "builtin.presence", |_| {});
+    let id = push(&eng, &mut all_fx, "bitmvk.presence", |_| {});
     set_path(&eng, &mut all_fx, id, "presence.texture", 40.0);
     set_path(&eng, &mut all_fx, id, "presence.clarity", 40.0);
     set_path(&eng, &mut all_fx, id, "presence.dehaze", 40.0);
@@ -656,7 +656,7 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
     let eng = engine();
     eng.set_proxy_enabled(false);
     let mut rec = rich_scene(&eng, "dehaze-roi", TW, TH);
-    let id = push(&eng, &mut rec, "builtin.presence", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.presence", |_| {});
     set_path(&eng, &mut rec, id, "presence.dehaze", 60.0);
     let (full, _) = eng
         .render(
@@ -773,12 +773,12 @@ fn dehaze_reduces_haze_and_negative_dehaze_adds_it() {
     let base = render(&eng, &base_rec);
 
     let mut pos_rec = make("hazy-pos");
-    let pid = push(&eng, &mut pos_rec, "builtin.presence", |_| {});
+    let pid = push(&eng, &mut pos_rec, "bitmvk.presence", |_| {});
     set_path(&eng, &mut pos_rec, pid, "presence.dehaze", 80.0);
     let dehazed = render(&eng, &pos_rec);
 
     let mut neg_rec = make("hazy-neg");
-    let nid = push(&eng, &mut neg_rec, "builtin.presence", |_| {});
+    let nid = push(&eng, &mut neg_rec, "bitmvk.presence", |_| {});
     set_path(&eng, &mut neg_rec, nid, "presence.dehaze", -70.0);
     let hazier = render(&eng, &neg_rec);
 
@@ -830,7 +830,7 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
         };
         rec.edit(eng.registry(), |rec| rec.set_output(f16));
         let before = render(&eng, &rec);
-        let id = push(&eng, &mut rec, "builtin.presence", |_| {});
+        let id = push(&eng, &mut rec, "bitmvk.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.texture", texture);
         let after = render(&eng, &rec);
 
@@ -987,12 +987,12 @@ fn render_tone_presence_visual_crops() {
         .unwrap();
 
     let mut dz_rec = make("demo-dehaze");
-    let did = push(&eng, &mut dz_rec, "builtin.presence", |_| {});
+    let did = push(&eng, &mut dz_rec, "bitmvk.presence", |_| {});
     set_path(&eng, &mut dz_rec, did, "presence.dehaze", 75.0);
     let dz_px = render(&eng, &dz_rec);
 
     let mut tx_rec = make("demo-texture");
-    let tid = push(&eng, &mut tx_rec, "builtin.presence", |_| {});
+    let tid = push(&eng, &mut tx_rec, "bitmvk.presence", |_| {});
     set_path(&eng, &mut tx_rec, tid, "presence.texture", 85.0);
     let tx_px = render(&eng, &tx_rec);
 
@@ -1064,7 +1064,7 @@ fn tone_and_presence_schemas_match_lightroom_section_order() {
             .collect()
     };
     assert_eq!(
-        sections("builtin.tone"),
+        sections("bitmvk.tone"),
         own(&[
             (
                 "tone",
@@ -1081,7 +1081,7 @@ fn tone_and_presence_schemas_match_lightroom_section_order() {
         ])
     );
     assert_eq!(
-        sections("builtin.presence"),
+        sections("bitmvk.presence"),
         own(&[(
             "presence",
             &["texture", "clarity", "dehaze", "vibrance", "saturation"]

@@ -133,7 +133,7 @@ fn a_refused_write_to_a_pending_tool_leaves_it_pending_and_adds_no_undo_step() {
 #[test]
 fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.white_balance")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.white_balance")));
     settle(&mut rt, "white balance added", idle);
     let id = rt
         .state
@@ -143,7 +143,7 @@ fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
     let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.white_balance"))
+        .tool(&ToolId::new("bitmvk.white_balance"))
         .unwrap();
     let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let (as_shot_temperature, _) = crate::white_balance::as_shot(def, &ctx);
@@ -235,9 +235,9 @@ fn choices_land_together_or_not_at_all() {
 fn a_slider_drag_copies_only_the_dragged_tools_params_even_while_a_render_holds_the_record() {
     let mut rt = opened();
     for tool in [
-        "builtin.white_balance",
-        "builtin.color_grading",
-        "builtin.tone",
+        "bitmvk.white_balance",
+        "bitmvk.color_grading",
+        "bitmvk.tone",
     ] {
         rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
     }
@@ -284,14 +284,14 @@ fn a_slider_drag_copies_only_the_dragged_tools_params_even_while_a_render_holds_
 fn building_an_open_tools_panel_copies_no_param_value() {
     let mut rt = opened();
     let tools = [
-        "builtin.tone",
-        "builtin.color_grading",
-        "builtin.tone_curve",
-        "builtin.hsl",
-        "builtin.white_balance",
-        "builtin.channel_mixer",
-        "builtin.geometry",
-        "builtin.vignette",
+        "bitmvk.tone",
+        "bitmvk.color_grading",
+        "bitmvk.tone_curve",
+        "bitmvk.hsl",
+        "bitmvk.white_balance",
+        "bitmvk.channel_mixer",
+        "bitmvk.geometry",
+        "bitmvk.vignette",
     ];
     for tool in tools {
         rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
@@ -315,7 +315,7 @@ fn building_an_open_tools_panel_copies_no_param_value() {
 #[test]
 fn the_curve_panel_shares_the_kept_histogram_with_its_graph() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone_curve")));
     let id = rt
         .state
         .open_committed_tool()

@@ -161,10 +161,10 @@ fn untouched_tool_does_not_run() {
 fn resetting_a_tool_reuses_the_cache_below_it() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "reset");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    let sharpen = push(&eng, &mut rec, "builtin.sharpen", |p| {
+    let sharpen = push(&eng, &mut rec, "bitmvk.sharpen", |p| {
         p.set("amount", 50.0f32)
     });
     let (first, _) = eng
@@ -180,7 +180,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
 
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.sharpen"))
+        .tool(&ToolId::new("bitmvk.sharpen"))
         .unwrap()
         .clone();
     rec.edit(eng.registry(), |rec| {
@@ -209,7 +209,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
     );
 
     let mut plain = pattern_record(&eng, "reset-plain");
-    push(&eng, &mut plain, "builtin.tone", |p| {
+    push(&eng, &mut plain, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let (plain_out, _) = eng
@@ -250,7 +250,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
 fn unchanged_entries_are_not_cached_twice() {
     let eng = engine();
     let mut plain = pattern_record(&eng, "once");
-    push(&eng, &mut plain, "builtin.tone", |p| {
+    push(&eng, &mut plain, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let (plain_out, _) = eng
@@ -267,23 +267,23 @@ fn unchanged_entries_are_not_cached_twice() {
 
     let eng = engine();
     let mut rec = pattern_record(&eng, "once");
-    push(&eng, &mut rec, "builtin.sharpen", |_| {});
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.sharpen", |_| {});
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    push(&eng, &mut rec, "builtin.sharpen", |_| {});
-    let disabled = push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.sharpen", |_| {});
+    let disabled = push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
     rec.edit(eng.registry(), |rec| {
         rec.find_mut(disabled).unwrap().set_enabled(false)
     });
-    let untouched = inst(&eng, &mut rec, "builtin.tone", |_| {});
+    let untouched = inst(&eng, &mut rec, "bitmvk.tone", |_| {});
     let ms = masked(&mut rec, "noop", vec![], vec![StackEntry::Tool(untouched)]);
     rec.edit(eng.registry(), |rec| {
         rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
     });
-    push(&eng, &mut rec, "builtin.grain", |_| {});
+    push(&eng, &mut rec, "bitmvk.grain", |_| {});
     let (out, _) = eng
         .render(
             &rec,
@@ -337,11 +337,11 @@ fn skipped_filter_halo_does_not_grow_tiles() {
     let base = tiles("halo-base", &|_, _| {});
     assert!(base > 1, "the 64×48 test image must tile at max_tile 40");
     let untouched = tiles("halo-default", &|eng, rec| {
-        push(eng, rec, "builtin.sharpen", |_| {});
+        push(eng, rec, "bitmvk.sharpen", |_| {});
     });
     assert_eq!(untouched, base, "a skipped blur must not enlarge tiles");
     let touched = tiles("halo-changed", &|eng, rec| {
-        push(eng, rec, "builtin.sharpen", |p| p.set("amount", 80.0f32));
+        push(eng, rec, "bitmvk.sharpen", |p| p.set("amount", 80.0f32));
     });
     assert!(
         touched > untouched,
@@ -365,10 +365,10 @@ fn noop_ministack_skips_the_mask_and_mix() {
         .unwrap();
 
     let mut rec = pattern_record(&eng, "mini-noop");
-    let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
+    let src = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
         p.set("feather", 10.0f32)
     });
-    let exposure = inst(&eng, &mut rec, "builtin.tone", |_| {});
+    let exposure = inst(&eng, &mut rec, "bitmvk.tone", |_| {});
     let exposure_id = exposure.id();
     let mut ms = masked(
         &mut rec,
@@ -378,7 +378,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
     );
     ms.mask
         .modifiers
-        .push(inst(&eng, &mut rec, "builtin.mask.feather", |p| {
+        .push(inst(&eng, &mut rec, "bitmvk.mask.feather", |p| {
             p.set("radius", 6.0f32)
         }));
     rec.edit(eng.registry(), |rec| {
@@ -430,7 +430,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
 fn opacity_and_blend_keep_an_untouched_tool_running() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "opacity");
-    let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
     let (_, s) = eng
         .render(
             &rec,
@@ -520,11 +520,11 @@ fn defaults_roundtrip_through_serialization() {
 fn skipped_tools_do_not_break_fusion() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "fuse-geo");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "rotate", 5.0f32);
     });
-    push(&eng, &mut rec, "builtin.geometry", |_| {});
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |_| {});
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -554,11 +554,11 @@ fn skipped_tools_do_not_break_fusion() {
     );
 
     let mut rec = pattern_record(&eng, "fuse-pixel");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    push(&eng, &mut rec, "builtin.tone_curve", |_| {});
-    push(&eng, &mut rec, "builtin.vignette", |p| {
+    push(&eng, &mut rec, "bitmvk.tone_curve", |_| {});
+    push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -30.0f32)
     });
     let (_, s) = eng
@@ -582,7 +582,7 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
     let eng = engine();
     let build = |name: &str, with_exposure: bool| {
         let mut rec = pattern_record(&eng, name);
-        let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
+        let src = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
             p.set("feather", 10.0f32)
         });
         let mut entries = vec![];
@@ -590,16 +590,13 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
             entries.push(StackEntry::Tool(inst(
                 &eng,
                 &mut rec,
-                "builtin.tone",
+                "bitmvk.tone",
                 |_| {},
             )));
         }
-        entries.push(StackEntry::Tool(inst(
-            &eng,
-            &mut rec,
-            "builtin.tone",
-            |p| set_field(p, "tone", "contrast", 20.0f32),
-        )));
+        entries.push(StackEntry::Tool(inst(&eng, &mut rec, "bitmvk.tone", |p| {
+            set_field(p, "tone", "contrast", 20.0f32)
+        })));
         let ms = masked(&mut rec, "m", vec![layer(src, Combine::Add)], entries);
         rec.edit(eng.registry(), |rec| {
             rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
@@ -640,7 +637,7 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
 fn probes_see_a_skipped_tool_as_a_noop() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "probe-skip");
-    let id = push(&eng, &mut rec, "builtin.tone", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
     let at = prism_core::Pt::new(0.4, 0.3);
     let before = sample_working(&eng, &rec, common::Stage::Before(id), at).unwrap();
     let after = sample_working(&eng, &rec, common::Stage::After(id), at).unwrap();

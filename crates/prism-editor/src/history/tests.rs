@@ -45,7 +45,7 @@ fn pixels(rt: &Rt) -> Vec<u8> {
 
 fn tone(rt: &mut Rt, ev: f32) -> InstanceId {
     if rt.state.session.doc.pending().is_none() && rt.state.open_committed_tool().is_none() {
-        tap(rt, "tool-builtin.tone");
+        tap(rt, "tool-bitmvk.tone");
     }
     let open = rt
         .state
@@ -86,15 +86,15 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     note(&mut rt, &mut states);
     rt.update(|s, _| crate::remove_entry(s, second));
     note(&mut rt, &mut states);
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     note(&mut rt, &mut states);
     let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.6, 0.5]));
     drag(&mut rt, a, b);
     note(&mut rt, &mut states);
-    add_layer_of(&mut rt, "builtin.mask.linear");
+    add_layer_of(&mut rt, "bitmvk.mask.linear");
     note(&mut rt, &mut states);
     adjust(&mut rt);
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let inner = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| set_param(s, inner, &exposure(), 1.5, Progress::Completed));
     note(&mut rt, &mut states);
@@ -149,8 +149,8 @@ fn a_gesture_is_one_step_and_changing_nothing_is_none() {
     });
     settled(&mut rt);
     assert_eq!(counts(&rt), (1, 1));
-    tap(&mut rt, "tool-builtin.vignette");
-    tap(&mut rt, "tool-builtin.vignette");
+    tap(&mut rt, "tool-bitmvk.vignette");
+    tap(&mut rt, "tool-bitmvk.vignette");
     assert_eq!(counts(&rt), (1, 1));
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
     settled(&mut rt);
@@ -177,7 +177,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
         }
     });
     assert_eq!(counts(&rt).0, UNDO_STEPS_PER_PHOTO);
-    let brush = add(&mut rt, "builtin.mask.brush");
+    let brush = add(&mut rt, "bitmvk.mask.brush");
     rt.update(|s, _| {
         let points = vec![
             prism_core::params::StrokePoint {
@@ -267,8 +267,8 @@ fn undo_during_a_live_drag_cancels_it_first() {
     redo(&mut rt);
     assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(0.8));
 
-    add(&mut rt, "builtin.mask.radial");
-    let layer = add_layer_of(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.radial");
+    let layer = add_layer_of(&mut rt, "bitmvk.mask.brush");
     let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.6, 0.5]));
     rt.pointer_down(a.0, a.1);
     rt.frame(1.0 / 60.0);
@@ -300,7 +300,7 @@ fn undo_during_a_live_drag_cancels_it_first() {
 fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
     let mut rt = opened();
     tone(&mut rt, 1.0);
-    tap(&mut rt, "tool-builtin.geometry");
+    tap(&mut rt, "tool-bitmvk.geometry");
     settled(&mut rt);
     let geometry = rt
         .state
@@ -342,7 +342,7 @@ fn what_is_open_follows_what_is_there() {
     undo(&mut rt);
     assert!(stack(&rt).is_empty());
     let pending = rt.state.session.doc.pending().expect("still open");
-    assert_eq!(pending.tool().0, "builtin.tone");
+    assert_eq!(pending.tool().0, "bitmvk.tone");
     assert!(pending.id().number() > id.number(), "its id was used");
     redo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
@@ -368,9 +368,9 @@ fn what_is_open_follows_what_is_there() {
     redo(&mut rt);
 
     close_panel(&mut rt);
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
-    let added = add_layer_of(&mut rt, "builtin.mask.linear");
+    let added = add_layer_of(&mut rt, "bitmvk.mask.linear");
     assert_eq!(panel_view(&rt.state), PanelView::Layer(added));
     undo(&mut rt);
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
@@ -440,7 +440,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     );
     redo(&mut rt);
 
-    rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone_curve")));
+    rt.update(|s, _| crate::add_tool(s, &ToolId::new("bitmvk.tone_curve")));
     let curve = rt.state.open_committed_tool().unwrap();
     settle(&mut rt, "histogram", |s| {
         s.curve_histogram_for(curve).is_some() && idle(s)
@@ -485,7 +485,7 @@ fn the_headers_fit_a_phone() {
         }
     };
     fits(&rt, &["library", "undo", "redo", "export", "stack"]);
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     fits(&rt, &["undo", "redo", "mask-overlay-toggle", "mask-done"]);
     adjust(&mut rt);
     fits(
@@ -521,7 +521,7 @@ fn tone_one_version_newer() -> (prism_core::engine::KeyedEngine, u32) {
 }
 
 fn tone_def_one_version_newer() -> prism_core::ToolDef {
-    let mut newer = crate::app_tests::builtin_variant("builtin.tone");
+    let mut newer = crate::app_tests::builtin_variant("bitmvk.tone");
     newer.version += 1;
     newer.callbacks.set_migrate(prism_core::tool::Migrations {
         steps_from: (1..newer.version).collect(),
@@ -593,7 +593,7 @@ fn a_tool_reload_renders_the_open_photo_with_the_reloaded_engine() {
 #[test]
 fn a_tool_reload_while_a_tool_is_pending_upgrades_the_pending_tool() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let id = rt
         .state
         .session
@@ -674,7 +674,7 @@ fn pointer_cancel_mid_drag_leaves_no_step_and_does_not_merge_into_the_next_edit(
 fn opening_and_closing_pending_tools_does_not_queue_a_save() {
     let mut rt = opened();
     let version = rt.state.session.doc.content_version();
-    for tool in ["tool-builtin.tone", "tool-builtin.grain"] {
+    for tool in ["tool-bitmvk.tone", "tool-bitmvk.grain"] {
         tap(&mut rt, tool);
         assert!(
             rt.state.session.doc.pending().is_some(),
@@ -707,7 +707,7 @@ fn an_id_minted_for_a_pending_tool_is_never_reused_after_undo() {
             .is_none(),
         "the commit is undone"
     );
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let again = rt
         .state
         .session
@@ -717,7 +717,7 @@ fn an_id_minted_for_a_pending_tool_is_never_reused_after_undo() {
         .id();
     assert_ne!(again, committed);
     close_panel(&mut rt);
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let third = rt
         .state
         .session
@@ -735,7 +735,7 @@ fn an_id_minted_for_a_pending_tool_is_never_reused_after_undo() {
 fn undo_during_a_drag_that_committed_a_pending_tool_leaves_no_half_step() {
     let mut rt = opened();
     let before = counts(&rt);
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let id = rt
         .state
         .session
@@ -767,7 +767,7 @@ fn undo_during_a_drag_that_committed_a_pending_tool_leaves_no_half_step() {
 #[test]
 fn two_undos_then_two_redos_with_a_stand_in_show_the_restored_tool() {
     let mut rt = opened();
-    rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.grain")));
+    rt.update(|s, _| crate::add_tool(s, &ToolId::new("bitmvk.grain")));
     settled(&mut rt);
     close_panel(&mut rt);
     let id = tone(&mut rt, 1.0);

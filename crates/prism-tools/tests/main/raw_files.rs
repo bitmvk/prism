@@ -165,7 +165,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             .unwrap();
         let def = eng
             .registry()
-            .tool(&prism_core::ToolId::new("builtin.white_balance"))
+            .tool(&prism_core::ToolId::new("bitmvk.white_balance"))
             .unwrap()
             .clone();
         let inst = rec.instance(&def);

@@ -65,7 +65,7 @@ fn close(a: [f32; 3], b: [f32; 3]) -> bool {
 fn expose(rt: &mut Rt, ev: f32) {
     rt.update(|s, _| {
         let eng = s.engine.cloned().unwrap();
-        crate::add_tool(s, &ToolId::new("builtin.tone"));
+        crate::add_tool(s, &ToolId::new("bitmvk.tone"));
         let id = s.open_committed_tool().unwrap();
         s.apply(Change::COMPLETED, |rec| {
             let path = param_path!("tone.exposure").clone();
@@ -79,7 +79,7 @@ fn expose(rt: &mut Rt, ev: f32) {
 #[test]
 fn it_arms_and_disarms() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.white_balance");
+    tap(&mut rt, "tool-bitmvk.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
     let button = crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK);
@@ -97,9 +97,9 @@ fn it_arms_and_disarms() {
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt), "Back");
     tap(&mut rt, &button);
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     assert!(!is_on(&rt), "another tool");
-    tap(&mut rt, "tool-builtin.white_balance");
+    tap(&mut rt, "tool-bitmvk.white_balance");
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt));
     let reopened = rt.state.session.doc.pending().unwrap().id();
@@ -109,7 +109,7 @@ fn it_arms_and_disarms() {
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt), "its panel closed");
     assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     assert!(!rt.elements().iter().any(|e| {
         e.key
@@ -122,7 +122,7 @@ fn it_arms_and_disarms() {
 #[test]
 fn while_armed_one_finger_samples_and_two_still_zoom() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.white_balance");
+    tap(&mut rt, "tool-bitmvk.white_balance");
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         {
@@ -234,7 +234,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     let mut rt = opened();
     expose(&mut rt, 0.5);
     rotate_photo(&mut rt);
-    let id = add_picking(&mut rt, "builtin.mask.color");
+    let id = add_picking(&mut rt, "bitmvk.mask.color");
     let (mask, _) = crate::masks::layer(rt.state.session.doc.rec().unwrap(), id).unwrap();
     let mask = mask.id();
     let uv = [0.62, 0.4];
@@ -280,7 +280,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     });
     settled(&mut rt);
 
-    let id = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.luminance");
+    let id = crate::masks::tests::add_layer_of(&mut rt, "bitmvk.mask.luminance");
     tap(&mut rt, &crate::eyedropper::keys::button(id, "range"));
     assert!(armed(&rt.state).is_some());
     rt.frame(1.0);
@@ -387,7 +387,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
     };
-    for tool in ["builtin.mask.luminance", "builtin.mask.color"] {
+    for tool in ["bitmvk.mask.luminance", "bitmvk.mask.color"] {
         let mut rt = opened();
         open_via(&mut rt, "big.png", big.clone());
         settle(&mut rt, "the big photo", |s| {
@@ -479,7 +479,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
 #[test]
 fn the_pick_preview_shows_in_place_of_the_overlay() {
     let mut rt = opened();
-    let id = add_picking(&mut rt, "builtin.mask.luminance");
+    let id = add_picking(&mut rt, "bitmvk.mask.luminance");
     settled(&mut rt);
     let own = masks::overlay_rgba(&rt.state);
     assert!(own.is_some(), "the overlay is on");
@@ -513,7 +513,7 @@ fn the_pick_preview_shows_in_place_of_the_overlay() {
 #[test]
 fn a_jittery_finger_starts_few_previews() {
     let mut rt = opened();
-    add_picking(&mut rt, "builtin.mask.luminance");
+    add_picking(&mut rt, "bitmvk.mask.luminance");
     let at = on_photo(&rt, [0.7, 0.6]);
     rt.pointer_down(at.0, at.1);
     rt.frame(1.0 / 60.0);
@@ -565,7 +565,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
     ];
     for (name, rgb) in casts {
         open_flat(&mut rt, name, rgb);
-        tap(&mut rt, "tool-builtin.white_balance");
+        tap(&mut rt, "tool-bitmvk.white_balance");
         settled(&mut rt);
         let id = rt.state.session.doc.pending().unwrap().id();
         tap(
@@ -589,7 +589,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
     }
     open_flat(&mut rt, "very green", [30, 200, 30]);
-    tap(&mut rt, "tool-builtin.white_balance");
+    tap(&mut rt, "tool-bitmvk.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
     tap(
@@ -602,7 +602,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
     assert_eq!(tint, Some(150.0));
     for (name, rgb) in [("dark", [1, 1, 2]), ("clipped", [255, 250, 240])] {
         open_flat(&mut rt, name, rgb);
-        tap(&mut rt, "tool-builtin.white_balance");
+        tap(&mut rt, "tool-bitmvk.white_balance");
         settled(&mut rt);
         let id = rt.state.session.doc.pending().unwrap().id();
         tap(
@@ -630,7 +630,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
 #[test]
 fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.white_balance");
+    tap(&mut rt, "tool-bitmvk.white_balance");
     let id = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| {
         let path = param_path!("temperature").clone();
@@ -686,7 +686,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         .get()
         .unwrap()
         .registry()
-        .tool(&ToolId::new("builtin.white_balance"))
+        .tool(&ToolId::new("bitmvk.white_balance"))
         .unwrap();
     let xyz = working
         .to_xyz_d65()
@@ -725,10 +725,10 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     });
     settled(&mut rt);
 
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = adjust(&mut rt);
     expose(&mut rt, 0.7);
-    tap(&mut rt, "tool-builtin.white_balance");
+    tap(&mut rt, "tool-bitmvk.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
     let s = &rt.state;
@@ -766,8 +766,8 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
 #[test]
 fn answers_for_what_is_gone_are_dropped() {
     let mut rt = opened();
-    let id = add(&mut rt, "builtin.mask.color");
-    let tool = ToolId::new("builtin.mask.color");
+    let id = add(&mut rt, "bitmvk.mask.color");
+    let tool = ToolId::new("bitmvk.mask.color");
     let at = on_photo(&rt, [0.5, 0.5]);
     let stale = |rt: &Rt| rt.state.eyedropper.epoch.load(Ordering::SeqCst);
     let epoch = stale(&rt);
@@ -793,7 +793,7 @@ fn answers_for_what_is_gone_are_dropped() {
 
     tap(&mut rt, "mask-done");
     settled(&mut rt);
-    tap(&mut rt, "tool-builtin.white_balance");
+    tap(&mut rt, "tool-bitmvk.white_balance");
     let id = rt.state.session.doc.pending().unwrap().id();
     tap(
         &mut rt,
@@ -849,7 +849,7 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
             tint: 12.0,
         },
     );
-    tap(&mut rt, "tool-builtin.white_balance");
+    tap(&mut rt, "tool-bitmvk.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
     let defaults = wb_params(&rt, id);
@@ -928,7 +928,7 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
 #[test]
 fn white_balance_notes_a_file_without_an_as_shot_white() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.white_balance");
+    tap(&mut rt, "tool-bitmvk.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
     assert!(has_key(&rt, &crate::white_balance::keys::wb_relative(id)));
@@ -963,7 +963,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     let t = tok::theme(true);
     let mut rt = opened();
 
-    tap(&mut rt, "tool-builtin.white_balance");
+    tap(&mut rt, "tool-bitmvk.white_balance");
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
     let key = crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK);
@@ -1012,7 +1012,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
     close_panel(&mut rt);
     settled(&mut rt);
 
-    let lum = add(&mut rt, "builtin.mask.luminance");
+    let lum = add(&mut rt, "bitmvk.mask.luminance");
     rt.update(|s, _| {
         disarm(s);
     });
@@ -1054,7 +1054,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         t.control_off
     );
 
-    let color = crate::masks::tests::add_layer_of(&mut rt, "builtin.mask.color");
+    let color = crate::masks::tests::add_layer_of(&mut rt, "bitmvk.mask.color");
     rt.update(|s, _| {
         disarm(s);
     });

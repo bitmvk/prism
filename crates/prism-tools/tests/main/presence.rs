@@ -9,7 +9,7 @@ use prism_core::tool::Caller;
 use prism_core::tool::{CpuImage, ProbeCtx, ReachPx, ToolDef};
 
 fn presence() -> ToolDef {
-    common::builtin_variant("builtin.presence")
+    common::builtin_variant("bitmvk.presence")
 }
 
 fn presence_params(def: &ToolDef, dehaze: f32, texture: f32, clarity: f32) -> Params {

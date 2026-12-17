@@ -21,7 +21,7 @@ fn color_record(eng: &Engine, name: &str, rgb: [f32; 3]) -> Photo {
 fn run(eng: &Engine, name: &str, rgb: [f32; 3], curves: &[(&str, Curve)]) -> ([f32; 3], [f32; 3]) {
     let mut rec = color_record(eng, name, rgb);
     let curves = curves.to_vec();
-    let id = push(eng, &mut rec, "builtin.tone_curve", |p| {
+    let id = push(eng, &mut rec, "bitmvk.tone_curve", |p| {
         for (k, c) in &curves {
             p.set(k, c.clone());
         }
@@ -204,7 +204,7 @@ fn all_curves_compose_and_tiled_equals_untiled() {
     let make = |name: &str| {
         let mut rec = pattern_record(&eng, name);
         let curves = curves.to_vec();
-        push(&eng, &mut rec, "builtin.tone_curve", |p| {
+        push(&eng, &mut rec, "bitmvk.tone_curve", |p| {
             for (k, c) in &curves {
                 p.set(k, c.clone());
             }
@@ -276,7 +276,7 @@ fn v1_records_get_the_new_curves_on_upgrade() {
     let mut rec = pattern_record(&eng, "tc-upgrade");
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.tone_curve"))
+        .tool(&ToolId::new("bitmvk.tone_curve"))
         .unwrap()
         .clone();
     let mut inst = rec.instance(&def);
@@ -313,7 +313,7 @@ fn an_adopted_v1_entry_gets_the_new_curves() {
     let mut rec = pattern_record(&eng, "tc-adopt");
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.tone_curve"))
+        .tool(&ToolId::new("bitmvk.tone_curve"))
         .unwrap()
         .clone();
     let mut inst = rec.instance(&def);
@@ -348,7 +348,7 @@ fn an_adopted_v1_entry_gets_the_new_curves() {
 
 #[test]
 fn a_v1_tone_curve_gains_a_luminance_curve_that_changes_nothing_and_flat_vs_curves() {
-    let def = common::builtin_variant("builtin.tone_curve");
+    let def = common::builtin_variant("bitmvk.tone_curve");
     let migrate = |from: u32, p: Params| value(def.callbacks.migrate(from, p));
     let lifted = Curve {
         points: vec![Pt::new(0.0, 0.1), Pt::new(1.0, 1.0)],

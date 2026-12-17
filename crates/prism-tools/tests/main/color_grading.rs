@@ -5,7 +5,7 @@ use prism_core::param_path;
 use prism_core::params::WheelVal;
 use prism_core::{BitDepth, EditRecord, Engine, InstanceId, OutputTarget, StackEntry, ToolId};
 
-const TOOL: &str = "builtin.color_grading";
+const TOOL: &str = "bitmvk.color_grading";
 const WHEELS: [&str; 4] = ["shadows", "midtones", "highlights", "global"];
 const V1_WHEELS: [&str; 3] = ["shadows", "midtones", "highlights"];
 

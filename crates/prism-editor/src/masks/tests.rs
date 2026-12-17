@@ -113,7 +113,7 @@ pub(crate) fn add_picking(rt: &mut Rt, tool: &str) -> InstanceId {
 }
 
 pub(crate) fn new_mask(rt: &mut Rt) -> InstanceId {
-    add(rt, "builtin.mask.radial");
+    add(rt, "bitmvk.mask.radial");
     rt.state.masks.open_mask().unwrap()
 }
 
@@ -252,7 +252,7 @@ fn centre_of(rt: &Rt, key: &str) -> (f32, f32) {
 pub(crate) fn rotate_photo(rt: &mut Rt) {
     rt.update(|s, _| {
         let eng = s.engine.cloned().unwrap();
-        crate::add_tool(s, &ToolId::new("builtin.geometry"));
+        crate::add_tool(s, &ToolId::new("bitmvk.geometry"));
         let id = s.open_committed_tool().unwrap();
         s.apply(Change::COMPLETED, |rec| {
             crate::choose_in_record(
@@ -275,7 +275,7 @@ pub(crate) fn raise_geometry(rt: &mut Rt) {
             let at = rec
                 .stack()
                 .iter()
-                .position(|e| matches!(e, StackEntry::Tool(i) if i.tool().0 == "builtin.geometry"));
+                .position(|e| matches!(e, StackEntry::Tool(i) if i.tool().0 == "bitmvk.geometry"));
             if let Some(at) = at {
                 let e = rec.remove(Place::Stack, at).unwrap();
                 rec.push(Place::Stack, e);
@@ -292,7 +292,7 @@ fn exposure() -> ParamPath {
 #[test]
 fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from_the_sheet() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     tap(&mut rt, crate::tool_row::keys::MASKS_TOOL);
     settled(&mut rt);
     assert!(rt.state.masks.open());
@@ -308,7 +308,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert!(!crate::tool_row_shown(&rt.state));
     for key in [
-        "tool-builtin.tone",
+        "tool-bitmvk.tone",
         crate::tool_row::keys::TOOL_ROW,
         CURRENT,
         "mask-thumbs",
@@ -337,13 +337,13 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     assert_eq!(steps(&rt.state), 0);
 
     tap(&mut rt, crate::masks::keys::MASK_NEW);
-    tap(&mut rt, "mask-type-builtin.mask.brush");
+    tap(&mut rt, "mask-type-bitmvk.mask.brush");
     settled(&mut rt);
     assert!(!has(&rt, crate::masks::keys::MASK_PICKER));
     let rec = rt.state.session.doc.rec().unwrap();
     let m = top_masks(rec).last().expect("a mask");
     assert_eq!(m.mask.layers.len(), 1, "made with its first layer");
-    assert_eq!(m.mask.layers[0].source.tool().0, "builtin.mask.brush");
+    assert_eq!(m.mask.layers[0].source.tool().0, "bitmvk.mask.brush");
     assert_eq!(steps(&rt.state), 1, "as one step");
     assert_eq!(
         rt.state.masks.open_mask(),
@@ -365,7 +365,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW));
     adjust(&mut rt);
     assert!(crate::tool_row_shown(&rt.state));
-    element_rect(&rt, "tool-builtin.tone");
+    element_rect(&rt, "tool-bitmvk.tone");
 
     done(&mut rt);
     let id = new_mask(&mut rt);
@@ -379,7 +379,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
 
 #[test]
 fn the_layer_types_come_from_the_manifests() {
-    let luma = prism_tools::builtin("builtin.mask.luminance").def();
+    let luma = prism_tools::builtin("bitmvk.mask.luminance").def();
     let copy = |id: &str, name: &str| {
         let mut d = (**luma).clone();
         d.id = ToolId::new(id);
@@ -397,11 +397,11 @@ fn the_layer_types_come_from_the_manifests() {
     assert_eq!(
         layer_tool_ids(&rt.state),
         [
-            "builtin.mask.brush",
-            "builtin.mask.linear",
-            "builtin.mask.radial",
-            "builtin.mask.color",
-            "builtin.mask.luminance",
+            "bitmvk.mask.brush",
+            "bitmvk.mask.linear",
+            "bitmvk.mask.radial",
+            "bitmvk.mask.color",
+            "bitmvk.mask.luminance",
             "test.aardvark",
             "test.spot",
         ]
@@ -460,7 +460,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
     let rec = rt.state.session.doc.rec().unwrap();
     let first = rec.stack().first().unwrap();
     assert!(
-        matches!(first, StackEntry::Tool(i) if i.tool().0 == "builtin.geometry"),
+        matches!(first, StackEntry::Tool(i) if i.tool().0 == "bitmvk.geometry"),
         "each mask went on top of the geometry"
     );
     assert_eq!(top_masks(rec).rev().count(), 5);
@@ -475,7 +475,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
 #[test]
 fn plus_adds_a_layer_from_the_dialog_and_the_layer_panel_changes_its_combine() {
     let mut rt = opened();
-    let first = add(&mut rt, "builtin.mask.radial");
+    let first = add(&mut rt, "bitmvk.mask.radial");
     let before = steps(&rt.state);
     reveal_in_layers(&mut rt, crate::masks::keys::MASK_ADD_LAYER);
     assert!(!has(&rt, "mask-join-add") && !has(&rt, "mask-join-subtract"));
@@ -487,11 +487,11 @@ fn plus_adds_a_layer_from_the_dialog_and_the_layer_panel_changes_its_combine() {
         .and_then(|e| e.text);
     assert_eq!(title.as_deref(), Some("Add to Mask 1"));
     assert_eq!(picker(&rt.state), Some(Picker::Join));
-    tap(&mut rt, "mask-type-builtin.mask.linear");
+    tap(&mut rt, "mask-type-bitmvk.mask.linear");
     settled(&mut rt);
     let second = layer_of(&rt.state);
     assert_eq!(steps(&rt.state), before + 1, "one step");
-    let added = add_layer_of(&mut rt, "builtin.mask.brush");
+    let added = add_layer_of(&mut rt, "bitmvk.mask.brush");
     let combines = |rt: &Rt| -> Vec<_> {
         mask_of(&rt.state)
             .mask
@@ -524,8 +524,8 @@ fn plus_adds_a_layer_from_the_dialog_and_the_layer_panel_changes_its_combine() {
 #[test]
 fn layers_reorder_combine_and_keep_the_first_adding() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
-    add_layer_of(&mut rt, "builtin.mask.linear");
+    add(&mut rt, "bitmvk.mask.radial");
+    add_layer_of(&mut rt, "bitmvk.mask.linear");
     let ids = layer_ids(&rt.state);
     assert_eq!(mask_of(&rt.state).mask.layers[1].combine, Combine::Add);
     assert_eq!(layer_of(&rt.state), ids[1], "the new layer is selected");
@@ -581,7 +581,7 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
 
     tap(&mut rt, &crate::masks::keys::mask_layer_edit(ids[0]));
     settled(&mut rt);
-    tap(&mut rt, "instance-dropdown-builtin.mask.radial");
+    tap(&mut rt, "instance-dropdown-bitmvk.mask.radial");
     settled(&mut rt);
     tap(&mut rt, &crate::tool_panel::keys::instance_delete(ids[0]));
     settled(&mut rt);
@@ -624,7 +624,7 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
 #[test]
 fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let original = rt.state.masks.open_mask().unwrap();
     long_press(&mut rt, CURRENT);
     assert_eq!(view_of(&rt.state).menu(), Some(original));
@@ -657,7 +657,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     assert_eq!(view_of(&rt.state).menu(), None);
 
     adjust(&mut rt);
-    rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| crate::add_tool(s, &ToolId::new("bitmvk.tone")));
     tap(&mut rt, "mask-actions");
     assert_eq!(view_of(&rt.state).menu(), Some(original));
     let menu = rt
@@ -724,7 +724,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
 #[test]
 fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     let before_steps = steps(&rt.state);
     let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.7, 0.5]));
     rt.pointer_down(a.0, a.1);
@@ -810,7 +810,7 @@ use prism_core::cost::{Cost, paid_by_this_thread as paid};
 #[cfg(debug_assertions)]
 fn a_brush_layer_holding(strokes: usize, saved: impl FnOnce(&mut Params)) -> (Rt, InstanceId) {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     let layer = layer_of(&rt.state);
     let held: Vec<Stroke> = (0..strokes)
         .map(|k| Stroke {
@@ -847,7 +847,7 @@ fn a_completed_edit_beside_brush_masks_copies_the_record_once_and_none_of_its_la
     const STROKES: usize = 40;
     let mut rt = opened();
     for _ in 0..MASKS {
-        let layer = add(&mut rt, "builtin.mask.brush");
+        let layer = add(&mut rt, "bitmvk.mask.brush");
         let held: Vec<Stroke> = (0..STROKES)
             .map(|k| Stroke {
                 points: (0..20)
@@ -940,10 +940,10 @@ fn a_brush_step_copies_only_the_stroke_being_drawn_while_renders_hold_snapshots(
 fn a_brush_step_copies_only_the_brushed_layer_while_renders_hold_snapshots() {
     const STEPS: u64 = 10;
     let mut rt = opened();
-    for tool in ["builtin.tone", "builtin.white_balance"] {
+    for tool in ["bitmvk.tone", "bitmvk.white_balance"] {
         rt.update(|s, _| crate::add_tool(s, &ToolId::new(tool)));
     }
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     settled(&mut rt);
     let layer = layer_of(&rt.state);
     let base = strokes(&rt.state).len();
@@ -982,7 +982,7 @@ fn a_brush_step_copies_only_the_brushed_layer_while_renders_hold_snapshots() {
 }
 
 fn a_brush_whose_stroke_hook_draws_a_stroke_of_no_size() -> prism_core::tool::ToolDef {
-    let mut brush = crate::app_tests::builtin_variant("builtin.mask.brush");
+    let mut brush = crate::app_tests::builtin_variant("bitmvk.mask.brush");
     brush
         .callbacks
         .set_stroke(std::sync::Arc::new(|_, params, _, ev| {
@@ -1012,7 +1012,7 @@ fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back
         .replace_tool(a_brush_whose_stroke_hook_draws_a_stroke_of_no_size())
         .unwrap();
     crate::app_tests::land_a_tool_reload(&mut rt, open.with_registry(registry));
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     settled(&mut rt);
     let layer = layer_of(&rt.state);
     let at_start = rt.state.find_instance(layer).unwrap().clone();
@@ -1127,7 +1127,7 @@ fn a_brush_layer_holding_an_out_of_range_size_paints_and_checks_only_its_live_st
 fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     let mut rt = opened();
     rotate_photo(&mut rt);
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     raise_geometry(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
@@ -1186,7 +1186,7 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
 fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     let mut rt = opened();
     rotate_photo(&mut rt);
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     rt.update(|s, _| {
         s.masks.view.as_mut().unwrap().place = None;
         let aspect = s.preview_aspect();
@@ -1252,7 +1252,7 @@ fn a_second_finger_cancels_a_handle_drag_on_a_layer_holding_an_out_of_range_para
  {
     const OUT_OF_RANGE_FEATHER: f32 = 250.0;
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
     let layer = layer_of(&rt.state);
     rt.update(|s, _| {
@@ -1302,7 +1302,7 @@ fn a_second_finger_cancels_a_handle_drag_on_a_layer_holding_an_out_of_range_para
 fn a_tool_reload_during_a_handle_drag_ends_the_drag_as_one_undo_step_with_the_new_versions_params()
 {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
     let layer = layer_of(&rt.state);
     settled(&mut rt);
@@ -1320,7 +1320,7 @@ fn a_tool_reload_during_a_handle_drag_ends_the_drag_as_one_undo_step_with_the_ne
         );
         crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
-    let mut newer = crate::app_tests::builtin_variant("builtin.mask.radial");
+    let mut newer = crate::app_tests::builtin_variant("bitmvk.mask.radial");
     newer.version += 1;
     newer.callbacks.set_migrate(prism_core::tool::Migrations {
         steps_from: (1..newer.version).collect(),
@@ -1360,7 +1360,7 @@ fn a_tool_reload_during_a_handle_drag_ends_the_drag_as_one_undo_step_with_the_ne
 #[test]
 fn a_drag_places_a_gradient_just_added() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.linear");
+    add(&mut rt, "bitmvk.mask.linear");
     let (a, b) = (on_photo(&rt, [0.1, 0.8]), on_photo(&rt, [0.4, 0.9]));
     drag(&mut rt, a, b);
     settled(&mut rt);
@@ -1385,7 +1385,7 @@ fn overlay_landed(rt: &mut Rt) {
 #[test]
 fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_adjusting_it() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     assert!(
         has(&rt, crate::masks::keys::MASK_OVERLAY),
         "on while a layer is selected"
@@ -1402,7 +1402,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, crate::masks::keys::MASK_OVERLAY), "then fades");
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     assert!(
         !has(&rt, crate::masks::keys::MASK_OVERLAY),
@@ -1474,7 +1474,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
         );
     }
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     let k = element_rect(&rt, &key);
     let y = k[1] + k[3] * 0.5;
@@ -1502,7 +1502,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
 
     let previous = rt.state.masks.shown.unwrap();
     assert_eq!(previous.mask, mask);
-    add(&mut rt, "builtin.mask.linear");
+    add(&mut rt, "bitmvk.mask.linear");
     let shown = rt.state.masks.shown;
     let old = OverlayKey {
         epoch: rt.state.masks.epoch.load(Ordering::SeqCst),
@@ -1524,16 +1524,16 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
 #[test]
 fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     assert!(
-        !has(&rt, "tool-builtin.tone") && has(&rt, CURRENT),
+        !has(&rt, "tool-bitmvk.tone") && has(&rt, CURRENT),
         "A layer selected: its panel covers the tool row, over the rail"
     );
     adjust(&mut rt);
-    assert!(has(&rt, "tool-builtin.tone"));
+    assert!(has(&rt, "tool-bitmvk.tone"));
     let mask = rt.state.masks.adjusted().expect("the mask is selected");
     for key in [
-        "tool-builtin.geometry",
+        "tool-bitmvk.geometry",
         crate::tool_row::keys::MASKS_TOOL,
         crate::tool_row::keys::RAW_TOOL,
     ] {
@@ -1552,10 +1552,10 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     };
     assert_eq!(crate::place(&rt.state), Place::Mask(mask));
 
-    tap(&mut rt, "tool-builtin.tone");
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     assert!(entries(&rt).is_empty() && rt.state.session.doc.pending().is_none());
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let id = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 1.0, Progress::Completed));
     settled(&mut rt);
@@ -1587,7 +1587,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
         instance_name(&eng, &rec, rec.find(second).unwrap()),
         "Tone · 2"
     );
-    tap(&mut rt, "instance-dropdown-builtin.tone");
+    tap(&mut rt, "instance-dropdown-bitmvk.tone");
     settled(&mut rt);
     tap(&mut rt, &crate::tool_panel::keys::instance_option(id));
     assert_eq!(rt.state.open_committed_tool(), Some(id));
@@ -1665,14 +1665,14 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert!(!rt.state.session.stage.chrome_hidden);
     element_rect(&rt, crate::masks::keys::MASK_RAIL);
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     rt.update(|s, _| crate::delete_instance(s, id));
     assert!(entries(&rt).is_empty());
     assert_eq!(
         rt.state.session.doc.pending().unwrap().tool().0,
-        "builtin.tone"
+        "bitmvk.tone"
     );
     done(&mut rt);
     assert!(rt.state.session.doc.pending().is_none());
@@ -1681,7 +1681,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
 #[test]
 fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     let layer = layer_of(&rt.state);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(layer));
     assert_eq!(
@@ -1705,7 +1705,7 @@ fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
     assert_eq!(strokes(&rt.state).len(), 2);
     assert!(!crate::photo_adjust::active(&rt.state));
 
-    let radial = add_layer_of(&mut rt, "builtin.mask.radial");
+    let radial = add_layer_of(&mut rt, "bitmvk.mask.radial");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(radial));
     rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
     let from = handle_at(&rt, "center");
@@ -1718,7 +1718,7 @@ fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
 #[test]
 fn the_overlay_toggle_turns_a_selected_layers_overlay_off_and_on() {
     let mut rt = opened();
-    let layer = add(&mut rt, "builtin.mask.radial");
+    let layer = add(&mut rt, "bitmvk.mask.radial");
     rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
     settled(&mut rt);
     assert!(overlay_pinned(&rt.state) && has(&rt, crate::masks::keys::MASK_OVERLAY));
@@ -1763,7 +1763,7 @@ fn the_overlay_toggle_turns_a_selected_layers_overlay_off_and_on() {
 #[test]
 fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
     let mut rt = opened();
-    let radial = add(&mut rt, "builtin.mask.radial");
+    let radial = add(&mut rt, "bitmvk.mask.radial");
     let radial_mask = rt.state.masks.open_mask().unwrap();
     let pin_key = |id: InstanceId| crate::masks::keys::mask_pin(id);
     assert!(
@@ -1778,7 +1778,7 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
         "{pin:?} {handle:?}"
     );
 
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     let brush_mask = rt.state.masks.open_mask().unwrap();
     adjust(&mut rt);
     assert!(
@@ -1847,7 +1847,7 @@ fn pins_mark_each_mask_while_one_is_selected_and_tapping_one_selects_it() {
 #[test]
 fn done_and_back_leave_and_undo_works_inside_the_mode() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
@@ -1897,7 +1897,7 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     rt.frame(1.0);
 
     enter_mode(&mut rt);
-    let second = add_layer_of(&mut rt, "builtin.mask.linear");
+    let second = add_layer_of(&mut rt, "bitmvk.mask.linear");
     assert_eq!(layer_of(&rt.state), second);
     tap(&mut rt, "undo");
     settled(&mut rt);
@@ -1917,7 +1917,7 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
 #[test]
 fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = adjust(&mut rt);
     let inner = |rt: &Rt| -> Vec<InstanceId> {
         let rec = rt.state.session.doc.rec().unwrap();
@@ -1929,15 +1929,15 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
             .collect()
     };
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.tone"));
-        crate::add_tool(s, &ToolId::new("builtin.vignette"));
+        crate::add_tool(s, &ToolId::new("bitmvk.tone"));
+        crate::add_tool(s, &ToolId::new("bitmvk.vignette"));
         s.close_the_tool();
     });
     let [a, b] = inner(&rt)[..] else {
         panic!("two adjustments")
     };
     done(&mut rt);
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let id = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 0.5, Progress::Completed));
     settled(&mut rt);
@@ -2007,9 +2007,9 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
 #[test]
 fn a_masked_curves_histogram_reads_what_the_mask_sees() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
-    rt.update(|s, _| crate::tap_tool(s, &ToolId::new("builtin.tone_curve")));
+    rt.update(|s, _| crate::tap_tool(s, &ToolId::new("bitmvk.tone_curve")));
     let id = rt.state.session.doc.pending().unwrap().id();
     settle(&mut rt, "histogram", |s| {
         s.curve_histogram_for(id).is_some()
@@ -2044,9 +2044,9 @@ fn distance(a: &[f32], b: &[f32]) -> f32 {
 #[test]
 fn a_masked_curves_histogram_counts_only_the_masked_region() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = adjust(&mut rt);
-    rt.update(|s, _| crate::tap_tool(s, &ToolId::new("builtin.tone_curve")));
+    rt.update(|s, _| crate::tap_tool(s, &ToolId::new("bitmvk.tone_curve")));
     let id = rt.state.session.doc.pending().unwrap().id();
     settle(&mut rt, "histogram", |s| {
         s.curve_histogram_for(id).is_some()
@@ -2115,7 +2115,7 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
 fn radial(eng: &Engine, rec: &mut EditRecord, center: [f32; 2], r: f32) -> MaskLayer {
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.mask.radial"))
+        .tool(&ToolId::new("bitmvk.mask.radial"))
         .unwrap()
         .clone();
     let mut source = rec.instance(&def);
@@ -2203,7 +2203,7 @@ fn masked_luma(
 fn curve_instance(eng: &Engine, rec: &mut EditRecord) -> Instance {
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.tone_curve"))
+        .tool(&ToolId::new("bitmvk.tone_curve"))
         .unwrap()
         .clone();
     rec.instance(&def)
@@ -2251,7 +2251,7 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     let mask = m.id();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let geometry = rec.instance(&def);
@@ -2304,7 +2304,7 @@ fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_anothe
     let curve = curve_instance(&eng, &mut rec);
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let geometry = rec.instance(&def);
@@ -2365,7 +2365,7 @@ fn a_disabled_mask_still_weights_its_histogram() {
 #[test]
 fn another_photo_leaves_mask_mode() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     let old = rt.state.masks.shown.unwrap();
     open_via(&mut rt, "other.png", photo_png2());
     settle(&mut rt, "second photo", |s| {
@@ -2375,7 +2375,7 @@ fn another_photo_leaves_mask_mode() {
     assert!(rt.state.masks.pins.is_empty());
     assert_eq!(steps(&rt.state), 0, "a history of its own");
     assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let out = OverlayOut {
         key: old,
         edit_rev: crate::document::DrawnVersion::default(),
@@ -2389,11 +2389,11 @@ fn exports_include_the_mask() {
     let mut rt = opened();
     let eng = rt.state.engine.cloned().unwrap();
     let plain = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
         let eng = s.engine.cloned().unwrap();
-        crate::add_tool(s, &ToolId::new("builtin.tone"));
+        crate::add_tool(s, &ToolId::new("bitmvk.tone"));
         let id = s.open_committed_tool().unwrap();
         s.apply(Change::COMPLETED, |rec| {
             crate::choose_in_record(
@@ -2426,7 +2426,7 @@ fn exports_include_the_mask() {
 #[test]
 fn a_disabled_gradients_handles_are_not_draggable() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let id = layer_of(&rt.state);
     tap(&mut rt, &crate::tool_panel::keys::toggle_tool(id));
     settled(&mut rt);
@@ -2451,7 +2451,7 @@ fn a_disabled_gradients_handles_are_not_draggable() {
 #[test]
 fn losing_the_engine_leaves_mask_mode_and_its_history() {
     let mut rt = opened();
-    add_picking(&mut rt, "builtin.mask.color");
+    add_picking(&mut rt, "bitmvk.mask.color");
     assert!(
         has(&rt, crate::eyedropper::keys::INPUT) && steps(&rt.state) == 1,
         "the mask with its layer, as one step"
@@ -2464,7 +2464,7 @@ fn losing_the_engine_leaves_mask_mode_and_its_history() {
     settle(&mut rt, "a new engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "other.png", photo_png2());
     settle(&mut rt, "reopened", |s| s.has_preview && idle(s));
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
 }
 
 pub(crate) fn temp_app_dir(name: &str) -> std::path::PathBuf {
@@ -2474,8 +2474,8 @@ pub(crate) fn temp_app_dir(name: &str) -> std::path::PathBuf {
 }
 
 fn subtracting_second_layer(rt: &mut Rt) -> Vec<InstanceId> {
-    add(rt, "builtin.mask.radial");
-    let second = add_layer_of(rt, "builtin.mask.linear");
+    add(rt, "bitmvk.mask.radial");
+    let second = add_layer_of(rt, "bitmvk.mask.linear");
     tap(rt, &crate::masks::keys::combine(second, Combine::Subtract));
     settled(rt);
     layer_ids(&rt.state)
@@ -2645,9 +2645,9 @@ fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
 #[test]
 fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     let three = |rt: &mut Rt, combines: [Combine; 3]| -> Vec<InstanceId> {
-        add(rt, "builtin.mask.brush");
-        add_layer_of(rt, "builtin.mask.radial");
-        add_layer_of(rt, "builtin.mask.linear");
+        add(rt, "bitmvk.mask.brush");
+        add_layer_of(rt, "bitmvk.mask.radial");
+        add_layer_of(rt, "bitmvk.mask.linear");
         rt.update(|s, _| {
             let id = s.masks.open_mask().unwrap();
             crate::app_tests::edit_behind_the_apps_back(
@@ -2698,8 +2698,8 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     assert_eq!(mask_of(&rt.state).mask.layers[1].combine, Combine::Add);
 
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
-    add_layer_of(&mut rt, "builtin.mask.linear");
+    add(&mut rt, "bitmvk.mask.radial");
+    add_layer_of(&mut rt, "bitmvk.mask.linear");
     let ids = layer_ids(&rt.state);
     rt.update(|s, _| {
         let id = s.masks.open_mask().unwrap();
@@ -2738,7 +2738,7 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
         .find(|e| e.key.as_deref() == Some("library"))
         .is_some();
     assert!(editor);
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let title = rt
         .elements()
         .into_iter()
@@ -2822,9 +2822,9 @@ fn until_in_strip(rt: &mut Rt, id: InstanceId) {
 fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
     for size in [(390.0, 844.0), (320.0, 700.0)] {
         let mut rt = opened_at(size);
-        add(&mut rt, "builtin.mask.radial");
+        add(&mut rt, "bitmvk.mask.radial");
         for _ in 0..5 {
-            add_layer_of(&mut rt, "builtin.mask.linear");
+            add_layer_of(&mut rt, "bitmvk.mask.linear");
         }
         let mask = rt.state.masks.open_mask().unwrap();
         adjust(&mut rt);
@@ -2888,7 +2888,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         rt.frame(1.0);
         assert!(layers_open(&rt.state) && has(&rt, crate::masks::keys::MASK_LAYERS_HEADER));
         assert!(
-            !has(&rt, crate::tool_row::keys::TOOL_ROW) && !has(&rt, "tool-builtin.tone"),
+            !has(&rt, crate::tool_row::keys::TOOL_ROW) && !has(&rt, "tool-bitmvk.tone"),
             "{size:?}"
         );
         assert_eq!(
@@ -3053,7 +3053,7 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
 
     let mut rt = opened_at((320.0, 700.0));
     enter_mode(&mut rt);
-    let tool = ToolId::new("builtin.mask.radial");
+    let tool = ToolId::new("bitmvk.mask.radial");
     rt.update(|s, _| {
         for _ in 0..12 {
             create_mask(s, &tool);
@@ -3145,7 +3145,7 @@ fn the_rail_never_moves_as_layers_opens_and_closes() {
 #[test]
 fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
     let mut rt = opened_at((390.0, 844.0));
-    let layer = add(&mut rt, "builtin.mask.radial");
+    let layer = add(&mut rt, "bitmvk.mask.radial");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(layer));
     tap(&mut rt, CURRENT);
     assert!(
@@ -3186,10 +3186,10 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     let mut rt = opened();
     let eng = rt.state.engine.cloned().unwrap();
     let plain = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.tone"));
+        crate::add_tool(s, &ToolId::new("bitmvk.tone"));
         let id = s.open_committed_tool().unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Progress::Completed);
     });
@@ -3269,7 +3269,7 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
         !layers_open(&rt.state) && !lit(&rt),
         "open: the tap closes Layers"
     );
-    assert!(has(&rt, "tool-builtin.tone"), "the tools are back");
+    assert!(has(&rt, "tool-bitmvk.tone"), "the tools are back");
     tap(&mut rt, CURRENT);
     no_flash(&rt, "opening");
     settled(&mut rt);
@@ -3285,7 +3285,7 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     escape(&mut rt);
     rt.frame(1.0);
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     rt.frame(1.0);
@@ -3329,7 +3329,7 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
 #[test]
 fn a_selected_layers_panel_covers_the_tool_row_and_back_returns_to_its_mask() {
     let mut rt = opened_at((390.0, 844.0));
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     settled(&mut rt);
     rt.frame(1.0);
     assert!(rt.state.masks.layer_selected());
@@ -3364,7 +3364,7 @@ fn a_selected_layers_panel_covers_the_tool_row_and_back_returns_to_its_mask() {
     settled(&mut rt);
     assert!(rt.state.masks.open(), "Back closes the Layers panel");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    assert!(has(&rt, "tool-builtin.tone"), "the tool row is back");
+    assert!(has(&rt, "tool-bitmvk.tone"), "the tool row is back");
     escape(&mut rt);
     assert!(!rt.state.masks.open(), "then Back leaves Mask mode");
 }
@@ -3422,7 +3422,7 @@ fn back_in_mask_mode_closes_what_is_open_before_leaving() {
     assert!(view_of(&rt.state).picker().is_none());
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     rt.update(|s, _| s.instance_menu = true);
     back(&mut rt, "tool menu");
@@ -3474,10 +3474,10 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0), (320.0, 700.0)] {
         let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
         for tool in [
-            "builtin.mask.brush",
-            "builtin.mask.radial",
-            "builtin.mask.linear",
-            "builtin.mask.color",
+            "bitmvk.mask.brush",
+            "bitmvk.mask.radial",
+            "bitmvk.mask.linear",
+            "bitmvk.mask.color",
         ] {
             let mut rt = opened_at(size);
             let id = add(&mut rt, tool);
@@ -3488,7 +3488,7 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
                 &layer_sliders(&rt.state, id),
                 cap,
             );
-            if size.1 == 844.0 && tool == "builtin.mask.linear" {
+            if size.1 == 844.0 && tool == "bitmvk.mask.linear" {
                 assert!(fits, "{size:?}: {tool}");
             }
         }
@@ -3500,8 +3500,8 @@ fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
         let cap = (size.1 / 3.0).floor() + crate::TOOL_ROW_H;
         let mut rt = opened_at(size);
-        add(&mut rt, "builtin.mask.linear");
-        for tool in ["builtin.mask.brush", "builtin.mask.radial"] {
+        add(&mut rt, "bitmvk.mask.linear");
+        for tool in ["bitmvk.mask.brush", "bitmvk.mask.radial"] {
             let id = add_layer_of(&mut rt, tool);
             rt.frame(1.0);
             assert_ne!(layer_ids(&rt.state)[0], id, "not the first layer");
@@ -3520,10 +3520,10 @@ fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
 fn packed_sliders_leave_the_controls_above_them_their_touches() {
     for size in [(390.0_f32, 844.0_f32), (360.0, 640.0)] {
         let mut rt = opened_at(size);
-        let first = add(&mut rt, "builtin.mask.brush");
+        let first = add(&mut rt, "bitmvk.mask.brush");
         rt.frame(1.0);
         let mut layers = vec![(first, true)];
-        for tool in ["builtin.mask.brush", "builtin.mask.radial"] {
+        for tool in ["bitmvk.mask.brush", "bitmvk.mask.radial"] {
             adjust(&mut rt);
             layers.push((add_layer_of(&mut rt, tool), false));
         }
@@ -3589,7 +3589,7 @@ fn assert_rail_spans_the_window(rt: &Rt) {
 fn the_rail_spans_a_wide_window_with_many_masks() {
     let mut rt = opened_at((1200.0, 800.0));
     for _ in 0..8 {
-        add(&mut rt, "builtin.mask.radial");
+        add(&mut rt, "bitmvk.mask.radial");
     }
     rt.frame(1.0);
     assert_rail_spans_the_window(&rt);
@@ -3600,7 +3600,7 @@ fn the_rail_runs_through_the_bottom_inset_under_the_tool_row() {
     let mut rt = opened_at((390.0, 844.0));
     let inset = 24.0;
     rt.set_safe_area([0.0, 0.0, inset, 0.0]);
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     settled(&mut rt);
     rt.frame(1.0);
     assert!(rt.state.masks.layer_selected());
@@ -3630,8 +3630,8 @@ fn the_rail_runs_through_the_bottom_inset_under_the_tool_row() {
 #[test]
 fn a_layer_rows_x_deletes_it_and_undo_brings_it_back() {
     let mut rt = opened();
-    let first = add(&mut rt, "builtin.mask.radial");
-    let second = add_layer_of(&mut rt, "builtin.mask.linear");
+    let first = add(&mut rt, "bitmvk.mask.radial");
+    let second = add_layer_of(&mut rt, "bitmvk.mask.linear");
     adjust(&mut rt);
     let before = steps(&rt.state);
     tap(&mut rt, &crate::masks::keys::mask_layer_delete(second));
@@ -3654,7 +3654,7 @@ fn a_layer_rows_x_deletes_it_and_undo_brings_it_back() {
 #[test]
 fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = adjust(&mut rt);
     open_layers(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
@@ -3742,7 +3742,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     let mut above = None;
     for x in [-1.0, 0.6] {
         rt.update(|s, _| {
-            crate::add_tool(s, &ToolId::new("builtin.tone"));
+            crate::add_tool(s, &ToolId::new("bitmvk.tone"));
             let id = s.open_committed_tool().unwrap();
             crate::set_param(s, id, &exposure(), x, Progress::Completed);
             above = Some(id);
@@ -3750,7 +3750,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
         settled(&mut rt);
     }
     let above = above.unwrap();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
         s.apply(Change::COMPLETED, |rec| {
@@ -3761,7 +3761,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     });
     settled(&mut rt);
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.tone"));
+        crate::add_tool(s, &ToolId::new("bitmvk.tone"));
         let id = s.open_committed_tool().unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Progress::Completed);
         s.close_panels();
@@ -3883,7 +3883,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
 #[test]
 fn the_overlay_toggle_has_its_own_icon() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let svg = include_str!("../../assets/ui/mask-overlay.svg");
     assert!(svg.contains(r#"stroke-width="2""#) && svg.contains(r#"viewBox="0 0 24 24""#));
     element_rect(&rt, "mask-overlay-toggle");
@@ -3892,7 +3892,7 @@ fn the_overlay_toggle_has_its_own_icon() {
 #[test]
 fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.luminance");
+    add(&mut rt, "bitmvk.mask.luminance");
     adjust(&mut rt);
     settled(&mut rt);
     rt.frame(FLASH_SECS + 0.1);
@@ -3947,7 +3947,7 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     settled(&mut rt);
     let shown = rt.state.masks.shown;
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.tone"));
+        crate::add_tool(s, &ToolId::new("bitmvk.tone"));
         let id = s.open_committed_tool().unwrap();
         crate::set_param(s, id, &exposure(), 1.0, Progress::Completed);
     });
@@ -3960,7 +3960,7 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
 #[test]
 fn a_flash_never_shows_the_mask_as_it_was() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = adjust(&mut rt);
     settled(&mut rt);
     rt.frame(FLASH_SECS + 0.1);
@@ -4003,7 +4003,7 @@ fn a_flash_never_shows_the_mask_as_it_was() {
 #[test]
 fn feather_after_undo_opens_with_one_tap() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
     tap(&mut rt, "mask-feather");
     settled(&mut rt);
@@ -4035,7 +4035,7 @@ fn feather_after_undo_opens_with_one_tap() {
 #[test]
 fn dragging_the_feather_keeps_the_pinned_overlay() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
     tap(&mut rt, "mask-overlay-toggle");
     tap(&mut rt, "mask-feather");
@@ -4078,10 +4078,10 @@ fn a_rows_x_never_asks_and_says_when_a_layer_now_adds() {
 fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     use crate::tiles::TileNamespace;
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
-        crate::add_tool(s, &ToolId::new("builtin.tone"));
+        crate::add_tool(s, &ToolId::new("bitmvk.tone"));
         let id = s.open_committed_tool().unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Progress::Completed);
         s.close_panels();
@@ -4161,7 +4161,7 @@ fn stack_leads_a_masks_tool_row_and_layers_is_the_rails() {
     ] {
         assert!(!has(&rt, key), "no mask: no {key}");
     }
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
     rt.frame(1.0);
     assert!(!has(&rt, "tool-layers"));
@@ -4190,14 +4190,14 @@ fn stack_leads_a_masks_tool_row_and_layers_is_the_rails() {
 #[test]
 fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = adjust(&mut rt);
     open_layers(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     assert!(layers_open(&rt.state));
     assert!(!has(&rt, "mask-expand"), "no expansion left");
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     assert!(!layers_open(&rt.state) && !has(&rt, crate::masks::keys::MASK_LAYERS_HEADER));
@@ -4229,7 +4229,7 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
         crate::panel_view(&rt.state),
         PanelView::MaskFeather(_)
     ));
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     assert!(!layers_open(&rt.state));
@@ -4256,8 +4256,8 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
 #[test]
 fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
     let mut rt = opened();
-    let first = add(&mut rt, "builtin.mask.radial");
-    let second = add_layer_of(&mut rt, "builtin.mask.linear");
+    let first = add(&mut rt, "bitmvk.mask.radial");
+    let second = add_layer_of(&mut rt, "bitmvk.mask.linear");
     let mask = adjust(&mut rt);
     open_layers(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
@@ -4276,7 +4276,7 @@ fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
     rt.update(|s, _| assert!(back_to_mask(s)));
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
 
-    add(&mut rt, "builtin.mask.brush");
+    add(&mut rt, "bitmvk.mask.brush");
     let other = adjust(&mut rt);
     open_layers(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(other));
@@ -4289,9 +4289,9 @@ fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
 #[test]
 fn add_layer_stays_in_view_under_a_long_layer_list() {
     let mut rt = opened_at((320.0, 700.0));
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     for _ in 0..5 {
-        add_layer_of(&mut rt, "builtin.mask.linear");
+        add_layer_of(&mut rt, "bitmvk.mask.linear");
     }
     adjust(&mut rt);
     open_layers(&mut rt);
@@ -4318,7 +4318,7 @@ fn add_layer_stays_in_view_under_a_long_layer_list() {
     );
 
     let mut rt = opened_at((390.0, 844.0));
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
     open_layers(&mut rt);
     rt.frame(1.0);
@@ -4333,7 +4333,7 @@ fn add_layer_stays_in_view_under_a_long_layer_list() {
 #[test]
 fn back_returns_to_layers_closes_them_then_leaves_the_mode() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
     escape(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
@@ -4375,7 +4375,7 @@ fn the_masks_cell_has_a_dot_while_a_mask_exists() {
 #[test]
 fn the_selected_mask_has_no_glyph_or_menu_button_and_a_long_press_opens_its_actions() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
     let elements = rt.elements();
     let path_of = |key: &str| {
@@ -4413,7 +4413,7 @@ fn the_selected_mask_has_no_glyph_or_menu_button_and_a_long_press_opens_its_acti
 #[test]
 fn a_pull_up_on_a_masks_tool_row_opens_layers() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     adjust(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     let short: Vec<f32> = (1..=10).map(|i| 3.0 * i as f32).collect();
@@ -4453,8 +4453,8 @@ fn a_pull_up_on_a_masks_tool_row_opens_layers() {
 #[test]
 fn a_layer_of_a_missing_tool_is_named_and_explains() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
-    let gone = add_layer_of(&mut rt, "builtin.mask.linear");
+    add(&mut rt, "bitmvk.mask.radial");
+    let gone = add_layer_of(&mut rt, "bitmvk.mask.linear");
     adjust(&mut rt);
     rt.update(move |s, _| {
         s.apply(Change::COMPLETED, |rec| {
@@ -4498,7 +4498,7 @@ fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> 
 #[test]
 fn the_overlay_is_a_gpu_texture_the_compositor_draws_over_the_photo() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     overlay_landed(&mut rt);
     assert!(has(&rt, crate::masks::keys::MASK_OVERLAY));
     let shown = overlay_shown(&rt.state).expect("the overlay shows");

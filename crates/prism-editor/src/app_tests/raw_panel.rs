@@ -39,7 +39,7 @@ fn raw_mosaic_offers_demosaic_choice() {
         })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
-    let bilinear = ToolId::new("builtin.demosaic.bilinear");
+    let bilinear = ToolId::new("bitmvk.demosaic.bilinear");
     rt.update(|s, _| {
         assert!(crate::raw_panel::set_demosaic(s, &bilinear));
     });
@@ -147,7 +147,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
         "{:?}",
         texts(&rt)
     );
-    let vignette = ToolId::new("builtin.raw.vignette");
+    let vignette = ToolId::new("bitmvk.raw.vignette");
     let on = |rt: &Runtime<State>| {
         let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
         raw.tools.iter().filter(|t| t.tool() == &vignette).count()
@@ -316,7 +316,7 @@ fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, Inst
     });
     let geometry = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let mut manual = rec.instance(&geometry);
@@ -697,7 +697,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
     let (_source, mut rec, _, auto) = warped_raw(&eng);
     let geometry = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let touched = rec.instance(&geometry);

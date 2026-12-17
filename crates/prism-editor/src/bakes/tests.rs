@@ -827,8 +827,8 @@ fn a_bake_timing_keeps_the_prefs_key_older_builds_saved_its_seconds_under() {
         "isnet-general+matting:fba-512"
     );
     assert_eq!(
-        BakeTiming::Tool(prism_core::ToolId::new("builtin.mask.subject")).prefs_key(),
-        "bake:builtin.mask.subject"
+        BakeTiming::Tool(prism_core::ToolId::new("bitmvk.mask.subject")).prefs_key(),
+        "bake:bitmvk.mask.subject"
     );
 }
 

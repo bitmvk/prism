@@ -160,7 +160,7 @@ fn assert_reference(
 }
 
 fn everything(eng: &Engine, rec: &mut EditRecord) -> prism_core::MaskLayer {
-    let src = inst(eng, rec, "builtin.mask.luminance", |p| {
+    let src = inst(eng, rec, "bitmvk.mask.luminance", |p| {
         p.set(
             "range",
             prism_core::params::RangeVal {
@@ -178,8 +178,8 @@ fn tone_then_presence_matches_the_old_basic() {
     let eng = engine();
     for (case, edits) in CASES {
         let mut rec = scene(&eng, case);
-        let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
-        let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
+        let tone = push(&eng, &mut rec, "bitmvk.tone", |_| {});
+        let presence = push(&eng, &mut rec, "bitmvk.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
         assert_reference(case, edits, &render(&eng, &rec), "on the stack");
     }
@@ -190,8 +190,8 @@ fn tone_then_presence_in_a_mask_matches_the_old_basic() {
     let eng = engine();
     for (case, edits) in CASES {
         let mut rec = scene(&eng, &format!("masked-{case}"));
-        let t = inst(&eng, &mut rec, "builtin.tone", |_| {});
-        let p = inst(&eng, &mut rec, "builtin.presence", |_| {});
+        let t = inst(&eng, &mut rec, "bitmvk.tone", |_| {});
+        let p = inst(&eng, &mut rec, "bitmvk.presence", |_| {});
         let (tone, presence) = (t.id(), p.id());
         let all = everything(&eng, &mut rec);
         let ms = masked(
@@ -209,12 +209,12 @@ fn tone_then_presence_in_a_mask_matches_the_old_basic() {
 
     let strong: &[(&str, f32)] = &[("tone.exposure", 1.5), ("presence.dehaze", 40.0)];
     let mut main = scene(&eng, "strong-main");
-    let tone = push(&eng, &mut main, "builtin.tone", |_| {});
-    let presence = push(&eng, &mut main, "builtin.presence", |_| {});
+    let tone = push(&eng, &mut main, "bitmvk.tone", |_| {});
+    let presence = push(&eng, &mut main, "bitmvk.presence", |_| {});
     apply(&eng, &mut main, tone, presence, strong);
     let mut rec = scene(&eng, "strong-masked");
-    let t = inst(&eng, &mut rec, "builtin.tone", |_| {});
-    let p = inst(&eng, &mut rec, "builtin.presence", |_| {});
+    let t = inst(&eng, &mut rec, "bitmvk.tone", |_| {});
+    let p = inst(&eng, &mut rec, "bitmvk.presence", |_| {});
     let (tone, presence) = (t.id(), p.id());
     let all = everything(&eng, &mut rec);
     let ms = masked(
@@ -242,8 +242,8 @@ fn presence_under_a_hidden_tone_matches_the_old_basic() {
             continue;
         }
         let mut rec = scene(&eng, &format!("hidden-{case}"));
-        let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
-        let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
+        let tone = push(&eng, &mut rec, "bitmvk.tone", |_| {});
+        let presence = push(&eng, &mut rec, "bitmvk.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
         set(&eng, &mut rec, tone, "tone.exposure", 1.5);
         rec.edit(eng.registry(), |rec| {
@@ -262,8 +262,8 @@ fn tone_then_presence_tile_like_the_whole() {
             eng.set_max_tile(t);
         }
         let mut rec = scene_at(&eng, &format!("tiled-{case}"), 640, 400);
-        let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
-        let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
+        let tone = push(&eng, &mut rec, "bitmvk.tone", |_| {});
+        let presence = push(&eng, &mut rec, "bitmvk.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
         eng.render(
             &rec,
@@ -292,8 +292,8 @@ fn dehaze_after_tone_probes_the_same_with_the_proxy() {
         let eng = engine();
         eng.set_proxy_enabled(proxy);
         let mut rec = scene_at(&eng, &format!("proxy-{proxy}"), 384, 256);
-        let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
-        let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
+        let tone = push(&eng, &mut rec, "bitmvk.tone", |_| {});
+        let presence = push(&eng, &mut rec, "bitmvk.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
         eng.render(
             &rec,
@@ -317,7 +317,7 @@ fn dehaze_after_tone_probes_the_same_with_the_proxy() {
 fn presence_is_added_right_after_tone() {
     let eng = engine();
     let mut rec = scene(&eng, "order");
-    for tool in ["builtin.tone", "builtin.tone_curve"] {
+    for tool in ["bitmvk.tone", "bitmvk.tone_curve"] {
         let i = inst(&eng, &mut rec, tool, |_| {});
         let at = eng.insert_index(&rec, i.tool());
         rec.edit(eng.registry(), |rec| {
@@ -328,7 +328,7 @@ fn presence_is_added_right_after_tone() {
             )
         });
     }
-    for tool in ["builtin.presence", "builtin.white_balance"] {
+    for tool in ["bitmvk.presence", "bitmvk.white_balance"] {
         let i = inst(&eng, &mut rec, tool, |_| {});
         let at = eng.insert_index(&rec, i.tool());
         rec.edit(eng.registry(), |rec| {
@@ -350,10 +350,10 @@ fn presence_is_added_right_after_tone() {
     assert_eq!(
         order,
         [
-            "builtin.white_balance",
-            "builtin.tone",
-            "builtin.presence",
-            "builtin.tone_curve"
+            "bitmvk.white_balance",
+            "bitmvk.tone",
+            "bitmvk.presence",
+            "bitmvk.tone_curve"
         ]
     );
 }

@@ -36,21 +36,23 @@ const WIGGLE_MIRRORED: &[Beat] = &[
     Beat::new(0.26).rotate(0.035),
 ];
 
-pub(crate) const DEFAULT_PINS: [&str; 14] = [
-    "builtin.geometry",
-    "builtin.white_balance",
-    "builtin.tone",
-    "builtin.presence",
-    "builtin.tone_curve",
-    "builtin.hsl",
-    "builtin.color_grading",
-    "builtin.channel_mixer",
+pub(crate) const DEFAULT_PINS: [&str; 16] = [
+    "bitmvk.geometry",
+    "bitmvk.white_balance",
+    "bitmvk.tone",
+    "bitmvk.presence",
+    "bitmvk.tone_curve",
+    "bitmvk.hsl",
+    "bitmvk.color_grading",
+    "bitmvk.channel_mixer",
     MASKS_CELL,
-    "builtin.sharpen",
-    "builtin.grain",
-    "builtin.vignette",
-    "builtin.gradient_map",
-    "builtin.lut",
+    "bitmvk.sharpen",
+    "bitmvk.noise_reduction",
+    "bitmvk.grain",
+    "bitmvk.vignette",
+    "bitmvk.blur",
+    "bitmvk.gradient_map",
+    "bitmvk.lut",
 ];
 pub(crate) const MASKS_CELL: &str = "masks";
 
@@ -94,15 +96,16 @@ pub(crate) fn tool_order(eng: &Engine) -> Vec<&ToolDef> {
 
 pub(crate) fn tool_label(def: &ToolDef) -> &str {
     match def.id.0.as_str() {
-        "builtin.white_balance" => "Balance",
-        "builtin.tone_curve" => "Curves",
-        "builtin.color_grading" => "Grading",
-        "builtin.channel_mixer" => "Mixer",
-        "builtin.gradient_map" => "Gradient",
-        "builtin.mask.linear" => "Linear",
-        "builtin.mask.radial" => "Radial",
-        "builtin.mask.color" => "Color",
-        "builtin.mask.luminance" => "Luma",
+        "bitmvk.white_balance" => "Balance",
+        "bitmvk.tone_curve" => "Curves",
+        "bitmvk.color_grading" => "Grading",
+        "bitmvk.channel_mixer" => "Mixer",
+        "bitmvk.noise_reduction" => "Denoise",
+        "bitmvk.gradient_map" => "Gradient",
+        "bitmvk.mask.linear" => "Linear",
+        "bitmvk.mask.radial" => "Radial",
+        "bitmvk.mask.color" => "Color",
+        "bitmvk.mask.luminance" => "Luma",
         _ => &def.name,
     }
 }

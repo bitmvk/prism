@@ -27,7 +27,7 @@ fn empty_stack_roundtrips_8bit_srgb_exactly() {
 fn exposure_plus_one_doubles_linear_light() {
     let eng = engine();
     let mut rec = flat_record(&eng, "exp", 0.18);
-    let id = push(&eng, &mut rec, "builtin.tone", |p| {
+    let id = push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
     let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3)).unwrap();
@@ -44,7 +44,7 @@ fn exposure_plus_one_doubles_linear_light() {
 fn default_params_are_identity() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "id-base"));
-    let not_identity = ["builtin.gradient_map"];
+    let not_identity = ["bitmvk.gradient_map"];
     let tools: Vec<String> = eng
         .registry()
         .tools()
@@ -71,10 +71,10 @@ fn default_params_are_identity() {
 fn consecutive_pixel_tools_fuse_into_one_pass() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "fuse");
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    push(&eng, &mut rec, "builtin.vignette", |p| {
+    push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -20.0f32)
     });
     let (_, s) = eng
@@ -90,13 +90,13 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     assert_eq!(s.pixel_units, 1);
 
     let mut split = pattern_record(&eng, "fuse");
-    push(&eng, &mut split, "builtin.tone", |p| {
+    push(&eng, &mut split, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    push(&eng, &mut split, "builtin.sharpen", |p| {
+    push(&eng, &mut split, "bitmvk.sharpen", |p| {
         p.set("radius", 2.0f32)
     });
-    push(&eng, &mut split, "builtin.vignette", |p| {
+    push(&eng, &mut split, "bitmvk.vignette", |p| {
         p.set("amount", -20.0f32)
     });
     let (b, s2) = eng
@@ -127,10 +127,10 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
 fn consecutive_geometry_resamples_once() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geo");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "rotate", 5.0f32);
     });
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -158,13 +158,13 @@ fn consecutive_geometry_resamples_once() {
     assert_eq!((out.size.w, out.size.h), (32, 19));
 
     let mut split = pattern_record(&eng, "geo");
-    push(&eng, &mut split, "builtin.geometry", |p| {
+    push(&eng, &mut split, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "rotate", 5.0f32);
     });
-    push(&eng, &mut split, "builtin.tone", |p| {
+    push(&eng, &mut split, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    push(&eng, &mut split, "builtin.geometry", |p| {
+    push(&eng, &mut split, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -196,7 +196,7 @@ fn crop_and_flip_move_pixels_correctly() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "cf"));
     let mut rec = pattern_record(&eng, "cf");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(p, "crop", "flip_h", true);
     });
     let flipped = render(&eng, &rec);
@@ -206,7 +206,7 @@ fn crop_and_flip_move_pixels_correctly() {
         }
     }
     let mut rec = pattern_record(&eng, "cf");
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",
@@ -231,13 +231,13 @@ fn radial_ministack_only_changes_inside_the_mask() {
     let eng = engine();
     let mut rec = flat_record(&eng, "radial", 0.18);
     let base = render(&eng, &rec);
-    let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
+    let src = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
         p.set("center", Pt::new(0.5, 0.375));
         p.set("radius_x", 0.1f32);
         p.set("radius_y", 0.1f32);
         p.set("feather", 10.0f32);
     });
-    let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let exp = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)
     });
     let ms = masked(
@@ -262,17 +262,17 @@ fn nested_ministacks_intersect() {
     let eng = engine();
     let mut rec = flat_record(&eng, "nest", 0.18);
     let base = render(&eng, &rec);
-    let outer_src = inst(&eng, &mut rec, "builtin.mask.linear", |p| {
+    let outer_src = inst(&eng, &mut rec, "bitmvk.mask.linear", |p| {
         p.set("start", Pt::new(0.49, 0.3));
         p.set("end", Pt::new(0.51, 0.3));
     });
-    let inner_src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
+    let inner_src = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
         p.set("center", Pt::new(0.5, 0.375));
         p.set("radius_x", 0.2f32);
         p.set("radius_y", 0.2f32);
         p.set("feather", 1.0f32);
     });
-    let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let exp = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)
     });
     let inner = masked(
@@ -313,14 +313,14 @@ fn mask_combine_is_photoshop_style() {
     let mut rec = flat_record(&eng, "sub", 0.18);
     let base = render(&eng, &rec);
     let disc = |eng: &prism_core::Engine, rec: &mut prism_core::EditRecord| {
-        inst(eng, rec, "builtin.mask.radial", |p| {
+        inst(eng, rec, "bitmvk.mask.radial", |p| {
             p.set("center", Pt::new(0.5, 0.375));
             p.set("feather", 50.0f32);
         })
     };
     let run = |rec: &mut prism_core::EditRecord, combine: Combine, invert: bool| {
         let (a, b) = (disc(&eng, rec), disc(&eng, rec));
-        let exp = inst(&eng, rec, "builtin.tone", |p| {
+        let exp = inst(&eng, rec, "bitmvk.tone", |p| {
             set_field(p, "tone", "exposure", 2.0f32)
         });
         let mut ms = masked(
@@ -369,8 +369,8 @@ fn mask_combine_is_photoshop_style() {
 fn luminance_range_mask_follows_the_image_below_it() {
     let eng = engine();
     let mut rec = flat_record(&eng, "lum", 0.05);
-    let exp_below = push(&eng, &mut rec, "builtin.tone", |_| {});
-    let src = inst(&eng, &mut rec, "builtin.mask.luminance", |p| {
+    let exp_below = push(&eng, &mut rec, "bitmvk.tone", |_| {});
+    let src = inst(&eng, &mut rec, "bitmvk.mask.luminance", |p| {
         p.set(
             "range",
             prism_core::params::RangeVal {
@@ -380,7 +380,7 @@ fn luminance_range_mask_follows_the_image_below_it() {
             },
         )
     });
-    let sat = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let sat = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
     let ms = masked(
@@ -425,7 +425,7 @@ fn brush_strokes_from_the_stroke_callback() {
     let eng = engine();
     let mut rec = flat_record(&eng, "brush", 0.18);
     let base = render(&eng, &rec);
-    let mut src = inst(&eng, &mut rec, "builtin.mask.brush", |p| {
+    let mut src = inst(&eng, &mut rec, "bitmvk.mask.brush", |p| {
         p.set("size", 0.05f32);
         p.set("feather", 20.0f32);
     });
@@ -445,7 +445,7 @@ fn brush_strokes_from_the_stroke_callback() {
             ev,
         ));
     }
-    let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let exp = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)
     });
     let ms = masked(

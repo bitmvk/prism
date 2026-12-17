@@ -25,7 +25,7 @@ fn feather_reach(def: &ToolDef, radius: f32, scale: f32) -> u32 {
 
 #[test]
 fn a_feather_reaches_three_sigma_and_pads_more_once_it_works_at_an_eighth_of_the_size() {
-    let def = mask_tool("builtin.mask.feather");
+    let def = mask_tool("bitmvk.mask.feather");
     for (radius, scale, reach) in [
         (0.0, 1.0, 2),
         (10.5, 0.25, 6),
@@ -44,7 +44,7 @@ fn a_feather_reaches_three_sigma_and_pads_more_once_it_works_at_an_eighth_of_the
 
 #[test]
 fn a_feather_reaches_no_less_as_its_radius_or_the_render_scale_grows() {
-    let def = mask_tool("builtin.mask.feather");
+    let def = mask_tool("bitmvk.mask.feather");
     let mut rng = Rng(3);
     for _ in 0..2000 {
         let (radius, scale) = (rng.uniform(0.0, 200.0), rng.uniform(0.0, 4.0));
@@ -92,7 +92,7 @@ fn assert_near(a: Pt, b: Pt, what: &str) {
 
 #[test]
 fn a_linear_gradient_has_a_handle_at_each_end_and_one_at_its_middle() {
-    let def = mask_tool("builtin.mask.linear");
+    let def = mask_tool("bitmvk.mask.linear");
     let mut rng = Rng(4);
     for _ in 0..500 {
         let (start, end) = (rng.pt(-0.5, 1.5), rng.pt(-0.5, 1.5));
@@ -114,7 +114,7 @@ fn a_linear_gradient_has_a_handle_at_each_end_and_one_at_its_middle() {
 
 #[test]
 fn dragging_a_linear_gradients_handle_puts_it_where_it_is_dropped_and_move_carries_both_ends() {
-    let def = mask_tool("builtin.mask.linear");
+    let def = mask_tool("bitmvk.mask.linear");
     let mut rng = Rng(5);
     for _ in 0..500 {
         let p = def
@@ -198,7 +198,7 @@ fn assert_close(a: f32, b: f32, what: &str) {
 
 #[test]
 fn a_radial_gradients_handles_lie_on_its_axes_at_its_radii() {
-    let def = mask_tool("builtin.mask.radial");
+    let def = mask_tool("bitmvk.mask.radial");
     let mut rng = Rng(6);
     for _ in 0..500 {
         let p = radial_params(&def, &mut rng);
@@ -250,7 +250,7 @@ fn a_radial_gradients_handles_lie_on_its_axes_at_its_radii() {
 #[test]
 fn dragging_a_radial_gradients_handle_sets_the_value_whose_handle_lands_nearest_the_finger_along_its_axis()
  {
-    let def = mask_tool("builtin.mask.radial");
+    let def = mask_tool("bitmvk.mask.radial");
     let (radius_min, radius_max) = manifest_range(&def, "radius_x");
     assert_eq!(manifest_range(&def, "radius_y"), (radius_min, radius_max));
     let mut rng = Rng(7);
@@ -320,7 +320,7 @@ fn stroked(def: &ToolDef, p: &Params, phase: Phase, at: Pt, pressure: f32) -> Pa
 
 #[test]
 fn a_brush_stroke_begins_with_the_brush_settings_and_grows_by_each_move() {
-    let def = mask_tool("builtin.mask.brush");
+    let def = mask_tool("bitmvk.mask.brush");
     for (size, feather, flow, mode) in [
         (0.03, 50.0, 100.0, "brush"),
         (0.2, 0.0, 7.0, "erase"),
@@ -376,7 +376,7 @@ fn a_brush_stroke_begins_with_the_brush_settings_and_grows_by_each_move() {
 
 #[test]
 fn a_move_before_any_stroke_began_draws_nothing() {
-    let def = mask_tool("builtin.mask.brush");
+    let def = mask_tool("bitmvk.mask.brush");
     let p = def.default_params();
     assert_eq!(
         strokes_of(&stroked(&def, &p, Phase::Move, Pt::new(0.5, 0.5), 1.0)),
@@ -386,7 +386,7 @@ fn a_move_before_any_stroke_began_draws_nothing() {
 
 #[test]
 fn a_second_begin_without_an_end_starts_a_new_stroke_and_leaves_the_first_as_drawn() {
-    let def = mask_tool("builtin.mask.brush");
+    let def = mask_tool("bitmvk.mask.brush");
     let first = stroked(
         &def,
         &def.default_params(),
@@ -410,7 +410,7 @@ fn a_second_begin_without_an_end_starts_a_new_stroke_and_leaves_the_first_as_dra
 
 #[test]
 fn a_move_after_an_end_extends_the_last_stroke_because_the_hook_keeps_no_gesture_state() {
-    let def = mask_tool("builtin.mask.brush");
+    let def = mask_tool("bitmvk.mask.brush");
     let begun = stroked(
         &def,
         &def.default_params(),
@@ -433,7 +433,7 @@ fn a_move_after_an_end_extends_the_last_stroke_because_the_hook_keeps_no_gesture
 
 #[test]
 fn a_strokes_points_keep_the_pressure_they_were_drawn_with_from_zero_to_one() {
-    let def = mask_tool("builtin.mask.brush");
+    let def = mask_tool("bitmvk.mask.brush");
     let begun = stroked(
         &def,
         &def.default_params(),
@@ -456,7 +456,7 @@ fn migrated(def: &ToolDef, from: u32, p: Params) -> Params {
 
 #[test]
 fn a_v1_brush_turns_erase_into_a_mode_and_hardness_into_feather() {
-    let def = mask_tool("builtin.mask.brush");
+    let def = mask_tool("bitmvk.mask.brush");
     let v1 = |erase: Option<bool>, hardness: Option<f32>| {
         let mut p = Params::default().with("size", 0.05);
         if let Some(e) = erase {
@@ -522,7 +522,7 @@ fn a_v1_brush_turns_erase_into_a_mode_and_hardness_into_feather() {
 
 #[test]
 fn a_v1_brush_keeps_its_strokes_exactly_as_drawn() {
-    let def = mask_tool("builtin.mask.brush");
+    let def = mask_tool("bitmvk.mask.brush");
     let point = |x: f32, pressure: f32| StrokePoint {
         at: Pt::new(x, 1.0 - x),
         pressure,

@@ -403,7 +403,7 @@ pub fn raw_vignette_status(
     ctx: &prism_core::tool::Ctx,
     probe: Option<&prism_core::tool::ProbeValue>,
 ) -> Option<String> {
-    let def = prism_tools::builtin("builtin.raw.vignette").def();
+    let def = prism_tools::builtin("bitmvk.raw.vignette").def();
     def.callbacks
         .status(Caller::Plan, &def.default_params(), ctx, probe)
         .defined()

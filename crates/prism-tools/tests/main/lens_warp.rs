@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 const W: u32 = 160;
 const H: u32 = 120;
-const TOOL: &str = "builtin.raw.vignette";
+const TOOL: &str = "bitmvk.raw.vignette";
 
 fn scene(x: f32, y: f32) -> f32 {
     0.25 + 0.12 * (x * 0.09).sin() * (y * 0.11).cos() + 0.1 * x / W as f32
@@ -211,7 +211,7 @@ fn constrained_geometry_crops_out_the_blank_corners() {
         record(&eng, "warp-constrain", Some(pincushion())),
         |_| {},
     );
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let on = ParamValue::Bool(true);
     eng.set_param(
         Caller::Plan,
@@ -236,7 +236,7 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     assert_eq!(white, 0, "blank pixels left after Constrain");
 
     let mut rec = record(&eng, "warp-constrain-none", Some(pincushion()));
-    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let id = push(&eng, &mut rec, "bitmvk.geometry", |_| {});
     let on = ParamValue::Bool(true);
     eng.set_param(
         Caller::Plan,
@@ -366,7 +366,7 @@ fn padding_repeats_the_edge_under_a_warp_so_halo_filters_see_no_white() {
         record_of(&eng, "warp-pad", size, scene, Some(noop)),
         |_| {},
     );
-    push(&eng, &mut rec, "builtin.sharpen", |p| {
+    push(&eng, &mut rec, "bitmvk.sharpen", |p| {
         p.set("amount", 300.0);
         p.set("radius", 3.0);
     });

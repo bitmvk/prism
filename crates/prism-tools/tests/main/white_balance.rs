@@ -7,7 +7,7 @@ use prism_core::params::{ParamPath, ParamValue};
 use prism_core::tool::Caller;
 use prism_core::{Engine, Pt, Size, ToolId};
 
-const WB: &str = "builtin.white_balance";
+const WB: &str = "bitmvk.white_balance";
 const AS_SHOT: &str = "as_shot";
 const CUSTOM: &str = "custom";
 

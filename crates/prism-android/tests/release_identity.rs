@@ -34,7 +34,7 @@ fn the_android_manifest_names_the_minimum_api_level_of_the_workspace() {
 
 #[cfg(unix)]
 #[test]
-fn the_release_scripts_stop_with_one_line_when_python_has_no_tomllib() {
+fn the_release_script_stops_with_one_line_when_python_has_no_tomllib() {
     use std::os::unix::fs::PermissionsExt;
     let without_tomllib = std::env::temp_dir().join(format!(
         "prism-python-without-tomllib-{}",
@@ -49,7 +49,7 @@ fn the_release_scripts_stop_with_one_line_when_python_has_no_tomllib() {
         without_tomllib.display(),
         std::env::var("PATH").unwrap()
     );
-    for script in ["build-apk.sh", "package-tools.sh"] {
+    for script in ["build-apk.sh"] {
         let run = std::process::Command::new("bash")
             .arg(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

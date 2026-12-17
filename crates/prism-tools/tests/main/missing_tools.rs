@@ -11,11 +11,11 @@ use prism_core::{Skip, Skipped};
 
 fn records(eng: &prism_core::Engine) -> (Photo, Photo) {
     let mut plain = pattern_record(eng, "missing");
-    push(eng, &mut plain, "builtin.vignette", |p| {
+    push(eng, &mut plain, "bitmvk.vignette", |p| {
         p.set("amount", -30.0f32)
     });
     let mut rec = plain.clone();
-    let vignette = inst(eng, &mut rec, "builtin.vignette", |p| {
+    let vignette = inst(eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -50.0f32)
     });
     let missing = vignette
@@ -24,9 +24,9 @@ fn records(eng: &prism_core::Engine) -> (Photo, Photo) {
     rec.edit(eng.registry(), |rec| {
         rec.push(prism_core::Place::Stack, StackEntry::Tool(missing))
     });
-    let newer = inst(eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32))
+    let newer = inst(eng, &mut rec, "bitmvk.grain", |p| p.set("amount", 80.0f32))
         .as_saved_at_version(99, |_| ());
-    let source = inst(eng, &mut rec, "builtin.mask.radial", |_| {})
+    let source = inst(eng, &mut rec, "bitmvk.mask.radial", |_| {})
         .as_saved_for_tool(ToolId::new("ann.shape"));
     let ms = masked(
         &mut rec,
@@ -52,7 +52,7 @@ fn render_skips_missing_and_too_new_tools() {
             ("ann.glow", Skip::Missing),
             ("ann.shape", Skip::Missing),
             (
-                "builtin.grain",
+                "bitmvk.grain",
                 Skip::Newer {
                     saved: 99,
                     loaded: 1
@@ -115,7 +115,7 @@ fn skipped_instances_survive_a_save_round_trip_untouched() {
 fn a_missing_demosaic_is_still_an_error() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "demosaic");
-    let demosaic = inst(&eng, &mut rec, "builtin.demosaic.bilinear", |_| {})
+    let demosaic = inst(&eng, &mut rec, "bitmvk.demosaic.bilinear", |_| {})
         .as_saved_for_tool(ToolId::new("ann.demosaic"));
     rec.edit(eng.registry(), |rec| {
         rec.set_raw(Some(prism_core::edit::RawBlock {
@@ -131,7 +131,7 @@ fn a_missing_demosaic_is_still_an_error() {
 }
 
 fn registry_with_grain_v2_that_refuses_strong_grain() -> prism_core::registry::Registry {
-    let mut grain = common::builtin_variant("builtin.grain");
+    let mut grain = common::builtin_variant("bitmvk.grain");
     grain.version = 2;
     grain.luau = Some(prism_core::tool::LuauScript {
         needs: Vec::new(),
@@ -156,12 +156,8 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     .engine;
 
     let mut rec = pattern_record(&eng, "migrate-fails");
-    push(&eng, &mut rec, "builtin.grain", |p| {
-        p.set("amount", 80.0f32)
-    });
-    push(&eng, &mut rec, "builtin.grain", |p| {
-        p.set("amount", 40.0f32)
-    });
+    push(&eng, &mut rec, "bitmvk.grain", |p| p.set("amount", 80.0f32));
+    push(&eng, &mut rec, "bitmvk.grain", |p| p.set("amount", 40.0f32));
     rec.edit_as_an_older_app_saved_it(|rec| {
         rec.walk_mut(|i, _| {
             *i = i.as_saved_at_version(1, |_| ());
@@ -213,7 +209,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     );
     let grain = again
         .registry()
-        .tool(&prism_core::ToolId("builtin.grain".into()))
+        .tool(&prism_core::ToolId("bitmvk.grain".into()))
         .unwrap();
     match grain
         .callbacks
@@ -234,9 +230,7 @@ fn a_failed_migration_travels_with_every_copy_of_the_record() {
     )
     .engine;
     let mut rec = pattern_record(&eng, "migrate-fails-copies");
-    push(&eng, &mut rec, "builtin.grain", |p| {
-        p.set("amount", 80.0f32)
-    });
+    push(&eng, &mut rec, "bitmvk.grain", |p| p.set("amount", 80.0f32));
     rec.edit_as_an_older_app_saved_it(|rec| {
         rec.walk_mut(|i, _| {
             *i = i.as_saved_at_version(1, |_| ());
@@ -246,7 +240,7 @@ fn a_failed_migration_travels_with_every_copy_of_the_record() {
     let rec = reopen(&eng, &rec);
     let unmigrated = |copy: &EditRecord| {
         eng.skipped(copy).iter().any(|s| {
-            s.tool.0 == "builtin.grain"
+            s.tool.0 == "bitmvk.grain"
                 && matches!(
                     s.why,
                     Skip::Unmigrated {

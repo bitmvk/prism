@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(data.settings(), Settings::default());
         let set = Settings {
             photo_drag: PhotoDrag::AdjustWhenNotZoomed,
-            pinned_tools: Some(vec!["builtin.hsl".into(), "masks".into()]),
+            pinned_tools: Some(vec!["bitmvk.hsl".into(), "masks".into()]),
             ..Settings::default()
         };
         data.save_settings(&set);

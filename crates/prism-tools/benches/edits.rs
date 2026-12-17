@@ -162,7 +162,7 @@ fn main() {
 
     let mut ids: Vec<(String, InstanceId)> = Vec::new();
     for t in &tools {
-        ids.push((t.clone(), add_tool(&eng, &mut rec, &format!("builtin.{t}"))));
+        ids.push((t.clone(), add_tool(&eng, &mut rec, &format!("bitmvk.{t}"))));
     }
     for (name, id) in &ids {
         rec.edit(eng.registry(), |rec| {
@@ -197,7 +197,7 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1.0);
     if keep < 1.0 {
-        let geom = add_tool(&eng, &mut rec, "builtin.geometry");
+        let geom = add_tool(&eng, &mut rec, "bitmvk.geometry");
         let long = w.max(h) as f32;
         let frame = [w as f32 / long, h as f32 / long];
         let [x0, y0] = frame.map(|v| v * (1.0 - keep) / 2.0);

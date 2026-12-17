@@ -275,12 +275,12 @@ fn main() {
         decode_ms + stage3_dev_ms
     );
 
-    let exp_id = add_tool(&eng, &mut rec, "builtin.tone");
+    let exp_id = add_tool(&eng, &mut rec, "bitmvk.tone");
     set_group(&eng, &mut rec, exp_id, "tone", "contrast", 25.0);
-    let presence_id = add_tool(&eng, &mut rec, "builtin.presence");
+    let presence_id = add_tool(&eng, &mut rec, "bitmvk.presence");
     set_group(&eng, &mut rec, presence_id, "presence", "clarity", 45.0);
     set_group(&eng, &mut rec, presence_id, "presence", "dehaze", 20.0);
-    let sharpen_id = add_tool(&eng, &mut rec, "builtin.sharpen");
+    let sharpen_id = add_tool(&eng, &mut rec, "bitmvk.sharpen");
     rec.edit(eng.registry(), |rec| {
         rec.find_mut(sharpen_id)
             .unwrap()

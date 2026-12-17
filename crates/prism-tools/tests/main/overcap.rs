@@ -305,7 +305,7 @@ fn over_cap_dng_exports_at_full_resolution_like_the_uncapped_render() {
         let sensor = samples(layout, w, h, TINT, detailed(w, h));
         let bytes = Arc::new(dng(layout, w, h, 6, crop, &sensor));
         let sharpen = |eng: &Engine, rec: &mut EditRecord| {
-            push(eng, rec, "builtin.sharpen", |p| {
+            push(eng, rec, "bitmvk.sharpen", |p| {
                 p.set("amount", 120.0f32);
                 p.set("radius", 3.0f32);
             });
@@ -361,7 +361,7 @@ fn halos_scale_with_the_source_bin() {
     let (full_eng, mut full) = open_capped("oc-halo-full", 64, &sensor);
     let (binned_eng, mut binned) = open_capped("oc-halo-binned", 1, &sensor);
     for (eng, rec) in [(&full_eng, &mut full), (&binned_eng, &mut binned)] {
-        push(eng, rec, "builtin.presence", |p| {
+        push(eng, rec, "bitmvk.presence", |p| {
             set_field(p, "presence", "clarity", 60.0f32)
         });
     }
@@ -418,7 +418,7 @@ fn detail_sizes_scale_with_the_source_bin() {
     let (full_eng, mut full) = open_capped("oc-detail-full", 64, &sensor);
     let (binned_eng, mut binned) = open_capped("oc-detail-binned", 1, &sensor);
     for (eng, rec) in [(&full_eng, &mut full), (&binned_eng, &mut binned)] {
-        push(eng, rec, "builtin.sharpen", |p| {
+        push(eng, rec, "bitmvk.sharpen", |p| {
             p.set("amount", 90.0f32);
             p.set("radius", 1.0f32);
         });
@@ -459,7 +459,7 @@ fn range_mask_export_matches_the_binned_preview() {
 
     let sensor = samples(RGGB, W, H, NEUTRAL, smooth(W));
     let (eng, mut rec) = open_capped("oc-range", 1, &sensor);
-    let src = inst(&eng, &mut rec, "builtin.mask.luminance", |p| {
+    let src = inst(&eng, &mut rec, "bitmvk.mask.luminance", |p| {
         let range = RangeVal {
             lo: 0.0,
             hi: 0.75,
@@ -467,7 +467,7 @@ fn range_mask_export_matches_the_binned_preview() {
         };
         p.set("range", range)
     });
-    let darken = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let darken = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", -2.0f32)
     });
     let base = rec.clone();

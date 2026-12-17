@@ -402,7 +402,7 @@ fn quarter_preview() -> prism_core::render::Render<'static> {
 
 #[test]
 fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile() {
-    let mut def = common::builtin_variant("builtin.demosaic.bilinear");
+    let mut def = common::builtin_variant("bitmvk.demosaic.bilinear");
     def.id = prism_core::ToolId::new("test.demosaic_reach_fails_at_source_scale");
     let prism_core::tool::ToolKind::Demosaic(demosaic) = &mut def.kind else {
         panic!("bilinear is a demosaic")
@@ -486,7 +486,7 @@ fn a_raw_tool_besides_the_demosaic_cannot_reach_so_only_the_demosaic_is_read_for
         refused.contains("Mosaic tools must be Pixel tools"),
         "{refused}"
     );
-    let clip = common::builtin_variant("builtin.raw.highlight_clip");
+    let clip = common::builtin_variant("bitmvk.raw.highlight_clip");
     for scale in [0.25, 1.0] {
         assert_eq!(
             clip.reach(Caller::Plan, &clip.default_params(), &hook_ctx(scale))
@@ -499,7 +499,7 @@ fn a_raw_tool_besides_the_demosaic_cannot_reach_so_only_the_demosaic_is_read_for
 
 #[test]
 fn a_geometry_tool_whose_inverse_map_errors_is_skipped_and_marked_and_refuses_export() {
-    let mut def = common::builtin_variant("builtin.geometry");
+    let mut def = common::builtin_variant("bitmvk.geometry");
     def.id = prism_core::ToolId::new("test.geometry_without_a_map");
     def.callbacks.set_inverse(std::sync::Arc::new(|_, _, _| {
         Err("no inverse map".to_string().into())
@@ -540,7 +540,7 @@ fn a_handle_drag_over_a_tool_whose_bounds_never_return_waits_one_gesture_ceiling
     const A_PLAN_WAITS_THIS_LONG_FOR_THE_HOOK: Duration = Duration::from_secs(5);
     const A_MOVE_THAT_CALLS_NO_SLOW_HOOK_TAKES_LESS: Duration = Duration::from_secs(2);
     let gesture_calls = std::sync::Arc::new(AtomicU32::new(0));
-    let mut def = common::builtin_variant("builtin.geometry");
+    let mut def = common::builtin_variant("bitmvk.geometry");
     def.id = prism_core::ToolId::new("test.geometry_whose_bounds_never_return");
     let counted = gesture_calls.clone();
     def.callbacks
@@ -598,7 +598,7 @@ fn a_handle_drag_over_a_tool_whose_bounds_never_return_waits_one_gesture_ceiling
 fn a_point_map_built_for_a_gesture_runs_under_the_caller_of_each_call() {
     use std::sync::{Arc, Mutex};
     let callers_of_points = Arc::new(Mutex::new(Vec::new()));
-    let mut def = common::builtin_variant("builtin.geometry");
+    let mut def = common::builtin_variant("bitmvk.geometry");
     def.id = prism_core::ToolId::new("test.geometry_that_notes_its_callers");
     let noted = callers_of_points.clone();
     def.callbacks.set_inverse(Arc::new(move |_, _, _| {

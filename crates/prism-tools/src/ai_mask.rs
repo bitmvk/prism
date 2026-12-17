@@ -9,7 +9,7 @@ use prism_core::host::{
 use prism_core::tool::CpuImage;
 use std::sync::Arc;
 
-pub const SUBJECT: &str = "builtin.mask.subject";
+pub const SUBJECT: &str = "bitmvk.mask.subject";
 
 option_enum!(pub enum Quality default Balanced {
     Fast = "fast",

@@ -40,7 +40,7 @@ fn record(eng: &Engine, name: &str, k: [f32; 3], meta: impl FnOnce(&mut SourceIm
 fn with_tool(eng: &Engine, mut rec: Photo) -> Photo {
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.raw.vignette"))
+        .tool(&ToolId::new("bitmvk.raw.vignette"))
         .unwrap()
         .clone();
     let inst = rec.instance(&def);
@@ -277,7 +277,7 @@ fn engine_with_probe(
     name: &str,
     compute: prism_core::tool::ProbeComputeFn,
 ) -> (Engine, Photo, prism_core::InstanceId) {
-    let mut def = common::builtin_variant("builtin.raw.vignette");
+    let mut def = common::builtin_variant("bitmvk.raw.vignette");
     def.id = ToolId::new(&format!("test.raw.{name}"));
     def.callbacks.set_frame_probe(FrameProbe {
         needed: None,
@@ -600,7 +600,7 @@ fn counting_the_real_probe(
     calls: &Arc<std::sync::atomic::AtomicU32>,
     last_reads: &Arc<std::sync::Mutex<Option<prism_core::tool::ParamReads>>>,
 ) -> prism_core::tool::ProbeComputeFn {
-    let vignette = prism_tools::builtin("builtin.raw.vignette").def();
+    let vignette = prism_tools::builtin("bitmvk.raw.vignette").def();
     let real = vignette.callbacks.frame_probe().unwrap().compute.clone();
     let (counted, noted) = (calls.clone(), last_reads.clone());
     Arc::new(move |p, pc| {
@@ -644,7 +644,7 @@ fn the_probe_does_not_rerun_when_distortion_toggles() {
     assert_eq!(probes(&eng, &rec), 1, "the probe never read `distortion`");
 }
 
-const VIGNETTE: &str = "builtin.raw.vignette";
+const VIGNETTE: &str = "bitmvk.raw.vignette";
 const PROBE_MODE_RADIAL: f32 = 1.0;
 const PROBE_MODE_CAMERA_GRIDS: f32 = 2.0;
 const AN_ESTIMATE_BRIGHTENS_THE_CORNERS_BY_AT_MOST_ONE_STOP: f32 = 2.0;

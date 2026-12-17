@@ -170,7 +170,7 @@ fn baked_input(max_tile: Option<u32>) -> (prism_core::tool::CpuImage, u64) {
         assert!(t < W.min(H));
         eng.set_max_tile(t);
     }
-    push(&eng, &mut rec, "builtin.sharpen", |p| {
+    push(&eng, &mut rec, "bitmvk.sharpen", |p| {
         p.set("amount", 150.0f32);
         p.set("radius", 2.0f32);
     });

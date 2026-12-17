@@ -18,7 +18,7 @@ fn max_pan(s: &State) -> [f32; 2] {
 #[test]
 fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.open_committed_tool().expect("exposure selected");
     let path = param_path!("tone.exposure").clone();
@@ -278,7 +278,7 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
 #[test]
 fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.update(|s, _| {
@@ -316,7 +316,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "uncropped base and tiles", |s| {
         idle(s)
             && crop_view(s) == Some(CropView::Crop(id))
@@ -382,7 +382,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
 #[test]
 fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let rotate90 = param_path!("crop.rotate90").clone();
@@ -450,7 +450,7 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
 #[test]
 fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     close_panel(&mut rt);
@@ -470,7 +470,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
     });
 
     rt.update(|s, _| {
-        tap_tool(s, &ToolId::new("builtin.geometry"));
+        tap_tool(s, &ToolId::new("bitmvk.geometry"));
         let aspect = s.preview_aspect();
         {
             let mut by_hand = s.zoom();
@@ -499,7 +499,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
 #[test]
 fn disabling_geometry_hides_its_crop_view_and_overlay() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.frame(0.0);
@@ -519,7 +519,7 @@ fn disabling_geometry_hides_its_crop_view_and_overlay() {
 #[test]
 fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
     let mut rt = opened();
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.geometry")));
     rt.frame(0.0);
     let id = rt
         .state
@@ -543,7 +543,7 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
         "closing the unedited pending tool drops its tab choice"
     );
 
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.geometry")));
     rt.frame(0.0);
     let reopened = rt
         .state
@@ -569,7 +569,7 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
 #[test]
 fn pan_stays_clamped_when_the_panel_toggles() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "panel open", idle);
     let open_stage = rt.state.zoom().stage_size();
 
@@ -622,7 +622,7 @@ fn pan_stays_clamped_when_the_panel_toggles() {
 #[test]
 fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let rect_path = param_path!("crop.rect").clone();
@@ -706,7 +706,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     let full_w = preview_width(&rt.state);
     let eng = rt.state.engine.cloned().unwrap();
 
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.geometry")));
     rt.frame(0.0);
     rt.frame(1.0);
     rt.frame(0.0);
@@ -894,7 +894,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
 #[test]
 fn dragging_straighten_updates_the_geometry_rotate_slider() {
     let mut rt = opened();
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.geometry")));
     rt.frame(0.0);
     past_stage_motion(&mut rt);
     let id = rt
@@ -975,7 +975,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
 #[test]
 fn the_crop_box_maps_onto_the_uncropped_preview() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
@@ -1085,7 +1085,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
         );
     };
 
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     check_clean(&rt, "immediately after add_tool");
     settle_checking(&mut rt, "exposure added", idle, |rt, i| {
         check_clean(rt, &format!("add_tool frame {i}"));
@@ -1152,7 +1152,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
 fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     let mut rt = big_opened();
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.geometry"));
+        add_tool(s, &ToolId::new("bitmvk.geometry"));
         let geom_id = s.open_committed_tool().unwrap();
         set_param_value(
             s,
@@ -1161,7 +1161,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
             ParamValue::Enum("90".into()),
             Progress::Completed,
         );
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         let exp_id = s.open_committed_tool().unwrap();
         set_param(
             s,
@@ -1303,7 +1303,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
 #[test]
 fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let rect_path = param_path!("crop.rect").clone();
@@ -1497,7 +1497,7 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
 #[test]
 fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     rt.update(|s, _| {
@@ -1723,7 +1723,7 @@ fn high_zoom_draws_no_pixel_grid() {
 #[test]
 fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let rect_path = param_path!("crop.rect").clone();
@@ -1808,7 +1808,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
     use rune::TouchPhase;
 
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.vignette")));
     settle(&mut rt, "vignette added", idle);
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
@@ -2431,7 +2431,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
     settle(&mut rt, "plain double-tap back to fit", idle);
     assert!(!rt.state.zoom().is_zoomed());
 
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry opened", idle);
     let gid = rt.state.open_committed_tool().unwrap();
     let crop_path = param_path!("crop.rect").clone();
@@ -2820,7 +2820,7 @@ fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
     rt.frame(0.5);
     let gen_before = rt.state.preview_asks.current().0;
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     assert!(
         rt.state.session.stage.anim.is_some(),
         "opening panel starts stage resize animation"
@@ -2855,7 +2855,7 @@ fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
 fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
     use rune::TouchPhase;
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let id = rt.state.open_committed_tool().unwrap();
     let exposure = param_path!("tone.exposure").clone();
     settle(&mut rt, "tone", idle);
@@ -3004,7 +3004,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     };
 
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry open", idle);
     let view = (rt.state.zoom().zoom, rt.state.zoom().pan);
     let (cx, cy) = preview_center(&rt);
@@ -3021,7 +3021,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
 
     rt.update(|s, _| {
         s.close_the_tool();
-        add_tool(s, &ToolId::new("builtin.white_balance"));
+        add_tool(s, &ToolId::new("bitmvk.white_balance"));
     });
     settle(&mut rt, "wb open", idle);
     zoom_in(&mut rt);
@@ -3046,7 +3046,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     rt.update(|s, _| {
         eyedropper::disarm(s);
     });
-    crate::masks::tests::add(&mut rt, "builtin.mask.brush");
+    crate::masks::tests::add(&mut rt, "bitmvk.mask.brush");
     zoom_in(&mut rt);
     assert!(rt.state.masks.layer_selected(), "brush layer selected");
     let (cx, cy) = preview_center(&rt);
@@ -3065,7 +3065,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
 fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
     for size in [(390.0, 844.0), (1200.0, 800.0)] {
         let mut rt = opened_at(size);
-        rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+        rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
         settle(&mut rt, "geometry added", idle);
         let id = rt.state.open_committed_tool().expect("geometry selected");
         rt.frame(0.0);
@@ -3157,12 +3157,12 @@ fn geometry_scale(rt: &Runtime<State>, id: InstanceId) -> f32 {
 
 #[test]
 fn a_crop_tool_whose_cropping_hook_fails_leaves_the_crop_view_and_reports_the_failure() {
-    let mut geometry = builtin_variant("builtin.geometry");
+    let mut geometry = builtin_variant("bitmvk.geometry");
     geometry.callbacks.set_cropping(Arc::new(|_, _, _| {
         Err("no crop view for these settings".to_string().into())
     }));
     let mut rt = opened_with((390.0, 844.0), vec![geometry]);
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     assert_eq!(
@@ -3181,7 +3181,7 @@ fn a_crop_tool_whose_cropping_hook_fails_leaves_the_crop_view_and_reports_the_fa
         .get()
         .unwrap()
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let shown = rt
@@ -3263,7 +3263,7 @@ fn re_entering_the_crop_view_frames_the_box_at_once() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "left the crop view", |s| {
         idle(s) && s.session.shown.fit.crop_view().is_none()
     });
@@ -3383,7 +3383,7 @@ fn a_reloaded_engine_works_out_the_crop_view_and_its_record_again() {
 
 #[test]
 fn a_second_tool_with_crop_controls_gets_the_crop_frame_and_its_drag_on_the_stage() {
-    let mut second = builtin_variant("builtin.geometry");
+    let mut second = builtin_variant("bitmvk.geometry");
     second.id = ToolId::new("aaa.second_geometry");
     let mut rt = opened_with((390.0, 844.0), vec![second]);
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
@@ -3752,7 +3752,7 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
         .get()
         .unwrap()
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .params
         .iter()
@@ -4341,7 +4341,7 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     assert!(rt.state.canvas_drag.is_none());
 
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.frame(0.0);
@@ -4378,7 +4378,7 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
         .get()
         .unwrap()
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .params
         .iter()
@@ -4701,7 +4701,7 @@ fn tilted_geometry_after_a_crop(rt: &mut Runtime<State>) -> (InstanceId, Instanc
     let eng = rt.state.engine.cloned().unwrap();
     let geometry = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let ids = rt.state.apply(Change::COMPLETED, |rec| {
@@ -4764,7 +4764,7 @@ fn a_constrained_geometry_refits_when_an_earlier_tool_changes_its_frame() {
     let ctx = eng.tool_ctx(Caller::Plan, rec, tilted).unwrap();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     let refit = def
         .on_ctx_change(Caller::Plan, rec.find(tilted).unwrap().params(), &ctx)
@@ -4785,7 +4785,7 @@ fn a_constrained_geometry_refits_when_an_earlier_tool_changes_its_frame() {
 
 #[test]
 fn a_geometry_whose_context_hook_fails_keeps_its_params_and_the_failure_is_reported() {
-    let mut geometry = builtin_variant("builtin.geometry");
+    let mut geometry = builtin_variant("bitmvk.geometry");
     geometry.callbacks.set_on_ctx_change(Arc::new(|_, _, _| {
         Err("cannot follow this frame".to_string().into())
     }));
@@ -4799,7 +4799,7 @@ fn a_geometry_whose_context_hook_fails_keeps_its_params_and_the_failure_is_repor
         .hook_failures
         .borrow()
         .latest_reason(
-            &ToolId::new("builtin.geometry"),
+            &ToolId::new("bitmvk.geometry"),
             prism_core::tool::Hook::OnCtxChange,
             prism_core::tool::HookFault::Errored,
         )
@@ -4829,7 +4829,7 @@ fn every_route_that_ends_a_hold_leaves_no_hold_anywhere() {
             rt.wheel_event(pan);
         }),
         ("tool opened", |rt, _| {
-            rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")))
+            rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")))
         }),
         ("undo", |rt, _| {
             rt.update(|s, tx| crate::history::step(s, crate::history::Dir::Undo, tx))
@@ -4841,7 +4841,7 @@ fn every_route_that_ends_a_hold_leaves_no_hold_anywhere() {
     ];
     for (route, end) in routes {
         let mut rt = opened();
-        rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+        rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
         settle(&mut rt, "a step to undo", idle);
         let at = rt.find(crate::stage::keys::PREVIEW).expect("preview");
         rt.frame(1.0);
@@ -4960,7 +4960,7 @@ fn a_hold_ended_by_selecting_a_tool_spends_the_rest_of_its_press() {
         rt.state.session.original.holding(),
         "the press became a hold"
     );
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     rt.frame(1.0 / 60.0);
     assert!(
         !rt.state.session.original.holding(),
@@ -5019,8 +5019,8 @@ fn panel_below(rt: &Runtime<State>) -> f32 {
     rt.state.session.stage.target.chrome.below
 }
 
-const PRESENCE: &str = "tool-builtin.presence";
-const TONE_CURVE: &str = "tool-builtin.tone_curve";
+const PRESENCE: &str = "tool-bitmvk.presence";
+const TONE_CURVE: &str = "tool-bitmvk.tone_curve";
 
 #[test]
 fn switching_tools_of_other_panel_heights_while_zoomed_leaves_the_photo_where_it_is() {

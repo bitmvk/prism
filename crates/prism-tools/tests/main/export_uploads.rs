@@ -13,10 +13,10 @@ fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
         &eng,
         flat_source("geom-export-crop", Size::new(w, h), [0.3, 0.2, 0.12]),
     );
-    push(&eng, &mut rec, "builtin.tone", |p| {
+    push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",

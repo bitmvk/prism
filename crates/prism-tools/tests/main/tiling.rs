@@ -49,17 +49,17 @@ fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> Photo {
 }
 
 fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
-    push(eng, rec, "builtin.tone", |p| {
+    push(eng, rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.4f32)
     });
-    push(eng, rec, "builtin.sharpen", |p| {
+    push(eng, rec, "bitmvk.sharpen", |p| {
         p.set("amount", 150.0f32);
         p.set("radius", 2.0f32);
     });
-    push(eng, rec, "builtin.presence", |p| {
+    push(eng, rec, "bitmvk.presence", |p| {
         set_field(p, "presence", "clarity", 60.0f32)
     });
-    push(eng, rec, "builtin.geometry", |p| {
+    push(eng, rec, "bitmvk.geometry", |p| {
         set_field(p, "geometry", "rotate", 7.0f32);
         set_field(
             p,
@@ -74,16 +74,14 @@ fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
             Rect::new(Pt::new(0.05, 0.04), Pt::new(0.93, 0.62)),
         );
     });
-    let src = inst(eng, rec, "builtin.mask.radial", |p| {
+    let src = inst(eng, rec, "bitmvk.mask.radial", |p| {
         p.set("center", Pt::new(0.4, 0.3));
         p.set("radius_x", 0.25f32);
         p.set("radius_y", 0.18f32);
         p.set("feather", 10.0f32);
     });
-    let feather = inst(eng, rec, "builtin.mask.feather", |p| {
-        p.set("radius", 8.0f32)
-    });
-    let curve = inst(eng, rec, "builtin.tone_curve", |p| {
+    let feather = inst(eng, rec, "bitmvk.mask.feather", |p| p.set("radius", 8.0f32));
+    let curve = inst(eng, rec, "bitmvk.tone_curve", |p| {
         p.set(
             "master",
             Curve {
@@ -91,7 +89,7 @@ fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
             },
         )
     });
-    let sharpen = inst(eng, rec, "builtin.sharpen", |p| {
+    let sharpen = inst(eng, rec, "bitmvk.sharpen", |p| {
         p.set("amount", 100.0f32);
         p.set("radius", 1.0f32);
     });
@@ -105,8 +103,8 @@ fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
     rec.edit(eng.registry(), |rec| {
         rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
     });
-    push(eng, rec, "builtin.grain", |p| p.set("amount", 40.0f32));
-    push(eng, rec, "builtin.vignette", |p| p.set("amount", -50.0f32));
+    push(eng, rec, "bitmvk.grain", |p| p.set("amount", 40.0f32));
+    push(eng, rec, "bitmvk.vignette", |p| p.set("amount", -50.0f32));
 }
 
 fn render_with(
@@ -214,7 +212,7 @@ fn tiled_roi_and_screen_path_match() {
 
 #[test]
 fn raw_tiles_equal_untiled_for_every_demosaic() {
-    for tool in ["builtin.demosaic.mhc", "builtin.demosaic.bilinear"] {
+    for tool in ["bitmvk.demosaic.mhc", "bitmvk.demosaic.bilinear"] {
         let build = |eng: &Engine| {
             let mut rec = mosaiced(eng, "raw-busy", Cfa::bayer("GRBG"));
             eng.set_demosaic(&mut rec, &ToolId::new(tool)).unwrap();
@@ -239,7 +237,7 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
     };
     assert_eq!(
         ids(&Cfa::bayer("RGGB")),
-        ["builtin.demosaic.mhc", "builtin.demosaic.bilinear"]
+        ["bitmvk.demosaic.mhc", "bitmvk.demosaic.bilinear"]
     );
     let xtrans = Cfa::new(
         6,
@@ -249,13 +247,13 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
             2, 0, 2, 1, 2, 0, 1,
         ],
     );
-    assert_eq!(ids(&xtrans), ["builtin.demosaic.bilinear"]);
+    assert_eq!(ids(&xtrans), ["bitmvk.demosaic.bilinear"]);
 
     let mut rec = mosaiced(&eng, "pick", Cfa::bayer("RGGB"));
-    assert_eq!(rec.raw().unwrap().demosaic.tool().0, "builtin.demosaic.mhc");
+    assert_eq!(rec.raw().unwrap().demosaic.tool().0, "bitmvk.demosaic.mhc");
     let mhc = render(&eng, &rec);
     check_against_reference(&mhc, &Cfa::bayer("RGGB"), reference_mhc, "mhc");
-    eng.set_demosaic(&mut rec, &ToolId::new("builtin.demosaic.bilinear"))
+    eng.set_demosaic(&mut rec, &ToolId::new("bitmvk.demosaic.bilinear"))
         .unwrap();
     let bil = render(&eng, &rec);
     check_against_reference(&bil, &Cfa::bayer("RGGB"), reference_bilinear, "bilinear");
@@ -272,10 +270,10 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
     let mut x = mosaiced(&eng, "xtrans", xtrans);
     assert_eq!(
         x.raw().unwrap().demosaic.tool().0,
-        "builtin.demosaic.bilinear"
+        "bitmvk.demosaic.bilinear"
     );
     assert!(
-        eng.set_demosaic(&mut x, &ToolId::new("builtin.demosaic.mhc"))
+        eng.set_demosaic(&mut x, &ToolId::new("bitmvk.demosaic.mhc"))
             .is_err()
     );
     let out = render(&eng, &x);
@@ -523,7 +521,7 @@ fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_stil
     let eng = engine();
     eng.set_max_tile(SMALL_TILE);
     let mut rec = pattern_record(&eng, "turn-classes");
-    push(&eng, &mut rec, "builtin.vignette", |p| {
+    push(&eng, &mut rec, "bitmvk.vignette", |p| {
         p.set("amount", -30.0f32)
     });
     let full = || Render::final_render(RenderRequest::full(RenderScale::SOURCE));

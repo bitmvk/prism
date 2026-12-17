@@ -119,8 +119,8 @@ fn main() {
     );
     let (_source, mut rec) = eng.add_source(img).unwrap();
 
-    let tone = add_tool(&eng, &mut rec, "builtin.tone");
-    let presence = add_tool(&eng, &mut rec, "builtin.presence");
+    let tone = add_tool(&eng, &mut rec, "bitmvk.tone");
+    let presence = add_tool(&eng, &mut rec, "bitmvk.presence");
     for (id, path, v) in [
         (tone, "tone.exposure", 0.35f32),
         (tone, "tone.contrast", 22.0),
@@ -129,7 +129,7 @@ fn main() {
     ] {
         set(&eng, &mut rec, id, path, ParamValue::Float(v));
     }
-    let curve = add_tool(&eng, &mut rec, "builtin.tone_curve");
+    let curve = add_tool(&eng, &mut rec, "bitmvk.tone_curve");
     let master = prism_core::params::Curve {
         points: vec![
             prism_core::Pt::new(0.0, 0.0),
@@ -138,7 +138,7 @@ fn main() {
         ],
     };
     set(&eng, &mut rec, curve, "master", ParamValue::Curve(master));
-    let geom = add_tool(&eng, &mut rec, "builtin.geometry");
+    let geom = add_tool(&eng, &mut rec, "bitmvk.geometry");
 
     let long = w.max(h) as f32;
     let frame = [w as f32 / long, h as f32 / long];

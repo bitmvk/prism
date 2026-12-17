@@ -61,12 +61,12 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
     let eng = common::engine();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.raw.vignette"))
+        .tool(&ToolId::new("bitmvk.raw.vignette"))
         .unwrap()
         .clone();
     let geometry = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .clone();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
@@ -312,7 +312,7 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
     let eng = common::engine();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.raw.vignette"))
+        .tool(&ToolId::new("bitmvk.raw.vignette"))
         .unwrap()
         .clone();
     const MEASURED: [&str; 3] = ["Sony_A7RM4.ARW", "Fuji_XT4.RAF", "Leica_Q2.DNG"];

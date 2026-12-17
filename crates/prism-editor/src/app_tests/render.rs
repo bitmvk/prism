@@ -149,7 +149,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
 #[test]
 fn a_geometry_drag_reuses_the_proxy() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let eng = rt.state.engine.cloned().unwrap();
@@ -195,7 +195,7 @@ fn a_geometry_drag_reuses_the_proxy() {
 #[test]
 fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.open_committed_tool().expect("exposure selected");
     let eng = rt.state.engine.cloned().unwrap();
@@ -231,7 +231,7 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
 #[test]
 fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure", idle);
     let id = rt.state.open_committed_tool().expect("exposure selected");
     rt.frame(0.0);
@@ -595,7 +595,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     assert!(rt.find(crate::stage::keys::RENDER_INDICATOR).is_none());
 
     let fast_start = rt.clock();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle_checking(&mut rt, "fast render", idle, |rt, _| {
         if rt.clock() - fast_start < Duration::from_millis(SLOW_RENDER_MS).as_secs_f64() {
             assert!(
@@ -696,10 +696,10 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
 
-    let bilinear = ToolId::new("builtin.demosaic.bilinear");
+    let bilinear = ToolId::new("bitmvk.demosaic.bilinear");
     rt.update(|s, _| {
         assert!(crate::raw_panel::set_demosaic(s, &bilinear));
-        add_tool(s, &ToolId::new("builtin.geometry"));
+        add_tool(s, &ToolId::new("bitmvk.geometry"));
         let geom_id = s.open_committed_tool().unwrap();
         set_param_value(
             s,
@@ -708,7 +708,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             ParamValue::Enum("90".into()),
             Progress::Completed,
         );
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         let exp_id = s.open_committed_tool().unwrap();
         set_param(
             s,
@@ -871,10 +871,10 @@ fn big_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
 fn originals_keep_the_raw_block() {
     let eng = make_engine(prism_core::testing::gpu()).unwrap().engine;
     let (_source, mut rec) = big_raw(&eng, "raw-original-keeps-raw");
-    let bilinear = ToolId::new("builtin.demosaic.bilinear");
+    let bilinear = ToolId::new("bitmvk.demosaic.bilinear");
     assert_ne!(rec.raw().unwrap().demosaic.tool(), &bilinear);
     eng.set_demosaic(&mut rec, &bilinear).unwrap();
-    for tool in ["builtin.raw.highlight_clip", VIGNETTE_CORRECTION] {
+    for tool in ["bitmvk.raw.highlight_clip", VIGNETTE_CORRECTION] {
         let def = eng.registry().tool(&ToolId::new(tool)).unwrap().clone();
         rec.edit(eng.registry(), |rec| {
             let inst = rec.instance(&def);
@@ -907,7 +907,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
     rt.update(|s, _| {
         assert!(crate::raw_panel::set_demosaic(
             s,
-            &ToolId::new("builtin.demosaic.bilinear")
+            &ToolId::new("bitmvk.demosaic.bilinear")
         ));
     });
     settle(&mut rt, "edited raw and its original", |s| {
@@ -1094,22 +1094,22 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
 
     for (tool_id, params) in [
         (
-            "builtin.tone",
+            "bitmvk.tone",
             vec![("tone.exposure", ParamValue::Float(0.4))],
         ),
         (
-            "builtin.presence",
+            "bitmvk.presence",
             vec![("presence.clarity", ParamValue::Float(45.0))],
         ),
         (
-            "builtin.sharpen",
+            "bitmvk.sharpen",
             vec![
                 ("amount", ParamValue::Float(150.0)),
                 ("radius", ParamValue::Float(2.0)),
             ],
         ),
         (
-            "builtin.grain",
+            "bitmvk.grain",
             vec![
                 ("amount", ParamValue::Float(25.0)),
                 ("size", ParamValue::Float(1.5)),
@@ -1377,7 +1377,7 @@ fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
 #[test]
 fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     let exp_path = param_path!("tone.exposure").clone();
@@ -1895,7 +1895,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     );
 
     let mut edited_rec = rec;
-    let exp_tid = ToolId::new("builtin.tone");
+    let exp_tid = ToolId::new("bitmvk.tone");
     let exp_def = eng.registry().tool(&exp_tid).unwrap().clone();
     let idx = eng.insert_index(&edited_rec, &exp_tid);
     let exp_inst = edited_rec.instance(&exp_def);
@@ -1938,7 +1938,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
 #[test]
 fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     let exp_path = param_path!("tone.exposure").clone();
@@ -2092,7 +2092,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
 #[test]
 fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     let exp_path = param_path!("tone.exposure").clone();
@@ -2197,7 +2197,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
 #[test]
 fn fit_layer_and_tiles_stay_consistent() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     let exp_path = param_path!("tone.exposure").clone();
@@ -2294,7 +2294,7 @@ fn fit_layer_and_tiles_stay_consistent() {
 fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
     let mut rt = opened();
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         let id = s.open_committed_tool().unwrap();
         set_param(
             s,
@@ -2355,7 +2355,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
 fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold() {
     let mut rt = big_opened();
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         let id = s.open_committed_tool().unwrap();
         set_param(
             s,
@@ -2474,7 +2474,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
 
     let mut rt = big_opened();
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         let id = s.open_committed_tool().unwrap();
         set_param(
             s,
@@ -2685,7 +2685,7 @@ fn synthetic_dng_with_preview(w: u32, h: u32, orientation: u16, embed_preview: b
 #[test]
 fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     let eng = rt.state.engine.cloned().unwrap();
@@ -2734,7 +2734,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
 #[test]
 fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let gid = rt.state.open_committed_tool().expect("geometry selected");
     let path = param_path!("crop.rect").clone();
@@ -2799,7 +2799,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
 #[test]
 fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.open_committed_tool().expect("exposure selected");
 
@@ -2866,7 +2866,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
 #[test]
 fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.open_committed_tool().expect("exposure selected");
 
@@ -2952,7 +2952,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
 #[test]
 fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     close_panel(&mut rt);
@@ -3138,7 +3138,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
     let stage2_unedited = mean_luma(&rt.state);
 
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         let id = s.open_committed_tool().unwrap();
         set_param(
             s,
@@ -3245,7 +3245,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     });
     let exp_def = eng
         .registry()
-        .tool(&ToolId::new("builtin.tone"))
+        .tool(&ToolId::new("bitmvk.tone"))
         .unwrap()
         .clone();
     let exp_inst = saved_rec.instance(&exp_def);
@@ -3438,7 +3438,7 @@ fn measure_zoom_and_geometry_latency() {
     rt.update(|s, _| s.reset_zoom());
     settle(&mut rt, "back to fit", idle);
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         let bid = s.open_committed_tool().unwrap();
         set_param(
             s,
@@ -3447,7 +3447,7 @@ fn measure_zoom_and_geometry_latency() {
             0.35,
             Progress::Completed,
         );
-        add_tool(s, &ToolId::new("builtin.presence"));
+        add_tool(s, &ToolId::new("bitmvk.presence"));
         let bid = s.open_committed_tool().unwrap();
         set_param(
             s,
@@ -3456,7 +3456,7 @@ fn measure_zoom_and_geometry_latency() {
             20.0,
             Progress::Completed,
         );
-        add_tool(s, &ToolId::new("builtin.geometry"));
+        add_tool(s, &ToolId::new("bitmvk.geometry"));
     });
     settle(&mut rt, "geometry added", idle);
     let gid = rt.state.open_committed_tool().unwrap();
@@ -3589,10 +3589,10 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
 
     let mut rt = opened();
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.tone"));
-        add_tool(s, &ToolId::new("builtin.tone_curve"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone_curve"));
         let curve = s.open_committed_tool().expect("the curve is open");
-        add_tool(s, &ToolId::new("builtin.vignette"));
+        add_tool(s, &ToolId::new("bitmvk.vignette"));
         s.open_the_committed_tool(curve);
     });
     settle(&mut rt, "curve histogram computed", |s| {
@@ -3608,7 +3608,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         .stack()
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool().0 == "builtin.tone" => Some(i.id()),
+            StackEntry::Tool(i) if i.tool().0 == "bitmvk.tone" => Some(i.id()),
             _ => None,
         })
         .expect("tone id");
@@ -3621,7 +3621,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         .stack()
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool().0 == "builtin.vignette" => Some(i.id()),
+            StackEntry::Tool(i) if i.tool().0 == "bitmvk.vignette" => Some(i.id()),
             _ => None,
         })
         .expect("vignette id");
@@ -3696,7 +3696,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
 fn a_failing_curve_histogram_render_is_requested_once() {
     let mut rt = opened();
     rt.state.session.photo.source = None;
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone_curve")));
     settle(&mut rt, "first histogram request", |_| {
         crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRequested) == 1
     });
@@ -3726,17 +3726,17 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
     let eng = rt.state.engine.cloned().unwrap();
     let vignette = eng
         .registry()
-        .tool(&ToolId::new("builtin.vignette"))
+        .tool(&ToolId::new("bitmvk.vignette"))
         .unwrap()
         .clone();
     let exposure = eng
         .registry()
-        .tool(&ToolId::new("builtin.tone"))
+        .tool(&ToolId::new("bitmvk.tone"))
         .unwrap()
         .clone();
     let curve = eng
         .registry()
-        .tool(&ToolId::new("builtin.tone_curve"))
+        .tool(&ToolId::new("bitmvk.tone_curve"))
         .unwrap()
         .clone();
     let depends_on_frame = |def: &ToolDef| eng.registry().output_depends_on_frame(&def.id).unwrap();
@@ -3837,7 +3837,7 @@ fn no_rough_crop_from_a_stale_base() {
 fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
     use crate::gpu_image::{WARP_CELLS, preview_warp};
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().unwrap();
     assert!((rt.state.preview_aspect().ratio() - 1.6).abs() < 1e-3);
@@ -3889,7 +3889,7 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
 fn a_warped_fit_layer_fills_its_whole_frame() {
     use crate::gpu_image::{WARP_CELLS, Warp};
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().unwrap();
     let eng = rt.state.engine.cloned().unwrap();
@@ -3929,7 +3929,7 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
 #[test]
 fn a_geometry_drag_base_is_not_read_back() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().unwrap();
     let rotate = param_path!("geometry.rotate").clone();
@@ -3957,7 +3957,7 @@ fn a_geometry_drag_base_is_not_read_back() {
 fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     use crate::gpu_image::preview_warp;
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().unwrap();
     let rotate = param_path!("geometry.rotate").clone();
@@ -3984,7 +3984,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
         .get()
         .unwrap()
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap()
         .default_params();
     assert_eq!(
@@ -4043,7 +4043,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
 fn a_change_of_the_engines_output_mid_geometry_drag_renders_the_drag_base_again_and_keeps_the_drag()
 {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().unwrap();
     let rotate = param_path!("geometry.rotate").clone();
@@ -4246,13 +4246,13 @@ fn perf_slider_drag_ui_time() {
     use std::time::Instant;
     let tone_path = param_path!("tone.exposure").clone();
     let above: [(&str, &[&str], f32); 7] = [
-        ("builtin.presence", &["presence", "texture"], 30.0),
-        ("builtin.vignette", &["amount"], -30.0),
-        ("builtin.grain", &["amount"], 20.0),
-        ("builtin.sharpen", &["amount"], 80.0),
-        ("builtin.presence", &["presence", "texture"], -20.0),
-        ("builtin.vignette", &["amount"], 20.0),
-        ("builtin.sharpen", &["amount"], 50.0),
+        ("bitmvk.presence", &["presence", "texture"], 30.0),
+        ("bitmvk.vignette", &["amount"], -30.0),
+        ("bitmvk.grain", &["amount"], 20.0),
+        ("bitmvk.sharpen", &["amount"], 80.0),
+        ("bitmvk.presence", &["presence", "texture"], -20.0),
+        ("bitmvk.vignette", &["amount"], 20.0),
+        ("bitmvk.sharpen", &["amount"], 50.0),
     ];
     for case in [0, 1, 2] {
         let big = case > 0;
@@ -4276,7 +4276,7 @@ fn perf_slider_drag_ui_time() {
                 settle(&mut rt, "added below", idle);
             }
             rt.update(|s, _| {
-                add_tool(s, &ToolId::new("builtin.tone"));
+                add_tool(s, &ToolId::new("bitmvk.tone"));
             });
             settle(&mut rt, "tone", idle);
             let tone = rt.state.open_committed_tool().unwrap();
@@ -4395,8 +4395,8 @@ fn phone_sized_opened() -> Runtime<State> {
 fn hiding_a_nested_mask_disables_what_follows_it_at_every_enclosing_level() {
     let eng = crate::app_tests::engine_with(Vec::new());
     let id = InstanceId::for_test;
-    let tool = |n: u64| StackEntry::Tool(Instance::for_test(id(n), ToolId::new("builtin.tone")));
-    let geometry = StackEntry::Tool(Instance::for_test(id(9), ToolId::new("builtin.geometry")));
+    let tool = |n: u64| StackEntry::Tool(Instance::for_test(id(n), ToolId::new("bitmvk.tone")));
+    let geometry = StackEntry::Tool(Instance::for_test(id(9), ToolId::new("bitmvk.geometry")));
     let masked = |n: u64, entries: Vec<StackEntry>| {
         StackEntry::Masked(MaskStack::for_test(
             id(n),
@@ -4602,7 +4602,7 @@ fn the_crop_view_record_is_built_once_per_drawn_version_and_crop_view() {
     let same = |s: &State| Arc::ptr_eq(&s.preview_record().unwrap(), &s.preview_record().unwrap());
     assert!(same(&rt.state), "the record of one drawn version is shared");
     let fit = rt.state.preview_record().unwrap();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     assert!(
         crate::stage::crop_view(&rt.state).is_some(),
@@ -5099,7 +5099,7 @@ fn a_view_moved_onto_staged_final_tiles_asks_for_the_fit_refresh_and_drops_a_lat
 #[test]
 fn a_change_outside_undo_renders_only_when_it_changed_what_is_drawn() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let id = rt.state.open_committed_tool().unwrap();
     settle(&mut rt, "the tool is in", idle);
     rt.update(|s, _| {
@@ -5122,7 +5122,7 @@ fn a_change_outside_undo_renders_only_when_it_changed_what_is_drawn() {
 }
 
 fn geometry_opened_pending_on_its_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
-    tap(rt, "tool-builtin.geometry");
+    tap(rt, "tool-bitmvk.geometry");
     settle(rt, "geometry opened", idle);
     let id = rt
         .state
@@ -5139,7 +5139,7 @@ fn geometry_opened_pending_on_its_geometry_tab(rt: &mut Runtime<State>) -> Insta
 }
 
 fn committed_geometry_with_distortion(rt: &mut Runtime<State>, distortion: f32) -> InstanceId {
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.update(|s, _| {
@@ -5264,7 +5264,7 @@ fn resetting_distortion_holds_the_distorted_preview_unwarped_until_the_reset_lan
 #[test]
 fn releasing_a_slow_geometry_drag_goes_from_the_warped_preview_straight_to_the_final() {
     let mut rt = big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let distortion = param_path!("geometry.distortion").clone();
@@ -5382,7 +5382,7 @@ fn first_interactive_tile_level(rt: &mut Runtime<State>, exposure: InstanceId, v
 #[test]
 fn a_zoomed_desktop_drag_renders_its_tiles_at_the_target_level_until_it_is_slow() {
     let mut rt = big_desk();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure", idle);
     let exposure = rt.state.open_committed_tool().expect("exposure selected");
     let aspect = rt.state.preview_aspect();

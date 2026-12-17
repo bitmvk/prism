@@ -2,10 +2,11 @@ use crate::jobs::Jobs;
 use crate::session::PendingDropped;
 use crate::{State, ToastKind};
 use prism_core::package::PackageAge;
+use prism_core::tool::RETIRED_BUILTIN_NAMESPACE;
 use prism_core::{DeviceLimits, Engine, Registry};
 use prism_tools::installed::{self, Package, Store};
 use prism_tools::sources::{
-    Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, released_after_this_app,
+    Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, released_after_the_bundled_tools,
 };
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use std::sync::Arc;
 
 const SOURCES_FILE: &str = "tool-sources.json";
 const TOOLS_DIR: &str = "tools";
+const FORMER_DEFAULT_SOURCE: &str = "bitmvk/prism";
 pub(crate) const CHECK_EVERY_SECS: u64 = 6 * 3600;
 const LISTING_LIMIT_BYTES: u64 = 4 << 20;
 
@@ -111,23 +113,16 @@ impl ToolSources {
             .and_then(|f| std::fs::read(f).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        let mut sources = kept.sources;
-        sources.retain(|s| Address::parse(&s.address).is_ok());
-        if !sources.iter().any(Source::is_default) {
-            sources.insert(
-                0,
-                Source {
-                    address: DEFAULT_SOURCE.into(),
-                    on: true,
-                    index: None,
-                    checked: None,
-                },
-            );
+        let store = app_dir.map(|d| Store::new(d.join(TOOLS_DIR)));
+        if let Some(store) = &store
+            && let Err(e) = store.remove_namespace(RETIRED_BUILTIN_NAMESPACE)
+        {
+            eprintln!("prism: old copies of the built-in tools can't be deleted: {e}");
         }
         Self {
             file,
-            store: app_dir.map(|d| Store::new(d.join(TOOLS_DIR))),
-            sources,
+            store,
+            sources: led_by_the_default_source(kept.sources),
             names: kept.names,
             warned: kept.warned,
             fetch: net(),
@@ -212,6 +207,23 @@ impl ToolSet {
     }
 }
 
+fn led_by_the_default_source(mut kept: Vec<Source>) -> Vec<Source> {
+    let former = kept.iter().find(|s| s.address == FORMER_DEFAULT_SOURCE);
+    let default = (kept.iter().find(|s| s.is_default()).cloned()).unwrap_or(Source {
+        address: DEFAULT_SOURCE.into(),
+        on: former.is_none_or(|f| f.on),
+        index: None,
+        checked: None,
+    });
+    kept.retain(|s| {
+        Address::parse(&s.address).is_ok()
+            && ![DEFAULT_SOURCE, FORMER_DEFAULT_SOURCE].contains(&s.address.as_str())
+            && s.namespace() != Some(BUILTIN_NAMESPACE)
+    });
+    kept.insert(0, default);
+    kept
+}
+
 fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
@@ -261,7 +273,7 @@ pub(crate) fn status(s: &State, source: &Source, e: &Entry) -> Status {
     let package = (s.sources.store.as_ref()).and_then(|st| st.get(ns, &e.id));
     let builtin = ns == BUILTIN_NAMESPACE && installed::is_builtin(&e.id);
     let have = match (&package, builtin) {
-        (Some(p), true) if p.released.is_none() => Have::BuiltIn,
+        (Some(p), true) if !installed::outdates_the_bundled_copy(p) => Have::BuiltIn,
         (Some(p), _) => Have::Installed(p.rev),
         (None, true) => Have::BuiltIn,
         (None, false) => Have::Nothing,
@@ -269,14 +281,16 @@ pub(crate) fn status(s: &State, source: &Source, e: &Entry) -> Status {
     let unfit = e.unfit();
     let newer = match have {
         Have::Installed(rev) => e.rev > rev,
-        Have::BuiltIn => e.released.as_deref().is_some_and(released_after_this_app),
+        Have::BuiltIn => e
+            .released
+            .as_deref()
+            .is_some_and(released_after_the_bundled_tools),
         Have::Nothing => false,
     };
     Status {
         update: unfit.is_none() && newer,
-        can_revert: package
-            .as_ref()
-            .is_some_and(|p| p.previous.is_some() || builtin),
+        can_revert: matches!(have, Have::Installed(_))
+            && (builtin || package.as_ref().is_some_and(|p| p.previous.is_some())),
         package,
         have,
         unfit,

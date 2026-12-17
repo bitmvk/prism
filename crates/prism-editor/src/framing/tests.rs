@@ -65,7 +65,7 @@ fn the_golden_spiral_sweeps_the_first_square_and_turns_with_a_portrait_frame() {
 }
 
 fn open_crop_tab(rt: &mut Runtime<State>) {
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(rt, "the crop view", |s| {
         idle(s) && s.session.shown.fit.crop_view() == crop_view(s)
     });

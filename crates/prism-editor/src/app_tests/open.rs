@@ -35,7 +35,7 @@ fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
 #[test]
 fn export_writes_the_file_straight_to_the_export_location() {
     let mut rt = opened();
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "render", idle);
     export_now(&mut rt);
     settle(&mut rt, "written", |s| {
@@ -76,7 +76,7 @@ fn a_failed_export_never_creates_the_output_file() {
 #[test]
 fn early_open_failures_keep_the_current_photo_and_its_edits() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "render", idle);
     let id = rt.state.open_committed_tool().expect("exposure selected");
     rt.update(|s, _| {
@@ -292,7 +292,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     let id = InstanceId::for_test(7);
     let mut s = State::new::<PhoneTest>();
     assert_eq!(panel_view(&s), PanelView::Hidden, "nothing to show");
-    s.session.doc.open(record_with(id, "builtin.tone"));
+    s.session.doc.open(record_with(id, "bitmvk.tone"));
     s.open_the_committed_tool(id);
     assert_eq!(
         panel_view(&s),
@@ -337,7 +337,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     assert_eq!(panel_view(&s), PanelView::Hidden);
     let rec = s.session.doc.record_behind_the_apps_back();
     rec.edit(&Registry::new(DeviceLimits::DESKTOP), |rec| {
-        let demosaic = Instance::for_test(rec.alloc_id(), ToolId::new("builtin.demosaic.bilinear"));
+        let demosaic = Instance::for_test(rec.alloc_id(), ToolId::new("bitmvk.demosaic.bilinear"));
         rec.set_raw(Some(prism_core::edit::RawBlock {
             demosaic,
             tools: Vec::new(),
@@ -357,7 +357,7 @@ fn opening_a_panel_closes_the_open_tool_and_the_panel_open_before_it() {
     let id = InstanceId::for_test(7);
     let mut s = State::new::<PhoneTest>();
     s.engine.put(keyed_engine_with(vec![]));
-    s.session.doc.open(record_with(id, "builtin.tone"));
+    s.session.doc.open(record_with(id, "bitmvk.tone"));
     s.open_the_committed_tool(id);
     s.open_panel(EditorPanel::Tools);
     assert_eq!(s.open_committed_tool(), None, "the tool closed");
@@ -371,7 +371,7 @@ fn opening_a_panel_closes_the_open_tool_and_the_panel_open_before_it() {
 
 fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
     let full_width = preview_width(&rt.state);
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     let eng = rt.state.engine.cloned().unwrap();
@@ -437,7 +437,7 @@ fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
 #[test]
 fn opening_a_new_photo_resets_the_geometry_panel_tab() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added", idle);
     let first = rt.state.open_committed_tool().expect("geometry selected");
     tap(&mut rt, &crate::tool_panel::keys::tab(first, "geometry"));
@@ -459,7 +459,7 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
     assert!(rt.state.session.shown.fit.crop_view().is_none());
     assert!(rt.state.session.picks.is_empty());
 
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry added on new photo", idle);
     let second = rt
         .state
@@ -468,7 +468,7 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
     let eng = rt.state.engine.cloned().unwrap();
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.geometry"))
+        .tool(&ToolId::new("bitmvk.geometry"))
         .unwrap();
     assert_eq!(
         active_tab(&rt.state, second, def).unwrap().key,
@@ -504,7 +504,7 @@ fn opening_a_panel_never_clips_the_shrinking_photo() {
     };
     rt.frame(0.0);
     let mut prev_h = photo(&rt).expect("photo drawn before the tap").0[3];
-    let (x, y) = rt.find("tool-builtin.tone").expect("tone tool button");
+    let (x, y) = rt.find("tool-bitmvk.tone").expect("tone tool button");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     let mut checked = 0;
@@ -630,7 +630,7 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
         (node["role"].as_str().unwrap_or("").to_string(), states)
     };
     let mut rt = opened();
-    let tone = ToolId::new("builtin.tone");
+    let tone = ToolId::new("bitmvk.tone");
     rt.update(|s, _| add_tool(s, &tone));
     settle(&mut rt, "tone 1 added", idle);
     let id1 = rt.state.open_committed_tool().expect("tone 1");
@@ -638,10 +638,10 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     settle(&mut rt, "tone 2 added", idle);
     let id2 = rt.state.open_committed_tool().expect("tone 2");
 
-    let (role, st) = states(&rt, "instance-dropdown-builtin.tone");
+    let (role, st) = states(&rt, "instance-dropdown-bitmvk.tone");
     assert_eq!(role, "button");
     assert!(st.contains(&"collapsed".to_string()), "{st:?}");
-    tap(&mut rt, "instance-dropdown-builtin.tone");
+    tap(&mut rt, "instance-dropdown-bitmvk.tone");
     let (role, _) = states(&rt, crate::tool_panel::keys::INSTANCE_LIST);
     assert_eq!(role, "radio-group");
 
@@ -654,7 +654,7 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     assert_eq!(role, "button");
 
     for (key, min_h) in [
-        ("instance-dropdown-builtin.tone".to_string(), PANEL_HEADER_H),
+        ("instance-dropdown-bitmvk.tone".to_string(), PANEL_HEADER_H),
         (crate::tool_panel::keys::instance_option(id1), 48.0),
         (crate::tool_panel::keys::instance_delete(id1), 48.0),
     ] {
@@ -668,7 +668,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     let mut rt = opened();
     let exp_path = param_path!("tone.exposure").clone();
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     rt.frame(0.5);
     let id = rt.state.session.doc.pending().expect("pending Tone").id();
     tap(
@@ -724,7 +724,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
         rt.state.session.doc.pending().is_none(),
         "the first change commits the instance"
     );
-    assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
+    assert_eq!(instances(&rt.state), [("bitmvk.tone".to_string(), true)]);
     assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.5));
 
     rt.update(|s, _| set_param(s, id, &exp_path, 1.504, Progress::Completed));
@@ -757,7 +757,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     assert!(!rt.state.value_entry.is_open());
     assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.5));
 
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.white_balance")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.white_balance")));
     rt.frame(0.5);
     let wb = rt
         .state
@@ -793,7 +793,7 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
         844.0,
         "the row fills down to the window edge"
     );
-    let cell = element_rect(&rt, "tool-builtin.tone");
+    let cell = element_rect(&rt, "tool-bitmvk.tone");
     assert!(
         cell[1] + cell[3] <= 844.0 - bottom_inset,
         "its cells stay above the safe area: {cell:?}"
@@ -827,9 +827,9 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
             "{what}"
         );
     };
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     check(&mut rt, "open Tone", PANEL_H);
-    tap(&mut rt, "tool-builtin.color_grading");
+    tap(&mut rt, "tool-bitmvk.color_grading");
     check(
         &mut rt,
         "switch to Color Grading",

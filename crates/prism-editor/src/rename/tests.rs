@@ -64,7 +64,7 @@ fn rename_to(rt: &mut Rt, name: &str) {
 #[test]
 fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack()[0].id();
     toggle_stack(&mut rt);
@@ -140,8 +140,8 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
 fn the_blank_part_of_a_stack_row_opens_the_tool() {
     let mut rt = opened();
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.tone"));
-        add_tool(s, &ToolId::new("builtin.vignette"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
+        add_tool(s, &ToolId::new("bitmvk.vignette"));
         s.close_the_tool();
     });
     settle(&mut rt, "render", idle);
@@ -166,7 +166,7 @@ fn the_blank_part_of_a_stack_row_opens_the_tool() {
 #[test]
 fn a_double_tap_on_a_name_leaves_the_dialog_open() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack()[0].id();
     toggle_stack(&mut rt);
@@ -192,7 +192,7 @@ fn a_double_tap_on_a_name_leaves_the_dialog_open() {
 #[test]
 fn a_format_1_record_without_names_opens() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let mask = new_mask(&mut rt);
     settle(&mut rt, "render", idle);
     let mut json: serde_json::Value = serde_json::to_value(rec(&rt)).unwrap();
@@ -215,11 +215,11 @@ fn a_format_1_record_without_names_opens() {
 #[test]
 fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     let mut rt = opened();
-    let first = add(&mut rt, "builtin.mask.radial");
+    let first = add(&mut rt, "bitmvk.mask.radial");
     rt.update(|s, _| {
         crate::masks::add_layer(
             s,
-            &ToolId::new("builtin.mask.radial"),
+            &ToolId::new("bitmvk.mask.radial"),
             prism_core::edit::Combine::Add,
         )
     });
@@ -259,10 +259,10 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
 #[test]
 fn an_adjustment_inside_a_mask_renames_from_the_stack() {
     let mut rt = opened();
-    add(&mut rt, "builtin.mask.radial");
+    add(&mut rt, "bitmvk.mask.radial");
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         s.close_the_tool();
     });
     settled(&mut rt);
@@ -351,7 +351,7 @@ fn default_mask_names_are_unique_across_nested_masks() {
 #[test]
 fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack()[0].id();
     let last_layout_window_h = 844.0;
@@ -413,7 +413,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
 fn a_short_landscape_window_keeps_the_buttons_and_title_in_view() {
     let (w, h) = (640.0, 360.0);
     let mut rt = opened_at((w, h));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "render", idle);
     let id = rec(&rt).stack()[0].id();
     let keyboard = 200.0;

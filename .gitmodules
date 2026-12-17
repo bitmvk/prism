@@ -1,0 +1,3 @@
+[submodule "prism-tools"]
+	path = prism-tools
+	url = https://github.com/bitmvk/prism-tools.git

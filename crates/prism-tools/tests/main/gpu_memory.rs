@@ -26,7 +26,7 @@ fn small_cache_engine(max_tile: u32) -> Engine {
 
 fn long_sharpen_stack(eng: &Engine, rec: &mut EditRecord) {
     for _ in 0..SHARPENS_IN_A_LONG_STACK {
-        push(eng, rec, "builtin.sharpen", |p| {
+        push(eng, rec, "bitmvk.sharpen", |p| {
             p.set("amount", 50.0f32);
             p.set("radius", 2.0f32);
         });
@@ -151,10 +151,10 @@ fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
             erase: false,
         })
         .collect();
-    let brush = inst(&eng, &mut rec, "builtin.mask.brush", |p| {
+    let brush = inst(&eng, &mut rec, "bitmvk.mask.brush", |p| {
         p.set("strokes", strokes)
     });
-    let inside = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let inside = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let ms = masked(
@@ -185,7 +185,7 @@ fn four_threads_of_tiled_final_renders_peak_like_one_render() {
     let record = |eng: &Engine, name: &str| {
         let mut rec = gradient(eng, name, Size::new(512, 384));
         for _ in 0..SHARPENS {
-            push(eng, &mut rec, "builtin.sharpen", |p| {
+            push(eng, &mut rec, "bitmvk.sharpen", |p| {
                 p.set("amount", 50.0f32)
             });
         }
@@ -229,7 +229,7 @@ fn an_interactive_render_between_a_background_renders_tiles_peaks_within_both_re
     let record = |eng: &Engine, name: &str| {
         let mut rec = gradient(eng, name, Size::new(1024, 768));
         for _ in 0..SHARPENS {
-            push(eng, &mut rec, "builtin.sharpen", |p| {
+            push(eng, &mut rec, "bitmvk.sharpen", |p| {
                 p.set("amount", 50.0f32)
             });
         }

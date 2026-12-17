@@ -92,7 +92,7 @@ fn main() {
         }),
     );
     let (_source, mut rec) = eng.add_source(img).unwrap();
-    for id in ["builtin.tone", "builtin.sharpen"] {
+    for id in ["bitmvk.tone", "bitmvk.sharpen"] {
         add_tool(&eng, &mut rec, id);
     }
 
@@ -101,7 +101,7 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1.0);
     if keep < 1.0 {
-        let geom = add_tool(&eng, &mut rec, "builtin.geometry");
+        let geom = add_tool(&eng, &mut rec, "bitmvk.geometry");
         let long = w.max(h) as f32;
         let frame = [w as f32 / long, h as f32 / long];
         let [x0, y0] = frame.map(|v| v * (1.0 - keep) / 2.0);
@@ -146,7 +146,7 @@ fn main() {
         .stack()
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if *i.tool() == prism_core::ToolId::new("builtin.tone") => {
+            StackEntry::Tool(i) if *i.tool() == prism_core::ToolId::new("bitmvk.tone") => {
                 Some(i.id())
             }
             _ => None,

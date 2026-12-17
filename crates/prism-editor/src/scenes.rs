@@ -33,31 +33,31 @@ pub fn scene_photo(s: &mut State) {
         }
     };
     if std::env::var("PRISM_SNAP_TONE").is_ok() {
-        add_tool(s, &ToolId::new("builtin.white_balance"));
+        add_tool(s, &ToolId::new("bitmvk.white_balance"));
         set(s, param_path!("temperature"), ParamValue::Float(6850.0));
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         set(s, param_path!("tone.exposure"), ParamValue::Float(0.35));
         set(s, param_path!("tone.contrast"), ParamValue::Float(22.0));
         set(s, param_path!("tone.highlights"), ParamValue::Float(-30.0));
         set(s, param_path!("tone.shadows"), ParamValue::Float(25.0));
-        add_tool(s, &ToolId::new("builtin.presence"));
+        add_tool(s, &ToolId::new("bitmvk.presence"));
         set(s, param_path!("presence.vibrance"), ParamValue::Float(20.0));
         set(s, param_path!("presence.texture"), ParamValue::Float(25.0));
         set(s, param_path!("presence.clarity"), ParamValue::Float(15.0));
         set(s, param_path!("presence.dehaze"), ParamValue::Float(30.0));
     } else {
-        add_tool(s, &ToolId::new("builtin.vignette"));
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.vignette"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         set(s, param_path!("tone.exposure"), ParamValue::Float(0.45));
     }
     if std::env::var("PRISM_SNAP_COLOR_GRADING").is_ok() {
-        add_tool(s, &ToolId::new("builtin.color_grading"));
+        add_tool(s, &ToolId::new("bitmvk.color_grading"));
         let wheel = |hue, sat, lum| ParamValue::Wheel(WheelVal { hue, sat, lum });
         set(s, param_path!("shadows"), wheel(215.0, 0.45, -0.15));
         set(s, param_path!("highlights"), wheel(38.0, 0.35, 0.1));
     }
     if let Ok(curve_pick) = std::env::var("PRISM_SNAP_CURVES") {
-        add_tool(s, &ToolId::new("builtin.tone_curve"));
+        add_tool(s, &ToolId::new("bitmvk.tone_curve"));
         let id = s.open_committed_tool().expect("tone_curve selected");
         set(
             s,
@@ -71,7 +71,7 @@ pub fn scene_photo(s: &mut State) {
                 ],
             }),
         );
-        if let Some(def) = eng.registry().tool(&ToolId::new("builtin.tone_curve")) {
+        if let Some(def) = eng.registry().tool(&ToolId::new("bitmvk.tone_curve")) {
             let idx = curve_pick
                 .parse::<usize>()
                 .ok()
@@ -98,7 +98,7 @@ pub fn scene_photo(s: &mut State) {
         }
     }
     if let Ok(band_pick) = std::env::var("PRISM_SNAP_HSL") {
-        add_tool(s, &ToolId::new("builtin.hsl"));
+        add_tool(s, &ToolId::new("bitmvk.hsl"));
         let id = s.open_committed_tool().expect("hsl selected");
         let idx = band_pick.parse::<usize>().unwrap_or(1);
         s.session.picks.select_band(id, "bands", idx);
@@ -119,7 +119,7 @@ pub fn scene_photo(s: &mut State) {
         );
     }
     if let Ok(mode) = std::env::var("PRISM_SNAP_GEOMETRY") {
-        add_tool(s, &ToolId::new("builtin.geometry"));
+        add_tool(s, &ToolId::new("bitmvk.geometry"));
         let id = s.open_committed_tool().expect("geometry selected");
         match mode.as_str() {
             "tilt" => {
@@ -205,7 +205,7 @@ pub fn scene_photo(s: &mut State) {
         masks::scene(s, mode);
     }
     if std::env::var("PRISM_SNAP_EYEDROPPER").is_ok() {
-        tap_tool(s, &ToolId::new("builtin.white_balance"));
+        tap_tool(s, &ToolId::new("bitmvk.white_balance"));
         eyedropper::scene(s);
     }
     s.session.shown.fit.ask_for(crop_view(s));
@@ -231,14 +231,14 @@ pub fn scene_photo(s: &mut State) {
     s.session.shown.fit.landed(asked, p.rec);
     s.has_preview = true;
     if std::env::var("PRISM_SNAP_INSTANCES").is_ok() {
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         set(s, param_path!("tone.contrast"), ParamValue::Float(18.0));
-        add_tool(s, &ToolId::new("builtin.tone"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
         set(s, param_path!("tone.exposure"), ParamValue::Float(0.3));
     }
     if std::env::var("PRISM_SNAP_STACK").is_ok() {
         if std::env::var("PRISM_SNAP_COLOR_GRADING").is_err() {
-            add_tool(s, &ToolId::new("builtin.color_grading"));
+            add_tool(s, &ToolId::new("bitmvk.color_grading"));
         }
         s.open_panel(crate::EditorPanel::Stack);
         if std::env::var("PRISM_SNAP_STACK_DRAG").is_ok()

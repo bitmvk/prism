@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn tapping_icons_adds_selects_and_edits() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     assert!(
         rt.state.session.doc.pending().is_some(),
         "exposure opens pending"
@@ -12,10 +12,10 @@ fn tapping_icons_adds_selects_and_edits() {
         instances(&rt.state).is_empty(),
         "opening a tool without editing leaves the stack empty"
     );
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     assert!(instances(&rt.state).is_empty());
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let id = rt.state.session.doc.pending().expect("pending again").id();
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     rt.update(|s, _| {
@@ -28,10 +28,10 @@ fn tapping_icons_adds_selects_and_edits() {
         )
     });
     settle(&mut rt, "render after edit", idle);
-    assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
+    assert_eq!(instances(&rt.state), [("bitmvk.tone".to_string(), true)]);
     assert_eq!(rt.state.open_committed_tool(), Some(id));
     assert!(rt.state.session.doc.pending().is_none());
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     assert_eq!(instances(&rt.state).len(), 1);
     assert_eq!(
         rt.state.open_committed_tool(),
@@ -39,7 +39,7 @@ fn tapping_icons_adds_selects_and_edits() {
         "the active icon deselects"
     );
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     assert_eq!(instances(&rt.state).len(), 1);
     assert_eq!(rt.state.open_committed_tool(), Some(id));
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -73,7 +73,7 @@ fn tapping_icons_adds_selects_and_edits() {
 #[test]
 fn wheel_group_selection_is_remembered_per_tool_instance() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
     settle(&mut rt, "color grading", idle);
     let first = rt
         .state
@@ -120,7 +120,7 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
         .is_some()
     );
 
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
     settle(&mut rt, "second color grading", idle);
     let second = rt
         .state
@@ -145,7 +145,7 @@ fn tool_ids(s: &State, tool: &str) -> Vec<InstanceId> {
 #[test]
 fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     let mut rt = opened();
-    let tone = ToolId::new("builtin.tone");
+    let tone = ToolId::new("bitmvk.tone");
     let exp_path = param_path!("tone.exposure").clone();
 
     rt.update(|s, _| add_tool(s, &tone));
@@ -154,7 +154,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     rt.update(|s, _| set_param(s, id1, &exp_path, 1.0, Progress::Completed));
     settle(&mut rt, "tone 1 edited", idle);
     rt.frame(0.0);
-    assert!(rt.find("instance-dropdown-builtin.tone").is_some());
+    assert!(rt.find("instance-dropdown-bitmvk.tone").is_some());
 
     tap(&mut rt, &crate::tool_panel::keys::add_instance(id1));
     settle(&mut rt, "tone 2 added", idle);
@@ -162,7 +162,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
         rt.state.session.doc.pending().is_none(),
         "'+' does not leave a pending instance"
     );
-    let ids = tool_ids(&rt.state, "builtin.tone");
+    let ids = tool_ids(&rt.state, "bitmvk.tone");
     assert_eq!(ids.len(), 2, "'+' commits the new instance to the stack");
     assert_eq!(ids[0], id1);
     let id2 = ids[1];
@@ -173,7 +173,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     );
     assert_eq!(current_scalar(&rt.state, id2, &exp_path), Some(0.0));
 
-    tap(&mut rt, "instance-dropdown-builtin.tone");
+    tap(&mut rt, "instance-dropdown-bitmvk.tone");
     assert!(rt.state.instance_menu);
     let y = |rt: &Runtime<State>, id: InstanceId| {
         rt.find(&crate::tool_panel::keys::instance_option(id))
@@ -192,20 +192,20 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     assert_eq!(rt.state.open_committed_tool(), Some(id1));
     assert_eq!(current_scalar(&rt.state, id1, &exp_path), Some(1.0));
 
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.vignette")));
     rt.frame(0.5);
     assert!(
         rt.state.session.doc.pending().is_some(),
         "tool bar opens a pending instance"
     );
-    assert!(tool_ids(&rt.state, "builtin.vignette").is_empty());
+    assert!(tool_ids(&rt.state, "bitmvk.vignette").is_empty());
     let pending = rt.state.session.doc.pending().unwrap().id();
     tap(&mut rt, &crate::tool_panel::keys::add_instance(pending));
     settle(&mut rt, "vignette added", idle);
     assert!(rt.state.session.doc.pending().is_none());
-    assert_eq!(tool_ids(&rt.state, "builtin.vignette").len(), 1);
+    assert_eq!(tool_ids(&rt.state, "bitmvk.vignette").len(), 1);
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     rt.frame(0.5);
     assert_eq!(
         rt.state.open_committed_tool(),
@@ -227,21 +227,21 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
 #[test]
 fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     let mut rt = opened();
-    let tone = ToolId::new("builtin.tone");
+    let tone = ToolId::new("bitmvk.tone");
     for _ in 0..3 {
         rt.update(|s, _| add_tool(s, &tone));
         settle(&mut rt, "tone added", idle);
     }
-    let [a, b, c] = tool_ids(&rt.state, "builtin.tone")[..] else {
+    let [a, b, c] = tool_ids(&rt.state, "bitmvk.tone")[..] else {
         panic!("three Tone instances");
     };
     rt.update(|s, _| switch_instance(s, b));
     rt.frame(0.5);
 
-    tap(&mut rt, "instance-dropdown-builtin.tone");
+    tap(&mut rt, "instance-dropdown-bitmvk.tone");
     tap(&mut rt, &crate::tool_panel::keys::instance_delete(b));
     settle(&mut rt, "b deleted", idle);
-    assert_eq!(tool_ids(&rt.state, "builtin.tone"), [a, c]);
+    assert_eq!(tool_ids(&rt.state, "bitmvk.tone"), [a, c]);
     assert_eq!(rt.state.open_committed_tool(), Some(a));
     assert!(
         rt.state.instance_menu,
@@ -250,16 +250,16 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
 
     tap(&mut rt, &crate::tool_panel::keys::instance_delete(c));
     settle(&mut rt, "c deleted", idle);
-    assert_eq!(tool_ids(&rt.state, "builtin.tone"), [a]);
+    assert_eq!(tool_ids(&rt.state, "bitmvk.tone"), [a]);
     assert_eq!(rt.state.open_committed_tool(), Some(a));
 
     assert!(
-        rt.find("instance-dropdown-builtin.tone").is_some(),
+        rt.find("instance-dropdown-bitmvk.tone").is_some(),
         "deleting the last one leaves the tool open on a fresh pending instance"
     );
     tap(&mut rt, &crate::tool_panel::keys::instance_delete(a));
     settle(&mut rt, "a deleted", idle);
-    assert!(tool_ids(&rt.state, "builtin.tone").is_empty());
+    assert!(tool_ids(&rt.state, "bitmvk.tone").is_empty());
     let pending = rt
         .state
         .session
@@ -271,7 +271,7 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     assert_eq!(panel_view(&rt.state), PanelView::Tool(pending.id()));
     rt.frame(0.0);
     assert!(
-        rt.find("instance-dropdown-builtin.tone").is_none(),
+        rt.find("instance-dropdown-bitmvk.tone").is_none(),
         "no stack instances left: the title is plain text again"
     );
 }

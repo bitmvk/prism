@@ -1,9 +1,11 @@
+use crate::catalogue::BUNDLED_RELEASE;
 use prism_core::package::{PackageAge, age_of_package_format};
+use prism_core::tool::RETIRED_BUILTIN_NAMESPACE;
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_SOURCE: &str = "bitmvk/prism";
+pub const DEFAULT_SOURCE: &str = "bitmvk/prism-tools";
 
-pub const BUILTIN_NAMESPACE: &str = "builtin";
+pub const BUILTIN_NAMESPACE: &str = "bitmvk";
 
 pub const INDEX_FORMAT: u32 = 1;
 
@@ -251,8 +253,8 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub fn released_after_this_app(release: &str) -> bool {
-    version_at_least(release, APP_VERSION) && !version_at_least(APP_VERSION, release)
+pub fn released_after_the_bundled_tools(release: &str) -> bool {
+    version_at_least(release, BUNDLED_RELEASE) && !version_at_least(BUNDLED_RELEASE, release)
 }
 
 pub fn version_at_least(have: &str, want: &str) -> bool {
@@ -279,6 +281,9 @@ pub fn namespace_conflict(
     if namespace == BUILTIN_NAMESPACE && !is_default_source {
         return Some("Only Prism's own source may publish built-in tools".into());
     }
+    if namespace == RETIRED_BUILTIN_NAMESPACE {
+        return Some("These are old copies of Prism's built-in tools".into());
+    }
     taken
         .contains(&namespace)
         .then(|| format!("Another source already publishes the `{namespace}` tools"))
@@ -296,17 +301,17 @@ mod tests {
     #[test]
     fn github_addresses_ask_for_the_newest_release_prereleases_included() {
         for s in [
-            "bitmvk/prism",
-            "github.com/bitmvk/prism",
-            "https://github.com/bitmvk/prism/",
-            "bitmvk/prism.git",
+            "bitmvk/prism-tools",
+            "github.com/bitmvk/prism-tools",
+            "https://github.com/bitmvk/prism-tools/",
+            "bitmvk/prism-tools.git",
         ] {
             let a = addr(s);
-            assert_eq!(a.text(), "bitmvk/prism", "{s}");
+            assert_eq!(a.text(), "bitmvk/prism-tools", "{s}");
             assert!(a.is_default());
             assert_eq!(
                 a.releases_url().unwrap(),
-                "https://api.github.com/repos/bitmvk/prism/releases?per_page=1"
+                "https://api.github.com/repos/bitmvk/prism-tools/releases?per_page=1"
             );
         }
     }
@@ -396,17 +401,17 @@ mod tests {
     fn an_index_keeps_entries_in_its_namespace() {
         let req = &format!(r#"{{"package":{PACKAGE_FORMAT},"luau":null,"app":"0.10.0"}}"#);
         let json = format!(
-            r#"{{"format":1,"name":"Prism built-ins","namespace":"builtin","tools":[{},{},{},{}]}}"#,
-            entry_json("builtin.grain", req),
+            r#"{{"format":1,"name":"Prism Tools","namespace":"bitmvk","tools":[{},{},{},{}]}}"#,
+            entry_json("bitmvk.grain", req),
             entry_json("other.grain", req),
-            entry_json("builtin.", req),
-            entry_json("builtin.a/b", req),
+            entry_json("bitmvk.", req),
+            entry_json("bitmvk.a/b", req),
         );
         let ix = Index::parse(json.as_bytes()).unwrap();
         assert!(ix.readable());
-        assert_eq!(ix.name, "Prism built-ins");
+        assert_eq!(ix.name, "Prism Tools");
         assert_eq!(ix.tools.len(), 1);
-        let e = ix.entry("builtin.grain").unwrap();
+        let e = ix.entry("bitmvk.grain").unwrap();
         assert_eq!(
             (e.rev, e.bytes, e.notes.as_deref()),
             (7, 18234, Some("Finer."))
@@ -484,9 +489,10 @@ mod tests {
 
     #[test]
     fn namespaces_are_never_shared_and_builtin_is_the_defaults() {
-        assert!(namespace_conflict("builtin", true, &[]).is_none());
-        assert!(namespace_conflict("builtin", false, &[]).is_some());
-        assert!(namespace_conflict("ann", false, &["builtin", "ann"]).is_some());
-        assert!(namespace_conflict("bob", false, &["builtin", "ann"]).is_none());
+        assert!(namespace_conflict("bitmvk", true, &[]).is_none());
+        assert!(namespace_conflict("bitmvk", false, &[]).is_some());
+        assert!(namespace_conflict(RETIRED_BUILTIN_NAMESPACE, false, &[]).is_some());
+        assert!(namespace_conflict("ann", false, &["bitmvk", "ann"]).is_some());
+        assert!(namespace_conflict("bob", false, &["bitmvk", "ann"]).is_none());
     }
 }

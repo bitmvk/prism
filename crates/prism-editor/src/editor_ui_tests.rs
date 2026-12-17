@@ -91,7 +91,7 @@ fn row_cells(rt: &Rt) -> Vec<(f32, String)> {
         .filter_map(|e| {
             let key = e.key?;
             (key == "stack"
-                || key.starts_with("tool-builtin.")
+                || key.starts_with("tool-bitmvk.")
                 || key == crate::tool_row::keys::ALL_TOOLS)
                 .then_some((e.rect[0], key))
         })
@@ -103,7 +103,7 @@ fn row_cells(rt: &Rt) -> Vec<(f32, String)> {
 #[test]
 fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.vignette")));
     settle(&mut rt, "vignette", idle);
     rt.state.close_panels();
     zoom_in(&mut rt, 2.0);
@@ -115,10 +115,10 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     settled(&mut rt);
     tap_background(&mut rt, crate::chrome::keys::PANEL_SHELL);
 
-    tap(&mut rt, "tool-builtin.vignette");
+    tap(&mut rt, "tool-bitmvk.vignette");
     settled(&mut rt);
     tap_background(&mut rt, crate::chrome::keys::PANEL_SHELL);
-    tap(&mut rt, "instance-dropdown-builtin.vignette");
+    tap(&mut rt, "instance-dropdown-bitmvk.vignette");
     assert!(rt.state.instance_menu);
     let menu = element_rect(&rt, crate::tool_panel::keys::INSTANCE_MENU);
     rt.pointer_down(menu[0] + 6.0, menu[1] + 6.0);
@@ -156,7 +156,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
 #[test]
 fn a_tap_on_the_mask_rail_or_layers_panel_never_reaches_the_photo() {
     let mut rt = opened();
-    crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    crate::masks::tests::add(&mut rt, "bitmvk.mask.radial");
     crate::masks::tests::adjust(&mut rt);
     rt.state.close_panels();
     settled(&mut rt);
@@ -248,9 +248,9 @@ fn holds(entries: &[StackEntry], id: InstanceId) -> bool {
 #[test]
 fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.vignette")));
     settle(&mut rt, "vignette", idle);
-    crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    crate::masks::tests::add(&mut rt, "bitmvk.mask.radial");
     let mask = rt
         .state
         .session
@@ -263,7 +263,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
         .map(StackEntry::id)
         .expect("the mask in the stack");
     crate::masks::tests::adjust(&mut rt);
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settled(&mut rt);
     tap(&mut rt, "mask-done");
     settled(&mut rt);
@@ -521,7 +521,7 @@ fn photo_taps_neither_hide_nor_zoom_in_crop_or_guided() {
         }
     };
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settled(&mut rt);
     assert!(crop_view(&rt.state).is_some(), "the crop view");
     check(&mut rt, "crop");
@@ -573,7 +573,7 @@ fn a_double_tap_needs_both_taps_on_the_photo() {
 #[test]
 fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
     let mut rt = opened_at((390.0, 600.0));
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     let id = match panel_view(&rt.state) {
         PanelView::Tool(id) => id,
@@ -678,7 +678,7 @@ fn every_panel_pins_its_header() {
 #[test]
 fn mask_layer_and_feather_panels_pin_their_headers() {
     let mut rt = opened_at((390.0, 600.0));
-    let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    let layer = crate::masks::tests::add(&mut rt, "bitmvk.mask.radial");
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
     assert_pinned_header(&mut rt, &crate::tool_panel::keys::tool_header(layer));
     rt.key(rune::KeyEvent::from(rune::Key::Escape));
@@ -742,7 +742,7 @@ const THUMB_SWIPE_UP: [(f32, f32); 8] = [
 #[test]
 fn a_swipe_up_on_a_channel_mixer_cell_scrolls_the_panel_and_leaves_the_value() {
     let mut rt = crate::app_tests::opened_at((390.0, 560.0));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.channel_mixer")));
     settle(&mut rt, "mixer", idle);
     let id = rt.state.open_committed_tool().unwrap();
     let path = param_path!("matrix").clone();
@@ -774,7 +774,7 @@ fn a_swipe_up_on_a_channel_mixer_cell_scrolls_the_panel_and_leaves_the_value() {
 #[test]
 fn a_swipe_up_on_a_slider_leaves_its_value() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     let id = match panel_view(&rt.state) {
         PanelView::Tool(id) => id,
@@ -801,7 +801,7 @@ fn a_swipe_up_on_a_slider_leaves_its_value() {
 }
 
 fn mixer(rt: &mut Rt) -> impl Fn(&Rt, usize) -> f64 + use<> {
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.channel_mixer")));
     settle(rt, "mixer", idle);
     rt.frame(1.0);
     let id = rt.state.open_committed_tool().unwrap();
@@ -838,7 +838,7 @@ fn a_sideways_drag_that_turns_up_keeps_changing_the_value_not_the_scroll() {
 #[test]
 fn a_short_release_that_went_more_up_than_sideways_neither_drags_nor_steps() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
@@ -889,12 +889,12 @@ fn a_second_finger_on_another_control_leaves_the_first_fingers_scroll_alone() {
 }
 
 fn stack_with_a_mask(rt: &mut Rt) -> (InstanceId, InstanceId, InstanceId) {
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(rt, "tone", idle);
     rt.state.close_panels();
     let mask = crate::masks::tests::new_mask(rt);
     crate::masks::tests::adjust(rt);
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.hsl")));
     settle(rt, "hsl in the mask", idle);
     rt.update(|s, _| {
         crate::masks::leave(s);
@@ -1049,7 +1049,7 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
     let mut rt = opened();
     let (_, mask, _) = stack_with_a_mask(&mut rt);
     rt.state.close_panels();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "geometry", idle);
     toggle_stack(&mut rt);
     settled(&mut rt);
@@ -1061,7 +1061,7 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
         .unwrap()
         .stack()
         .iter()
-        .find(|e| matches!(e, StackEntry::Tool(i) if i.tool().0 == "builtin.geometry"))
+        .find(|e| matches!(e, StackEntry::Tool(i) if i.tool().0 == "bitmvk.geometry"))
         .unwrap()
         .id();
     let before = rt.state.session.doc.rec().cloned();
@@ -1086,7 +1086,7 @@ fn the_stack_cell_leads_the_tool_row_and_scrolls_with_it() {
     let b = element(&rt, "stack");
     assert_eq!((b.role, b.label.as_deref()), ("button", Some("Edit stack")));
     let tools = element_rect(&rt, crate::tool_row::keys::TOOLS);
-    let tone = element_rect(&rt, "tool-builtin.tone");
+    let tone = element_rect(&rt, "tool-bitmvk.tone");
     assert!(
         b.rect[0] >= tools[0] && b.rect[0] + b.rect[2] <= tools[0] + tools[2],
         "{b:?}"
@@ -1096,7 +1096,7 @@ fn the_stack_cell_leads_the_tool_row_and_scrolls_with_it() {
     let xs = |rt: &Rt| {
         (
             element_rect(rt, "stack")[0],
-            element_rect(rt, "tool-builtin.geometry")[0],
+            element_rect(rt, "tool-bitmvk.geometry")[0],
         )
     };
     let before = xs(&rt);
@@ -1113,7 +1113,7 @@ fn the_stack_cell_leads_the_tool_row_and_scrolls_with_it() {
     rt.wheel_xy(x, y, 2000.0, 0.0);
     rt.frame(1.0);
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     assert!(has(&rt, "stack"));
     tap(&mut rt, "stack");
@@ -1124,7 +1124,7 @@ fn the_stack_cell_leads_the_tool_row_and_scrolls_with_it() {
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     settled(&mut rt);
 
-    crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    crate::masks::tests::add(&mut rt, "bitmvk.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
     assert!(rt.state.masks.layer_selected());
     assert!(!has(&rt, "stack"), "under the layer's panel");
@@ -1153,7 +1153,7 @@ fn the_stack_cell_is_whole_in_a_narrow_window() {
 fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     let mut rt = opened();
     let (on, _) = on_and_off_the_photo(&mut rt);
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
     let (on_above, _) = on_and_off_the_photo(&mut rt);
@@ -1163,7 +1163,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     assert!(!rt.state.session.stage.chrome_hidden && !rt.state.zoom().is_zoomed());
     settled(&mut rt);
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     rt.frame(1.0);
     rt.pointer_down(on_above.0, on_above.1);
@@ -1203,7 +1203,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
         settled(&mut rt);
     }
 
-    let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    let layer = crate::masks::tests::add(&mut rt, "bitmvk.mask.radial");
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
     let (_, off) = on_and_off_the_photo(&mut rt);
     tap_xy(&mut rt, off);
@@ -1229,7 +1229,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
 #[test]
 fn a_brush_layer_keeps_its_taps() {
     let mut rt = opened();
-    let layer = crate::masks::tests::add(&mut rt, "builtin.mask.brush");
+    let layer = crate::masks::tests::add(&mut rt, "bitmvk.mask.brush");
     let p = crate::masks::tests::on_photo(&rt, [0.5, 0.5]);
     crate::masks::tests::tap_at(&mut rt, p);
     settled(&mut rt);
@@ -1258,9 +1258,9 @@ fn a_brush_layer_keeps_its_taps() {
 fn a_mask_layers_panel_covers_the_tool_row_down_to_the_rail() {
     let mut rt = opened();
     for tool in [
-        "builtin.mask.brush",
-        "builtin.mask.radial",
-        "builtin.mask.linear",
+        "bitmvk.mask.brush",
+        "bitmvk.mask.radial",
+        "bitmvk.mask.linear",
     ] {
         let layer = crate::masks::tests::add(&mut rt, tool);
         settled(&mut rt);
@@ -1296,21 +1296,21 @@ fn a_mask_layers_panel_covers_the_tool_row_down_to_the_rail() {
 #[test]
 fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "tone", idle);
     rt.state.close_panels();
     let main_tone = rt.state.session.doc.rec().unwrap().stack()[0].id();
-    let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    let layer = crate::masks::tests::add(&mut rt, "bitmvk.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
     for key in [
         crate::tool_row::keys::MASKS_TOOL,
-        "tool-builtin.geometry",
+        "tool-bitmvk.geometry",
         crate::tool_row::keys::RAW_TOOL,
     ] {
         assert!(rt.find(key).is_none(), "{key}");
     }
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("{:?}", panel_view(&rt.state))
@@ -1399,7 +1399,7 @@ fn touch_flick_down(rt: &mut Rt, key: &str, t: &mut f64) {
 #[test]
 fn a_touch_swipe_on_a_header_button_never_presses_it() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
@@ -1429,7 +1429,7 @@ fn a_touch_swipe_on_a_header_button_never_presses_it() {
 #[test]
 fn a_panel_swiped_down_by_its_header_closes() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     let frame = element_rect(&rt, crate::chrome::keys::PANEL_FRAME);
     let h = element_rect(&rt, crate::chrome::keys::PANEL_HEADER);
@@ -1495,7 +1495,7 @@ fn a_panel_swiped_down_by_its_header_closes() {
 
 fn fling_tone_up(rt: &mut Rt) -> (InstanceId, String) {
     use rune::TouchPhase;
-    tap(rt, "tool-builtin.tone");
+    tap(rt, "tool-bitmvk.tone");
     settled(rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
@@ -1523,14 +1523,14 @@ fn a_fling_stops_once_its_panel_changes_or_closes() {
     let mut rt = opened_at((390.0, 600.0));
     fling_tone_up(&mut rt);
     assert!(rt.state.panel_fling.running());
-    tap(&mut rt, "tool-builtin.tone_curve");
+    tap(&mut rt, "tool-bitmvk.tone_curve");
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
     assert!(!rt.state.panel_fling.running());
     assert_eq!(rt.state.panel_scroll.get().offset, 0.0);
-    tap(&mut rt, "tool-builtin.tone_curve");
+    tap(&mut rt, "tool-bitmvk.tone_curve");
     settled(&mut rt);
     fling_tone_up(&mut rt);
     assert!(rt.state.panel_fling.running());
@@ -1608,7 +1608,7 @@ fn a_swipe_up_on_a_slider_flings_the_panel_on() {
 #[test]
 fn a_slider_drag_tracks_the_finger_from_the_press_once_it_latches() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
@@ -1781,7 +1781,7 @@ fn the_desktop_layout_swaps_the_phone_chrome_for_side_panels_and_pointer_control
     tap_photo(&mut rt);
     assert!(!rt.state.session.stage.chrome_hidden, "a tap hides nothing");
 
-    tap(&mut rt, "desk-add-builtin.tone");
+    tap(&mut rt, "desk-add-bitmvk.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("Tone opens")
@@ -1851,7 +1851,7 @@ fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
     assert!(has(&rt, "undo"));
 
     set(&mut rt, Layout::Phone);
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("Tone opens")
@@ -1910,7 +1910,7 @@ fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
 #[test]
 fn escape_closes_the_tool_menu_the_value_and_rename_dialogs_and_the_missing_tool_dialog() {
     let mut rt = opened();
-    rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| crate::add_tool(s, &ToolId::new("bitmvk.tone")));
     settled(&mut rt);
     let id = rt.state.open_committed_tool().expect("tone selected");
     let escape = |rt: &mut Rt| {
@@ -2013,7 +2013,7 @@ fn the_open_tool_is_one_value_nothing_a_committed_instance_or_the_pending_one() 
         rt.state.session.doc.open_tool(),
         OpenTool::Nothing
     ));
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let pending = rt
         .state
         .session
@@ -2036,7 +2036,7 @@ fn the_open_tool_is_one_value_nothing_a_committed_instance_or_the_pending_one() 
         "committing it opens it as committed"
     );
     assert!(rt.state.session.doc.pending().is_none());
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     assert!(
         matches!(rt.state.session.doc.open_tool(), OpenTool::Nothing),
         "the tool's cell closes it"

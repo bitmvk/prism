@@ -14,9 +14,21 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ToolId(pub String);
 
+pub const RETIRED_BUILTIN_NAMESPACE: &str = "builtin";
+const NAMESPACE_THE_BUILTINS_MOVED_TO: &str = "bitmvk";
+
 impl ToolId {
     pub fn new(s: &str) -> Self {
         Self(s.to_string())
+    }
+
+    pub fn from_saved(saved: &str) -> Self {
+        match saved.split_once('.') {
+            Some((RETIRED_BUILTIN_NAMESPACE, name)) => {
+                Self(format!("{NAMESPACE_THE_BUILTINS_MOVED_TO}.{name}"))
+            }
+            _ => Self::new(saved),
+        }
     }
 }
 

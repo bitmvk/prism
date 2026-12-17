@@ -3,15 +3,15 @@ use super::*;
 #[test]
 fn stack_panel_reorders_hides_and_removes() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.vignette")));
     settle(&mut rt, "render", idle);
     assert_eq!(
         instances(&rt.state)
             .iter()
             .map(|i| i.0.as_str())
             .collect::<Vec<_>>(),
-        ["builtin.tone", "builtin.vignette"]
+        ["bitmvk.tone", "bitmvk.vignette"]
     );
     toggle_stack(&mut rt);
     assert_eq!(rt.state.panel(), EditorPanel::Stack);
@@ -43,7 +43,7 @@ fn stack_panel_reorders_hides_and_removes() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         instances(&rt.state)[0].0,
-        "builtin.vignette",
+        "bitmvk.vignette",
         "moved earlier by drag-and-drop"
     );
     for _ in 0..20 {
@@ -66,11 +66,11 @@ fn stack_panel_reorders_hides_and_removes() {
 #[test]
 fn reorder_advisories_are_allowed_without_warning_ui() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.vignette")));
     settle(&mut rt, "tools added", idle);
     let vignette = rt.state.session.doc.rec().unwrap().stack()[1].id();
-    assert_eq!(instances(&rt.state)[0].0, "builtin.geometry");
+    assert_eq!(instances(&rt.state)[0].0, "bitmvk.geometry");
 
     rt.update(|s, _| {
         assert!(
@@ -79,7 +79,7 @@ fn reorder_advisories_are_allowed_without_warning_ui() {
         );
     });
     settle(&mut rt, "reorder render", idle);
-    assert_eq!(instances(&rt.state)[0].0, "builtin.vignette");
+    assert_eq!(instances(&rt.state)[0].0, "bitmvk.vignette");
     rt.frame(0.0);
     assert!(
         rt.find("warning").is_none(),
@@ -95,9 +95,9 @@ fn reorder_advisories_are_allowed_without_warning_ui() {
 fn lazy_tool_insertion_and_in_stack_dot() {
     let mut rt = opened();
     rt.frame(0.0);
-    assert!(rt.find("in-stack-builtin.tone").is_none());
+    assert!(rt.find("in-stack-bitmvk.tone").is_none());
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     assert!(instances(&rt.state).is_empty());
     let pending_id = rt
         .state
@@ -126,11 +126,11 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     assert!(instances(&rt.state).is_empty());
     rt.frame(0.0);
     assert!(
-        rt.find("in-stack-builtin.tone").is_none(),
+        rt.find("in-stack-bitmvk.tone").is_none(),
         "closed unedited tool gets no in-stack dot"
     );
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let id = rt
         .state
         .session
@@ -144,18 +144,18 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     rt.pointer_move(sx + 40.0, sy);
     rt.pointer_up(sx + 40.0, sy);
     settle(&mut rt, "pending promoted", idle);
-    assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
+    assert_eq!(instances(&rt.state), [("bitmvk.tone".to_string(), true)]);
     assert_eq!(rt.state.open_committed_tool(), Some(id));
     assert!(rt.state.session.doc.pending().is_none());
 
     close_panel(&mut rt);
     rt.frame(0.0);
     assert!(
-        rt.find("in-stack-builtin.tone").is_some(),
+        rt.find("in-stack-bitmvk.tone").is_some(),
         "committed tool shows in-stack dot when not active"
     );
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     rt.frame(1.0);
     let exp_k = param_key(id, &exp_path);
     let r = rt
@@ -180,18 +180,18 @@ fn lazy_tool_insertion_and_in_stack_dot() {
         "double-tap reset does not remove an already-added instance"
     );
 
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.vignette")));
     let vig_id = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| set_param(s, vig_id, param_path!("amount"), -0.4, Progress::Completed));
     settle(&mut rt, "vignette promoted", idle);
-    rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.color_grading")));
+    rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.color_grading")));
     let cg_id = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| set_param(s, cg_id, param_path!("balance"), 25.0, Progress::Completed));
     settle(&mut rt, "color grading promoted", idle);
     let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
         order,
-        ["builtin.tone", "builtin.vignette", "builtin.color_grading"],
+        ["bitmvk.tone", "bitmvk.vignette", "bitmvk.color_grading"],
         "pending tools go on top"
     );
 }
@@ -199,9 +199,9 @@ fn lazy_tool_insertion_and_in_stack_dot() {
 #[test]
 fn stack_drag_reordering_validates_rules_and_renders_once() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.vignette")));
     settle(&mut rt, "three tools", idle);
     let exp_id = rt.state.session.doc.rec().unwrap().stack()[0].id();
     let cg_id = rt.state.session.doc.rec().unwrap().stack()[1].id();
@@ -266,14 +266,14 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
         order,
-        ["builtin.color_grading", "builtin.vignette", "builtin.tone"]
+        ["bitmvk.color_grading", "bitmvk.vignette", "bitmvk.tone"]
     );
 
     let mosaic_id = {
         let eng = rt.state.engine.cloned().unwrap();
         let def = eng
             .registry()
-            .tool(&ToolId::new("builtin.raw.highlight_clip"))
+            .tool(&ToolId::new("bitmvk.raw.highlight_clip"))
             .unwrap()
             .clone();
         let rec = rt.state.session.doc.record_behind_the_apps_back();
@@ -331,7 +331,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
         })
     });
     settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     settle(&mut rt, "exposure", idle);
     let exp_id = rt.state.open_committed_tool().unwrap();
 
@@ -369,9 +369,9 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
 fn stack_drag_animates_siblings_and_glides_on_drop() {
     let mut rt = opened();
     rt.update(|s, _| {
-        add_tool(s, &ToolId::new("builtin.tone"));
-        add_tool(s, &ToolId::new("builtin.color_grading"));
-        add_tool(s, &ToolId::new("builtin.vignette"));
+        add_tool(s, &ToolId::new("bitmvk.tone"));
+        add_tool(s, &ToolId::new("bitmvk.color_grading"));
+        add_tool(s, &ToolId::new("bitmvk.vignette"));
     });
     settle(&mut rt, "three tools", idle);
     toggle_stack(&mut rt);

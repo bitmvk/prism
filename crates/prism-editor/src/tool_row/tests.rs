@@ -22,7 +22,7 @@ fn row_keys(rt: &Runtime<State>) -> Vec<String> {
         .filter(|e| !e.exiting)
         .filter_map(|e| {
             let key = e.key.as_deref()?;
-            let cell = key.starts_with("tool-builtin.")
+            let cell = key.starts_with("tool-bitmvk.")
                 || [
                     crate::tool_row::keys::MASKS_TOOL,
                     crate::tool_row::keys::RAW_TOOL,
@@ -145,12 +145,12 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     assert_eq!(
         grid_keys(&rt),
         [
-            "builtin.white_balance",
-            "builtin.hsl",
-            "builtin.color_grading",
-            "builtin.channel_mixer",
-            "builtin.gradient_map",
-            "builtin.lut",
+            "bitmvk.white_balance",
+            "bitmvk.hsl",
+            "bitmvk.color_grading",
+            "bitmvk.channel_mixer",
+            "bitmvk.gradient_map",
+            "bitmvk.lut",
         ]
     );
     tap(&mut rt, "tools-tab-Masking");
@@ -158,14 +158,14 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     tap(&mut rt, "tools-tab-Light");
     assert_eq!(
         grid_keys(&rt),
-        ["builtin.tone", "builtin.presence", "builtin.tone_curve"]
+        ["bitmvk.tone", "bitmvk.presence", "bitmvk.tone_curve"]
     );
 
-    tap(&mut rt, "browse-builtin.tone_curve");
+    tap(&mut rt, "browse-bitmvk.tone_curve");
     match panel_view(&rt.state) {
         PanelView::Tool(id) => assert_eq!(
             rt.state.find_instance(id).unwrap().tool().0,
-            "builtin.tone_curve"
+            "bitmvk.tone_curve"
         ),
         v => panic!("expected the Tone Curve panel, got {v:?}"),
     }
@@ -339,24 +339,24 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     let dir = temp_dir("edit");
     let mut rt = opened();
     rt.state.app_data = AppData::load(Some(&dir), &rt.state.wake);
-    for id in ["builtin.vignette", "builtin.grain", "builtin.tone"] {
+    for id in ["bitmvk.vignette", "bitmvk.grain", "bitmvk.tone"] {
         rt.update(|s, _| toggle_pin(s, id));
     }
     rt.frame(1.0 / 60.0);
 
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
-    assert!(has(&rt, "browse-builtin.hsl"));
-    assert!(!wiggles(&mut rt, "tool-builtin.hsl"));
+    assert!(has(&rt, "browse-bitmvk.hsl"));
+    assert!(!wiggles(&mut rt, "tool-bitmvk.hsl"));
 
     tap(&mut rt, "pins-edit");
     settled(&mut rt);
     assert!(!has(&rt, crate::tool_row::keys::TOOLS_TABS));
     assert_eq!(
         grid_keys(&rt),
-        ["builtin.grain", "builtin.tone", "builtin.vignette"]
+        ["bitmvk.grain", "bitmvk.tone", "bitmvk.vignette"]
     );
-    for key in ["tool-builtin.hsl", crate::tool_row::keys::MASKS_TOOL] {
+    for key in ["tool-bitmvk.hsl", crate::tool_row::keys::MASKS_TOOL] {
         assert!(wiggles(&mut rt, key), "{key} wiggles");
     }
     for key in ["stack", crate::tool_row::keys::ALL_TOOLS] {
@@ -365,31 +365,31 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
         }
     }
 
-    tap(&mut rt, "tool-builtin.hsl");
+    tap(&mut rt, "tool-bitmvk.hsl");
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
     assert!(rt.state.pins.editing);
 
-    tap(&mut rt, "browse-builtin.grain");
+    tap(&mut rt, "browse-bitmvk.grain");
     let mut row = default_row();
-    row.retain(|k| !["tool-builtin.vignette", "tool-builtin.tone"].contains(&k.as_str()));
+    row.retain(|k| !["tool-bitmvk.vignette", "tool-bitmvk.tone"].contains(&k.as_str()));
     let all = row.pop().unwrap();
-    row.retain(|k| k != "tool-builtin.grain");
-    row.extend(["tool-builtin.grain".to_string(), all]);
+    row.retain(|k| k != "tool-bitmvk.grain");
+    row.extend(["tool-bitmvk.grain".to_string(), all]);
     assert_eq!(row_keys(&rt), row);
-    assert_eq!(grid_keys(&rt), ["builtin.tone", "builtin.vignette"]);
+    assert_eq!(grid_keys(&rt), ["bitmvk.tone", "bitmvk.vignette"]);
     let stored = rt.state.data_on_disk().settings().pinned_tools.unwrap();
-    assert_eq!(stored.last().map(String::as_str), Some("builtin.grain"));
+    assert_eq!(stored.last().map(String::as_str), Some("bitmvk.grain"));
 
     tap(&mut rt, "pins-edit");
     calm(&mut rt);
     assert!(!rt.state.pins.editing);
     assert!(has(&rt, crate::tool_row::keys::TOOLS_TABS));
-    assert!(!wiggles(&mut rt, "tool-builtin.hsl"));
+    assert!(!wiggles(&mut rt, "tool-bitmvk.hsl"));
     tap(&mut rt, "pins-edit");
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     calm(&mut rt);
     assert!(!rt.state.pins.editing);
-    assert!(!wiggles(&mut rt, "tool-builtin.hsl"));
+    assert!(!wiggles(&mut rt, "tool-bitmvk.hsl"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -409,9 +409,9 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     rt.frame(1.0 / 60.0);
     edit_pins(&mut rt);
 
-    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    let (x, y) = lift(&mut rt, "tool-bitmvk.geometry");
     let pitch = super::CELL_PITCH;
-    let tone = element_rect(&rt, "tool-builtin.tone");
+    let tone = element_rect(&rt, "tool-bitmvk.tone");
     glide(&mut rt, (x, y), (x + pitch * 2.0, y), 8);
     let g = ghost(&rt).unwrap();
     assert!(
@@ -422,7 +422,7 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let moved = element_rect(&rt, "tool-builtin.tone");
+    let moved = element_rect(&rt, "tool-bitmvk.tone");
     assert!(
         moved[0] < tone[0] - pitch * 0.9,
         "Tone moved aside: {moved:?}"
@@ -452,13 +452,13 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
 fn a_dropped_cell_slides_into_its_slot() {
     let mut rt = opened();
     edit_pins(&mut rt);
-    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    let (x, y) = lift(&mut rt, "tool-bitmvk.geometry");
     let pitch = super::CELL_PITCH;
     glide(&mut rt, (x, y), (x + pitch * 2.0 + 14.0, y - 10.0), 8);
     rt.pointer_up(x + pitch * 2.0 + 14.0, y - 10.0);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    let cell = element(&rt, "tool-builtin.geometry");
+    let cell = element(&rt, "tool-bitmvk.geometry");
     let look = rt
         .elements()
         .into_iter()
@@ -477,7 +477,7 @@ fn a_dropped_cell_slides_into_its_slot() {
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
-    let cell = element(&rt, "tool-builtin.geometry");
+    let cell = element(&rt, "tool-bitmvk.geometry");
     let look = rt
         .elements()
         .into_iter()
@@ -497,8 +497,8 @@ fn a_pinned_cell_dragged_into_the_browser_is_unpinned() {
     rt.state.app_data = AppData::load(Some(&dir), &rt.state.wake);
     rt.frame(1.0 / 60.0);
     edit_pins(&mut rt);
-    let wb = element_rect(&rt, "tool-builtin.white_balance");
-    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    let wb = element_rect(&rt, "tool-bitmvk.white_balance");
+    let (x, y) = lift(&mut rt, "tool-bitmvk.geometry");
     let panel = element_rect(&rt, crate::tool_row::keys::PANEL_TOOLS);
     let to = (x + 40.0, panel[1] + 40.0);
     glide(&mut rt, (x, y), to, 10);
@@ -507,7 +507,7 @@ fn a_pinned_cell_dragged_into_the_browser_is_unpinned() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let shut = element_rect(&rt, "tool-builtin.white_balance");
+    let shut = element_rect(&rt, "tool-bitmvk.white_balance");
     assert!(
         shut[0] < wb[0] - super::CELL_PITCH * 0.9,
         "{shut:?} from {wb:?}"
@@ -515,28 +515,25 @@ fn a_pinned_cell_dragged_into_the_browser_is_unpinned() {
     rt.pointer_up(to.0, to.1);
     rt.frame(1.0);
     let mut row = default_row();
-    row.retain(|k| k != "tool-builtin.geometry");
+    row.retain(|k| k != "tool-bitmvk.geometry");
     assert_eq!(row_keys(&rt), row);
-    assert_eq!(grid_keys(&rt), ["builtin.geometry"]);
+    assert_eq!(grid_keys(&rt), ["bitmvk.geometry"]);
     let stored = rt.state.data_on_disk().settings().pinned_tools.unwrap();
-    assert!(
-        !stored.iter().any(|p| p == "builtin.geometry"),
-        "{stored:?}"
-    );
+    assert!(!stored.iter().any(|p| p == "bitmvk.geometry"), "{stored:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_listed_tool_dragged_onto_the_row_is_pinned_where_it_lands() {
     let mut rt = opened();
-    rt.update(|s, _| toggle_pin(s, "builtin.grain"));
+    rt.update(|s, _| toggle_pin(s, "bitmvk.grain"));
     edit_pins(&mut rt);
-    let (x, y) = lift(&mut rt, "browse-builtin.grain");
+    let (x, y) = lift(&mut rt, "browse-bitmvk.grain");
     assert_eq!(
         rt.state.pins.drag.as_ref().map(|p| p.from),
         Some(Source::List)
     );
-    let hsl = element_rect(&rt, "tool-builtin.tone");
+    let hsl = element_rect(&rt, "tool-bitmvk.tone");
     let at = (
         hsl[0] + 4.0 + super::TOOL_CELL_W * 0.5,
         hsl[1] + hsl[3] * 0.5,
@@ -546,33 +543,33 @@ fn a_listed_tool_dragged_onto_the_row_is_pinned_where_it_lands() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let parted = element_rect(&rt, "tool-builtin.tone");
+    let parted = element_rect(&rt, "tool-bitmvk.tone");
     assert!(
         parted[0] > hsl[0] + super::CELL_PITCH * 0.9,
         "{parted:?} from {hsl:?}"
     );
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0);
-    assert_eq!(row_keys(&rt)[2], "tool-builtin.grain");
+    assert_eq!(row_keys(&rt)[2], "tool-bitmvk.grain");
     assert!(grid_keys(&rt).is_empty());
 
-    rt.update(|s, _| toggle_pin(s, "builtin.grain"));
+    rt.update(|s, _| toggle_pin(s, "bitmvk.grain"));
     rt.frame(1.0);
-    let (x, y) = lift(&mut rt, "browse-builtin.grain");
+    let (x, y) = lift(&mut rt, "browse-bitmvk.grain");
     glide(&mut rt, (x, y), (x, 120.0), 10);
     assert_eq!(over(&rt), Some(Over::Away));
     rt.pointer_up(x, 120.0);
     rt.frame(1.0);
-    assert_eq!(grid_keys(&rt), ["builtin.grain"]);
-    assert!(!row_keys(&rt).iter().any(|k| k == "tool-builtin.grain"));
+    assert_eq!(grid_keys(&rt), ["bitmvk.grain"]);
+    assert!(!row_keys(&rt).iter().any(|k| k == "tool-bitmvk.grain"));
 }
 
 #[test]
 fn a_quick_drag_on_a_pinned_cell_pans_the_row_instead() {
     let mut rt = opened();
     edit_pins(&mut rt);
-    let first = element_rect(&rt, "tool-builtin.geometry");
-    let (x, y) = centre(&rt, "tool-builtin.tone");
+    let first = element_rect(&rt, "tool-bitmvk.geometry");
+    let (x, y) = centre(&rt, "tool-bitmvk.tone");
     rt.frame(1.0);
     rt.pointer_down(x, y);
     for i in 1..=6 {
@@ -586,7 +583,7 @@ fn a_quick_drag_on_a_pinned_cell_pans_the_row_instead() {
     rt.pointer_up(x - 120.0, y);
     rt.frame(1.0);
     assert_eq!(row_keys(&rt), default_row(), "nothing moved");
-    let panned = element_rect(&rt, "tool-builtin.geometry");
+    let panned = element_rect(&rt, "tool-bitmvk.geometry");
     assert!(
         panned[0] < first[0] - 60.0,
         "the row panned: {panned:?} from {first:?}"
@@ -605,7 +602,7 @@ fn a_lifted_cell_near_an_end_scrolls_the_hidden_cells_into_view() {
     };
     assert!(hidden(&rt, &last), "the last pin starts out of view");
 
-    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    let (x, y) = lift(&mut rt, "tool-bitmvk.geometry");
     let edge = tools[0] + tools[2] - 10.0;
     glide(&mut rt, (x, y), (edge, y), 10);
     for _ in 0..240 {
@@ -617,7 +614,7 @@ fn a_lifted_cell_near_an_end_scrolls_the_hidden_cells_into_view() {
     let row = row_keys(&rt);
     let at = row
         .iter()
-        .position(|k| k == "tool-builtin.geometry")
+        .position(|k| k == "tool-bitmvk.geometry")
         .unwrap();
     assert!(
         at >= DEFAULT_PINS.len() - 2,
@@ -642,7 +639,7 @@ fn the_edge_scroll_keeps_its_pace_however_often_the_finger_reports() {
         let mut rt = opened();
         edit_pins(&mut rt);
         let tools = element_rect(&rt, crate::tool_row::keys::TOOLS);
-        let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+        let (x, y) = lift(&mut rt, "tool-bitmvk.geometry");
         let edge = tools[0] + tools[2] - 10.0;
         rt.pointer_move(edge, y);
         rt.frame(1.0 / 60.0);
@@ -669,7 +666,7 @@ fn the_edge_scroll_keeps_its_pace_however_often_the_finger_reports() {
 fn closing_the_browser_mid_drag_drops_the_lifted_cell_where_it_was() {
     let mut rt = opened();
     edit_pins(&mut rt);
-    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    let (x, y) = lift(&mut rt, "tool-bitmvk.geometry");
     glide(&mut rt, (x, y), (x + super::CELL_PITCH * 2.0, y), 8);
     assert_eq!(over(&rt), Some(Over::Row(2)));
     rt.update(|s, _| s.close_panels());
@@ -688,15 +685,15 @@ fn closing_the_browser_mid_drag_drops_the_lifted_cell_where_it_was() {
 fn a_pin_change_under_a_lifted_cell_cancels_its_move() {
     let mut rt = opened();
     edit_pins(&mut rt);
-    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
+    let (x, y) = lift(&mut rt, "tool-bitmvk.geometry");
     glide(&mut rt, (x, y), (x + super::CELL_PITCH * 2.0, y), 8);
     assert_eq!(over(&rt), Some(Over::Row(2)));
-    rt.update(|s, _| toggle_pin(s, "builtin.grain"));
+    rt.update(|s, _| toggle_pin(s, "bitmvk.grain"));
     rt.frame(1.0 / 60.0);
     rt.pointer_up(x + super::CELL_PITCH * 2.0, y);
     rt.frame(1.0);
     let mut row = default_row();
-    row.retain(|k| k != "tool-builtin.grain");
+    row.retain(|k| k != "tool-bitmvk.grain");
     assert_eq!(row_keys(&rt), row, "only the unpin happened");
     assert!(rt.state.pins.drag.is_none());
 }
@@ -704,11 +701,11 @@ fn a_pin_change_under_a_lifted_cell_cancels_its_move() {
 #[test]
 fn a_mask_adjustments_row_and_browser_leave_out_masks_and_geometry_and_have_no_edit_mode() {
     let mut rt = opened();
-    crate::masks::tests::add(&mut rt, "builtin.mask.radial");
+    crate::masks::tests::add(&mut rt, "bitmvk.mask.radial");
     crate::masks::tests::adjust(&mut rt);
     let row: Vec<String> = default_row()
         .into_iter()
-        .filter(|k| k != crate::tool_row::keys::MASKS_TOOL && k != "tool-builtin.geometry")
+        .filter(|k| k != crate::tool_row::keys::MASKS_TOOL && k != "tool-bitmvk.geometry")
         .collect();
     assert_eq!(row_keys(&rt), row);
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
@@ -717,7 +714,7 @@ fn a_mask_adjustments_row_and_browser_leave_out_masks_and_geometry_and_have_no_e
     assert!(
         !grid
             .iter()
-            .any(|k| k == MASKS_CELL || k == "builtin.geometry")
+            .any(|k| k == MASKS_CELL || k == "bitmvk.geometry")
     );
     assert!(!has(&rt, "tools-tab-Masking") && !has(&rt, "tools-tab-Geometry"));
     assert!(
@@ -731,9 +728,9 @@ fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() 
     let mut rt = opened();
     let last_layout_window_h = 844.0;
     for key in [
-        "tool-builtin.color_grading",
-        "tool-builtin.tone_curve",
-        "tool-builtin.tone",
+        "tool-bitmvk.color_grading",
+        "tool-bitmvk.tone_curve",
+        "tool-bitmvk.tone",
         crate::tool_row::keys::ALL_TOOLS,
     ] {
         tap(&mut rt, key);
@@ -763,16 +760,16 @@ fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() 
 #[test]
 fn all_closes_an_open_tool_that_is_not_pinned() {
     let mut rt = opened();
-    rt.update(|s, _| toggle_pin(s, "builtin.grain"));
+    rt.update(|s, _| toggle_pin(s, "bitmvk.grain"));
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
     tap(&mut rt, "tools-tab-Effects");
-    tap(&mut rt, "browse-builtin.grain");
+    tap(&mut rt, "browse-bitmvk.grain");
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "All closed Grain");
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
 }
@@ -793,40 +790,35 @@ fn unknown_pins_survive_edits_and_duplicates_collapse() {
     let mut rt = opened();
     rt.state.settings.pinned_tools = Some(
         [
-            "builtin.geometry",
+            "bitmvk.geometry",
             "test.gone",
-            "builtin.geometry",
-            "builtin.tone",
+            "bitmvk.geometry",
+            "bitmvk.tone",
         ]
         .map(String::from)
         .to_vec(),
     );
     assert_eq!(
         pins(&rt.state),
-        ["builtin.geometry", "test.gone", "builtin.tone"]
+        ["bitmvk.geometry", "test.gone", "bitmvk.tone"]
     );
     rt.update(|s, _| move_pin(s, 0, 1));
     assert_eq!(
         rt.state.settings.pinned_tools.as_deref().unwrap(),
-        ["builtin.tone", "test.gone", "builtin.geometry"]
+        ["bitmvk.tone", "test.gone", "bitmvk.geometry"]
     );
-    rt.update(|s, _| toggle_pin(s, "builtin.hsl"));
+    rt.update(|s, _| toggle_pin(s, "bitmvk.hsl"));
     assert_eq!(
         rt.state.settings.pinned_tools.as_deref().unwrap(),
-        [
-            "builtin.tone",
-            "test.gone",
-            "builtin.geometry",
-            "builtin.hsl"
-        ]
+        ["bitmvk.tone", "test.gone", "bitmvk.geometry", "bitmvk.hsl"]
     );
     rt.frame(1.0 / 60.0);
     assert_eq!(
         row_keys(&rt),
         [
-            "tool-builtin.tone",
-            "tool-builtin.geometry",
-            "tool-builtin.hsl",
+            "tool-bitmvk.tone",
+            "tool-bitmvk.geometry",
+            "tool-bitmvk.hsl",
             crate::tool_row::keys::ALL_TOOLS
         ]
     );
@@ -869,14 +861,14 @@ fn a_new_launch_reads_the_stored_settings() {
     let mut data = AppData::load(Some(&dir), &crate::jobs::AppWake::default());
     let set = crate::settings::Settings {
         photo_drag: crate::settings::PhotoDrag::AdjustWhenNotZoomed,
-        pinned_tools: Some(vec!["builtin.hsl".into()]),
+        pinned_tools: Some(vec!["bitmvk.hsl".into()]),
         ..Default::default()
     };
     data.save_settings(&set);
     assert!(data.writer.flush(0.0).is_empty());
     let s = State::with_data_in(&dir);
     assert_eq!(s.settings, set);
-    assert_eq!(pins(&s), ["builtin.hsl"]);
+    assert_eq!(pins(&s), ["bitmvk.hsl"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -894,11 +886,11 @@ fn the_edit_list_sorts_by_the_shown_label_and_pins_and_unpins_by_screen_reader()
     use rune::accesskit::{Action, ActionData};
     let mut rt = opened();
     for id in [
-        "builtin.white_balance",
-        "builtin.tone_curve",
-        "builtin.channel_mixer",
-        "builtin.color_grading",
-        "builtin.grain",
+        "bitmvk.white_balance",
+        "bitmvk.tone_curve",
+        "bitmvk.channel_mixer",
+        "bitmvk.color_grading",
+        "bitmvk.grain",
     ] {
         rt.update(|s, _| toggle_pin(s, id));
     }
@@ -906,27 +898,27 @@ fn the_edit_list_sorts_by_the_shown_label_and_pins_and_unpins_by_screen_reader()
     assert_eq!(
         grid_keys(&rt),
         [
-            "builtin.white_balance",
-            "builtin.tone_curve",
-            "builtin.color_grading",
-            "builtin.grain",
-            "builtin.channel_mixer",
+            "bitmvk.white_balance",
+            "bitmvk.tone_curve",
+            "bitmvk.color_grading",
+            "bitmvk.grain",
+            "bitmvk.channel_mixer",
         ]
     );
 
-    let cell = element(&rt, "browse-builtin.grain");
+    let cell = element(&rt, "browse-bitmvk.grain");
     assert_eq!(
         (cell.role, cell.label.as_deref()),
         ("button", Some("Pin Grain to the tool row"))
     );
     assert!(a11y_nodes(&rt, "Grain").is_empty(), "no nested button");
-    assert!(rt.accessibility_action("browse-builtin.grain", Action::Click, None));
+    assert!(rt.accessibility_action("browse-bitmvk.grain", Action::Click, None));
     rt.frame(1.0);
     assert_eq!(
         row_keys(&rt).iter().rev().nth(1).map(String::as_str),
-        Some("tool-builtin.grain")
+        Some("tool-bitmvk.grain")
     );
-    assert!(!grid_keys(&rt).iter().any(|k| k == "builtin.grain"));
+    assert!(!grid_keys(&rt).iter().any(|k| k == "bitmvk.grain"));
 
     let node = a11y_nodes(&rt, "Grain").pop().expect("the row's Grain");
     let unpin = node
@@ -936,36 +928,36 @@ fn the_edit_list_sorts_by_the_shown_label_and_pins_and_unpins_by_screen_reader()
         .expect("an unpin action")
         .id;
     assert!(rt.accessibility_action(
-        "tool-builtin.grain",
+        "tool-bitmvk.grain",
         Action::CustomAction,
         Some(ActionData::CustomAction(unpin))
     ));
     rt.frame(1.0);
-    assert!(grid_keys(&rt).iter().any(|k| k == "builtin.grain"));
-    assert!(!row_keys(&rt).iter().any(|k| k == "tool-builtin.grain"));
+    assert!(grid_keys(&rt).iter().any(|k| k == "bitmvk.grain"));
+    assert!(!row_keys(&rt).iter().any(|k| k == "tool-bitmvk.grain"));
 }
 
 #[test]
 fn a_listed_tool_held_and_let_go_in_place_stays_listed() {
     let mut rt = opened();
-    rt.update(|s, _| toggle_pin(s, "builtin.grain"));
+    rt.update(|s, _| toggle_pin(s, "bitmvk.grain"));
     edit_pins(&mut rt);
-    let (x, y) = lift(&mut rt, "browse-builtin.grain");
+    let (x, y) = lift(&mut rt, "browse-bitmvk.grain");
     rt.pointer_up(x, y);
     rt.frame(1.0);
-    assert_eq!(grid_keys(&rt), ["builtin.grain"]);
+    assert_eq!(grid_keys(&rt), ["bitmvk.grain"]);
 }
 
 #[test]
 fn a_listed_tool_over_the_rows_end_opens_a_slot_there() {
     let mut rt = opened();
-    let keep = ["builtin.tone", "builtin.hsl"];
+    let keep = ["bitmvk.tone", "bitmvk.hsl"];
     for id in DEFAULT_PINS.iter().filter(|p| !keep.contains(p)) {
         rt.update(|s, _| toggle_pin(s, id));
     }
     edit_pins(&mut rt);
-    let (x, y) = lift(&mut rt, "browse-builtin.grain");
-    let last = element_rect(&rt, "tool-builtin.hsl");
+    let (x, y) = lift(&mut rt, "browse-bitmvk.grain");
+    let last = element_rect(&rt, "tool-bitmvk.hsl");
     let at = (
         last[0] + super::CELL_PITCH + super::TOOL_CELL_W * 0.5,
         last[1] + last[3] * 0.5,
@@ -981,7 +973,7 @@ fn a_listed_tool_over_the_rows_end_opens_a_slot_there() {
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0);
     assert!(!has(&rt, crate::tool_row::keys::PIN_GAP));
-    assert_eq!(row_keys(&rt)[2], "tool-builtin.grain");
+    assert_eq!(row_keys(&rt)[2], "tool-bitmvk.grain");
 }
 
 fn xs(rt: &mut Rt, key: &str, frames: usize) -> Vec<f32> {
@@ -999,10 +991,10 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
     edit_pins(&mut rt);
     let pitch = super::CELL_PITCH;
 
-    let (x, y) = lift(&mut rt, "tool-builtin.geometry");
-    let from = element(&rt, "tool-builtin.tone").rect[0];
+    let (x, y) = lift(&mut rt, "tool-bitmvk.geometry");
+    let from = element(&rt, "tool-bitmvk.tone").rect[0];
     rt.pointer_move(x + pitch * 2.0, y);
-    let path = xs(&mut rt, "tool-builtin.tone", 30);
+    let path = xs(&mut rt, "tool-bitmvk.tone", 30);
     assert!(
         path[0] > from - pitch * 0.5,
         "eases rather than jumps: {path:?}"
@@ -1015,28 +1007,28 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
     let aside = *path.last().unwrap();
     assert!((aside - (from - pitch)).abs() < 3.0, "{path:?}");
     rt.pointer_up(x + pitch * 2.0, y);
-    let path = xs(&mut rt, "tool-builtin.tone", 20);
+    let path = xs(&mut rt, "tool-bitmvk.tone", 20);
     assert!(
         path.iter().all(|x| (*x - aside).abs() < 3.0),
         "stays put: {aside} then {path:?}"
     );
 
-    let curve = element(&rt, "tool-builtin.tone_curve").rect[0];
-    let (x, _) = lift(&mut rt, "tool-builtin.geometry");
+    let curve = element(&rt, "tool-bitmvk.tone_curve").rect[0];
+    let (x, _) = lift(&mut rt, "tool-bitmvk.geometry");
     assert!(!rt.state.pins.landed, "a new lift eases again");
     assert!(
-        (element(&rt, "tool-builtin.tone_curve").rect[0] - curve).abs() < 3.0,
+        (element(&rt, "tool-bitmvk.tone_curve").rect[0] - curve).abs() < 3.0,
         "not moved yet: {curve}"
     );
     let panel = element_rect(&rt, crate::tool_row::keys::PANEL_TOOLS);
     rt.pointer_move(x + 40.0, panel[1] + 40.0);
-    let path = xs(&mut rt, "tool-builtin.tone_curve", 30);
+    let path = xs(&mut rt, "tool-bitmvk.tone_curve", 30);
     assert_eq!(over(&rt), Some(Over::Panel));
     assert!(path[0] > curve - pitch * 0.9, "eases shut: {path:?}");
     let shut = *path.last().unwrap();
     assert!((shut - (curve - pitch)).abs() < 3.0, "{path:?}");
     rt.pointer_up(x + 40.0, panel[1] + 40.0);
-    let path = xs(&mut rt, "tool-builtin.tone_curve", 20);
+    let path = xs(&mut rt, "tool-bitmvk.tone_curve", 20);
     assert!(
         path.iter().all(|x| (*x - shut).abs() < 3.0),
         "stays put: {shut} then {path:?}"
@@ -1057,7 +1049,7 @@ fn climb(step: f32, n: usize) -> Vec<f32> {
 fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     let mut rt = opened();
     let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
-    pull_up(&mut rt, "tool-builtin.tone", &climb(8.0, 20), 0.3);
+    pull_up(&mut rt, "tool-bitmvk.tone", &climb(8.0, 20), 0.3);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "no tool used yet");
     assert!(rt.state.panel_swipe.is_none());
     settled(&mut rt);
@@ -1067,13 +1059,13 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
         "the row stays put"
     );
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     settled(&mut rt);
     let shows_tone = |rt: &Rt| match panel_view(&rt.state) {
         PanelView::Tool(id) => rt
             .state
             .find_instance(id)
-            .is_some_and(|i| i.tool().0 == "builtin.tone"),
+            .is_some_and(|i| i.tool().0 == "bitmvk.tone"),
         _ => false,
     };
     assert!(shows_tone(&rt), "Tone opens");
@@ -1111,7 +1103,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     close_panel(&mut rt);
     settled(&mut rt);
 
-    pull_up(&mut rt, "tool-builtin.presence", &[12.0, 24.0, 40.0], 0.0);
+    pull_up(&mut rt, "tool-bitmvk.presence", &[12.0, 24.0, 40.0], 0.0);
     assert!(shows_tone(&rt), "the last tool used reopens");
     close_panel(&mut rt);
     settled(&mut rt);
@@ -1125,7 +1117,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("a tool opens")
     };
-    assert_eq!(rt.state.find_instance(id).unwrap().tool().0, "builtin.tone");
+    assert_eq!(rt.state.find_instance(id).unwrap().tool().0, "bitmvk.tone");
 }
 
 const LAYOUT_REPORT_SLOP_PT: f32 = 0.5;

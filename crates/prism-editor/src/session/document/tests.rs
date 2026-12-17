@@ -30,7 +30,7 @@ fn opened_with(eng: &Engine, tools: &[&str]) -> (Document, Vec<InstanceId>) {
 #[test]
 fn a_second_and_later_gesture_step_edits_the_record_without_copying_it() {
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (mut doc, ids) = opened_with(&eng, &["builtin.tone", "builtin.geometry"]);
+    let (mut doc, ids) = opened_with(&eng, &["bitmvk.tone", "bitmvk.geometry"]);
     let tone = ids[0];
     let step = |doc: &mut Document, opacity: f32| {
         with_no_pending_tool_to_follow(doc.apply(
@@ -126,7 +126,7 @@ fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_reco
     } = an_engine_whose_host_data_this_test_changes(&rt);
     let (tone_def, follower_def) = (
         eng.registry()
-            .tool(&ToolId::new("builtin.tone"))
+            .tool(&ToolId::new("bitmvk.tone"))
             .unwrap()
             .clone(),
         eng.registry()
@@ -212,7 +212,7 @@ fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
     } = an_engine_whose_host_data_this_test_changes(&rt);
     let (tone_def, follower_def) = (
         eng.registry()
-            .tool(&ToolId::new("builtin.tone"))
+            .tool(&ToolId::new("bitmvk.tone"))
             .unwrap()
             .clone(),
         eng.registry()
@@ -287,7 +287,7 @@ fn a_reload_says_whether_the_pending_tool_lost_its_definition() {
     const GONE: &str = "t.removed_by_the_reload";
     let with_it =
         crate::app_tests::engine_with(vec![crate::app_tests::test_tool(GONE, Vec::new())]);
-    let (mut doc, _) = opened_with(&with_it, &["builtin.tone"]);
+    let (mut doc, _) = opened_with(&with_it, &["bitmvk.tone"]);
     let def = with_it.registry().tool(&ToolId::new(GONE)).unwrap().clone();
     doc.mint_pending(&def, Place::Stack).expect("an open photo");
     let without_it = crate::app_tests::engine_with(Vec::new());
@@ -298,7 +298,7 @@ fn a_reload_says_whether_the_pending_tool_lost_its_definition() {
     doc.drop_pending();
     let tone = with_it
         .registry()
-        .tool(&ToolId::new("builtin.tone"))
+        .tool(&ToolId::new("bitmvk.tone"))
         .unwrap()
         .clone();
     doc.mint_pending(&tone, Place::Stack)
@@ -323,7 +323,7 @@ fn with_no_pending_tool_to_follow<T>(applied: Applied<T>) -> Option<T> {
 #[test]
 fn a_drawn_version_watch_sees_the_document_draw_anew_from_another_thread() {
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (mut doc, _) = opened_with(&eng, &["builtin.tone"]);
+    let (mut doc, _) = opened_with(&eng, &["bitmvk.tone"]);
     let asked = doc.drawn_version();
     let watch = doc.drawn_version_watch();
     let seen_on_a_worker = |watch: DrawnVersionWatch| {
@@ -345,7 +345,7 @@ fn a_drawn_version_watch_sees_the_document_draw_anew_from_another_thread() {
 #[test]
 fn a_step_drawn_by_an_overlay_advances_the_overlay_version_and_not_the_drawn_one() {
     let eng = crate::app_tests::engine_with(Vec::new());
-    let (mut doc, ids) = opened_with(&eng, &["builtin.tone"]);
+    let (mut doc, ids) = opened_with(&eng, &["bitmvk.tone"]);
     let tone = ids[0];
     let step = |doc: &mut Document, progress: Progress, opacity: f32| {
         with_no_pending_tool_to_follow(doc.apply(&eng, Change::recorded(progress), |rec| {

@@ -16,7 +16,7 @@ pub mod platform {
     pub use prism_core::ExportImage;
 }
 
-const THE_BUILT_IN_CROPPING_TOOL: &str = "builtin.geometry";
+const THE_BUILT_IN_CROPPING_TOOL: &str = "bitmvk.geometry";
 
 pub fn cropping_tool_id(s: &State) -> Option<ToolId> {
     let registry = s.engine.get()?.registry();

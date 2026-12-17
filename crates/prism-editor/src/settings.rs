@@ -5,6 +5,7 @@ use crate::export::{
 };
 use crate::framing::FramingLine;
 use prism_core::host::ModelId;
+use prism_core::tool::ToolId;
 use prism_ml::{Format, ModelFile, RunsOn};
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
@@ -160,7 +161,9 @@ impl Settings {
         let d = Self::default();
         Self {
             photo_drag: p.get(PHOTO_DRAG).unwrap_or(d.photo_drag),
-            pinned_tools: p.get(PINNED_TOOLS),
+            pinned_tools: p
+                .get(PINNED_TOOLS)
+                .map(|pins: Vec<String>| pins.iter().map(|id| ToolId::from_saved(id).0).collect()),
             export_format: p.get(EXPORT_FORMAT).unwrap_or(d.export_format),
             export_quality: p.get(EXPORT_QUALITY).unwrap_or(d.export_quality),
             export_bit_depth: p.get(EXPORT_BIT_DEPTH).unwrap_or(d.export_bit_depth),
@@ -365,6 +368,17 @@ pub(crate) fn save(s: &mut State) {
 mod tests {
     use super::*;
     use prism_ml::{Accelerator, Target};
+
+    #[test]
+    fn pins_saved_under_the_retired_builtin_namespace_load_as_todays_tools() {
+        let mut p = Prefs::memory();
+        p.set(PINNED_TOOLS, &["builtin.hsl", "masks", "ann.glow"])
+            .unwrap();
+        assert_eq!(
+            Settings::load(&p).pinned_tools.unwrap(),
+            ["bitmvk.hsl", "masks", "ann.glow"]
+        );
+    }
 
     #[test]
     fn each_field_has_its_own_key_and_a_bad_one_takes_its_default() {

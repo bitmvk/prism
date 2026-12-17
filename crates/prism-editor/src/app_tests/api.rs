@@ -11,7 +11,7 @@ fn exposure() -> ParamPath {
 #[test]
 fn history_steps_are_named_by_what_they_changed() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let id = rt
         .state
         .session
@@ -25,7 +25,7 @@ fn history_steps_are_named_by_what_they_changed() {
     settle(&mut rt, "exposure set", idle);
     rt.update(|s, _| toggle_entry(s, id));
     settle(&mut rt, "Tone hidden", idle);
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let second = rt
         .state
         .open_committed_tool()
@@ -131,7 +131,7 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
     let again = api::photo_histogram(&rt.state).unwrap();
     assert!(Arc::ptr_eq(&a, &again), "computed once per preview");
 
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let id = rt.state.open_committed_tool().unwrap();
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
     settle(&mut rt, "brighter", idle);
@@ -172,7 +172,7 @@ fn a_photo_opened_on_the_phone_publishes_its_look_once_the_shell_switches_to_the
 }
 
 fn readbacks_of_a_settled_edit(rt: &mut Runtime<State>) -> Vec<(u32, u32)> {
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let id = rt.state.open_committed_tool().unwrap();
     settle(rt, "the tool is in", idle);
     let before = crate::test_seam::readbacks().len();
@@ -300,7 +300,7 @@ fn drag_exposure_for(
     frames: u32,
     mut each_frame: impl FnMut(&mut Runtime<State>, u32),
 ) {
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let id = rt.state.open_committed_tool().unwrap();
     rt.update(|s, _| set_param(s, id, &exposure(), 0.5, Progress::Completed));
     settle(rt, "the tool is in", idle);
@@ -548,7 +548,7 @@ fn a_zoomed_drag_on_the_phone_renders_the_shells_histogram_only_once_its_final_t
 #[test]
 fn clearing_a_gpu_skip_while_zoomed_renders_the_tiles_again() {
     let mut rt = crate::app_tests::big_opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let id = rt.state.open_committed_tool().unwrap();
     settle(&mut rt, "the tool is in", idle);
     zoom_to_200_percent(&mut rt);
@@ -600,7 +600,7 @@ fn a_drag_with_the_histogram_hidden_publishes_none() {
 #[test]
 fn a_final_superseded_while_it_renders_is_not_read_back() {
     let mut rt = opened();
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "tool-bitmvk.tone");
     let id = rt.state.session.doc.pending().unwrap().id();
     settle(&mut rt, "the tool is in", idle);
     let wanted = rt.state.preview_asks.wanted();
@@ -663,7 +663,7 @@ fn shells_build_panels_and_act_through_the_editor_api() {
     rt.update(|s, _| api::close_panel(s));
     assert_eq!(api::open_instance(&rt.state), None);
 
-    rt.update(|s, _| api::select_tool(s, &ToolId::new("builtin.tone")));
+    rt.update(|s, _| api::select_tool(s, &ToolId::new("bitmvk.tone")));
     let tone = api::open_instance(&rt.state).unwrap();
     rt.update(|s, _| set_param(s, tone, &exposure(), 0.5, Progress::Completed));
     settle(&mut rt, "Tone added", idle);

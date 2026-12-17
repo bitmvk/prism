@@ -61,7 +61,7 @@ fn color_record(eng: &Engine, name: &str) -> Photo {
 }
 
 fn range_layer(eng: &Engine, rec: &mut EditRecord, lo: f32, hi: f32) -> MaskLayer {
-    let src = inst(eng, rec, "builtin.mask.luminance", |p| {
+    let src = inst(eng, rec, "bitmvk.mask.luminance", |p| {
         p.set(
             "range",
             RangeVal {
@@ -75,7 +75,7 @@ fn range_layer(eng: &Engine, rec: &mut EditRecord, lo: f32, hi: f32) -> MaskLaye
 }
 
 fn push_range(eng: &Engine, rec: &mut EditRecord, layers: Vec<MaskLayer>) -> InstanceId {
-    let exp = inst(eng, rec, "builtin.tone", |p| {
+    let exp = inst(eng, rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
     let ms = masked(rec, "range", layers, vec![StackEntry::Tool(exp)]);
@@ -215,7 +215,7 @@ fn tiled_and_untiled_exports_are_identical() {
             eng.set_max_tile(t);
         }
         let mut rec = step_record(&eng, "tiles");
-        push(&eng, &mut rec, "builtin.tone", |p| {
+        push(&eng, &mut rec, "bitmvk.tone", |p| {
             set_field(p, "tone", "exposure", 0.2f32)
         });
         let l = range_layer(&eng, &mut rec, 0.3, 0.7);
@@ -242,7 +242,7 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     let first_id = first.source.id();
     let second = range_layer(&eng, &mut rec, 0.0, 1.0);
     let id = push_range(&eng, &mut rec, vec![first, second]);
-    let above = push(&eng, &mut rec, "builtin.tone", |p| {
+    let above = push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.2f32)
     });
 
@@ -299,7 +299,7 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
 }
 
 fn color_layer(eng: &Engine, rec: &mut EditRecord, color: [f32; 3]) -> MaskLayer {
-    let src = inst(eng, rec, "builtin.mask.color", |p| {
+    let src = inst(eng, rec, "bitmvk.mask.color", |p| {
         p.set("color", color);
         p.set("tolerance", 30.0f32);
     });
@@ -439,7 +439,7 @@ fn range_mask_with_feather_tiles_equally() {
         let mut rec = diagonal_record(&eng, "feather-range");
         let l = range_layer(&eng, &mut rec, 0.3, 0.7);
         let id = push_range(&eng, &mut rec, vec![l]);
-        let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
+        let feather = inst(&eng, &mut rec, "bitmvk.mask.feather", |p| {
             p.set("radius", 9.0f32)
         });
         rec.edit(eng.registry(), |rec| {
@@ -470,7 +470,7 @@ fn a_range_input_tiled_under_a_halo_tool_equals_the_single_tile_one() {
             eng.set_max_tile(t);
         }
         let mut rec = noisy_record(&eng, "halo-range-input");
-        push(&eng, &mut rec, "builtin.sharpen", |p| {
+        push(&eng, &mut rec, "bitmvk.sharpen", |p| {
             p.set("amount", 300.0f32);
             p.set("radius", 3.0f32);
         });
@@ -492,7 +492,7 @@ fn a_range_input_tiled_under_a_halo_tool_equals_the_single_tile_one() {
 fn nested_mask_prefix_includes_outer_entries_before_it() {
     let eng = engine();
     let mut rec = step_record(&eng, "nested-range");
-    let bright = inst(&eng, &mut rec, "builtin.tone", |p| {
+    let bright = inst(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)
     });
     let inner_layer = range_layer(&eng, &mut rec, 0.3, 0.7);
@@ -529,7 +529,7 @@ fn nested_mask_prefix_includes_outer_entries_before_it() {
 fn editing_below_invalidates_the_analysis_and_changes_the_mask() {
     let eng = engine();
     let mut rec = step_record(&eng, "below");
-    let below = push(&eng, &mut rec, "builtin.tone", |_| {});
+    let below = push(&eng, &mut rec, "bitmvk.tone", |_| {});
     let l = range_layer(&eng, &mut rec, 0.6, 0.75);
     let id = push_range(&eng, &mut rec, vec![l]);
     let before = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(0.5))).2;
@@ -689,7 +689,7 @@ fn at_the_phone_budget_a_drag_above_three_range_layers_rebuilds_no_range_mask_or
         range_layer(&eng, &mut rec, 0.7, 1.0),
     ];
     push_range(&eng, &mut rec, ranges);
-    let above = push(&eng, &mut rec, "builtin.tone", |p| {
+    let above = push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.2f32)
     });
     let preview = Render::preview(
@@ -785,7 +785,7 @@ fn freeze_mask_ignores_geometry_above_the_stack() {
     let mut rec = diagonal_record(&eng, "freeze-crop");
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(&eng, &mut rec, "bitmvk.geometry", |p| {
         set_field(
             p,
             "crop",

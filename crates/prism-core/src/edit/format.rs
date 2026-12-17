@@ -9,7 +9,7 @@ type Migration = fn(&mut Value, &Registry) -> Result<(), String>;
 
 pub const FIRST_FORMAT_VERSION: u32 = 1;
 
-const MIGRATIONS: [Migration; 7] = [
+const MIGRATIONS: [Migration; 8] = [
     fields_added_with_serde_defaults,
     fields_added_with_serde_defaults,
     enums_saved_by_option_key,
@@ -17,6 +17,7 @@ const MIGRATIONS: [Migration; 7] = [
     blobs_keyed_by_a_fixed_hash,
     bakes_saved_with_the_values_they_read,
     flat_bake_reads_from_dev_builds_nested_under_params,
+    builtin_tools_renamed_with_their_namespace,
 ];
 
 pub const FORMAT_VERSION: u32 = FIRST_FORMAT_VERSION + MIGRATIONS.len() as u32;
@@ -29,7 +30,10 @@ fn fields_added_with_serde_defaults(_: &mut Value, _: &Registry) -> Result<(), S
 
 fn enums_saved_by_option_key(json: &mut Value, registry: &Registry) -> Result<(), String> {
     for_each_saved_instance(json, &mut |inst| {
-        let tool = inst.get("tool").and_then(Value::as_str).map(ToolId::new);
+        let tool = inst
+            .get("tool")
+            .and_then(Value::as_str)
+            .map(ToolId::from_saved);
         let def = tool.and_then(|t| registry.tool(&t));
         let Some(params) = inst.get_mut("params").and_then(Value::as_object_mut) else {
             return;
@@ -199,6 +203,21 @@ fn flat_bake_reads_from_dev_builds_nested_under_params(
         if !already_nested {
             let flat = std::mem::take(read);
             read.insert(BAKE_READ_SECTIONS[0].into(), Value::Object(flat));
+        }
+    });
+    Ok(())
+}
+
+fn builtin_tools_renamed_with_their_namespace(
+    json: &mut Value,
+    _: &Registry,
+) -> Result<(), String> {
+    for_each_saved_instance(json, &mut |inst| {
+        let renamed = (inst.get("tool"))
+            .and_then(Value::as_str)
+            .map(ToolId::from_saved);
+        if let Some(ToolId(id)) = renamed {
+            inst["tool"] = Value::String(id);
         }
     });
     Ok(())
@@ -488,5 +507,34 @@ mod tests {
             }),
             "a struct field named like the old tag keeps its name"
         );
+    }
+
+    #[test]
+    fn a_format_7_edit_opens_with_its_built_in_tools_under_their_new_namespace() {
+        let named = |tool: &str| serde_json::json!({ "tool": tool, "params": {} });
+        let edit = |ns: &str| {
+            let built_in = |name: &str| named(&format!("{ns}.{name}"));
+            serde_json::json!({
+                "raw": { "demosaic": built_in("demosaic.mhc"), "tools": [built_in("raw.vignette")] },
+                "stack": [
+                    { "Tool": built_in("geometry") },
+                    { "Tool": named("ann.builtin.glow") },
+                    { "Masked": {
+                        "mask": {
+                            "layers": [{ "source": built_in("mask.brush") }, { "source": named("core.bitmap_mask") }],
+                            "modifiers": [built_in("mask.feather")],
+                        },
+                        "entries": [{ "Tool": built_in("tone") }],
+                    } },
+                ],
+            })
+        };
+        let mut json = edit("builtin");
+        builtin_tools_renamed_with_their_namespace(
+            &mut json,
+            &Registry::new(DeviceLimits::DESKTOP),
+        )
+        .unwrap();
+        assert_eq!(json, edit("bitmvk"));
     }
 }

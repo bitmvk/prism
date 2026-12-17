@@ -163,12 +163,12 @@ fn main() {
         if rgb { "rgb" } else { "raw mosaic" }
     );
 
-    let below = add_tool(&eng, &mut rec, "builtin.tone");
+    let below = add_tool(&eng, &mut rec, "bitmvk.tone");
     set_exposure(&eng, &mut rec, below, 0.2);
 
     let def = eng
         .registry()
-        .tool(&ToolId::new("builtin.mask.luminance"))
+        .tool(&ToolId::new("bitmvk.mask.luminance"))
         .unwrap()
         .clone();
     let mut source = rec.instance(&def);
@@ -181,7 +181,7 @@ fn main() {
         },
     );
     let source_id = source.id();
-    let mut inside = new_tool(&eng, &mut rec, "builtin.tone");
+    let mut inside = new_tool(&eng, &mut rec, "bitmvk.tone");
     set_exposure_params(&mut inside.params_checked_on_drop(eng.registry()), 1.0);
     let ms = rec
         .mask_stack(
@@ -204,7 +204,7 @@ fn main() {
         rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
     });
 
-    let above = add_tool(&eng, &mut rec, "builtin.tone");
+    let above = add_tool(&eng, &mut rec, "bitmvk.tone");
     set_exposure(&eng, &mut rec, above, 0.3);
 
     let full = eng
@@ -369,7 +369,7 @@ fn main() {
         let mut plain = rec.clone();
         let def = eng
             .registry()
-            .tool(&ToolId::new("builtin.mask.radial"))
+            .tool(&ToolId::new("bitmvk.mask.radial"))
             .unwrap()
             .clone();
         let radial = plain.instance(&def);

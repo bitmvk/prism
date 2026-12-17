@@ -15,7 +15,7 @@ fn toned_gradient(eng: &Engine, name: &str, depth: BitDepth, dither: bool) -> Ph
         [u * 1.2, v, mid]
     };
     let mut rec = add_photo(eng, rgb_source(name, SIDE, past_white));
-    push(eng, &mut rec, "builtin.tone", |p| {
+    push(eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
     let output = prism_core::OutputTarget {

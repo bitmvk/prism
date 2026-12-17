@@ -6,24 +6,24 @@ use prism_core::tool::ToolId;
 use prism_tools::installed::{Files, pack};
 use std::collections::HashMap;
 
-const PRISM_RELEASES: &str = "https://api.github.com/repos/bitmvk/prism/releases?per_page=1";
+const PRISM_RELEASES: &str = "https://api.github.com/repos/bitmvk/prism-tools/releases?per_page=1";
 const PRISM_INDEX: &str = "https://x.test/prism/tools.json";
 const ANN_RELEASES: &str = "https://codeberg.org/api/v1/repos/ann/looks/releases?limit=1";
 const ANN_INDEX: &str = "https://x.test/ann/tools.json";
 
 fn grain_as(id: &str, name: &str) -> Files {
-    let toml = include_str!("../../../prism-tools/tools/grain/tool.toml")
-        .replace("id = \"builtin.grain\"", &format!("id = \"{id}\""))
+    let toml = include_str!("../../../../prism-tools/tools/grain/tool.toml")
+        .replace("id = \"bitmvk.grain\"", &format!("id = \"{id}\""))
         .replace("name = \"Grain\"", &format!("name = \"{name}\""));
     Files::from([
         ("tool.toml".into(), toml.into_bytes()),
         (
             "icon.svg".into(),
-            include_bytes!("../../../prism-tools/tools/grain/icon.svg").to_vec(),
+            include_bytes!("../../../../prism-tools/tools/grain/icon.svg").to_vec(),
         ),
         (
             "shader.wgsl".into(),
-            include_bytes!("../../../prism-tools/tools/grain/shader.wgsl").to_vec(),
+            include_bytes!("../../../../prism-tools/tools/grain/shader.wgsl").to_vec(),
         ),
     ])
 }
@@ -35,23 +35,22 @@ fn web() -> HashMap<String, Vec<u8>> {
     };
     web.insert(PRISM_RELEASES.into(), release(PRISM_INDEX).into_bytes());
     web.insert(ANN_RELEASES.into(), release(ANN_INDEX).into_bytes());
-    const RELEASED_AFTER_THIS_APP: &str = "999.0.0";
+    const RELEASED_AFTER_THE_BUNDLED_TOOLS: &str = "999.0.0";
     let entry = |web: &mut HashMap<String, Vec<u8>>, id: &str, name: &str, rev: u32| {
         let (zip, sha) = pack(&grain_as(id, name));
         let url = format!("https://x.test/{id}.zip");
         let json = format!(
             r#"{{"id":"{id}","rev":{rev},"name":"{name}","zip":"{url}","sha256":"{sha}","bytes":{},
-               "requires":{{"package":{}}},"notes":"Finer grain.","released":"{RELEASED_AFTER_THIS_APP}"}}"#,
+               "requires":{{"package":{}}},"notes":"Finer grain.","released":"{RELEASED_AFTER_THE_BUNDLED_TOOLS}"}}"#,
             zip.len(),
             prism_core::package::PACKAGE_FORMAT
         );
         web.insert(url, zip);
         json
     };
-    let grain = entry(&mut web, "builtin.grain", "Grain II", 2);
-    let prism = format!(
-        r#"{{"format":1,"name":"Prism built-ins","namespace":"builtin","tools":[{grain}]}}"#
-    );
+    let grain = entry(&mut web, "bitmvk.grain", "Grain II", 2);
+    let prism =
+        format!(r#"{{"format":1,"name":"Prism Tools","namespace":"bitmvk","tools":[{grain}]}}"#);
     web.insert(PRISM_INDEX.into(), prism.into_bytes());
     let glow = entry(&mut web, "ann.glow", "Glow", 1);
     let ann = format!(r#"{{"format":1,"name":"Ann's looks","namespace":"ann","tools":[{glow}]}}"#);
@@ -135,10 +134,10 @@ fn a_check_offers_an_update_that_installs_and_reverts() {
         &rt,
         crate::tool_sources_ui::keys::SETTINGS_SOURCE_UPDATE_ALL
     ));
-    tap(&mut rt, "settings-tool-update-builtin.grain");
+    tap(&mut rt, "settings-tool-update-bitmvk.grain");
     settle(&mut rt, "installed", |s| {
         no_check_install_or_reload_running(s)
-            && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
+            && tool_name_loaded(s, "bitmvk.grain").as_deref() == Some("Grain II")
     });
     assert!(!has_updates(&rt.state));
     let p = rt
@@ -147,21 +146,21 @@ fn a_check_offers_an_update_that_installs_and_reverts() {
         .store
         .as_ref()
         .unwrap()
-        .get("builtin", "builtin.grain");
+        .get("bitmvk", "bitmvk.grain");
     assert_eq!(p.map(|p| p.rev), Some(2));
 
     rt.frame(1.0 / 60.0);
-    tap(&mut rt, "settings-tool-revert-builtin.grain");
+    tap(&mut rt, "settings-tool-revert-bitmvk.grain");
     settle(&mut rt, "reverted", |s| {
         no_check_install_or_reload_running(s)
-            && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain")
+            && tool_name_loaded(s, "bitmvk.grain").as_deref() == Some("Grain")
     });
     assert!(has_updates(&rt.state));
 
-    rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
+    rt.update(|s, _| install(s, DEFAULT_SOURCE, "bitmvk.grain"));
     settle(&mut rt, "installed again", |s| {
         no_check_install_or_reload_running(s)
-            && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
+            && tool_name_loaded(s, "bitmvk.grain").as_deref() == Some("Grain II")
     });
     rt.frame(1.0 / 60.0);
     assert!(!has(
@@ -173,7 +172,7 @@ fn a_check_offers_an_update_that_installs_and_reverts() {
     tap(&mut rt, "settings-source-on");
     settle(&mut rt, "unloaded", |s| {
         no_check_install_or_reload_running(s)
-            && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain")
+            && tool_name_loaded(s, "bitmvk.grain").as_deref() == Some("Grain")
     });
     assert!(!rt.state.sources.source(DEFAULT_SOURCE).unwrap().on);
 }
@@ -183,23 +182,23 @@ fn a_bad_download_is_refused_and_shown_on_its_row() {
     let mut rt = app();
     let mut w = web();
     w.insert(
-        "https://x.test/builtin.grain.zip".into(),
+        "https://x.test/bitmvk.grain.zip".into(),
         b"not a zip".to_vec(),
     );
     with_sources(&mut rt, "bad", w);
     rt.update(|s, _| check_due(s));
     settle(&mut rt, "checked", no_check_install_or_reload_running);
-    rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
+    rt.update(|s, _| install(s, DEFAULT_SOURCE, "bitmvk.grain"));
     settle(&mut rt, "refused", no_check_install_or_reload_running);
     let e = rt
         .state
         .sources
         .errors
-        .get("builtin.grain")
+        .get("bitmvk.grain")
         .expect("the error is kept");
     assert!(e.contains("damaged"), "{e}");
     assert_eq!(
-        tool_name_loaded(&rt.state, "builtin.grain").as_deref(),
+        tool_name_loaded(&rt.state, "bitmvk.grain").as_deref(),
         Some("Grain")
     );
 }
@@ -544,7 +543,7 @@ fn an_index_this_app_cant_read_is_listed_greyed() {
     let mut w = web();
     w.insert(
         PRISM_INDEX.into(),
-        br#"{"format":2,"name":"Future","namespace":"builtin"}"#.to_vec(),
+        br#"{"format":2,"name":"Future","namespace":"bitmvk"}"#.to_vec(),
     );
     with_sources(&mut rt, "future", w);
     rt.update(|s, _| check_due(s));
@@ -553,7 +552,7 @@ fn an_index_this_app_cant_read_is_listed_greyed() {
     tap(&mut rt, "settings-cat-tools");
     let detail = texts(&rt)
         .into_iter()
-        .find(|t| t.contains("bitmvk/prism"))
+        .find(|t| t.contains("bitmvk/prism-tools"))
         .unwrap();
     assert!(
         detail.contains(crate::tool_sources_ui::NEEDS_NEWER),
@@ -665,7 +664,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
 #[test]
 fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     let mut rt = opened();
-    let id = add_instance(&mut rt, "builtin.grain");
+    let id = add_instance(&mut rt, "bitmvk.grain");
     reopen_edited(&mut rt, move |rec| {
         let inst = rec.find_mut(id).unwrap();
         *inst = inst.as_saved_at_version(9, |params| {
@@ -701,26 +700,26 @@ fn an_install_asked_for_before_the_engine_exists_waits_for_the_devices_limits() 
     settle(&mut rt, "checked", no_check_install_or_reload_running);
     let eng = rt.state.engine.cloned().unwrap();
     rt.state.engine.lose();
-    rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
+    rt.update(|s, _| install(s, DEFAULT_SOURCE, "bitmvk.grain"));
     let installed = |s: &State| {
         s.sources
             .store
             .as_ref()
             .unwrap()
-            .get("builtin", "builtin.grain")
+            .get("bitmvk", "bitmvk.grain")
     };
     assert!(
         installed(&rt.state).is_none(),
         "nothing is installed before the device's limits are known"
     );
     assert!(
-        rt.state.sources.installing.contains("builtin.grain"),
+        rt.state.sources.installing.contains("bitmvk.grain"),
         "the install shows as under way"
     );
     rt.update(|s, _| s.set_engine(eng.with_registry(eng.registry().clone())));
     settle(&mut rt, "installed on the device's limits", |s| {
         no_check_install_or_reload_running(s)
-            && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
+            && tool_name_loaded(s, "bitmvk.grain").as_deref() == Some("Grain II")
     });
     assert_eq!(installed(&rt.state).map(|p| p.rev), Some(2));
 }
@@ -736,20 +735,16 @@ fn a_builtin_installed_before_release_stamps_shows_as_the_builtin_that_runs() {
     with_sources(&mut rt, "unstamped", web);
     rt.update(|s, _| check_due(s));
     settle(&mut rt, "checked", no_check_install_or_reload_running);
-    rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
+    rt.update(|s, _| install(s, DEFAULT_SOURCE, "bitmvk.grain"));
     settle(&mut rt, "installed", no_check_install_or_reload_running);
     let s = &rt.state;
     let src = s.sources.source(DEFAULT_SOURCE).unwrap();
-    let entry = src
-        .tools()
-        .iter()
-        .find(|e| e.id == "builtin.grain")
-        .unwrap();
+    let entry = src.tools().iter().find(|e| e.id == "bitmvk.grain").unwrap();
     let status = status(s, src, entry);
     assert!(status.package.is_some(), "the package is kept");
     assert_eq!(status.have, Have::BuiltIn, "the built-in is what runs");
     assert_eq!(
-        tool_name_loaded(s, "builtin.grain").as_deref(),
+        tool_name_loaded(s, "bitmvk.grain").as_deref(),
         Some("Grain")
     );
 }
@@ -760,7 +755,7 @@ fn a_pending_tool_dropped_because_its_place_is_gone_is_dropped_without_a_toast()
     let tone = |id| {
         Instance::for_test(
             prism_core::InstanceId::for_test(id),
-            ToolId::new("builtin.tone"),
+            ToolId::new("bitmvk.tone"),
         )
     };
     rt.update(|s, _| tell_of_a_dropped_pending_tool(s, PendingDropped::ItsPlaceIsGone));
@@ -774,4 +769,83 @@ fn a_pending_tool_dropped_because_its_place_is_gone_is_dropped_without_a_toast()
         crate::app_tests::toast_text(&rt.state).contains("is no longer installed"),
         "a tool that is gone says so"
     );
+}
+
+#[test]
+fn an_app_that_updates_from_the_old_tool_source_starts_on_prism_tools_alone() {
+    let dir = temp_app_dir("sources-moved");
+    let saved = |address: &str, namespace: &str, on: bool| {
+        let index = Index {
+            format: prism_tools::sources::INDEX_FORMAT,
+            name: address.into(),
+            namespace: namespace.into(),
+            tools: Vec::new(),
+        };
+        Source {
+            address: address.into(),
+            on,
+            index: Some(index),
+            checked: Some(7),
+        }
+    };
+    let opened_with = |sources: Vec<Source>| {
+        let kept = Kept {
+            sources,
+            ..Kept::default()
+        };
+        std::fs::write(dir.join(SOURCES_FILE), serde_json::to_vec(&kept).unwrap()).unwrap();
+        let sources = ToolSources::new(Some(&dir), &crate::jobs::AppWake::default()).sources;
+        (sources.into_iter())
+            .map(|s| (s.address, s.on))
+            .collect::<Vec<_>>()
+    };
+    let old_copy = dir
+        .join(TOOLS_DIR)
+        .join(RETIRED_BUILTIN_NAMESPACE)
+        .join("builtin.tone");
+    std::fs::create_dir_all(&old_copy).unwrap();
+
+    let old = |on| saved(FORMER_DEFAULT_SOURCE, RETIRED_BUILTIN_NAMESPACE, on);
+    let ann = saved("codeberg.org/ann/looks", "ann", true);
+    let ann_row = ("codeberg.org/ann/looks".to_string(), true);
+    assert_eq!(
+        opened_with(vec![old(true), ann.clone()]),
+        [(DEFAULT_SOURCE.to_string(), true), ann_row.clone()]
+    );
+    assert!(
+        !old_copy.exists(),
+        "old copies of the built-ins are deleted"
+    );
+    assert_eq!(
+        opened_with(vec![old(false)]),
+        [(DEFAULT_SOURCE.to_string(), false)],
+        "a default source switched off stays off"
+    );
+    let added_by_hand = saved(DEFAULT_SOURCE, BUILTIN_NAMESPACE, true);
+    let noise_reduction = saved("bitmvk/prism-noise-reduction", BUILTIN_NAMESPACE, true);
+    assert_eq!(
+        opened_with(vec![old(true), ann, added_by_hand, noise_reduction]),
+        [(DEFAULT_SOURCE.to_string(), true), ann_row],
+        "one source publishes the built-in namespace"
+    );
+}
+
+#[test]
+fn a_bundled_tool_installed_before_it_was_bundled_shows_as_the_bundled_one() {
+    let mut rt = app();
+    let mut web = web();
+    let before_the_bundle = String::from_utf8(web[PRISM_INDEX].clone())
+        .unwrap()
+        .replace("999.0.0", "0.1.0");
+    web.insert(PRISM_INDEX.into(), before_the_bundle.into_bytes());
+    with_sources(&mut rt, "before-bundle", web);
+    rt.update(|s, _| check_due(s));
+    settle(&mut rt, "checked", no_check_install_or_reload_running);
+    rt.update(|s, _| install(s, DEFAULT_SOURCE, "bitmvk.grain"));
+    settle(&mut rt, "installed", no_check_install_or_reload_running);
+    let s = &rt.state;
+    let src = s.sources.source(DEFAULT_SOURCE).unwrap();
+    let status = status(s, src, &src.tools()[0]);
+    assert_eq!(status.have, Have::BuiltIn);
+    assert!(!status.can_revert, "the bundled copy already runs");
 }

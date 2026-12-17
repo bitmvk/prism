@@ -58,15 +58,15 @@ fn main() {
         ))
         .unwrap();
     if env("BENCH_RAW_EDIT", 0) == 1 {
-        eng.set_demosaic(&mut rec, &ToolId::new("builtin.demosaic.mhc"))
+        eng.set_demosaic(&mut rec, &ToolId::new("bitmvk.demosaic.mhc"))
             .unwrap();
     }
     let tool = |rec: &mut EditRecord, id: &str| {
         let def = eng.registry().tool(&ToolId::new(id)).unwrap().clone();
         rec.instance(&def)
     };
-    let color = tool(&mut rec, "builtin.mask.color");
-    let tone = tool(&mut rec, "builtin.tone");
+    let color = tool(&mut rec, "bitmvk.mask.color");
+    let tone = tool(&mut rec, "bitmvk.tone");
     let tone_id = tone.id();
     let ms = rec
         .mask_stack(
@@ -95,7 +95,7 @@ fn main() {
         ParamValue::Float(0.7),
     )
     .unwrap();
-    let sharpen = tool(&mut rec, "builtin.sharpen");
+    let sharpen = tool(&mut rec, "bitmvk.sharpen");
     let sharpen_id: InstanceId = sharpen.id();
     rec.edit(eng.registry(), |rec| {
         rec.push(prism_core::Place::Stack, StackEntry::Tool(sharpen))

@@ -2,6 +2,7 @@ use crate::{State, ToastKind};
 use prism_core::InstanceId;
 use prism_core::edit::SourceId;
 use prism_core::tool::ToolId;
+use prism_tools::installed::is_builtin;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -9,8 +10,6 @@ pub(crate) struct GpuLoss {
     pub(crate) skips: BTreeMap<(SourceId, InstanceId), ToolId>,
     reopen: Option<(crate::library::PhotoId, InstanceId)>,
 }
-
-const BUILTIN_ID_PREFIX: &str = "builtin.";
 
 pub(crate) fn blame(s: &mut State) -> Option<String> {
     let eng = s.engine.get()?;
@@ -36,11 +35,8 @@ pub(crate) fn blame(s: &mut State) -> Option<String> {
 fn third_party_suspects_if_any(
     mut suspects: Vec<prism_core::GpuSuspect>,
 ) -> Vec<prism_core::GpuSuspect> {
-    if suspects
-        .iter()
-        .any(|g| !g.tool.0.starts_with(BUILTIN_ID_PREFIX))
-    {
-        suspects.retain(|g| !g.tool.0.starts_with(BUILTIN_ID_PREFIX));
+    if suspects.iter().any(|g| !is_builtin(&g.tool.0)) {
+        suspects.retain(|g| !is_builtin(&g.tool.0));
     }
     suspects
 }
