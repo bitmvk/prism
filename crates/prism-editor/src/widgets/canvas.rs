@@ -1,8 +1,9 @@
 use super::*;
-use crate::crop_frame::shown_value;
+use crate::crop_frame::{CORNER_HANDLES, CropOutline, CropShape, shown_shape, shown_value};
 use crate::document::Progress;
 use crate::geometry::{StagePt, StageRect, StageSize};
 use prism_core::tool::Caller;
+use rune::{FillRule, Path};
 
 #[derive(Clone)]
 struct Target {
@@ -16,6 +17,31 @@ struct Target {
 enum TargetKind {
     Point,
     Rect,
+    Crop { corners: [Pt; 4] },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum CanvasValue {
+    Param(ParamValue),
+    Crop(CropShape),
+}
+
+impl CanvasValue {
+    fn shown(s: &State, id: InstanceId, target: &Target) -> Option<Self> {
+        match target.kind {
+            TargetKind::Crop { .. } => shown_shape(s, id).map(Self::Crop),
+            _ => shown_value(s, id, &target.path).map(Self::Param),
+        }
+    }
+
+    fn commit(self, s: &mut State, id: InstanceId, target: &Target) {
+        match self {
+            Self::Param(value) => {
+                set_param_value(s, id, &target.path, value, Progress::Completed);
+            }
+            Self::Crop(shape) => crate::crop_frame::commit_shape(s, id, shape),
+        }
+    }
 }
 
 impl Target {
@@ -23,14 +49,14 @@ impl Target {
         match (&self.kind, &self.value) {
             (TargetKind::Point, ParamValue::Point(p)) => vec![(0, clamp_point(*p, frame))],
             (TargetKind::Rect, ParamValue::Rect(r)) => {
-                let r = clamp_rect(*r, frame);
-                vec![
-                    (0, r.min),
-                    (1, Pt::new(r.max.x, r.min.y)),
-                    (2, r.max),
-                    (3, Pt::new(r.min.x, r.max.y)),
-                ]
+                let corners = CropOutline::of_rect(clamp_rect(*r, frame)).corners;
+                corners.into_iter().enumerate().collect()
             }
+            (TargetKind::Crop { corners }, _) => corners
+                .map(|c| clamp_point(c, frame))
+                .into_iter()
+                .enumerate()
+                .collect(),
             _ => Vec::new(),
         }
         .into_iter()
@@ -124,21 +150,25 @@ pub(crate) fn on_canvas(
             .unwrap_or(frame),
         _ => frame,
     };
-    if is_geom_crop
-        && let Some(handles) = s.hook_defined(
+    if is_geom_crop {
+        let handles = s.hook_defined(
             def,
             def.callbacks
                 .handles(Caller::Gesture, inst.params(), &tool_ctx),
-        )?
-        && let Some(eff_r) = handles.into_iter().find_map(|h| match h.shape {
-            HandleShape::Rect(r) => Some(r),
-            _ => None,
-        })
-        && let Some(t) = targets
-            .iter_mut()
-            .find(|t| matches!(t.kind, TargetKind::Rect))
-    {
-        t.value = ParamValue::Rect(eff_r);
+        )?;
+        let crop_rect = def.crop_controls().map(|c| &c.rect);
+        for target in (targets.iter_mut()).filter(|t| Some(&t.path) == crop_rect) {
+            let (TargetKind::Rect, ParamValue::Rect(rect)) = (target.kind, &target.value) else {
+                continue;
+            };
+            let outline = (handles.as_deref())
+                .and_then(CropOutline::of_handles)
+                .unwrap_or_else(|| CropOutline::of_rect(clamp_rect(*rect, display_frame)));
+            target.value = ParamValue::Rect(outline.bounds);
+            target.kind = TargetKind::Crop {
+                corners: outline.corners,
+            };
+        }
     }
     let drag_cb = (is_geom_crop && def.callbacks.defines(Hook::Drag)).then(|| def.clone());
     let draw = targets.clone();
@@ -155,7 +185,7 @@ pub(crate) fn on_canvas(
         visuals = visuals.child(photo_lines(
             crate::widgets::keys::on_canvas_lines(id),
             lines,
-            move |img, _, _| targets_shape(&draw, img, display_frame, is_geom_crop),
+            move |img, _, _| targets_shape(&draw, img, display_frame),
         ));
         for (i, at) in handles.into_iter().enumerate() {
             visuals = visuals.child(handle_el(
@@ -191,7 +221,7 @@ pub(crate) fn on_canvas(
                         d.data = 0.0;
                         if let Some(hit) = crop_move_grab(&drag_targets, display_frame, d.x, d.y)
                             && let Some(start_val) =
-                                shown_value(s, id, &drag_targets[hit.target].path)
+                                CanvasValue::shown(s, id, &drag_targets[hit.target])
                         {
                             s.canvas_drag = Some(CanvasDrag {
                                 instance: id,
@@ -229,7 +259,7 @@ pub(crate) fn on_canvas(
                         d.data = -2.0;
                         return;
                     }
-                    let Some(start_val) = shown_value(s, id, &target.path) else {
+                    let Some(start_val) = CanvasValue::shown(s, id, target) else {
                         d.data = 0.0;
                         return;
                     };
@@ -253,7 +283,7 @@ pub(crate) fn on_canvas(
                             && s.canvas_drag.as_ref().is_some_and(|cd| {
                                 let at = |p: Option<Pt>| {
                                     p.zip(drag_cb.as_ref()).and_then(|(p, cb)| {
-                                        apply_geometry_crop_drag(s, id, cd, p, cb, &tool_ctx)
+                                        crop_dragged_to(s, id, cd, p, cb, &tool_ctx)
                                     })
                                 };
                                 let new =
@@ -284,31 +314,34 @@ pub(crate) fn on_canvas(
                         s.canvas_drag = None;
                         return;
                     };
-                    let moved = shown_value(s, id, &target.path).as_ref() != Some(&cd.start_val);
+                    let moved = CanvasValue::shown(s, id, target).as_ref() != Some(&cd.start_val);
                     if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
                         return;
                     }
-                    let new = if matches!(target.kind, TargetKind::Rect)
+                    let new = if matches!(target.kind, TargetKind::Crop { .. })
                         && let Some(cb) = &drag_cb
                     {
                         crop_drag_point(&cd, d.dx, d.dy, display_frame, cd.img)
-                            .and_then(|p| apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx))
+                            .and_then(|p| crop_dragged_to(s, id, &cd, p, cb, &tool_ctx))
                     } else {
-                        apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img)
+                        apply_handle_drag(&cd, d.dx, d.dy, display_frame, cd.img)
                     };
                     if let Some(new) = new
-                        && shown_value(s, id, &target.path).as_ref() != Some(&new)
+                        && CanvasValue::shown(s, id, target).as_ref() != Some(&new)
                     {
                         tx.instant();
-                        if is_geom_crop && matches!(target.kind, TargetKind::Rect) {
-                            crate::crop_frame::set_crop_draft(s, id, new);
-                            if cd.comp == CROP_MOVE {
-                                crate::crop_frame::follow(s, id);
-                            } else {
-                                crate::crop_frame::keep_on_stage(s, id);
+                        match new {
+                            CanvasValue::Crop(shape) => {
+                                crate::crop_frame::set_crop_draft(s, id, shape);
+                                if cd.comp == CROP_MOVE {
+                                    crate::crop_frame::follow(s, id);
+                                } else {
+                                    crate::crop_frame::keep_on_stage(s, id);
+                                }
                             }
-                        } else {
-                            set_param_value(s, id, &target.path, new, Progress::GestureStep);
+                            CanvasValue::Param(value) => {
+                                set_param_value(s, id, &target.path, value, Progress::GestureStep);
+                            }
                         }
                     }
                 }
@@ -349,41 +382,44 @@ pub(crate) fn on_canvas(
                         crate::crop_frame::commit_crop_draft(s);
                         return;
                     };
-                    let moved = shown_value(s, id, &target.path).as_ref() != Some(&cd.start_val);
+                    let moved = CanvasValue::shown(s, id, target).as_ref() != Some(&cd.start_val);
                     if d.cancelled() && is_geom_crop && s.session.view.crop.draft.is_some() {
                         crate::crop_frame::orphan_crop_draft(s, tx.clock().max(s.clock));
                         return;
                     }
-                    let draft = s.session.view.crop.draft.take().map(|(_, rect)| rect);
+                    let draft = (s.session.view.crop.draft.take())
+                        .map(|(_, shape)| CanvasValue::Crop(shape));
                     if d.cancelled() {
                         if moved
-                            && let Some(now) = draft.or_else(|| shown_value(s, id, &target.path))
+                            && let Some(now) = draft.or_else(|| CanvasValue::shown(s, id, target))
                         {
-                            set_param_value(s, id, &target.path, now, Progress::Completed);
+                            now.commit(s, id, target);
                         }
                         return;
                     }
                     if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
                         return;
                     }
-                    let (new, value_at_drag_start) = if matches!(target.kind, TargetKind::Rect)
-                        && let Some(cb) = &drag_cb
-                    {
-                        let at = |p: Pt| apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx);
-                        (
-                            crop_drag_point(&cd, d.dx, d.dy, display_frame, cd.img).and_then(at),
-                            at(cd.start_pt),
-                        )
-                    } else {
-                        (
-                            apply_handle_drag(target.kind, &cd, d.dx, d.dy, display_frame, cd.img),
-                            Some(cd.start_val.clone()),
-                        )
-                    };
+                    let (new, value_at_drag_start) =
+                        if matches!(target.kind, TargetKind::Crop { .. })
+                            && let Some(cb) = &drag_cb
+                        {
+                            let at = |p: Pt| crop_dragged_to(s, id, &cd, p, cb, &tool_ctx);
+                            (
+                                crop_drag_point(&cd, d.dx, d.dy, display_frame, cd.img)
+                                    .and_then(at),
+                                at(cd.start_pt),
+                            )
+                        } else {
+                            (
+                                apply_handle_drag(&cd, d.dx, d.dy, display_frame, cd.img),
+                                Some(cd.start_val.clone()),
+                            )
+                        };
                     if let Some(new) = new.or(draft)
                         && (moved || Some(&new) != value_at_drag_start.as_ref())
                     {
-                        set_param_value(s, id, &target.path, new, Progress::Completed);
+                        new.commit(s, id, target);
                     }
                 }
             }
@@ -413,60 +449,52 @@ fn drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: StageRect) ->
     ))
 }
 
-fn apply_geometry_crop_drag(
+fn crop_dragged_to(
     s: &State,
     id: InstanceId,
     cd: &CanvasDrag,
     p: Pt,
     def: &ToolDef,
     tool_ctx: &Ctx,
-) -> Option<ParamValue> {
-    let mut params = s.crop_view_params(id)?;
+) -> Option<CanvasValue> {
+    let CanvasValue::Crop(start) = &cd.start_val else {
+        return None;
+    };
     let real_ctx = s
         .engine
         .get()
         .zip(s.session.doc.rec())
         .and_then(|(eng, rec)| eng.tool_ctx(Caller::Gesture, rec, id).ok());
     let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
-    let tool = s.find_instance(id)?.tool().clone();
-    crate::crop_frame::write_crop_rect(s, &tool, &mut params, cd.start_val.clone())?;
-    s.hook_value(
-        def,
-        def.drag(
-            Caller::Gesture,
-            &mut params,
-            tool_ctx,
-            crop_handle_id(cd.comp),
-            p,
-        ),
-    )?;
-    params.at(&def.crop_controls()?.rect).cloned()
-}
-
-fn crop_handle_id(comp: usize) -> &'static str {
-    match comp {
-        0 => "tl",
-        1 => "tr",
-        2 => "br",
-        CROP_MOVE => "rect",
-        _ => "bl",
-    }
+    let handle = CORNER_HANDLES.get(cd.comp).unwrap_or(&WHOLE_CROP_HANDLE);
+    start
+        .dragged(s, id, def, tool_ctx, handle, p)
+        .map(CanvasValue::Crop)
 }
 
 fn apply_handle_drag(
-    kind: TargetKind,
     cd: &CanvasDrag,
     dx: f32,
     dy: f32,
     frame: Rect,
     img: StageRect,
-) -> Option<ParamValue> {
+) -> Option<CanvasValue> {
     let p = drag_point(cd, dx, dy, frame, img)?;
-    match (kind, cd.start_val.clone()) {
-        (TargetKind::Point, ParamValue::Point(_)) => Some(ParamValue::Point(p)),
-        (TargetKind::Rect, ParamValue::Rect(mut r)) => {
+    match cd.start_val.clone() {
+        CanvasValue::Param(start) => {
+            value_dragged_to(start, cd.comp, p, frame).map(CanvasValue::Param)
+        }
+        CanvasValue::Crop(start) => value_dragged_to(start.rect.clone(), cd.comp, p, frame)
+            .map(|rect| CanvasValue::Crop(start.with_rect(rect))),
+    }
+}
+
+fn value_dragged_to(start: ParamValue, comp: usize, p: Pt, frame: Rect) -> Option<ParamValue> {
+    match start {
+        ParamValue::Point(_) => Some(ParamValue::Point(p)),
+        ParamValue::Rect(mut r) => {
             r = clamp_rect(r, frame);
-            let (xc, yc) = match cd.comp {
+            let (xc, yc) = match comp {
                 0 => (0, 1),
                 1 => (2, 1),
                 2 => (2, 3),
@@ -502,13 +530,14 @@ struct Hit {
     at: StagePt,
 }
 
-const CROP_MOVE: usize = 4;
+const CROP_MOVE: usize = CORNER_HANDLES.len();
+const WHOLE_CROP_HANDLE: &str = "rect";
 
 const PENDING_MOVE: f32 = -3.0;
 
 fn crop_move_grab(targets: &[Target], frame: Rect, x: f32, y: f32) -> Option<Hit> {
     targets.iter().enumerate().find_map(|(i, t)| {
-        let (TargetKind::Rect, ParamValue::Rect(r)) = (&t.kind, &t.value) else {
+        let (TargetKind::Crop { .. }, ParamValue::Rect(r)) = (&t.kind, &t.value) else {
             return None;
         };
         Some(Hit {
@@ -546,38 +575,42 @@ fn nearest_hit(hits: &[Hit], x: f32, y: f32) -> Option<usize> {
         .map(|(idx, _)| idx)
 }
 
-fn targets_shape(targets: &[Target], img: StageRect, frame: Rect, dim_outside: bool) -> Shape {
+const SHADE_OUTSIDE_THE_CROP: f32 = 0.55;
+
+fn targets_shape(targets: &[Target], img: StageRect, frame: Rect) -> Shape {
     let mut s = Shape::new();
     for target in targets {
-        if let (TargetKind::Rect, ParamValue::Rect(r)) = (&target.kind, &target.value) {
-            let r = clamp_rect(*r, frame);
-            if dim_outside {
-                let [a, b] = [
-                    image_to_local(r.min, frame, img).to_array(),
-                    image_to_local(r.max, frame, img).to_array(),
-                ];
-                let (x0, y0, x1, y1) = (img.origin.x, img.origin.y, img.right(), img.bottom());
-                let quad = |l: f32, t: f32, r: f32, b: f32| vec![[l, t], [r, t], [r, b], [l, b]];
-                let shade = Color::BLACK.alpha(0.55);
-                s = s
-                    .fill(quad(x0, y0, x1, a[1]), shade)
-                    .fill(quad(x0, b[1], x1, y1), shade)
-                    .fill(quad(x0, a[1], a[0], b[1]), shade)
-                    .fill(quad(b[0], a[1], x1, b[1]), shade);
-            }
-            let tl = image_to_local(r.min, frame, img);
-            let corners = [
-                tl,
-                image_to_local(Pt::new(r.max.x, r.min.y), frame, img),
-                image_to_local(r.max, frame, img),
-                image_to_local(Pt::new(r.min.x, r.max.y), frame, img),
-                tl,
-            ]
-            .map(StagePt::to_array);
-            s = s.stroke(corners.to_vec(), 1.0, Color::WHITE);
+        if matches!(target.kind, TargetKind::Point) {
+            continue;
         }
+        let outline: Vec<[f32; 2]> = (target.handles(frame, img).into_iter())
+            .map(|(_, at)| image_to_local(at, frame, img).to_array())
+            .collect();
+        if matches!(target.kind, TargetKind::Crop { .. }) {
+            let photo = [
+                [img.origin.x, img.origin.y],
+                [img.right(), img.origin.y],
+                [img.right(), img.bottom()],
+                [img.origin.x, img.bottom()],
+            ];
+            let photo_around_the_crop = with_contour(with_contour(Path::new(), &photo), &outline);
+            s = s.fill_path_with(
+                &photo_around_the_crop,
+                FillRule::EvenOdd,
+                Color::BLACK.alpha(SHADE_OUTSIDE_THE_CROP),
+            );
+        }
+        let closed = true;
+        s = s.stroke_with(outline, closed, 1.0, LineCap::Round, Color::WHITE);
     }
     s
+}
+
+fn with_contour(path: Path, points: &[[f32; 2]]) -> Path {
+    let Some((first, rest)) = points.split_first() else {
+        return path;
+    };
+    (rest.iter()).fold(path.move_to(*first), |path, at| path.line_to(*at))
 }
 
 fn target_handle_points(targets: &[Target], img: StageRect, frame: Rect) -> Vec<StagePt> {

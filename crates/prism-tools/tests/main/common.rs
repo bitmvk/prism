@@ -9,10 +9,10 @@ pub use prism_core::testing::{
     Photo, add_photo, flat_source, gpu, mosaic_of_rgb, mosaic_source, mosaic_texels_source,
     rgb_source, rgba_texels_source, temp_dir, with_camera_white_balance,
 };
-use prism_core::tool::Caller;
+use prism_core::tool::{Caller, PerspectiveCrop};
 use prism_core::{
-    BitDepth, ColorSpace, DeviceLimits, Engine, OutputTarget, Params, Registry, RenderRequest,
-    ToolId,
+    BitDepth, ColorSpace, DeviceLimits, Engine, OutputTarget, ParamValue, Params, Pt, Registry,
+    RenderRequest, ToolId,
 };
 
 pub const DRIVER_TOL: f32 = 0.01;
@@ -226,6 +226,23 @@ pub fn set_field(p: &mut Params, group: &str, key: &str, v: impl Into<prism_core
     };
     m.insert(key.to_string(), v.into());
 }
+
+pub fn corners_within_the_crop(corners: [Pt; 4]) -> ParamValue {
+    ParamValue::Struct(
+        PerspectiveCrop::CORNER_FIELDS
+            .into_iter()
+            .map(String::from)
+            .zip(corners.map(ParamValue::Point))
+            .collect(),
+    )
+}
+
+pub const SKEWED_CORNERS: [Pt; 4] = [
+    Pt { x: 0.2, y: 0.0 },
+    Pt { x: 1.0, y: 0.15 },
+    Pt { x: 0.85, y: 1.0 },
+    Pt { x: 0.0, y: 0.7 },
+];
 
 pub fn oklab(rgb: [f32; 3]) -> [f32; 3] {
     let [r, g, b] = rgb;

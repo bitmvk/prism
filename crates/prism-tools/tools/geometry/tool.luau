@@ -1,7 +1,9 @@
 --!strict
 type Guide = { start: vector, ["end"]: vector, enabled: boolean }
+type Corners = { top_left: vector, top_right: vector, bottom_right: vector, bottom_left: vector }
 type Crop = {
 	rect: Rect,
+	corners: Corners,
 	aspect: string,
 	orientation: string,
 	straighten: number,
@@ -26,6 +28,7 @@ type Transform = {
 	guide_rotate: number,
 }
 type Params = { crop: Crop, geometry: Transform }
+type Quad = { vector }
 
 local hooks: Hooks<Params> = {}
 
@@ -42,10 +45,12 @@ local SCALE_PERCENT_MIN, SCALE_PERCENT_MAX = 50, 400
 local F32_RAD_PER_DEG = r32(r32(math.pi) / 180)
 local MIN_POSITIVE = 1.1754943508222875e-38
 
-local ASPECTS = table.freeze({ original = 0, free = 1, ["1_1"] = 2, ["4_5"] = 3, ["5_7"] = 4, ["3_4"] = 5, ["2_3"] = 6, ["9_16"] = 7 })
-local ASPECT_KEYS = table.freeze({ "original", "free", "1_1", "4_5", "5_7", "3_4", "2_3", "9_16" })
+local ASPECTS = table.freeze({ original = 0, free = 1, ["1_1"] = 2, ["4_5"] = 3, ["5_7"] = 4, ["3_4"] = 5, ["2_3"] = 6, ["9_16"] = 7, perspective = 8 })
+local ASPECT_KEYS = table.freeze({ "original", "free", "1_1", "4_5", "5_7", "3_4", "2_3", "9_16", "perspective" })
 local ORIENTATIONS = table.freeze({ auto = 0, landscape = 1, portrait = 2 })
 local ORIENTATION_KEYS = table.freeze({ "auto", "landscape", "portrait" })
+local CORNER_KEYS = table.freeze({ "top_left", "top_right", "bottom_right", "bottom_left" })
+local CORNERS_OF_THE_RECT: Quad = table.freeze({ vector.create(0, 0), vector.create(1, 0), vector.create(1, 1), vector.create(0, 1) })
 local TURNS = table.freeze({ ["0"] = 0, ["90"] = 1, ["180"] = 2, ["270"] = 3 })
 local TURN_KEYS = table.freeze({ "0", "90", "180", "270" })
 
@@ -64,6 +69,7 @@ end
 type Geom = {
 	crop_min: vector,
 	crop_max: vector,
+	crop_corners: Quad,
 	crop_aspect: number,
 	orientation: number,
 	rotate90: number,
@@ -94,12 +100,46 @@ local function bool(t: any, key: string, default: boolean): boolean
 	return if type(v) == "boolean" then v else default
 end
 
+local function cross2(a: vector, b: vector): number
+	return a.x * b.y - a.y * b.x
+end
+
+local function is_convex(quad: Quad): boolean
+	for i = 1, 4 do
+		local a, b, c = quad[i], quad[i % 4 + 1], quad[(i + 1) % 4 + 1]
+		if not (cross2(b - a, c - b) >= SMALLEST_CONVEX_TURN) then
+			return false
+		end
+	end
+	return true
+end
+
+local function saved_corners_or_those_of_the_rect(crop: any): Quad
+	local saved = if crop then crop.corners else nil
+	if type(saved) ~= "table" then
+		return CORNERS_OF_THE_RECT
+	end
+	local quad: Quad = {}
+	for i, key in CORNER_KEYS do
+		if typeof(saved[key]) ~= "vector" then
+			return CORNERS_OF_THE_RECT
+		end
+		quad[i] = saved[key]
+	end
+	return if is_convex(quad) then quad else CORNERS_OF_THE_RECT
+end
+
+local function corners_by_key(quad: Quad): Corners
+	return { top_left = quad[1], top_right = quad[2], bottom_right = quad[3], bottom_left = quad[4] }
+end
+
 local function geom_with(p: any, focal: number): Geom
 	local crop, geo = p.crop, p.geometry
 	local rect = if crop and type(crop.rect) == "table" then crop.rect else nil
 	return {
 		crop_min = if rect then rect.min else vector.create(0, 0),
 		crop_max = if rect then rect.max else vector.create(1, 1),
+		crop_corners = saved_corners_or_those_of_the_rect(crop),
 		crop_aspect = (if crop then enum_index_from_key_or_unnamed_saved_index(crop.aspect, ASPECTS) else nil) or 0,
 		orientation = (if crop then enum_index_from_key_or_unnamed_saved_index(crop.orientation, ORIENTATIONS) else nil) or 0,
 		rotate90 = ((if crop then enum_index_from_key_or_unnamed_saved_index(crop.rotate90, TURNS) else nil) or 0) % 4,
@@ -183,7 +223,7 @@ local function frames_landscape(orientation: number, pre: vector): boolean
 end
 
 local function preset_width_over_height(aspect: number, orientation: number, pre: vector): number?
-	if aspect == ASPECT_FREE then
+	if aspect == ASPECT_FREE or aspect == ASPECT_PERSPECTIVE then
 		return nil
 	end
 	local preset = PRESET_ASPECT_WIDTH_OVER_HEIGHT[aspect - FIRST_PRESET_ASPECT + 1]
@@ -224,6 +264,73 @@ local function effective_crop(g: Geom, pre: vector): Rect
 	end
 	local hw, hh = r32(fw * 0.5), r32(fh * 0.5)
 	return { min = vector.create(cx - hw, cy - hh), max = vector.create(cx + hw, cy + hh) }
+end
+
+type CornerPin = {
+	min: vector,
+	size: vector,
+	straightened: vector,
+	top_left: vector,
+	along_u: vector,
+	along_v: vector,
+	vanishing: vector,
+}
+
+local function crop_quad(g: Geom, crop: Rect): Quad
+	local corners = if g.crop_aspect == ASPECT_PERSPECTIVE then g.crop_corners else CORNERS_OF_THE_RECT
+	local size = size_of(crop)
+	local quad: Quad = {}
+	for i, at in corners do
+		quad[i] = crop.min + at * size
+	end
+	return quad
+end
+
+local function corner_pin(g: Geom, crop: Rect): CornerPin?
+	if g.crop_aspect ~= ASPECT_PERSPECTIVE or g.crop_corners == CORNERS_OF_THE_RECT then
+		return nil
+	end
+	local tl, tr, br, bl = table.unpack(g.crop_corners)
+	local right, bottom, skew = tr - br, bl - br, tl - tr + br - bl
+	local vanishing = vector.create(cross2(skew, bottom), cross2(right, skew)) / cross2(right, bottom)
+	local size = size_of(crop)
+	local function edge(a: vector, b: vector): number
+		return vector.magnitude((b - a) * size)
+	end
+	return {
+		min = crop.min,
+		size = size,
+		straightened = vector.create(math.max(edge(tl, tr), edge(bl, br)), math.max(edge(tr, br), edge(tl, bl))),
+		top_left = tl,
+		along_u = (tr - tl) * (1 + vanishing.x),
+		along_v = (bl - tl) * (1 + vanishing.y),
+		vanishing = vanishing,
+	}
+end
+
+local function pinned_from_straightened(pin: CornerPin, out: vector): vector
+	local u, v = out.x / pin.straightened.x, out.y / pin.straightened.y
+	local depth = 1 + pin.vanishing.x * u + pin.vanishing.y * v
+	local within_the_rect = pin.top_left + (pin.along_u * u + pin.along_v * v) / depth
+	return pin.min + within_the_rect * pin.size
+end
+
+local function straightened_from_pinned(pin: CornerPin, at: vector): vector
+	local from_top_left = vector.create((at.x - pin.min.x) / pin.size.x, (at.y - pin.min.y) / pin.size.y) - pin.top_left
+	local u_axis = pin.along_u - from_top_left * pin.vanishing.x
+	local v_axis = pin.along_v - from_top_left * pin.vanishing.y
+	local in_front_of_the_horizon = cross2(u_axis, v_axis)
+	if in_front_of_the_horizon <= KEYSTONE_HORIZON * cross2(pin.along_u, pin.along_v) then
+		return OUTSIDE_THE_INPUT
+	end
+	return vector.create(
+		cross2(from_top_left, v_axis) / in_front_of_the_horizon * pin.straightened.x,
+		cross2(u_axis, from_top_left) / in_front_of_the_horizon * pin.straightened.y
+	)
+end
+
+local function output_size(crop: Rect, pin: CornerPin?): vector
+	return if pin then pin.straightened else size_of(crop)
 end
 
 local function fwd_rotate90(p: vector, frame: vector, turns: number): vector
@@ -443,6 +550,7 @@ type Map = {
 	frame: vector,
 	pre: vector,
 	crop: Rect,
+	pin: CornerPin?,
 	turns: number,
 	flip_h: boolean,
 	flip_v: boolean,
@@ -450,11 +558,13 @@ type Map = {
 
 local function map_of(g: Geom, frame: vector): Map
 	local pre = pre_crop_frame(g, frame)
+	local crop = effective_crop(g, pre)
 	return {
 		warp = warp_of(g, frame),
 		frame = frame,
 		pre = pre,
-		crop = effective_crop(g, pre),
+		crop = crop,
+		pin = corner_pin(g, crop),
 		turns = g.rotate90,
 		flip_h = g.flip_h,
 		flip_v = g.flip_v,
@@ -462,7 +572,7 @@ local function map_of(g: Geom, frame: vector): Map
 end
 
 local function centred_output_before_crop_flips_and_turns(m: Map, out: vector): vector
-	local q = out + m.crop.min
+	local q = if m.pin then pinned_from_straightened(m.pin, out) else out + m.crop.min
 	if m.flip_h then
 		q = vector.create(m.pre.x - q.x, q.y)
 	end
@@ -484,7 +594,7 @@ local function forward_map(m: Map, at: vector): vector
 	if m.flip_v then
 		q = vector.create(q.x, m.pre.y - q.y)
 	end
-	return q - m.crop.min
+	return if m.pin then straightened_from_pinned(m.pin, q) else q - m.crop.min
 end
 
 local GREEN_PLANE = 2
@@ -545,8 +655,8 @@ end
 local function covers_crop(g: Geom, frame: vector, warp: any): boolean
 	local N = EDGE_SAMPLES_DENSE_ENOUGH_FOR_A_DISTORTION_BULGE
 	local m = map_of(g, frame)
-	local crop = m.crop
-	local w, h = r32(crop.max.x - crop.min.x), r32(crop.max.y - crop.min.y)
+	local size = output_size(m.crop, m.pin)
+	local w, h = size.x, size.y
 	local tol = r32(r32(1e-5) * math.max(frame.x, frame.y))
 	local max_x, max_y = r32(frame.x + tol), r32(frame.y + tol)
 	local function inside(q: vector): boolean
@@ -836,20 +946,21 @@ end
 
 function hooks.bounds(p: Params, ctx: Ctx, frame: Rect): Rect
 	local g = geom_with(p, FOCAL_IN_LONG_EDGES_WHEN_THE_LENS_IS_UNKNOWN)
-	return effective_crop(g, pre_crop_frame(g, size_of(frame)))
+	local crop = effective_crop(g, pre_crop_frame(g, size_of(frame)))
+	return { min = crop.min, max = crop.min + output_size(crop, corner_pin(g, crop)) }
 end
+
+local CORNER_HANDLES = table.freeze({ "tl", "tr", "br", "bl" })
 
 function hooks.handles(p: Params, ctx: Ctx): { Handle }
 	local g = geom_with(p, FOCAL_IN_LONG_EDGES_WHEN_THE_LENS_IS_UNKNOWN)
 	local r = effective_crop(g, pre_crop_frame(g, size_of(ctx.frame_pt)))
 	local centre = vector.create(r32(r.min.x + r.max.x) * 0.5, r32(r.min.y + r.max.y) * 0.5)
-	return {
-		{ id = "rect", at = centre, shape = { rect = r } },
-		{ id = "tl", at = r.min, shape = "point" },
-		{ id = "tr", at = vector.create(r.max.x, r.min.y), shape = "point" },
-		{ id = "br", at = r.max, shape = "point" },
-		{ id = "bl", at = vector.create(r.min.x, r.max.y), shape = "point" },
-	}
+	local handles: { Handle } = { { id = "rect", at = centre, shape = { rect = r } } }
+	for i, at in crop_quad(g, r) do
+		table.insert(handles, { id = CORNER_HANDLES[i], at = at, shape = "point" })
+	end
+	return handles
 end
 
 local CROP_SIDE_MIN_SHARE_OF_THE_SHORT_EDGE = r32(0.02)
@@ -861,6 +972,39 @@ local function crop_box_centred_at_keeping_its_size_inside_the_frame(r: Rect, pr
 	return { ["crop.rect"] = { min = vector.create(x, y), max = vector.create(x + w, y + h) } }
 end
 
+local function smallest_crop_side(pre: vector): number
+	return math.max(r32(math.min(pre.x, pre.y) * CROP_SIDE_MIN_SHARE_OF_THE_SHORT_EDGE), r32(1e-3))
+end
+
+local function moved_as_far_as_the_quad_stays_convex(quad: Quad, i: number, to: vector, clearance: number): vector
+	local from = quad[i]
+	local following, opposite, preceding = quad[i % 4 + 1], quad[(i + 1) % 4 + 1], quad[(i + 2) % 4 + 1]
+	local lines_to_stay_right_of = { { following, opposite }, { opposite, preceding }, { following, preceding } }
+	local share = 1
+	for _, line in lines_to_stay_right_of do
+		local a, b = line[1], line[2]
+		local along = vector.normalize(b - a)
+		local before, after = cross2(along, from - a), cross2(along, to - a)
+		if after < clearance and after < before then
+			share = math.min(share, math.max((before - clearance) / (before - after), 0))
+		end
+	end
+	return from + (to - from) * share
+end
+
+local function corner_dragged_on_its_own(g: Geom, crop: Rect, pre: vector, i: number, at: vector): Writes
+	local quad = crop_quad(g, crop)
+	local inside_the_frame = vector.create(math.clamp(at.x, 0, pre.x), math.clamp(at.y, 0, pre.y))
+	quad[i] = moved_as_far_as_the_quad_stays_convex(quad, i, inside_the_frame, smallest_crop_side(pre))
+	local lo, hi = vector.min(table.unpack(quad)), vector.max(table.unpack(quad))
+	local size = hi - lo
+	local within_the_rect: Quad = {}
+	for n, corner in quad do
+		within_the_rect[n] = vector.create((corner.x - lo.x) / size.x, (corner.y - lo.y) / size.y)
+	end
+	return { ["crop.rect"] = { min = lo, max = hi }, ["crop.corners"] = corners_by_key(within_the_rect) }
+end
+
 function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector): Writes?
 	local g = geom_with(p, FOCAL_IN_LONG_EDGES_WHEN_THE_LENS_IS_UNKNOWN)
 	local pre = pre_crop_frame(g, size_of(ctx.frame_pt))
@@ -870,6 +1014,10 @@ function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector): Writes?
 	end
 	if id == "rect" then
 		return crop_box_centred_at_keeping_its_size_inside_the_frame(r, pre, at)
+	end
+	local corner = table.find(CORNER_HANDLES, id)
+	if corner and g.crop_aspect == ASPECT_PERSPECTIVE then
+		return corner_dragged_on_its_own(g, r, pre, corner, at)
 	end
 	local opposite_corner, sx, sy
 	if id == "tl" then
@@ -885,7 +1033,7 @@ function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector): Writes?
 	end
 	local max_w = math.max(if sx > 0 then r32(pre.x - opposite_corner.x) else opposite_corner.x, r32(1e-4))
 	local max_h = math.max(if sy > 0 then r32(pre.y - opposite_corner.y) else opposite_corner.y, r32(1e-4))
-	local min_side = math.max(r32(math.min(pre.x, pre.y) * CROP_SIDE_MIN_SHARE_OF_THE_SHORT_EDGE), r32(1e-3))
+	local min_side = smallest_crop_side(pre)
 	local w = math.clamp(r32(r32(at.x - opposite_corner.x) * sx), math.min(min_side, max_w), max_w)
 	local h = math.clamp(r32(r32(at.y - opposite_corner.y) * sy), math.min(min_side, max_h), max_h)
 	local ar = preset_width_over_height(g.crop_aspect, g.orientation, pre)
@@ -958,7 +1106,19 @@ local function mirrored_span(lo: number, hi: number, extent: number): (number, n
 	return extent - b, extent - a
 end
 
-local function a_flip_mirrors_the_crop_rect_so_the_same_content_stays_framed(q: any, writes: Writes, path: string, frame: vector)
+local function mirrored_corners(quad: Quad, left_to_right: boolean): Quad
+	local tl, tr, br, bl = table.unpack(quad)
+	local function mirrored(at: vector): vector
+		return if left_to_right then vector.create(1 - at.x, at.y) else vector.create(at.x, 1 - at.y)
+	end
+	local swapped = if left_to_right then { tr, tl, bl, br } else { bl, br, tr, tl }
+	for i, at in swapped do
+		swapped[i] = mirrored(at)
+	end
+	return swapped
+end
+
+local function a_flip_mirrors_the_crop_so_the_same_content_stays_framed(q: any, writes: Writes, path: string, frame: vector)
 	local g = geom_with(q, FOCAL_IN_LONG_EDGES_WHEN_THE_LENS_IS_UNKNOWN)
 	local pre = pre_crop_frame(g, frame)
 	local lo, hi = g.crop_min, g.crop_max
@@ -970,6 +1130,7 @@ local function a_flip_mirrors_the_crop_rect_so_the_same_content_stays_framed(q: 
 		lo, hi = vector.create(lo.x, y0), vector.create(hi.x, y1)
 	end
 	set(q, writes, "crop", "rect", { min = lo, max = hi })
+	set(q, writes, "crop", "corners", corners_by_key(mirrored_corners(g.crop_corners, path == "crop.flip_h")))
 end
 
 local function constrain_crop_keeps_scale_at_the_fit(q: any, writes: Writes, path: string, ctx: Ctx)
@@ -1014,8 +1175,9 @@ function hooks.on_change(p: Params, ctx: Ctx, path: string, was: any?): Writes?
 	elseif path == "crop.rotate90" and q.crop then
 		local the_rect_lived_in_the_old_orientation = full_frame_crop_rect()
 		set(q, writes, "crop", "rect", the_rect_lived_in_the_old_orientation)
+		set(q, writes, "crop", "corners", corners_by_key(CORNERS_OF_THE_RECT))
 	elseif (path == "crop.flip_h" or path == "crop.flip_v") and q.crop then
-		a_flip_mirrors_the_crop_rect_so_the_same_content_stays_framed(q, writes, path, frame)
+		a_flip_mirrors_the_crop_so_the_same_content_stays_framed(q, writes, path, frame)
 	elseif path == "crop.rect" and q.crop then
 		a_crop_covering_the_whole_frame_is_at_its_default(q, writes, frame)
 	end
@@ -1251,6 +1413,10 @@ local function v6_a_rect_covering_every_frame_is_the_full_frame_default(p: any):
 	return if covers_every_frame then { ["crop.rect"] = full_frame_crop_rect() } else nil
 end
 
+local function v7_crops_had_the_corners_of_their_rect(p: any): Writes?
+	return if p.crop then { ["crop.corners"] = corners_by_key(CORNERS_OF_THE_RECT) } else nil
+end
+
 hooks.migrate = {
 	[1] = v1_groups_become_crop_and_geometry_constrained_like_v1s_auto_crop,
 	[2] = v2_constrain_moves_from_crop_to_geometry,
@@ -1258,6 +1424,7 @@ hooks.migrate = {
 	[4] = v4_guides_are_all_shown,
 	[5] = v5_constrained_an_untouched_geometry_whatever_constrain_said,
 	[6] = v6_a_rect_covering_every_frame_is_the_full_frame_default,
+	[7] = v7_crops_had_the_corners_of_their_rect,
 }
 
 return hooks

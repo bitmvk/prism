@@ -1,4 +1,4 @@
-use crate::geometry::{Aspect, StageRect, UvPt, UvRect};
+use crate::geometry::{Aspect, ConvexUvQuad, StageRect, UvPt};
 use crate::stage::StageLayout;
 use crate::{
     CropView, InstanceId, Look, Scrim, State, ToolDef, UiIcon, crop_frame, crop_view, dropdown,
@@ -127,17 +127,21 @@ fn golden_spiral(aspect: Aspect) -> Polyline {
         .collect()
 }
 
-fn framing_shape(lines: &BTreeSet<FramingLine>, framed: StageRect) -> Shape {
-    if framed.size.is_empty() {
+fn framing_shape(
+    lines: &BTreeSet<FramingLine>,
+    photo: StageRect,
+    framed: ConvexUvQuad,
+    aspect: Aspect,
+) -> Shape {
+    if photo.size.is_empty() {
         return Shape::new();
     }
-    let aspect = Aspect::width_per_height(framed.size.width, framed.size.height);
     let drawn: Vec<Vec<[f32; 2]>> = lines
         .iter()
         .flat_map(|line| line.polylines(aspect))
         .map(|line| {
             line.into_iter()
-                .map(|at| framed.at_uv(at).to_array())
+                .map(|at| photo.at_uv(framed.projected(at)).to_array())
                 .collect()
         })
         .collect();
@@ -161,15 +165,15 @@ pub(crate) fn overlay(s: &State, lay: &StageLayout) -> Option<El> {
     if !s.find_instance(id)?.enabled() || s.session.shown.fit.crop_view() != view {
         return None;
     }
-    let framed = match view {
-        Some(CropView::Crop(id)) => crop_frame::crop_uv(s, id)?,
-        None => UvRect::WHOLE,
+    let (framed, aspect) = match view {
+        Some(CropView::Crop(id)) => crop_frame::framed_by_the_crop(s, id)?,
+        None => (ConvexUvQuad::WHOLE, lay.aspect.or_square_unless_usable()),
     };
     let lines = s.settings.framing_lines.clone();
     Some(widgets::photo_lines(
         keys::OVERLAY.into(),
         &s.line_layer(lay),
-        move |img, _, _| framing_shape(&lines, img.part(framed)),
+        move |img, _, _| framing_shape(&lines, img, framed, aspect),
     ))
 }
 

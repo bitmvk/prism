@@ -198,16 +198,6 @@ impl StageRect {
         )
     }
 
-    pub(crate) fn part(self, uv: UvRect) -> Self {
-        Self::new(
-            self.at_uv(UvPt::new(uv.u0, uv.v0)),
-            StageSize::new(
-                (uv.u1 - uv.u0) * self.size.width,
-                (uv.v1 - uv.v0) * self.size.height,
-            ),
-        )
-    }
-
     pub(crate) fn scaled(self, by: f32) -> Self {
         Self::of_xywh(self.to_xywh().map(|v| v * by))
     }
@@ -344,6 +334,44 @@ impl UvRect {
 
     pub(crate) fn overlaps(self, other: Self) -> bool {
         self.u0 < other.u1 && other.u0 < self.u1 && self.v0 < other.v1 && other.v0 < self.v1
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ConvexUvQuad {
+    clockwise_from_top_left: [UvPt; 4],
+}
+
+impl ConvexUvQuad {
+    pub(crate) const WHOLE: Self = Self::of_corners([
+        UvPt::new(0.0, 0.0),
+        UvPt::new(1.0, 0.0),
+        UvPt::new(1.0, 1.0),
+        UvPt::new(0.0, 1.0),
+    ]);
+
+    pub(crate) const fn of_corners(clockwise_from_top_left: [UvPt; 4]) -> Self {
+        Self {
+            clockwise_from_top_left,
+        }
+    }
+
+    pub(crate) fn projected(self, at: UvPt) -> UvPt {
+        let [tl, tr, br, bl] = self.clockwise_from_top_left.map(|c| [c.u, c.v]);
+        let minus = |a: [f32; 2], b: [f32; 2]| [a[0] - b[0], a[1] - b[1]];
+        let cross = |a: [f32; 2], b: [f32; 2]| a[0] * b[1] - a[1] * b[0];
+        let (right, bottom) = (minus(tr, br), minus(bl, br));
+        let skew = minus(minus(tl, tr), minus(bl, br));
+        let area = cross(right, bottom);
+        let vanishing = [cross(skew, bottom) / area, cross(right, skew) / area];
+        let depth = 1.0 + vanishing[0] * at.u + vanishing[1] * at.v;
+        let (along_u, along_v) = (minus(tr, tl), minus(bl, tl));
+        let [u, v] = [0, 1].map(|axis| {
+            let moved = along_u[axis] * (1.0 + vanishing[0]) * at.u
+                + along_v[axis] * (1.0 + vanishing[1]) * at.v;
+            tl[axis] + moved / depth
+        });
+        UvPt::new(u, v)
     }
 }
 

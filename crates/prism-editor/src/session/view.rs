@@ -2,7 +2,7 @@ use crate::geometry::StagePt;
 use crate::session::document::{ContentVersion, DrawnVersion};
 use crate::stage::ZoomAnim;
 use prism_core::edit::InstanceId;
-use prism_core::params::{ParamValue, Params};
+use prism_core::params::Params;
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,7 +40,7 @@ pub(crate) struct CropFraming {
         crate::geometry::StageSize,
     )>,
     pub(crate) settle: Option<f64>,
-    pub(crate) draft: Option<(InstanceId, ParamValue)>,
+    pub(crate) draft: Option<(InstanceId, crate::crop_frame::CropShape)>,
     pub(crate) draft_orphaned_secs: Option<f64>,
 }
 

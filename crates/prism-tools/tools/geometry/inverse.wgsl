@@ -10,7 +10,7 @@ fn rotate90_frame(frame: vec2f, rot90: u32) -> vec2f {
 const NO_ASPECT_CONSTRAINT: f32 = 0.0;
 
 fn target_aspect(aspect: u32, orientation: u32, pre_frame: vec2f) -> f32 {
-    if (aspect == ASPECT_FREE) { return NO_ASPECT_CONSTRAINT; }
+    if (aspect == ASPECT_FREE || aspect == ASPECT_PERSPECTIVE) { return NO_ASPECT_CONSTRAINT; }
     var r = pre_frame.x / max(pre_frame.y, SMALLEST_FRAME_SIDE);
     var presets = PRESET_ASPECT_WIDTH_OVER_HEIGHT;
     if (aspect >= FIRST_PRESET_ASPECT && aspect < FIRST_PRESET_ASPECT + PRESET_ASPECT_WIDTH_OVER_HEIGHT_COUNT) {
@@ -44,6 +44,44 @@ fn effective_crop(rect: vec4f, aspect: u32, orientation: u32, pre_frame: vec2f) 
     }
     let half = fit * 0.5;
     return vec4f(center - half, center + half);
+}
+
+fn cross2(a: vec2f, b: vec2f) -> f32 {
+    return a.x * b.y - a.y * b.x;
+}
+
+fn corners_are_convex(c: Params_crop_corners) -> bool {
+    let top = c.top_right - c.top_left;
+    let right = c.bottom_right - c.top_right;
+    let bottom = c.bottom_left - c.bottom_right;
+    let left = c.top_left - c.bottom_left;
+    let turns = vec4f(cross2(top, right), cross2(right, bottom), cross2(bottom, left), cross2(left, top));
+    return all(turns >= vec4f(SMALLEST_CONVEX_TURN));
+}
+
+fn straightened_size(c: Params_crop_corners, crop_size: vec2f) -> vec2f {
+    return vec2f(
+        max(length((c.top_right - c.top_left) * crop_size), length((c.bottom_right - c.bottom_left) * crop_size)),
+        max(length((c.bottom_right - c.top_right) * crop_size), length((c.bottom_left - c.top_left) * crop_size)));
+}
+
+fn unit_square_onto_corners(uv: vec2f, c: Params_crop_corners) -> vec2f {
+    let right = c.top_right - c.bottom_right;
+    let bottom = c.bottom_left - c.bottom_right;
+    let skew = c.top_left - c.top_right + c.bottom_right - c.bottom_left;
+    let vanishing = vec2f(cross2(skew, bottom), cross2(right, skew)) / cross2(right, bottom);
+    let along_u = (c.top_right - c.top_left) * (1.0 + vanishing.x);
+    let along_v = (c.bottom_left - c.top_left) * (1.0 + vanishing.y);
+    return c.top_left + (along_u * uv.x + along_v * uv.y) / (1.0 + dot(vanishing, uv));
+}
+
+fn inv_crop(out_pos: vec2f, crop: vec4f, p: Params) -> vec2f {
+    if (p.crop.aspect != ASPECT_PERSPECTIVE || !corners_are_convex(p.crop.corners)) {
+        return out_pos + crop.xy;
+    }
+    let crop_size = crop.zw - crop.xy;
+    let uv = out_pos / straightened_size(p.crop.corners, crop_size);
+    return crop.xy + unit_square_onto_corners(uv, p.crop.corners) * crop_size;
 }
 
 fn inv_rotate90(q: vec2f, frame: vec2f, rot90: u32) -> vec2f {
@@ -119,7 +157,7 @@ fn inverse(out_pos: vec2f, ctx: PixelCtx, p: Params) -> vec2f {
     let pre_frame = rotate90_frame(in_frame, p.crop.rotate90);
     let crop = effective_crop(p.crop.rect, p.crop.aspect, p.crop.orientation, pre_frame);
 
-    var q = out_pos + crop.xy;
+    var q = inv_crop(out_pos, crop, p);
     if (p.crop.flip_h != 0u) { q.x = pre_frame.x - q.x; }
     if (p.crop.flip_v != 0u) { q.y = pre_frame.y - q.y; }
     q = inv_rotate90(q, in_frame, p.crop.rotate90);

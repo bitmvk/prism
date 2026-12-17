@@ -1,10 +1,12 @@
 use crate::geom::Pt;
-use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamUnit};
+use crate::params::{
+    OptionKey, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamUnit, option_index,
+};
 use crate::tool::{
     Advisory, Along, BakeMode, BrushDef, Callbacks, Category, CropControls, DemosaicDef,
     FilterGraph, FrameEffect, GeometryDef, Icon, Identity, InputKind, LineGuides, LuauScript,
-    ParamReach, Pass, PassForm, PassWrites, PixelShortcut, Placement, Reach, ReachLength,
-    ReachTerms, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    ParamReach, Pass, PassForm, PassWrites, PerspectiveCrop, PixelShortcut, Placement, Reach,
+    ReachLength, ReachTerms, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use serde::Deserialize;
 use std::path::Path;
@@ -180,6 +182,15 @@ struct CropManifest {
     orientation: ParamPath,
     #[serde(default)]
     fill: Option<ParamPath>,
+    #[serde(default)]
+    perspective: Option<PerspectiveManifest>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PerspectiveManifest {
+    aspect_option: OptionKey,
+    corners: ParamPath,
 }
 
 #[derive(Deserialize)]
@@ -221,11 +232,50 @@ fn crop_controls(schema: &ParamSchema, m: CropManifest) -> Result<CropControls, 
     {
         return Err(invalid("fill", fill, "a bool param"));
     }
+    let perspective = m
+        .perspective
+        .map(|p| perspective_crop(schema, &m.aspect, p))
+        .transpose()?;
     Ok(CropControls {
         rect: m.rect,
         aspect: m.aspect,
         orientation: m.orientation,
         fill: m.fill,
+        perspective,
+    })
+}
+
+fn perspective_crop(
+    schema: &ParamSchema,
+    aspect: &ParamPath,
+    m: PerspectiveManifest,
+) -> Result<PerspectiveCrop, PackageError> {
+    let offered = matches!(
+        schema.kind_at(aspect),
+        Some(ParamKind::Enum { options, .. }) if option_index(options, &m.aspect_option).is_some()
+    );
+    if !offered {
+        return Err(PackageError::Invalid(format!(
+            "`kind.crop.perspective.aspect_option` names `{}`, which is not an option of `{aspect}`",
+            m.aspect_option
+        )));
+    }
+    let are_corners = matches!(
+        named_kind(schema, "kind.crop.perspective.corners", &m.corners)?,
+        ParamKind::Struct { fields }
+            if fields.iter().map(|f| f.key.as_str()).eq(PerspectiveCrop::CORNER_FIELDS)
+                && fields.iter().all(|f| matches!(f.kind, ParamKind::Point { .. }))
+    );
+    if !are_corners {
+        return Err(PackageError::Invalid(format!(
+            "`kind.crop.perspective.corners` names `{}`, which is not a struct of the points {}",
+            m.corners,
+            PerspectiveCrop::CORNER_FIELDS.join(", ")
+        )));
+    }
+    Ok(PerspectiveCrop {
+        aspect_option: m.aspect_option,
+        corners: m.corners,
     })
 }
 
@@ -1094,6 +1144,16 @@ label = "Fill"
 kind = { bool = { default = true } }
 
 [[params]]
+key = "corners"
+label = "Corners"
+kind = { struct = { fields = [
+    { key = "top_left", label = "Top left", kind = { point = { default = { x = 0.0, y = 0.0 }, unit = "plain" } } },
+    { key = "top_right", label = "Top right", kind = { point = { default = { x = 1.0, y = 0.0 }, unit = "plain" } } },
+    { key = "bottom_right", label = "Bottom right", kind = { point = { default = { x = 1.0, y = 1.0 }, unit = "plain" } } },
+    { key = "bottom_left", label = "Bottom left", kind = { point = { default = { x = 0.0, y = 1.0 }, unit = "plain" } } },
+] } }
+
+[[params]]
 key = "lines"
 label = "Lines"
 kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
@@ -1119,6 +1179,36 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             ("icon.svg", "<svg/>"),
             ("main.wgsl", "fn main() {}\n"),
         ])
+    }
+
+    #[test]
+    fn a_perspective_crop_names_an_aspect_option_and_a_struct_of_four_corners() {
+        let crop = "[kind.crop]\nrect = \"rect\"\naspect = \"aspect\"\norientation = \"aspect\"";
+        let with = |perspective: &str| {
+            cropping(
+                &format!("{crop}\n[kind.crop.perspective]\n{perspective}"),
+                "",
+            )
+        };
+        let def = with("aspect_option = \"a\"\ncorners = \"corners\"").unwrap();
+        assert_eq!(
+            def.crop_controls().expect("declared").perspective,
+            Some(PerspectiveCrop {
+                aspect_option: OptionKey::new("a"),
+                corners: param_path!("corners").clone(),
+            })
+        );
+        let refused = |perspective: &str| with(perspective).unwrap_err().to_string();
+        let no_option = refused("aspect_option = \"b\"\ncorners = \"corners\"");
+        assert!(
+            no_option.contains("`b`, which is not an option of `aspect`"),
+            "{no_option}"
+        );
+        let no_corners = refused("aspect_option = \"a\"\ncorners = \"rect\"");
+        assert!(
+            no_corners.contains("not a struct of the points top_left"),
+            "{no_corners}"
+        );
     }
 
     #[test]

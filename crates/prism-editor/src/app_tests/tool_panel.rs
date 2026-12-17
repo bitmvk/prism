@@ -2935,7 +2935,15 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     assert_eq!(og_label.as_deref(), Some("Orientation"));
 
     let expected_labels = [
-        "Original", "Free", "1:1", "4:5", "5:7", "3:4", "2:3", "9:16",
+        "Original",
+        "Free",
+        "1:1",
+        "4:5",
+        "5:7",
+        "3:4",
+        "2:3",
+        "9:16",
+        "Perspective",
     ];
     let mut rects = Vec::new();
     for (idx, name) in expected_labels.iter().enumerate() {
@@ -2965,11 +2973,27 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
         }
         rects.push(el.rect);
     }
+    let reading_order = {
+        let mut cells: Vec<usize> = (0..rects.len()).collect();
+        cells.sort_by_key(|&i| (rects[i][1] as i32, rects[i][0] as i32));
+        cells.into_iter().map(|i| expected_labels[i])
+    };
     assert!(
-        (rects[0][1] - rects[3][1]).abs() < 1.0,
-        "4×2 grid: row 0 (0..4) shares y, row 1 (4..8) sits below row 0"
+        reading_order.eq([
+            "Perspective",
+            "Original",
+            "Free",
+            "1:1",
+            "4:5",
+            "5:7",
+            "3:4",
+            "2:3",
+            "9:16"
+        ]),
+        "perspective comes first, though saved edits keep it last in the options"
     );
-    assert!(rects[4][1] > rects[0][1] + rects[0][3] - 1.0);
+    let rows: std::collections::BTreeSet<i32> = rects.iter().map(|r| r[1] as i32).collect();
+    assert_eq!(rows.len(), 3, "a 3×3 grid");
 
     for (idx, name) in ["Auto", "Landscape", "Portrait"].iter().enumerate() {
         let key = format!("{orient_base}-{idx}");

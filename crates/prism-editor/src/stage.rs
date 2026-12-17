@@ -577,7 +577,7 @@ pub(crate) struct CanvasDrag {
     pub instance: InstanceId,
     pub target: usize,
     pub comp: usize,
-    pub start_val: ParamValue,
+    pub start_val: crate::widgets::CanvasValue,
     pub start_pt: Pt,
     pub img: StageRect,
 }

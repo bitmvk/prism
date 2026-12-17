@@ -193,3 +193,28 @@ fn every_geometry_tool_samples_where_its_script_says_its_inverse_lands() {
         }
     }
 }
+
+#[test]
+fn a_perspective_crop_samples_where_its_script_says_its_inverse_lands() {
+    let eng = engine();
+    let def = (eng.registry())
+        .tool(&prism_core::ToolId::new("builtin.geometry"))
+        .unwrap();
+    let mut params = def.default_params();
+    let perspective = prism_core::params::OptionKey::new("perspective");
+    set_field(&mut params, "crop", "aspect", perspective);
+    let corners = corners_within_the_crop(SKEWED_CORNERS);
+    set_field(&mut params, "crop", "corners", corners);
+    set_field(&mut params, "crop", "flip_h", true);
+    set_field(&mut params, "geometry", "rotate", 6.0f32);
+    let variant = Variant {
+        name: "skewed corners".into(),
+        params,
+    };
+    let (worst, compared) = worst_disagreement_in_texels(&eng, def, &variant);
+    assert!(compared > 0, "output pixels land inside the input");
+    assert!(
+        worst <= TEXELS_F32_ROUNDING_MAY_SEPARATE_SHADER_AND_SCRIPT,
+        "the shader samples {worst} texels away from the script's inverse"
+    );
+}

@@ -1,6 +1,6 @@
 package = 7
 id = "builtin.geometry"
-version = 7
+version = 8
 name = "Geometry"
 icon = "icon.svg"
 placement = "late"
@@ -19,6 +19,10 @@ aspect = "crop.aspect"
 orientation = "crop.orientation"
 fill = "geometry.constrain"
 
+[kind.crop.perspective]
+aspect_option = "perspective"
+corners = "crop.corners"
+
 [kind.guides]
 lines = "geometry.guides"
 
@@ -34,7 +38,7 @@ kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 1.0, y = 1
 [[params.kind.struct.fields]]
 key = "aspect"
 label = "Aspect"
-kind = { enum = { default = "original", options = [{ key = "original", label = "Original" }, { key = "free", label = "Free" }, { key = "1_1", label = "1:1" }, { key = "4_5", label = "4:5" }, { key = "5_7", label = "5:7" }, { key = "3_4", label = "3:4" }, { key = "2_3", label = "2:3" }, { key = "9_16", label = "9:16" }] } }
+kind = { enum = { default = "original", options = [{ key = "original", label = "Original" }, { key = "free", label = "Free" }, { key = "1_1", label = "1:1" }, { key = "4_5", label = "4:5" }, { key = "5_7", label = "5:7" }, { key = "3_4", label = "3:4" }, { key = "2_3", label = "2:3" }, { key = "9_16", label = "9:16" }, { key = "perspective", label = "Perspective" }] } }
 
 [[params.kind.struct.fields]]
 key = "orientation"
@@ -60,6 +64,17 @@ kind = { bool = { default = false } }
 key = "flip_v"
 label = "Flip Vertical"
 kind = { bool = { default = false } }
+
+[[params.kind.struct.fields]]
+key = "corners"
+label = "Corners"
+hidden = true
+kind = { struct = { fields = [
+    { key = "top_left", label = "Top left", kind = { point = { default = { x = 0.0, y = 0.0 }, unit = "plain" } } },
+    { key = "top_right", label = "Top right", kind = { point = { default = { x = 1.0, y = 0.0 }, unit = "plain" } } },
+    { key = "bottom_right", label = "Bottom right", kind = { point = { default = { x = 1.0, y = 1.0 }, unit = "plain" } } },
+    { key = "bottom_left", label = "Bottom left", kind = { point = { default = { x = 0.0, y = 1.0 }, unit = "plain" } } },
+] } }
 
 [[params]]
 key = "geometry"
@@ -158,6 +173,8 @@ ROTATE_RANGE = 45.0
 ASPECT_FREE = 1
 FIRST_PRESET_ASPECT = 2
 PRESET_ASPECT_WIDTH_OVER_HEIGHT = [1.0, 0.8, 0.7142857142857143, 0.75, 0.6666666666666666, 0.5625]
+ASPECT_PERSPECTIVE = 8
+SMALLEST_CONVEX_TURN = 1e-6
 ORIENTATION_LANDSCAPE = 1
 ORIENTATION_PORTRAIT = 2
 SMALLEST_FRAME_SIDE = 1e-6

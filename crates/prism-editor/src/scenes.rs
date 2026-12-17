@@ -131,6 +131,20 @@ pub fn scene_photo(s: &mut State) {
                 set(s, param_path!("geometry.vertical"), ParamValue::Float(10.0));
                 set(s, param_path!("crop.straighten"), ParamValue::Float(12.0));
             }
+            "perspective" => {
+                set(
+                    s,
+                    param_path!("crop.aspect"),
+                    ParamValue::Enum("perspective".into()),
+                );
+                let corners = [(0.15, 0.0), (0.9, 0.12), (1.0, 1.0), (0.0, 0.85)];
+                let corners = prism_core::tool::PerspectiveCrop::CORNER_FIELDS
+                    .into_iter()
+                    .map(String::from)
+                    .zip(corners.map(|(x, y)| ParamValue::Point(Pt::new(x, y))))
+                    .collect();
+                set(s, param_path!("crop.corners"), ParamValue::Struct(corners));
+            }
             "guided" => {
                 s.session.picks.open_tab(id, 1);
                 let guides = [

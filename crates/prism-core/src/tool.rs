@@ -1,7 +1,7 @@
 use crate::geom::{Pt, Rect, Size};
 use crate::host::{HostData, MlRun, MlSetting, MlSettingValue};
 use crate::params::{
-    ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, ParamWrites, Params,
+    OptionKey, ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, ParamWrites, Params,
 };
 use crate::util::ContentHash;
 use serde::{Deserialize, Serialize};
@@ -293,6 +293,17 @@ pub struct CropControls {
     pub aspect: ParamPath,
     pub orientation: ParamPath,
     pub fill: Option<ParamPath>,
+    pub perspective: Option<PerspectiveCrop>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PerspectiveCrop {
+    pub aspect_option: OptionKey,
+    pub corners: ParamPath,
+}
+
+impl PerspectiveCrop {
+    pub const CORNER_FIELDS: [&str; 4] = ["top_left", "top_right", "bottom_right", "bottom_left"];
 }
 
 impl CropControls {

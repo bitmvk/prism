@@ -15,7 +15,7 @@ use prism_core::params::{
     RangeVal, WheelVal,
 };
 use prism_core::tool::Caller;
-use prism_core::tool::{Ctx, HandleShape, Hook, ToolDef};
+use prism_core::tool::{Ctx, Hook, ToolDef};
 use rune::{
     Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Live, Phase, Pixels, Shadow,
     Shape, Spring, TextStyle, Tx, canvas_with, col, el, row, text, tok, tok::type_,
@@ -3414,6 +3414,27 @@ fn aspect_box_shape(
     s
 }
 
+fn perspective_box_shape([cw, ch]: [f32; 2], color: Color) -> Shape {
+    const WIDTH: f32 = 20.0;
+    const HEIGHT: f32 = 14.0;
+    const TOP_INSET: f32 = 4.5;
+    const CORNER_R: f32 = 2.2;
+    let (x0, y0) = ((cw - WIDTH) * 0.5, (ch - HEIGHT) * 0.5);
+    let corners = [
+        [x0 + TOP_INSET, y0],
+        [x0 + WIDTH - TOP_INSET, y0],
+        [x0 + WIDTH, y0 + HEIGHT],
+        [x0, y0 + HEIGHT],
+    ];
+    let closed = true;
+    let outline = Shape::new().stroke_with(corners, closed, 1.6, LineCap::Round, color);
+    corners
+        .into_iter()
+        .fold(outline, |shape, at| shape.fill(disc(at, CORNER_R), color))
+}
+
+const ASPECTS_PER_ROW: usize = 3;
+
 pub(crate) struct KnownOptions<'a> {
     pub(crate) path: &'a ParamPath,
     pub(crate) options: &'a [EnumOption],
@@ -3425,6 +3446,7 @@ pub(crate) fn aspect_picker(
     id: InstanceId,
     aspects: &KnownOptions,
     orientations: &KnownOptions,
+    perspective: Option<&OptionKey>,
 ) -> El {
     let (aspect_path, orient_path) = (aspects.path, orientations.path);
     let t = tok::theme(true);
@@ -3472,11 +3494,12 @@ pub(crate) fn aspect_picker(
         .role("radiogroup")
         .label("Aspect");
 
-    for chunk_start in (0..aspects.options.len()).step_by(4) {
-        let end = (chunk_start + 4).min(aspects.options.len());
+    let mut perspective_first: Vec<_> = aspects.options.iter().enumerate().collect();
+    perspective_first.sort_by_key(|(_, opt)| Some(&opt.key) != perspective);
+    for shown_together in perspective_first.chunks(ASPECTS_PER_ROW) {
         let mut r = row().w_full().gap(6.0);
-        for (idx, opt) in aspects.options[chunk_start..end].iter().enumerate() {
-            let idx = chunk_start + idx;
+        for &(idx, opt) in shown_together {
+            let is_perspective = Some(&opt.key) == perspective;
             let selected = *aspects.chosen == opt.key;
             let shown = framing(&opt.key);
             let ar = shown.and_then(|f| f.width_over_height);
@@ -3486,10 +3509,12 @@ pub(crate) fn aspect_picker(
             } else {
                 t.text_secondary
             };
-            let icon =
-                canvas_with(move |size, _| aspect_box_shape(size, ar, landscape_free, stroke))
-                    .size(24.0, 24.0)
-                    .a11y_hidden();
+            let icon = canvas_with(move |size, _| match is_perspective {
+                true => perspective_box_shape(size, stroke),
+                false => aspect_box_shape(size, ar, landscape_free, stroke),
+            })
+            .size(24.0, 24.0)
+            .a11y_hidden();
 
             let label_el = text(opt.label.clone())
                 .font(if selected {

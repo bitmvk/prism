@@ -351,13 +351,13 @@ impl Ctl<'_> {
         if grouped_curves {
             out.push(widgets::curve_group(self, parent, &curves));
         }
-        let crop_aspect_pair = self
+        let crop_controls = self
             .state
             .cropping_tool(self.id)
-            .and_then(|def| def.crop_controls())
-            .and_then(|c| {
-                known_options_at(&items, &c.aspect).zip(known_options_at(&items, &c.orientation))
-            });
+            .and_then(|def| def.crop_controls());
+        let crop_aspect_pair = crop_controls.and_then(|c| {
+            known_options_at(&items, &c.aspect).zip(known_options_at(&items, &c.orientation))
+        });
         for item in &items {
             if grouped_wheels && matches!(item.kind, ParamKind::Wheel { .. }) {
                 continue;
@@ -372,6 +372,9 @@ impl Ctl<'_> {
                         self.id,
                         aspects,
                         orientations,
+                        crop_controls
+                            .and_then(|c| c.perspective.as_ref())
+                            .map(|p| &p.aspect_option),
                     ));
                     continue;
                 }

@@ -5168,3 +5168,78 @@ fn a_photo_zoomed_just_past_fit_eases_to_the_fit_of_a_stage_a_shorter_panel_grow
         "the photo grew to the taller stage's fit"
     );
 }
+
+#[test]
+fn a_perspective_crop_corner_drags_alone_as_one_edit_and_undo_puts_it_back() {
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    rt.update(|s, _| {
+        set_param_value(
+            s,
+            id,
+            param_path!("crop.aspect"),
+            ParamValue::Enum("perspective".into()),
+            Progress::Completed,
+        );
+    });
+    settle(&mut rt, "perspective", idle);
+    rt.frame(1.0);
+    let corners = |rt: &Runtime<State>| {
+        let s = &rt.state;
+        let drawn = s.drawn_instance(id).expect("drawn");
+        let def = s.cropping_tool(id).expect("geometry");
+        let ctx = s.tool_ctx_cached(s.find_instance(id).unwrap()).unwrap();
+        let handles = s.hook_value(
+            def,
+            def.callbacks.handles(Caller::Gesture, drawn.params(), &ctx),
+        );
+        crate::crop_frame::CropOutline::of_handles(&handles.expect("handles"))
+            .expect("an outline")
+            .corners
+    };
+    let before = corners(&rt);
+    let undo = rt.state.session.doc.history().len(history::Dir::Undo);
+    let [x, y] = crop_point_on_screen(&rt, before[0]);
+    let target = Pt::new(before[0].x + 0.1, before[0].y + 0.02);
+    let [tx, ty] = crop_point_on_screen(&rt, target);
+    let near = |a: Pt, b: Pt| a.dist(b) < 2e-3;
+    let moved_alone =
+        |now: [Pt; 4]| near(now[0], target) && (1..4).all(|i| near(now[i], before[i]));
+    rt.pointer_down(x, y);
+    rt.pointer_move((x + tx) * 0.5, (y + ty) * 0.5);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(tx, ty);
+    rt.frame(1.0 / 60.0);
+    assert!(moved_alone(corners(&rt)), "mid-drag: {:?}", corners(&rt));
+    rt.pointer_up(tx, ty);
+    settle(&mut rt, "corner moved", idle);
+    let after = corners(&rt);
+    assert!(moved_alone(after), "{before:?} -> {after:?}");
+    assert_eq!(
+        rt.state.session.doc.history().len(history::Dir::Undo),
+        undo + 1,
+        "one edit"
+    );
+    assert_framed(&rt, id, "after the drag");
+
+    let [x, y] = crop_point_on_screen(&rt, crop_rect_of(&rt, id).center());
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 15.0, y + 5.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x + 30.0, y + 10.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + 30.0, y + 10.0);
+    settle(&mut rt, "crop moved", idle);
+    let moved = corners(&rt);
+    let by = Pt::new(moved[0].x - after[0].x, moved[0].y - after[0].y);
+    assert!(by.x < -1e-3, "the whole shape moves: {by:?}");
+    assert!((0..4).all(|i| near(moved[i], Pt::new(after[i].x + by.x, after[i].y + by.y))));
+
+    for _ in 0..2 {
+        tap(&mut rt, "undo");
+        settle(&mut rt, "undone", idle);
+    }
+    assert!((0..4).all(|i| near(corners(&rt)[i], before[i])), "undone");
+}

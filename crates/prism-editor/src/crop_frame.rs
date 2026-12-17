@@ -1,17 +1,113 @@
 use crate::document::Progress;
-use crate::geometry::StagePt;
-use crate::geometry::UvRect;
+use crate::geometry::{ConvexUvQuad, StagePt, UvPt, UvRect};
 use crate::session::view::{CroppingInputs, How, ViewTransform};
 use crate::{
     CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt, Rect, State, Tx,
-    ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
+    ZOOM_ANIM_SECS, ZoomAnim, choose, crop_view, set_param_value,
 };
 use prism_core::edit::Instance;
 use prism_core::params::ParamPath;
-use prism_core::tool::Caller;
-use prism_core::tool::{HandleShape, ToolDef, ToolId};
+use prism_core::tool::{Caller, Ctx};
+use prism_core::tool::{CropControls, Handle, HandleShape, ToolDef};
 use std::borrow::Cow;
 use std::time::Duration;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CropShape {
+    pub(crate) rect: ParamValue,
+    corners: Option<ParamValue>,
+}
+
+impl CropShape {
+    fn of(params: &Params, controls: &CropControls) -> Option<Self> {
+        Some(Self {
+            rect: params.at(&controls.rect)?.clone(),
+            corners: corners_path(controls).and_then(|path| params.at(path).cloned()),
+        })
+    }
+
+    pub(crate) fn with_rect(self, rect: ParamValue) -> Self {
+        Self { rect, ..self }
+    }
+
+    fn at(&self, controls: &CropControls, path: &ParamPath) -> Option<&ParamValue> {
+        if *path == controls.rect {
+            return Some(&self.rect);
+        }
+        self.corners
+            .as_ref()
+            .filter(|_| corners_path(controls) == Some(path))
+    }
+
+    fn into_choices(self, controls: &CropControls) -> Vec<(ParamPath, ParamValue)> {
+        let corners = corners_path(controls).cloned().zip(self.corners);
+        [(controls.rect.clone(), self.rect)]
+            .into_iter()
+            .chain(corners)
+            .collect()
+    }
+
+    pub(crate) fn write_to(&self, def: &ToolDef, params: &mut Params) -> Option<()> {
+        for (path, value) in self.clone().into_choices(def.crop_controls()?) {
+            def.params.write_computed_value(params, &path, value).ok()?;
+        }
+        Some(())
+    }
+
+    pub(crate) fn dragged(
+        &self,
+        s: &State,
+        id: InstanceId,
+        def: &ToolDef,
+        ctx: &Ctx,
+        handle: &str,
+        to: Pt,
+    ) -> Option<Self> {
+        let mut params = s.crop_view_params(id)?;
+        self.write_to(def, &mut params)?;
+        s.hook_value(def, def.drag(Caller::Gesture, &mut params, ctx, handle, to))?;
+        Self::of(&params, def.crop_controls()?)
+    }
+}
+
+fn corners_path(controls: &CropControls) -> Option<&ParamPath> {
+    controls.perspective.as_ref().map(|p| &p.corners)
+}
+
+pub(crate) const CORNER_HANDLES: [&str; 4] = ["tl", "tr", "br", "bl"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CropOutline {
+    pub(crate) bounds: Rect,
+    pub(crate) corners: [Pt; 4],
+}
+
+impl CropOutline {
+    pub(crate) fn of_rect(bounds: Rect) -> Self {
+        Self {
+            bounds,
+            corners: [
+                bounds.min,
+                Pt::new(bounds.max.x, bounds.min.y),
+                bounds.max,
+                Pt::new(bounds.min.x, bounds.max.y),
+            ],
+        }
+    }
+
+    pub(crate) fn of_handles(handles: &[Handle]) -> Option<Self> {
+        let mut outline = handles.iter().find_map(|h| match h.shape {
+            HandleShape::Rect(bounds) => Some(Self::of_rect(bounds)),
+            _ => None,
+        })?;
+        for (corner, name) in outline.corners.iter_mut().zip(CORNER_HANDLES) {
+            if let Some(handle) = handles.iter().find(|h| h.id == name) {
+                *corner = handle.at;
+            }
+        }
+        Some(outline)
+    }
+}
 
 impl State {
     pub(crate) fn cropping_tool(&self, id: InstanceId) -> Option<&ToolDef> {
@@ -61,27 +157,16 @@ impl State {
             return Some(Cow::Borrowed(inst));
         }
         let mut drawn = view.unwrap_or_else(|| inst.params().clone());
-        if let Some((_, rect)) = draft {
-            write_crop_rect(self, inst.tool(), &mut drawn, rect.clone());
-        }
         let def = self.engine.get()?.registry().tool(inst.tool())?;
+        if let Some((_, shape)) = draft {
+            shape.write_to(def, &mut drawn);
+        }
         Some(Cow::Owned(inst.with_params(def, drawn).ok()?))
     }
 }
 
-pub(crate) fn write_crop_rect(
-    s: &State,
-    tool: &ToolId,
-    params: &mut Params,
-    rect: ParamValue,
-) -> Option<()> {
-    let def = s.engine.get()?.registry().tool(tool)?;
-    let path = &def.crop_controls()?.rect;
-    def.params.write_computed_value(params, path, rect).ok()
-}
-
 pub(crate) fn shown_value(s: &State, id: InstanceId, path: &ParamPath) -> Option<ParamValue> {
-    if rect_path(s, id).as_ref() == Some(path) {
+    if crop_controls(s, id).is_some_and(|c| c.rect == *path) {
         return s.drawn_instance(id)?.params().at(path).cloned();
     }
     crate::current_value(s, id, path).cloned()
@@ -92,32 +177,57 @@ pub(crate) fn draft_value<'a>(
     id: InstanceId,
     path: &ParamPath,
 ) -> Option<&'a ParamValue> {
-    let (d, rect) = s.session.view.crop.draft.as_ref()?;
-    (*d == id && rect_path(s, id).as_ref() == Some(path)).then_some(rect)
+    let (d, shape) = s.session.view.crop.draft.as_ref()?;
+    if *d != id {
+        return None;
+    }
+    shape.at(crop_controls(s, id)?, path)
 }
 
-pub(crate) fn set_crop_draft(s: &mut State, id: InstanceId, rect: ParamValue) {
-    s.session.view.crop.draft = Some((id, rect));
+pub(crate) fn shown_shape(s: &State, id: InstanceId) -> Option<CropShape> {
+    CropShape::of(s.drawn_instance(id)?.params(), crop_controls(s, id)?)
+}
+
+pub(crate) fn set_crop_draft(s: &mut State, id: InstanceId, shape: CropShape) {
+    s.session.view.crop.draft = Some((id, shape));
+}
+
+pub(crate) fn commit_shape(s: &mut State, id: InstanceId, shape: CropShape) {
+    let Some(controls) = crop_controls(s, id) else {
+        return;
+    };
+    let stored = (s.find_instance(id)).and_then(|inst| CropShape::of(inst.params(), controls));
+    if stored.is_some_and(|stored| stored.corners == shape.corners) {
+        let rect_path = controls.rect.clone();
+        set_param_value(s, id, &rect_path, shape.rect, Progress::Completed);
+    } else {
+        let choices = shape.into_choices(controls);
+        choose(s, id, choices, Progress::Completed);
+    }
 }
 
 pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
     s.session.view.crop.draft_orphaned_secs = None;
-    let Some((id, rect)) = s.session.view.crop.draft.take() else {
+    let Some((id, shape)) = s.session.view.crop.draft.take() else {
         return false;
     };
-    let Some(path) = rect_path(s, id) else {
+    let Some(controls) = crop_controls(s, id) else {
         return false;
     };
-    let shown = s.crop_view_params(id);
-    let stored = shown.as_ref().and_then(|p| p.at(&path));
-    let unchanged = match (stored, &rect) {
-        (Some(ParamValue::Rect(a)), ParamValue::Rect(b)) => rects_equal_up_to_float_noise(a, b),
-        (stored, rect) => stored == Some(rect),
-    };
+    let before_the_draft = s
+        .crop_view_params(id)
+        .and_then(|p| CropShape::of(&p, controls));
+    let unchanged = before_the_draft.is_some_and(|before| {
+        let same_rect = match (&before.rect, &shape.rect) {
+            (ParamValue::Rect(a), ParamValue::Rect(b)) => rects_equal_up_to_float_noise(a, b),
+            (before, rect) => before == rect,
+        };
+        same_rect && before.corners == shape.corners
+    });
     if unchanged {
         return false;
     }
-    set_param_value(s, id, &path, rect, Progress::Completed);
+    commit_shape(s, id, shape);
     true
 }
 
@@ -178,7 +288,7 @@ pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> b
     true
 }
 
-fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
+fn crop_outline(s: &State, id: InstanceId) -> Option<(CropOutline, Rect)> {
     let inst = s.find_instance(id)?;
     let def = s.cropping_tool(id)?;
     let ctx = s.tool_ctx_cached(inst)?;
@@ -189,17 +299,16 @@ fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
         def.callbacks
             .bounds(Caller::Gesture, &uncropped, &ctx, ctx.frame),
     )?;
-    let rect = s
-        .hook_value(
-            def,
-            def.callbacks.handles(Caller::Gesture, drawn.params(), &ctx),
-        )?
-        .into_iter()
-        .find_map(|h| match h.shape {
-            HandleShape::Rect(r) => Some(r),
-            _ => None,
-        })?;
-    (frame.width() > 0.0 && frame.height() > 0.0).then_some((rect, frame))
+    let outline = CropOutline::of_handles(&s.hook_value(
+        def,
+        def.callbacks.handles(Caller::Gesture, drawn.params(), &ctx),
+    )?)?;
+    (frame.width() > 0.0 && frame.height() > 0.0).then_some((outline, frame))
+}
+
+fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
+    let (outline, frame) = crop_outline(s, id)?;
+    Some((outline.bounds, frame))
 }
 
 fn box_uv(rect: Rect, frame: Rect) -> (UvRect, crate::geometry::Aspect) {
@@ -215,9 +324,33 @@ fn box_uv(rect: Rect, frame: Rect) -> (UvRect, crate::geometry::Aspect) {
     )
 }
 
-pub(crate) fn crop_uv(s: &State, id: InstanceId) -> Option<UvRect> {
-    let (rect, frame) = crop_box(s, id)?;
-    Some(box_uv(rect, frame).0)
+pub(crate) fn framed_by_the_crop(
+    s: &State,
+    id: InstanceId,
+) -> Option<(ConvexUvQuad, crate::geometry::Aspect)> {
+    let (outline, frame) = crop_outline(s, id)?;
+    let corners = outline.corners.map(|at| {
+        UvPt::new(
+            (at.x - frame.min.x) / frame.width(),
+            (at.y - frame.min.y) / frame.height(),
+        )
+    });
+    let def = s.cropping_tool(id)?;
+    let ctx = s.tool_ctx_cached(s.find_instance(id)?)?;
+    let output = s.hook_value(
+        def,
+        def.callbacks.bounds(
+            Caller::Gesture,
+            s.drawn_instance(id)?.params(),
+            &ctx,
+            ctx.frame,
+        ),
+    )?;
+    let aspect = crate::geometry::Aspect::width_per_height(output.width(), output.height());
+    Some((
+        ConvexUvQuad::of_corners(corners),
+        aspect.or_square_unless_usable(),
+    ))
 }
 
 fn framed(
@@ -348,8 +481,8 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
     }
 }
 
-fn rect_path(s: &State, id: InstanceId) -> Option<ParamPath> {
-    Some(s.cropping_tool(id)?.crop_controls()?.rect.clone())
+fn crop_controls(s: &State, id: InstanceId) -> Option<&CropControls> {
+    s.cropping_tool(id)?.crop_controls()
 }
 
 pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {
@@ -386,8 +519,8 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
         || (next.min.y - r.min.y).abs() > float_noise
         || (next.max.x - r.max.x).abs() > float_noise
         || (next.max.y - r.max.y).abs() > float_noise;
-    if changed {
-        set_crop_draft(s, id, ParamValue::Rect(next));
+    if changed && let Some(shown) = shown_shape(s, id) {
+        set_crop_draft(s, id, shown.with_rect(ParamValue::Rect(next)));
     }
     if ended {
         commit_crop_draft(s);

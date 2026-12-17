@@ -2426,6 +2426,14 @@ fn committing_the_crop_views_box_keeps_the_picture() {
                 ("geometry.offset_x", ParamValue::Float(10.0)),
             ],
         ),
+        (
+            "geom-view-perspective",
+            &[
+                ("crop.aspect", ParamValue::Enum("perspective".into())),
+                ("crop.corners", corners_within_the_crop(SKEWED_CORNERS)),
+                ("geometry.rotate", ParamValue::Float(25.0)),
+            ],
+        ),
     ];
     let eng = engine();
     let def = eng
@@ -3113,5 +3121,278 @@ fn leaving_the_crop_view_lets_constrain_go_only_when_the_crop_is_uncovered() {
         wrote,
         [("geometry.constrain".to_string(), ParamValue::Bool(false))],
         "a tilt at 100% uncovers the corners"
+    );
+}
+
+struct PerspectiveCropOfATool {
+    def: prism_core::tool::ToolDef,
+    ctx: Ctx,
+    params: prism_core::Params,
+}
+
+impl PerspectiveCropOfATool {
+    fn of(rect: Rect, corners: [Pt; 4]) -> Self {
+        let def = engine()
+            .registry()
+            .tool(&ToolId::new("builtin.geometry"))
+            .unwrap()
+            .clone();
+        let mut params = def.default_params();
+        let perspective = prism_core::params::OptionKey::new("perspective");
+        set_field(&mut params, "crop", "aspect", perspective);
+        set_field(&mut params, "crop", "rect", rect);
+        let corners = corners_within_the_crop(corners);
+        set_field(&mut params, "crop", "corners", corners);
+        Self {
+            def,
+            ctx: Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75)),
+            params,
+        }
+    }
+
+    fn corners(&self) -> [Pt; 4] {
+        let handles = value(
+            self.def
+                .callbacks
+                .handles(Caller::Plan, &self.params, &self.ctx),
+        );
+        ["tl", "tr", "br", "bl"].map(|id| handles.iter().find(|h| h.id == id).unwrap().at)
+    }
+
+    fn drag(&mut self, handle: &str, to: Pt) {
+        value(
+            self.def
+                .drag(Caller::Plan, &mut self.params, &self.ctx, handle, to),
+        );
+    }
+
+    fn change(&mut self, path: &str, v: ParamValue) {
+        self.def
+            .apply_param_with(
+                Caller::Plan,
+                &mut self.params,
+                &ParamPath::parse(path).unwrap(),
+                v,
+                || self.ctx.clone(),
+            )
+            .unwrap();
+    }
+
+    fn output_size(&self) -> [f32; 2] {
+        let out = value(self.def.callbacks.bounds(
+            Caller::Plan,
+            &self.params,
+            &self.ctx,
+            self.ctx.frame,
+        ));
+        [out.width(), out.height()]
+    }
+
+    fn photo_at(&self, share_of_the_output: [f32; 2]) -> Pt {
+        let size = self.output_size();
+        let [x, y] = [0, 1].map(|i| share_of_the_output[i] * size[i]);
+        value(
+            self.def
+                .callbacks
+                .inverse(Caller::Plan, &self.params, &self.ctx, Pt::new(x, y)),
+        )
+    }
+}
+
+const OUTPUT_CORNERS: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+
+#[track_caller]
+fn assert_same_points(got: [Pt; 4], want: [Pt; 4], what: &str) {
+    assert!(
+        got.iter().zip(&want).all(|(g, w)| g.dist(*w) < 1e-4),
+        "{what}: {got:?}, expected {want:?}"
+    );
+}
+
+fn inner_rect() -> Rect {
+    Rect::new(Pt::new(0.2, 0.15), Pt::new(0.8, 0.6))
+}
+
+const RECT_CORNERS: [Pt; 4] = [
+    Pt { x: 0.0, y: 0.0 },
+    Pt { x: 1.0, y: 0.0 },
+    Pt { x: 1.0, y: 1.0 },
+    Pt { x: 0.0, y: 1.0 },
+];
+
+#[test]
+fn a_perspective_crop_drags_each_corner_in_any_direction_and_leaves_the_others() {
+    for (i, handle) in ["tl", "tr", "br", "bl"].into_iter().enumerate() {
+        for (dx, dy) in [(0.1, 0.0), (0.0, 0.08), (-0.1, 0.05), (0.07, -0.1)] {
+            let mut crop = PerspectiveCropOfATool::of(inner_rect(), RECT_CORNERS);
+            let mut want = crop.corners();
+            want[i] = Pt::new(want[i].x + dx, want[i].y + dy);
+            crop.drag(handle, want[i]);
+            assert_same_points(crop.corners(), want, handle);
+        }
+    }
+    let mut crop = PerspectiveCropOfATool::of(inner_rect(), RECT_CORNERS);
+    let mut want = crop.corners();
+    crop.drag("tl", Pt::new(-3.0, 0.3));
+    want[0] = Pt::new(0.0, 0.3);
+    assert_same_points(crop.corners(), want, "held inside the frame");
+}
+
+#[test]
+fn a_perspective_corner_stops_before_the_crop_turns_concave() {
+    for (i, handle) in ["tl", "tr", "br", "bl"].into_iter().enumerate() {
+        let mut crop = PerspectiveCropOfATool::of(inner_rect(), RECT_CORNERS);
+        let before = crop.corners();
+        let opposite = before[(i + 2) % 4];
+        crop.drag(handle, opposite);
+        let after = crop.corners();
+        for n in 0..4 {
+            let [a, b, c] = [0, 1, 2].map(|step| after[(n + step) % 4]);
+            let turn = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            assert!(turn > 0.0, "{handle} past the diagonal: {after:?}");
+        }
+        assert!(
+            after[i].dist(before[i]) > 0.2,
+            "{handle} follows until then"
+        );
+        crop.drag(handle, before[i]);
+        assert_same_points(crop.corners(), before, "and comes back");
+    }
+}
+
+#[test]
+fn a_perspective_crop_is_straightened_into_the_whole_output() {
+    let crop = PerspectiveCropOfATool::of(inner_rect(), SKEWED_CORNERS);
+    let corners = crop.corners();
+    assert_same_points(
+        OUTPUT_CORNERS.map(|at| crop.photo_at(at)),
+        corners,
+        "output corners",
+    );
+    let longer = |a: [usize; 2], b: [usize; 2]| {
+        [a, b]
+            .map(|[from, to]| corners[from].dist(corners[to]))
+            .into_iter()
+            .fold(0.0, f32::max)
+    };
+    let [w, h] = crop.output_size();
+    assert!((w - longer([0, 1], [3, 2])).abs() < 1e-5 && (h - longer([1, 2], [0, 3])).abs() < 1e-5);
+    let centre = crop.photo_at([0.5, 0.5]);
+    let back = value(
+        crop.def
+            .callbacks
+            .forward(Caller::Plan, &crop.params, &crop.ctx, centre),
+    );
+    assert!(back.dist(Pt::new(w * 0.5, h * 0.5)) < 1e-4, "{back:?}");
+    let on_both_diagonals = |a: Pt, b: Pt| {
+        ((b.x - a.x) * (centre.y - a.y) - (b.y - a.y) * (centre.x - a.x)).abs() < 1e-4
+    };
+    assert!(
+        on_both_diagonals(corners[0], corners[2]) && on_both_diagonals(corners[1], corners[3]),
+        "straight lines stay straight"
+    );
+}
+
+#[test]
+fn a_perspective_crop_with_the_corners_of_its_rect_is_the_free_crop() {
+    let mut crop = PerspectiveCropOfATool::of(inner_rect(), RECT_CORNERS);
+    let perspective = (crop.output_size(), crop.photo_at([0.3, 0.7]));
+    crop.change("crop.aspect", ParamValue::Enum("free".into()));
+    assert_eq!((crop.output_size(), crop.photo_at([0.3, 0.7])), perspective);
+}
+
+#[test]
+fn saved_corners_that_are_not_convex_crop_to_the_rect() {
+    let mut folded = RECT_CORNERS;
+    folded.swap(0, 2);
+    let crop = PerspectiveCropOfATool::of(inner_rect(), folded);
+    let rect = PerspectiveCropOfATool::of(inner_rect(), RECT_CORNERS);
+    assert_same_points(crop.corners(), rect.corners(), "folded corners");
+    assert_eq!(crop.output_size(), rect.output_size());
+}
+
+#[test]
+fn flips_mirror_the_perspective_corners_and_a_quarter_turn_resets_them() {
+    for (path, seen_before_at) in [
+        (
+            "crop.flip_h",
+            (|[u, v]| [1.0 - u, v]) as fn([f32; 2]) -> [f32; 2],
+        ),
+        ("crop.flip_v", |[u, v]| [u, 1.0 - v]),
+    ] {
+        let mut crop = PerspectiveCropOfATool::of(inner_rect(), SKEWED_CORNERS);
+        let outputs = [[0.0, 0.0], [0.9, 0.2], [0.4, 0.7], [0.1, 1.0]];
+        let want = outputs.map(|at| crop.photo_at(seen_before_at(at)));
+        crop.change(path, ParamValue::Bool(true));
+        assert_same_points(outputs.map(|at| crop.photo_at(at)), want, path);
+    }
+    let mut crop = PerspectiveCropOfATool::of(inner_rect(), SKEWED_CORNERS);
+    crop.change("crop.rotate90", ParamValue::Enum("90".into()));
+    let whole = Rect::from_size(0.75, 1.0);
+    assert_same_points(
+        crop.corners(),
+        [
+            whole.min,
+            Pt::new(whole.max.x, 0.0),
+            whole.max,
+            Pt::new(0.0, whole.max.y),
+        ],
+        "turned",
+    );
+}
+
+#[test]
+fn constrain_fits_the_perspective_corners_and_not_their_rect() {
+    let whole = Rect::from_size(1.0, 0.75);
+    let diamond = [(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)].map(|(x, y)| Pt::new(x, y));
+    let scale_after_a_tilt = |corners: [Pt; 4]| {
+        let mut crop = PerspectiveCropOfATool::of(whole, corners);
+        crop.change("geometry.rotate", ParamValue::Float(-8.0));
+        let scale = crop.params.at_as::<f32>(param_path!("geometry.scale"));
+        assert!(
+            value(crop.def.cropped(Caller::Plan, &crop.params, &crop.ctx)).is_empty(),
+            "constrain holds: the corners are covered"
+        );
+        scale.unwrap()
+    };
+    let rect = scale_after_a_tilt(RECT_CORNERS);
+    let skewed = scale_after_a_tilt(SKEWED_CORNERS);
+    assert_eq!(
+        scale_after_a_tilt(diamond),
+        100.0,
+        "corners at the middle of each side stay covered"
+    );
+    assert!(
+        skewed > 100.0 && skewed < rect,
+        "skewed corners zoom in, by less than their rect: {skewed} against {rect}"
+    );
+    let mut uncovered = PerspectiveCropOfATool::of(whole, SKEWED_CORNERS);
+    set_field(&mut uncovered.params, "geometry", "rotate", 20.0f32);
+    assert!(
+        !value(
+            uncovered
+                .def
+                .cropped(Caller::Plan, &uncovered.params, &uncovered.ctx)
+        )
+        .is_empty(),
+        "corners left uncovered let constrain go"
+    );
+}
+
+#[test]
+fn v7_crops_migrate_to_the_corners_of_their_rect() {
+    let def = engine()
+        .registry()
+        .tool(&ToolId::new("builtin.geometry"))
+        .unwrap()
+        .clone();
+    let mut saved = def.default_params();
+    if let Some(ParamValue::Struct(crop)) = saved.value_mut("crop") {
+        crop.remove("corners");
+    }
+    assert_eq!(
+        value(def.callbacks.migrate(7, saved)),
+        def.default_params(),
+        "an untouched v7 crop is still at its defaults"
     );
 }
