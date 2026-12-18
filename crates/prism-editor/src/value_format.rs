@@ -393,7 +393,7 @@ mod tests {
         };
         assert_eq!(dragged(ParamUnit::Stops, (-5.0, 5.0), 1.25041), "+1.25");
         assert_eq!(dragged(ParamUnit::Plain, WHOLE_RANGE, -22.351_237), "-22");
-        assert_eq!(dragged(ParamUnit::Degrees, (0.0, 360.0), 212.4321), "212.4");
+        assert_eq!(dragged(ParamUnit::Degrees, (0.0, 360.0), 212.432_17), "212.4");
         let percent = ValueFormat::WHOLE_PERCENT_OF_ONE;
         assert_eq!(percent.as_a_drag_sets_it(0.4242, (0.0, 1.0)), 0.42);
     }
