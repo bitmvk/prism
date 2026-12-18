@@ -46,7 +46,8 @@ impl SampleEvery {
                 ),
             ],
         });
-        let module = crate::gpu::create_shader_module_from_wgsl(device, include_str!("sample_every.wgsl"));
+        let module =
+            crate::gpu::create_shader_module_from_wgsl(device, include_str!("sample_every.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sample every"),
             bind_group_layouts: &[Some(&layout)],

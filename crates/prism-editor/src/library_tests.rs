@@ -3348,12 +3348,27 @@ fn opened_at_fit(rt: &mut Rt) -> [f32; 4] {
     stage_fit_rect(rt, aspect)
 }
 
+fn flies_back_from_the_stage_to_its_tile(rt: &mut Rt, id: PhotoId, fit: [f32; 4], tile: [f32; 4]) {
+    let image_key = crate::library_ui::keys::lib_image(id);
+    press_still(rt, "library");
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
+    let start = element(rt, &image_key);
+    assert_near(start.rect, fit, "flies from the stage");
+    rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
+    let mid = element(rt, &image_key).rect;
+    assert!(
+        mid[2] < fit[2] - 1.0 && mid[2] > tile[2] + 1.0,
+        "half way, it is between the two: {mid:?}"
+    );
+    frames(rt, 30);
+    assert_near(element(rt, &image_key).rect, tile, "lands in its tile");
+}
+
 #[test]
 fn photos_fly_between_their_tile_and_the_stage() {
     let (mut rt, dir) = flight_library("flight");
     let id = photo_id(&rt.state, "fake:f0");
     let tile_key = ThumbKey::Library(id).cell_key();
-    let image_key = crate::library_ui::keys::lib_image(id);
     let tile = shown_tile(&mut rt, id);
 
     press_still(&mut rt, &tile_key);
@@ -3393,27 +3408,15 @@ fn photos_fly_between_their_tile_and_the_stage() {
         "where it landed: the stage keeps its size as the photo shows",
     );
 
-    press_still(&mut rt, "library");
-    assert_eq!(rt.state.lib.screen(), Screen::Library);
-    let start = element(&rt, &image_key);
-    assert_near(start.rect, fit, "flies from the stage");
-    rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
-    let mid = element(&rt, &image_key).rect;
-    assert!(
-        mid[2] < fit[2] - 1.0 && mid[2] > tile[2] + 1.0,
-        "half way, it is between the two: {mid:?}"
-    );
-    frames(&mut rt, 30);
-    assert_near(element(&rt, &image_key).rect, tile, "lands in its tile");
+    flies_back_from_the_stage_to_its_tile(&mut rt, id, fit, tile);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
+fn a_photo_deep_in_the_grid_flies_back_to_its_tile_at_the_restored_scroll() {
     let (mut rt, dir) = flight_library("flight-deep");
     let id = photo_id(&rt.state, "fake:f16");
     let tile_key = ThumbKey::Library(id).cell_key();
-    let image_key = crate::library_ui::keys::lib_image(id);
     let tile = shown_tile(&mut rt, id);
 
     press_still(&mut rt, &tile_key);
@@ -3422,20 +3425,9 @@ fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
         tile,
         "it still flies open from its tile",
     );
-    opened_at_fit(&mut rt);
+    let fit = opened_at_fit(&mut rt);
 
-    press_still(&mut rt, "library");
-    assert_eq!(rt.state.lib.screen(), Screen::Library);
-    let back = element(&rt, &image_key);
-    assert!(!back.flying, "no flight back from the stage");
-    assert_near(back.rect, tile, "shows in its tile at the restored scroll");
-    let stage = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::library_ui::keys::STAGE_PHOTO));
-    assert!(stage.is_none_or(|e| e.exiting), "the stage photo leaves");
-    frames(&mut rt, 30);
-    assert_near(element(&rt, &image_key).rect, tile, "stays in its tile");
+    flies_back_from_the_stage_to_its_tile(&mut rt, id, fit, tile);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

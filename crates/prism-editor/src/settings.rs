@@ -27,9 +27,10 @@ impl<'p> EveryChangeTried<'p> {
 
     pub(crate) fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) {
         let json = serde_json::to_string(value).expect("a setting has a JSON form");
-        let tried = self
-            .prefs
-            .set(key, &rune_json::parse_owned(&json).expect("serde writes JSON"));
+        let tried = self.prefs.set(
+            key,
+            &rune_json::parse_owned(&json).expect("serde writes JSON"),
+        );
         self.note(tried);
     }
 

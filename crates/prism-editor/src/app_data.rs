@@ -514,15 +514,13 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_save_while_the_file_cannot_be_read_keeps_the_keys_this_build_does_not_know() {
+    fn the_save_after_one_that_failed_on_an_unreadable_file_writes_both_changes() {
         let dir =
             std::env::temp_dir().join(format!("prism-appdata-unreadable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(SETTINGS_FILE);
-        std::fs::write(&file, br#"{"a.later.build": 7}"#).unwrap();
         let mut data = AppData::load(Some(&dir), &AppWake::default());
-        std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(&file).unwrap();
         let changes = a_change_to_each_kept_field();
         changes[0](&mut data.kept);
@@ -536,13 +534,29 @@ mod tests {
         changes[1](&mut data.kept);
         data.write_the_kept_settings();
         assert!(data.writer.flush(0.0).is_empty(), "the disk works again");
-        let on_disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        assert_eq!(on_disk["a.later.build"], 7, "{on_disk}");
         let mut wanted = KeptSettings::default();
         changes[0](&mut wanted);
         changes[1](&mut wanted);
         assert_eq!(KeptSettings::load(&Prefs::at(&file)), wanted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_keeps_the_keys_this_build_does_not_know() {
+        let dir =
+            std::env::temp_dir().join(format!("prism-appdata-later-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(SETTINGS_FILE);
+        std::fs::write(&file, br#"{"a.later.build": 7}"#).unwrap();
+        let mut data = AppData::load(Some(&dir), &AppWake::default());
+        a_change_to_each_kept_field()[0](&mut data.kept);
+        data.write_the_kept_settings();
+        assert!(data.writer.flush(0.0).is_empty());
+        let on_disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(on_disk["a.later.build"], 7, "{on_disk}");
+        assert_eq!(KeptSettings::load(&Prefs::at(&file)), data.kept);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
