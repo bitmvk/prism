@@ -2106,6 +2106,24 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
         c.points
     );
 
+    let held = curve_of(&rt, &master).points[2];
+    let (x, y) = at(gr, held.x, held.y);
+    let (x, y) = (x + 12.0, y + 9.0);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 3.0, y);
+    rt.frame(1.0 / 60.0);
+    let nudged = curve_of(&rt, &master).points[2];
+    let graph_w = widgets::curve_graph_rect(gr[2], gr[3])[2];
+    assert!(
+        (nudged.x - held.x - 3.0 / graph_w).abs() < 1e-3 && (nudged.y - held.y).abs() < 1e-3,
+        "a point held off its centre moves by the finger's travel: {held:?} → {nudged:?}"
+    );
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y);
+    settle(&mut rt, "point put back", idle);
+
     let (x, y) = at(gr, 0.8, curve_of(&rt, &master).eval(0.8, false));
     rt.frame(1.0);
     rt.pointer_down(x, y);

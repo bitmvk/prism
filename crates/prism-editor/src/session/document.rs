@@ -127,6 +127,7 @@ struct GestureStart {
     version: ContentVersion,
     drawn_by_an_overlay: bool,
     following: GestureFollowing,
+    committed_the_pending_tool: Option<PendingTool>,
 }
 
 impl GestureStart {
@@ -139,6 +140,7 @@ impl GestureStart {
             version,
             drawn_by_an_overlay: false,
             following: GestureFollowing::default(),
+            committed_the_pending_tool: None,
         }
     }
 
@@ -475,6 +477,21 @@ impl Document {
         self.restore(&before, its_contexts, eng)
     }
 
+    pub(in crate::session) fn take_back_the_gesture(&mut self, eng: &Engine) -> Applied<()> {
+        let was_pending =
+            (self.gesture_start.as_mut()).and_then(|start| start.committed_the_pending_tool.take());
+        let taken_back = self.abandon_gesture(eng);
+        let (Some(()), Some(pending)) = (taken_back.out, was_pending) else {
+            return taken_back;
+        };
+        self.open = OpenTool::Pending(pending);
+        self.with_pending = OnceCell::new();
+        Applied {
+            out: Some(()),
+            pending: self.pending_after_the_record_changed(),
+        }
+    }
+
     fn restore(&mut self, to: &EditRecord, its_contexts: ContextsAt, eng: &Engine) -> Applied<()> {
         let Some(rec) = self.rec.as_mut() else {
             return Applied::nothing_applied();
@@ -610,6 +627,7 @@ impl Document {
         set: impl FnOnce(&mut Instance) -> Result<(), T>,
     ) -> Option<Result<(), T>> {
         let mut pending = self.take_pending()?;
+        let before = pending.clone();
         if let Err(refused) = set(&mut pending.instance) {
             self.open = OpenTool::Pending(pending);
             return Some(Err(refused));
@@ -629,6 +647,9 @@ impl Document {
         );
         if out.is_some() {
             self.open = OpenTool::Committed(id);
+            if let Some(start) = &mut self.gesture_start {
+                start.committed_the_pending_tool = Some(before);
+            }
         }
         out.map(Ok)
     }

@@ -61,11 +61,7 @@ impl State {
     }
 
     pub(crate) fn drag_detail(&self) -> DragDetail {
-        if self.phone() {
-            DragDetail::PHONE
-        } else {
-            self.session.rendered.desk_drag_detail.now()
-        }
+        self.session.rendered.drag_detail.now()
     }
 
     pub(crate) fn drag_long_edge(&self) -> f32 {
@@ -79,12 +75,10 @@ impl State {
     }
 
     pub(crate) fn an_interactive_render_took(&mut self, ms: u64) {
-        if !self.phone() {
-            self.session
-                .rendered
-                .desk_drag_detail
-                .an_interactive_render_took(ms);
-        }
+        self.session
+            .rendered
+            .drag_detail
+            .an_interactive_render_took(ms);
     }
 
     pub(crate) fn waiting_on_open_or_export(&self) -> bool {
@@ -1669,7 +1663,7 @@ pub(crate) fn render_preview(
     crop_view: Option<CropView>,
     edit_rev: DrawnVersion,
 ) -> Result<PreviewOut, String> {
-    let drag_long_edge = PREVIEW_LONG_EDGE * DragDetail::PHONE.screen_share;
+    let drag_long_edge = PREVIEW_LONG_EDGE * DragDetail::THIRD.screen_share;
     render_preview_with(
         eng,
         rec,

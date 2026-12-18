@@ -3433,9 +3433,12 @@ fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     rt.pointer_up(x + 30.0, y + 10.0);
     settle(&mut rt, "crop moved", idle);
     let r = crop_rect_of(&rt, id);
+    let first_move = StagePt::new(15.0, 5.0);
+    let moved = StagePt::new(30.0, 10.0)
+        - crate::photo_gesture::part_within_the_slop(first_move, RUNE_TOUCH_SLOP_PT);
     let (dx, dy) = (
-        30.0 / img.size.width * frame.width(),
-        10.0 / img.size.height * frame.height(),
+        moved.x / img.size.width * frame.width(),
+        moved.y / img.size.height * frame.height(),
     );
     assert!(
         (r.min.x - (crop.min.x - dx)).abs() < 1e-3 && (r.min.y - (crop.min.y - dy)).abs() < 1e-3,

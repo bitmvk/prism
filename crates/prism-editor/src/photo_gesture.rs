@@ -7,7 +7,7 @@ pub(crate) enum PhotoGesture {
     Tap { pans_from: Option<StagePt> },
     DoubleTapZoom(DoubleTapDrag),
     Adjust(AdjustDrag),
-    Pan { from: StagePt },
+    Pan { from: StagePt, slop: StagePt },
     CropPinch,
     Pinch,
     Wheel,
@@ -32,6 +32,14 @@ pub(crate) struct DoubleTapDrag {
 
 pub(crate) fn left_the_slop(offset: StagePt) -> bool {
     offset.length() >= RUNE_TOUCH_SLOP_PT
+}
+
+pub(crate) fn part_within_the_slop(offset: StagePt, slop_pt: f32) -> StagePt {
+    let length = offset.length();
+    if length <= slop_pt {
+        return offset;
+    }
+    offset * (slop_pt / length)
 }
 
 impl PhotoGesture {
@@ -91,7 +99,10 @@ impl PhotoGesture {
         match *self {
             Self::Tap {
                 pans_from: Some(from),
-            } if left_the_slop(offset) => Some(Self::Pan { from }),
+            } if left_the_slop(offset) => Some(Self::Pan {
+                from,
+                slop: part_within_the_slop(offset, RUNE_TOUCH_SLOP_PT),
+            }),
             Self::DoubleTapZoom(drag) if !drag.zooms && left_the_slop(offset) => {
                 Some(Self::DoubleTapZoom(DoubleTapDrag {
                     zooms: true,
@@ -117,7 +128,7 @@ impl PhotoGesture {
     pub(crate) fn pans_from(&self) -> Option<StagePt> {
         match *self {
             Self::Tap { pans_from } => pans_from,
-            Self::Pan { from } => Some(from),
+            Self::Pan { from, .. } => Some(from),
             Self::DoubleTapZoom(_)
             | Self::Adjust(_)
             | Self::CropPinch

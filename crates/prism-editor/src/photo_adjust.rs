@@ -2,6 +2,7 @@ use crate::document::Progress;
 use crate::needs::Needs;
 use crate::photo_gesture::PhotoGesture;
 use crate::settings::PhotoDrag;
+use crate::value_format::ValueFormat;
 use crate::{
     Field, PanelView, State, child, crop_view, current_scalar, eyedropper, guides_tab_open,
     has_canvas_targets, panel_view, set_param, visible_specs,
@@ -13,7 +14,7 @@ use rune::{Color, Direction, Drag, El, Shadow, Tx, col, el, row, text};
 
 pub(crate) const PICK_STEP_PT: f32 = 28.0;
 const PICK_ROWS: usize = 9;
-pub(crate) const AXIS_TRAVEL_PT: f32 = 20.0;
+pub(crate) const AXIS_TRAVEL_PT: f32 = crate::RUNE_TOUCH_SLOP_PT;
 const PICK_DOMINANCE: f32 = 1.5;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +23,12 @@ struct Slider {
     label: String,
     range: (f32, f32),
     unit: ParamUnit,
+}
+
+impl Slider {
+    fn format(&self) -> ValueFormat {
+        ValueFormat::of(self.unit, self.range, 0.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,8 +160,10 @@ fn current_value(s: &State, id: InstanceId, slider: &Slider) -> f32 {
 }
 
 fn value_at(g: &AdjustDrag, dx: f32, width: f32) -> f32 {
-    let (lo, hi) = g.sliders[g.active].range;
-    (g.start_value + dx / width.max(1.0) * (hi - lo)).clamp(lo, hi)
+    let slider = &g.sliders[g.active];
+    let (lo, hi) = slider.range;
+    let next = g.start_value + dx / width.max(1.0) * (hi - lo);
+    slider.format().as_a_drag_sets_it(next, slider.range)
 }
 
 fn forward_dx(d: &Drag) -> f32 {
@@ -245,8 +254,7 @@ pub(crate) fn overlay(s: &State) -> Option<El> {
     let accent = tok::accent(0, true);
     let value_text = |i: usize| {
         let sl = &g.sliders[i];
-        crate::value_format::ValueFormat::of(sl.unit, sl.range, 0.0)
-            .label(current_value(s, g.id, sl))
+        sl.format().label(current_value(s, g.id, sl))
     };
     let card = |key: &str| {
         col()

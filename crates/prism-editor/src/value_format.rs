@@ -4,6 +4,8 @@ pub(crate) const WHOLE_NUMBER_RANGE_MIN_SPAN: f32 = 10.0;
 
 pub(crate) const MAX_TYPED_DECIMALS: usize = 4;
 
+const DRAG_POSITIONS_PER_RANGE_MIN: f64 = 50.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sign {
     OnlyWhenNegative,
@@ -98,6 +100,22 @@ impl ValueFormat {
     pub(crate) fn to_typed_precision(shown: f32) -> f32 {
         let scale = 10f64.powi(MAX_TYPED_DECIMALS as i32);
         ((f64::from(shown) * scale).round() / scale) as f32
+    }
+
+    pub(crate) fn as_a_drag_sets_it(self, stored: f32, range: (f32, f32)) -> f32 {
+        if stored <= range.0 || stored >= range.1 {
+            return stored.clamp(range.0, range.1);
+        }
+        let shown_span = f64::from(range.1 - range.0) * f64::from(self.shown_per_stored);
+        let grains_per_shown = (self.decimals..=MAX_TYPED_DECIMALS)
+            .map(|decimals| 10f64.powi(decimals as i32))
+            .find(|grains| shown_span * grains >= DRAG_POSITIONS_PER_RANGE_MIN);
+        let Some(grains_per_shown) = grains_per_shown else {
+            return stored;
+        };
+        let grains_per_stored = grains_per_shown * f64::from(self.shown_per_stored);
+        let solid = (f64::from(stored) * grains_per_stored).round() / grains_per_stored;
+        (solid as f32).clamp(range.0, range.1)
     }
 
     fn rounded(self, stored: f32, decimals: usize) -> String {
@@ -287,7 +305,11 @@ mod tests {
     #[test]
     fn the_exact_entry_keeps_up_to_four_decimals_without_trailing_zeros() {
         let plain = ValueFormat::of(ParamUnit::Plain, FRACTIONAL_RANGE, 0.0);
-        assert_eq!(plain.label(0.123456), "0.12", "the label keeps its own decimals");
+        assert_eq!(
+            plain.label(0.123456),
+            "0.12",
+            "the label keeps its own decimals"
+        );
         assert_eq!(plain.exact_entry(0.123456), "0.1235");
         assert_eq!(plain.exact_entry(0.5), "0.5");
         assert_eq!(plain.exact_entry(1.0), "1");
@@ -295,7 +317,40 @@ mod tests {
         let ev = ValueFormat::of(ParamUnit::Stops, (-5.0, 5.0), 0.0);
         assert_eq!(ev.exact_entry(1.504), "+1.504");
         assert_eq!(ev.exact_entry(0.0), "+0");
-        assert_eq!(ValueFormat::WHOLE_PERCENT_OF_ONE.exact_entry(0.123456), "12.3456");
+        assert_eq!(
+            ValueFormat::WHOLE_PERCENT_OF_ONE.exact_entry(0.123456),
+            "12.3456"
+        );
+    }
+
+    #[test]
+    fn a_drag_sets_the_value_its_label_shows() {
+        let dragged = |unit, range, stored| {
+            let f = ValueFormat::of(unit, range, 0.0);
+            let set = f.as_a_drag_sets_it(stored, range);
+            assert_eq!(f.label(set), f.label(stored));
+            f.exact_entry(set)
+        };
+        assert_eq!(dragged(ParamUnit::Stops, (-5.0, 5.0), 1.25041), "+1.25");
+        assert_eq!(dragged(ParamUnit::Plain, WHOLE_RANGE, -22.351), "-22");
+        assert_eq!(dragged(ParamUnit::Degrees, (0.0, 360.0), 212.4321), "212.4");
+        let percent = ValueFormat::WHOLE_PERCENT_OF_ONE;
+        assert_eq!(percent.as_a_drag_sets_it(0.4242, (0.0, 1.0)), 0.42);
+    }
+
+    #[test]
+    fn a_drag_over_a_range_too_narrow_for_the_labels_decimals_keeps_finer_ones() {
+        let range = (0.0, 0.05);
+        let f = ValueFormat::of(ParamUnit::LongEdgeFraction, range, 0.0);
+        assert_eq!(f.as_a_drag_sets_it(0.012_34, range), 0.012);
+    }
+
+    #[test]
+    fn a_drag_past_a_fractional_end_of_the_range_sets_that_end() {
+        let range = (0.125, 2.126);
+        let f = ValueFormat::of(ParamUnit::Plain, range, 0.0);
+        assert_eq!(f.as_a_drag_sets_it(0.1, range), 0.125);
+        assert_eq!(f.as_a_drag_sets_it(2.2, range), 2.126);
     }
 
     #[test]

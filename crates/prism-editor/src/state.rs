@@ -79,7 +79,7 @@ pub struct State {
     pub(crate) pins: tool_row::Pins,
     pub(crate) eyedropper: eyedropper::Eyedropper,
     pub(crate) wheel_drag: Option<WheelVal>,
-    pub(crate) curve_drag: Option<Curve>,
+    pub(crate) curve_drag: Option<widgets::CurveDrag>,
     pub(crate) canvas_drag: Option<CanvasDrag>,
     pub(crate) drag_moved: HashSet<String>,
     pub(crate) axis_lock: HashMap<String, widgets::AxisLock>,
@@ -510,6 +510,19 @@ impl State {
             self.after_document_change();
         }
         Some(out)
+    }
+
+    pub(crate) fn take_back_the_gesture(&mut self) {
+        let Some(eng) = self.engine.cloned() else {
+            return;
+        };
+        eng.end_gesture();
+        if self
+            .session
+            .take_back_the_gesture(ByAStateApplier(()), &eng)
+        {
+            self.after_document_change();
+        }
     }
 
     pub(crate) fn follow_a_tool_reload(
