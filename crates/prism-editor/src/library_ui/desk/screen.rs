@@ -62,7 +62,7 @@ pub(super) const SIDE_PAD: f32 = 12.0;
 pub(super) const ROW_TARGET_H: f32 = 170.0;
 pub(super) const GAP: f32 = 4.0;
 pub(super) const DAY_H: f32 = 36.0;
-pub(super) const GRID_PAD: f32 = 14.0;
+pub(crate) const GRID_PAD: f32 = 14.0;
 pub(super) const GRID_ASPECTS_SHOWN: std::ops::RangeInclusive<f32> = 0.3..=4.0;
 pub(super) const INFO_PREVIEW_ASPECTS_SHOWN: std::ops::RangeInclusive<f32> = 0.5..=2.5;
 pub(super) const INFO_PREVIEW_W: f32 = INFO_W - 28.0;
@@ -616,8 +616,7 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
                 .px(GRID_PAD)
                 .gap(8.0)
                 .center_y()
-                .child(chips)
-                .child(el().grow(1.0))
+                .child(chips.grow(1.0).min_w(0.0).scroll_x())
                 .children(s.tablet().then(|| select_button(s)))
                 .child(
                     toggle(

@@ -5496,6 +5496,21 @@ fn the_tablet_library_drops_the_details_in_portrait_and_every_control_fits_a_fin
 }
 
 #[test]
+fn the_tablet_filter_row_keeps_sorting_on_screen_in_portrait() {
+    let rt = tablet_on(phone(), TABLET_PORTRAIT);
+    let toolbar = rect_of(&rt, "desk-lib-toolbar");
+    let sort = rect_of(&rt, "desk-lib-sort");
+    let (toolbar_right, sort_right) = (toolbar[0] + toolbar[2], sort[0] + sort[2]);
+    assert!(
+        sort_right + crate::library_ui::desk::screen::GRID_PAD <= toolbar_right + 0.5,
+        "sorting ends at {sort_right} in a toolbar that ends at {toolbar_right}"
+    );
+    let raw_chip = rect_of(&rt, "desk-lib-chip-raw");
+    let select = rect_of(&rt, crate::library_ui::keys::DESK_LIB_SELECT);
+    assert!(raw_chip[2] > 0.0 && select[0] + select[2] <= sort[0]);
+}
+
+#[test]
 fn holding_a_photo_on_a_tablet_opens_its_menu_and_a_choice_is_carried_out() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c"]);
