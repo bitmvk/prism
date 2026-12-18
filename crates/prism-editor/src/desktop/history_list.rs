@@ -1,7 +1,7 @@
 use super::*;
 use crate::{ButtonFeel, IntoButton};
 
-pub(super) fn list(s: &State) -> El {
+pub(crate) fn list(s: &State) -> El {
     let t = tok::theme(true);
     let labels = history::labels(s);
     let (done, undone) = (&labels.done, &labels.undone);

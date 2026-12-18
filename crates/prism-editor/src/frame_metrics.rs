@@ -59,11 +59,16 @@ impl FrameMetrics {
         }
     }
 
-    pub(crate) fn safe_bottom(&self) -> f32 {
+    pub(crate) fn safe_area(&self) -> [f32; 4] {
         match self.safe_area {
-            Measured::Measured([_, _, bottom, _]) => bottom,
-            Measured::Unmeasured => 0.0,
+            Measured::Measured(insets) => insets,
+            Measured::Unmeasured => [0.0; 4],
         }
+    }
+
+    pub(crate) fn safe_bottom(&self) -> f32 {
+        let [_, _, bottom, _] = self.safe_area();
+        bottom
     }
 
     pub(crate) fn window_width(&self) -> Option<f32> {

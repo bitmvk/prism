@@ -67,6 +67,12 @@ ui_icons! {
     PanelLeft => "panel-left.svg",
     PanelRight => "panel-right.svg",
     Compare => "square-split-horizontal.svg",
+    Crop => "crop.svg",
+    Light => "sun.svg",
+    Color => "palette.svg",
+    Curve => "spline.svg",
+    Detail => "triangle.svg",
+    Effects => "sparkles.svg",
 }
 
 pub(crate) const A_TOOL_WITHOUT_ITS_ICON: UiIcon = UiIcon::Adjust;

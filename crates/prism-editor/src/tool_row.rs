@@ -842,7 +842,7 @@ fn grid(key: &str) -> El {
         .gap(GRID_GAP)
 }
 
-fn browser(s: &State, eng: &Engine) -> El {
+pub(crate) fn browser(s: &State, eng: &Engine) -> El {
     let offered = offered(s, eng);
     let tab = s
         .tools_tab

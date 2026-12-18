@@ -9,6 +9,7 @@ mod dates;
 mod meta;
 pub(crate) mod scan;
 pub(crate) mod screen;
+pub(crate) mod tablet;
 
 use dates::*;
 use meta::*;
@@ -145,7 +146,7 @@ struct DeskCounts {
 
 type CountsKey = (LibraryRevision, HourNumber, Vec<String>, Collection);
 
-type RowsKey = (crate::kept::Version, u32, Group);
+type RowsKey = (crate::kept::Version, u32, u32, Group);
 
 pub(crate) struct Desk {
     pub(crate) collection: Collection,
@@ -156,6 +157,9 @@ pub(crate) struct Desk {
     pub(crate) focus: Option<PhotoId>,
     anchor: Option<PhotoId>,
     pub(crate) preview: bool,
+    pub(crate) details_open: bool,
+    sidebar: tablet::SidebarShown,
+    row_h: f32,
     collapsed: HashSet<String>,
     scans: Jobs<String, Vec<(String, String)>>,
     scanned: bool,
@@ -179,6 +183,9 @@ impl Desk {
             focus: None,
             anchor: None,
             preview: false,
+            details_open: false,
+            sidebar: tablet::SidebarShown::default(),
+            row_h: tablet::ROW_H_BEFORE_A_PINCH,
             collapsed: HashSet::new(),
             scans: wake.pool("prism-scan", 1),
             scanned: false,

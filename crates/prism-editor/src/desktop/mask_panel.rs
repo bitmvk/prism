@@ -11,7 +11,7 @@ const SWATCH: f32 = 14.0;
 const SUB_HEAD_SHORTER_THAN_A_SECTION_BY: f32 = 6.0;
 const MASK_ROW_TALLER_BY: f32 = 4.0;
 
-pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
+pub(crate) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
     let t = tok::theme(true);
     let Some(rec) = s.session.doc.rec() else {
         return col();
@@ -446,7 +446,7 @@ pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
         .is_some_and(|rec| masks::top_masks(rec).any(|m| m.id() == id));
     if !is_mask
         || s.fingers_press_it()
-        || !s.side_shown(Side::Right)
+        || !s.desk.sides.shown(Side::Right)
         || tabs::Tab::of(s) != tabs::Tab::Masks
     {
         return None;

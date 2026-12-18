@@ -1224,38 +1224,8 @@ fn tablet(size: (f32, f32)) -> Rt {
 }
 
 #[test]
-fn a_tablet_shows_both_panels_in_landscape_and_one_at_a_time_in_portrait() {
-    let rt = tablet((1210.0, 834.0));
-    assert!(rt.state.side_shown(Side::Left) && rt.state.side_shown(Side::Right));
-    assert!(shown(&rt, "desk-left-scroll") && shown(&rt, crate::chrome::keys::PANEL));
-
-    let mut rt = tablet((834.0, 1210.0));
-    assert!(!rt.state.side_shown(Side::Left) && rt.state.side_shown(Side::Right));
-    rt.update(|s, _| s.toggle_side(Side::Left));
-    rt.frame(1.0);
-    assert!(rt.state.side_shown(Side::Left) && !rt.state.side_shown(Side::Right));
-    assert!(shown(&rt, "desk-left-scroll") && !shown(&rt, crate::chrome::keys::PANEL));
-    rt.update(|s, _| s.toggle_side(Side::Left));
-    assert!(!rt.state.side_shown(Side::Left) && !rt.state.side_shown(Side::Right));
-}
-
-#[test]
 fn what_the_pointer_reveals_on_hover_is_already_visible_to_a_finger() {
     let rest = |rt: &Rt| Sizes::of(&rt.state).row_button_opacity_at_rest;
     assert_eq!(rest(&desk()), 0.0);
     assert!(rest(&tablet((1210.0, 834.0))) > 0.0);
-}
-
-#[test]
-fn every_scope_channel_fits_inside_a_tablets_right_panel() {
-    let rt = tablet((1210.0, 834.0));
-    let rect = |key: &str| {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("no element `{key}`"))
-            .rect
-    };
-    let (panel, blue) = (rect("desk-right"), rect("desk-scope-channel-blue"));
-    assert!(blue[0] + blue[2] <= panel[0] + panel[2]);
 }

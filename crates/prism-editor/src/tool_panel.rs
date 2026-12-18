@@ -95,6 +95,8 @@ impl ToolPicks {
 }
 
 const INT_SLIDER_STEP: f32 = 1.0;
+const SLIDER_COLUMN_GAP: f32 = 32.0;
+const NARROWEST_SLIDER_COLUMN_W: f32 = 240.0;
 
 pub(crate) struct ParamItem<'a> {
     pub(crate) label: Cow<'a, str>,
@@ -302,6 +304,9 @@ impl Ctl<'_> {
         parent: Option<&ParamPath>,
         items: Vec<ParamItem<'_>>,
     ) -> Vec<El> {
+        if let Some(column_w) = self.column_w_of_two(&items) {
+            return self.two_columns(&items, column_w);
+        }
         let t = tok::theme(true);
         let mut wheels: Vec<widgets::WheelEntry> = items
             .iter()
@@ -394,6 +399,34 @@ impl Ctl<'_> {
             out.push(self.value(item));
         }
         out
+    }
+
+    fn column_w_of_two(&self, items: &[ParamItem<'_>]) -> Option<f32> {
+        let only_sliders = items
+            .iter()
+            .all(|item| matches!(item.kind, ParamKind::Float { .. } | ParamKind::Int { .. }));
+        let column_w = (self.width - SLIDER_COLUMN_GAP) / 2.0;
+        (self.state.tablet()
+            && items.len() > 1
+            && only_sliders
+            && column_w >= NARROWEST_SLIDER_COLUMN_W)
+            .then_some(column_w)
+    }
+
+    fn two_columns(&self, items: &[ParamItem<'_>], column_w: f32) -> Vec<El> {
+        let column = Ctl {
+            width: column_w,
+            ..*self
+        };
+        items
+            .chunks(2)
+            .map(|pair| {
+                row().w_full().gap(SLIDER_COLUMN_GAP).children(
+                    pair.iter()
+                        .map(|item| el().w(column_w).child(column.value(item))),
+                )
+            })
+            .collect()
     }
 
     pub(crate) fn value(&self, item: &ParamItem<'_>) -> El {

@@ -8,44 +8,30 @@ use crate::{ButtonFeel, IntoButton};
 
 pub(super) const SIDEBAR_W: f32 = 236.0;
 pub(super) const INFO_W: f32 = 284.0;
+pub(super) const TOOLBAR_H: f32 = 44.0;
 pub(super) const STATUS_H: f32 = 26.0;
 
 struct Sizes {
-    toolbar_h: f32,
-    chips_h: f32,
-    chip_h: f32,
-    chip_pad_x: f32,
     side_row_h: f32,
     side_icon: f32,
-    open_button_h: f32,
-    settings_h: f32,
     action_h: f32,
+    clear_button: f32,
     selection_bar_h: f32,
 }
 
 const POINTER: Sizes = Sizes {
-    toolbar_h: 44.0,
-    chips_h: 34.0,
-    chip_h: 24.0,
-    chip_pad_x: 10.0,
     side_row_h: 26.0,
     side_icon: 14.0,
-    open_button_h: 30.0,
-    settings_h: 28.0,
     action_h: 28.0,
+    clear_button: 24.0,
     selection_bar_h: 40.0,
 };
 
 const FINGER: Sizes = Sizes {
-    toolbar_h: 56.0,
-    chips_h: 48.0,
-    chip_h: 36.0,
-    chip_pad_x: 14.0,
     side_row_h: 44.0,
     side_icon: 18.0,
-    open_button_h: 44.0,
-    settings_h: 44.0,
     action_h: 44.0,
+    clear_button: 36.0,
     selection_bar_h: 56.0,
 };
 
@@ -62,7 +48,7 @@ pub(super) const SIDE_PAD: f32 = 12.0;
 pub(super) const ROW_TARGET_H: f32 = 170.0;
 pub(super) const GAP: f32 = 4.0;
 pub(super) const DAY_H: f32 = 36.0;
-pub(crate) const GRID_PAD: f32 = 14.0;
+pub(super) const GRID_PAD: f32 = 14.0;
 pub(super) const GRID_ASPECTS_SHOWN: std::ops::RangeInclusive<f32> = 0.3..=4.0;
 pub(super) const INFO_PREVIEW_ASPECTS_SHOWN: std::ops::RangeInclusive<f32> = 0.5..=2.5;
 pub(super) const INFO_PREVIEW_W: f32 = INFO_W - 28.0;
@@ -123,14 +109,29 @@ pub(crate) fn justify(aspects: &[(PhotoId, f32)], width: f32, target: f32, gap: 
     rows
 }
 
-pub(super) fn items(s: &State, photos: &[ShownPhoto], width: f32) -> Vec<Item> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct GridShape {
+    pub(super) row_target_h: f32,
+    pub(super) side_pad: f32,
+    pub(super) above: f32,
+    pub(super) below: f32,
+}
+
+const DESKTOP_GRID: GridShape = GridShape {
+    row_target_h: ROW_TARGET_H,
+    side_pad: GRID_PAD,
+    above: 0.0,
+    below: 72.0,
+};
+
+pub(super) fn items(s: &State, photos: &[ShownPhoto], width: f32, row_target_h: f32) -> Vec<Item> {
     let day_of = |p: &ShownPhoto| p.day_taken_when_sorted_by_it;
     if s.lib.desk.group == Group::None || s.lib.desk.sort != Sort::Taken {
         let a: Vec<(PhotoId, f32)> = photos
             .iter()
             .map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN)))
             .collect();
-        return justify(&a, width, ROW_TARGET_H, GAP);
+        return justify(&a, width, row_target_h, GAP);
     }
     let mut out = Vec::new();
     let mut i = 0;
@@ -148,7 +149,7 @@ pub(super) fn items(s: &State, photos: &[ShownPhoto], width: f32) -> Vec<Item> {
             .iter()
             .map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN)))
             .collect();
-        out.extend(justify(&a, width, ROW_TARGET_H, GAP));
+        out.extend(justify(&a, width, row_target_h, GAP));
         i = j;
     }
     out
@@ -212,12 +213,12 @@ pub(super) fn open_button<'i>(
     key: &str,
     icon_id: impl Into<IconId<'i>>,
     label: &str,
-    chord: Option<&str>,
+    chord: &str,
 ) -> El {
     let t = tok::theme(true);
     row()
         .w_full()
-        .h(Sizes::of(s).open_button_h)
+        .h(30.0)
         .px(10.0)
         .gap(8.0)
         .center_y()
@@ -225,10 +226,7 @@ pub(super) fn open_button<'i>(
         .fill(Color::WHITE.alpha(0.05))
         .border(1.0, Color::WHITE.alpha(0.08))
         .into_button(key, label, ButtonFeel::OpenFile)
-        .help(match chord {
-            Some(chord) => format!("{label} ({chord})"),
-            None => label.to_string(),
-        })
+        .help(format!("{label} ({chord})"))
         .el()
         .child(icon(s, icon_id, 15.0).a11y_hidden())
         .child(
@@ -238,48 +236,12 @@ pub(super) fn open_button<'i>(
                 .grow(1.0)
                 .a11y_hidden(),
         )
-        .children(chord.map(|chord| {
+        .child(
             text(chord.to_string())
                 .font(SMALL)
                 .color(t.text_secondary)
-                .a11y_hidden()
-        }))
-}
-
-fn ways_to_add_photos(s: &State) -> [El; 2] {
-    if s.reads_folders_in_place() {
-        [
-            open_button(
-                s,
-                "desk-lib-open-folder",
-                UiIcon::Folder,
-                "Open folder…",
-                Some("Ctrl+Shift+O"),
-            )
-            .on_press(open_folder),
-            open_button(
-                s,
-                "desk-lib-open-files",
-                UiIcon::Image,
-                "Open files…",
-                Some("Ctrl+O"),
-            )
-            .on_press(open_files),
-        ]
-    } else {
-        [
-            open_button(s, "desk-lib-add-photos", UiIcon::Image, "Add photos…", None)
-                .on_press(open_picker),
-            open_button(
-                s,
-                "desk-lib-import-files",
-                UiIcon::Folder,
-                "Import files…",
-                None,
-            )
-            .on_press(pick_files),
-        ]
-    }
+                .a11y_hidden(),
+        )
 }
 
 pub(super) fn sidebar(s: &State) -> El {
@@ -329,9 +291,8 @@ pub(super) fn sidebar(s: &State) -> El {
                 0.0,
             )
             .on_press(pick(Collection::Recent)),
-        );
-    if s.reads_folders_in_place() {
-        list = list.child(
+        )
+        .child(
             row().w_full().child(section("FOLDERS").grow(1.0)).child(
                 el().size(22.0, 22.0)
                     .mr(6.0)
@@ -344,8 +305,7 @@ pub(super) fn sidebar(s: &State) -> El {
                     .on_press(open_folder),
             ),
         );
-    }
-    if s.reads_folders_in_place() && folders.is_empty() {
+    if folders.is_empty() {
         list = list.child(
             text("Open a folder to keep its photos here. Prism reads them in place.")
                 .font(SMALL)
@@ -434,7 +394,7 @@ pub(super) fn sidebar(s: &State) -> El {
             }
         }
     }
-    if s.reads_folders_in_place() && counts.opened > 0 {
+    if counts.opened > 0 {
         list = list.child(section("OPENED FILES")).child(
             side_row(
                 s,
@@ -458,7 +418,26 @@ pub(super) fn sidebar(s: &State) -> El {
                 .w_full()
                 .padding(10.0)
                 .gap(6.0)
-                .children(ways_to_add_photos(s)),
+                .child(
+                    open_button(
+                        s,
+                        "desk-lib-open-folder",
+                        UiIcon::Folder,
+                        "Open folder…",
+                        "Ctrl+Shift+O",
+                    )
+                    .on_press(open_folder),
+                )
+                .child(
+                    open_button(
+                        s,
+                        "desk-lib-open-files",
+                        UiIcon::Image,
+                        "Open files…",
+                        "Ctrl+O",
+                    )
+                    .on_press(open_files),
+                ),
         )
         .child(
             col()
@@ -470,9 +449,9 @@ pub(super) fn sidebar(s: &State) -> El {
                 .scroll(ScrollSpec::default()),
         )
         .child(
-            row().w_full().px(10.0).py(4.0).center_y().child(
+            row().w_full().h(36.0).px(10.0).center_y().child(
                 row()
-                    .h(Sizes::of(s).settings_h)
+                    .h(28.0)
                     .px(8.0)
                     .gap(8.0)
                     .center_y()
@@ -506,12 +485,12 @@ pub(super) fn collection_title(s: &State) -> String {
     }
 }
 
-fn chip(sizes: &Sizes, key: String, label: &str, on: bool) -> El {
+pub(super) fn chip(key: String, label: &str, on: bool) -> El {
     let t = tok::theme(true);
-    el().h(sizes.chip_h)
-        .px(sizes.chip_pad_x)
+    el().h(24.0)
+        .px(10.0)
         .center()
-        .radius(sizes.chip_h / 2.0)
+        .radius(12.0)
         .fill(if on {
             tok::accent(0, true)
         } else {
@@ -529,12 +508,11 @@ fn chip(sizes: &Sizes, key: String, label: &str, on: bool) -> El {
 }
 
 pub(super) fn toolbar(s: &State, shown: usize) -> El {
-    let sizes = Sizes::of(s);
     let t = tok::theme(true);
     let search = row()
         .key("desk-lib-search-box")
         .w(240.0)
-        .h(sizes.action_h)
+        .h(28.0)
         .px(8.0)
         .gap(6.0)
         .center_y()
@@ -557,7 +535,6 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
     for (c, n) in Chip::ALL.into_iter().zip(counts.chips_in_collection) {
         chips = chips.child(
             chip(
-                sizes,
                 format!("desk-lib-chip-{}", c.title().to_lowercase()),
                 &format!("{} {n}", c.title()),
                 s.lib.desk.chip == c,
@@ -569,7 +546,7 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
     let sort = s.lib.desk.sort;
     let toggle = |key: &str, label: String, help: &str| {
         row()
-            .h(sizes.chip_h)
+            .h(26.0)
             .px(8.0)
             .center_y()
             .radius(5.0)
@@ -589,7 +566,7 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
         .child(
             row()
                 .w_full()
-                .h(sizes.toolbar_h)
+                .h(TOOLBAR_H)
                 .px(GRID_PAD)
                 .gap(12.0)
                 .center_y()
@@ -612,12 +589,12 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
         .child(
             row()
                 .w_full()
-                .h(sizes.chips_h)
+                .h(34.0)
                 .px(GRID_PAD)
                 .gap(8.0)
                 .center_y()
-                .child(chips.grow(1.0).min_w(0.0).scroll_x())
-                .children(s.tablet().then(|| select_button(s)))
+                .child(chips)
+                .child(el().grow(1.0))
                 .child(
                     toggle(
                         "desk-lib-group",
@@ -646,23 +623,6 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
         )
 }
 
-fn select_button(s: &State) -> El {
-    let selecting = s.lib.selecting;
-    chip(
-        Sizes::of(s),
-        crate::library_ui::keys::DESK_LIB_SELECT.into(),
-        if selecting { "Done" } else { "Select" },
-        selecting,
-    )
-    .on_press(move |s: &mut State| match selecting {
-        true => stop_selecting(s),
-        false => {
-            s.lib.selection.clear();
-            s.lib.selecting = true;
-        }
-    })
-}
-
 const REMOVED_PHOTO: &str = "Removed";
 
 fn tile_of_a_photo_removed_since_the_grid_was_laid_out(x: f32, w: f32, h: f32) -> El {
@@ -684,8 +644,9 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> 
         .lib
         .thumbs
         .record_demand(&ThumbKey::Library(id), w.max(h) * scale);
-    let selected = s.lib.selection.contains(id);
-    let focused = s.lib.desk.focus == Some(id);
+    let taps_open_it = s.tablet() && !s.lib.selecting;
+    let selected = s.lib.selection.contains(id) && !taps_open_it;
+    let focused = s.lib.desk.focus == Some(id) && !s.tablet();
     let missing = s.lib.missing.contains(&id);
     let mut c = el()
         .pin(Some(x), Some(0.0), None, None)
@@ -709,11 +670,15 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> 
             )
             .a11y_hidden(),
         )
-        .on_press(move |s: &mut State, tx: &mut Tx| press_photo(s, id, tx.mods()))
-        .on_double_press(move |s: &mut State| open_photo(s, id))
         .on_secondary_press(move |s: &mut State, at: rune::PointerPress, tx: &mut Tx| {
             photo_menu(s, id, at, tx)
         });
+    c = match s.tablet() {
+        true => c.on_press(move |s: &mut State| tablet::tap_photo(s, id)),
+        false => c
+            .on_press(move |s: &mut State, tx: &mut Tx| press_photo(s, id, tx.mods()))
+            .on_double_press(move |s: &mut State| open_photo(s, id)),
+    };
     if is_raw(&p.name) {
         c = c.child(
             el().pin(Some(6.0), Some(6.0), None, None)
@@ -768,6 +733,9 @@ pub(super) fn photo_menu(s: &mut State, id: PhotoId, at: rune::PointerPress, tx:
     if s.reads_folders_in_place() {
         rows.push(("show", "Show in folder".to_string(), true));
     }
+    if s.tablet() {
+        rows.push(("details", "Details".to_string(), true));
+    }
     rows.extend([
         ("-", String::new(), true),
         ("copy", "Copy edits".to_string(), n == 1),
@@ -784,6 +752,7 @@ pub(super) fn photo_menu(s: &mut State, id: PhotoId, at: rune::PointerPress, tx:
         move |s: &mut State, picked: Option<&str>, tx: &mut Tx| match picked {
             Some("edit") => open_photo(s, id),
             Some("show") => show_in_folder(s, id, tx),
+            Some("details") => s.lib.desk.details_open = true,
             Some("copy") => copy_edits(s),
             Some("paste") => ask_paste(s),
             Some("reset") => s.lib.confirm = Some(LibraryConfirm::Reset),
@@ -808,18 +777,20 @@ pub(super) fn show_in_folder(s: &mut State, id: PhotoId, tx: &mut Tx) {
     }
 }
 
-pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
+pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32, shape: GridShape) -> El {
     let width = rune::memo::layout_size("desk-lib-grid-scroll")
-        .map(|sz| sz[0] - 2.0 * GRID_PAD)
+        .map(|sz| sz[0] - 2.0 * shape.side_pad)
         .filter(|w| *w > 1.0)
         .unwrap_or(800.0);
-    let items = s
-        .lib
-        .desk
-        .rows
-        .get((shown.version(), width.to_bits(), s.lib.desk.group), || {
-            items(s, &shown.photos, width)
-        });
+    let items = s.lib.desk.rows.get(
+        (
+            shown.version(),
+            width.to_bits(),
+            shape.row_target_h.to_bits(),
+            s.lib.desk.group,
+        ),
+        || items(s, &shown.photos, width, shape.row_target_h),
+    );
     let key_items = items.clone();
     let build_items = items.clone();
     col()
@@ -833,11 +804,12 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
                 .key("desk-lib-grid")
                 .w_full()
                 .growth(GrowthSpec::default())
-                .px(GRID_PAD)
-                .pb(72.0)
+                .px(shape.side_pad)
+                .pt(shape.above)
+                .pb(shape.below)
                 .virtual_rows(
                     items.len(),
-                    ROW_TARGET_H,
+                    shape.row_target_h,
                     move |_: &State, i| match key_items.get(i) {
                         Some(Item::Day { label, .. }) => format!("desk-lib-day-{label}").into(),
                         Some(Item::Row { h, tiles }) => match tiles.first() {
@@ -892,7 +864,11 @@ pub(crate) fn folder_toggle_key(folder: &str) -> String {
 
 pub(super) fn selection_bar(s: &State) -> Option<El> {
     let n = s.lib.selection.len();
-    let shown_from = if s.lib.selecting { 1 } else { 2 };
+    let shown_from = match (s.tablet(), s.lib.selecting) {
+        (_, true) => 1,
+        (false, false) => 2,
+        (true, false) => usize::MAX,
+    };
     if n < shown_from || s.lib.batch.is_some() {
         return None;
     }
@@ -948,7 +924,7 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
                 }),
             )
             .child(
-                el().size(Sizes::of(s).chip_h, Sizes::of(s).chip_h)
+                el().size(Sizes::of(s).clear_button, Sizes::of(s).clear_button)
                     .center()
                     .radius(5.0)
                     .into_button("desk-lib-sel-clear", "Clear selection", ButtonFeel::Row)
@@ -1084,8 +1060,12 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
         .child(lines)
         .child(el().grow(1.0))
         .child(
-            button("desk-lib-info-edit", "Edit photo", DialogTone::Primary)
-                .on_press(move |s: &mut State| open_photo(s, id)),
+            button("desk-lib-info-edit", "Edit photo", DialogTone::Primary).on_press(
+                move |s: &mut State| {
+                    tablet::close_details(s);
+                    open_photo(s, id)
+                },
+            ),
         )
         .children(s.reads_folders_in_place().then(|| {
             button(
@@ -1098,6 +1078,7 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
         .child(
             button("desk-lib-info-export", "Export…", DialogTone::Secondary).on_press(
                 move |s: &mut State| {
+                    tablet::close_details(s);
                     s.lib.selection.set_all([id]);
                     ask_export(s);
                 },
@@ -1105,7 +1086,7 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
         )
 }
 
-pub(super) fn status_bar(s: &State, shown: usize, covered_below: f32) -> El {
+pub(super) fn status_bar(s: &State, shown: usize) -> El {
     let t = tok::theme(true);
     let n = s.lib.selection.len();
     let mut left = format!("{shown} photo{}", plural(shown));
@@ -1118,8 +1099,7 @@ pub(super) fn status_bar(s: &State, shown: usize, covered_below: f32) -> El {
     row()
         .key("desk-lib-status")
         .w_full()
-        .h(STATUS_H + covered_below)
-        .pb(covered_below)
+        .h(STATUS_H)
         .px(GRID_PAD)
         .gap(16.0)
         .center_y()
@@ -1127,10 +1107,7 @@ pub(super) fn status_bar(s: &State, shown: usize, covered_below: f32) -> El {
         .child(text(left).font(SMALL).color(t.text_secondary))
         .child(el().grow(1.0))
         .child(
-            text(match s.fingers_press_it() {
-                true => "Tap selects · Double-tap edits · Touch and hold for more",
-                false => "Click selects · Shift/Ctrl+click adds · Double-click or Enter edits · Space previews",
-            })
+            text("Click selects · Shift/Ctrl+click adds · Double-click or Enter edits · Space previews")
                 .font(SMALL)
                 .color(t.text_secondary.alpha(0.8))
                 .truncate()
@@ -1278,7 +1255,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::
                     .px(GRID_PAD)
                     .py(4.0)
             }))
-            .child(grid(s, &photos, scale))
+            .child(grid(s, &photos, scale, DESKTOP_GRID))
     };
     let mut centre = el()
         .key("desk-lib-centre")
@@ -1289,7 +1266,6 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::
             col()
                 .w_full()
                 .h_full()
-                .children(access_banner_shown(s).then(|| no_access_banner(s)))
                 .child(toolbar(s, photos.photos.len()))
                 .child(body),
         );
@@ -1309,10 +1285,8 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::
             centre,
             crate::chrome::ToastAreaPart::DeskLibraryCentre,
         ))
-        .children(
-            (!s.one_side_at_a_time()).then(|| el().w(1.0).h_full().fill(t.separator).a11y_hidden()),
-        )
-        .children((!s.one_side_at_a_time()).then(|| info_panel(s, scale)));
+        .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
+        .child(info_panel(s, scale));
     let mut out = col()
         .key("desk-library")
         .w_full()
@@ -1320,7 +1294,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::
         .pt(area[0])
         .fill(t.bg)
         .child(main)
-        .child(status_bar(s, photos.photos.len(), area[2]))
+        .child(status_bar(s, photos.photos.len()))
         .children(confirm_layers(s, avoid))
         .children(crate::desktop::popup_menu(s));
     if let Some(layers) = preview(s) {

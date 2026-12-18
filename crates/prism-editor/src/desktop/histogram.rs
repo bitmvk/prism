@@ -7,6 +7,7 @@ use rune::{LineCap, Pixels};
 use std::sync::Arc;
 
 const HEIGHT: f32 = 104.0;
+const CURVES_ONLY_H: f32 = 56.0;
 const BINS: usize = 256;
 const DRAWN_COLS: usize = 2 * BINS;
 const DRAWN_ROWS: usize = 2 * HEIGHT as usize;
@@ -44,7 +45,7 @@ const LUMA: Color = Color {
     a: 0.6,
 };
 
-pub(super) fn view(s: &State, width: f32) -> El {
+pub(crate) fn view(s: &State, width: f32) -> El {
     let v = s.desk.scope;
     let mut frame = el()
         .key(crate::desktop::keys::DESK_HISTOGRAM)
@@ -72,6 +73,19 @@ pub(super) fn view(s: &State, width: f32) -> El {
         .gap(6.0)
         .child(frame)
         .child(controls(s))
+}
+
+pub(crate) fn curves_only(s: &State, width: f32) -> Option<El> {
+    let shown = shown(s, &scopes(s)?.hist, Channel::All);
+    Some(
+        el().key(crate::desktop::keys::DESK_HISTOGRAM)
+            .w(width)
+            .h(CURVES_ONLY_H)
+            .mb(8.0)
+            .role("img")
+            .label(Mode::Histogram.help())
+            .pixels(shown.curves_drawn()),
+    )
 }
 
 fn graph(sc: &Scopes, shown: &Versioned<Shown>, mode: Mode, width: f32) -> El {

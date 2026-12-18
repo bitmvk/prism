@@ -113,8 +113,15 @@ pub(crate) fn look_consumers(s: &State) -> LookConsumers {
     if s.phone() {
         return LookConsumers::NONE;
     }
+    let scopes_shown = match s.tablet() {
+        true => {
+            crate::tablet::Drawer::of(s) == Some(crate::tablet::Drawer::Layers)
+                && !s.session.stage.chrome_hidden
+        }
+        false => s.desk.sides.shown(Side::Right),
+    };
     LookConsumers {
-        scope: s.side_shown(Side::Right).then_some(s.desk.scope.mode),
+        scope: scopes_shown.then_some(s.desk.scope.mode),
     }
 }
 

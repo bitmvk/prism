@@ -724,7 +724,7 @@ fn editor_panel_view(s: &State) -> PanelView {
 }
 
 pub(crate) fn can_toggle_chrome(s: &State) -> bool {
-    if !s.phone() || s.session.doc.rec().is_none() || !s.has_preview {
+    if !s.fingers_press_it() || s.session.doc.rec().is_none() || !s.has_preview {
         return false;
     }
     if s.masks.layer_selected() {
@@ -1039,7 +1039,7 @@ pub(crate) fn takes_presses(e: El) -> El {
 fn top_bar_height(s: &State) -> f32 {
     match s.phone() {
         true => HEADER_H,
-        false => crate::desktop::Sizes::of(s).bar_h,
+        false => crate::desktop::BAR_H,
     }
 }
 
@@ -1090,13 +1090,19 @@ enum ToastArea {
     Within(WindowRect),
 }
 
-fn toast_area(s: &State) -> ToastArea {
+fn toast_area(s: &State, safe_top: f32) -> ToastArea {
     use crate::library_ui::Screen;
     let areas = &s.lib.toast_areas;
     let within = |rect: Measured<WindowRect>| match rect {
         Measured::Measured(rect) => ToastArea::Within(rect),
         Measured::Unmeasured => ToastArea::UnderTheTopBar,
     };
+    let floating_chrome = s.tablet() && matches!(s.lib.screen(), Screen::Editor | Screen::Library);
+    if floating_chrome {
+        return ToastArea::Below {
+            y: crate::tablet::toasts_start_below(safe_top),
+        };
+    }
     match (s.lib.screen(), s.phone()) {
         (Screen::Editor, false) => within(areas.stage),
         (Screen::Library, false) => within(areas.desk_library_centre),
@@ -1118,7 +1124,7 @@ const TOAST_INSET_TOP: f32 = 10.0;
 fn place_toast_host(s: &State, host: El, safe_top: f32) -> El {
     let under_the_top_bar = safe_top + top_bar_height(s);
     let inset = |room: f32| Some(room.max(0.0) + TOAST_INSET_X);
-    match (toast_area(s), s.metrics.window) {
+    match (toast_area(s, safe_top), s.metrics.window) {
         (ToastArea::Within([x, y, w, _]), Measured::Measured([window_w, _])) => host.pin(
             inset(x),
             Some(y.max(0.0) + TOAST_INSET_TOP),

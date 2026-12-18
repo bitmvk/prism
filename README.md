@@ -35,10 +35,14 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 Download `prism-<version>-ipad.ipa` from the [releases](../../releases) and open it in SideStore
 (or AltStore), which signs it with your own Apple ID. Requires iPadOS 16 or newer.
 
-The iPad runs the desktop layout with finger-sized controls: panels on both sides of the photo in
-landscape and one at a time in portrait. **Add photos…** picks from Photos, **Import files…** copies
-files from the Files app into Prism, touch and hold opens a photo's or a tool's menu, and **Select**
-picks several photos. Exports go to a "Prism" album or a folder chosen in Settings.
+The photo fills the screen between small floating toolbars. Tools are grouped into Crop, Light,
+Color, Curve, Detail, Effects and Masks, on the right in landscape and along the bottom in portrait;
+tapping an open group closes it, and **All tools** lists everything. The layers button holds the
+stack, the history and the scopes. Tap the photo to hide the controls, hold it to see the original.
+
+In the library a tap opens a photo, touch and hold opens its menu, **Select** picks several, and a
+pinch resizes the grid. **+** adds photos from Photos or copies files from the Files app into Prism.
+Exports go to a "Prism" album or a folder chosen in Settings.
 
 ## Workspace
 

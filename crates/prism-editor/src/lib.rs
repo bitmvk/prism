@@ -66,6 +66,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn screen(s: &State, cx: &mut Cx<State>) -> El {
     let scale = cx.env().scale.max(0.5);
     match s.lib.screen() {
+        library_ui::Screen::Library if s.tablet() => {
+            let avoid = layers::avoiding_the_keyboard(cx);
+            return library_ui::desk::tablet::view(s, cx.safe_area(), scale, avoid);
+        }
         library_ui::Screen::Library if !s.phone() => {
             let avoid = layers::avoiding_the_keyboard(cx);
             return library_ui::desk::screen::view(s, cx.safe_area(), scale, avoid);
@@ -79,6 +83,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
             let avoid = layers::avoiding_the_keyboard(cx);
             return settings_ui::view(s, cx.safe_area(), avoid);
         }
+        library_ui::Screen::Editor if s.tablet() => return tablet::view(s, cx),
         library_ui::Screen::Editor if !s.phone() => return desktop::view(s, cx),
         library_ui::Screen::Editor => {}
     }
@@ -252,6 +257,7 @@ mod stack;
 mod stack_panel;
 mod stage;
 mod state;
+mod tablet;
 mod tool_panel;
 use chrome::*;
 use gpu_image::GpuImage;

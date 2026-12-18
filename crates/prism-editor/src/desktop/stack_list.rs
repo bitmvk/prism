@@ -5,7 +5,7 @@ use rune::PointerPress;
 
 const DEPTH_INDENT: f32 = 16.0;
 
-pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
+pub(crate) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let t = tok::theme(true);
     let place = place(s);
     let mut c = col()
@@ -16,12 +16,15 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let raw = rec.raw().filter(|_| place == Place::Stack);
     if top_first.is_empty() && raw.is_none() {
         return c.child(
-            text("No tools yet. Add one from the panel on the right.")
-                .key("desk-stack-empty")
-                .font(ROW_FONT)
-                .color(t.text_secondary)
-                .wrap()
-                .py(4.0),
+            text(match s.tablet() {
+                true => "No tools yet.",
+                false => "No tools yet. Add one from the panel on the right.",
+            })
+            .key("desk-stack-empty")
+            .font(ROW_FONT)
+            .color(t.text_secondary)
+            .wrap()
+            .py(4.0),
         );
     }
     for e in top_first {
@@ -193,7 +196,7 @@ fn entry_row(
 }
 
 pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
-    if s.fingers_press_it() || !s.side_shown(Side::Left) {
+    if s.fingers_press_it() || !s.desk.sides.shown(Side::Left) {
         return None;
     }
     rename::InlineAt::over(s, id, crate::desktop::keys::desk_entry_name(id))

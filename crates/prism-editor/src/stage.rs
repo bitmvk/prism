@@ -116,6 +116,10 @@ impl ZoomView {
         fit_in(stage, self.geometry.covers, aspect)
     }
 
+    pub(crate) fn open_room(&self, stage: StageSize) -> StageRect {
+        open_room(stage, self.geometry.covers)
+    }
+
     pub(crate) fn covers_in(&self, stage: StageSize) -> StageInsets {
         covers_in(self.geometry.covers, stage)
     }
@@ -138,9 +142,12 @@ impl ZoomView {
             bottom: b,
             left: l,
         } = self.covers_in(stage);
+        let room = self.open_room(stage).size;
+        let at_fit = img.width <= room.width * ZOOMED_PAST_FIT
+            && img.height <= room.height * ZOOMED_PAST_FIT;
         let axis = |pan: f32, img: f32, side: f32, lo: f32, hi: f32| {
             let centre = (lo - hi) * 0.5;
-            let reach = if self.geometry.crop_pan {
+            let reach = if self.geometry.crop_pan && !at_fit {
                 img * 0.5
             } else {
                 (img - (side - lo - hi)) * 0.5
@@ -368,8 +375,10 @@ pub(crate) struct ZoomAnim {
     pub(crate) anchor: Option<StagePt>,
 }
 
+const LARGEST_SHARE_OF_A_SIDE_COVERED: f32 = 0.45;
+
 pub(crate) fn covers_in(covers: StageInsets, stage: StageSize) -> StageInsets {
-    let cap = |v: f32, side: f32| v.min(side * 0.25).max(0.0);
+    let cap = |v: f32, side: f32| v.min(side * LARGEST_SHARE_OF_A_SIDE_COVERED).max(0.0);
     StageInsets {
         top: cap(covers.top, stage.height),
         right: cap(covers.right, stage.width),
@@ -390,20 +399,23 @@ pub(crate) fn fit_in(
     covers: StageInsets,
     aspect: crate::geometry::Aspect,
 ) -> StageRect {
+    aspect.fitted_in(open_room(stage, covers))
+}
+
+fn open_room(stage: StageSize, covers: StageInsets) -> StageRect {
     let inset = inset_in(stage);
     let StageInsets {
-        top: t,
-        right: r,
-        bottom: b,
-        left: l,
+        top,
+        right,
+        bottom,
+        left,
     } = covers_in(covers, stage);
-    let fit = aspect.fitted_in(StageRect::of_size(StageSize::new(
-        stage.width - 2.0 * inset - l - r,
-        stage.height - 2.0 * inset - t - b,
-    )));
     StageRect::new(
-        StagePt::new(fit.origin.x + inset + l, fit.origin.y + inset + t),
-        fit.size,
+        StagePt::new(inset + left, inset + top),
+        StageSize::new(
+            stage.width - 2.0 * inset - left - right,
+            stage.height - 2.0 * inset - top - bottom,
+        ),
     )
 }
 
@@ -560,8 +572,11 @@ pub(crate) fn chrome_target(s: &State, safe_bottom: f32) -> StageChrome {
     )
 }
 
-pub(crate) fn covers_target(_: &State) -> StageInsets {
-    StageInsets::NONE
+pub(crate) fn covers_target(s: &State) -> StageInsets {
+    match s.tablet() {
+        true => crate::tablet::covers(s),
+        false => StageInsets::NONE,
+    }
 }
 
 pub(crate) fn same_target(a: &StageTarget, b: &StageTarget) -> bool {
@@ -2004,6 +2019,7 @@ pub(crate) fn photo_stage(
         (c.children(library_ui::stage_photo(s, lay)), false)
     };
     let (preview, original_pixels_ready) = preview;
+    let covers = covers_target(s);
     let mut preview = crate::chrome::measures_toast_area(
         crate::frame_metrics::measures(preview, Part::Stage, None),
         crate::chrome::ToastAreaPart::Stage,
@@ -2016,7 +2032,12 @@ pub(crate) fn photo_stage(
         };
         let badge = if original_pixels_ready {
             el().key(crate::stage::keys::ORIGINAL_BADGE)
-                .pin(Some(20.0), Some(10.0), None, None)
+                .pin(
+                    Some(covers.left + 20.0),
+                    Some(covers.top + 10.0),
+                    None,
+                    None,
+                )
                 .h(28.0)
                 .px(10.0)
                 .radius(14.0)
@@ -2027,7 +2048,12 @@ pub(crate) fn photo_stage(
                 .child(text(held).font(type_::LABEL).color(t.text).nowrap())
         } else {
             el().key(crate::stage::keys::ORIGINAL_BADGE)
-                .pin(Some(20.0), Some(10.0), None, None)
+                .pin(
+                    Some(covers.left + 20.0),
+                    Some(covers.top + 10.0),
+                    None,
+                    None,
+                )
                 .h(28.0)
                 .px(10.0)
                 .radius(14.0)
@@ -2061,7 +2087,12 @@ pub(crate) fn photo_stage(
     {
         let indicator = takes_presses(el())
             .key(crate::stage::keys::RENDER_INDICATOR)
-            .pin(None, Some(10.0), Some(20.0), None)
+            .pin(
+                None,
+                Some(covers.top + 10.0),
+                Some(covers.right + 20.0),
+                None,
+            )
             .size(24.0, 24.0)
             .radius(12.0)
             .center()
@@ -2109,7 +2140,12 @@ pub(crate) fn photo_stage(
                     .nowrap(),
             );
         let reset_btn = el()
-            .pin(Some(12.0), None, None, Some(4.0))
+            .pin(
+                Some(covers.left + 12.0),
+                None,
+                None,
+                Some(covers.bottom + 4.0),
+            )
             .min_w(44.0)
             .min_h(44.0)
             .py(8.0)

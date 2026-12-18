@@ -5441,7 +5441,8 @@ fn the_tablet_library_imports_from_the_photo_library_and_never_offers_folders_in
     let mut rt = tablet_on(phone(), TABLET_LANDSCAPE);
     assert!(has(&rt, "desk-lib-empty-photos") && has(&rt, "desk-lib-empty-import"));
     assert!(!has(&rt, "desk-lib-open-folder") && !has(&rt, "desk-lib-add-folder"));
-    tap(&mut rt, "desk-lib-add-photos");
+    tap(&mut rt, "tablet-lib-add");
+    tap(&mut rt, "desk-popup-item-photos");
     settle(&mut rt, "listed", |s| s.lib.picker.items.is_some());
     rt.frame(0.0);
     tap(&mut rt, &ThumbKey::Media("fake:a".into()).cell_key());
@@ -5451,63 +5452,145 @@ fn the_tablet_library_imports_from_the_photo_library_and_never_offers_folders_in
     assert!(!has(&rt, "desk-lib-opened"));
 }
 
-#[test]
-fn select_on_a_tablet_makes_taps_add_photos_and_done_ends_it() {
-    let select = crate::library_ui::keys::DESK_LIB_SELECT;
-    let bar = crate::library_ui::keys::DESK_LIB_SELECTION_BAR;
+fn tablet_with_two_photos(size: (f32, f32)) -> (Rt, [PhotoId; 2]) {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c"]);
     settle(&mut rt, "imported", idle);
     rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Tablet));
-    rt.set_viewport(TABLET_LANDSCAPE, 2.0);
-    rt.frame(0.0);
-    let order = crate::library_ui::desk::shown(&rt.state).ids();
-    tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
-    assert!(!has(&rt, bar), "one tapped photo needs no bar");
+    rt.set_viewport(size, 2.0);
+    laid_out_in_its_measured_width(&mut rt);
+    let order = desk_shown_ids(&rt.state);
+    (rt, [order[0], order[1]])
+}
+
+#[test]
+fn a_tap_on_a_tablet_photo_opens_it() {
+    let (mut rt, [first, _]) = tablet_with_two_photos(TABLET_LANDSCAPE);
+    tap(&mut rt, &ThumbKey::Library(first).cell_key());
+    assert_eq!(rt.state.lib.screen(), Screen::Editor);
+}
+
+#[test]
+fn select_on_a_tablet_makes_taps_add_photos_and_done_ends_it() {
+    let select = crate::library_ui::keys::DESK_LIB_SELECT;
+    let bar = crate::library_ui::keys::DESK_LIB_SELECTION_BAR;
+    let (mut rt, [first, second]) = tablet_with_two_photos(TABLET_LANDSCAPE);
     tap(&mut rt, select);
     assert!(rt.state.lib.selection.is_empty(), "selecting starts empty");
-    tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
+    tap(&mut rt, &ThumbKey::Library(first).cell_key());
     assert!(has(&rt, bar), "the bar shows from the first photo");
-    tap(&mut rt, &ThumbKey::Library(order[1]).cell_key());
+    tap(&mut rt, &ThumbKey::Library(second).cell_key());
     assert_eq!(rt.state.lib.selection.len(), 2);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     tap(&mut rt, select);
     assert!(!rt.state.lib.selecting && rt.state.lib.selection.is_empty());
 }
 
 #[test]
-fn the_tablet_library_drops_the_details_in_portrait_and_every_control_fits_a_finger() {
-    const SMALLEST_FINGER_TARGET_PT: f32 = 36.0;
-    let mut rt = tablet_on(phone(), TABLET_LANDSCAPE);
-    assert!(has(&rt, "desk-lib-info"));
-    for key in [
-        "desk-lib-all",
-        "desk-lib-add-photos",
-        "desk-lib-chip-raw",
-        "desk-lib-sort",
-        crate::library_ui::keys::DESK_LIB_SELECT,
-        crate::library_ui::keys::LIBRARY_SETTINGS,
-    ] {
-        let h = rect_of(&rt, key)[3];
-        assert!(h >= SMALLEST_FINGER_TARGET_PT, "`{key}` is {h} pt high");
+fn every_tablet_library_control_fits_a_finger_and_stays_on_screen() {
+    const SMALLEST_FINGER_TARGET_PT: f32 = 44.0;
+    for size in [TABLET_LANDSCAPE, TABLET_PORTRAIT] {
+        let mut rt = tablet_on(phone(), size);
+        if !has(&rt, "desk-lib-sidebar") {
+            tap(&mut rt, "tablet-lib-sidebar-toggle");
+            rt.frame(1.0);
+        }
+        for key in [
+            "desk-lib-all",
+            "desk-lib-edited",
+            "desk-lib-recent",
+            "tablet-lib-sidebar-toggle",
+            "tablet-lib-add",
+            "tablet-lib-filter",
+            crate::library_ui::keys::DESK_LIB_SELECT,
+            crate::library_ui::keys::LIBRARY_SETTINGS,
+        ] {
+            let [x, y, w, h] = rect_of(&rt, key);
+            assert!(h >= SMALLEST_FINGER_TARGET_PT, "`{key}` is {h} pt high");
+            assert!(
+                x >= 0.0 && y >= 0.0 && x + w <= size.0 && y + h <= size.1,
+                "`{key}` leaves the window"
+            );
+        }
     }
-    rt.set_viewport(TABLET_PORTRAIT, 2.0);
-    laid_out_in_its_measured_width(&mut rt);
-    assert!(!has(&rt, "desk-lib-info"));
 }
 
 #[test]
-fn the_tablet_filter_row_keeps_sorting_on_screen_in_portrait() {
-    let rt = tablet_on(phone(), TABLET_PORTRAIT);
-    let toolbar = rect_of(&rt, "desk-lib-toolbar");
-    let sort = rect_of(&rt, "desk-lib-sort");
-    let (toolbar_right, sort_right) = (toolbar[0] + toolbar[2], sort[0] + sort[2]);
-    assert!(
-        sort_right + crate::library_ui::desk::screen::GRID_PAD <= toolbar_right + 0.5,
-        "sorting ends at {sort_right} in a toolbar that ends at {toolbar_right}"
-    );
-    let raw_chip = rect_of(&rt, "desk-lib-chip-raw");
-    let select = rect_of(&rt, crate::library_ui::keys::DESK_LIB_SELECT);
-    assert!(raw_chip[2] > 0.0 && select[0] + select[2] <= sort[0]);
+fn the_tablet_sidebar_starts_open_only_in_landscape_and_its_button_toggles_it() {
+    for (size, starts_open) in [(TABLET_LANDSCAPE, true), (TABLET_PORTRAIT, false)] {
+        let mut rt = tablet_on(phone(), size);
+        for shown in [starts_open, !starts_open, starts_open] {
+            assert_eq!(has(&rt, "desk-lib-sidebar"), shown);
+            tap(&mut rt, "tablet-lib-sidebar-toggle");
+            rt.frame(1.0);
+        }
+    }
+}
+
+#[test]
+fn the_tablet_filter_menu_keeps_sorts_and_groups() {
+    let (mut rt, _) = tablet_with_two_photos(TABLET_LANDSCAPE);
+    for (choice, chosen) in [
+        ("Edited", crate::library_ui::desk::Chip::Edited),
+        ("All photos", crate::library_ui::desk::Chip::All),
+    ] {
+        tap(&mut rt, "tablet-lib-filter");
+        tap(&mut rt, &format!("desk-popup-item-{choice}"));
+        assert_eq!(rt.state.lib.desk.chip, chosen);
+        assert_eq!(
+            desk_shown(&rt).is_empty(),
+            chosen == crate::library_ui::desk::Chip::Edited
+        );
+    }
+    tap(&mut rt, "tablet-lib-filter");
+    tap(&mut rt, "desk-popup-item-Sort by file name");
+    assert!(desk_shown(&rt).is_sorted());
+}
+
+#[test]
+fn pinching_the_tablet_grid_resizes_the_photos_within_limits_and_opens_none() {
+    const PINCH_STEPS: usize = 12;
+    let (mut rt, [first, _]) = tablet_with_two_photos(TABLET_PORTRAIT);
+    let cell = ThumbKey::Library(first).cell_key();
+    let centre = (TABLET_PORTRAIT.0 * 0.5, TABLET_PORTRAIT.1 * 0.5);
+    let mut clock = 0.0;
+    let mut pinch = |rt: &mut Rt, from: f32, to: f32| {
+        let mut fingers = |rt: &mut Rt, phase: rune::TouchPhase, apart: f32| {
+            clock += 1.0 / 60.0;
+            rt.touch(1, phase, centre.0 - apart * 0.5, centre.1, clock);
+            rt.touch(2, phase, centre.0 + apart * 0.5, centre.1, clock);
+            rt.frame(1.0 / 60.0);
+        };
+        fingers(rt, rune::TouchPhase::Started, from);
+        for step in 1..=PINCH_STEPS {
+            let apart = from + (to - from) * step as f32 / PINCH_STEPS as f32;
+            fingers(rt, rune::TouchPhase::Moved, apart);
+        }
+        fingers(rt, rune::TouchPhase::Ended, to);
+        laid_out_in_its_measured_width(rt);
+        rect_of(rt, &cell)[3]
+    };
+    let smaller = pinch(&mut rt, 400.0, 250.0);
+    assert!(smaller < 200.0, "pinched to {smaller}");
+    let bigger = pinch(&mut rt, 250.0, 400.0);
+    assert!(bigger > smaller, "spread from {smaller} to {bigger}");
+    for _ in 0..6 {
+        pinch(&mut rt, 500.0, 100.0);
+    }
+    assert!(pinch(&mut rt, 500.0, 100.0) >= 80.0);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
+}
+
+#[test]
+fn a_tablet_photo_shows_its_details_from_its_menu_and_escape_closes_them() {
+    let (mut rt, [first, _]) = tablet_with_two_photos(TABLET_LANDSCAPE);
+    long_press(&mut rt, &ThumbKey::Library(first).cell_key());
+    rt.frame(1.0);
+    tap(&mut rt, "desk-popup-item-details");
+    rt.frame(1.0);
+    assert!(has(&rt, "desk-lib-info-edit"));
+    escape(&mut rt);
+    assert!(!rt.state.lib.desk.details_open);
 }
 
 #[test]

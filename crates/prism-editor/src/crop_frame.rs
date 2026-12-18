@@ -360,23 +360,24 @@ fn framed(
 ) -> (f32, StagePt) {
     let stage = s.zoom().stage_size();
     let fit = s.zoom().fit_rect(stage, aspect);
-    let inset = s.zoom().inset_in(stage);
+    let room = s.zoom().open_room(stage).size;
+    let at_fit = (1.0, s.zoom().fit_pan());
     let (bw, bh) = (
         fit.size.width * (uv.u1 - uv.u0),
         fit.size.height * (uv.v1 - uv.v0),
     );
     if bw <= 0.0 || bh <= 0.0 {
-        return (1.0, StagePt::ORIGIN);
+        return at_fit;
     }
-    let z = ((stage.width - 2.0 * inset) / bw)
-        .min((stage.height - 2.0 * inset) / bh)
+    let z = (room.width / bw)
+        .min(room.height / bh)
         .clamp(1.0, s.zoom().max_zoom(s.session.shown.frame_px).max(1.0));
     if z <= 1.001 {
-        return (1.0, StagePt::ORIGIN);
+        return at_fit;
     }
     let (w, h) = (fit.size.width * z, fit.size.height * z);
     let centre = [(uv.u0 + uv.u1) * 0.5, (uv.v0 + uv.v1) * 0.5];
-    let pan = StagePt::new(w * (0.5 - centre[0]), h * (0.5 - centre[1]));
+    let pan = StagePt::new(w * (0.5 - centre[0]), h * (0.5 - centre[1])) + s.zoom().fit_pan();
     (
         z,
         s.zoom()
@@ -467,15 +468,15 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
     };
     let (uv, aspect) = box_uv(rect, frame);
     let stage = s.zoom().stage_size();
-    let inset = s.zoom().inset_in(stage);
+    let room = s.zoom().open_room(stage);
     let img = s.zoom().image_rect(stage, aspect);
     let x = |u: f32| img.origin.x + u * img.size.width;
     let y = |v: f32| img.origin.y + v * img.size.height;
     let tol = 0.5;
-    let fits = x(uv.u0) >= inset - tol
-        && y(uv.v0) >= inset - tol
-        && x(uv.u1) <= stage.width - inset + tol
-        && y(uv.v1) <= stage.height - inset + tol;
+    let fits = x(uv.u0) >= room.origin.x - tol
+        && y(uv.v0) >= room.origin.y - tol
+        && x(uv.u1) <= room.origin.x + room.size.width + tol
+        && y(uv.v1) <= room.origin.y + room.size.height + tol;
     if !fits {
         follow(s, id);
     }
