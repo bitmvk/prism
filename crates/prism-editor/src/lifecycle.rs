@@ -116,6 +116,7 @@ impl State {
         let deadline = Instant::now() + at_most;
         crate::library_ui::land_what_finished_but_was_not_taken(self);
         crate::library_ui::save_now(self);
+        crate::library_ui::keep_the_open_photos_preview_as_its_thumb(self);
         self.lib.put_the_read_aspects_on_disk(self.clock);
         self.lib.library.write_the_held_records_now();
         self.app_data.writer.retry_the_failed_writes_now();

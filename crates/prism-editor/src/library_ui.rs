@@ -1118,20 +1118,41 @@ fn leave_editor(s: &mut State) {
                 key,
                 bucket,
                 Box::new(move || {
-                    let (width, height, rgba) = preview
-                        .to_rgba(&crate::readback::OffTheUiThread::on_this_worker())
-                        .ok_or("the preview could not be read")?;
-                    let img =
-                        image::RgbaImage::from_raw(width, height, rgba).ok_or("bad preview")?;
-                    let full = media::fit_thumb(image::DynamicImage::ImageRgba8(img), u32::MAX);
-                    let kept = library::thumb_bucket(full.width.max(full.height) as f32);
-                    writer.replace(&full, kept)?;
+                    let full = thumb_of_the_preview(&preview)?;
+                    writer.replace_at_its_own_size(&full)?;
                     Ok(media::shrink_thumb(&full, bucket))
                 }),
             );
         }
     }
     s.end_session();
+}
+
+fn thumb_of_the_preview(preview: &crate::gpu_image::GpuImage) -> Result<Thumb, String> {
+    let (width, height, rgba) = preview
+        .to_rgba(&crate::readback::OffTheUiThread::on_this_worker())
+        .ok_or("the preview could not be read")?;
+    let img = image::RgbaImage::from_raw(width, height, rgba).ok_or("bad preview")?;
+    Ok(media::fit_thumb(
+        image::DynamicImage::ImageRgba8(img),
+        u32::MAX,
+    ))
+}
+
+pub(crate) fn keep_the_open_photos_preview_as_its_thumb(s: &State) {
+    let fit = &s.session.shown.fit;
+    let preview_shows_the_whole_edit = s.has_preview
+        && fit.crop_view().is_none()
+        && fit.drawn() == s.session.doc.drawn_version()
+        && s.hold_without().is_none();
+    if let Some(id) = s.lib.editing
+        && preview_shows_the_whole_edit
+    {
+        let preview = s.preview.clone();
+        s.lib
+            .library
+            .write_the_thumb_if_outdated(id, move || thumb_of_the_preview(&preview));
+    }
 }
 
 pub(crate) fn owes(s: &State) -> Option<crate::render::InFlight> {
@@ -1178,6 +1199,9 @@ fn queue_save(s: &mut State, again: bool) {
         .take_unsaved(s.session.doc.content_version(), again)
     {
         return;
+    }
+    if let Some(key) = &s.session.photo.key {
+        s.lib.library.note_opened(id, key, !rec.stack().is_empty());
     }
     s.lib
         .library

@@ -966,6 +966,76 @@ fn returning_from_a_photo_shows_the_thumbnails_kept_without_reading_them_again()
     );
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AppEnds {
+    KilledWithoutAWarning,
+    KilledInTheBackground,
+    Closed,
+}
+
+fn mean_brightness(s: &State, id: PhotoId) -> Option<f32> {
+    let mean = |_, _, rgba: &[u8]| {
+        let colour = rgba.chunks_exact(4).flat_map(|p| &p[..3]);
+        colour.clone().map(|&c| f32::from(c)).sum::<f32>() / colour.count() as f32
+    };
+    s.lib_thumb(id)?.with_rgba(mean)
+}
+
+#[test]
+fn an_edited_photos_thumbnail_shows_the_edit_after_the_app_ended_in_the_editor() {
+    const CLEARLY_BRIGHTER: f32 = 20.0;
+    for ends in [
+        AppEnds::KilledWithoutAWarning,
+        AppEnds::KilledInTheBackground,
+        AppEnds::Closed,
+    ] {
+        let dir = temp_dir(&format!("ended-in-the-editor-{ends:?}"));
+        let media = phone();
+        let mut rt = app_on(media.clone(), Some(&dir));
+        import(&mut rt, &["fake:a", "fake:c"]);
+        let id = photo_id(&rt.state, "fake:a");
+        settle(&mut rt, "the original's thumbnail", |s| {
+            idle(s) && mean_brightness(s, id).is_some()
+        });
+        let original = mean_brightness(&rt.state, id).expect("loaded");
+        open_from_library(&mut rt, "fake:a");
+        edit_exposure(&mut rt, 2.0);
+        settle(&mut rt, "the edit is saved and shown", idle);
+        assert!(
+            !rt.state.lib.library.has_thumb(id),
+            "{ends:?}: the original's thumbnail goes with the save"
+        );
+        match ends {
+            AppEnds::KilledWithoutAWarning => {}
+            AppEnds::KilledInTheBackground => rt.window_focus(false),
+            AppEnds::Closed => assert_eq!(rt.request_close(), rune::CloseResponse::Close),
+        }
+        if ends != AppEnds::KilledWithoutAWarning {
+            settle(&mut rt, "the thumbnail is written", idle);
+            assert!(
+                rt.state.lib.library.has_thumb(id),
+                "{ends:?}: the edit's thumbnail is kept for the next launch"
+            );
+        }
+        drop(rt);
+
+        let mut rt = app_on(media, Some(&dir));
+        assert!(
+            rt.state.lib.library.get(id).expect("kept").edited,
+            "{ends:?}"
+        );
+        settle(&mut rt, "the thumbnail after a relaunch", |s| {
+            idle(s) && mean_brightness(s, id).is_some()
+        });
+        let shown = mean_brightness(&rt.state, id).expect("loaded");
+        assert!(
+            shown > original + CLEARLY_BRIGHTER,
+            "{ends:?}: the thumbnail shows {shown}, the original is {original}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn a_thumbnail_that_fails_for_now_is_tried_again() {
     let media = phone();
@@ -3177,6 +3247,17 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
     give_edits(&mut rt, d, &rec);
     wait_for(&mut rt, "d shown", |rt| shown_thumb(rt, d).is_some());
     rt.state.lib.library.flush();
+    let edited = shown_thumb(&rt, d).expect("d shown");
+    rt.state
+        .lib
+        .library
+        .thumb_writer(d)
+        .replace_at_its_own_size(&Thumb {
+            width: edited.width(),
+            height: edited.height(),
+            rgba: edited.into_raw(),
+        })
+        .expect("the edited thumbnail is written");
     assert!(rt.state.lib.library.has_thumb(d));
     media.rewrite("fake:d", |b| *b = b"not a picture".to_vec());
 
