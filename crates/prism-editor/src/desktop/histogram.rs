@@ -11,10 +11,8 @@ const BINS: usize = 256;
 const DRAWN_COLS: usize = 2 * BINS;
 const DRAWN_ROWS: usize = 2 * HEIGHT as usize;
 const CHANNEL_ALPHA: f32 = 0.55;
-const CONTROL_H: f32 = 22.0;
-const CHIP_W: f32 = 20.0;
 const TRIANGLE: f32 = 11.0;
-const TRIANGLE_HIT: f32 = TRIANGLE + 6.0;
+const TRIANGLE_INSET: f32 = 3.0;
 const GRID: Color = Color {
     r: 1.0,
     g: 1.0,
@@ -194,13 +192,18 @@ fn clip_triangle(s: &State, shadows: bool, clipped: bool, width: f32) -> El {
         Color::WHITE.alpha(0.22)
     };
     let what = if shadows { "shadow" } else { "highlight" };
-    let x = if shadows { 0.0 } else { width - TRIANGLE_HIT };
+    let hit = Sizes::of(s).clipping_hit;
+    let (x, triangle_x) = if shadows {
+        (0.0, TRIANGLE_INSET)
+    } else {
+        (width - hit, hit - TRIANGLE - TRIANGLE_INSET)
+    };
     let key = if shadows {
         "desk-clip-shadows"
     } else {
         "desk-clip-highlights"
     };
-    el().size(TRIANGLE_HIT, TRIANGLE_HIT)
+    el().size(hit, hit)
         .absolute(x, 0.0)
         .into_button(key, format!("Show {what} clipping"), ButtonFeel::Plain)
         .selected(on)
@@ -212,7 +215,7 @@ fn clip_triangle(s: &State, shadows: bool, clipped: bool, width: f32) -> El {
         .cursor(Cursor::Pointer)
         .child(
             el().size(TRIANGLE, TRIANGLE)
-                .absolute(3.0, 3.0)
+                .absolute(triangle_x, TRIANGLE_INSET)
                 .a11y_hidden()
                 .shape_with(move |[w, h], _| {
                     let pts = if shadows {
@@ -245,7 +248,7 @@ fn controls(s: &State) -> El {
     let modes = Mode::ALL.into_iter().fold(
         row()
             .key("desk-scope-modes")
-            .h(CONTROL_H)
+            .h(Sizes::of(s).scope_control_h)
             .px(2.0)
             .py(2.0)
             .gap(2.0)
@@ -256,7 +259,7 @@ fn controls(s: &State) -> El {
             let on = v.mode == m;
             r.child(
                 el().key(format!("desk-scope-mode-{}", m.title().to_lowercase()))
-                    .px(7.0)
+                    .px(Sizes::of(s).scope_mode_pad_x)
                     .h_full()
                     .center()
                     .radius(4.0)
@@ -276,7 +279,12 @@ fn controls(s: &State) -> El {
             )
         },
     );
-    let mut r = row().w_full().h(CONTROL_H).center_y().gap(6.0).child(modes);
+    let mut r = row()
+        .w_full()
+        .h(Sizes::of(s).scope_control_h)
+        .center_y()
+        .gap(6.0)
+        .child(modes);
     if v.mode == Mode::Histogram {
         r = r.child(el().grow(1.0)).child(channels(s));
     }
@@ -287,7 +295,7 @@ fn channels(s: &State) -> El {
     let t = tok::theme(true);
     Channel::ALL
         .into_iter()
-        .fold(row().h(CONTROL_H).gap(1.0), |r, c| {
+        .fold(row().h(Sizes::of(s).scope_control_h).gap(1.0), |r, c| {
             let on = s.desk.scope.channel == c;
             let (label, color, help) = match c {
                 Channel::All => ("•", t.text, "All channels"),
@@ -298,7 +306,7 @@ fn channels(s: &State) -> El {
             };
             r.child(
                 el().key(format!("desk-scope-channel-{}", help.to_lowercase()))
-                    .size(CHIP_W, CONTROL_H)
+                    .size(Sizes::of(s).scope_channel_w, Sizes::of(s).scope_control_h)
                     .center()
                     .radius(4.0)
                     .fill(if on { press_fill() } else { Color::TRANSPARENT })

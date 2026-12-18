@@ -1245,3 +1245,17 @@ fn what_the_pointer_reveals_on_hover_is_already_visible_to_a_finger() {
     assert_eq!(rest(&desk()), 0.0);
     assert!(rest(&tablet((1210.0, 834.0))) > 0.0);
 }
+
+#[test]
+fn every_scope_channel_fits_inside_a_tablets_right_panel() {
+    let rt = tablet((1210.0, 834.0));
+    let rect = |key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element `{key}`"))
+            .rect
+    };
+    let (panel, blue) = (rect("desk-right"), rect("desk-scope-channel-blue"));
+    assert!(blue[0] + blue[2] <= panel[0] + panel[2]);
+}

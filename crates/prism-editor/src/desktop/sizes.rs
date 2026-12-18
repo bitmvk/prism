@@ -16,6 +16,10 @@ pub(crate) struct Sizes {
     pub(super) tab_icon: f32,
     pub(super) preset_h: f32,
     pub(super) preset_pad_x: f32,
+    pub(super) scope_control_h: f32,
+    pub(super) scope_mode_pad_x: f32,
+    pub(super) scope_channel_w: f32,
+    pub(super) clipping_hit: f32,
 }
 
 pub(super) const POINTER: Sizes = Sizes {
@@ -33,6 +37,10 @@ pub(super) const POINTER: Sizes = Sizes {
     tab_icon: 17.0,
     preset_h: 20.0,
     preset_pad_x: 7.0,
+    scope_control_h: 22.0,
+    scope_mode_pad_x: 7.0,
+    scope_channel_w: 20.0,
+    clipping_hit: 17.0,
 };
 
 const FINGER: Sizes = Sizes {
@@ -50,6 +58,10 @@ const FINGER: Sizes = Sizes {
     tab_icon: 21.0,
     preset_h: 34.0,
     preset_pad_x: 12.0,
+    scope_control_h: 36.0,
+    scope_mode_pad_x: 6.0,
+    scope_channel_w: 21.0,
+    clipping_hit: 36.0,
 };
 
 impl Sizes {
