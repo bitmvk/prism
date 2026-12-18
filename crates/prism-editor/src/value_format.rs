@@ -4,6 +4,8 @@ pub(crate) const WHOLE_NUMBER_RANGE_MIN_SPAN: f32 = 10.0;
 
 pub(crate) const MAX_TYPED_DECIMALS: usize = 4;
 
+const GRAINS_ABOVE_NOISE: f32 = 2.0;
+
 const DRAG_POSITIONS_PER_RANGE_MIN: f64 = 50.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,8 +86,32 @@ impl ValueFormat {
         format!("{}{}", self.entry(stored), self.suffix())
     }
 
+    pub(crate) fn short_label(self, stored: f32) -> String {
+        let number = self.signed(self.rounded(stored, self.decimals));
+        format!("{number}{}", self.suffix())
+    }
+
     pub(crate) fn entry(self, stored: f32) -> String {
-        self.signed(self.rounded(stored, self.decimals))
+        self.signed(self.rounded(stored, self.decimals_set_on_purpose(stored)))
+    }
+
+    fn decimals_set_on_purpose(self, stored: f32) -> usize {
+        let shown = stored * self.shown_per_stored;
+        let noise = shown.abs() * f32::EPSILON;
+        (self.decimals..=MAX_TYPED_DECIMALS)
+            .take_while(|&decimals| 10f32.powi(-(decimals as i32)) >= GRAINS_ABOVE_NOISE * noise)
+            .find(|&decimals| {
+                let written = self.rounded(stored, decimals).parse();
+                written.is_ok_and(|written| self.stored(written) == stored)
+            })
+            .unwrap_or(self.decimals)
+    }
+
+    pub(crate) const fn always_signed(self) -> Self {
+        Self {
+            sign: Sign::Always,
+            ..self
+        }
     }
 
     pub(crate) fn exact_entry(self, stored: f32) -> String {
@@ -227,7 +253,7 @@ mod tests {
 
     #[test]
     fn the_entry_text_is_the_label_without_its_unit_and_both_parse_back_for_every_unit() {
-        let value = -22.351;
+        let value = -22.351_237;
         for unit in EVERY_UNIT {
             for (range, whole) in [(WHOLE_RANGE, true), (FRACTIONAL_RANGE, false)] {
                 let f = ValueFormat::of(unit, range, 0.0);
@@ -260,7 +286,7 @@ mod tests {
         assert_eq!(ev.label(0.35), "+0.35 EV");
         assert_eq!(ev.entry(0.35), "+0.35");
         assert_eq!(
-            ev.entry(-0.001),
+            ev.entry(-0.001_013),
             "+0.00",
             "a value that rounds to zero is not negative"
         );
@@ -289,7 +315,7 @@ mod tests {
             "a span under the threshold keeps decimals"
         );
         assert_eq!(
-            ValueFormat::of(ParamUnit::Plain, (-100.0, 100.0), 0.0).entry(-0.4),
+            ValueFormat::of(ParamUnit::Plain, (-100.0, 100.0), 0.0).entry(-0.400_013),
             "0"
         );
     }
@@ -324,6 +350,40 @@ mod tests {
     }
 
     #[test]
+    fn a_label_shows_every_decimal_of_a_typed_value_and_shortens_a_computed_one() {
+        let ev = ValueFormat::of(ParamUnit::Stops, (-5.0, 5.0), 0.0);
+        assert_eq!(ev.label(1.2346), "+1.2346 EV");
+        assert_eq!(ev.label(1.234), "+1.234 EV");
+        assert_eq!(ev.label(1.2), "+1.20 EV");
+        assert_eq!(
+            ev.label(1.250_41),
+            "+1.25 EV",
+            "five decimals can't be typed"
+        );
+        let whole = ValueFormat::of(ParamUnit::Plain, WHOLE_RANGE, 0.0);
+        assert_eq!(whole.label(-50.1234), "-50.1234");
+        assert_eq!(whole.label(12.5), "12.5");
+        let hue = ValueFormat::of(ParamUnit::Degrees, (0.0, 360.0), 0.0);
+        assert_eq!(hue.label(359.1234), "359.1234°");
+        let kelvin = ValueFormat::of(ParamUnit::Kelvin, (2000.0, 50000.0), 0.0);
+        assert_eq!(kelvin.label(5012.5), "5012.5 K");
+        assert_eq!(kelvin.label(5012.345_7), "5012 K");
+        let percent = ValueFormat::WHOLE_PERCENT_OF_ONE;
+        assert_eq!(percent.label(percent.stored(42.3512)), "42.3512%");
+        assert_eq!(percent.short_label(percent.stored(42.3512)), "42%");
+    }
+
+    #[test]
+    fn every_value_typed_in_hundredths_of_a_stop_or_finer_is_shown_as_typed() {
+        let ev = ValueFormat::of(ParamUnit::Stops, (-5.0, 5.0), 0.0);
+        for typed in (1..50_000).step_by(7).filter(|typed| typed % 10 != 0) {
+            let typed = format!("{:.4}", f64::from(typed) / 10_000.0);
+            let stored = ev.stored(ValueFormat::to_typed_precision(typed.parse().unwrap()));
+            assert_eq!(ev.entry(stored), format!("+{typed}"));
+        }
+    }
+
+    #[test]
     fn a_drag_sets_the_value_its_label_shows() {
         let dragged = |unit, range, stored| {
             let f = ValueFormat::of(unit, range, 0.0);
@@ -332,7 +392,7 @@ mod tests {
             f.exact_entry(set)
         };
         assert_eq!(dragged(ParamUnit::Stops, (-5.0, 5.0), 1.25041), "+1.25");
-        assert_eq!(dragged(ParamUnit::Plain, WHOLE_RANGE, -22.351), "-22");
+        assert_eq!(dragged(ParamUnit::Plain, WHOLE_RANGE, -22.351_237), "-22");
         assert_eq!(dragged(ParamUnit::Degrees, (0.0, 360.0), 212.4321), "212.4");
         let percent = ValueFormat::WHOLE_PERCENT_OF_ONE;
         assert_eq!(percent.as_a_drag_sets_it(0.4242, (0.0, 1.0)), 0.42);

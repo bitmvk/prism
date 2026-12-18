@@ -1184,8 +1184,8 @@ fn wheel_hue_track(ramps: &RampBakes, width: f32, scale: f32) -> Pixels {
 fn wheel_readout(value: &WheelVal) -> String {
     format!(
         "{} · {}",
-        ValueFormat::WHOLE_DEGREES.label(value.hue),
-        ValueFormat::WHOLE_PERCENT_OF_ONE.label(value.sat)
+        ValueFormat::WHOLE_DEGREES.short_label(value.hue),
+        ValueFormat::WHOLE_PERCENT_OF_ONE.short_label(value.sat)
     )
 }
 
@@ -1265,7 +1265,7 @@ fn wheel_disc(
                     let c = [d.w * 0.5, d.h * 0.5];
                     let r = wheel_radius(d.w.min(d.h));
                     let p0 = wheel_point(start.hue, start.sat, c, r);
-                    let (hue, sat) = wheel_from_point(p0[0] + d.dx, p0[1] + d.dy, c, r);
+                    let (hue, sat) = wheel_dragged_to(p0[0] + d.dx, p0[1] + d.dy, c, r);
                     let mut next = live_wheel(s).unwrap_or(start);
                     next.hue = hue;
                     next.sat = sat;
@@ -1306,7 +1306,7 @@ fn wheel_disc(
                     let c = [d.w * 0.5, d.h * 0.5];
                     let r = wheel_radius(d.w.min(d.h));
                     let p0 = wheel_point(start.hue, start.sat, c, r);
-                    let (hue, sat) = wheel_from_point(p0[0] + d.dx, p0[1] + d.dy, c, r);
+                    let (hue, sat) = wheel_dragged_to(p0[0] + d.dx, p0[1] + d.dy, c, r);
                     let mut next = live_wheel(s).unwrap_or(start);
                     next.hue = hue;
                     next.sat = sat;
@@ -1320,6 +1320,15 @@ fn wheel_disc(
                 }
             }
         })
+}
+
+fn wheel_dragged_to(x: f32, y: f32, center: [f32; 2], radius: f32) -> (f32, f32) {
+    let (hue, sat) = wheel_from_point(x, y, center, radius);
+    let degrees = ValueFormat::of(ParamUnit::Degrees, HUE_RANGE, 0.0);
+    (
+        degrees.as_a_drag_sets_it(hue, HUE_RANGE),
+        ValueFormat::WHOLE_PERCENT_OF_ONE.as_a_drag_sets_it(sat, (0.0, 1.0)),
+    )
 }
 
 pub(crate) fn wheel_from_point(x: f32, y: f32, center: [f32; 2], radius: f32) -> (f32, f32) {
@@ -3286,7 +3295,7 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                 .role("slider")
                 .label(name.clone())
                 .child(
-                    text(format!("{v:+.2}"))
+                    text(matrix_format().always_signed().label(v as f32))
                         .font(type_::LABEL)
                         .color(if modified { accent } else { t.text })
                         .a11y_hidden(),

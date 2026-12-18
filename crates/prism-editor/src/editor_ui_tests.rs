@@ -2250,3 +2250,21 @@ fn a_value_set_by_dragging_opens_in_the_dialog_as_its_label_shows_it() {
     assert_eq!(typed, (value * 100.0).round() / 100.0);
     assert!(rt.state.value_entry.typed().len() <= "+0.00".len());
 }
+
+#[test]
+fn a_value_typed_with_four_decimals_is_shown_whole_on_its_slider() {
+    let mut rt = opened();
+    tone_with_contrast(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!()
+    };
+    let key = crate::widgets::keys::value(&param_key(id, param_path!("tone.exposure")));
+    tap(&mut rt, &key);
+    rt.update(|s, _| {
+        s.value_entry.type_text("1.23456");
+        value_entry::apply(s);
+    });
+    settled(&mut rt);
+    let label = element(&rt, &key).label.unwrap_or_default();
+    assert!(label.contains("+1.2346 EV"), "{label}");
+}
