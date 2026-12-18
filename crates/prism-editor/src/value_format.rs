@@ -2,6 +2,8 @@ use prism_core::params::ParamUnit;
 
 pub(crate) const WHOLE_NUMBER_RANGE_MIN_SPAN: f32 = 10.0;
 
+pub(crate) const MAX_TYPED_DECIMALS: usize = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sign {
     OnlyWhenNegative,
@@ -81,17 +83,36 @@ impl ValueFormat {
     }
 
     pub(crate) fn entry(self, stored: f32) -> String {
-        let shown = stored * self.shown_per_stored;
-        let rounded = format!("{:.*}", self.decimals, shown);
+        self.signed(self.rounded(stored, self.decimals))
+    }
+
+    pub(crate) fn exact_entry(self, stored: f32) -> String {
+        let rounded = self.rounded(stored, MAX_TYPED_DECIMALS);
+        let trimmed = match rounded.contains('.') {
+            true => rounded.trim_end_matches('0').trim_end_matches('.'),
+            false => &rounded,
+        };
+        self.signed(trimmed.to_string())
+    }
+
+    pub(crate) fn to_typed_precision(shown: f32) -> f32 {
+        let scale = 10f64.powi(MAX_TYPED_DECIMALS as i32);
+        ((f64::from(shown) * scale).round() / scale) as f32
+    }
+
+    fn rounded(self, stored: f32, decimals: usize) -> String {
+        let rounded = format!("{:.*}", decimals, stored * self.shown_per_stored);
         let rounds_to_zero = rounded
             .trim_start_matches('-')
             .chars()
             .all(|c| c == '0' || c == '.');
-        let number = if rounds_to_zero {
-            format!("{:.*}", self.decimals, 0.0)
-        } else {
-            rounded
-        };
+        match rounds_to_zero {
+            true => format!("{:.*}", decimals, 0.0),
+            false => rounded,
+        }
+    }
+
+    fn signed(self, number: String) -> String {
         match self.sign {
             Sign::Always if !number.starts_with('-') => format!("+{number}"),
             _ => number,
@@ -261,6 +282,27 @@ mod tests {
         assert_eq!(ValueFormat::TENTH_PERCENT_OF_ONE.label(0.4242), "42.4%");
         let typed = ValueFormat::WHOLE_PERCENT_OF_ONE.parse("40%").unwrap();
         assert_eq!(ValueFormat::WHOLE_PERCENT_OF_ONE.stored(typed), 0.4);
+    }
+
+    #[test]
+    fn the_exact_entry_keeps_up_to_four_decimals_without_trailing_zeros() {
+        let plain = ValueFormat::of(ParamUnit::Plain, FRACTIONAL_RANGE, 0.0);
+        assert_eq!(plain.label(0.123456), "0.12", "the label keeps its own decimals");
+        assert_eq!(plain.exact_entry(0.123456), "0.1235");
+        assert_eq!(plain.exact_entry(0.5), "0.5");
+        assert_eq!(plain.exact_entry(1.0), "1");
+        assert_eq!(plain.exact_entry(-0.00001), "0");
+        let ev = ValueFormat::of(ParamUnit::Stops, (-5.0, 5.0), 0.0);
+        assert_eq!(ev.exact_entry(1.504), "+1.504");
+        assert_eq!(ev.exact_entry(0.0), "+0");
+        assert_eq!(ValueFormat::WHOLE_PERCENT_OF_ONE.exact_entry(0.123456), "12.3456");
+    }
+
+    #[test]
+    fn typed_values_round_to_four_decimals() {
+        assert_eq!(ValueFormat::to_typed_precision(0.123456), 0.1235);
+        assert_eq!(ValueFormat::to_typed_precision(-1.00004), -1.0);
+        assert_eq!(ValueFormat::to_typed_precision(4800.0), 4800.0);
     }
 
     #[test]

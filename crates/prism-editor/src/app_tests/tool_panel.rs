@@ -2662,7 +2662,7 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
         .cloned()
         .expect("matrix cell dialog");
     assert_eq!(field.label, "Red from green");
-    assert_eq!(rt.state.value_entry.typed(), "0.00");
+    assert_eq!(rt.state.value_entry.typed(), "0");
     type_value(&mut rt, "-0.35");
     tap(&mut rt, "value-entry-ok");
     settle(&mut rt, "typed matrix cell", idle);

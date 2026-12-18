@@ -26,11 +26,20 @@ pub(crate) struct ValueField {
     pub whole: bool,
 }
 
+impl ValueField {
+    fn entry(&self, stored: f32) -> String {
+        match self.whole {
+            true => self.format.entry(stored),
+            false => self.format.exact_entry(stored),
+        }
+    }
+}
+
 pub(crate) fn open(s: &mut State, field: ValueField, now: f64) {
     let Some(v) = crate::current_scalar(s, field.id, &field.path) else {
         return;
     };
-    let mut edit = TextEdit::new(field.format.entry(v));
+    let mut edit = TextEdit::new(field.entry(v));
     edit.anchor = 0;
     edit.focus = edit.text.len();
     s.value_entry.text = edit;
@@ -120,7 +129,7 @@ fn step(s: &mut State, notches: f32) {
     let next = (now + notches * inline.step).clamp(f.range.0, f.range.1);
     set_param(s, f.id, &f.path, next, Progress::Completed);
     let shown = crate::current_scalar(s, f.id, &f.path).unwrap_or(next);
-    let mut edit = TextEdit::new(f.format.entry(shown));
+    let mut edit = TextEdit::new(f.entry(shown));
     edit.anchor = 0;
     edit.focus = edit.text.len();
     s.value_entry.text = edit;
@@ -216,9 +225,9 @@ pub(crate) fn apply(s: &mut State) {
         return;
     };
     let current = crate::current_scalar(s, field.id, &field.path);
-    let text_is_the_unedited_label =
-        current.map(|c| field.format.entry(c)).as_deref() == Some(s.value_entry.text.text.trim());
-    if !text_is_the_unedited_label {
+    let text_is_the_unedited_entry =
+        current.map(|c| field.entry(c)).as_deref() == Some(s.value_entry.text.text.trim());
+    if !text_is_the_unedited_entry {
         let comps = field.path.component();
         let normalised_by_set_at = (field.path.path())
             .and_then(|path| current_value(s, field.id, path))
@@ -243,6 +252,7 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
     let x = f
         .format
         .parse(input)
+        .map(ValueFormat::to_typed_precision)
         .ok_or_else(|| "Enter a number".to_string())?;
     if f.whole && x.fract() != 0.0 {
         return Err("Enter a whole number".into());
