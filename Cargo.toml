@@ -24,8 +24,8 @@ regex = "1"
 pollster = "0.4"
 thiserror = "2"
 base64 = "0.22"
-rune = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "96322fb1cf1dcfe150e4b9eaf3e7351f8305e71f" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "96322fb1cf1dcfe150e4b9eaf3e7351f8305e71f" }
 
 [profile.dev]
 debug = "line-tables-only"
@@ -183,10 +183,3 @@ unicode-segmentation = { opt-level = "s" }
 winit = { opt-level = "s" }
 zerotrie = { opt-level = "s" }
 zerovec = { opt-level = "s" }
-
-[patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
