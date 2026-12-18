@@ -5,14 +5,14 @@ members = ["crates/prism-lint", "crates/prism-core", "crates/prism-tools", "crat
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.10.169+rune-trial"
+version = "0.10.170+rune-trial"
 
 [workspace.metadata.android]
 ndk = "29.0.14206865"
 min_api = 26
 
 [workspace.dependencies]
-wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "96322fb1cf1dcfe150e4b9eaf3e7351f8305e71f" }
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "99b2fe6b00d53ced0b412416e6c896c7829e3fa8" }
 naga = { version = "=30.0.1", features = ["wgsl-in", "spv-out"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "exr"] }
 half = { version = "2", features = ["bytemuck"] }
@@ -24,8 +24,8 @@ regex = "1"
 pollster = "0.4"
 thiserror = "2"
 base64 = "0.22"
-rune = { git = "https://github.com/anomalyco/rune", rev = "96322fb1cf1dcfe150e4b9eaf3e7351f8305e71f" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "96322fb1cf1dcfe150e4b9eaf3e7351f8305e71f" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "99b2fe6b00d53ced0b412416e6c896c7829e3fa8" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "99b2fe6b00d53ced0b412416e6c896c7829e3fa8" }
 
 [profile.dev]
 debug = "line-tables-only"
