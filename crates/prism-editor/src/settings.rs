@@ -8,6 +8,7 @@ use prism_core::host::ModelId;
 use prism_core::tool::ToolId;
 use prism_ml::{Format, ModelFile, RunsOn};
 use rune::prefs::{Prefs, PrefsError};
+use rune::rune_json;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,7 +26,10 @@ impl<'p> EveryChangeTried<'p> {
     }
 
     pub(crate) fn set<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) {
-        let tried = self.prefs.set(key, value);
+        let json = serde_json::to_string(value).expect("a setting has a JSON form");
+        let tried = self
+            .prefs
+            .set(key, &rune_json::parse_owned(&json).expect("serde writes JSON"));
         self.note(tried);
     }
 
@@ -43,6 +47,11 @@ impl<'p> EveryChangeTried<'p> {
     pub(crate) fn first_failure(self) -> Result<(), PrefsError> {
         self.first_failure
     }
+}
+
+pub(crate) fn stored<T: serde::de::DeserializeOwned>(prefs: &Prefs, key: &str) -> Option<T> {
+    let value: rune_json::Value = prefs.get(key)?;
+    serde_json::from_str(&value.to_string()).ok()
 }
 
 pub(crate) const PHOTO_DRAG: &str = "settings.photo_drag";
@@ -160,31 +169,28 @@ impl Settings {
     pub(crate) fn load(p: &Prefs) -> Self {
         let d = Self::default();
         Self {
-            photo_drag: p.get(PHOTO_DRAG).unwrap_or(d.photo_drag),
-            pinned_tools: p
-                .get(PINNED_TOOLS)
+            photo_drag: stored(p, PHOTO_DRAG).unwrap_or(d.photo_drag),
+            pinned_tools: stored(p, PINNED_TOOLS)
                 .map(|pins: Vec<String>| pins.iter().map(|id| ToolId::from_saved(id).0).collect()),
-            export_format: p.get(EXPORT_FORMAT).unwrap_or(d.export_format),
-            export_quality: p.get(EXPORT_QUALITY).unwrap_or(d.export_quality),
-            export_bit_depth: p.get(EXPORT_BIT_DEPTH).unwrap_or(d.export_bit_depth),
-            export_size: p.get(EXPORT_SIZE).unwrap_or(d.export_size),
-            export_color_space: p.get(EXPORT_COLOR_SPACE).unwrap_or(d.export_color_space),
-            export_sharpening: p.get(EXPORT_SHARPENING).unwrap_or(d.export_sharpening),
-            export_location: p.get(EXPORT_LOCATION).unwrap_or(d.export_location),
-            raw_vignette_correction: p
-                .get(RAW_VIGNETTE_CORRECTION)
+            export_format: stored(p, EXPORT_FORMAT).unwrap_or(d.export_format),
+            export_quality: stored(p, EXPORT_QUALITY).unwrap_or(d.export_quality),
+            export_bit_depth: stored(p, EXPORT_BIT_DEPTH).unwrap_or(d.export_bit_depth),
+            export_size: stored(p, EXPORT_SIZE).unwrap_or(d.export_size),
+            export_color_space: stored(p, EXPORT_COLOR_SPACE).unwrap_or(d.export_color_space),
+            export_sharpening: stored(p, EXPORT_SHARPENING).unwrap_or(d.export_sharpening),
+            export_location: stored(p, EXPORT_LOCATION).unwrap_or(d.export_location),
+            raw_vignette_correction: stored(p, RAW_VIGNETTE_CORRECTION)
                 .unwrap_or(d.raw_vignette_correction),
-            keep_location: p.get(KEEP_LOCATION).unwrap_or(d.keep_location),
-            unapplied_guides: p.get(UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
-            framing_lines_shown: p.get(FRAMING_LINES_SHOWN).unwrap_or(d.framing_lines_shown),
-            framing_lines: p.get(FRAMING_LINES).unwrap_or(d.framing_lines),
-            default_model: p.get(DEFAULT_MODEL),
-            ai_refine: (p.get::<String>(AI_REFINE))
+            keep_location: stored(p, KEEP_LOCATION).unwrap_or(d.keep_location),
+            unapplied_guides: stored(p, UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
+            framing_lines_shown: stored(p, FRAMING_LINES_SHOWN).unwrap_or(d.framing_lines_shown),
+            framing_lines: stored(p, FRAMING_LINES).unwrap_or(d.framing_lines),
+            default_model: stored(p, DEFAULT_MODEL),
+            ai_refine: (stored::<String>(p, AI_REFINE))
                 .and_then(|v| Refine::ALL.into_iter().find(|r| refine_key(*r) == v))
                 .unwrap_or(d.ai_refine),
-            ai_matting: p.get(AI_MATTING),
-            ai_targets: p
-                .get::<BTreeMap<String, Targets>>(AI_TARGETS)
+            ai_matting: stored(p, AI_MATTING),
+            ai_targets: stored::<BTreeMap<String, Targets>>(p, AI_TARGETS)
                 .map(targets_of_prefs_keys)
                 .unwrap_or(d.ai_targets),
         }

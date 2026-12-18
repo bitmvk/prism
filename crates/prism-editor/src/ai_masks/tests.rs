@@ -338,7 +338,7 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
             Refine::TwoPassMatting,
         ),
     ];
-    fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    fn find<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
         if v["key"] == key {
             return Some(v);
         }
@@ -865,7 +865,7 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
 
     tap(&mut rt, "ai-refine-matting");
     rt.frame(1.0);
-    fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    fn find<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
         if v["key"] == key {
             return Some(v);
         }

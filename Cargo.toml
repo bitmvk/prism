@@ -12,8 +12,8 @@ ndk = "29.0.14206865"
 min_api = 26
 
 [workspace.dependencies]
-wgpu = { version = "=30.0.1", features = ["naga-ir"] }
-naga = { version = "=30.0.1", features = ["wgsl-in"] }
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "96322fb1cf1dcfe150e4b9eaf3e7351f8305e71f" }
+naga = { version = "=30.0.1", features = ["wgsl-in", "spv-out"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "exr"] }
 half = { version = "2", features = ["bytemuck"] }
 bytemuck = { version = "1", features = ["derive"] }
@@ -127,10 +127,6 @@ tiny-skia-path = { opt-level = 3 }
 twox-hash = { opt-level = 3 }
 v_frame = { opt-level = 3 }
 weezl = { opt-level = 3 }
-wgpu = { opt-level = 3 }
-wgpu-core = { opt-level = 3 }
-wgpu-hal = { opt-level = 3 }
-wgpu-types = { opt-level = 3 }
 zeno = { opt-level = 3 }
 zune-core = { opt-level = 3 }
 zune-inflate = { opt-level = 3 }

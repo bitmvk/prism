@@ -2415,7 +2415,7 @@ fn a_choice_dialog_shows_the_value_and_picks_one() {
                 &crate::settings_ui::keys::list(crate::settings_ui::keys::SETTING_GUIDES)
             )
     );
-    fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    fn find<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
         if v["key"] == key {
             return Some(v);
         }
