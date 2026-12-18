@@ -6,8 +6,6 @@ use crate::{ButtonFeel, IntoButton};
 use rune::Transition;
 
 const USED_DOT: f32 = 6.0;
-const ACTION: f32 = 22.0;
-const ACTION_ICON: f32 = 14.0;
 
 fn open_tool(s: &State) -> Option<ToolId> {
     match panel_view(s) {
@@ -75,7 +73,7 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
     let press_id = id.clone();
     let head = row()
         .w_full()
-        .h(ROW_H)
+        .h(Sizes::of(s).row_h)
         .px(4.0)
         .gap(8.0)
         .center_y()
@@ -89,7 +87,7 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
         .help(if open { "Collapse" } else { "Open" })
         .el()
         .child(fold::chevron(s, open).key(format!("desk-chevron-{id}")))
-        .child(icon(s, icon_id, ROW_ICON).key(format!("desk-icon-{id}")))
+        .child(icon(s, icon_id, Sizes::of(s).row_icon).key(format!("desk-icon-{id}")))
         .child(
             text(title)
                 .key(format!("desk-name-{id}"))
@@ -153,13 +151,13 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     let committed = siblings(rec, place(s), inst).len();
     let tool_id = inst.tool().clone();
     let action = |key: String, icon_id: UiIcon, help: String| {
-        el().size(ACTION, ACTION)
+        el().size(Sizes::of(s).row_button, Sizes::of(s).row_button)
             .radius(5.0)
             .center()
             .into_button(key, help.clone(), ButtonFeel::Action)
             .help(help)
             .el()
-            .child(icon(s, icon_id, ACTION_ICON))
+            .child(icon(s, icon_id, Sizes::of(s).row_button_icon))
     };
     let live = |e: El| {
         if pending { e.unavailable() } else { e }

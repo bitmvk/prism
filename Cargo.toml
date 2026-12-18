@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/prism-lint", "crates/prism-core", "crates/prism-tools", "crates/prism-ml", "crates/prism-editor", "crates/prism-android", "crates/prism-jxl", "crates/prism-luau"]
+members = ["crates/prism-lint", "crates/prism-core", "crates/prism-tools", "crates/prism-ml", "crates/prism-editor", "crates/prism-android", "crates/prism-ipad", "crates/prism-jxl", "crates/prism-luau"]
 
 [workspace.package]
 edition = "2024"
@@ -10,6 +10,9 @@ version = "0.10.168+tools-repo"
 [workspace.metadata.android]
 ndk = "29.0.14206865"
 min_api = 26
+
+[workspace.metadata.ios]
+deployment_target = "16.0"
 
 [workspace.dependencies]
 wgpu = { version = "=30.0.1", features = ["naga-ir"] }

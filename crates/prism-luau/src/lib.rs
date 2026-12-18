@@ -59,7 +59,14 @@ fn compiler() -> Compiler {
 }
 
 pub fn native_code() -> bool {
-    unsafe { mlua::ffi::luau_codegen_supported() != 0 }
+    #[cfg(not(target_os = "ios"))]
+    {
+        unsafe { mlua::ffi::luau_codegen_supported() != 0 }
+    }
+    #[cfg(target_os = "ios")]
+    {
+        false
+    }
 }
 
 fn note_native_code() {
@@ -305,6 +312,7 @@ fn load(compiled: &Compiled, schema: &ParamSchema, limits: Limits) -> Result<Vm,
     lua.set_memory_limit(limits.heap_bytes).map_err(err)?;
     lua.set_compiler(compiler());
     note_native_code();
+    #[cfg(not(target_os = "ios"))]
     lua.enable_jit(true);
     let globals = lua.globals();
     let prism = lua.create_table().map_err(err)?;

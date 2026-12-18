@@ -60,10 +60,10 @@ pub enum Format {
 }
 
 impl Format {
-    pub const NATIVE: Format = if cfg!(target_os = "android") {
-        Format::Tflite
-    } else {
+    pub const NATIVE: Format = if cfg!(onnx_runs_here) {
         Format::Onnx
+    } else {
+        Format::Tflite
     };
 
     pub fn runs_here(self) -> bool {

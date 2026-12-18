@@ -14,17 +14,14 @@ mod history_list;
 mod mask_panel;
 mod navigator;
 pub(crate) mod scopes;
+mod sizes;
 mod stack_list;
 mod tabs;
 mod tool_list;
 
-pub(crate) const BAR_H: f32 = 40.0;
-const BAR_BUTTON: f32 = 32.0;
-const BAR_ICON: f32 = 18.0;
-const RESIZER_W: f32 = 5.0;
-pub(crate) const SECTION_H: f32 = 30.0;
-pub(crate) const ROW_H: f32 = 26.0;
-pub(crate) const ROW_ICON: f32 = 15.0;
+pub(crate) use sizes::Sizes;
+
+const RESIZER_LINE_W: f32 = 1.0;
 pub(crate) const SIDE_PAD: f32 = 10.0;
 const SIDE_MIN_W: f32 = 220.0;
 const SIDE_MAX_W: f32 = 560.0;
@@ -150,6 +147,13 @@ impl Sides {
         };
     }
 
+    fn show_only(&mut self, side: Side) {
+        self.shown = SidesShown::Open {
+            left: side == Side::Left,
+            right: side == Side::Right,
+        };
+    }
+
     pub(crate) fn toggle_all(&mut self) {
         self.shown = match self.shown {
             SidesShown::Open { left, right } => SidesShown::AllHidden { left, right },
@@ -159,6 +163,32 @@ impl Sides {
 
     fn content_w(&self, side: Side) -> f32 {
         self.width(side) - 2.0 * SIDE_PAD
+    }
+}
+
+const ROOM_FOR_BOTH_SIDES_ON_A_TABLET_PT: f32 = 1000.0;
+
+impl State {
+    pub(crate) fn one_side_at_a_time(&self) -> bool {
+        self.tablet()
+            && self
+                .metrics
+                .window_width()
+                .is_some_and(|w| w < ROOM_FOR_BOTH_SIDES_ON_A_TABLET_PT)
+    }
+
+    pub(crate) fn side_shown(&self, side: Side) -> bool {
+        let sides = &self.desk.sides;
+        let gives_way = side == Side::Left && self.one_side_at_a_time() && sides.shown(Side::Right);
+        sides.shown(side) && !gives_way
+    }
+
+    pub(crate) fn toggle_side(&mut self, side: Side) {
+        if self.one_side_at_a_time() && !self.side_shown(side) {
+            self.desk.sides.show_only(side);
+        } else {
+            self.desk.sides.toggle(side);
+        }
     }
 }
 
@@ -184,28 +214,31 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(canvas_fill())
         .child(photo);
     let mut main = row().key("desk-main").w_full().grow(1.0).min_h(0.0);
-    if s.desk.sides.shown(Side::Left) {
-        main = main.child(left_panel(s)).child(resizer(Side::Left));
+    let avoid = layers::avoiding_the_keyboard(cx);
+    let [safe_top, ..] = cx.safe_area();
+    let covered_below = avoid[1];
+    if s.side_shown(Side::Left) {
+        main = main
+            .child(left_panel(s, covered_below))
+            .child(resizer(s, Side::Left));
     }
     main = main.child(center);
-    if s.desk.sides.shown(Side::Right) {
+    if s.side_shown(Side::Right) {
         main = main
-            .child(resizer(Side::Right))
-            .child(right_panel(s, &k, scale));
+            .child(resizer(s, Side::Right))
+            .child(right_panel(s, &k, scale, covered_below));
     }
     let bar = top_bar(s);
     let body = col()
         .key("app")
         .w_full()
         .h_full()
+        .pt(safe_top)
         .fill(t.bg)
         .child(bar)
         .child(main);
-    let avoid = [NO_SAFE_AREA_ON_A_DESKTOP, layers::keyboard_inset(cx)];
     body.children(layers::editor_layers(s, avoid))
 }
-
-const NO_SAFE_AREA_ON_A_DESKTOP: f32 = 0.0;
 
 pub(crate) fn on_popup_menu(s: &mut State, req: PopupMenuRequest, _: &mut Tx) {
     s.desk.popup_request = Some(req);
@@ -273,9 +306,9 @@ pub(crate) fn bar_button<'i>(
         key,
         help,
         ButtonStyle::DeskIcon {
-            size: BAR_BUTTON,
+            size: Sizes::of(s).bar_button,
             radius: 6.0,
-            icon: BAR_ICON,
+            icon: Sizes::of(s).bar_icon,
         },
     )
     .icon(s, icon_id)
@@ -285,6 +318,7 @@ pub(crate) fn bar_button<'i>(
 
 fn top_bar(s: &State) -> El {
     let t = tok::theme(true);
+    let bar_h = Sizes::of(s).bar_h;
     let has_photo = s.session.doc.rec().is_some();
     let dimmed = |e: El, on: bool| {
         if on { e } else { e.unavailable() }
@@ -298,7 +332,7 @@ fn top_bar(s: &State) -> El {
         }
     };
     let side_button = |side: Side, key: &str, icon_id: UiIcon, help: &str| {
-        let on = s.desk.sides.shown(side);
+        let on = s.side_shown(side);
         bar_button(s, key, icon_id, help)
             .fill(if on {
                 Color::WHITE.alpha(0.07)
@@ -307,7 +341,7 @@ fn top_bar(s: &State) -> El {
             })
             .role("switch")
             .checked(on)
-            .on_press(move |s: &mut State| s.desk.sides.toggle(side))
+            .on_press(move |s: &mut State| s.toggle_side(side))
     };
     let before_after = bar_button(
         s,
@@ -329,7 +363,7 @@ fn top_bar(s: &State) -> El {
     row()
         .key("desk-bar")
         .w_full()
-        .h(BAR_H)
+        .h(bar_h)
         .px(6.0)
         .gap(2.0)
         .center_y()
@@ -382,7 +416,7 @@ fn top_bar(s: &State) -> El {
             "Show the adjustments panel (F8)",
         ))
         .child(
-            el().absolute(0.0, BAR_H - 1.0)
+            el().absolute(0.0, bar_h - 1.0)
                 .w_full()
                 .h(1.0)
                 .fill(t.separator)
@@ -398,34 +432,51 @@ pub(crate) fn toggle_original(s: &mut State) {
     }
 }
 
-fn resizer(side: Side) -> El {
+fn resizer(s: &State, side: Side) -> El {
     let t = tok::theme(true);
-    el().key(match side {
-        Side::Left => "desk-resize-left",
-        Side::Right => "desk-resize-right",
-    })
-    .w(RESIZER_W)
-    .h_full()
-    .fill(t.separator)
-    .hover(tok::accent(0, true).alpha(0.5))
-    .cursor(Cursor::ResizeEw)
-    .role("separator")
-    .label("Resize the panel")
-    .on_drag(move |s: &mut State, d: &mut Drag, tx| {
-        let grow = match side {
-            Side::Left => d.dx,
-            Side::Right => -d.dx,
-        };
-        if d.phase == Phase::Down {
-            d.data = s.desk.sides.width(side);
-        }
-        if d.phase == Phase::Up && d.cancelled() {
-            s.desk.sides.resize(side, d.data);
-            return;
-        }
-        tx.instant();
-        s.desk.sides.resize(side, d.data + grow);
-    })
+    let w = Sizes::of(s).resizer_w;
+    let wider_than_a_line_to_be_held_by_a_finger = s.fingers_press_it();
+    let grip = el()
+        .key(match side {
+            Side::Left => "desk-resize-left",
+            Side::Right => "desk-resize-right",
+        })
+        .w(w)
+        .h_full()
+        .fill(match wider_than_a_line_to_be_held_by_a_finger {
+            true => side_fill(),
+            false => t.separator,
+        })
+        .hover(tok::accent(0, true).alpha(0.5))
+        .cursor(Cursor::ResizeEw)
+        .role("separator")
+        .label("Resize the panel")
+        .on_drag(move |s: &mut State, d: &mut Drag, tx| {
+            let grow = match side {
+                Side::Left => d.dx,
+                Side::Right => -d.dx,
+            };
+            if d.phase == Phase::Down {
+                d.data = s.desk.sides.width(side);
+            }
+            if d.phase == Phase::Up && d.cancelled() {
+                s.desk.sides.resize(side, d.data);
+                return;
+            }
+            tx.instant();
+            s.desk.sides.resize(side, d.data + grow);
+        });
+    let line_x = match side {
+        Side::Left => w - RESIZER_LINE_W,
+        Side::Right => 0.0,
+    };
+    grip.children(wider_than_a_line_to_be_held_by_a_finger.then(|| {
+        el().absolute(line_x, 0.0)
+            .w(RESIZER_LINE_W)
+            .h_full()
+            .fill(t.separator)
+            .a11y_hidden()
+    }))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -465,7 +516,7 @@ pub(crate) fn section(s: &State, id: SectionId, title: &str, body: impl FnOnce()
     let open = id.is_open(s);
     let head = row()
         .w_full()
-        .h(SECTION_H)
+        .h(Sizes::of(s).section_h)
         .px(SIDE_PAD)
         .gap(6.0)
         .center_y()
@@ -522,11 +573,16 @@ fn side_column(key: &str, side: Side, w: f32) -> El {
         })
 }
 
-fn scroll_body(key: &str) -> El {
-    col().key(key.to_string()).w_full().grow(1.0).min_h(0.0)
+fn scroll_body(key: &str, covered_below: f32) -> El {
+    col()
+        .key(key.to_string())
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pb(covered_below)
 }
 
-fn left_panel(s: &State) -> El {
+fn left_panel(s: &State, covered_below: f32) -> El {
     let w = s.desk.sides.width(Side::Left);
     let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return side_column("desk-left", Side::Left, w);
@@ -535,7 +591,7 @@ fn left_panel(s: &State) -> El {
         Place::Stack => "Stack",
         Place::Mask(_) => "Mask adjustments",
     };
-    let body = scroll_body("desk-left-scroll")
+    let body = scroll_body("desk-left-scroll", covered_below)
         .child(section(s, SectionId::Stack, stack_title, || {
             stack_list::list(s, eng, rec)
         }))
@@ -548,11 +604,11 @@ fn left_panel(s: &State) -> El {
         .child(body)
 }
 
-fn right_panel(s: &State, k: &Kit, scale: f32) -> El {
+fn right_panel(s: &State, k: &Kit, scale: f32, covered_below: f32) -> El {
     let w = s.desk.sides.width(Side::Right);
     let content_w = s.desk.sides.content_w(Side::Right);
     let tab = tabs::Tab::of(s);
-    let mut body = scroll_body(crate::chrome::keys::PANEL);
+    let mut body = scroll_body(crate::chrome::keys::PANEL, covered_below);
     if s.engine.get().is_some() && s.session.doc.rec().is_some() {
         body = match tab {
             tabs::Tab::Export => {
@@ -576,7 +632,11 @@ fn right_panel(s: &State, k: &Kit, scale: f32) -> El {
                 .fill(tok::theme(true).separator)
                 .a11y_hidden(),
         )
-        .child(body.scroll(ScrollSpec::default()))
+        .child(
+            body.scroll(ScrollSpec::default())
+                .on_scroll_offset(crate::chrome::keeps_the_panel_scroll(s)),
+        )
+        .on_any_press(|s: &mut State, _, _: rune::PointerEvent, _: &mut Tx| s.panel_fling.stop())
 }
 
 fn shown_above_the_tool_list(s: &State, view: PanelView) -> bool {
@@ -652,7 +712,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         Shortcut::Panels => s.desk.sides.toggle_all(),
-        Shortcut::Panel(side) => s.desk.sides.toggle(side),
+        Shortcut::Panel(side) => s.toggle_side(side),
         Shortcut::DeleteSelected if editing => {
             let Some(id) = s.open_committed_tool() else {
                 return false;

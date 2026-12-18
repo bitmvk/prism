@@ -460,7 +460,7 @@ pub(crate) enum Look {
 
 impl Look {
     pub(crate) fn of(s: &State) -> Self {
-        if s.phone() {
+        if s.fingers_press_it() {
             Self::Touch
         } else {
             Self::Pointer
@@ -952,7 +952,6 @@ pub(crate) fn release_panel(s: &mut State, now: f64, speed: f32, span: f32) -> f
 
 pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>, shell_h: f32) -> El {
     let panel_h = desired_panel_height(s);
-    let scroll = s.panel_scroll.clone();
     let mut shell = takes_presses(
         col()
             .key(crate::chrome::keys::PANEL_SHELL)
@@ -1015,17 +1014,22 @@ pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>, shell_h: f32) 
                         .scroll(ScrollSpec {
                             stick_bottom: s.snap_panel_bottom,
                         })
-                        .on_scroll_offset(move |at: rune::ScrollPos| {
-                            scroll.set(PanelScroll {
-                                offset: at.offset[1],
-                                max: at.max[1],
-                            })
-                        }),
+                        .on_scroll_offset(keeps_the_panel_scroll(s)),
                 )
                 .children(footer),
         );
     }
     shell
+}
+
+pub(crate) fn keeps_the_panel_scroll(s: &State) -> impl Fn(rune::ScrollPos) + 'static {
+    let scroll = s.panel_scroll.clone();
+    move |at| {
+        scroll.set(PanelScroll {
+            offset: at.offset[1],
+            max: at.max[1],
+        })
+    }
 }
 
 pub(crate) fn takes_presses(e: El) -> El {
@@ -1035,7 +1039,7 @@ pub(crate) fn takes_presses(e: El) -> El {
 fn top_bar_height(s: &State) -> f32 {
     match s.phone() {
         true => HEADER_H,
-        false => crate::desktop::BAR_H,
+        false => crate::desktop::Sizes::of(s).bar_h,
     }
 }
 

@@ -17,7 +17,7 @@ use crate::{CropView, PREVIEW_LONG_EDGE, Quality, guard};
 
 pub(crate) const TILE_PX: u32 = 256;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) const DEFAULT_CACHE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

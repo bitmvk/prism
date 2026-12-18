@@ -1278,7 +1278,7 @@ pub(crate) fn packed_rows(s: &State) -> Option<(Rows, f32)> {
 }
 
 fn slider_fit(s: &State) -> widgets::SliderFit {
-    if !s.phone() {
+    if !s.fingers_press_it() {
         return widgets::SliderFit::Pointer;
     }
     widgets::SliderFit::Touch {

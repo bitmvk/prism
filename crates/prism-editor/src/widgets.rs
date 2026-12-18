@@ -54,7 +54,7 @@ pub(crate) fn axis_down(s: &mut State, key: &str) {
 pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
     let lock = s.axis_lock.get(key).copied().unwrap_or(AxisLock::Undecided);
     let lock = match lock {
-        AxisLock::Undecided if !s.phone() => AxisLock::Value,
+        AxisLock::Undecided if !s.fingers_press_it() => AxisLock::Value,
         AxisLock::Undecided if d.dy.abs() > d.dx.abs() && d.dy.abs() >= AXIS_DECIDE_PT => {
             s.panel_fling.stop();
             AxisLock::Pan {

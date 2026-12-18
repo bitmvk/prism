@@ -65,7 +65,7 @@ impl Drop for Inferring<'_> {
 
 #[derive(Clone)]
 pub(crate) enum Session {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(onnx_runs_here)]
     Ort(Arc<Mutex<ort::session::Session>>),
     LiteRt(Arc<Mutex<litert::Model>>),
 }
@@ -73,7 +73,7 @@ pub(crate) enum Session {
 impl Session {
     pub(crate) fn fully_accelerated(&self) -> Option<bool> {
         match self {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(onnx_runs_here)]
             Session::Ort(_) => None,
             Session::LiteRt(model) => Some(lock(model).fully_accelerated),
         }
@@ -145,7 +145,7 @@ impl OpenSessions {
 #[derive(Default)]
 struct Running {
     token: Option<Arc<AtomicBool>>,
-    #[cfg(not(target_os = "android"))]
+    #[cfg(onnx_runs_here)]
     ort_options_of_run_in_flight: Option<Arc<ort::session::RunOptions>>,
 }
 
@@ -196,7 +196,7 @@ impl ModelStore {
 
     pub fn cancel(&self, token: &Arc<AtomicBool>) {
         cancel_now(token);
-        #[cfg(not(target_os = "android"))]
+        #[cfg(onnx_runs_here)]
         {
             let r = lock(&self.running);
             if r.token.as_ref().is_some_and(|t| Arc::ptr_eq(t, token))
@@ -390,9 +390,9 @@ impl ModelStore {
         SESSIONS_KEPT_WHEN_ONE_LAST_OPENED.with(|kept| kept.set(self.sessions_kept()));
         let path = self.folder(&m.id).join(m.format.file_name());
         Ok(match m.format {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(onnx_runs_here)]
             Format::Onnx => Session::Ort(Arc::new(Mutex::new(open_session(&path)?))),
-            #[cfg(target_os = "android")]
+            #[cfg(not(onnx_runs_here))]
             Format::Onnx => {
                 return Err(MlError::Runtime(format!(
                     "this copy of {} is for desktop; update it in Settings",
@@ -533,7 +533,7 @@ impl ModelStore {
         dist: &[f32],
     ) -> Result<MattingOutput> {
         let fed_distance_maps = match session {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(onnx_runs_here)]
             Session::Ort(_) => true,
             Session::LiteRt(model) => lock(model).input_names().iter().any(|n| n == MATTING_DIST),
         };
@@ -558,7 +558,7 @@ impl ModelStore {
     ) -> Result<(Vec<usize>, Vec<f32>)> {
         let token = lock(&self.running).token.clone();
         match session {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(onnx_runs_here)]
             Session::Ort(_) => Err(MlError::Runtime(format!(
                 "{} has several inputs; only LiteRT runs it",
                 m.name
@@ -595,7 +595,7 @@ impl ModelStore {
         changed
     }
 
-    #[cfg_attr(target_os = "android", allow(unused_variables))]
+    #[cfg_attr(not(onnx_runs_here), allow(unused_variables))]
     pub(crate) fn infer(
         &self,
         m: &Manifest,
@@ -605,7 +605,7 @@ impl ModelStore {
     ) -> Result<(Vec<usize>, Vec<f32>)> {
         let token = lock(&self.running).token.clone();
         match session {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(onnx_runs_here)]
             Session::Ort(sess) => self.run_ort(m, sess, size, data),
             Session::LiteRt(model) => {
                 let mut model = lock(model);
@@ -616,7 +616,7 @@ impl ModelStore {
         }
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(onnx_runs_here)]
     fn run_ort(
         &self,
         m: &Manifest,
@@ -674,7 +674,7 @@ impl ModelStore {
 }
 
 impl ModelStore {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(onnx_runs_here)]
     fn register_options_then_read_token(
         &self,
         opts: &Arc<ort::session::RunOptions>,
@@ -717,7 +717,7 @@ fn reason(e: &MlError) -> String {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(onnx_runs_here)]
 pub(crate) fn open_session(path: &Path) -> Result<ort::session::Session> {
     use ort::session::builder::GraphOptimizationLevel;
     let mut b = ort::session::Session::builder(crate::runtime::env()?)?
@@ -1165,7 +1165,7 @@ mod tests {
         (store, ids)
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(onnx_runs_here)]
     #[test]
     fn a_bake_that_alternates_its_subject_and_matting_models_opens_each_once() {
         let (store, [first, second]) = a_store_with_two_subject_models("sessions-kept");
@@ -1201,7 +1201,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(onnx_runs_here)]
     #[test]
     fn a_third_model_closes_the_session_used_longest_ago() {
         let (store, [first, second]) = a_store_with_two_subject_models("sessions-capped");
@@ -1227,7 +1227,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(onnx_runs_here)]
     #[test]
     fn a_session_opened_into_a_full_cache_closes_the_one_used_longest_ago_before_it_opens() {
         let (store, ids) = a_store_with_three_subject_models("room-before-the-open");
@@ -1248,7 +1248,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(onnx_runs_here)]
     #[test]
     fn closing_the_kept_sessions_keeps_none_and_not_one_whose_open_began_before() {
         let (store, [first, second]) = a_store_with_two_subject_models("close-the-kept");
@@ -1339,7 +1339,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(onnx_runs_here)]
     #[test]
     fn removing_a_model_closes_its_session_after_the_installed_list_is_unlocked() {
         let (store, [first, _]) = a_store_with_two_subject_models("close-after-unlock");

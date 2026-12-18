@@ -5,7 +5,7 @@ mod image;
 pub mod litert;
 mod manifest;
 mod parallel;
-#[cfg(not(target_os = "android"))]
+#[cfg(onnx_runs_here)]
 mod runtime;
 mod store;
 
@@ -71,7 +71,7 @@ impl From<InstallError> for MlError {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(onnx_runs_here)]
 impl From<ort::Error> for MlError {
     fn from(e: ort::Error) -> Self {
         Self::Runtime(e.to_string())

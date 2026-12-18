@@ -66,6 +66,13 @@ impl FrameMetrics {
         }
     }
 
+    pub(crate) fn window_width(&self) -> Option<f32> {
+        match self.window {
+            Measured::Measured([w, _]) => Some(w),
+            Measured::Unmeasured => None,
+        }
+    }
+
     pub(crate) fn window_height(&self) -> Measured<f32> {
         match self.window {
             Measured::Measured([_, h]) => Measured::Measured(h),

@@ -1579,8 +1579,13 @@ fn choose_export_folder(s: &mut State, tx: &mut Tx) {
             let name = dir
                 .file_name()
                 .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into());
-            let uri = dir.to_string_lossy().into_owned();
-            set_location(s, ExportLocation::Folder { uri, name });
+            match s.lib.media.uri_that_outlives_this_run(&dir) {
+                Ok(uri) => set_location(s, ExportLocation::Folder { uri, name }),
+                Err(e) => s.toast_what_happened(
+                    format!("Couldn't keep that folder: {e}"),
+                    ToastKind::Error,
+                ),
+            }
         }
         Ok(None) => {}
         Err(e) => s.toast_what_happened(format!("Couldn't choose a folder: {e}"), ToastKind::Error),

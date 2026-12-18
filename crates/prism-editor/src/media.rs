@@ -206,6 +206,9 @@ pub trait Media: Send + Sync {
         None
     }
     fn items(&self) -> Result<Vec<MediaItem>, String>;
+    fn taken(&self, _uri: &str) -> Option<i64> {
+        None
+    }
     fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String>;
     fn thumbnail(&self, _uri: &str, _long_edge: u32) -> Result<Option<Thumb>, String> {
         Ok(None)
@@ -227,6 +230,12 @@ pub trait Media: Send + Sync {
         _bytes: &[u8],
     ) -> Result<String, String> {
         Err("exports can't be saved here".into())
+    }
+    fn uri_that_outlives_this_run(
+        &self,
+        picked_folder: &std::path::Path,
+    ) -> Result<String, String> {
+        Ok(picked_folder.to_string_lossy().into_owned())
     }
     fn pick_export_folder(&self) -> bool {
         false

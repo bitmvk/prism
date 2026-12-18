@@ -253,7 +253,7 @@ fn readable_case(raw: serde_json::Value) -> Option<BenchCase> {
 
 fn runs_here(c: &BenchCase) -> bool {
     match c.entry.manifest.format {
-        crate::Format::Onnx => cfg!(not(target_os = "android")),
+        crate::Format::Onnx => cfg!(onnx_runs_here),
         crate::Format::Tflite => crate::litert::available(),
     }
 }
@@ -535,7 +535,7 @@ mod tests {
         assert!(compared > 0, "some bench cases run catalog files");
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(onnx_runs_here)]
     #[test]
     fn a_bench_run_times_a_fresh_open_for_every_case_and_leaves_no_session_open() {
         let store = a_bench_folder("fresh-opens");

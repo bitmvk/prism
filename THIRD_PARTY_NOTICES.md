@@ -27,3 +27,8 @@ This product includes DNG technology under license by Adobe.
   `libwebp-sys` crate (MIT).
 - [rav1e](https://github.com/xiph/rav1e) (BSD-2-Clause) and `avif-serialize` (BSD-3-Clause)
   for AVIF; the `tiff` crate (MIT) for TIFF.
+
+## Model runtime
+
+- [LiteRT](https://github.com/google-ai-edge/LiteRT) (Apache-2.0), whose prebuilt runtime and GPU
+  accelerators ship in the Android and iPad apps.

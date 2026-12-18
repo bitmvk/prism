@@ -4,7 +4,6 @@ use crate::{IconId, UiIcon};
 use rune::PointerPress;
 
 const DEPTH_INDENT: f32 = 16.0;
-const TOGGLE_W: f32 = 22.0;
 
 pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let t = tok::theme(true);
@@ -43,8 +42,8 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
         c = c.child(
             row()
                 .w_full()
-                .h(ROW_H)
-                .pl(TOGGLE_W + 4.0)
+                .h(Sizes::of(s).row_h)
+                .pl(Sizes::of(s).row_button + 4.0)
                 .gap(6.0)
                 .center_y()
                 .radius(5.0)
@@ -59,7 +58,7 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                     ButtonFeel::Row,
                 )
                 .el()
-                .child(icon(s, UiIcon::Raw, ROW_ICON).opacity(0.7))
+                .child(icon(s, UiIcon::Raw, Sizes::of(s).row_icon).opacity(0.7))
                 .child(
                     text(format!("RAW · {demosaic}"))
                         .font(ROW_FONT)
@@ -107,8 +106,8 @@ fn entry_row(
     let open = move |s: &mut State| open_entry(s, id, place, is_mask, missing);
     let toggle = row()
         .key(format!("desk-entry-toggle-{}", id.number()))
-        .w(TOGGLE_W)
-        .h(ROW_H)
+        .w(Sizes::of(s).row_button)
+        .h(Sizes::of(s).row_h)
         .center()
         .radius(4.0)
         .hover(hover_fill())
@@ -117,19 +116,20 @@ fn entry_row(
         .label(format!("Show {name}"))
         .help(if enabled { "Hide" } else { "Show" })
         .child(
-            icon(s, if enabled { UiIcon::On } else { UiIcon::Off }, 14.0).opacity(if enabled {
-                0.75
-            } else {
-                0.45
-            }),
+            icon(
+                s,
+                if enabled { UiIcon::On } else { UiIcon::Off },
+                Sizes::of(s).row_button_icon,
+            )
+            .opacity(if enabled { 0.75 } else { 0.45 }),
         )
         .on_press(move |s: &mut State| toggle_entry(s, id));
     let delete = row()
-        .w(TOGGLE_W)
-        .h(ROW_H)
+        .w(Sizes::of(s).row_button)
+        .h(Sizes::of(s).row_h)
         .center()
         .radius(4.0)
-        .group_opacity(0.0, 1.0)
+        .group_opacity(Sizes::of(s).row_button_opacity_at_rest, 1.0)
         .into_button(
             format!("desk-entry-delete-{}", id.number()),
             format!("Delete {name}"),
@@ -142,7 +142,7 @@ fn entry_row(
     let menu_name = name.clone();
     row()
         .w_full()
-        .h(ROW_H)
+        .h(Sizes::of(s).row_h)
         .pl(f32::from(depth) * DEPTH_INDENT)
         .gap(4.0)
         .center_y()
@@ -160,13 +160,19 @@ fn entry_row(
         )
         .el()
         .child(toggle)
-        .child(icon(s, icon_id, ROW_ICON).opacity(if enabled && !missing { 1.0 } else { 0.45 }))
+        .child(
+            icon(s, icon_id, Sizes::of(s).row_icon).opacity(if enabled && !missing {
+                1.0
+            } else {
+                0.45
+            }),
+        )
         .child(
             rename::reports_its_name_rect(row(), id)
                 .key(crate::desktop::keys::desk_entry_name(id))
                 .grow(1.0)
                 .min_w(0.0)
-                .h(ROW_H)
+                .h(Sizes::of(s).row_h)
                 .pl(2.0)
                 .center_y()
                 .child(
@@ -187,7 +193,7 @@ fn entry_row(
 }
 
 pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
-    if !s.desk.sides.shown(Side::Left) {
+    if s.fingers_press_it() || !s.side_shown(Side::Left) {
         return None;
     }
     rename::InlineAt::over(s, id, crate::desktop::keys::desk_entry_name(id))

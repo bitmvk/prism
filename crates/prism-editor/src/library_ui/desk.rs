@@ -1,3 +1,5 @@
+use super::picker::{open_picker, pick_files};
+use super::screen::{access_banner_shown, no_access_banner};
 use super::*;
 use crate::library::Meta;
 use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, text_input};
@@ -248,16 +250,19 @@ fn queue_meta_to_read(s: &mut State) {
     if queued > META_QUEUED_REFILLED_BELOW {
         return;
     }
+    let media = s.lib.media.clone();
+    let originals = s.lib.library.originals_dir();
     for job in s
         .lib
         .library
         .take_meta_to_read(META_QUEUED_AT_MOST - queued)
     {
         let id = job.id;
-        s.lib
-            .desk
-            .meta_jobs
-            .push_back(id, Box::new(move || Ok((id, read_meta(&job)))));
+        let (media, originals) = (media.clone(), originals.clone());
+        s.lib.desk.meta_jobs.push_back(
+            id,
+            Box::new(move || Ok((id, read_meta(&job, media.as_ref(), originals.as_deref())))),
+        );
     }
 }
 
@@ -434,7 +439,7 @@ pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
     {
         let (lo, hi) = (a.min(b), a.max(b));
         s.lib.selection.set_all(order[lo..=hi].iter().copied());
-    } else if mods.cmd || mods.ctrl {
+    } else if s.lib.selecting || mods.cmd || mods.ctrl {
         s.lib.selection.toggle(id);
         s.lib.desk.anchor = Some(id);
     } else {
@@ -468,13 +473,22 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
     let plain = !m.cmd && !m.ctrl && !m.alt;
     match &ev.key {
-        Key::Command(c) if c.eq_ignore_ascii_case(&'o') && m.shift => open_folder(s, tx),
-        Key::Command(c) if c.eq_ignore_ascii_case(&'o') => open_files(s, tx),
+        Key::Command(c) if c.eq_ignore_ascii_case(&'o') && m.shift => {
+            match s.reads_folders_in_place() {
+                true => open_folder(s, tx),
+                false => open_picker(s),
+            }
+        }
+        Key::Command(c) if c.eq_ignore_ascii_case(&'o') => match s.reads_folders_in_place() {
+            true => open_files(s, tx),
+            false => pick_files(s, tx),
+        },
         Key::Command(c) if c.eq_ignore_ascii_case(&'f') => tx.focus("desk-lib-search", true),
         Key::Command(c) if c.eq_ignore_ascii_case(&'a') => {
             let ids = shown(s).ids();
             s.lib.selection.set_all(ids);
         }
+        Key::Escape if crate::desktop::dismiss_popup_menu(s, tx) => {}
         Key::Escape if s.lib.desk.preview => s.lib.desk.preview = false,
         Key::Escape if !s.lib.selection.is_empty() => s.lib.selection.clear(),
         Key::Enter if plain => match s.lib.desk.focus {

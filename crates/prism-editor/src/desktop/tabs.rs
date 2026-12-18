@@ -3,8 +3,6 @@ use crate::Unavailable;
 use crate::tool_row::open_cell;
 use crate::{IconId, UiIcon};
 
-const TAB_H: f32 = 34.0;
-const TAB_ICON: f32 = 17.0;
 const UNDERLINE_H: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +39,7 @@ impl Tab {
     }
 
     fn icon(self, s: &State) -> El {
-        let icon = |id| crate::icon(s, id, TAB_ICON);
+        let icon = |id| crate::icon(s, id, Sizes::of(s).tab_icon);
         match self {
             Tab::Geometry => match crate::editor::cropping_tool_id(s) {
                 Some(tool) => icon(IconId::Tool(&tool)),
@@ -106,12 +104,13 @@ impl Tab {
 pub(super) fn bar(s: &State) -> El {
     let accent = tok::accent(0, true);
     let now = Tab::of(s);
+    let tab_h = Sizes::of(s).tab_h;
     let editing = s.session.doc.rec().is_some() && s.engine.get().is_some();
     Tab::ALL.into_iter().fold(
         row()
             .key("desk-tabs")
             .w_full()
-            .h(TAB_H)
+            .h(tab_h)
             .px(SIDE_PAD)
             .role("tablist"),
         |bar, tab| {
@@ -135,7 +134,7 @@ pub(super) fn bar(s: &State) -> El {
                 .child(
                     el().size(0.0, UNDERLINE_H)
                         .w_full()
-                        .absolute(0.0, TAB_H - UNDERLINE_H)
+                        .absolute(0.0, tab_h - UNDERLINE_H)
                         .fill(if on { accent } else { Color::TRANSPARENT })
                         .a11y_hidden(),
                 );

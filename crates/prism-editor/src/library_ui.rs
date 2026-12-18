@@ -744,14 +744,14 @@ fn decode_non_raw_thumb(
     long_edge: u32,
     small: Option<Thumb>,
 ) -> Result<Thumb, String> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         if let Ok(Some(t)) = platform_decode(media, file, long_edge) {
             return Ok(t);
         }
         media::decode_thumbnail(file, long_edge).or_else(|e| small.ok_or(e))
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let decoded = media::decode_thumbnail(file, long_edge);
         match decoded {
@@ -1734,6 +1734,7 @@ pub(crate) mod keys {
     pub(crate) const COULD_NOT_LOAD: &str = "could-not-load";
     pub(crate) const DESK_LIB_EMPTY: &str = "desk-lib-empty";
     pub(crate) const DESK_LIB_INFO_NAME: &str = "desk-lib-info-name";
+    pub(crate) const DESK_LIB_SELECT: &str = "desk-lib-select";
     pub(crate) const DESK_LIB_SELECTION_BAR: &str = "desk-lib-selection-bar";
     pub(crate) const LIBRARY_ACTIONS: &str = "library-actions";
     pub(crate) const LIBRARY_ADD: &str = "library-add";

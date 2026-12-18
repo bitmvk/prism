@@ -3,7 +3,22 @@ use crate::DialogTone;
 use crate::UiIcon;
 use crate::{ButtonFeel, IntoButton};
 
-pub(super) const PICKER_COLS: usize = 4;
+const PHONE_PICKER_COLS: usize = 4;
+const TABLET_PICKER_CELL_PT: f32 = 150.0;
+
+fn picker_cols(s: &State) -> usize {
+    match (s.tablet(), s.metrics.window_width()) {
+        (true, Some(w)) => ((w / TABLET_PICKER_CELL_PT) as usize).max(PHONE_PICKER_COLS),
+        _ => PHONE_PICKER_COLS,
+    }
+}
+
+fn picker_grid_key(cols: usize) -> String {
+    match cols {
+        PHONE_PICKER_COLS => "picker-grid".into(),
+        cols => format!("picker-grid-{cols}"),
+    }
+}
 pub(super) const DAY_SECS: i64 = 24 * 60 * 60;
 pub(super) const SMALLEST_BUCKET_ON_SCREEN_PX: f32 = 0.0;
 
@@ -242,6 +257,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
         .on_press(|s: &mut State| s.lib.picker.toggle_sheet(PickerSheet::Filter)),
     ]);
     let access = s.lib.media.access();
+    let cols = picker_cols(s);
     let body = if !access.any() {
         access_card(s)
     } else if let Some(e) = &p.error {
@@ -265,20 +281,20 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
         )
     } else {
         grid(
-            "picker-grid",
+            &picker_grid_key(cols),
             p.visible.version(),
             p.visible.len(),
-            PICKER_COLS,
+            cols,
             GRID_GAP,
-            |s: &State, i| {
+            move |s: &State, i| {
                 let p = &s.lib.picker;
-                let first = p.visible[i * PICKER_COLS];
+                let first = p.visible[i * cols];
                 format!("pick-row-{}", p.items.as_ref().expect("items")[first].uri)
             },
-            |s: &State, at| {
+            move |s: &State, at| {
                 let p = &s.lib.picker;
                 let item = &p.items.as_ref().expect("items")[p.visible[at]];
-                pick_cell(s, item)
+                pick_cell(s, item, cols)
             },
         )
     };
@@ -350,7 +366,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
     out
 }
 
-pub(super) fn pick_cell(s: &State, item: &MediaItem) -> El {
+pub(super) fn pick_cell(s: &State, item: &MediaItem, cols: usize) -> El {
     let image = s.lib.thumbs.record_demand(
         &ThumbKey::Media(item.uri.clone()),
         SMALLEST_BUCKET_ON_SCREEN_PX,
@@ -361,7 +377,7 @@ pub(super) fn pick_cell(s: &State, item: &MediaItem) -> El {
     let mut c = cell(
         s,
         ThumbKey::Media(item.uri.clone()).cell_key(),
-        PICKER_COLS,
+        cols,
         &image,
     )
     .label(image.label_for(&item.name))

@@ -30,6 +30,16 @@ chosen in Settings. With a panel open, a tap on the photo or around it closes th
 as does swiping its header down; otherwise a tap on the photo hides everything but the photo
 and a double-tap on it zooms; while hidden, a tap anywhere brings the controls back. The gear on the Library opens Settings.
 
+## Install (iPad)
+
+Download `prism-<version>-ipad.ipa` from the [releases](../../releases) and open it in SideStore
+(or AltStore), which signs it with your own Apple ID. Requires iPadOS 16 or newer.
+
+The iPad runs the desktop layout with finger-sized controls: panels on both sides of the photo in
+landscape and one at a time in portrait. **Add photos…** picks from Photos, **Import files…** copies
+files from the Files app into Prism, touch and hold opens a photo's or a tool's menu, and **Select**
+picks several photos. Exports go to a "Prism" album or a folder chosen in Settings.
+
 ## Workspace
 
 | Crate | What it is |
@@ -39,6 +49,7 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 | `crates/prism-tools` | Bundles the pinned `prism-tools` packages into the app, and installs newer ones from tool sources (`bitmvk/prism-tools` by default) |
 | `crates/prism-editor` | The editor app (Rune UI) shared by every platform: library, editor, masks, export, and the API each binary starts it with in its layout (`prism_editor::{Layout, Shell, app}`, with the platform's media through `prism_editor::editor::platform`); `cargo run -p prism-editor --bin prism-phone` runs the phone layout on desktop |
 | `crates/prism-android` | The Android app: a thin shell over `prism-editor` (entry point, MediaStore and HEIC bridge, Kotlin activity, manifest and resources) |
+| `crates/prism-ipad` | The iPad app: a thin shell over `prism-editor` in its tablet layout (PhotoKit and ImageIO media, Info.plist); `cargo run -p prism-ipad` runs the tablet layout on desktop |
 | `crates/prism-ml` | The model store and inference for AI masks and matting (ONNX Runtime and LiteRT), the model catalogue's downloads, and the in-app model bench |
 | `crates/prism-luau` | The Luau runtime that tool hooks run in |
 | `crates/prism-jxl` | JPEG XL encoding over the vendored libjxl |
@@ -69,9 +80,10 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 git submodule update --init            # the bundled tools, in prism-tools/
 cargo test --workspace                 # needs a Vulkan device (lavapipe works)
 scripts/build-apk.sh                   # needs ANDROID_HOME (platform, build-tools, NDK) and kotlinc
+scripts/build-ipa.sh                   # needs macOS with Xcode; the iPad workflow runs it on GitHub
 ```
 
-`rust-toolchain.toml` pins the Rust toolchain (and the Android targets).
+`rust-toolchain.toml` pins the Rust toolchain (and the Android and iOS targets).
 
 `crates/prism-jxl` builds the vendored libjxl with CMake (3.16+; Ninja is used when found) and a
 C/C++ compiler; for Android it uses the NDK's CMake toolchain file.

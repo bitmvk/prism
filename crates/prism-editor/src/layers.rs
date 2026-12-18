@@ -19,16 +19,16 @@ pub(crate) fn avoiding_the_keyboard(cx: &Cx<State>) -> Avoid {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shells {
     Both,
-    TouchOnly,
-    PointerOnly,
+    PhoneOnly,
+    WithSidePanelsOnly,
 }
 
 impl Shells {
-    fn include(self, look: Look) -> bool {
+    fn include(self, s: &State) -> bool {
         match self {
             Shells::Both => true,
-            Shells::TouchOnly => look == Look::Touch,
-            Shells::PointerOnly => look == Look::Pointer,
+            Shells::PhoneOnly => s.phone(),
+            Shells::WithSidePanelsOnly => !s.phone(),
         }
     }
 }
@@ -82,7 +82,7 @@ const EDITOR_LAYERS_BOTTOM_TO_TOP: &[Layer] = &[
     Layer {
         view: |s, avoid| els(export_ui::panel(s, avoid)),
         close: |s, _| export_ui::close(s),
-        shells: Shells::TouchOnly,
+        shells: Shells::PhoneOnly,
     },
     Layer {
         view: |s, avoid| els(masks::first_layer_dialog(s, avoid)),
@@ -107,7 +107,7 @@ const EDITOR_LAYERS_BOTTOM_TO_TOP: &[Layer] = &[
     Layer {
         view: |s, _| desktop::popup_menu(s),
         close: desktop::dismiss_popup_menu,
-        shells: Shells::PointerOnly,
+        shells: Shells::WithSidePanelsOnly,
     },
 ];
 
@@ -119,7 +119,7 @@ struct EscapeUnderTheLayers {
 const EDITOR_ESCAPES_UNDER_THE_LAYERS_IN_ORDER: &[EscapeUnderTheLayers] = &[
     EscapeUnderTheLayers {
         end: export_ui::close,
-        shells: Shells::PointerOnly,
+        shells: Shells::WithSidePanelsOnly,
     },
     EscapeUnderTheLayers {
         end: |s| std::mem::take(&mut s.session.stage.chrome_hidden),
@@ -139,7 +139,7 @@ const EDITOR_ESCAPES_UNDER_THE_LAYERS_IN_ORDER: &[EscapeUnderTheLayers] = &[
     },
     EscapeUnderTheLayers {
         end: desktop::end_the_original_its_shortcut_shows,
-        shells: Shells::PointerOnly,
+        shells: Shells::WithSidePanelsOnly,
     },
     EscapeUnderTheLayers {
         end: State::step_back_from_the_panels,
@@ -147,21 +147,25 @@ const EDITOR_ESCAPES_UNDER_THE_LAYERS_IN_ORDER: &[EscapeUnderTheLayers] = &[
     },
 ];
 
-fn layers_shown_in(look: Look) -> impl DoubleEndedIterator<Item = &'static Layer> {
+fn layers_shown_in(s: &State) -> Vec<&'static Layer> {
     EDITOR_LAYERS_BOTTOM_TO_TOP
         .iter()
-        .filter(move |l| l.shells.include(look))
+        .filter(|l| l.shells.include(s))
+        .collect()
 }
 
 pub(crate) fn editor_layers(s: &State, avoid: Avoid) -> impl Iterator<Item = El> + '_ {
-    layers_shown_in(Look::of(s)).flat_map(move |l| (l.view)(s, avoid))
+    layers_shown_in(s)
+        .into_iter()
+        .flat_map(move |l| (l.view)(s, avoid))
 }
 
 pub(crate) fn escape_in_the_editor(s: &mut State, tx: &mut Tx) -> bool {
-    let look = Look::of(s);
-    layers_shown_in(look).rev().any(|l| (l.close)(s, tx))
+    layers_shown_in(s)
+        .into_iter()
+        .rev()
+        .any(|l| (l.close)(s, tx))
         || EDITOR_ESCAPES_UNDER_THE_LAYERS_IN_ORDER
             .iter()
-            .filter(|e| e.shells.include(look))
-            .any(|e| (e.end)(s))
+            .any(|e| e.shells.include(s) && (e.end)(s))
 }

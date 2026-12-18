@@ -7,11 +7,9 @@ use crate::{ButtonFeel, IntoButton};
 use prism_core::edit::{Combine, MaskStack};
 use rune::Transition;
 
-const ICON_BUTTON: f32 = 22.0;
-const ICON: f32 = 14.0;
 const SWATCH: f32 = 14.0;
-const SUB_H: f32 = 24.0;
-const MASK_ROW_H: f32 = ROW_H + 4.0;
+const SUB_HEAD_SHORTER_THAN_A_SECTION_BY: f32 = 6.0;
+const MASK_ROW_TALLER_BY: f32 = 4.0;
 
 pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
     let t = tok::theme(true);
@@ -21,7 +19,7 @@ pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
     let head = row()
         .key("desk-masks-head")
         .w_full()
-        .h(SECTION_H)
+        .h(Sizes::of(s).section_h)
         .px(SIDE_PAD)
         .center_y()
         .child(
@@ -88,7 +86,7 @@ fn adjustments(s: &State, k: &Kit, mask: InstanceId, width: f32, scale: f32) -> 
         .child(
             row()
                 .w_full()
-                .h(SECTION_H)
+                .h(Sizes::of(s).section_h)
                 .px(SIDE_PAD)
                 .gap(6.0)
                 .center_y()
@@ -113,9 +111,9 @@ fn icon_button<'i>(s: &State, key: &str, icon_id: impl Into<IconId<'i>>, help: &
         key,
         help,
         ButtonStyle::DeskIcon {
-            size: ICON_BUTTON,
+            size: Sizes::of(s).row_button,
             radius: 5.0,
-            icon: ICON,
+            icon: Sizes::of(s).row_button_icon,
         },
     )
     .icon(s, icon_id)
@@ -154,7 +152,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
     let enabled = m.enabled;
     let head = row()
         .w_full()
-        .h(MASK_ROW_H)
+        .h(Sizes::of(s).row_h + MASK_ROW_TALLER_BY)
         .px(6.0)
         .gap(8.0)
         .center_y()
@@ -183,7 +181,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
                 .key(mask_name_key(id))
                 .grow(1.0)
                 .min_w(0.0)
-                .h(MASK_ROW_H)
+                .h(Sizes::of(s).row_h + MASK_ROW_TALLER_BY)
                 .center_y()
                 .child(
                     text(name)
@@ -255,10 +253,9 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
 
 fn sub_head(s: &State, title: &str, action: Option<El>) -> El {
     let t = tok::theme(true);
-    let _ = s;
     row()
         .w_full()
-        .h(SUB_H)
+        .h(Sizes::of(s).section_h - SUB_HEAD_SHORTER_THAN_A_SECTION_BY)
         .pl(SIDE_PAD + 2.0)
         .pr(6.0)
         .center_y()
@@ -299,7 +296,7 @@ fn parts(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
     let feather_open = masks::feather_open(s);
     let feather = row()
         .w_full()
-        .h(ROW_H)
+        .h(Sizes::of(s).row_h)
         .px(6.0)
         .gap(8.0)
         .center_y()
@@ -376,7 +373,7 @@ fn part(
     };
     let head = row()
         .w_full()
-        .h(ROW_H)
+        .h(Sizes::of(s).row_h)
         .px(6.0)
         .gap(8.0)
         .center_y()
@@ -397,7 +394,7 @@ fn part(
                 .help(how)
                 .child(text(glyph).font(SECTION_FONT).color(t.text).a11y_hidden()),
         )
-        .child(icon(s, icon_id, ROW_ICON))
+        .child(icon(s, icon_id, Sizes::of(s).row_icon))
         .child(
             text(name)
                 .font(ROW_FONT)
@@ -447,7 +444,11 @@ pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
         .doc
         .rec()
         .is_some_and(|rec| masks::top_masks(rec).any(|m| m.id() == id));
-    if !is_mask || !s.desk.sides.shown(Side::Right) || tabs::Tab::of(s) != tabs::Tab::Masks {
+    if !is_mask
+        || s.fingers_press_it()
+        || !s.side_shown(Side::Right)
+        || tabs::Tab::of(s) != tabs::Tab::Masks
+    {
         return None;
     }
     rename::InlineAt::over(s, id, mask_name_key(id))

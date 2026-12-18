@@ -13,7 +13,7 @@ pub(super) fn list(s: &State) -> El {
         let is_current = at == current;
         let mut r = row()
             .w_full()
-            .h(ROW_H)
+            .h(Sizes::of(s).row_h)
             .px(8.0)
             .center_y()
             .radius(5.0)

@@ -2,7 +2,6 @@ use super::Side;
 use crate::State;
 use crate::editor::Histogram;
 use crate::readback::{OffTheUiThread, PreviewConsumers, PreviewLook};
-use crate::state::Layout;
 use rune::Pixels;
 use std::sync::Arc;
 
@@ -111,11 +110,11 @@ impl LookConsumers {
 }
 
 pub(crate) fn look_consumers(s: &State) -> LookConsumers {
-    if s.layout != Layout::Desktop {
+    if s.phone() {
         return LookConsumers::NONE;
     }
     LookConsumers {
-        scope: s.desk.sides.shown(Side::Right).then_some(s.desk.scope.mode),
+        scope: s.side_shown(Side::Right).then_some(s.desk.scope.mode),
     }
 }
 
@@ -182,11 +181,11 @@ fn built(s: &State) -> Option<&BuiltFromTheLook> {
 }
 
 pub(crate) fn preview_consumers(s: &State) -> PreviewConsumers {
-    let desktop = s.layout == Layout::Desktop;
+    let scopes_are_on_the_side = !s.phone();
     let shown = look_consumers(s);
     PreviewConsumers {
         shown,
-        look_once_settled: desktop || s.shell_shows_the_histogram,
+        look_once_settled: scopes_are_on_the_side || s.shell_shows_the_histogram,
     }
 }
 
@@ -209,7 +208,7 @@ pub(crate) fn clip_marks_shown(s: &State) -> Option<ClipMarks> {
         shadows: s.desk.scope.show_shadows,
         highlights: s.desk.scope.show_highlights,
     };
-    (s.layout == Layout::Desktop && s.has_preview && wanted.any()).then_some(wanted)
+    (!s.phone() && s.has_preview && wanted.any()).then_some(wanted)
 }
 
 pub(crate) fn build_what_the_look_shows(s: &mut State) -> crate::Needs {

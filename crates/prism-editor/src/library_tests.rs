@@ -5419,3 +5419,99 @@ fn on_the_desktop_a_settings_choice_drops_down_under_its_row_and_a_typed_one_sta
         "a choice that can take a typed size stays a dialog"
     );
 }
+
+fn tablet_on(media: Arc<FakeMedia>, size: (f32, f32)) -> Rt {
+    let mut rt = app_on(media, None);
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Tablet));
+    rt.set_viewport(size, 2.0);
+    laid_out_in_its_measured_width(&mut rt);
+    rt
+}
+
+fn laid_out_in_its_measured_width(rt: &mut Rt) {
+    rt.frame(0.0);
+    rt.frame(0.0);
+}
+
+const TABLET_LANDSCAPE: (f32, f32) = (1210.0, 834.0);
+const TABLET_PORTRAIT: (f32, f32) = (834.0, 1210.0);
+
+#[test]
+fn the_tablet_library_imports_from_the_photo_library_and_never_offers_folders_in_place() {
+    let mut rt = tablet_on(phone(), TABLET_LANDSCAPE);
+    assert!(has(&rt, "desk-lib-empty-photos") && has(&rt, "desk-lib-empty-import"));
+    assert!(!has(&rt, "desk-lib-open-folder") && !has(&rt, "desk-lib-add-folder"));
+    tap(&mut rt, "desk-lib-add-photos");
+    settle(&mut rt, "listed", |s| s.lib.picker.items.is_some());
+    rt.frame(0.0);
+    tap(&mut rt, &ThumbKey::Media("fake:a".into()).cell_key());
+    tap(&mut rt, "picker-done");
+    settle(&mut rt, "imported", idle);
+    assert_eq!(desk_shown(&rt), ["a.png"]);
+    assert!(!has(&rt, "desk-lib-opened"));
+}
+
+#[test]
+fn select_on_a_tablet_makes_taps_add_photos_and_done_ends_it() {
+    let select = crate::library_ui::keys::DESK_LIB_SELECT;
+    let bar = crate::library_ui::keys::DESK_LIB_SELECTION_BAR;
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Tablet));
+    rt.set_viewport(TABLET_LANDSCAPE, 2.0);
+    rt.frame(0.0);
+    let order = crate::library_ui::desk::shown(&rt.state).ids();
+    tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
+    assert!(!has(&rt, bar), "one tapped photo needs no bar");
+    tap(&mut rt, select);
+    assert!(rt.state.lib.selection.is_empty(), "selecting starts empty");
+    tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
+    assert!(has(&rt, bar), "the bar shows from the first photo");
+    tap(&mut rt, &ThumbKey::Library(order[1]).cell_key());
+    assert_eq!(rt.state.lib.selection.len(), 2);
+    tap(&mut rt, select);
+    assert!(!rt.state.lib.selecting && rt.state.lib.selection.is_empty());
+}
+
+#[test]
+fn the_tablet_library_drops_the_details_in_portrait_and_every_control_fits_a_finger() {
+    const SMALLEST_FINGER_TARGET_PT: f32 = 36.0;
+    let mut rt = tablet_on(phone(), TABLET_LANDSCAPE);
+    assert!(has(&rt, "desk-lib-info"));
+    for key in [
+        "desk-lib-all",
+        "desk-lib-add-photos",
+        "desk-lib-chip-raw",
+        "desk-lib-sort",
+        crate::library_ui::keys::DESK_LIB_SELECT,
+        crate::library_ui::keys::LIBRARY_SETTINGS,
+    ] {
+        let h = rect_of(&rt, key)[3];
+        assert!(h >= SMALLEST_FINGER_TARGET_PT, "`{key}` is {h} pt high");
+    }
+    rt.set_viewport(TABLET_PORTRAIT, 2.0);
+    laid_out_in_its_measured_width(&mut rt);
+    assert!(!has(&rt, "desk-lib-info"));
+}
+
+#[test]
+fn holding_a_photo_on_a_tablet_opens_its_menu_and_a_choice_is_carried_out() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Tablet));
+    rt.set_viewport(TABLET_LANDSCAPE, 2.0);
+    laid_out_in_its_measured_width(&mut rt);
+    let first = crate::library_ui::desk::shown(&rt.state).ids()[0];
+    long_press(&mut rt, &ThumbKey::Library(first).cell_key());
+    rt.frame(1.0);
+    assert!(has(&rt, "desk-popup-item-edit"));
+    assert!(
+        !has(&rt, "desk-popup-item-show"),
+        "there is no folder to show"
+    );
+    tap(&mut rt, "desk-popup-item-remove");
+    assert!(rt.state.lib.confirm.is_some());
+    assert!(!has(&rt, "desk-popup-item-edit"), "the menu closed");
+}

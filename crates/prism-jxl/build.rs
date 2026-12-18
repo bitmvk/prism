@@ -55,6 +55,7 @@ fn main() {
         "ANDROID_NDK_ROOT",
         "ANDROID_HOME",
         "NUM_JOBS",
+        "IPHONEOS_DEPLOYMENT_TARGET",
     ] {
         println!("cargo:rerun-if-env-changed={v}");
     }
@@ -128,6 +129,20 @@ fn main() {
         .arg(format!("-DANDROID_ABI={abi}"))
         .arg(format!("-DANDROID_PLATFORM=android-{}", pins.min_api))
         .arg("-DANDROID_STL=c++_static");
+    }
+    if os == "ios" {
+        let deployment_target = env::var("IPHONEOS_DEPLOYMENT_TARGET")
+            .expect("prism-jxl: IPHONEOS_DEPLOYMENT_TARGET names the oldest iOS to build for");
+        let sdk = if target.ends_with("-sim") {
+            "iphonesimulator"
+        } else {
+            "iphoneos"
+        };
+        cfg.arg("-DCMAKE_SYSTEM_NAME=iOS")
+            .arg(format!("-DCMAKE_OSX_SYSROOT={sdk}"))
+            .arg("-DCMAKE_SYSTEM_PROCESSOR=arm64")
+            .arg("-DCMAKE_OSX_ARCHITECTURES=arm64")
+            .arg(format!("-DCMAKE_OSX_DEPLOYMENT_TARGET={deployment_target}"));
     }
     configure_when_its_arguments_changed(&mut cfg, &cmake, &build);
 

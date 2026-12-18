@@ -183,10 +183,19 @@ api! {
     LiteRtRunCompiledModel: fn(Handle, usize, usize, *mut Handle, usize, *mut Handle) -> Status;
 }
 
+#[cfg(unix)]
+const METAL_ACCELERATOR_FRAMEWORK: &str = "LiteRtMetalAccelerator.framework";
+
+const BUNDLED_LIBRARY: &str = if cfg!(target_os = "ios") {
+    "@executable_path/Frameworks/CLiteRT.framework/CLiteRT"
+} else {
+    "libLiteRt.so"
+};
+
 fn library_path() -> PathBuf {
     match std::env::var_os("PRISM_LITERT_LIB") {
         Some(p) => PathBuf::from(p),
-        None => PathBuf::from("libLiteRt.so"),
+        None => PathBuf::from(BUNDLED_LIBRARY),
     }
 }
 
@@ -206,6 +215,16 @@ pub fn available() -> bool {
     api().is_ok()
 }
 
+#[cfg(unix)]
+fn folder_with_the_accelerators(runtime: &Path) -> Option<PathBuf> {
+    let beside_the_runtime = runtime.parent()?;
+    if cfg!(target_os = "ios") {
+        let frameworks = beside_the_runtime.parent()?;
+        return Some(frameworks.join(METAL_ACCELERATOR_FRAMEWORK));
+    }
+    Some(beside_the_runtime.to_path_buf())
+}
+
 fn library_dir(api: &Api) -> Option<PathBuf> {
     #[cfg(unix)]
     {
@@ -214,7 +233,7 @@ fn library_dir(api: &Api) -> Option<PathBuf> {
             unsafe { libc::dladdr(api.LiteRtCreateEnvironment as *const c_void, &mut info) };
         if found != 0 && !info.dli_fname.is_null() {
             let file = unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy();
-            return Path::new(file.as_ref()).parent().map(Path::to_path_buf);
+            return folder_with_the_accelerators(Path::new(file.as_ref()));
         }
     }
     let _ = api;

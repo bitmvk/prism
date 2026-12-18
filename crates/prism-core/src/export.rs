@@ -946,11 +946,11 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
     enc.quantizer = quantizer;
     enc.min_quantizer = quantizer as u8;
     enc.time_base = Rational::new(1, 1);
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         enc.tiles = std::thread::available_parallelism().map_or(1, |n| n.get().min(2));
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         enc.tiles = std::thread::available_parallelism().map_or(1, |n| n.get());
     }

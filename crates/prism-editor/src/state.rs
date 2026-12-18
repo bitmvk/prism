@@ -14,6 +14,7 @@ pub(crate) struct ExportOut {
 pub enum Layout {
     #[default]
     Phone,
+    Tablet,
     Desktop,
 }
 
@@ -21,6 +22,7 @@ impl Layout {
     pub(crate) fn window_size(self) -> (f32, f32) {
         match self {
             Layout::Phone => (390.0, 844.0),
+            Layout::Tablet => (1210.0, 834.0),
             Layout::Desktop => (1440.0, 900.0),
         }
     }
@@ -156,10 +158,25 @@ impl State {
         self.layout == Layout::Phone
     }
 
+    pub(crate) fn tablet(&self) -> bool {
+        self.layout == Layout::Tablet
+    }
+
+    pub(crate) fn reads_folders_in_place(&self) -> bool {
+        self.layout == Layout::Desktop
+    }
+
+    pub(crate) fn fingers_press_it(&self) -> bool {
+        match self.layout {
+            Layout::Phone | Layout::Tablet => true,
+            Layout::Desktop => false,
+        }
+    }
+
     pub(crate) fn safe_bottom_pt(&self) -> f32 {
         match self.layout {
             Layout::Phone => self.metrics.safe_bottom(),
-            Layout::Desktop => 0.0,
+            Layout::Tablet | Layout::Desktop => 0.0,
         }
     }
 

@@ -7,6 +7,7 @@ use std::time::Instant;
 
 const DIAG_FILE: &str = "diag.log";
 const MAX_RETAINED_BYTES: usize = 96 * 1024;
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 const KIB_PER_MIB: u64 = 1024;
 
 struct DiagWriter {
@@ -122,6 +123,7 @@ fn current_rss_mb() -> Option<u64> {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 fn parse_vm_rss_mb(status: &str) -> Option<u64> {
     let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
     let kib = line.split_whitespace().nth(1)?.parse::<u64>().ok()?;

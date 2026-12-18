@@ -4,7 +4,6 @@ use crate::geometry::UvRect;
 use crate::{ButtonFeel, IntoButton};
 
 const MAX_H: f32 = 170.0;
-const PRESET_H: f32 = 20.0;
 const VIEWPORT_BORDER: f32 = 1.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,7 +61,12 @@ fn body(s: &State, width: f32) -> El {
     };
     let percent = s.zoom().display_percent(s.session.shown.frame_px);
     let presets = Preset::ALL.into_iter().fold(
-        row().w_full().h(PRESET_H).gap(4.0).center_y().mb(6.0),
+        row()
+            .w_full()
+            .h(Sizes::of(s).preset_h)
+            .gap(4.0)
+            .center_y()
+            .mb(6.0),
         |r, p| {
             let on = match p {
                 Preset::Fit => !s.zoom().is_zoomed(),
@@ -70,7 +74,7 @@ fn body(s: &State, width: f32) -> El {
             };
             r.child(
                 el().h_full()
-                    .px(7.0)
+                    .px(Sizes::of(s).preset_pad_x)
                     .center()
                     .radius(4.0)
                     .fill(if on { selected_fill() } else { press_fill() })

@@ -6,7 +6,7 @@ const MID_RAM_ENGINE_CACHE_BYTES: u64 = 384 * MIB;
 const LOW_AND_MID_RAM_MAX_TILE_SIDE_PX: u32 = 1024;
 const LOW_RAM_TILE_CACHE_BYTES: usize = 24 << 20;
 const MID_RAM_TILE_CACHE_BYTES: usize = 40 << 20;
-const HIGH_RAM_ANDROID_TILE_CACHE_BYTES: usize = 64 << 20;
+const HIGH_RAM_MOBILE_TILE_CACHE_BYTES: usize = 64 << 20;
 const LOW_RAM_THUMB_CAP_BYTES: usize = 48 << 20;
 const LOW_RAM_THUMB_OPEN_PHOTO_BYTES: usize = 16 << 20;
 const MID_RAM_THUMB_CAP_BYTES: usize = 80 << 20;
@@ -16,6 +16,7 @@ const DEFAULT_THUMB_OPEN_PHOTO_BYTES: usize = 32 << 20;
 const LOW_RAM_THUMB_LOADER_THREADS: usize = 1;
 const MID_RAM_THUMB_LOADER_THREADS: usize = 2;
 const DEFAULT_THUMB_LOADER_THREADS: usize = 3;
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 const KIB: u64 = 1024;
 
 #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
@@ -40,8 +41,30 @@ pub(crate) fn total_ram_bytes() -> Option<u64> {
     })
 }
 
-#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-pub(crate) fn android_engine_cache_budget(total_ram: Option<u64>) -> u64 {
+#[cfg(target_os = "ios")]
+pub(crate) fn total_ram_bytes() -> Option<u64> {
+    static TOTAL_RAM_BYTES: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *TOTAL_RAM_BYTES.get_or_init(|| {
+        let mut bytes = 0u64;
+        let mut size = size_of::<u64>();
+        let status = unsafe {
+            libc::sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                (&raw mut bytes).cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (status == 0).then_some(bytes)
+    })
+}
+
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "ios", test)),
+    allow(dead_code)
+)]
+pub(crate) fn mobile_engine_cache_budget(total_ram: Option<u64>) -> u64 {
     match total_ram {
         Some(b) if b <= LOW_RAM_DEVICE_MAX_BYTES => LOW_RAM_ENGINE_CACHE_BYTES,
         Some(b) if b <= MID_RAM_DEVICE_MAX_BYTES => MID_RAM_ENGINE_CACHE_BYTES,
@@ -49,25 +72,34 @@ pub(crate) fn android_engine_cache_budget(total_ram: Option<u64>) -> u64 {
     }
 }
 
-#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-pub(crate) fn android_preferred_tile_side_px(total_ram: Option<u64>) -> u32 {
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "ios", test)),
+    allow(dead_code)
+)]
+pub(crate) fn mobile_preferred_tile_side_px(total_ram: Option<u64>) -> u32 {
     match total_ram {
         Some(b) if b <= MID_RAM_DEVICE_MAX_BYTES => LOW_AND_MID_RAM_MAX_TILE_SIDE_PX,
         _ => crate::render::MAX_TILE_SIDE_PX,
     }
 }
 
-#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-pub(crate) fn android_tile_cache_budget(total_ram: Option<u64>) -> usize {
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "ios", test)),
+    allow(dead_code)
+)]
+pub(crate) fn mobile_tile_cache_budget(total_ram: Option<u64>) -> usize {
     match total_ram {
         Some(b) if b <= LOW_RAM_DEVICE_MAX_BYTES => LOW_RAM_TILE_CACHE_BYTES,
         Some(b) if b <= MID_RAM_DEVICE_MAX_BYTES => MID_RAM_TILE_CACHE_BYTES,
-        _ => HIGH_RAM_ANDROID_TILE_CACHE_BYTES,
+        _ => HIGH_RAM_MOBILE_TILE_CACHE_BYTES,
     }
 }
 
-#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-pub(crate) fn android_thumb_budgets(total_ram: Option<u64>) -> (usize, usize) {
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "ios", test)),
+    allow(dead_code)
+)]
+pub(crate) fn mobile_thumb_budgets(total_ram: Option<u64>) -> (usize, usize) {
     match total_ram {
         Some(b) if b <= LOW_RAM_DEVICE_MAX_BYTES => {
             (LOW_RAM_THUMB_CAP_BYTES, LOW_RAM_THUMB_OPEN_PHOTO_BYTES)
@@ -79,8 +111,11 @@ pub(crate) fn android_thumb_budgets(total_ram: Option<u64>) -> (usize, usize) {
     }
 }
 
-#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-pub(crate) fn android_thumb_loader_threads(total_ram: Option<u64>) -> usize {
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "ios", test)),
+    allow(dead_code)
+)]
+pub(crate) fn mobile_thumb_loader_threads(total_ram: Option<u64>) -> usize {
     match total_ram {
         Some(b) if b <= LOW_RAM_DEVICE_MAX_BYTES => LOW_RAM_THUMB_LOADER_THREADS,
         Some(b) if b <= MID_RAM_DEVICE_MAX_BYTES => MID_RAM_THUMB_LOADER_THREADS,
@@ -89,33 +124,33 @@ pub(crate) fn android_thumb_loader_threads(total_ram: Option<u64>) -> usize {
 }
 
 pub(crate) fn thumb_loader_threads() -> usize {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        android_thumb_loader_threads(total_ram_bytes())
+        mobile_thumb_loader_threads(total_ram_bytes())
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         DEFAULT_THUMB_LOADER_THREADS
     }
 }
 
 pub(crate) fn tile_cache_budget() -> usize {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        android_tile_cache_budget(total_ram_bytes())
+        mobile_tile_cache_budget(total_ram_bytes())
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         crate::tiles::DEFAULT_CACHE_BUDGET_BYTES
     }
 }
 
 pub(crate) fn thumb_budgets() -> (usize, usize) {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        android_thumb_budgets(total_ram_bytes())
+        mobile_thumb_budgets(total_ram_bytes())
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         (DEFAULT_THUMB_CAP_BYTES, DEFAULT_THUMB_OPEN_PHOTO_BYTES)
     }
@@ -168,19 +203,19 @@ mod tests {
     #[test]
     fn engine_cache_budget_drops_on_low_and_mid_ram_android() {
         assert_eq!(
-            android_engine_cache_budget(Some(LOW_RAM_4GB)),
+            mobile_engine_cache_budget(Some(LOW_RAM_4GB)),
             LOW_RAM_ENGINE_CACHE_BYTES
         );
         assert_eq!(
-            android_engine_cache_budget(Some(MID_RAM_6GB)),
+            mobile_engine_cache_budget(Some(MID_RAM_6GB)),
             MID_RAM_ENGINE_CACHE_BYTES
         );
         assert_eq!(
-            android_engine_cache_budget(Some(HIGH_RAM_8GB)),
+            mobile_engine_cache_budget(Some(HIGH_RAM_8GB)),
             prism_core::engine::PHONE_CACHE_TOTAL
         );
         assert_eq!(
-            android_engine_cache_budget(None),
+            mobile_engine_cache_budget(None),
             prism_core::engine::PHONE_CACHE_TOTAL
         );
     }
@@ -188,19 +223,19 @@ mod tests {
     #[test]
     fn engine_cache_budget_tiers_meet_at_their_boundaries() {
         assert_eq!(
-            android_engine_cache_budget(Some(LOW_RAM_DEVICE_MAX_BYTES)),
+            mobile_engine_cache_budget(Some(LOW_RAM_DEVICE_MAX_BYTES)),
             LOW_RAM_ENGINE_CACHE_BYTES
         );
         assert_eq!(
-            android_engine_cache_budget(Some(LOW_RAM_DEVICE_MAX_BYTES + 1)),
+            mobile_engine_cache_budget(Some(LOW_RAM_DEVICE_MAX_BYTES + 1)),
             MID_RAM_ENGINE_CACHE_BYTES
         );
         assert_eq!(
-            android_engine_cache_budget(Some(MID_RAM_DEVICE_MAX_BYTES)),
+            mobile_engine_cache_budget(Some(MID_RAM_DEVICE_MAX_BYTES)),
             MID_RAM_ENGINE_CACHE_BYTES
         );
         assert_eq!(
-            android_engine_cache_budget(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
+            mobile_engine_cache_budget(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
             prism_core::engine::PHONE_CACHE_TOTAL
         );
     }
@@ -208,142 +243,142 @@ mod tests {
     #[test]
     fn preferred_tile_side_is_smaller_on_low_and_mid_ram_android() {
         assert_eq!(
-            android_preferred_tile_side_px(Some(LOW_RAM_4GB)),
+            mobile_preferred_tile_side_px(Some(LOW_RAM_4GB)),
             LOW_AND_MID_RAM_MAX_TILE_SIDE_PX
         );
         assert_eq!(
-            android_preferred_tile_side_px(Some(MID_RAM_6GB)),
+            mobile_preferred_tile_side_px(Some(MID_RAM_6GB)),
             LOW_AND_MID_RAM_MAX_TILE_SIDE_PX
         );
         assert_eq!(
-            android_preferred_tile_side_px(Some(HIGH_RAM_8GB)),
+            mobile_preferred_tile_side_px(Some(HIGH_RAM_8GB)),
             crate::render::MAX_TILE_SIDE_PX
         );
         assert_eq!(
-            android_preferred_tile_side_px(None),
+            mobile_preferred_tile_side_px(None),
             crate::render::MAX_TILE_SIDE_PX
         );
         assert_eq!(
-            android_preferred_tile_side_px(Some(MID_RAM_DEVICE_MAX_BYTES)),
+            mobile_preferred_tile_side_px(Some(MID_RAM_DEVICE_MAX_BYTES)),
             LOW_AND_MID_RAM_MAX_TILE_SIDE_PX
         );
         assert_eq!(
-            android_preferred_tile_side_px(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
+            mobile_preferred_tile_side_px(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
             crate::render::MAX_TILE_SIDE_PX
         );
     }
 
     #[test]
-    fn tile_cache_budget_follows_ram_tiers_on_android() {
+    fn tile_cache_budget_follows_ram_tiers_on_mobile() {
         assert_eq!(
-            android_tile_cache_budget(Some(LOW_RAM_4GB)),
+            mobile_tile_cache_budget(Some(LOW_RAM_4GB)),
             LOW_RAM_TILE_CACHE_BYTES
         );
         assert_eq!(
-            android_tile_cache_budget(Some(MID_RAM_6GB)),
+            mobile_tile_cache_budget(Some(MID_RAM_6GB)),
             MID_RAM_TILE_CACHE_BYTES
         );
         assert_eq!(
-            android_tile_cache_budget(Some(HIGH_RAM_8GB)),
-            HIGH_RAM_ANDROID_TILE_CACHE_BYTES
+            mobile_tile_cache_budget(Some(HIGH_RAM_8GB)),
+            HIGH_RAM_MOBILE_TILE_CACHE_BYTES
         );
         assert_eq!(
-            android_tile_cache_budget(None),
-            HIGH_RAM_ANDROID_TILE_CACHE_BYTES
+            mobile_tile_cache_budget(None),
+            HIGH_RAM_MOBILE_TILE_CACHE_BYTES
         );
         assert_eq!(
-            android_tile_cache_budget(Some(LOW_RAM_DEVICE_MAX_BYTES)),
+            mobile_tile_cache_budget(Some(LOW_RAM_DEVICE_MAX_BYTES)),
             LOW_RAM_TILE_CACHE_BYTES
         );
         assert_eq!(
-            android_tile_cache_budget(Some(LOW_RAM_DEVICE_MAX_BYTES + 1)),
+            mobile_tile_cache_budget(Some(LOW_RAM_DEVICE_MAX_BYTES + 1)),
             MID_RAM_TILE_CACHE_BYTES
         );
         assert_eq!(
-            android_tile_cache_budget(Some(MID_RAM_DEVICE_MAX_BYTES)),
+            mobile_tile_cache_budget(Some(MID_RAM_DEVICE_MAX_BYTES)),
             MID_RAM_TILE_CACHE_BYTES
         );
         assert_eq!(
-            android_tile_cache_budget(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
-            HIGH_RAM_ANDROID_TILE_CACHE_BYTES
+            mobile_tile_cache_budget(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
+            HIGH_RAM_MOBILE_TILE_CACHE_BYTES
         );
     }
 
     #[test]
-    fn thumb_budgets_follow_ram_tiers_on_android() {
+    fn thumb_budgets_follow_ram_tiers_on_mobile() {
         assert_eq!(
-            android_thumb_budgets(Some(LOW_RAM_4GB)),
+            mobile_thumb_budgets(Some(LOW_RAM_4GB)),
             (LOW_RAM_THUMB_CAP_BYTES, LOW_RAM_THUMB_OPEN_PHOTO_BYTES)
         );
         assert_eq!(
-            android_thumb_budgets(Some(MID_RAM_6GB)),
+            mobile_thumb_budgets(Some(MID_RAM_6GB)),
             (MID_RAM_THUMB_CAP_BYTES, MID_RAM_THUMB_OPEN_PHOTO_BYTES)
         );
         assert_eq!(
-            android_thumb_budgets(Some(HIGH_RAM_8GB)),
+            mobile_thumb_budgets(Some(HIGH_RAM_8GB)),
             (DEFAULT_THUMB_CAP_BYTES, DEFAULT_THUMB_OPEN_PHOTO_BYTES)
         );
         assert_eq!(
-            android_thumb_budgets(None),
+            mobile_thumb_budgets(None),
             (DEFAULT_THUMB_CAP_BYTES, DEFAULT_THUMB_OPEN_PHOTO_BYTES)
         );
         assert_eq!(
-            android_thumb_budgets(Some(LOW_RAM_DEVICE_MAX_BYTES)),
+            mobile_thumb_budgets(Some(LOW_RAM_DEVICE_MAX_BYTES)),
             (LOW_RAM_THUMB_CAP_BYTES, LOW_RAM_THUMB_OPEN_PHOTO_BYTES)
         );
         assert_eq!(
-            android_thumb_budgets(Some(LOW_RAM_DEVICE_MAX_BYTES + 1)),
+            mobile_thumb_budgets(Some(LOW_RAM_DEVICE_MAX_BYTES + 1)),
             (MID_RAM_THUMB_CAP_BYTES, MID_RAM_THUMB_OPEN_PHOTO_BYTES)
         );
         assert_eq!(
-            android_thumb_budgets(Some(MID_RAM_DEVICE_MAX_BYTES)),
+            mobile_thumb_budgets(Some(MID_RAM_DEVICE_MAX_BYTES)),
             (MID_RAM_THUMB_CAP_BYTES, MID_RAM_THUMB_OPEN_PHOTO_BYTES)
         );
         assert_eq!(
-            android_thumb_budgets(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
+            mobile_thumb_budgets(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
             (DEFAULT_THUMB_CAP_BYTES, DEFAULT_THUMB_OPEN_PHOTO_BYTES)
         );
     }
 
     #[test]
-    fn thumb_loader_threads_follow_ram_tiers_on_android() {
+    fn thumb_loader_threads_follow_ram_tiers_on_mobile() {
         assert_eq!(
-            android_thumb_loader_threads(Some(LOW_RAM_4GB)),
+            mobile_thumb_loader_threads(Some(LOW_RAM_4GB)),
             LOW_RAM_THUMB_LOADER_THREADS
         );
         assert_eq!(
-            android_thumb_loader_threads(Some(MID_RAM_6GB)),
+            mobile_thumb_loader_threads(Some(MID_RAM_6GB)),
             MID_RAM_THUMB_LOADER_THREADS
         );
         assert_eq!(
-            android_thumb_loader_threads(Some(HIGH_RAM_8GB)),
+            mobile_thumb_loader_threads(Some(HIGH_RAM_8GB)),
             DEFAULT_THUMB_LOADER_THREADS
         );
         assert_eq!(
-            android_thumb_loader_threads(None),
+            mobile_thumb_loader_threads(None),
             DEFAULT_THUMB_LOADER_THREADS
         );
         assert_eq!(
-            android_thumb_loader_threads(Some(LOW_RAM_DEVICE_MAX_BYTES)),
+            mobile_thumb_loader_threads(Some(LOW_RAM_DEVICE_MAX_BYTES)),
             LOW_RAM_THUMB_LOADER_THREADS
         );
         assert_eq!(
-            android_thumb_loader_threads(Some(LOW_RAM_DEVICE_MAX_BYTES + 1)),
+            mobile_thumb_loader_threads(Some(LOW_RAM_DEVICE_MAX_BYTES + 1)),
             MID_RAM_THUMB_LOADER_THREADS
         );
         assert_eq!(
-            android_thumb_loader_threads(Some(MID_RAM_DEVICE_MAX_BYTES)),
+            mobile_thumb_loader_threads(Some(MID_RAM_DEVICE_MAX_BYTES)),
             MID_RAM_THUMB_LOADER_THREADS
         );
         assert_eq!(
-            android_thumb_loader_threads(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
+            mobile_thumb_loader_threads(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
             DEFAULT_THUMB_LOADER_THREADS
         );
     }
 
     #[test]
     fn runtime_tile_cache_budget_matches_the_host_tier() {
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         assert_eq!(
             tile_cache_budget(),
             crate::tiles::DEFAULT_CACHE_BUDGET_BYTES
@@ -352,7 +387,7 @@ mod tests {
 
     #[test]
     fn runtime_thumb_budgets_match_the_host_tier() {
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         assert_eq!(
             thumb_budgets(),
             (DEFAULT_THUMB_CAP_BYTES, DEFAULT_THUMB_OPEN_PHOTO_BYTES)

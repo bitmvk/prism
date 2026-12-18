@@ -322,7 +322,11 @@ fn an_opened_tool_grows_open_under_its_row_and_its_row_collapses_it() {
         crate::PanelView::Tool(_)
     ));
     let head = crate::app_tests::element_rect(&rt, "desk-add-bitmvk.tone");
-    assert_eq!(head[3], ROW_H, "the header keeps the row's size");
+    assert_eq!(
+        head[3],
+        Sizes::of(&rt.state).row_h,
+        "the header keeps the row's size"
+    );
     let open = crate::app_tests::element_rect(&rt, "desk-tool-bitmvk.tone");
     let next = crate::app_tests::element_rect(&rt, "desk-tool-bitmvk.presence");
     assert!(
@@ -1208,4 +1212,36 @@ fn the_desktop_instance_switcher_drops_down_under_its_button_and_switches() {
         rt.state.find_instance(second).is_some(),
         "and does nothing else"
     );
+}
+
+fn tablet(size: (f32, f32)) -> Rt {
+    let mut rt = opened_at(size);
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Tablet));
+    rt.frame(1.0);
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    rt.frame(1.0);
+    rt
+}
+
+#[test]
+fn a_tablet_shows_both_panels_in_landscape_and_one_at_a_time_in_portrait() {
+    let rt = tablet((1210.0, 834.0));
+    assert!(rt.state.side_shown(Side::Left) && rt.state.side_shown(Side::Right));
+    assert!(shown(&rt, "desk-left-scroll") && shown(&rt, crate::chrome::keys::PANEL));
+
+    let mut rt = tablet((834.0, 1210.0));
+    assert!(!rt.state.side_shown(Side::Left) && rt.state.side_shown(Side::Right));
+    rt.update(|s, _| s.toggle_side(Side::Left));
+    rt.frame(1.0);
+    assert!(rt.state.side_shown(Side::Left) && !rt.state.side_shown(Side::Right));
+    assert!(shown(&rt, "desk-left-scroll") && !shown(&rt, crate::chrome::keys::PANEL));
+    rt.update(|s, _| s.toggle_side(Side::Left));
+    assert!(!rt.state.side_shown(Side::Left) && !rt.state.side_shown(Side::Right));
+}
+
+#[test]
+fn what_the_pointer_reveals_on_hover_is_already_visible_to_a_finger() {
+    let rest = |rt: &Rt| Sizes::of(&rt.state).row_button_opacity_at_rest;
+    assert_eq!(rest(&desk()), 0.0);
+    assert!(rest(&tablet((1210.0, 834.0))) > 0.0);
 }

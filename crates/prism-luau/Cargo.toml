@@ -6,9 +6,12 @@ version.workspace = true
 
 [dependencies]
 prism-core = { path = "../prism-core" }
-mlua = { version = "0.12", features = ["luau", "luau-jit", "vendored", "send"] }
+mlua = { version = "0.12", features = ["luau", "vendored", "send"] }
 thiserror.workspace = true
 bytemuck.workspace = true
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+mlua = { version = "0.12", features = ["luau-jit"] }
 
 [dev-dependencies]
 pollster.workspace = true

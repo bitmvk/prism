@@ -1579,17 +1579,17 @@ pub(crate) fn make_engine_with(
     let eng = &keyed.engine;
     eng.set_max_tile(MAX_TILE_SIDE_PX.min(eng.max_tile()));
     let cache_budget = {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             let ram = crate::device_memory::total_ram_bytes();
-            let preferred_tile = crate::device_memory::android_preferred_tile_side_px(ram);
+            let preferred_tile = crate::device_memory::mobile_preferred_tile_side_px(ram);
             eng.set_preferred_tile(preferred_tile.min(eng.max_tile()));
-            let budget = crate::device_memory::android_engine_cache_budget(ram);
+            let budget = crate::device_memory::mobile_engine_cache_budget(ram);
             eng.set_cache_budget(budget);
             eng.set_max_megapixels(64);
             budget
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let budget = prism_core::engine::DESKTOP_CACHE_TOTAL;
             eng.set_cache_budget(budget);

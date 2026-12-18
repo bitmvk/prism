@@ -613,9 +613,9 @@ impl Img {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const STAGING_CHUNK_BYTES: u64 = 8 << 20;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const STAGING_CHUNK_BYTES: u64 = 32 << 20;
 
 fn chunk_rows(row_bytes: u64) -> u32 {

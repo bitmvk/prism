@@ -33,18 +33,22 @@ fn read_shot(path: &Path) -> Option<crate::exif::Shot> {
     shot_in(&head)
 }
 
-pub(super) fn read_meta(job: &MetaToRead) -> Meta {
-    let path = Path::new(&job.uri);
-    let stamp = stamp_of(std::fs::metadata(path).ok().as_ref());
+pub(super) fn read_meta(job: &MetaToRead, media: &dyn Media, originals: Option<&Path>) -> Meta {
+    let path = match (Library::copy_name(&job.uri), originals) {
+        (Some(name), Some(dir)) => dir.join(name),
+        _ => PathBuf::from(&job.uri),
+    };
+    let stamp = stamp_of(std::fs::metadata(&path).ok().as_ref());
     if let Some(cached) = job.cached.as_ref().filter(|m| m.stamp() == stamp) {
         return cached.clone();
     }
-    let shot = read_shot(path);
+    let shot = read_shot(&path);
     Meta {
         taken: shot
             .as_ref()
             .and_then(|s| s.taken.as_deref())
-            .and_then(exif_secs),
+            .and_then(exif_secs)
+            .or_else(|| media.taken(&job.uri)),
         modified: stamp.modified,
         bytes: stamp.bytes,
         shot,
@@ -67,7 +71,8 @@ mod tests {
     fn a_cached_meta_is_kept_while_the_file_is_unchanged_and_read_again_once_it_changes() {
         let path = temp_file("cached.jpg", b"not a photo");
         let uri = path.to_string_lossy().into_owned();
-        let on_disk = read_meta(&MetaToRead {
+        let read = |job: &MetaToRead| read_meta(job, &crate::media::NoMedia, None);
+        let on_disk = read(&MetaToRead {
             id: PhotoId::numbered(1),
             uri: uri.clone(),
             cached: None,
@@ -81,12 +86,50 @@ mod tests {
             uri: uri.clone(),
             cached: Some(cached),
         };
-        assert_eq!(read_meta(&job(cached.clone())), cached);
+        assert_eq!(read(&job(cached.clone())), cached);
         let stale = Meta {
             bytes: on_disk.bytes + 1,
             ..cached
         };
-        assert_eq!(read_meta(&job(stale)), on_disk);
+        assert_eq!(read(&job(stale)), on_disk);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_copied_photo_is_read_from_the_originals_and_one_without_exif_takes_the_media_date() {
+        struct Dated;
+        impl Media for Dated {
+            fn access(&self) -> crate::media::Access {
+                crate::media::Access::Full
+            }
+            fn items(&self) -> Result<Vec<MediaItem>, String> {
+                Ok(Vec::new())
+            }
+            fn open(&self, _: &str, _: &str) -> Result<FileHandle, String> {
+                panic!("reading the date never opens the original")
+            }
+            fn exists(&self, uris: &[String]) -> Vec<crate::media::Exists> {
+                vec![crate::media::Exists::Present; uris.len()]
+            }
+            fn taken(&self, _: &str) -> Option<i64> {
+                Some(1234)
+            }
+        }
+        let path = temp_file("kept.jpg", b"twelve bytes");
+        let job = |uri: String| MetaToRead {
+            id: PhotoId::numbered(1),
+            uri,
+            cached: None,
+        };
+        let copied = read_meta(
+            &job(format!("{}kept.jpg", crate::library::COPY_SCHEME)),
+            &Dated,
+            path.parent(),
+        );
+        assert_eq!(copied.bytes, 12);
+        let in_the_photo_library = read_meta(&job("ph://1".into()), &Dated, path.parent());
+        assert_eq!(in_the_photo_library.taken, Some(1234));
+        assert_eq!(in_the_photo_library.bytes, 0);
         let _ = std::fs::remove_file(&path);
     }
 
