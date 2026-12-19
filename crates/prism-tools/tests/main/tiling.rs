@@ -8,7 +8,7 @@ use prism_core::{Region, RenderScale};
 type Pixels = prism_core::render::Pixels<EncodedIn>;
 use prism_core::io::Cfa;
 use prism_core::params::Curve;
-use prism_core::{Combine, Engine, Pt, Rect, RenderRequest, Size, ToolId};
+use prism_core::{Combine, Engine, Params, Pt, Rect, RenderRequest, Size, ToolId};
 
 const TW: u32 = 400;
 const TH: u32 = 272;
@@ -139,7 +139,7 @@ fn tiled_renders_equal_untiled_renders() {
         busy_stack(eng, &mut rec);
         rec
     };
-    for (scale, tiles) in [(1.0, [336, 320]), (0.5, [384, 352])] {
+    for (scale, tiles) in [(1.0, [336, 320]), (0.5, [192, 176])] {
         let req = RenderRequest::full(RenderScale::new(scale));
         let (whole, s1) = render_with(None, build, req);
         assert_eq!(s1.tiles, 1);
@@ -516,7 +516,7 @@ fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
 #[test]
 fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_still_matches() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    const SMALL_TILE: u32 = 32;
+    const SMALL_TILE: u32 = 24;
     const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
     let eng = engine();
     eng.set_max_tile(SMALL_TILE);
@@ -667,4 +667,91 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
     let (tiled, stats) = render_tiled(Some(96));
     assert!(stats.tiles > 1);
     assert_same(&whole, &tiled, "a demosaic reaching along y");
+}
+
+const FINE_SOURCE: Size = Size { w: 1024, h: 768 };
+const SOURCE_PX_PER_PROBE_PX: u32 = 8;
+const TILE_A_PROBE_FITS_BUT_ITS_SOURCE_DOES_NOT: u32 = 256;
+
+fn fine_mosaic(eng: &Engine, name: &str) -> Photo {
+    let data = (0..FINE_SOURCE.h)
+        .flat_map(|y| (0..FINE_SOURCE.w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let at = (x * TW / FINE_SOURCE.w, y * TH / FINE_SOURCE.h);
+            texture(at.0, at.1)[Cfa::bayer("RGGB").color_at(x, y) as usize]
+        })
+        .collect();
+    add_photo(
+        eng,
+        mosaic_texels_source(name, FINE_SOURCE, Cfa::bayer("RGGB"), data),
+    )
+}
+
+fn dehazed_after(eng: &Engine, name: &str, tool: &str, set: impl FnOnce(&mut Params)) -> Photo {
+    let mut rec = fine_mosaic(eng, name);
+    push(eng, &mut rec, tool, set);
+    push(eng, &mut rec, "bitmvk.presence", |p| {
+        set_field(p, "presence", "dehaze", 40.0f32)
+    });
+    rec
+}
+
+fn untiled_and_tiled(
+    max_tile: u32,
+    build: impl Fn(&Engine) -> Photo,
+    render: Render,
+) -> [(Pixels, RenderStats); 2] {
+    [None, Some(max_tile)].map(|limit| {
+        let eng = engine();
+        if let Some(px) = limit {
+            eng.set_max_tile(px);
+        }
+        eng.render(&build(&eng), &render, Encoded)
+            .unwrap_or_else(|e| panic!("max tile {limit:?}: {e}"))
+    })
+}
+
+#[test]
+fn a_probe_below_a_tool_with_a_halo_is_not_limited_by_the_source_it_does_not_read() {
+    let sharpened = |eng: &Engine| {
+        dehazed_after(eng, "probe-sharpen", "bitmvk.sharpen", |p| {
+            p.set("amount", 100.0f32);
+            p.set("radius", 3.0f32);
+        })
+    };
+    let rotated = |eng: &Engine| {
+        dehazed_after(eng, "probe-rotate", "bitmvk.geometry", |p| {
+            set_field(p, "geometry", "rotate", 3.0f32)
+        })
+    };
+    let builds: [(&str, &dyn Fn(&Engine) -> Photo); 2] =
+        [("sharpen", &sharpened), ("rotate", &rotated)];
+    let scale = RenderScale::new(1.0 / SOURCE_PX_PER_PROBE_PX as f32);
+    let fit = Render::preview(RenderRequest::full(scale), prism_core::render::NEVER_STALE);
+    for (name, build) in builds {
+        let [(whole, _), (limited, _)] =
+            untiled_and_tiled(TILE_A_PROBE_FITS_BUT_ITS_SOURCE_DOES_NOT, build, fit);
+        assert_same(&whole, &limited, name);
+    }
+}
+
+#[test]
+fn a_small_export_of_a_large_source_reads_it_in_parts_and_equals_the_untiled_one() {
+    let build = |eng: &Engine| {
+        dehazed_after(eng, "small-export", "bitmvk.sharpen", |p| {
+            p.set("amount", 100.0f32);
+            p.set("radius", 3.0f32);
+        })
+    };
+    let scale = RenderScale::new(1.0 / SOURCE_PX_PER_PROBE_PX as f32);
+    let [(whole, _), (limited, stats)] = untiled_and_tiled(
+        TILE_A_PROBE_FITS_BUT_ITS_SOURCE_DOES_NOT,
+        build,
+        Render::export(RenderRequest::full(scale)),
+    );
+    assert_eq!(
+        stats.tiles, 1,
+        "the output fits one tile, only its source does not"
+    );
+    assert_same(&whole, &limited, "small export");
 }

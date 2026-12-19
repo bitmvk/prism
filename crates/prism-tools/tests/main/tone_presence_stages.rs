@@ -588,11 +588,11 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
 fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
     type TileCase<'a> = (&'a str, &'a [(&'a str, f32)], u32, Option<u32>);
     let cases: &[TileCase] = &[
-        ("texture+", &[("presence.texture", 70.0)], 240, Some(320)),
-        ("texture-", &[("presence.texture", -65.0)], 240, Some(320)),
-        ("clarity+", &[("presence.clarity", 60.0)], 288, Some(352)),
-        ("dehaze+", &[("presence.dehaze", 65.0)], 288, Some(352)),
-        ("dehaze-", &[("presence.dehaze", -55.0)], 288, Some(352)),
+        ("texture+", &[("presence.texture", 70.0)], 240, Some(160)),
+        ("texture-", &[("presence.texture", -65.0)], 240, Some(160)),
+        ("clarity+", &[("presence.clarity", 60.0)], 288, Some(176)),
+        ("dehaze+", &[("presence.dehaze", 65.0)], 288, Some(176)),
+        ("dehaze-", &[("presence.dehaze", -55.0)], 288, Some(176)),
         (
             "all",
             &[

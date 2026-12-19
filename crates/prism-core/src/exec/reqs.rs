@@ -3,7 +3,6 @@ use super::*;
 pub(crate) struct Reqs {
     pub(super) need_out: Vec<Region>,
     pub(super) base: Region,
-    pub(super) source: Region,
     pub max_dim: i32,
 }
 
@@ -249,14 +248,9 @@ impl<'a> Exec<'a> {
             r = self.back_entry(&entries[i], r, whole, &mut max)?;
         }
         let base = r;
-        let source = self.source_region_at(base, self.pass.scale)?;
-        if !self.proxy_mode() {
-            max = max.max(source.w).max(source.h);
-        }
         Ok(Reqs {
             need_out,
             base,
-            source,
             max_dim: max,
         })
     }

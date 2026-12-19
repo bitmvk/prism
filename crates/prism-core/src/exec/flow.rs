@@ -79,7 +79,6 @@ impl<'a> Exec<'a> {
             }
         }
         let base_region = reqs.base;
-        let source_region = reqs.source;
         self.pass.reqs = Some(reqs);
         let img = match img {
             Some(i) => i,
@@ -92,7 +91,7 @@ impl<'a> Exec<'a> {
                     self.base_from_whole(&proxy, self.pass.proxy_scale, base_region)?
                 } else {
                     self.eng.direct_develops.fetch_add(1, Ordering::Relaxed);
-                    self.base(base_region, source_region, self.pass.scale)?
+                    self.develop(base_region, self.pass.scale)?
                 };
                 self.pass.stats.base_micros += t.elapsed().as_micros() as u64;
                 if caching && !use_proxy {
@@ -114,6 +113,13 @@ impl<'a> Exec<'a> {
             input_key.as_ref(),
             true,
         )
+    }
+
+    pub(super) fn stop_if_stale(&self) -> Result<()> {
+        if self.pass.switches.cancellable && self.ctx.is_stale() {
+            return Err(EngineError::Abandoned);
+        }
+        Ok(())
     }
 
     pub fn run_tile(&mut self, tile: Tile) -> Result<FramePixels> {
@@ -173,8 +179,8 @@ impl<'a> Exec<'a> {
             _ => None,
         };
         while i < n {
-            if top && self.pass.switches.cancellable && self.ctx.is_stale() {
-                return Err(EngineError::Abandoned);
+            if top {
+                self.stop_if_stale()?;
             }
             let first = i;
             let before = img.img.clone();

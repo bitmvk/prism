@@ -10,7 +10,7 @@ use prism_core::{
 };
 
 const SIDE: Size = Size::new(256, 192);
-const TILE: u32 = 128;
+const TILE: u32 = 120;
 
 fn gradient_source(eng: &Engine, name: &str) -> Photo {
     add_photo(eng, rgb_source(name, SIDE, uv_ramp(SIDE)))

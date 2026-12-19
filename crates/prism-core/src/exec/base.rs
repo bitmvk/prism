@@ -259,12 +259,9 @@ impl<'a> Exec<'a> {
         } else {
             DEVELOPED_DIRECTLY
         };
-        self.pass.develop_inputs.key((
-            self.pass.scale.bits(),
-            proxy_scale_bits,
-            reqs.base,
-            reqs.source,
-        ))
+        self.pass
+            .develop_inputs
+            .key((self.pass.scale.bits(), proxy_scale_bits, reqs.base))
     }
 
     pub(super) fn proxy_content(&self) -> &Key<ProxyContentKey> {
@@ -275,18 +272,43 @@ impl<'a> Exec<'a> {
         self.proxy_content().derive(self.pass.proxy_scale.bits())
     }
 
-    pub(super) fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
+    fn develop_tiles(&self, full: Region, scale: ReadScale) -> Result<Vec<(Region, Region)>> {
         let limit = self.eng.max_tile() as i32;
         let preferred = self.eng.preferred_tile().min(self.eng.max_tile()) as i32;
-        let tiles = plan_tiles_with_fallback(
+        plan_tiles_with_fallback(
             full,
             preferred,
             limit,
             TileBound::SourceRead,
             |tile| self.source_region_at(tile, scale),
             |s| s.w.max(s.h),
-        )?;
+        )
+    }
+
+    pub(super) fn develop(&mut self, full: Region, scale: ReadScale) -> Result<FramePixels> {
+        let tiles = self.develop_tiles(full, scale)?;
+        if let [(tile, sreg)] = tiles[..] {
+            return self.base(tile, sreg, scale);
+        }
+        let whole = self.texture(full.size(), crate::wgsl::WORKING, "base");
         for (tile, sreg) in tiles {
+            let b = self.base(tile, sreg, scale)?;
+            let at = [tile.x - full.x, tile.y - full.y];
+            self.work.copy(&b.img, &whole, at);
+            drop(b);
+            self.submit();
+            self.ctx.let_waiting_interactive_renders_go_first();
+            self.stop_if_stale()?;
+        }
+        Ok(FramePixels {
+            img: whole,
+            frame: source_frame(self.pass.src.size),
+            origin: full.origin(),
+        })
+    }
+
+    pub(super) fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
+        for (tile, sreg) in self.develop_tiles(full, scale)? {
             let b = self.base(tile, sreg, scale)?;
             self.stamp_into(&b, dst, tile)?;
             drop(b);

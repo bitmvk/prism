@@ -318,7 +318,7 @@ fn unchanged_entries_are_not_cached_twice() {
 #[test]
 fn skipped_filter_halo_does_not_grow_tiles() {
     let eng = engine();
-    eng.set_max_tile(40);
+    eng.set_max_tile(36);
     let tiles = |name: &str, build: &dyn Fn(&Engine, &mut prism_core::EditRecord)| {
         let mut rec = pattern_record(&eng, name);
         build(&eng, &mut rec);
@@ -335,7 +335,7 @@ fn skipped_filter_halo_does_not_grow_tiles() {
         .tiles
     };
     let base = tiles("halo-base", &|_, _| {});
-    assert!(base > 1, "the 64×48 test image must tile at max_tile 40");
+    assert!(base > 1, "the 64×48 test image must tile at max_tile 36");
     let untouched = tiles("halo-default", &|eng, rec| {
         push(eng, rec, "bitmvk.sharpen", |_| {});
     });
