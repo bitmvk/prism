@@ -32,8 +32,15 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 
 ## Install (iPad)
 
-Download `prism-<version>-ipad.ipa` from the [releases](../../releases) and open it in SideStore
-(or AltStore), which signs it with your own Apple ID. Requires iPadOS 16 or newer.
+In SideStore (or AltStore), add this source and install Prism from it; later versions then show up
+as updates:
+
+```
+https://raw.githubusercontent.com/bitmvk/prism/sidestore/source.json
+```
+
+It is signed with your own Apple ID. Requires iPadOS 16 or newer. To install by hand instead, open
+`prism-<version>-ipad.ipa` from the [releases](../../releases) in SideStore.
 
 The photo fills the screen between small floating toolbars. Tools are grouped into Crop, Light,
 Color, Curve, Detail, Effects and Masks, on the right in landscape and along the bottom in portrait;

@@ -1,0 +1,24 @@
+name: SideStore source
+on:
+  release:
+    types: [published]
+  push:
+    branches: [ipad]
+    paths:
+      - scripts/publish-sidestore-source.py
+      - .github/workflows/sidestore-source.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sidestore-source
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: scripts/publish-sidestore-source.py
+        env:
+          GH_TOKEN: ${{ github.token }}
