@@ -1,0 +1,36 @@
+{
+  "name": "Prism",
+  "subtitle": "Photo editor for iPad",
+  "iconURL": "https://raw.githubusercontent.com/bitmvk/prism/sidestore/icon.png",
+  "website": "https://github.com/bitmvk/prism",
+  "apps": [
+    {
+      "name": "Prism",
+      "bundleIdentifier": "app.prism.editor",
+      "developerName": "bitmvk",
+      "subtitle": "Photo editor for iPad",
+      "localizedDescription": "A photo editor with layers, masks and raw support.",
+      "iconURL": "https://raw.githubusercontent.com/bitmvk/prism/sidestore/icon.png",
+      "category": "photo-video",
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSPhotoLibraryAddUsageDescription": "Prism saves your exports to an album in Photos.",
+          "NSPhotoLibraryUsageDescription": "Prism shows your photos so you can pick the ones to edit. The originals are never changed."
+        }
+      },
+      "versions": [
+        {
+          "version": "0.10.168",
+          "date": "2026-12-18T19:28:42Z",
+          "localizedDescription": "The iPad app now has its own layout instead of the desktop one. For SideStore or AltStore; requires iPadOS 16 or newer.\n\nEditor\n- The photo fills the screen between small floating toolbars, and a crop always stays clear of them.\n- Tools are grouped into Crop, Light, Color, Curve, Detail, Effects and Masks, on the right in landscape and along the bottom in portrait. Tap an open group to close it. All tools lists everything.\n- The layers button holds the stack, the history and the scopes.\n- Tap the photo to hide the controls; hold it to see the original.\n\nLibrary\n- The grid fills the screen. Tap opens a photo, pinch resizes the grid, touch and hold opens its menu.\n- + adds photos, Select picks several, and the filter button filters, sorts and groups.\n\nOnly tested by automated tests and by opening the library in an iPad simulator. It hasn't been run on a real iPad.",
+          "downloadURL": "https://github.com/bitmvk/prism/releases/download/v0.10.168%2Bipad2/prism-0.10.168%2Btools-repo-ipad.ipa",
+          "size": 35625489,
+          "sha256": "25c08e56ee6cf525eee7b51278e4b383e2a28b00fef15593b92c7022eed7b636",
+          "minOSVersion": "16.0"
+        }
+      ]
+    }
+  ],
+  "news": []
+}
