@@ -26,9 +26,9 @@ fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
         set_field(p, "geometry", "constrain", false)
     });
 
-    let before = eng.debug_stats().gpu.uploaded_bytes;
+    let before = eng.debug_stats().gpu.uploaded_payload_bytes;
     export_bytes(&eng, &rec, ExportFormat::Png8);
-    let uploaded = eng.debug_stats().gpu.uploaded_bytes - before;
+    let uploaded = eng.debug_stats().gpu.uploaded_payload_bytes - before;
 
     let output = eng
         .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))

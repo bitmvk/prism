@@ -15,7 +15,7 @@ struct GpuCounters {
     buffers_created: AtomicU64,
     bind_groups_created: AtomicU64,
     submits: AtomicU64,
-    uploaded_bytes: AtomicU64,
+    uploaded_payload_bytes: AtomicU64,
     live_texture_bytes: AtomicU64,
     peak_texture_bytes: AtomicU64,
 }
@@ -32,7 +32,7 @@ pub struct GpuCounts {
     pub buffers_created: u64,
     pub bind_groups_created: u64,
     pub submits: u64,
-    pub uploaded_bytes: u64,
+    pub uploaded_payload_bytes: u64,
 }
 
 impl std::ops::Sub for GpuCounts {
@@ -43,7 +43,7 @@ impl std::ops::Sub for GpuCounts {
             buffers_created: self.buffers_created - before.buffers_created,
             bind_groups_created: self.bind_groups_created - before.bind_groups_created,
             submits: self.submits - before.submits,
-            uploaded_bytes: self.uploaded_bytes - before.uploaded_bytes,
+            uploaded_payload_bytes: self.uploaded_payload_bytes - before.uploaded_payload_bytes,
         }
     }
 }
@@ -131,7 +131,7 @@ impl GpuContext {
             buffers_created: c.buffers_created.load(Ordering::Relaxed),
             bind_groups_created: c.bind_groups_created.load(Ordering::Relaxed),
             submits: c.submits.load(Ordering::Relaxed),
-            uploaded_bytes: c.uploaded_bytes.load(Ordering::Relaxed),
+            uploaded_payload_bytes: c.uploaded_payload_bytes.load(Ordering::Relaxed),
         }
     }
 
@@ -190,7 +190,7 @@ impl GpuContext {
             .buffers_created
             .fetch_add(1, Ordering::Relaxed);
         self.counters
-            .uploaded_bytes
+            .uploaded_payload_bytes
             .fetch_add(desc.contents.len() as u64, Ordering::Relaxed);
         self.device.create_buffer_init(desc)
     }
@@ -203,16 +203,20 @@ impl GpuContext {
         size: wgpu::Extent3d,
     ) {
         self.counters
-            .uploaded_bytes
+            .uploaded_payload_bytes
             .fetch_add(data.len() as u64, Ordering::Relaxed);
         self.queue.write_texture(texture, data, layout, size);
     }
 
-    pub(crate) fn write_buffer(&self, buffer: &wgpu::Buffer, offset: u64, data: &[u8]) {
+    fn write_aligned_blocks(&self, buffer: &wgpu::Buffer, blocks: &AlignedBlocks) {
+        self.count_uploaded_blocks(blocks);
+        self.queue.write_buffer(buffer, 0, &blocks.bytes);
+    }
+
+    fn count_uploaded_blocks(&self, blocks: &AlignedBlocks) {
         self.counters
-            .uploaded_bytes
-            .fetch_add(data.len() as u64, Ordering::Relaxed);
-        self.queue.write_buffer(buffer, offset, data);
+            .uploaded_payload_bytes
+            .fetch_add(blocks.payload_bytes as u64, Ordering::Relaxed);
     }
 
     pub(crate) fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(
@@ -1044,42 +1048,73 @@ impl DynamicOffsets {
     }
 }
 
+pub(crate) struct AlignedBlocks {
+    bytes: Vec<u8>,
+    payload_bytes: usize,
+    align: usize,
+}
+
+impl AlignedBlocks {
+    pub(crate) fn for_uniforms_on(gpu: &GpuContext) -> Self {
+        Self::aligned_to(gpu.device.limits().min_uniform_buffer_offset_alignment as usize)
+    }
+
+    fn aligned_to(align: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            payload_bytes: 0,
+            align,
+        }
+    }
+
+    pub(crate) fn push(&mut self, block: &[u8]) -> BufferRange {
+        let offset = self.bytes.len().next_multiple_of(self.align);
+        self.bytes.resize(offset, 0);
+        self.bytes.extend_from_slice(block);
+        self.payload_bytes += block.len();
+        BufferRange {
+            offset: offset as u64,
+            size: block.len() as u64,
+        }
+    }
+
+    fn len_after(&self, block_lens: &[usize]) -> usize {
+        block_lens.iter().fold(self.bytes.len(), |end, len| {
+            end.next_multiple_of(self.align) + len
+        })
+    }
+
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.payload_bytes = 0;
+    }
+}
+
 struct UniformRing {
     buffer: Option<wgpu::Buffer>,
-    staged: Vec<u8>,
+    staged: AlignedBlocks,
 }
 
 impl UniformRing {
     const BYTES: u64 = 256 << 10;
 
-    fn on(buffer: Option<wgpu::Buffer>) -> Self {
+    fn on(gpu: &GpuContext, buffer: Option<wgpu::Buffer>) -> Self {
         Self {
             buffer,
-            staged: Vec::new(),
+            staged: AlignedBlocks::for_uniforms_on(gpu),
         }
     }
 
-    fn fits(&self, gpu: &GpuContext, stagings: &[usize]) -> bool {
-        let align = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
-        let end = stagings.iter().fold(self.staged.len(), |end, bytes| {
-            end.div_ceil(align) * align + bytes
-        });
-        end as u64 <= Self::BYTES
-    }
-
-    fn aligned_len(&self, gpu: &GpuContext) -> usize {
-        let align = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
-        self.staged.len().div_ceil(align) * align
+    fn fits(&self, stagings: &[usize]) -> bool {
+        self.staged.len_after(stagings) as u64 <= Self::BYTES
     }
 
     fn stage(&mut self, gpu: &GpuContext, bytes: &[u8]) -> (wgpu::Buffer, BufferRange) {
         assert!(
-            self.fits(gpu, &[bytes.len()]),
+            self.fits(&[bytes.len()]),
             "the ring is written out before it overflows"
         );
-        let offset = self.aligned_len(gpu);
-        self.staged.resize(offset, 0);
-        self.staged.extend_from_slice(bytes);
+        let range = self.staged.push(bytes);
         let buffer = self.buffer.get_or_insert_with(|| {
             gpu.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("uniform ring"),
@@ -1088,18 +1123,14 @@ impl UniformRing {
                 mapped_at_creation: false,
             })
         });
-        let range = BufferRange {
-            offset: offset as u64,
-            size: bytes.len() as u64,
-        };
         (buffer.clone(), range)
     }
 
     fn write_out(&mut self, gpu: &GpuContext) {
         if let Some(buffer) = &self.buffer
-            && !self.staged.is_empty()
+            && !self.staged.bytes.is_empty()
         {
-            gpu.write_buffer(buffer, 0, &self.staged);
+            gpu.write_aligned_blocks(buffer, &self.staged);
         }
         self.staged.clear();
     }
@@ -1333,6 +1364,17 @@ impl PipelineCache {
     }
 }
 
+pub(crate) fn uniform_blocks(gpu: &GpuContext, blocks: &AlignedBlocks) -> wgpu::Buffer {
+    gpu.counters.buffers_created.fetch_add(1, Ordering::Relaxed);
+    gpu.count_uploaded_blocks(blocks);
+    gpu.device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: &blocks.bytes,
+            usage: wgpu::BufferUsages::UNIFORM,
+        })
+}
+
 pub fn uniform(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
     gpu.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
@@ -1482,7 +1524,7 @@ impl<'a> Recording<'a> {
             rec,
             compute_pass: None,
             encoder: None,
-            ring: UniformRing::on(ring_buffer),
+            ring: UniformRing::on(gpu, ring_buffer),
             reused_groups: groups,
             retained: HashMap::new(),
             retained_targets: Vec::new(),
@@ -1521,7 +1563,7 @@ impl<'a> Recording<'a> {
     }
 
     pub(crate) fn reserve(&mut self, stagings: &[usize]) {
-        if !self.ring.fits(self.gpu, stagings) {
+        if !self.ring.fits(stagings) {
             self.submit();
         }
     }
@@ -1786,17 +1828,27 @@ mod tests {
     }
 
     #[test]
+    fn aligned_blocks_count_the_same_payload_at_every_alignment() {
+        for align in [16, 64, 256] {
+            let mut blocks = AlignedBlocks::aligned_to(align);
+            let ranges = [48, 80, 16].map(|len| blocks.push(&vec![1; len]));
+            assert!(ranges.iter().all(|r| r.offset % align as u64 == 0));
+            assert_eq!(blocks.payload_bytes, 48 + 80 + 16, "aligned to {align}");
+        }
+    }
+
+    #[test]
     fn a_dispatch_reserves_its_parameters_and_globals_together() {
         let gpu = crate::testing::gpu();
         let align = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
-        let mut ring = UniformRing::on(None);
+        let mut ring = UniformRing::on(&gpu, None);
         let room = UniformRing::BYTES as usize;
         let (params, globals) = (align / 2, align);
         ring.stage(&gpu, &vec![0; room - 2 * align + 1]);
-        assert!(ring.fits(&gpu, &[params]), "the parameters alone still fit");
-        assert!(ring.fits(&gpu, &[globals]), "the globals alone still fit");
+        assert!(ring.fits(&[params]), "the parameters alone still fit");
+        assert!(ring.fits(&[globals]), "the globals alone still fit");
         assert!(
-            !ring.fits(&gpu, &[params, globals]),
+            !ring.fits(&[params, globals]),
             "both do not, once each starts on an aligned offset"
         );
     }

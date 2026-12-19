@@ -397,7 +397,7 @@ fn proxy_over_the_byte_cap_is_built_as_large_as_fits() {
         built.proxy_bytes
     );
 
-    let uploaded_before = eng.debug_stats().gpu.uploaded_bytes;
+    let uploaded_before = eng.debug_stats().gpu.uploaded_payload_bytes;
     eng.render(
         &rec,
         &Render::preview(
@@ -414,7 +414,7 @@ fn proxy_over_the_byte_cap_is_built_as_large_as_fits() {
         "the final frame is finer than any proxy that fits"
     );
     assert!(
-        d.gpu.uploaded_bytes > uploaded_before,
+        d.gpu.uploaded_payload_bytes > uploaded_before,
         "the final frame develops the source"
     );
 }

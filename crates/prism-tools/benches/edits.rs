@@ -264,7 +264,7 @@ fn main() {
         let _full = eng
             .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
             .unwrap();
-        let up0 = eng.debug_stats().gpu.uploaded_bytes;
+        let up0 = eng.debug_stats().gpu.uploaded_payload_bytes;
         let t = Instant::now();
         let (px, st) = eng
             .render(
@@ -291,7 +291,7 @@ fn main() {
                 i,
                 ms,
                 st.base_micros as f64 / 1000.0,
-                (d.gpu.uploaded_bytes - up0) as f64 / (1 << 20) as f64,
+                (d.gpu.uploaded_payload_bytes - up0) as f64 / (1 << 20) as f64,
                 st.cache_hits,
                 st.cache_queries,
                 st.cache_entry_hits,

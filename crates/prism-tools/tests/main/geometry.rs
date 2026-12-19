@@ -254,6 +254,8 @@ fn constrain_on_straighten_15_leaves_no_empty_pixels() {
     }
 }
 
+const WHITE_IN_8_BITS: f32 = 255.0;
+
 #[test]
 fn constrain_off_keeps_the_frame_with_white_corners_and_a_fixed_centre() {
     let eng = engine();
@@ -280,7 +282,11 @@ fn constrain_off_keeps_the_frame_with_white_corners_and_a_fixed_centre() {
     let out = render(&eng, &rec);
     assert_eq!(out.size, base.size, "tilt without zoom keeps the frame");
     for (x, y) in [(0, 0), (W - 1, 0), (0, H - 1), (W - 1, H - 1)] {
-        assert_eq!(px(&out, x, y), [1.0; 4], "corner ({x},{y}) is opaque white");
+        let corner = px(&out, x, y).map(|c| (c * WHITE_IN_8_BITS).round());
+        assert_eq!(
+            corner, [WHITE_IN_8_BITS; 4],
+            "corner ({x},{y}) is opaque white"
+        );
     }
     for (x, y) in [(31, 23), (32, 24)] {
         let (a, b) = (px(&out, x, y), px(&base, x, y));

@@ -3,7 +3,7 @@ use crate::edit::{BlobContent, EditRecord, Instance, InstanceId, Node, StackEntr
 use crate::error::Result;
 use crate::exec::{FrameExtent, sees_captured_frame, source_frame};
 use crate::geom::Size;
-use crate::gpu::{BufferRange, GpuContext, uniform};
+use crate::gpu::{AlignedBlocks, BufferRange, GpuContext, uniform_blocks};
 use crate::host::HostData;
 use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};
 use crate::params::BlobRef;
@@ -407,21 +407,12 @@ impl Uniforms {
 
     pub(crate) fn bound(&self, gpu: &GpuContext, inst: &Instance) -> (wgpu::Buffer, BufferRange) {
         let on_gpu = self.on_gpu.get_or_init(|| {
-            let align = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
-            let mut bytes = Vec::new();
-            let mut at = HashMap::new();
-            for (id, block) in &self.by_instance {
-                let offset = bytes.len();
-                bytes.extend_from_slice(block);
-                bytes.resize(bytes.len().div_ceil(align) * align, 0);
-                let range = BufferRange {
-                    offset: offset as u64,
-                    size: block.len() as u64,
-                };
-                at.insert(*id, range);
-            }
+            let mut blocks = AlignedBlocks::for_uniforms_on(gpu);
+            let at = (self.by_instance.iter())
+                .map(|(id, block)| (*id, blocks.push(block)))
+                .collect();
             UniformsOnGpu {
-                buffer: uniform(gpu, &bytes),
+                buffer: uniform_blocks(gpu, &blocks),
                 at,
             }
         });
