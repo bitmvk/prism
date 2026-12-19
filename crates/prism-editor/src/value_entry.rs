@@ -26,11 +26,65 @@ pub(crate) struct ValueField {
     pub whole: bool,
 }
 
+impl ValueField {
+    fn entry(&self, stored: f32) -> String {
+        match self.whole {
+            true => self.format.entry(stored),
+            false => self.format.exact_entry(stored),
+        }
+    }
+}
+
+struct TypedValue {
+    id: InstanceId,
+    path: Field,
+    stored: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct TypedValues(Vec<TypedValue>);
+
+impl TypedValues {
+    fn was_typed(&self, id: InstanceId, path: &Field, stored: f32) -> bool {
+        (self.0.iter()).any(|t| t.id == id && t.path == *path && t.stored == stored)
+    }
+
+    fn remember(&mut self, id: InstanceId, path: &Field, stored: f32) {
+        if !self.was_typed(id, path, stored) {
+            self.0.push(TypedValue {
+                id,
+                path: path.clone(),
+                stored,
+            });
+        }
+    }
+
+    pub(crate) fn label(
+        &self,
+        id: InstanceId,
+        path: &Field,
+        format: ValueFormat,
+        stored: f32,
+    ) -> String {
+        match self.was_typed(id, path, stored) {
+            true => format.typed_label(stored),
+            false => format.label(stored),
+        }
+    }
+}
+
+fn set_typed(s: &mut State, field: &ValueField, value: f32) -> Option<f32> {
+    set_param(s, field.id, &field.path, value, Progress::Completed);
+    let stored = crate::current_scalar(s, field.id, &field.path)?;
+    s.session.typed.remember(field.id, &field.path, stored);
+    Some(stored)
+}
+
 pub(crate) fn open(s: &mut State, field: ValueField, now: f64) {
     let Some(v) = crate::current_scalar(s, field.id, &field.path) else {
         return;
     };
-    let mut edit = TextEdit::new(field.format.entry(v));
+    let mut edit = TextEdit::new(field.entry(v));
     edit.anchor = 0;
     edit.focus = edit.text.len();
     s.value_entry.text = edit;
@@ -118,9 +172,8 @@ fn step(s: &mut State, notches: f32) {
         return;
     };
     let next = (now + notches * inline.step).clamp(f.range.0, f.range.1);
-    set_param(s, f.id, &f.path, next, Progress::Completed);
-    let shown = crate::current_scalar(s, f.id, &f.path).unwrap_or(next);
-    let mut edit = TextEdit::new(f.format.entry(shown));
+    let shown = set_typed(s, &f, next).unwrap_or(next);
+    let mut edit = TextEdit::new(f.entry(shown));
     edit.anchor = 0;
     edit.focus = edit.text.len();
     s.value_entry.text = edit;
@@ -216,9 +269,9 @@ pub(crate) fn apply(s: &mut State) {
         return;
     };
     let current = crate::current_scalar(s, field.id, &field.path);
-    let text_is_the_unedited_label =
-        current.map(|c| field.format.entry(c)).as_deref() == Some(s.value_entry.text.text.trim());
-    if !text_is_the_unedited_label {
+    let text_is_the_unedited_entry =
+        current.map(|c| field.entry(c)).as_deref() == Some(s.value_entry.text.text.trim());
+    if !text_is_the_unedited_entry {
         let comps = field.path.component();
         let normalised_by_set_at = (field.path.path())
             .and_then(|path| current_value(s, field.id, path))
@@ -228,8 +281,7 @@ pub(crate) fn apply(s: &mut State) {
                 crate::scalar_at(&value, comps)
             })
             .unwrap_or(v);
-        set_param(s, field.id, &field.path, v, Progress::Completed);
-        let written = crate::current_scalar(s, field.id, &field.path).is_some_and(|c| {
+        let written = set_typed(s, &field, v).is_some_and(|c| {
             (c - normalised_by_set_at).abs() <= 1e-4 * normalised_by_set_at.abs().max(1.0)
         });
         if !written {
@@ -243,6 +295,7 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
     let x = f
         .format
         .parse(input)
+        .map(ValueFormat::to_typed_precision)
         .ok_or_else(|| "Enter a number".to_string())?;
     if f.whole && x.fract() != 0.0 {
         return Err("Enter a whole number".into());

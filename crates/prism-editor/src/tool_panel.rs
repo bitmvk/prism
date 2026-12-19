@@ -166,6 +166,7 @@ pub(crate) struct ParamSlider<'a> {
 impl Ctl<'_> {
     pub(crate) fn slider(&self, p: ParamSlider) -> El {
         widgets::slider(widgets::Slider {
+            typed: &self.state.session.typed,
             id: self.id,
             path: p.path,
             label: p.label,

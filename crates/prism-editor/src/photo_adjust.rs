@@ -245,8 +245,8 @@ pub(crate) fn overlay(s: &State) -> Option<El> {
     let accent = tok::accent(0, true);
     let value_text = |i: usize| {
         let sl = &g.sliders[i];
-        crate::value_format::ValueFormat::of(sl.unit, sl.range, 0.0)
-            .label(current_value(s, g.id, sl))
+        let format = crate::value_format::ValueFormat::of(sl.unit, sl.range, 0.0);
+        (s.session.typed).label(g.id, &sl.path, format, current_value(s, g.id, sl))
     };
     let card = |key: &str| {
         col()

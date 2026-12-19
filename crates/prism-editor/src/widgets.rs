@@ -421,6 +421,7 @@ impl SliderFit {
 }
 
 pub(crate) struct Slider<'a> {
+    pub(crate) typed: &'a value_entry::TypedValues,
     pub(crate) id: InstanceId,
     pub(crate) path: &'a Field,
     pub(crate) label: &'a str,
@@ -441,6 +442,7 @@ pub(crate) fn slider(sl: Slider) -> El {
     };
     let track_h = track_h.clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
     let Slider {
+        typed,
         id,
         path,
         label,
@@ -455,7 +457,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         fit: _,
     } = sl;
     let overhang = (SLIDER_HIT_H - track_h) * 0.5;
-    let value_text = format.label(value);
+    let value_text = typed.label(id, path, format, value);
     let scale = SliderScale::new(range, step);
     let (lo, hi, span) = (scale.lo, scale.hi, scale.span());
     let clamped = scale.clamp(value);
@@ -1094,6 +1096,7 @@ fn wheel_sliders(
     };
     [
         slider(Slider {
+            typed: &ctl.state.session.typed,
             id,
             path: &Field::param(path.clone()).comp(0),
             label: "Hue",
@@ -1109,6 +1112,7 @@ fn wheel_sliders(
         })
         .opacity(hue_dim),
         slider(Slider {
+            typed: &ctl.state.session.typed,
             id,
             path: &Field::param(path.clone()).comp(1),
             label: "Saturation",
@@ -1123,6 +1127,7 @@ fn wheel_sliders(
             fit,
         }),
         slider(Slider {
+            typed: &ctl.state.session.typed,
             id,
             path: &Field::param(path.clone()).comp(2),
             label: "Luminance",
@@ -1826,6 +1831,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
                 None => SliderTrack::Standard,
             };
             body = body.child(slider(Slider {
+                typed: &state.session.typed,
                 id,
                 path: &field_path,
                 label: &f.label,
@@ -3001,6 +3007,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
         )
         .child(bar)
         .child(slider(Slider {
+            typed: &ctl.state.session.typed,
             id,
             path: &feather_path,
             label: "Feather",
@@ -3243,6 +3250,12 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
             let comp = row_i * 3 + col_i;
             let cell_path = path.clone();
             let cell_key = format!("{}-{comp}", param_key(id, path));
+            let value_text = ctl.state.session.typed.label(
+                id,
+                &Field::param(path.clone()).comp(comp),
+                ValueFormat::SIGNED_HUNDREDTHS,
+                v,
+            );
             let name = format!(
                 "{} from {}",
                 ["Red", "Green", "Blue"][row_i],
@@ -3261,7 +3274,7 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                 .role("slider")
                 .label(name.clone())
                 .child(
-                    text(format!("{v:+.2}"))
+                    text(value_text)
                         .font(type_::LABEL)
                         .color(if modified { accent } else { t.text })
                         .a11y_hidden(),

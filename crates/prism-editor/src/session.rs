@@ -122,6 +122,7 @@ pub(crate) struct Session {
     pub(crate) taps: crate::photo_taps::Taps,
     pub(crate) shown: ShownPreview,
     pub(crate) name_rects: crate::rename::NameRects,
+    pub(crate) typed: crate::value_entry::TypedValues,
 }
 
 #[derive(Default)]
@@ -222,6 +223,7 @@ impl Session {
             taps: Default::default(),
             shown: Default::default(),
             name_rects: Default::default(),
+            typed: Default::default(),
         }
     }
 

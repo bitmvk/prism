@@ -754,6 +754,42 @@ fn a_slider_number_turns_into_a_field_in_place_that_steps_applies_and_cancels() 
 }
 
 #[test]
+fn a_typed_decimal_stays_on_the_label_until_the_slider_moves() {
+    let mut rt = desk();
+    open_tone(&mut rt);
+    let crate::PanelView::Tool(id) = crate::panel_view(&rt.state) else {
+        panic!("Tone opens")
+    };
+    let slider = crate::param_key(id, param_path!("tone.contrast"));
+    let cell = crate::widgets::keys::value(&slider);
+    let shows = |rt: &Rt, label: &str| crate::app_tests::texts(rt).iter().any(|t| t == label);
+
+    step(&mut rt, &cell);
+    crate::app_tests::type_value(&mut rt, "25.375");
+    press(&mut rt, Key::Enter, Mods::default());
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    assert!(shows(&rt, "25.375"), "{:?}", crate::app_tests::texts(&rt));
+
+    let [x, y, w, h] = crate::app_tests::element_rect(&rt, &slider);
+    let (x, y) = (x + w * 0.703, y + h * 0.5);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y);
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    let moved = crate::current_scalar(&rt.state, id, param_path!("tone.contrast")).unwrap();
+    assert_ne!(moved.fract(), 0.0, "the drag lands between whole numbers");
+    assert!(
+        shows(&rt, &format!("{moved:.0}")),
+        "the moved slider rounds"
+    );
+    assert!(!shows(&rt, "25.375"));
+
+    rt.update(crate::editor::undo);
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    assert!(shows(&rt, "25.375"), "undo brings the typed decimal back");
+}
+
+#[test]
 fn escape_ends_the_shown_original_before_it_steps_back_from_the_panels() {
     let mut rt = desk();
     open_tone(&mut rt);

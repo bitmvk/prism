@@ -677,7 +677,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     );
     let field = rt.state.value_entry.field().cloned().expect("dialog open");
     assert_eq!(field.label, "Exposure");
-    assert_eq!(rt.state.value_entry.typed(), "+0.00");
+    assert_eq!(rt.state.value_entry.typed(), "+0");
     assert!(rt.find("value-entry-dialog").is_some());
     assert!(
         rt.find(crate::value_entry::keys::VALUE_ENTRY_FIELD)
@@ -733,10 +733,19 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
         &mut rt,
         &crate::widgets::keys::value(&param_key(id, &exp_path)),
     );
-    assert_eq!(rt.state.value_entry.typed(), "+1.50");
+    assert_eq!(
+        rt.state.value_entry.typed(),
+        "+1.504",
+        "the dialog shows more decimals than the slider label"
+    );
     let field = rt.state.value_entry.field().cloned().unwrap();
     assert!(value_entry::check(&rt.state, &field, "1.5 abc").is_err());
     assert_eq!(value_entry::check(&rt.state, &field, "1,5"), Ok(1.5));
+    assert_eq!(
+        value_entry::check(&rt.state, &field, "1.23456"),
+        Ok(1.2346),
+        "typed digits past the fourth decimal round"
+    );
     let whole = value_entry::ValueField {
         format: crate::value_format::ValueFormat::of(ParamUnit::Kelvin, (2000.0, 50000.0), 0.0),
         ..field
@@ -751,7 +760,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
         &mut rt,
         &crate::widgets::keys::value(&param_key(id, &exp_path)),
     );
-    assert_eq!(rt.state.value_entry.typed(), "+1.50");
+    assert_eq!(rt.state.value_entry.typed(), "+1.5");
     type_value(&mut rt, "-2");
     tap(&mut rt, "value-entry-cancel");
     assert!(!rt.state.value_entry.is_open());

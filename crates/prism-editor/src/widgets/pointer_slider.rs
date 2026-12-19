@@ -87,6 +87,7 @@ pub(crate) fn slider(sl: Slider) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let Slider {
+        typed,
         id,
         path,
         label,
@@ -105,7 +106,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         SliderFit::Pointer,
         "a touch slider is drawn by widgets::slider"
     );
-    let value_text = format.label(value);
+    let value_text = typed.label(id, path, format, value);
     let scale = SliderScale::new(range, step);
     let modified = scale.differs(value, default);
     let bipolar = scale.is_bipolar(default);
