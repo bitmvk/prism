@@ -392,6 +392,92 @@ fn a_slider_shows_its_label_and_number_above_the_track() {
     assert!(value[0] > label[0], "the number at the end");
 }
 
+#[test]
+fn every_curve_chip_shows_without_sideways_scrolling_at_any_panel_width() {
+    let mut rt = desk();
+    let id = open_curves(&mut rt);
+    let curves = shown_curve_keys(&rt, id);
+    assert_eq!(curves.len(), 9);
+    for width in [SIDE_MIN_W, RIGHT_W, SIDE_MAX_W] {
+        rt.update(|s, _| s.desk.sides.resize(Side::Right, width));
+        rt.frame(1.0);
+        let panel = crate::app_tests::element_rect(&rt, "desk-open-bitmvk.tone_curve");
+        assert!(panel[2] <= width, "{width}: the panel is {panel:?}");
+        let mut before: Option<[f32; 4]> = None;
+        for key in &curves {
+            let chip = crate::app_tests::element_rect(&rt, key);
+            assert!(
+                chip[0] >= panel[0] && chip[0] + chip[2] <= panel[0] + panel[2],
+                "{width}: {key} spans {chip:?}, the panel {panel:?}"
+            );
+            assert!(!scrolls_sideways(&rt, key), "{width}: {key}");
+            if let Some(b) = before {
+                assert!(
+                    chip[0] >= b[0] + b[2] || chip[1] >= b[1] + b[3],
+                    "{width}: {key} at {chip:?} overlaps {b:?}"
+                );
+            }
+            before = Some(chip);
+        }
+    }
+}
+
+#[test]
+fn clicking_the_last_curve_chip_in_the_narrowest_panel_selects_its_curve() {
+    let mut rt = desk();
+    rt.update(|s, _| s.desk.sides.resize(Side::Right, SIDE_MIN_W));
+    let id = open_curves(&mut rt);
+    let last = shown_curve_keys(&rt, id).pop().expect("curve chips");
+    tap(&mut rt, &last);
+    let hue_vs_lum = crate::param_key(id, param_path!("hue_lum"));
+    assert!(shown(&rt, &crate::widgets::keys::graph(&hue_vs_lum)));
+}
+
+#[test]
+fn at_the_default_panel_width_the_tone_curves_share_the_first_row() {
+    let mut rt = desk();
+    let id = open_curves(&mut rt);
+    let tops: Vec<f32> = shown_curve_keys(&rt, id)
+        .iter()
+        .map(|key| crate::app_tests::element_rect(&rt, key)[1])
+        .collect();
+    let (tone, versus) = tops.split_at(5);
+    assert!(tone.iter().all(|top| *top == tone[0]), "{tops:?}");
+    assert!(
+        versus.iter().all(|top| *top == versus[0] && *top > tone[0]),
+        "{tops:?}"
+    );
+}
+
+fn open_curves(rt: &mut Rt) -> crate::InstanceId {
+    tap(rt, "desk-add-bitmvk.tone_curve");
+    settle(rt, "idle", crate::app_tests::idle);
+    rt.frame(1.0);
+    let crate::PanelView::Tool(id) = crate::panel_view(&rt.state) else {
+        panic!("the curves tool opens")
+    };
+    id
+}
+
+fn shown_curve_keys(rt: &Rt, id: crate::InstanceId) -> Vec<String> {
+    (0..)
+        .map(|i| crate::widgets::curve_tab_key(id, None, i))
+        .take_while(|key| shown(rt, key))
+        .collect()
+}
+
+fn scrolls_sideways(rt: &Rt, key: &str) -> bool {
+    let elements = rt.elements();
+    let mut at = elements.iter().position(|e| e.key.as_deref() == Some(key));
+    while let Some(i) = at {
+        if elements[i].scroll_axes[0] {
+            return true;
+        }
+        at = elements[i].parent;
+    }
+    false
+}
+
 fn photo_centre(rt: &Rt) -> (f32, f32) {
     let p = crate::app_tests::element_rect(rt, crate::stage::keys::PREVIEW);
     (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5)

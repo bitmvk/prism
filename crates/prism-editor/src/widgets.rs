@@ -1848,6 +1848,10 @@ const CURVE_GRAPH_MAX_H: f32 = 180.0;
 const CURVE_GRAPH_MIN_H: f32 = 80.0;
 const CURVE_GROUP_CHROME: f32 = 48.0 + 4.0 + 4.0 + CURVE_HUE_STRIP_H + 4.0;
 const CURVE_HUE_STRIP_H: f32 = 12.0;
+const POINTER_CURVE_CHIP_H: f32 = 26.0;
+const POINTER_CURVE_CHIP_MIN_W: f32 = 56.0;
+const POINTER_CURVE_CHIP_GAP: f32 = 4.0;
+const POINTER_CURVE_CHIP_FONT: TextStyle = TextStyle::new(12.5, 500.0);
 
 fn curve_graph_h(width: f32) -> f32 {
     (width * 0.5).clamp(150.0, CURVE_GRAPH_MAX_H)
@@ -2072,7 +2076,8 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
     let group = group_key(parent);
     let pick = state.session.picks.curve_pick(id, &group, curves.len());
 
-    let mut selector = row().w_full().gap(6.0).center_y();
+    let look = crate::Look::of(state);
+    let mut chips = Vec::with_capacity(curves.len());
     for (i, entry) in curves.iter().enumerate() {
         let selected = i == pick;
         let short = curve_short_label(entry.key, entry.label);
@@ -2101,29 +2106,35 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
         };
 
         let visual = row()
-            .h(34.0)
-            .px(10.0)
             .gap(5.0)
-            .radius(10.0)
             .center_y()
             .fill(if selected { t.control_off } else { t.bg })
             .border(
                 if selected { 1.5 } else { 1.0 },
                 if selected { accent } else { t.card_border },
             )
-            .child(badge)
-            .child(
-                text(short)
-                    .font(type_::LABEL)
-                    .color(if selected { t.text } else { t.text_secondary })
-                    .nowrap()
-                    .a11y_hidden(),
-            );
-        let mut tab = el()
-            .min_w(48.0)
-            .h(48.0)
-            .py(7.0)
-            .center()
+            .child(badge);
+        let name = text(short)
+            .color(if selected { t.text } else { t.text_secondary })
+            .a11y_hidden();
+        let chip = match look {
+            crate::Look::Touch => el().min_w(48.0).h(48.0).py(7.0).center().child(
+                visual
+                    .h(34.0)
+                    .px(10.0)
+                    .radius(10.0)
+                    .child(name.font(type_::LABEL).nowrap()),
+            ),
+            crate::Look::Pointer => visual
+                .w_full()
+                .h(POINTER_CURVE_CHIP_H)
+                .px(5.0)
+                .radius(6.0)
+                .justify_center()
+                .help(entry.label)
+                .child(name.font(POINTER_CURVE_CHIP_FONT).min_w(0.0).truncate()),
+        };
+        let mut tab = chip
             .hover(t.hover)
             .press(t.press)
             .press_scale(0.95)
@@ -2133,20 +2144,33 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
                 ButtonFeel::Plain,
             )
             .el()
-            .on_press(move |s: &mut State| s.session.picks.select_curve(id, &group_key, i))
-            .child(visual);
+            .on_press(move |s: &mut State| s.session.picks.select_curve(id, &group_key, i));
         if modified {
+            let dot_inset = if look.pointer() { 3.0 } else { 5.0 };
             tab = tab.child(
                 el().key(curve_modified_key(id, parent, i))
                     .size(5.0, 5.0)
                     .radius(2.5)
-                    .pin(None, Some(5.0), Some(5.0), None)
+                    .pin(None, Some(dot_inset), Some(dot_inset), None)
                     .fill(accent)
                     .a11y_hidden(),
             );
         }
-        selector = selector.child(tab);
+        chips.push(tab);
     }
+    let selector = match look {
+        crate::Look::Touch => row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .children(chips)
+            .scroll_x(),
+        crate::Look::Pointer => el()
+            .w_full()
+            .auto_fill_columns(POINTER_CURVE_CHIP_MIN_W)
+            .gap(POINTER_CURVE_CHIP_GAP)
+            .children(chips),
+    };
 
     let entry = &curves[pick];
     let stroke = match curve_style(entry.key, entry.label, entry.periodic) {
@@ -2161,7 +2185,7 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
     col()
         .w_full()
         .gap(4.0)
-        .child(selector.scroll_x())
+        .child(selector)
         .child(curve_with_style(
             ctl,
             Param {
