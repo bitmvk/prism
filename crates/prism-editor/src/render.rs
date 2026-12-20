@@ -2772,7 +2772,7 @@ fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
     s.session.doc.redraw();
     let is_crop = |v: Option<CropView>| matches!(v, Some(CropView::Crop(_)));
     if (is_crop(crop_view(s)) || is_crop(s.session.shown.fit.asked_crop_view()))
-        && (s.zoom().is_zoomed() || s.session.view.animation().is_some())
+        && (!s.zoom().is_at_fit() || s.session.view.animation().is_some())
     {
         s.clear_zoom();
     }

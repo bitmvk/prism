@@ -1022,7 +1022,7 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
         photo = photo.pixels_fit(&f.image, SurfaceFit::Fill);
     }
     let z = &lay.baked;
-    if z.is_zoomed() {
+    if !z.is_at_fit() {
         let [x, y, w, h] = z.image_rect(lay.size, aspect).to_xywh();
         return Some(photo.absolute(x, y).size(w, h));
     }

@@ -36,7 +36,7 @@ impl Preset {
 
     fn apply(self, s: &mut State, tx: &mut Tx) {
         if self == Preset::Fit {
-            if s.zoom().is_zoomed() {
+            if !s.zoom().is_at_fit() {
                 s.animate_reset_zoom(tx);
             }
             return;
@@ -65,7 +65,7 @@ fn body(s: &State, width: f32) -> El {
         row().w_full().h(PRESET_H).gap(4.0).center_y().mb(6.0),
         |r, p| {
             let on = match p {
-                Preset::Fit => !s.zoom().is_zoomed(),
+                Preset::Fit => s.zoom().is_at_fit(),
                 _ => s.zoom().is_zoomed() && (s.zoom().zoom - p.zoom(s)).abs() < 0.01,
             };
             r.child(

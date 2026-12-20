@@ -37,6 +37,15 @@ fn stack_len(rt: &Rt) -> usize {
     rt.state.session.doc.rec().unwrap().stack().len()
 }
 
+fn selected(rt: &Rt, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .expect("the element is shown")
+        .fill
+        == selected_fill()
+}
+
 fn shown(rt: &Rt, key: &str) -> bool {
     rt.find(key).is_some()
 }
@@ -514,6 +523,95 @@ fn scrolling_over_the_photo_zooms_and_ctrl_scrolling_moves_it() {
     rt.wheel_xy(x, y, 0.0, -120.0);
     settled_view(&mut rt);
     assert!(rt.state.zoom().zoom < zoom, "scrolling back zooms out");
+}
+
+#[test]
+fn scrolling_out_past_fit_reaches_the_minimum_zoom_and_the_navigator_returns_to_fit() {
+    let mut rt = desk();
+    let (x, y) = photo_centre(&rt);
+    let tile_jobs = crate::test_seam::tile_batches_submitted();
+    assert!(selected(&rt, "desk-nav-Fit"));
+    rt.wheel_xy(x, y, 0.0, -120.0);
+    settled_view(&mut rt);
+    let one_notch_out = rt.state.zoom().zoom;
+    assert!(
+        (0.8..0.9).contains(&one_notch_out),
+        "one notch: {one_notch_out}"
+    );
+    assert!(!selected(&rt, "desk-nav-Fit"), "below Fit is not at Fit");
+    for _ in 0..20 {
+        rt.wheel_xy(x, y, 0.0, -120.0);
+    }
+    settled_view(&mut rt);
+    assert_eq!(rt.state.zoom().zoom, crate::stage::MIN_ZOOM);
+    assert!(!shown(&rt, crate::desktop::keys::DESK_NAV_VIEWPORT));
+    assert_eq!(
+        crate::test_seam::tile_batches_submitted(),
+        tile_jobs,
+        "no tile is asked for below Fit"
+    );
+
+    tap(&mut rt, "desk-nav-Fit");
+    assert!(
+        rt.state.session.view.animation().is_some_and(|a| a.to_fit),
+        "Fit animates back"
+    );
+    settled_view(&mut rt);
+    assert_eq!(
+        rt.state.session.view.transform(),
+        crate::session::view::ViewTransform::FIT
+    );
+    assert!(selected(&rt, "desk-nav-Fit"));
+}
+
+#[test]
+fn a_trackpad_pinch_shrinks_the_photo_below_fit() {
+    let mut rt = desk();
+    let (x, y) = photo_centre(&rt);
+    let pinch = |delta: f32, phase| rune::MagnifyEvent::new(delta).at(x, y).phase(phase);
+    rt.magnify_event(pinch(0.0, rune::GesturePhase::Began));
+    for _ in 0..4 {
+        rt.magnify_event(pinch(-0.3, rune::GesturePhase::Moved));
+        rt.frame(1.0 / 60.0);
+    }
+    rt.magnify_event(pinch(0.0, rune::GesturePhase::Ended));
+    settled_view(&mut rt);
+    let zoom = rt.state.zoom().zoom;
+    assert!((zoom - 0.7f32.powi(4)).abs() < 1e-3, "zoom {zoom}");
+}
+
+#[test]
+fn minus_and_plus_zoom_by_a_notch_with_and_without_ctrl() {
+    let mut rt = desk();
+    let plain = |key: &str| (Key::Text(key.into()), Mods::default());
+    for ((out, out_mods), (back, back_mods)) in [
+        (plain("-"), plain("=")),
+        (
+            (Key::Command('-'), ctrl(false)),
+            (Key::Command('='), ctrl(false)),
+        ),
+    ] {
+        press(&mut rt, out.clone(), out_mods);
+        press(&mut rt, out, out_mods);
+        settled_view(&mut rt);
+        let zoom = rt.state.zoom().zoom;
+        assert!((0.65..0.75).contains(&zoom), "two notches out: {zoom}");
+        press(&mut rt, back.clone(), back_mods);
+        press(&mut rt, back, back_mods);
+        settled_view(&mut rt);
+        assert!(rt.state.zoom().is_at_fit(), "{}", rt.state.zoom().zoom);
+    }
+    for _ in 0..20 {
+        press(&mut rt, Key::Text("-".into()), Mods::default());
+    }
+    settled_view(&mut rt);
+    assert_eq!(rt.state.zoom().zoom, crate::stage::MIN_ZOOM);
+    press(&mut rt, Key::Text("z".into()), Mods::default());
+    settled_view(&mut rt);
+    assert!(
+        rt.state.zoom().is_at_fit(),
+        "the zoom key returns a shrunk photo to Fit"
+    );
 }
 
 #[test]

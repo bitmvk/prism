@@ -2311,7 +2311,7 @@ fn a_double_tap_zooms_about_the_tap_point_without_stopping_at_an_edge() {
 }
 
 #[test]
-fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
+fn a_double_tap_drag_below_fit_centres_the_photo_only_after_the_release() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
@@ -2336,10 +2336,10 @@ fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
         rt.pointer_move(at[0], at[1] - step as f32 * 30.0);
         rt.frame(0.03);
     }
+    let dragged_to = rt.state.zoom().zoom;
     assert!(
-        !rt.state.zoom().is_zoomed(),
-        "zoom {}",
-        rt.state.zoom().zoom
+        (crate::stage::MIN_ZOOM..0.9).contains(&dragged_to),
+        "zoom {dragged_to}"
     );
     let fit = rt.state.zoom().fit_pan();
     let p = rt.state.zoom().pan;
@@ -2355,12 +2355,202 @@ fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
         .view
         .animation()
         .expect("the release eases it back");
-    assert!(anim.free && anim.to_fit, "{anim:?}");
+    assert!(anim.free && !anim.to_fit, "{anim:?}");
     settle(&mut rt, "centred", |s| {
         s.session.view.animation().is_none() && idle(s)
     });
-    assert!(!rt.state.zoom().is_zoomed() && !rt.state.zoom().geometry.free_pan);
+    assert_eq!(
+        rt.state.zoom().zoom,
+        dragged_to,
+        "the release keeps the zoom"
+    );
+    assert!(!rt.state.zoom().geometry.free_pan);
     assert_eq!(rt.state.zoom().pan, StagePt::ORIGIN);
+}
+
+fn pinch_to_a_third(rt: &mut Runtime<State>, started_at: f64) {
+    use rune::TouchPhase;
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
+    let (left, right) = (901, 902);
+    rt.touch(left, TouchPhase::Started, px - 90.0, py, started_at);
+    rt.touch(right, TouchPhase::Started, px + 90.0, py, started_at + 0.01);
+    for step in 1..=6u32 {
+        let reach = 90.0 - step as f32 * 10.0;
+        let at = started_at + 0.01 + step as f64 * 0.02;
+        rt.touch(left, TouchPhase::Moved, px - reach, py, at);
+        rt.touch(right, TouchPhase::Moved, px + reach, py, at + 0.01);
+        rt.frame(1.0 / 60.0);
+    }
+    let lifted_at = started_at + 0.2;
+    rt.touch(right, TouchPhase::Ended, px + 30.0, py, lifted_at);
+    rt.touch(left, TouchPhase::Ended, px - 30.0, py, lifted_at + 0.01);
+    rt.frame(1.0 / 60.0);
+}
+
+fn assert_the_drawn_photo_is_centred_at(rt: &Runtime<State>, zoom: f32) {
+    let stage = element_rect(rt, crate::stage::keys::PREVIEW);
+    let drawn = element_rect(rt, crate::stage::keys::PREVIEW_FIT);
+    let aspect = rt.state.preview_aspect();
+    let size = crate::geometry::StageSize::new(stage[2], stage[3]);
+    let fit = rt.state.zoom().fit_rect(size, aspect).size;
+    let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+    assert!(
+        near(drawn[2], fit.width * zoom) && near(drawn[3], fit.height * zoom),
+        "{drawn:?} is the Fit {fit:?} at {zoom}"
+    );
+    assert!(
+        near(drawn[0] + drawn[2] * 0.5, stage[0] + stage[2] * 0.5)
+            && near(drawn[1] + drawn[3] * 0.5, stage[1] + stage[3] * 0.5),
+        "{drawn:?} is centred in {stage:?}"
+    );
+}
+
+#[test]
+fn pinching_out_shrinks_the_photo_below_fit_and_stops_at_the_minimum() {
+    let mut rt = big_opened();
+    rt.frame(1.0);
+    let tile_jobs = crate::test_seam::tile_batches_submitted();
+    assert!(rt.find(crate::stage::keys::RESET_ZOOM).is_none());
+
+    pinch_to_a_third(&mut rt, 10.0);
+    settle(&mut rt, "pinched below fit", idle);
+    let third = rt.state.zoom().zoom;
+    assert!((0.25..0.45).contains(&third), "zoom {third}");
+    assert_eq!(rt.state.zoom().pan, StagePt::ORIGIN);
+    assert_the_drawn_photo_is_centred_at(&rt, third);
+    assert!(
+        rt.find(crate::stage::keys::RESET_ZOOM).is_some(),
+        "a photo below Fit offers the way back to Fit"
+    );
+
+    pinch_to_a_third(&mut rt, 20.0);
+    pinch_to_a_third(&mut rt, 30.0);
+    settle(&mut rt, "pinched to the minimum", idle);
+    assert_eq!(rt.state.zoom().zoom, crate::stage::MIN_ZOOM);
+    assert_the_drawn_photo_is_centred_at(&rt, crate::stage::MIN_ZOOM);
+
+    assert_eq!(
+        crate::test_seam::tile_batches_submitted(),
+        tile_jobs,
+        "the Fit preview draws a photo below Fit, so no tile is asked for"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .all(|e| !e.key.as_deref().is_some_and(|k| k.starts_with("tile-"))),
+        "no tile is drawn below Fit"
+    );
+}
+
+#[test]
+fn below_fit_the_live_transform_follows_the_fingers_without_a_jump_at_the_release() {
+    let mut rt = big_opened();
+    rt.frame(1.0);
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
+    let pinch = |delta: f32, phase| MagnifyEvent::new(delta).at(px + 50.0, py).phase(phase);
+    rt.magnify_event(pinch(0.0, GesturePhase::Began));
+    rt.magnify_event(pinch(-0.5, GesturePhase::Moved));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.session.view.gesture_running());
+    assert_eq!(rt.state.zoom().zoom, 0.5);
+    assert_eq!(
+        (
+            rt.state.zoom_live_scale.get(),
+            rt.state.zoom_live_offset.get()
+        ),
+        (0.5, [0.0, 0.0]),
+        "the photo laid out at Fit is drawn at half its size, centred"
+    );
+    rt.magnify_event(pinch(0.0, GesturePhase::Ended));
+    settle(&mut rt, "released", idle);
+    assert_eq!(rt.state.zoom_live_scale.get(), 1.0);
+    assert_the_drawn_photo_is_centred_at(&rt, 0.5);
+}
+
+#[test]
+fn a_photo_below_fit_returns_to_fit_by_the_pill_and_by_a_double_tap() {
+    let mut rt = big_opened();
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
+    let animates_back_to_fit = |rt: &mut Runtime<State>, how: &str| {
+        assert!(
+            rt.state.session.view.animation().is_some_and(|a| a.to_fit),
+            "{how} animates to Fit"
+        );
+        let mut grown = rt.state.zoom().zoom;
+        while rt.state.session.view.animation().is_some() {
+            rt.frame(1.0 / 60.0);
+            let zoom = rt.state.zoom().zoom;
+            assert!(zoom >= grown && zoom <= 1.0, "{how}: {grown} then {zoom}");
+            grown = zoom;
+        }
+        settle(rt, "back at fit", idle);
+        assert_eq!(
+            rt.state.session.view.transform(),
+            crate::session::view::ViewTransform::FIT,
+            "{how} ends at Fit"
+        );
+        assert!(rt.find(crate::stage::keys::RESET_ZOOM).is_none());
+    };
+
+    rt.frame(1.0);
+    pinch_to_a_third(&mut rt, 10.0);
+    settle(&mut rt, "pinched below fit", idle);
+    let (rx, ry) = rt
+        .find(crate::stage::keys::RESET_ZOOM)
+        .expect("the Fit pill");
+    rt.pointer_down(rx, ry);
+    rt.pointer_up(rx, ry);
+    rt.frame(1.0 / 60.0);
+    animates_back_to_fit(&mut rt, "the pill");
+
+    rt.frame(1.0);
+    for started_at in [20.0, 30.0, 40.0] {
+        pinch_to_a_third(&mut rt, started_at);
+    }
+    settle(&mut rt, "pinched to the minimum", idle);
+    rt.frame(1.0);
+    let beside_the_shrunk_photo = px + 60.0;
+    for _ in 0..2 {
+        rt.pointer_down(beside_the_shrunk_photo, py);
+        rt.pointer_up(beside_the_shrunk_photo, py);
+        rt.frame(1.0 / 60.0);
+    }
+    animates_back_to_fit(&mut rt, "a double tap where the photo fits");
+}
+
+#[test]
+fn dragging_a_photo_below_fit_does_not_move_it() {
+    let mut rt = big_opened();
+    rt.frame(1.0);
+    pinch_to_a_third(&mut rt, 10.0);
+    settle(&mut rt, "pinched below fit", idle);
+    rt.frame(1.0);
+    let below_fit = rt.state.session.view.transform();
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
+    rt.pointer_down(px, py);
+    for step in 1..=4 {
+        rt.pointer_move(px + step as f32 * 20.0, py + step as f32 * 10.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.session.view.transform(), below_fit);
+    }
+    rt.pointer_up(px + 80.0, py + 40.0);
+    settle(&mut rt, "released", idle);
+    assert_eq!(rt.state.session.view.transform(), below_fit);
+}
+
+#[test]
+fn opening_the_crop_below_fit_frames_the_whole_photo() {
+    let mut rt = big_opened();
+    rt.frame(1.0);
+    pinch_to_a_third(&mut rt, 10.0);
+    settle(&mut rt, "pinched below fit", idle);
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
+    settle(&mut rt, "the crop opened", idle);
+    assert!(matches!(
+        crate::stage::crop_view(&rt.state),
+        Some(CropView::Crop(_))
+    ));
+    assert!(rt.state.zoom().zoom >= 1.0, "{}", rt.state.zoom().zoom);
 }
 
 #[test]

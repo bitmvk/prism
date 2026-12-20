@@ -636,6 +636,8 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Shortcut::Redo if editing => history::step(s, Dir::Redo, tx),
         Shortcut::Original if editing => toggle_original(s),
         Shortcut::Zoom if s.has_preview => zoom_toggle(s, tx),
+        Shortcut::ZoomIn => return crate::stage::zoom_by_a_notch(s, 1.0, tx),
+        Shortcut::ZoomOut => return crate::stage::zoom_by_a_notch(s, -1.0, tx),
         Shortcut::Export if editing => tabs::Tab::Export.go(s),
         Shortcut::Tab(tab) if editing && s.engine.get().is_some() => tab.go(s),
         Shortcut::Clipping => {
@@ -684,6 +686,8 @@ pub(crate) enum Shortcut {
     Redo,
     Original,
     Zoom,
+    ZoomIn,
+    ZoomOut,
     Export,
     Panels,
     Panel(Side),
@@ -703,12 +707,16 @@ impl Shortcut {
                 'z' => Some(Self::Undo),
                 'y' => Some(Self::Redo),
                 'e' => Some(Self::Export),
+                '-' | '_' => Some(Self::ZoomOut),
+                '=' | '+' => Some(Self::ZoomIn),
                 _ => None,
             };
         }
         Some(match &ev.key {
             Key::Text(t) if plain && t == "\\" => Self::Original,
             Key::Text(t) if plain && t.eq_ignore_ascii_case("z") => Self::Zoom,
+            Key::Text(t) if plain && matches!(t.as_str(), "-" | "_") => Self::ZoomOut,
+            Key::Text(t) if plain && matches!(t.as_str(), "=" | "+") => Self::ZoomIn,
             Key::Text(t) if plain && t.eq_ignore_ascii_case("r") => Self::Tab(tabs::Tab::Geometry),
             Key::Text(t) if plain && t.eq_ignore_ascii_case("d") => Self::Tab(tabs::Tab::Edit),
             Key::Text(t) if plain && t.eq_ignore_ascii_case("m") => Self::Tab(tabs::Tab::Masks),

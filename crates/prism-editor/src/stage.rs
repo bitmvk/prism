@@ -29,6 +29,8 @@ pub(crate) const MAX_ZOOM_PIXEL_SCALE: f32 = 32.0;
 
 pub(crate) const ZOOMED_PAST_FIT: f32 = 1.001;
 
+pub(crate) const MIN_ZOOM: f32 = 0.1;
+
 pub(crate) const FIT_MARGIN: f32 = widgets::HIT_R / 2.0;
 
 pub(crate) const STAGE_BEFORE_THE_FIRST_LAYOUT: StageSize = StageSize::new(370.0, 500.0);
@@ -70,6 +72,25 @@ impl StageGeometry {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZoomAgainstFit {
+    Below,
+    At,
+    Past,
+}
+
+impl ZoomAgainstFit {
+    pub(crate) fn of(zoom: f32) -> Self {
+        if zoom > ZOOMED_PAST_FIT {
+            Self::Past
+        } else if zoom < 1.0 / ZOOMED_PAST_FIT {
+            Self::Below
+        } else {
+            Self::At
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ZoomView {
     pub zoom: f32,
@@ -99,14 +120,23 @@ impl ZoomView {
         }
     }
 
+    pub(crate) fn against_fit(&self) -> ZoomAgainstFit {
+        ZoomAgainstFit::of(self.zoom)
+    }
+
     pub(crate) fn is_zoomed(&self) -> bool {
-        self.zoom > ZOOMED_PAST_FIT
+        self.against_fit() == ZoomAgainstFit::Past
+    }
+
+    pub(crate) fn is_at_fit(&self) -> bool {
+        self.against_fit() == ZoomAgainstFit::At
     }
 
     pub(crate) fn double_tap_returns_to_fit(&self) -> bool {
         (self.zoom - 1.0).abs() > DOUBLE_TAP_FIT_TOLERANCE
     }
 
+    #[cfg(test)]
     pub(crate) fn reset(&mut self) {
         self.zoom = 1.0;
         self.pan = StagePt::ORIGIN;
@@ -222,8 +252,8 @@ impl ZoomView {
             return (self.zoom, self.pan);
         }
         let stage = self.stage_size();
-        let next = next_zoom.clamp(1.0, self.max_zoom(frame_px));
-        if next <= 1.001 {
+        let next = next_zoom.clamp(MIN_ZOOM, self.max_zoom(frame_px));
+        if ZoomAgainstFit::of(next) == ZoomAgainstFit::At {
             return (1.0, StagePt::ORIGIN);
         }
         let fit = self.fit_rect(stage, aspect);
@@ -256,16 +286,7 @@ impl ZoomView {
         aspect: crate::geometry::Aspect,
         frame_px: crate::geometry::ImageSize,
     ) {
-        if !next_zoom.is_finite() {
-            return;
-        }
-        let (next, pan) = self.compute_zoom_at(next_zoom, at, aspect, frame_px);
-        if next <= 1.001 {
-            self.reset();
-            return;
-        }
-        self.zoom = next;
-        self.pan = pan;
+        (self.zoom, self.pan) = self.compute_zoom_at(next_zoom, at, aspect, frame_px);
     }
 
     pub(crate) fn set_pan(&mut self, pan: StagePt, aspect: crate::geometry::Aspect) {
@@ -285,10 +306,9 @@ impl ZoomView {
     pub(crate) fn clamped_pan(&self, aspect: crate::geometry::Aspect) -> StagePt {
         let stage = self.stage_size();
         let fit = self.fit_rect(stage, aspect);
-        let zoom = self.zoom.max(1.0);
         self.clamp_pan(
             stage,
-            StageSize::new(fit.size.width * zoom, fit.size.height * zoom),
+            StageSize::new(fit.size.width * self.zoom, fit.size.height * self.zoom),
             self.pan,
         )
     }
@@ -366,6 +386,12 @@ pub(crate) struct ZoomAnim {
     pub(crate) to_fit: bool,
     pub(crate) free: bool,
     pub(crate) anchor: Option<StagePt>,
+}
+
+impl ZoomAnim {
+    pub(crate) fn ends_on_tiles(&self) -> bool {
+        ZoomAgainstFit::of(self.to_zoom) == ZoomAgainstFit::Past
+    }
 }
 
 pub(crate) fn covers_in(covers: StageInsets, stage: StageSize) -> StageInsets {
@@ -699,9 +725,9 @@ impl State {
     pub(crate) fn animate_view(&mut self, anim: ZoomAnim) {
         self.session.view.animate(anim);
         self.publish_live_transform();
-        match anim.to_fit {
-            true => self.render_the_fit_an_animation_ends_at(),
-            false => self.schedule_zoom_tiles(),
+        match anim.ends_on_tiles() {
+            true => self.schedule_zoom_tiles(),
+            false => self.render_the_fit_an_animation_ends_at(),
         }
     }
 
@@ -904,7 +930,7 @@ impl State {
         let aspect = self.preview_aspect();
         let baked = self.laid_out_zoom();
         let (bz, bp) = (baked.zoom.max(1e-4), baked.pan);
-        let lz = self.zoom().zoom.max(1.0);
+        let lz = self.zoom().zoom;
         let lp = self.zoom().clamped_pan(aspect);
         let k_zoom = lz / bz;
         let ox = lp.x - bp.x * k_zoom;
@@ -1013,7 +1039,7 @@ impl State {
         self.end_view_animation();
         self.end_original_hold();
         self.end_view_gesture();
-        if !self.zoom().is_zoomed() {
+        if self.zoom().is_at_fit() {
             self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
             return;
         }
@@ -1066,7 +1092,7 @@ impl State {
         let (to_zoom, to_pan) =
             self.zoom()
                 .compute_zoom_at(target, anchor, aspect, self.session.shown.frame_px);
-        if to_zoom <= 1.001 {
+        if ZoomAgainstFit::of(to_zoom) == ZoomAgainstFit::At {
             self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
             return;
         }
@@ -1092,10 +1118,9 @@ impl State {
     }
 
     fn settle_free_pan(&mut self, aspect: crate::geometry::Aspect, now: f64) {
-        let was_zoomed = self.zoom().is_zoomed();
         let mut held = self.zoom();
         held.geometry.free_pan = false;
-        let to_fit = !held.is_zoomed();
+        let to_fit = held.is_at_fit();
         let to_pan = if to_fit {
             held.fit_pan()
         } else {
@@ -1103,23 +1128,14 @@ impl State {
         };
         let from_pan = held.pan;
         if (to_pan - from_pan).length() < 0.5 {
-            match (to_fit, was_zoomed) {
-                (true, _) => self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders),
-                (false, true) => self.set_view(
-                    ViewTransform {
-                        zoom: held.zoom,
-                        pan: to_pan,
-                    },
-                    How::ComesToRestAndRenders,
-                ),
-                (false, false) => self.set_view(
-                    ViewTransform {
-                        zoom: held.zoom,
-                        pan: to_pan,
-                    },
-                    self.view_how_now(),
-                ),
-            }
+            let settled = match to_fit {
+                true => ViewTransform::FIT,
+                false => ViewTransform {
+                    zoom: held.zoom,
+                    pan: to_pan,
+                },
+            };
+            self.set_view(settled, How::ComesToRestAndRenders);
             return;
         }
         self.animate_view(ZoomAnim {
@@ -1326,7 +1342,7 @@ fn double_tap_released(
 ) {
     if d.cancelled() {
         if dtd.zooms {
-            if dtd.start_zoom <= 1.001 {
+            if ZoomAgainstFit::of(dtd.start_zoom) == ZoomAgainstFit::At {
                 s.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
             } else {
                 s.change_view(How::ComesToRestAndRenders, |z| {
@@ -1379,7 +1395,7 @@ fn photo_drag_moved(
             aspect,
             s.session.shown.frame_px,
         );
-        if next_zoom <= 1.001 {
+        if ZoomAgainstFit::of(next_zoom) == ZoomAgainstFit::At {
             let stage = s.zoom().stage_size();
             let a = dtd.anchor - stage.centre();
             let k = 1.0 / dtd.start_zoom.max(1e-4);
@@ -1471,7 +1487,7 @@ fn photo_drag_moved(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct WhatTheViewShows {
-    zoomed: bool,
+    zoom: ZoomAgainstFit,
     animating: bool,
     holding_the_original: bool,
 }
@@ -1479,7 +1495,7 @@ struct WhatTheViewShows {
 impl WhatTheViewShows {
     fn of(s: &State) -> Self {
         Self {
-            zoomed: s.zoom().is_zoomed(),
+            zoom: s.zoom().against_fit(),
             animating: s.session.view.animation().is_some(),
             holding_the_original: s.session.original.holding(),
         }
@@ -1528,7 +1544,8 @@ pub(crate) fn on_photo(
     aspect: crate::geometry::Aspect,
     p: StagePt,
 ) -> bool {
-    zoom.image_rect(stage, aspect).contains(p)
+    let never_smaller_than_fit = zoom.with_zoom_pan(zoom.zoom.max(1.0), zoom.pan);
+    never_smaller_than_fit.image_rect(stage, aspect).contains(p)
 }
 
 pub(crate) fn handle_photo_magnify(
@@ -1596,6 +1613,18 @@ fn wheel_zoom(e: WheelEvent) -> MagnifyEvent {
         .at(e.x, e.y)
         .phase(e.phase)
         .wheel(!continuous)
+}
+
+pub(crate) fn zoom_by_a_notch(s: &mut State, direction: f32, tx: &mut Tx) -> bool {
+    if crop_view(s).is_some() {
+        return false;
+    }
+    let centre = s.zoom().stage_size().centre();
+    let aspect = s.preview_aspect();
+    let notch = MagnifyEvent::new(WHEEL_NOTCH_ZOOM.powf(direction) - 1.0)
+        .at(centre.x, centre.y)
+        .wheel(true);
+    handle_photo_magnify(s, notch, aspect, tx)
 }
 
 pub(crate) fn handle_photo_wheel(
@@ -1945,7 +1974,7 @@ pub(crate) fn photo_stage(
                 }
                 _ => aspect,
             };
-            let [x, y, w, h] = baked_zoom.fit_rect(stage_size, fit_aspect).to_xywh();
+            let [x, y, w, h] = baked_zoom.image_rect(stage_size, fit_aspect).to_xywh();
             let (r, b) = (stage_size.width - x - w, stage_size.height - y - h);
             let fit = el().pin(Some(x), Some(y), Some(r), Some(b));
             scale_layer = scale_layer.child(
@@ -2094,16 +2123,16 @@ pub(crate) fn photo_stage(
     if s.has_preview
         && !s.session.stage.chrome_hidden
         && !matches!(crop_view(s), Some(CropView::Crop(_)))
-        && (s.zoom().is_zoomed() || s.session.view.animation().is_some_and(|a| !a.to_fit))
+        && (!s.zoom().is_at_fit() || s.session.view.animation().is_some_and(|a| !a.to_fit))
         && !s.session.view.animation().is_some_and(|a| a.to_fit)
     {
-        let reset_label = if baked_zoom.is_zoomed() {
+        let reset_label = if baked_zoom.is_at_fit() {
+            "Fit".into()
+        } else {
             format!(
                 "{}% · Fit",
                 baked_zoom.display_percent(s.session.shown.frame_px)
             )
-        } else {
-            "Fit".into()
         };
         let pill = row()
             .key(crate::stage::keys::RESET_ZOOM_PILL)

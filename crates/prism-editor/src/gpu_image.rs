@@ -491,6 +491,9 @@ struct U {
 @group(0) @binding(4) var img_decoded: texture_2d<f32>;
 const HIGHLIGHT_MARK: vec4f = vec4f(1.0, 40.0 / 255.0, 40.0 / 255.0, 220.0 / 255.0);
 const SHADOW_MARK: vec4f = vec4f(40.0 / 255.0, 110.0 / 255.0, 1.0, 220.0 / 255.0);
+const TEXELS_A_LINEAR_TAP_COVERS: f32 = 2.0;
+const TAP_COUNT_ROUNDING: f32 = 0.01;
+const MOST_TAPS_PER_AXIS: f32 = 8.0;
 struct V { @builtin(position) pos: vec4f, @location(0) q: vec2f }
 fn clip_pos(p: vec2f) -> vec4f {
     let l = (p - u.frame.xy) / u.frame.zw;
@@ -510,6 +513,7 @@ fn srgb_decode(x: vec3f) -> vec3f {
 @fragment fn fs(v: V) -> @location(0) vec4f {
     let part = u.part_xywh_of_image_frame;
     let uv = (v.q - part.xy) / part.zw;
+    let pixel_in_uv = fwidth(uv);
     let a = clip_alpha(v.pos.xy + u.frame.xy, u.clip, u.fade);
     if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
         if (u.paint_white_outside_part < 0.5) {
@@ -520,18 +524,34 @@ fn srgb_decode(x: vec3f) -> vec3f {
     }
     var rgb: vec3f;
     if (u.srgb_blend > 0.5) {
-        rgb = sampled(img, uv);
+        rgb = sampled(img, uv, pixel_in_uv);
     } else {
-        rgb = sampled(img_decoded, uv);
+        rgb = sampled(img_decoded, uv, pixel_in_uv);
     }
     let o = a * u.fade_in_opacity;
     return vec4f(rgb * o, o);
 }
-fn sampled(t: texture_2d<f32>, uv: vec2f) -> vec3f {
+fn taps_that_cover(pixel_in_uv: vec2f) -> vec2f {
+    let texels = pixel_in_uv * vec2f(textureDimensions(img));
+    let taps = ceil(texels / TEXELS_A_LINEAR_TAP_COVERS - TAP_COUNT_ROUNDING);
+    return clamp(taps, vec2f(1.0), vec2f(MOST_TAPS_PER_AXIS));
+}
+fn tap_at(uv: vec2f, pixel_in_uv: vec2f, tap: vec2f, taps: vec2f) -> vec2f {
+    return uv + ((tap + 0.5) / taps - 0.5) * pixel_in_uv;
+}
+fn sampled(t: texture_2d<f32>, uv: vec2f, pixel_in_uv: vec2f) -> vec3f {
     if (u.nearest > 0.5) {
         return textureSampleLevel(t, nearest_sampler, uv, 0.0).rgb;
     }
-    return textureSampleLevel(t, linear_sampler, uv, 0.0).rgb;
+    let taps = taps_that_cover(pixel_in_uv);
+    var sum = vec3f(0.0);
+    for (var y = 0.0; y < taps.y; y += 1.0) {
+        for (var x = 0.0; x < taps.x; x += 1.0) {
+            let at = tap_at(uv, pixel_in_uv, vec2f(x, y), taps);
+            sum += textureSampleLevel(t, linear_sampler, at, 0.0).rgb;
+        }
+    }
+    return sum / (taps.x * taps.y);
 }
 @fragment fn fs_clip_marks(v: V) -> @location(0) vec4f {
     let part = u.part_xywh_of_image_frame;
@@ -554,17 +574,28 @@ fn premultiplied_in_blend_space(p: vec2i, size: vec2i) -> vec4f {
     let c = textureLoad(img, clamp(p, vec2i(0), size - 1), 0);
     return vec4f(select(srgb_decode(c.rgb), c.rgb, u.srgb_blend > 0.5) * c.a, c.a);
 }
-@fragment fn fs_over(v: V) -> @location(0) vec4f {
-    let part = u.part_xywh_of_image_frame;
-    let uv = (v.q - part.xy) / part.zw;
+fn blended_texels_around(uv: vec2f) -> vec4f {
     let size = vec2i(textureDimensions(img));
     let q = uv * vec2f(size) - 0.5;
     let i = vec2i(floor(q));
     let f = q - floor(q);
     let top = mix(premultiplied_in_blend_space(i, size), premultiplied_in_blend_space(i + vec2i(1, 0), size), f.x);
     let bottom = mix(premultiplied_in_blend_space(i + vec2i(0, 1), size), premultiplied_in_blend_space(i + vec2i(1, 1), size), f.x);
+    return mix(top, bottom, f.y);
+}
+@fragment fn fs_over(v: V) -> @location(0) vec4f {
+    let part = u.part_xywh_of_image_frame;
+    let uv = (v.q - part.xy) / part.zw;
+    let pixel_in_uv = fwidth(uv);
+    let taps = taps_that_cover(pixel_in_uv);
+    var sum = vec4f(0.0);
+    for (var y = 0.0; y < taps.y; y += 1.0) {
+        for (var x = 0.0; x < taps.x; x += 1.0) {
+            sum += blended_texels_around(tap_at(uv, pixel_in_uv, vec2f(x, y), taps));
+        }
+    }
     let o = clip_alpha(v.pos.xy + u.frame.xy, u.clip, u.fade) * u.fade_in_opacity;
-    return mix(top, bottom, f.y) * o;
+    return sum / (taps.x * taps.y) * o;
 }
 ";
 
@@ -1497,6 +1528,38 @@ mod tests {
             (got - want).abs() <= 1.0,
             "nearest decodes: {got} vs {want}"
         );
+    }
+
+    #[test]
+    fn a_photo_shrunk_far_below_its_pixels_averages_them_instead_of_skipping_some() {
+        const STRIPE_TEXELS: usize = 2;
+        const SHRINK: usize = 10;
+        let side = LEFT_SITE[2] as usize * SHRINK;
+        let stripes: Vec<u8> = (0..side * side)
+            .flat_map(|i| {
+                let lit = (i % side / STRIPE_TEXELS).is_multiple_of(2);
+                let code = if lit { 255 } else { 0 };
+                [code, code, code, 255]
+            })
+            .collect();
+        let mut target = Target::new();
+        target.srgb_blend = true;
+        let image = GpuImage::upload(&target.gpu, side as u32, side as u32, &stripes);
+        let mark = image.mark().expect("an uploaded image has a mark");
+        for drawn in [Drawn::Opaque, Drawn::OverWhatIsBelow] {
+            let image = ShownImage {
+                drawn,
+                ..shown(&image, None)
+            };
+            target.frame(&image, mark, &[LEFT_SITE]);
+            for x in 2..14 {
+                let [grey, _, _, alpha] = target.rgba_at(x, 8);
+                assert!(
+                    grey.abs_diff(128) <= 30 && alpha == 255,
+                    "x {x}: {grey} {alpha}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -543,12 +543,28 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
     rt.touch(3, TouchPhase::Moved, px - 15.0, py, 1.02);
     rt.touch(4, TouchPhase::Moved, px + 15.0, py, 1.03);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.zoom().is_zoomed(), "pinch out returned to fit");
-    assert_photo_visible_this_frame(&rt, "immediately after pinch out to fit");
+    assert!(
+        rt.state.zoom().zoom < 0.9,
+        "the pinch out went past fit: {}",
+        rt.state.zoom().zoom
+    );
+    assert_photo_visible_this_frame(&rt, "immediately after pinch out past fit");
     rt.touch(4, TouchPhase::Ended, px + 15.0, py, 1.04);
     rt.touch(3, TouchPhase::Ended, px - 15.0, py, 1.05);
     rt.frame(1.0 / 60.0);
     assert_photo_visible_this_frame(&rt, "after pinch out release");
+
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+        assert_photo_visible_this_frame(&rt, "double-tap from below fit");
+    }
+    settle_checking(&mut rt, "double-tap from below fit", idle, |rt, step| {
+        assert_photo_visible_this_frame(rt, &format!("growing back to fit {step}"));
+    });
+    assert!(rt.state.zoom().is_at_fit());
 
     rt.frame(1.0);
     for _ in 0..2 {
