@@ -16,8 +16,9 @@ use prism_editor::editor::platform::{
 use rune::{FileHandle, FileHandleProvider};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 static BRIDGE: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 
@@ -28,6 +29,56 @@ static MEMORY_WARNINGS: MemoryWarnings = MemoryWarnings::new();
 const ANDROID_UIDS_PER_USER: u32 = 100_000;
 
 const HEIC_ENCODER_OUTPUT_FILE: &str = "export.heic.tmp";
+
+const ACCESS_CACHE_TTL: Duration = Duration::from_millis(500);
+
+struct CachedAccess {
+    access: Access,
+    checked_at: Instant,
+}
+
+static ACCESS_CACHE: Mutex<Option<CachedAccess>> = Mutex::new(None);
+
+fn lock_access_cache() -> MutexGuard<'static, Option<CachedAccess>> {
+    ACCESS_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn invalidate_access_cache() {
+    *lock_access_cache() = None;
+}
+
+fn cached_access() -> Access {
+    let fresh = {
+        let cache = lock_access_cache();
+        cache
+            .as_ref()
+            .filter(|cached| cached.checked_at.elapsed() < ACCESS_CACHE_TTL)
+            .map(|cached| cached.access)
+    };
+    if let Some(access) = fresh {
+        return access;
+    }
+    let access = query_access();
+    *lock_access_cache() = Some(CachedAccess {
+        access,
+        checked_at: Instant::now(),
+    });
+    access
+}
+
+fn query_access() -> Access {
+    match with_bridge(|env, c| call_kotlin(env, c, kotlin_bridge::ACCESS, &[])?.i()) {
+        Ok(ACCESS_FULL) => Access::Full,
+        Ok(ACCESS_SELECTED_PHOTOS) => Access::Partial,
+        Ok(ACCESS_NONE) | Err(_) => Access::None,
+        Ok(unknown) => {
+            eprintln!("prism: the platform answered the unknown access code {unknown}");
+            Access::None
+        }
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeAttach<'local>(
@@ -49,6 +100,7 @@ pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeResumed<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) {
+    invalidate_access_cache();
     ACTIVITY_RESUMES.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -122,35 +174,88 @@ fn bridge_files_dir() -> Option<PathBuf> {
 
 pub(crate) struct MediaStore;
 
-fn straight_rgba_from_premultiplied_rows(b: &[u8]) -> Result<Thumb, String> {
+const OPAQUE_ALPHA: u8 = u8::MAX;
+const TRANSPARENT_ALPHA: u8 = u8::MIN;
+const CHANNELS_PER_PIXEL: usize = 4;
+const UNPREMULTIPLY_SCALE_BITS: u32 = 16;
+const UNPREMULTIPLY_SCALE: u32 = 1 << UNPREMULTIPLY_SCALE_BITS;
+const UNPREMULTIPLY_ROUNDING: u32 = UNPREMULTIPLY_SCALE / 2;
+
+const fn unpremultiply_reciprocals() -> [u32; 256] {
+    let mut reciprocals = [0u32; 256];
+    let scaled_max = u8::MAX as u32 * UNPREMULTIPLY_SCALE;
+    let mut alpha = 1usize;
+    while alpha < reciprocals.len() {
+        let alpha_u32 = alpha as u32;
+        reciprocals[alpha] = (scaled_max + alpha_u32 - 1) / alpha_u32;
+        alpha += 1;
+    }
+    reciprocals
+}
+
+const UNPREMULTIPLY_RECIPROCAL: [u32; 256] = unpremultiply_reciprocals();
+
+fn unpremultiply_channel(channel: u8, reciprocal: u32) -> u8 {
+    ((channel as u32 * reciprocal + UNPREMULTIPLY_ROUNDING) >> UNPREMULTIPLY_SCALE_BITS)
+        .min(u8::MAX as u32) as u8
+}
+
+fn straight_rgba_from_premultiplied_rows(bytes: &[u8]) -> Result<Thumb, String> {
     let bad = || "bad image from the platform".to_string();
     let be = |at: usize| -> Option<usize> {
-        Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize)
+        Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize)
     };
-    let (width, height, stride) = (
-        be(0).ok_or_else(bad)?,
-        be(4).ok_or_else(bad)?,
-        be(8).ok_or_else(bad)?,
-    );
-    let rows = b.get(SIZE_AND_ROW_BYTES_HEADER_BYTES..).ok_or_else(bad)?;
-    if stride < width * 4 || rows.len() < stride * height {
+    let width = be(0).ok_or_else(bad)?;
+    let height = be(4).ok_or_else(bad)?;
+    let stride = be(8).ok_or_else(bad)?;
+    let rows = bytes
+        .get(SIZE_AND_ROW_BYTES_HEADER_BYTES..)
+        .ok_or_else(bad)?;
+    let row_bytes = width.checked_mul(CHANNELS_PER_PIXEL).ok_or_else(bad)?;
+    let required = stride.checked_mul(height).ok_or_else(bad)?;
+    let rgba_len = row_bytes.checked_mul(height).ok_or_else(bad)?;
+    if stride == 0 || stride < row_bytes || rows.len() < required {
         return Err(bad());
     }
-    let mut rgba = Vec::with_capacity(width * height * 4);
+    let rows_are_opaque = rows.chunks_exact(stride).take(height).all(|row| {
+        row[..row_bytes]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[3] == OPAQUE_ALPHA)
+    });
+    if rows_are_opaque {
+        let mut rgba = Vec::with_capacity(rgba_len);
+        if stride == row_bytes {
+            rgba.extend_from_slice(&rows[..rgba_len]);
+        } else {
+            for row in rows.chunks_exact(stride).take(height) {
+                rgba.extend_from_slice(&row[..row_bytes]);
+            }
+        }
+        return Ok(Thumb {
+            width: width as u32,
+            height: height as u32,
+            rgba,
+        });
+    }
+    let mut rgba = Vec::with_capacity(rgba_len);
     for row in rows.chunks_exact(stride).take(height) {
-        for p in row[..width * 4].as_chunks::<4>().0 {
-            let a = p[3];
-            let unpremultiply = |c: u8| match a {
-                255 => c,
-                0 => 0,
-                _ => ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8,
-            };
-            rgba.extend([
-                unpremultiply(p[0]),
-                unpremultiply(p[1]),
-                unpremultiply(p[2]),
-                a,
-            ]);
+        for p in row[..row_bytes].as_chunks::<4>().0 {
+            let alpha = p[3];
+            match alpha {
+                OPAQUE_ALPHA => rgba.extend_from_slice(p),
+                TRANSPARENT_ALPHA => rgba.extend([0, 0, 0, 0]),
+                _ => {
+                    let reciprocal = UNPREMULTIPLY_RECIPROCAL[alpha as usize];
+                    rgba.extend([
+                        unpremultiply_channel(p[0], reciprocal),
+                        unpremultiply_channel(p[1], reciprocal),
+                        unpremultiply_channel(p[2], reciprocal),
+                        alpha,
+                    ]);
+                }
+            }
         }
     }
     Ok(Thumb {
@@ -160,47 +265,50 @@ fn straight_rgba_from_premultiplied_rows(b: &[u8]) -> Result<Thumb, String> {
     })
 }
 
-fn straight_rgba_after_size_header(mut b: Vec<u8>) -> Result<Thumb, String> {
-    let (Some(w), Some(h)) = (b.get(0..4), b.get(4..SIZE_HEADER_BYTES)) else {
-        return Err("bad image from the platform".into());
+fn straight_rgba_after_size_header(bytes: &[u8]) -> Result<Thumb, String> {
+    let bad = || "bad image from the platform".to_string();
+    let (Some(width_bytes), Some(height_bytes)) =
+        (bytes.get(0..4), bytes.get(4..SIZE_HEADER_BYTES))
+    else {
+        return Err(bad());
     };
-    let width = u32::from_be_bytes(w.try_into().expect("4 bytes"));
-    let height = u32::from_be_bytes(h.try_into().expect("4 bytes"));
-    let rgba_len = b.len() - SIZE_HEADER_BYTES;
-    if rgba_len as u64 != width as u64 * height as u64 * 4 {
-        return Err("bad image from the platform".into());
+    let width = u32::from_be_bytes(width_bytes.try_into().expect("4 bytes"));
+    let height = u32::from_be_bytes(height_bytes.try_into().expect("4 bytes"));
+    let rgba_bytes = bytes.get(SIZE_HEADER_BYTES..).ok_or_else(bad)?;
+    let expected_len = (width as u64)
+        .checked_mul(height as u64)
+        .and_then(|pixels| pixels.checked_mul(CHANNELS_PER_PIXEL as u64))
+        .ok_or_else(bad)?;
+    if rgba_bytes.len() as u64 != expected_len {
+        return Err(bad());
     }
-    b.copy_within(SIZE_HEADER_BYTES.., 0);
-    b.truncate(rgba_len);
     Ok(Thumb {
         width,
         height,
-        rgba: b,
+        rgba: rgba_bytes.to_vec(),
     })
 }
 
 impl Media for MediaStore {
     fn access(&self) -> Access {
-        match with_bridge(|env, c| call_kotlin(env, c, kotlin_bridge::ACCESS, &[])?.i()) {
-            Ok(ACCESS_FULL) => Access::Full,
-            Ok(ACCESS_SELECTED_PHOTOS) => Access::Partial,
-            Ok(ACCESS_NONE) | Err(_) => Access::None,
-            Ok(unknown) => {
-                eprintln!("prism: the platform answered the unknown access code {unknown}");
-                Access::None
-            }
-        }
+        cached_access()
     }
 
     fn request_access(&self) {
+        invalidate_access_cache();
         let _ = with_bridge(|env, c| {
             call_kotlin(env, c, kotlin_bridge::REQUEST_ACCESS, &[]).map(|_| ())
         });
+        invalidate_access_cache();
     }
 
     fn open_app_settings(&self) -> bool {
-        with_bridge(|env, c| call_kotlin(env, c, kotlin_bridge::OPEN_APP_SETTINGS, &[])?.z())
-            .unwrap_or(false)
+        invalidate_access_cache();
+        let opened =
+            with_bridge(|env, c| call_kotlin(env, c, kotlin_bridge::OPEN_APP_SETTINGS, &[])?.z())
+                .unwrap_or(false);
+        invalidate_access_cache();
+        opened
     }
 
     fn resumes(&self) -> u64 {
@@ -230,16 +338,16 @@ impl Media for MediaStore {
     }
 
     fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String> {
-        check_openable(uri)?;
+        let opened = open_fd(uri)?;
         let name = if name.is_empty() { uri } else { name };
         Ok(FileHandle::from_provider(
             name.to_string(),
-            ContentUri(uri.to_string()),
+            ContentUri::with_opened(uri.to_string(), opened),
         ))
     }
 
     fn thumbnail(&self, uri: &str, long_edge: u32) -> Result<Option<Thumb>, String> {
-        let bytes = with_bridge(|env, c| {
+        with_bridge(|env, c| {
             let juri = env.new_string(uri)?;
             let obj = call_kotlin(
                 env,
@@ -247,18 +355,20 @@ impl Media for MediaStore {
                 kotlin_bridge::THUMBNAIL,
                 &[
                     JValue::Object(&JObject::from(juri)),
-                    JValue::Int(long_edge as i32),
+                    JValue::Int(long_edge.min(i32::MAX as u32) as i32),
                 ],
             )?
             .l()?;
             if obj.is_null() {
                 return Ok(None);
             }
-            env.convert_byte_array(JByteArray::from(obj)).map(Some)
-        })?;
-        bytes
-            .map(straight_rgba_after_size_header)
-            .transpose()
+            let out = JByteBuffer::from(obj);
+            let at = env.get_direct_buffer_address(&out)?;
+            let len = env.get_direct_buffer_capacity(&out)?;
+            let px = unsafe { std::slice::from_raw_parts(at, len) };
+            Ok(Some(straight_rgba_after_size_header(px)))
+        })?
+        .transpose()
     }
 
     fn decode_image(
@@ -626,20 +736,36 @@ fn fd_from_the_bridge(code: i32) -> Result<i32, FdRefusal> {
     }
 }
 
-fn check_openable(uri: &str) -> Result<(), OpenFdError> {
-    open_fd(uri).map(drop)
-}
-
 fn file_from_detached_fd(fd: i32) -> std::fs::File {
     use std::os::fd::FromRawFd;
     unsafe { std::fs::File::from_raw_fd(fd) }
 }
 
-struct ContentUri(String);
+struct ContentUri {
+    uri: String,
+    opened: Mutex<Option<std::fs::File>>,
+}
+
+impl ContentUri {
+    fn with_opened(uri: String, opened: std::fs::File) -> Self {
+        Self {
+            uri,
+            opened: Mutex::new(Some(opened)),
+        }
+    }
+}
 
 impl FileHandleProvider for ContentUri {
     fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
-        match open_fd(&self.0) {
+        if let Some(file) = self
+            .opened
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            return Ok(Box::new(file));
+        }
+        match open_fd(&self.uri) {
             Ok(f) => Ok(Box::new(f)),
             Err(OpenFdError::Gone) => Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,

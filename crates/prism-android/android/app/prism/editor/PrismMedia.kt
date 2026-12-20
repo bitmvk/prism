@@ -447,7 +447,7 @@ object PrismMedia {
     }
 
     @JvmStatic
-    fun thumbnail(uri: String, size: Int): ByteArray? {
+    fun thumbnail(uri: String, size: Int): ByteBuffer? {
         val a = activity ?: return null
         return try {
             val u = Uri.parse(uri)
@@ -536,24 +536,19 @@ object PrismMedia {
         return turned
     }
 
-    private fun straightRgbaAfterSize(bmp: Bitmap): ByteArray {
+    private fun straightRgbaAfterSize(bmp: Bitmap): ByteBuffer? {
         val w = bmp.width
         val h = bmp.height
-        val px = IntArray(w * h)
+        val pixels = w.toLong() * h
+        val bytes = SIZE_HEADER_BYTES.toLong() + pixels * 4
+        if (bytes > Int.MAX_VALUE) return null
+        val px = IntArray(pixels.toInt())
         bmp.getPixels(px, 0, w, 0, 0, w, h)
-        val out = ByteArray(SIZE_HEADER_BYTES + px.size * 4)
-        for (i in 0 until 4) {
-            out[i] = (w ushr (24 - 8 * i)).toByte()
-            out[4 + i] = (h ushr (24 - 8 * i)).toByte()
-        }
-        var o = SIZE_HEADER_BYTES
-        for (c in px) {
-            out[o] = (c ushr 16).toByte()
-            out[o + 1] = (c ushr 8).toByte()
-            out[o + 2] = c.toByte()
-            out[o + 3] = (c ushr 24).toByte()
-            o += 4
-        }
+        val out = ByteBuffer.allocateDirect(bytes.toInt())
+        out.putInt(w).putInt(h)
+        for (i in px.indices) px[i] = Integer.rotateLeft(px[i], 8)
+        out.asIntBuffer().put(px)
+        out.rewind()
         return out
     }
 

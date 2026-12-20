@@ -20,7 +20,7 @@ kotlin_methods! {
     REQUEST_ACCESS = "requestAccess" "()V",
     OPEN_APP_SETTINGS = "openAppSettings" "()Z",
     QUERY = "query" "()[B",
-    THUMBNAIL = "thumbnail" "(Ljava/lang/String;I)[B",
+    THUMBNAIL = "thumbnail" "(Ljava/lang/String;I)Ljava/nio/ByteBuffer;",
     DECODE_IMAGE = "decodeImage" "(Ljava/nio/ByteBuffer;IJ)Ljava/nio/ByteBuffer;",
     CREATE_EXPORT = "createExport" "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
     PICK_EXPORT_FOLDER = "pickExportFolder" "()Z",
