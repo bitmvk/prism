@@ -966,6 +966,76 @@ fn returning_from_a_photo_shows_the_thumbnails_kept_without_reading_them_again()
     );
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AppEnds {
+    KilledWithoutAWarning,
+    KilledInTheBackground,
+    Closed,
+}
+
+fn mean_brightness(s: &State, id: PhotoId) -> Option<f32> {
+    let mean = |_, _, rgba: &[u8]| {
+        let colour = rgba.chunks_exact(4).flat_map(|p| &p[..3]);
+        colour.clone().map(|&c| f32::from(c)).sum::<f32>() / colour.count() as f32
+    };
+    s.lib_thumb(id)?.with_rgba(mean)
+}
+
+#[test]
+fn an_edited_photos_thumbnail_shows_the_edit_after_the_app_ended_in_the_editor() {
+    const CLEARLY_BRIGHTER: f32 = 20.0;
+    for ends in [
+        AppEnds::KilledWithoutAWarning,
+        AppEnds::KilledInTheBackground,
+        AppEnds::Closed,
+    ] {
+        let dir = temp_dir(&format!("ended-in-the-editor-{ends:?}"));
+        let media = phone();
+        let mut rt = app_on(media.clone(), Some(&dir));
+        import(&mut rt, &["fake:a", "fake:c"]);
+        let id = photo_id(&rt.state, "fake:a");
+        settle(&mut rt, "the original's thumbnail", |s| {
+            idle(s) && mean_brightness(s, id).is_some()
+        });
+        let original = mean_brightness(&rt.state, id).expect("loaded");
+        open_from_library(&mut rt, "fake:a");
+        edit_exposure(&mut rt, 2.0);
+        settle(&mut rt, "the edit is saved and shown", idle);
+        assert!(
+            !rt.state.lib.library.has_thumb(id),
+            "{ends:?}: the original's thumbnail goes with the save"
+        );
+        match ends {
+            AppEnds::KilledWithoutAWarning => {}
+            AppEnds::KilledInTheBackground => rt.window_focus(false),
+            AppEnds::Closed => assert_eq!(rt.request_close(), rune::CloseResponse::Close),
+        }
+        if ends != AppEnds::KilledWithoutAWarning {
+            settle(&mut rt, "the thumbnail is written", idle);
+            assert!(
+                rt.state.lib.library.has_thumb(id),
+                "{ends:?}: the edit's thumbnail is kept for the next launch"
+            );
+        }
+        drop(rt);
+
+        let mut rt = app_on(media, Some(&dir));
+        assert!(
+            rt.state.lib.library.get(id).expect("kept").edited,
+            "{ends:?}"
+        );
+        settle(&mut rt, "the thumbnail after a relaunch", |s| {
+            idle(s) && mean_brightness(s, id).is_some()
+        });
+        let shown = mean_brightness(&rt.state, id).expect("loaded");
+        assert!(
+            shown > original + CLEARLY_BRIGHTER,
+            "{ends:?}: the thumbnail shows {shown}, the original is {original}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn a_thumbnail_that_fails_for_now_is_tried_again() {
     let media = phone();
@@ -2415,7 +2485,7 @@ fn a_choice_dialog_shows_the_value_and_picks_one() {
                 &crate::settings_ui::keys::list(crate::settings_ui::keys::SETTING_GUIDES)
             )
     );
-    fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    fn find<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
         if v["key"] == key {
             return Some(v);
         }
@@ -3177,6 +3247,17 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
     give_edits(&mut rt, d, &rec);
     wait_for(&mut rt, "d shown", |rt| shown_thumb(rt, d).is_some());
     rt.state.lib.library.flush();
+    let edited = shown_thumb(&rt, d).expect("d shown");
+    rt.state
+        .lib
+        .library
+        .thumb_writer(d)
+        .replace_at_its_own_size(&Thumb {
+            width: edited.width(),
+            height: edited.height(),
+            rgba: edited.into_raw(),
+        })
+        .expect("the edited thumbnail is written");
     assert!(rt.state.lib.library.has_thumb(d));
     media.rewrite("fake:d", |b| *b = b"not a picture".to_vec());
 
@@ -3348,12 +3429,27 @@ fn opened_at_fit(rt: &mut Rt) -> [f32; 4] {
     stage_fit_rect(rt, aspect)
 }
 
+fn flies_back_from_the_stage_to_its_tile(rt: &mut Rt, id: PhotoId, fit: [f32; 4], tile: [f32; 4]) {
+    let image_key = crate::library_ui::keys::lib_image(id);
+    press_still(rt, "library");
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
+    let start = element(rt, &image_key);
+    assert_near(start.rect, fit, "flies from the stage");
+    rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
+    let mid = element(rt, &image_key).rect;
+    assert!(
+        mid[2] < fit[2] - 1.0 && mid[2] > tile[2] + 1.0,
+        "half way, it is between the two: {mid:?}"
+    );
+    frames(rt, 30);
+    assert_near(element(rt, &image_key).rect, tile, "lands in its tile");
+}
+
 #[test]
 fn photos_fly_between_their_tile_and_the_stage() {
     let (mut rt, dir) = flight_library("flight");
     let id = photo_id(&rt.state, "fake:f0");
     let tile_key = ThumbKey::Library(id).cell_key();
-    let image_key = crate::library_ui::keys::lib_image(id);
     let tile = shown_tile(&mut rt, id);
 
     press_still(&mut rt, &tile_key);
@@ -3393,27 +3489,15 @@ fn photos_fly_between_their_tile_and_the_stage() {
         "where it landed: the stage keeps its size as the photo shows",
     );
 
-    press_still(&mut rt, "library");
-    assert_eq!(rt.state.lib.screen(), Screen::Library);
-    let start = element(&rt, &image_key);
-    assert_near(start.rect, fit, "flies from the stage");
-    rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
-    let mid = element(&rt, &image_key).rect;
-    assert!(
-        mid[2] < fit[2] - 1.0 && mid[2] > tile[2] + 1.0,
-        "half way, it is between the two: {mid:?}"
-    );
-    frames(&mut rt, 30);
-    assert_near(element(&rt, &image_key).rect, tile, "lands in its tile");
+    flies_back_from_the_stage_to_its_tile(&mut rt, id, fit, tile);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
+fn a_photo_deep_in_the_grid_flies_back_to_its_tile_at_the_restored_scroll() {
     let (mut rt, dir) = flight_library("flight-deep");
     let id = photo_id(&rt.state, "fake:f16");
     let tile_key = ThumbKey::Library(id).cell_key();
-    let image_key = crate::library_ui::keys::lib_image(id);
     let tile = shown_tile(&mut rt, id);
 
     press_still(&mut rt, &tile_key);
@@ -3422,20 +3506,9 @@ fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
         tile,
         "it still flies open from its tile",
     );
-    opened_at_fit(&mut rt);
+    let fit = opened_at_fit(&mut rt);
 
-    press_still(&mut rt, "library");
-    assert_eq!(rt.state.lib.screen(), Screen::Library);
-    let back = element(&rt, &image_key);
-    assert!(!back.flying, "no flight back from the stage");
-    assert_near(back.rect, tile, "shows in its tile at the restored scroll");
-    let stage = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::library_ui::keys::STAGE_PHOTO));
-    assert!(stage.is_none_or(|e| e.exiting), "the stage photo leaves");
-    frames(&mut rt, 30);
-    assert_near(element(&rt, &image_key).rect, tile, "stays in its tile");
+    flies_back_from_the_stage_to_its_tile(&mut rt, id, fit, tile);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

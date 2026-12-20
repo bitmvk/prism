@@ -2159,3 +2159,112 @@ fn every_screen_shows_a_toast_without_placing_it() {
         rt.state.toasts.dismiss_all();
     }
 }
+
+fn tone_with_contrast(rt: &mut Rt) -> (InstanceId, prism_core::params::ParamPath, String) {
+    tap(rt, "tool-bitmvk.tone");
+    settled(rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!()
+    };
+    let path = param_path!("tone.contrast").clone();
+    let key = param_key(id, &path);
+    (id, path, key)
+}
+
+#[test]
+fn a_slider_moves_with_the_finger_from_its_first_points_and_never_jumps() {
+    use rune::TouchPhase;
+    let mut rt = opened();
+    let (id, path, key) = tone_with_contrast(&mut rt);
+    let r = element_rect(&rt, &key);
+    let (x, y) = (r[0] + r[2] * 0.25, r[1] + r[3] * 0.5);
+    let values_per_pt = 200.0 / (r[2] - crate::widgets::SLIDER_KNOB_D);
+    rt.touch(1, TouchPhase::Started, x, y, 10.0);
+    let mut last = 0.0;
+    for pt in 1..=20 {
+        let moved = pt as f32;
+        rt.touch(
+            1,
+            TouchPhase::Moved,
+            x + moved,
+            y,
+            10.0 + f64::from(pt) / 60.0,
+        );
+        rt.frame(1.0 / 60.0);
+        let now = current_scalar(&rt.state, id, &path).unwrap();
+        if moved >= crate::widgets::DRAG_SLOP {
+            assert!(
+                (now - moved * values_per_pt).abs() <= 0.5 + 1e-3,
+                "{moved} pt in: {now}"
+            );
+        }
+        assert!(now - last <= 2.0 * values_per_pt + 1.0, "{last} → {now}");
+        last = now;
+    }
+    rt.touch(1, TouchPhase::Ended, x + 20.0, y, 11.0);
+    rt.frame(1.0);
+    assert_eq!(current_scalar(&rt.state, id, &path), Some(last));
+}
+
+#[test]
+fn a_swipe_that_starts_sideways_on_a_tool_not_used_yet_leaves_it_unused() {
+    let mut rt = opened();
+    let (id, path, key) = tone_with_contrast(&mut rt);
+    let undo = |rt: &Rt| {
+        rt.state
+            .session
+            .doc
+            .history()
+            .len(crate::history::Dir::Undo)
+    };
+    let before = undo(&rt);
+    assert!(rt.state.session.doc.is_pending(id));
+    finger_drag(&mut rt, &key, 10.0, &THUMB_SWIPE_UP);
+    settled(&mut rt);
+    assert_eq!(current_scalar(&rt.state, id, &path), Some(0.0));
+    assert!(rt.state.session.doc.is_pending(id), "the tool is not added");
+    assert_eq!(undo(&rt), before, "there is nothing to undo");
+
+    finger_drag(&mut rt, &key, 20.0, &[(10.0, 0.0), (30.0, 0.0)]);
+    settled(&mut rt);
+    assert!(!rt.state.session.doc.is_pending(id), "a real drag adds it");
+    assert_eq!(undo(&rt), before + 1);
+}
+
+#[test]
+fn a_value_set_by_dragging_opens_in_the_dialog_as_its_label_shows_it() {
+    let mut rt = opened();
+    tone_with_contrast(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!()
+    };
+    let path = param_path!("tone.exposure").clone();
+    let key = param_key(id, &path);
+    finger_drag(&mut rt, &key, 10.0, &[(11.0, 0.0), (37.3, 0.0)]);
+    settled(&mut rt);
+    let value = current_scalar(&rt.state, id, &path).unwrap();
+    assert!(value > 0.0);
+    tap(&mut rt, &crate::widgets::keys::value(&key));
+    rt.frame(1.0 / 60.0);
+    let typed: f32 = rt.state.value_entry.typed().parse().unwrap();
+    assert_eq!(typed, (value * 100.0).round() / 100.0);
+    assert!(rt.state.value_entry.typed().len() <= "+0.00".len());
+}
+
+#[test]
+fn a_value_typed_with_four_decimals_is_shown_whole_on_its_slider() {
+    let mut rt = opened();
+    tone_with_contrast(&mut rt);
+    let PanelView::Tool(id) = panel_view(&rt.state) else {
+        panic!()
+    };
+    let key = crate::widgets::keys::value(&param_key(id, param_path!("tone.exposure")));
+    tap(&mut rt, &key);
+    rt.update(|s, _| {
+        s.value_entry.type_text("1.23456");
+        value_entry::apply(s);
+    });
+    settled(&mut rt);
+    let label = element(&rt, &key).label.unwrap_or_default();
+    assert!(label.contains("+1.2346 EV"), "{label}");
+}

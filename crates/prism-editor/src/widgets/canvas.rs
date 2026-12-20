@@ -200,6 +200,7 @@ pub(crate) fn on_canvas(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
+        .touch_drags_at_once()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
             let img = s
                 .zoom()
@@ -230,6 +231,7 @@ pub(crate) fn on_canvas(
                                 start_val,
                                 start_pt: hit.pt,
                                 img,
+                                slop: StagePt::ORIGIN,
                             });
                             d.data = PENDING_MOVE;
                         }
@@ -270,6 +272,7 @@ pub(crate) fn on_canvas(
                         start_val,
                         start_pt: hit.pt,
                         img,
+                        slop: StagePt::ORIGIN,
                     });
                     d.data = (hit_idx + 1) as f32;
                 }
@@ -278,8 +281,15 @@ pub(crate) fn on_canvas(
                         return;
                     }
                     if d.data == PENDING_MOVE {
+                        let slop_pt = s.slop_of_a_press_that_may_be_a_tap();
+                        if let Some(cd) = &mut s.canvas_drag {
+                            cd.slop = crate::photo_gesture::part_within_the_slop(
+                                StagePt::travel_of_drag(d),
+                                slop_pt,
+                            );
+                        }
                         let starts_move = !tx.drag_repeat()
-                            && d.dx.hypot(d.dy) >= DRAG_SLOP
+                            && d.dx.hypot(d.dy) >= slop_pt
                             && s.canvas_drag.as_ref().is_some_and(|cd| {
                                 let at = |p: Option<Pt>| {
                                     p.zip(drag_cb.as_ref()).and_then(|(p, cb)| {
@@ -287,7 +297,7 @@ pub(crate) fn on_canvas(
                                     })
                                 };
                                 let new =
-                                    at(crop_drag_point(cd, d.dx, d.dy, display_frame, cd.img));
+                                    at(crop_drag_point(cd, cd.travel(d), display_frame, cd.img));
                                 new.is_some() && new != at(Some(cd.start_pt))
                             });
                         if !starts_move {
@@ -321,10 +331,10 @@ pub(crate) fn on_canvas(
                     let new = if matches!(target.kind, TargetKind::Crop { .. })
                         && let Some(cb) = &drag_cb
                     {
-                        crop_drag_point(&cd, d.dx, d.dy, display_frame, cd.img)
+                        crop_drag_point(&cd, cd.travel(d), display_frame, cd.img)
                             .and_then(|p| crop_dragged_to(s, id, &cd, p, cb, &tool_ctx))
                     } else {
-                        apply_handle_drag(&cd, d.dx, d.dy, display_frame, cd.img)
+                        apply_handle_drag(&cd, cd.travel(d), display_frame, cd.img)
                     };
                     if let Some(new) = new
                         && CanvasValue::shown(s, id, target).as_ref() != Some(&new)
@@ -406,13 +416,13 @@ pub(crate) fn on_canvas(
                         {
                             let at = |p: Pt| crop_dragged_to(s, id, &cd, p, cb, &tool_ctx);
                             (
-                                crop_drag_point(&cd, d.dx, d.dy, display_frame, cd.img)
+                                crop_drag_point(&cd, cd.travel(d), display_frame, cd.img)
                                     .and_then(at),
                                 at(cd.start_pt),
                             )
                         } else {
                             (
-                                apply_handle_drag(&cd, d.dx, d.dy, display_frame, cd.img),
+                                apply_handle_drag(&cd, cd.travel(d), display_frame, cd.img),
                                 Some(cd.start_val.clone()),
                             )
                         };
@@ -428,22 +438,22 @@ pub(crate) fn on_canvas(
     Some((visuals, input))
 }
 
-fn crop_drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: StageRect) -> Option<Pt> {
+fn crop_drag_point(cd: &CanvasDrag, by: StagePt, frame: Rect, img: StageRect) -> Option<Pt> {
     if cd.comp == CROP_MOVE {
-        drag_point(cd, -dx, -dy, frame, img)
+        drag_point(cd, StagePt::ORIGIN - by, frame, img)
     } else {
-        drag_point(cd, dx, dy, frame, img)
+        drag_point(cd, by, frame, img)
     }
 }
 
-fn drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: StageRect) -> Option<Pt> {
+fn drag_point(cd: &CanvasDrag, by: StagePt, frame: Rect, img: StageRect) -> Option<Pt> {
     if img.size.is_empty() {
         return None;
     }
     Some(clamp_point(
         Pt::new(
-            cd.start_pt.x + dx / img.size.width * frame.width(),
-            cd.start_pt.y + dy / img.size.height * frame.height(),
+            cd.start_pt.x + by.x / img.size.width * frame.width(),
+            cd.start_pt.y + by.y / img.size.height * frame.height(),
         ),
         frame,
     ))
@@ -474,12 +484,11 @@ fn crop_dragged_to(
 
 fn apply_handle_drag(
     cd: &CanvasDrag,
-    dx: f32,
-    dy: f32,
+    by: StagePt,
     frame: Rect,
     img: StageRect,
 ) -> Option<CanvasValue> {
-    let p = drag_point(cd, dx, dy, frame, img)?;
+    let p = drag_point(cd, by, frame, img)?;
     match cd.start_val.clone() {
         CanvasValue::Param(start) => {
             value_dragged_to(start, cd.comp, p, frame).map(CanvasValue::Param)

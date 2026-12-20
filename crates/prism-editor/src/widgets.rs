@@ -35,7 +35,8 @@ pub(crate) const HIT_R: f32 = 24.0;
 const PUCK_ROOM_INSIDE_DISC_RIM_PT: f32 = 13.0;
 pub(crate) const DRAG_SLOP: f32 = 2.0;
 
-const AXIS_DECIDE_PT: f32 = 12.0;
+const SIDEWAYS_IS_CERTAIN_PT: f32 = 12.0;
+const PAN_IS_CERTAIN_PT: f32 = crate::RUNE_TOUCH_SLOP_PT;
 
 pub(crate) const THUMB_TAP_SLOP: f32 = 6.0;
 
@@ -46,40 +47,58 @@ pub(crate) enum AxisLock {
     Pan { from: f32, dy0: f32 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum AxisMove {
+    SetsTheValue { dx: f32 },
+    TurnsIntoAPan,
+    LeavesTheValue,
+}
+
 pub(crate) fn axis_down(s: &mut State, key: &str) {
     s.axis_lock.insert(key.to_string(), AxisLock::Undecided);
     s.panel_fling.stop();
 }
 
-pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
-    let lock = s.axis_lock.get(key).copied().unwrap_or(AxisLock::Undecided);
-    let lock = match lock {
+pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> AxisMove {
+    let was = s.axis_lock.get(key).copied().unwrap_or(AxisLock::Undecided);
+    let sideways = d.dx.abs() >= d.dy.abs();
+    let lock = match was {
         AxisLock::Undecided if !s.phone() => AxisLock::Value,
-        AxisLock::Undecided if d.dy.abs() > d.dx.abs() && d.dy.abs() >= AXIS_DECIDE_PT => {
+        AxisLock::Undecided if !sideways && d.dy.abs() >= PAN_IS_CERTAIN_PT => {
             s.panel_fling.stop();
             AxisLock::Pan {
                 from: s.panel_scroll.get().offset,
                 dy0: d.dy,
             }
         }
-        AxisLock::Undecided if d.dx.abs() >= d.dy.abs() && d.dx.abs() >= AXIS_DECIDE_PT => {
-            AxisLock::Value
-        }
+        AxisLock::Undecided if sideways && d.dx.abs() >= SIDEWAYS_IS_CERTAIN_PT => AxisLock::Value,
         l => l,
     };
     s.axis_lock.insert(key.to_string(), lock);
     match lock {
-        AxisLock::Value => return Some(d.dx),
+        AxisLock::Value => return AxisMove::SetsTheValue { dx: d.dx },
+        AxisLock::Undecided if sideways && d.dx.abs() >= DRAG_SLOP => {
+            return AxisMove::SetsTheValue { dx: d.dx };
+        }
         AxisLock::Pan { from, dy0 } => {
             let max = s.panel_scroll.get().max;
             let to = (from - (d.dy - dy0)).clamp(0.0, max);
             tx.scroll_to_y(crate::chrome::keys::PANEL, to);
             s.panel_fling.track(tx.clock(), to);
+            if was == AxisLock::Undecided {
+                return AxisMove::TurnsIntoAPan;
+            }
         }
         AxisLock::Undecided => {}
     }
     tx.live_only();
-    None
+    AxisMove::LeavesTheValue
+}
+
+fn take_back_a_drag(s: &mut State, key: &str) {
+    if s.drag_moved.remove(key) {
+        s.take_back_the_gesture();
+    }
 }
 
 pub(crate) fn axis_up(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> Option<f32> {
@@ -230,12 +249,18 @@ pub(crate) struct SliderScale {
     pub(crate) lo: f32,
     pub(crate) hi: f32,
     pub(crate) step: f32,
+    pub(crate) format: ValueFormat,
 }
 
 impl SliderScale {
-    pub(crate) fn new((lo, hi): (f32, f32), step: f32) -> Self {
+    pub(crate) fn new((lo, hi): (f32, f32), step: f32, format: ValueFormat) -> Self {
         let hi = if hi > lo { hi } else { lo + 1.0 };
-        Self { lo, hi, step }
+        Self {
+            lo,
+            hi,
+            step,
+            format,
+        }
     }
 
     pub(crate) fn span(self) -> f32 {
@@ -256,7 +281,7 @@ impl SliderScale {
             let n = ((clamped - self.lo) / self.step).round();
             self.clamp(self.lo + n * self.step)
         } else {
-            clamped
+            self.format.as_a_drag_sets_it(clamped, (self.lo, self.hi))
         }
     }
 
@@ -349,14 +374,16 @@ impl SliderThumbTaps {
         self.pressed_secs = now;
     }
 
+    fn the_press_is_short(&self, now: f64) -> bool {
+        now - self.pressed_secs <= DOUBLE_TAP_WINDOW_SECS
+    }
+
     fn released_on_the_thumb(&mut self, key: &str, now: f64, x: f32) {
-        if now - self.pressed_secs <= DOUBLE_TAP_WINDOW_SECS {
-            self.released = Some(ThumbTap {
-                slider_key: key.to_string(),
-                released_secs: now,
-                x_pt: x,
-            });
-        }
+        self.released = Some(ThumbTap {
+            slider_key: key.to_string(),
+            released_secs: now,
+            x_pt: x,
+        });
     }
 
     pub(crate) fn forget(&mut self) {
@@ -401,6 +428,13 @@ pub(crate) enum SliderFit {
 }
 
 impl SliderFit {
+    fn shares_the_panel_with_its_scroll(self, control: El) -> El {
+        match self {
+            Self::Touch { .. } => control.touch_drags_at_once(),
+            Self::Pointer => control.touch_drag_axis(true),
+        }
+    }
+
     pub(crate) const TOUCH: Self = Self::Touch {
         track_h: SLIDER_TRACK_H,
     };
@@ -421,7 +455,6 @@ impl SliderFit {
 }
 
 pub(crate) struct Slider<'a> {
-    pub(crate) typed: &'a value_entry::TypedValues,
     pub(crate) id: InstanceId,
     pub(crate) path: &'a Field,
     pub(crate) label: &'a str,
@@ -442,7 +475,6 @@ pub(crate) fn slider(sl: Slider) -> El {
     };
     let track_h = track_h.clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
     let Slider {
-        typed,
         id,
         path,
         label,
@@ -454,11 +486,11 @@ pub(crate) fn slider(sl: Slider) -> El {
         width,
         track: track_style,
         pick,
-        fit: _,
+        fit: sl_fit,
     } = sl;
     let overhang = (SLIDER_HIT_H - track_h) * 0.5;
-    let value_text = typed.label(id, path, format, value);
-    let scale = SliderScale::new(range, step);
+    let value_text = format.label(value);
+    let scale = SliderScale::new(range, step, format);
     let (lo, hi, span) = (scale.lo, scale.hi, scale.span());
     let clamped = scale.clamp(value);
     let frac = scale.frac(value);
@@ -525,8 +557,8 @@ pub(crate) fn slider(sl: Slider) -> El {
         .focusable(true)
         .size(w, SLIDER_HIT_H)
         .mt(-overhang)
-        .mb(-overhang)
-        .touch_drag_axis(true);
+        .mb(-overhang);
+    control = sl_fit.shares_the_panel_with_its_scroll(control);
 
     match track_style {
         SliderTrack::Standard => {
@@ -585,6 +617,7 @@ pub(crate) fn slider(sl: Slider) -> El {
             };
             match d.phase {
                 Phase::Down => {
+                    axis_down(s, &key);
                     s.drag_moved.remove(&key);
                     let cur = live_val(s);
                     let thumb_x = thumb_x_for(cur, d.w);
@@ -602,14 +635,13 @@ pub(crate) fn slider(sl: Slider) -> El {
                     }
                     d.data = cur;
                     s.slider_taps.pressed(now);
-                    axis_down(s, &key);
                 }
                 Phase::Move => {
-                    if d.data.is_nan() {
-                        return;
-                    }
-                    let Some(dx) = axis_move(s, &key, d, tx) else {
-                        return;
+                    let dx = match axis_move(s, &key, d, tx) {
+                        AxisMove::SetsTheValue { .. } if d.data.is_nan() => return,
+                        AxisMove::SetsTheValue { dx } => dx,
+                        AxisMove::TurnsIntoAPan => return take_back_a_drag(s, &key),
+                        AxisMove::LeavesTheValue => return,
                     };
                     s.drag_moved.insert(key.clone());
                     let travel = (d.w - SLIDER_KNOB_D).max(1.0);
@@ -623,31 +655,26 @@ pub(crate) fn slider(sl: Slider) -> El {
                     set_param(s, id, &drag_path, next, Progress::GestureStep);
                 }
                 Phase::Up => {
+                    let travel = axis_up(s, &key, d, tx);
                     if d.data.is_nan() {
                         return;
                     }
                     let start = d.data;
                     let press_x = d.x - d.dx;
                     let on_thumb = is_on_slider_thumb(press_x, thumb_x_for(start, d.w));
-                    let latched = matches!(s.axis_lock.get(&key), Some(AxisLock::Value));
-                    let travel = axis_up(s, &key, d, tx);
-                    let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
-                    let moved = (live_val(s) - start).abs() > 1e-6;
-                    let restore = |s: &mut State| {
-                        if moved {
-                            set_param(s, id, &drag_path, start, Progress::Completed);
-                        }
-                    };
                     let Some(dx) = travel.filter(|_| !d.cancelled()) else {
-                        restore(s);
-                        return;
+                        return take_back_a_drag(s, &key);
                     };
-                    if on_thumb && !(latched && dragged) && dx.abs() < THUMB_TAP_SLOP {
-                        restore(s);
-                        let now = tx.clock().max(s.clock);
+                    let now = tx.clock().max(s.clock);
+                    if on_thumb
+                        && dx.abs() < THUMB_TAP_SLOP
+                        && s.slider_taps.the_press_is_short(now)
+                    {
+                        take_back_a_drag(s, &key);
                         s.slider_taps.released_on_the_thumb(&key, now, press_x);
                         return;
                     }
+                    let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
                     if !dragged {
                         let cur = live_val(s);
                         let thumb_x = thumb_x_for(cur, d.w);
@@ -1096,7 +1123,6 @@ fn wheel_sliders(
     };
     [
         slider(Slider {
-            typed: &ctl.state.session.typed,
             id,
             path: &Field::param(path.clone()).comp(0),
             label: "Hue",
@@ -1112,7 +1138,6 @@ fn wheel_sliders(
         })
         .opacity(hue_dim),
         slider(Slider {
-            typed: &ctl.state.session.typed,
             id,
             path: &Field::param(path.clone()).comp(1),
             label: "Saturation",
@@ -1127,7 +1152,6 @@ fn wheel_sliders(
             fit,
         }),
         slider(Slider {
-            typed: &ctl.state.session.typed,
             id,
             path: &Field::param(path.clone()).comp(2),
             label: "Luminance",
@@ -1160,8 +1184,8 @@ fn wheel_hue_track(ramps: &RampBakes, width: f32, scale: f32) -> Pixels {
 fn wheel_readout(value: &WheelVal) -> String {
     format!(
         "{} · {}",
-        ValueFormat::WHOLE_DEGREES.label(value.hue),
-        ValueFormat::WHOLE_PERCENT_OF_ONE.label(value.sat)
+        ValueFormat::WHOLE_DEGREES.short_label(value.hue),
+        ValueFormat::WHOLE_PERCENT_OF_ONE.short_label(value.sat)
     )
 }
 
@@ -1198,6 +1222,7 @@ fn wheel_disc(
         .role("slider")
         .label(format!("{label} hue and saturation"))
         .child(puck)
+        .touch_drags_at_once()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
             let live_wheel = |s: &State| match current_value(s, id, &disc_path) {
                 Some(ParamValue::Wheel(w)) => Some(*w),
@@ -1240,7 +1265,7 @@ fn wheel_disc(
                     let c = [d.w * 0.5, d.h * 0.5];
                     let r = wheel_radius(d.w.min(d.h));
                     let p0 = wheel_point(start.hue, start.sat, c, r);
-                    let (hue, sat) = wheel_from_point(p0[0] + d.dx, p0[1] + d.dy, c, r);
+                    let (hue, sat) = wheel_dragged_to(p0[0] + d.dx, p0[1] + d.dy, c, r);
                     let mut next = live_wheel(s).unwrap_or(start);
                     next.hue = hue;
                     next.sat = sat;
@@ -1281,7 +1306,7 @@ fn wheel_disc(
                     let c = [d.w * 0.5, d.h * 0.5];
                     let r = wheel_radius(d.w.min(d.h));
                     let p0 = wheel_point(start.hue, start.sat, c, r);
-                    let (hue, sat) = wheel_from_point(p0[0] + d.dx, p0[1] + d.dy, c, r);
+                    let (hue, sat) = wheel_dragged_to(p0[0] + d.dx, p0[1] + d.dy, c, r);
                     let mut next = live_wheel(s).unwrap_or(start);
                     next.hue = hue;
                     next.sat = sat;
@@ -1295,6 +1320,15 @@ fn wheel_disc(
                 }
             }
         })
+}
+
+fn wheel_dragged_to(x: f32, y: f32, center: [f32; 2], radius: f32) -> (f32, f32) {
+    let (hue, sat) = wheel_from_point(x, y, center, radius);
+    let degrees = ValueFormat::of(ParamUnit::Degrees, HUE_RANGE, 0.0);
+    (
+        degrees.as_a_drag_sets_it(hue, HUE_RANGE),
+        ValueFormat::WHOLE_PERCENT_OF_ONE.as_a_drag_sets_it(sat, (0.0, 1.0)),
+    )
 }
 
 pub(crate) fn wheel_from_point(x: f32, y: f32, center: [f32; 2], radius: f32) -> (f32, f32) {
@@ -1831,7 +1865,6 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
                 None => SliderTrack::Standard,
             };
             body = body.child(slider(Slider {
-                typed: &state.session.typed,
                 id,
                 path: &field_path,
                 label: &f.label,
@@ -2333,6 +2366,7 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
     .size(width, height)
     .role("application")
     .label(format!("{label} curve"))
+    .touch_drags_at_once()
     .on_drag(move |s: &mut State, d: &mut Drag, tx| {
         let Some(mut c) = current_curve(s, id, &path) else {
             return;
@@ -2375,7 +2409,7 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
                     d.data = -2.0;
                     return;
                 }
-                s.curve_drag = Some(c.clone());
+                let start = c.clone();
                 d.data = match nearest_curve_point(&c, d.x, d.y, rect, HIT_R) {
                     Some(i) => i as f32,
                     None => match curve_line_hit(&c, periodic, d.x, d.y, rect, HIT_R) {
@@ -2395,18 +2429,30 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
                         None => -1.0,
                     },
                 };
+                let grabbed = (d.data >= 0.0)
+                    .then(|| c.points[d.data as usize])
+                    .map(|p| curve_value_local(p.x, p.y, rect));
+                s.curve_drag = Some(CurveDrag {
+                    start,
+                    point_from_finger: grabbed.map_or([0.0, 0.0], |[x, y]| [x - d.x, y - d.y]),
+                });
             }
             Phase::Move => {
                 if d.data == -2.0 {
                     return;
                 }
-                let start = s.curve_drag.as_ref();
+                let drag = s.curve_drag.as_ref();
+                let start = drag.map(|drag| &drag.start);
+                let [x, y] = drag.map_or([d.x, d.y], |drag| drag.point_at(d));
                 let moved = start != Some(&c);
                 let added = start.is_some_and(|o| o.points.len() < c.points.len());
                 if d.dx.hypot(d.dy) < DRAG_SLOP && (!moved || added) {
                     return;
                 }
                 if d.data == -1.0 {
+                    if d.dx.hypot(d.dy) < s.slop_of_a_press_that_may_be_a_tap() {
+                        return;
+                    }
                     let (x, y) = curve_local_value_for(d.x, d.y, rect, periodic);
                     c.points.push(Pt::new(x, y));
                     d.data = (c.points.len() - 1) as f32;
@@ -2422,7 +2468,7 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
                         periodic,
                         progress: Progress::GestureStep,
                     };
-                    set_curve_point(&mut edit, &mut c, d.data as usize, d.x, d.y);
+                    set_curve_point(&mut edit, &mut c, d.data as usize, x, y);
                 }
             }
             Phase::Up => {
@@ -2430,7 +2476,9 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
                     d.data = 0.0;
                     return;
                 }
-                let start = s.curve_drag.take();
+                let drag = s.curve_drag.take();
+                let [x, y] = (drag.as_ref()).map_or([d.x, d.y], |drag| drag.point_at(d));
+                let start = drag.map(|drag| drag.start);
                 let moved = start.as_ref() != Some(&c);
                 if d.cancelled() {
                     if let Some(orig) = start
@@ -2467,7 +2515,7 @@ fn curve_with_style(ctl: &Ctl, p: Param<&Curve>, periodic: bool, look: CurveLook
                         periodic,
                         progress: Progress::Completed,
                     };
-                    set_curve_point(&mut edit, &mut c, i, d.x, d.y);
+                    set_curve_point(&mut edit, &mut c, i, x, y);
                 }
                 d.data = 0.0;
             }
@@ -2511,6 +2559,21 @@ fn current_curve(s: &State, id: InstanceId, path: &ParamPath) -> Option<Curve> {
     match current_value(s, id, path) {
         Some(ParamValue::Curve(c)) => Some(c.clone()),
         _ => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CurveDrag {
+    start: Curve,
+    point_from_finger: [f32; 2],
+}
+
+impl CurveDrag {
+    fn point_at(&self, d: &Drag) -> [f32; 2] {
+        [
+            d.x + self.point_from_finger[0],
+            d.y + self.point_from_finger[1],
+        ]
     }
 }
 
@@ -2868,7 +2931,6 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
         .mb(-SLIDER_HIT_OVERHANG)
         .role("slider")
         .label(format!("{label} range"))
-        .touch_drag_axis(true)
         .shape_with(move |[w, _], _| range_shape(value, [w, SLIDER_HIT_H]))
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
             let Some(ParamValue::Range(mut r)) = current_value(s, id, &bar_path).cloned() else {
@@ -2878,6 +2940,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
             let span = (track.1 - track.0).max(1.0);
             match d.phase {
                 Phase::Down => {
+                    axis_down(s, &key);
                     s.drag_moved.remove(&key);
                     let lo_x = track.0 + r.lo * span;
                     let hi_x = track.0 + r.hi * span;
@@ -2905,13 +2968,14 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                         RangeHandleDrag::Hi { start: r.hi }
                     }
                     .to_drag_data();
-                    axis_down(s, &key);
                 }
                 Phase::Move => {
-                    let Some(handle) = RangeHandleDrag::from_drag_data(d.data) else {
-                        return;
+                    let dx = match axis_move(s, &key, d, tx) {
+                        AxisMove::SetsTheValue { dx } => dx,
+                        AxisMove::TurnsIntoAPan => return take_back_a_drag(s, &key),
+                        AxisMove::LeavesTheValue => return,
                     };
-                    let Some(dx) = axis_move(s, &key, d, tx) else {
+                    let Some(handle) = RangeHandleDrag::from_drag_data(d.data) else {
                         return;
                     };
                     let (is_lo, start) = handle.is_lo_and_start();
@@ -2932,31 +2996,15 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                     );
                 }
                 Phase::Up => {
+                    let travel = axis_up(s, &key, d, tx);
                     let Some(handle) = RangeHandleDrag::from_drag_data(d.data) else {
                         return;
                     };
                     let (is_lo, start) = handle.is_lo_and_start();
-                    let cur = if is_lo { r.lo } else { r.hi };
-                    let travel = axis_up(s, &key, d, tx);
-                    let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
-                    let moved = (cur - start).abs() > 1e-6;
                     let Some(dx) = travel.filter(|_| !d.cancelled()) else {
-                        if moved {
-                            if is_lo {
-                                r.lo = start.min(r.hi);
-                            } else {
-                                r.hi = start.max(r.lo);
-                            }
-                            set_param_value(
-                                s,
-                                id,
-                                &bar_path,
-                                ParamValue::Range(r),
-                                Progress::Completed,
-                            );
-                        }
-                        return;
+                        return take_back_a_drag(s, &key);
                     };
+                    let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
                     if !dragged {
                         let handle_x = track.0 + start * span;
                         if (d.x - handle_x).abs() <= RANGE_HANDLE_HIT_R {
@@ -2988,6 +3036,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                 }
             }
         });
+    let bar = fit.shares_the_panel_with_its_scroll(bar);
     let feather_path = Field::param(path.clone()).comp(2);
     col()
         .w_full()
@@ -3007,7 +3056,6 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
         )
         .child(bar)
         .child(slider(Slider {
-            typed: &ctl.state.session.typed,
             id,
             path: &feather_path,
             label: "Feather",
@@ -3218,6 +3266,10 @@ pub(crate) fn color(ctl: &Ctl, p: Param<[f32; 3]>, pick: Option<El>) -> El {
 
 const MATRIX_RANGE: (f32, f32) = (-2.0, 2.0);
 
+fn matrix_format() -> ValueFormat {
+    ValueFormat::of(ParamUnit::Plain, MATRIX_RANGE, 0.0)
+}
+
 const MATRIX_CELL_H: f32 = 48.0;
 const MATRIX_GAP: f32 = 6.0;
 const MATRIX_ROW_LABEL_W: f32 = 14.0;
@@ -3250,12 +3302,6 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
             let comp = row_i * 3 + col_i;
             let cell_path = path.clone();
             let cell_key = format!("{}-{comp}", param_key(id, path));
-            let value_text = ctl.state.session.typed.label(
-                id,
-                &Field::param(path.clone()).comp(comp),
-                ValueFormat::SIGNED_HUNDREDTHS,
-                v,
-            );
             let name = format!(
                 "{} from {}",
                 ["Red", "Green", "Blue"][row_i],
@@ -3270,11 +3316,10 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                 .border(1.0, t.card_border)
                 .hover(t.hover)
                 .press(t.press)
-                .touch_drag_axis(true)
                 .role("slider")
                 .label(name.clone())
                 .child(
-                    text(value_text)
+                    text(matrix_format().always_signed().label(v as f32))
                         .font(type_::LABEL)
                         .color(if modified { accent } else { t.text })
                         .a11y_hidden(),
@@ -3288,6 +3333,7 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                     let now = tx.clock().max(s.clock);
                     match d.phase {
                         Phase::Down => {
+                            axis_down(s, &cell_key);
                             s.drag_moved.remove(&cell_key);
                             let is_double =
                                 d.clicks >= 2 || s.matrix_taps.is_a_double_tap(&cell_key, now);
@@ -3306,18 +3352,18 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                             }
                             s.matrix_taps.forget();
                             d.data = m.0[row_i][col_i] as f32;
-                            axis_down(s, &cell_key);
                         }
                         Phase::Move => {
-                            if d.data.is_nan() {
-                                return;
-                            }
-                            let Some(dx) = axis_move(s, &cell_key, d, tx) else {
-                                return;
+                            let dx = match axis_move(s, &cell_key, d, tx) {
+                                AxisMove::SetsTheValue { .. } if d.data.is_nan() => return,
+                                AxisMove::SetsTheValue { dx } => dx,
+                                AxisMove::TurnsIntoAPan => return take_back_a_drag(s, &cell_key),
+                                AxisMove::LeavesTheValue => return,
                             };
                             s.drag_moved.insert(cell_key.clone());
                             s.matrix_taps.forget();
-                            let next = (d.data + dx * 0.01).clamp(MATRIX_RANGE.0, MATRIX_RANGE.1);
+                            let next =
+                                matrix_format().as_a_drag_sets_it(d.data + dx * 0.01, MATRIX_RANGE);
                             m.0[row_i][col_i] = next as f64;
                             tx.instant();
                             set_param_value(
@@ -3329,27 +3375,17 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                             );
                         }
                         Phase::Up => {
+                            let travel = axis_up(s, &cell_key, d, tx);
                             if d.data.is_nan() {
                                 return;
                             }
                             let cur = m.0[row_i][col_i] as f32;
-                            let travel = axis_up(s, &cell_key, d, tx);
-                            let dragged = s.drag_moved.remove(&cell_key) || d.dx.abs() >= DRAG_SLOP;
-                            let moved = (cur - d.data).abs() > 1e-6;
                             let Some(dx) = travel.filter(|_| !d.cancelled()) else {
                                 s.matrix_taps.forget();
-                                if moved {
-                                    m.0[row_i][col_i] = d.data as f64;
-                                    set_param_value(
-                                        s,
-                                        id,
-                                        &cell_path,
-                                        ParamValue::Matrix3(m),
-                                        Progress::Completed,
-                                    );
-                                }
-                                return;
+                                return take_back_a_drag(s, &cell_key);
                             };
+                            let dragged = s.drag_moved.remove(&cell_key) || d.dx.abs() >= DRAG_SLOP;
+                            let moved = (cur - d.data).abs() > 1e-6;
                             if !dragged && !moved {
                                 let cell = Field::param(cell_path.clone()).comp(comp);
                                 let field = ValueField {
@@ -3357,7 +3393,7 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                                     path: cell,
                                     label: name.clone(),
                                     range: MATRIX_RANGE,
-                                    format: ValueFormat::of(ParamUnit::Plain, MATRIX_RANGE, 0.0),
+                                    format: matrix_format(),
                                     whole: false,
                                 };
                                 s.matrix_taps.tapped(&cell_key, now, field);
@@ -3367,7 +3403,8 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                                 return;
                             }
                             s.matrix_taps.forget();
-                            let next = (d.data + dx * 0.01).clamp(MATRIX_RANGE.0, MATRIX_RANGE.1);
+                            let next =
+                                matrix_format().as_a_drag_sets_it(d.data + dx * 0.01, MATRIX_RANGE);
                             m.0[row_i][col_i] = next as f64;
                             set_param_value(
                                 s,
@@ -3379,7 +3416,7 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                         }
                     }
                 });
-            r = r.child(cell);
+            r = r.child(ctl.fit.shares_the_panel_with_its_scroll(cell));
         }
         grid = grid.child(r);
     }
@@ -3654,8 +3691,8 @@ mod tests {
     }
 
     #[test]
-    fn axis_decision_lies_past_runes_touch_slop_because_rune_hands_over_only_sideways_starts() {
-        const { assert!(AXIS_DECIDE_PT > crate::RUNE_TOUCH_SLOP_PT) };
+    fn a_sideways_start_can_still_turn_into_a_pan_for_longer_than_a_pan_takes_to_show() {
+        const { assert!(SIDEWAYS_IS_CERTAIN_PT > PAN_IS_CERTAIN_PT) };
     }
 
     #[test]

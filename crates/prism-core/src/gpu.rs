@@ -197,7 +197,7 @@ impl GpuContext {
 
     pub(crate) fn write_texture(
         &self,
-        texture: wgpu::TexelCopyTextureInfo,
+        texture: wgpu::TexelCopyTextureInfo<&wgpu::Texture>,
         data: &[u8],
         layout: wgpu::TexelCopyBufferLayout,
         size: wgpu::Extent3d,
@@ -749,20 +749,28 @@ impl Readback {
             .collect();
         let mut submit_band = |k: usize| -> wgpu::SubmissionIndex {
             let staging = &stagings[k % turns];
+            let map_once_submitted = |enc: &mut wgpu::CommandEncoder| {
+                enc.map_buffer_on_submit(
+                    staging,
+                    wgpu::MapMode::Read,
+                    ..layout.bytes(bands[k]),
+                    |_| {},
+                );
+            };
             let submitted = match work.take() {
                 Some(work) => {
-                    layout.copy(work.encoder_outside_any_pass(), bands[k], staging);
+                    let enc = work.encoder_outside_any_pass();
+                    layout.copy(enc, bands[k], staging);
+                    map_once_submitted(enc);
                     work.submit_returning_its_index()
                 }
                 None => {
                     let mut enc = gpu.device.create_command_encoder(&Default::default());
                     layout.copy(&mut enc, bands[k], staging);
+                    map_once_submitted(&mut enc);
                     Some(gpu.submit([enc.finish()]))
                 }
             };
-            staging
-                .slice(..layout.bytes(bands[k]))
-                .map_async(wgpu::MapMode::Read, |_| {});
             submitted.expect("a band copy was recorded and submitted")
         };
         let mut next = bands.first().map(|_| submit_band(0));
@@ -936,7 +944,7 @@ pub struct BufferRange {
     pub size: u64,
 }
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq)]
 enum Bound {
     Buffer(wgpu::Buffer, Option<BufferRange>),
     Ring(wgpu::Buffer, u64),
@@ -956,6 +964,30 @@ impl Bound {
     }
 }
 
+impl std::hash::Hash for Bound {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Bound::Buffer(buffer, range) => (buffer.size(), range).hash(state),
+            Bound::Ring(buffer, size) => (buffer.size(), size).hash(state),
+            Bound::Tex(identity) => identity.hash(state),
+            Bound::Luts(_) => {}
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct GroupKey {
+    layout: wgpu::BindGroupLayout,
+    bound: Vec<Bound>,
+}
+
+impl std::hash::Hash for GroupKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.bound.hash(state);
+    }
+}
+
 struct ReusedGroup {
     group: wgpu::BindGroup,
     textures: Vec<std::sync::Weak<GpuTexture>>,
@@ -969,7 +1001,7 @@ impl ReusedGroup {
 }
 
 #[derive(Default)]
-struct BindGroups(HashMap<(wgpu::BindGroupLayout, Vec<Bound>), ReusedGroup>);
+struct BindGroups(HashMap<GroupKey, ReusedGroup>);
 
 impl BindGroups {
     fn get(
@@ -978,7 +1010,10 @@ impl BindGroups {
         layout: &wgpu::BindGroupLayout,
         res: &[Res],
     ) -> wgpu::BindGroup {
-        let key = (layout.clone(), res.iter().map(Bound::of).collect());
+        let key = GroupKey {
+            layout: layout.clone(),
+            bound: res.iter().map(Bound::of).collect(),
+        };
         let fresh = || ReusedGroup {
             group: bind_group(gpu, layout, res),
             textures: res
@@ -1205,19 +1240,38 @@ fn is_arm_mali_vulkan(info: &wgpu::AdapterInfo) -> bool {
             || info.name.contains("Immortalis"))
 }
 
-pub fn create_shader_module(
-    device: &wgpu::Device,
-    desc: wgpu::ShaderModuleDescriptor<'_>,
-) -> wgpu::ShaderModule {
-    if cfg!(target_os = "android") && is_arm_mali_vulkan(&device.adapter_info()) {
-        let checks = wgpu::ShaderRuntimeChecks {
-            bounds_checks: false,
-            ..wgpu::ShaderRuntimeChecks::checked()
-        };
-        #[allow(unsafe_code)]
-        return unsafe { device.create_shader_module_trusted(desc, checks) };
-    }
-    device.create_shader_module(desc)
+pub fn create_shader_module_from_wgsl(device: &wgpu::Device, wgsl: &str) -> wgpu::ShaderModule {
+    let module = naga::front::wgsl::parse_str(wgsl)
+        .unwrap_or_else(|e| panic!("a built-in shader parses: {}", e.emit_to_string(wgsl)));
+    create_shader_module(device, &module)
+}
+
+pub fn create_shader_module(device: &wgpu::Device, module: &naga::Module) -> wgpu::ShaderModule {
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(module)
+    .unwrap_or_else(|e| panic!("a shader Prism assembled validates: {e:?}"));
+    let checked = if cfg!(target_os = "android") && is_arm_mali_vulkan(&device.adapter_info()) {
+        naga::proc::BoundsCheckPolicy::Unchecked
+    } else {
+        naga::proc::BoundsCheckPolicy::Restrict
+    };
+    let options = naga::back::spv::Options {
+        lang_version: (1, 3),
+        flags: naga::back::spv::WriterFlags::LABEL_VARYINGS,
+        bounds_check_policies: naga::proc::BoundsCheckPolicies {
+            index: checked,
+            buffer: checked,
+            image_load: checked,
+            binding_array: naga::proc::BoundsCheckPolicy::Unchecked,
+        },
+        ..Default::default()
+    };
+    let spirv = naga::back::spv::write_vec(module, &info, &options, None)
+        .unwrap_or_else(|e| panic!("a valid shader has a SPIR-V form: {e}"));
+    device.create_shader_spv(&spirv)
 }
 
 pub struct PipelineCache {
@@ -1333,13 +1387,7 @@ impl PipelineCache {
             bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1]), Some(&layouts[2])],
             immediate_size: 0,
         });
-        let module = create_shader_module(
-            d,
-            wgpu::ShaderModuleDescriptor {
-                label: Some(&unit.entry),
-                source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(unit.shader(budget))),
-            },
-        );
+        let module = create_shader_module(d, &unit.shader(budget));
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
             layout: Some(&pl),
@@ -1930,7 +1978,6 @@ mod tests {
             subgroup_min_size: 4,
             subgroup_max_size: 16,
             transient_saves_memory: Some(false),
-            limit_bucket: None,
         };
         assert!(is_arm_mali_vulkan(&info(
             "Mali-G57 MC2",

@@ -50,7 +50,7 @@ impl SliderScale {
         } else {
             along.signum() * self.nudge_step()
         };
-        self.snap(v + delta)
+        self.clamp(v + delta)
     }
 }
 
@@ -61,6 +61,7 @@ fn travel(track_w: f32) -> f32 {
 pub(crate) struct Nudge {
     id: InstanceId,
     path: Field,
+    scale: SliderScale,
     last_clock: f64,
 }
 
@@ -78,7 +79,7 @@ pub(crate) fn settle_nudge(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
         return Needs::NOTHING;
     };
     if let Some(v) = current_scalar(s, n.id, &n.path) {
-        set_param(s, n.id, &n.path, v, Progress::Completed);
+        set_param(s, n.id, &n.path, n.scale.snap(v), Progress::Completed);
     }
     Needs::REBUILD
 }
@@ -87,7 +88,6 @@ pub(crate) fn slider(sl: Slider) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let Slider {
-        typed,
         id,
         path,
         label,
@@ -106,8 +106,8 @@ pub(crate) fn slider(sl: Slider) -> El {
         SliderFit::Pointer,
         "a touch slider is drawn by widgets::slider"
     );
-    let value_text = typed.label(id, path, format, value);
-    let scale = SliderScale::new(range, step);
+    let value_text = format.label(value);
+    let scale = SliderScale::new(range, step, format);
     let modified = scale.differs(value, default);
     let bipolar = scale.is_bipolar(default);
     let shown = scale.clamp(value);
@@ -236,6 +236,7 @@ pub(crate) fn slider(sl: Slider) -> El {
             s.desk.pointer_nudge = Some(Nudge {
                 id,
                 path: wheel_path.clone(),
+                scale,
                 last_clock: tx.clock(),
             });
             tx.wake_after(NUDGE_SETTLE);
@@ -319,10 +320,13 @@ fn gradient_bar(px: &Pixels, track_w: f32) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::value_format::ValueFormat;
+
+    const WHOLE: ValueFormat = ValueFormat::WHOLE_DEGREES;
 
     #[test]
     fn a_press_on_the_track_lands_on_the_value_under_the_pointer() {
-        let sc = SliderScale::new((-100.0, 100.0), 1.0);
+        let sc = SliderScale::new((-100.0, 100.0), 1.0, WHOLE);
         let w = 200.0;
         assert_eq!(sc.value_at(KNOB_D * 0.5, w), -100.0);
         assert_eq!(sc.value_at(w - KNOB_D * 0.5, w), 100.0);
@@ -332,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_wheel_notch_moves_one_step_and_a_trackpad_moves_by_distance() {
-        let sc = SliderScale::new((0.0, 100.0), 1.0);
+        let sc = SliderScale::new((0.0, 100.0), 1.0, WHOLE);
         let notch = |dy: f32, precise: bool| WheelEvent::new(0.0, dy).precise(precise);
         assert_eq!(sc.nudged(50.0, &notch(40.0, false), 200.0), 51.0);
         assert_eq!(sc.nudged(50.0, &notch(-40.0, false), 200.0), 49.0);
@@ -342,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_continuous_range_nudges_by_a_hundredth() {
-        let sc = SliderScale::new((-5.0, 5.0), 0.0);
+        let sc = SliderScale::new((-5.0, 5.0), 0.0, WHOLE);
         assert!((sc.nudge_step() - 0.1).abs() < 1e-6);
     }
 }

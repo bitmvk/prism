@@ -872,7 +872,7 @@ fn a_new_launch_reads_the_stored_settings() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn a11y_nodes(rt: &Rt, label: &str) -> Vec<rune::accesskit::Node> {
+fn a11y_nodes(rt: &Rt, label: &str) -> Vec<rune::rune_a11y::Node> {
     rt.accessibility_tree()
         .nodes
         .into_iter()
@@ -883,7 +883,7 @@ fn a11y_nodes(rt: &Rt, label: &str) -> Vec<rune::accesskit::Node> {
 
 #[test]
 fn the_edit_list_sorts_by_the_shown_label_and_pins_and_unpins_by_screen_reader() {
-    use rune::accesskit::{Action, ActionData};
+    use rune::rune_a11y::{Action, ActionData};
     let mut rt = opened();
     for id in [
         "bitmvk.white_balance",

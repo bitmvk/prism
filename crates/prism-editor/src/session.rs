@@ -122,7 +122,6 @@ pub(crate) struct Session {
     pub(crate) taps: crate::photo_taps::Taps,
     pub(crate) shown: ShownPreview,
     pub(crate) name_rects: crate::rename::NameRects,
-    pub(crate) typed: crate::value_entry::TypedValues,
 }
 
 #[derive(Default)]
@@ -152,7 +151,7 @@ pub(crate) struct Drags {
 
 #[derive(Default)]
 pub(crate) struct RenderedSoFar {
-    pub(crate) desk_drag_detail: crate::drag_detail::DeskDragDetail,
+    pub(crate) drag_detail: crate::drag_detail::PacedDragDetail,
     pub(crate) last_fit_final_ms: u64,
     pub(crate) last_zoom_final_ms: u64,
     pub(crate) last_committed_tile: (crate::document::DrawnVersion, u64, u8),
@@ -223,7 +222,6 @@ impl Session {
             taps: Default::default(),
             shown: Default::default(),
             name_rects: Default::default(),
-            typed: Default::default(),
         }
     }
 
@@ -322,6 +320,16 @@ impl Session {
         eng: &prism_core::Engine,
     ) -> bool {
         let document::Applied { out, pending } = self.doc.abandon_gesture(eng);
+        self.follow_the_pending_tool(pending);
+        out.is_some()
+    }
+
+    pub(crate) fn take_back_the_gesture(
+        &mut self,
+        _: crate::state::ByAStateApplier,
+        eng: &prism_core::Engine,
+    ) -> bool {
+        let document::Applied { out, pending } = self.doc.take_back_the_gesture(eng);
         self.follow_the_pending_tool(pending);
         out.is_some()
     }

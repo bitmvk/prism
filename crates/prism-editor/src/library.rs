@@ -134,6 +134,7 @@ pub(crate) enum WriterJob {
     Library,
     RemovePhotoFiles(PhotoId),
     Record(SourceId),
+    Thumb(PhotoId),
     Upright,
     Sweep,
     #[cfg(test)]
@@ -144,7 +145,7 @@ impl WriterJob {
     fn is_cleanup(&self) -> bool {
         match self {
             Self::RemovePhotoFiles(_) | Self::Upright | Self::Sweep => true,
-            Self::Library | Self::Record(_) => false,
+            Self::Library | Self::Record(_) | Self::Thumb(_) => false,
             #[cfg(test)]
             Self::HeldByATest => false,
         }
@@ -377,12 +378,19 @@ pub(crate) enum Written {
     RecordWriteFailed { why: String },
     RecordOfARemovedPhotoSkipped,
     RecordRemoved,
+    Thumb,
     Cleanup,
     CleanupGoesOn,
     Upright,
 }
 
-type ThumbGenerationById = HashMap<PhotoId, u64>;
+#[derive(Clone, Copy, Default)]
+struct ThumbsOfAPhoto {
+    generation: u64,
+    files_are_outdated: bool,
+}
+
+type ThumbsByPhoto = HashMap<PhotoId, ThumbsOfAPhoto>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -556,7 +564,7 @@ pub(crate) struct ThumbWriter {
     id: PhotoId,
     generation: u64,
     dir: Option<PathBuf>,
-    live: Arc<Mutex<ThumbGenerationById>>,
+    live: Arc<Mutex<ThumbsByPhoto>>,
     written: Arc<AtomicUsize>,
 }
 
@@ -569,8 +577,9 @@ impl ThumbWriter {
         ))
     }
 
-    fn current(&self, live: &ThumbGenerationById) -> bool {
-        live.get(&self.id) == Some(&self.generation)
+    fn current(&self, live: &ThumbsByPhoto) -> bool {
+        live.get(&self.id)
+            .is_some_and(|thumbs| thumbs.generation == self.generation)
     }
 
     pub(crate) fn write(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
@@ -579,6 +588,10 @@ impl ThumbWriter {
 
     pub(crate) fn replace(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
         self.store(t, bucket, true)
+    }
+
+    pub(crate) fn replace_at_its_own_size(&self, t: &crate::media::Thumb) -> Result<(), String> {
+        self.replace(t, thumb_bucket(t.width.max(t.height) as f32))
     }
 
     fn store(&self, t: &crate::media::Thumb, bucket: u32, only: bool) -> Result<(), String> {
@@ -592,12 +605,15 @@ impl ThumbWriter {
         let staged = StagedWrite::beside(&path, &jpeg, Durability::Regenerable)
             .map_err(|e| e.to_string())?;
         {
-            let live = lock(&self.live);
-            if !self.current(&live) {
+            let mut live = lock(&self.live);
+            let Some(thumbs) = live
+                .get_mut(&self.id)
+                .filter(|thumbs| thumbs.generation == self.generation)
+            else {
                 staged.discard();
                 return Ok(());
-            }
-            if only {
+            };
+            if only || thumbs.files_are_outdated {
                 for p in thumb_files(dir, self.id) {
                     remove_file(&p);
                 }
@@ -605,6 +621,7 @@ impl ThumbWriter {
                 remove_file(&thumb_file(dir, self.id, ThumbFile::LegacySingle));
             }
             staged.put_in_place().map_err(|e| e.to_string())?;
+            thumbs.files_are_outdated = false;
         }
         if self.written.fetch_add(1, Ordering::Relaxed) % THUMB_WRITES_PER_DISK_CHECK
             == THUMB_WRITES_PER_DISK_CHECK - 1
@@ -625,7 +642,16 @@ impl ThumbWriter {
         }
     }
 
+    fn files_are_outdated(&self) -> bool {
+        lock(&self.live)
+            .get(&self.id)
+            .is_some_and(|thumbs| thumbs.files_are_outdated)
+    }
+
     pub(crate) fn read_at_least(&self, bucket: u32) -> Option<crate::media::Thumb> {
+        if self.files_are_outdated() {
+            return None;
+        }
         let thumb = |(width, height, rgba)| crate::media::Thumb {
             width,
             height,
@@ -790,7 +816,7 @@ pub(crate) struct Library {
     held: HeldUntilTheirImportIsRead,
     revision: LibraryRevision,
     store: Arc<LibraryStore>,
-    live: Arc<Mutex<ThumbGenerationById>>,
+    live: Arc<Mutex<ThumbsByPhoto>>,
     thumbs_written: Arc<AtomicUsize>,
     writer: Jobs<WriterJob, Written>,
     failed_write: Option<FailedWrite>,
@@ -926,7 +952,7 @@ impl Library {
         let mut live = lock(&self.live);
         live.retain(|id, _| self.by_id.contains_key(id));
         for id in self.by_id.keys() {
-            live.entry(*id).or_insert(0);
+            live.entry(*id).or_default();
         }
     }
 
@@ -1051,7 +1077,9 @@ impl Library {
     pub(crate) fn thumb_writer(&self, id: PhotoId) -> ThumbWriter {
         ThumbWriter {
             id,
-            generation: lock(&self.live).get(&id).copied().unwrap_or(0),
+            generation: lock(&self.live)
+                .get(&id)
+                .map_or(0, |thumbs| thumbs.generation),
             dir: self.dir.as_ref().map(|d| d.join(THUMBS_DIR)),
             live: self.live.clone(),
             written: self.thumbs_written.clone(),
@@ -1059,10 +1087,31 @@ impl Library {
     }
 
     pub(crate) fn renew_thumbs(&self, id: PhotoId) -> ThumbWriter {
-        if let Some(g) = lock(&self.live).get_mut(&id) {
-            *g += 1;
+        if let Some(thumbs) = lock(&self.live).get_mut(&id) {
+            thumbs.generation += 1;
+            thumbs.files_are_outdated = true;
         }
         self.thumb_writer(id)
+    }
+
+    pub(crate) fn write_the_thumb_if_outdated(
+        &self,
+        id: PhotoId,
+        make: impl FnOnce() -> Result<crate::media::Thumb, String> + Send + 'static,
+    ) {
+        let writer = self.thumb_writer(id);
+        if !writer.files_are_outdated() {
+            return;
+        }
+        self.queue_write(
+            WriterJob::Thumb(id),
+            Box::new(move || {
+                if let Err(e) = make().and_then(|thumb| writer.replace_at_its_own_size(&thumb)) {
+                    eprintln!("prism: can't keep a thumbnail: {e}");
+                }
+                Ok(Written::Thumb)
+            }),
+        );
     }
 
     pub(crate) fn pick_thumb_path(&self, uri: &str, date: i64, bucket: u32) -> Option<PathBuf> {
@@ -1297,6 +1346,7 @@ impl Library {
 
     pub(crate) fn save_record(&self, photo: PhotoId, rec: &Arc<EditRecord>, rev: ContentVersion) {
         if let Some(key) = self.record_key_of_a_photo_held(photo, rec) {
+            self.renew_thumbs(photo);
             self.queue_record_write(key, rec, Some(SessionSave { photo, rev }));
         }
     }
@@ -1309,6 +1359,7 @@ impl Library {
     ) {
         let held = HeldSave::of(self.store.clone(), &key, rec, queued_by);
         let (live, rec) = (self.live.clone(), Arc::clone(rec));
+        let thumbs_dir = self.dir.as_ref().map(|d| d.join(THUMBS_DIR));
         self.queue_write(
             WriterJob::Record(key.clone()),
             Box::new(move || {
@@ -1316,6 +1367,13 @@ impl Library {
                 if queued_by.is_some_and(|by| !live.contains_key(&by.photo)) {
                     held.release_once_written_or_its_photo_removed();
                     return Ok(Written::RecordOfARemovedPhotoSkipped);
+                }
+                if let (Some(by), Some(dir)) = (queued_by, &thumbs_dir)
+                    && live[&by.photo].files_are_outdated
+                {
+                    for path in thumb_files(dir, by.photo) {
+                        remove_file(&path);
+                    }
                 }
                 if let Err(why) = held.store.write(&key, &rec) {
                     return Ok(Written::RecordWriteFailed { why });

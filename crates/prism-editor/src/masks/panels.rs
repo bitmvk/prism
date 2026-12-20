@@ -538,7 +538,9 @@ fn layer_canvas(
         {
             visuals = visuals.child(gradient_layer(s, map, eng.clone(), lay));
         }
-        input.on_drag(move |s: &mut State, d: &mut Drag, tx| drag_handles(s, d, aspect, tx))
+        input
+            .touch_drags_at_once()
+            .on_drag(move |s: &mut State, d: &mut Drag, tx| drag_handles(s, d, aspect, tx))
     } else {
         full(el())
     };

@@ -777,11 +777,8 @@ fn a_typed_decimal_stays_on_the_label_until_the_slider_moves() {
     rt.pointer_up(x, y);
     settle(&mut rt, "idle", crate::app_tests::idle);
     let moved = crate::current_scalar(&rt.state, id, param_path!("tone.contrast")).unwrap();
-    assert_ne!(moved.fract(), 0.0, "the drag lands between whole numbers");
-    assert!(
-        shows(&rt, &format!("{moved:.0}")),
-        "the moved slider rounds"
-    );
+    assert_eq!(moved.fract(), 0.0, "the drag sets a whole number");
+    assert!(shows(&rt, &format!("{moved:.0}")));
     assert!(!shows(&rt, "25.375"));
 
     rt.update(crate::editor::undo);

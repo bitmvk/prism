@@ -3023,6 +3023,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     );
 
     rt.update(|s, _| {
+        s.session.rendered.drag_detail = Default::default();
         s.session.rendered.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
         crate::test_seam::forget(|seen| {
             matches!(seen, crate::test_seam::Seen::TilesApplied { .. })
@@ -3056,12 +3057,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
             .collect();
     assert_eq!(
         inter_commits[0],
-        (
-            edit_rev_inter,
-            target_lvl.saturating_sub(DRAG_LEVEL_DROP),
-            Quality::Interactive,
-            false
-        ),
+        (edit_rev_inter, target_lvl, Quality::Interactive, false),
         "a zoomed drag renders its tiles at the drag level"
     );
 }
@@ -5302,7 +5298,7 @@ fn on_screen_fit_long_edge(s: &State) -> f32 {
 }
 
 fn a_slow_interactive_render() -> u64 {
-    crate::drag_detail::DESK_DRAG_SLOW_MS as u64 + 30
+    crate::drag_detail::DRAG_SLOW_MS as u64 + 30
 }
 
 #[test]
@@ -5323,14 +5319,20 @@ fn a_desktop_drag_renders_the_fit_at_its_full_on_screen_size() {
 }
 
 #[test]
-fn a_phone_drag_still_renders_a_third_of_its_on_screen_size_however_slow() {
+fn a_phone_drag_starts_at_its_full_on_screen_size_and_gets_lighter_only_when_slow() {
     let mut rt = big_opened();
-    let on_screen = on_screen_fit_long_edge(&rt.state);
-    let a_third = (on_screen * DRAG_SCREEN_SHARE).clamp(1.0, PREVIEW_LONG_EDGE);
-    assert_eq!(rt.state.drag_long_edge(), a_third);
-    rt.update(|s, _| s.an_interactive_render_took(a_slow_interactive_render()));
-    assert_eq!(rt.state.drag_long_edge(), a_third);
-    assert_eq!(rt.state.drag_detail().level_drop, DRAG_LEVEL_DROP);
+    rt.update(|s, _| s.session.rendered.drag_detail = Default::default());
+    let full = on_screen_fit_long_edge(&rt.state).min(PREVIEW_LONG_EDGE);
+    assert_eq!(rt.state.drag_long_edge(), full);
+    rt.update(|s, _| {
+        s.an_interactive_render_took(a_slow_interactive_render());
+        s.an_interactive_render_took(a_slow_interactive_render());
+    });
+    assert!(rt.state.drag_long_edge() < full);
+    assert_eq!(
+        rt.state.drag_detail(),
+        crate::drag_detail::DragDetail::THIRD
+    );
 }
 
 #[test]
@@ -5401,7 +5403,7 @@ fn a_zoomed_desktop_drag_renders_its_tiles_at_the_target_level_until_it_is_slow(
     let target = pyramid.target_level(rt.state.zoom().displayed_width_px(aspect));
     assert!(target >= 1, "a coarser level exists to step down to");
 
-    rt.update(|s, _| s.session.rendered.desk_drag_detail = Default::default());
+    rt.update(|s, _| s.session.rendered.drag_detail = Default::default());
     assert_eq!(
         first_interactive_tile_level(&mut rt, exposure, 0.8),
         target,
@@ -5410,7 +5412,7 @@ fn a_zoomed_desktop_drag_renders_its_tiles_at_the_target_level_until_it_is_slow(
     settle(&mut rt, "the drag's tiles", idle);
 
     rt.update(|s, _| {
-        s.session.rendered.desk_drag_detail = Default::default();
+        s.session.rendered.drag_detail = Default::default();
         s.an_interactive_render_took(a_slow_interactive_render());
     });
     assert_eq!(

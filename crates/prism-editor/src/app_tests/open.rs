@@ -613,7 +613,7 @@ fn an_export_shows_progress_until_its_bytes_land() {
 
 #[test]
 fn instance_dropdown_announces_its_state_and_the_open_instance() {
-    fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    fn find<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
         if v["key"] == key {
             return Some(v);
         }

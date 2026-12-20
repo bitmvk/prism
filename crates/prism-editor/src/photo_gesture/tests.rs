@@ -21,7 +21,10 @@ fn a_press_on_the_zoomed_photo_stays_a_tap_within_the_slop_and_pans_past_it() {
     );
     assert_eq!(
         after(pressed, &[[within, 0.0], [RUNE_TOUCH_SLOP_PT, 0.0]]),
-        PhotoGesture::Pan { from: ZOOMED_PAN }
+        PhotoGesture::Pan {
+            from: ZOOMED_PAN,
+            slop: StagePt::new(RUNE_TOUCH_SLOP_PT, 0.0),
+        }
     );
 }
 
@@ -30,7 +33,10 @@ fn a_pan_stays_a_pan_when_the_pointer_comes_back_within_the_slop() {
     let pressed = PhotoGesture::pressed(Some(ZOOMED_PAN));
     assert_eq!(
         after(pressed, &[[RUNE_TOUCH_SLOP_PT * 2.0, 0.0], [0.0, 0.0]]),
-        PhotoGesture::Pan { from: ZOOMED_PAN }
+        PhotoGesture::Pan {
+            from: ZOOMED_PAN,
+            slop: StagePt::new(RUNE_TOUCH_SLOP_PT, 0.0),
+        }
     );
 }
 
@@ -54,7 +60,10 @@ fn second_press() -> PhotoGesture {
 fn ending_its_pan_and_double_tap_leaves_a_press_that_pans_from_nowhere_and_keeps_view_gestures() {
     let ended = |g: PhotoGesture| g.after(PhotoGestureEnd::ItsPanAndDoubleTap);
     assert_eq!(
-        ended(PhotoGesture::Pan { from: ZOOMED_PAN }),
+        ended(PhotoGesture::Pan {
+            from: ZOOMED_PAN,
+            slop: StagePt::new(RUNE_TOUCH_SLOP_PT, 0.0),
+        }),
         Some(A_PRESS_THAT_PANS_FROM_NOWHERE)
     );
     assert_eq!(
@@ -75,7 +84,10 @@ fn ending_its_pan_and_double_tap_leaves_a_press_that_pans_from_nowhere_and_keeps
 fn ending_all_of_a_photo_gesture_leaves_nothing() {
     for gesture in [
         PhotoGesture::pressed(Some(ZOOMED_PAN)),
-        PhotoGesture::Pan { from: ZOOMED_PAN },
+        PhotoGesture::Pan {
+            from: ZOOMED_PAN,
+            slop: StagePt::new(RUNE_TOUCH_SLOP_PT, 0.0),
+        },
         second_press(),
         PhotoGesture::Pinch,
         PhotoGesture::Wheel,
@@ -114,7 +126,10 @@ fn ending_its_double_tap_keeps_a_pan_and_a_press() {
         PhotoGestureEnd::ItsDoubleTap,
         PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation,
     ] {
-        let panning = PhotoGesture::Pan { from: ZOOMED_PAN };
+        let panning = PhotoGesture::Pan {
+            from: ZOOMED_PAN,
+            slop: StagePt::new(RUNE_TOUCH_SLOP_PT, 0.0),
+        };
         assert_eq!(panning.clone().after(end), Some(panning));
         let pressed = PhotoGesture::pressed(Some(ZOOMED_PAN));
         assert_eq!(pressed.clone().after(end), Some(pressed));
@@ -163,7 +178,10 @@ fn only_a_press_that_leaves_the_slop_may_start_an_adjust() {
 
 #[test]
 fn a_pinch_takes_the_gesture_only_from_another_view_gesture_and_ends_only_itself() {
-    let panning = PhotoGesture::Pan { from: ZOOMED_PAN };
+    let panning = PhotoGesture::Pan {
+        from: ZOOMED_PAN,
+        slop: StagePt::new(RUNE_TOUCH_SLOP_PT, 0.0),
+    };
     assert_eq!(
         PhotoGesture::a_view_gesture_steps(None, PhotoGesture::Pinch),
         Some(PhotoGesture::Pinch)

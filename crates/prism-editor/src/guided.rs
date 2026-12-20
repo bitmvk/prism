@@ -101,6 +101,7 @@ pub(crate) struct GuideDrag {
     pub(crate) guides: Vec<Guide>,
     pub(crate) params_at_down: Params,
     pub(crate) new_guide_start: Pt,
+    pub(crate) endpoint_from_finger: StagePt,
     pub(crate) past_touch_slop: bool,
     pub(crate) img_rect: StageRect,
     pub(crate) out_frame: Rect,
@@ -731,6 +732,7 @@ pub(crate) fn guide_canvas(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
+        .touch_drags_at_once()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
             let img = s
                 .zoom()
@@ -770,12 +772,16 @@ pub(crate) fn guide_canvas(
                         );
                         s.cancel_original_speculation();
                         select_guide(s, id, Some(index));
+                        let endpoint_at = segments[index]
+                            .map(|(start, end)| if endpoint == 0 { start } else { end })
+                            .expect("a guide whose endpoint was pressed has a segment");
                         s.session.guides.drag = Some(GuideDrag {
                             instance: id,
                             target: GuideTarget::Endpoint(index, endpoint),
                             guides: committed,
                             params_at_down: params,
                             new_guide_start: Pt::default(),
+                            endpoint_from_finger: endpoint_at - StagePt::at_drag(d),
                             past_touch_slop: false,
                             img_rect: img,
                             out_frame,
@@ -804,6 +810,7 @@ pub(crate) fn guide_canvas(
                             guides: committed,
                             params_at_down: params,
                             new_guide_start: at,
+                            endpoint_from_finger: StagePt::ORIGIN,
                             past_touch_slop: false,
                             img_rect: img,
                             out_frame,
@@ -825,7 +832,9 @@ pub(crate) fn guide_canvas(
                         s.session.guides.drag = None;
                         return;
                     }
-                    let Some(out) = screen_to_output(d.x, d.y, cd.img_rect, cd.out_frame) else {
+                    let held = StagePt::at_drag(d) + cd.endpoint_from_finger;
+                    let Some(out) = screen_to_output(held.x, held.y, cd.img_rect, cd.out_frame)
+                    else {
                         return;
                     };
                     let Some(at) = inverse_at(s, &cd.params_at_down, out) else {
@@ -849,7 +858,7 @@ pub(crate) fn guide_canvas(
                         }
                         GuideTarget::New => {
                             if !cd.past_touch_slop {
-                                if d.dx.hypot(d.dy) < widgets::DRAG_SLOP {
+                                if d.dx.hypot(d.dy) < s.slop_of_a_press_that_may_be_a_tap() {
                                     return;
                                 }
                                 if cd.guides.len() >= at_most {
@@ -881,7 +890,8 @@ pub(crate) fn guide_canvas(
                     if cd.instance != id || d.cancelled() {
                         return;
                     }
-                    if let Some(out) = screen_to_output(d.x, d.y, cd.img_rect, cd.out_frame)
+                    let held = StagePt::at_drag(d) + cd.endpoint_from_finger;
+                    if let Some(out) = screen_to_output(held.x, held.y, cd.img_rect, cd.out_frame)
                         && let Some(at) = inverse_at(s, &cd.params_at_down, out)
                     {
                         match cd.target {

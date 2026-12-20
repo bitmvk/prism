@@ -580,9 +580,23 @@ pub(crate) struct CanvasDrag {
     pub start_val: crate::widgets::CanvasValue,
     pub start_pt: Pt,
     pub img: StageRect,
+    pub slop: StagePt,
+}
+
+impl CanvasDrag {
+    pub(crate) fn travel(&self, d: &Drag) -> StagePt {
+        StagePt::travel_of_drag(d) - self.slop
+    }
 }
 
 impl State {
+    pub(crate) fn slop_of_a_press_that_may_be_a_tap(&self) -> f32 {
+        match self.phone() {
+            true => RUNE_TOUCH_SLOP_PT,
+            false => crate::widgets::DRAG_SLOP,
+        }
+    }
+
     pub(crate) fn stop_showing_the_preview(&mut self) {
         self.has_preview = false;
         self.end_photo_gesture(PhotoGestureEnd::AllOfIt);
@@ -1243,7 +1257,11 @@ pub(crate) fn handle_photo_drag(
                 return;
             }
             let start = released.as_ref().and_then(PhotoGesture::pans_from);
-            let moved = matches!(released, Some(PhotoGesture::Pan { .. }));
+            let slop_of_the_pan = match released {
+                Some(PhotoGesture::Pan { slop, .. }) => Some(slop),
+                _ => None,
+            };
+            let moved = slop_of_the_pan.is_some();
             if d.cancelled() {
                 s.session.taps.forget_the_last_tap();
                 if moved && let Some(start) = start {
@@ -1254,11 +1272,11 @@ pub(crate) fn handle_photo_drag(
                 }
                 return;
             }
-            if moved {
+            if let Some(slop) = slop_of_the_pan {
                 s.session.taps.forget_the_last_tap();
                 if let Some(start) = start {
                     s.change_view(How::ComesToRestAndRenders, |z| {
-                        z.set_pan(start + StagePt::travel_of_drag(d), aspect)
+                        z.set_pan(start + StagePt::travel_of_drag(d) - slop, aspect)
                     });
                     tx.instant();
                 }
@@ -1439,14 +1457,14 @@ fn photo_drag_moved(
         Some(pressed) => pressed.becomes_once_moved(StagePt::new(d.dx, d.dy)),
         None => None,
     };
-    let Some(PhotoGesture::Pan { from: start }) = panning else {
+    let Some(PhotoGesture::Pan { from: start, slop }) = panning else {
         return Needs::NOTHING;
     };
     s.session.taps.forget_the_last_tap();
-    s.session.drags.photo = Some(PhotoGesture::Pan { from: start });
+    s.session.drags.photo = Some(PhotoGesture::Pan { from: start, slop });
     s.begin_zoom_gesture();
     s.change_view(How::GestureStep, |z| {
-        z.set_pan(start + StagePt::travel_of_drag(d), aspect)
+        z.set_pan(start + StagePt::travel_of_drag(d) - slop, aspect)
     });
     Needs::NOTHING
 }
@@ -1843,7 +1861,9 @@ pub(crate) fn photo_stage(
                         lx1 = lx1.saturating_add(1).min(gx - 1);
                         ly1 = ly1.saturating_add(1).min(gy - 1);
                     }
-                    let filter = if pyramid.display_scale(lvl, displayed_w) >= 1.0 - 1e-3 {
+                    let shows_single_pixels = lvl == target_level
+                        && pyramid.display_scale(lvl, displayed_w) >= 1.0 - 1e-3;
+                    let filter = if shows_single_pixels {
                         ImageFilter::Nearest
                     } else {
                         ImageFilter::Linear

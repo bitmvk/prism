@@ -197,6 +197,22 @@ fn workgroup_bytes(module: &naga::Module) -> u32 {
         .sum()
 }
 
+fn with_overrides_at_their_defaults(module: naga::Module) -> Result<naga::Module, ShaderError> {
+    if module.overrides.is_empty() {
+        return Ok(module);
+    }
+    let refused = |cause: String| ShaderError::from(format!("`override` constants: {cause}"));
+    let info = validate_module(&module).map_err(|e| refused(e.as_inner().to_string()))?;
+    let (resolved, _) = naga::back::pipeline_constants::process_overrides(
+        &module,
+        &info,
+        None,
+        &naga::back::PipelineConstants::default(),
+    )
+    .map_err(|e| refused(e.to_string()))?;
+    Ok(resolved.into_owned())
+}
+
 fn validate_tool_unit(
     src: String,
     g1: Vec<Bind>,
@@ -205,7 +221,7 @@ fn validate_tool_unit(
     tools: &[&Tool],
     workgroup_memory: WorkgroupMemory,
 ) -> Result<ShaderUnit, ShaderError> {
-    let module = validate(&src)?;
+    let module = with_overrides_at_their_defaults(validate(&src)?)?;
     let bound = module
         .global_variables
         .iter()
@@ -605,5 +621,35 @@ fn run_returns_scalar(src: &str, pass: &Pass, reads: usize) -> Result<bool, Shad
     match (args_ok, scalar) {
         (true, Some(s)) => Ok(s),
         _ => Err(ShaderError::from(want)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shader_returning(declaration: &str) -> naga::Module {
+        validate(&format!(
+            "{declaration}\n@group(0) @binding(0) var<storage, read_write> out: f32;\n\
+             @compute @workgroup_size(1)\nfn main() {{ out = gain * 2.0; }}"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_override_takes_its_default_so_the_shader_has_a_spirv_form() {
+        let resolved =
+            with_overrides_at_their_defaults(shader_returning("override gain: f32 = 1.5;"))
+                .unwrap();
+        let info = validate_module(&resolved).unwrap();
+        naga::back::spv::write_vec(&resolved, &info, &Default::default(), None).unwrap();
+    }
+
+    #[test]
+    fn an_override_without_a_default_is_refused_and_named() {
+        let refused = with_overrides_at_their_defaults(shader_returning("override gain: f32;"))
+            .unwrap_err()
+            .message;
+        assert!(refused.contains("gain"), "{refused}");
     }
 }

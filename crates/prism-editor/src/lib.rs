@@ -204,6 +204,7 @@ pub fn app<S: Shell>() -> rune::App<State> {
 
 pub(crate) fn app_hooks(spec: AppSpec<State>) -> rune::App<State> {
     lifecycle::follow_the_app_lifecycle(rune::App::new(spec))
+        .color_scheme(rune::ColorScheme::Dark)
         .on_popup_menu(desktop::on_popup_menu)
         .settle_ready(LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE, |s| {
             !s.anything_in_flight()
