@@ -5,7 +5,7 @@ members = ["crates/prism-lint", "crates/prism-core", "crates/prism-tools", "crat
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.10.176+loader-unzoom"
+version = "0.10.177+open-ready"
 
 [workspace.metadata.android]
 ndk = "29.0.14206865"
