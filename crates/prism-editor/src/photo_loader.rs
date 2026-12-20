@@ -74,8 +74,9 @@ impl PhotoLoader {
 fn opening_in_flight(s: &State) -> bool {
     s.open_in_flight()
         || (s.session.doc.rec().is_some()
-            && s.session.shown.open_stage < OpenStage::Binned
-            && s.session.shown.render_in_flight.is_some())
+            && s.session.shown.open_stage < OpenStage::Full
+            && (s.session.shown.render_in_flight.is_some()
+                || s.session.jobs.proxy_upgrade.in_flight()))
 }
 
 pub(crate) fn active_kind(s: &State) -> Option<PhotoLoaderKind> {
