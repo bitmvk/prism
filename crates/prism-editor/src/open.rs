@@ -163,7 +163,7 @@ impl State {
         self.lib.show(library_ui::Screen::Editor);
         let raw_tools = self.raw_tools();
         self.stop_rendering_the_photo_being_replaced();
-        self.trim_what_can_be_rebuilt();
+        self.trim_what_can_be_rebuilt_off_the_ui_thread();
         let opening = self.opening.insert(crate::session::Opening::new(
             &self.wake,
             persistence.library_photo,
@@ -208,10 +208,7 @@ impl State {
             Err(e) if Some(e.session_id) != current => {}
             Ok(o) => self.land_an_open(o),
             Err(e) => {
-                crate::diag::log(format!(
-                    "open_photo failed kind={:?} msg={}",
-                    e.kind, e.msg
-                ));
+                crate::diag::log(format!("open_photo failed kind={:?} msg={}", e.kind, e.msg));
                 let opening = self.opening.take().expect("a result of the open in flight");
                 if self.gpu_lost() {
                     self.engine_lost();
@@ -276,7 +273,8 @@ impl State {
         self.lib.editing = None;
         export_ui::close(self);
         self.stop_showing_the_preview();
-        self.preview = GpuImage::new();
+        let left = std::mem::take(&mut self.preview);
+        self.released.drop_later(left);
     }
 }
 

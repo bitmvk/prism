@@ -54,6 +54,7 @@ pub(crate) struct SessionJobs {
     pub(crate) rendered: Background<Result<PreviewOut, String>>,
     pub(crate) proxy_upgrade: Background<Result<ProxyUpgradeOut, String>>,
     pub(crate) slow_render: ClockDebounce<u64>,
+    pub(crate) fit_resize: ClockDebounce<u32>,
     pub(crate) original_rendered: Background<Result<PreviewOut, String>>,
     pub(crate) curve_histograms: crate::curve_histograms::CurveHistograms,
     pub(crate) look_builds: Background<crate::desktop::scopes::BuiltFromTheLook>,
@@ -75,6 +76,9 @@ impl SessionJobs {
             rendered: wake.background(),
             proxy_upgrade: wake.background(),
             slow_render: ClockDebounce::after(Duration::from_millis(SLOW_RENDER_MS)),
+            fit_resize: ClockDebounce::after(Duration::from_millis(
+                crate::fit_size::FIT_RESIZE_SETTLE_MS,
+            )),
             original_rendered: wake.background(),
             curve_histograms: crate::curve_histograms::CurveHistograms::new(wake),
             look_builds: wake.background(),
@@ -124,10 +128,17 @@ pub(crate) struct Session {
     pub(crate) name_rects: crate::rename::NameRects,
 }
 
+pub(crate) struct HeavyToDrop {
+    _source: Option<prism_core::Source>,
+    _tiles: crate::tiles::TileCache,
+    _original: original::Original,
+}
+
 #[derive(Default)]
 pub(crate) struct ShownPreview {
     pub(crate) frame_px: crate::geometry::ImageSize,
     pub(crate) base_frame_px: crate::geometry::ImageSize,
+    pub(crate) fit_long_edge: u32,
     pub(crate) fit: crate::session::view::FitBase,
     pub(crate) open_stage: crate::open::OpenStage,
     pub(crate) uses_binned_stage: bool,
@@ -227,6 +238,14 @@ impl Session {
 
     pub(crate) fn id(&self) -> SessionId {
         self.jobs.life.id()
+    }
+
+    pub(crate) fn into_what_is_heavy_to_drop(self) -> HeavyToDrop {
+        HeavyToDrop {
+            _source: self.photo.source,
+            _tiles: self.rendered.tiles,
+            _original: self.original,
+        }
     }
 
     pub(crate) fn life(&self) -> SessionLife {

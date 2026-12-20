@@ -42,6 +42,10 @@ pub struct Histogram {
     pub luma: [u32; 256],
 }
 
+fn nearest_byte(v: f32) -> u8 {
+    (v + 0.5) as u8
+}
+
 pub(crate) fn histogram_of(w: u32, h: u32, rgba: &[u8]) -> Histogram {
     let mut hist = Histogram {
         red: [0; 256],
@@ -49,12 +53,14 @@ pub(crate) fn histogram_of(w: u32, h: u32, rgba: &[u8]) -> Histogram {
         blue: [0; 256],
         luma: [0; 256],
     };
-    for &[r, g, b, _] in rgba.as_chunks::<4>().0.iter().take(w as usize * h as usize) {
-        hist.red[r as usize] += 1;
-        hist.green[g as usize] += 1;
-        hist.blue[b as usize] += 1;
+    let pixels = rgba.as_chunks::<4>().0;
+    let shown = pixels.len().min(w as usize * h as usize);
+    for &[r, g, b, _] in &pixels[..shown] {
+        hist.red[usize::from(r)] += 1;
+        hist.green[usize::from(g)] += 1;
+        hist.blue[usize::from(b)] += 1;
         let y = crate::export::bt709_luma(f32::from(r), f32::from(g), f32::from(b));
-        hist.luma[(y.round() as usize).min(255)] += 1;
+        hist.luma[usize::from(nearest_byte(y))] += 1;
     }
     hist
 }

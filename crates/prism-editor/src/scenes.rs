@@ -223,6 +223,7 @@ pub fn scene_photo(s: &mut State) {
     s.set_preview(p.image);
     s.session.shown.frame_px = p.frame_px;
     s.session.shown.base_frame_px = p.frame_px;
+    s.session.shown.fit_long_edge = p.fit_long_edge;
     s.session
         .shown
         .fit
@@ -272,7 +273,7 @@ pub fn scene_photo(s: &mut State) {
         let pyramid = tiles::Pyramid::new(s.session.shown.frame_px);
         let level = pyramid.target_level(s.zoom().displayed_width_px(aspect));
         let scale = prism_core::RenderScale::new(pyramid.level_scale(level));
-        let develop = prism_core::RenderScale::new(pyramid.proxy_scale_for(level));
+        let develop = pyramid.develop_scale(level, s.fit_room());
         let visible_uv = s.zoom().visible_uv(aspect);
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
         let rec = s.preview_record().unwrap();

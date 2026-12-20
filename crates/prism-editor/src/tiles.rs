@@ -1,4 +1,5 @@
 use crate::document::DrawnVersion;
+use crate::fit_size::FitRoom;
 use crate::geometry::ImageSize;
 use crate::geometry::UvRect;
 use prism_core::Engine;
@@ -6,7 +7,7 @@ use prism_core::edit::EditRecord;
 use prism_core::engine::RenderRequest;
 use prism_core::render::Display;
 use prism_core::{Region, RenderScale};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -123,7 +124,7 @@ pub(crate) struct CommittedLevel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pyramid {
     pub frame_px: crate::geometry::ImageSize,
-    pub fit_scale: f32,
+    pub level0_scale: f32,
     pub max_level: u8,
 }
 
@@ -136,24 +137,24 @@ fn scale_over_level0(level: u8) -> f32 {
 impl Pyramid {
     pub(crate) fn new(frame_px: crate::geometry::ImageSize) -> Self {
         let long = frame_px.width.max(frame_px.height).max(1) as f32;
-        let fit_scale = (PREVIEW_LONG_EDGE / long).min(1.0);
+        let level0_scale = (PREVIEW_LONG_EDGE / long).min(1.0);
         let mut max_level: u8 = 0;
-        while max_level < 16 && fit_scale * scale_over_level0(max_level) < 1.0 - 1e-4 {
+        while max_level < 16 && level0_scale * scale_over_level0(max_level) < 1.0 - 1e-4 {
             max_level += 1;
         }
         Self {
             frame_px,
-            fit_scale,
+            level0_scale,
             max_level,
         }
     }
 
     pub(crate) fn level_scale(&self, level: u8) -> f32 {
         let lvl = level.min(self.max_level);
-        if lvl == self.max_level && self.fit_scale * scale_over_level0(lvl) >= 1.0 - 1e-4 {
+        if lvl == self.max_level && self.level0_scale * scale_over_level0(lvl) >= 1.0 - 1e-4 {
             1.0
         } else {
-            (self.fit_scale * scale_over_level0(lvl)).min(1.0)
+            (self.level0_scale * scale_over_level0(lvl)).min(1.0)
         }
     }
 
@@ -161,11 +162,12 @@ impl Pyramid {
         level.saturating_sub(2)
     }
 
-    pub(crate) fn proxy_scale_for(&self, level: u8) -> f32 {
-        if level == 0 && self.fit_scale < 1.0 {
-            self.fit_scale
+    pub(crate) fn develop_scale(&self, level: u8, fit: FitRoom) -> RenderScale {
+        if level == 0 && self.level0_scale < 1.0 {
+            let ImageSize { width, height } = self.frame_px;
+            fit.develop_scale_of(prism_core::Size::new(width, height))
         } else {
-            1.0
+            RenderScale::SOURCE
         }
     }
 
@@ -435,6 +437,11 @@ impl CachedTiles {
     }
 }
 
+pub(crate) struct TakenTiles {
+    _cached: Vec<CachedTile>,
+    _staged: ByNamespace<StagedTile>,
+}
+
 pub(crate) struct TileCache {
     entries: CachedTiles,
     staged: ByNamespace<StagedTile>,
@@ -686,20 +693,24 @@ impl TileCache {
         self.evict_to_budget(on_screen);
     }
 
-    pub(crate) fn drop_the_unprotected(&mut self, protected: &HashSet<TileRef>) {
+    #[must_use = "dropping the taken tiles frees their textures"]
+    pub(crate) fn take_the_unprotected(&mut self, protected: &HashSet<TileRef>) -> TakenTiles {
         let unprotected: Vec<TileRef> = self
             .entries
             .iter()
             .map(|(slot, _)| *slot)
             .filter(|slot| !protected.contains(slot))
             .collect();
-        for slot in unprotected {
-            if let Some(removed) = self.entries.remove(&slot) {
-                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
-            }
+        let cached: Vec<CachedTile> = unprotected
+            .iter()
+            .filter_map(|slot| self.entries.remove(slot))
+            .collect();
+        let taken_bytes: usize = cached.iter().map(|tile| tile.bytes).sum();
+        self.total_bytes = self.total_bytes.saturating_sub(taken_bytes);
+        TakenTiles {
+            _cached: cached,
+            _staged: std::mem::take(&mut self.staged),
         }
-        self.staged.take_namespace(TileNamespace::Edited);
-        self.staged.take_namespace(TileNamespace::Original);
     }
 
     fn evict_to_budget(&mut self, on_screen: &OnScreen) {
@@ -718,17 +729,16 @@ impl TileCache {
                 EvictionTier::StaleUnprotected
             }
         };
-        let mut eviction_order: Vec<(EvictionTier, u64, TileRef)> = self
-            .entries
-            .iter()
-            .map(|(slot, tile)| (tier_of(slot, tile), tile.last_used, *slot))
-            .collect();
-        eviction_order
-            .sort_unstable_by_key(|&(tier, last_used, _)| std::cmp::Reverse((tier, last_used)));
-        while self.total_bytes > self.budget_bytes && self.entries.len() > 1 {
-            let Some((_, _, victim)) = eviction_order.pop() else {
-                break;
-            };
+        let mut victims = Victims::freeing(self.total_bytes - self.budget_bytes);
+        for (slot, tile) in self.entries.iter() {
+            if victims.free_enough_before_reaching((EvictionTier::StaleUnprotected, tile.last_used))
+            {
+                continue;
+            }
+            victims.offer((tier_of(slot, tile), tile.last_used), *slot, tile.bytes);
+        }
+        let all_but_one = self.entries.len().saturating_sub(1);
+        for victim in victims.first_evicted_first().take(all_but_one) {
             if let Some(removed) = self.entries.remove(&victim) {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
             }
@@ -741,6 +751,56 @@ enum EvictionTier {
     StaleUnprotected,
     CurrentUnprotected,
     Protected,
+}
+
+type EvictionRank = (EvictionTier, u64);
+
+struct Victims {
+    bytes_to_free: usize,
+    bytes: usize,
+    by_rank: BTreeMap<EvictionRank, (TileRef, usize)>,
+}
+
+impl Victims {
+    fn freeing(bytes_to_free: usize) -> Self {
+        Self {
+            bytes_to_free,
+            bytes: 0,
+            by_rank: BTreeMap::new(),
+        }
+    }
+
+    fn free_enough_before_reaching(&self, rank: EvictionRank) -> bool {
+        self.bytes >= self.bytes_to_free
+            && self
+                .by_rank
+                .last_key_value()
+                .is_some_and(|(&last, _)| last < rank)
+    }
+
+    fn offer(&mut self, rank: EvictionRank, slot: TileRef, bytes: usize) {
+        if self.free_enough_before_reaching(rank) {
+            return;
+        }
+        let same_rank = self.by_rank.insert(rank, (slot, bytes));
+        assert!(
+            same_rank.is_none(),
+            "the cache's clock gives every tile its own last use"
+        );
+        self.bytes += bytes;
+        while let Some(last) = self.by_rank.last_entry() {
+            let bytes_of_the_last = last.get().1;
+            if self.bytes - bytes_of_the_last < self.bytes_to_free {
+                break;
+            }
+            last.remove();
+            self.bytes -= bytes_of_the_last;
+        }
+    }
+
+    fn first_evicted_first(self) -> impl Iterator<Item = TileRef> {
+        self.by_rank.into_values().map(|(slot, _)| slot)
+    }
 }
 
 #[cfg(test)]

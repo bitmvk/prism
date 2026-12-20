@@ -26,8 +26,10 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 mod canvas;
+mod curve_histogram;
 pub(crate) mod pointer_slider;
 pub(crate) use canvas::*;
+pub(crate) use curve_histogram::*;
 
 pub(crate) const HANDLE_R: f32 = 9.0;
 pub(crate) const PHOTO_HANDLE_R: f32 = 5.0;
@@ -74,7 +76,12 @@ pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -
         AxisLock::Undecided if sideways && d.dx.abs() >= SIDEWAYS_IS_CERTAIN_PT => AxisLock::Value,
         l => l,
     };
-    s.axis_lock.insert(key.to_string(), lock);
+    match s.axis_lock.get_mut(key) {
+        Some(held) => *held = lock,
+        None => {
+            s.axis_lock.insert(key.to_string(), lock);
+        }
+    }
     match lock {
         AxisLock::Value => return AxisMove::SetsTheValue { dx: d.dx },
         AxisLock::Undecided if sideways && d.dx.abs() >= DRAG_SLOP => {
@@ -93,6 +100,12 @@ pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -
     }
     tx.live_only();
     AxisMove::LeavesTheValue
+}
+
+fn note_the_drag_moved(s: &mut State, key: &str) {
+    if !s.drag_moved.contains(key) {
+        s.drag_moved.insert(key.to_string());
+    }
 }
 
 fn take_back_a_drag(s: &mut State, key: &str) {
@@ -643,7 +656,7 @@ pub(crate) fn slider(sl: Slider) -> El {
                         AxisMove::TurnsIntoAPan => return take_back_a_drag(s, &key),
                         AxisMove::LeavesTheValue => return,
                     };
-                    s.drag_moved.insert(key.clone());
+                    note_the_drag_moved(s, &key);
                     let travel = (d.w - SLIDER_KNOB_D).max(1.0);
                     let dx = if d.direction() == Direction::Rtl {
                         -dx
@@ -1898,16 +1911,6 @@ fn curve_graph_h(width: f32) -> f32 {
 
 pub(crate) const CURVE_HIST_BINS: usize = 128;
 
-#[derive(Debug, PartialEq)]
-pub(crate) struct CurveHistogram {
-    pub r: Vec<f32>,
-    pub g: Vec<f32>,
-    pub b: Vec<f32>,
-    pub luma: Vec<f32>,
-    pub oklab_l: Vec<f32>,
-    pub hue: Vec<f32>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CurveHistKind {
     Rgb,
@@ -1944,92 +1947,6 @@ pub(crate) fn encode_srgb_channel(v: f32) -> f32 {
         v * 12.92
     } else {
         1.055 * v.powf(1.0 / 2.4) - 0.055
-    }
-}
-
-fn bin_with_out_of_range_in_end_bins(v: f32) -> usize {
-    let last = (CURVE_HIST_BINS - 1) as f32;
-    (v.clamp(0.0, 1.0) * last).round() as usize
-}
-
-pub(crate) fn compute_curve_histogram(
-    linear: &prism_core::render::Pixels<prism_core::render::LinearIn>,
-    weights: Option<&[f32]>,
-) -> CurveHistogram {
-    let mut r_bins = vec![0.0f32; CURVE_HIST_BINS];
-    let mut g_bins = vec![0.0f32; CURVE_HIST_BINS];
-    let mut b_bins = vec![0.0f32; CURVE_HIST_BINS];
-    let mut luma_bins = vec![0.0f32; CURVE_HIST_BINS];
-    let mut oklab_l_bins = vec![0.0f32; CURVE_HIST_BINS];
-    let mut hue_bins = vec![0.0f32; CURVE_HIST_BINS];
-
-    let m = linear.space.0.to_xyz().0;
-
-    for (i, px) in linear.data.iter().enumerate() {
-        let w = weights.map_or(1.0, |ws| ws.get(i).copied().unwrap_or(0.0));
-        let r = px[0];
-        let g = px[1];
-        let b = px[2];
-        if !(w > 0.0 && w.is_finite()) || !(r.is_finite() && g.is_finite() && b.is_finite()) {
-            continue;
-        }
-        let w = w.min(1.0);
-        r_bins[bin_with_out_of_range_in_end_bins(encode_srgb_channel(r))] += w;
-        g_bins[bin_with_out_of_range_in_end_bins(encode_srgb_channel(g))] += w;
-        b_bins[bin_with_out_of_range_in_end_bins(encode_srgb_channel(b))] += w;
-
-        let rd = r as f64;
-        let gd = g as f64;
-        let bd = b as f64;
-        let x = m[0][0] * rd + m[0][1] * gd + m[0][2] * bd;
-        let y = m[1][0] * rd + m[1][1] * gd + m[1][2] * bd;
-        let z = m[2][0] * rd + m[2][1] * gd + m[2][2] * bd;
-
-        luma_bins[bin_with_out_of_range_in_end_bins(encode_srgb_channel(linear.luma(*px)))] += w;
-
-        let lms_x = 0.818_933_010_1 * x + 0.361_866_742_4 * y - 0.128_859_713_7 * z;
-        let lms_y = 0.032_984_543_6 * x + 0.929_311_871_5 * y + 0.036_145_638_7 * z;
-        let lms_z = 0.048_200_301_8 * x + 0.264_366_269_1 * y + 0.633_851_707_0 * z;
-        let lx = lms_x.cbrt();
-        let ly = lms_y.cbrt();
-        let lz = lms_z.cbrt();
-        let ok_l = (0.210_454_255_3 * lx + 0.793_617_785_0 * ly - 0.004_072_046_8 * lz) as f32;
-        let ok_a = 1.977_998_495_1 * lx - 2.428_592_205_0 * ly + 0.450_593_709_9 * lz;
-        let ok_b = 0.025_904_037_1 * lx + 0.782_771_766_2 * ly - 0.808_675_766_0 * lz;
-        oklab_l_bins[bin_with_out_of_range_in_end_bins(ok_l)] += w;
-
-        let ok_c = (ok_a * ok_a + ok_b * ok_b).sqrt();
-        if ok_c > 1e-4 {
-            let h_deg = ok_b.atan2(ok_a).to_degrees().rem_euclid(360.0) as f32;
-            let h_bin = ((h_deg / 360.0) * CURVE_HIST_BINS as f32)
-                .floor()
-                .rem_euclid(CURVE_HIST_BINS as f32) as usize;
-            hue_bins[h_bin] += ok_c as f32 * w;
-        }
-    }
-
-    let normalize = |bins: &mut [f32]| {
-        let max = bins.iter().copied().fold(0.0f32, f32::max);
-        if max > 0.0 {
-            for v in bins.iter_mut() {
-                *v /= max;
-            }
-        }
-    };
-    normalize(&mut r_bins);
-    normalize(&mut g_bins);
-    normalize(&mut b_bins);
-    normalize(&mut luma_bins);
-    normalize(&mut oklab_l_bins);
-    normalize(&mut hue_bins);
-
-    CurveHistogram {
-        r: r_bins,
-        g: g_bins,
-        b: b_bins,
-        luma: luma_bins,
-        oklab_l: oklab_l_bins,
-        hue: hue_bins,
     }
 }
 
@@ -2979,7 +2896,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                         return;
                     };
                     let (is_lo, start) = handle.is_lo_and_start();
-                    s.drag_moved.insert(key.clone());
+                    note_the_drag_moved(s, &key);
                     let v = (start + dx / span).clamp(0.0, 1.0);
                     if is_lo {
                         r.lo = v.min(r.hi);
@@ -3360,7 +3277,7 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                                 AxisMove::TurnsIntoAPan => return take_back_a_drag(s, &cell_key),
                                 AxisMove::LeavesTheValue => return,
                             };
-                            s.drag_moved.insert(cell_key.clone());
+                            note_the_drag_moved(s, &cell_key);
                             s.matrix_taps.forget();
                             let next =
                                 matrix_format().as_a_drag_sets_it(d.data + dx * 0.01, MATRIX_RANGE);

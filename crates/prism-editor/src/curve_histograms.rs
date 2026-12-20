@@ -173,6 +173,7 @@ fn request_for_the_open_tool(s: &mut State) {
     let rec = rec.clone();
     let life: SessionLife = s.session.life();
     let binned = s.session.shown.uses_binned_stage;
+    let fit = s.fit_room();
     let hists = &mut s.session.jobs.curve_histograms;
     crate::test_seam::note(crate::test_seam::Seen::CurveHistogramRequested);
     hists.in_flight = Some(key);
@@ -184,6 +185,7 @@ fn request_for_the_open_tool(s: &mut State) {
                     &eng,
                     &rec,
                     &inst,
+                    fit,
                     binned,
                     &superseded,
                     &crate::readback::OffTheUiThread::on_this_worker(),

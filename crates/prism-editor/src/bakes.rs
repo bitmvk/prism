@@ -381,7 +381,7 @@ fn land(s: &mut State, b: Landed) {
 }
 
 fn fail(s: &mut State, id: InstanceId, req: &Request, message: String) {
-    crate::diag::log(&format!("bake_failed layer={} msg={message}", id.number()));
+    crate::diag::log(format!("bake_failed layer={} msg={message}", id.number()));
     if let Some(what) = req.ask.failure_toast_prefix {
         s.toast_what_happened(format!("{what}: {message}"), ToastKind::Error);
     }

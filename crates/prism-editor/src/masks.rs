@@ -2,6 +2,7 @@ use crate::UiIcon;
 use crate::document::ContentVersion;
 use crate::document::{Change, Progress};
 use crate::document::{DrawnVersion, OverlayDrawnVersion};
+use crate::fit_size::FitRoom;
 use crate::geometry::{StagePt, StageRect, StageSize, UvPt};
 use crate::gpu_image::GpuImage;
 use crate::jobs::{AppWake, Background};
@@ -9,8 +10,8 @@ use crate::kept::{Kept, Versioned};
 use crate::params::ChoiceRefused;
 use crate::render::{SUPERSEDED, render_failure};
 use crate::{
-    Ctl, Field, HEADER_H, PANEL_HEADER_H, PREVIEW_LONG_EDGE, PanelParts, PanelView, Place,
-    QUICK_LONG_EDGE, RUNE_TOUCH_SLOP_PT, STACK_ROW_GAP, STACK_ROW_H, StageLayout, State, ToastKind,
+    Ctl, Field, HEADER_H, PANEL_HEADER_H, PanelParts, PanelView, Place, QUICK_LONG_EDGE,
+    RUNE_TOUCH_SLOP_PT, STACK_ROW_GAP, STACK_ROW_H, StageLayout, State, ToastKind,
     choose_in_record, entry_button, entry_row, eyedropper, guard, header_button, history, icon,
     instance_header, instance_name, reorder_handle, reorder_row, report_refusal_of, segment_button,
     segmented_control, tool_label, value_entry, widgets,
@@ -1307,7 +1308,8 @@ fn wanted_overlay(s: &State) -> Option<OverlayKey> {
         long_edge: if s.session.doc.history().in_gesture() {
             s.drag_long_edge() as u32
         } else {
-            PREVIEW_LONG_EDGE as u32
+            s.fit_room()
+                .develop_long_edge_of(s.session.shown.base_frame_px) as u32
         },
     })
 }
@@ -1317,11 +1319,11 @@ fn render_overlay(
     rec: &EditRecord,
     mask: InstanceId,
     long_edge: f32,
-    develop: f32,
+    fit: FitRoom,
     binned: bool,
     stale: Cancel,
 ) -> Result<GpuImage, String> {
-    let req = mask_request(eng, rec, long_edge, develop, binned)?;
+    let req = mask_request(eng, rec, long_edge, DevelopAt::TheFit(fit), binned)?;
     let overlay = MaskOverlay {
         mask,
         color: OVERLAY_RGB,
@@ -1333,18 +1335,26 @@ fn render_overlay(
     Ok(GpuImage::of(eng.gpu(), tex, None))
 }
 
+enum DevelopAt {
+    TheFit(FitRoom),
+    ItsOwnScale,
+}
+
 fn mask_request(
     eng: &Engine,
     rec: &EditRecord,
     long_edge: f32,
-    develop: f32,
+    develop: DevelopAt,
     binned: bool,
 ) -> Result<RenderRequest, String> {
     let frame = eng
         .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
-    let scale = |long: f32| RenderScale::fitting(long, frame);
-    let req = RenderRequest::full(scale(long_edge)).develop_at(scale(develop));
+    let scale = RenderScale::fitting(long_edge, frame);
+    let req = RenderRequest::full(scale).develop_at(match develop {
+        DevelopAt::TheFit(fit) => fit.develop_scale_of(frame),
+        DevelopAt::ItsOwnScale => scale,
+    });
     Ok(if binned { req.binned() } else { req })
 }
 
@@ -1357,7 +1367,7 @@ fn coverage_centroid(
     _: &crate::readback::OffTheUiThread,
 ) -> Result<Option<UvPt>, String> {
     first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |long_edge| {
-        let req = mask_request(eng, rec, long_edge, long_edge, binned)?;
+        let req = mask_request(eng, rec, long_edge, DevelopAt::ItsOwnScale, binned)?;
         let ((size, coverage), _) = eng
             .render(rec, &Render::preview(req, stale), Coverage(mask))
             .map_err(render_failure)?;
@@ -1418,6 +1428,7 @@ fn request_overlay(s: &mut State) {
     };
     let (epochs, life) = (s.masks.epoch.clone(), s.session.life());
     let binned = s.session.shown.uses_binned_stage;
+    let fit = s.fit_room();
     let edit_rev = s.session.doc.drawn_version();
     s.masks.requested = Some((key, edit_rev));
     s.masks.overlay_req.request(move || {
@@ -1429,7 +1440,7 @@ fn request_overlay(s: &mut State) {
                     &rec,
                     key.mask,
                     key.long_edge as f32,
-                    PREVIEW_LONG_EDGE,
+                    fit,
                     binned,
                     &stale,
                 )?;
@@ -1468,6 +1479,7 @@ pub(crate) fn render_preview(
     eng: &Engine,
     rec: &EditRecord,
     mask: InstanceId,
+    fit: FitRoom,
     binned: bool,
     stale: Cancel,
 ) -> Result<GpuImage, String> {
@@ -1476,7 +1488,7 @@ pub(crate) fn render_preview(
         rec,
         mask,
         PICK_PREVIEW_LONG_EDGE_PX,
-        PREVIEW_LONG_EDGE,
+        fit,
         binned,
         stale,
     )

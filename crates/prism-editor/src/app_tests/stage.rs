@@ -410,7 +410,7 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
             Progress::Completed,
         );
         assert!(
-            s.session.jobs.rendered.is_pending(),
+            s.session.jobs.rendered.in_flight(),
             "fit refresh started immediately"
         );
         assert_eq!(

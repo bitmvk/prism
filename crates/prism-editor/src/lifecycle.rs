@@ -78,21 +78,35 @@ pub(crate) fn follow_the_app_visibility(s: &mut State, visible: bool) {
 
 impl State {
     pub(crate) fn trim_what_can_be_rebuilt(&mut self) {
+        let release = self.take_what_can_be_rebuilt();
+        release();
+    }
+
+    pub(crate) fn trim_what_can_be_rebuilt_off_the_ui_thread(&mut self) {
+        let release = self.take_what_can_be_rebuilt();
+        self.released.release_later(Box::new(release));
+    }
+
+    #[must_use = "what was taken is released by the call this returns"]
+    fn take_what_can_be_rebuilt(&mut self) -> impl FnOnce() + Send + 'static {
         crate::diag::log("trim_what_can_be_rebuilt");
         self.lib.trim_the_thumbnails_to_their_open_photo_budget();
         let on_screen: HashSet<TileRef> = [TileNamespace::Edited, TileNamespace::Original]
             .into_iter()
             .flat_map(|ns| self.on_screen_tiles(ns).protected)
             .collect();
-        self.session.rendered.tiles.drop_the_unprotected(&on_screen);
-        if let Some(eng) = self.engine.get() {
-            eng.trim_caches();
-        }
+        let tiles = self.session.rendered.tiles.take_the_unprotected(&on_screen);
+        let engine = self.engine.cloned();
         self.ramps.forget_the_bakes();
-        if self.bakes.running.is_empty()
-            && let Some(models) = &self.ai.store
-        {
-            models.close_the_kept_sessions();
+        let models = (self.ai.store.clone()).filter(|_| self.bakes.running.is_empty());
+        move || {
+            drop(tiles);
+            if let Some(engine) = engine {
+                engine.trim_caches();
+            }
+            if let Some(models) = models {
+                models.close_the_kept_sessions();
+            }
         }
     }
 
@@ -110,6 +124,7 @@ impl State {
                 "prism: the library's cleanup is still running {LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT:?} after exit asked; the files it had yet to delete stay"
             );
         }
+        crate::diag::wait_for_the_lines_logged_so_far();
     }
 
     pub(crate) fn put_on_disk_what_is_not_there_yet(&mut self, at_most: Duration) {

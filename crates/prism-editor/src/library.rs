@@ -392,6 +392,61 @@ struct ThumbsOfAPhoto {
 
 type ThumbsByPhoto = HashMap<PhotoId, ThumbsOfAPhoto>;
 
+#[derive(Clone, Default)]
+struct LiveThumbs {
+    by_photo: Arc<Mutex<ThumbsByPhoto>>,
+    one_worker_at_the_files: Arc<Mutex<()>>,
+}
+
+impl LiveThumbs {
+    fn now(&self) -> MutexGuard<'_, ThumbsByPhoto> {
+        lock(&self.by_photo)
+    }
+
+    fn on_a_worker_changing_the_files(&self) -> MutexGuard<'_, ()> {
+        lock(&self.one_worker_at_the_files)
+    }
+
+    fn holds(&self, id: PhotoId) -> bool {
+        self.now().contains_key(&id)
+    }
+
+    fn of_generation(&self, id: PhotoId, generation: u64) -> Option<ThumbsOfAPhoto> {
+        self.now()
+            .get(&id)
+            .copied()
+            .filter(|thumbs| thumbs.generation == generation)
+    }
+
+    fn files_are_outdated(&self, id: PhotoId) -> bool {
+        self.now()
+            .get(&id)
+            .is_some_and(|thumbs| thumbs.files_are_outdated)
+    }
+
+    fn files_now_show(&self, id: PhotoId, generation: u64) {
+        if let Some(thumbs) = self
+            .now()
+            .get_mut(&id)
+            .filter(|thumbs| thumbs.generation == generation)
+        {
+            thumbs.files_are_outdated = false;
+        }
+    }
+
+    fn remove_the_files_if_outdated(&self, dir: &Path, id: PhotoId) {
+        if !self.files_are_outdated(id) {
+            return;
+        }
+        let _turn = self.on_a_worker_changing_the_files();
+        if self.files_are_outdated(id) {
+            for path in thumb_files(dir, id) {
+                remove_file(&path);
+            }
+        }
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -564,7 +619,7 @@ pub(crate) struct ThumbWriter {
     id: PhotoId,
     generation: u64,
     dir: Option<PathBuf>,
-    live: Arc<Mutex<ThumbsByPhoto>>,
+    live: LiveThumbs,
     written: Arc<AtomicUsize>,
 }
 
@@ -577,9 +632,8 @@ impl ThumbWriter {
         ))
     }
 
-    fn current(&self, live: &ThumbsByPhoto) -> bool {
-        live.get(&self.id)
-            .is_some_and(|thumbs| thumbs.generation == self.generation)
+    fn while_current(&self) -> Option<ThumbsOfAPhoto> {
+        self.live.of_generation(self.id, self.generation)
     }
 
     pub(crate) fn write(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
@@ -598,18 +652,15 @@ impl ThumbWriter {
         let (Some(dir), Some(path)) = (&self.dir, self.path(bucket)) else {
             return Ok(());
         };
-        if !self.current(&lock(&self.live)) {
+        if self.while_current().is_none() {
             return Ok(());
         }
         let jpeg = encode_thumb(t.width, t.height, &t.rgba)?;
         let staged = StagedWrite::beside(&path, &jpeg, Durability::Regenerable)
             .map_err(|e| e.to_string())?;
         {
-            let mut live = lock(&self.live);
-            let Some(thumbs) = live
-                .get_mut(&self.id)
-                .filter(|thumbs| thumbs.generation == self.generation)
-            else {
+            let _turn = self.live.on_a_worker_changing_the_files();
+            let Some(thumbs) = self.while_current() else {
                 staged.discard();
                 return Ok(());
             };
@@ -621,7 +672,7 @@ impl ThumbWriter {
                 remove_file(&thumb_file(dir, self.id, ThumbFile::LegacySingle));
             }
             staged.put_in_place().map_err(|e| e.to_string())?;
-            thumbs.files_are_outdated = false;
+            self.live.files_now_show(self.id, self.generation);
         }
         if self.written.fetch_add(1, Ordering::Relaxed) % THUMB_WRITES_PER_DISK_CHECK
             == THUMB_WRITES_PER_DISK_CHECK - 1
@@ -633,8 +684,8 @@ impl ThumbWriter {
 
     pub(crate) fn remove(&self) {
         if let Some(dir) = &self.dir {
-            let live = lock(&self.live);
-            if self.current(&live) {
+            let _turn = self.live.on_a_worker_changing_the_files();
+            if self.while_current().is_some() {
                 for path in thumb_files(dir, self.id) {
                     remove_file(&path);
                 }
@@ -643,9 +694,7 @@ impl ThumbWriter {
     }
 
     fn files_are_outdated(&self) -> bool {
-        lock(&self.live)
-            .get(&self.id)
-            .is_some_and(|thumbs| thumbs.files_are_outdated)
+        self.live.files_are_outdated(self.id)
     }
 
     pub(crate) fn read_at_least(&self, bucket: u32) -> Option<crate::media::Thumb> {
@@ -816,7 +865,7 @@ pub(crate) struct Library {
     held: HeldUntilTheirImportIsRead,
     revision: LibraryRevision,
     store: Arc<LibraryStore>,
-    live: Arc<Mutex<ThumbsByPhoto>>,
+    live: LiveThumbs,
     thumbs_written: Arc<AtomicUsize>,
     writer: Jobs<WriterJob, Written>,
     failed_write: Option<FailedWrite>,
@@ -922,7 +971,7 @@ impl Library {
             held: HeldUntilTheirImportIsRead::default(),
             revision: LibraryRevision::default(),
             store: Arc::new(LibraryStore::new(disk)),
-            live: Arc::new(Mutex::new(HashMap::new())),
+            live: LiveThumbs::default(),
             thumbs_written: Arc::new(AtomicUsize::new(0)),
             writer: wake.pool(
                 "prism-library-writer",
@@ -949,7 +998,7 @@ impl Library {
             .map(|(i, p)| (p.id, i))
             .collect();
         self.by_uri = self.photos.iter().map(|p| (p.uri.clone(), p.id)).collect();
-        let mut live = lock(&self.live);
+        let mut live = self.live.now();
         live.retain(|id, _| self.by_id.contains_key(id));
         for id in self.by_id.keys() {
             live.entry(*id).or_default();
@@ -1077,7 +1126,9 @@ impl Library {
     pub(crate) fn thumb_writer(&self, id: PhotoId) -> ThumbWriter {
         ThumbWriter {
             id,
-            generation: lock(&self.live)
+            generation: self
+                .live
+                .now()
                 .get(&id)
                 .map_or(0, |thumbs| thumbs.generation),
             dir: self.dir.as_ref().map(|d| d.join(THUMBS_DIR)),
@@ -1087,7 +1138,7 @@ impl Library {
     }
 
     pub(crate) fn renew_thumbs(&self, id: PhotoId) -> ThumbWriter {
-        if let Some(thumbs) = lock(&self.live).get_mut(&id) {
+        if let Some(thumbs) = self.live.now().get_mut(&id) {
             thumbs.generation += 1;
             thumbs.files_are_outdated = true;
         }
@@ -1196,7 +1247,7 @@ impl Library {
                 .into_iter()
                 .chain(copy.map(|(name, dir)| dir.join(name))),
             move |path| {
-                let _held = lock(&live);
+                let _turn = live.on_a_worker_changing_the_files();
                 remove_file(&path);
             },
         );
@@ -1363,22 +1414,16 @@ impl Library {
         self.queue_write(
             WriterJob::Record(key.clone()),
             Box::new(move || {
-                let live = lock(&live);
-                if queued_by.is_some_and(|by| !live.contains_key(&by.photo)) {
+                if queued_by.is_some_and(|by| !live.holds(by.photo)) {
                     held.release_once_written_or_its_photo_removed();
                     return Ok(Written::RecordOfARemovedPhotoSkipped);
                 }
-                if let (Some(by), Some(dir)) = (queued_by, &thumbs_dir)
-                    && live[&by.photo].files_are_outdated
-                {
-                    for path in thumb_files(dir, by.photo) {
-                        remove_file(&path);
-                    }
+                if let (Some(by), Some(dir)) = (queued_by, &thumbs_dir) {
+                    live.remove_the_files_if_outdated(dir, by.photo);
                 }
                 if let Err(why) = held.store.write(&key, &rec) {
                     return Ok(Written::RecordWriteFailed { why });
                 }
-                drop(live);
                 held.release_once_written_or_its_photo_removed();
                 Ok(Written::Record { queued_by })
             }),
@@ -1576,8 +1621,8 @@ impl Library {
         let mut plan = Plan::default();
         plan.then_for_each_entry_of(dir.join(THUMBS_DIR), move |e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let live = lock(&live);
-            if thumb_file_id(&name).is_none_or(|id| !live.contains_key(&id)) {
+            let _turn = live.on_a_worker_changing_the_files();
+            if thumb_file_id(&name).is_none_or(|id| !live.holds(id)) {
                 remove_file(&e.path());
             }
         });
@@ -2249,6 +2294,41 @@ mod tests {
         assert!(kept.rgba[0] < 100, "the edited one never comes back");
         assert!(!lib.thumb_path(PhotoId(1), 1024).unwrap().exists());
         assert!(!lib.thumb_path(PhotoId(1), 2048).unwrap().exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_and_renewing_never_wait_for_a_worker_that_is_changing_the_thumbnail_files() {
+        let dir = temp_dir("ui-never-waits");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        let rec = record("photo-a");
+        lib.note_opened(PhotoId(1), &rec.source().id, true);
+        lib.flush();
+        let thumb = crate::media::Thumb {
+            width: 512,
+            height: 256,
+            rgba: vec![200; 512 * 256 * 4],
+        };
+        lib.thumb_writer(PhotoId(1)).write(&thumb, 512).unwrap();
+
+        let files = lib.live.clone();
+        let turn = files.on_a_worker_changing_the_files();
+        lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
+        let renewed = lib.renew_thumbs(PhotoId(1));
+        assert!(
+            lib.has_thumb(PhotoId(1)),
+            "the outdated file waits for its turn while the saves went on"
+        );
+        drop(turn);
+        lib.flush();
+        assert!(
+            !lib.has_thumb(PhotoId(1)),
+            "the thumbnail the save outdated is gone"
+        );
+        assert_eq!(lib.records_not_on_disk_yet(), 0, "the record is written");
+        renewed.write(&thumb, 512).unwrap();
+        assert!(renewed.read_at_least(512).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

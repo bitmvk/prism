@@ -1,6 +1,7 @@
 use super::*;
 use crate::document::DrawnVersion;
 use crate::drag_detail::DragDetail;
+use crate::fit_size::{FitRoom, PreviewDetail};
 use crate::geometry::ImageSize;
 use crate::preview::{Ask, Asking, AtLanding, Busy, Landed, Landing, Route, Settle, Ticket};
 use crate::readback::ReadbacksWanted;
@@ -62,16 +63,6 @@ impl State {
 
     pub(crate) fn drag_detail(&self) -> DragDetail {
         self.session.rendered.drag_detail.now()
-    }
-
-    pub(crate) fn drag_long_edge(&self) -> f32 {
-        let on_screen = self.zoom().fit_long_edge_px(self.preview_aspect());
-        let on_screen = if on_screen > 0.0 {
-            on_screen
-        } else {
-            PREVIEW_LONG_EDGE
-        };
-        (on_screen * self.drag_detail().screen_share).clamp(1.0, PREVIEW_LONG_EDGE)
     }
 
     pub(crate) fn an_interactive_render_took(&mut self, ms: u64) {
@@ -437,6 +428,7 @@ impl State {
         let uses_binned_stage = self.session.shown.uses_binned_stage;
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
         let life = self.session.life();
+        let fit = self.fit_room();
 
         let make_batch = |lvl: u8,
                           bx0: u32,
@@ -447,7 +439,7 @@ impl State {
                           is_coarse_pass: bool,
                           q: Quality| {
             let scale = RenderScale::new(pyramid.level_scale(lvl));
-            let develop = RenderScale::new(pyramid.proxy_scale_for(lvl));
+            let develop = pyramid.develop_scale(lvl, fit);
             tiles::TileBatchJob {
                 eng: eng.clone(),
                 grid: tiles::TileGrid {
@@ -659,7 +651,7 @@ impl State {
         let wanted = self.preview_asks.wanted();
         let generation = ticket.0;
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
-        let drag_long_edge = self.drag_long_edge();
+        let detail = self.preview_detail();
         self.session.shown.render_in_flight = Some(generation);
         if track_slow {
             self.note_render_started(generation);
@@ -682,7 +674,7 @@ impl State {
                         binned,
                         &superseded,
                         live,
-                        drag_long_edge,
+                        detail,
                     )?;
                     crate::test_seam::reached(crate::test_seam::At::PreviewRendered);
                     let readbacks = if superseded() {
@@ -742,6 +734,10 @@ impl State {
             return;
         };
         let crop_view = crop_view(self);
+        let detail = PreviewDetail {
+            interactive_long_edge: crate::readback::LOOK_LONG_EDGE_PX as f32,
+            ..self.preview_detail()
+        };
         let life = self.session.life();
         let drawn_now = self.session.doc.drawn_version_watch();
         self.session.jobs.look_while_zoomed.asked_for = Some((drawn, wanted));
@@ -763,7 +759,7 @@ impl State {
                         false,
                         &no_longer_owed,
                         None,
-                        crate::readback::LOOK_LONG_EDGE_PX as f32,
+                        detail,
                     )?;
                     let image = small.image;
                     if image.size() == (0, 0) {
@@ -793,7 +789,7 @@ impl State {
         let edit_rev = self.session.doc.drawn_version();
         let next_crop_view = self.session.shown.fit.crop_view();
         let life = self.session.life();
-        let drag_long_edge = self.drag_long_edge();
+        let detail = self.preview_detail();
         let readbacks = self.readbacks_of_the_preview(Quality::Final);
         self.session.jobs.proxy_upgrade.request(move || {
             guard(
@@ -817,7 +813,7 @@ impl State {
                         false,
                         &|| life.ended(),
                         None,
-                        drag_long_edge,
+                        detail,
                     )?;
                     let wanted = if life.ended() {
                         ReadbacksWanted::Nothing
@@ -1289,7 +1285,7 @@ impl State {
         let life = self.session.life();
         let edit_rev = self.session.doc.drawn_version();
         let binned = self.session.shown.uses_binned_stage;
-        let drag_long_edge = self.drag_long_edge();
+        let detail = self.preview_detail();
         if self.session.original.holding() {
             self.note_render_started(generation);
         }
@@ -1313,7 +1309,7 @@ impl State {
                         binned,
                         &|| gens.load(Ordering::SeqCst) != generation || life.ended(),
                         None,
-                        drag_long_edge,
+                        detail,
                     )?;
                     out.session_id = session_id;
                     Ok(out)
@@ -1615,6 +1611,7 @@ pub(crate) struct PreviewOut {
     pub(crate) rec: Option<Arc<EditRecord>>,
     pub(crate) session_id: crate::session::SessionId,
     pub(crate) binned: bool,
+    pub(crate) fit_long_edge: u32,
     pub(crate) elapsed_ms: u64,
     pub(crate) stack_ms: u64,
     pub(crate) image: GpuImage,
@@ -1647,6 +1644,7 @@ impl PreviewOut {
             rec: None,
             session_id: crate::session::SessionId::default(),
             binned: false,
+            fit_long_edge: 0,
             elapsed_ms: 0,
             stack_ms: 0,
             image: GpuImage::new(),
@@ -1663,7 +1661,10 @@ pub(crate) fn render_preview(
     crop_view: Option<CropView>,
     edit_rev: DrawnVersion,
 ) -> Result<PreviewOut, String> {
-    let drag_long_edge = PREVIEW_LONG_EDGE * DragDetail::THIRD.screen_share;
+    let detail = PreviewDetail {
+        fit: FitRoom::UNMEASURED,
+        interactive_long_edge: PREVIEW_LONG_EDGE * DragDetail::THIRD.screen_share,
+    };
     render_preview_with(
         eng,
         rec,
@@ -1675,7 +1676,7 @@ pub(crate) fn render_preview(
         false,
         &|| false,
         None,
-        drag_long_edge,
+        detail,
     )
 }
 
@@ -1697,9 +1698,9 @@ pub(crate) fn render_preview_with(
     binned: bool,
     stale: &(dyn Fn() -> bool + Sync),
     live: Option<InstanceId>,
-    drag_long_edge: f32,
+    detail: PreviewDetail,
 ) -> Result<PreviewOut, String> {
-    let (req, frame_px) = whole_photo_request(eng, rec, shown, quality, binned, drag_long_edge)?;
+    let (req, frame_px) = whole_photo_request(eng, rec, shown, quality, binned, detail)?;
     let t0 = std::time::Instant::now();
     let render = preview_with(req, live, stale);
     let rendered = match shown {
@@ -1724,6 +1725,7 @@ pub(crate) fn render_preview_with(
         rec: Some(Arc::clone(rec)),
         session_id: crate::session::SessionId::default(),
         binned,
+        fit_long_edge: detail.fit.long_edge_of(frame_px),
         elapsed_ms,
         stack_ms,
         image: GpuImage::of(eng.gpu(), tex, Some(Arc::clone(rec))),
@@ -1737,7 +1739,7 @@ fn whole_photo_request(
     shown: Shown,
     quality: Quality,
     binned: bool,
-    drag_long_edge: f32,
+    detail: PreviewDetail,
 ) -> Result<(RenderRequest, crate::geometry::ImageSize), String> {
     let whole = RenderRequest::full(RenderScale::SOURCE);
     let frame = match shown {
@@ -1745,13 +1747,12 @@ fn whole_photo_request(
         Shown::Developed => eng.render_size_of(Caller::Plan, rec, whole, Developed(Display)),
     }
     .map_err(|e| e.to_string())?;
-    let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
     let scale = match quality {
-        Quality::Final => fit_proxy_scale,
-        Quality::Interactive => RenderScale::fitting(drag_long_edge, frame),
+        Quality::Final => detail.fit.scale_of(frame),
+        Quality::Interactive => RenderScale::fitting(detail.interactive_long_edge, frame),
         Quality::Quick => RenderScale::fitting(QUICK_LONG_EDGE, frame),
     };
-    let req = RenderRequest::full(scale).develop_at(fit_proxy_scale);
+    let req = RenderRequest::full(scale).develop_at(detail.fit.develop_scale_of(frame));
     Ok((
         if binned { req.binned() } else { req },
         ImageSize::new(frame.w, frame.h),
@@ -1782,6 +1783,7 @@ pub(crate) fn render_curve_histogram(
     eng: &Engine,
     rec: &EditRecord,
     inst: &Instance,
+    fit: FitRoom,
     binned: bool,
     stale: Cancel,
     _: &crate::readback::OffTheUiThread,
@@ -1795,9 +1797,8 @@ pub(crate) fn render_curve_histogram(
             input,
         )
         .map_err(|e| e.to_string())?;
-    let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
     let hist_scale = RenderScale::fitting(HISTOGRAM_LONG_EDGE, frame);
-    let mut req = RenderRequest::full(hist_scale).develop_at(fit_proxy_scale);
+    let mut req = RenderRequest::full(hist_scale).develop_at(fit.develop_scale_of(frame));
     if binned {
         req = req.binned();
     }
@@ -1958,6 +1959,7 @@ pub(crate) enum InFlight {
     Tiles,
     FitRefreshACommitAskedFor,
     StaleZoomTiles,
+    FitResize,
     Preview,
     ProxyUpgrade,
     LookWhileZoomed,
@@ -2209,6 +2211,10 @@ const POLLED: &[Polled] = &[
         },
     },
     Polled {
+        poll: |s, p| crate::fit_size::resize_the_fit_once_the_stage_settled(s, p.clock, p.tx),
+        owes: |s| s.a_fit_resize_is_owed().then_some(InFlight::FitResize),
+    },
+    Polled {
         poll: |s, _| crate::export_ui::poll(s),
         owes: |s| s.exporting.in_flight().then_some(InFlight::Export),
     },
@@ -2323,6 +2329,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                         s.an_interactive_render_took(p.elapsed_ms);
                     }
                     if p.quality == Quality::Final {
+                        s.session.shown.fit_long_edge = p.fit_long_edge;
                         s.session.shown.fit.a_final_landed(p.generation, p.edit_rev);
                         if p.binned {
                             s.set_open_stage(OpenStage::Binned);
@@ -2379,17 +2386,21 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                         *stale_zoom_tiles = ZoomTiles::Refreshing;
                     }
                 }
-            } else if !s.session.jobs.rendered.is_pending()
-                && s.session
-                    .shown
-                    .render_in_flight
-                    .is_some_and(|g| g != current_gen)
-            {
-                s.clear_render_busy();
+            } else {
+                if !s.session.jobs.rendered.is_pending()
+                    && s.session
+                        .shown
+                        .render_in_flight
+                        .is_some_and(|g| g != current_gen)
+                {
+                    s.clear_render_busy();
+                }
+                return Needs::NOTHING;
             }
         }
         Err(e) => {
             s.preview_asks.forget_the_ask();
+            s.no_fit_renders_at_this_size();
             if !s.session.jobs.rendered.is_pending() {
                 s.clear_render_busy();
             }
@@ -2425,6 +2436,7 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                         s.set_preview(p.image);
                         s.publish_readbacks(p.readbacks);
                         s.has_preview = true;
+                        s.session.shown.fit_long_edge = p.fit_long_edge;
                         s.session.shown.fit.drew_at_least(p.edit_rev);
                         s.session.shown.fit.landed(p.crop_view, p.rec);
                     }

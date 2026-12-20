@@ -2173,7 +2173,10 @@ mod tests {
         while t.to_develop.is_empty() {
             let (_, landed) = t.land(0.0, &mut Tx::default());
             landed_from_stand_in.extend(landed);
-            assert!(std::time::Instant::now() < deadline, "stand-in never landed");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stand-in never landed"
+            );
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(

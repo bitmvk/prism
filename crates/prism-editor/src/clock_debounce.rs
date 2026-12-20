@@ -28,8 +28,15 @@ impl<T> ClockDebounce<T> {
         self.waiting = Waiting::Nothing;
     }
 
+    pub(crate) fn pending(&self) -> Option<&T> {
+        match &self.waiting {
+            Waiting::Nothing => None,
+            Waiting::RequestedSinceThePoll(value) | Waiting::Until { value, .. } => Some(value),
+        }
+    }
+
     pub(crate) fn is_pending(&self) -> bool {
-        !matches!(self.waiting, Waiting::Nothing)
+        self.pending().is_some()
     }
 
     pub(crate) fn take_due(&mut self, clock: f64, tx: &mut Tx) -> Option<T> {

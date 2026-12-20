@@ -701,13 +701,18 @@ fn marquee_dots_along_segment(
             let radius = base_radius
                 * inside_scale
                 * grow
-                * if lit { MARQUEE_ACTIVE_RADIUS_BOOST } else { 1.0 };
+                * if lit {
+                    MARQUEE_ACTIVE_RADIUS_BOOST
+                } else {
+                    1.0
+                };
             let fade_strength = match fade {
                 Fade::Steady => 1.0,
                 Fade::In => 0.25 + 0.75 * fade.at(along),
                 Fade::Out => 0.2 + 0.8 * fade.at(along),
             };
-            let alpha = (MARQUEE_PHASE_ALPHAS[phase] * medium_alpha * fade_strength).clamp(0.0, 1.0);
+            let alpha =
+                (MARQUEE_PHASE_ALPHAS[phase] * medium_alpha * fade_strength).clamp(0.0, 1.0);
             if alpha > 0.02 {
                 shape = draw_marquee_dot(shape, at, radius, color.alpha(alpha), lit);
             }

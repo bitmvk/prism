@@ -285,9 +285,10 @@ fn two_positive_f32s(t: &Tiff<'_>, entries: &[Entry], tag: u16) -> Option<(f32, 
 }
 
 fn sub_ifd_offsets(t: &Tiff<'_>, entries: &[Entry]) -> Vec<usize> {
-    let Some(e) = entries.iter().find(|e| {
-        e.tag == tag::SUB_IFDS && matches!(e.typ, field_type::LONG | field_type::IFD)
-    }) else {
+    let Some(e) = entries
+        .iter()
+        .find(|e| e.tag == tag::SUB_IFDS && matches!(e.typ, field_type::LONG | field_type::IFD))
+    else {
         return Vec::new();
     };
     let count = (e.count as usize).min(MAX_TIFF_IFDS_SCANNED);

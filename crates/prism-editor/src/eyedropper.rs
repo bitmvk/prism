@@ -1,6 +1,7 @@
 use crate::UiIcon;
 use crate::document::DrawnVersion;
 use crate::document::Progress;
+use crate::fit_size::FitRoom;
 use crate::geometry::StagePt;
 use crate::gpu_image::GpuImage;
 use crate::jobs::{AppWake, Background};
@@ -229,12 +230,21 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
         pick,
     };
     let binned = s.session.shown.uses_binned_stage;
+    let fit = s.fit_room();
     s.eyedropper.req.request(move || {
         let epoch = job.epoch;
         let rgb = guard(
             move || {
                 let superseded = || epochs.load(Ordering::SeqCst) != epoch || life.ended();
-                sample_color(&eng, &rec, InputInItsFrame(id), pos, binned, &superseded)
+                sample_color(
+                    &eng,
+                    &rec,
+                    InputInItsFrame(id),
+                    pos,
+                    fit,
+                    binned,
+                    &superseded,
+                )
             },
             |e| e,
         );
@@ -247,6 +257,7 @@ fn sample_color<T>(
     rec: &EditRecord,
     input: T,
     pos: Pt,
+    fit: FitRoom,
     binned: bool,
     stale: Cancel,
 ) -> Result<[f32; 3], String>
@@ -272,7 +283,7 @@ where
     let min = Pt::new(corner(pos.x, frame.w), corner(pos.y, frame.h));
     let square = Rect::new(min, Pt::new(min.x + side, min.y + side));
     let mut req = RenderRequest::full(scale)
-        .develop_at(scale)
+        .develop_at(fit.develop_scale_of(frame))
         .region(eng.region_of(rec, square, scale).map_err(err)?);
     if binned {
         req = req.binned();
@@ -437,6 +448,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     s.eyedropper.last_preview_start_clock = Some(s.clock);
     crate::test_seam::note(crate::test_seam::Seen::EyedropperPreviewStarted);
     let binned = s.session.shown.uses_binned_stage;
+    let fit = s.fit_room();
     s.eyedropper.preview_req.request(move || {
         let epoch = job.epoch;
         let img = guard(
@@ -449,7 +461,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
                     crate::choose_in_record(&eng, rec, id, &schema, value)
                 })
                 .map_err(|e| e.to_string())?;
-                masks::render_preview(&eng, &rec, mask, binned, &stale)
+                masks::render_preview(&eng, &rec, mask, fit, binned, &stale)
             },
             |e| e,
         );
@@ -713,7 +725,16 @@ pub(crate) fn scene(s: &mut State) {
         return;
     };
     let pos = Pt::new(0.5, 0.5);
-    let rgb = sample_color(&eng, rec, InputInItsFrame(id), pos, false, NEVER_STALE).ok();
+    let rgb = sample_color(
+        &eng,
+        rec,
+        InputInItsFrame(id),
+        pos,
+        s.fit_room(),
+        false,
+        NEVER_STALE,
+    )
+    .ok();
     if let Some(a) = &mut s.eyedropper.armed {
         a.sample = Some(Sample {
             map,

@@ -63,6 +63,7 @@ pub struct State {
     pub(crate) overlay_live_rect: Live<[f32; 4]>,
     pub(crate) view_geometry: RefCell<crate::gpu_image::ViewGeometry>,
     pub(crate) tile_worker: tiles::TileWorker,
+    pub(crate) released: crate::release::ReleasedOffTheUiThread,
     pub(crate) rows_cache: Cell<Option<(RowsKey, Option<Rows>)>>,
     pub(crate) toasts: chrome::Toasts,
     panel: EditorPanel,
@@ -169,6 +170,7 @@ impl State {
 
     pub(crate) fn metrics_changed(&mut self) {
         self.sync_stage_target();
+        self.wake_to_resize_the_fit();
     }
 
     #[cfg(test)]
@@ -216,6 +218,7 @@ impl State {
             overlay_live_rect: Live::new([0.0; 4]),
             view_geometry: RefCell::default(),
             tile_worker: tiles::TileWorker::new(&wake),
+            released: Default::default(),
             rows_cache: Cell::new(None),
             toasts: chrome::Toasts::default(),
             panel: EditorPanel::Closed,
@@ -384,7 +387,8 @@ impl State {
     pub(crate) fn replace_session(&mut self, session: crate::session::Session) {
         self.tile_worker.cancel();
         self.preview_asks.forget();
-        self.session = session;
+        let left = std::mem::replace(&mut self.session, session);
+        self.released.drop_later(left.into_what_is_heavy_to_drop());
         self.publish_live_transform();
     }
 

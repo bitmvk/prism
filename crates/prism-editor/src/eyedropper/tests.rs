@@ -545,6 +545,7 @@ fn a_pick_on_a_highlight_above_one_returns_it_above_one() {
         rec,
         prism_core::render::Working,
         pos,
+        crate::fit_size::FitRoom::UNMEASURED,
         false,
         prism_core::render::NEVER_STALE,
     )

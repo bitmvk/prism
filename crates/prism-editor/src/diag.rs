@@ -2,34 +2,42 @@ use crate::media::Media;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Once, OnceLock};
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Once, OnceLock};
+use std::time::{Duration, Instant};
 
 const DIAG_FILE: &str = "diag.log";
 const MAX_RETAINED_BYTES: usize = 96 * 1024;
 const KIB_PER_MIB: u64 = 1024;
+const LONGEST_WAIT_FOR_THE_LINES_LOGGED_SO_FAR: Duration = Duration::from_secs(2);
 
-struct DiagWriter {
-    path: PathBuf,
-    started: Instant,
+struct LoggedLine {
+    since_start: Duration,
+    msg: String,
 }
 
-static WRITER: OnceLock<Mutex<DiagWriter>> = OnceLock::new();
+enum ToTheWriter {
+    Append(LoggedLine),
+    SayOnceWritten(Sender<()>),
+}
+
+struct DiagLog {
+    path: PathBuf,
+    started: Instant,
+    to_the_writer: Sender<ToTheWriter>,
+}
+
+static LOG: OnceLock<DiagLog> = OnceLock::new();
 static HOOK: Once = Once::new();
 
 pub(crate) fn init(app_dir: Option<&Path>, platform_info: Option<String>) {
     let Some(app_dir) = app_dir else {
         return;
     };
-    let path = app_dir.join(DIAG_FILE);
     let mut fresh = false;
-    WRITER.get_or_init(|| {
+    LOG.get_or_init(|| {
         fresh = true;
-        trim_to_fit(&path);
-        Mutex::new(DiagWriter {
-            path,
-            started: Instant::now(),
-        })
+        DiagLog::writing_to(app_dir.join(DIAG_FILE))
     });
     if !fresh {
         return;
@@ -63,6 +71,7 @@ fn install_panic_hook() {
                 .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
                 .unwrap_or_else(|| "unknown".to_string());
             log(format!("panic payload={payload} location={location}"));
+            wait_for_the_lines_logged_so_far();
             previous(info);
         }));
     });
@@ -128,43 +137,86 @@ fn parse_vm_rss_mb(status: &str) -> Option<u64> {
     Some(kib / KIB_PER_MIB)
 }
 
-impl DiagWriter {
-    fn append(&self, msg: &str) {
-        let elapsed = self.started.elapsed();
-        let rss = current_rss_mb()
-            .map(|mb| format!("{mb}MB"))
-            .unwrap_or_else(|| "?".to_string());
-        let line = format!(
-            "[+{}.{:03}s rss={}] {}\n",
-            elapsed.as_secs(),
-            elapsed.subsec_millis(),
-            rss,
-            msg
-        );
-        let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        else {
-            return;
-        };
-        let _ = file.write_all(line.as_bytes());
-        let _ = file.flush();
+fn append(path: &Path, LoggedLine { since_start, msg }: &LoggedLine) {
+    let rss = current_rss_mb()
+        .map(|mb| format!("{mb}MB"))
+        .unwrap_or_else(|| "?".to_string());
+    let line = format!(
+        "[+{}.{:03}s rss={}] {}\n",
+        since_start.as_secs(),
+        since_start.subsec_millis(),
+        rss,
+        msg
+    );
+    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    let _ = file.write_all(line.as_bytes());
+    let _ = file.flush();
+}
+
+fn write_each_until_the_log_is_gone(path: &Path, logged: &Receiver<ToTheWriter>) {
+    trim_to_fit(path);
+    for next in logged {
+        match next {
+            ToTheWriter::Append(line) => append(path, &line),
+            ToTheWriter::SayOnceWritten(written) => {
+                let _ = written.send(());
+            }
+        }
     }
 }
 
-pub(crate) fn log(msg: impl AsRef<str>) {
-    let Some(writer) = WRITER.get() else {
-        return;
-    };
-    let writer = writer.lock().unwrap_or_else(|p| p.into_inner());
-    writer.append(msg.as_ref());
+impl DiagLog {
+    fn writing_to(path: PathBuf) -> Self {
+        let (to_the_writer, logged) = channel();
+        let writers_path = path.clone();
+        let spawned = crate::test_seam::spawn("prism-diag", move || {
+            write_each_until_the_log_is_gone(&writers_path, &logged)
+        });
+        if let Err(e) = spawned {
+            eprintln!("prism: no diagnostic log, its writer can't start: {e}");
+        }
+        Self {
+            path,
+            started: Instant::now(),
+            to_the_writer,
+        }
+    }
+
+    fn log(&self, msg: String) {
+        let _ = self.to_the_writer.send(ToTheWriter::Append(LoggedLine {
+            since_start: self.started.elapsed(),
+            msg,
+        }));
+    }
+
+    fn wait_for_the_lines_logged_so_far(&self) {
+        let (say_written, written) = channel();
+        if self
+            .to_the_writer
+            .send(ToTheWriter::SayOnceWritten(say_written))
+            .is_ok()
+        {
+            let _ = written.recv_timeout(LONGEST_WAIT_FOR_THE_LINES_LOGGED_SO_FAR);
+        }
+    }
+}
+
+pub(crate) fn log(msg: impl Into<String>) {
+    if let Some(log) = LOG.get() {
+        log.log(msg.into());
+    }
+}
+
+pub(crate) fn wait_for_the_lines_logged_so_far() {
+    if let Some(log) = LOG.get() {
+        log.wait_for_the_lines_logged_so_far();
+    }
 }
 
 pub(crate) fn log_path() -> Option<PathBuf> {
-    let writer = WRITER.get()?;
-    let writer = writer.lock().unwrap_or_else(|p| p.into_inner());
-    Some(writer.path.clone())
+    LOG.get().map(|log| log.path.clone())
 }
 
 fn sanitize_text(s: &str) -> String {
@@ -203,6 +255,7 @@ fn snapshot_from(path: Option<&Path>, platform_info: Option<String>) -> String {
 }
 
 pub(crate) fn snapshot(media: &dyn Media) -> String {
+    wait_for_the_lines_logged_so_far();
     let path = log_path();
     snapshot_from(path.as_deref(), media.platform_diagnostics())
 }
@@ -249,15 +302,33 @@ mod tests {
     }
 
     #[test]
+    fn every_line_logged_before_a_wait_is_on_disk_after_it_in_the_order_logged() {
+        const LINES: usize = 200;
+        let dir = temp_dir("order");
+        let path = dir.join(DIAG_FILE);
+        let log = DiagLog::writing_to(path.clone());
+        for i in 0..LINES {
+            log.log(format!("line-{i}"));
+        }
+        log.wait_for_the_lines_logged_so_far();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let logged: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.split_once("] ").map(|(_, msg)| msg))
+            .collect();
+        let expected: Vec<String> = (0..LINES).map(|i| format!("line-{i}")).collect();
+        assert_eq!(logged, expected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_log_round_trips_through_a_snapshot() {
         let dir = temp_dir("roundtrip");
         let path = dir.join(DIAG_FILE);
-        let writer = DiagWriter {
-            path: path.clone(),
-            started: Instant::now(),
-        };
-        writer.append("first breadcrumb");
-        writer.append("second breadcrumb");
+        let log = DiagLog::writing_to(path.clone());
+        log.log("first breadcrumb".into());
+        log.log("second breadcrumb".into());
+        log.wait_for_the_lines_logged_so_far();
         let text = snapshot_from(Some(&path), Some("platform=test".into()));
         assert!(text.contains("version="));
         assert!(text.contains("platform=test\n"));

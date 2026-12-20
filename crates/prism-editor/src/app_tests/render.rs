@@ -1,4 +1,5 @@
 use super::*;
+use crate::fit_size::FitRoom;
 use crate::geometry::ImageSize;
 use crate::geometry::StagePt;
 use crate::geometry::StageSize;
@@ -27,6 +28,7 @@ fn stale_render_answers_never_reach_the_preview() {
                 rec: None,
                 session_id: crate::session::SessionId::default(),
                 binned: false,
+                fit_long_edge: 0,
                 elapsed_ms: 0,
                 stack_ms: 0,
                 image: gpu_image(4, 4, &[255u8, 0, 0, 255].repeat(16)),
@@ -71,10 +73,14 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
 
     for i in 0..3 {
         rt.update(|s, _| {
+            make_drags_coarse(s);
             s.apply(Change::GESTURE_STEP, |_| {});
         });
         settle(&mut rt, "interactive frame", is_drag_frame);
-        assert!(preview_long_edge(&rt.state) < 1600, "frame {i} is coarse");
+        assert!(
+            preview_long_edge(&rt.state) < fit_long_edge(&rt.state),
+            "frame {i} is coarse"
+        );
         let d = eng.debug_stats();
         assert_eq!(d.proxy_builds, before.proxy_builds, "no proxy rebuild");
         assert_eq!(d.proxy_bytes, before.proxy_bytes);
@@ -84,7 +90,7 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
         s.apply(Change::COMPLETED, |_| {});
     });
     settle(&mut rt, "final frame", idle);
-    assert_eq!(preview_long_edge(&rt.state), 1600);
+    assert_eq!(preview_long_edge(&rt.state), fit_long_edge(&rt.state));
     assert_eq!(
         eng.debug_stats().proxy_builds,
         before.proxy_builds,
@@ -96,6 +102,7 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
 fn a_late_interactive_frame_never_replaces_the_final() {
     let mut rt = big_opened();
     rt.update(|s, _| {
+        make_drags_coarse(s);
         s.apply(Change::GESTURE_STEP, |_| {});
     });
     settle(&mut rt, "interactive frame", is_drag_frame);
@@ -105,7 +112,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
         s.apply(Change::COMPLETED, |_| {});
     });
     settle(&mut rt, "final frame", idle);
-    assert_eq!(preview_long_edge(&rt.state), 1600);
+    assert_eq!(preview_long_edge(&rt.state), fit_long_edge(&rt.state));
     let final_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
 
     assert!(
@@ -123,6 +130,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 rec: None,
                 session_id: crate::session::SessionId::default(),
                 binned: false,
+                fit_long_edge: 0,
                 elapsed_ms: 0,
                 stack_ms: 0,
                 image: gpu_image(4, 4, &[255u8, 0, 0, 255].repeat(16)),
@@ -137,7 +145,11 @@ fn a_late_interactive_frame_never_replaces_the_final() {
     for _ in 0..10 {
         frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
-    assert_eq!(preview_long_edge(&rt.state), 1600, "the final stays");
+    assert_eq!(
+        preview_long_edge(&rt.state),
+        fit_long_edge(&rt.state),
+        "the final stays"
+    );
     assert_eq!(
         rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap(),
         final_pixels,
@@ -160,7 +172,10 @@ fn a_geometry_drag_reuses_the_proxy() {
         hold_a_pointer_down(s);
     });
     for angle in [3.0f32, 7.0, 12.0] {
-        rt.update(|s, _| set_param(s, id, &path, angle, Progress::GestureStep));
+        rt.update(|s, _| {
+            make_drags_coarse(s);
+            set_param(s, id, &path, angle, Progress::GestureStep);
+        });
         settle(
             &mut rt,
             "interactive straighten",
@@ -175,6 +190,7 @@ fn a_geometry_drag_reuses_the_proxy() {
     }
 
     rt.update(|s, _| {
+        make_drags_coarse(s);
         let_the_pointer_go(s);
         set_param(s, id, &path, 12.0, Progress::Completed);
     });
@@ -187,7 +203,7 @@ fn a_geometry_drag_reuses_the_proxy() {
         )
         .unwrap()
         .long_edge()
-        .min(PREVIEW_LONG_EDGE as u32);
+        .min(fit_long_edge(&rt.state));
     assert_eq!(preview_long_edge(&rt.state), expected);
     assert!(expected as f32 > rt.state.drag_long_edge());
 }
@@ -220,7 +236,11 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
         );
     });
     settle(&mut rt, "final after burst", idle);
-    assert_eq!(preview_long_edge(&rt.state), 1600, "final frame landed");
+    assert_eq!(
+        preview_long_edge(&rt.state),
+        fit_long_edge(&rt.state),
+        "final frame landed"
+    );
     assert_eq!(
         eng.debug_stats().proxy_builds,
         before,
@@ -244,7 +264,11 @@ fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
     settle(&mut rt, "coarse during the drag", is_drag_frame);
     rt.pointer_up(x + 30.0, y);
     settle(&mut rt, "full after release", idle);
-    assert_eq!(preview_long_edge(&rt.state), 1600, "release renders final");
+    assert_eq!(
+        preview_long_edge(&rt.state),
+        fit_long_edge(&rt.state),
+        "release renders final"
+    );
 }
 
 #[test]
@@ -378,7 +402,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
                 version: crate::document::DrawnVersion::next(),
             },
             scale: RenderScale::new(pyramid.level_scale(level)),
-            develop: RenderScale::new(pyramid.proxy_scale_for(level)),
+            develop: pyramid.develop_scale(level, FitRoom::UNMEASURED),
             px_rect,
             uv,
             rec: rec_arc.clone(),
@@ -969,9 +993,9 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
         let long = frame.0.max(frame.1) as f32;
         let expected_fit = (PREVIEW_LONG_EDGE / long).min(1.0);
         assert!(
-            (p.fit_scale - expected_fit).abs() < 1e-6,
-            "frame {frame:?}: fit_scale={} expected={expected_fit}",
-            p.fit_scale
+            (p.level0_scale - expected_fit).abs() < 1e-6,
+            "frame {frame:?}: level0_scale={} expected={expected_fit}",
+            p.level0_scale
         );
         assert!(
             (p.level_scale(p.max_level) - 1.0).abs() < 1e-6,
@@ -1141,7 +1165,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
 
     for level in [0u8, pyramid.max_level] {
         let scale = pyramid.level_scale(level);
-        let proxy_scale = pyramid.proxy_scale_for(level);
+        let proxy_scale = pyramid.develop_scale(level, FitRoom::UNMEASURED);
         let (tx, ty) = (1u32, 1u32);
 
         let make_job = |x: u32, y: u32| tiles::TileJob {
@@ -1157,7 +1181,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
                 version: crate::document::DrawnVersion::next(),
             },
             scale: RenderScale::new(scale),
-            develop: RenderScale::new(proxy_scale),
+            develop: proxy_scale,
             px_rect: pyramid.tile_px_rect(level, x, y).unwrap(),
             uv: pyramid.tile_uv(level, x, y).unwrap(),
             rec: rec_arc.clone(),
@@ -1187,7 +1211,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let render_union = |ux0: u32, uy0: u32, uw: u32, uh: u32| -> Vec<u8> {
             let region = prism_core::Region::new(ux0 as i32, uy0 as i32, uw as i32, uh as i32);
             let req = RenderRequest::full(RenderScale::new(scale))
-                .develop_at(RenderScale::new(proxy_scale))
+                .develop_at(proxy_scale)
                 .region(region);
             let (out, _) = eng
                 .render(
@@ -1252,7 +1276,8 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
             "level {level} vertical neighbours A+C must match union A∪C within 1 code (got max_diff={max_diff_v})"
         );
         eprintln!(
-            "SEAM_CHECK level={level} scale={scale:.3} proxy={proxy_scale:.3}: max_diff_h={max_diff_h} max_diff_v={max_diff_v}"
+            "SEAM_CHECK level={level} scale={scale:.3} proxy={:.3}: max_diff_h={max_diff_h} max_diff_v={max_diff_v}",
+            proxy_scale.get()
         );
     }
 }
@@ -1623,7 +1648,7 @@ fn trimming_the_tile_cache_keeps_only_the_protected_tiles() {
             &on_screen(HashSet::new(), drawn),
         );
     }
-    cache.drop_the_unprotected(&[slot(1), slot(3)].into());
+    drop(cache.take_the_unprotected(&[slot(1), slot(3)].into()));
     let kept: Vec<u32> = (0..4)
         .filter(|&tx| cache.get(&slot(tx)).is_some())
         .collect();
@@ -1702,7 +1727,7 @@ fn a_tile_batch_copies_its_tiles_in_one_submit() {
         ty0: 0,
         ty1: gy - 1,
         scale: RenderScale::new(pyramid.level_scale(level)),
-        develop: RenderScale::new(pyramid.proxy_scale_for(level)),
+        develop: pyramid.develop_scale(level, FitRoom::UNMEASURED),
         binned: false,
         rec: rt.state.preview_record().expect("an open photo"),
         session_id: session.id(),
@@ -1790,7 +1815,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     let visible = pyramid.prioritized_tiles(level, visible_uv, 0);
     let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
     let scale = pyramid.level_scale(level);
-    let proxy_scale = pyramid.proxy_scale_for(level);
+    let proxy_scale = pyramid.develop_scale(level, FitRoom::UNMEASURED);
 
     let run_per_tile = |rec_arc: &Arc<EditRecord>,
                         edit_rev: crate::document::DrawnVersion|
@@ -1813,7 +1838,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
                     version: edit_rev,
                 },
                 scale: RenderScale::new(scale),
-                develop: RenderScale::new(proxy_scale),
+                develop: proxy_scale,
                 px_rect,
                 uv,
                 rec: rec_arc.clone(),
@@ -1847,7 +1872,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
             ty0,
             ty1,
             scale: RenderScale::new(scale),
-            develop: RenderScale::new(proxy_scale),
+            develop: proxy_scale,
             binned: false,
             rec: rec_arc.clone(),
             session_id: crate::session::SessionId::default(),
@@ -2233,6 +2258,7 @@ fn fit_layer_and_tiles_stay_consistent() {
                 rec: None,
                 session_id: crate::session::SessionId::default(),
                 binned: false,
+                fit_long_edge: 0,
                 elapsed_ms: 0,
                 stack_ms: 0,
                 image: gpu_image(8, 4, &[255u8, 0, 255, 255].repeat(32)),
@@ -2719,11 +2745,11 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
         crate::test_seam::fits_applied(),
         vec![
             (expected_gen, Quality::Quick, QUICK_LONG_EDGE as u32),
-            (expected_gen, Quality::Final, PREVIEW_LONG_EDGE as u32),
+            (expected_gen, Quality::Final, fit_long_edge(&rt.state)),
         ],
-        "slow fit edit must apply Quick (~400 px) then Final (1600 px) in order"
+        "slow fit edit must apply Quick (~400 px) then the Final that fits the stage in order"
     );
-    assert_eq!(preview_long_edge(&rt.state), PREVIEW_LONG_EDGE as u32);
+    assert_eq!(preview_long_edge(&rt.state), fit_long_edge(&rt.state));
     assert_eq!(
         eng.debug_stats().proxy_builds,
         proxy_builds_before,
@@ -2818,7 +2844,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     settle(&mut rt, "fast fit edit", idle);
     assert_eq!(
         crate::test_seam::fits_applied(),
-        vec![(expected_gen, Quality::Final, PREVIEW_LONG_EDGE as u32)],
+        vec![(expected_gen, Quality::Final, fit_long_edge(&rt.state))],
         "fast fit photo must skip the 400 px quick pass"
     );
 
@@ -2883,7 +2909,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     settle(&mut rt, "final landed", idle);
     let current_gen = rt.state.preview_asks.current().0;
     let final_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
-    assert_eq!(preview_long_edge(&rt.state), PREVIEW_LONG_EDGE as u32);
+    assert_eq!(preview_long_edge(&rt.state), fit_long_edge(&rt.state));
 
     for stale_gen in [current_gen, current_gen.saturating_sub(1)] {
         rt.update(|s, _| {
@@ -2898,6 +2924,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
                     rec: None,
                     session_id: crate::session::SessionId::default(),
                     binned: false,
+                    fit_long_edge: 0,
                     elapsed_ms: 5,
                     stack_ms: 5,
                     image: gpu_image(400, 200, &[255u8, 0, 0, 255].repeat(400 * 200)),
@@ -2912,7 +2939,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
         rt.frame(1.0 / 60.0);
         assert_eq!(
             preview_long_edge(&rt.state),
-            PREVIEW_LONG_EDGE as u32,
+            fit_long_edge(&rt.state),
             "late Quick (gen={stale_gen}) must not replace Final (gen={current_gen})"
         );
         assert_eq!(
@@ -3102,7 +3129,7 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
         "open must progress Embedded -> Binned -> Full in order"
     );
     assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(2400, 3600));
-    assert_eq!(preview_long_edge(&rt.state), PREVIEW_LONG_EDGE as u32);
+    assert_eq!(preview_long_edge(&rt.state), fit_long_edge(&rt.state));
 }
 
 #[test]
@@ -4453,7 +4480,7 @@ fn a_whole_level_batch(
         ty0: 0,
         ty1: gy - 1,
         scale: RenderScale::new(pyramid.level_scale(level)),
-        develop: RenderScale::new(pyramid.proxy_scale_for(level)),
+        develop: pyramid.develop_scale(level, FitRoom::UNMEASURED),
         binned: false,
         rec,
         session_id: session.id(),
@@ -5279,7 +5306,7 @@ fn releasing_a_slow_geometry_drag_goes_from_the_warped_preview_straight_to_the_f
     settle(&mut rt, "release", idle);
     assert_eq!(
         crate::test_seam::fits_applied(),
-        vec![(released, Quality::Final, PREVIEW_LONG_EDGE as u32)],
+        vec![(released, Quality::Final, fit_long_edge(&rt.state))],
         "the release shows no 400 px quick render over the warped preview"
     );
 }
@@ -5295,6 +5322,67 @@ fn big_desk() -> Runtime<State> {
 
 fn on_screen_fit_long_edge(s: &State) -> f32 {
     s.zoom().fit_long_edge_px(s.preview_aspect())
+}
+
+fn the_fit_fills_its_physical_pixels(s: &State) -> bool {
+    preview_long_edge(s) == (on_screen_fit_long_edge(s) - 0.01).ceil() as u32
+}
+
+#[test]
+fn the_fit_renders_at_the_stages_physical_pixels_and_follows_the_stage_when_it_resizes() {
+    const DISPLAY_SCALE: f32 = 2.0;
+    const STAGE_LONG_EDGE_PT: f32 = 1200.0;
+    let mut rt = big_opened_at(ImageSize::new(3000, 1500));
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
+    rt.set_viewport((1440.0, 900.0), DISPLAY_SCALE);
+    rt.frame(1.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "the HiDPI layout", idle);
+    let beside_the_stage = 1440.0 - on_screen_fit_long_edge(&rt.state) / DISPLAY_SCALE;
+
+    rt.set_viewport(
+        (STAGE_LONG_EDGE_PT + beside_the_stage, 1100.0),
+        DISPLAY_SCALE,
+    );
+    rt.frame(1.0);
+    let physical = STAGE_LONG_EDGE_PT * DISPLAY_SCALE;
+    settle(&mut rt, "a 2400 px wide fit", |s| {
+        (on_screen_fit_long_edge(s) - physical).abs() <= 1.0 && idle(s)
+    });
+    assert!(
+        the_fit_fills_its_physical_pixels(&rt.state),
+        "the settled fit is {} px on a {physical} px stage",
+        preview_long_edge(&rt.state)
+    );
+    assert_eq!(
+        rt.state.drag_long_edge(),
+        preview_long_edge(&rt.state) as f32,
+        "a drag at full detail is as sharp as the fit it settles to"
+    );
+
+    let renders = crate::test_seam::fits_applied().len();
+    rt.set_viewport((1000.0, 900.0), 1.0);
+    rt.frame(1.0);
+    settle(&mut rt, "a small window", |s| {
+        on_screen_fit_long_edge(s) < PREVIEW_LONG_EDGE && idle(s)
+    });
+    assert!(preview_long_edge(&rt.state) < PREVIEW_LONG_EDGE as u32);
+    assert!(the_fit_fills_its_physical_pixels(&rt.state));
+    assert_eq!(
+        crate::test_seam::fits_applied().len(),
+        renders + 1,
+        "one resize renders the fit once"
+    );
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        crate::test_seam::fits_applied().len(),
+        renders + 1,
+        "a stage at rest renders nothing"
+    );
 }
 
 fn a_slow_interactive_render() -> u64 {

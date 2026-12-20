@@ -6,6 +6,7 @@ use crate::app_tests::{
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
 use crate::history::Dir;
+use crate::render::PREVIEW_LONG_EDGE;
 use crate::{Change, Progress};
 use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render};
@@ -2153,6 +2154,7 @@ fn masked_luma(
         eng,
         rec,
         curve,
+        crate::fit_size::FitRoom::UNMEASURED,
         false,
         prism_core::render::NEVER_STALE,
         &crate::readback::OffTheUiThread::checked_by_a_test(),
@@ -2336,6 +2338,7 @@ fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_anothe
             &eng,
             &rec,
             &curve,
+            crate::fit_size::FitRoom::UNMEASURED,
             false,
             prism_core::render::NEVER_STALE,
             &crate::readback::OffTheUiThread::checked_by_a_test()

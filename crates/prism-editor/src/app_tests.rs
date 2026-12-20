@@ -621,8 +621,21 @@ fn preview_long_edge(s: &State) -> u32 {
     s.preview.with_rgba(|w, h, _| w.max(h)).unwrap_or(0)
 }
 
-fn is_drag_frame(s: &State) -> bool {
-    (preview_long_edge(s) as f32 - s.drag_long_edge()).abs() <= 1.0
+fn fit_long_edge(s: &State) -> u32 {
+    s.fit_room().long_edge_of(s.session.shown.base_frame_px)
+}
+
+fn is_drag_frame(_: &State) -> bool {
+    crate::test_seam::fits_applied()
+        .last()
+        .is_some_and(|&(_, quality, _)| quality == Quality::Interactive)
+}
+
+fn make_drags_coarse(s: &mut State) {
+    let slow = crate::drag_detail::DRAG_SLOW_MS as u64 + 30;
+    while s.drag_detail() != crate::drag_detail::DragDetail::THIRD {
+        s.an_interactive_render_took(slow);
+    }
 }
 
 pub(super) fn big_opened() -> Runtime<State> {
@@ -649,7 +662,7 @@ pub(super) fn big_opened_at(size: ImageSize) -> Runtime<State> {
     settle(&mut rt, "big photo", |s| s.has_preview && idle(s));
     assert_eq!(
         preview_long_edge(&rt.state),
-        1600,
+        fit_long_edge(&rt.state),
         "the full preview landed"
     );
     rt
