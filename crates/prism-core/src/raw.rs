@@ -2,7 +2,10 @@ use crate::color::{Cct, Chromaticity, Primaries};
 use crate::dng::{Layout, Stage};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
-use crate::io::{Cfa, GainMap, IoError, LensInfo, LensWarp, Mosaic, SourceImage, SourcePixels};
+use crate::io::{
+    Cfa, CodePixel, CodePixels, GainMap, IoError, LensInfo, LensWarp, Mosaic, Rgb8Pixels,
+    SourceImage, SourcePixels,
+};
 use crate::util::fill_rows_in_parallel;
 use rawler::RawImage;
 use rawler::decoders::{Orientation, RawDecodeParams, WellKnownIFD};
@@ -46,7 +49,7 @@ impl FullRes {
 }
 
 fn normalize(v: f32, black: f32, white: f32) -> f32 {
-    ((v - black) / (white - black).max(1.0)).max(0.0)
+    SampleLevels::between(black, white).normalized(v)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,6 +382,42 @@ pub(crate) fn quick_bin_factor(size: Size, period: u32) -> Option<u32> {
     Some(n)
 }
 
+fn binned_codes<P: CodePixel>(
+    rgb8: &Rgb8Pixels,
+    codes: &[P],
+    size: Size,
+    bin: usize,
+) -> Vec<[f32; 4]> {
+    binned_rgba(codes, size, bin, |code| rgb8.linear(code.rgba()))
+}
+
+fn binned_rgba<P: Copy + Sync>(
+    pixels: &[P],
+    size: Size,
+    bin: usize,
+    texel_of: impl Fn(P) -> [f32; 4] + Sync,
+) -> Vec<[f32; 4]> {
+    let (w, h) = (size.w as usize, size.h as usize);
+    let (bw, bh) = (w.div_ceil(bin), h.div_ceil(bin));
+    let mut out = vec![[0.0f32; 4]; bw * bh];
+    fill_rows_in_parallel(&mut out, bw, |by, binned_row| {
+        let ys = by * bin..(by * bin + bin).min(h);
+        for (bx, binned) in binned_row.iter_mut().enumerate() {
+            let xs = bx * bin..(bx * bin + bin).min(w);
+            let mut sum = [0.0f32; 4];
+            for y in ys.clone() {
+                for pixel in &pixels[y * w..][xs.clone()] {
+                    let texel = texel_of(*pixel);
+                    sum.iter_mut().zip(texel).for_each(|(s, v)| *s += v);
+                }
+            }
+            let per_pixel = 1.0 / (xs.len() * ys.len()) as f32;
+            *binned = sum.map(|s| s * per_pixel);
+        }
+    });
+    out
+}
+
 pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
     let bin_u = bin.max(1) as usize;
     let sw = src.size.w as usize;
@@ -447,60 +486,15 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                 cam_to_xyz: m.cam_to_xyz,
             })
         }
-        SourcePixels::Rgb(d) => {
-            let mut out = vec![[0.0f32; 4]; bw * bh];
-            fill_rows_in_parallel(&mut out, bw, |by, binned_row| {
-                let y0 = by * bin_u;
-                let y1 = (y0 + bin_u).min(sh);
-                for (bx, binned) in binned_row.iter_mut().enumerate() {
-                    let x0 = bx * bin_u;
-                    let x1 = (x0 + bin_u).min(sw);
-                    let mut acc = [0.0f32; 4];
-                    let mut cnt = 0u32;
-                    for y in y0..y1 {
-                        let row = y * sw;
-                        for x in x0..x1 {
-                            let p = d[row + x];
-                            acc[0] += p[0];
-                            acc[1] += p[1];
-                            acc[2] += p[2];
-                            acc[3] += p[3];
-                            cnt += 1;
-                        }
-                    }
-                    let inv = if cnt > 0 { 1.0 / cnt as f32 } else { 0.0 };
-                    *binned = [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv];
-                }
-            });
-            SourcePixels::Rgb(out)
+        SourcePixels::Rgb(texels) => {
+            SourcePixels::Rgb(binned_rgba(texels, src.size, bin_u, |texel| texel))
         }
-        SourcePixels::Rgb8(rgb8) => {
-            let mut out = vec![[0.0f32; 4]; bw * bh];
-            fill_rows_in_parallel(&mut out, bw, |by, binned_row| {
-                let y0 = by * bin_u;
-                let y1 = (y0 + bin_u).min(sh);
-                for (bx, binned) in binned_row.iter_mut().enumerate() {
-                    let x0 = bx * bin_u;
-                    let x1 = (x0 + bin_u).min(sw);
-                    let mut acc = [0.0f32; 4];
-                    let mut cnt = 0u32;
-                    for y in y0..y1 {
-                        let row = y * sw;
-                        for x in x0..x1 {
-                            let p = rgb8.pixel_at(row + x);
-                            acc[0] += p[0];
-                            acc[1] += p[1];
-                            acc[2] += p[2];
-                            acc[3] += p[3];
-                            cnt += 1;
-                        }
-                    }
-                    let inv = if cnt > 0 { 1.0 / cnt as f32 } else { 0.0 };
-                    *binned = [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv];
-                }
-            });
-            SourcePixels::Rgb(out)
-        }
+        SourcePixels::Rgb8(rgb8) => SourcePixels::Rgb(match rgb8.pixels() {
+            CodePixels::Grey(codes) => binned_codes(rgb8, codes, src.size, bin_u),
+            CodePixels::GreyAlpha(codes) => binned_codes(rgb8, codes, src.size, bin_u),
+            CodePixels::Rgb(codes) => binned_codes(rgb8, codes, src.size, bin_u),
+            CodePixels::Rgba(codes) => binned_codes(rgb8, codes, src.size, bin_u),
+        }),
     };
     let mut img = SourceImage::new(
         src.id.clone(),
@@ -1300,42 +1294,64 @@ impl Develop {
         ys: Range<usize>,
     ) -> Vec<f32> {
         let mut out = vec![0.0f32; xs.len() * ys.len()];
-        let sensor_order = self.orientation == Orient::Normal && self.blacklevel.len() == 1;
         fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
-            let y = ys.start + row;
-            if sensor_order {
-                self.sensor_order_mosaic_row(data, xs.clone(), y, texels);
-                return;
-            }
-            for (t, x) in texels.iter_mut().zip(xs.clone()) {
-                let (sx, sy) = self.map(x, y);
-                let c = self.color(sx, sy);
-                *t = self.sample(data, sx, sy, c as usize);
-            }
+            self.mosaic_row(data, xs.clone(), ys.start + row, texels);
         });
         out
     }
 
-    fn sensor_order_mosaic_row<S: RawSample>(
-        &self,
-        data: &[S],
-        xs: Range<usize>,
-        y: usize,
-        texels: &mut [f32],
-    ) {
-        let (_, _, period, _) = self.cfa.as_ref().expect("a mosaic source has a CFA");
-        let black = self.blacklevel[0];
-        let range_of_colour = self.whitelevel.map(|white| (white - black).max(1.0));
-        let range_at_phase: Vec<f32> = (0..*period)
-            .map(|k| range_of_colour[self.color(xs.start + k, y) as usize])
-            .collect();
-        let ay = self.y0 + y;
-        let row = &data[ay * self.fw + self.x0 + xs.start..][..xs.len()];
-        for (out, raw) in texels.chunks_mut(*period).zip(row.chunks(*period)) {
-            for ((t, v), range) in out.iter_mut().zip(raw).zip(&range_at_phase) {
-                *t = ((v.value() - black) / range).max(0.0);
+    fn mosaic_row<S: RawSample>(&self, data: &[S], xs: Range<usize>, y: usize, texels: &mut [f32]) {
+        let levels = self.levels_along_row(xs.start, y);
+        let walk = self.sensor_walk(xs.start, y);
+        let blocks = texels.chunks_mut(levels.len());
+        if walk.step == SensorWalk::NEXT_SAMPLE {
+            let row = &data[walk.first..][..xs.len()];
+            for (block, raw) in blocks.zip(row.chunks(levels.len())) {
+                for ((t, v), level) in block.iter_mut().zip(raw).zip(&levels) {
+                    *t = level.normalized(v.value());
+                }
+            }
+            return;
+        }
+        let mut at = walk.first;
+        for block in blocks {
+            for (t, level) in block.iter_mut().zip(&levels) {
+                *t = level.normalized(data[at].value());
+                at = at.wrapping_add_signed(walk.step);
             }
         }
+    }
+
+    fn sensor_walk(&self, x: usize, y: usize) -> SensorWalk {
+        let (sx, sy) = self.map(x, y);
+        let (transposed, flip_x, flip_y) = self.orientation.fractional();
+        let (stride, reversed) = match transposed {
+            false => (SensorWalk::NEXT_SAMPLE, flip_x),
+            true => (self.fw as isize, flip_y),
+        };
+        SensorWalk {
+            first: (self.y0 + sy) * self.fw + self.x0 + sx,
+            step: if reversed { -stride } else { stride },
+        }
+    }
+
+    fn levels_along_row(&self, x: usize, y: usize) -> Vec<SampleLevels> {
+        const VECTORIZABLE_BLOCK: usize = 64;
+        let black_period = match self.orientation.transposes() {
+            true => self.bl_h,
+            false => self.bl_w,
+        };
+        let period = lcm(self.cfa().width, black_period as u32) as usize;
+        let of_phase: Vec<SampleLevels> = (0..period.min(self.ow - x))
+            .map(|phase| {
+                let (sx, sy) = self.map(x + phase, y);
+                let black = self.black(self.x0 + sx, self.y0 + sy, 0);
+                let white = self.whitelevel[self.color(sx, sy) as usize];
+                SampleLevels::between(black, white)
+            })
+            .collect();
+        let whole_periods = VECTORIZABLE_BLOCK.div_ceil(of_phase.len());
+        of_phase.repeat(whole_periods)
     }
 
     fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {
@@ -1357,6 +1373,47 @@ impl Develop {
         }
     }
 
+    fn binned_mosaic_texels<S: RawSample>(
+        &self,
+        data: &[S],
+        bin: usize,
+        bw: usize,
+        bh: usize,
+    ) -> Vec<f32> {
+        let cfa = self.cfa();
+        let same_colour = SameColourInWindow::of(cfa, bin.min(self.ow));
+        let windows: Vec<usize> = (0..bw)
+            .map(|bx| cfa_window(bx, bin, self.ow).start)
+            .collect();
+        let mut out = vec![0.0f32; bw * bh];
+        fill_rows_in_parallel(&mut out, bw, |by, sites| {
+            let site_colours: Vec<u8> = (0..cfa.width)
+                .map(|bx| cfa.color_at(bx, by as u32))
+                .collect();
+            let mut samples = vec![0.0f32; self.ow];
+            let mut counts = vec![0u32; bw];
+            for y in cfa_window(by, bin, self.oh) {
+                self.mosaic_row(data, 0..self.ow, y, &mut samples);
+                let same_colour = same_colour.on_row(y);
+                for (((sum, count), start), colour) in (sites.iter_mut())
+                    .zip(&mut counts)
+                    .zip(&windows)
+                    .zip(site_colours.iter().cycle())
+                {
+                    let offsets = same_colour.in_window_from(*start, *colour);
+                    for offset in offsets {
+                        *sum += samples[start + offset];
+                    }
+                    *count += offsets.len() as u32;
+                }
+            }
+            for (sum, count) in sites.iter_mut().zip(counts).filter(|(_, n)| *n > 0) {
+                *sum /= count as f32;
+            }
+        });
+        out
+    }
+
     fn binned_of<S: RawSample>(
         &self,
         data: &[S],
@@ -1367,27 +1424,7 @@ impl Develop {
         let bh = self.oh.div_ceil(bin);
         match self.kind {
             DevKind::Cfa => {
-                let cfa = self.cfa();
-                let mut out = vec![0.0f32; bw * bh];
-                fill_rows_in_parallel(&mut out, bw, |by, sites| {
-                    let ys = cfa_window(by, bin, self.oh);
-                    for (bx, site) in sites.iter_mut().enumerate() {
-                        let site_colour = cfa.color_at(bx as u32, by as u32);
-                        let mut sum = 0.0f32;
-                        let mut cnt = 0u32;
-                        for y in ys.clone() {
-                            for x in cfa_window(bx, bin, self.ow) {
-                                let (sx, sy) = self.map(x, y);
-                                let c = self.color(sx, sy);
-                                if c == site_colour {
-                                    sum += self.sample(data, sx, sy, c as usize);
-                                    cnt += 1;
-                                }
-                            }
-                        }
-                        *site = if cnt > 0 { sum / cnt as f32 } else { 0.0 };
-                    }
-                });
+                let out = self.binned_mosaic_texels(data, bin, bw, bh);
                 Ok((
                     SourcePixels::Mosaic(self.mosaic(out)),
                     Primaries::REC709,
@@ -1456,6 +1493,78 @@ impl Develop {
                 ))
             }
         }
+    }
+}
+
+struct SensorWalk {
+    first: usize,
+    step: isize,
+}
+
+impl SensorWalk {
+    const NEXT_SAMPLE: isize = 1;
+}
+
+#[derive(Clone, Copy)]
+struct SampleLevels {
+    black: f32,
+    range: f32,
+}
+
+impl SampleLevels {
+    fn between(black: f32, white: f32) -> Self {
+        Self {
+            black,
+            range: (white - black).max(1.0),
+        }
+    }
+
+    fn normalized(self, v: f32) -> f32 {
+        ((v - self.black) / self.range).max(0.0)
+    }
+}
+
+const CFA_COLOURS: usize = 3;
+
+type OffsetsOfEachColour = [Vec<usize>; CFA_COLOURS];
+
+struct SameColourInWindow {
+    by_row_phase: Vec<Vec<OffsetsOfEachColour>>,
+}
+
+struct SameColourOnRow<'a> {
+    by_start_phase: &'a [OffsetsOfEachColour],
+}
+
+impl SameColourInWindow {
+    fn of(cfa: &Cfa, window_len: usize) -> Self {
+        let offsets = |x: u32, y: u32, colour: usize| -> Vec<usize> {
+            (0..window_len)
+                .filter(|dx| cfa.color_at(x + *dx as u32, y) as usize == colour)
+                .collect()
+        };
+        Self {
+            by_row_phase: (0..cfa.height)
+                .map(|y| {
+                    (0..cfa.width)
+                        .map(|x| std::array::from_fn(|colour| offsets(x, y, colour)))
+                        .collect()
+                })
+                .collect(),
+        }
+    }
+
+    fn on_row(&self, y: usize) -> SameColourOnRow<'_> {
+        SameColourOnRow {
+            by_start_phase: &self.by_row_phase[y % self.by_row_phase.len()],
+        }
+    }
+}
+
+impl SameColourOnRow<'_> {
+    fn in_window_from(&self, start: usize, colour: u8) -> &[usize] {
+        let phase = wrap_into_period(start, self.by_start_phase.len());
+        &self.by_start_phase[phase][colour as usize]
     }
 }
 
@@ -1638,6 +1747,96 @@ mod tests {
             bl_h: 1,
             bl_cpp: 1,
             whitelevel: [1000.0; 3],
+        }
+    }
+
+    fn mosaic_sample(dev: &Develop, data: &[u16], x: usize, y: usize) -> f32 {
+        let (sx, sy) = dev.map(x, y);
+        dev.sample(data, sx, sy, dev.color(sx, sy) as usize)
+    }
+
+    fn site_averaged_sample_by_sample(
+        dev: &Develop,
+        data: &[u16],
+        bin: usize,
+        [bx, by]: [usize; 2],
+    ) -> f32 {
+        let cfa = dev.cfa();
+        let site_colour = cfa.color_at(bx as u32, by as u32);
+        let same_colour: Vec<f32> = cfa_window(by, bin, dev.oh)
+            .flat_map(|y| cfa_window(bx, bin, dev.ow).map(move |x| (x, y)))
+            .filter(|&(x, y)| cfa.color_at(x as u32, y as u32) == site_colour)
+            .map(|(x, y)| mosaic_sample(dev, data, x, y))
+            .collect();
+        match same_colour.len() {
+            0 => 0.0,
+            n => same_colour.iter().fold(0.0, |sum, v| sum + v) / n as f32,
+        }
+    }
+
+    #[test]
+    fn mosaic_rows_and_bins_equal_the_samples_read_one_by_one_in_every_orientation() {
+        let (fw, fh) = (160usize, 150usize);
+        let data: Vec<u16> = (0..fw * fh).map(|i| (i * 1013 % 65536) as u16).collect();
+        let black_tables = [
+            (vec![512.0], [1, 1]),
+            (vec![500.0, 510.0, 520.0, 530.0], [2, 2]),
+            ((0..12).map(|i| 400.0 + i as f32).collect(), [4, 3]),
+        ];
+        for (n, flat) in patterns() {
+            for orientation in ORIENTATIONS {
+                for (black, [bl_w, bl_h]) in &black_tables {
+                    let crop = (3, 1, 149, 139);
+                    let mut dev = develop(DevKind::Cfa, Some((n, &flat)), fw, crop, orientation);
+                    dev.blacklevel = black.clone();
+                    (dev.bl_w, dev.bl_h) = (*bl_w, *bl_h);
+                    dev.whitelevel = [60000.0, 62000.0, 64000.0];
+                    let case = format!("{n}×{n} {orientation:?} black {bl_w}×{bl_h}");
+                    let (xs, ys) = (5..dev.ow, 3..dev.oh);
+                    let one_by_one: Vec<f32> = (ys.clone())
+                        .flat_map(|y| xs.clone().map(move |x| (x, y)))
+                        .map(|(x, y)| mosaic_sample(&dev, &data, x, y))
+                        .collect();
+                    let rows = dev.mosaic_texels(DevData::U16(&data), xs, ys);
+                    assert!(rows == one_by_one, "{case}: developed rows");
+                    for bin in [n, 2 * n, 2 * n + 1] {
+                        let (bw, bh) = (dev.ow.div_ceil(bin), dev.oh.div_ceil(bin));
+                        let one_by_one: Vec<f32> = (0..bh)
+                            .flat_map(|by| (0..bw).map(move |bx| [bx, by]))
+                            .map(|site| site_averaged_sample_by_sample(&dev, &data, bin, site))
+                            .collect();
+                        let binned = dev.binned_mosaic_texels(&data, bin, bw, bh);
+                        assert!(binned == one_by_one, "{case}: bin {bin}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn binning_8_bit_codes_equals_binning_the_linear_values_they_stand_for() {
+        let size = Size::new(7, 5);
+        let lut = std::array::from_fn(|i| (i as f32 / 255.0).powi(2));
+        for channels in 1..=4u8 {
+            let bytes = (0..size.w * size.h * channels as u32)
+                .map(|i| (i * 37 % 256) as u8)
+                .collect();
+            let rgb8 = Rgb8Pixels::new(bytes, channels, lut);
+            let codes = rgb8.rgba_codes(size.w as usize, 0..size.w as usize, 0..size.h as usize);
+            let linear = codes.texels.iter().map(|c| rgb8.linear(*c)).collect();
+            let binned = |pixels: SourcePixels| {
+                let id = SourceId("codes".into());
+                let src = SourceImage::new(id, 1, size, Primaries::REC709, pixels);
+                match bin_source_image(&src, 3).pixels {
+                    SourcePixels::Rgb(texels) => texels,
+                    other => panic!("8-bit and float pixels bin to float texels, not {other:?}"),
+                }
+            };
+            assert_eq!(
+                binned(SourcePixels::Rgb8(rgb8.clone())),
+                binned(SourcePixels::Rgb(linear)),
+                "{channels} channels"
+            );
         }
     }
 

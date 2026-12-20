@@ -1,5 +1,7 @@
 use super::Engine;
 use crate::geom::Size;
+use crate::gpu::GpuContext;
+use crate::lock::Leaf;
 
 const WORKGROUP_SIDE: u32 = 8;
 const STRIDE_UNIFORM_BYTES: usize = 16;
@@ -7,6 +9,12 @@ const STRIDE_UNIFORM_BYTES: usize = 16;
 pub(crate) struct SampleEvery {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
+    latest_stride: Leaf<Option<StrideUniform>>,
+}
+
+struct StrideUniform {
+    stride: u32,
+    buffer: wgpu::Buffer,
 }
 
 impl SampleEvery {
@@ -61,7 +69,26 @@ impl SampleEvery {
             compilation_options: Default::default(),
             cache: None,
         });
-        Self { pipeline, layout }
+        Self {
+            pipeline,
+            layout,
+            latest_stride: Leaf::default(),
+        }
+    }
+
+    fn stride_buffer(&self, gpu: &GpuContext, stride: u32) -> wgpu::Buffer {
+        let mut latest = self.latest_stride.lock();
+        if let Some(uniform) = latest.as_ref().filter(|u| u.stride == stride) {
+            return uniform.buffer.clone();
+        }
+        let mut block = [0u8; STRIDE_UNIFORM_BYTES];
+        block[..size_of::<u32>()].copy_from_slice(&stride.to_le_bytes());
+        let buffer = crate::gpu::uniform(gpu, &block);
+        *latest = Some(StrideUniform {
+            stride,
+            buffer: buffer.clone(),
+        });
+        buffer
     }
 }
 
@@ -100,9 +127,7 @@ impl Engine {
         let pass = self
             .sample_every
             .get_or_init(|| SampleEvery::new(&gpu.device));
-        let mut uniform = [0u8; STRIDE_UNIFORM_BYTES];
-        uniform[..4].copy_from_slice(&stride.to_le_bytes());
-        let stride_buffer = crate::gpu::uniform(gpu, &uniform);
+        let stride_buffer = pass.stride_buffer(gpu, stride);
         let group = gpu.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sample every"),
             layout: &pass.layout,
@@ -189,5 +214,18 @@ mod tests {
             })
             .collect();
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn previews_sampled_at_one_stride_share_its_uniform_buffer() {
+        let gpu = crate::testing::gpu();
+        let eng = crate::engine::KeyedEngine::new(gpu, Registry::new(DeviceLimits::DESKTOP)).engine;
+        let display = super::super::display_texture(eng.gpu(), Size::new(8, 8));
+        let before = eng.debug_stats().gpu.buffers_created;
+        let sizes: Vec<u32> = [2, 2, 4, 4]
+            .map(|stride| eng.display_sampled_every(&display, stride).width())
+            .into();
+        assert_eq!(sizes, [4, 4, 2, 2]);
+        assert_eq!(eng.debug_stats().gpu.buffers_created - before, 2);
     }
 }

@@ -37,10 +37,10 @@ use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{BufferRange, GpuContext, Img, LutVolume, Recording, Res, Stitcher, rgba_f32};
 use crate::internal::{
     FilterBlendParams, GUIDED_AB_FORMAT, GuidedAbHParams, GuidedAbVParams, GuidedMomentsHParams,
-    GuidedMomentsVParams, Internal, InternalParams, MaskCombineParams, MaskFinishParams,
-    MaskMixParams, ProxyDownsampleParams, RangeSampleParams, ResampleInChunksParams,
-    ResampleParams, ResampleWarpParams, StampFromProxyParams, StampIntoParams, WARP_TABLE,
-    WbScaleParams,
+    GuidedMomentsVParams, Internal, InternalParams, LinearizeCodesParams, MaskCombineParams,
+    MaskFinishParams, MaskMixParams, ProxyDownsampleParams, RangeSampleParams,
+    ResampleInChunksParams, ResampleParams, ResampleWarpParams, StampFromProxyParams,
+    StampIntoParams, WARP_TABLE, WbScaleParams,
 };
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, ParamPath};

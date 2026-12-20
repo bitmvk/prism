@@ -33,6 +33,7 @@ impl Engine {
 
     pub fn trim_caches(&self) {
         self.caches.release_idle();
+        self.gpu.release_idle_readback();
     }
 
     pub fn cache_bytes(&self) -> u64 {

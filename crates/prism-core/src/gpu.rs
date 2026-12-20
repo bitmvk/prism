@@ -77,6 +77,7 @@ pub struct GpuContext {
     device_lost: Arc<std::sync::atomic::AtomicBool>,
     counters: Arc<GpuCounters>,
     frames_in_flight: Arc<Leaf<FramesInFlight>>,
+    idle_readback: Arc<Leaf<Readback>>,
     shared_by_every_test_of_the_process: bool,
 }
 
@@ -97,6 +98,7 @@ impl GpuContext {
             device_lost: lost,
             counters: Arc::default(),
             frames_in_flight: Arc::default(),
+            idle_readback: Arc::default(),
             shared_by_every_test_of_the_process: false,
         }
     }
@@ -112,6 +114,7 @@ impl GpuContext {
             device_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             counters: Arc::default(),
             frames_in_flight: Arc::default(),
+            idle_readback: Arc::default(),
             shared_by_every_test_of_the_process: false,
         }
     }
@@ -119,6 +122,7 @@ impl GpuContext {
     pub(crate) fn counted_separately(self) -> Self {
         Self {
             counters: Arc::default(),
+            idle_readback: Arc::default(),
             ..self
         }
     }
@@ -309,6 +313,33 @@ impl GpuContext {
         }))
         .map_err(|e| GpuError::Device(e.to_string()))?;
         Ok(Self::new(device, queue))
+    }
+
+    fn read_rows(
+        &self,
+        tex: &wgpu::Texture,
+        area: Region,
+        row: impl FnMut(usize, &[u8]),
+    ) -> Result<(), GpuError> {
+        self.read_rows_after(None, tex, area, row)
+    }
+
+    fn read_rows_after(
+        &self,
+        work: Option<&mut Recording>,
+        tex: &wgpu::Texture,
+        area: Region,
+        row: impl FnMut(usize, &[u8]),
+    ) -> Result<(), GpuError> {
+        let mut readback = std::mem::take(&mut *self.idle_readback.lock());
+        readback.rows_after(self, work, tex, area, row)?;
+        let every_staging_buffer_is_unmapped = readback;
+        *self.idle_readback.lock() = every_staging_buffer_is_unmapped;
+        Ok(())
+    }
+
+    pub(crate) fn release_idle_readback(&self) {
+        *self.idle_readback.lock() = Readback::default();
     }
 
     pub fn wait(&self) -> Result<(), GpuError> {
@@ -636,8 +667,8 @@ const COPY_ROW_ALIGNMENT: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
 const STAGING_BUFFERS_IN_TURN: usize = 2;
 
-#[derive(Default)]
-pub(crate) struct Readback {
+#[derive(Debug, Default)]
+struct Readback {
     staging: [Option<wgpu::Buffer>; STAGING_BUFFERS_IN_TURN],
 }
 
@@ -688,11 +719,6 @@ impl BandLayout<'_> {
 }
 
 impl Readback {
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.staging.iter().all(Option::is_none)
-    }
-
     fn staging(&mut self, gpu: &GpuContext, turn: usize, bytes: u64) -> wgpu::Buffer {
         match &self.staging[turn] {
             Some(b) if b.size() >= bytes => b.clone(),
@@ -707,16 +733,6 @@ impl Readback {
                 b
             }
         }
-    }
-
-    pub(crate) fn rows(
-        &mut self,
-        gpu: &GpuContext,
-        tex: &wgpu::Texture,
-        area: Region,
-        row: impl FnMut(usize, &[u8]),
-    ) -> Result<(), GpuError> {
-        self.rows_after(gpu, None, tex, area, row)
     }
 
     fn rows_after(
@@ -834,16 +850,12 @@ impl<P: Copy + Default> Stitcher<P> {
         );
         let bytes = texel_bytes(tex.format()) as usize;
         let px = &mut self.px;
-        let pool = work.pool;
-        let mut readback = pool.take_readback();
-        let read = readback.rows_after(gpu, Some(work), tex, in_tex, |y, row| {
+        gpu.read_rows_after(Some(work), tex, in_tex, |y, row| {
             let dst = &mut px[(oy + y) * stride + ox..][..rect.w as usize];
             dst.iter_mut()
                 .zip(row.chunks_exact(bytes))
                 .for_each(|(d, b)| *d = texel(b));
-        });
-        pool.give_back_readback(readback);
-        read
+        })
     }
 
     pub(crate) fn finish(self) -> (Size, Vec<P>) {
@@ -915,7 +927,7 @@ pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4
     let decode = rgba_f32(tex.format())?;
     let bytes = texel_bytes(tex.format()) as usize;
     let mut out = Vec::with_capacity(tex.width() as usize * tex.height() as usize);
-    Readback::default().rows(gpu, tex, whole(tex), |_, row| {
+    gpu.read_rows(tex, whole(tex), |_, row| {
         out.extend(row.chunks_exact(bytes).map(decode))
     })?;
     Ok(out)
@@ -925,7 +937,7 @@ pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>
     let mut out = Vec::with_capacity(
         tex.width() as usize * tex.height() as usize * texel_bytes(tex.format()) as usize,
     );
-    Readback::default().rows(gpu, tex, whole(tex), |_, row| out.extend_from_slice(row))?;
+    gpu.read_rows(tex, whole(tex), |_, row| out.extend_from_slice(row))?;
     Ok(out)
 }
 
@@ -1227,7 +1239,7 @@ pub(crate) fn core_group0_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
 type RegistryShaders = std::collections::HashSet<crate::wgsl::assemble::ToolShaders>;
 
 struct CachedPipeline {
-    compiled: Arc<Compiled>,
+    compiled_once: Arc<std::sync::OnceLock<Arc<Compiled>>>,
     made_from: Vec<crate::wgsl::assemble::ToolShaders>,
 }
 
@@ -1345,7 +1357,9 @@ impl PipelineCache {
 
     #[cfg(feature = "test-util")]
     pub(crate) fn len(&self) -> usize {
-        self.map.lock().len()
+        (self.map.lock().values())
+            .filter(|p| p.compiled_once.get().is_some())
+            .count()
     }
 
     #[cfg(feature = "test-util")]
@@ -1359,56 +1373,57 @@ impl PipelineCache {
             .loop_budget_on
             .load(std::sync::atomic::Ordering::Relaxed);
         let key = (unit.id.clone(), budget && unit.budget.is_some());
-        if let Some(c) = self.map.lock().get(&key) {
-            return c.compiled.clone();
-        }
-        let d = &gpu.device;
-        let mk = |entries: &[wgpu::BindGroupLayoutEntry]| {
-            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: None,
-                entries,
-            })
-        };
-        let g1: Vec<_> = unit
-            .g1
-            .iter()
-            .enumerate()
-            .map(|(i, b)| entry(i as u32, b))
-            .collect();
-        let g2: Vec<_> = unit
-            .g2
-            .iter()
-            .enumerate()
-            .map(|(i, b)| entry(i as u32, b))
-            .collect();
-        let layouts = [mk(&core_group0_layout_entries()), mk(&g1), mk(&g2)];
-        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: None,
-            bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1]), Some(&layouts[2])],
-            immediate_size: 0,
-        });
-        let module = create_shader_module(d, &unit.shader(budget));
-        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: None,
-            layout: Some(&pl),
-            module: &module,
-            entry_point: Some(&unit.entry),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let c = Arc::new(Compiled {
-            pipeline,
-            layouts,
-            workgroup: unit.workgroup,
-        });
-        self.map.lock().insert(
-            key,
-            CachedPipeline {
-                compiled: c.clone(),
+        let compiled_once = self
+            .map
+            .lock()
+            .entry(key)
+            .or_insert_with(|| CachedPipeline {
+                compiled_once: Arc::default(),
                 made_from: unit.made_from.clone(),
-            },
-        );
-        c
+            })
+            .compiled_once
+            .clone();
+        compiled_once
+            .get_or_init(|| Arc::new(compile(&gpu.device, unit, budget)))
+            .clone()
+    }
+}
+
+fn compile(device: &wgpu::Device, unit: &ShaderUnit, loop_budget: bool) -> Compiled {
+    let layout_of = |entries: &[wgpu::BindGroupLayoutEntry]| {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries,
+        })
+    };
+    let entries_of = |binds: &[Bind]| -> Vec<wgpu::BindGroupLayoutEntry> {
+        (binds.iter().enumerate())
+            .map(|(i, b)| entry(i as u32, b))
+            .collect()
+    };
+    let layouts = [
+        layout_of(&core_group0_layout_entries()),
+        layout_of(&entries_of(&unit.g1)),
+        layout_of(&entries_of(&unit.g2)),
+    ];
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1]), Some(&layouts[2])],
+        immediate_size: 0,
+    });
+    let module = create_shader_module(device, &unit.shader(loop_budget));
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: Some(&pipeline_layout),
+        module: &module,
+        entry_point: Some(&unit.entry),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    Compiled {
+        pipeline,
+        layouts,
+        workgroup: unit.workgroup,
     }
 }
 
@@ -1873,6 +1888,48 @@ mod tests {
 
     fn filled(gpu: &GpuContext, value: f32) -> Img {
         Img::upload_pod(gpu, SIDE, FORMAT, &[value; 16], "filled")
+    }
+
+    #[test]
+    fn reading_textures_one_after_another_reuses_the_staging_buffer_until_it_is_released() {
+        let gpu = crate::testing::gpu().counted_separately();
+        let (first, second) = (filled(&gpu, 0.25), filled(&gpu, 0.75));
+        let before = gpu.counts().buffers_created;
+        let created = || gpu.counts().buffers_created - before;
+        for _ in 0..3 {
+            for (img, value) in [(&first, 0.25), (&second, 0.75)] {
+                let texels = read_texture(&gpu, img.texture()).unwrap();
+                assert!(texels.iter().all(|t| t[0] == value), "{texels:?}");
+            }
+        }
+        assert_eq!(created(), 1);
+        gpu.release_idle_readback();
+        read_texture_raw(&gpu, first.texture()).unwrap();
+        assert_eq!(created(), 2, "a released staging buffer is gone");
+    }
+
+    #[test]
+    fn threads_that_miss_the_same_pipeline_together_share_one_compilation() {
+        const THREADS: usize = 8;
+        let gpu = crate::testing::gpu();
+        let pipelines = PipelineCache::default();
+        let unit = crate::internal::Internal::WbScale.unit();
+        let all_ready = std::sync::Barrier::new(THREADS);
+        let compiled: Vec<Arc<Compiled>> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    s.spawn(|| {
+                        all_ready.wait();
+                        pipelines.get(&gpu, &unit)
+                    })
+                })
+                .collect();
+            (threads.into_iter())
+                .map(|t| t.join().expect("a compiling thread does not panic"))
+                .collect()
+        });
+        assert!(compiled.iter().all(|c| Arc::ptr_eq(c, &compiled[0])));
+        assert_eq!(pipelines.len(), 1);
     }
 
     #[test]

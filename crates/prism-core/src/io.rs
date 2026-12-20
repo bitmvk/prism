@@ -2,9 +2,11 @@ use crate::color::{ColorSpace, Primaries, TransferFn};
 use crate::edit::{EditRecord, SavedRecord, SourceId};
 use crate::geom::{Mat3, Size};
 use crate::raw::Original;
-use crate::util::hash_bytes;
+use crate::util::{fill_rows_in_parallel, hash_bytes};
 pub use crate::warp::LensWarp;
+use std::borrow::Cow;
 use std::io::{Cursor, Read, Seek};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -383,46 +385,209 @@ impl Rgb8Pixels {
         }
     }
 
-    pub(crate) fn pixel_at(&self, index: usize) -> [f32; 4] {
-        let at = index * self.channels as usize;
+    pub(crate) fn linear(&self, [r, g, b, alpha]: [u8; 4]) -> [f32; 4] {
+        [
+            self.lut[r as usize],
+            self.lut[g as usize],
+            self.lut[b as usize],
+            alpha as f32 / LARGEST_8_BIT_CODE,
+        ]
+    }
+
+    pub(crate) fn pixels(&self) -> CodePixels<'_> {
+        fn whole<const CHANNELS: usize>(bytes: &[u8]) -> &[[u8; CHANNELS]] {
+            let (pixels, partial) = bytes.as_chunks();
+            assert!(partial.is_empty(), "rgb8 bytes are whole pixels");
+            pixels
+        }
         match self.channels {
-            1 => {
-                let v = self.lut[self.bytes[at] as usize];
-                [v, v, v, 1.0]
-            }
-            2 => {
-                let v = self.lut[self.bytes[at] as usize];
-                [v, v, v, self.bytes[at + 1] as f32 / 255.0]
-            }
-            3 => [
-                self.lut[self.bytes[at] as usize],
-                self.lut[self.bytes[at + 1] as usize],
-                self.lut[self.bytes[at + 2] as usize],
-                1.0,
-            ],
-            _ => [
-                self.lut[self.bytes[at] as usize],
-                self.lut[self.bytes[at + 1] as usize],
-                self.lut[self.bytes[at + 2] as usize],
-                self.bytes[at + 3] as f32 / 255.0,
-            ],
+            1 => CodePixels::Grey(whole(&self.bytes)),
+            2 => CodePixels::GreyAlpha(whole(&self.bytes)),
+            3 => CodePixels::Rgb(whole(&self.bytes)),
+            4 => CodePixels::Rgba(whole(&self.bytes)),
+            other => panic!("rgb8 source has 1 to 4 channels, not {other}"),
         }
     }
 
-    pub(crate) fn texels_region(
+    pub(crate) fn rgba_codes(
         &self,
-        width: usize,
-        xs: std::ops::Range<usize>,
-        ys: std::ops::Range<usize>,
-    ) -> Vec<[f32; 4]> {
-        let mut out = Vec::with_capacity((xs.end - xs.start) * (ys.end - ys.start));
-        for y in ys {
-            for x in xs.clone() {
-                out.push(self.pixel_at(y * width + x));
+        source_width: usize,
+        xs: Range<usize>,
+        ys: Range<usize>,
+    ) -> RgbaCodes<'_> {
+        let packed_row_stride = xs.len();
+        let packed = match self.pixels() {
+            CodePixels::Rgba(pixels) => {
+                return RgbaCodes {
+                    texels: Cow::Borrowed(&pixels[ys.start * source_width + xs.start..]),
+                    row_stride: source_width,
+                };
             }
+            CodePixels::Grey(pixels) => packed_rgba_codes(pixels, source_width, xs, ys),
+            CodePixels::GreyAlpha(pixels) => packed_rgba_codes(pixels, source_width, xs, ys),
+            CodePixels::Rgb(pixels) => packed_rgba_codes(pixels, source_width, xs, ys),
+        };
+        RgbaCodes {
+            texels: Cow::Owned(packed),
+            row_stride: packed_row_stride,
         }
-        out
     }
+}
+
+const LARGEST_8_BIT_CODE: f32 = u8::MAX as f32;
+const LARGEST_16_BIT_CODE: f32 = u16::MAX as f32;
+
+pub(crate) enum CodePixels<'a> {
+    Grey(&'a [[u8; 1]]),
+    GreyAlpha(&'a [[u8; 2]]),
+    Rgb(&'a [[u8; 3]]),
+    Rgba(&'a [[u8; 4]]),
+}
+
+pub(crate) struct RgbaCodes<'a> {
+    pub(crate) texels: Cow<'a, [[u8; 4]]>,
+    pub(crate) row_stride: usize,
+}
+
+pub(crate) trait CodePixel: Copy + Sync {
+    fn rgba(self) -> [u8; 4];
+}
+
+impl CodePixel for [u8; 1] {
+    fn rgba(self) -> [u8; 4] {
+        let [grey] = self;
+        [grey, grey, grey, u8::MAX]
+    }
+}
+
+impl CodePixel for [u8; 2] {
+    fn rgba(self) -> [u8; 4] {
+        let [grey, alpha] = self;
+        [grey, grey, grey, alpha]
+    }
+}
+
+impl CodePixel for [u8; 3] {
+    fn rgba(self) -> [u8; 4] {
+        let [r, g, b] = self;
+        [r, g, b, u8::MAX]
+    }
+}
+
+impl CodePixel for [u8; 4] {
+    fn rgba(self) -> [u8; 4] {
+        self
+    }
+}
+
+fn packed_rgba_codes<P: CodePixel>(
+    pixels: &[P],
+    source_width: usize,
+    xs: Range<usize>,
+    ys: Range<usize>,
+) -> Vec<[u8; 4]> {
+    let mut out = vec![[0u8; 4]; xs.len() * ys.len()];
+    fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
+        let from = (ys.start + row) * source_width + xs.start;
+        for (texel, pixel) in texels.iter_mut().zip(&pixels[from..][..xs.len()]) {
+            *texel = pixel.rgba();
+        }
+    });
+    out
+}
+
+fn rgba_texels<S: Sync, const CHANNELS: usize>(
+    samples: &[S],
+    width: usize,
+    texel_of: impl Fn(&[S; CHANNELS]) -> [f32; 4] + Sync,
+) -> Vec<[f32; 4]> {
+    let (pixels, partial) = samples.as_chunks::<CHANNELS>();
+    assert!(
+        partial.is_empty(),
+        "decoded samples are whole pixels of {CHANNELS} channels"
+    );
+    let mut out = vec![[0.0f32; 4]; pixels.len()];
+    fill_rows_in_parallel(&mut out, width, |y, texels| {
+        for (texel, pixel) in texels.iter_mut().zip(&pixels[y * width..]) {
+            *texel = texel_of(pixel);
+        }
+    });
+    out
+}
+
+struct ValueOfEach16BitCode(Vec<f32>);
+
+impl ValueOfEach16BitCode {
+    fn decoded_by(transfer: &TransferFn) -> Self {
+        let codes = 0..=u16::MAX;
+        Self(match transfer {
+            TransferFn::Linear => codes.map(|c| c as f32 / LARGEST_16_BIT_CODE).collect(),
+            curve => codes
+                .map(|c| curve.decode(c as f64 / LARGEST_16_BIT_CODE as f64) as f32)
+                .collect(),
+        })
+    }
+
+    fn of_code(&self, code: u16) -> f32 {
+        self.0[code as usize]
+    }
+
+    fn of_the_nearest_code_to(&self, encoded: f32) -> f32 {
+        self.0[(encoded.clamp(0.0, 1.0) * LARGEST_16_BIT_CODE).round() as usize]
+    }
+}
+
+fn linear_texels(img: image::DynamicImage, transfer: &TransferFn) -> Vec<[f32; 4]> {
+    use image::DynamicImage as D;
+    let width = img.width() as usize;
+    let values = ValueOfEach16BitCode::decoded_by(transfer);
+    let value = |code: u16| values.of_code(code);
+    let alpha = |code: u16| code as f32 / LARGEST_16_BIT_CODE;
+    match img {
+        D::ImageLuma16(i) => rgba_texels(i.as_raw(), width, |&[grey]| {
+            let v = value(grey);
+            [v, v, v, 1.0]
+        }),
+        D::ImageLumaA16(i) => rgba_texels(i.as_raw(), width, |&[grey, a]| {
+            let v = value(grey);
+            [v, v, v, alpha(a)]
+        }),
+        D::ImageRgb16(i) => rgba_texels(i.as_raw(), width, |&[r, g, b]| {
+            [value(r), value(g), value(b), 1.0]
+        }),
+        D::ImageRgba16(i) => rgba_texels(i.as_raw(), width, |&[r, g, b, a]| {
+            [value(r), value(g), value(b), alpha(a)]
+        }),
+        D::ImageRgb32F(i) => {
+            linear_float_texels(i.as_raw(), width, transfer, &values, |&[r, g, b]| {
+                [r, g, b, 1.0]
+            })
+        }
+        other => linear_float_texels(
+            other.into_rgba32f().as_raw(),
+            width,
+            transfer,
+            &values,
+            |rgba: &[f32; 4]| *rgba,
+        ),
+    }
+}
+
+fn linear_float_texels<const CHANNELS: usize>(
+    samples: &[f32],
+    width: usize,
+    transfer: &TransferFn,
+    values: &ValueOfEach16BitCode,
+    encoded_rgba: impl Fn(&[f32; CHANNELS]) -> [f32; 4] + Sync,
+) -> Vec<[f32; 4]> {
+    if matches!(transfer, TransferFn::Linear) {
+        return rgba_texels(samples, width, encoded_rgba);
+    }
+    rgba_texels(samples, width, |pixel| {
+        let [r, g, b, alpha] = encoded_rgba(pixel);
+        let [r, g, b] = [r, g, b].map(|v| values.of_the_nearest_code_to(v));
+        [r, g, b, alpha]
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -568,61 +733,7 @@ impl SourceImage {
             image::DynamicImage::ImageRgba8(i) => {
                 SourcePixels::Rgb8(Rgb8Pixels::new(i.into_raw(), 4, lut8))
             }
-            other => {
-                let px = (size.w * size.h) as usize;
-                let mut data: Vec<[f32; 4]> = Vec::with_capacity(px);
-                let lut: Option<Vec<f32>> = (!linear).then(|| {
-                    (0..=65535)
-                        .map(|i| tf.decode(i as f64 / 65535.0) as f32)
-                        .collect()
-                });
-                let decode = |v: f32| match &lut {
-                    Some(l) => l[(v.clamp(0.0, 1.0) * 65535.0).round() as usize],
-                    None => v,
-                };
-                let u16v = |v: u16| match &lut {
-                    Some(l) => l[v as usize],
-                    None => v as f32 / 65535.0,
-                };
-                match other {
-                    image::DynamicImage::ImageLuma16(i) => data.extend(i.pixels().map(|p| {
-                        let v = u16v(p[0]);
-                        [v, v, v, 1.0]
-                    })),
-                    image::DynamicImage::ImageLumaA16(i) => data.extend(i.pixels().map(|p| {
-                        let v = u16v(p[0]);
-                        [v, v, v, p[1] as f32 / 65535.0]
-                    })),
-                    image::DynamicImage::ImageRgb16(i) => data.extend(
-                        i.pixels()
-                            .map(|p| [u16v(p[0]), u16v(p[1]), u16v(p[2]), 1.0]),
-                    ),
-                    image::DynamicImage::ImageRgba16(i) => data.extend(i.pixels().map(|p| {
-                        [
-                            u16v(p[0]),
-                            u16v(p[1]),
-                            u16v(p[2]),
-                            p[3] as f32 / 65535.0,
-                        ]
-                    })),
-                    image::DynamicImage::ImageRgb32F(i) => data.extend(
-                        i.pixels()
-                            .map(|p| [decode(p[0]), decode(p[1]), decode(p[2]), 1.0]),
-                    ),
-                    image::DynamicImage::ImageRgba32F(i) => data.extend(
-                        i.pixels()
-                            .map(|p| [decode(p[0]), decode(p[1]), decode(p[2]), p[3]]),
-                    ),
-                    other => {
-                        let rgba = other.into_rgba32f();
-                        data.extend(
-                            rgba.pixels()
-                                .map(|p| [decode(p[0]), decode(p[1]), decode(p[2]), p[3]]),
-                        );
-                    }
-                }
-                SourcePixels::Rgb(data)
-            }
+            other => SourcePixels::Rgb(linear_texels(other, tf)),
         };
         Ok(SourceImage::new(
             id,
@@ -841,48 +952,102 @@ mod rgb8_tests {
         std::array::from_fn(|i| i as f32 / 255.0)
     }
 
-    #[test]
-    fn rgb8_texels_region_expands_one_channel_pixels() {
-        let p = Rgb8Pixels::new(vec![0, 128, 255], 1, linear_lut());
-        let got = p.texels_region(3, 1..3, 0..1);
-        let v1 = 128.0f32 / 255.0;
-        let v2 = 1.0;
-        assert_eq!(got, vec![[v1, v1, v1, 1.0], [v2, v2, v2, 1.0]]);
+    fn rows_of(codes: &RgbaCodes, width: usize, height: usize) -> Vec<[u8; 4]> {
+        (0..height)
+            .flat_map(|y| codes.texels[y * codes.row_stride..][..width].to_vec())
+            .collect()
     }
 
     #[test]
-    fn rgb8_texels_region_expands_two_channel_pixels() {
-        let p = Rgb8Pixels::new(vec![0, 255, 255, 0], 2, linear_lut());
-        let got = p.texels_region(2, 0..2, 0..1);
-        assert_eq!(
-            got,
-            vec![
-                [0.0, 0.0, 0.0, 1.0],
-                [1.0, 1.0, 1.0, 0.0],
-            ]
-        );
+    fn a_region_of_8_bit_pixels_keeps_its_codes_whatever_the_channels() {
+        let bytes: Vec<u8> = (0..24).collect();
+        type CodesOfPixel = fn(u8) -> [u8; 4];
+        let expected: [(u8, CodesOfPixel); 4] = [
+            (1, |i| [i, i, i, 255]),
+            (2, |i| [2 * i, 2 * i, 2 * i, 2 * i + 1]),
+            (3, |i| [3 * i, 3 * i + 1, 3 * i + 2, 255]),
+            (4, |i| [4 * i, 4 * i + 1, 4 * i + 2, 4 * i + 3]),
+        ];
+        for (channels, codes_of_pixel) in expected {
+            let pixels = Rgb8Pixels::new(bytes.clone(), channels, linear_lut());
+            let codes = pixels.rgba_codes(3, 1..3, 0..2);
+            assert_eq!(
+                rows_of(&codes, 2, 2),
+                [1, 2, 4, 5].map(codes_of_pixel),
+                "{channels} channels"
+            );
+        }
     }
 
     #[test]
-    fn rgb8_texels_region_reads_a_subrectangle_of_three_channel_pixels() {
-        let p = Rgb8Pixels::new(
-            vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255],
-            3,
-            linear_lut(),
-        );
-        assert_eq!(
-            p.texels_region(2, 1..2, 0..2),
-            vec![[0.0, 1.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]]
-        );
+    fn only_colour_codes_go_through_the_transfer_table() {
+        let halved = std::array::from_fn(|i| i as f32 / 510.0);
+        let pixels = Rgb8Pixels::new(vec![0; 4], 4, halved);
+        assert_eq!(pixels.linear([0, 51, 255, 255]), [0.0, 0.1, 0.5, 1.0]);
     }
 
     #[test]
-    fn rgb8_texels_region_expands_four_channel_pixels() {
-        let p = Rgb8Pixels::new(vec![0, 0, 255, 128], 4, linear_lut());
-        assert_eq!(
-            p.texels_region(1, 0..1, 0..1),
-            vec![[0.0, 0.0, 1.0, 128.0 / 255.0]]
-        );
+    fn deep_images_decode_every_channel_layout_row_by_row() {
+        use image::DynamicImage as D;
+        let (w, h) = (3u32, 2u32);
+        let codes = |channels: u32| -> Vec<u16> {
+            (0..w * h * channels).map(|i| (i * 2711) as u16).collect()
+        };
+        let floats = |channels: u32| -> Vec<f32> {
+            codes(channels)
+                .iter()
+                .map(|c| *c as f32 / 65535.0)
+                .collect()
+        };
+        let images = [
+            (
+                1,
+                D::ImageLuma16(image::ImageBuffer::from_raw(w, h, codes(1)).unwrap()),
+            ),
+            (
+                2,
+                D::ImageLumaA16(image::ImageBuffer::from_raw(w, h, codes(2)).unwrap()),
+            ),
+            (
+                3,
+                D::ImageRgb16(image::ImageBuffer::from_raw(w, h, codes(3)).unwrap()),
+            ),
+            (
+                4,
+                D::ImageRgba16(image::ImageBuffer::from_raw(w, h, codes(4)).unwrap()),
+            ),
+            (
+                3,
+                D::ImageRgb32F(image::ImageBuffer::from_raw(w, h, floats(3)).unwrap()),
+            ),
+            (
+                4,
+                D::ImageRgba32F(image::ImageBuffer::from_raw(w, h, floats(4)).unwrap()),
+            ),
+        ];
+        let srgb = ColorSpace::builtin("srgb").unwrap().transfer;
+        for (channels, img) in images {
+            for transfer in [&TransferFn::Linear, &srgb] {
+                let value = |code: u16| transfer.decode(code as f64 / 65535.0) as f32;
+                let alpha = |code: u16| code as f32 / 65535.0;
+                let expected: Vec<[f32; 4]> = codes(channels)
+                    .chunks(channels as usize)
+                    .map(|p| match *p {
+                        [v] => [value(v), value(v), value(v), 1.0],
+                        [v, a] => [value(v), value(v), value(v), alpha(a)],
+                        [r, g, b] => [value(r), value(g), value(b), 1.0],
+                        [r, g, b, a] => [value(r), value(g), value(b), alpha(a)],
+                        _ => unreachable!("an image has 1 to 4 channels"),
+                    })
+                    .collect();
+                assert_eq!(
+                    linear_texels(img.clone(), transfer),
+                    expected,
+                    "{:?} {transfer:?}",
+                    img.color()
+                );
+            }
+        }
     }
 
     #[test]

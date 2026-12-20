@@ -71,21 +71,18 @@ impl<'a> Exec<'a> {
         self.pass.use_proxy && self.pass.switches.caching
     }
 
-    fn upload_source(&self, region: Region) -> Img {
-        let src = &self.pass.src;
+    fn upload_source(&mut self, region: Region) -> Result<Img> {
+        let src = self.pass.src.clone();
         let key: Key<UploadKey> = self.pass.inputs.working.source().key(region);
         if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
-            return (*i).clone();
+            return Ok((*i).clone());
         }
         let (x, y) = (
             region.x as usize..region.x1() as usize,
             region.y as usize..region.y1() as usize,
         );
         let img = match (&src.original, &src.pixels) {
-            (
-                Some(Original::FullRes(full_res)),
-                SourcePixels::Rgb(_) | SourcePixels::Rgb8(_),
-            ) => {
+            (Some(Original::FullRes(full_res)), SourcePixels::Rgb(_) | SourcePixels::Rgb8(_)) => {
                 let texels = full_res.texels(x, y);
                 Img::upload_pod(
                     self.gpu(),
@@ -114,14 +111,16 @@ impl<'a> Exec<'a> {
                 "source",
             ),
             (_, SourcePixels::Rgb8(rgb8)) => {
-                let texels = rgb8.texels_region(src.size.w as usize, x, y);
-                Img::upload_pod(
+                let codes = rgb8.rgba_codes(src.size.w as usize, x, y);
+                let uploaded = Img::upload_pod_region(
                     self.gpu(),
                     region.size(),
-                    wgpu::TextureFormat::Rgba32Float,
-                    &texels,
-                    "source",
-                )
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    &codes.texels,
+                    codes.row_stride,
+                    "source codes",
+                );
+                self.linearized(uploaded, &rgb8.lut, region)?
             }
             (_, SourcePixels::Mosaic(m)) => Img::upload_pod_region(
                 self.gpu(),
@@ -136,7 +135,36 @@ impl<'a> Exec<'a> {
             let bytes = img_bytes(&img);
             self.eng.caches.put(key, img.clone(), bytes, &self.ctx.hold);
         }
-        img
+        Ok(img)
+    }
+
+    fn linearized(
+        &mut self,
+        codes: Img,
+        value_of_each_code: &[f32; 256],
+        region: Region,
+    ) -> Result<Img> {
+        let frame = source_frame(self.pass.src.size);
+        let linear = self.texture_a_cache_keeps(region.size(), crate::wgsl::WORKING, "source");
+        let site = Site {
+            frame,
+            scale: ReadScale::SOURCE,
+            region,
+            probe: None,
+        };
+        let input = FramePixels {
+            img: codes,
+            frame,
+            origin: region.origin(),
+        };
+        self.internal(
+            LinearizeCodesParams::with_values(value_of_each_code),
+            &input,
+            site,
+            &[Res::Tex(&linear)],
+            region.size(),
+        )?;
+        Ok(linear)
     }
 
     pub(super) fn base(
@@ -147,7 +175,7 @@ impl<'a> Exec<'a> {
     ) -> Result<FramePixels> {
         let src = self.pass.src.clone();
         let frame = source_frame(src.size);
-        let full = self.upload_source(sreg);
+        let full = self.upload_source(sreg)?;
         let src_site = Site {
             frame,
             scale: ReadScale::SOURCE,

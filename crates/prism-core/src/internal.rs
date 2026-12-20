@@ -49,6 +49,9 @@ internal_params! {
         radius_normalisation_src_px: f32,
         t: UniformArray<[f32; 4], WARP_TABLE>,
     }
+    LinearizeCodes => LinearizeCodesParams {
+        value_of_each_code: UniformArray<[f32; 4], CODE_VALUE_ROWS>,
+    }
     WbScale => WbScaleParams { wb: [f32; 3] }
     StampInto => StampIntoParams { read_from: [i32; 2], write_to: [i32; 2] }
     StampFromProxy => StampFromProxyParams {
@@ -70,7 +73,7 @@ internal_params! {
     FilterBlend => FilterBlendParams { opacity: f32, blend: u32 }
 }
 
-const INTERNAL_WGSL: [(&str, &str); 18] = [
+const INTERNAL_WGSL: [(&str, &str); 19] = [
     ("resample.wgsl", include_str!("wgsl/internal/resample.wgsl")),
     (
         "resample_in_chunks.wgsl",
@@ -79,6 +82,10 @@ const INTERNAL_WGSL: [(&str, &str); 18] = [
     (
         "resample_warp.wgsl",
         include_str!("wgsl/internal/resample_warp.wgsl"),
+    ),
+    (
+        "linearize_codes.wgsl",
+        include_str!("wgsl/internal/linearize_codes.wgsl"),
     ),
     ("wb_scale.wgsl", include_str!("wgsl/internal/wb_scale.wgsl")),
     (
@@ -177,6 +184,7 @@ pub(crate) enum Internal {
     Resample,
     ResampleInChunks,
     ResampleWarp,
+    LinearizeCodes,
     WbScale,
     StampInto,
     StampFromProxy,
@@ -194,10 +202,11 @@ pub(crate) enum Internal {
 
 impl Internal {
     #[cfg(test)]
-    const ALL: [Internal; 16] = [
+    const ALL: [Internal; 17] = [
         Internal::Resample,
         Internal::ResampleInChunks,
         Internal::ResampleWarp,
+        Internal::LinearizeCodes,
         Internal::WbScale,
         Internal::StampInto,
         Internal::StampFromProxy,
@@ -223,6 +232,9 @@ impl Internal {
             }
             Internal::ResampleWarp => {
                 unit::<ResampleWarpParams>("resample_warp.wgsl", &[("core_out", WORK_OUT)])
+            }
+            Internal::LinearizeCodes => {
+                unit::<LinearizeCodesParams>("linearize_codes.wgsl", &[("core_out", WORK_OUT)])
             }
             Internal::WbScale => unit::<WbScaleParams>("wb_scale.wgsl", &[("core_out", R32)]),
             Internal::StampInto => {
@@ -285,6 +297,19 @@ const RG32: Bind = Bind::StorageTex(GUIDED_AB_FORMAT);
 pub(crate) const GUIDED_AB_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 pub const WARP_TABLE: usize = crate::warp::SAMPLES;
+
+const CODES_OF_8_BITS: usize = 256;
+const CODES_PER_ROW: usize = 4;
+const CODE_VALUE_ROWS: usize = CODES_OF_8_BITS / CODES_PER_ROW;
+
+impl LinearizeCodesParams {
+    pub(crate) fn with_values(value_of_each_code: &[f32; CODES_OF_8_BITS]) -> Self {
+        let (rows, _) = value_of_each_code.as_chunks::<CODES_PER_ROW>();
+        Self {
+            value_of_each_code: UniformArray(std::array::from_fn(|row| rows[row])),
+        }
+    }
+}
 
 impl WgslEnum for Combine {
     const ALL: &'static [Self] = &[Combine::Add, Combine::Subtract, Combine::Intersect];

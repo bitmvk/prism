@@ -1,7 +1,7 @@
 use crate::edit::BlobContent;
 use crate::error::{ToolFailure, ToolFailures};
 use crate::exec::{CachedFramePixels, LayerRaster, RangeInput};
-use crate::gpu::{Img, LutVolume, Readback, RecordingKit, ScratchPool};
+use crate::gpu::{Img, LutVolume, RecordingKit, ScratchPool};
 use crate::io::SourceImage;
 use crate::lock::Leaf;
 use crate::params::Params;
@@ -639,7 +639,6 @@ pub(crate) struct Caches {
     data_buffers: Leaf<Lru<Key<DataKey>, wgpu::Buffer>>,
     scratch: Leaf<ScratchPool>,
     recording_kits: Leaf<Vec<RecordingKit>>,
-    readback: Leaf<Readback>,
     pub(crate) tool_failures: ToolFailures,
 }
 
@@ -667,7 +666,6 @@ impl Caches {
             data_buffers: lru(Store::DataBuffers, total),
             scratch: Leaf::new(ScratchPool::new(Store::Scratch.share_of(total))),
             recording_kits: Leaf::default(),
-            readback: Leaf::default(),
             tool_failures: ToolFailures::default(),
         }
     }
@@ -723,7 +721,6 @@ impl Caches {
         for s in Store::ALL {
             self.store(s).lock().clear();
         }
-        *self.readback.lock() = Readback::default();
         self.recording_kits.lock().clear();
     }
 
@@ -802,14 +799,6 @@ impl Caches {
 
     pub(crate) fn lend_new_scratch(&self, img: &Img) {
         self.scratch.lock().lend_new(img);
-    }
-
-    pub(crate) fn take_readback(&self) -> Readback {
-        std::mem::take(&mut *self.readback.lock())
-    }
-
-    pub(crate) fn give_back_readback(&self, readback: Readback) {
-        *self.readback.lock() = readback;
     }
 
     pub(crate) fn take_recording_kit(&self) -> RecordingKit {
@@ -1169,33 +1158,14 @@ mod tests {
 
     #[test]
     fn releasing_idle_caches_frees_retained_buffers_but_not_entries_a_render_holds() {
-        let gpu = crate::testing::gpu();
         let caches = Caches::new(PHONE_CACHE_TOTAL);
         let key = Key::<ProbeSiteKey>::new("s".into(), 1);
         let hold = Hold::new(&caches);
         let kept = caches.put(key.clone(), ProbeOutcomes::default(), 1, &hold);
-        let tex = Img::new(
-            &gpu,
-            crate::geom::Size::new(2, 2),
-            wgpu::TextureFormat::Rgba8Unorm,
-            "readback",
-        );
-        let mut readback = Readback::default();
-        readback
-            .rows(
-                &gpu,
-                tex.texture(),
-                crate::exec::Region::new(0, 0, 2, 2),
-                |_, _| {},
-            )
-            .unwrap();
-        caches.give_back_readback(readback);
         caches.recording_kits.lock().push(RecordingKit::default());
-        assert!(!caches.readback.lock().is_empty());
         assert_eq!(caches.recording_kits.lock().len(), 1);
         caches.release_idle();
         assert!(!caches.probe_stats.lock().contains(&key));
-        assert!(caches.readback.lock().is_empty());
         assert!(caches.recording_kits.lock().is_empty());
         assert_eq!(
             Arc::strong_count(&kept),
