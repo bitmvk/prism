@@ -164,6 +164,7 @@ impl State {
         let raw_tools = self.raw_tools();
         self.stop_rendering_the_photo_being_replaced();
         self.trim_what_can_be_rebuilt_off_the_ui_thread();
+        self.photo_loader.begin_opening(self.clock);
         let opening = self.opening.insert(crate::session::Opening::new(
             &self.wake,
             persistence.library_photo,
@@ -264,6 +265,7 @@ impl State {
     }
 
     pub(crate) fn end_session(&mut self) {
+        let had_photo = self.session.photo.source.is_some() || self.has_preview;
         self.preview_asks.supersede();
         self.close_what_belongs_to_the_photo_being_left();
         self.replace_session(crate::session::Session::none(&self.wake));
@@ -274,7 +276,17 @@ impl State {
         export_ui::close(self);
         self.stop_showing_the_preview();
         let left = std::mem::take(&mut self.preview);
-        self.released.drop_later(left);
+        if had_photo {
+            let done = self.photo_loader.begin_closing(self.clock);
+            let wake = self.wake.clone();
+            self.released.release_later(Box::new(move || {
+                drop(left);
+                done.store(true, std::sync::atomic::Ordering::Release);
+                wake.wake();
+            }));
+        } else {
+            self.released.drop_later(left);
+        }
     }
 }
 

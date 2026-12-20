@@ -567,6 +567,15 @@ pub(crate) struct Pace {
 }
 
 impl Pace {
+    pub(crate) fn stepped() -> Self {
+        Self {
+            mode: SpinnerMode::Stepped,
+            smooth_shot: 0,
+            step: 0,
+            stepped_started_step: Some(0),
+        }
+    }
+
     pub(crate) fn advance(
         &mut self,
         gpu_in_use: bool,

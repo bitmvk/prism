@@ -59,6 +59,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let avoid = layers::avoiding_the_keyboard(cx);
     let root = screen(s, cx)
         .children(settings_ui::overlay(s, avoid))
+        .children(photo_loader::overlay(s, avoid))
         .children(toast_host(s, safe_area[0]));
     frame_metrics::measures(root, Part::Window, Some(safe_area))
 }
@@ -168,6 +169,9 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if photo_loader::is_blocking(s) {
+        return true;
+    }
     if !s.phone() && settings_ui::is_the_shortcut(ev) {
         settings_ui::toggle(s);
         return true;
@@ -302,6 +306,7 @@ mod needs;
 mod pending_guides;
 mod photo_adjust;
 mod photo_gesture;
+mod photo_loader;
 mod photo_taps;
 mod ramp_bakes;
 mod release;
