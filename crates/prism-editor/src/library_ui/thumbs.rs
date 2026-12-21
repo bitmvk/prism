@@ -27,6 +27,12 @@ pub(crate) enum Loaded {
     Skipped,
 }
 
+pub(crate) struct Rewrite {
+    pub(crate) key: ThumbKey,
+    pub(crate) bucket: u32,
+    pub(crate) job: Job<Loaded>,
+}
+
 pub(crate) enum Developer {
     Ready(Develop),
     NotYet,
@@ -421,36 +427,56 @@ impl Thumbs {
         self.recency.insert(used, key.clone());
     }
 
-    fn drop_queued_jobs_of(&mut self, key: &ThumbKey, cancel: Cancel) {
-        let kept = |k: &JobKey| k.key != *key || !cancel.cancels(k);
+    fn drop_queued_jobs(&mut self, doomed: impl Fn(&JobKey) -> bool) {
+        let kept = |k: &JobKey| !doomed(k);
         self.to_develop.retain(|(k, ..)| kept(k));
         self.develops.with_queue(|q| q.retain(|(k, _)| kept(k)));
         self.jobs.with_queue(|q| q.retain(|(k, _)| kept(k)));
     }
 
+    fn drop_queued_jobs_of(&mut self, key: &ThumbKey, cancel: Cancel) {
+        self.drop_queued_jobs(|job| job.key == *key && cancel.cancels(job));
+    }
+
     pub(crate) fn push_front(&mut self, key: ThumbKey, bucket: u32, job: Job<Thumb>) {
-        let generation = self.new_generation();
-        let entry = self.entry(&key);
-        entry.generation = generation;
-        entry.queued = Some(JobKind::RewritesTheFile);
-        entry.forget_its_failures();
-        self.drop_queued_jobs_of(&key, Cancel::Everything);
-        if let Some(p) = self.preview.get_mut().as_mut().filter(|p| p.key == key) {
-            p.entry = Entry {
-                pixels: p.entry.pixels.clone(),
-                wanted_px: p.entry.wanted_px,
-                ..Entry::new(next_generation(&self.next_generation))
-            };
-        }
-        let job_key = JobKey {
-            slot: Slot::Grid,
+        self.rewrite(vec![Rewrite {
             key,
-            kind: JobKind::RewritesTheFile,
-            generation,
             bucket,
-        };
-        self.jobs
-            .with_queue(|q| q.push_front((job_key, Box::new(move || job().map(Loaded::Done)))));
+            job: Box::new(move || job().map(Loaded::Done)),
+        }]);
+    }
+
+    pub(crate) fn rewrite(&mut self, rewrites: Vec<Rewrite>) {
+        let mut queued = Vec::with_capacity(rewrites.len());
+        for Rewrite { key, bucket, job } in rewrites {
+            let generation = self.new_generation();
+            let entry = self.entry(&key);
+            entry.generation = generation;
+            entry.queued = Some(JobKind::RewritesTheFile);
+            entry.forget_its_failures();
+            if let Some(p) = self.preview.get_mut().as_mut().filter(|p| p.key == key) {
+                p.entry = Entry {
+                    pixels: p.entry.pixels.clone(),
+                    wanted_px: p.entry.wanted_px,
+                    ..Entry::new(next_generation(&self.next_generation))
+                };
+            }
+            let job_key = JobKey {
+                slot: Slot::Grid,
+                key,
+                kind: JobKind::RewritesTheFile,
+                generation,
+                bucket,
+            };
+            queued.push((job_key, job));
+        }
+        let rewritten: HashSet<ThumbKey> = queued.iter().map(|(k, _)| k.key.clone()).collect();
+        self.drop_queued_jobs(|job| rewritten.contains(&job.key));
+        self.jobs.with_queue(|q| {
+            for job in queued.into_iter().rev() {
+                q.push_front(job);
+            }
+        });
     }
 
     pub(crate) fn a_retry_is_due(&self, clock: f64) -> bool {

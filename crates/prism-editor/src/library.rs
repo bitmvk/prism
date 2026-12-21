@@ -135,6 +135,7 @@ pub(crate) enum WriterJob {
     RemovePhotoFiles(PhotoId),
     Record(SourceId),
     Thumb(PhotoId),
+    OutdatedThumbs(PhotoId),
     Upright,
     Sweep,
     #[cfg(test)]
@@ -145,7 +146,7 @@ impl WriterJob {
     fn is_cleanup(&self) -> bool {
         match self {
             Self::RemovePhotoFiles(_) | Self::Upright | Self::Sweep => true,
-            Self::Library | Self::Record(_) | Self::Thumb(_) => false,
+            Self::Library | Self::Record(_) | Self::Thumb(_) | Self::OutdatedThumbs(_) => false,
             #[cfg(test)]
             Self::HeldByATest => false,
         }
@@ -680,17 +681,6 @@ impl ThumbWriter {
             trim_thumbs(dir, THUMB_DISK_CAP_BYTES);
         }
         Ok(())
-    }
-
-    pub(crate) fn remove(&self) {
-        if let Some(dir) = &self.dir {
-            let _turn = self.live.on_a_worker_changing_the_files();
-            if self.while_current().is_some() {
-                for path in thumb_files(dir, self.id) {
-                    remove_file(&path);
-                }
-            }
-        }
     }
 
     fn files_are_outdated(&self) -> bool {
@@ -1284,23 +1274,58 @@ impl Library {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn reset_edits(&mut self, id: PhotoId) -> Vec<PhotoId> {
-        let Some(key) = self.get(id).and_then(Self::record_of).map(str::to_string) else {
-            return Vec::new();
-        };
-        let sharing: Vec<usize> = (0..self.photos.len())
-            .filter(|&i| Self::record_of(&self.photos[i]) == Some(key.as_str()))
+        self.reset_edits_many(&[id])
+    }
+
+    pub(crate) fn reset_edits_many(&mut self, ids: &[PhotoId]) -> Vec<PhotoId> {
+        let asked: HashSet<&str> = ids
+            .iter()
+            .filter_map(|&id| self.get(id).and_then(Self::record_of))
             .collect();
-        if !sharing.iter().any(|&i| self.photos[i].edited) {
+        let edited: HashSet<String> = self
+            .photos
+            .iter()
+            .filter(|p| p.edited)
+            .filter_map(Self::record_of)
+            .filter(|key| asked.contains(key))
+            .map(str::to_string)
+            .collect();
+        if edited.is_empty() {
             return Vec::new();
         }
+        let sharing: Vec<usize> = (0..self.photos.len())
+            .filter(|&i| Self::record_of(&self.photos[i]).is_some_and(|key| edited.contains(key)))
+            .collect();
         for &i in &sharing {
             self.photos_mut()[i].edited = false;
         }
         self.photos_changed();
         self.save();
-        self.remove_the_record(SourceId(key));
+        for key in edited {
+            self.remove_the_record(SourceId(key));
+        }
         sharing.iter().map(|&i| self.photos[i].id).collect()
+    }
+
+    pub(crate) fn outdate_thumbs(&self, ids: &[PhotoId]) {
+        let (Some(&first), Some(dir)) = (ids.first(), &self.dir) else {
+            return;
+        };
+        for &id in ids {
+            self.renew_thumbs(id);
+        }
+        let (live, dir, ids) = (self.live.clone(), dir.join(THUMBS_DIR), ids.to_vec());
+        self.queue_write(
+            WriterJob::OutdatedThumbs(first),
+            Box::new(move || {
+                for id in ids {
+                    live.remove_the_files_if_outdated(&dir, id);
+                }
+                Ok(Written::Thumb)
+            }),
+        );
     }
 
     fn remove_the_record(&self, key: SourceId) {
@@ -2278,7 +2303,9 @@ mod tests {
         assert!(w.read_at_least(1024).is_none());
 
         let thumbs = dir.join(LIBRARY_DIR).join(THUMBS_DIR);
-        w.remove();
+        for path in thumb_files(&thumbs, PhotoId(1)) {
+            remove_file(&path);
+        }
         const LEGACY_SINGLE_THUMB_LONG_EDGE_PX: u32 = 384;
         let legacy = thumb_file(&thumbs, PhotoId(1), ThumbFile::LegacySingle);
         let (width, height) = (LEGACY_SINGLE_THUMB_LONG_EDGE_PX, 192);
@@ -2325,7 +2352,8 @@ mod tests {
         old.write(&thumb(220), 512).unwrap();
         old.write(&thumb(220), 1024).unwrap();
         old.replace(&thumb(220), 2048).unwrap();
-        old.remove();
+        lib.live
+            .remove_the_files_if_outdated(&dir.join(LIBRARY_DIR).join(THUMBS_DIR), PhotoId(1));
         let kept = lib
             .thumb_writer(PhotoId(1))
             .read_at_least(512)

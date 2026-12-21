@@ -3229,7 +3229,10 @@ fn reset_removes_masks_and_tone_from_photos_and_raws() {
     });
     crate::media::test_files::upright_for(&shown_thumb(&rt, o).unwrap(), 6).unwrap();
     rt.state.lib.library.flush();
-    assert!(rt.state.lib.library.has_thumb(o));
+    assert!(
+        !rt.state.lib.library.has_thumb(o),
+        "a preview standing in for a raw that can't be developed is not kept as its thumbnail"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5401,23 +5404,56 @@ fn pausing_puts_on_disk_a_batch_paste_that_finished_but_was_not_taken_yet() {
 }
 
 #[test]
-fn pausing_puts_on_disk_a_batch_reset_that_finished_but_was_not_taken_yet() {
-    let dir = temp_dir("pause-lands-a-reset");
-    let (mut rt, [a, _, _]) = edited_library(&dir);
+fn a_batch_reset_changes_the_edits_at_once_and_its_thumbnails_follow() {
+    let dir = temp_dir("reset-at-once");
+    let media = phone();
+    let mut rt = app_on(media.clone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    let [a, c] = ["fake:a", "fake:c"].map(|u| photo_id(&rt.state, u));
+    let rec = prism_core::edit::EditRecord::new(prism_core::edit::SourceRef {
+        id: SourceId("any".into()),
+        content_hash: 0,
+    });
+    for id in [a, c] {
+        give_edits(&mut rt, id, &rec);
+    }
+    wait_for(&mut rt, "both shown", |rt| {
+        [a, c].iter().all(|&id| shown_thumb(rt, id).is_some())
+    });
+    rt.state.lib.library.flush();
+    media.hold(&["fake:a", "fake:c"]);
+
     long_press(&mut rt, &ThumbKey::Library(a).cell_key());
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
     rt.update(|s, _| {
         crate::library_ui::batch::start_batch(s, crate::library_ui::batch::BatchKind::Reset)
     });
-    let_the_batch_and_copy_jobs_run(&rt);
-    assert!(
-        on_disk(&dir).get(a).unwrap().edited,
-        "the reset waits to be taken"
-    );
+    assert!(rt.state.lib.batch.is_none(), "nothing is left to wait for");
+    assert_eq!(toast_text(&rt.state), "Reset the edits of 2 photos");
+    for id in [a, c] {
+        assert!(!rt.state.lib.library.get(id).unwrap().edited);
+        assert!(saved(&rt, id).is_none(), "photo {id}'s record is gone");
+    }
     rt.window_focus(false);
-    assert!(
-        !on_disk(&dir).get(a).unwrap().edited,
-        "the pause took the reset and the index on disk says unedited"
-    );
+    for id in [a, c] {
+        assert!(
+            !on_disk(&dir).get(id).unwrap().edited,
+            "the pause put the reset on disk with no thumbnail made"
+        );
+        assert!(
+            !rt.state.lib.library.has_thumb(id),
+            "no thumbnail of the edits is left to show at the next launch"
+        );
+    }
+    rt.window_focus(true);
+
+    media.release();
+    wait_for(&mut rt, "the new thumbnails", |rt| {
+        [a, c]
+            .iter()
+            .all(|&id| shown_thumb(rt, id).is_some() && rt.state.lib.library.has_thumb(id))
+    });
     let _ = std::fs::remove_dir_all(&dir);
 }
 
