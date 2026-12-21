@@ -7,9 +7,11 @@ use prism_core::params::{
     ColorRamp, Curve, ParamKind, ParamPath, ParamSpec, RampStop, RangeVal, Stroke, StrokePoint,
     WheelVal,
 };
-use prism_core::render::{NEVER_STALE, Render, Working};
+use prism_core::render::{Coverage, NEVER_STALE, Render, Working};
 use prism_core::tool::{Blob, BlobData, InputKind, ToolDef, ToolKind, ToolOutput};
-use prism_core::{Combine, Engine, ParamValue, Params, Pt, Rect, RenderRequest, RenderScale, Size};
+use prism_core::{
+    Combine, Engine, ParamValue, Params, Pt, Rect, Region, RenderRequest, RenderScale, Size,
+};
 
 const PHOTO: Size = Size::new(96, 64);
 const FULL: RenderRequest = RenderRequest::full(RenderScale::SOURCE);
@@ -391,6 +393,28 @@ fn settled_frame(eng: &Engine, rec: &EditRecord, request: RenderRequest) -> Vec<
     )
 }
 
+fn group_masked_by(rec: &EditRecord, tool: InstanceId) -> Option<InstanceId> {
+    rec.stack().iter().find_map(|entry| match entry {
+        StackEntry::Masked(group) => {
+            let layers = group.mask.layers.iter().map(|l| l.source.id());
+            let modifiers = group.mask.modifiers.iter().map(|m| m.id());
+            (layers.chain(modifiers).any(|at| at == tool)).then_some(group.id())
+        }
+        StackEntry::Tool(_) => None,
+    })
+}
+
+fn overlay(
+    eng: &Engine,
+    rec: &EditRecord,
+    group: InstanceId,
+    render: &Render,
+) -> (Vec<u32>, RenderStats) {
+    let ((_, covered), stats) =
+        (eng.render(rec, render, Coverage(group))).unwrap_or_else(|e| panic!("{e}"));
+    (covered.into_iter().map(f32::to_bits).collect(), stats)
+}
+
 struct DragsAndColdRenders {
     warm: Engine,
     cold: Engine,
@@ -417,7 +441,25 @@ impl DragsAndColdRenders {
         settled_frame(&self.cold, rec, FULL)
     }
 
+    fn check_overlay(
+        &self,
+        rec: &EditRecord,
+        group: InstanceId,
+        dragged: InstanceId,
+        what: &dyn Fn() -> String,
+    ) {
+        self.cold.clear_caches();
+        let cold = Render::preview(FULL, NEVER_STALE);
+        let (want, _) = overlay(&self.cold, rec, group, &cold);
+        let warm = Render::live_preview(FULL, dragged, NEVER_STALE);
+        let (live, _) = overlay(&self.warm, rec, group, &warm);
+        assert!(live == want, "{}: a dragged overlay is stale", what());
+    }
+
     fn check(&self, rec: &EditRecord, dragged: InstanceId, what: &dyn Fn() -> String) {
+        if let Some(group) = group_masked_by(rec, dragged) {
+            self.check_overlay(rec, group, dragged, what);
+        }
         let want = self.cold_frame(rec);
         let (live, _) = dragged_frame(&self.warm, rec, FULL, dragged);
         assert!(live == want, "{}: a dragged frame is stale", what());
@@ -617,23 +659,41 @@ fn dragging_a_layer_an_inner_tool_or_the_opacity_of_a_matted_group_shows_what_a_
 }
 
 const FIT_ON_A_PHONE: Size = Size::new(1440, 960);
+const ZOOMED_IN_ON: Size = Size::new(3072, 2304);
+const ON_SCREEN_WHEN_ZOOMED_IN: Region = Region::new(1024, 256, 1280, 1792);
 
-struct PhoneMemory {
+struct DragView {
     name: &'static str,
     cache_total: u64,
     preferred_tile: u32,
+    photo: Size,
+    request: RenderRequest,
 }
 
-const PHONES: [PhoneMemory; 2] = [
-    PhoneMemory {
+const DRAG_VIEWS: [DragView; 3] = [
+    DragView {
         name: "phone",
         cache_total: PHONE_CACHE_TOTAL,
         preferred_tile: 2048,
+        photo: FIT_ON_A_PHONE,
+        request: FULL,
     },
-    PhoneMemory {
+    DragView {
         name: "low-RAM phone",
         cache_total: 256 << 20,
         preferred_tile: 1024,
+        photo: FIT_ON_A_PHONE,
+        request: FULL,
+    },
+    DragView {
+        name: "6 GB phone zoomed in",
+        cache_total: 384 << 20,
+        preferred_tile: 1024,
+        photo: ZOOMED_IN_ON,
+        request: RenderRequest {
+            region: Some(ON_SCREEN_WHEN_ZOOMED_IN),
+            ..FULL
+        },
     },
 ];
 const FRAMES_UNTIL_A_DRAG_IS_STEADY: usize = 3;
@@ -641,8 +701,20 @@ const FRAMES_UNTIL_A_DRAG_IS_STEADY: usize = 3;
 struct MeasuredDrag {
     what: &'static str,
     build: fn(&Engine, &mut EditRecord) -> InstanceId,
-    step: fn(&mut Params, f32),
-    steady_dispatches_on_each_phone: [u32; PHONES.len()],
+    step: Step,
+    shows: Shows,
+    steady_dispatches_in_each_view: [u32; DRAG_VIEWS.len()],
+}
+
+enum Step {
+    Param(fn(&mut Params, f32)),
+    LayerDensity,
+}
+
+#[derive(Clone, Copy)]
+enum Shows {
+    ThePhoto,
+    TheOverlayThenThePhoto,
 }
 
 fn noise_reduction(eng: &Engine, rec: &mut EditRecord) -> StackEntry {
@@ -654,7 +726,7 @@ fn noise_reduction(eng: &Engine, rec: &mut EditRecord) -> StackEntry {
 fn noise_reduction_and_tone_under_a_feathered_layer(
     eng: &Engine,
     rec: &mut EditRecord,
-) -> [InstanceId; 2] {
+) -> [InstanceId; 3] {
     let entries = vec![
         noise_reduction(eng, rec),
         StackEntry::Tool(inst(eng, rec, "bitmvk.tone", |p| {
@@ -664,9 +736,10 @@ fn noise_reduction_and_tone_under_a_feathered_layer(
     let tone = entries[1].id();
     let modifier = inst(eng, rec, "bitmvk.mask.feather", |_| {});
     let feather = modifier.id();
-    let layers = vec![radial(eng, rec)];
-    push_group(eng, rec, layers, vec![modifier], entries);
-    [tone, feather]
+    let radial = radial(eng, rec);
+    let radial_id = radial.source.id();
+    push_group(eng, rec, vec![radial], vec![modifier], entries);
+    [tone, feather, radial_id]
 }
 
 fn on_the_stack(eng: &Engine, rec: &mut EditRecord, tool: StackEntry) -> InstanceId {
@@ -675,7 +748,7 @@ fn on_the_stack(eng: &Engine, rec: &mut EditRecord, tool: StackEntry) -> Instanc
     id
 }
 
-fn tones_under_a_subject_and_a_brush(eng: &Engine, rec: &mut EditRecord) -> [InstanceId; 2] {
+fn tones_under_a_subject_and_a_brush(eng: &Engine, rec: &mut EditRecord) -> [InstanceId; 3] {
     let [bitmap, _] = half_covered_bitmaps();
     let bitmap = rec.edit(eng.registry(), |rec| rec.put_blob(bitmap));
     let subject = inst(eng, rec, "bitmvk.mask.subject", |p| {
@@ -685,40 +758,46 @@ fn tones_under_a_subject_and_a_brush(eng: &Engine, rec: &mut EditRecord) -> [Ins
         p.set("strokes", vec![wavy_stroke(0, 9)])
     });
     let entries = vec![tone(eng, rec, 0.5)];
-    let dragged = [entries[0].id(), brush.id()];
+    let dragged = [entries[0].id(), brush.id(), subject.id()];
     let layers = vec![layer(subject, Combine::Add), layer(brush, Combine::Add)];
     push_group(eng, rec, layers, Vec::new(), entries);
     dragged
 }
 
-const MEASURED_DRAGS: [MeasuredDrag; 9] = [
+fn paint_strokes(params: &mut Params, share: f32) {
+    let painted = (share * 9.0) as usize;
+    let strokes: Vec<Stroke> = (0..painted).map(|i| wavy_stroke(i, 9)).collect();
+    params.set("strokes", strokes);
+}
+
+const MEASURED_DRAGS: [MeasuredDrag; 19] = [
     MeasuredDrag {
         what: "Tone Exposure under a Subject and a Brush",
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[0],
-        step: |p, at| set_field(p, "tone", "exposure", at),
-        steady_dispatches_on_each_phone: [3, 12],
+        step: Step::Param(|p, at| set_field(p, "tone", "exposure", at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [3, 12, 3],
     },
     MeasuredDrag {
         what: "Painting a Brush over a Subject",
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[1],
-        step: |p, at| {
-            let painted = (at * 9.0) as usize;
-            let strokes: Vec<Stroke> = (0..painted).map(|i| wavy_stroke(i, 9)).collect();
-            p.set("strokes", strokes);
-        },
-        steady_dispatches_on_each_phone: [21, 78],
+        step: Step::Param(paint_strokes),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [21, 78, 21],
     },
     MeasuredDrag {
         what: "Tone Exposure in [Noise Reduction, Tone] under Feather Mask",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[0],
-        step: |p, at| set_field(p, "tone", "exposure", at),
-        steady_dispatches_on_each_phone: [2, 8],
+        step: Step::Param(|p, at| set_field(p, "tone", "exposure", at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [2, 8, 8],
     },
     MeasuredDrag {
         what: "Feather radius over [Noise Reduction, Tone]",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
-        step: |p, at| p.set("radius", 10.0 + 30.0 * at),
-        steady_dispatches_on_each_phone: [6, 96],
+        step: Step::Param(|p, at| p.set("radius", 10.0 + 30.0 * at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [6, 96, 288],
     },
     MeasuredDrag {
         what: "Brush Size with 30 strokes",
@@ -739,8 +818,9 @@ const MEASURED_DRAGS: [MeasuredDrag; 9] = [
             );
             id
         },
-        step: |p, at| p.set("size", 0.02 + 0.1 * at),
-        steady_dispatches_on_each_phone: [2, 8],
+        step: Step::Param(|p, at| p.set("size", 0.02 + 0.1 * at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [2, 8, 24],
     },
     MeasuredDrag {
         what: "Presence Vibrance with all of Presence on",
@@ -752,8 +832,9 @@ const MEASURED_DRAGS: [MeasuredDrag; 9] = [
             });
             on_the_stack(eng, rec, StackEntry::Tool(presence))
         },
-        step: |p, at| set_field(p, "presence", "vibrance", 10.0 + 50.0 * at),
-        steady_dispatches_on_each_phone: [1, 4],
+        step: Step::Param(|p, at| set_field(p, "presence", "vibrance", 10.0 + 50.0 * at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [1, 4, 60],
     },
     MeasuredDrag {
         what: "Noise Reduction Luminance",
@@ -761,8 +842,9 @@ const MEASURED_DRAGS: [MeasuredDrag; 9] = [
             let nr = noise_reduction(eng, rec);
             on_the_stack(eng, rec, nr)
         },
-        step: |p, at| p.set("luminance", 10.0 + 60.0 * at),
-        steady_dispatches_on_each_phone: [1, 22],
+        step: Step::Param(|p, at| p.set("luminance", 10.0 + 60.0 * at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [1, 22, 30],
     },
     MeasuredDrag {
         what: "Blur Amount",
@@ -773,8 +855,9 @@ const MEASURED_DRAGS: [MeasuredDrag; 9] = [
             });
             on_the_stack(eng, rec, StackEntry::Tool(blur))
         },
-        step: |p, at| p.set("amount", 10.0 + 60.0 * at),
-        steady_dispatches_on_each_phone: [1, 4],
+        step: Step::Param(|p, at| p.set("amount", 10.0 + 60.0 * at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [1, 4, 4],
     },
     MeasuredDrag {
         what: "Sharpen Amount",
@@ -782,33 +865,129 @@ const MEASURED_DRAGS: [MeasuredDrag; 9] = [
             let sharpen = inst(eng, rec, "bitmvk.sharpen", |p| p.set("amount", 50.0f32));
             on_the_stack(eng, rec, StackEntry::Tool(sharpen))
         },
-        step: |p, at| p.set("amount", 10.0 + 60.0 * at),
-        steady_dispatches_on_each_phone: [1, 4],
+        step: Step::Param(|p, at| p.set("amount", 10.0 + 60.0 * at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [1, 4, 4],
+    },
+    MeasuredDrag {
+        what: "Subject density",
+        build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
+        step: Step::LayerDensity,
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [27, 108, 27],
+    },
+    MeasuredDrag {
+        what: "Subject density with the overlay",
+        build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
+        step: Step::LayerDensity,
+        shows: Shows::TheOverlayThenThePhoto,
+        steady_dispatches_in_each_view: [30, 120, 63],
+    },
+    MeasuredDrag {
+        what: "Subject Edge Contrast with the overlay",
+        build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
+        step: Step::Param(|p, at| p.set("contrast", 60.0 * at)),
+        shows: Shows::TheOverlayThenThePhoto,
+        steady_dispatches_in_each_view: [31, 138, 121],
+    },
+    MeasuredDrag {
+        what: "Subject Shift Edge with the overlay",
+        build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
+        step: Step::Param(|p, at| p.set("shift", 5.0 * at)),
+        shows: Shows::TheOverlayThenThePhoto,
+        steady_dispatches_in_each_view: [32, 146, 134],
+    },
+    MeasuredDrag {
+        what: "Subject Shift Edge",
+        build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
+        step: Step::Param(|p, at| p.set("shift", 5.0 * at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [29, 126, 29],
+    },
+    MeasuredDrag {
+        what: "Subject Feather",
+        build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
+        step: Step::Param(|p, at| p.set("feather", 5.0 * at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [29, 126, 52],
+    },
+    MeasuredDrag {
+        what: "Painting a Brush over a Subject with the overlay",
+        build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[1],
+        step: Step::Param(paint_strokes),
+        shows: Shows::TheOverlayThenThePhoto,
+        steady_dispatches_in_each_view: [24, 108, 121],
+    },
+    MeasuredDrag {
+        what: "Radial density over [Noise Reduction, Tone] with the overlay",
+        build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[2],
+        step: Step::LayerDensity,
+        shows: Shows::TheOverlayThenThePhoto,
+        steady_dispatches_in_each_view: [14, 56, 56],
+    },
+    MeasuredDrag {
+        what: "Feather radius over [Noise Reduction, Tone] with the overlay",
+        build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
+        step: Step::Param(|p, at| p.set("radius", 10.0 + 30.0 * at)),
+        shows: Shows::TheOverlayThenThePhoto,
+        steady_dispatches_in_each_view: [12, 120, 360],
+    },
+    MeasuredDrag {
+        what: "Blur Radius",
+        build: |eng, rec| {
+            let blur = inst(eng, rec, "bitmvk.blur", |p| p.set("radius", 5.0f32));
+            on_the_stack(eng, rec, StackEntry::Tool(blur))
+        },
+        step: Step::Param(|p, at| p.set("radius", 10.0 + 6.0 * at)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [12, 48, 48],
     },
 ];
 
+const A_LAYER_MASKS_A_GROUP: &str = "the dragged layer masks a group";
+
+fn apply_step(eng: &Engine, rec: &mut EditRecord, dragged: InstanceId, step: &Step, at: f32) {
+    match step {
+        Step::Param(step) => rec.edit(eng.registry(), |rec| {
+            let tool = rec.find_mut(dragged).expect("the dragged tool");
+            step(&mut tool.params_checked_on_drop(eng.registry()), at)
+        }),
+        Step::LayerDensity => {
+            let group = group_masked_by(rec, dragged).expect(A_LAYER_MASKS_A_GROUP);
+            change_group(eng, rec, group, |group| {
+                (group.mask.layers.iter_mut())
+                    .find(|l| l.source.id() == dragged)
+                    .expect("the dragged layer")
+                    .density = at
+            });
+        }
+    }
+}
+
 fn dispatches_of_each_frame(
     drag: &MeasuredDrag,
-    phone: &PhoneMemory,
+    view: &DragView,
 ) -> [u32; FRAMES_UNTIL_A_DRAG_IS_STEADY] {
     let eng = engine();
-    eng.set_cache_budget(phone.cache_total);
-    eng.set_preferred_tile(phone.preferred_tile);
-    let source = rgb_source("measured-drag", FIT_ON_A_PHONE, |x, y| {
+    eng.set_cache_budget(view.cache_total);
+    eng.set_preferred_tile(view.preferred_tile);
+    let source = rgb_source("measured-drag", view.photo, |x, y| {
         scene(x / 15, y / 15).map(|v| v + ((x * 7 + y * 13) % 5) as f32 * 0.01)
     });
     let mut rec = add_photo(&eng, source);
     let id = (drag.build)(&eng, &mut rec);
     std::array::from_fn(|frame| {
         let at = (frame + 1) as f32 / FRAMES_UNTIL_A_DRAG_IS_STEADY as f32;
-        rec.edit(eng.registry(), |rec| {
-            (drag.step)(
-                &mut (rec.find_mut(id).expect("the dragged tool"))
-                    .params_checked_on_drop(eng.registry()),
-                at,
-            )
-        });
-        dragged_frame(&eng, &rec, FULL, id).1.dispatches
+        apply_step(&eng, &mut rec, id, &drag.step, at);
+        let of_the_overlay = match drag.shows {
+            Shows::ThePhoto => 0,
+            Shows::TheOverlayThenThePhoto => {
+                let group = group_masked_by(&rec, id).expect(A_LAYER_MASKS_A_GROUP);
+                let live = Render::live_preview(view.request, id, NEVER_STALE);
+                overlay(&eng, &rec, group, &live).1.dispatches
+            }
+        };
+        of_the_overlay + dragged_frame(&eng, &rec, view.request, id).1.dispatches
     })
 }
 
@@ -816,9 +995,9 @@ fn dispatches_of_each_frame(
 fn a_steady_drag_reruns_only_the_dispatches_its_param_reaches() {
     let mut slower_than_expected = Vec::new();
     for drag in &MEASURED_DRAGS {
-        for (phone, expected) in PHONES.iter().zip(drag.steady_dispatches_on_each_phone) {
-            let frames = dispatches_of_each_frame(drag, phone);
-            let measured = format!("{}, {}: {frames:?}", drag.what, phone.name);
+        for (view, expected) in DRAG_VIEWS.iter().zip(drag.steady_dispatches_in_each_view) {
+            let frames = dispatches_of_each_frame(drag, view);
+            let measured = format!("{}, {}: {frames:?}", drag.what, view.name);
             println!("{measured}");
             if frames[FRAMES_UNTIL_A_DRAG_IS_STEADY - 1] > expected {
                 slower_than_expected.push(format!("{measured}, expected {expected}"));
