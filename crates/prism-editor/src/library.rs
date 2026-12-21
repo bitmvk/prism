@@ -572,7 +572,7 @@ impl LibraryStore {
         let Some(disk) = &self.disk else {
             return Ok(());
         };
-        let bytes = serde_json::to_vec_pretty(rec).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec(rec).map_err(|e| e.to_string())?;
         write_atomic(&disk.path_for(key), &bytes).map_err(|e| e.to_string())
     }
 }
@@ -1925,6 +1925,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn edits_are_saved_compact_and_read_the_same_as_indented_files() {
+        let dir = temp_dir("compact-edits");
+        let id = SourceId("photo-a".into());
+        let rec = record("photo-a");
+        let store = LibraryStore::new(Some(CatalogStore { dir: dir.clone() }));
+        let file = CatalogStore { dir }.path_for(&id);
+        store.save(&id, &rec).unwrap();
+        let compact = std::fs::read(&file).unwrap();
+        assert!(!compact.contains(&b'\n'), "saved without indentation");
+        let from_compact = format!("{:?}", store.load(&id).unwrap());
+        std::fs::write(&file, serde_json::to_vec_pretty(&rec).unwrap()).unwrap();
+        assert_eq!(format!("{:?}", store.load(&id).unwrap()), from_compact);
+    }
+
     fn uris(l: &Library) -> Vec<String> {
         l.photos_placed_or_held()
             .iter()
@@ -2659,7 +2674,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            on_disk.contains("\"content_hash\": 2"),
+            on_disk.contains("\"content_hash\":2"),
             "the new photo's edit is on disk: {on_disk}"
         );
         let _ = std::fs::remove_dir_all(&dir);
