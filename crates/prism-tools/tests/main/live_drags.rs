@@ -9,9 +9,7 @@ use prism_core::params::{
 };
 use prism_core::render::{NEVER_STALE, Render, Working};
 use prism_core::tool::{Blob, BlobData, InputKind, ToolDef, ToolKind, ToolOutput};
-use prism_core::{
-    Combine, Engine, ParamValue, Params, Pt, Rect, RenderRequest, RenderScale, Size,
-};
+use prism_core::{Combine, Engine, ParamValue, Params, Pt, Rect, RenderRequest, RenderScale, Size};
 
 const PHOTO: Size = Size::new(96, 64);
 const FULL: RenderRequest = RenderRequest::full(RenderScale::SOURCE);
@@ -52,7 +50,11 @@ fn blob(channels: u8, size: Size, value: impl Fn(u32) -> f32) -> Blob {
         width: size.w,
         height: size.h,
         channels,
-        data: BlobData::F32((0..size.w * size.h * u32::from(channels)).map(value).collect()),
+        data: BlobData::F32(
+            (0..size.w * size.h * u32::from(channels))
+                .map(value)
+                .collect(),
+        ),
     }
 }
 
@@ -126,9 +128,9 @@ fn values_across(kind: &ParamKind) -> Vec<ParamValue> {
                 })
             })
             .to_vec(),
-        ParamKind::Matrix3 { .. } => {
-            [1.2, 0.8].map(|red| V::Matrix3(Mat3::diag([red, 1.0, 1.0]))).to_vec()
-        }
+        ParamKind::Matrix3 { .. } => [1.2, 0.8]
+            .map(|red| V::Matrix3(Mat3::diag([red, 1.0, 1.0])))
+            .to_vec(),
         ParamKind::Point { .. } => vec![V::Point(Pt::new(0.3, 0.2)), V::Point(Pt::new(0.6, 0.4))],
         ParamKind::Rect { .. } => [0.1, 0.2]
             .map(|at| V::Rect(Rect::new(Pt::new(at, at), Pt::new(0.7, 0.5))))
@@ -227,10 +229,9 @@ impl Spot {
             (ToolKind::Demosaic(_), ..) => &[Spot::AsTheDemosaic],
             (_, InputKind::Mosaic, _) => &[Spot::AsARawTool],
             (_, InputKind::Mask, _) => &[Spot::AsTheModifierOfAGroup],
-            (_, _, ToolOutput::Mask) => &[
-                Spot::AsTheMaskOfAGroup,
-                Spot::AsTheMaskOfACoverageReader,
-            ],
+            (_, _, ToolOutput::Mask) => {
+                &[Spot::AsTheMaskOfAGroup, Spot::AsTheMaskOfACoverageReader]
+            }
             (ToolKind::Geometry(_), ..) => &[Spot::OnTheStack],
             _ => &[
                 Spot::OnTheStack,
@@ -260,10 +261,7 @@ fn grain(eng: &Engine, rec: &mut EditRecord) -> StackEntry {
 }
 
 fn radial(eng: &Engine, rec: &mut EditRecord) -> MaskLayer {
-    layer(
-        inst(eng, rec, "bitmvk.mask.radial", |_| {}),
-        Combine::Add,
-    )
+    layer(inst(eng, rec, "bitmvk.mask.radial", |_| {}), Combine::Add)
 }
 
 fn feather(eng: &Engine, rec: &mut EditRecord) -> prism_core::Instance {
@@ -300,7 +298,9 @@ fn photo_with(eng: &Engine, def: &ToolDef, spot: Spot, name: &str) -> (Photo, In
             rec.put_blob(b);
         }
     });
-    let dragged = inst(eng, &mut rec, &def.id.0, |p| with_every_param_changed(def, p));
+    let dragged = inst(eng, &mut rec, &def.id.0, |p| {
+        with_every_param_changed(def, p)
+    });
     let id = dragged.id();
     if spot.needs_a_mosaic() {
         let bilinear = rec.raw().expect("a mosaic develops").demosaic.clone();
@@ -384,7 +384,11 @@ fn dragged_frame(
 
 fn settled_frame(eng: &Engine, rec: &EditRecord, request: RenderRequest) -> Vec<[u32; 4]> {
     let settled = Render::preview(request, NEVER_STALE);
-    bits(&(eng.render(rec, &settled, Working)).unwrap_or_else(|e| panic!("{e}")).0)
+    bits(
+        &(eng.render(rec, &settled, Working))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .0,
+    )
 }
 
 struct DragsAndColdRenders {
@@ -591,8 +595,9 @@ fn dragging_a_layer_an_inner_tool_or_the_opacity_of_a_matted_group_shows_what_a_
             });
             both.check(&rec, subject, &|| format!("subject feather {step}"));
             rec.edit(registry, |rec| {
-                let strokes: Vec<Stroke> =
-                    (0..(10.0 * step) as usize).map(|i| wavy_stroke(i, 9)).collect();
+                let strokes: Vec<Stroke> = (0..(10.0 * step) as usize)
+                    .map(|i| wavy_stroke(i, 9))
+                    .collect();
                 (rec.find_mut(brush).expect("the brush"))
                     .params_checked_on_drop(registry)
                     .set("strokes", strokes);
@@ -612,13 +617,32 @@ fn dragging_a_layer_an_inner_tool_or_the_opacity_of_a_matted_group_shows_what_a_
 }
 
 const FIT_ON_A_PHONE: Size = Size::new(1440, 960);
-const LOW_RAM_PHONE_CACHE_TOTAL: u64 = 256 << 20;
+
+struct PhoneMemory {
+    name: &'static str,
+    cache_total: u64,
+    preferred_tile: u32,
+}
+
+const PHONES: [PhoneMemory; 2] = [
+    PhoneMemory {
+        name: "phone",
+        cache_total: PHONE_CACHE_TOTAL,
+        preferred_tile: 2048,
+    },
+    PhoneMemory {
+        name: "low-RAM phone",
+        cache_total: 256 << 20,
+        preferred_tile: 1024,
+    },
+];
 const FRAMES_UNTIL_A_DRAG_IS_STEADY: usize = 3;
 
 struct MeasuredDrag {
     what: &'static str,
     build: fn(&Engine, &mut EditRecord) -> InstanceId,
     step: fn(&mut Params, f32),
+    steady_dispatches_on_each_phone: [u32; PHONES.len()],
 }
 
 fn noise_reduction(eng: &Engine, rec: &mut EditRecord) -> StackEntry {
@@ -651,16 +675,50 @@ fn on_the_stack(eng: &Engine, rec: &mut EditRecord, tool: StackEntry) -> Instanc
     id
 }
 
-const MEASURED_DRAGS: [MeasuredDrag; 7] = [
+fn tones_under_a_subject_and_a_brush(eng: &Engine, rec: &mut EditRecord) -> [InstanceId; 2] {
+    let [bitmap, _] = half_covered_bitmaps();
+    let bitmap = rec.edit(eng.registry(), |rec| rec.put_blob(bitmap));
+    let subject = inst(eng, rec, "bitmvk.mask.subject", |p| {
+        p.set("bitmap", ParamValue::Blob(Some(bitmap)))
+    });
+    let brush = inst(eng, rec, "bitmvk.mask.brush", |p| {
+        p.set("strokes", vec![wavy_stroke(0, 9)])
+    });
+    let entries = vec![tone(eng, rec, 0.5)];
+    let dragged = [entries[0].id(), brush.id()];
+    let layers = vec![layer(subject, Combine::Add), layer(brush, Combine::Add)];
+    push_group(eng, rec, layers, Vec::new(), entries);
+    dragged
+}
+
+const MEASURED_DRAGS: [MeasuredDrag; 9] = [
+    MeasuredDrag {
+        what: "Tone Exposure under a Subject and a Brush",
+        build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[0],
+        step: |p, at| set_field(p, "tone", "exposure", at),
+        steady_dispatches_on_each_phone: [3, 12],
+    },
+    MeasuredDrag {
+        what: "Painting a Brush over a Subject",
+        build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[1],
+        step: |p, at| {
+            let painted = (at * 9.0) as usize;
+            let strokes: Vec<Stroke> = (0..painted).map(|i| wavy_stroke(i, 9)).collect();
+            p.set("strokes", strokes);
+        },
+        steady_dispatches_on_each_phone: [21, 78],
+    },
     MeasuredDrag {
         what: "Tone Exposure in [Noise Reduction, Tone] under Feather Mask",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[0],
         step: |p, at| set_field(p, "tone", "exposure", at),
+        steady_dispatches_on_each_phone: [2, 8],
     },
     MeasuredDrag {
         what: "Feather radius over [Noise Reduction, Tone]",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
         step: |p, at| p.set("radius", 10.0 + 30.0 * at),
+        steady_dispatches_on_each_phone: [6, 96],
     },
     MeasuredDrag {
         what: "Brush Size with 30 strokes",
@@ -682,6 +740,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 7] = [
             id
         },
         step: |p, at| p.set("size", 0.02 + 0.1 * at),
+        steady_dispatches_on_each_phone: [2, 8],
     },
     MeasuredDrag {
         what: "Presence Vibrance with all of Presence on",
@@ -694,6 +753,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 7] = [
             on_the_stack(eng, rec, StackEntry::Tool(presence))
         },
         step: |p, at| set_field(p, "presence", "vibrance", 10.0 + 50.0 * at),
+        steady_dispatches_on_each_phone: [1, 4],
     },
     MeasuredDrag {
         what: "Noise Reduction Luminance",
@@ -702,6 +762,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 7] = [
             on_the_stack(eng, rec, nr)
         },
         step: |p, at| p.set("luminance", 10.0 + 60.0 * at),
+        steady_dispatches_on_each_phone: [1, 22],
     },
     MeasuredDrag {
         what: "Blur Amount",
@@ -713,6 +774,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 7] = [
             on_the_stack(eng, rec, StackEntry::Tool(blur))
         },
         step: |p, at| p.set("amount", 10.0 + 60.0 * at),
+        steady_dispatches_on_each_phone: [1, 4],
     },
     MeasuredDrag {
         what: "Sharpen Amount",
@@ -721,16 +783,17 @@ const MEASURED_DRAGS: [MeasuredDrag; 7] = [
             on_the_stack(eng, rec, StackEntry::Tool(sharpen))
         },
         step: |p, at| p.set("amount", 10.0 + 60.0 * at),
+        steady_dispatches_on_each_phone: [1, 4],
     },
 ];
 
 fn dispatches_of_each_frame(
     drag: &MeasuredDrag,
-    cache_total: u64,
-    scale: f32,
+    phone: &PhoneMemory,
 ) -> [u32; FRAMES_UNTIL_A_DRAG_IS_STEADY] {
     let eng = engine();
-    eng.set_cache_budget(cache_total);
+    eng.set_cache_budget(phone.cache_total);
+    eng.set_preferred_tile(phone.preferred_tile);
     let source = rgb_source("measured-drag", FIT_ON_A_PHONE, |x, y| {
         scene(x / 15, y / 15).map(|v| v + ((x * 7 + y * 13) % 5) as f32 * 0.01)
     });
@@ -745,25 +808,22 @@ fn dispatches_of_each_frame(
                 at,
             )
         });
-        let request = RenderRequest::full(RenderScale::new(scale));
-        dragged_frame(&eng, &rec, request, id).1.dispatches
+        dragged_frame(&eng, &rec, FULL, id).1.dispatches
     })
 }
 
 #[test]
-fn print_dispatches() {
+fn a_steady_drag_reruns_only_the_dispatches_its_param_reaches() {
+    let mut slower_than_expected = Vec::new();
     for drag in &MEASURED_DRAGS {
-        for (phone, total) in [
-            ("phone", PHONE_CACHE_TOTAL),
-            ("low-RAM phone", LOW_RAM_PHONE_CACHE_TOTAL),
-        ] {
-            for scale in [1.0, 0.5] {
-                println!(
-                    "{:<62} {phone:<14} x{scale:<4} {:?}",
-                    drag.what,
-                    dispatches_of_each_frame(drag, total, scale)
-                );
+        for (phone, expected) in PHONES.iter().zip(drag.steady_dispatches_on_each_phone) {
+            let frames = dispatches_of_each_frame(drag, phone);
+            let measured = format!("{}, {}: {frames:?}", drag.what, phone.name);
+            println!("{measured}");
+            if frames[FRAMES_UNTIL_A_DRAG_IS_STEADY - 1] > expected {
+                slower_than_expected.push(format!("{measured}, expected {expected}"));
             }
         }
     }
+    assert!(slower_than_expected.is_empty(), "{slower_than_expected:#?}");
 }
