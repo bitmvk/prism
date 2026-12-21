@@ -1218,6 +1218,21 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
 }
 
 #[test]
+fn originals_hidden_by_missing_access_are_not_checked_again_until_access_changes() {
+    for access in [Access::Partial, Access::None] {
+        let media = phone();
+        let mut rt = app_on(media.clone(), None);
+        import(&mut rt, &["fake:a"]);
+        settle(&mut rt, "imported", idle);
+        media.set_access(access);
+        settle(&mut rt, "checked without full access", |s| {
+            idle(s) && s.lib.unknown().len() == 1
+        });
+        assert!(!rt.state.lib.a_recheck_is_scheduled(), "{access:?}");
+    }
+}
+
+#[test]
 fn files_picked_while_photos_are_selected_join_the_import() {
     let dir = temp_dir("files");
     let mut rt = app_on(phone(), Some(&dir));

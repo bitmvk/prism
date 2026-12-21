@@ -537,6 +537,20 @@ impl LibraryUi {
             })
     }
 
+    #[cfg(test)]
+    pub(crate) fn a_recheck_is_scheduled(&self) -> bool {
+        self.recheck.is_some()
+    }
+
+    fn asking_again_could_answer(&self) -> bool {
+        self.media.access() == Access::Full
+            || self.unknown.iter().any(|&id| {
+                self.library
+                    .get(id)
+                    .is_some_and(|p| Library::copy_name(&p.uri).is_some())
+            })
+    }
+
     fn check_originals(&mut self) {
         self.recheck = None;
         self.ask_originals(OriginalsCheck::every_placed_photo);
@@ -1638,7 +1652,7 @@ fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
         if lib.unknown.is_empty() {
             lib.recheck_wait = MISSING_RECHECK_FIRST_DELAY_SECS;
-        } else {
+        } else if lib.asking_again_could_answer() {
             lib.recheck = Some(clock + lib.recheck_wait);
             lib.recheck_wait = (lib.recheck_wait * 2.0).min(MISSING_RECHECK_MAX_DELAY_SECS);
         }
