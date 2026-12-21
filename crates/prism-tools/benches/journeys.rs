@@ -155,11 +155,12 @@ fn main() {
         registry.install(&prism_tools::Builtins).expect("tools");
         let gpu = GpuContext::headless().expect("a GPU");
         let eng = prism_core::engine::KeyedEngine::new(gpu, registry).engine;
-        if let Some(px) = std::env::var("BENCH_TILE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-        {
+        let side_from = |key: &str| std::env::var(key).ok().and_then(|v| v.parse().ok());
+        if let Some(px) = side_from("BENCH_TILE") {
             eng.set_max_tile(px);
+        }
+        if let Some(px) = side_from("BENCH_PREFERRED_TILE") {
+            eng.set_preferred_tile(px);
         }
         for round in 1..=env_u32("BENCH_ROUNDS", 2) {
             println!("-- open {round}");
