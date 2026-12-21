@@ -297,8 +297,51 @@ pub(crate) fn start_batch(s: &mut State, kind: BatchKind) {
         run: Run::Going,
         put_back_once_the_gpu_reset: HashSet::new(),
     });
+    if kind == BatchKind::Reset {
+        reset_at_once(s);
+    }
     start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
+}
+
+fn reset_at_once(s: &mut State) {
+    let Some(b) = s.lib.batch.as_mut() else {
+        return;
+    };
+    let targets: Vec<PhotoId> = b.todo.drain(..).collect();
+    let reset = s.lib.library.reset_edits_many(&targets);
+    b.done = targets.len();
+    b.also_reset = reset.len().saturating_sub(targets.len());
+    remake_thumbs(s, &reset);
+}
+
+fn remake_thumbs(s: &mut State, ids: &[PhotoId]) {
+    let lib = &mut s.lib;
+    lib.library.outdate_thumbs(ids);
+    let originals = lib.library.originals_dir();
+    let mut rewrites = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let Some(p) = lib.library.get(id) else {
+            continue;
+        };
+        let key = ThumbKey::Library(id);
+        let bucket = lib.thumbs.bucket(&key);
+        let size = ThumbSize {
+            bucket,
+            need: bucket,
+        };
+        let job = library_thumb_job(
+            lib.media.clone(),
+            originals.clone(),
+            p,
+            &lib.library,
+            size,
+            size,
+        );
+        lib.thumbs.blank(&key);
+        rewrites.push(Rewrite { key, bucket, job });
+    }
+    lib.thumbs.rewrite(rewrites);
 }
 
 pub(super) fn start_jobs_while_there_is_room(s: &mut State) -> bool {
@@ -321,7 +364,6 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
             raw_tools: s.raw_tools(),
             platform: Some(s.lib.media.clone()),
         });
-    let develop = Develop::of(s);
     let (choice, location) = (batch_choice(s).0, s.settings.export_location.clone());
     let (clock, engine_cannot_start) = (
         s.clock,
@@ -369,40 +411,13 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
             b.skipped.push(NotStarted::TheGpuCannotStart);
             return true;
         }
-        (BatchKind::Reset, _) => {
-            let bucket = lib.thumbs.bucket(&ThumbKey::Library(id));
-            let make = original_thumb(
-                lib.media.clone(),
-                lib.library.originals_dir(),
-                p,
-                bucket,
-                bucket,
-            );
-            library_batch::unedited_job(id, move || made_now(make()?, develop.as_ref(), bucket))
-        }
+        (BatchKind::Reset, _) => unreachable!("a reset is finished when it starts"),
     };
     b.todo.pop_front();
     b.in_flight += 1;
     b.gpu_wait = None;
     lib.batch_jobs.push_back(id, job);
     true
-}
-
-pub(super) fn made_now(
-    made: Loaded,
-    develop: Option<&Develop>,
-    bucket: u32,
-) -> Result<Thumb, String> {
-    let busy = || "its raw can't be developed yet".to_string();
-    match made {
-        Loaded::Done(t) => Ok(t),
-        Loaded::Develop(shown, f) => match develop.map(|d| f(d, bucket)) {
-            Some(Ok(Some(t))) => Ok(t),
-            Some(Err(e)) => shown.ok_or(e),
-            Some(Ok(None)) | None => Err(busy()),
-        },
-        Loaded::Interim(_) | Loaded::Skipped => Err(busy()),
-    }
 }
 
 pub(crate) fn start_the_waiting_batch(s: &mut State) {
@@ -532,9 +547,7 @@ pub(super) fn land_batch(s: &mut State) -> bool {
                 b.done += 1;
                 b.warnings += usize::from(warning);
             }
-            Ok(Done::Pasted { id, .. } | Done::Unedited { id, .. })
-                if s.lib.library.get(id).is_none() =>
-            {
+            Ok(Done::Pasted { id, .. }) if s.lib.library.get(id).is_none() => {
                 b.failed.push("a photo was removed".into());
             }
             Ok(Done::Pasted {
@@ -550,48 +563,6 @@ pub(super) fn land_batch(s: &mut State) -> bool {
                     .save_record(id, &Arc::new(*rec), ContentVersion::default());
                 show_thumb(s, id, thumb);
             }
-            Ok(Done::Unedited { id, thumb }) => {
-                b.done += 1;
-                let reset = s.lib.library.reset_edits(id);
-                let others: Vec<PhotoId> = reset
-                    .into_iter()
-                    .filter(|x| *x != id && !b.todo.contains(x))
-                    .collect();
-                b.also_reset += others.len();
-                match thumb {
-                    Ok(thumb) => show_thumb(s, id, thumb),
-                    Err(e) => {
-                        eprintln!("prism: no thumbnail of photo {id} after its reset: {e}");
-                        drop_thumb(s, id, e);
-                    }
-                }
-                for other in others {
-                    let develop = Develop::of(s);
-                    if let Some(p) = s.lib.library.get(other) {
-                        let key = ThumbKey::Library(other);
-                        let bucket = s.lib.thumbs.bucket(&key);
-                        let make = original_thumb(
-                            s.lib.media.clone(),
-                            s.lib.library.originals_dir(),
-                            p,
-                            bucket,
-                            bucket,
-                        );
-                        let writer = s.lib.library.renew_thumbs(other);
-                        s.lib.thumbs.blank(&key);
-                        s.lib.thumbs.push_front(
-                            key,
-                            bucket,
-                            Box::new(move || {
-                                writer.remove();
-                                let t = made_now(make()?, develop.as_ref(), bucket)?;
-                                writer.write(&t, bucket)?;
-                                Ok(t)
-                            }),
-                        );
-                    }
-                }
-            }
             Err(e) => {
                 let name = s
                     .lib
@@ -605,21 +576,6 @@ pub(super) fn land_batch(s: &mut State) -> bool {
         }
     }
     landed
-}
-
-pub(super) fn drop_thumb(s: &mut State, id: PhotoId, e: String) {
-    let key = ThumbKey::Library(id);
-    s.lib.thumbs.blank(&key);
-    let writer = s.lib.library.renew_thumbs(id);
-    let bucket = s.lib.thumbs.bucket(&key);
-    s.lib.thumbs.push_front(
-        key,
-        bucket,
-        Box::new(move || {
-            writer.remove();
-            Err(e)
-        }),
-    );
 }
 
 pub(super) fn show_thumb(s: &mut State, id: PhotoId, thumb: Thumb) {

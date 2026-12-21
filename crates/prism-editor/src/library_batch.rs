@@ -120,10 +120,6 @@ pub(crate) enum Done {
         rec: Box<EditRecord>,
         thumb: Thumb,
     },
-    Unedited {
-        id: crate::library::PhotoId,
-        thumb: Result<Thumb, String>,
-    },
     TheEngineWasLost,
 }
 
@@ -244,13 +240,6 @@ pub(crate) fn paste_job(
             })
         }),
     )
-}
-
-pub(crate) fn unedited_job(
-    id: crate::library::PhotoId,
-    thumb: impl FnOnce() -> Result<Thumb, String> + Send + 'static,
-) -> Job<Done> {
-    Box::new(move || Ok(Done::Unedited { id, thumb: thumb() }))
 }
 
 pub(crate) fn develop_thumb(

@@ -845,3 +845,21 @@ fn a_bundled_tool_installed_before_it_was_bundled_shows_as_the_bundled_one() {
     assert_eq!(status.have, Have::BuiltIn);
     assert!(!status.can_revert, "the bundled copy already runs");
 }
+
+#[test]
+fn the_source_page_and_the_update_dot_read_the_installed_tools_from_memory() {
+    let mut rt = app();
+    let dir = with_sources(&mut rt, "in-memory", web());
+    rt.update(|s, _| check_due(s));
+    settle(&mut rt, "checked", no_check_install_or_reload_running);
+    rt.update(|s, _| install(s, DEFAULT_SOURCE, "bitmvk.grain"));
+    settle(&mut rt, "installed", no_check_install_or_reload_running);
+    std::fs::remove_dir_all(dir.join(TOOLS_DIR)).unwrap();
+    let source = rt.state.sources.source(DEFAULT_SOURCE).unwrap();
+    let grain = &source.tools()[0];
+    assert_eq!(
+        status(&rt.state, source, grain).have,
+        Have::Installed(2),
+        "the files are not looked at again until something changes them"
+    );
+}

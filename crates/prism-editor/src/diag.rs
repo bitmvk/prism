@@ -16,8 +16,11 @@ struct LoggedLine {
     msg: String,
 }
 
+type AskedOfThePlatform = Box<dyn FnOnce() -> Option<String> + Send>;
+
 enum ToTheWriter {
     Append(LoggedLine),
+    AskThenAppend(Duration, AskedOfThePlatform),
     SayOnceWritten(Sender<()>),
 }
 
@@ -30,7 +33,10 @@ struct DiagLog {
 static LOG: OnceLock<DiagLog> = OnceLock::new();
 static HOOK: Once = Once::new();
 
-pub(crate) fn init(app_dir: Option<&Path>, platform_info: Option<String>) {
+pub(crate) fn init(
+    app_dir: Option<&Path>,
+    platform_info: impl FnOnce() -> Option<String> + Send + 'static,
+) {
     let Some(app_dir) = app_dir else {
         return;
     };
@@ -51,8 +57,8 @@ pub(crate) fn init(app_dir: Option<&Path>, platform_info: Option<String>) {
     if let Some(info) = meminfo_summary() {
         log(info);
     }
-    if let Some(info) = platform_info {
-        log(info);
+    if let Some(log) = LOG.get() {
+        log.log_what_is_asked_on_the_writer(platform_info);
     }
 }
 
@@ -160,6 +166,11 @@ fn write_each_until_the_log_is_gone(path: &Path, logged: &Receiver<ToTheWriter>)
     for next in logged {
         match next {
             ToTheWriter::Append(line) => append(path, &line),
+            ToTheWriter::AskThenAppend(since_start, ask) => {
+                if let Some(msg) = ask() {
+                    append(path, &LoggedLine { since_start, msg });
+                }
+            }
             ToTheWriter::SayOnceWritten(written) => {
                 let _ = written.send(());
             }
@@ -189,6 +200,16 @@ impl DiagLog {
             since_start: self.started.elapsed(),
             msg,
         }));
+    }
+
+    fn log_what_is_asked_on_the_writer(
+        &self,
+        ask: impl FnOnce() -> Option<String> + Send + 'static,
+    ) {
+        let _ = self.to_the_writer.send(ToTheWriter::AskThenAppend(
+            self.started.elapsed(),
+            Box::new(ask),
+        ));
     }
 
     fn wait_for_the_lines_logged_so_far(&self) {
@@ -269,6 +290,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn what_the_platform_says_is_asked_on_the_log_writer_and_logged_in_order() {
+        let dir = temp_dir("asked");
+        let log = DiagLog::writing_to(dir.join(DIAG_FILE));
+        log.log("before".into());
+        log.log_what_is_asked_on_the_writer(|| {
+            std::thread::current()
+                .name()
+                .map(|name| format!("asked on {name}"))
+        });
+        log.log("after".into());
+        log.wait_for_the_lines_logged_so_far();
+        let text = std::fs::read_to_string(dir.join(DIAG_FILE)).unwrap();
+        let said: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.split_once("] ").map(|(_, msg)| msg))
+            .collect();
+        assert_eq!(said, ["before", "asked on prism-diag", "after"]);
     }
 
     #[test]

@@ -39,7 +39,7 @@ pub(crate) use crate::kept::{self, Kept, Versioned};
 #[cfg(test)]
 pub(crate) use thumbs::THUMB_RETRY_FIRST_DELAY;
 pub(crate) use thumbs::ThumbKey;
-use thumbs::{Loaded, Thumbs, TileImage};
+use thumbs::{Loaded, Rewrite, ThumbSize, Thumbs, TileImage, TileSpot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
@@ -537,6 +537,20 @@ impl LibraryUi {
             })
     }
 
+    #[cfg(test)]
+    pub(crate) fn a_recheck_is_scheduled(&self) -> bool {
+        self.recheck.is_some()
+    }
+
+    fn asking_again_could_answer(&self) -> bool {
+        self.media.access() == Access::Full
+            || self.unknown.iter().any(|&id| {
+                self.library
+                    .get(id)
+                    .is_some_and(|p| Library::copy_name(&p.uri).is_some())
+            })
+    }
+
     fn check_originals(&mut self) {
         self.recheck = None;
         self.ask_originals(OriginalsCheck::every_placed_photo);
@@ -923,8 +937,8 @@ fn library_thumb_job(
     originals: Option<PathBuf>,
     p: &Photo,
     lib: &Library,
-    bucket: u32,
-    need: u32,
+    now: ThumbSize,
+    wanted: ThumbSize,
 ) -> Job<Loaded> {
     let writer = lib.thumb_writer(p.id);
     let store = lib.store_for(p.id);
@@ -937,16 +951,23 @@ fn library_thumb_job(
         },
     );
     let edited = p.edited;
-    let make = original_thumb(media, originals, p, bucket, need);
+    let every_decode_reads_the_whole_file = MediaKind::of("", &p.name) == MediaKind::Raw;
+    let made_at = if every_decode_reads_the_whole_file {
+        wanted
+    } else {
+        now
+    };
+    let make = original_thumb(media, originals, p, made_at.bucket, made_at.need);
     Box::new(move || {
-        if let Some(t) = writer.read_at_least(bucket) {
+        if let Some(t) = writer.read_at_least(now.bucket) {
             return Ok(Loaded::Done(t));
         }
+        let bucket = made_at.bucket;
         let made = if edited {
             let shown = match writer.read_below(bucket) {
                 Some(t) => Some(t),
                 None => match make()? {
-                    Loaded::Done(t) | Loaded::Interim(t) => Some(t),
+                    Loaded::Done(t) | Loaded::DoneAtBucket(t, _) | Loaded::Interim(t) => Some(t),
                     Loaded::Develop(shown, _) => shown,
                     Loaded::Skipped => None,
                 },
@@ -961,7 +982,11 @@ fn library_thumb_job(
         Ok(match made {
             Loaded::Done(t) => {
                 writer.write(&t, bucket)?;
-                Loaded::Done(t)
+                if bucket > now.bucket {
+                    Loaded::DoneAtBucket(t, bucket)
+                } else {
+                    Loaded::Done(t)
+                }
             }
             Loaded::Develop(shown, develop) => Loaded::Develop(
                 shown,
@@ -1339,8 +1364,8 @@ fn delete_selected(s: &mut State) {
     if photo_on_stage(s).is_some_and(|id| ids.contains(&id)) {
         close_the_removed_photo_unsaved(s);
     }
+    s.lib.library.remove_many(&ids);
     for id in ids {
-        s.lib.library.remove(id);
         s.lib.missing.remove(&id);
         s.lib.unknown.remove(&id);
         s.lib.thumbs.remove(&ThumbKey::Library(id));
@@ -1501,7 +1526,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     develop_the_waiting_thumbnails(s);
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
     let ready = lib.thumbs_ready();
-    s.lib.thumbs.queue_wanted(clock, tx, |key, bucket, need| {
+    s.lib.thumbs.queue_wanted(clock, tx, |key, now, wanted| {
         if !ready {
             return None;
         }
@@ -1513,15 +1538,15 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
                     .and_then(|&i| picker.items.as_ref()?.get(i));
                 let date = item.map_or(0, |it| it.date);
                 let kind = item.map_or(MediaKind::Other, |it| it.kind);
-                let cache = lib.pick_thumb_path(uri, date, bucket);
+                let cache = lib.pick_thumb_path(uri, date, now.bucket);
                 Some(pick_thumb_job(
                     media.clone(),
                     uri.clone(),
                     kind,
                     item.is_some(),
                     cache,
-                    bucket,
-                    need,
+                    now.bucket,
+                    now.need,
                 ))
             }
             &ThumbKey::Library(id) => Some(library_thumb_job(
@@ -1529,8 +1554,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
                 originals.clone(),
                 lib.get(id)?,
                 lib,
-                bucket,
-                need,
+                now,
+                wanted,
             )),
         }
     });
@@ -1627,7 +1652,7 @@ fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
         if lib.unknown.is_empty() {
             lib.recheck_wait = MISSING_RECHECK_FIRST_DELAY_SECS;
-        } else {
+        } else if lib.asking_again_could_answer() {
             lib.recheck = Some(clock + lib.recheck_wait);
             lib.recheck_wait = (lib.recheck_wait * 2.0).min(MISSING_RECHECK_MAX_DELAY_SECS);
         }

@@ -262,26 +262,102 @@ impl Rng {
     }
 }
 
-pub(crate) fn solve(root: &Node, aspects: &[f32], width: f32, gutter: f32) -> (f32, Vec<[f32; 4]>) {
+fn height_of(root: &Node, aspects: &[f32], width: f32, gutter: f32) -> f32 {
     let (a, b) = root.span(&mut aspects.iter(), gutter);
-    let height = (width - b) / a;
+    (width - b) / a
+}
+
+fn place_in_band(
+    root: &Node,
+    aspects: &[f32],
+    [width, height]: [f32; 2],
+    gutter: f32,
+    rects: &mut Vec<[f32; 4]>,
+) {
+    rects.clear();
+    root.place([0.0, 0.0, width, height], aspects, gutter, rects);
+}
+
+pub(crate) fn solve(root: &Node, aspects: &[f32], width: f32, gutter: f32) -> (f32, Vec<[f32; 4]>) {
+    let height = height_of(root, aspects, width, gutter);
     let mut rects = Vec::with_capacity(aspects.len());
-    root.place([0.0, 0.0, width, height], aspects, gutter, &mut rects);
+    place_in_band(root, aspects, [width, height], gutter, &mut rects);
     (height, rects)
 }
 
-fn fits(height: f32, rects: &[[f32; 4]], width: f32, l: &Limits) -> bool {
-    let (min_w, min_h) = l.min_tile_size(width);
+fn height_fits(height: f32, width: f32, l: &Limits) -> bool {
     height.is_finite()
         && height >= l.min_height_of_width * width
         && height <= l.max_height_of_width * width
-        && rects.iter().all(|r| {
-            let a = r[2] / r[3];
-            r[2] >= min_w - 1e-3
-                && r[3] >= min_h - 1e-3
-                && (a <= l.panorama_min_aspect || r[2] >= l.outlier_min_span_of_band * width)
-                && (a >= l.tall_max_aspect || r[3] >= l.outlier_min_span_of_band * height)
-        })
+}
+
+fn tiles_fit(height: f32, rects: &[[f32; 4]], width: f32, l: &Limits) -> bool {
+    let (min_w, min_h) = l.min_tile_size(width);
+    rects.iter().all(|r| {
+        let a = r[2] / r[3];
+        r[2] >= min_w - 1e-3
+            && r[3] >= min_h - 1e-3
+            && (a <= l.panorama_min_aspect || r[2] >= l.outlier_min_span_of_band * width)
+            && (a >= l.tall_max_aspect || r[3] >= l.outlier_min_span_of_band * height)
+    })
+}
+
+struct Shape {
+    name: &'static str,
+    mirrored: bool,
+    root: Node,
+    leaves: usize,
+    weight: f32,
+}
+
+fn shapes() -> &'static [Shape] {
+    static ALL: OnceLock<Vec<Shape>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        templates()
+            .iter()
+            .flat_map(|t| {
+                let mirrors: &[bool] = if t.mirrors { &[false, true] } else { &[false] };
+                let leaves = t.root.leaves();
+                assert!(
+                    leaves <= MAX_PHOTOS,
+                    "a band's choice sees MAX_PHOTOS photos"
+                );
+                mirrors.iter().map(move |&mirrored| Shape {
+                    name: t.name,
+                    mirrored,
+                    root: if mirrored {
+                        t.root.mirrored()
+                    } else {
+                        t.root.clone()
+                    },
+                    leaves,
+                    weight: t.weight / mirrors.len() as f32,
+                })
+            })
+            .collect()
+    })
+}
+
+struct LastAspects([f32; MAX_PHOTOS]);
+
+impl LastAspects {
+    fn before(aspect: &dyn Fn(usize) -> f32, end: usize) -> Self {
+        let mut last = [1.0; MAX_PHOTOS];
+        for (back, slot) in last.iter_mut().rev().enumerate().take(end) {
+            *slot = aspect(end - 1 - back);
+        }
+        Self(last)
+    }
+
+    fn of(&self, count: usize) -> &[f32] {
+        &self.0[MAX_PHOTOS - count..]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PreviousBand {
+    name: &'static str,
+    big: bool,
 }
 
 #[cfg(test)]
@@ -365,97 +441,102 @@ fn lay(aspects: &[f32], width: f32, seed: u64, l: &Limits, laid: &mut Vec<Band>)
             1.0
         }
     };
+    let is_big = |height: f32| height >= l.big_band_min_height_of_width * width;
     let mut start: usize = laid.iter().map(|b| b.tiles.len()).sum();
-    let mut prev = laid.last().map(|b| {
-        (
-            b.template.unwrap_or(""),
-            b.height >= l.big_band_min_height_of_width * width,
-        )
+    let mut prev = laid.last().map(|b| PreviousBand {
+        name: b.template.unwrap_or(""),
+        big: is_big(b.height),
     });
+    let mut rects = Vec::with_capacity(MAX_PHOTOS);
+    let mut options = Vec::with_capacity(shapes().len());
     while start < n {
         let end = n - start;
         let mut rng = Rng::new(seed, laid.len() as u64);
-        let mut options = candidates(&aspect, end, width, l, prev, false);
+        let last = LastAspects::before(&aspect, end);
+        options.clear();
+        options.extend(fitting(&last, end, width, l, prev, &mut rects));
         if options.is_empty() {
-            options = candidates(&aspect, end, width, l, None, false);
+            options.extend(fitting(&last, end, width, l, None, &mut rects));
         }
-        let ok: Vec<bool> = options
-            .iter()
-            .map(|o| {
-                let next = o.1.tiles[0].index;
-                next == 0 || !candidates(&aspect, next, width, l, None, true).is_empty()
+        let mut a_band_fits_after_taking = [None; MAX_PHOTOS + 1];
+        let mut leaves_room_for_a_band = |shape: &Shape| {
+            *a_band_fits_after_taking[shape.leaves].get_or_insert_with(|| {
+                let next = end - shape.leaves;
+                next == 0
+                    || fitting(
+                        &LastAspects::before(&aspect, next),
+                        next,
+                        width,
+                        l,
+                        None,
+                        &mut rects,
+                    )
+                    .next()
+                    .is_some()
             })
-            .collect();
-        if ok.contains(&true) {
-            let mut ok = ok.into_iter();
-            options.retain(|_| ok.next().unwrap_or(false));
+        };
+        if options.iter().any(|(s, _)| leaves_room_for_a_band(s)) {
+            options.retain(|(s, _)| leaves_room_for_a_band(s));
         }
         let pick = if options.is_empty() {
             fallback(&aspect, end, width, l)
         } else {
-            let total: f32 = options.iter().map(|o| o.0).sum();
+            let total: f32 = options.iter().map(|(s, _)| s.weight).sum();
             let mut r = rng.next() * total;
             let mut at = options.len() - 1;
-            for (i, o) in options.iter().enumerate() {
-                if r < o.0 {
+            for (i, (s, _)) in options.iter().enumerate() {
+                if r < s.weight {
                     at = i;
                     break;
                 }
-                r -= o.0;
+                r -= s.weight;
             }
-            options.swap_remove(at).1
+            let (shape, height) = options[at];
+            place_in_band(
+                &shape.root,
+                last.of(shape.leaves),
+                [width, height],
+                l.gutter,
+                &mut rects,
+            );
+            band(
+                Some(shape.name),
+                shape.mirrored,
+                height,
+                end - shape.leaves,
+                &rects,
+            )
         };
         start += pick.tiles.len();
-        prev = Some((
-            pick.template.unwrap_or(""),
-            pick.height >= l.big_band_min_height_of_width * width,
-        ));
+        prev = Some(PreviousBand {
+            name: pick.template.unwrap_or(""),
+            big: is_big(pick.height),
+        });
         laid.push(pick);
     }
 }
 
-fn candidates(
-    aspect: &dyn Fn(usize) -> f32,
-    end: usize,
+fn fitting(
+    last: &LastAspects,
+    available: usize,
     width: f32,
     l: &Limits,
-    prev: Option<(&'static str, bool)>,
-    any: bool,
-) -> Vec<(f32, Band)> {
-    let mut options = Vec::new();
-    for t in templates() {
-        let k = t.root.leaves();
-        debug_assert!(k <= MAX_PHOTOS, "a band's choice sees MAX_PHOTOS photos");
-        if k > end {
-            continue;
+    prev: Option<PreviousBand>,
+    rects: &mut Vec<[f32; 4]>,
+) -> impl Iterator<Item = (&'static Shape, f32)> {
+    shapes().iter().filter_map(move |shape| {
+        if shape.leaves > available || prev.is_some_and(|p| p.name == shape.name) {
+            return None;
         }
-        let first = end - k;
-        let asp: Vec<f32> = (first..end).map(aspect).collect();
-        let mirrors: &[bool] = if t.mirrors { &[false, true] } else { &[false] };
-        for &mirrored in mirrors {
-            let root = if mirrored {
-                t.root.mirrored()
-            } else {
-                t.root.clone()
-            };
-            let (height, rects) = solve(&root, &asp, width, l.gutter);
-            if !fits(height, &rects, width, l) {
-                continue;
-            }
-            let big = height >= l.big_band_min_height_of_width * width;
-            if prev.is_some_and(|(name, was_big)| name == t.name || (big && was_big)) {
-                continue;
-            }
-            options.push((
-                t.weight / mirrors.len() as f32,
-                band(Some(t.name), mirrored, height, first, &rects),
-            ));
-            if any {
-                return options;
-            }
+        let aspects = last.of(shape.leaves);
+        let height = height_of(&shape.root, aspects, width, l.gutter);
+        let big = height >= l.big_band_min_height_of_width * width;
+        if !height_fits(height, width, l) || (big && prev.is_some_and(|p| p.big)) {
+            return None;
         }
-    }
-    options
+        place_in_band(&shape.root, aspects, [width, height], l.gutter, rects);
+        tiles_fit(height, rects, width, l).then_some((shape, height))
+    })
 }
 
 fn band(
@@ -677,14 +758,142 @@ mod tests {
                     {
                         let aspect = |i: usize| aspects[i].clamp(ASPECT_RANGE.0, ASPECT_RANGE.1);
                         let end = b.tiles.last().unwrap().index + 1;
-                        let prev = (next_name, next.height >= l.big_band_min_height_of_width * W);
+                        let prev = PreviousBand {
+                            name: next_name,
+                            big: next.height >= l.big_band_min_height_of_width * W,
+                        };
+                        let last = LastAspects::before(&aspect, end);
                         assert!(
-                            candidates(&aspect, end, W, &l, Some(prev), true).is_empty(),
+                            fitting(&last, end, W, &l, Some(prev), &mut Vec::new())
+                                .next()
+                                .is_none(),
                             "{b:?} repeats {next:?} though something else fits"
                         );
                     }
                 }
             }
+        }
+    }
+
+    fn solving_every_shape(
+        aspect: &dyn Fn(usize) -> f32,
+        end: usize,
+        width: f32,
+        l: &Limits,
+        prev: Option<(&'static str, bool)>,
+        any: bool,
+    ) -> Vec<(f32, Band)> {
+        let mut options = Vec::new();
+        for t in templates() {
+            let k = t.root.leaves();
+            if k > end {
+                continue;
+            }
+            let first = end - k;
+            let asp: Vec<f32> = (first..end).map(aspect).collect();
+            let mirrors: &[bool] = if t.mirrors { &[false, true] } else { &[false] };
+            for &mirrored in mirrors {
+                let root = if mirrored {
+                    t.root.mirrored()
+                } else {
+                    t.root.clone()
+                };
+                let (height, rects) = solve(&root, &asp, width, l.gutter);
+                if !height_fits(height, width, l) || !tiles_fit(height, &rects, width, l) {
+                    continue;
+                }
+                let big = height >= l.big_band_min_height_of_width * width;
+                if prev.is_some_and(|(name, was_big)| name == t.name || (big && was_big)) {
+                    continue;
+                }
+                options.push((
+                    t.weight / mirrors.len() as f32,
+                    band(Some(t.name), mirrored, height, first, &rects),
+                ));
+                if any {
+                    return options;
+                }
+            }
+        }
+        options
+    }
+
+    fn layout_solving_every_shape(aspects: &[f32], width: f32, seed: u64, l: &Limits) -> Vec<Band> {
+        let n = aspects.len();
+        let width = width.max(1.0);
+        let aspect = |i: usize| -> f32 {
+            let a = aspects[i];
+            if a.is_finite() && a > 0.0 {
+                a.clamp(ASPECT_RANGE.0, ASPECT_RANGE.1)
+            } else {
+                1.0
+            }
+        };
+        let mut laid: Vec<Band> = Vec::new();
+        let mut start = 0;
+        let mut prev = None;
+        while start < n {
+            let end = n - start;
+            let mut rng = Rng::new(seed, laid.len() as u64);
+            let mut options = solving_every_shape(&aspect, end, width, l, prev, false);
+            if options.is_empty() {
+                options = solving_every_shape(&aspect, end, width, l, None, false);
+            }
+            let ok: Vec<bool> = options
+                .iter()
+                .map(|o| {
+                    let next = o.1.tiles[0].index;
+                    next == 0
+                        || !solving_every_shape(&aspect, next, width, l, None, true).is_empty()
+                })
+                .collect();
+            if ok.contains(&true) {
+                let mut ok = ok.into_iter();
+                options.retain(|_| ok.next().unwrap_or(false));
+            }
+            let pick = if options.is_empty() {
+                fallback(&aspect, end, width, l)
+            } else {
+                let total: f32 = options.iter().map(|o| o.0).sum();
+                let mut r = rng.next() * total;
+                let mut at = options.len() - 1;
+                for (i, o) in options.iter().enumerate() {
+                    if r < o.0 {
+                        at = i;
+                        break;
+                    }
+                    r -= o.0;
+                }
+                options.swap_remove(at).1
+            };
+            start += pick.tiles.len();
+            prev = Some((
+                pick.template.unwrap_or(""),
+                pick.height >= l.big_band_min_height_of_width * width,
+            ));
+            laid.push(pick);
+        }
+        laid.reverse();
+        laid
+    }
+
+    #[test]
+    fn rejecting_a_shape_early_chooses_the_bands_that_solving_every_shape_chooses() {
+        let l = Limits::default();
+        for seed in 0..600u64 {
+            let mut rng = Rng::new(seed, 11);
+            let n = (rng.next() * 120.0) as usize;
+            let width = 200.0 + rng.next() * 1400.0;
+            let aspects: Vec<f32> = match seed % 3 {
+                0 => mix(n, seed),
+                1 => (0..n).map(|_| 0.1 + rng.next() * 9.9).collect(),
+                _ => (0..n).map(|_| 0.3 + rng.next() * 3.0).collect(),
+            };
+            assert_eq!(
+                layout_with(&aspects, width, seed, &l),
+                layout_solving_every_shape(&aspects, width, seed, &l),
+                "{n} photos at {width}, seed {seed}"
+            );
         }
     }
 
@@ -847,6 +1056,23 @@ mod tests {
         let one = t.elapsed();
         assert!(full.as_secs_f32() < 20.0, "a full layout took {full:?}");
         assert!(one.as_secs_f32() < 1.0, "an import took {one:?}");
+    }
+
+    #[test]
+    #[ignore = "a timing, run with --release --ignored --nocapture"]
+    fn timing_the_layout_of_10_000_photos() {
+        const RUNS: usize = 5;
+        const PHONE_WIDTH: f32 = 412.0;
+        let aspects = mix(10_000, 8);
+        let mut best = std::time::Duration::MAX;
+        for _ in 0..RUNS {
+            let mut kept = Layout::default();
+            let started = std::time::Instant::now();
+            let bands = kept.update(&aspects, PHONE_WIDTH);
+            best = best.min(started.elapsed());
+            assert_complete(&bands, aspects.len());
+        }
+        println!("laying out 10000 photos once: best of {RUNS} {best:?}");
     }
 
     #[test]

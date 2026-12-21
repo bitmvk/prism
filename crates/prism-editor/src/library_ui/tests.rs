@@ -181,3 +181,96 @@ fn a_stand_in_whose_orientation_contradicts_the_known_aspect_is_rejected() {
     assert!(stand_in_matches_aspect(&landscape, Some(1.0)));
     assert!(stand_in_matches_aspect(&landscape, None));
 }
+
+const PHOTOS_IN_A_LARGE_LIBRARY: u64 = 10_000;
+const PHOTOS_REMOVED_AT_ONCE: usize = 500;
+const TIMED_RUNS: usize = 5;
+
+fn write_a_large_library(dir: &std::path::Path) {
+    let photos: Vec<String> = (1..=PHOTOS_IN_A_LARGE_LIBRARY)
+        .map(|i| {
+            format!(
+                r#"{{"id":{i},"uri":"content://media/external/images/media/{i}","name":"IMG_{i:05}.jpg","added":1700000000,"source":"source-{i:016x}","edited":false,"key":"source-{i:016x}","aspect":1.5,"meta":{{"taken":1700000000,"modified":1700000000,"bytes":4000000,"shot":{{"make":"Camera","model":"Model 7","lens":"24-70mm"}}}}}}"#
+            )
+        })
+        .collect();
+    std::fs::create_dir_all(dir.join("library")).unwrap();
+    std::fs::write(
+        dir.join("library/library.json"),
+        format!(
+            r#"{{"version":1,"next_id":{},"photos":[{}]}}"#,
+            PHOTOS_IN_A_LARGE_LIBRARY + 1,
+            photos.join(",")
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "a timing, run with --release --ignored --nocapture"]
+fn timing_removing_500_of_10_000_photos() {
+    let mut best = Duration::MAX;
+    let mut saves = 0;
+    for _ in 0..TIMED_RUNS {
+        let dir = app_dir("timing-remove");
+        write_a_large_library(&dir);
+        let mut s = State::with_data_in(&dir);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        assert!(s.lib.library.wait_until_cleaned_up(deadline));
+        let every = PHOTOS_IN_A_LARGE_LIBRARY as usize / PHOTOS_REMOVED_AT_ONCE;
+        let ids: Vec<PhotoId> = s
+            .lib
+            .library
+            .placed()
+            .step_by(every)
+            .map(|p| p.id)
+            .collect();
+        s.lib.selection.set_all(ids);
+        let queued = crate::test_seam::count(crate::test_seam::Seen::LibrarySaveQueued);
+        let started = std::time::Instant::now();
+        delete_selected(&mut s);
+        best = best.min(started.elapsed());
+        saves = crate::test_seam::count(crate::test_seam::Seen::LibrarySaveQueued) - queued;
+        assert_eq!(
+            s.lib.library.placed().count(),
+            PHOTOS_IN_A_LARGE_LIBRARY as usize - PHOTOS_REMOVED_AT_ONCE
+        );
+        assert!(s.lib.library.wait_until_cleaned_up(deadline));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    println!(
+        "removing {PHOTOS_REMOVED_AT_ONCE} of {PHOTOS_IN_A_LARGE_LIBRARY} photos: best of {TIMED_RUNS} {best:?}, {saves} library saves queued"
+    );
+}
+
+#[cfg(not(target_os = "android"))]
+#[test]
+fn a_raw_thumbnail_is_made_once_at_the_size_its_tile_wants() {
+    let dir = app_dir("raw-thumb");
+    let raw = dir.join("a.dng");
+    std::fs::write(&raw, crate::media::test_files::dng(1)).unwrap();
+    let mut library = Library::load(Some(&dir), &AppWake::default());
+    let id = library.import(
+        &[(raw.to_string_lossy().into_owned(), "a.dng".to_string())],
+        now_secs(),
+        OncePlaced::Nothing,
+    )[0];
+    let [first, wanted, _] = crate::library::THUMB_BUCKETS;
+    let size = |bucket| ThumbSize { bucket, need: 1 };
+    let job = library_thumb_job(
+        Arc::new(crate::media::FolderMedia { root: dir.clone() }),
+        library.originals_dir(),
+        library.get(id).unwrap(),
+        &library,
+        size(first),
+        size(wanted),
+    );
+    assert!(matches!(job(), Ok(Loaded::DoneAtBucket(_, bucket)) if bucket == wanted));
+    let file = |bucket| library.thumb_path(id, bucket).unwrap();
+    assert!(file(wanted).exists());
+    assert!(
+        !file(first).exists(),
+        "the raw was not decoded for a smaller thumbnail on the way"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

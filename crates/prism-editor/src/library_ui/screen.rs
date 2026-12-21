@@ -4,7 +4,7 @@ use crate::UiIcon;
 use crate::{Button, ButtonStyle};
 use crate::{ButtonFeel, IntoButton};
 
-pub(super) const INITIAL_LIBRARY_WIDTH: f32 = 390.0;
+const MEASURED_WIDTH_ROUNDING_PT: f32 = 1.0;
 pub(super) const GRID_GAP: f32 = 2.0;
 pub(super) const LIBRARY_GRID_ROOM_FOR_ADD_BUTTON: f32 = 96.0;
 pub(super) const READING_EMPTY_SPINNER_WIDTH: f32 = 152.0;
@@ -77,14 +77,21 @@ pub(super) fn cell(s: &State, key: String, cols: usize, image: &TileImage) -> El
         )
 }
 
-pub(super) fn grid<S: 'static>(
+pub(super) fn loads_its_rows_in_view_first(list: El) -> El {
+    list.on_visible_rows(|s: &mut State, rows| {
+        s.lib.thumbs.show_rows(rows);
+        false
+    })
+}
+
+pub(super) fn grid(
     key: &str,
     version: kept::Version,
     count: usize,
     cols: usize,
     bottom: f32,
-    row_key: impl Fn(&S, usize) -> String + 'static,
-    build_cell: impl Fn(&S, usize) -> El + 'static,
+    row_key: impl Fn(&State, usize) -> String + 'static,
+    build_cell: impl Fn(&State, usize, TileSpot) -> El + 'static,
 ) -> El {
     let rows = count.div_ceil(cols);
     let est = crate::panel_width() / cols as f32;
@@ -95,7 +102,7 @@ pub(super) fn grid<S: 'static>(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(
+        .child(loads_its_rows_in_view_first(
             col()
                 .key(key.to_string())
                 .w_full()
@@ -104,17 +111,17 @@ pub(super) fn grid<S: 'static>(
                 .virtual_rows(
                     rows,
                     est,
-                    move |s: &S, i| row_key(s, i).into(),
-                    move |s: &S, i| {
+                    move |s: &State, i| row_key(s, i).into(),
+                    move |s: &State, i| {
                         let mut r = row().w_full();
                         for at in (i * cols)..((i + 1) * cols).min(count) {
-                            r = r.child(build_cell(s, at));
+                            r = r.child(build_cell(s, at, TileSpot::ListRow(i)));
                         }
                         r
                     },
                 )
                 .virtual_rows_version(version),
-        )
+        ))
 }
 
 pub(super) fn accent_button(key: &str, label: &str) -> El {
@@ -215,7 +222,7 @@ pub(crate) fn library_view(
     } else {
         el().w_full()
             .h_full()
-            .child(bands_view(s, scale))
+            .child(bands_view(s, area, scale))
             .children((reading > 0).then(|| {
                 row()
                     .center_y()
@@ -366,11 +373,23 @@ pub(super) fn confirm_layers(s: &State, avoid: crate::layers::Avoid) -> Vec<El> 
     modal_layers(look, c.name, crate::Scrim::Dialog, card, avoid).into()
 }
 
-pub(super) fn bands_view(s: &State, scale: f32) -> El {
-    let width = rune::memo::layout_size(crate::library_ui::keys::LIBRARY_SCROLL)
-        .map(|sz| sz[0])
-        .filter(|w| *w > 1.0)
-        .unwrap_or(INITIAL_LIBRARY_WIDTH);
+fn library_width([_, right, _, left]: [f32; 4]) -> f32 {
+    let (window_width, _) =
+        rune::memo::window_size().expect("the library is laid out while its view is built");
+    let width_inside_the_insets = window_width - left - right;
+    match rune::memo::layout_size(crate::library_ui::keys::LIBRARY_SCROLL) {
+        Some([measured, _])
+            if measured > 1.0
+                && (measured - width_inside_the_insets).abs() > MEASURED_WIDTH_ROUNDING_PT =>
+        {
+            measured
+        }
+        _ => width_inside_the_insets,
+    }
+}
+
+pub(super) fn bands_view(s: &State, area: [f32; 4], scale: f32) -> El {
+    let width = library_width(area);
     let bands = s.lib.bands(width);
     let (key_bands, build_bands) = (bands.clone(), bands.clone());
     let scroll_y = s.lib.scroll_y.clone();
@@ -382,7 +401,7 @@ pub(super) fn bands_view(s: &State, scale: f32) -> El {
             stick_bottom: false,
         })
         .on_scroll_offset(move |at| scroll_y.set(at.offset[1]))
-        .child(
+        .child(loads_its_rows_in_view_first(
             col()
                 .key("library-grid")
                 .w_full()
@@ -414,14 +433,15 @@ pub(super) fn bands_view(s: &State, scale: f32) -> El {
                                 .get(t.index)
                                 .and_then(|id| s.lib.library.get(*id))
                             {
-                                band = band.child(library_cell(s, p, t, scale));
+                                band =
+                                    band.child(library_cell(s, p, t, scale, TileSpot::ListRow(i)));
                             }
                         }
                         band
                     },
                 )
                 .virtual_rows_version(bands.version()),
-        )
+        ))
 }
 
 pub(super) fn text_button(key: &str, label: &str) -> El {
@@ -509,13 +529,19 @@ pub(super) fn tile_px(p: &Photo, tile: &bento::Tile, scale: f32) -> f32 {
     w.max(h) * scale
 }
 
-pub(super) fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32) -> El {
+pub(super) fn library_cell(
+    s: &State,
+    p: &Photo,
+    tile: &bento::Tile,
+    scale: f32,
+    spot: TileSpot,
+) -> El {
     let t = tok::theme(true);
     let id = p.id;
     let image = s
         .lib
         .thumbs
-        .record_demand(&ThumbKey::Library(id), tile_px(p, tile, scale));
+        .record_demand(&ThumbKey::Library(id), tile_px(p, tile, scale), spot);
     let missing = s.lib.missing.contains(&id);
     let selected = s.lib.selection.contains(id);
     let mut c = el()
