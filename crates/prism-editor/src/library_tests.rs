@@ -281,8 +281,17 @@ fn app_on(media: Arc<FakeMedia>, dir: Option<&std::path::Path>) -> Rt {
 }
 
 fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> Rt {
+    app_sized(media, dir, (390.0, 844.0), scale)
+}
+
+fn app_sized(
+    media: Arc<FakeMedia>,
+    dir: Option<&std::path::Path>,
+    window: (f32, f32),
+    scale: f32,
+) -> Rt {
     let mut rt = crate::app_hooks(crate::app_tests::phone_app())
-        .headless_runtime((390.0, 844.0), Env::new(true, scale));
+        .headless_runtime(window, Env::new(true, scale));
     rt.update(|s, _| {
         if let Some(dir) = dir {
             s.app_data = app_data::AppData::load(Some(dir), &s.wake);
@@ -4986,6 +4995,22 @@ fn a_second_phone_library_frame_with_nothing_changed_walks_no_photos_and_lays_ou
         (before.0 + 1, before.1 + 1),
         "a change to the photos is one walk and one layout"
     );
+}
+
+#[test]
+fn opening_the_library_on_a_wider_phone_lays_it_out_once() {
+    use crate::test_seam::Seen::PhoneBandsLaidOut;
+    let dir = temp_dir("lays-out-once");
+    let media = phone();
+    let mut rt = app_on(media.clone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:b"]);
+    settle(&mut rt, "imported", idle);
+    drop(rt);
+    let before = walks(PhoneBandsLaidOut);
+    let mut rt = app_sized(media, Some(&dir), (412.0, 915.0), 3.0);
+    settle(&mut rt, "reopened", idle);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(walks(PhoneBandsLaidOut), before + 1);
 }
 
 #[test]

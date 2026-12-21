@@ -4,7 +4,7 @@ use crate::UiIcon;
 use crate::{Button, ButtonStyle};
 use crate::{ButtonFeel, IntoButton};
 
-pub(super) const INITIAL_LIBRARY_WIDTH: f32 = 390.0;
+const MEASURED_WIDTH_ROUNDING_PT: f32 = 1.0;
 pub(super) const GRID_GAP: f32 = 2.0;
 pub(super) const LIBRARY_GRID_ROOM_FOR_ADD_BUTTON: f32 = 96.0;
 pub(super) const READING_EMPTY_SPINNER_WIDTH: f32 = 152.0;
@@ -222,7 +222,7 @@ pub(crate) fn library_view(
     } else {
         el().w_full()
             .h_full()
-            .child(bands_view(s, scale))
+            .child(bands_view(s, area, scale))
             .children((reading > 0).then(|| {
                 row()
                     .center_y()
@@ -373,11 +373,23 @@ pub(super) fn confirm_layers(s: &State, avoid: crate::layers::Avoid) -> Vec<El> 
     modal_layers(look, c.name, crate::Scrim::Dialog, card, avoid).into()
 }
 
-pub(super) fn bands_view(s: &State, scale: f32) -> El {
-    let width = rune::memo::layout_size(crate::library_ui::keys::LIBRARY_SCROLL)
-        .map(|sz| sz[0])
-        .filter(|w| *w > 1.0)
-        .unwrap_or(INITIAL_LIBRARY_WIDTH);
+fn library_width([_, right, _, left]: [f32; 4]) -> f32 {
+    let (window_width, _) =
+        rune::memo::window_size().expect("the library is laid out while its view is built");
+    let width_inside_the_insets = window_width - left - right;
+    match rune::memo::layout_size(crate::library_ui::keys::LIBRARY_SCROLL) {
+        Some([measured, _])
+            if measured > 1.0
+                && (measured - width_inside_the_insets).abs() > MEASURED_WIDTH_ROUNDING_PT =>
+        {
+            measured
+        }
+        _ => width_inside_the_insets,
+    }
+}
+
+pub(super) fn bands_view(s: &State, area: [f32; 4], scale: f32) -> El {
+    let width = library_width(area);
     let bands = s.lib.bands(width);
     let (key_bands, build_bands) = (bands.clone(), bands.clone());
     let scroll_y = s.lib.scroll_y.clone();
