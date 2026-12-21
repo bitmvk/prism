@@ -788,7 +788,7 @@ impl Img {
 }
 
 const UPLOAD_CHUNK_BYTES: u64 = 8 << 20;
-const UPLOAD_WORTH_ITS_OWN_STAGING_BYTES: u64 = 2 << 20;
+const UPLOAD_WORTH_ITS_OWN_STAGING_BYTES: u64 = 512 << 10;
 const UPLOADS_COPYING_AT_ONCE: usize = 4;
 
 #[derive(Debug)]
