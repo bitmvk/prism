@@ -1217,45 +1217,71 @@ impl Library {
         ids
     }
 
+    #[cfg(test)]
     pub(crate) fn remove(&mut self, id: PhotoId) {
-        let Some(&at) = self.by_id.get(&id) else {
+        self.remove_many(&[id]);
+    }
+
+    pub(crate) fn remove_many(&mut self, ids: &[PhotoId]) {
+        let doomed: HashSet<PhotoId> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.by_id.contains_key(id))
+            .collect();
+        let Some(&first) = ids.iter().find(|id| doomed.contains(id)) else {
             return;
         };
-        let photo = self.photos_mut().remove(at);
+        let removed: Vec<Photo> = self
+            .photos_mut()
+            .extract_if(.., |p| doomed.contains(&p.id))
+            .collect();
         self.reindex();
-        self.held.read_or_gone(id);
-        self.photos_changed();
-        if let Some(source) = photo
-            .source
-            .filter(|s| !self.photos.iter().any(|p| p.source.as_ref() == Some(s)))
-        {
-            self.remove_the_record(SourceId(source));
+        for photo in &removed {
+            self.held.read_or_gone(photo.id);
         }
-        let (thumbs, copy) = (
-            self.dir
-                .as_ref()
-                .map(|d| thumb_files(&d.join(THUMBS_DIR), id))
-                .unwrap_or_default(),
-            Self::copy_name(&photo.uri)
-                .map(str::to_string)
-                .zip(self.originals_dir()),
-        );
+        self.photos_changed();
+        self.remove_the_records_nothing_uses_any_more(&removed);
+        self.remove_the_files_of(first, &removed);
+        self.save();
+    }
+
+    fn remove_the_records_nothing_uses_any_more(&self, removed: &[Photo]) {
+        let mut unused: HashSet<&str> =
+            removed.iter().filter_map(|p| p.source.as_deref()).collect();
+        for source in self.photos.iter().filter_map(|p| p.source.as_deref()) {
+            unused.remove(source);
+        }
+        for source in unused {
+            self.remove_the_record(SourceId(source.to_string()));
+        }
+    }
+
+    fn remove_the_files_of(&self, first_removed: PhotoId, removed: &[Photo]) {
+        let thumbs_dir = self.dir.as_ref().map(|d| d.join(THUMBS_DIR));
+        let originals_dir = self.originals_dir();
+        let files: Vec<PathBuf> = removed
+            .iter()
+            .flat_map(|photo| {
+                let thumbs = thumbs_dir
+                    .as_deref()
+                    .map(|dir| thumb_files(dir, photo.id))
+                    .unwrap_or_default();
+                let copy = Self::copy_name(&photo.uri)
+                    .zip(originals_dir.as_deref())
+                    .map(|(name, dir)| dir.join(name));
+                thumbs.into_iter().chain(copy)
+            })
+            .collect();
         let live = self.live.clone();
         let mut plan = Plan::default();
-        plan.then_for_each(
-            thumbs
-                .into_iter()
-                .chain(copy.map(|(name, dir)| dir.join(name))),
-            move |path| {
-                let _turn = live.on_a_worker_changing_the_files();
-                remove_file(&path);
-            },
-        );
+        plan.then_for_each(files, move |path| {
+            let _turn = live.on_a_worker_changing_the_files();
+            remove_file(&path);
+        });
         self.queue_cleanup(
-            WriterJob::RemovePhotoFiles(id),
+            WriterJob::RemovePhotoFiles(first_removed),
             Cleanup::new(plan, Written::Cleanup),
         );
-        self.save();
     }
 
     pub(crate) fn reset_edits(&mut self, id: PhotoId) -> Vec<PhotoId> {
@@ -1859,6 +1885,19 @@ mod tests {
             id: SourceId(source.into()),
             content_hash: 0,
         })
+    }
+
+    #[test]
+    fn removing_many_photos_saves_the_library_once() {
+        let dir = temp_dir("remove-many");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let ids = lib.import(&[pair("a"), pair("b"), pair("c")], 0, OncePlaced::Nothing);
+        let saves = || crate::test_seam::count(crate::test_seam::Seen::LibrarySaveQueued);
+        let before = saves();
+        lib.remove_many(&[ids[0], ids[2], ids[0]]);
+        assert_eq!(saves(), before + 1);
+        assert_eq!(uris(&lib), ["b"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn uris(l: &Library) -> Vec<String> {

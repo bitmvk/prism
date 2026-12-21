@@ -1339,8 +1339,8 @@ fn delete_selected(s: &mut State) {
     if photo_on_stage(s).is_some_and(|id| ids.contains(&id)) {
         close_the_removed_photo_unsaved(s);
     }
+    s.lib.library.remove_many(&ids);
     for id in ids {
-        s.lib.library.remove(id);
         s.lib.missing.remove(&id);
         s.lib.unknown.remove(&id);
         s.lib.thumbs.remove(&ThumbKey::Library(id));
