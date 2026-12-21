@@ -543,16 +543,66 @@ pub fn decode_with_limit(
     bytes: Arc<Vec<u8>>,
     max_megapixels: u32,
 ) -> Result<Option<SourceImage>, IoError> {
+    read(bytes, max_megapixels)?
+        .map(|raw| raw.develop(id, content_hash))
+        .transpose()
+}
+
+pub(crate) struct ReadRaw {
+    data: RawImageData,
+    dev: Develop,
+    metadata: Metadata,
+    over_cap: Option<OverCap>,
+}
+
+struct OverCap {
+    bin: u32,
+    bytes: Arc<Vec<u8>>,
+}
+
+pub(crate) fn read(bytes: Arc<Vec<u8>>, max_megapixels: u32) -> Result<Option<ReadRaw>, IoError> {
     if container::rules_out_raw(&bytes) {
         return Ok(None);
     }
-    decode_source(
-        RawSource::new_from_shared_vec(bytes.clone()),
-        id,
-        content_hash,
-        bytes,
-        max_megapixels,
-    )
+    let src = RawSource::new_from_shared_vec(bytes.clone());
+    let Some(opened) = decode_real(&src)? else {
+        return Ok(None);
+    };
+    let capture = opened.capture(&src);
+    let dev = Develop::of_capture(&opened.raw, &capture, &bytes)?;
+    let full_size = dev.size();
+    let over_cap = over_cap(full_size.w, full_size.h, max_megapixels).then(|| OverCap {
+        bin: bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels),
+        bytes: bytes.clone(),
+    });
+    let metadata = Metadata::of(capture, &dev, &bytes, over_cap.is_some());
+    Ok(Some(ReadRaw {
+        data: opened.raw.data,
+        dev,
+        metadata,
+        over_cap,
+    }))
+}
+
+impl ReadRaw {
+    pub(crate) fn develop(self, id: SourceId, content_hash: u64) -> Result<SourceImage, IoError> {
+        let data = DevData::from(&self.data);
+        let Some(OverCap { bin, bytes }) = self.over_cap else {
+            let mut img = self.dev.source(data, id, content_hash)?;
+            self.metadata.attach(&mut img);
+            return Ok(img);
+        };
+        let (pixels, primaries, size) = self.dev.binned(data, bin)?;
+        let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
+        self.metadata.attach(&mut img);
+        img.original = Some(Original::BinnedRaw(OriginalRaw {
+            #[cfg(feature = "test-util")]
+            size: self.dev.size(),
+            bin,
+            bytes,
+        }));
+        Ok(img)
+    }
 }
 
 pub(crate) fn decode_full(
@@ -572,43 +622,12 @@ pub(crate) fn decode_full(
         DevKind::LinearRgb | DevKind::Mono => SourcePixels::Rgb(Vec::new()),
     };
     let mut img = SourceImage::new(id, content_hash, dev.size(), dev.primaries(), pixels);
-    attach_metadata(&mut img, capture, &dev, bytes);
+    Metadata::of(capture, &dev, bytes, false).attach(&mut img);
     img.original = Some(Original::FullRes(Box::new(FullRes {
         dev,
         data: opened.raw.data,
     })));
     Ok(img)
-}
-
-fn decode_source(
-    src: RawSource,
-    id: SourceId,
-    content_hash: u64,
-    bytes: Arc<Vec<u8>>,
-    max_megapixels: u32,
-) -> Result<Option<SourceImage>, IoError> {
-    let Some(opened) = decode_real(&src)? else {
-        return Ok(None);
-    };
-    let capture = opened.capture(&src);
-    let dev = Develop::of_capture(&opened.raw, &capture, &bytes)?;
-    let full_size = dev.size();
-    if !over_cap(full_size.w, full_size.h, max_megapixels) {
-        let mut img = dev.source((&opened.raw.data).into(), id, content_hash)?;
-        attach_metadata(&mut img, capture, &dev, &bytes);
-        return Ok(Some(img));
-    }
-    let bin = bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels);
-    let (pixels, primaries, size) = dev.binned((&opened.raw.data).into(), bin)?;
-    let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
-    attach_metadata(&mut img, capture, &dev, &bytes);
-    img.original = Some(Original::BinnedRaw(OriginalRaw {
-        #[cfg(feature = "test-util")]
-        size: full_size,
-        bin,
-        bytes,
-    }));
-    Ok(Some(img))
 }
 
 #[derive(Default)]
@@ -674,22 +693,39 @@ fn or_default_when_the_decoder_panics<T: Default>(read: impl FnOnce() -> T) -> T
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_default()
 }
 
-fn attach_metadata(img: &mut SourceImage, capture: Capture, dev: &Develop, bytes: &[u8]) {
-    let opcodes = capture.dng.bytes(DngTag::OpcodeList3);
-    img.as_shot = dev.as_shot;
-    img.camera = dev.calibration.clone();
-    img.light = LightReference::Scene;
-    img.lens = capture.lens.map(Arc::new);
-    img.shading = dev
-        .mosaic_shading
-        .clone()
-        .filter(|g| img.size == dev.size() || binnable(g, dev.cfa()));
-    img.lens_warp = or_default_when_the_decoder_panics(|| {
-        dng_lens_warp(dev, opcodes.as_deref()).or_else(|| {
-            crate::warp::vendor::lens_warp(bytes, dev.vendor_frame(&capture.dng).as_ref()?)
-        })
-    })
-    .map(Arc::new);
+struct Metadata {
+    as_shot: Option<Cct>,
+    camera: Option<Arc<CameraCalibration>>,
+    lens: Option<Arc<LensInfo>>,
+    shading: Option<Arc<GainMap>>,
+    lens_warp: Option<Arc<LensWarp>>,
+}
+
+impl Metadata {
+    fn of(capture: Capture, dev: &Develop, bytes: &[u8], binned: bool) -> Self {
+        let opcodes = capture.dng.bytes(DngTag::OpcodeList3);
+        let lens_warp = or_default_when_the_decoder_panics(|| {
+            dng_lens_warp(dev, opcodes.as_deref()).or_else(|| {
+                crate::warp::vendor::lens_warp(bytes, dev.vendor_frame(&capture.dng).as_ref()?)
+            })
+        });
+        Self {
+            as_shot: dev.as_shot,
+            camera: dev.calibration.clone(),
+            lens: capture.lens.map(Arc::new),
+            shading: (dev.mosaic_shading.clone()).filter(|g| !binned || binnable(g, dev.cfa())),
+            lens_warp: lens_warp.map(Arc::new),
+        }
+    }
+
+    fn attach(self, img: &mut SourceImage) {
+        img.as_shot = self.as_shot;
+        img.camera = self.camera;
+        img.light = LightReference::Scene;
+        img.lens = self.lens;
+        img.shading = self.shading;
+        img.lens_warp = self.lens_warp;
+    }
 }
 
 fn dng_lens_warp(dev: &Develop, list3: Option<&[u8]>) -> Option<LensWarp> {
@@ -2020,6 +2056,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_read_raw_keeps_its_file_only_to_export_it_at_full_size_later() {
+        let bytes = Arc::new(synthetic_dng(64, 48, 1, None));
+        let under_the_cap = read(bytes.clone(), 0).unwrap().expect("a raw");
+        assert_eq!(Arc::strong_count(&bytes), 1);
+        drop(under_the_cap);
+        let big = Arc::new(synthetic_dng(1600, 1200, 1, None));
+        let over_the_cap = read(big.clone(), 1).unwrap().expect("a raw");
+        assert_eq!(Arc::strong_count(&big), 2);
+        drop(over_the_cap);
     }
 
     #[test]

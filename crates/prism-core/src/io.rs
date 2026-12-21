@@ -707,8 +707,6 @@ pub struct SourceImage {
     pub(crate) original: Option<Original>,
 }
 
-const CONTENT_HASH_SET_ONCE_HASHED: u64 = 0;
-
 struct ContentHashing(std::thread::JoinHandle<u64>);
 
 impl ContentHashing {
@@ -801,15 +799,10 @@ impl SourceImage {
             }
         };
         let hashing = ContentHashing::beside_the_decode(bytes.clone());
-        let raw = crate::raw::decode_with_limit(
-            id.clone(),
-            CONTENT_HASH_SET_ONCE_HASHED,
-            bytes.clone(),
-            max_megapixels,
-        )?;
-        if let Some(mut img) = raw {
-            img.content_hash = hashing.finish();
-            return Ok(img);
+        if let Some(raw) = crate::raw::read(bytes.clone(), max_megapixels)? {
+            let content_hash = hashing.finish();
+            drop(bytes);
+            return raw.develop(id, content_hash);
         }
         let reader = image::ImageReader::new(Cursor::new(bytes.as_slice()))
             .with_guessed_format()

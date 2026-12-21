@@ -1,6 +1,7 @@
 use super::*;
 use crate::document::DrawnVersion;
 use crate::session::SessionLife;
+use prism_core::io::{ReadSeek, SourceIo};
 use prism_core::tool::Caller;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -545,6 +546,7 @@ fn open_photo_with_inner(
         ));
     }
     let key = content_key(&bytes);
+    let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     let store = &LoadedOnce::new(store);
     bail_if_superseded(life)?;
     let _no_preview_after_the_full_photo = embedded_slot.closed_when_dropped();
@@ -564,16 +566,9 @@ fn open_photo_with_inner(
         .unwrap_or_else(|p| p.into_inner());
     bail_if_superseded(life)?;
     crate::test_seam::reached(crate::test_seam::At::FullOpenDecodeStarting);
-    let (size, source, rec, contexts_not_followed) = open_bytes(
-        eng,
-        bytes.clone(),
-        store,
-        &key,
-        raw_tools,
-        platform,
-        Caller::Plan,
-    )
-    .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
+    let (size, source, rec, contexts_not_followed) =
+        open_bytes(eng, bytes, store, &key, raw_tools, platform, Caller::Plan)
+            .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
     let kind = match &source.image().pixels {
         SourcePixels::Rgb8(pixels) => format!("rgb8(ch={})", pixels.channels),
         SourcePixels::Rgb(_) => "rgb32f".to_string(),
@@ -584,8 +579,6 @@ fn open_photo_with_inner(
         size.w, size.h
     ));
     drop(_decode_guard);
-    let source_exif = crate::exif::extract(&bytes).map(Arc::from);
-    drop(bytes);
     let use_binned_stage = should_use_binned_stage(eng, &rec, size);
     Ok(Opened {
         source,
@@ -597,6 +590,34 @@ fn open_photo_with_inner(
         source_exif,
         contexts_not_followed,
     })
+}
+
+struct BytesHandedToTheDecoder {
+    id: SourceId,
+    bytes: Mutex<Option<Arc<Vec<u8>>>>,
+}
+
+impl BytesHandedToTheDecoder {
+    fn new(id: SourceId, bytes: Arc<Vec<u8>>) -> Self {
+        Self {
+            id,
+            bytes: Mutex::new(Some(bytes)),
+        }
+    }
+}
+
+impl SourceIo for BytesHandedToTheDecoder {
+    fn id(&self) -> SourceId {
+        self.id.clone()
+    }
+
+    fn read(&self) -> Result<Box<dyn ReadSeek>, IoError> {
+        Err(std::io::Error::other("the file's bytes were already handed over").into())
+    }
+
+    fn bytes(&self) -> Option<Arc<Vec<u8>>> {
+        self.bytes.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
 }
 
 pub(crate) fn open_bytes(
@@ -616,10 +637,8 @@ pub(crate) fn open_bytes(
     ),
     String,
 > {
-    let src = MemorySource {
-        id: key.clone(),
-        bytes,
-    };
+    let heif_bytes = media::is_heif(&bytes).then(|| bytes.clone());
+    let src = BytesHandedToTheDecoder::new(key.clone(), bytes);
     let saved = store.load(&src.id).map_err(|e| e.to_string())?.is_some();
     let (size, handle, source, cfa, mut rec) = match eng.open(&src, store) {
         Ok((handle, rec)) => {
@@ -634,14 +653,16 @@ pub(crate) fn open_bytes(
             };
             (img.size, handle, source, cfa, rec)
         }
-        Err(e) if !media::is_heif(&src.bytes) => return Err(e.to_string()),
         Err(e) => {
+            let Some(bytes) = heif_bytes else {
+                return Err(e.to_string());
+            };
             let max = eng.max_megapixels();
             let max_pixels = match max {
                 0 => u64::MAX,
                 m => m as u64 * 1_000_000,
             };
-            if let Some((width, height)) = media::heif_size(&src.bytes)
+            if let Some((width, height)) = media::heif_size(&bytes)
                 && width as u64 * height as u64 > max_pixels
             {
                 let max_megapixels = max;
@@ -652,7 +673,7 @@ pub(crate) fn open_bytes(
                 }
                 .to_string());
             }
-            let decoded = platform.map(|m| platform_source(m, &src.id, &src.bytes, max_pixels));
+            let decoded = platform.map(|m| platform_source(m, &src.id, &bytes, max_pixels));
             let Some(img) = decoded.transpose()?.flatten() else {
                 return Err(e.to_string());
             };
@@ -777,6 +798,17 @@ pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut RecordEdit<'_>, tool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bytes_handed_to_the_decoder_are_not_kept_behind_it() {
+        let bytes = Arc::new(vec![1, 2, 3]);
+        let source = BytesHandedToTheDecoder::new(SourceId("a".into()), bytes.clone());
+        let handed = source.bytes().expect("the first reader gets them");
+        assert_eq!(Arc::strong_count(&bytes), 2);
+        drop(handed);
+        assert_eq!(Arc::strong_count(&bytes), 1);
+        assert!(source.bytes().is_none() && source.read().is_err());
+    }
 
     #[test]
     fn compact_opaque_rgba_compacts_opaque_pixels_to_three_channels() {
