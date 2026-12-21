@@ -1230,9 +1230,9 @@ impl Library {
             self.held.read_or_gone(photo.id);
         }
         self.photos_changed();
+        self.save();
         self.remove_the_records_nothing_uses_any_more(&removed);
         self.remove_the_files_of(first, &removed);
-        self.save();
     }
 
     fn remove_the_records_nothing_uses_any_more(&self, removed: &[Photo]) {
@@ -2990,6 +2990,32 @@ mod tests {
         let third = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         third.flush();
         assert!(third.thumb_path(PhotoId(2), 1024).unwrap().exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_removed_photo_leaves_the_saved_library_before_its_edits_are_deleted() {
+        let dir = temp_dir("remove-order");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
+        let ids = [PhotoId(1), PhotoId(2)];
+        for (id, source) in ids.into_iter().zip(["photo-a", "photo-b"]) {
+            let rec = record(source);
+            lib.note_opened(id, &rec.source().id, true);
+            lib.save_record(id, &Arc::new(rec), ContentVersion::next());
+        }
+        lib.flush();
+        let hold = lib.hold_the_writer_until_dropped();
+        lib.remove_many(&ids);
+        drop(hold);
+        let written: Vec<WriterJob> = lib.flush().into_iter().map(|(job, _)| job).collect();
+        let place = |wanted: &WriterJob| written.iter().position(|job| job == wanted).unwrap();
+        for source in ["photo-a", "photo-b"] {
+            assert!(
+                place(&WriterJob::Library) < place(&WriterJob::Record(SourceId(source.into()))),
+                "{written:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

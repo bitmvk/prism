@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 const MAX_THUMB_KEYS_REMEMBERED: usize = 4000;
-const MAX_QUEUED_THUMB_JOBS: usize = 240;
+const MAX_QUEUED_THUMB_LOADS: usize = 240;
 #[cfg(test)]
 const THUMB_LOADER_THREADS: usize = 3;
 const MAX_THUMB_DEVELOP_TRIES: u32 = 3;
@@ -576,7 +576,9 @@ impl Thumbs {
             self.entry_in(slot, &job.key).queued = None;
             return;
         }
-        self.to_develop.push((job, shown, develop));
+        self.entry_in(slot, &job.key).queued = Some(JobKind::LoadsPixels);
+        let load = JobKey::load(slot, job.key, job.generation, job.bucket);
+        self.to_develop.push((load, shown, develop));
     }
 
     fn wants(&self, slot: Slot, key: &ThumbKey) -> bool {
@@ -708,10 +710,11 @@ impl Thumbs {
             let on_screen = lock(&self.on_screen);
             sort_by_key_of_the_job(q, |job| wait_of(job, &on_screen, &self.rows_in_view));
             let mut dropped = Vec::new();
-            while q.len() > MAX_QUEUED_THUMB_JOBS
-                && let Some(last_load) = q.iter().rposition(|(k, _)| k.kind == JobKind::LoadsPixels)
-            {
-                dropped.extend(q.remove(last_load).map(|(k, _)| k));
+            let is_a_load = |(k, _): &(JobKey, Job<Loaded>)| k.kind == JobKind::LoadsPixels;
+            let loads = q.iter().filter(|job| is_a_load(job)).count();
+            for _ in MAX_QUEUED_THUMB_LOADS..loads {
+                let last_load = q.iter().rposition(is_a_load);
+                dropped.extend(last_load.and_then(|at| q.remove(at)).map(|(k, _)| k));
             }
             dropped
         });
@@ -2149,7 +2152,7 @@ mod tests {
         t.a_view_build_begins();
         let _ = t.record_preview_demand(&PHOTO, 2048.0);
         let _ = t.record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen);
-        for id in 1000..1000 + MAX_QUEUED_THUMB_JOBS as u64 {
+        for id in 1000..1000 + MAX_QUEUED_THUMB_LOADS as u64 {
             let _ = t.record_demand(
                 &ThumbKey::Library(PhotoId::numbered(id)),
                 300.0,
@@ -2177,6 +2180,55 @@ mod tests {
         for _ in 0..THUMB_LOADER_THREADS {
             go.send(()).unwrap();
         }
+    }
+
+    #[test]
+    fn a_tile_in_view_is_loaded_however_many_rewrites_are_queued() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let go = occupy_every_loader(&mut t);
+        let first = 1000;
+        let rewrites = (first..=first + MAX_QUEUED_THUMB_LOADS as u64)
+            .map(|id| Rewrite {
+                key: ThumbKey::Library(PhotoId::numbered(id)),
+                bucket: 256,
+                job: Box::new(|| Ok(Loaded::Skipped)),
+            })
+            .collect();
+        t.rewrite(rewrites);
+        t.a_view_build_begins();
+        let _ = t.record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen);
+        t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| {
+            Some(Box::new(|| Ok(Loaded::Skipped)))
+        });
+        assert!(t.jobs.with_queue(|q| q.iter().any(|(k, _)| k.key == PHOTO)));
+        for _ in 0..THUMB_LOADER_THREADS {
+            go.send(()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_rewritten_raw_whose_develop_a_photo_opening_dropped_is_loaded_again() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let _ = t.record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen);
+        t.rewrite(vec![Rewrite {
+            key: PHOTO,
+            bucket: 256,
+            job: Box::new(|| {
+                let develop: DevelopFn = Box::new(|_, _| Ok(None));
+                Ok(Loaded::Develop(Some(thumb(3)), develop))
+            }),
+        }]);
+        land_until(&mut t, 0.0, "the stand-in", |t, _| !t.to_develop.is_empty());
+        t.follow(Showing::APhoto);
+        t.follow(Showing::TheLibrary);
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        t.a_view_build_begins();
+        let _ = t.record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen);
+        t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Box::new(|| Ok(Loaded::Skipped)))
+        });
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
