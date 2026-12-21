@@ -1,7 +1,10 @@
 use super::super::{ExportFormat, ExportImage, ExportPixels, ExportSpace, TiffMetadata, encode};
 use super::*;
+use tiff::decoder::Decoder;
+use tiff::decoder::ifd::Value;
 use tiff::encoder::Compression;
 use tiff::encoder::colortype::{RGB8, RGB16};
+use tiff::tags::IfdPointer;
 
 fn image(size: Size, format: ExportFormat) -> ExportImage {
     let mut state = u64::from(size.w) << 32 | u64::from(size.h);
@@ -55,6 +58,13 @@ fn written_by_the_tiff_crate(
     cursor.into_inner()
 }
 
+const ISO_SPEED: u16 = 0x8827;
+const ISO: u32 = 400;
+const GPS_LATITUDE: u16 = 0x0002;
+const LATITUDE_DEGREES_MINUTES_SECONDS: [(u32, u32); 3] = [(12, 1), (58, 1), (1776, 100)];
+const GPS_ALTITUDE_REF: u16 = 0x0005;
+const BELOW_SEA_LEVEL: u32 = 1;
+
 fn exif_with_both_sub_directories() -> Vec<u8> {
     let entry = |tag: u16, typ: u16, count: u32, value: u32| {
         [
@@ -67,20 +77,30 @@ fn exif_with_both_sub_directories() -> Vec<u8> {
     };
     const ASCII: u16 = 2;
     const LONG: u16 = 4;
+    const RATIONAL: u16 = 5;
     const IFD0_AT: u32 = 8;
     const MAKE_AT: u32 = IFD0_AT + 2 + 3 * 12 + 4;
     const EXIF_AT: u32 = MAKE_AT + 6;
     const GPS_AT: u32 = EXIF_AT + 2 + 12 + 4;
+    const LATITUDE_AT: u32 = GPS_AT + 2 + 2 * 12 + 4;
     let mut t = b"II*\0\x08\0\0\0\x03\0".to_vec();
     t.extend(entry(0x010F, ASCII, 6, MAKE_AT));
     t.extend(entry(0x8769, LONG, 1, EXIF_AT));
     t.extend(entry(0x8825, LONG, 1, GPS_AT));
     t.extend([0; 4]);
     t.extend(b"Prism\0");
-    for (tag, value) in [(0x8827, 400), (0x0005, 1)] {
-        t.extend(1u16.to_le_bytes());
-        t.extend(entry(tag, LONG, 1, value));
-        t.extend([0; 4]);
+
+    t.extend(1u16.to_le_bytes());
+    t.extend(entry(ISO_SPEED, LONG, 1, ISO));
+    t.extend([0; 4]);
+
+    t.extend(2u16.to_le_bytes());
+    t.extend(entry(GPS_LATITUDE, RATIONAL, 3, LATITUDE_AT));
+    t.extend(entry(GPS_ALTITUDE_REF, LONG, 1, BELOW_SEA_LEVEL));
+    t.extend([0; 4]);
+    for (numerator, denominator) in LATITUDE_DEGREES_MINUTES_SECONDS {
+        t.extend(numerator.to_le_bytes());
+        t.extend(denominator.to_le_bytes());
     }
     t
 }
@@ -96,6 +116,46 @@ fn assert_same_file(size: Size, format: ExportFormat, exif: Option<&[u8]>) {
         ours.len(),
         theirs.len()
     );
+}
+
+#[test]
+fn the_written_file_reads_back_with_its_exif_gps_and_icc_tags() {
+    let exif = exif_with_both_sub_directories();
+    for format in [ExportFormat::Tiff8, ExportFormat::Tiff16] {
+        let image = image(Size::new(37, 21), format);
+        let file = encode(&image, format, Some(&exif)).expect("a tiff");
+        let mut decoder = Decoder::new(std::io::Cursor::new(&file)).expect("readable");
+
+        assert_eq!(
+            decoder.get_tag_u8_vec(Tag::IccProfile).expect("ICC"),
+            crate::icc::write(&image.space)
+        );
+        assert_eq!(
+            decoder.get_tag_ascii_string(Tag::Make).expect("Make"),
+            "Prism"
+        );
+
+        let at = decoder.get_tag_u64(Tag::ExifDirectory).expect("EXIF");
+        let directory = decoder.read_directory(IfdPointer(at)).expect("EXIF IFD");
+        let mut tags = decoder.read_directory_tags(&directory);
+        let iso = tags.get_tag_u32(Tag::from_u16_exhaustive(ISO_SPEED));
+        assert_eq!(iso.expect("ISO"), ISO);
+
+        let at = decoder.get_tag_u64(Tag::GpsDirectory).expect("GPS");
+        let directory = decoder.read_directory(IfdPointer(at)).expect("GPS IFD");
+        let mut tags = decoder.read_directory_tags(&directory);
+        let latitude = tags.get_tag(Tag::from_u16_exhaustive(GPS_LATITUDE));
+        assert_eq!(
+            latitude.expect("latitude"),
+            Value::List(
+                LATITUDE_DEGREES_MINUTES_SECONDS
+                    .map(|(n, d)| Value::Rational(n, d))
+                    .to_vec()
+            )
+        );
+        let altitude_ref = tags.get_tag_u32(Tag::from_u16_exhaustive(GPS_ALTITUDE_REF));
+        assert_eq!(altitude_ref.expect("altitude reference"), BELOW_SEA_LEVEL);
+    }
 }
 
 #[test]
