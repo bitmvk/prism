@@ -30,13 +30,12 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "99b2fe6b00d53ced0
 [profile.dev]
 debug = 0
 
-[profile.dev.build-override]
-opt-level = 3
-debug = false
-
 [profile.dev.package."*"]
 debug = false
 opt-level = 2
+
+[profile.dev.package.prism-lint]
+opt-level = 3
 
 [profile.release]
 opt-level = 3
@@ -44,7 +43,7 @@ lto = "thin"
 codegen-units = 16
 strip = true
 
-[profile.release.build-override]
+[profile.release.package.prism-lint]
 opt-level = 3
 
 [profile.release-android]
