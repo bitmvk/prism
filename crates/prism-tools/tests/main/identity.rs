@@ -165,7 +165,8 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let sharpen = push(&eng, &mut rec, "bitmvk.sharpen", |p| {
-        p.set("amount", 50.0f32)
+        p.set("amount", 50.0f32);
+        p.set("noise", 0.0f32);
     });
     let (first, _) = eng
         .render(

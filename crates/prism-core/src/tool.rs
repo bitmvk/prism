@@ -108,6 +108,7 @@ pub enum ToolKind {
 pub struct BrushDef {
     pub wgsl: String,
     pub strokes: String,
+    pub image_when: Vec<ParamPath>,
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +168,18 @@ impl FilterGraph {
         self.pixel
             .as_ref()
             .is_some_and(|p| p.covers.contains(&pass.name))
+    }
+
+    pub(crate) fn reads_coverage(&self) -> bool {
+        (self.passes.iter()).any(|p| p.reads.contains(&TexRef::Coverage))
+    }
+
+    pub(crate) fn still_needs(&self, texture: &str, passes_to_run: &[Pass]) -> bool {
+        let is_the_texture = |t: &TexRef| matches!(t, TexRef::Intermediate(n) if n == texture);
+        self.output == texture
+            || passes_to_run
+                .iter()
+                .any(|p| p.reads.iter().chain(&p.fallback).any(is_the_texture))
     }
 }
 
@@ -248,6 +261,30 @@ pub struct ReachPx {
 
 impl ReachPx {
     pub const NONE: ReachPx = ReachPx { x: 0, y: 0 };
+
+    pub fn farthest_of(self, other: ReachPx) -> ReachPx {
+        ReachPx {
+            x: self.x.max(other.x),
+            y: self.y.max(other.y),
+        }
+    }
+
+    pub fn then_reaching(self, px: u32, along: Along) -> ReachPx {
+        match along {
+            Along::Both => ReachPx {
+                x: self.x + px,
+                y: self.y + px,
+            },
+            Along::X => ReachPx {
+                x: self.x + px,
+                ..self
+            },
+            Along::Y => ReachPx {
+                y: self.y + px,
+                ..self
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +310,7 @@ impl PassForm {
 pub enum TexRef {
     Input,
     Mask,
+    Coverage,
     Intermediate(String),
 }
 
@@ -351,6 +389,7 @@ pub struct Ctx {
     pub shading: Option<Arc<crate::io::GainMap>>,
     pub lens_warp: Option<Arc<crate::io::LensWarp>>,
     pub as_shot: Option<crate::color::Cct>,
+    pub camera: Option<Arc<crate::calibration::CameraCalibration>>,
     pub host: crate::host::HostData,
 }
 
@@ -364,6 +403,7 @@ impl Ctx {
             shading: None,
             lens_warp: None,
             as_shot: None,
+            camera: None,
             host: crate::host::HostData::default(),
         }
     }
@@ -1476,6 +1516,7 @@ pub struct Tool {
     pub icon: Icon,
     pub input: InputKind,
     pub output: ToolOutput,
+    pub matte: bool,
     pub placement: Placement,
     pub category: Option<Category>,
     pub gesture: bool,
@@ -1578,11 +1619,30 @@ impl Tool {
     }
 
     pub(crate) fn pass_enabled(&self, pass: &Pass, params: &Params) -> bool {
-        pass.when.is_empty()
-            || pass
-                .when
-                .iter()
-                .any(|path| !self.params.is_default_at(params, path))
+        pass.when.is_empty() || self.any_changed(&pass.when, params)
+    }
+
+    fn any_changed(&self, paths: &[ParamPath], params: &Params) -> bool {
+        paths
+            .iter()
+            .any(|path| !self.params.is_default_at(params, path))
+    }
+
+    pub(crate) fn brush_reads_image(&self, params: &Params) -> bool {
+        self.brush()
+            .is_some_and(|b| self.any_changed(&b.image_when, params))
+    }
+
+    fn widest_stroke_radius_pt(&self, params: &Params) -> f32 {
+        let Some(brush) = self.brush() else {
+            return 0.0;
+        };
+        match params.at(&ParamPath::key(&brush.strokes)) {
+            Some(ParamValue::Strokes(strokes)) => {
+                strokes.iter().map(|s| s.radius).fold(0.0, f32::max)
+            }
+            _ => 0.0,
+        }
     }
 
     pub fn check_param(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {
@@ -1721,37 +1781,68 @@ impl ToolDef {
         params: &Params,
         ctx: &Ctx,
     ) -> Result<ReachPx, HookFailure> {
+        if self.brush_reads_image(params) {
+            let radius_px = self.widest_stroke_radius_pt(params)
+                * ctx.source_size.long_edge() as f32
+                * ctx.scale;
+            let px = crate::wgsl::dab_reach_px(radius_px).ceil() as u32;
+            return Ok(ReachPx { x: px, y: px });
+        }
         let Some(g) = self.kind.graph() else {
             return Ok(ReachPx::NONE);
         };
-        let mut total = ReachPx::NONE;
-        for pass in g.passes.iter().filter(|p| self.pass_enabled(p, params)) {
-            let Some(reach) = &pass.reach else {
-                continue;
-            };
-            let px = match &reach.length {
-                ReachLength::Terms(terms) => terms.in_render_px(params, ctx.scale),
-                ReachLength::Hook => match self.callbacks.reach(caller, params, ctx, &pass.name) {
-                    HookOutcome::Value(length) => length.in_render_px(ctx.scale),
-                    HookOutcome::Failed(failure) => return Err(failure),
-                    HookOutcome::NotDefined => {
-                        unreachable!(
-                            "registration refuses a pass reaching through an undefined `reach` hook"
-                        )
-                    }
-                },
-            };
-            let whole_px = px.max(0.0).ceil() as u32;
-            match reach.along {
-                Along::Both => {
-                    total.x += whole_px;
-                    total.y += whole_px;
+        let mut reach_into_the_input_of: HashMap<&str, ReachPx> = HashMap::new();
+        let reach_of_read = |reached: &HashMap<&str, ReachPx>, read: &TexRef| match read {
+            TexRef::Input | TexRef::Mask | TexRef::Coverage => ReachPx::NONE,
+            TexRef::Intermediate(name) => reached.get(name.as_str()).copied().unwrap_or_default(),
+        };
+        for pass in &g.passes {
+            if !self.pass_enabled(pass, params) {
+                if let Some(fallback) = &pass.fallback {
+                    let aliased = reach_of_read(&reach_into_the_input_of, fallback);
+                    reach_into_the_input_of.insert(&pass.writes.name, aliased);
                 }
-                Along::X => total.x += whole_px,
-                Along::Y => total.y += whole_px,
+                continue;
             }
+            let farthest_read = (pass.reads.iter())
+                .map(|read| reach_of_read(&reach_into_the_input_of, read))
+                .fold(ReachPx::NONE, ReachPx::farthest_of);
+            let reached = match &pass.reach {
+                Some(reach) => farthest_read.then_reaching(
+                    self.whole_px_one_pass_reaches(caller, params, ctx, pass, reach)?,
+                    reach.along,
+                ),
+                None => farthest_read,
+            };
+            reach_into_the_input_of.insert(&pass.writes.name, reached);
         }
-        Ok(total)
+        Ok(reach_of_read(
+            &reach_into_the_input_of,
+            &TexRef::Intermediate(g.output.clone()),
+        ))
+    }
+
+    fn whole_px_one_pass_reaches(
+        &self,
+        caller: Caller,
+        params: &Params,
+        ctx: &Ctx,
+        pass: &Pass,
+        reach: &Reach,
+    ) -> Result<u32, HookFailure> {
+        let px = match &reach.length {
+            ReachLength::Terms(terms) => terms.in_render_px(params, ctx.scale),
+            ReachLength::Hook => match self.callbacks.reach(caller, params, ctx, &pass.name) {
+                HookOutcome::Value(length) => length.in_render_px(ctx.scale),
+                HookOutcome::Failed(failure) => return Err(failure),
+                HookOutcome::NotDefined => {
+                    unreachable!(
+                        "registration refuses a pass reaching through an undefined `reach` hook"
+                    )
+                }
+            },
+        };
+        Ok(px.max(0.0).ceil() as u32)
     }
 
     pub fn apply_param(

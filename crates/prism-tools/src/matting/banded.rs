@@ -1,7 +1,7 @@
 use super::{
-    BG, FG, HARD_AT, NO_SITE, Tile, UNKNOWN, UNSURE_STRICTLY_BETWEEN, band_radius, dilate_ellipse,
-    felzenszwalb_huttenlocher_1d, margin, ramp, refused_as_smaller_than_the_tile, rows_per_worker,
-    tile_grid,
+    BG, FG, HARD_AT, NO_SITE, Tile, UNKNOWN, band_radius, bands_unsure_subject, dilate_ellipse,
+    felzenszwalb_huttenlocher_1d, is_unsure, margin, ramp, refused_as_smaller_than_the_tile,
+    rows_per_worker, tile_grid,
 };
 use prism_core::geom::Size;
 
@@ -88,6 +88,13 @@ impl Bits {
         let i = y * self.w + x;
         self.words[i / Self::WORD] & (1 << (i % Self::WORD)) != 0
     }
+
+    fn add(&mut self, more: &Bits) {
+        assert_eq!(self.w, more.w, "bits of one mask");
+        for (word, extra) in self.words.iter_mut().zip(&more.words) {
+            *word |= extra;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -128,17 +135,27 @@ impl Classified {
     fn of(mask: &dyn MaskRows) -> Self {
         let size = mask.size();
         let (w, h) = (size.w as usize, size.h as usize);
-        let (mut hard, mut unsure) = (Bits::new(w, h), Bits::new(w, h));
+        let (mut hard, mut unsure_subject) = (Bits::new(w, h), Bits::new(w, h));
+        let mut unsure = Bits::new(w, h);
+        let mut unsure_subject_px = 0;
         let mut row = vec![0.0f32; w];
         for y in 0..h {
             mask.span(0, y as u32, &mut row);
             for (x, &v) in row.iter().enumerate() {
-                if v >= HARD_AT {
-                    hard.set(x, y);
-                } else if v > UNSURE_STRICTLY_BETWEEN.0 && v < UNSURE_STRICTLY_BETWEEN.1 {
-                    unsure.set(x, y);
+                match (v >= HARD_AT, is_unsure(v)) {
+                    (true, true) => {
+                        hard.set(x, y);
+                        unsure_subject.set(x, y);
+                        unsure_subject_px += 1;
+                    }
+                    (true, false) => hard.set(x, y),
+                    (false, true) => unsure.set(x, y),
+                    (false, false) => {}
                 }
             }
+        }
+        if bands_unsure_subject(unsure_subject_px, size) {
+            unsure.add(&unsure_subject);
         }
         Self { hard, unsure, w, h }
     }

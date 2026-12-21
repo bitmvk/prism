@@ -104,6 +104,8 @@ struct Manifest {
     input: InputKind,
     #[serde(default = "image")]
     output: ToolOutput,
+    #[serde(default)]
+    matte: bool,
     #[serde(default = "middle")]
     placement: Placement,
     #[serde(default)]
@@ -150,6 +152,8 @@ enum KindManifest {
     Brush {
         wgsl: String,
         strokes: String,
+        #[serde(default)]
+        image_when: Vec<ParamPath>,
     },
     Filter {
         passes: Vec<PassManifest>,
@@ -385,6 +389,7 @@ fn tex_ref(s: &str) -> TexRef {
     match s {
         "input" => TexRef::Input,
         "mask" => TexRef::Mask,
+        "coverage" => TexRef::Coverage,
         _ => TexRef::Intermediate(s.to_string()),
     }
 }
@@ -636,6 +641,16 @@ fn units_fit_their_kinds(key: &str, kind: &ParamKind) -> Result<(), PackageError
             .iter()
             .try_for_each(|f| units_fit_their_kinds(&format!("{key}.{}", f.key), &f.kind)),
         ParamKind::List { item, .. } => units_fit_their_kinds(key, item),
+        ParamKind::Range { default, max, .. } => {
+            let within = |v: f32| (0.0..=*max).contains(&v);
+            if max.is_finite() && *max > 0.0 && within(default.lo) && within(default.hi) {
+                Ok(())
+            } else {
+                Err(PackageError::Invalid(format!(
+                    "`{key}`: a range's max is positive and holds its default lo and hi"
+                )))
+            }
+        }
         _ => Ok(()),
     }
 }
@@ -756,7 +771,14 @@ impl ToolDef {
         let kind = match m.kind {
             KindManifest::Pixel { wgsl: w } => ToolKind::Pixel { wgsl: wgsl(&w)? },
             KindManifest::RangeMask { wgsl: w } => ToolKind::RangeMask { wgsl: wgsl(&w)? },
-            KindManifest::Brush { wgsl: w, strokes } => {
+            KindManifest::Brush {
+                wgsl: w,
+                strokes,
+                image_when,
+            } => {
+                for path in &image_when {
+                    named_kind(&schema, "image_when", path)?;
+                }
                 if !matches!(
                     named_top_level(&schema, "strokes", &ParamPath::key(&strokes))?,
                     ParamKind::Strokes
@@ -768,6 +790,7 @@ impl ToolDef {
                 ToolKind::Brush(BrushDef {
                     wgsl: wgsl(&w)?,
                     strokes,
+                    image_when,
                 })
             }
             KindManifest::Filter {
@@ -831,6 +854,7 @@ impl ToolDef {
                 icon,
                 input: m.input,
                 output: m.output,
+                matte: m.matte,
                 placement: m.placement,
                 category: m.category,
                 gesture: m.gesture,

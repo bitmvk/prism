@@ -408,7 +408,8 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     let Some(current) = current_value(s, a.id, path) else {
         return false;
     };
-    let Some(value) = picked(current, &rec.working(), rgb) else {
+    let kind = param_kind(&eng, &a.tool, path);
+    let Some(value) = picked(current, kind.as_ref(), &rec.working(), rgb) else {
         return false;
     };
     let key = preview_key(&value);
@@ -470,10 +471,23 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     false
 }
 
-fn picked(current: &ParamValue, working: &WorkingSpace, rgb: [f32; 3]) -> Option<ParamValue> {
-    match current {
-        ParamValue::Color(_) => Some(ParamValue::Color(rgb)),
-        ParamValue::Range(r) => Some(ParamValue::Range(centred(*r, tone(working, rgb)))),
+fn param_kind(eng: &Engine, tool: &ToolId, path: &ParamPath) -> Option<ParamKind> {
+    eng.registry()
+        .tool(tool)
+        .and_then(|def| def.params.kind_at(path).cloned())
+}
+
+fn picked(
+    current: &ParamValue,
+    kind: Option<&ParamKind>,
+    working: &WorkingSpace,
+    rgb: [f32; 3],
+) -> Option<ParamValue> {
+    match (current, kind) {
+        (ParamValue::Color(_), _) => Some(ParamValue::Color(rgb)),
+        (ParamValue::Range(r), Some(ParamKind::Range { max, .. })) => Some(ParamValue::Range(
+            centred(*r, luminance_index(working, rgb, *max), *max),
+        )),
         _ => None,
     }
 }
@@ -498,8 +512,9 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
     }
     match pick {
         Pick::Param(path) => {
-            let Some(value) =
-                crate::current_value(s, id, path).and_then(|v| picked(v, &working, rgb))
+            let kind = param_kind(&eng, tool, path);
+            let Some(value) = crate::current_value(s, id, path)
+                .and_then(|v| picked(v, kind.as_ref(), &working, rgb))
             else {
                 return;
             };
@@ -554,18 +569,25 @@ fn apply_hook(
     }
 }
 
-fn tone(working: &WorkingSpace, rgb: [f32; 3]) -> f32 {
+const DIFFUSE_WHITE: f32 = 1.0;
+const INDEX_AT_DIFFUSE_WHITE: f32 = 1.0;
+const SRGB_SLOPE_PER_STOP_AT_WHITE: f32 = 0.304_696;
+
+pub(crate) fn luminance_index(working: &WorkingSpace, rgb: [f32; 3], top: f32) -> f32 {
     let y = working.to_xyz().0[1];
-    let luma: f32 = (0..3).map(|c| y[c] as f32 * rgb[c]).sum();
-    widgets::encode_srgb_channel(luma.clamp(0.0, 1.0))
+    let light = (0..3).map(|c| y[c] as f32 * rgb[c]).sum::<f32>().max(0.0);
+    if light <= DIFFUSE_WHITE {
+        return widgets::encode_srgb_channel(light);
+    }
+    (INDEX_AT_DIFFUSE_WHITE + SRGB_SLOPE_PER_STOP_AT_WHITE * light.log2()).min(top)
 }
 
-fn centred(r: RangeVal, mid: f32) -> RangeVal {
+fn centred(r: RangeVal, mid: f32, top: f32) -> RangeVal {
     let half = (r.hi - r.lo) * 0.5;
-    let lo = (mid - half).min(1.0 - 2.0 * half).max(0.0);
+    let lo = (mid - half).min(top - 2.0 * half).max(0.0);
     RangeVal {
         lo,
-        hi: (lo + 2.0 * half).min(1.0),
+        hi: (lo + 2.0 * half).min(top),
         ..r
     }
 }

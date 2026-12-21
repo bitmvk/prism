@@ -465,31 +465,39 @@ fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile()
 }
 
 #[test]
-fn a_raw_tool_besides_the_demosaic_cannot_reach_so_only_the_demosaic_is_read_for_reach_at_source_scale()
- {
-    let mosaic_filter = manifest().replace(
-        "icon = \"icon.svg\"",
-        "icon = \"icon.svg\"\ninput = \"mosaic\"",
-    );
-    let files: Vec<(&str, &[u8])> = vec![
-        ("tool.toml", mosaic_filter.as_bytes()),
-        ("icon.svg", b"<svg/>"),
-        ("out.wgsl", HALVES_THE_IMAGE.as_bytes()),
-        ("tool.luau", HOOKS.as_bytes()),
-    ];
-    let mut def =
-        ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
-            .unwrap();
-    prism_tools::attach_hooks(&mut def).unwrap();
-    let refused = registry().add_tool(def).map(drop).unwrap_err().to_string();
-    assert!(
-        refused.contains("Mosaic tools must be Pixel tools"),
-        "{refused}"
-    );
-    let clip = common::builtin_variant("bitmvk.raw.highlight_clip");
+fn a_raw_filter_writes_a_mosaic_and_a_raw_pixel_tool_reaches_nothing() {
+    let mosaic_filter = |format: &str| {
+        manifest()
+            .replace(
+                "icon = \"icon.svg\"",
+                "icon = \"icon.svg\"\ninput = \"mosaic\"",
+            )
+            .replace("format = \"rgba16f\"", &format!("format = \"{format}\""))
+    };
+    let added = |manifest: String| {
+        let files: Vec<(&str, &[u8])> = vec![
+            ("tool.toml", manifest.as_bytes()),
+            ("icon.svg", b"<svg/>"),
+            ("out.wgsl", HALVES_THE_IMAGE.as_bytes()),
+            ("tool.luau", HOOKS.as_bytes()),
+        ];
+        let mut def =
+            ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
+                .unwrap();
+        prism_tools::attach_hooks(&mut def).unwrap();
+        registry()
+            .add_tool(def)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    };
+    let refused = added(mosaic_filter("rgba16f")).unwrap_err();
+    assert!(refused.contains("r32f for masks and mosaics"), "{refused}");
+    added(mosaic_filter("r32f")).expect("a filter of the mosaic writes one sample per site");
+    let ceiling = common::mosaic_ceiling_tool();
     for scale in [0.25, 1.0] {
         assert_eq!(
-            clip.reach(Caller::Plan, &clip.default_params(), &hook_ctx(scale))
+            ceiling
+                .reach(Caller::Plan, &ceiling.default_params(), &hook_ctx(scale))
                 .unwrap(),
             prism_core::tool::ReachPx::NONE,
             "a pixel tool reaches nothing"

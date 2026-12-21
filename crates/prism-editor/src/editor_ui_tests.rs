@@ -763,12 +763,11 @@ fn a_swipe_up_on_a_channel_mixer_cell_scrolls_the_panel_and_leaves_the_value() {
     rt.frame(1.0);
 
     let moves: Vec<(f32, f32)> = (1..=6).map(|i| (6.0 * i as f32, 1.0)).collect();
+    let below_the_header = 3;
+    let key = format!("{}-{below_the_header}", param_key(id, &path));
     finger_drag(&mut rt, &key, 20.0, &moves);
-    assert!(
-        (cell(&rt, 0) - 1.36).abs() < 0.02,
-        "dragged: {}",
-        cell(&rt, 0)
-    );
+    let dragged = cell(&rt, below_the_header);
+    assert!((dragged - 0.36).abs() < 0.02, "dragged: {dragged}");
 }
 
 #[test]
@@ -1529,7 +1528,11 @@ fn a_fling_stops_once_its_panel_changes_or_closes() {
     }
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
     assert!(!rt.state.panel_fling.running());
-    assert_eq!(rt.state.panel_scroll.get().offset, 0.0);
+    let rests_at = rt.state.panel_scroll.get().offset;
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.panel_scroll.get().offset, rests_at);
     tap(&mut rt, "tool-bitmvk.tone_curve");
     settled(&mut rt);
     fling_tone_up(&mut rt);

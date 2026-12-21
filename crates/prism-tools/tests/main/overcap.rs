@@ -211,17 +211,7 @@ fn a_binned_source_keeps_the_sensor_color() {
                     peak_nits: None,
                 })
             });
-            let out = eng
-                .render(
-                    &rec,
-                    &Render::preview(
-                        RenderRequest::full(RenderScale::SOURCE),
-                        prism_core::render::NEVER_STALE,
-                    ),
-                    Encoded,
-                )
-                .unwrap()
-                .0;
+            let out = developed(&eng, &rec);
             for y in 8..out.size.h - 8 {
                 for x in 8..out.size.w - 8 {
                     let got = px(&out, x, y);
@@ -256,28 +246,9 @@ fn a_binned_mosaic_matches_the_full_resolution_one_downscaled() {
     let (full_eng, full) = open_capped("oc-full", 64, &sensor);
     let (binned_eng, binned) = open_capped("oc-binned", 1, &sensor);
 
-    let a = full_eng
-        .render(
-            &full,
-            &Render::preview(
-                RenderRequest::full(RenderScale::new(0.5)),
-                prism_core::render::NEVER_STALE,
-            ),
-            Encoded,
-        )
-        .unwrap()
-        .0;
-    let b = binned_eng
-        .render(
-            &binned,
-            &Render::preview(
-                RenderRequest::full(RenderScale::SOURCE),
-                prism_core::render::NEVER_STALE,
-            ),
-            Encoded,
-        )
-        .unwrap()
-        .0;
+    let half = RenderRequest::full(RenderScale::new(0.5));
+    let a = without_display_transform(&full_eng, &full, half);
+    let b = developed(&binned_eng, &binned);
     assert_eq!(a.size, b.size);
     let mut worst = 0.0f32;
     for y in 2..a.size.h - 2 {

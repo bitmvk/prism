@@ -1,6 +1,7 @@
 use super::*;
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
+use crate::value_format::ValueFormat;
 use prism_core::RenderScale;
 use prism_core::param_path;
 use prism_core::render::{Encoded, Render};
@@ -98,6 +99,7 @@ fn every_kind_tool() -> ToolDef {
                     feather: 0.1,
                 },
                 picker: false,
+                max: prism_core::params::RANGE_TOP_AT_DIFFUSE_WHITE,
             },
         ),
         spec(
@@ -387,12 +389,13 @@ fn double_tap_defaults_come_from_each_param_kind() {
     };
     let at = |path: &Field| param_key(id, path);
 
+    let negated_mired = |kelvin: f32| -1e6 / kelvin;
     rt.frame(0.0);
     for (path, cur, (lo, hi), want) in [
         (
             Field::from(param_path!("temperature")),
-            4000.0f32,
-            (2000.0f32, 50000.0f32),
+            negated_mired(4000.0),
+            (negated_mired(2000.0), negated_mired(50000.0)),
             V::Float(6500.0),
         ),
         (
@@ -976,21 +979,37 @@ fn wheel_double_tap_resets_to_default() {
 }
 
 #[test]
+fn the_range_track_draws_the_feather_outside_the_band_where_the_shader_ramps() {
+    let top = 2.0;
+    let track = widgets::RangeTrack::of(400.0, top);
+    let v = RangeVal {
+        lo: 0.5,
+        hi: 1.2,
+        feather: 0.25,
+    };
+    let [below, above] = track.feather_ramps_px(v);
+    assert_eq!(below[1], track.x_of(v.lo), "the lower ramp ends at lo");
+    assert!((track.value_at(below[0]) - (v.lo - v.feather)).abs() < 1e-5);
+    assert_eq!(above[0], track.x_of(v.hi), "the upper ramp starts at hi");
+    assert!((track.value_at(above[1]) - (v.hi + v.feather)).abs() < 1e-5);
+    assert_eq!(track.value_at(track.x_of(top) + 50.0), top);
+}
+
+#[test]
 fn range_and_on_canvas_math_maps_values() {
-    let track = widgets::range_track(200.0);
-    assert_eq!(widgets::range_value_at(track.0, track), 0.0);
-    assert_eq!(widgets::range_value_at(track.1, track), 1.0);
-    assert!((widgets::range_value_at((track.0 + track.1) * 0.5, track) - 0.5).abs() < 1e-5);
+    let track = widgets::RangeTrack::of(200.0, 1.0);
+    let (left, right) = (track.x_of(0.0), track.x_of(1.0));
+    assert_eq!(track.value_at(left), 0.0);
+    assert_eq!(track.value_at(right), 1.0);
+    assert!((track.value_at((left + right) * 0.5) - 0.5).abs() < 1e-5);
 
     let v = RangeVal {
         lo: 0.2,
         hi: 0.8,
         feather: 0.1,
     };
-    let lo_x = track.0 + 0.2 * (track.1 - track.0);
-    let hi_x = track.0 + 0.8 * (track.1 - track.0);
-    assert_eq!(widgets::nearest_range_handle(v, lo_x, track), 0);
-    assert_eq!(widgets::nearest_range_handle(v, hi_x, track), 1);
+    assert_eq!(track.nearest_handle(v, track.x_of(0.2)), 0);
+    assert_eq!(track.nearest_handle(v, track.x_of(0.8)), 1);
 
     let img = crate::geometry::Aspect::of_ratio(2.0)
         .fitted_in(StageRect::of_xywh([0.0, 0.0, 200.0, 100.0]));
@@ -1032,27 +1051,30 @@ fn slider_tap_on_the_thumb_does_nothing() {
 
 #[test]
 fn slider_tap_step_clamps_at_the_range_ends_and_ignores_the_thumb() {
+    let scale = |range, step| {
+        widgets::SliderScale::new(range, step, ValueFormat::of(ParamUnit::Plain, range, step))
+    };
     assert_eq!(
-        widgets::slider_tap_value(4.95, 200.0, 100.0, (-5.0, 5.0), 0.0),
+        widgets::slider_tap_value(scale((-5.0, 5.0), 0.0), 4.95, 200.0, 100.0),
         Some(5.0),
         "right tap clamps at the maximum"
     );
     assert_eq!(
-        widgets::slider_tap_value(-4.95, 0.0, 100.0, (-5.0, 5.0), 0.0),
+        widgets::slider_tap_value(scale((-5.0, 5.0), 0.0), -4.95, 0.0, 100.0),
         Some(-5.0),
         "left tap clamps at the minimum"
     );
     assert_eq!(
-        widgets::slider_tap_value(0.0, 100.0, 100.0, (-5.0, 5.0), 0.0),
+        widgets::slider_tap_value(scale((-5.0, 5.0), 0.0), 0.0, 100.0, 100.0),
         None,
         "a tap on the thumb does not step"
     );
     assert_eq!(
-        widgets::slider_tap_value(8.0, 300.0, 280.0, (0.0, 9.0), 1.0),
+        widgets::slider_tap_value(scale((0.0, 9.0), 1.0), 8.0, 300.0, 280.0),
         None
     );
     assert_eq!(
-        widgets::slider_tap_value(8.0, 310.0, 280.0, (0.0, 9.0), 1.0),
+        widgets::slider_tap_value(scale((0.0, 9.0), 1.0), 8.0, 310.0, 280.0),
         Some(9.0)
     );
 }
@@ -2275,6 +2297,65 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     assert!(crt.find(&widgets::curve_tab_key(cid, None, 3)).is_none());
 }
 
+fn hue_turned_by_the_hsl_tool(eng: &Engine, color: rune::Color, band: usize, slider: f32) -> f32 {
+    let wide = rune::color::linear_srgb_to_bt2020([color.r, color.g, color.b]);
+    let size = prism_core::Size::new(32, 32);
+    let mut flat = prism_core::testing::flat_source("band", size, wide);
+    flat.primaries = prism_core::Primaries::REC2020;
+    let mut photo = prism_core::testing::add_photo(eng, flat);
+    let def = eng.registry().tool(&ToolId::new("bitmvk.hsl")).unwrap();
+    let mut tool = photo.rec.instance(def);
+    let turned = |turn: f32| {
+        let fields = [("hue", turn), ("sat", 0.0), ("lum", 0.0)];
+        ParamValue::Struct(
+            fields
+                .map(|(key, v)| (key.to_string(), ParamValue::Float(v)))
+                .into(),
+        )
+    };
+    let bands = (0..8).map(|i| turned(if i == band { slider } else { 0.0 }));
+    tool.params_checked_on_drop(eng.registry())
+        .set("bands", ParamValue::List(bands.collect()));
+    let id = tool.id();
+    photo.rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(tool))
+    });
+    let whole = Render::preview(
+        prism_core::RenderRequest::full(RenderScale::SOURCE),
+        prism_core::render::NEVER_STALE,
+    );
+    let at = prism_core::render::WorkingAt(prism_core::render::Stage::After(id));
+    let (out, _) = eng.render(&photo.rec, &whole, at).unwrap();
+    let [r, g, b, _] = out.data[out.data.len() / 2 + 16];
+    let [r, g, b] = rune::color::linear_bt2020_to_srgb([r, g, b]);
+    let [_, a, b, _] = rune::Color { r, g, b, a: 1.0 }.to_oklab();
+    b.atan2(a).to_degrees()
+}
+
+#[test]
+fn the_hsl_hue_track_ends_at_the_hues_the_shader_turns_a_band_to() {
+    const MOST_DEGREES_HELD_BACK_NEAR_GREY: f32 = 1.0;
+    let eng = engine_with(vec![]);
+    let names = crate::tool_panel::list_item_names("Bands", 8);
+    let hues: Vec<f32> = (names.iter().enumerate())
+        .map(|(i, name)| widgets::band_hue_deg(name.as_str(), i, names.len()))
+        .collect();
+    for band in 0..8 {
+        let around = [hues[(band + 7) % 8], hues[band], hues[(band + 1) % 8]];
+        for end in [-1.0, 1.0] {
+            let shown = widgets::band_hue_moved_to(around, end);
+            let color = widgets::oklch_vivid(hues[band]);
+            let rendered = hue_turned_by_the_hsl_tool(&eng, color, band, end * 100.0);
+            let apart = widgets::hue_delta(shown, rendered);
+            assert!(
+                apart.abs() < MOST_DEGREES_HELD_BACK_NEAR_GREY,
+                "{} at {end}: the track shows {shown}, the photo turns to {rendered}",
+                names[band]
+            );
+        }
+    }
+}
+
 #[test]
 fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selection() {
     let mut rt = opened();
@@ -2773,8 +2854,8 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
     rt.frame(0.5);
     assert_eq!(
         check_slider_heads(&rt),
-        4,
-        "hue, Saturation, Luminance, Balance"
+        5,
+        "hue, Saturation, Luminance, Balance, Blending"
     );
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.hsl")));
     settle(&mut rt, "hsl", idle);
@@ -3306,7 +3387,7 @@ fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
     for size in [(390.0, 844.0), (360.0, 640.0), (320.0, 700.0)] {
         let mut rt = opened_at(size);
         let cap = (size.1 / 3.0).floor();
-        for tool in ["bitmvk.vignette", "bitmvk.white_balance", "bitmvk.tone"] {
+        for tool in ["bitmvk.grain", "bitmvk.white_balance", "bitmvk.tone"] {
             rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
             settle_frames(&mut rt);
             let PanelView::Tool(id) = panel_view(&rt.state) else {

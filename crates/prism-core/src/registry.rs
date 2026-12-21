@@ -5,7 +5,10 @@ use crate::tool::{
     FrameEffect, Hook, HookOutcome, InputKind, Pass, PassForm, PassWrites, TexDecl, TexFormat,
     TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
-use crate::wgsl::assemble::{ShaderUnit, dab_unit, geometry_unit, pass_unit, pixel_unit};
+use crate::wgsl::assemble::{
+    LOOKS_UNDER_A_DAB, ShaderUnit, WHAT_A_DAB_FOUND, dab_unit, geometry_unit,
+    image_under_dabs_unit, looks_under_its_dabs, pass_unit, pixel_unit,
+};
 use crate::wgsl::{BlobAccessor, ToolFunctions, blob_texture_named_in_a_tool, list_item_ok};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -355,7 +358,13 @@ fn assemble_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
         unresolved_name: e.unresolved_name,
     };
     match &def.kind {
-        ToolKind::Brush(_) => Ok(vec![dab_unit(def).map_err(|e| shader(None, e))?]),
+        ToolKind::Brush(_) => {
+            let mut units = vec![dab_unit(def).map_err(|e| shader(None, e))?];
+            if looks_under_its_dabs(&units[0]) {
+                units.push(image_under_dabs_unit(def).map_err(|e| shader(None, e))?);
+            }
+            Ok(units)
+        }
         ToolKind::Pixel { .. } | ToolKind::RangeMask { .. } => {
             let (fmt, mask) = match (def.input, def.output) {
                 (InputKind::Mosaic, _) => (wgpu::TextureFormat::R32Float, false),
@@ -517,17 +526,35 @@ fn reads_frame_placement(def: &ToolDef, units: &[ShaderUnit]) -> bool {
 }
 
 fn check_declarations_against_shaders(def: &ToolDef, units: &[ShaderUnit]) -> Result<(), String> {
-    if let ToolKind::Brush(_) = def.kind {
+    if let ToolKind::Brush(brush) = &def.kind {
         let tool = ToolFunctions::of_unit(&units[0].module);
         if !tool.call(BRUSH_BASE) {
             return Err(format!(
                 "a brush's shader builds on what earlier dabs left: it calls `{BRUSH_BASE}()`"
             ));
         }
-        if tool.read_global(THE_IMAGE) {
+        if brush.image_when.is_empty() && tool.read_global(THE_IMAGE) {
             return Err(format!(
-                "a brush's dabs are cached without the image under them: its shader may not read `{THE_IMAGE}`"
+                "a brush's dabs are cached without the image under them unless `image_when` in tool.toml names the params that make it read `{THE_IMAGE}`"
             ));
+        }
+        match (looks_under_its_dabs(&units[0]), tool.call(WHAT_A_DAB_FOUND)) {
+            (false, true) => {
+                return Err(format!(
+                    "a brush that calls `{WHAT_A_DAB_FOUND}` defines `fn {LOOKS_UNDER_A_DAB}(dab: CoreDab, p: Params) -> vec4f`, which runs once for each dab"
+                ));
+            }
+            (true, false) => {
+                return Err(format!(
+                    "`{LOOKS_UNDER_A_DAB}` runs once for each dab, but the shader never calls `{WHAT_A_DAB_FOUND}` to read what it found"
+                ));
+            }
+            (true, true) if brush.image_when.is_empty() => {
+                return Err(format!(
+                    "`{LOOKS_UNDER_A_DAB}` runs only while the brush reads the image: `image_when` in tool.toml names the params that make it"
+                ));
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -556,8 +583,13 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
             "range masks and brushes read RGB and output a mask (`output = \"mask\"`)".into(),
         );
     }
+    if def.matte && (def.output, def.input) != (ToolOutput::Mask, InputKind::Rgb) {
+        return Err(
+            "`matte = true` is for mask sources: tools that read RGB and output a mask".into(),
+        );
+    }
     match (&def.kind, def.input, def.output) {
-        (ToolKind::Pixel { .. }, InputKind::Mosaic, ToolOutput::Image) => {}
+        (ToolKind::Pixel { .. } | ToolKind::Filter(_), InputKind::Mosaic, ToolOutput::Image) => {}
         (ToolKind::Demosaic(d), InputKind::Mosaic, ToolOutput::Image) => {
             if d.patterns
                 .iter()
@@ -574,7 +606,8 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
         }
         (_, InputKind::Mosaic, _) => {
             return Err(
-                "Mosaic tools must be Pixel tools with Image output, or Demosaic tools".into(),
+                "Mosaic tools must be Pixel or Filter tools with Image output, or Demosaic tools"
+                    .into(),
             );
         }
         (ToolKind::Filter(_), InputKind::Mask, ToolOutput::Mask) => {}
@@ -641,6 +674,12 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                             format: TexFormat::R32f,
                         }
                     }
+                    TexRef::Coverage => {
+                        return Err(format!(
+                            "pass `{}` fallback is `coverage`, which a pass can only read",
+                            p.name
+                        ));
+                    }
                     TexRef::Intermediate(n) => {
                         let w = *last_writer_pass_of.get(n).ok_or_else(|| {
                             format!(
@@ -683,6 +722,12 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                         p.name
                     ));
                 }
+                if *r == TexRef::Coverage && !edits_the_image(def) {
+                    return Err(format!(
+                        "pass `{}` reads `coverage`, only filters from an RGB input to an image can",
+                        p.name
+                    ));
+                }
             }
             last_writer_pass_of.insert(p.writes.name.clone(), i);
         }
@@ -691,22 +736,33 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
             .ok_or_else(|| format!("no pass writes `{}`, the kind's `output`", g.output))?;
         let want_mask = def.output == ToolOutput::Mask;
         let demosaic = matches!(def.kind, ToolKind::Demosaic(_));
+        let develops_the_mosaic = def.input == InputKind::Mosaic && !demosaic;
         let ok = match out.writes.format {
-            TexFormat::R32f => want_mask,
-            TexFormat::Rgba32f => !want_mask,
-            TexFormat::Rgba16f => !want_mask && !demosaic,
+            TexFormat::R32f => want_mask || develops_the_mosaic,
+            TexFormat::Rgba32f => !want_mask && !develops_the_mosaic,
+            TexFormat::Rgba16f => !want_mask && !demosaic && !develops_the_mosaic,
         };
         if !ok || out.writes.scale != 1.0 {
             return Err(format!(
-                "`{}` (the output) must be full scale: r32f for masks, rgba32f for demosaic, rgba16f/rgba32f for images",
+                "`{}` (the output) must be full scale: r32f for masks and mosaics, rgba32f for demosaic, rgba16f/rgba32f for images",
                 g.output
             ));
+        }
+        if develops_the_mosaic && g.pixel.is_some() {
+            return Err(
+                "a filter of the mosaic has no pixel shortcut: a shortcut writes RGB".into(),
+            );
         }
         if let Some(pixel) = &g.pixel {
             check_pixel_shortcut(g, pixel)?;
         }
     }
     Ok(())
+}
+
+fn edits_the_image(def: &ToolDef) -> bool {
+    matches!(def.kind, ToolKind::Filter(_))
+        && (def.input, def.output) == (InputKind::Rgb, ToolOutput::Image)
 }
 
 fn check_reach_hook(g: &crate::tool::FilterGraph, hook_defined: bool) -> Result<(), String> {
@@ -727,6 +783,8 @@ fn check_reach_hook(g: &crate::tool::FilterGraph, hook_defined: bool) -> Result<
     }
 }
 
+static TEXTURES_NO_PASS_MAKES: [TexRef; 3] = [TexRef::Input, TexRef::Mask, TexRef::Coverage];
+
 fn check_pixel_shortcut(
     g: &crate::tool::FilterGraph,
     pixel: &crate::tool::PixelShortcut,
@@ -740,7 +798,8 @@ fn check_pixel_shortcut(
             "the pixel shader covers `{name}`, which is not a pass"
         ));
     }
-    let mut available: std::collections::HashSet<&str> = ["input", "mask"].into();
+    let mut available: std::collections::HashSet<&str> =
+        TEXTURES_NO_PASS_MAKES.iter().map(tex_name).collect();
     for p in &g.passes {
         if g.pixel_covers(p) {
             if p.reach.is_some() {
@@ -784,6 +843,7 @@ fn tex_name(r: &TexRef) -> &str {
     match r {
         TexRef::Input => "input",
         TexRef::Mask => "mask",
+        TexRef::Coverage => "coverage",
         TexRef::Intermediate(n) => n,
     }
 }
@@ -804,6 +864,7 @@ mod tests {
                 icon: Icon::Svg("<svg/>".into()),
                 input: InputKind::Rgb,
                 output,
+                matte: false,
                 placement: Placement::Middle,
                 category: None,
                 gesture: true,
@@ -979,6 +1040,22 @@ mod tests {
             .add_tool(def)
             .unwrap_err()
             .to_string()
+    }
+
+    #[test]
+    fn only_filters_that_edit_the_image_read_the_coverage_of_their_mask() {
+        let reading =
+            |input, output| filter("test.coverage", input, output, vec![TexRef::Coverage]);
+        Registry::new(DeviceLimits::MOBILE)
+            .add_tool(reading(InputKind::Rgb, ToolOutput::Image))
+            .unwrap();
+        for (input, output) in [
+            (InputKind::Rgb, ToolOutput::Mask),
+            (InputKind::Mask, ToolOutput::Mask),
+        ] {
+            let err = add_err(reading(input, output));
+            assert!(err.contains("reads `coverage`"), "{err}");
+        }
     }
 
     #[test]

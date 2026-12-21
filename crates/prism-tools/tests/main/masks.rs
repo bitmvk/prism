@@ -496,17 +496,48 @@ fn layer_invert_comes_before_density_and_combine() {
             let want: Vec<f32> = m
                 .iter()
                 .map(|s| {
-                    let b = 0.5 * if invert { 1.0 - s } else { *s };
+                    let b = if invert { 1.0 - s } else { *s };
+                    let dense = 0.5 * b;
                     match combine {
-                        Combine::Add => b.max(0.8),
-                        Combine::Subtract => 0.8 * (1.0 - b),
-                        Combine::Intersect => 0.8 * b,
+                        Combine::Add => 0.8 + dense - 0.8 * dense,
+                        Combine::Subtract => 0.8 * (1.0 - dense),
+                        Combine::Intersect => 0.8 * (0.5 + 0.5 * b),
                     }
                 })
                 .collect();
             let d = diff(&mask(&eng, &rec, id, FULL), &want);
             assert!(d < 1e-6, "{combine:?}, invert {invert}: differs by {d}");
         }
+    }
+}
+
+#[test]
+fn intersect_at_zero_density_changes_nothing_and_add_is_a_soft_union() {
+    let eng = engine();
+    let mut rec = gray(&eng, "combine", Size::new(256, 192), 0.25);
+    let l = ellipse(&eng, &mut rec);
+    let id = push_masked(&eng, &mut rec, vec![l.clone()]);
+    let alone = mask(&eng, &rec, id, FULL);
+    assert!(
+        alone.iter().any(|v| *v > 0.1 && *v < 0.9),
+        "the ellipse has a soft edge"
+    );
+    let half = all(&eng, &mut rec, Combine::Intersect, 0.0);
+    edit_stack(&eng, &mut rec, id, |m| {
+        m.mask.layers = vec![l.clone(), half]
+    });
+    let d = diff(&mask(&eng, &rec, id, FULL), &alone);
+    assert!(d < 1e-6, "intersecting at density 0 moved the mask by {d}");
+    let again = ellipse(&eng, &mut rec);
+    edit_stack(&eng, &mut rec, id, |m| {
+        m.mask.layers = vec![l.clone(), again]
+    });
+    let twice = mask(&eng, &rec, id, FULL);
+    for (a, t) in alone.iter().zip(&twice) {
+        assert!(
+            (t - (2.0 * a - a * a)).abs() < 1e-5,
+            "{a} added to itself gives {t}"
+        );
     }
 }
 
@@ -571,25 +602,73 @@ fn wave(i: usize, erase: bool) -> Stroke {
     }
 }
 
-fn fold(strokes: &[prism_core::shared::Shared<Stroke>], pos: Pt) -> f32 {
+const BRUSH_RECORD_PX_PER_PT: f32 = 256.0;
+
+struct BrushFalloff {
+    inner: f32,
+    outer: f32,
+    flow: f32,
+}
+
+impl BrushFalloff {
+    fn of(radius: f32, hardness: f32, flow: f32, px_per_pt: f32) -> Self {
+        const NARROWEST_EDGE_RENDER_PX: f32 = 1.0;
+        const MOST_FLOW_WITH_A_FINITE_DEPTH: f32 = 0.99999;
+        let hardness = hardness.clamp(0.0, 1.0);
+        let middle = 0.5 * (1.0 + hardness);
+        let half_width =
+            0.5 * (1.0 - hardness).max(NARROWEST_EDGE_RENDER_PX / (radius * px_per_pt).max(1e-6));
+        Self {
+            inner: middle - half_width,
+            outer: middle + half_width,
+            flow: flow.clamp(0.0, MOST_FLOW_WITH_A_FINITE_DEPTH),
+        }
+    }
+
+    fn coverage(&self, radii_from_the_stroke: f32) -> f32 {
+        let t = (radii_from_the_stroke - self.inner) / (self.outer - self.inner);
+        self.flow * (1.0 - smootherstep(t))
+    }
+
+    fn depth(&self, radii_from_the_stroke: f32) -> f32 {
+        -(1.0 - self.coverage(radii_from_the_stroke)).ln()
+    }
+
+    fn depth_past_the_end(&self, along_past_end: f32, across: f32) -> f32 {
+        if along_past_end <= 0.0 {
+            return 0.0;
+        }
+        self.depth(along_past_end.hypot(across)) - self.depth(across)
+    }
+}
+
+fn fold(strokes: &[prism_core::shared::Shared<Stroke>], pos: Pt, px_per_pt: f32) -> f32 {
     let mut c = 0.0f32;
     for d in prism_core::wgsl::stroke_dabs(strokes.iter().map(|s| &**s))
-        .as_chunks::<6>()
+        .as_chunks::<{ prism_core::wgsl::DAB_LEN }>()
         .0
     {
-        let t = pos.dist(Pt::new(d[0], d[1])) / d[2].max(1e-6);
-        if t >= 1.0 {
-            continue;
-        }
-        let s = ((t - d[3]) / (1.0 - d[3])).clamp(0.0, 1.0);
-        let w = d[4].clamp(0.0, 1.0) * (1.0 - s * s * (3.0 - 2.0 * s));
-        c = if d[5] > 0.5 {
-            c * (1.0 - w)
+        let f = BrushFalloff::of(d[2], d[3], d[4], px_per_pt);
+        let r = d[2].max(1e-6);
+        let (gx, gy) = ((d[0] - d[6]) / r, (d[1] - d[7]) / r);
+        let grown_by = gx.hypot(gy);
+        let (tx, ty) = ((pos.x - d[0]) / r, (pos.y - d[1]) / r);
+        let depth = if grown_by == 0.0 {
+            f.depth(tx.hypot(ty))
         } else {
-            c + (1.0 - c) * w
+            let (ax, ay) = (gx / grown_by, gy / grown_by);
+            let along = tx * ax + ty * ay;
+            let across = (ax * ty - ay * tx).abs();
+            f.depth_past_the_end(along, across) - f.depth_past_the_end(along + grown_by, across)
+        };
+        let transmitted = (-depth).exp();
+        c = if d[5] > 0.5 {
+            c * transmitted
+        } else {
+            1.0 - (1.0 - c) * transmitted
         };
     }
-    c
+    c.clamp(0.0, 1.0)
 }
 
 fn brush_record(eng: &Engine) -> (Photo, InstanceId, InstanceId) {
@@ -673,7 +752,7 @@ fn incremental_brush_equals_a_full_rebuild() {
             let w = eng.render_size(Caller::Plan, rec, req).unwrap().w as usize;
             for (i, v) in m.iter().enumerate().step_by(7) {
                 let pos = [i % w, i / w].map(|v| (v as f32 + 0.5) / 256.0);
-                let want = fold(strokes, Pt::new(pos[0], pos[1]));
+                let want = fold(strokes, Pt::new(pos[0], pos[1]), BRUSH_RECORD_PX_PER_PT);
                 assert!((v - want).abs() < 1e-4, "{what}: px {i}: {v} vs {want}");
             }
         }
@@ -1184,38 +1263,51 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     let m = mask(&eng, &rec, id, FULL);
     assert_eq!(m[at], 1.0);
     assert_eq!(m[(5 * W + 50) as usize], 0.0, "another color");
-    for other in [Stage::After(id), Stage::Before(rec.stack()[0].id())] {
+    let other_stages = [Stage::After(id), Stage::Before(rec.stack()[0].id())];
+    for other in other_stages {
         let o = sample_working(&eng, &rec, other, pick).unwrap();
         set(&mut rec, [o[0], o[1], o[2]]);
-        assert_eq!(mask(&eng, &rec, id, FULL)[at], 0.0, "{other:?}");
+        assert_eq!(
+            mask(&eng, &rec, id, FULL)[at],
+            1.0,
+            "{other:?} differs only in exposure, which the colour key ignores"
+        );
     }
 
     let y = rec.working().to_xyz().0[1];
-    let lum: f64 = (0..3).map(|c| y[c] * s[c] as f64).sum();
-    let l = {
-        let l = lum.clamp(0.0, 1.0) as f32;
+    let index_of = |rgb: [f32; 4]| {
+        let l = ((0..3).map(|c| y[c] * rgb[c] as f64).sum::<f64>()).clamp(0.0, 1.0) as f32;
         if l <= 0.003_130_8 {
             l * 12.92
         } else {
             1.055 * l.powf(1.0 / 2.4) - 0.055
         }
     };
+    let narrow_around = |l: f32| prism_core::params::RangeVal {
+        lo: l - 0.005,
+        hi: l + 0.005,
+        feather: 0.001,
+    };
     let range = inst(&eng, &mut rec, "bitmvk.mask.luminance", |p| {
-        p.set(
-            "range",
-            prism_core::params::RangeVal {
-                lo: l - 0.005,
-                hi: l + 0.005,
-                feather: 0.001,
-            },
-        )
+        p.set("range", narrow_around(index_of(s)))
     });
+    let range_id = range.id();
     edit_stack(&eng, &mut rec, id, |m| {
         m.mask.layers = vec![layer(range, Combine::Add)]
     });
     let m = mask(&eng, &rec, id, FULL);
     assert_eq!(m[at], 1.0);
     assert_eq!(m[(45 * W + 60) as usize], 0.0, "another luminance");
+    for other in other_stages {
+        let o = sample_working(&eng, &rec, other, pick).unwrap();
+        rec.edit(eng.registry(), |rec| {
+            rec.find_mut(range_id)
+                .unwrap()
+                .params_checked_on_drop(eng.registry())
+                .set("range", narrow_around(index_of(o)))
+        });
+        assert_eq!(mask(&eng, &rec, id, FULL)[at], 0.0, "{other:?}");
+    }
 }
 
 #[test]
@@ -1234,9 +1326,15 @@ fn slow_strokes_keep_the_dab_spacing() {
     };
     let far = prism_core::wgsl::stroke_dabs(&[stroke(1)]);
     let close = prism_core::wgsl::stroke_dabs(&[stroke(333)]);
-    assert!(far.len() / 6 > 40, "the line is dabbed");
-    assert!(far.len().abs_diff(close.len()) <= 6);
-    for (a, b) in far.as_chunks::<6>().0.iter().zip(close.as_chunks::<6>().0) {
+    const DAB_LEN: usize = prism_core::wgsl::DAB_LEN;
+    assert!(far.len() / DAB_LEN > 40, "the line is dabbed");
+    assert!(far.len().abs_diff(close.len()) <= DAB_LEN);
+    for (a, b) in far
+        .as_chunks::<DAB_LEN>()
+        .0
+        .iter()
+        .zip(close.as_chunks::<DAB_LEN>().0)
+    {
         assert!((a[0] - b[0]).abs() < 1e-4, "{a:?} vs {b:?}");
     }
 
@@ -1293,19 +1391,17 @@ fn an_8_bit_bitmap_reads_back_from_the_gpu_as_exactly_code_over_255() {
 
 #[test]
 fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
-    let eng = engine();
+    let eng = engine_with_mosaic_ceiling();
     let size = Size::new(128, 96);
     let ramp = |x: u32, _| 0.1 + 0.5 * x as f32 / size.w as f32;
     let mut rec = add_photo(
         &eng,
         mosaic_source("raw-brush", size, prism_core::io::Cfa::bayer("RGGB"), ramp),
     );
-    let clip = inst(&eng, &mut rec, "bitmvk.raw.highlight_clip", |p| {
-        p.set("threshold", 0.9f32)
-    });
-    let clip_id = clip.id();
+    let ceiling = inst(&eng, &mut rec, MOSAIC_CEILING, |p| p.set("level", 0.9f32));
+    let ceiling_id = ceiling.id();
     rec.edit(eng.registry(), |rec| {
-        rec.raw_mut().unwrap().tools.push(clip)
+        rec.raw_mut().unwrap().tools.push(ceiling)
     });
     let brush = inst(&eng, &mut rec, "bitmvk.mask.brush", |p| {
         p.set("strokes", vec![wave(0, false), wave(1, false)])
@@ -1314,10 +1410,10 @@ fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
     let preview = Render::preview(FULL, prism_core::render::NEVER_STALE);
     let (_, cold) = eng.render(&rec, &preview, Encoded).unwrap();
     rec.edit(eng.registry(), |rec| {
-        rec.find_mut(clip_id)
+        rec.find_mut(ceiling_id)
             .unwrap()
             .params_checked_on_drop(eng.registry())
-            .set("threshold", 0.8f32)
+            .set("level", 0.8f32)
     });
     let (_, drag) = eng.render(&rec, &preview, Encoded).unwrap();
     assert!(
@@ -1365,4 +1461,468 @@ fn a_mask_overlay_is_its_coverage_coloured_on_the_gpu_at_any_tiling() {
         }
         assert!(coverage.iter().any(|c| *c > 0.5) && coverage.iter().any(|c| *c < 0.01));
     }
+}
+
+fn smootherstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * t * (t * (6.0 * t - 15.0) + 10.0)
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[test]
+fn linear_and_radial_gradients_meet_full_and_none_without_a_curvature_corner() {
+    let eng = engine();
+    let (w, h) = (1000u32, 200u32);
+    let mut rec = gray(&eng, "quintic", Size::new(w, h), 0.25);
+    let ramp = inst(&eng, &mut rec, "bitmvk.mask.linear", |p| {
+        p.set("start", Pt::new(0.2, 0.1));
+        p.set("end", Pt::new(0.8, 0.1));
+    });
+    let id = push_masked(&eng, &mut rec, vec![layer(ramp, Combine::Add)]);
+    let m = mask(&eng, &rec, id, FULL);
+    let t_of = |x: u32| ((x as f32 + 0.5) / w as f32 - 0.2) / 0.6;
+    for x in 0..w {
+        let got = m[(h / 2 * w + x) as usize];
+        let want = 1.0 - smootherstep(t_of(x));
+        assert!(
+            (got - want).abs() < 1e-4,
+            "linear at x {x}: {got} vs {want}"
+        );
+    }
+    let near_the_start = 1.0 - m[(h / 2 * w + 230) as usize];
+    assert!(
+        near_the_start < 0.2 * smoothstep(t_of(230)),
+        "the fade starts flat: {near_the_start} gone at t {}",
+        t_of(230)
+    );
+
+    let disc = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
+        p.set("center", Pt::new(0.5, 0.1));
+        p.set("radius_x", 0.3f32);
+        p.set("radius_y", 0.3f32);
+        p.set("feather", 100.0f32);
+    });
+    edit_stack(&eng, &mut rec, id, |m| {
+        m.mask.layers = vec![layer(disc, Combine::Add)]
+    });
+    let m = mask(&eng, &rec, id, FULL);
+    for x in 0..w {
+        let r = ((x as f32 + 0.5) / w as f32 - 0.5).abs() / 0.3;
+        let got = m[(h / 2 * w + x) as usize];
+        let want = 1.0 - smootherstep(r);
+        assert!(
+            (got - want).abs() < 1e-3,
+            "radial at x {x}: {got} vs {want}"
+        );
+    }
+}
+
+fn partial_run_lengths(row: &[f32]) -> Vec<usize> {
+    let mut runs = Vec::new();
+    let mut run = 0;
+    for v in row {
+        if *v > 0.02 && *v < 0.98 {
+            run += 1;
+        } else if run > 0 {
+            runs.push(run);
+            run = 0;
+        }
+    }
+    runs
+}
+
+#[test]
+fn feather_zero_edges_are_antialiased_at_any_scale() {
+    let eng = engine();
+    let (w, h) = (1600u32, 400u32);
+    let mut rec = gray(&eng, "hard-edges", Size::new(w, h), 0.25);
+    let between_pixels = 1.5 / w as f32;
+    let disc = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
+        p.set(
+            "center",
+            Pt::new(0.5 + between_pixels, 0.125 + between_pixels),
+        );
+        p.set("radius_x", 0.2f32);
+        p.set("radius_y", 0.05f32);
+        p.set("feather", 0.0f32);
+    });
+    let id = push_masked(&eng, &mut rec, vec![layer(disc, Combine::Add)]);
+    let step = inst(&eng, &mut rec, "bitmvk.mask.linear", |p| {
+        p.set("start", Pt::new(0.4, 0.1 + between_pixels));
+        p.set("end", Pt::new(0.4, 0.1 + between_pixels));
+    });
+    for scale in [1.0f32, 0.25] {
+        let req = RenderRequest::full(RenderScale::new(scale));
+        let (rw, rh) = ((w as f32 * scale) as usize, (h as f32 * scale) as usize);
+        let m = mask(&eng, &rec, id, req);
+        let middle = &m[rh / 2 * rw..(rh / 2 + 1) * rw];
+        let runs = partial_run_lengths(middle);
+        assert_eq!(
+            runs.len(),
+            2,
+            "scale {scale}: one soft run at each edge: {runs:?}"
+        );
+        assert!(
+            runs.iter().all(|r| (1..=3).contains(r)),
+            "scale {scale}: {runs:?}"
+        );
+        let column: Vec<f32> = (0..rh).map(|y| m[y * rw + rw / 2]).collect();
+        let runs = partial_run_lengths(&column);
+        assert!(
+            runs.iter().all(|r| (1..=3).contains(r)),
+            "scale {scale}, thin axis: {runs:?}"
+        );
+    }
+    edit_stack(&eng, &mut rec, id, |m| {
+        m.mask.layers = vec![layer(step, Combine::Add)]
+    });
+    for scale in [1.0f32, 0.25] {
+        let req = RenderRequest::full(RenderScale::new(scale));
+        let rw = (w as f32 * scale) as usize;
+        let m = mask(&eng, &rec, id, req);
+        assert!(m.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+        let column: Vec<f32> = (0..(h as f32 * scale) as usize)
+            .map(|y| m[y * rw + 10])
+            .collect();
+        let runs = partial_run_lengths(&column);
+        assert_eq!(
+            runs.len(),
+            1,
+            "scale {scale}: a collapsed gradient is one soft step: {runs:?}"
+        );
+        assert!((1..=3).contains(&runs[0]), "scale {scale}: {runs:?}");
+    }
+}
+
+fn step_under_a_feather(
+    eng: &Engine,
+    size: Size,
+    radius: f32,
+    edge_aware: bool,
+) -> (Photo, InstanceId) {
+    let mut rec = gray(eng, "feather-step", size, 0.25);
+    let edge = inst(eng, &mut rec, "bitmvk.mask.linear", |p| {
+        p.set("start", Pt::new(0.4, 0.3));
+        p.set("end", Pt::new(0.4 + 1e-5, 0.3));
+    });
+    let id = push_masked(eng, &mut rec, vec![layer(edge, Combine::Add)]);
+    let feather = inst(eng, &mut rec, "bitmvk.mask.feather", |p| {
+        p.set("radius", radius);
+        p.set("edge_aware", edge_aware);
+    });
+    edit_stack(eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
+    (rec, id)
+}
+
+#[test]
+fn a_wide_feather_curves_as_smoothly_as_the_exact_blur() {
+    let size = Size::new(1600, 400);
+    for radius in [24.0f32, 60.0, 200.0] {
+        let eng = engine();
+        let (rec, id) = step_under_a_feather(&eng, size, radius, false);
+        let m = mask(&eng, &rec, id, FULL);
+        let sigma = radius * 0.5;
+        let row = &m[(200 * size.w) as usize..(201 * size.w) as usize];
+        let edge_px = 0.4 * 1600.0;
+        let mut worst = 0.0f32;
+        let mut peak = 0.0f32;
+        for x in (edge_px - 2.0 * sigma) as usize..(edge_px + 2.0 * sigma) as usize {
+            let d = (x as f32 + 0.5 - edge_px) / sigma;
+            let exact =
+                d * (-0.5 * d * d).exp() / (2.0 * std::f32::consts::PI).sqrt() / (sigma * sigma);
+            let rendered = row[x - 1] - 2.0 * row[x] + row[x + 1];
+            worst = worst.max((rendered - exact).abs());
+            peak = peak.max(exact.abs());
+        }
+        assert!(
+            worst < 0.15 * peak,
+            "radius {radius}: curvature off by {worst} against a peak of {peak}"
+        );
+    }
+}
+
+fn photo_with_an_edge(eng: &Engine, size: Size, edge_x: u32) -> Photo {
+    add_photo(
+        eng,
+        rgb_source("guided-edge", size, move |x, _| {
+            if x < edge_x { [0.05; 3] } else { [0.6; 3] }
+        }),
+    )
+}
+
+#[test]
+fn an_edge_aware_feather_moves_an_overshooting_mask_edge_onto_the_photo_edge_and_tiles_exactly() {
+    let size = Size::new(1600, 400);
+    let (photo_edge, painted_edge) = (800u32, 786u32);
+    let build = |eng: &Engine, edge_aware: bool| {
+        let mut rec = photo_with_an_edge(eng, size, photo_edge);
+        let at = painted_edge as f32 / size.w as f32;
+        let bright_side = inst(eng, &mut rec, "bitmvk.mask.linear", |p| {
+            p.set("start", Pt::new(at + 1e-5, 0.1));
+            p.set("end", Pt::new(at, 0.1));
+        });
+        let id = push_masked(eng, &mut rec, vec![layer(bright_side, Combine::Add)]);
+        let feather = inst(eng, &mut rec, "bitmvk.mask.feather", |p| {
+            p.set("radius", 40.0f32);
+            p.set("edge_aware", edge_aware);
+        });
+        edit_stack(eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
+        (rec, id)
+    };
+    let eng = engine();
+    let (rec, id) = build(&eng, true);
+    let guided = mask(&eng, &rec, id, FULL);
+    let (plain_rec, plain_id) = build(&eng, false);
+    let plain = mask(&eng, &plain_rec, plain_id, FULL);
+    let at = |m: &[f32], x: u32| m[(200 * size.w + x) as usize];
+    let jump = |m: &[f32]| at(m, photo_edge + 3) - at(m, photo_edge - 4);
+    assert!(
+        jump(&guided) > 0.3 && jump(&guided) > 3.0 * jump(&plain),
+        "across the photo edge the guided mask jumps {} and the plain one {}",
+        jump(&guided),
+        jump(&plain)
+    );
+    let bright = (photo_edge + 3..photo_edge + 120)
+        .map(|x| at(&guided, x))
+        .fold(1.0, f32::min);
+    assert!(bright > 0.9, "the bright side stays selected: {bright}");
+    let far_dark = (0..photo_edge - 120)
+        .map(|x| at(&guided, x))
+        .fold(0.0, f32::max);
+    assert!(
+        far_dark < 0.02,
+        "the dark side away from the edge stays out: {far_dark}"
+    );
+    let tiled = engine();
+    tiled.set_max_tile(512);
+    let (tiled_rec, tiled_id) = build(&tiled, true);
+    let (t, stats) = mask_stats(&tiled, &tiled_rec, tiled_id, FULL);
+    assert!(stats.tiles > 1, "{stats:?}");
+    assert!(
+        diff(&t, &guided) < 1e-6,
+        "tiled differs by {}",
+        diff(&t, &guided)
+    );
+}
+
+const PAINTED_SIZE: Size = Size::new(512, 256);
+
+fn painted(eng: &Engine, strokes: &[Stroke]) -> Vec<f32> {
+    let mut rec = gray(eng, "painted", PAINTED_SIZE, 0.25);
+    let brush = inst(eng, &mut rec, "bitmvk.mask.brush", |p| {
+        p.set("strokes", strokes.to_vec())
+    });
+    let id = push_masked(eng, &mut rec, vec![layer(brush, Combine::Add)]);
+    mask(eng, &rec, id, FULL)
+}
+
+fn line_stroke(points: &[Pt], radius: f32, feather: f32, flow: f32) -> Stroke {
+    Stroke {
+        points: points
+            .iter()
+            .map(|&at| StrokePoint { at, pressure: 1.0 })
+            .collect(),
+        radius,
+        hardness: 1.0 - feather / 100.0,
+        flow,
+        erase: false,
+    }
+}
+
+fn dab_centres(stroke: &Stroke) -> Vec<Pt> {
+    prism_core::wgsl::stroke_dabs([stroke])
+        .as_chunks::<{ prism_core::wgsl::DAB_LEN }>()
+        .0
+        .iter()
+        .map(|d| Pt::new(d[0], d[1]))
+        .collect()
+}
+
+fn distance_to_polyline(p: Pt, line: &[Pt]) -> f32 {
+    let to_segment = |a: Pt, b: Pt| {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        p.dist(Pt::new(a.x + dx * t, a.y + dy * t))
+    };
+    line.windows(2)
+        .map(|w| to_segment(w[0], w[1]))
+        .fold(to_segment(line[0], line[0]), f32::min)
+}
+
+fn worst_miss_of_the_falloff_of_the_distance(
+    eng: &Engine,
+    stroke: &Stroke,
+    distance_slack_px: f32,
+) -> (f32, Pt) {
+    let px_per_pt = PAINTED_SIZE.w as f32;
+    let falloff = BrushFalloff::of(stroke.radius, stroke.hardness, stroke.flow, px_per_pt);
+    let centres = dab_centres(stroke);
+    let m = painted(eng, std::slice::from_ref(stroke));
+    let w = PAINTED_SIZE.w as usize;
+    m.iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let p = Pt::new(
+                ((i % w) as f32 + 0.5) / px_per_pt,
+                ((i / w) as f32 + 0.5) / px_per_pt,
+            );
+            let distance = distance_to_polyline(p, &centres);
+            let slack = distance_slack_px / px_per_pt;
+            let least = falloff.coverage((distance + slack) / stroke.radius);
+            let most = falloff.coverage((distance - slack).max(0.0) / stroke.radius);
+            ((least - v).max(v - most).max(0.0), p)
+        })
+        .fold(
+            (0.0, Pt::new(0.0, 0.0)),
+            |a, b| if b.0 > a.0 { b } else { a },
+        )
+}
+
+#[test]
+fn a_straight_stroke_paints_the_falloff_of_the_distance_to_it_with_round_ends_at_any_feather_and_flow()
+ {
+    const MOST_OFF_THE_FALLOFF: f32 = 0.004;
+    let eng = engine();
+    let line = [Pt::new(0.12, 0.21), Pt::new(0.83, 0.3)];
+    for feather in [0.0, 10.0, 50.0, 100.0] {
+        for flow in [1.0, 0.5, 0.1] {
+            for points in [&line[..], &line[..1]] {
+                let stroke = line_stroke(points, 0.09, feather, flow);
+                let (miss, at) = worst_miss_of_the_falloff_of_the_distance(&eng, &stroke, 0.0);
+                assert!(
+                    miss < MOST_OFF_THE_FALLOFF,
+                    "feather {feather} flow {flow} over {} points: {miss} off at {at:?}",
+                    points.len()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_curving_stroke_paints_the_falloff_of_the_distance_to_it_within_a_quarter_of_a_pixel() {
+    const MOST_OFF_THE_FALLOFF_WHERE_SEGMENTS_OVERLAP_INSIDE_THE_CURVE: f32 = 0.008;
+    const EDGE_SHIFT_PX_ON_A_CURVE_TWO_AND_A_HALF_RADII_TIGHT: f32 = 0.25;
+    let eng = engine();
+    let arc: Vec<Pt> = (0..=40)
+        .map(|i| {
+            let angle = std::f32::consts::PI * i as f32 / 40.0;
+            Pt::new(0.5 + 0.2 * angle.cos(), 0.08 + 0.2 * angle.sin())
+        })
+        .collect();
+    for feather in [0.0, 10.0, 50.0, 100.0] {
+        let stroke = line_stroke(&arc, 0.08, feather, 0.7);
+        let (miss, at) = worst_miss_of_the_falloff_of_the_distance(
+            &eng,
+            &stroke,
+            EDGE_SHIFT_PX_ON_A_CURVE_TWO_AND_A_HALF_RADII_TIGHT,
+        );
+        assert!(
+            miss < MOST_OFF_THE_FALLOFF_WHERE_SEGMENTS_OVERLAP_INSIDE_THE_CURVE,
+            "feather {feather}: {miss} off at {at:?}"
+        );
+    }
+}
+
+#[test]
+fn a_feather_zero_brush_edge_is_antialiased_over_a_pixel_or_two() {
+    let eng = engine();
+    let stroke = line_stroke(&[Pt::new(0.1, 0.25), Pt::new(0.9, 0.25)], 0.1, 0.0, 1.0);
+    let m = painted(&eng, &[stroke]);
+    let w = PAINTED_SIZE.w as usize;
+    let column: Vec<f32> = (0..PAINTED_SIZE.h as usize)
+        .map(|y| m[y * w + w / 2])
+        .collect();
+    let partly = column.iter().filter(|v| (0.05..0.95).contains(*v)).count();
+    assert!(
+        (2..=6).contains(&partly),
+        "{partly} partly painted rows in {column:?}"
+    );
+    assert!(column.iter().any(|v| *v > 0.999) && column.iter().any(|v| *v == 0.0));
+}
+
+fn stroke_beside_the_edge() -> Stroke {
+    line_stroke(&[Pt::new(0.53, 0.1), Pt::new(0.53, 0.4)], 0.06, 50.0, 1.0)
+}
+
+fn auto_masked_stroke(eng: &Engine, auto_mask: bool) -> (Photo, InstanceId) {
+    const AUTO_MASK_SIZE: Size = Size::new(640, 320);
+    let mut rec = photo_with_an_edge(eng, AUTO_MASK_SIZE, AUTO_MASK_SIZE.w / 2);
+    let brush = inst(eng, &mut rec, "bitmvk.mask.brush", |p| {
+        p.set("strokes", vec![stroke_beside_the_edge()]);
+        p.set("auto_mask", auto_mask);
+    });
+    let id = push_masked(eng, &mut rec, vec![layer(brush, Combine::Add)]);
+    (rec, id)
+}
+
+#[test]
+fn an_auto_mask_brush_paints_only_what_looks_like_the_image_under_its_centre_and_tiles_exactly() {
+    let eng = engine();
+    let at = |m: &[f32], x: f32| m[160 * 640 + (x * 640.0) as usize];
+    let (plain, plain_id) = auto_masked_stroke(&eng, false);
+    let painted_over_the_edge = mask(&eng, &plain, plain_id, FULL);
+    let (rec, id) = auto_masked_stroke(&eng, true);
+    let followed = mask(&eng, &rec, id, FULL);
+    assert!(at(&painted_over_the_edge, 0.49) > 0.5);
+    assert!(at(&followed, 0.49) < 0.02, "{}", at(&followed, 0.49));
+    assert!(at(&followed, 0.51) > 0.9, "{}", at(&followed, 0.51));
+    assert!(
+        (at(&followed, 0.53) - at(&painted_over_the_edge, 0.53)).abs() < 1e-4,
+        "the side like the seed is painted as without auto mask"
+    );
+
+    let tiled = engine();
+    tiled.set_max_tile(256);
+    let (rec_tiled, id_tiled) = auto_masked_stroke(&tiled, true);
+    let (in_tiles, stats) = mask_stats(&tiled, &rec_tiled, id_tiled, FULL);
+    assert!(stats.tiles > 1, "{stats:?}");
+    let d = diff(&in_tiles, &followed);
+    assert!(d < 1e-6, "tiles differ by {d}");
+}
+
+#[test]
+fn an_auto_mask_brush_spends_one_loop_iteration_on_each_dab_over_a_pixel() {
+    let dabs = dab_centres(&stroke_beside_the_edge()).len() as u32;
+    let frugal = engine_allowing_loop_iterations("bitmvk.mask.brush", dabs);
+    let (rec_frugal, id_frugal) = auto_masked_stroke(&frugal, true);
+    let free = engine();
+    let (rec, id) = auto_masked_stroke(&free, true);
+    assert!(
+        mask(&frugal, &rec_frugal, id_frugal, FULL) == mask(&free, &rec, id, FULL),
+        "following the image needs more than a loop iteration for each of the {dabs} dabs"
+    );
+}
+
+#[test]
+fn an_auto_mask_brush_rasterizes_again_when_the_image_under_it_changes() {
+    let dispatches_after_editing_below = |auto_mask: bool| {
+        let eng = engine();
+        let (mut rec, id) = auto_masked_stroke(&eng, auto_mask);
+        mask(&eng, &rec, id, FULL);
+        let tone = exposure(&eng, &mut rec);
+        rec.edit(eng.registry(), |rec| {
+            rec.insert(prism_core::Place::Stack, 0, tone)
+        });
+        let (cached, s) = mask_stats(&eng, &rec, id, FULL);
+        eng.clear_caches();
+        let d = diff(&cached, &mask(&eng, &rec, id, FULL));
+        assert!(
+            d < 1e-6,
+            "auto mask {auto_mask}: cached differs from rebuilt by {d}"
+        );
+        s.dispatches
+    };
+    let reused = dispatches_after_editing_below(false);
+    let rasterized = dispatches_after_editing_below(true);
+    assert!(rasterized > reused, "{rasterized} vs {reused}");
 }

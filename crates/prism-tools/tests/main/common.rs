@@ -60,6 +60,14 @@ pub fn srgb_decode(v: f32) -> f32 {
     }
 }
 
+pub fn srgb_encode(l: f32) -> f32 {
+    if l <= 0.0031308 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    }
+}
+
 pub fn uv_ramp(size: Size) -> impl Fn(u32, u32) -> [f32; 3] {
     move |x, y| {
         let (u, v) = (x as f32 / size.w as f32, y as f32 / size.h as f32);
@@ -198,6 +206,36 @@ pub fn render(
     )
     .unwrap_or_else(|e| panic!("{e}"))
     .0
+}
+
+pub fn without_display_transform(
+    eng: &Engine,
+    rec: &EditRecord,
+    request: RenderRequest,
+) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
+    let working = Render::preview(request, prism_core::render::NEVER_STALE);
+    let (linear, _) = eng
+        .render(rec, &working, prism_core::render::Working)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let clipped = |[r, g, b, a]: [f32; 4]| {
+        let rgb = [r, g, b].map(f64::from);
+        let [r, g, b] = rec
+            .output()
+            .encode_clipping_each_channel(&rec.working(), rgb);
+        [r as f32, g as f32, b as f32, a]
+    };
+    prism_core::render::Pixels {
+        size: linear.size,
+        data: linear.data.into_iter().map(clipped).collect(),
+        space: prism_core::render::EncodedIn(rec.output().space.clone()),
+    }
+}
+
+pub fn developed(
+    eng: &Engine,
+    rec: &EditRecord,
+) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
+    without_display_transform(eng, rec, RenderRequest::full(RenderScale::SOURCE))
 }
 
 pub fn px(
@@ -378,6 +416,151 @@ pub fn sample_working(
     Ok(pixel_at(&px.data, px.size, [0, 0], long, pos))
 }
 
+pub fn working_pixels(
+    eng: &Engine,
+    rec: &EditRecord,
+    scale: RenderScale,
+) -> (Vec<[f32; 4]>, Size, u32) {
+    let request = RenderRequest::full(scale);
+    let (px, stats) = eng
+        .render(
+            rec,
+            &Render::preview(request, prism_core::render::NEVER_STALE),
+            prism_core::render::Working,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    (px.data, px.size, stats.tiles)
+}
+
+pub fn wide_gamut_record(
+    eng: &Engine,
+    name: &str,
+    size: Size,
+    px: impl Fn(u32, u32) -> [f32; 3],
+) -> Photo {
+    let mut img = rgb_source(name, size, px);
+    img.primaries = prism_core::Primaries::REC2020;
+    add_photo(eng, img)
+}
+
+pub fn wide_pixels_through(
+    eng: &Engine,
+    tool: &str,
+    size: Size,
+    scene: impl Fn(u32, u32) -> [f32; 3],
+    set: impl FnOnce(&mut Params),
+) -> Vec<[f32; 3]> {
+    let mut rec = wide_gamut_record(eng, tool, size, scene);
+    push(eng, &mut rec, tool, set);
+    let (pixels, _, _) = working_pixels(eng, &rec, RenderScale::SOURCE);
+    pixels.into_iter().map(|[r, g, b, _]| [r, g, b]).collect()
+}
+
+pub fn wide_colors_through(
+    eng: &Engine,
+    tool: &str,
+    colors: &[[f32; 3]],
+    set: impl FnOnce(&mut Params),
+) -> Vec<[f32; 3]> {
+    let size = Size::new(colors.len() as u32, 1);
+    wide_pixels_through(eng, tool, size, |x, _| colors[x as usize], set)
+}
+
+pub fn wide_luminance([r, g, b]: [f32; 3]) -> f32 {
+    0.262_700_2 * r + 0.677_998_1 * g + 0.059_301_7 * b
+}
+
+pub fn wide_oklab(rgb: [f32; 3]) -> [f32; 3] {
+    oklab(wide_to_srgb(rgb))
+}
+
+pub fn wide_oklch(rgb: [f32; 3]) -> [f32; 3] {
+    oklch(wide_to_srgb(rgb))
+}
+
+pub fn wide_from_oklch(lch: [f32; 3]) -> [f32; 3] {
+    srgb_to_wide(from_oklch(lch))
+}
+
+pub fn hue_difference(a: f32, b: f32) -> f32 {
+    (a - b + 180.0).rem_euclid(360.0) - 180.0
+}
+
+pub fn lowest([r, g, b]: [f32; 3]) -> f32 {
+    r.min(g).min(b)
+}
+
+pub fn random_wide_colors(seed: u64, count: usize) -> Vec<[f32; 3]> {
+    let mut random = prism_core::testing::Gaussian::seeded(seed);
+    (0..count)
+        .map(|_| [(); 3].map(|_| random.draw().powi(2) * 0.3))
+        .collect()
+}
+
+#[track_caller]
+pub fn assert_near(got: [f32; 3], wanted: [f32; 3], tolerance: f32, what: &str) {
+    for c in 0..3 {
+        assert!(
+            (got[c] - wanted[c]).abs() <= tolerance * wanted[c].abs().max(1e-3),
+            "{what}: {got:?}, not {wanted:?}"
+        );
+    }
+}
+
+fn multiplied(rows: [[f32; 3]; 3], [r, g, b]: [f32; 3]) -> [f32; 3] {
+    rows.map(|row| row[0] * r + row[1] * g + row[2] * b)
+}
+
+pub fn wide_to_srgb(rgb: [f32; 3]) -> [f32; 3] {
+    const REC2020_TO_REC709: [[f32; 3]; 3] = [
+        [1.660_491, -0.587_641_1, -0.072_849_86],
+        [-0.124_550_47, 1.132_899_9, -0.008_349_422],
+        [-0.018_150_763, -0.100_578_9, 1.118_729_7],
+    ];
+    multiplied(REC2020_TO_REC709, rgb)
+}
+
+pub fn srgb_to_wide(rgb: [f32; 3]) -> [f32; 3] {
+    const REC709_TO_REC2020: [[f32; 3]; 3] = [
+        [0.627_403_9, 0.329_283_03, 0.043_313_07],
+        [0.069_097_29, 0.919_540_4, 0.011_362_315],
+        [0.016_391_44, 0.088_013_306, 0.895_595_25],
+    ];
+    multiplied(REC709_TO_REC2020, rgb)
+}
+
+pub fn assert_tiles_render_like_the_whole(
+    size: Size,
+    tile: u32,
+    scale: RenderScale,
+    record: impl Fn(&Engine) -> Photo,
+) {
+    let render_in_tiles_up_to = |tile: Option<u32>| {
+        let eng = engine();
+        eng.set_proxy_enabled(false);
+        if let Some(tile) = tile {
+            eng.set_max_tile(tile);
+        }
+        working_pixels(&eng, &record(&eng), scale)
+    };
+    let (whole, _, one) = render_in_tiles_up_to(None);
+    let (tiled, _, several) = render_in_tiles_up_to(Some(tile));
+    assert_eq!(one, 1, "{size:?} fits one tile");
+    assert!(several > 1, "{size:?} needs several tiles of {tile}");
+    let first_difference = (whole.iter().zip(&tiled)).position(|(a, b)| a != b);
+    if let Some(at) = first_difference {
+        panic!("pixel {at}: whole {:?}, tiled {:?}", whole[at], tiled[at]);
+    }
+}
+
+pub fn ev_of(rgb: [f32; 4]) -> f32 {
+    (rgb[1] / 0.18).log2()
+}
+
+pub fn light_at_ev(ev: f32) -> f32 {
+    0.18 * ev.exp2()
+}
+
 pub fn export_bytes(eng: &Engine, rec: &EditRecord, fmt: prism_core::ExportFormat) -> Vec<u8> {
     let img = eng
         .export_image(
@@ -472,6 +655,111 @@ pub fn builtin_variant(id: &str) -> prism_core::tool::ToolDef {
         .unwrap_or_else(|| panic!("{id} is not a built-in tool"));
     prism_tools::attach_hooks(&mut def).unwrap_or_else(|e| panic!("{id}: {e}"));
     def
+}
+
+pub fn engine_allowing_loop_iterations(tool: &str, iterations: u32) -> Engine {
+    let mut reg = Registry::new(DeviceLimits::MOBILE);
+    let mut def = builtin_variant(tool);
+    def.loop_budget = iterations;
+    reg.add_tool(def).unwrap();
+    for other in (prism_tools::builtins().iter()).filter(|t| t.def().id.0 != tool) {
+        reg.add(other.clone()).unwrap();
+    }
+    prism_core::engine::KeyedEngine::new(gpu(), reg).engine
+}
+
+pub fn everything_right_of(eng: &Engine, rec: &mut EditRecord, long_edges: f32) -> MaskLayer {
+    const HALF_WIDTH_OF_A_HARD_EDGE: f32 = 1e-4;
+    let edge = inst(eng, rec, "bitmvk.mask.linear", |p| {
+        p.set(
+            "start",
+            Pt::new(long_edges + HALF_WIDTH_OF_A_HARD_EDGE, 0.0),
+        );
+        p.set("end", Pt::new(long_edges - HALF_WIDTH_OF_A_HARD_EDGE, 0.0));
+    });
+    layer(edge, prism_core::Combine::Add)
+}
+
+pub fn push_inside_a_mask(
+    eng: &Engine,
+    rec: &mut EditRecord,
+    covering: MaskLayer,
+    entries: Vec<StackEntry>,
+) {
+    let mask = masked(rec, "mask", vec![covering], entries);
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(mask))
+    });
+}
+
+pub struct LightSpread {
+    pub total: f32,
+    pub centre: [f32; 2],
+    pub variance: [f32; 2],
+}
+
+impl LightSpread {
+    pub fn of(pixels: &[[f32; 4]], size: Size) -> LightSpread {
+        let (mut total, mut first, mut second) = (0.0f64, [0.0f64; 2], [0.0f64; 2]);
+        for (at, px) in pixels.iter().enumerate() {
+            let light = f64::from(px[1]);
+            let at = at as u32;
+            let position = [at % size.w, at / size.w].map(|v| f64::from(v) + 0.5);
+            total += light;
+            for axis in 0..2 {
+                first[axis] += light * position[axis];
+                second[axis] += light * position[axis].powi(2);
+            }
+        }
+        let centre = first.map(|sum| sum / total);
+        LightSpread {
+            total: total as f32,
+            centre: centre.map(|v| v as f32),
+            variance: [0, 1].map(|axis| (second[axis] / total - centre[axis].powi(2)) as f32),
+        }
+    }
+}
+
+pub const MOSAIC_CEILING: &str = "test.raw.ceiling";
+
+pub fn mosaic_ceiling_tool() -> prism_core::tool::ToolDef {
+    let manifest = prism_core::package::in_this_package_format(
+        r#"
+id = "test.raw.ceiling"
+version = 1
+name = "Ceiling"
+icon = "icon.svg"
+input = "mosaic"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "level"
+label = "Level"
+kind = { float = { default = 1.0, min = 0.2, max = 1.0, unit = "plain" } }
+"#,
+    );
+    let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {\n\
+                  \x20   return vec4f(min(px.r, p.level), 0.0, 0.0, 1.0);\n}\n";
+    let files = [
+        ("tool.toml", manifest.as_bytes()),
+        ("icon.svg", b"<svg/>"),
+        ("shader.wgsl", shader.as_bytes()),
+    ];
+    prism_core::tool::ToolDef::from_files(&|name| {
+        (files.iter())
+            .find(|(file, _)| *file == name)
+            .map(|(_, bytes)| bytes.to_vec())
+    })
+    .expect("the ceiling tool is a valid package")
+}
+
+pub fn engine_with_mosaic_ceiling() -> Engine {
+    let mut reg = registry();
+    reg.add_tool(mosaic_ceiling_tool()).unwrap();
+    prism_core::engine::KeyedEngine::new(gpu(), reg).engine
 }
 
 pub fn assert_option_enum_matches_manifest<T: Copy>(

@@ -241,60 +241,56 @@ fn fine_tune_controls_move_and_soften_the_edge() {
 }
 
 #[test]
-fn tiled_mask_equals_untiled() {
-    let (prism_core::engine::KeyedEngine { engine: eng, .. }, mut rec, _) = setup("ai-tiles");
-    let (ms, src) = add_subject(&eng, &mut rec, false, |p| p.set("feather", 6.0f32));
-    eng.rebake(&mut rec, src).unwrap();
-    let whole = mask(&eng, &rec, ms);
-    eng.set_max_tile(192);
-    let ((_, tiled), stats) = eng
-        .render(
-            &rec,
-            &Render::preview(
-                RenderRequest::full(RenderScale::SOURCE),
-                prism_core::render::NEVER_STALE,
-            ),
-            Coverage(ms),
-        )
-        .unwrap();
-    assert!(stats.tiles > 1, "{stats:?}");
-    let d = whole
-        .iter()
-        .zip(&tiled)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f32::max);
-    assert!(d < 1e-4, "max diff {d}");
+fn tiled_mask_equals_untiled_with_every_edge_control_at_export_and_preview_scales() {
+    let model = Size::new(MODEL_INPUT, 48);
+    for (blob, scale, max_tile) in [(model, 1.0, 192), (Size::new(W, H), 0.5, 192)] {
+        let eng = ml_engine();
+        let mut rec = colour_edge_photo(&eng, "ai-tiles");
+        let (ms, src) = add_subject(&eng, &mut rec, false, |p| {
+            p.set("feather", 6.0f32);
+            p.set("shift", 40.0f32);
+            p.set("contrast", 30.0f32);
+        });
+        bake_bitmap(&eng, &mut rec, src, blob, &soft_disc(blob, 4.0));
+        let (_, whole) = mask_at(&eng, &rec, ms, scale);
+        eng.set_max_tile(max_tile);
+        eng.clear_caches();
+        let ((_, tiled), stats) = eng
+            .render(
+                &rec,
+                &Render::preview(
+                    RenderRequest::full(RenderScale::new(scale)),
+                    prism_core::render::NEVER_STALE,
+                ),
+                Coverage(ms),
+            )
+            .unwrap();
+        assert!(stats.tiles > 1, "{stats:?}");
+        let d = whole
+            .iter()
+            .zip(&tiled)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert_eq!(d, 0.0, "{blob:?} mask at scale {scale}: max diff {d}");
+    }
 }
 
 #[test]
 fn upsampling_follows_an_edge_in_colour_alone() {
-    let prism_core::engine::KeyedEngine {
-        engine: eng,
-        host_data: key,
-    } = keyed_engine();
-    let runner = Arc::new(Threshold(Mutex::default()));
-    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner))), &key);
-    let k = 0.3 * 0.2126 / 0.7152;
-    let scene = |x: u32, y: u32| {
-        if inside(x as f32 + 0.5, y as f32 + 0.5) {
-            [0.4, 0.1, 0.1]
-        } else {
-            [0.1, 0.1 + k, 0.1]
-        }
-    };
-    let mut rec = add_photo(&eng, rgb_source("ai-hue", Size::new(W, H), scene));
+    let eng = ml_engine();
+    let mut rec = colour_edge_photo(&eng, "ai-hue");
     let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
     let (bw, bh) = (MODEL_INPUT, 48);
-    let cover = (0..bh)
-        .flat_map(|y| (0..bw).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let n = 10;
-            let hits = (0..n * n)
-                .filter(|k| inside((x * 10 + k % n) as f32 + 0.5, (y * 10 + k / n) as f32 + 0.5))
-                .count();
-            hits as f32 / (n * n) as f32
-        })
-        .collect::<Vec<f32>>();
+    let blob = Size::new(bw, bh);
+    bake_bitmap(&eng, &mut rec, src, blob, &disc_covering(blob));
+    let e = error(&mask(&eng, &rec, ms));
+    assert!(
+        e < 0.003,
+        "about 0.7 px off along the edge on average (bilinear: 3 px): error {e}"
+    );
+}
+
+fn bake_bitmap(eng: &Engine, rec: &mut EditRecord, src: InstanceId, size: Size, values: &[f32]) {
     let subject = eng
         .registry()
         .tool(rec.find(src).unwrap().tool())
@@ -308,20 +304,187 @@ fn upsampling_follows_an_edge_in_colour_alone() {
             prism_core::tool::Recorded::reading_everything(vec![(
                 "bitmap".into(),
                 prism_core::tool::Blob {
-                    width: bw,
-                    height: bh,
+                    width: size.w,
+                    height: size.h,
                     channels: 1,
-                    data: prism_core::tool::BlobData::u8_from(&cover),
+                    data: prism_core::tool::BlobData::u8_from(values),
                 },
             )]),
         )
         .unwrap()
     });
-    let e = error(&mask(&eng, &rec, ms));
-    assert!(
-        e < 0.003,
-        "about 0.7 px off along the edge on average (bilinear: 3 px): error {e}"
+}
+
+fn mask_at(eng: &Engine, rec: &EditRecord, ms: InstanceId, scale: f32) -> (Size, Vec<f32>) {
+    let (sized, _) = eng
+        .render(
+            rec,
+            &Render::preview(
+                RenderRequest::full(RenderScale::new(scale)),
+                prism_core::render::NEVER_STALE,
+            ),
+            Coverage(ms),
+        )
+        .unwrap();
+    sized
+}
+
+fn colour_edge_photo(eng: &Engine, name: &str) -> Photo {
+    let k = 0.3 * 0.2126 / 0.7152;
+    let scene = |x: u32, y: u32| {
+        if inside(x as f32 + 0.5, y as f32 + 0.5) {
+            [0.4, 0.1, 0.1]
+        } else {
+            [0.1, 0.1 + k, 0.1]
+        }
+    };
+    add_photo(eng, rgb_source(name, Size::new(W, H), scene))
+}
+
+fn disc_covering(size: Size) -> Vec<f32> {
+    let photo_px = W / size.w;
+    assert_eq!(H / size.h, photo_px, "whole photo pixels in each texel");
+    (0..size.h)
+        .flat_map(|y| (0..size.w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let hits = (0..photo_px * photo_px)
+                .filter(|k| {
+                    let px = (x * photo_px + k % photo_px, y * photo_px + k / photo_px);
+                    inside(px.0 as f32 + 0.5, px.1 as f32 + 0.5)
+                })
+                .count();
+            hits as f32 / (photo_px * photo_px) as f32
+        })
+        .collect()
+}
+
+fn soft_disc(size: Size, soft_photo_px: f32) -> Vec<f32> {
+    let per_photo_px = W as f32 / size.w as f32;
+    (0..size.h)
+        .flat_map(|y| (0..size.w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let at = [
+                (x as f32 + 0.5) * per_photo_px,
+                (y as f32 + 0.5) * per_photo_px,
+            ];
+            let outside = (at[0] - 300.0).hypot(at[1] - 250.0) - 150.0;
+            (0.5 - outside / (2.0 * soft_photo_px)).clamp(0.0, 1.0)
+        })
+        .collect()
+}
+
+fn ml_engine() -> Engine {
+    let prism_core::engine::KeyedEngine {
+        engine: eng,
+        host_data: key,
+    } = keyed_engine();
+    let runner = Arc::new(Threshold(Mutex::default()));
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner))), &key);
+    eng
+}
+
+fn box_shrunk(m: &[f32], size: Size, by: u32) -> Vec<f32> {
+    let small = Size::new(size.w / by, size.h / by);
+    (0..small.h)
+        .flat_map(|y| (0..small.w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let mut sum = 0.0;
+            for j in 0..by {
+                for i in 0..by {
+                    sum += m[((y * by + j) * size.w + x * by + i) as usize];
+                }
+            }
+            sum / (by * by) as f32
+        })
+        .collect()
+}
+
+#[test]
+fn a_preview_smaller_than_the_mask_is_refined_like_the_export_shrunk_to_it() {
+    const PREVIEW_SHRINK: u32 = 4;
+    const BLOB_SHRINK: u32 = 2;
+    const SOFT_PHOTO_PX: f32 = 4.0;
+    let eng = ml_engine();
+    let mut rec = colour_edge_photo(&eng, "ai-preview");
+    let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
+    let blob = Size::new(W / BLOB_SHRINK, H / BLOB_SHRINK);
+    let soft = soft_disc(blob, SOFT_PHOTO_PX);
+    bake_bitmap(&eng, &mut rec, src, blob, &soft);
+    let (export_size, export) = mask_at(&eng, &rec, ms, 1.0);
+    let (preview_size, preview) = mask_at(&eng, &rec, ms, 1.0 / PREVIEW_SHRINK as f32);
+    assert_eq!(
+        preview_size,
+        Size::new(W / PREVIEW_SHRINK, H / PREVIEW_SHRINK)
     );
+    let shrunk = box_shrunk(&export, export_size, PREVIEW_SHRINK);
+    let truth = disc_covering(preview_size);
+    let plain = box_shrunk(&soft, blob, PREVIEW_SHRINK / BLOB_SHRINK);
+    let mean_off = |a: &[f32], b: &[f32]| {
+        a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>() / a.len() as f32
+    };
+    let (refined, unrefined) = (mean_off(&preview, &truth), mean_off(&plain, &truth));
+    assert!(
+        refined < 0.9 * unrefined,
+        "the preview follows the photo edge: {refined} vs {unrefined} unrefined"
+    );
+    let (apart, unrefined_apart) = (mean_off(&preview, &shrunk), mean_off(&plain, &shrunk));
+    assert!(
+        apart < unrefined_apart,
+        "the preview is {apart} from the export shrunk, the unrefined mask {unrefined_apart}"
+    );
+}
+
+#[test]
+fn the_refined_mask_does_not_change_with_exposure_below_it() {
+    let eng = ml_engine();
+    let mut rec = colour_edge_photo(&eng, "ai-exposure");
+    let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
+    let blob = Size::new(MODEL_INPUT, 48);
+    bake_bitmap(&eng, &mut rec, src, blob, &disc_covering(blob));
+    let before = mask(&eng, &rec, ms);
+    for ev in [-3.0f32, 2.0] {
+        let tone = StackEntry::Tool(inst(&eng, &mut rec, "bitmvk.tone", |p| {
+            set_field(p, "tone", "exposure", ev)
+        }));
+        let at = rec.clone();
+        let mut exposed = at;
+        exposed.edit(eng.registry(), |rec| {
+            rec.insert(prism_core::Place::Stack, 0, tone)
+        });
+        let after = mask(&eng, &exposed, ms);
+        let d = before
+            .iter()
+            .zip(&after)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(d < 2e-3, "{ev} EV moves the mask by {d}");
+    }
+}
+
+fn crossing_along_the_middle_row(m: &[f32]) -> f32 {
+    let row = &m[250 * W as usize..251 * W as usize];
+    let x = (400..W as usize - 1)
+        .find(|&x| row[x] >= 0.5 && row[x + 1] < 0.5)
+        .expect("the disc edge crosses the middle row");
+    x as f32 + 0.5 + (row[x] - 0.5) / (row[x] - row[x + 1])
+}
+
+#[test]
+fn shift_edge_moves_a_hard_edge_outward_and_inward_by_its_distance() {
+    const SHIFT_PX_AT_FULL_STRENGTH: f32 = 0.01 * W as f32;
+    let (prism_core::engine::KeyedEngine { engine: eng, .. }, mut rec, _) = setup("ai-shift");
+    let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
+    eng.rebake(&mut rec, src).unwrap();
+    let still = crossing_along_the_middle_row(&mask(&eng, &rec, ms));
+    for shift in [100.0f32, 50.0, -50.0, -100.0] {
+        set(&eng, &mut rec, src, "shift", shift);
+        let moved = crossing_along_the_middle_row(&mask(&eng, &rec, ms)) - still;
+        let want = shift / 100.0 * SHIFT_PX_AT_FULL_STRENGTH;
+        assert!(
+            (moved - want).abs() < 0.5,
+            "shift {shift} moved the edge {moved} px, not {want}"
+        );
+    }
 }
 
 struct Shrinking(Mutex<Vec<Size>>);
@@ -692,4 +855,150 @@ fn quality_matches_the_manifest() {
         Quality::MANIFEST_DEFAULT,
         "quality",
     );
+}
+
+const BACKLIT_SKY: f32 = 0.9;
+const DARK_HAIR: f32 = 0.04;
+const HAIR_PAST_THE_HEAD_PX: f32 = 24.0;
+const STRANDS_AROUND_THE_HEAD: f32 = 60.0;
+const BRIGHTER_EV: f32 = 1.5;
+const U8_LEVELS: f32 = 255.0;
+
+fn hair_share(x: u32, y: u32) -> f32 {
+    let (dx, dy) = (x as f32 + 0.5 - 300.0, y as f32 + 0.5 - 250.0);
+    let past_the_head = dx.hypot(dy) - 150.0;
+    if past_the_head <= 0.0 {
+        return 1.0;
+    }
+    let thinning = (1.0 - past_the_head / HAIR_PAST_THE_HEAD_PX).max(0.0);
+    let strand = 0.5 + 0.5 * (dy.atan2(dx) * STRANDS_AROUND_THE_HEAD).cos();
+    ((thinning * strand) * U8_LEVELS).round() / U8_LEVELS
+}
+
+fn backlit_light(x: u32, y: u32) -> f32 {
+    let a = hair_share(x, y);
+    a * DARK_HAIR + (1.0 - a) * BACKLIT_SKY
+}
+
+fn hair_shares() -> Vec<f32> {
+    (0..H)
+        .flat_map(|y| (0..W).map(move |x| hair_share(x, y)))
+        .collect()
+}
+
+fn backlit_photo(eng: &Engine) -> Photo {
+    wide_gamut_record(eng, "backlit-hair", Size::new(W, H), |x, y| {
+        [backlit_light(x, y); 3]
+    })
+}
+
+fn backlit_portrait_exposed_through_its_matte(
+    eng: &Engine,
+    ev: f32,
+    the_sky_instead: bool,
+) -> (Photo, InstanceId) {
+    let mut rec = backlit_photo(eng);
+    let inside_the_mask = vec![exposed(eng, &mut rec, ev)];
+    let subject = inst(eng, &mut rec, SUBJECT, |p| {
+        p.set("model", ParamValue::Text(THRESHOLD_MODEL.into()))
+    });
+    let src = subject.id();
+    let mut matte = layer(subject, Combine::Add);
+    matte.invert = the_sky_instead;
+    let ms = masked(&mut rec, "subject", vec![matte], inside_the_mask);
+    let ms_id = ms.id();
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
+    });
+    bake_bitmap(eng, &mut rec, src, Size::new(W, H), &hair_shares());
+    (rec, ms_id)
+}
+
+fn exposed(eng: &Engine, rec: &mut EditRecord, ev: f32) -> StackEntry {
+    StackEntry::Tool(inst(eng, rec, "bitmvk.tone", |p| {
+        set_field(p, "tone", "exposure", ev)
+    }))
+}
+
+struct OffTheIdeal {
+    through_the_plate: f32,
+    photo_mixed_with_its_edit: f32,
+}
+
+fn between_the_strands(ev: f32, the_sky_instead: bool) -> OffTheIdeal {
+    let eng = ml_engine();
+    let (rec, ms) = backlit_portrait_exposed_through_its_matte(&eng, ev, the_sky_instead);
+    let (through_the_plate, _, _) = working_pixels(&eng, &rec, RenderScale::SOURCE);
+    let mask = mask(&eng, &rec, ms);
+    let mut everywhere = backlit_photo(&eng);
+    let edit = exposed(&eng, &mut everywhere, ev);
+    everywhere.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, edit)
+    });
+    let (edited_everywhere, _, _) = working_pixels(&eng, &everywhere, RenderScale::SOURCE);
+    let at = |x: u32, y: u32| (y * W + x) as usize;
+    let (hair, sky) = match the_sky_instead {
+        false => (through_the_plate[at(300, 250)][1], BACKLIT_SKY),
+        true => (DARK_HAIR, through_the_plate[at(4, 4)][1]),
+    };
+    let solid_edited = if the_sky_instead {
+        sky / BACKLIT_SKY
+    } else {
+        hair / DARK_HAIR
+    };
+    assert!(
+        (solid_edited - ev.exp2()).abs() < 0.05,
+        "where the matte is solid the edit is the {ev} EV exposure: {solid_edited}"
+    );
+    let (mut plate_off, mut photo_mixed_off, mut strands) = (0.0, 0.0, 0);
+    for y in 0..H {
+        for x in 0..W {
+            let a = hair_share(x, y);
+            if a <= 0.0 || a >= 1.0 {
+                continue;
+            }
+            let i = at(x, y);
+            let ideal = a * hair + (1.0 - a) * sky;
+            let photo = backlit_light(x, y);
+            let photo_mixed = photo + mask[i] * (edited_everywhere[i][1] - photo);
+            photo_mixed_off += (photo_mixed - ideal).abs();
+            plate_off += (through_the_plate[i][1] - ideal).abs();
+            strands += 1;
+        }
+    }
+    OffTheIdeal {
+        through_the_plate: plate_off / strands as f32,
+        photo_mixed_with_its_edit: photo_mixed_off / strands as f32,
+    }
+}
+
+#[test]
+fn brightening_backlit_hair_through_its_matte_brightens_the_hair_and_not_the_sky_between_it() {
+    let off = between_the_strands(BRIGHTER_EV, false);
+    assert!(
+        off.through_the_plate < 0.25 * off.photo_mixed_with_its_edit,
+        "between the strands the sky stays the sky: {} off the ideal against {} for the photo mixed with its brightened self",
+        off.through_the_plate,
+        off.photo_mixed_with_its_edit
+    );
+}
+
+#[test]
+fn darkening_the_sky_through_the_inverted_matte_darkens_the_sky_and_not_the_hair_in_it() {
+    let off = between_the_strands(-BRIGHTER_EV, true);
+    assert!(
+        off.through_the_plate < 0.25 * off.photo_mixed_with_its_edit,
+        "the strands keep their light: {} off the ideal against {} for the photo mixed with its darkened self",
+        off.through_the_plate,
+        off.photo_mixed_with_its_edit
+    );
+}
+
+#[test]
+fn a_decontaminated_subject_renders_the_same_in_tiles_as_whole() {
+    for scale in [1.0, 0.5] {
+        assert_tiles_render_like_the_whole(Size::new(W, H), 256, RenderScale::new(scale), |eng| {
+            backlit_portrait_exposed_through_its_matte(eng, BRIGHTER_EV, false).0
+        });
+    }
 }

@@ -22,7 +22,6 @@ const GRADIENT_BAR_H: f32 = 5.0;
 const DEFAULT_TICK_H: f32 = 8.0;
 const FONT: TextStyle = TextStyle::new(12.5, 400.0);
 const VALUE_FONT: TextStyle = TextStyle::new(12.5, 500.0);
-const NOTCHES_PER_RANGE: f32 = 100.0;
 pub(crate) const NUDGE_SETTLE: Duration = Duration::from_millis(350);
 
 impl SliderScale {
@@ -32,25 +31,20 @@ impl SliderScale {
 
     fn value_at(self, x: f32, track_w: f32) -> f32 {
         let frac = (x - KNOB_D * 0.5) / travel(track_w);
-        self.snap(self.lo + frac * self.span())
+        self.snap(self.moved_along_the_track(self.lo, frac))
     }
 
-    fn nudge_step(self) -> f32 {
-        if self.step > 0.0 && self.step.is_finite() {
-            self.step
-        } else {
-            self.span() / NOTCHES_PER_RANGE
-        }
+    fn notch_size_at(self, v: f32) -> f32 {
+        (self.notched(v, 1.0) - v).max(v - self.notched(v, -1.0))
     }
 
     fn nudged(self, v: f32, e: &WheelEvent, track_w: f32) -> f32 {
         let along = if e.dx.abs() > e.dy.abs() { e.dx } else { e.dy };
-        let delta = if e.precise {
-            along / travel(track_w) * self.span()
+        if e.precise {
+            self.moved_along_the_track(v, along / travel(track_w))
         } else {
-            along.signum() * self.nudge_step()
-        };
-        self.clamp(v + delta)
+            self.notched(v, along.signum())
+        }
     }
 }
 
@@ -146,7 +140,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         .role("slider")
         .label(label.to_string())
         .range_value(f64::from(shown), f64::from(scale.lo), f64::from(scale.hi))
-        .range_step(f64::from(scale.nudge_step()))
+        .range_step(f64::from(scale.notch_size_at(shown)))
         .a11y_value(value_text.clone())
         .focusable(true)
         .size(track_w, TRACK_H)
@@ -244,7 +238,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         })
         .on_step(move |s: &mut State, delta: i32, _tx| {
             let now = current_scalar(s, id, &step_path).unwrap_or(shown);
-            let next = scale.snap(now + delta as f32 * scale.nudge_step());
+            let next = scale.snap(scale.notched(now, delta as f32));
             set_param(s, id, &step_path, next, Progress::Completed);
         })
         .on_set_value(move |s: &mut State, target: f64, _tx| {
@@ -288,7 +282,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         )
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let now = tx.clock().max(s.clock);
-            value_entry::open_inline(s, field.clone(), scale.nudge_step(), now);
+            value_entry::open_inline(s, field.clone(), scale, now);
         });
 
     let top = row()
@@ -321,6 +315,7 @@ fn gradient_bar(px: &Pixels, track_w: f32) -> El {
 mod tests {
     use super::*;
     use crate::value_format::ValueFormat;
+    use prism_core::params::ParamUnit;
 
     const WHOLE: ValueFormat = ValueFormat::WHOLE_DEGREES;
 
@@ -344,9 +339,44 @@ mod tests {
         assert_eq!(moved, 60.0, "a tenth of the track is a tenth of the range");
     }
 
+    fn temperature() -> SliderScale {
+        let range = (2000.0, 50000.0);
+        SliderScale::new(range, 0.0, ValueFormat::of(ParamUnit::Kelvin, range, 0.0))
+    }
+
+    fn mired(kelvin: f32) -> f32 {
+        1e6 / kelvin
+    }
+
+    #[test]
+    fn a_temperature_track_moves_the_same_mireds_wherever_the_knob_is() {
+        let sc = temperature();
+        let w = 400.0;
+        let at = |fraction: f32| sc.value_at(KNOB_D * 0.5 + fraction * travel(w), w);
+        assert_eq!((at(0.0), at(1.0)), (2000.0, 50000.0));
+        for fraction in [0.2, 0.4, 0.6, 0.8] {
+            let expected = 500.0 - fraction * 480.0;
+            assert!((mired(at(fraction)) - expected).abs() < 0.2, "{fraction}");
+            assert!((sc.frac(at(fraction)) - fraction).abs() < 1e-3);
+        }
+        let daylight = sc.frac(6500.0);
+        assert!((0.6..0.8).contains(&daylight), "{daylight}");
+    }
+
+    #[test]
+    fn a_temperature_notch_is_a_small_step_at_tungsten_and_a_large_one_in_shade() {
+        let sc = temperature();
+        for kelvin in [2850.0, 5500.0, 10000.0] {
+            let moved = mired(kelvin) - mired(sc.notched(kelvin, 1.0));
+            assert!((moved - 4.8).abs() < 0.1, "{kelvin} K moved {moved} mired");
+        }
+        assert_eq!(sc.notched(50000.0, 1.0), 50000.0);
+        assert_eq!(sc.notched(2000.0, -1.0), 2000.0);
+    }
+
     #[test]
     fn a_continuous_range_nudges_by_a_hundredth() {
         let sc = SliderScale::new((-5.0, 5.0), 0.0, WHOLE);
-        assert!((sc.nudge_step() - 0.1).abs() < 1e-6);
+        assert!((sc.notch_size_at(0.0) - 0.1).abs() < 1e-6);
     }
 }

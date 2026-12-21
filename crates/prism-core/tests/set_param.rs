@@ -42,6 +42,7 @@ fn tool_with_a_b_mode_group_and_list(on_change: Option<OnChangeFn>) -> ToolDef {
             icon: Icon::Svg("<svg/>".into()),
             input: InputKind::Rgb,
             output: ToolOutput::Image,
+            matte: false,
             placement: Placement::Middle,
             category: None,
             gesture: true,
@@ -136,6 +137,7 @@ fn tool_with_every_float_compound_kind_and_an_int_at_the_f32_exact_limit() -> To
                     feather: 0.1,
                 },
                 picker: false,
+                max: prism_core::params::RANGE_TOP_AT_DIFFUSE_WHITE,
             },
         ),
         spec(
@@ -149,6 +151,7 @@ fn tool_with_every_float_compound_kind_and_an_int_at_the_f32_exact_limit() -> To
             "gradient",
             ParamKind::Gradient {
                 default: ColorRamp::default(),
+                interpolation: Default::default(),
             },
         ),
         spec(

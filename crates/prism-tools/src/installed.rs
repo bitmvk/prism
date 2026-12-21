@@ -415,21 +415,19 @@ mod tests {
         }
     }
 
+    const GRAIN_SHADER: &str = "develop.wgsl";
+
     fn grain(name: &str, version: u32) -> Files {
-        let toml = include_str!("../../../prism-tools/tools/grain/tool.toml")
+        let built_in = (crate::catalogue::PACKAGES.iter())
+            .find(|package| package.id == "bitmvk.grain")
+            .expect("grain is a built-in tool");
+        let mut files = built_in.files();
+        let toml = String::from_utf8(files["tool.toml"].clone())
+            .unwrap()
             .replace("name = \"Grain\"", &format!("name = \"{name}\""))
             .replace("version = 1", &format!("version = {version}"));
-        Files::from([
-            ("tool.toml".into(), toml.into_bytes()),
-            (
-                "icon.svg".into(),
-                include_bytes!("../../../prism-tools/tools/grain/icon.svg").to_vec(),
-            ),
-            (
-                "shader.wgsl".into(),
-                include_bytes!("../../../prism-tools/tools/grain/shader.wgsl").to_vec(),
-            ),
-        ])
+        files.insert("tool.toml".into(), toml.into_bytes());
+        files
     }
 
     fn entry(id: &str, rev: u32, zip: &[u8], sha: &str) -> Entry {
@@ -516,9 +514,9 @@ mod tests {
     #[test]
     fn a_shader_outside_the_contract_is_refused() {
         let mut files = grain("Grain", 1);
-        let shader = String::from_utf8(files["shader.wgsl"].clone()).unwrap();
+        let shader = String::from_utf8(files[GRAIN_SHADER].clone()).unwrap();
         files.insert(
-            "shader.wgsl".into(),
+            GRAIN_SHADER.into(),
             format!("@group(1) @binding(7) var sneaky: texture_2d<f32>;\n{shader}").into_bytes(),
         );
         let (zip, e) = packed(&files, 1);
@@ -552,7 +550,7 @@ mod tests {
     fn a_package_whose_wgsl_doesnt_compile_is_refused() {
         let mut files = grain("Grain", 1);
         files.insert(
-            "shader.wgsl".into(),
+            GRAIN_SHADER.into(),
             b"fn apply(px: vec4f) -> nope {}".to_vec(),
         );
         let (zip, e) = packed(&files, 1);
@@ -732,8 +730,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             assembled() - before,
-            1,
-            "installing grain assembles its one pixel unit"
+            3,
+            "installing grain assembles its three passes"
         );
 
         let before = assembled();

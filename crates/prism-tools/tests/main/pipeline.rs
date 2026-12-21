@@ -44,7 +44,7 @@ fn exposure_plus_one_doubles_linear_light() {
 fn default_params_are_identity() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "id-base"));
-    let not_identity = ["bitmvk.gradient_map"];
+    let not_identity = ["bitmvk.gradient_map", "bitmvk.monochrome"];
     let tools: Vec<String> = eng
         .registry()
         .tools()

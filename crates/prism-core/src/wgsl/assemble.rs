@@ -2,10 +2,10 @@ pub use super::WORKING;
 use super::budget;
 use super::globals::OUTPUT_GROUP;
 use super::{
-    ShaderError, check_tool_names, line_marker, mangle_names, prelude, tool_decls, validate,
-    validate_module, without_comments,
+    IncludableBy, ShaderError, check_tool_names, line_marker, mangle_names, prelude, tool_decls,
+    validate, validate_module, without_comments,
 };
-use crate::tool::{FilterGraph, Pass, PassForm, TexFormat, TexRef, Tool, ToolKind};
+use crate::tool::{FilterGraph, InputKind, Pass, PassForm, TexFormat, TexRef, Tool, ToolKind};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -285,7 +285,7 @@ fn validate_tool_unit(
     Ok(unit)
 }
 
-fn check_tool_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
+fn check_tool_text(wgsl: &str, label: &str, input: InputKind) -> Result<(), ShaderError> {
     static INTERNAL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let internal = INTERNAL.get_or_init(|| {
         regex::Regex::new(&format!(r"\b(core_globals|{}\w*)", super::GENERATED_PREFIX)).unwrap()
@@ -293,6 +293,8 @@ fn check_tool_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
     let (mut file, mut n) = (label.to_string(), 0);
     for (code, raw) in without_comments(wgsl).lines().zip(wgsl.lines()) {
         if let Some((f, l)) = super::marker(raw) {
+            check_the_tool_may_include(f, input)
+                .map_err(|why| ShaderError::from(format!("{file}:{}: {why}", n + 1)))?;
             (file, n) = (f.to_string(), l - 1);
             continue;
         }
@@ -320,13 +322,22 @@ fn check_tool_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
     Ok(())
 }
 
+fn check_the_tool_may_include(module: &str, input: InputKind) -> Result<(), String> {
+    match super::core_module_includable_by(module) {
+        Some(IncludableBy::MosaicTools) if input != InputKind::Mosaic => Err(format!(
+            "`{module}` reads the noise of the raw mosaic: only `input = \"mosaic\"` tools may include it"
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn tool_block(
     def: &Tool,
     i: usize,
     base: u32,
     body: &str,
 ) -> Result<(String, Vec<Bind>), ShaderError> {
-    check_tool_text(body, &def.id.0)?;
+    check_tool_text(body, &def.id.0, def.input)?;
     let (decls, n) = tool_decls(&def.params, base, "params");
     let src = format!(
         "{}\n{decls}\n{}\n{body}",
@@ -420,6 +431,46 @@ pub(crate) fn dab_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
     )
 }
 
+pub(crate) const LOOKS_UNDER_A_DAB: &str = "image_under_dab";
+pub(crate) const WHAT_A_DAB_FOUND: &str = "core_image_under_dab";
+const THE_BRUSH_IN_ITS_UNIT: &str = "t0_";
+
+pub(crate) fn looks_under_its_dabs(dab_unit: &ShaderUnit) -> bool {
+    let looks_under_a_dab = format!("{THE_BRUSH_IN_ITS_UNIT}{LOOKS_UNDER_A_DAB}");
+    (dab_unit.module.functions.iter())
+        .any(|(_, f)| f.name.as_deref() == Some(looks_under_a_dab.as_str()))
+}
+
+pub(crate) fn image_under_dabs_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
+    let Some(brush) = def.brush() else {
+        return Err(ShaderError::from(format!("{} is not a brush", def.id)));
+    };
+    let (block, mut g1) = tool_block(def, 0, 0, &brush.wgsl)?;
+    g1[0] = Bind::RingUniform;
+    let outputs = [("core_out", Bind::StorageTex(WORKING))];
+    let dabs = format!("{THE_BRUSH_IN_ITS_UNIT}params.{}", brush.strokes);
+    let src = format!(
+        "{}\n{}\n{block}\n{}\n{}\
+         @compute @workgroup_size({}, 1)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
+         \x20   if (id.x >= {dabs}.count || id.y != 0u) {{ return; }}\n\
+         \x20   let found = {THE_BRUSH_IN_ITS_UNIT}{LOOKS_UNDER_A_DAB}(core_dab({dabs}, id.x), {THE_BRUSH_IN_ITS_UNIT}params);\n\
+         \x20   textureStore(core_out, vec2i(id.xy), found);\n}}\n",
+        line_marker(1, "<prelude>"),
+        prelude(),
+        generated_code_marker(),
+        output_decls(&outputs),
+        super::DAB_CHUNK,
+    );
+    validate_tool_unit(
+        src,
+        g1,
+        outputs.map(|(_, b)| b).to_vec(),
+        "core_main",
+        &[def],
+        WorkgroupMemory::Refused,
+    )
+}
+
 pub fn geometry_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
     let mut src = format!("{}\n{}", line_marker(1, "<prelude>"), prelude());
     let mut g1 = Vec::new();
@@ -444,16 +495,28 @@ pub fn geometry_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
     let outputs = [("core_out", Bind::StorageTex(WORKING))];
     src.push_str(&format!(
         "{}\n{}\
+         struct CoreInternalMapped {{ at_px: vec2f, inside: bool }}\n\
+         fn core_internal_input_under(out_pos: vec2f, px: vec2i) -> CoreInternalMapped {{\n\
+         \x20   var q = out_pos;\n\
+         \x20   var inside = true;\n{inverse_maps}\
+         \x20   return CoreInternalMapped(q * core_px_per_pt(), inside);\n}}\n\
          @compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
          \x20   let dims = textureDimensions(core_out);\n\
          \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
          \x20   let px = vec2i(id.xy);\n\
-         \x20   var q = min(core_px_to_pos(vec2f(px) + 0.5), core_globals.frame - vec2f(1e-6));\n\
-         \x20   var inside = true;\n{inverse_maps}\
+         \x20   let centre = vec2f(px) + 0.5;\n\
+         \x20   let here = core_internal_input_under(min(core_px_to_pos(centre), core_globals.frame - vec2f(1e-6)), px);\n\
          \x20   var c = core_internal_outside_frame();\n\
-         \x20   if (inside) {{\n\
-         \x20       let t = q * core_globals.scale * core_globals.long_edge - vec2f(core_globals.input_origin) - 0.5;\n\
-         \x20       c = core_internal_sample_bicubic_texel(core_input, t);\n\
+         \x20   if (here.inside) {{\n\
+         \x20       let right = core_internal_input_under(core_px_to_pos(centre + vec2f(1.0, 0.0)), px);\n\
+         \x20       let left = core_internal_input_under(core_px_to_pos(centre - vec2f(1.0, 0.0)), px);\n\
+         \x20       let below = core_internal_input_under(core_px_to_pos(centre + vec2f(0.0, 1.0)), px);\n\
+         \x20       let above = core_internal_input_under(core_px_to_pos(centre - vec2f(0.0, 1.0)), px);\n\
+         \x20       let dx_back = select(vec2f(1.0, 0.0), here.at_px - left.at_px, left.inside);\n\
+         \x20       let dy_back = select(vec2f(0.0, 1.0), here.at_px - above.at_px, above.inside);\n\
+         \x20       let dx = select(dx_back, right.at_px - here.at_px, right.inside);\n\
+         \x20       let dy = select(dy_back, below.at_px - here.at_px, below.inside);\n\
+         \x20       c = core_internal_sample_input(here.at_px, dx, dy);\n\
          \x20   }}\n\
          \x20   textureStore(core_out, px, c);\n}}\n",
         generated_code_marker(),
@@ -478,7 +541,11 @@ fn decl_of<'a>(graph: &'a FilterGraph, name: &str) -> Option<&'a crate::tool::Te
 }
 
 pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderUnit, ShaderError> {
-    check_tool_text(&pass.wgsl, &format!("{} pass {}", def.id, pass.name))?;
+    check_tool_text(
+        &pass.wgsl,
+        &format!("{} pass {}", def.id, pass.name),
+        def.input,
+    )?;
     let form = pass.form;
     let uniform = match form {
         PassForm::Raw(_) => "params",
@@ -502,6 +569,7 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         let name = match r {
             TexRef::Input => continue,
             TexRef::Mask => "core_mask".to_string(),
+            TexRef::Coverage => "core_coverage".to_string(),
             TexRef::Intermediate(name) => {
                 decl_of(graph, name).ok_or_else(|| {
                     ShaderError::from(format!(
@@ -563,7 +631,7 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         PassForm::Run => WorkgroupMemory::Refused,
     };
     let unit = validate_tool_unit(src, g1, g2, entry, &[def], workgroup_memory)?;
-    let generated_names = ["core_out", "core_mask", "core_main"];
+    let generated_names = ["core_out", "core_mask", "core_coverage", "core_main"];
     let names = super::declared_names(&unit.module);
     check_tool_names(
         names

@@ -3,6 +3,7 @@ use crate::needs::Needs;
 use crate::photo_gesture::PhotoGesture;
 use crate::settings::PhotoDrag;
 use crate::value_format::ValueFormat;
+use crate::widgets::SliderScale;
 use crate::{
     Field, PanelView, State, child, crop_view, current_scalar, eyedropper, guides_tab_open,
     has_canvas_targets, panel_view, set_param, visible_specs,
@@ -28,6 +29,10 @@ struct Slider {
 impl Slider {
     fn format(&self) -> ValueFormat {
         ValueFormat::of(self.unit, self.range, 0.0)
+    }
+
+    fn scale(&self) -> SliderScale {
+        SliderScale::new(self.range, 0.0, self.format())
     }
 }
 
@@ -160,10 +165,8 @@ fn current_value(s: &State, id: InstanceId, slider: &Slider) -> f32 {
 }
 
 fn value_at(g: &AdjustDrag, dx: f32, width: f32) -> f32 {
-    let slider = &g.sliders[g.active];
-    let (lo, hi) = slider.range;
-    let next = g.start_value + dx / width.max(1.0) * (hi - lo);
-    slider.format().as_a_drag_sets_it(next, slider.range)
+    let scale = g.sliders[g.active].scale();
+    scale.snap(scale.moved_along_the_track(g.start_value, dx / width.max(1.0)))
 }
 
 fn forward_dx(d: &Drag) -> f32 {

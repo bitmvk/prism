@@ -78,6 +78,7 @@ fn lut_volume(gpu: &GpuContext, luts: usize, texels: Option<&[[f32; 4]]>) -> Lut
 
 pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
     const NOTHING: f32 = 0.0;
+    const FULL_COVERAGE: f32 = 1.0;
     const ONE_TEXEL: Size = Size::new(1, 1);
     const NO_LUTS: usize = 0;
     EngineConstants {
@@ -92,12 +93,26 @@ pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
             &[NOTHING],
             "no probe data",
         ),
+        no_image_under_dabs: Img::upload_pod(
+            gpu,
+            Size::new(crate::wgsl::DAB_CHUNK as u32, 1),
+            crate::wgsl::WORKING,
+            &[[NOTHING; 4]; crate::wgsl::DAB_CHUNK],
+            "no image under dabs",
+        ),
         value_of_each_code: Img::upload_pod(
             gpu,
             Size::new(BlobTexels::CODE_COUNT as u32, 1),
             wgpu::TextureFormat::R32Float,
             &BlobTexels::value_of_each_code(),
             "value of each code",
+        ),
+        full_coverage: Img::upload_pod(
+            gpu,
+            ONE_TEXEL,
+            wgpu::TextureFormat::R32Float,
+            &[FULL_COVERAGE],
+            "full coverage",
         ),
     }
 }

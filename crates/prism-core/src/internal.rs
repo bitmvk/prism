@@ -65,15 +65,24 @@ internal_params! {
     MaskCombine => MaskCombineParams { mode: u32, density: f32, has_layers_before: u32, invert: u32 }
     MaskFinish => MaskFinishParams { invert: u32 }
     MaskMix => MaskMixParams { opacity: f32, invert: u32 }
+    MaskMixPlate => MaskMixPlateParams { opacity: f32, invert: u32 }
+    PlateGatherH => PlateGatherHParams { side: u32, taps_per_side: i32, step_px: i32 }
+    PlateGatherV => PlateGatherVParams { taps_per_side: i32, step_px: i32 }
+    PlateFuse => PlateFuseParams { side: u32 }
+    PlateChoose => PlateChooseParams { invert: u32 }
     RangeSample => RangeSampleParams { analysis_px_per_render_px: f32 }
-    GuidedMomentsH => GuidedMomentsHParams { analysis_px_per_render_px: f32, radius: i32 }
-    GuidedMomentsV => GuidedMomentsVParams { radius: i32, eps: f32 }
-    GuidedAbH => GuidedAbHParams { radius: i32 }
-    GuidedAbV => GuidedAbVParams { radius: i32 }
+    RangePrefilterMomentsH => RangePrefilterMomentsHParams { radius: i32 }
+    RangePrefilterSolveV => RangePrefilterSolveVParams { radius: i32, eps: f32 }
+    RangePrefilterCoefficientsH => RangePrefilterCoefficientsHParams { radius: i32 }
+    RangePrefilterCoefficientsV => RangePrefilterCoefficientsVParams { radius: i32 }
+    RangePrefilterApply => RangePrefilterApplyParams { analysis_px_per_render_px: f32 }
     FilterBlend => FilterBlendParams { opacity: f32, blend: u32 }
+    OutputSharpenBaseH => OutputSharpenBaseHParams { sigma_px: f32 }
+    OutputSharpenBaseV => OutputSharpenBaseVParams { sigma_px: f32 }
+    OutputSharpenFinish => OutputSharpenFinishParams { sigma_px: f32, strength: f32 }
 }
 
-const INTERNAL_WGSL: [(&str, &str); 19] = [
+const INTERNAL_WGSL: [(&str, &str); 31] = [
     ("resample.wgsl", include_str!("wgsl/internal/resample.wgsl")),
     (
         "resample_in_chunks.wgsl",
@@ -106,6 +115,26 @@ const INTERNAL_WGSL: [(&str, &str); 19] = [
     ),
     ("mask_mix.wgsl", include_str!("wgsl/internal/mask_mix.wgsl")),
     (
+        "mask_mix_plate.wgsl",
+        include_str!("wgsl/internal/mask_mix_plate.wgsl"),
+    ),
+    (
+        "plate_gather_h.wgsl",
+        include_str!("wgsl/internal/plate_gather_h.wgsl"),
+    ),
+    (
+        "plate_gather_v.wgsl",
+        include_str!("wgsl/internal/plate_gather_v.wgsl"),
+    ),
+    (
+        "plate_fuse.wgsl",
+        include_str!("wgsl/internal/plate_fuse.wgsl"),
+    ),
+    (
+        "plate_choose.wgsl",
+        include_str!("wgsl/internal/plate_choose.wgsl"),
+    ),
+    (
         "range_safe.wgsl",
         include_str!("wgsl/internal/range_safe.wgsl"),
     ),
@@ -114,24 +143,52 @@ const INTERNAL_WGSL: [(&str, &str); 19] = [
         include_str!("wgsl/internal/range_sample.wgsl"),
     ),
     (
-        "guided_moments_h.wgsl",
-        include_str!("wgsl/internal/guided_moments_h.wgsl"),
+        "range_prefilter.wgsl",
+        include_str!("wgsl/internal/range_prefilter.wgsl"),
     ),
     (
-        "guided_ab_h.wgsl",
-        include_str!("wgsl/internal/guided_ab_h.wgsl"),
+        "range_prefilter_box.wgsl",
+        include_str!("wgsl/internal/range_prefilter_box.wgsl"),
     ),
     (
-        "guided_moments_v.wgsl",
-        include_str!("wgsl/internal/guided_moments_v.wgsl"),
+        "range_prefilter_moments_h.wgsl",
+        include_str!("wgsl/internal/range_prefilter_moments_h.wgsl"),
     ),
     (
-        "guided_ab_v.wgsl",
-        include_str!("wgsl/internal/guided_ab_v.wgsl"),
+        "range_prefilter_solve_v.wgsl",
+        include_str!("wgsl/internal/range_prefilter_solve_v.wgsl"),
+    ),
+    (
+        "range_prefilter_coefficients_h.wgsl",
+        include_str!("wgsl/internal/range_prefilter_coefficients_h.wgsl"),
+    ),
+    (
+        "range_prefilter_coefficients_v.wgsl",
+        include_str!("wgsl/internal/range_prefilter_coefficients_v.wgsl"),
+    ),
+    (
+        "range_prefilter_apply.wgsl",
+        include_str!("wgsl/internal/range_prefilter_apply.wgsl"),
     ),
     (
         "filter_blend.wgsl",
         include_str!("wgsl/internal/filter_blend.wgsl"),
+    ),
+    (
+        "output_sharpen_kernel.wgsl",
+        include_str!("wgsl/internal/output_sharpen_kernel.wgsl"),
+    ),
+    (
+        "output_sharpen_base_h.wgsl",
+        include_str!("wgsl/internal/output_sharpen_base_h.wgsl"),
+    ),
+    (
+        "output_sharpen_base_v.wgsl",
+        include_str!("wgsl/internal/output_sharpen_base_v.wgsl"),
+    ),
+    (
+        "output_sharpen_finish.wgsl",
+        include_str!("wgsl/internal/output_sharpen_finish.wgsl"),
     ),
     ("encode.wgsl", include_str!("wgsl/internal/encode.wgsl")),
     (
@@ -145,6 +202,7 @@ fn generated_wgsl(name: &str) -> Option<String> {
         "generated/warp_table.wgsl" => Some(format!("const N: u32 = {WARP_TABLE}u;\n")),
         "generated/combine.wgsl" => Some(wgsl_consts::<Combine>()),
         "generated/encode_transfer.wgsl" => Some(wgsl_consts::<EncodeTransfer>()),
+        "generated/plate_side.wgsl" => Some(wgsl_consts::<PlateSide>()),
         _ => None,
     }
 }
@@ -192,17 +250,26 @@ pub(crate) enum Internal {
     MaskCombine,
     MaskFinish,
     MaskMix,
+    MaskMixPlate,
+    PlateGatherH,
+    PlateGatherV,
+    PlateFuse,
+    PlateChoose,
     RangeSample,
-    GuidedMomentsH,
-    GuidedMomentsV,
-    GuidedAbH,
-    GuidedAbV,
+    RangePrefilterMomentsH,
+    RangePrefilterSolveV,
+    RangePrefilterCoefficientsH,
+    RangePrefilterCoefficientsV,
+    RangePrefilterApply,
     FilterBlend,
+    OutputSharpenBaseH,
+    OutputSharpenBaseV,
+    OutputSharpenFinish,
 }
 
 impl Internal {
     #[cfg(test)]
-    const ALL: [Internal; 17] = [
+    const ALL: [Internal; 26] = [
         Internal::Resample,
         Internal::ResampleInChunks,
         Internal::ResampleWarp,
@@ -214,12 +281,21 @@ impl Internal {
         Internal::MaskCombine,
         Internal::MaskFinish,
         Internal::MaskMix,
+        Internal::MaskMixPlate,
+        Internal::PlateGatherH,
+        Internal::PlateGatherV,
+        Internal::PlateFuse,
+        Internal::PlateChoose,
         Internal::RangeSample,
-        Internal::GuidedMomentsH,
-        Internal::GuidedMomentsV,
-        Internal::GuidedAbH,
-        Internal::GuidedAbV,
+        Internal::RangePrefilterMomentsH,
+        Internal::RangePrefilterSolveV,
+        Internal::RangePrefilterCoefficientsH,
+        Internal::RangePrefilterCoefficientsV,
+        Internal::RangePrefilterApply,
         Internal::FilterBlend,
+        Internal::OutputSharpenBaseH,
+        Internal::OutputSharpenBaseV,
+        Internal::OutputSharpenFinish,
     ];
 
     pub(crate) fn unit(self) -> ShaderUnit {
@@ -265,26 +341,84 @@ impl Internal {
                     ("core_out", WORK_OUT),
                 ],
             ),
+            Internal::MaskMixPlate => unit::<MaskMixPlateParams>(
+                "mask_mix_plate.wgsl",
+                &[
+                    ("tex_inner", Bind::Texture),
+                    ("tex_mask", Bind::Texture),
+                    ("tex_plate", Bind::Texture),
+                    ("core_out", WORK_OUT),
+                ],
+            ),
+            Internal::PlateGatherH => unit::<PlateGatherHParams>(
+                "plate_gather_h.wgsl",
+                &[
+                    ("tex_matte", Bind::Texture),
+                    ("tex_estimate", Bind::Texture),
+                    ("core_out", WORK_OUT),
+                ],
+            ),
+            Internal::PlateGatherV => unit::<PlateGatherVParams>(
+                "plate_gather_v.wgsl",
+                &[("tex_across", Bind::Texture), ("core_out", WORK_OUT)],
+            ),
+            Internal::PlateFuse => unit::<PlateFuseParams>(
+                "plate_fuse.wgsl",
+                &[
+                    ("tex_matte", Bind::Texture),
+                    ("tex_fore", Bind::Texture),
+                    ("tex_back", Bind::Texture),
+                    ("core_out", WORK_OUT),
+                ],
+            ),
+            Internal::PlateChoose => unit::<PlateChooseParams>(
+                "plate_choose.wgsl",
+                &[
+                    ("tex_matte", Bind::Texture),
+                    ("tex_fore", Bind::Texture),
+                    ("tex_back", Bind::Texture),
+                    ("tex_selects_fore", Bind::Texture),
+                    ("tex_selects_back", Bind::Texture),
+                    ("core_out", WORK_OUT),
+                ],
+            ),
             Internal::RangeSample => {
                 unit::<RangeSampleParams>("range_sample.wgsl", &[("core_out", R32)])
             }
-            Internal::GuidedMomentsH => unit::<GuidedMomentsHParams>(
-                "guided_moments_h.wgsl",
-                &[("tex_mask", Bind::Texture), ("core_out", WORK_OUT)],
+            Internal::RangePrefilterMomentsH => unit::<RangePrefilterMomentsHParams>(
+                "range_prefilter_moments_h.wgsl",
+                &[("core_out", WORK_OUT)],
             ),
-            Internal::GuidedMomentsV => {
-                unit::<GuidedMomentsVParams>("guided_moments_v.wgsl", &[("core_out", RG32)])
-            }
-            Internal::GuidedAbH => {
-                unit::<GuidedAbHParams>("guided_ab_h.wgsl", &[("core_out", RG32)])
-            }
-            Internal::GuidedAbV => unit::<GuidedAbVParams>(
-                "guided_ab_v.wgsl",
-                &[("tex_guide", Bind::Texture), ("core_out", R32)],
+            Internal::RangePrefilterSolveV => unit::<RangePrefilterSolveVParams>(
+                "range_prefilter_solve_v.wgsl",
+                &[("core_out", WORK_OUT)],
+            ),
+            Internal::RangePrefilterCoefficientsH => unit::<RangePrefilterCoefficientsHParams>(
+                "range_prefilter_coefficients_h.wgsl",
+                &[("core_out", WORK_OUT)],
+            ),
+            Internal::RangePrefilterCoefficientsV => unit::<RangePrefilterCoefficientsVParams>(
+                "range_prefilter_coefficients_v.wgsl",
+                &[("core_out", RGBA16_OUT)],
+            ),
+            Internal::RangePrefilterApply => unit::<RangePrefilterApplyParams>(
+                "range_prefilter_apply.wgsl",
+                &[("tex_coefficients", Bind::Texture), ("core_out", WORK_OUT)],
             ),
             Internal::FilterBlend => unit::<FilterBlendParams>(
                 "filter_blend.wgsl",
                 &[("tex_result", Bind::Texture), ("core_out", WORK_OUT)],
+            ),
+            Internal::OutputSharpenBaseH => {
+                unit::<OutputSharpenBaseHParams>("output_sharpen_base_h.wgsl", &[("core_out", R32)])
+            }
+            Internal::OutputSharpenBaseV => unit::<OutputSharpenBaseVParams>(
+                "output_sharpen_base_v.wgsl",
+                &[("tex_across", Bind::Texture), ("core_out", RG32)],
+            ),
+            Internal::OutputSharpenFinish => unit::<OutputSharpenFinishParams>(
+                "output_sharpen_finish.wgsl",
+                &[("tex_levels", Bind::Texture), ("core_out", WORK_OUT)],
             ),
         }
     }
@@ -293,8 +427,8 @@ impl Internal {
 const WORK_OUT: Bind = Bind::StorageTex(WORKING);
 const RGBA16_OUT: Bind = Bind::StorageTex(wgpu::TextureFormat::Rgba16Float);
 const R32: Bind = Bind::StorageTex(wgpu::TextureFormat::R32Float);
-const RG32: Bind = Bind::StorageTex(GUIDED_AB_FORMAT);
-pub(crate) const GUIDED_AB_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
+const RG32: Bind = Bind::StorageTex(TWO_CHANNEL_FORMAT);
+pub(crate) const TWO_CHANNEL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Float;
 
 pub const WARP_TABLE: usize = crate::warp::SAMPLES;
 
@@ -319,6 +453,27 @@ impl WgslEnum for Combine {
             Combine::Add => "COMBINE_ADD",
             Combine::Subtract => "COMBINE_SUBTRACT",
             Combine::Intersect => "COMBINE_INTERSECT",
+        }
+    }
+
+    fn code(self) -> u32 {
+        self as u32
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlateSide {
+    Fore,
+    Back,
+}
+
+impl WgslEnum for PlateSide {
+    const ALL: &'static [Self] = &[PlateSide::Fore, PlateSide::Back];
+
+    fn wgsl_name(self) -> &'static str {
+        match self {
+            PlateSide::Fore => "PLATE_FORE",
+            PlateSide::Back => "PLATE_BACK",
         }
     }
 
@@ -365,16 +520,26 @@ impl WgslEnum for EncodeTransfer {
 
 gpu_block! {
     pub(crate) struct EncodeParams as "E" {
-        m: Mat3,
+        working_to_output: Mat3,
+        working_to_inset: Mat3,
+        inset_to_output: Mat3,
+        output_to_oklab_lms: Mat3,
+        oklab_lms_to_output: Mat3,
         origin: [i32; 2],
+        framebuffer_origin_px: [i32; 2],
         tf: u32,
         gamma: f32,
         levels_0_for_float_output: f32,
         dither: u32,
         row: u32,
-        pq_linear_per_working_one: f32,
-        pq_peak_linear: f32,
-        framebuffer_origin_px: [i32; 2],
+        signal_per_working_one: f32,
+        peak: f32,
+        light_is_scene_referred: u32,
+        scene_curve_ceiling: f32,
+        scene_curve_power: f32,
+        scene_curve_half_ceiling_power: f32,
+        scene_diffuse_white: f32,
+        scene_curve_slope_at_diffuse_white: f32,
     }
 }
 

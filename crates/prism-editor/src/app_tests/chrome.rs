@@ -63,14 +63,15 @@ fn the_tool_row_follows_its_list() {
         "hsl",
         "color_grading",
         "channel_mixer",
+        "monochrome",
         "masks",
         "sharpen",
         "noise_reduction",
         "grain",
         "vignette",
         "blur",
+        "lens_blur",
         "gradient_map",
-        "lut",
     ];
     assert_eq!(tool_row_keys(&rt), row);
     let eng = rt.state.engine.cloned().unwrap();
@@ -80,6 +81,11 @@ fn the_tool_row_follows_its_list() {
         .filter(|id| *id != MASKS_CELL)
         .collect();
     assert_eq!(order[..tools.len()], tools[..]);
+    assert!(
+        eng.registry().tool(&ToolId::new("bitmvk.lut")).is_some(),
+        "records that hold a LUT still render"
+    );
+    assert!(!order.contains(&"bitmvk.lut"), "the app does not offer it");
 
     crate::masks::tests::add(&mut rt, "bitmvk.mask.radial");
     crate::masks::tests::adjust(&mut rt);

@@ -42,3 +42,20 @@ fn core_adapt(rgb: vec3f, from_white: vec2f, to_white: vec2f) -> vec3f {
     let lms = (b * core_to_xyz(rgb)) * (d / s);
     return core_from_xyz(bi * lms);
 }
+
+fn core_internal_calibration_mix(knots: array<mat3x3f, 3>, shares: vec2f) -> mat3x3f {
+    let warm_to_middle = knots[0] + (knots[1] - knots[0]) * shares.x;
+    return warm_to_middle + (knots[2] - warm_to_middle) * shares.y;
+}
+
+fn core_redeveloped(rgb: vec3f, kelvin: f32, tint_1e4_duv_toward_magenta: f32) -> vec3f {
+    let mired_per_reciprocal_kelvin = 1e6;
+    let mired = core_globals.calibration_mired;
+    let wanted = mired_per_reciprocal_kelvin / kelvin;
+    let shares = clamp((wanted - mired.xy) / (mired.yz - mired.xy), vec2f(0.0), vec2f(1.0));
+    let light = core_internal_xy_to_xyz(core_cct_to_xy(kelvin, tint_1e4_duv_toward_magenta));
+    let darkest_light_in_camera = vec3f(1e-3);
+    let light_in_camera = max(core_internal_calibration_mix(core_globals.xyz_to_camera, shares) * light, darkest_light_in_camera);
+    let balanced = core_globals.as_shot_working_to_camera * rgb / light_in_camera;
+    return core_internal_calibration_mix(core_globals.balanced_camera_to_working, shares) * balanced;
+}

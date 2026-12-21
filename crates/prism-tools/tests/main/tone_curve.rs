@@ -46,7 +46,7 @@ fn red_dip(y: f32) -> Curve {
 }
 
 #[test]
-fn luminance_curve_moves_l_and_leaves_a_and_b_alone() {
+fn a_brightening_luminance_curve_moves_l_and_leaves_a_and_b_alone() {
     let eng = engine();
     let c = curve(&[(0.0, 0.0), (0.5, 0.62), (1.0, 1.0)]);
     let (before, after) = run(
@@ -387,4 +387,221 @@ fn a_v1_tone_curve_gains_a_luminance_curve_that_changes_nothing_and_flat_vs_curv
     );
     let v2 = def.default_params().with("hue_sat", lifted);
     assert_eq!(migrate(2, v2.clone()), v2, "a v2 tone curve is left alone");
+}
+
+fn push_curves(eng: &Engine, rec: &mut Photo, mode: &str, curves: &[(&str, Curve)]) {
+    push(eng, rec, "bitmvk.tone_curve", |p| {
+        p.set("color_mode", prism_core::ParamValue::Enum(mode.into()));
+        for (key, curve) in curves {
+            p.set(key, curve.clone());
+        }
+    });
+}
+
+fn curved_row(
+    eng: &Engine,
+    mode: &str,
+    curves: &[(&str, Curve)],
+    row: impl Fn(u32) -> [f32; 3],
+    width: u32,
+) -> Vec<[f32; 4]> {
+    let mut rec = wide_gamut_record(eng, "curved-row", Size::new(width, 8), |x, _| row(x));
+    push_curves(eng, &mut rec, mode, curves);
+    let mut px = working_pixels(eng, &rec, RenderScale::SOURCE).0;
+    px.truncate(width as usize);
+    px
+}
+
+const ENCODED_PER_STOP_ABOVE_WHITE: f32 = 0.304_695_95;
+
+fn scene_encode(light: f32) -> f32 {
+    if light <= 1.0 {
+        srgb_encode(light)
+    } else {
+        1.0 + ENCODED_PER_STOP_ABOVE_WHITE * light.log2()
+    }
+}
+
+#[test]
+fn a_moved_white_or_black_end_joins_its_tail_without_a_step_or_a_kink() {
+    const STEP: f32 = 1.0 / 512.0;
+    const WIDTH: u32 = 128;
+    const JOIN: u32 = WIDTH / 2;
+    let eng = engine();
+    let ends = [
+        (
+            1.0,
+            "lowered white",
+            curve(&[(0.0, 0.0), (0.5, 0.55), (1.0, 0.8)]),
+        ),
+        (1.0, "clipped white", curve(&[(0.0, 0.0), (0.85, 1.0)])),
+        (
+            1.0,
+            "steep white",
+            curve(&[(0.0, 0.0), (0.7, 0.4), (1.0, 1.0)]),
+        ),
+        (
+            1.0,
+            "late steep white",
+            curve(&[(0.0, 0.0), (0.9, 0.5), (1.0, 1.0)]),
+        ),
+        (
+            0.0,
+            "lifted black",
+            curve(&[(0.0, 0.12), (0.5, 0.5), (1.0, 1.0)]),
+        ),
+        (
+            0.0,
+            "steep black",
+            curve(&[(0.0, 0.1), (0.2, 0.6), (1.0, 1.0)]),
+        ),
+    ];
+    for (end, name, curve) in &ends {
+        let grey = |x: u32| {
+            let at = end + (x as f32 - JOIN as f32) * STEP;
+            let light = if at > 1.0 {
+                ((at - 1.0) / ENCODED_PER_STOP_ABOVE_WHITE).exp2()
+            } else {
+                srgb_decode(at)
+            };
+            [light; 3]
+        };
+        for mode in ["film_like", "per_channel"] {
+            let curves = [("master", curve.clone())];
+            let out: Vec<f32> = curved_row(&eng, mode, &curves, grey, WIDTH)
+                .iter()
+                .map(|px| scene_encode(px[1]))
+                .collect();
+            let slope = |x: u32| (out[x as usize + 1] - out[x as usize]) / STEP;
+            let (before, after) = (slope(JOIN - 1), slope(JOIN));
+            assert!(
+                (before - after).abs() < 0.08 + 0.04 * before.abs(),
+                "{name} ({mode}): slope {before} before the join and {after} after"
+            );
+            for x in 0..WIDTH - 1 {
+                assert!(slope(x) > -1e-3, "{name} ({mode}) falls at step {x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_luminance_curve_joins_its_tails_at_white_too() {
+    const WIDTH: u32 = 128;
+    let eng = engine();
+    let lowered = [("luminance", curve(&[(0.0, 0.0), (0.5, 0.5), (1.0, 0.85)]))];
+    let lightness = |x: u32| 1.0 + (x as f32 - 64.0) / 512.0;
+    let out = curved_row(
+        &eng,
+        "film_like",
+        &lowered,
+        |x| [lightness(x).powi(3); 3],
+        WIDTH,
+    );
+    let steps: Vec<f32> = (out.windows(2))
+        .map(|pair| pair[1][1].cbrt() - pair[0][1].cbrt())
+        .collect();
+    for pair in steps.windows(2) {
+        assert!((pair[0] - pair[1]).abs() < 1e-4, "{pair:?}");
+    }
+}
+
+#[test]
+fn light_above_white_is_kept_where_a_curve_leaves_white_alone() {
+    let eng = engine();
+    let only_red = [("red", curve(&[(0.0, 0.0), (0.5, 0.6), (1.0, 1.0)]))];
+    for mode in ["film_like", "luminance", "per_channel"] {
+        for light in [1.5, 4.0, 16.0] {
+            let out = curved_row(&eng, mode, &only_red, |_| [light; 3], 32)[16];
+            for channel in [1, 2] {
+                let gain = out[channel] / light;
+                assert!((gain - 1.0).abs() < 2e-3, "{mode}: {light} becomes {out:?}");
+            }
+        }
+    }
+}
+
+fn wide_hue([r, g, b, _]: [f32; 4]) -> f32 {
+    oklch(wide_to_srgb([r, g, b]))[2]
+}
+
+const PHOTOGRAPHED_COLOURS_SRGB: [(&str, [u8; 3]); 8] = [
+    ("skin", [224, 172, 140]),
+    ("deep skin", [120, 72, 50]),
+    ("sky", [90, 150, 220]),
+    ("deep blue", [30, 40, 160]),
+    ("foliage", [70, 110, 40]),
+    ("sunset", [255, 160, 60]),
+    ("orange", [230, 120, 30]),
+    ("red", [200, 30, 30]),
+];
+
+#[test]
+fn a_contrast_curve_shifts_hue_less_film_like_than_per_channel() {
+    let eng = engine();
+    let contrast = [(
+        "master",
+        curve(&[(0.0, 0.0), (0.25, 0.15), (0.75, 0.88), (1.0, 1.0)]),
+    )];
+    let colour = |x: u32| {
+        let (_, code) = PHOTOGRAPHED_COLOURS_SRGB[x as usize];
+        srgb_to_wide(code.map(|v| srgb_decode(v as f32 / 255.0)))
+    };
+    let hue_shifts = |mode: &str| -> Vec<f32> {
+        let colours = PHOTOGRAPHED_COLOURS_SRGB.len() as u32;
+        let out = curved_row(&eng, mode, &contrast, colour, colours);
+        (out.iter().zip(0..))
+            .map(|(px, x)| {
+                let [r, g, b] = colour(x);
+                let turned = wide_hue(*px) - wide_hue([r, g, b, 1.0]);
+                ((turned + 180.0).rem_euclid(360.0) - 180.0).abs()
+            })
+            .collect()
+    };
+    let mean = |shifts: &[f32]| shifts.iter().sum::<f32>() / shifts.len() as f32;
+    let (film_like, per_channel) = (hue_shifts("film_like"), hue_shifts("per_channel"));
+    assert!(
+        mean(&film_like) < mean(&per_channel) * 0.75,
+        "film-like shifts hue by {film_like:?}°, per channel by {per_channel:?}°"
+    );
+    let luminance = hue_shifts("luminance");
+    assert!(
+        mean(&luminance) < 0.5,
+        "luminance shifts hue by {luminance:?}°"
+    );
+}
+
+#[test]
+fn crushed_shadows_lose_their_colour_with_their_light() {
+    let eng = engine();
+    let crush = curve(&[(0.0, 0.0), (0.4, 0.04), (1.0, 1.0)]);
+    let shadow = [0.02, 0.008, 0.004];
+    let chroma = |rgb: [f32; 4]| oklch([rgb[0], rgb[1], rgb[2]])[1];
+    let before = chroma([shadow[0], shadow[1], shadow[2], 1.0]);
+    for (mode, key) in [("film_like", "luminance"), ("luminance", "master")] {
+        let after = curved_row(&eng, mode, &[(key, crush.clone())], |_| shadow, 32)[16];
+        let light_kept = oklch([after[0], after[1], after[2]])[0] / oklch(shadow)[0];
+        let chroma_kept = chroma(after) / before;
+        assert!(light_kept < 0.5, "{mode}: crushed to {light_kept}");
+        assert!(
+            (chroma_kept - light_kept).abs() < 0.03,
+            "{mode}: keeps {chroma_kept} of its chroma and {light_kept} of its lightness"
+        );
+        assert!(after.iter().all(|v| *v > -1e-5), "{mode}: {after:?}");
+    }
+}
+
+#[test]
+fn every_color_mode_renders_the_same_in_tiles_as_whole() {
+    const SIZE: Size = Size { w: 256, h: 160 };
+    let bent = curve(&[(0.0, 0.05), (0.3, 0.2), (0.7, 0.8), (1.0, 0.9)]);
+    for mode in ["film_like", "luminance", "per_channel"] {
+        assert_tiles_render_like_the_whole(SIZE, 96, RenderScale::SOURCE, |eng| {
+            let scene = crate::picture_quality::detailed_scene(SIZE);
+            let bright = move |x, y| scene(x, y).map(|v| v * 3.0);
+            let mut rec = wide_gamut_record(eng, "curve-tiles", SIZE, bright);
+            push_curves(eng, &mut rec, mode, &[("master", bent.clone())]);
+            rec
+        });
+    }
 }

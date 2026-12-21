@@ -43,10 +43,10 @@ fn halo(def: &ToolDef, dehaze: f32, texture: f32, clarity: f32, scale: f32) -> u
 fn each_spatial_stage_reaches_as_far_as_its_kernel_at_the_render_scale() {
     let def = presence();
     for (scale, dehaze, texture, clarity) in [
-        (1.0, 64, 22, 76),
-        (0.25, 36, 9, 31),
-        (4.0, 208, 36, 256),
-        (0.01, 36, 6, 17),
+        (1.0, 0, 22, 68),
+        (0.25, 0, 9, 26),
+        (4.0, 0, 36, 236),
+        (0.01, 0, 6, 14),
     ] {
         assert_eq!(
             halo(&def, 30.0, 0.0, 0.0, scale),
@@ -130,12 +130,12 @@ fn probe_image(rng: &mut Rng, w: u32, h: u32, specials_per_8: usize, levels: usi
 }
 
 #[test]
-fn the_airlight_probe_runs_only_for_dehaze_and_equals_the_dark_channel_reference() {
+fn the_haze_probe_runs_only_for_dehaze_and_its_airlight_equals_the_dark_channel_reference() {
     let def = presence();
     let probe = def
         .callbacks
         .frame_probe()
-        .expect("presence probes its airlight")
+        .expect("presence probes its haze")
         .clone();
     let mut rng = Rng(2);
     let c = hook_ctx(0.03);
@@ -169,7 +169,17 @@ fn the_airlight_probe_runs_only_for_dehaze_and_equals_the_dark_channel_reference
             .value
             .unwrap_or_else(|e| panic!("the probe failed: {e}"));
         let want = presence_reference::dark_channel_airlight(&pc);
-        assert!(probed.data.is_empty());
+        let map = &probed.data;
+        assert!(map.iter().all(|v| v.is_finite()), "{w}×{h} (odd {odd})");
+        if w * h > 0 {
+            let [cells_w, cells_h] = [w, h].map(|side| side.div_ceil(2));
+            assert_eq!([map[0], map[1]], [cells_w as f32, cells_h as f32]);
+            assert_eq!(
+                map.len() as u32,
+                2 + 2 * cells_w * cells_h,
+                "a slope and an offset per cell"
+            );
+        }
         assert_eq!(
             format!("{:?}", probed.stat),
             format!("{want:?}"),

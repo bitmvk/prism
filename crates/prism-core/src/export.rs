@@ -138,18 +138,26 @@ pub enum SharpenAmount {
 }
 
 impl Sharpening {
-    pub fn unsharp_mask(self) -> (f32, f32) {
-        let (sigma, base) = match self.medium {
-            SharpenMedium::Screen => (0.6, 0.5),
-            SharpenMedium::GlossyPaper => (0.9, 0.6),
-            SharpenMedium::MattePaper => (1.1, 0.9),
+    pub(crate) fn sigma_px(self) -> f32 {
+        match self.medium {
+            SharpenMedium::Screen => 0.6,
+            SharpenMedium::GlossyPaper => 0.9,
+            SharpenMedium::MattePaper => 1.1,
+        }
+    }
+
+    pub(crate) fn strength(self) -> f32 {
+        let on_the_medium = match self.medium {
+            SharpenMedium::Screen => 0.5,
+            SharpenMedium::GlossyPaper => 0.6,
+            SharpenMedium::MattePaper => 0.9,
         };
-        let k = match self.amount {
+        let chosen = match self.amount {
             SharpenAmount::Low => 0.6,
             SharpenAmount::Standard => 1.0,
             SharpenAmount::High => 1.5,
         };
-        (sigma, base * k)
+        on_the_medium * chosen
     }
 }
 
@@ -217,156 +225,10 @@ impl ExportImage {
         }
         self.size = Size::new(w, h);
     }
-
-    pub fn sharpen(&mut self, s: Sharpening) {
-        let (sigma, amount) = s.unsharp_mask();
-        let (w, h) = (self.size.w as usize, self.size.h as usize);
-        match &mut self.pixels {
-            ExportPixels::Rgb8(p) => unsharp(p, w, h, sigma, amount, 255.0),
-            ExportPixels::Rgb16(p) => unsharp(p, w, h, sigma, amount, 65535.0),
-        }
-    }
 }
 
 fn u16_to_u8(v: u16) -> u8 {
     ((v as u32 * 255 + 32767) / 65535) as u8
-}
-
-trait Sample: Copy {
-    fn get(self) -> f32;
-    fn put(v: f32) -> Self;
-}
-
-impl Sample for u8 {
-    fn get(self) -> f32 {
-        self as f32
-    }
-    fn put(v: f32) -> Self {
-        v.round().clamp(0.0, 255.0) as u8
-    }
-}
-
-impl Sample for u16 {
-    fn get(self) -> f32 {
-        self as f32
-    }
-    fn put(v: f32) -> Self {
-        v.round().clamp(0.0, 65535.0) as u16
-    }
-}
-
-fn unsharp<T: Sample + Send + Sync>(
-    px: &mut [T],
-    w: usize,
-    h: usize,
-    sigma: f32,
-    amount: f32,
-    max: f32,
-) {
-    if w == 0 || h == 0 || amount <= 0.0 {
-        return;
-    }
-    let r = (sigma * 3.0).ceil() as usize;
-    let mut k: Vec<f32> = (0..=2 * r)
-        .map(|i| {
-            let d = i as f32 - r as f32;
-            (-d * d / (2.0 * sigma * sigma)).exp()
-        })
-        .collect();
-    let sum: f32 = k.iter().sum();
-    k.iter_mut().for_each(|v| *v /= sum);
-    let mask = UnsharpMask {
-        kernel: &k,
-        radius: r,
-        w,
-        h,
-        amount,
-        max,
-    };
-    let row_len = w * 3;
-    let bands = crate::util::threads_worth_running(h, px.len());
-    let rows_per_band = h.div_ceil(bands);
-    let halos: Vec<(Vec<T>, Vec<T>)> = (0..h)
-        .step_by(rows_per_band)
-        .map(|y0| {
-            let y1 = (y0 + rows_per_band).min(h);
-            let above = y0.saturating_sub(r)..y0;
-            let below = y1..(y1 + r).min(h);
-            (
-                px[above.start * row_len..above.end * row_len].to_vec(),
-                px[below.start * row_len..below.end * row_len].to_vec(),
-            )
-        })
-        .collect();
-    let bands: Vec<_> = px.chunks_mut(rows_per_band * row_len).zip(halos).collect();
-    crate::util::for_each_row_in_parallel(
-        bands,
-        rows_per_band * row_len,
-        |band, (rows, (above, below))| {
-            mask.sharpen_band(rows, band * rows_per_band, &above, &below);
-        },
-    );
-}
-
-struct UnsharpMask<'k> {
-    kernel: &'k [f32],
-    radius: usize,
-    w: usize,
-    h: usize,
-    amount: f32,
-    max: f32,
-}
-
-impl UnsharpMask<'_> {
-    fn sharpen_band<T: Sample>(&self, rows: &mut [T], y0: usize, above: &[T], below: &[T]) {
-        let (w, h, r, k) = (self.w, self.h, self.radius, self.kernel);
-        let row_len = w * 3;
-        let y1 = y0 + rows.len() / row_len;
-        let first_above = y0 - above.len() / row_len;
-        let n = 2 * r + 1;
-        let mut ring = vec![0f32; n * row_len];
-        let hblur = |row: &[T], out: &mut [f32]| {
-            for x in 0..w {
-                let mut acc = [0f32; 3];
-                for (i, kv) in k.iter().enumerate() {
-                    let sx = (x + i).saturating_sub(r).min(w - 1);
-                    for c in 0..3 {
-                        acc[c] += kv * row[sx * 3 + c].get();
-                    }
-                }
-                out[x * 3..x * 3 + 3].copy_from_slice(&acc);
-            }
-        };
-        let mut rows_blurred_into_ring = first_above;
-        let mut out_row = vec![0f32; row_len];
-        for y in y0..y1 {
-            while rows_blurred_into_ring <= (y + r).min(h - 1) {
-                let at = rows_blurred_into_ring;
-                let original = match at {
-                    _ if at < y0 => &above[(at - first_above) * row_len..][..row_len],
-                    _ if at < y1 => &rows[(at - y0) * row_len..][..row_len],
-                    _ => &below[(at - y1) * row_len..][..row_len],
-                };
-                let slot = at % n;
-                hblur(original, &mut ring[slot * row_len..(slot + 1) * row_len]);
-                rows_blurred_into_ring += 1;
-            }
-            out_row.iter_mut().for_each(|v| *v = 0.0);
-            for (i, kv) in k.iter().enumerate() {
-                let sy = (y + i).saturating_sub(r).min(h - 1);
-                let slot = sy % n;
-                let src = &ring[slot * row_len..(slot + 1) * row_len];
-                for (o, s) in out_row.iter_mut().zip(src) {
-                    *o += kv * s;
-                }
-            }
-            let row = &mut rows[(y - y0) * row_len..(y - y0 + 1) * row_len];
-            for (v, b) in row.iter_mut().zip(&out_row) {
-                let o = v.get();
-                *v = T::put((o + self.amount * (o - b)).clamp(0.0, self.max));
-            }
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1266,48 +1128,24 @@ mod tests {
     }
 
     #[test]
-    fn sharpening_raises_edge_contrast_and_leaves_flat_areas() {
-        let (w, h) = (20, 6);
-        let px: Vec<u8> = (0..h)
-            .flat_map(|_| (0..w).flat_map(|x| [if x < 10 { 60u8 } else { 180 }; 3]))
-            .collect();
-        let mut img = ExportImage {
-            size: Size::new(w, h),
-            pixels: ExportPixels::Rgb8(px.clone()),
-            space: ExportSpace::Srgb.color_space(),
-        };
-        img.sharpen(Sharpening {
-            medium: SharpenMedium::MattePaper,
-            amount: SharpenAmount::High,
-        });
-        let ExportPixels::Rgb8(out) = &img.pixels else {
-            unreachable!()
-        };
-        let at = |x: usize| out[(3 * w as usize + x) * 3];
-        assert_eq!(at(0), 60, "flat stays");
-        assert_eq!(at(19), 180, "flat stays");
-        assert!(
-            at(9) < 60 && at(10) > 180,
-            "the edge overshoots: {} {}",
-            at(9),
-            at(10)
-        );
-        let weak = Sharpening {
-            medium: SharpenMedium::Screen,
-            amount: SharpenAmount::Low,
-        };
-        assert!(
-            weak.unsharp_mask().1 < img_strength(),
-            "stronger settings sharpen more"
-        );
-        fn img_strength() -> f32 {
-            Sharpening {
-                medium: SharpenMedium::MattePaper,
-                amount: SharpenAmount::High,
-            }
-            .unsharp_mask()
-            .1
+    fn stronger_amounts_and_rougher_media_sharpen_more() {
+        let sharpening = |medium, amount| Sharpening { medium, amount };
+        for medium in [
+            SharpenMedium::Screen,
+            SharpenMedium::GlossyPaper,
+            SharpenMedium::MattePaper,
+        ] {
+            let strengths = [
+                SharpenAmount::Low,
+                SharpenAmount::Standard,
+                SharpenAmount::High,
+            ]
+            .map(|amount| sharpening(medium, amount).strength());
+            assert!(strengths.is_sorted_by(|a, b| a < b), "{strengths:?}");
         }
+        let on = |medium| sharpening(medium, SharpenAmount::Standard);
+        let (screen, matte) = (on(SharpenMedium::Screen), on(SharpenMedium::MattePaper));
+        assert!(screen.strength() < matte.strength() && screen.sigma_px() < matte.sigma_px());
     }
 
     #[test]

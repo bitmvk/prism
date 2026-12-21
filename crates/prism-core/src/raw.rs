@@ -1,16 +1,21 @@
-use crate::color::{Cct, Chromaticity, Primaries};
+mod dng_tags;
+mod highlights;
+
+use crate::calibration::CameraCalibration;
+use crate::color::{Cct, Primaries};
 use crate::dng::{Layout, Stage};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
 use crate::io::{
-    Cfa, CodePixel, CodePixels, GainMap, IoError, LensInfo, LensWarp, Mosaic, Rgb8Pixels,
-    SourceImage, SourcePixels,
+    Cfa, CodePixel, CodePixels, GainMap, IoError, LensInfo, LensWarp, LightReference, Mosaic,
+    Rgb8Pixels, SourceImage, SourcePixels,
 };
+use crate::noise::{MeasuredPixels, NoiseModel};
 use crate::util::fill_rows_in_parallel;
+use dng_tags::DngTags;
+use highlights::{Highlights, SensorFrame, SiteLayout};
 use rawler::RawImage;
 use rawler::decoders::{Orientation, RawDecodeParams, WellKnownIFD};
-use rawler::formats::tiff::Value;
-use rawler::imgop::xyz::Illuminant;
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
 use rawler::tags::{DngTag, ExifTag};
@@ -46,10 +51,6 @@ impl FullRes {
     pub(crate) fn mosaic_texels(&self, xs: Range<usize>, ys: Range<usize>) -> Vec<f32> {
         self.dev.mosaic_texels((&self.data).into(), xs, ys)
     }
-}
-
-fn normalize(v: f32, black: f32, white: f32) -> f32 {
-    SampleLevels::between(black, white).normalized(v)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -484,6 +485,9 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                 data: out,
                 wb: m.wb,
                 cam_to_xyz: m.cam_to_xyz,
+                noise: m
+                    .noise
+                    .averaged_over(m.cfa.samples_averaged_by_binning(bin)),
             })
         }
         SourcePixels::Rgb(texels) => {
@@ -505,6 +509,8 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
     );
     img.lens = src.lens.clone();
     img.as_shot = src.as_shot;
+    img.camera = src.camera.clone();
+    img.light = src.light;
     img.shading = match (&src.shading, &src.pixels) {
         (Some(g), SourcePixels::Mosaic(m)) if binnable(g, &m.cfa) => Some(g.clone()),
         _ => None,
@@ -549,13 +555,14 @@ pub(crate) fn decode_full(
     let Some(opened) = opened else {
         return Err(IoError::Decode("not a raw file".into()));
     };
-    let dev = Develop::new(&opened.raw)?;
+    let capture = opened.capture(&src);
+    let dev = Develop::of_capture(&opened.raw, &capture, bytes)?;
     let pixels = match dev.kind {
-        DevKind::Cfa => SourcePixels::Mosaic(dev.mosaic(Vec::new())),
+        DevKind::Cfa => SourcePixels::Mosaic(dev.mosaic(Vec::new(), UNBINNED)),
         DevKind::LinearRgb | DevKind::Mono => SourcePixels::Rgb(Vec::new()),
     };
     let mut img = SourceImage::new(id, content_hash, dev.size(), dev.primaries(), pixels);
-    attach_metadata(&mut img, &src, bytes.as_slice(), &opened, &dev, false);
+    attach_metadata(&mut img, capture, &dev, bytes);
     img.original = Some(Original::FullRes(Box::new(FullRes {
         dev,
         data: opened.raw.data,
@@ -573,17 +580,18 @@ fn decode_source(
     let Some(opened) = decode_real(&src)? else {
         return Ok(None);
     };
-    let dev = Develop::new(&opened.raw)?;
+    let capture = opened.capture(&src);
+    let dev = Develop::of_capture(&opened.raw, &capture, &bytes)?;
     let full_size = dev.size();
     if !over_cap(full_size.w, full_size.h, max_megapixels) {
         let mut img = dev.source((&opened.raw.data).into(), id, content_hash)?;
-        attach_metadata(&mut img, &src, bytes.as_slice(), &opened, &dev, false);
+        attach_metadata(&mut img, capture, &dev, &bytes);
         return Ok(Some(img));
     }
     let bin = bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels);
     let (pixels, primaries, size) = dev.binned((&opened.raw.data).into(), bin)?;
     let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
-    attach_metadata(&mut img, &src, bytes.as_slice(), &opened, &dev, true);
+    attach_metadata(&mut img, capture, &dev, &bytes);
     img.original = Some(Original::BinnedRaw(OriginalRaw {
         #[cfg(feature = "test-util")]
         size: full_size,
@@ -593,117 +601,93 @@ fn decode_source(
     Ok(Some(img))
 }
 
-fn attach_metadata(
-    img: &mut SourceImage,
-    src: &RawSource,
-    bytes: &[u8],
-    opened: &OpenedRaw,
-    dev: &Develop,
-    binned: bool,
-) {
-    img.as_shot = dev.as_shot;
-    let raw = &opened.raw;
-    let meta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let decoder = &opened.decoder;
-        let ifd = |wk| decoder.ifd(wk).ok().flatten();
-        let exif_ifd = ifd(WellKnownIFD::Exif);
-        let root_ifd = ifd(WellKnownIFD::Root);
-        let dng_ifd = ifd(WellKnownIFD::VirtualDngRawTags);
-        let meta = opened.metadata(src);
-        let lens = meta.map(|m| {
-            let exif = &m.exif;
-            let (lens_make, lens_model) = match (&exif.lens_model, &m.lens) {
-                (Some(model), _) if !model.trim().is_empty() => {
-                    (exif.lens_make.clone().unwrap_or_default(), model.clone())
-                }
-                (_, Some(l)) => (l.lens_make.clone(), l.lens_model.clone()),
-                _ => (exif.lens_make.clone().unwrap_or_default(), String::new()),
-            };
-            let ratio = |r: &rawler::formats::tiff::Rational| {
-                (r.d != 0)
-                    .then(|| r.n as f32 / r.d as f32)
-                    .filter(|v| *v > 0.0)
-            };
-            let focal_length = exif.focal_length.as_ref().and_then(ratio);
-            let f_number = exif.fnumber.as_ref().and_then(ratio).or_else(|| {
-                let apex_to_f_number = |av: f32| 2f32.powf(av / 2.0);
-                exif.aperture_value
-                    .as_ref()
-                    .and_then(ratio)
-                    .map(apex_to_f_number)
-            });
-            let f35 = [&exif_ifd, &root_ifd]
-                .into_iter()
-                .flatten()
-                .find_map(|i| i.get_entry(ExifTag::FocalLengthIn35mmFormat))
-                .map(|e| e.value.force_usize(0) as f32)
-                .filter(|v| *v > 0.0);
-            LensInfo {
-                camera_make: m.make.clone(),
-                camera_model: m.model.clone(),
-                lens_make,
-                lens_model,
-                focal_length,
-                f_number,
-                crop_factor: f35.zip(focal_length).map(|(e, f)| e / f),
-            }
-        });
-        let lists = [DngTag::OpcodeList2, DngTag::OpcodeList3].map(|t| {
-            dng_ifd
-                .as_ref()
-                .and_then(|i| i.get_entry(t))
-                .and_then(|e| match &e.value {
-                    Value::Undefined(b) | Value::Byte(b) => Some(b.clone()),
-                    _ => None,
-                })
-        });
-        let is_dng =
-            dng_ifd.is_some() || decoder.format_hint() == rawler::decoders::FormatHint::DNG;
-        let native_mosaic = !is_dng && dev.cfa.is_some();
-        let vendor_frame = native_mosaic.then_some(crate::makernote::SensorFrame {
-            sensor: [raw.width as u32, raw.height as u32],
-            crop_origin: [dev.x0 as u32, dev.y0 as u32],
-            crop: [dev.w as u32, dev.h as u32],
-            orientation: dev.orientation,
-        });
-        let warp = dng_lens_warp(raw, dev, lists[1].as_deref())
-            .or_else(|| crate::warp::vendor::lens_warp(bytes, vendor_frame.as_ref()?));
-        let shading = shading(raw, dev, &lists)
-            .or_else(|| crate::makernote::shading(bytes, vendor_frame.as_ref()?))
-            .filter(|g| !binned || binnable(g, dev.cfa()));
-        Some((lens, shading, warp))
-    }))
-    .ok()
-    .flatten();
-    let Some((lens, shading, warp)) = meta else {
-        return;
-    };
-    img.lens = lens.map(Arc::new);
-    img.shading = shading.map(Arc::new);
-    img.lens_warp = warp.map(Arc::new);
+#[derive(Default)]
+struct Capture {
+    dng: DngTags,
+    lens: Option<LensInfo>,
+    iso: Option<f32>,
 }
 
-fn stage_frame(raw: &RawImage, dev: &Develop) -> Option<crate::dng::StageFrame> {
-    let [sx, sy, sw, sh] = raw
-        .active_area
-        .map(|r| [r.p.x, r.p.y, r.d.w, r.d.h])
-        .unwrap_or([0, 0, raw.width, raw.height]);
-    let inside =
-        dev.x0 >= sx && dev.y0 >= sy && dev.x0 + dev.w <= sx + sw && dev.y0 + dev.h <= sy + sh;
-    inside.then(|| crate::dng::StageFrame {
-        stage: [sw as u32, sh as u32],
-        crop_origin: [(dev.x0 - sx) as u32, (dev.y0 - sy) as u32],
-        crop: [dev.w as u32, dev.h as u32],
-        orientation: dev.orientation,
+fn lens_info(opened: &OpenedRaw, src: &RawSource) -> Option<LensInfo> {
+    let ifd = |wk| opened.decoder.ifd(wk).ok().flatten();
+    let exif_ifd = ifd(WellKnownIFD::Exif);
+    let root_ifd = ifd(WellKnownIFD::Root);
+    let m = opened.metadata(src)?;
+    let exif = &m.exif;
+    let (lens_make, lens_model) = match (&exif.lens_model, &m.lens) {
+        (Some(model), _) if !model.trim().is_empty() => {
+            (exif.lens_make.clone().unwrap_or_default(), model.clone())
+        }
+        (_, Some(l)) => (l.lens_make.clone(), l.lens_model.clone()),
+        _ => (exif.lens_make.clone().unwrap_or_default(), String::new()),
+    };
+    let ratio = |r: &rawler::formats::tiff::Rational| {
+        (r.d != 0)
+            .then(|| r.n as f32 / r.d as f32)
+            .filter(|v| *v > 0.0)
+    };
+    let focal_length = exif.focal_length.as_ref().and_then(ratio);
+    let f_number = exif.fnumber.as_ref().and_then(ratio).or_else(|| {
+        let apex_to_f_number = |av: f32| 2f32.powf(av / 2.0);
+        exif.aperture_value
+            .as_ref()
+            .and_then(ratio)
+            .map(apex_to_f_number)
+    });
+    let f35 = [&exif_ifd, &root_ifd]
+        .into_iter()
+        .flatten()
+        .find_map(|i| i.get_entry(ExifTag::FocalLengthIn35mmFormat))
+        .map(|e| e.value.force_usize(0) as f32)
+        .filter(|v| *v > 0.0);
+    Some(LensInfo {
+        camera_make: m.make.clone(),
+        camera_model: m.model.clone(),
+        lens_make,
+        lens_model,
+        focal_length,
+        f_number,
+        crop_factor: f35.zip(focal_length).map(|(e, f)| e / f),
     })
 }
 
-fn dng_lens_warp(raw: &RawImage, dev: &Develop, list3: Option<&[u8]>) -> Option<LensWarp> {
+fn exif_iso(exif: &rawler::exif::Exif) -> Option<f32> {
+    let short_tag_overflows_at = u16::MAX;
+    exif.iso_speed_ratings
+        .filter(|iso| *iso != short_tag_overflows_at)
+        .map(f32::from)
+        .or(exif.iso_speed.map(|iso| iso as f32))
+        .filter(|iso| *iso > 0.0)
+}
+
+fn or_default_when_the_decoder_panics<T: Default>(read: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_default()
+}
+
+fn attach_metadata(img: &mut SourceImage, capture: Capture, dev: &Develop, bytes: &[u8]) {
+    let opcodes = capture.dng.bytes(DngTag::OpcodeList3);
+    img.as_shot = dev.as_shot;
+    img.camera = dev.calibration.clone();
+    img.light = LightReference::Scene;
+    img.lens = capture.lens.map(Arc::new);
+    img.shading = dev
+        .mosaic_shading
+        .clone()
+        .filter(|g| img.size == dev.size() || binnable(g, dev.cfa()));
+    img.lens_warp = or_default_when_the_decoder_panics(|| {
+        dng_lens_warp(dev, opcodes.as_deref()).or_else(|| {
+            crate::warp::vendor::lens_warp(bytes, dev.vendor_frame(&capture.dng).as_ref()?)
+        })
+    })
+    .map(Arc::new);
+}
+
+fn dng_lens_warp(dev: &Develop, list3: Option<&[u8]>) -> Option<LensWarp> {
     let warps = crate::dng::parse_warps(list3?);
     if warps.is_empty() {
         return None;
     }
-    crate::dng::to_lens_warp(&warps, &stage_frame(raw, dev)?)
+    crate::dng::to_lens_warp(&warps, &dev.stage_frame()?)
 }
 
 pub(crate) fn binnable(g: &GainMap, cfa: &Cfa) -> bool {
@@ -711,49 +695,67 @@ pub(crate) fn binnable(g: &GainMap, cfa: &Cfa) -> bool {
     cfa.width.is_multiple_of(pw) && cfa.height.is_multiple_of(ph)
 }
 
-fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Option<GainMap> {
-    let (_, flat, pw, ph) = dev.cfa.as_ref()?;
-    let color = |x: u32, y: u32| {
-        flat[((dev.y0 + y as usize) % ph) * pw + (dev.x0 + x as usize) % pw].min(2)
-    };
-    let active_area = raw
-        .active_area
-        .map(|r| [r.p.x, r.p.y, r.d.w, r.d.h])
-        .unwrap_or([0, 0, raw.width, raw.height]);
-    let layouts: Vec<(Stage, Layout, Vec<crate::dng::OpcodeGainMap>)> = lists
-        .iter()
-        .zip([(Stage::Cfa, active_area), (Stage::Rgb, active_area)])
-        .filter_map(|(list, (stage, [sx, sy, sw, sh]))| {
-            let maps = crate::dng::parse_gain_maps(list.as_deref()?);
-            let inside = dev.x0 >= sx
-                && dev.y0 >= sy
-                && dev.x0 + dev.w <= sx + sw
-                && dev.y0 + dev.h <= sy + sh;
-            (!maps.is_empty() && inside).then(|| {
+struct DngShading<'a> {
+    dev: &'a Develop,
+    lists: [Option<Vec<u8>>; 2],
+}
+
+impl DngShading<'_> {
+    fn of_sensor_colour(
+        &self,
+        first_stage: Stage,
+        colour: &dyn Fn(u32, u32) -> u8,
+        cfa_period: [u32; 2],
+    ) -> Option<GainMap> {
+        let frame = self.dev.stage_frame()?;
+        let layouts: Vec<(Stage, Layout, Vec<crate::dng::OpcodeGainMap>)> = self
+            .lists
+            .iter()
+            .zip([first_stage, Stage::Rgb])
+            .filter_map(|(list, stage)| {
+                let maps = crate::dng::parse_gain_maps(list.as_deref()?);
                 let layout = Layout {
-                    stage: [sw as u32, sh as u32],
-                    crop_origin: [(dev.x0 - sx) as u32, (dev.y0 - sy) as u32],
-                    crop: [dev.w as u32, dev.h as u32],
-                    orientation: dev.orientation,
-                    color: &color,
-                    cfa_period: [*pw as u32, *ph as u32],
+                    stage: frame.stage,
+                    crop_origin: frame.crop_origin,
+                    crop: frame.crop,
+                    orientation: frame.orientation,
+                    color: colour,
+                    cfa_period,
                 };
-                (stage, layout, maps)
+                (!maps.is_empty()).then_some((stage, layout, maps))
             })
+            .collect();
+        let maps = crate::dng::to_gain_map(&layouts);
+        let vignettes: Vec<_> = self
+            .lists
+            .iter()
+            .flat_map(|l| crate::dng::parse_vignettes(l.as_deref().unwrap_or_default()))
+            .map(|v| (v, frame))
+            .collect();
+        match crate::dng::vignette_grid(&vignettes) {
+            Some(radial) => Some(crate::dng::with_radial(maps, radial)),
+            None => maps,
+        }
+        .map(crate::dng::within_the_gains_shading_tools_accept)
+    }
+
+    fn of_mosaic(&self) -> Option<GainMap> {
+        let (_, flat, pw, ph) = self.dev.cfa.as_ref()?;
+        let colour = |x: u32, y: u32| {
+            flat[((self.dev.y0 + y as usize) % ph) * pw + (self.dev.x0 + x as usize) % pw].min(2)
+        };
+        self.of_sensor_colour(Stage::Cfa, &colour, [*pw as u32, *ph as u32])
+    }
+
+    fn of_planes(&self) -> PlaneGains {
+        std::array::from_fn(|plane| {
+            self.of_sensor_colour(Stage::Rgb, &|_, _| plane as u8, [1, 1])
+                .map(Arc::new)
         })
-        .collect();
-    let maps = crate::dng::to_gain_map(&layouts);
-    let frame = stage_frame(raw, dev);
-    let vignettes: Vec<_> = lists
-        .iter()
-        .flat_map(|l| crate::dng::parse_vignettes(l.as_deref().unwrap_or_default()))
-        .filter_map(|v| Some((v, frame?)))
-        .collect();
-    match crate::dng::vignette_grid(&vignettes) {
-        Some(radial) => Some(crate::dng::with_radial(maps, radial)),
-        None => maps,
     }
 }
+
+type PlaneGains = [Option<Arc<GainMap>>; 3];
 
 fn over_cap(w: u32, h: u32, max_megapixels: u32) -> bool {
     max_megapixels > 0 && w as u64 * h as u64 > max_megapixels as u64 * crate::io::PX_PER_MEGAPIXEL
@@ -766,6 +768,14 @@ struct OpenedRaw {
 }
 
 impl OpenedRaw {
+    fn capture(&self, src: &RawSource) -> Capture {
+        Capture {
+            dng: or_default_when_the_decoder_panics(|| DngTags::of(self.decoder.as_ref())),
+            lens: or_default_when_the_decoder_panics(|| lens_info(self, src)),
+            iso: or_default_when_the_decoder_panics(|| exif_iso(&self.metadata(src)?.exif)),
+        }
+    }
+
     fn metadata(&self, src: &RawSource) -> Option<&rawler::decoders::RawMetadata> {
         self.metadata
             .get_or_init(|| {
@@ -829,106 +839,6 @@ pub(crate) fn lcm(a: u32, b: u32) -> u32 {
 }
 fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 { a } else { gcd(b, a % b) }
-}
-
-fn srgb_to_xyz() -> Mat3 {
-    Primaries::REC709.to_xyz()
-}
-
-fn cam_to_xyz(raw: &RawImage) -> Mat3 {
-    let Some(xyz_to_cam) = xyz_to_cam(raw) else {
-        return srgb_to_xyz();
-    };
-    let mut srgb_to_cam = xyz_to_cam.mul(&srgb_to_xyz());
-    for row in srgb_to_cam.0.iter_mut() {
-        let s: f64 = row.iter().sum();
-        if s.abs() > 1e-9 {
-            row.iter_mut().for_each(|v| *v /= s);
-        }
-    }
-    match srgb_to_cam.inverse() {
-        Some(cam_to_srgb) => srgb_to_xyz().mul(&cam_to_srgb),
-        None => srgb_to_xyz(),
-    }
-}
-
-fn xyz_to_cam(raw: &RawImage) -> Option<Mat3> {
-    let m = raw
-        .color_matrix_find_first([
-            Illuminant::D65,
-            Illuminant::Daylight,
-            Illuminant::D55,
-            Illuminant::D50,
-        ])
-        .map(|(_, m)| m)
-        .or_else(|| raw.color_matrix.values().next().cloned())
-        .filter(|m| m.len() >= 9)?;
-    Some(Mat3(
-        [0, 1, 2].map(|r| [0, 1, 2].map(|c| m[r * 3 + c] as f64)),
-    ))
-}
-
-fn as_shot(raw: &RawImage, wb: [f32; 3]) -> Option<Cct> {
-    let mut cals: Vec<(f64, Mat3)> = raw
-        .color_matrix
-        .iter()
-        .filter(|(_, m)| m.len() >= 9)
-        .filter_map(|(i, m)| {
-            let m = Mat3([0, 1, 2].map(|r| [0, 1, 2].map(|c| m[r * 3 + c] as f64)));
-            Some((illuminant_kelvin(*i)?, m))
-        })
-        .collect();
-    cals.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let ((t1, m1), (t2, m2)) = match cals.as_slice() {
-        [] => return None,
-        [only] => (*only, *only),
-        [lo, .., hi] => (*lo, *hi),
-    };
-    let neutral = [0, 1, 2].map(|c| f64::from(wb[1] / wb[c]));
-    let white = |kelvin: f64| -> Option<Chromaticity> {
-        let g = if t2 > t1 {
-            ((1.0 / kelvin - 1.0 / t2) / (1.0 / t1 - 1.0 / t2)).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let m = Mat3(std::array::from_fn(|r| {
-            std::array::from_fn(|c| g * m1.0[r][c] + (1.0 - g) * m2.0[r][c])
-        }));
-        let xyz = m.inverse()?.apply(neutral);
-        let sum: f64 = xyz.iter().sum();
-        (sum.is_finite() && sum > 0.0 && xyz.iter().all(|v| *v > 0.0))
-            .then(|| Chromaticity::new(xyz[0] / sum, xyz[1] / sum))
-    };
-    let mut kelvin = 5000.0;
-    let mut xy = white(kelvin)?;
-    for _ in 0..30 {
-        let next = Cct::from_xy(xy)?.kelvin;
-        let settled = (next - kelvin).abs() < 0.5;
-        kelvin = next;
-        xy = white(kelvin)?;
-        if settled {
-            break;
-        }
-    }
-    Some(Cct::from_xy(xy)?.clamped())
-}
-
-fn illuminant_kelvin(i: Illuminant) -> Option<f64> {
-    use Illuminant as I;
-    Some(match i {
-        I::A | I::Tungsten => 2856.0,
-        I::IsoStudioTungsten => 3200.0,
-        I::WhiteFluorescent => 3450.0,
-        I::Fluorescent | I::CoolWhiteFluorescent => 4150.0,
-        I::B => 4874.0,
-        I::D50 | I::DaylightWhiteFluorescent => 5003.0,
-        I::D55 | I::Daylight | I::FineWeather | I::Flash => 5503.0,
-        I::DaylightFluorescent => 6430.0,
-        I::D65 | I::CloudyWeather => 6504.0,
-        I::C => 6774.0,
-        I::D75 | I::Shade => 7504.0,
-        I::Unknown => return None,
-    })
 }
 
 fn white_balance(raw: &RawImage) -> [f32; 3] {
@@ -1010,6 +920,13 @@ struct Develop {
     wb: [f32; 3],
     cam: Mat3,
     as_shot: Option<Cct>,
+    calibration: Option<Arc<CameraCalibration>>,
+    sensor: [usize; 2],
+    active_area: [usize; 4],
+    mosaic_shading: Option<Arc<GainMap>>,
+    plane_gains: PlaneGains,
+    highlights: Option<Arc<Highlights>>,
+    mosaic_noise: NoiseModel,
     cfa: Option<(Cfa, Vec<u8>, usize, usize)>,
     cpp: usize,
     kind: DevKind,
@@ -1021,7 +938,30 @@ struct Develop {
 }
 
 impl Develop {
-    fn new(raw: &RawImage) -> Result<Self, IoError> {
+    fn of_capture(raw: &RawImage, capture: &Capture, bytes: &[u8]) -> Result<Self, IoError> {
+        let mut dev = Self::new(raw, capture.dng.calibration(raw))?;
+        let lists = [DngTag::OpcodeList2, DngTag::OpcodeList3].map(|tag| capture.dng.bytes(tag));
+        let shading = DngShading { dev: &dev, lists };
+        match dev.kind {
+            DevKind::Cfa => {
+                let vendor =
+                    || crate::makernote::shading(bytes, dev.vendor_frame(&capture.dng).as_ref()?);
+                let map =
+                    or_default_when_the_decoder_panics(|| shading.of_mosaic().or_else(vendor));
+                dev.mosaic_shading = map.map(Arc::new);
+            }
+            DevKind::LinearRgb | DevKind::Mono => {
+                let gains = or_default_when_the_decoder_panics(|| shading.of_planes());
+                dev.plane_gains = gains;
+            }
+        }
+        let data = DevData::from(&raw.data);
+        dev.mosaic_noise = dev.mosaic_noise_of(data, capture);
+        dev.highlights = dev.highlights_of(data).map(Arc::new);
+        Ok(dev)
+    }
+
+    fn new(raw: &RawImage, calibration: Option<CameraCalibration>) -> Result<Self, IoError> {
         let fail = |m: String| IoError::Decode(m);
         let (fw, cpp) = (raw.width, raw.cpp);
         let (x0, y0, w, h) = match raw.crop_area.or(raw.active_area) {
@@ -1041,7 +981,17 @@ impl Develop {
             (w, h)
         };
         let wb = white_balance(raw);
-        let cam = cam_to_xyz(raw);
+        let has_colour = !matches!(raw.photometric, RawPhotometricInterpretation::BlackIsZero);
+        let calibration = calibration.filter(|_| has_colour);
+        let as_shot = calibration
+            .as_ref()
+            .and_then(|c| c.white_of(std::array::from_fn(|k| f64::from(wb[1] / wb[k]))))
+            .and_then(Cct::from_xy)
+            .map(Cct::clamped);
+        let cam = calibration.as_ref().map_or_else(
+            || Primaries::REC709.to_xyz(),
+            |c| c.balanced_camera_to_xyz_d65(as_shot.unwrap_or(Cct::NEUTRAL).kelvin),
+        );
 
         let bl = &raw.blacklevel;
         let (black_level_periodic_table_in_source_space, bl_w, bl_h, bl_cpp) =
@@ -1120,9 +1070,16 @@ impl Develop {
             oh,
             wb,
             cam,
-            as_shot: (!matches!(kind, DevKind::Mono))
-                .then(|| as_shot(raw, wb))
-                .flatten(),
+            as_shot,
+            calibration: calibration.map(Arc::new),
+            sensor: [raw.width, raw.height],
+            active_area: raw.active_area.map_or([0, 0, raw.width, raw.height], |r| {
+                [r.p.x, r.p.y, r.d.w, r.d.h]
+            }),
+            mosaic_shading: None,
+            plane_gains: Default::default(),
+            highlights: None,
+            mosaic_noise: NoiseModel::typical_at_iso(UNKNOWN_ISO),
             cfa,
             cpp,
             kind,
@@ -1132,6 +1089,100 @@ impl Develop {
             bl_cpp,
             whitelevel,
         })
+    }
+
+    fn vendor_frame(&self, dng: &DngTags) -> Option<crate::makernote::SensorFrame> {
+        (!dng.is_dng() && self.cfa.is_some()).then_some(crate::makernote::SensorFrame {
+            sensor: self.sensor.map(|v| v as u32),
+            crop_origin: [self.x0 as u32, self.y0 as u32],
+            crop: [self.w as u32, self.h as u32],
+            orientation: self.orientation,
+        })
+    }
+
+    fn stage_frame(&self) -> Option<crate::dng::StageFrame> {
+        let [sx, sy, sw, sh] = self.active_area;
+        let inside = self.x0 >= sx
+            && self.y0 >= sy
+            && self.x0 + self.w <= sx + sw
+            && self.y0 + self.h <= sy + sh;
+        inside.then(|| crate::dng::StageFrame {
+            stage: [sw as u32, sh as u32],
+            crop_origin: [(self.x0 - sx) as u32, (self.y0 - sy) as u32],
+            crop: [self.w as u32, self.h as u32],
+            orientation: self.orientation,
+        })
+    }
+
+    fn mosaic_noise_of(&self, data: DevData, capture: &Capture) -> NoiseModel {
+        let typical = || NoiseModel::typical_at_iso(capture.iso.unwrap_or(UNKNOWN_ISO));
+        let Some((cfa, ..)) = &self.cfa else {
+            return typical();
+        };
+        capture
+            .dng
+            .noise_profile()
+            .or_else(|| {
+                let measured = self.measured_mosaic_noise(data, cfa)?;
+                Some(match capture.iso {
+                    Some(iso) => measured.no_noisier_than_an_iso_allows(iso),
+                    None => measured,
+                })
+            })
+            .unwrap_or_else(typical)
+    }
+
+    fn measured_mosaic_noise(&self, data: DevData, cfa: &Cfa) -> Option<NoiseModel> {
+        MeasuredPixels {
+            size: self.size(),
+            same_colour_step: cfa.width as usize,
+            block: &|xs, ys| {
+                let levels = self.mosaic_texels(data, xs, ys);
+                levels.into_iter().map(|v| [v; 3]).collect()
+            },
+            channel_is_sampled: &|x, y, c| cfa.color_at(x as u32, y as u32) as usize == c,
+        }
+        .noise()
+    }
+
+    fn highlights_of(&self, data: DevData) -> Option<Highlights> {
+        match data {
+            DevData::U16(d) => self.highlights_in(d),
+            DevData::F32(d) => self.highlights_in(d),
+        }
+    }
+
+    fn highlights_in<S: RawSample>(&self, data: &[S]) -> Option<Highlights> {
+        let balance = self.wb;
+        let size = self.size();
+        match self.kind {
+            DevKind::Mono => None,
+            DevKind::Cfa => {
+                let frame = SensorFrame {
+                    size,
+                    layout: SiteLayout::Mosaic(self.cfa().clone()),
+                    balance,
+                    shading: std::array::from_fn(|_| self.mosaic_shading.clone()),
+                };
+                Highlights::found_in(frame, &|y, levels| {
+                    self.sensor_row(data, 0..self.ow, y, levels);
+                })
+            }
+            DevKind::LinearRgb => {
+                let frame = SensorFrame {
+                    size,
+                    layout: SiteLayout::ThreePlanes,
+                    balance,
+                    shading: self.plane_gains.clone(),
+                };
+                Highlights::found_in(frame, &|y, levels| {
+                    let (pixels, _) = levels.as_chunks_mut::<3>();
+                    for (x, pixel) in pixels.iter_mut().enumerate() {
+                        *pixel = std::array::from_fn(|k| self.plane_level(data, x, y, k));
+                    }
+                })
+            }
+        }
     }
 
     fn size(&self) -> Size {
@@ -1169,13 +1220,29 @@ impl Develop {
         self.blacklevel.get(i).copied().unwrap_or(0.0)
     }
 
-    fn sample<S: RawSample>(&self, data: &[S], sx: usize, sy: usize, c: usize) -> f32 {
+    fn plane_level<S: RawSample>(&self, data: &[S], x: usize, y: usize, plane: usize) -> f32 {
+        let (sx, sy) = self.map(x, y);
         let (ax, ay) = (self.x0 + sx, self.y0 + sy);
-        normalize(
-            data[ay * self.fw + ax].value(),
-            self.black(ax, ay, 0),
-            self.whitelevel[c.min(2)],
-        )
+        let levels = SampleLevels::between(self.black(ax, ay, plane), self.whitelevel[plane]);
+        levels.normalized(data[(ay * self.fw + ax) * self.cpp + plane].value())
+    }
+
+    fn plane_gain(&self, x: usize, y: usize, plane: usize) -> f32 {
+        self.plane_gains[plane]
+            .as_ref()
+            .map_or(1.0, |map| map.gain_at(x as u32, y as u32, self.size()))
+    }
+
+    fn site_level<S: RawSample>(&self, data: &[S], x: usize, y: usize) -> f32 {
+        let (sx, sy) = self.map(x, y);
+        let (ax, ay) = (self.x0 + sx, self.y0 + sy);
+        let white = self.whitelevel[self.color(sx, sy) as usize];
+        SampleLevels::between(self.black(ax, ay, 0), white)
+            .normalized(data[ay * self.fw + ax].value())
+    }
+
+    fn mono_light<S: RawSample>(&self, data: &[S], x: usize, y: usize) -> f32 {
+        self.plane_level(data, x, y, 0) * self.plane_gain(x, y, 0)
     }
 
     fn source(
@@ -1194,12 +1261,13 @@ impl Develop {
         ))
     }
 
-    fn mosaic(&self, data: Vec<f32>) -> Mosaic {
+    fn mosaic(&self, data: Vec<f32>, bin: u32) -> Mosaic {
         Mosaic {
             cfa: self.cfa().clone(),
             data,
             wb: self.wb,
             cam_to_xyz: self.cam,
+            noise: (self.mosaic_noise).averaged_over(self.cfa().samples_averaged_by_binning(bin)),
         }
     }
 
@@ -1224,16 +1292,15 @@ impl Develop {
             .mul(&self.cam)
     }
 
-    fn camera_rgb<S: RawSample>(&self, data: &[S], sx: usize, sy: usize) -> [f64; 3] {
-        let (ax, ay) = (self.x0 + sx, self.y0 + sy);
-        let i = (ay * self.fw + ax) * self.cpp;
-        std::array::from_fn(|k| {
-            (normalize(
-                data[i + k].value(),
-                self.black(ax, ay, k),
-                self.whitelevel[k],
-            ) * self.wb[k]) as f64
-        })
+    fn camera_rgb<S: RawSample>(&self, data: &[S], x: usize, y: usize) -> [f64; 3] {
+        let shaded = std::array::from_fn(|k| {
+            self.plane_level(data, x, y, k) * self.wb[k] * self.plane_gain(x, y, k)
+        });
+        let rebuilt = match &self.highlights {
+            Some(highlights) => highlights.rebuild_pixel(x, y, shaded),
+            None => shaded,
+        };
+        rebuilt.map(f64::from)
     }
 
     fn texels(&self, data: DevData, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
@@ -1251,23 +1318,23 @@ impl Develop {
     ) -> Vec<[f32; 4]> {
         let matrix = self.cam_to_rec2020();
         let mut out = vec![[0.0f32; 4]; xs.len() * ys.len()];
-        let mapped_row = |row: usize| {
-            let y = ys.start + row;
-            xs.clone().map(move |x| self.map(x, y))
-        };
         fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
-            let texels = texels.iter_mut().zip(mapped_row(row));
+            let y = ys.start + row;
+            let texels_at = texels.iter_mut().zip(xs.clone());
             match self.kind {
-                DevKind::Cfa => texels.for_each(|(t, (sx, sy))| {
-                    let c = self.color(sx, sy);
-                    *t = [self.sample(data, sx, sy, c as usize), 0.0, 0.0, 1.0];
-                }),
-                DevKind::LinearRgb => texels.for_each(|(t, (sx, sy))| {
-                    let v = matrix.apply(self.camera_rgb(data, sx, sy));
+                DevKind::Cfa => {
+                    let mut levels = vec![0.0; xs.len()];
+                    self.mosaic_row(data, xs.clone(), y, &mut levels);
+                    texels_at
+                        .zip(levels)
+                        .for_each(|((t, _), level)| *t = [level, 0.0, 0.0, 1.0]);
+                }
+                DevKind::LinearRgb => texels_at.for_each(|(t, x)| {
+                    let v = matrix.apply(self.camera_rgb(data, x, y));
                     *t = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
                 }),
-                DevKind::Mono => texels.for_each(|(t, (sx, sy))| {
-                    let v = self.sample(data, sx, sy, 0);
+                DevKind::Mono => texels_at.for_each(|(t, x)| {
+                    let v = self.mono_light(data, x, y);
                     *t = [v, v, v, 1.0];
                 }),
             }
@@ -1301,6 +1368,13 @@ impl Develop {
     }
 
     fn mosaic_row<S: RawSample>(&self, data: &[S], xs: Range<usize>, y: usize, texels: &mut [f32]) {
+        self.sensor_row(data, xs.clone(), y, texels);
+        if let Some(highlights) = &self.highlights {
+            highlights.rebuild_mosaic_row(xs.start, y, texels, |x, y| self.site_level(data, x, y));
+        }
+    }
+
+    fn sensor_row<S: RawSample>(&self, data: &[S], xs: Range<usize>, y: usize, texels: &mut [f32]) {
         let levels = self.levels_along_row(xs.start, y);
         let walk = self.sensor_walk(xs.start, y);
         let blocks = texels.chunks_mut(levels.len());
@@ -1356,9 +1430,9 @@ impl Develop {
 
     fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {
         let pixels = match self.kind {
-            DevKind::Cfa => {
-                SourcePixels::Mosaic(self.mosaic(self.mosaic_texels(data, 0..self.ow, 0..self.oh)))
-            }
+            DevKind::Cfa => SourcePixels::Mosaic(
+                self.mosaic(self.mosaic_texels(data, 0..self.ow, 0..self.oh), UNBINNED),
+            ),
             DevKind::LinearRgb | DevKind::Mono => {
                 SourcePixels::Rgb(self.texels(data, 0..self.ow, 0..self.oh))
             }
@@ -1426,7 +1500,7 @@ impl Develop {
             DevKind::Cfa => {
                 let out = self.binned_mosaic_texels(data, bin, bw, bh);
                 Ok((
-                    SourcePixels::Mosaic(self.mosaic(out)),
+                    SourcePixels::Mosaic(self.mosaic(out, bin as u32)),
                     Primaries::REC709,
                     Size::new(bw as u32, bh as u32),
                 ))
@@ -1444,8 +1518,7 @@ impl Develop {
                         let mut cnt = 0u32;
                         for y in y0..y1 {
                             for x in x0..x1 {
-                                let (sx, sy) = self.map(x, y);
-                                let rgb = self.camera_rgb(data, sx, sy);
+                                let rgb = self.camera_rgb(data, x, y);
                                 acc.iter_mut().zip(rgb).for_each(|(a, v)| *a += v);
                                 cnt += 1;
                             }
@@ -1477,8 +1550,7 @@ impl Develop {
                         let mut cnt = 0u32;
                         for y in y0..y1 {
                             for x in x0..x1 {
-                                let (sx, sy) = self.map(x, y);
-                                sum += self.sample(data, sx, sy, 0);
+                                sum += self.mono_light(data, x, y);
                                 cnt += 1;
                             }
                         }
@@ -1520,9 +1592,12 @@ impl SampleLevels {
     }
 
     fn normalized(self, v: f32) -> f32 {
-        ((v - self.black) / self.range).max(0.0)
+        (v - self.black) / self.range
     }
 }
+
+const UNKNOWN_ISO: f32 = 400.0;
+const UNBINNED: u32 = 1;
 
 const CFA_COLOURS: usize = 3;
 
@@ -1737,8 +1812,15 @@ mod tests {
             ow,
             oh,
             wb: [1.0; 3],
-            cam: srgb_to_xyz(),
+            cam: Primaries::REC709.to_xyz(),
             as_shot: None,
+            calibration: None,
+            sensor: [fw, y0 + h],
+            active_area: [0, 0, fw, y0 + h],
+            mosaic_shading: None,
+            plane_gains: Default::default(),
+            highlights: None,
+            mosaic_noise: NoiseModel::typical_at_iso(UNKNOWN_ISO),
             cfa,
             cpp: if kind == DevKind::LinearRgb { 3 } else { 1 },
             kind,
@@ -1751,8 +1833,7 @@ mod tests {
     }
 
     fn mosaic_sample(dev: &Develop, data: &[u16], x: usize, y: usize) -> f32 {
-        let (sx, sy) = dev.map(x, y);
-        dev.sample(data, sx, sy, dev.color(sx, sy) as usize)
+        dev.site_level(data, x, y)
     }
 
     fn site_averaged_sample_by_sample(
@@ -2562,6 +2643,258 @@ mod tests {
     }
 
     #[test]
+    fn read_noise_below_black_averages_to_zero_in_every_colour() {
+        const BLACK: f32 = 512.0;
+        let side = 128;
+        let mut random = crate::testing::Gaussian::seeded(5);
+        let data: Vec<f32> = (0..side * side * 3)
+            .map(|_| BLACK + 12.0 * random.draw())
+            .collect();
+        let mean = |values: &[f32]| values.iter().sum::<f32>() / values.len() as f32;
+        for (kind, cfa) in [
+            (DevKind::Cfa, Some((2, [0, 1, 1, 2].as_slice()))),
+            (DevKind::LinearRgb, None),
+        ] {
+            let mut dev = develop(kind, cfa, side, (0, 0, side, side), Orient::Normal);
+            dev.blacklevel = vec![BLACK];
+            dev.whitelevel = [4096.0; 3];
+            for bin in [1, 4] {
+                let (pixels, _, _) = dev.binned(DevData::F32(&data), bin).unwrap();
+                let levels: Vec<f32> = match pixels {
+                    SourcePixels::Mosaic(m) => m.data,
+                    SourcePixels::Rgb(t) => t.iter().flat_map(|t| [t[0], t[1], t[2]]).collect(),
+                    SourcePixels::Rgb8(_) => panic!("developed pixels are mosaic or f32 rgb"),
+                };
+                assert!(levels.iter().any(|v| *v < 0.0), "{kind:?} bin {bin}");
+                assert!(mean(&levels).abs() < 1e-4, "{kind:?} bin {bin}");
+            }
+        }
+    }
+
+    fn clipping_glow(dev: &Develop, fw: usize, fh: usize) -> Vec<u16> {
+        let level = |x: usize, y: usize, k: usize| {
+            let d = |v: usize, n: usize| (v as f32 / n as f32 - 0.5) * 4.0;
+            let light = 1.7 * (-(d(x, fw).powi(2) + d(y, fh).powi(2))).exp() + 0.05;
+            let colour = match dev.kind {
+                DevKind::Cfa => dev.color(x, y) as usize,
+                DevKind::LinearRgb | DevKind::Mono => k,
+            };
+            let scene = [0.5, 0.75, 0.45][colour] * light;
+            (scene / dev.wb[colour] * 1000.0).min(1000.0) as u16
+        };
+        (0..fh)
+            .flat_map(|y| (0..fw).flat_map(move |x| (0..dev.cpp).map(move |k| (x, y, k))))
+            .map(|(x, y, k)| level(x, y, k))
+            .collect()
+    }
+
+    #[test]
+    fn full_tiled_and_binned_developments_all_see_rebuilt_highlights() {
+        let (fw, fh) = (96, 64);
+        for (kind, cfa) in [
+            (DevKind::Cfa, Some((2, [0, 1, 1, 2].as_slice()))),
+            (DevKind::LinearRgb, None),
+        ] {
+            let mut dev = develop(kind, cfa, fw, (0, 0, fw, fh), Orient::Rotate90);
+            dev.wb = [2.0, 1.0, 1.5];
+            let data = clipping_glow(&dev, fw, fh);
+            let source = |dev: &Develop| {
+                dev.source(DevData::U16(&data), SourceId("glow".into()), 1)
+                    .unwrap()
+            };
+            let brightest = |pixels: &SourcePixels| -> f32 {
+                match pixels {
+                    SourcePixels::Mosaic(m) => m.data.iter().copied().fold(0.0, f32::max),
+                    SourcePixels::Rgb(t) => t.iter().map(|t| t[1]).fold(0.0, f32::max),
+                    SourcePixels::Rgb8(_) => panic!("developed pixels are mosaic or f32 rgb"),
+                }
+            };
+            let clipped = brightest(&source(&dev).pixels);
+            dev.highlights = dev.highlights_of(DevData::U16(&data)).map(Arc::new);
+            let full = source(&dev);
+            let rebuilt = brightest(&full.pixels);
+            assert!(rebuilt > clipped * 1.12, "{kind:?}: {rebuilt} vs {clipped}");
+            let over_cap = brightest(&dev.binned(DevData::U16(&data), 2).unwrap().0);
+            let proxy = brightest(&bin_source_image(&full, 2).pixels);
+            for binned in [over_cap, proxy] {
+                assert!(
+                    binned > clipped * 1.1,
+                    "{kind:?}: binned {binned} vs {clipped}"
+                );
+            }
+            let (xs, ys) = (20..45, 30..70);
+            let tile = dev.texels(DevData::U16(&data), xs.clone(), ys.clone());
+            let whole = dev.texels(DevData::U16(&data), 0..dev.ow, 0..dev.oh);
+            let cut: Vec<[f32; 4]> = ys
+                .flat_map(|y| whole[y * dev.ow..][xs.clone()].to_vec())
+                .collect();
+            assert_eq!(tile, cut, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn linear_dngs_are_developed_with_their_gain_maps_and_radial_vignetting() {
+        let gain_map = |plane: u32, gain: f32| {
+            let grid = crate::dng::tests::GainMapGrid {
+                area: [0, 0, 32, 48],
+                plane: [plane, 1],
+                pitch: [1, 1],
+                points: [1, 1],
+                spacing: [1.0, 1.0],
+                origin: [0.5, 0.5],
+                map_planes: 1,
+            };
+            (
+                crate::dng::GAIN_MAP_ID,
+                crate::dng::tests::gain_map_params(grid, &[gain]),
+            )
+        };
+        let vignette: Vec<u8> = [0.5f64, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5]
+            .iter()
+            .flat_map(|v| v.to_be_bytes())
+            .collect();
+        let radial = (crate::dng::FIX_VIGNETTE_RADIAL_ID, vignette);
+        let dev = develop(
+            DevKind::LinearRgb,
+            None,
+            48,
+            (0, 0, 48, 32),
+            Orient::Rotate90,
+        );
+        let gains = DngShading {
+            dev: &dev,
+            lists: [
+                Some(crate::dng::tests::opcode_list(&[
+                    gain_map(0, 1.5),
+                    gain_map(2, 2.0),
+                ])),
+                Some(crate::dng::tests::opcode_list(&[radial])),
+            ],
+        }
+        .of_planes();
+        let shaded = Develop {
+            plane_gains: gains,
+            ..dev
+        };
+        let data = vec![400u16; 48 * 32 * 3];
+        let at = |x: usize, y: usize| shaded.camera_rgb(&data, x, y);
+        let (centre, corner) = (at(16, 24), at(0, 0));
+        for (got, want) in centre.iter().zip([0.6, 0.4, 0.8]) {
+            assert!((got - want).abs() < 0.01, "{centre:?}");
+        }
+        for (far, near) in corner.iter().zip(centre) {
+            assert!((far / near - 1.5).abs() < 0.05, "{corner:?} vs {centre:?}");
+        }
+    }
+
+    const ILLUMINANT_A: u16 = 17;
+    const ILLUMINANT_D65: u16 = 21;
+
+    fn calibrated_dng(extra: Vec<(u16, u16, u32, Vec<u8>)>) -> Vec<u8> {
+        const COLOR_MATRIX_1: u16 = 50721;
+        const COLOR_MATRIX_2: u16 = 50722;
+        const AS_SHOT_NEUTRAL: u16 = 50728;
+        let short = |v: u16| v.to_le_bytes().to_vec();
+        let mut tags = vec![
+            (
+                COLOR_MATRIX_1,
+                10,
+                9,
+                signed_rationals(&[0.95, -0.35, -0.10, -0.45, 1.30, 0.17, -0.06, 0.20, 0.62]),
+            ),
+            (
+                COLOR_MATRIX_2,
+                10,
+                9,
+                signed_rationals(&[0.80, -0.25, -0.09, -0.50, 1.35, 0.16, -0.12, 0.25, 0.66]),
+            ),
+            (AS_SHOT_NEUTRAL, 10, 3, signed_rationals(&[0.6, 1.0, 0.5])),
+            (
+                DngTag::CalibrationIlluminant1 as u16,
+                3,
+                1,
+                short(ILLUMINANT_A),
+            ),
+            (
+                DngTag::CalibrationIlluminant2 as u16,
+                3,
+                1,
+                short(ILLUMINANT_D65),
+            ),
+        ];
+        tags.extend(extra);
+        synthetic_dng_with(96, 96, 1, None, tags)
+    }
+
+    fn signed_rationals(values: &[f64]) -> Vec<u8> {
+        const DENOMINATOR: i32 = 10_000;
+        values
+            .iter()
+            .flat_map(|v| [(v * f64::from(DENOMINATOR)).round() as i32, DENOMINATOR])
+            .flat_map(i32::to_le_bytes)
+            .collect()
+    }
+
+    fn decoded(bytes: Vec<u8>) -> SourceImage {
+        decode(SourceId("dng".into()), 1, Arc::new(bytes))
+            .unwrap()
+            .expect("a DNG")
+    }
+
+    #[test]
+    fn a_dng_develops_the_same_on_every_decode_and_by_its_forward_matrices() {
+        let forward =
+            signed_rationals(&[0.60, 0.25, 0.1142, 0.25, 0.80, -0.05, 0.02, -0.10, 0.9049]);
+        let matrix = |img: &SourceImage| match &img.pixels {
+            SourcePixels::Mosaic(m) => m.cam_to_xyz,
+            _ => panic!("a CFA DNG decodes to a mosaic"),
+        };
+        let by_color_matrix = decoded(calibrated_dng(Vec::new()));
+        for _ in 0..8 {
+            let again = decoded(calibrated_dng(Vec::new()));
+            assert_eq!(matrix(&again), matrix(&by_color_matrix));
+            assert_eq!(again.as_shot, by_color_matrix.as_shot);
+        }
+        let by_forward_matrix = decoded(calibrated_dng(vec![
+            (DngTag::ForwardMatrix1 as u16, 10, 9, forward.clone()),
+            (DngTag::ForwardMatrix2 as u16, 10, 9, forward),
+        ]));
+        assert_ne!(matrix(&by_forward_matrix), matrix(&by_color_matrix));
+        for img in [&by_color_matrix, &by_forward_matrix] {
+            let white = matrix(img).apply([1.0; 3]);
+            for (got, want) in white.iter().zip(crate::color::Chromaticity::D65.to_xyz()) {
+                assert!((got - want).abs() < 1e-4, "{white:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dng_noise_profile_becomes_the_noise_of_the_mosaic_and_binning_averages_it() {
+        let profile: Vec<u8> = [3e-4f64, 2e-6]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let tag = (DngTag::NoiseProfile as u16, 12, 2, profile);
+        let img = decoded(calibrated_dng(vec![tag]));
+        let noise_of = |img: &SourceImage| match &img.pixels {
+            SourcePixels::Mosaic(m) => m.noise,
+            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => panic!("a CFA DNG decodes to a mosaic"),
+        };
+        let noise = noise_of(&img);
+        assert_eq!(
+            (noise.shot_gain, noise.read_variance),
+            ([3e-4; 3], [2e-6; 3])
+        );
+        let greens_averaged_in_a_bayer_bin_of_two = 2.0;
+        let binned = noise_of(&bin_source_image(&img, 2));
+        assert_eq!(binned.shot_gain[0], noise.shot_gain[0]);
+        assert_eq!(
+            binned.shot_gain[1],
+            noise.shot_gain[1] / greens_averaged_in_a_bayer_bin_of_two
+        );
+    }
+
+    #[test]
     fn dng_pincushion_warps_leave_no_blank_edges() {
         let warp =
             crate::dng::tests::rectilinear_params(&[[1.0, 0.08, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]);
@@ -2646,6 +2979,7 @@ mod tests {
                     data: vec![0.5; 256],
                     wb: [1.0; 3],
                     cam_to_xyz: Primaries::REC709.to_xyz(),
+                    noise: NoiseModel::typical_at_iso(UNKNOWN_ISO),
                 }),
             );
             img.shading = Some(Arc::new(g));

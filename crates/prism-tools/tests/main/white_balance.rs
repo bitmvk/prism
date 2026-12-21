@@ -2,10 +2,11 @@ use crate::common;
 use common::*;
 use prism_core::color::{Cct, Chromaticity, Primaries, bradford, cct_to_xy, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId, StackEntry};
+use prism_core::geom::Mat3;
 use prism_core::param_path;
 use prism_core::params::{ParamPath, ParamValue};
 use prism_core::tool::Caller;
-use prism_core::{Engine, Pt, Size, ToolId};
+use prism_core::{CameraCalibration, Engine, MeasuredIlluminant, Pt, Size, ToolId};
 
 const WB: &str = "bitmvk.white_balance";
 const AS_SHOT: &str = "as_shot";
@@ -389,4 +390,64 @@ fn a_v2_white_balance_is_left_alone_and_a_change_to_nothing_it_links_writes_noth
         after, custom_elsewhere,
         "a custom white away from the as-shot one stays as set"
     );
+}
+
+fn dual_illuminant_camera() -> [MeasuredIlluminant; 2] {
+    let measured = |kelvin, color_matrix| MeasuredIlluminant {
+        kelvin,
+        color_matrix: Mat3(color_matrix),
+        forward_matrix: None,
+        individual_calibration: Mat3::IDENTITY,
+    };
+    [
+        measured(
+            2856.0,
+            [[1.0, -0.4, 0.0], [-0.5, 1.3, 0.2], [-0.05, 0.25, 0.5]],
+        ),
+        measured(
+            6504.0,
+            [[0.9, -0.3, -0.1], [-0.4, 1.2, 0.2], [0.0, 0.2, 0.6]],
+        ),
+    ]
+}
+
+fn grey_card_under_tungsten_shot_at_daylight(name: &str) -> prism_core::io::SourceImage {
+    let [tungsten, daylight] = dual_illuminant_camera();
+    let on_sensor = |camera: &MeasuredIlluminant, white: Chromaticity| {
+        camera.color_matrix.apply(white.to_xyz())
+    };
+    let card = on_sensor(&tungsten, cct_to_xy(tungsten.kelvin, 0.0)).map(|v| 0.3 * v as f32);
+    let daylight_white = on_sensor(&daylight, Chromaticity::D65);
+    let cfa = prism_core::io::Cfa::bayer("RGGB");
+    let mut source = with_camera_white_balance(
+        mosaic_of_rgb(name, Size::new(32, 24), cfa, |_, _| card),
+        daylight_white.map(|v| 1.0 / v as f32),
+    );
+    let prism_core::io::SourcePixels::Mosaic(mosaic) = &mut source.pixels else {
+        panic!("a mosaic source holds a mosaic");
+    };
+    mosaic.cam_to_xyz = (daylight.color_matrix.inverse().unwrap()).mul(&Mat3::diag(daylight_white));
+    source.as_shot = Cct::from_xy(Chromaticity::D65);
+    source
+}
+
+#[test]
+fn custom_white_balance_develops_a_raw_with_the_matrices_of_the_chosen_light() {
+    let eng = engine();
+    let cast_at_tungsten = |name: &str, camera: Option<CameraCalibration>| {
+        let mut source = grey_card_under_tungsten_shot_at_daylight(name);
+        source.camera = camera.map(std::sync::Arc::new);
+        let mut rec = add_photo(&eng, source);
+        let id = push(&eng, &mut rec, WB, |_| {});
+        set(&eng, &mut rec, id, "mode", mode(CUSTOM));
+        set(&eng, &mut rec, id, "temperature", ParamValue::Float(2856.0));
+        set(&eng, &mut rec, id, "tint", ParamValue::Float(0.0));
+        let [r, g, b] = after(&eng, &rec, id);
+        (r / g - 1.0).abs().max((b / g - 1.0).abs())
+    };
+    let camera = CameraCalibration::from_measurements(&dual_illuminant_camera()).unwrap();
+    let calibrated = cast_at_tungsten("wb-calibrated", Some(camera));
+    let uncalibrated = cast_at_tungsten("wb-uncalibrated", None);
+    assert!(calibrated < 2e-3, "{calibrated}");
+    assert!(uncalibrated > 10.0 * calibrated, "{uncalibrated}");
 }

@@ -3,7 +3,8 @@ use crate::follow_context::{
     follow_a_changed_context, follow_and_say_what_was_written,
 };
 use crate::history::{Dir, History};
-use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit, StackEntry};
+use crate::stack::add_in_the_usual_order;
+use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit};
 use prism_core::tool::Caller;
 use prism_core::{Engine, Instance, Registry};
 use std::cell::OnceCell;
@@ -636,7 +637,7 @@ impl Document {
         let id = instance.id();
         let Applied { out, pending } = self.apply(eng, change, |rec| {
             assert!(
-                rec.push(place, StackEntry::Tool(instance)),
+                add_in_the_usual_order(rec, eng.registry(), place, instance),
                 "a pending tool's place is in the record"
             )
         });
@@ -671,7 +672,7 @@ impl Document {
             let mut with = EditRecord::clone(rec);
             with.edit(registry, |with| {
                 assert!(
-                    with.push(*place, StackEntry::Tool(instance.clone())),
+                    add_in_the_usual_order(with, registry, *place, instance.clone()),
                     "a pending tool's place is in the record"
                 )
             });

@@ -363,6 +363,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
                 data,
                 wb: [1.9, 1.0, 1.4],
                 cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
             }),
         ))
         .unwrap();
@@ -719,6 +720,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
                 data,
                 wb: [2.0, 1.0, 1.5],
                 cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
             }),
         ))
         .unwrap();
@@ -902,6 +904,7 @@ fn big_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
             data,
             wb: [1.9, 1.0, 1.4],
             cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
         }),
     ))
     .unwrap()
@@ -914,13 +917,12 @@ fn originals_keep_the_raw_block() {
     let bilinear = ToolId::new("bitmvk.demosaic.bilinear");
     assert_ne!(rec.raw().unwrap().demosaic.tool(), &bilinear);
     eng.set_demosaic(&mut rec, &bilinear).unwrap();
-    for tool in ["bitmvk.raw.highlight_clip", VIGNETTE_CORRECTION] {
-        let def = eng.registry().tool(&ToolId::new(tool)).unwrap().clone();
-        rec.edit(eng.registry(), |rec| {
-            let inst = rec.instance(&def);
-            rec.raw_mut().unwrap().tools.push(inst);
-        });
-    }
+    let vignette = ToolId::new(VIGNETTE_CORRECTION);
+    let def = eng.registry().tool(&vignette).unwrap().clone();
+    rec.edit(eng.registry(), |rec| {
+        let inst = rec.instance(&def);
+        rec.raw_mut().unwrap().tools.push(inst);
+    });
     assert_eq!(original_zoomed_record(&eng, &rec).raw(), rec.raw());
 }
 
@@ -1128,6 +1130,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
                 data,
                 wb: [1.85, 1.0, 1.45],
                 cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
             }),
         ))
         .unwrap();
@@ -1785,6 +1788,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
                 data,
                 wb: [1.9, 1.0, 1.45],
                 cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
             }),
         ))
         .unwrap();
@@ -3360,6 +3364,7 @@ fn measure_zoom_and_geometry_latency() {
             data,
             wb: [1.0, 1.0, 1.0],
             cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
         }),
     );
     let (source, rec) = eng.add_source(src).unwrap();

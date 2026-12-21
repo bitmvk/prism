@@ -8,6 +8,7 @@ use crate::engine::{
 use crate::error::{EngineError, Result};
 use crate::exec::proxy_content_key;
 use crate::exec::{Exec, Region, Stop, Switches};
+use crate::export::Sharpening;
 use crate::geom::Size;
 use crate::gpu::{Stitcher, TileTarget, rgba_f32};
 use crate::host::HostData;
@@ -125,6 +126,7 @@ pub struct Render<'a> {
     pub(crate) purpose: Purpose,
     pub(crate) cancel: Option<Cancel<'a>>,
     pub(crate) identity_tools: IdentityTools,
+    pub(crate) output_sharpening: Option<Sharpening>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +165,13 @@ impl<'a> Render<'a> {
             purpose,
             cancel: None,
             identity_tools: IdentityTools::Skipped,
+            output_sharpening: None,
         }
+    }
+
+    pub(crate) fn sharpening_the_output(mut self, sharpening: Option<Sharpening>) -> Self {
+        self.output_sharpening = sharpening;
+        self
     }
 
     pub fn cancel_when(mut self, stale: Cancel<'a>) -> Self {
@@ -272,6 +280,7 @@ impl Target for Display {
         };
         let spaces = Spaces {
             working: &rec.working(),
+            light: ex.pass.src.light,
             output: rec.output(),
         };
         eng.render_tiles_from(ex, out, |work, frame_px, rect, hold| {
@@ -493,10 +502,12 @@ impl Run<'_, '_> {
         };
         let mut stitch = Stitcher::new(out);
         let mut tile = TileTarget::new(tile_format);
+        let light = ex.pass.src.light;
         eng.render_tiles_from(ex, out, |work, frame_px, rect, hold| {
             let tex = tile.fitting(eng.gpu(), rect.size());
             let spaces = Spaces {
                 working: &rec.working(),
+                light,
                 output: &target,
             };
             eng.encode_tile(work, spaces, frame_px, rect, &tex, hold);
@@ -556,10 +567,11 @@ impl Engine {
     ) -> Result<(T::Output, RenderStats)> {
         let ctx = RenderCtx::new(self, render.purpose.turn_class(), render.cancel);
         let res = self.resolve_with(rec, render.identity_tools);
+        let switches = Switches::of(render.purpose).sharpening_the_output(render.output_sharpening);
         let crate::exec::Planned {
             plan,
             result: rendered,
-        } = ctx.run_planned(&res, src, view, stop, Switches::of(render.purpose), |ex| {
+        } = ctx.run_planned(&res, src, view, stop, switches, |ex| {
             let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
             let output = into.collect(Run {
                 eng: self,

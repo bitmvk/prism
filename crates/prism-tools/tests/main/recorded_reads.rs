@@ -64,6 +64,10 @@ fn counted_as(id: &str, script: &str, calls: &Arc<AtomicU32>) -> ToolDef {
         ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
             .unwrap();
     prism_tools::attach_hooks(&mut def).unwrap();
+    counting_probes(def, calls)
+}
+
+fn counting_probes(mut def: ToolDef, calls: &Arc<AtomicU32>) -> ToolDef {
     let probe = def.callbacks.frame_probe().unwrap().clone();
     let real = probe.compute.clone();
     let calls = calls.clone();
@@ -119,6 +123,32 @@ fn a_probe_reruns_for_exactly_the_params_it_read_last_time() {
         3,
         "the first result, which read only `b`, still holds"
     );
+}
+
+#[test]
+fn dragging_dehaze_reuses_the_haze_probe() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let mut def = builtin_variant("bitmvk.presence");
+    def.id = prism_core::ToolId::new("test.counted_presence");
+    let def = counting_probes(def, &calls);
+    let mut reg = registry();
+    reg.add_tool(def).unwrap();
+    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
+    let mut rec = pattern_record(&eng, "dehaze-drag");
+    let id = push(&eng, &mut rec, "test.counted_presence", |p| {
+        set_field(p, "presence", "dehaze", 10.0f32)
+    });
+    render(&eng, &rec);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    for dehaze in [30.0f32, 80.0, -40.0] {
+        rec.edit(eng.registry(), |rec| {
+            let inst = rec.find_mut(id).unwrap();
+            let mut params = inst.params_checked_on_drop(eng.registry());
+            set_field(&mut params, "presence", "dehaze", dehaze);
+        });
+        render(&eng, &rec);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "dehaze {dehaze}");
+    }
 }
 
 const READS_NOTHING: &str = "return { probe = function(p, ctx, img) return { 1, 0, 0, 0 } end }";

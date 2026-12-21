@@ -58,7 +58,14 @@ pub(crate) fn tap_raw(s: &mut State) {
     }
 }
 
-pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<PanelParts> {
+pub(crate) fn raw_panel(
+    s: &State,
+    eng: &Engine,
+    rec: &EditRecord,
+    k: &Kit,
+    width: f32,
+    scale: f32,
+) -> Option<PanelParts> {
     let t = tok::theme(true);
     let raw = rec.raw()?;
     if s.panel()
@@ -81,6 +88,7 @@ pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<Pan
             ),
         );
     }
+    let noise_reduction = raw_noise_reduction_controls(s, eng, rec, k, width, scale);
     let vignette = raw_vignette_row(s, rec);
     let warp = raw_lens_warp_rows(s, rec);
     let header = row()
@@ -108,6 +116,7 @@ pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<Pan
                     .color(t.text_secondary)
             }))
             .child(r)
+            .children(noise_reduction)
             .children(vignette)
             .children(warp)
             .child(lens_profiles_row(s)),
@@ -273,6 +282,35 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
 }
 
 pub(crate) const VIGNETTE_CORRECTION: &str = "bitmvk.raw.vignette";
+
+pub(crate) const RAW_NOISE_REDUCTION: &str = "bitmvk.raw.noise_reduction";
+
+pub(crate) fn raw_noise_reduction_controls(
+    s: &State,
+    eng: &Engine,
+    rec: &EditRecord,
+    k: &Kit,
+    width: f32,
+    scale: f32,
+) -> Option<El> {
+    let def = eng.registry().tool(&ToolId::new(RAW_NOISE_REDUCTION))?;
+    let inst = rec.raw()?.tools.iter().find(|t| t.tool() == &def.id)?;
+    let ctl = crate::tool_panel::Ctl::new(k, inst.id(), width, scale, s);
+    let controls = def.params.iter().filter(|spec| !spec.hidden).map(|spec| {
+        let path = ParamPath::key(&spec.key);
+        ctl.value(&crate::tool_panel::ParamItem::of_spec(
+            spec,
+            inst.params().at(&path),
+            path,
+        ))
+    });
+    Some(
+        col()
+            .key(crate::raw_panel::keys::RAW_NOISE_REDUCTION)
+            .w_full()
+            .children(controls),
+    )
+}
 
 pub(crate) const LENS_SWITCHES: [&str; 3] = ["vignetting", "distortion", "chromatic_aberration"];
 
@@ -541,5 +579,6 @@ pub(crate) mod keys {
     pub(crate) const LENS_PROFILES_HEADER: &str = "lens-profiles-header";
     pub(crate) const RAW_HEADER: &str = "raw-header";
     pub(crate) const RAW_LENS_PROFILES: &str = "raw-lens-profiles";
+    pub(crate) const RAW_NOISE_REDUCTION: &str = "raw-noise-reduction";
     pub(crate) const RAW_VIGNETTE: &str = "raw-vignette";
 }

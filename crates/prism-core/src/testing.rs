@@ -2,6 +2,7 @@ use crate::color::Primaries;
 use crate::edit::{EditRecord, SourceId};
 use crate::geom::Size;
 use crate::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use crate::noise::NoiseModel;
 use crate::util::{hash_bytes, mix};
 use crate::{Engine, GpuContext, Source};
 use std::path::PathBuf;
@@ -102,6 +103,7 @@ pub fn mosaic_texels_source(name: &str, size: Size, cfa: Cfa, data: Vec<f32>) ->
         data,
         wb: [1.0; 3],
         cam_to_xyz: Primaries::REC709.to_xyz(),
+        noise: NoiseModel::of_a_typical_sensor_at_base_iso(),
     };
     SourceImage::new(
         SourceId(name.into()),
@@ -120,6 +122,14 @@ pub fn with_camera_white_balance(mut img: SourceImage, wb: [f32; 3]) -> SourceIm
     img
 }
 
+pub fn with_sensor_noise(mut img: SourceImage, noise: NoiseModel) -> SourceImage {
+    let SourcePixels::Mosaic(mosaic) = &mut img.pixels else {
+        panic!("only a mosaic carries the noise of its sensor");
+    };
+    mosaic.noise = noise;
+    img
+}
+
 pub fn mosaic_of_rgb(
     name: &str,
     size: Size,
@@ -130,6 +140,27 @@ pub fn mosaic_of_rgb(
     mosaic_source(name, size, cfa, move |x, y| {
         scene(x, y)[colors.color_at(x, y) as usize]
     })
+}
+
+pub struct Gaussian {
+    state: u64,
+}
+
+impl Gaussian {
+    pub fn seeded(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn uniform(&mut self) -> f64 {
+        self.state = self.state.wrapping_add(1);
+        let bits = crate::util::mix(self.state, 0) >> 11;
+        (bits as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    pub fn draw(&mut self) -> f32 {
+        let radius = (-2.0 * self.uniform().ln()).sqrt();
+        (radius * (std::f64::consts::TAU * self.uniform()).cos()) as f32
+    }
 }
 
 pub fn temp_dir(test: &str) -> PathBuf {

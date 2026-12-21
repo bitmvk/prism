@@ -35,7 +35,7 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 | Crate | What it is |
 |---|---|
 | `crates/prism-core` | Color management, ICC, parameter schema → WGSL codegen, tool registry (naga-validated), edit record with masked ministacks, tiled GPU executor (wgpu), raw decoding (rawler), export |
-| `prism-tools` | Submodule of [bitmvk/prism-tools](https://github.com/bitmvk/prism-tools), where every tool is developed and released: tone, color, curves, HSL, grading, LUT, sharpen, noise reduction, blur, geometry, masks, lens corrections, demosaic |
+| `prism-tools` | Submodule of [bitmvk/prism-tools](https://github.com/bitmvk/prism-tools), where every tool is developed and released: tone, color, curves, HSL, grading, LUT, sharpen, noise reduction, blur, lens blur, grain, vignette, geometry, masks, lens corrections, demosaic |
 | `crates/prism-tools` | Bundles the pinned `prism-tools` packages into the app, and installs newer ones from tool sources (`bitmvk/prism-tools` by default) |
 | `crates/prism-editor` | The editor app (Rune UI) shared by every platform: library, editor, masks, export, and the API each binary starts it with in its layout (`prism_editor::{Layout, Shell, app}`, with the platform's media through `prism_editor::editor::platform`); `cargo run -p prism-editor --bin prism-phone` runs the phone layout on desktop |
 | `crates/prism-android` | The Android app: a thin shell over `prism-editor` (entry point, MediaStore and HEIC bridge, Kotlin activity, manifest and resources) |
@@ -50,6 +50,9 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 - **User-ordered stack**; masks are *ministacks* (`out = mix(in, stack(in), mask)`), nestable.
   Rendering into `render::Coverage` gives a mask as it lies on the rendered photo (for overlays). Brush
   strokes stay vectors; painting only rasterizes the new dabs on a cached mask layer.
+  A mask source with `matte = true` (Subject) says its soft values are mixed pixels, not fades:
+  the ministack then edits a foreground plate estimated from that matte alone and composites
+  `in + mask · (stack(plate) − plate)`, so brightening hair does not brighten the sky between it.
 - **Tools are data**: WGSL for pixel math and Luau for hooks (handles, linked values, probes,
   bakes, migrations); every built-in tool is such a package, as capable as one a user adds.
   A typed parameter schema drives the UI, the sidecar and the shader uniforms.

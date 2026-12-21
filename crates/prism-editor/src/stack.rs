@@ -1,7 +1,33 @@
 use super::*;
+use prism_core::tool::Advisory;
 
 pub(crate) fn place(s: &State) -> Place {
     s.masks.open_mask().map_or(Place::Stack, Place::Mask)
+}
+
+fn usually_comes_before(registry: &Registry, tool: &ToolId, other: &ToolId) -> bool {
+    let advises = |of: &ToolId, advice: Advisory| {
+        registry
+            .tool(of)
+            .is_some_and(|def| def.advisories.contains(&advice))
+    };
+    advises(tool, Advisory::Before(other.clone())) || advises(other, Advisory::After(tool.clone()))
+}
+
+pub(crate) fn add_in_the_usual_order(
+    rec: &mut RecordEdit<'_>,
+    registry: &Registry,
+    place: Place,
+    added: Instance,
+) -> bool {
+    let entries = rec.entries_at(place);
+    let at = entries
+        .iter()
+        .position(|e| {
+            matches!(e, StackEntry::Tool(i) if usually_comes_before(registry, added.tool(), i.tool()))
+        })
+        .unwrap_or(entries.len());
+    rec.insert(place, at, StackEntry::Tool(added))
 }
 
 pub(crate) fn entries_rendered_before<'a>(
@@ -99,7 +125,7 @@ pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
     s.apply(Change::COMPLETED, |rec| {
         let inst = rec.instance(&def);
         new_id = Some(inst.id());
-        rec.push(place, StackEntry::Tool(inst));
+        add_in_the_usual_order(rec, eng.registry(), place, inst);
     });
     match new_id {
         Some(id) => s.open_the_committed_tool(id),

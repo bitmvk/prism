@@ -48,11 +48,59 @@ fn a_brush_builds_on_the_dabs_before_it() {
 }
 
 #[test]
-fn a_brush_may_not_read_the_image_under_its_dabs() {
+fn a_brush_reads_the_image_under_its_dabs_only_when_image_when_names_what_turns_that_on() {
     let reads = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { \
                  return core_dab_base() * textureLoad(core_input, vec2i(0), 0).r; }";
     let msg = refusal(package(BRUSH, "", &[("shader.wgsl", reads)]));
-    assert!(msg.contains("may not read `core_input`"), "{msg}");
+    assert!(msg.contains("unless `image_when`"), "{msg}");
+    let follow =
+        "[[params]]\nkey = \"follow\"\nlabel = \"Follow\"\nkind = { bool = { default = false } }\n";
+    let reads_when_following = format!("{BRUSH}image_when = [\"follow\"]\n");
+    Registry::new(DeviceLimits::MOBILE)
+        .add_tool(package(
+            &reads_when_following,
+            follow,
+            &[("shader.wgsl", reads)],
+        ))
+        .unwrap();
+}
+
+#[test]
+fn a_brush_that_looks_under_each_dab_once_reads_what_it_found_while_image_when_holds() {
+    let reads_what_nothing_found = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { \
+                                    return core_dab_base() * core_image_under_dab(0u).r; }";
+    let msg = refusal(package(
+        BRUSH,
+        "",
+        &[("shader.wgsl", reads_what_nothing_found)],
+    ));
+    assert!(msg.contains("defines `fn image_under_dab"), "{msg}");
+
+    let looks =
+        "fn image_under_dab(dab: CoreDab, p: Params) -> vec4f { return vec4f(dab.radius); }";
+    let never_reads = format!(
+        "{looks}\nfn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {{ return core_dab_base(); }}"
+    );
+    let msg = refusal(package(BRUSH, "", &[("shader.wgsl", &never_reads)]));
+    assert!(msg.contains("never calls `core_image_under_dab`"), "{msg}");
+
+    let looks_and_reads = format!("{looks}\n{reads_what_nothing_found}");
+    let msg = refusal(package(BRUSH, "", &[("shader.wgsl", &looks_and_reads)]));
+    assert!(
+        msg.contains("runs only while the brush reads the image"),
+        "{msg}"
+    );
+
+    let follow =
+        "[[params]]\nkey = \"follow\"\nlabel = \"Follow\"\nkind = { bool = { default = false } }\n";
+    let looks_when_following = format!("{BRUSH}image_when = [\"follow\"]\n");
+    Registry::new(DeviceLimits::MOBILE)
+        .add_tool(package(
+            &looks_when_following,
+            follow,
+            &[("shader.wgsl", &looks_and_reads)],
+        ))
+        .unwrap();
 }
 
 #[test]
@@ -142,25 +190,79 @@ fn two_reaching_passes(first_reach: &str) -> String {
     )
 }
 
-#[test]
-fn a_tools_reach_is_the_sum_of_its_running_passes_reaches_in_render_px() {
-    let def = package(
-        &two_reaching_passes("{ param = \"radius\", times = 2.0, render_px = 1, along = \"x\" }"),
+fn reaching_pass(name: &str, reach: &str, extra: &str, writes: &str) -> String {
+    format!(
+        "[[kind.passes]]\nname = \"{name}\"\nwgsl = \"p.wgsl\"\nreach = {reach}\n{extra}\
+         writes = {{ name = \"{writes}\", format = \"r32f\" }}\n\n"
+    )
+}
+
+fn filter_of(passes: &[String]) -> ToolDef {
+    package(
+        &format!("type = \"filter\"\noutput = \"out\"\n\n{}", passes.concat()),
         LENGTH_PARAMS,
         &[("p.wgsl", ONE_PASS)],
-    );
+    )
+}
+
+#[test]
+fn a_tools_reach_is_its_farthest_chain_of_reads_per_axis_in_render_px() {
+    let def = filter_of(&[
+        reaching_pass(
+            "across",
+            "{ param = \"radius\", times = 2.0, render_px = 1, along = \"x\" }",
+            "when = [\"radius\"]\n",
+            "across",
+        ),
+        reaching_pass("unread", "{ render_px = 10 }", "", "unread"),
+        reaching_pass("down", "{ render_px = 3, along = \"y\" }", "", "down"),
+        reaching_pass(
+            "out",
+            "{ source_px = 4 }",
+            "reads = [\"across\", \"down\"]\n",
+            "out",
+        ),
+    ]);
     let half = Ctx::new(0.5, Size::new(100, 100), Rect::default());
     let p = def.default_params();
     assert_eq!(
         def.reach(Caller::Plan, &p, &half).unwrap(),
-        ReachPx { x: 2, y: 2 },
-        "4 source px at half size, from the pass that runs"
+        ReachPx { x: 2, y: 3 + 2 },
+        "4 source px at half size on top of the 3 px `down` reaches; the skipped and unread passes add nothing"
     );
     let wide = p.with("radius", 3.0f32);
     assert_eq!(
         def.reach(Caller::Plan, &wide, &half).unwrap(),
-        ReachPx { x: 2 + 4, y: 2 },
-        "1 render px plus twice 3 source px at half size, along x only"
+        ReachPx {
+            x: 1 + 3 + 2,
+            y: 3 + 2
+        },
+        "parallel reads reach as far as the farther one along each axis, not their sum"
+    );
+}
+
+#[test]
+fn a_skipped_pass_reaches_as_far_as_its_fallback() {
+    let def = filter_of(&[
+        reaching_pass("down", "{ render_px = 3, along = \"y\" }", "", "down"),
+        reaching_pass(
+            "across",
+            "{ render_px = 5, along = \"x\" }",
+            "when = [\"radius\"]\nfallback = \"down\"\nreads = [\"down\"]\n",
+            "across",
+        ),
+        reaching_pass("out", "{ render_px = 0 }", "reads = [\"across\"]\n", "out"),
+    ]);
+    let full = Ctx::new(1.0, Size::new(100, 100), Rect::default());
+    let p = def.default_params();
+    assert_eq!(
+        def.reach(Caller::Plan, &p, &full).unwrap(),
+        ReachPx { x: 0, y: 3 }
+    );
+    assert_eq!(
+        def.reach(Caller::Plan, &p.with("radius", 1.0f32), &full)
+            .unwrap(),
+        ReachPx { x: 5, y: 3 }
     );
 }
 
@@ -311,4 +413,66 @@ fn every_registry_holds_the_core_bitmap_mask_and_no_package_takes_a_core_id() {
     );
     let mut reg = reg;
     assert!(reg.replace_tool(impostor).is_err());
+}
+
+#[test]
+fn only_a_tool_reading_the_mosaic_may_include_its_raw_noise() {
+    let one_pass = "type = \"filter\"\noutput = \"out\"\n\n[[kind.passes]]\nname = \"p\"\nwgsl = \"p.wgsl\"\n\
+                    writes = { name = \"out\", format = \"r32f\" }\n";
+    let calls_the_noise =
+        "fn run(ctx: PassCtx, p: Params) -> f32 { return core_raw_noise(0u).shot_gain; }";
+    let included = format!("#include \"core/raw_noise.wgsl\"\n{calls_the_noise}");
+    let refused = Registry::new(DeviceLimits::MOBILE)
+        .add_tool(package(one_pass, "", &[("p.wgsl", &included)]))
+        .expect_err("a mask tool may not include the raw noise");
+    assert!(
+        refused
+            .to_string()
+            .contains("only `input = \"mosaic\"` tools may include it"),
+        "{refused}"
+    );
+    let unresolved = Registry::new(DeviceLimits::MOBILE)
+        .add_tool(package(one_pass, "", &[("p.wgsl", calls_the_noise)]))
+        .expect_err("the prelude holds no raw noise");
+    assert!(
+        matches!(&unresolved, RegisterError::Shader { unresolved_name: Some(n), .. } if n == "core_raw_noise"),
+        "{unresolved}"
+    );
+}
+
+#[test]
+fn only_a_mask_source_may_say_its_mask_is_a_matte() {
+    let one_pass = |output: &str| {
+        let format = if output == "mask" { "r32f" } else { "rgba32f" };
+        format!(
+            "type = \"filter\"\noutput = \"out\"\n\n[[kind.passes]]\nname = \"p\"\nwgsl = \"p.wgsl\"\n\
+             writes = {{ name = \"out\", format = \"{format}\" }}\n"
+        )
+    };
+    let matte = |output: &str| {
+        let toml = prism_core::package::in_this_package_format(&format!(
+            "id = \"user.matte\"\nversion = 1\nname = \"Matte\"\nicon = \"icon.svg\"\n\
+             output = \"{output}\"\nmatte = true\n\n[kind]\n{}",
+            one_pass(output)
+        ));
+        let files: Vec<(&str, &str)> = vec![
+            ("tool.toml", &toml),
+            ("icon.svg", "<svg/>"),
+            ("p.wgsl", ONE_PASS),
+        ];
+        let def = ToolDef::from_files(&|n| {
+            (files.iter().find(|(f, _)| *f == n)).map(|(_, b)| b.as_bytes().to_vec())
+        })
+        .unwrap();
+        assert!(def.matte, "`matte = true` reaches the definition");
+        Registry::new(DeviceLimits::MOBILE).add_tool(def)
+    };
+    matte("mask").expect("a mask source may be a matte");
+    let image = matte("image").expect_err("an image is no matte");
+    assert!(
+        image
+            .to_string()
+            .contains("`matte = true` is for mask sources"),
+        "{image}"
+    );
 }

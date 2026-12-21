@@ -722,20 +722,23 @@ fn at_the_phone_budget_a_drag_above_three_range_layers_rebuilds_no_range_mask_or
 }
 
 #[test]
-fn guided_runs_are_counted_and_cached() {
+fn full_resolution_keys_are_counted_cached_and_skip_the_analysis_mask() {
     let eng = engine();
-    let mut rec = step_record(&eng, "guided-cache");
+    let mut rec = step_record(&eng, "full-resolution-cache");
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);
     let mask = |rec: &EditRecord| mask(&eng, rec, id, FULL).2;
     let a = mask(&rec);
     let d = eng.debug_stats();
-    assert_eq!(d.range_guided, 1, "{d:?}");
-    assert_eq!((d.range_inputs, d.range_masks), (1, 1));
+    assert_eq!(d.range_full_resolution_keys, 1, "{d:?}");
+    assert_eq!((d.range_inputs, d.range_masks), (1, 0));
     let b = mask(&rec);
     let d = eng.debug_stats();
-    assert_eq!(d.range_guided, 1, "guided result reused");
-    assert_eq!((d.range_inputs, d.range_masks), (1, 1));
+    assert_eq!(
+        d.range_full_resolution_keys, 1,
+        "full resolution key reused"
+    );
+    assert_eq!((d.range_inputs, d.range_masks), (1, 0));
     assert_eq!(a, b);
 }
 
@@ -812,4 +815,170 @@ fn freeze_mask_ignores_geometry_above_the_stack() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0, f32::max);
     assert!(d < 1e-3 + U8_STEP, "frozen mask differs by {d}");
+}
+
+const LUMINANCE_SLIDER_TOP: f32 = 2.218_784;
+const SKY: f32 = 0.5;
+const TWIG_LUMINANCES: [f32; 3] = [0.02, 0.06, 0.12];
+const TWIG_WIDTH_PX: u32 = 3;
+const TWIG_SPACING_PX: u32 = 256;
+const TWIG_W: u32 = 4096;
+const TWIG_H: u32 = 512;
+
+fn twig_at(x: u32) -> Option<f32> {
+    let slot = x / TWIG_SPACING_PX;
+    let within = x % TWIG_SPACING_PX;
+    (slot >= 1 && within < TWIG_WIDTH_PX)
+        .then(|| TWIG_LUMINANCES[(slot as usize - 1) % TWIG_LUMINANCES.len()])
+}
+
+fn twigs_on_a_sky(eng: &Engine, name: &str) -> Photo {
+    record_with(eng, name, Size::new(TWIG_W, TWIG_H), |x, y| {
+        let grain = 0.02 * (x as f32 * 0.91).sin() * (y as f32 * 0.57).cos();
+        let v = twig_at(x).unwrap_or(SKY * (1.0 + grain));
+        [v; 3]
+    })
+}
+
+fn luminance_layer(
+    eng: &Engine,
+    rec: &mut EditRecord,
+    lo: f32,
+    hi: f32,
+    feather: f32,
+) -> MaskLayer {
+    let src = inst(eng, rec, "bitmvk.mask.luminance", |p| {
+        p.set("range", RangeVal { lo, hi, feather })
+    });
+    layer(src, Combine::Add)
+}
+
+#[test]
+fn thin_dark_twigs_stay_out_of_a_sky_mask_at_twice_the_analysis_size() {
+    let render = |tile: Option<u32>| {
+        let eng = engine();
+        if let Some(t) = tile {
+            eng.set_max_tile(t);
+        }
+        let mut rec = twigs_on_a_sky(&eng, "twigs");
+        let l = luminance_layer(&eng, &mut rec, 0.65, LUMINANCE_SLIDER_TOP, 0.05);
+        let id = push_range(&eng, &mut rec, vec![l]);
+        mask(&eng, &rec, id, FULL)
+    };
+    let (w, h, m) = render(None);
+    assert_eq!((w, h), (TWIG_W, TWIG_H));
+    let mut worst_twig = 0.0f32;
+    let mut weakest_sky = 1.0f32;
+    for y in 0..h {
+        for x in TWIG_SPACING_PX..w {
+            let v = m[(y * w + x) as usize];
+            match twig_at(x) {
+                Some(_) => worst_twig = worst_twig.max(v),
+                None if x % TWIG_SPACING_PX > TWIG_SPACING_PX / 4 => {
+                    weakest_sky = weakest_sky.min(v)
+                }
+                None => {}
+            }
+        }
+    }
+    assert!(
+        worst_twig < 0.05,
+        "the sky mask bleeds {worst_twig} onto a twig"
+    );
+    assert!(
+        weakest_sky > 0.95,
+        "open sky is selected only {weakest_sky}"
+    );
+    let (_, _, tiled) = render(Some(512));
+    let d = m
+        .iter()
+        .zip(&tiled)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(d < 1e-6, "tiled differs from untiled by {d}");
+}
+
+const HIGHLIGHT_COLUMNS: [f32; 4] = [0.5, 2.0, 8.0, 100.0];
+
+fn highlight_columns(eng: &Engine, name: &str) -> Photo {
+    let w = 1024;
+    record_with(eng, name, Size::new(w, 256), move |x, _| {
+        [HIGHLIGHT_COLUMNS[(x * HIGHLIGHT_COLUMNS.len() as u32 / w) as usize]; 3]
+    })
+}
+
+fn column_centres(w: u32, m: &[f32]) -> Vec<f32> {
+    let n = HIGHLIGHT_COLUMNS.len() as u32;
+    (0..n)
+        .map(|c| m[(128 * w + (2 * c + 1) * w / (2 * n)) as usize])
+        .collect()
+}
+
+#[test]
+fn a_luminance_range_above_white_tells_two_stops_from_eight() {
+    let eng = engine();
+    let mut rec = highlight_columns(&eng, "highlights");
+    let index_of_8 = 1.0 + 0.304_696 * 3.0;
+    let l = luminance_layer(&eng, &mut rec, index_of_8 - 0.1, index_of_8 + 0.1, 0.05);
+    let id = push_range(&eng, &mut rec, vec![l]);
+    let (w, _, m) = mask(&eng, &rec, id, FULL);
+    let at = column_centres(w, &m);
+    assert!(at[2] > 0.99, "Y = 8 is selected: {at:?}");
+    for (c, v) in at.iter().enumerate().filter(|(c, _)| *c != 2) {
+        assert!(*v < 0.01, "Y = {} stays out: {at:?}", HIGHLIGHT_COLUMNS[c]);
+    }
+}
+
+#[test]
+fn a_range_reaching_the_top_of_the_slider_selects_every_brighter_highlight() {
+    let eng = engine();
+    let mut rec = highlight_columns(&eng, "open-top");
+    let l = luminance_layer(&eng, &mut rec, 1.2, LUMINANCE_SLIDER_TOP, 0.05);
+    let id = push_range(&eng, &mut rec, vec![l]);
+    let (w, _, m) = mask(&eng, &rec, id, FULL);
+    let at = column_centres(w, &m);
+    assert!(at[0] < 0.01, "Y = 0.5 stays out: {at:?}");
+    assert!(
+        at[1..].iter().all(|v| *v > 0.99),
+        "2, 8 and 100 are in: {at:?}"
+    );
+    let top = eng
+        .registry()
+        .tool(&prism_core::ToolId("bitmvk.mask.luminance".into()))
+        .and_then(|t| t.params.kind_at(param_path!("range")).cloned());
+    assert!(
+        matches!(top, Some(prism_core::ParamKind::Range { max, .. }) if max == LUMINANCE_SLIDER_TOP),
+        "the slider top is where the shader's index stops: {top:?}"
+    );
+}
+
+const SKIN: [f32; 3] = [0.45, 0.3, 0.22];
+const SKY_BLUE: [f32; 3] = [0.1, 0.2, 0.5];
+const STOPS_AROUND_THE_PICK: [f32; 5] = [-2.0, -1.0, 0.0, 1.0, 2.0];
+
+#[test]
+fn a_picked_color_stays_selected_two_stops_either_side_and_leaves_other_hues() {
+    let eng = engine();
+    let columns = STOPS_AROUND_THE_PICK.len() as u32 + 1;
+    let w = 1200;
+    let mut rec = record_with(&eng, "exposures", Size::new(w, 200), move |x, _| {
+        let c = (x * columns / w) as usize;
+        match STOPS_AROUND_THE_PICK.get(c) {
+            Some(stops) => SKIN.map(|v| v * stops.exp2()),
+            None => SKY_BLUE,
+        }
+    });
+    let l = color_layer(&eng, &mut rec, SKIN);
+    let id = push_range(&eng, &mut rec, vec![l]);
+    let (w, _, m) = mask(&eng, &rec, id, FULL);
+    let at: Vec<f32> = (0..columns)
+        .map(|c| m[(100 * w + (2 * c + 1) * w / (2 * columns)) as usize])
+        .collect();
+    for (i, stops) in STOPS_AROUND_THE_PICK.iter().enumerate() {
+        assert!(at[i] > 0.9, "skin at {stops:+} EV is selected: {at:?}");
+    }
+    assert!(
+        at[columns as usize - 1] < 0.05,
+        "blue sky stays out: {at:?}"
+    );
 }

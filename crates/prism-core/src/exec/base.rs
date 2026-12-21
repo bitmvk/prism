@@ -188,9 +188,7 @@ impl<'a> Exec<'a> {
             origin: sreg.origin(),
         };
         let matrix = match &src.pixels {
-            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => {
-                rgb_matrix(&src.primaries, &self.rec().working().primaries)
-            }
+            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => src.to_working(&self.rec().working()),
             SourcePixels::Mosaic(m) => {
                 let raw = self
                     .rec()
@@ -203,7 +201,10 @@ impl<'a> Exec<'a> {
                     .take(self.pass.raw_tools)
                     .filter(|t| !res.noop(t))
                 {
-                    let img = self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?;
+                    let img = match self.res.tool(t)?.kind.graph() {
+                        Some(_) => self.run_graph(t, &linear, None, ReadScale::SOURCE)?,
+                        None => self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?,
+                    };
                     linear = FramePixels { img, ..linear };
                 }
                 let wb = self.texture(linear.img.size, wgpu::TextureFormat::R32Float, "wb");
@@ -217,9 +218,7 @@ impl<'a> Exec<'a> {
                 linear = FramePixels { img: wb, ..linear };
                 let rgb = self.run_graph(&raw.demosaic, &linear, None, ReadScale::SOURCE)?;
                 linear = FramePixels { img: rgb, ..linear };
-                let xyz_to_working = self.rec().working().to_xyz().inverse().unwrap();
-                let adapt = bradford(Chromaticity::D65, self.rec().working().primaries.white());
-                xyz_to_working.mul(&adapt).mul(&m.cam_to_xyz)
+                src.to_working(&self.rec().working())
             }
         };
         let fpx = frame.px(self.pass.long_edge, scale);
@@ -303,13 +302,13 @@ impl<'a> Exec<'a> {
     fn develop_tiles(&self, full: Region, scale: ReadScale) -> Result<Vec<(Region, Region)>> {
         let limit = self.eng.max_tile() as i32;
         let preferred = self.eng.preferred_tile().min(self.eng.max_tile()) as i32;
-        plan_tiles_with_fallback(
+        plan_tiles(
             full,
             preferred,
             limit,
             TileBound::SourceRead,
             |tile| self.source_region_at(tile, scale),
-            |s| s.w.max(s.h),
+            |source_px| TileReads::of(*source_px),
         )
     }
 

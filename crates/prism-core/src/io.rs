@@ -1,6 +1,10 @@
-use crate::color::{ColorSpace, Primaries, TransferFn};
+use crate::calibration::CameraCalibration;
+use crate::color::{
+    Chromaticity, ColorSpace, Primaries, TransferFn, WorkingSpace, bradford, rgb_matrix,
+};
 use crate::edit::{EditRecord, SavedRecord, SourceId};
 use crate::geom::{Mat3, Size};
+use crate::noise::NoiseModel;
 use crate::raw::Original;
 use crate::util::{fill_rows_in_parallel, hash_bytes};
 pub use crate::warp::LensWarp;
@@ -187,6 +191,15 @@ impl Cfa {
     pub fn color_at(&self, x: u32, y: u32) -> u8 {
         self.colors[((y % self.height) * self.width + x % self.width) as usize]
     }
+
+    pub(crate) fn samples_averaged_by_binning(&self, bin: u32) -> [f32; 3] {
+        let sites_in_a_bin = (bin.max(1) * bin.max(1)) as f32;
+        let period = self.colors.len() as f32;
+        std::array::from_fn(|c| {
+            let sites_of_colour = self.colors.iter().filter(|v| **v as usize == c).count();
+            (sites_in_a_bin * sites_of_colour as f32 / period).max(1.0)
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -195,6 +208,7 @@ pub struct Mosaic {
     pub data: Vec<f32>,
     pub wb: [f32; 3],
     pub cam_to_xyz: Mat3,
+    pub noise: NoiseModel,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -293,7 +307,12 @@ impl GainGrid {
         let ([ox, oy], [sx, sy]) = (self.origin, self.spacing);
         for (i, g) in self.gains.iter_mut().enumerate() {
             let (x, y) = ((i % nx) as f32, (i / nx) as f32);
-            *g *= other.gain_at(ox + sx * x, oy + sy * y);
+            let other_gain = other.gain_at(ox + sx * x, oy + sy * y);
+            *g = if *g == 0.0 || other_gain == 0.0 {
+                0.0
+            } else {
+                (*g * other_gain).clamp(-f32::MAX, f32::MAX)
+            };
         }
         self
     }
@@ -597,6 +616,12 @@ pub enum SourcePixels {
     Mosaic(Mosaic),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LightReference {
+    Scene,
+    Display,
+}
+
 #[derive(Clone, Debug)]
 pub struct SourceImage {
     pub id: SourceId,
@@ -608,6 +633,8 @@ pub struct SourceImage {
     pub shading: Option<Arc<GainMap>>,
     pub lens_warp: Option<Arc<LensWarp>>,
     pub as_shot: Option<crate::color::Cct>,
+    pub camera: Option<Arc<CameraCalibration>>,
+    pub(crate) light: LightReference,
     pub(crate) original: Option<Original>,
 }
 
@@ -623,17 +650,37 @@ impl SourceImage {
         primaries: Primaries,
         pixels: SourcePixels,
     ) -> Self {
+        let light = match pixels {
+            SourcePixels::Mosaic(_) => LightReference::Scene,
+            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => LightReference::Display,
+        };
         Self {
             id,
             content_hash,
             size,
             primaries,
             pixels,
+            light,
             lens: None,
             shading: None,
             lens_warp: None,
             as_shot: None,
+            camera: None,
             original: None,
+        }
+    }
+
+    pub(crate) fn to_working(&self, working: &WorkingSpace) -> Mat3 {
+        match &self.pixels {
+            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => {
+                rgb_matrix(&self.primaries, &working.primaries)
+            }
+            SourcePixels::Mosaic(m) => working
+                .to_xyz()
+                .inverse()
+                .expect("a working space's primaries span XYZ")
+                .mul(&bradford(Chromaticity::D65, working.primaries.white()))
+                .mul(&m.cam_to_xyz),
         }
     }
 

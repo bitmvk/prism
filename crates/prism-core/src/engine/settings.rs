@@ -73,7 +73,7 @@ impl Engine {
             range_inputs: self.range_inputs.load(Ordering::Relaxed),
             tiles_run: self.tiles_run.load(Ordering::Relaxed),
             range_masks: self.range_masks.load(Ordering::Relaxed),
-            range_guided: self.range_guided.load(Ordering::Relaxed),
+            range_full_resolution_keys: self.range_full_resolution_keys.load(Ordering::Relaxed),
             blob_uploads: self.blob_uploads.load(Ordering::Relaxed),
             source_bins: self.source_bins.load(Ordering::Relaxed),
             units,

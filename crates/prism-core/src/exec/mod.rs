@@ -2,6 +2,8 @@ mod base;
 mod dispatch;
 mod flow;
 mod masks;
+mod output_sharpening;
+mod plate;
 mod probes;
 mod range;
 mod region;
@@ -23,24 +25,28 @@ use crate::cache::{
     ProbeOutcome, ProxyContentKey, ProxyEntry, ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey,
     Store, UploadKey, WorkingInputs,
 };
-use crate::color::{Cct, Chromaticity, bradford, rgb_matrix};
+use crate::calibration::CameraCalibration;
+use crate::color::Cct;
 use crate::edit::{
-    EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, StackEntry, index_holding,
-    index_holding_mask, walk_entries,
+    Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, StackEntry,
+    index_holding, index_holding_mask, walk_entries,
 };
 use crate::engine::{
-    Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, ReadView,
-    RenderStats, StoppedFrame, probe_scale_for,
+    Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_PREFILTER_EPS,
+    RANGE_PREFILTER_RADIUS_ANALYSIS_PX, ReadView, RenderStats, StoppedFrame, probe_scale_for,
 };
 use crate::error::{EngineError, Result, TileBound, TooLargeToTile, ToolFailure};
+use crate::export::Sharpening;
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{BufferRange, GpuContext, Img, LutVolume, Recording, Res, Stitcher, rgba_f32};
 use crate::internal::{
-    FilterBlendParams, GUIDED_AB_FORMAT, GuidedAbHParams, GuidedAbVParams, GuidedMomentsHParams,
-    GuidedMomentsVParams, Internal, InternalParams, LinearizeCodesParams, MaskCombineParams,
-    MaskFinishParams, MaskMixParams, ProxyDownsampleParams, RangeSampleParams,
-    ResampleInChunksParams, ResampleParams, ResampleWarpParams, StampFromProxyParams,
-    StampIntoParams, WARP_TABLE, WbScaleParams,
+    FilterBlendParams, Internal, InternalParams, LinearizeCodesParams, MaskCombineParams,
+    MaskFinishParams, MaskMixParams, MaskMixPlateParams, OutputSharpenBaseHParams,
+    OutputSharpenBaseVParams, OutputSharpenFinishParams, ProxyDownsampleParams,
+    RangePrefilterApplyParams, RangePrefilterCoefficientsHParams,
+    RangePrefilterCoefficientsVParams, RangePrefilterMomentsHParams, RangePrefilterSolveVParams,
+    RangeSampleParams, ResampleInChunksParams, ResampleParams, ResampleWarpParams,
+    StampFromProxyParams, StampIntoParams, TWO_CHANNEL_FORMAT, WARP_TABLE, WbScaleParams,
 };
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, ParamPath};
@@ -53,10 +59,13 @@ use crate::tool::{
     Caller, CpuImage, HookFailure, ProbeCtx, ProbeValue, ReachPx, TexRef, Tool, ToolId, ToolKind,
 };
 use crate::util::{ContentHash, mix};
-use crate::wgsl::assemble::{ShaderUnit, dab_unit, geometry_unit, pass_unit, pixel_unit};
+use crate::wgsl::assemble::{
+    ShaderUnit, dab_unit, geometry_unit, image_under_dabs_unit, looks_under_its_dabs, pass_unit,
+    pixel_unit,
+};
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
-use crate::wgsl::globals::{CoreGlobals, WorkingMatrices};
-use crate::wgsl::{CoreDataRef, DAB_LEN, param_offset};
+use crate::wgsl::globals::{CoreGlobals, LARGEST_FOOTPRINT_PX, WorkingMatrices};
+use crate::wgsl::{CoreDataRef, DAB_CHUNK, DAB_LEN, param_offset};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
@@ -65,7 +74,8 @@ use std::sync::{Arc, OnceLock};
 pub(crate) const ALIGN: i32 = 8;
 const MASK_ONLY_INSIDE_A_MASK: &str =
     "validation keeps tools that read the mask inside mask stacks";
-const GEOMETRY_MARGIN: i32 = 3;
+const WIDENED_FILTER_RADII: i32 = 2;
+const GEOMETRY_MARGIN: i32 = WIDENED_FILTER_RADII * LARGEST_FOOTPRINT_PX + 1;
 
 pub(crate) struct Plan {
     pub layout: Arc<Layout>,
@@ -85,7 +95,9 @@ pub(crate) struct EngineConstants {
     pub no_luts: Arc<LutVolume>,
     pub no_data: Arc<wgpu::Buffer>,
     pub no_probe_data: Img,
+    pub no_image_under_dabs: Img,
     pub value_of_each_code: Img,
+    pub full_coverage: Img,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -205,6 +217,7 @@ pub(crate) struct Switches {
     live: Option<InstanceId>,
     cancellable: bool,
     base: Option<(Img, ReadScale)>,
+    output_sharpening: Option<Sharpening>,
 }
 
 impl Switches {
@@ -219,6 +232,14 @@ impl Switches {
             live,
             cancellable: true,
             base: None,
+            output_sharpening: None,
+        }
+    }
+
+    pub(crate) fn sharpening_the_output(self, output_sharpening: Option<Sharpening>) -> Self {
+        Self {
+            output_sharpening,
+            ..self
         }
     }
 
@@ -248,6 +269,7 @@ pub(crate) struct Pass {
     reqs: Option<Reqs>,
     inputs: Arc<SourceInputs>,
     develop_inputs: DevelopInputs,
+    coverage: Option<Img>,
 }
 
 const RENDER_CALLER: Caller = Caller::Plan;
@@ -259,7 +281,7 @@ pub(crate) struct Exec<'a> {
     pub pass: Pass,
     range_inputs: HashMap<InstanceId, RangeInput>,
     range_masks: HashMap<InstanceId, Img>,
-    range_scratch: HashMap<(u32, u32), range::GuidedScratch>,
+    range_prefiltered: HashMap<InstanceId, ((Region, u32), Img)>,
     canonical: OnceLock<Arc<SourceImage>>,
     pub work: Recording<'a>,
 }
@@ -268,7 +290,7 @@ impl Drop for Exec<'_> {
     fn drop(&mut self) {
         self.range_inputs.clear();
         self.range_masks.clear();
-        self.range_scratch.clear();
+        self.range_prefiltered.clear();
         self.work.submit();
     }
 }
@@ -303,7 +325,9 @@ impl ShaderUnitKey {
             Self::Pixel { tools, .. } | Self::Geometry(tools) => {
                 tools.iter().map(|t| &t.id).collect()
             }
-            Self::Dabs(tool) | Self::Pass { tool, .. } => vec![&tool.id],
+            Self::Dabs(tool) | Self::ImageUnderDabs(tool) | Self::Pass { tool, .. } => {
+                vec![&tool.id]
+            }
         }
     }
 }
@@ -318,6 +342,7 @@ pub(crate) enum ShaderUnitKey {
     },
     Geometry(Vec<ToolVersion>),
     Dabs(ToolVersion),
+    ImageUnderDabs(ToolVersion),
     Pass {
         tool: ToolVersion,
         pass: String,
@@ -412,6 +437,7 @@ impl Pass {
             reqs: None,
             inputs,
             develop_inputs,
+            coverage: None,
         })
     }
 
@@ -489,7 +515,7 @@ impl<'a> Exec<'a> {
             pass,
             range_inputs: HashMap::new(),
             range_masks: HashMap::new(),
-            range_scratch: HashMap::new(),
+            range_prefiltered: HashMap::new(),
             canonical: OnceLock::new(),
             work: Recording::new(eng.gpu(), &eng.caches, &eng.in_flight, res.record()),
         }

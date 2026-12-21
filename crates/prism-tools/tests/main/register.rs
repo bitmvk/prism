@@ -208,6 +208,7 @@ fn a_tools_output_depends_on_the_frame_when_its_shader_reads_placement_or_it_pro
             "bitmvk.geometry",
             "bitmvk.grain",
             "bitmvk.mask.brush",
+            "bitmvk.mask.feather",
             "bitmvk.mask.linear",
             "bitmvk.mask.radial",
             "bitmvk.mask.subject",
@@ -218,17 +219,19 @@ fn a_tools_output_depends_on_the_frame_when_its_shader_reads_placement_or_it_pro
     );
 }
 
-fn grain_with(param: &str) -> Result<ToolDef, prism_core::package::PackageError> {
-    let toml = include_str!("../../../../prism-tools/tools/grain/tool.toml").replacen(
+fn vignette_with(param: &str) -> Result<ToolDef, prism_core::package::PackageError> {
+    let toml = include_str!("../../../../prism-tools/tools/vignette/tool.toml").replacen(
         "\n[kind]",
         &format!("\n{param}\n\n[kind]"),
         1,
     );
     ToolDef::from_files(&move |name| match name {
         "tool.toml" => Some(toml.clone().into_bytes()),
-        "icon.svg" => Some(include_bytes!("../../../../prism-tools/tools/grain/icon.svg").to_vec()),
+        "icon.svg" => {
+            Some(include_bytes!("../../../../prism-tools/tools/vignette/icon.svg").to_vec())
+        }
         "shader.wgsl" => {
-            Some(include_bytes!("../../../../prism-tools/tools/grain/shader.wgsl").to_vec())
+            Some(include_bytes!("../../../../prism-tools/tools/vignette/shader.wgsl").to_vec())
         }
         _ => None,
     })
@@ -240,25 +243,25 @@ fn every_float_point_and_rect_declares_a_unit_that_fits_its_kind() {
         format!("[[params]]\nkey = \"extra\"\nlabel = \"Extra\"\nhidden = true\nkind = {kind}")
     };
     assert!(
-        grain_with(&param(
+        vignette_with(&param(
             r#"{ float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }"#
         ))
         .is_ok()
     );
     assert!(
-        grain_with(&param(
+        vignette_with(&param(
             r#"{ float = { default = 0.0, min = 0.0, max = 1.0 } }"#
         ))
         .is_err(),
         "a ranged float names its unit"
     );
     assert!(
-        grain_with(&param(r#"{ point = { default = { x = 0.5, y = 0.5 } } }"#)).is_err(),
+        vignette_with(&param(r#"{ point = { default = { x = 0.5, y = 0.5 } } }"#)).is_err(),
         "a point names its unit"
     );
     let refused = |kind: &str| {
         matches!(
-            grain_with(&param(kind)),
+            vignette_with(&param(kind)),
             Err(prism_core::package::PackageError::Invalid(_))
         )
     };
@@ -286,6 +289,7 @@ fn the_core_bitmap_mask_equals_its_former_definition_so_saved_masks_load() {
             icon: Icon::Svg(r#"<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="currentColor"/></svg>"#.into()),
             input: InputKind::Rgb,
             output: ToolOutput::Mask,
+            matte: false,
             placement: Placement::Middle,
             category: None,
             gesture: true,

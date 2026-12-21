@@ -8,7 +8,6 @@ use prism_core::host::{
 use prism_core::params::{ParamKind, ParamSpec};
 use prism_core::tool::HostValuesRead;
 use prism_core::tool::{Blob, BlobData, CpuImage, Ctx};
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -649,26 +648,16 @@ fn lease_collecting_dropped_images(
 }
 
 fn gaussian(data: &mut [f32], size: Size, ch: usize, sigma: f64) {
-    for r in box_radii(sigma) {
-        if r == 0 {
+    for radius in box_radii(sigma) {
+        if radius == 0 {
             continue;
         }
-        filter_lines(data, size, ch, Along::Rows, |line, out, _| {
-            box_line(line, r, out)
-        });
-        filter_lines(data, size, ch, Along::Columns, |line, out, _| {
-            box_line(line, r, out)
-        });
+        filter_rows_then_columns(data, size, ch, WindowFilter::Mean { radius });
     }
 }
 
-fn min_filter_both_axes(data: &mut [f32], size: Size, ch: usize, r: usize) {
-    filter_lines(data, size, ch, Along::Rows, |line, out, candidates| {
-        min_line(line, r, candidates, out)
-    });
-    filter_lines(data, size, ch, Along::Columns, |line, out, candidates| {
-        min_line(line, r, candidates, out)
-    });
+fn min_filter_both_axes(data: &mut [f32], size: Size, ch: usize, radius: usize) {
+    filter_rows_then_columns(data, size, ch, WindowFilter::Lowest { radius });
 }
 
 const BOX_BLUR_PASSES: usize = 3;
@@ -689,143 +678,216 @@ fn box_radii(sigma: f64) -> [usize; BOX_BLUR_PASSES] {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Along {
-    Rows,
-    Columns,
-}
-
 const VALUES_WORTH_A_THREAD: usize = 1 << 16;
 
 fn workers_for(values: usize, lines: usize) -> usize {
+    let workers_with_enough_to_do = (values / VALUES_WORTH_A_THREAD).min(lines);
+    if workers_with_enough_to_do <= 1 {
+        return 1;
+    }
     std::thread::available_parallelism()
         .map_or(1, usize::from)
-        .min(values / VALUES_WORTH_A_THREAD)
-        .clamp(1, lines.max(1))
+        .min(workers_with_enough_to_do)
 }
 
-type LineFilter<'f> = dyn Fn(&[f32], &mut [f32], &mut VecDeque<usize>) + Sync + 'f;
-
-struct LineScratch {
-    line: Vec<f32>,
-    filtered: Vec<f32>,
-    candidates: VecDeque<usize>,
+fn each_band_on_its_own_thread_unless_there_is_one<T: Send>(
+    bands: Vec<T>,
+    work: impl Fn(T) + Sync,
+) {
+    match <[T; 1]>::try_from(bands) {
+        Ok([only_band]) => work(only_band),
+        Err(bands) => std::thread::scope(|scope| {
+            let work = &work;
+            for band in bands {
+                scope.spawn(move || work(band));
+            }
+        }),
+    }
 }
 
-impl LineScratch {
-    fn of(len: usize) -> Self {
-        Self {
-            line: vec![0.0; len],
-            filtered: vec![0.0; len],
-            candidates: VecDeque::with_capacity(len),
+#[derive(Clone, Copy)]
+enum WindowFilter {
+    Mean { radius: usize },
+    Lowest { radius: usize },
+}
+
+#[derive(Default)]
+struct WindowScratch {
+    with_the_ends_repeated: Vec<f32>,
+    sums: Vec<f64>,
+    lowest_to_block_end: Vec<f32>,
+    lowest_from_block_start: Vec<f32>,
+}
+
+impl WindowFilter {
+    fn along_samples(
+        self,
+        samples: &[f32],
+        lanes: usize,
+        scratch: &mut WindowScratch,
+        filtered: &mut [f32],
+    ) {
+        assert_eq!(
+            samples.len(),
+            filtered.len(),
+            "a window filter gives one value for every value it reads"
+        );
+        assert!(
+            lanes > 0 && samples.len().is_multiple_of(lanes),
+            "every sample holds one value of each of the {lanes} lanes"
+        );
+        match self {
+            WindowFilter::Mean { radius } => {
+                mean_of_each_window(samples, lanes, radius, scratch, filtered)
+            }
+            WindowFilter::Lowest { radius } => {
+                lowest_of_each_window(samples, lanes, radius, scratch, filtered)
+            }
         }
     }
+}
 
-    fn filter(&mut self, filter: &LineFilter<'_>) {
-        filter(&self.line, &mut self.filtered, &mut self.candidates);
+fn mean_of_each_window(
+    samples: &[f32],
+    lanes: usize,
+    radius: usize,
+    scratch: &mut WindowScratch,
+    means: &mut [f32],
+) {
+    let (first_sample, last_sample) = (&samples[..lanes], &samples[samples.len() - lanes..]);
+    let with_the_ends_repeated = &mut scratch.with_the_ends_repeated;
+    with_the_ends_repeated.clear();
+    (0..radius).for_each(|_| with_the_ends_repeated.extend_from_slice(first_sample));
+    with_the_ends_repeated.extend_from_slice(samples);
+    (0..=radius).for_each(|_| with_the_ends_repeated.extend_from_slice(last_sample));
+
+    let window = (2 * radius + 1) * lanes;
+    let sums = &mut scratch.sums;
+    sums.clear();
+    sums.extend((0..lanes).map(|lane| {
+        (with_the_ends_repeated[lane..window].iter().step_by(lanes))
+            .map(|v| *v as f64)
+            .sum::<f64>()
+    }));
+    let share_of_each_sample = 1.0 / (2 * radius + 1) as f64;
+    let leaving = with_the_ends_repeated.chunks_exact(lanes);
+    let entering = with_the_ends_repeated[window..].chunks_exact(lanes);
+    for ((means, entering), leaving) in means.chunks_exact_mut(lanes).zip(entering).zip(leaving) {
+        for (((mean, sum), entering), leaving) in (means.iter_mut().zip(sums.iter_mut()))
+            .zip(entering)
+            .zip(leaving)
+        {
+            *mean = (*sum * share_of_each_sample) as f32;
+            *sum += *entering as f64 - *leaving as f64;
+        }
     }
 }
 
-fn filter_lines(
-    data: &mut [f32],
-    size: Size,
-    ch: usize,
-    along: Along,
-    filter: impl Fn(&[f32], &mut [f32], &mut VecDeque<usize>) + Sync,
+fn lower(a: f32, b: f32) -> f32 {
+    if b < a { b } else { a }
+}
+
+fn lowest_of_each_window(
+    samples: &[f32],
+    lanes: usize,
+    radius: usize,
+    scratch: &mut WindowScratch,
+    lowest: &mut [f32],
 ) {
+    use std::cell::Cell;
+    let nan_as_infinity = |v: &f32| if v.is_nan() { f32::INFINITY } else { *v };
+    let sample_count = samples.len() / lanes;
+    let radius_within_the_line = radius.min(sample_count.saturating_sub(1));
+    let outside_the_line = radius_within_the_line * lanes;
+    let block = (2 * radius_within_the_line + 1) * lanes;
+
+    let padded = &mut scratch.lowest_from_block_start;
+    padded.clear();
+    padded.resize(outside_the_line, f32::INFINITY);
+    padded.extend(samples.iter().map(nan_as_infinity));
+    padded.resize(padded.len() + outside_the_line, f32::INFINITY);
+    scratch.lowest_to_block_end.clone_from(padded);
+
+    for block in scratch.lowest_to_block_end.chunks_mut(block) {
+        let values = Cell::from_mut(block).as_slice_of_cells();
+        for (earlier, later) in values.iter().zip(&values[lanes.min(values.len())..]).rev() {
+            earlier.set(lower(earlier.get(), later.get()));
+        }
+    }
+    for block in scratch.lowest_from_block_start.chunks_mut(block) {
+        let values = Cell::from_mut(block).as_slice_of_cells();
+        for (earlier, later) in values.iter().zip(&values[lanes.min(values.len())..]) {
+            later.set(lower(later.get(), earlier.get()));
+        }
+    }
+    let to_block_end_from_window_start = scratch.lowest_to_block_end.iter();
+    let from_block_start_to_window_end = scratch.lowest_from_block_start[block - lanes..].iter();
+    for ((lowest, a), b) in (lowest.iter_mut())
+        .zip(to_block_end_from_window_start)
+        .zip(from_block_start_to_window_end)
+    {
+        *lowest = lower(*a, *b);
+    }
+}
+
+fn filter_rows_then_columns(data: &mut [f32], size: Size, ch: usize, filter: WindowFilter) {
     let (w, h) = (size.w as usize, size.h as usize);
-    let row_len = w * ch;
-    if row_len == 0 || h == 0 {
+    if w * ch == 0 || h == 0 {
         return;
     }
-    let filter: &LineFilter<'_> = &filter;
-    match along {
-        Along::Rows => {
-            let band_rows = h.div_ceil(workers_for(data.len(), h));
-            std::thread::scope(|scope| {
-                for band in data.chunks_mut(band_rows * row_len) {
-                    scope.spawn(move || {
-                        let mut s = LineScratch::of(w);
-                        for row in band.chunks_mut(row_len) {
-                            for c in 0..ch {
-                                for (v, px) in s.line.iter_mut().zip(row.chunks(ch)) {
-                                    *v = px[c];
-                                }
-                                s.filter(filter);
-                                for (px, v) in row.chunks_mut(ch).zip(&s.filtered) {
-                                    px[c] = *v;
-                                }
-                            }
-                        }
-                    });
-                }
-            });
+    filter_along_rows(data, w * ch, ch, filter);
+    filter_along_columns(data, w * ch, h, filter);
+}
+
+fn filter_along_rows(data: &mut [f32], row_len: usize, ch: usize, filter: WindowFilter) {
+    let rows = data.len() / row_len;
+    let rows_per_band = rows.div_ceil(workers_for(data.len(), rows));
+    let bands = data.chunks_mut(rows_per_band * row_len).collect();
+    each_band_on_its_own_thread_unless_there_is_one(bands, |band: &mut [f32]| {
+        let mut scratch = WindowScratch::default();
+        let mut unfiltered = vec![0.0; row_len];
+        for row in band.chunks_mut(row_len) {
+            unfiltered.copy_from_slice(row);
+            filter.along_samples(&unfiltered, ch, &mut scratch, row);
         }
-        Along::Columns => {
-            let band_px = w.div_ceil(workers_for(data.len(), w));
-            let mut bands: Vec<Vec<&mut [f32]>> = Vec::new();
-            for row in data.chunks_mut(row_len) {
-                for (i, segment) in row.chunks_mut(band_px * ch).enumerate() {
-                    if bands.len() == i {
-                        bands.push(Vec::with_capacity(h));
-                    }
-                    bands[i].push(segment);
-                }
+    });
+}
+
+const VALUES_OF_COLUMNS_FILTERED_TOGETHER: usize = 1 << 16;
+
+fn filter_along_columns(data: &mut [f32], row_len: usize, rows: usize, filter: WindowFilter) {
+    let columns_per_band = row_len.div_ceil(workers_for(data.len(), row_len));
+    let mut bands: Vec<Vec<&mut [f32]>> = Vec::new();
+    for row in data.chunks_mut(row_len) {
+        for (band, columns_of_the_row) in row.chunks_mut(columns_per_band).enumerate() {
+            if bands.len() == band {
+                bands.push(Vec::with_capacity(rows));
             }
-            std::thread::scope(|scope| {
-                for mut band in bands {
-                    scope.spawn(move || {
-                        let mut s = LineScratch::of(h);
-                        let values = band.first().map_or(0, |segment| segment.len());
-                        for k in 0..values {
-                            for (v, segment) in s.line.iter_mut().zip(band.iter()) {
-                                *v = segment[k];
-                            }
-                            s.filter(filter);
-                            for (segment, v) in band.iter_mut().zip(&s.filtered) {
-                                segment[k] = *v;
-                            }
-                        }
-                    });
-                }
-            });
+            bands[band].push(columns_of_the_row);
         }
     }
-}
-
-fn box_line(line: &[f32], r: usize, out: &mut [f32]) {
-    let len = line.len();
-    let at = |j: i64| j.clamp(0, len as i64 - 1) as usize;
-    let k = 1.0 / (2 * r + 1) as f64;
-    let mut acc: f64 = (-(r as i64)..=r as i64).map(|j| line[at(j)] as f64).sum();
-    for (j, o) in out.iter_mut().enumerate() {
-        *o = (acc * k) as f32;
-        acc += line[at(j as i64 + r as i64 + 1)] as f64 - line[at(j as i64 - r as i64)] as f64;
-    }
-}
-
-fn min_line(line: &[f32], r: usize, increasing_candidates: &mut VecDeque<usize>, out: &mut [f32]) {
-    let nan_as_infinity = |v: f32| if v.is_nan() { f32::INFINITY } else { v };
-    let len = line.len();
-    increasing_candidates.clear();
-    for j in 0..len + r {
-        if j < len {
-            while increasing_candidates
-                .back()
-                .is_some_and(|&b: &usize| nan_as_infinity(line[b]) >= nan_as_infinity(line[j]))
+    each_band_on_its_own_thread_unless_there_is_one(bands, |mut band: Vec<&mut [f32]>| {
+        let columns = band
+            .first()
+            .map_or(0, |columns_of_a_row| columns_of_a_row.len());
+        let together = (VALUES_OF_COLUMNS_FILTERED_TOGETHER / rows).clamp(1, columns.max(1));
+        let mut scratch = WindowScratch::default();
+        let (mut unfiltered, mut filtered) = (Vec::new(), Vec::new());
+        for first in (0..columns).step_by(together) {
+            let these = first..(first + together).min(columns);
+            unfiltered.clear();
+            for columns_of_a_row in &band {
+                unfiltered.extend_from_slice(&columns_of_a_row[these.clone()]);
+            }
+            filtered.resize(unfiltered.len(), 0.0);
+            filter.along_samples(&unfiltered, these.len(), &mut scratch, &mut filtered);
+            for (columns_of_a_row, filtered) in
+                band.iter_mut().zip(filtered.chunks_exact(these.len()))
             {
-                increasing_candidates.pop_back();
+                columns_of_a_row[these.clone()].copy_from_slice(filtered);
             }
-            increasing_candidates.push_back(j);
         }
-        let Some(at) = j.checked_sub(r) else {
-            continue;
-        };
-        while increasing_candidates.front().is_some_and(|&f| f + r < at) {
-            increasing_candidates.pop_front();
-        }
-        out[at] = nan_as_infinity(line[increasing_candidates[0]]);
-    }
+    });
 }
 
 fn taps(src: u32, dst: u32) -> Vec<Vec<(usize, f32)>> {
@@ -859,39 +921,33 @@ fn resample(data: &[f32], size: Size, ch: usize, to: Size) -> Vec<f32> {
         to.w as usize,
         to.h as usize,
     );
+    if w == 0 || h == 0 || tw == 0 || th == 0 || ch == 0 {
+        return vec![0.0f32; tw * th * ch];
+    }
     let tx = taps(size.w, to.w);
     let mut rows = vec![0.0f32; tw * h * ch];
     let band_rows = h.div_ceil(workers_for(rows.len(), h));
-    std::thread::scope(|scope| {
-        for (band, out) in rows.chunks_mut(band_rows * tw * ch).enumerate() {
-            let tx = &tx;
-            scope.spawn(move || {
-                for (dy, out) in out.chunks_mut(tw * ch).enumerate() {
-                    let y = band * band_rows + dy;
-                    for (x, t) in tx.iter().enumerate() {
-                        for c in 0..ch {
-                            out[x * ch + c] =
-                                t.iter().map(|(j, k)| data[(y * w + j) * ch + c] * k).sum();
-                        }
-                    }
+    let bands = rows.chunks_mut(band_rows * tw * ch).enumerate().collect();
+    each_band_on_its_own_thread_unless_there_is_one(bands, |(band, out): (usize, &mut [f32])| {
+        for (dy, out) in out.chunks_mut(tw * ch).enumerate() {
+            let y = band * band_rows + dy;
+            for (x, t) in tx.iter().enumerate() {
+                for c in 0..ch {
+                    out[x * ch + c] = t.iter().map(|(j, k)| data[(y * w + j) * ch + c] * k).sum();
                 }
-            });
+            }
         }
     });
     let ty = taps(size.h, to.h);
     let mut out = vec![0.0f32; tw * th * ch];
     let band_rows = th.div_ceil(workers_for(out.len(), th));
-    std::thread::scope(|scope| {
-        for (band, out) in out.chunks_mut(band_rows * tw * ch).enumerate() {
-            let (ty, rows) = (&ty, &rows);
-            scope.spawn(move || {
-                for (dy, out) in out.chunks_mut(tw * ch).enumerate() {
-                    let t = &ty[band * band_rows + dy];
-                    for (x, o) in out.iter_mut().enumerate() {
-                        *o = t.iter().map(|(j, k)| rows[j * tw * ch + x] * k).sum();
-                    }
-                }
-            });
+    let bands = out.chunks_mut(band_rows * tw * ch).enumerate().collect();
+    each_band_on_its_own_thread_unless_there_is_one(bands, |(band, out): (usize, &mut [f32])| {
+        for (dy, out) in out.chunks_mut(tw * ch).enumerate() {
+            let t = &ty[band * band_rows + dy];
+            for (x, o) in out.iter_mut().enumerate() {
+                *o = t.iter().map(|(j, k)| rows[j * tw * ch + x] * k).sum();
+            }
         }
     });
     out
@@ -947,6 +1003,7 @@ mod tests {
             (5, 6, 3, 20),
             (16, 3, 1, 2),
             (300, 260, 1, 2),
+            (400, 400, 1, 3),
         ] {
             let data: Vec<f32> = (0..w * h * ch)
                 .map(|_| match next() % 9 {
@@ -974,6 +1031,55 @@ mod tests {
                             fast[(y * w + x) * ch + c],
                             m,
                             "{w}×{h}×{ch} r {r} at {x}, {y}, {c}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_pass_is_the_mean_of_each_window_with_the_ends_repeated() {
+        let mut seed = 5u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for (w, h, ch, r) in [
+            (1, 1, 1, 2),
+            (7, 5, 2, 1),
+            (9, 4, 3, 4),
+            (64, 3, 4, 40),
+            (300, 260, 1, 2),
+            (400, 400, 1, 3),
+        ] {
+            let data: Vec<f32> = (0..w * h * ch)
+                .map(|_| (next() % 100) as f32 / 10.0 - 2.0)
+                .collect();
+            let mut fast = data.clone();
+            let size = Size::new(w as u32, h as u32);
+            filter_rows_then_columns(&mut fast, size, ch, WindowFilter::Mean { radius: r });
+            let window = -(r as i64)..=r as i64;
+            let within = |i: i64, len: usize| i.clamp(0, len as i64 - 1) as usize;
+            let mean_along_rows = |x: usize, y: usize, c: usize| {
+                let sum: f64 = (window.clone())
+                    .map(|d| data[(y * w + within(x as i64 + d, w)) * ch + c] as f64)
+                    .sum();
+                sum / window.clone().count() as f64
+            };
+            for y in 0..h {
+                for x in 0..w {
+                    for c in 0..ch {
+                        let sum: f64 = (window.clone())
+                            .map(|d| mean_along_rows(x, within(y as i64 + d, h), c) as f32 as f64)
+                            .sum();
+                        let mean = (sum / window.clone().count() as f64) as f32;
+                        let got = fast[(y * w + x) * ch + c];
+                        assert!(
+                            (got - mean).abs() < 1e-4,
+                            "{w}×{h}×{ch} r {r} at {x}, {y}, {c}: {got} for {mean}"
                         );
                     }
                 }

@@ -22,9 +22,8 @@ use crate::cache::{
     ProbeSiteKey,
 };
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
-use crate::color::{
-    OutputTarget, PQ_SIGNAL_ONE_NITS, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix,
-};
+use crate::color::{OutputTarget, TransferFn, WorkingSpace, rgb_matrix};
+use crate::display::{DisplayRange, SceneRendering};
 use crate::edit::{
     EditRecord, Instance, InstanceId, Node, RawBlock, Role, Slot, SourceId, SourceRef, StackEntry,
     index_holding,
@@ -44,8 +43,9 @@ use crate::gpu::{
     BufferRange, GpuContext, GpuSuspect, Img, InFlight, LutVolume, Recording, Res, storage, uniform,
 };
 use crate::internal::EncodeParams;
-use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
+use crate::io::{Cfa, EditStore, IoError, LightReference, SourceImage, SourceIo, SourcePixels};
 use crate::lock::Leaf;
+use crate::oklab::OklabLms;
 use crate::params::{BlobRef, ParamValue, Params};
 use crate::plan::{Layout, LayoutAt, Uniforms};
 use crate::raw::Original;
@@ -163,7 +163,7 @@ pub struct DebugStats {
     pub range_inputs: u64,
     pub tiles_run: u64,
     pub range_masks: u64,
-    pub range_guided: u64,
+    pub range_full_resolution_keys: u64,
     pub blob_uploads: u64,
     pub source_bins: u64,
     pub units: usize,
@@ -226,8 +226,8 @@ pub(crate) struct StoppedFrame {
 }
 
 pub(crate) const RANGE_ANALYSIS_LONG_EDGE: f32 = 2048.0;
-pub(crate) const RANGE_GUIDE_RADIUS: f32 = 6.0;
-pub(crate) const RANGE_GUIDE_EPS: f32 = 1e-3;
+pub(crate) const RANGE_PREFILTER_RADIUS_ANALYSIS_PX: i32 = 4;
+pub(crate) const RANGE_PREFILTER_EPS: f32 = 2e-3;
 
 pub struct Engine {
     gpu: GpuContext,
@@ -243,7 +243,7 @@ pub struct Engine {
     pub(crate) range_inputs: AtomicU64,
     pub(crate) tiles_run: AtomicU64,
     pub(crate) range_masks: AtomicU64,
-    pub(crate) range_guided: AtomicU64,
+    pub(crate) range_full_resolution_keys: AtomicU64,
     blob_uploads: AtomicU64,
     source_bins: AtomicU64,
     proxy_enabled: AtomicBool,
@@ -334,7 +334,7 @@ impl Engine {
             range_inputs: AtomicU64::new(0),
             tiles_run: AtomicU64::new(0),
             range_masks: AtomicU64::new(0),
-            range_guided: AtomicU64::new(0),
+            range_full_resolution_keys: AtomicU64::new(0),
             blob_uploads: AtomicU64::new(0),
             source_bins: AtomicU64::new(0),
             proxy_enabled: AtomicBool::new(true),
@@ -439,6 +439,7 @@ mod tests {
                 icon: Icon::Svg("<svg/>".into()),
                 input: InputKind::Rgb,
                 output: ToolOutput::Image,
+                matte: false,
                 placement: Placement::Middle,
                 category: None,
                 gesture: true,

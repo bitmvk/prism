@@ -109,16 +109,11 @@ fn ops(list: &[u8]) -> Vec<Op<'_>> {
 }
 
 pub(crate) fn parse_gain_maps(list: &[u8]) -> Vec<OpcodeGainMap> {
-    let mut out = Vec::new();
-    for op in ops(list) {
-        if op.id == GAIN_MAP_ID {
-            match parse_gain_map(op.params) {
-                Some(m) => out.push(m),
-                None => break,
-            }
-        }
-    }
-    out
+    ops(list)
+        .into_iter()
+        .filter(|op| op.id == GAIN_MAP_ID)
+        .filter_map(|op| parse_gain_map(op.params))
+        .collect()
 }
 
 fn parse_gain_map(params: &[u8]) -> Option<OpcodeGainMap> {
@@ -144,6 +139,8 @@ fn parse_gain_map(params: &[u8]) -> Option<OpcodeGainMap> {
     let n = (m.points_v as u64)
         .checked_mul(m.points_h as u64)
         .and_then(|n| n.checked_mul(m.map_planes as u64))?;
+    let spaces_its_points =
+        |spacing: f64, points: u32| (spacing > 0.0 && (spacing as f32) > 0.0) || points == 1;
     let finite = |v: f64| v.is_finite() && (v as f32).is_finite();
     let valid = m.points_v >= 1
         && m.points_h >= 1
@@ -151,8 +148,8 @@ fn parse_gain_map(params: &[u8]) -> Option<OpcodeGainMap> {
         && m.planes >= 1
         && m.row_pitch >= 1
         && m.col_pitch >= 1
-        && m.spacing_v > 0.0
-        && m.spacing_h > 0.0
+        && spaces_its_points(m.spacing_v, m.points_v)
+        && spaces_its_points(m.spacing_h, m.points_h)
         && finite(m.spacing_v)
         && finite(m.spacing_h)
         && finite(m.origin_v)
@@ -160,6 +157,15 @@ fn parse_gain_map(params: &[u8]) -> Option<OpcodeGainMap> {
         && n.checked_mul(4) == Some((params.len() - r.at) as u64);
     if !valid {
         return None;
+    }
+    const ANY_SPACING: f64 = 1.0;
+    for (spacing, points) in [
+        (&mut m.spacing_v, m.points_v),
+        (&mut m.spacing_h, m.points_h),
+    ] {
+        if points == 1 {
+            *spacing = ANY_SPACING;
+        }
     }
     m.gains = (0..n).map(|_| r.f32()).collect::<Option<_>>()?;
     m.gains.iter().all(|g| g.is_finite()).then_some(m)
@@ -254,7 +260,7 @@ pub(crate) fn to_gain_map(lists: &[(Stage, Layout, Vec<OpcodeGainMap>)]) -> Opti
                     Stage::Cfa => continue,
                     Stage::Rgb => {
                         let c = (l.color)(cx as u32, cy as u32) as u32;
-                        if c < m.plane || c >= m.plane + m.planes {
+                        if c < m.plane || m.plane.checked_add(m.planes).is_none_or(|end| c >= end) {
                             continue;
                         }
                         (c - m.plane).min(m.map_planes - 1)
@@ -621,7 +627,25 @@ pub(crate) fn parse_vignettes(list: &[u8]) -> Vec<OpcodeVignette> {
         .collect()
 }
 
-const VIGNETTE_TOOL_GAIN_RANGE: [f64; 2] = [0.25, 8.0];
+const VIGNETTE_TOOL_GAIN_RANGE: [f32; 2] = [0.25, 8.0];
+
+fn accepted_gain(gain: f32) -> f32 {
+    if gain.is_finite() {
+        gain.clamp(VIGNETTE_TOOL_GAIN_RANGE[0], VIGNETTE_TOOL_GAIN_RANGE[1])
+    } else if gain.is_sign_positive() {
+        VIGNETTE_TOOL_GAIN_RANGE[1]
+    } else {
+        VIGNETTE_TOOL_GAIN_RANGE[0]
+    }
+}
+
+pub(crate) fn within_the_gains_shading_tools_accept(map: GainMap) -> GainMap {
+    map.map_grids(|grid| {
+        let gains = grid.gains().iter().copied().map(accepted_gain).collect();
+        GainGrid::new(grid.points(), grid.origin(), grid.spacing(), gains)
+            .expect("clamping gains keeps their count")
+    })
+}
 
 const VIGNETTE_GRID_SIDE: u32 = 33;
 
@@ -641,10 +665,10 @@ pub(crate) fn vignette_grid(vignettes: &[(OpcodeVignette, StageFrame)]) -> Optio
                 let r2 = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)) / (m * m).max(1e-12);
                 g *= 1.0 + op.k.iter().rev().fold(0.0, |acc, k| (acc + k) * r2);
             }
-            if !(VIGNETTE_TOOL_GAIN_RANGE[0]..=VIGNETTE_TOOL_GAIN_RANGE[1]).contains(&g) {
+            if !g.is_finite() {
                 return None;
             }
-            gains.push(g as f32);
+            gains.push(accepted_gain(g as f32));
         }
     }
     if gains.iter().all(|g| (g - 1.0).abs() < 1e-3) {
@@ -794,14 +818,56 @@ pub(crate) mod tests {
                 area: [0, 0, 10, 10],
                 plane: [0, 1],
                 pitch: [1, 1],
-                points: [1, 1],
+                points: [2, 1],
                 spacing: [0.0, 1.0],
                 origin: [0.0, 0.0],
                 map_planes: 1,
             },
-            &[1.0],
+            &[1.0, 1.0],
         );
         assert!(parse_gain_maps(&opcode_list(&[(GAIN_MAP_ID, bad)])).is_empty());
+    }
+
+    fn one_point_map(area: [u32; 4], gains: &[f32]) -> (u32, Vec<u8>) {
+        let grid = GainMapGrid {
+            area,
+            plane: [0, 1],
+            pitch: [1, 1],
+            points: [1, 1],
+            spacing: [0.0, 0.0],
+            origin: [0.0, 0.0],
+            map_planes: 1,
+        };
+        (GAIN_MAP_ID, gain_map_params(grid, gains))
+    }
+
+    #[test]
+    fn one_malformed_map_does_not_drop_the_maps_after_it() {
+        let area = [0, 0, 10, 10];
+        let list = opcode_list(&[
+            one_point_map(area, &[1.5]),
+            one_point_map(area, &[]),
+            one_point_map(area, &[f32::NAN]),
+            one_point_map(area, &[2.0]),
+        ]);
+        let gains: Vec<Vec<f32>> = parse_gain_maps(&list)
+            .into_iter()
+            .map(|m| m.gains)
+            .collect();
+        assert_eq!(gains, [vec![1.5], vec![2.0]]);
+    }
+
+    #[test]
+    fn a_map_of_one_point_needs_no_spacing() {
+        let maps = parse_gain_maps(&opcode_list(&[one_point_map([0, 0, 10, 10], &[1.5])]));
+        assert_eq!(maps[0].grid(0).gain_at(0.7, 0.2), 1.5);
+    }
+
+    #[test]
+    fn gains_outside_the_accepted_range_are_clamped_and_the_rest_kept() {
+        let grid = GainGrid::new([3, 1], [0.0, 0.5], [0.5, 1.0], vec![0.0, 2.0, 40.0]).unwrap();
+        let kept = within_the_gains_shading_tools_accept(GainMap::single(grid));
+        assert_eq!(kept.grids()[0].gains(), [0.25, 2.0, 8.0]);
     }
 
     fn stage_gain(m: &OpcodeGainMap, plane: u32, stage: [u32; 2], x: u32, y: u32) -> f32 {
@@ -1309,10 +1375,11 @@ pub(crate) mod tests {
         };
         assert!(
             grid([0.0005, 0.0, 0.0, 0.0, 0.0]).is_none(),
-            "neutral (all within 0.1 % of 1), and gains outside the tool's range"
+            "neutral (all within 0.1 % of 1)"
         );
-        assert!(grid([9.0, 0.0, 0.0, 0.0, 0.0]).is_none());
-        assert!(grid([-0.9, 0.0, 0.0, 0.0, 0.0]).is_none());
+        let corner = |k: f64| grid([k, 0.0, 0.0, 0.0, 0.0]).unwrap().gain_at(0.0, 0.0);
+        assert_eq!(corner(9.0), VIGNETTE_TOOL_GAIN_RANGE[1]);
+        assert_eq!(corner(-0.9), VIGNETTE_TOOL_GAIN_RANGE[0]);
         let radial = grid([0.4, 0.0, 0.0, 0.0, 0.0]).unwrap();
         let cell = GainGrid::new([2, 2], [0.0, 0.0], [1.0, 1.0], vec![2.0; 4]).unwrap();
         let map = GainMap::new([8, 8], vec![cell; 64]).unwrap();

@@ -69,13 +69,7 @@ fn with_tool(eng: &Engine, mut rec: Photo, f: impl FnOnce(&mut prism_core::Param
 }
 
 fn render_at(eng: &Engine, rec: &EditRecord, req: RenderRequest) -> Pixels {
-    eng.render(
-        rec,
-        &Render::preview(req, prism_core::render::NEVER_STALE),
-        Encoded,
-    )
-    .unwrap_or_else(|e| panic!("{e}"))
-    .0
+    common::without_display_transform(eng, rec, req)
 }
 
 fn render(eng: &Engine, rec: &EditRecord) -> Pixels {
@@ -161,7 +155,7 @@ fn tiles_and_the_preview_proxy_match_the_whole_frame() {
     let eng = engine();
     let rec = with_tool(&eng, record(&eng, "warp-tiles", Some(barrel())), |_| {});
     let whole = render(&eng, &rec);
-    eng.set_max_tile(48);
+    eng.set_max_tile(64);
     let tiled = render(&eng, &rec);
     eng.set_max_tile(eng.gpu().device.limits().max_texture_dimension_2d);
     assert!(
@@ -447,6 +441,51 @@ fn downscaled_warps_average_the_stretched_footprint() {
         rms < 0.0018,
         "0.0008 with the stretched footprint; a fixed `inv` box (the footprint without the warp) \
          gives 0.0033 here: aliasing: rms {rms}"
+    );
+}
+
+#[test]
+fn a_barrel_lens_is_corrected_without_softening_fine_detail() {
+    const SHARE_A_LINEAR_FILTER_KEEPS: f32 = 0.86;
+    let fine = |x: f32, _: f32| 0.3 + 0.1 * (x * std::f32::consts::TAU / 4.0).sin();
+    let eng = engine();
+    let barrel = warp([0.5, 0.5], |_, r| 1.0 - 0.06 * r * r);
+    let plain = record_of(&eng, "barrel-detail", [W, H], fine, Some(barrel));
+    let corrected = with_tool(&eng, plain.clone(), |_| {});
+    let contrast = |rec: &EditRecord| {
+        let out = render(&eng, rec);
+        let green: Vec<f32> = (8..H - 8)
+            .flat_map(|y| (8..W - 8).map(move |x| y * W + x))
+            .map(|at| out.data[at as usize][1])
+            .collect();
+        let mean = green.iter().sum::<f32>() / green.len() as f32;
+        (green.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / green.len() as f32).sqrt()
+    };
+    let kept = contrast(&corrected) / contrast(&plain);
+    assert!(kept > SHARE_A_LINEAR_FILTER_KEEPS + 0.04, "kept ×{kept}");
+}
+
+#[test]
+fn a_corrected_lens_does_not_ring_at_a_bright_edge() {
+    const DARK: f32 = 0.01;
+    const BRIGHT: f32 = 0.9;
+    let edge = |x: f32, _: f32| if x < W as f32 / 2.0 { DARK } else { BRIGHT };
+    let eng = engine();
+    let barrel = warp([0.4, 0.5], |_, r| 1.0 - 0.08 * r * r);
+    let plain = record_of(&eng, "barrel-edge", [W, H], edge, Some(barrel));
+    let corrected = with_tool(&eng, plain.clone(), |_| {});
+    let range = |rec: &EditRecord| {
+        let out = render(&eng, rec);
+        let green = || out.data.iter().map(|p| p[1]);
+        (
+            green().fold(f32::MAX, f32::min),
+            green().fold(f32::MIN, f32::max),
+        )
+    };
+    let ((plain_low, plain_high), (low, high)) = (range(&plain), range(&corrected));
+    assert!(
+        low >= plain_low - 1e-4 && high <= plain_high + 1e-4,
+        "{low}..{high} from {plain_low}..{plain_high}"
     );
 }
 

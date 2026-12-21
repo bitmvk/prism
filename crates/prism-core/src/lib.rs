@@ -1,8 +1,10 @@
 #[macro_use]
 pub mod params;
 mod cache;
+mod calibration;
 pub mod color;
 pub mod cost;
+mod display;
 mod dng;
 pub mod edit;
 pub mod engine;
@@ -17,7 +19,10 @@ mod internal;
 pub mod io;
 mod lock;
 mod makernote;
+mod noise;
+mod oklab;
 pub mod package;
+mod perceptual_ramp;
 mod plan;
 pub mod raw;
 pub mod registry;
@@ -34,6 +39,7 @@ pub mod util;
 mod warp;
 pub mod wgsl;
 
+pub use calibration::{CameraCalibration, MeasuredIlluminant};
 pub use color::{
     BitDepth, ColorError, ColorSpace, OutputTarget, Primaries, TransferFn, TransferTable,
     WorkingSpace,
@@ -56,6 +62,7 @@ pub use export::{
 };
 pub use geom::{Pt, Rect, Size};
 pub use gpu::{GpuContext, GpuSuspect};
+pub use noise::NoiseModel;
 pub use params::{
     ParamError, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, PathSeg,
 };

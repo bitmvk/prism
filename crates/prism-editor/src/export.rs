@@ -1,8 +1,8 @@
 use crate::media::Media;
 use prism_core::edit::EditRecord;
 use prism_core::{
-    Engine, ExportEncoder, ExportFormat, ExportImage, ExportSize, ExportSpace, SharpenAmount,
-    SharpenMedium, Sharpening,
+    Engine, ExportDepth, ExportEncoder, ExportFormat, ExportImage, ExportSize, ExportSpace,
+    SharpenAmount, SharpenMedium, Sharpening,
 };
 use serde::{Deserialize, Serialize};
 
@@ -350,15 +350,16 @@ pub(crate) fn render_file(
     choice: &ExportChoice,
     media: &dyn Media,
 ) -> Result<Rendered, String> {
-    let mut out = rec.clone();
-    let output = prism_core::OutputTarget {
-        space: choice.effective_space().core().color_space(),
-        ..out.output().clone()
-    };
-    out.edit(eng.registry(), |out| out.set_output(output));
     let encoder = choice
         .core_format()
         .map_or(ExportEncoder::Platform8Bit, ExportEncoder::Format);
+    let mut out = rec.clone();
+    let output = prism_core::OutputTarget {
+        space: choice.effective_space().core().color_space(),
+        dither: encoder.depth() == ExportDepth::Eight,
+        ..out.output().clone()
+    };
+    out.edit(eng.registry(), |out| out.set_output(output));
     let mut img = eng
         .export_image(&out, encoder, choice.size.core(), choice.sharpen.core())
         .map_err(|e| e.to_string())?;
@@ -532,6 +533,63 @@ mod tests {
         assert_eq!(c.core_format(), None);
         assert_eq!(c.effective_space(), ColorSpaceChoice::Srgb);
         assert_eq!(c.mime(), "image/heic");
+    }
+
+    const GREY_BETWEEN_TWO_8_BIT_CODES: f32 = 0.2;
+
+    fn red_codes_of_an_exported_flat(
+        grey: f32,
+        choice: &ExportChoice,
+    ) -> std::collections::BTreeSet<u16> {
+        let eng = crate::app_tests::engine_with(vec![]);
+        let size = prism_core::Size::new(64, 64);
+        let flat = prism_core::testing::flat_source("flat", size, [grey; 3]);
+        let photo = prism_core::testing::add_photo(&eng, flat);
+        let file = render_file(&eng, &photo.rec, None, choice, &crate::media::NoMedia).unwrap();
+        let image = image::load_from_memory(&file.bytes).unwrap().into_rgb16();
+        image.pixels().map(|p| p.0[0]).collect()
+    }
+
+    #[test]
+    fn an_8_bit_export_is_dithered_by_one_code_sharpened_or_not() {
+        let codes = |choice: &ExportChoice| {
+            red_codes_of_an_exported_flat(GREY_BETWEEN_TWO_8_BIT_CODES, choice)
+        };
+        let png = ExportChoice {
+            format: FileFormat::Png,
+            ..Default::default()
+        };
+        let unsharpened = codes(&png);
+        assert!(
+            unsharpened.len() >= 2,
+            "a grey between two codes mixes both"
+        );
+        let sharpened = ExportChoice {
+            sharpen: SharpenChoice::On(Medium::MattePaper, Amount::High),
+            ..png.clone()
+        };
+        assert_eq!(
+            codes(&sharpened),
+            unsharpened,
+            "sharpening comes before the dither and leaves a flat grey alone"
+        );
+        let sixteen_bit = ExportChoice {
+            depth: BitDepthChoice::High,
+            ..png
+        };
+        assert_eq!(codes(&sixteen_bit).len(), 1);
+    }
+
+    #[test]
+    fn a_dithered_export_keeps_black_and_white_free_of_noise() {
+        let png = ExportChoice {
+            format: FileFormat::Png,
+            ..Default::default()
+        };
+        for (grey, code) in [(0.0, 0), (1.0, u16::MAX)] {
+            let codes = red_codes_of_an_exported_flat(grey, &png);
+            assert_eq!(codes.into_iter().collect::<Vec<_>>(), [code]);
+        }
     }
 
     #[test]

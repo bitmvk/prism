@@ -1,8 +1,11 @@
 use super::block::{GpuBlock, UniformArray, WgslEnum, gpu_block, wgsl_consts};
 use super::{ATLAS_WIDTH, core_param_structs, struct_decl};
+use crate::calibration::CALIBRATION_KNOTS;
+use crate::color::{Primaries, WorkingSpace, rgb_matrix};
 use crate::edit::Blend;
 use crate::geom::Mat3;
 use crate::io::Cfa;
+use crate::oklab::OklabLms;
 use std::sync::OnceLock;
 
 pub(crate) const CORE_GROUP: u32 = 0;
@@ -10,6 +13,8 @@ pub(crate) const PARAMS_GROUP: u32 = 1;
 pub(crate) const OUTPUT_GROUP: u32 = 2;
 
 pub(crate) const PROBE_DATA_WIDTH: usize = 4096;
+
+pub(crate) const LARGEST_FOOTPRINT_PX: i32 = 4;
 
 const CFA_COLORS_PER_VEC4: usize = 4;
 pub(crate) const CFA_VEC4S: usize = (Cfa::MAX * Cfa::MAX) as usize / CFA_COLORS_PER_VEC4;
@@ -36,51 +41,35 @@ gpu_block! {
         probe: [f32; 4],
         lens_focal: f32,
         as_shot: [f32; 2],
+        calibration_mired: [f32; CALIBRATION_KNOTS],
+        xyz_to_camera: UniformArray<Mat3, CALIBRATION_KNOTS>,
+        balanced_camera_to_working: UniformArray<Mat3, CALIBRATION_KNOTS>,
+        as_shot_working_to_camera: Mat3,
+        raw_noise_shot_gain: [f32; 4],
+        raw_noise_read_variance: [f32; 4],
     }
 }
-
-const XYZ_TO_OKLAB_LMS: Mat3 = Mat3([
-    [0.8189330101, 0.3618667424, -0.1288597137],
-    [0.0329845436, 0.9293118715, 0.0361456387],
-    [0.0482003018, 0.2643662691, 0.6338517070],
-]);
-const OKLAB_LMS_TO_XYZ: Mat3 = Mat3([
-    [1.2270138511, -0.5577999807, 0.2812561490],
-    [-0.0405801784, 1.1122568696, -0.0716766787],
-    [-0.0763812845, -0.4214819784, 1.5861632204],
-]);
-const XYZ_TO_SRGB_LINEAR: Mat3 = Mat3([
-    [3.2404542, -1.5371385, -0.4985314],
-    [-0.9692660, 1.8760108, 0.0415560],
-    [0.0556434, -0.2040259, 1.0572252],
-]);
-const SRGB_LINEAR_TO_XYZ: Mat3 = Mat3([
-    [0.4124564, 0.3575761, 0.1804375],
-    [0.2126729, 0.7151522, 0.0721750],
-    [0.0193339, 0.1191920, 0.9503041],
-]);
 
 pub(crate) struct WorkingMatrices {
     pub(crate) to_xyz: Mat3,
     pub(crate) from_xyz: Mat3,
-    pub(crate) to_oklab_lms: Mat3,
-    pub(crate) from_oklab_lms: Mat3,
+    pub(crate) oklab_lms: OklabLms,
     pub(crate) to_srgb_linear: Mat3,
     pub(crate) from_srgb_linear: Mat3,
 }
 
 impl WorkingMatrices {
-    pub(crate) fn of(to_xyz: Mat3) -> Self {
-        let from_xyz = to_xyz
-            .inverse()
-            .expect("a working space's primaries span XYZ");
+    pub(crate) fn of(working: &WorkingSpace) -> Self {
+        let primaries = &working.primaries;
+        let to_xyz = primaries.to_xyz();
         Self {
             to_xyz,
-            from_xyz,
-            to_oklab_lms: XYZ_TO_OKLAB_LMS.mul(&to_xyz),
-            from_oklab_lms: from_xyz.mul(&OKLAB_LMS_TO_XYZ),
-            to_srgb_linear: XYZ_TO_SRGB_LINEAR.mul(&to_xyz),
-            from_srgb_linear: from_xyz.mul(&SRGB_LINEAR_TO_XYZ),
+            from_xyz: to_xyz
+                .inverse()
+                .expect("a working space's primaries span XYZ"),
+            oklab_lms: OklabLms::of(primaries),
+            to_srgb_linear: rgb_matrix(primaries, &Primaries::REC709),
+            from_srgb_linear: rgb_matrix(&Primaries::REC709, primaries),
         }
     }
 }
@@ -107,16 +96,18 @@ pub(crate) enum CoreBinding {
     Luts,
     Data,
     ProbeData,
+    ImageUnderDabs,
 }
 
 impl CoreBinding {
-    pub(crate) const ALL: [CoreBinding; 6] = [
+    pub(crate) const ALL: [CoreBinding; 7] = [
         CoreBinding::Globals,
         CoreBinding::Input,
         CoreBinding::Atlas,
         CoreBinding::Luts,
         CoreBinding::Data,
         CoreBinding::ProbeData,
+        CoreBinding::ImageUnderDabs,
     ];
 
     pub(crate) fn index(self) -> u32 {
@@ -133,6 +124,9 @@ impl CoreBinding {
             CoreBinding::Luts => "var core_luts: texture_3d<f32>".into(),
             CoreBinding::Data => "var<storage, read> core_data: array<f32>".into(),
             CoreBinding::ProbeData => "var core_probe_tex: texture_2d<f32>".into(),
+            CoreBinding::ImageUnderDabs => {
+                "var core_internal_image_under_dabs: texture_2d<f32>".into()
+            }
         }
     }
 
@@ -152,9 +146,10 @@ impl CoreBinding {
             CoreBinding::Globals => {
                 buffer(wgpu::BufferBindingType::Uniform, STAGED_IN_THE_UNIFORM_RING)
             }
-            CoreBinding::Input | CoreBinding::Atlas | CoreBinding::ProbeData => {
-                texture(wgpu::TextureViewDimension::D2)
-            }
+            CoreBinding::Input
+            | CoreBinding::Atlas
+            | CoreBinding::ProbeData
+            | CoreBinding::ImageUnderDabs => texture(wgpu::TextureViewDimension::D2),
             CoreBinding::Luts => texture(wgpu::TextureViewDimension::D3),
             CoreBinding::Data => buffer(
                 wgpu::BufferBindingType::Storage { read_only: true },
@@ -196,7 +191,8 @@ fn shared_constants() -> String {
     format!(
         "const core_internal_probe_row_floats: u32 = {PROBE_DATA_WIDTH}u;\n\
          const core_internal_atlas_width: u32 = {ATLAS_WIDTH}u;\n\
-         const core_internal_largest_code: f32 = {}.0;\n",
+         const core_internal_largest_code: f32 = {}.0;\n\
+         const core_internal_largest_footprint_px: f32 = {LARGEST_FOOTPRINT_PX}.0;\n",
         u8::MAX
     )
 }
@@ -235,6 +231,18 @@ mod tests {
     #[test]
     fn core_globals_lay_out_as_naga_reads_them() {
         assert_matches_naga::<CoreGlobals>(prelude());
+    }
+
+    #[test]
+    fn neutrals_of_every_working_space_are_neutral_in_linear_srgb() {
+        for primaries in [Primaries::REC2020, Primaries::PROPHOTO, Primaries::ACES_AP1] {
+            let m = WorkingMatrices::of(&WorkingSpace { primaries });
+            for grey in [0.001, 0.18, 1.0, 8.0] {
+                for v in m.to_srgb_linear.apply([grey; 3]) {
+                    assert!((v - grey).abs() < 1e-12 * grey.max(1.0), "{v} from {grey}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@ use crate::UiIcon;
 use crate::Unavailable;
 use crate::document::Progress;
 use crate::value_format::ValueFormat;
+use crate::widgets::SliderScale;
 use crate::{Button, ButtonStyle};
 use crate::{DANGER, Field, Look, State, current_value, set_at, set_param};
 use prism_core::ParamError;
@@ -85,13 +86,13 @@ impl ValueEntry {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Inline {
     was: f32,
-    step: f32,
+    scale: SliderScale,
 }
 
-pub(crate) fn open_inline(s: &mut State, field: ValueField, step: f32, now: f64) {
+pub(crate) fn open_inline(s: &mut State, field: ValueField, scale: SliderScale, now: f64) {
     let was = crate::current_scalar(s, field.id, &field.path);
     open(s, field, now);
-    s.value_entry.inline = was.map(|was| Inline { was, step });
+    s.value_entry.inline = was.map(|was| Inline { was, scale });
 }
 
 fn revert_and_close(s: &mut State) {
@@ -126,7 +127,7 @@ fn step(s: &mut State, notches: f32) {
     else {
         return;
     };
-    let next = (now + notches * inline.step).clamp(f.range.0, f.range.1);
+    let next = inline.scale.notched(now, notches);
     set_param(s, f.id, &f.path, next, Progress::Completed);
     let shown = crate::current_scalar(s, f.id, &f.path).unwrap_or(next);
     let mut edit = TextEdit::new(f.entry(shown));

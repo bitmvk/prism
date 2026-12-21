@@ -102,6 +102,21 @@ fn hook_calls() {
         }
     });
     let t_halo4 = t.elapsed() / (4 * n);
+    let haze_probe = pres.callbacks.frame_probe().unwrap().clone();
+    let largest_probe = prism_core::tool::ProbeCtx {
+        input: prism_core::tool::CpuImage {
+            size: Size::new(128, 128),
+            data: (0..128 * 128)
+                .map(|i| [(i % 97) as f32 / 97.0, (i % 61) as f32 / 61.0, 0.5, 1.0])
+                .collect(),
+        },
+        working: Default::default(),
+        ctx: ctx.clone(),
+    };
+    let t_haze_probe = per_call(50, || {
+        std::hint::black_box(haze_probe.compute(&pp, &largest_probe).value.unwrap());
+    });
+    println!("presence haze probe of 128×128: {t_haze_probe:?}/call");
     println!("spotlight handles: {t_handles:?}/call");
     println!("spotlight drag:    {t_drag:?}/call");
     println!("presence halo:     {t_halo:?}/call");

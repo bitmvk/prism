@@ -64,6 +64,38 @@ fn stack_panel_reorders_hides_and_removes() {
 }
 
 #[test]
+fn an_added_tool_goes_below_the_first_tool_it_usually_comes_before() {
+    let mut rt = opened();
+    let order = |rt: &Runtime<State>| -> Vec<String> {
+        let added = instances(&rt.state);
+        added.iter().map(|i| i.0.replace("bitmvk.", "")).collect()
+    };
+    for (tool, want) in [
+        ("grain", &["grain"][..]),
+        ("tone", &["grain", "tone"]),
+        ("sharpen", &["grain", "tone", "sharpen"]),
+        (
+            "noise_reduction",
+            &["grain", "noise_reduction", "tone", "sharpen"],
+        ),
+        (
+            "white_balance",
+            &[
+                "grain",
+                "noise_reduction",
+                "white_balance",
+                "tone",
+                "sharpen",
+            ],
+        ),
+    ] {
+        rt.update(|s, _| add_tool(s, &ToolId::new(&format!("bitmvk.{tool}"))));
+        settle(&mut rt, "render", idle);
+        assert_eq!(order(&rt), want, "after adding {tool}");
+    }
+}
+
+#[test]
 fn reorder_advisories_are_allowed_without_warning_ui() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
@@ -273,7 +305,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
         let eng = rt.state.engine.cloned().unwrap();
         let def = eng
             .registry()
-            .tool(&ToolId::new("bitmvk.raw.highlight_clip"))
+            .tool(&ToolId::new(crate::raw_panel::VIGNETTE_CORRECTION))
             .unwrap()
             .clone();
         let rec = rt.state.session.doc.record_behind_the_apps_back();
@@ -314,6 +346,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
                 data: vec![0.25; 96 * 64],
                 wb: [1.8, 1.0, 1.5],
                 cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
             }),
         ))
         .unwrap();

@@ -653,9 +653,11 @@ fn perspective_keystone_maps_known_points_correctly() {
 
 #[test]
 fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
+    const SIZE: Size = Size { w: 192, h: 144 };
+    const TILE: u32 = 96;
     let eng = engine();
     let build = |eng: &prism_core::Engine, name: &str| {
-        let mut rec = pattern_record(eng, name);
+        let mut rec = add_photo(eng, rgb_source(name, SIZE, uv_ramp(SIZE)));
         push(eng, &mut rec, "bitmvk.geometry", |p| {
             set_field(p, "geometry", "vertical", 30.0f32);
             set_field(p, "geometry", "horizontal", -20.0f32);
@@ -702,7 +704,7 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
     );
 
     let eng_tiled = engine();
-    eng_tiled.set_max_tile(48);
+    eng_tiled.set_max_tile(TILE);
     let rec_tiled = build(&eng_tiled, "geom-comp");
     let (tiled, st) = eng_tiled
         .render(
@@ -714,7 +716,7 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
             Encoded,
         )
         .unwrap();
-    assert!(st.tiles > 1, "must tile at max_tile 48");
+    assert!(st.tiles > 1, "must tile at max_tile {TILE}");
     assert_eq!(whole.size, tiled.size);
     assert!(
         max_diff(&whole, &tiled) < 1e-6,

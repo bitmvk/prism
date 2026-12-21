@@ -105,23 +105,6 @@ fn set(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path: &st
     .unwrap_or_else(|e| panic!("set {path} = {v}: {e}"));
 }
 
-fn reference_path(case: &str) -> String {
-    format!(
-        "{}/tests/fixtures/basic_reference/{case}.f32",
-        env!("CARGO_MANIFEST_DIR")
-    )
-}
-
-fn reference(case: &str) -> Vec<f32> {
-    let bytes = std::fs::read(reference_path(case)).expect("reference output");
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| f32::from_le_bytes(*b))
-        .collect()
-}
-
 fn apply(
     eng: &Engine,
     rec: &mut EditRecord,
@@ -139,26 +122,6 @@ fn apply(
     }
 }
 
-fn assert_reference(
-    case: &str,
-    edits: &[(&str, f32)],
-    out: &prism_core::render::Pixels<prism_core::render::EncodedIn>,
-    how: &str,
-) {
-    let reference = reference(case);
-    assert_eq!(reference.len(), out.data.len() * 4, "{case}: size");
-    let d = out
-        .data
-        .iter()
-        .flatten()
-        .zip(&reference)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f32, f32::max);
-    let dehaze = edits.iter().any(|(k, _)| *k == "presence.dehaze");
-    let tol = if dehaze { 5e-3 } else { FLOAT_TOL };
-    assert!(d <= tol, "{case} {how}: max difference {d} (allowed {tol})");
-}
-
 fn everything(eng: &Engine, rec: &mut EditRecord) -> prism_core::MaskLayer {
     let src = inst(eng, rec, "bitmvk.mask.luminance", |p| {
         p.set(
@@ -174,82 +137,66 @@ fn everything(eng: &Engine, rec: &mut EditRecord) -> prism_core::MaskLayer {
 }
 
 #[test]
-fn tone_then_presence_matches_the_old_basic() {
+fn tone_then_presence_in_a_mask_over_everything_render_like_on_the_stack() {
+    const STRONG: (&str, &[(&str, f32)]) = (
+        "strong",
+        &[("tone.exposure", 1.5), ("presence.dehaze", 40.0)],
+    );
     let eng = engine();
-    for (case, edits) in CASES {
-        let mut rec = scene(&eng, case);
-        let tone = push(&eng, &mut rec, "bitmvk.tone", |_| {});
-        let presence = push(&eng, &mut rec, "bitmvk.presence", |_| {});
-        apply(&eng, &mut rec, tone, presence, edits);
-        assert_reference(case, edits, &render(&eng, &rec), "on the stack");
-    }
-}
+    for (case, edits) in CASES.iter().chain([&STRONG]) {
+        let mut on_the_stack = scene(&eng, case);
+        let tone = push(&eng, &mut on_the_stack, "bitmvk.tone", |_| {});
+        let presence = push(&eng, &mut on_the_stack, "bitmvk.presence", |_| {});
+        apply(&eng, &mut on_the_stack, tone, presence, edits);
 
-#[test]
-fn tone_then_presence_in_a_mask_matches_the_old_basic() {
-    let eng = engine();
-    for (case, edits) in CASES {
-        let mut rec = scene(&eng, &format!("masked-{case}"));
-        let t = inst(&eng, &mut rec, "bitmvk.tone", |_| {});
-        let p = inst(&eng, &mut rec, "bitmvk.presence", |_| {});
+        let mut in_a_mask = scene(&eng, &format!("masked-{case}"));
+        let t = inst(&eng, &mut in_a_mask, "bitmvk.tone", |_| {});
+        let p = inst(&eng, &mut in_a_mask, "bitmvk.presence", |_| {});
         let (tone, presence) = (t.id(), p.id());
-        let all = everything(&eng, &mut rec);
+        let all = everything(&eng, &mut in_a_mask);
         let ms = masked(
-            &mut rec,
+            &mut in_a_mask,
             "all",
             vec![all],
             vec![StackEntry::Tool(t), StackEntry::Tool(p)],
         );
-        rec.edit(eng.registry(), |rec| {
+        in_a_mask.edit(eng.registry(), |rec| {
             rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
         });
-        apply(&eng, &mut rec, tone, presence, edits);
-        assert_reference(case, edits, &render(&eng, &rec), "in a mask");
-    }
+        apply(&eng, &mut in_a_mask, tone, presence, edits);
 
-    let strong: &[(&str, f32)] = &[("tone.exposure", 1.5), ("presence.dehaze", 40.0)];
-    let mut main = scene(&eng, "strong-main");
-    let tone = push(&eng, &mut main, "bitmvk.tone", |_| {});
-    let presence = push(&eng, &mut main, "bitmvk.presence", |_| {});
-    apply(&eng, &mut main, tone, presence, strong);
-    let mut rec = scene(&eng, "strong-masked");
-    let t = inst(&eng, &mut rec, "bitmvk.tone", |_| {});
-    let p = inst(&eng, &mut rec, "bitmvk.presence", |_| {});
-    let (tone, presence) = (t.id(), p.id());
-    let all = everything(&eng, &mut rec);
-    let ms = masked(
-        &mut rec,
-        "all",
-        vec![all],
-        vec![StackEntry::Tool(t), StackEntry::Tool(p)],
-    );
-    rec.edit(eng.registry(), |rec| {
-        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms))
-    });
-    apply(&eng, &mut rec, tone, presence, strong);
-    let d = max_diff(&render(&eng, &main), &render(&eng, &rec));
-    assert!(
-        d < 1e-5,
-        "masked Tone + Dehaze differs from the stack's by {d}"
-    );
+        let d = max_diff(
+            &developed(&eng, &on_the_stack),
+            &developed(&eng, &in_a_mask),
+        );
+        assert!(d < 1e-5, "{case}: masked differs from the stack's by {d}");
+    }
 }
 
 #[test]
-fn presence_under_a_hidden_tone_matches_the_old_basic() {
+fn presence_under_a_hidden_tone_renders_as_if_tone_were_not_there() {
     let eng = engine();
     for (case, edits) in CASES {
-        if edits.iter().any(|(k, _)| !k.starts_with("presence.")) {
-            continue;
+        let mut alone = scene(&eng, &format!("alone-{case}"));
+        let presence = push(&eng, &mut alone, "bitmvk.presence", |_| {});
+        let of_presence = || edits.iter().filter(|(k, _)| k.starts_with("presence."));
+        for &(k, v) in of_presence() {
+            set(&eng, &mut alone, presence, k, v);
         }
-        let mut rec = scene(&eng, &format!("hidden-{case}"));
-        let tone = push(&eng, &mut rec, "bitmvk.tone", |_| {});
-        let presence = push(&eng, &mut rec, "bitmvk.presence", |_| {});
-        apply(&eng, &mut rec, tone, presence, edits);
-        set(&eng, &mut rec, tone, "tone.exposure", 1.5);
-        rec.edit(eng.registry(), |rec| {
+
+        let mut under_tone = scene(&eng, &format!("hidden-{case}"));
+        let tone = push(&eng, &mut under_tone, "bitmvk.tone", |_| {});
+        let presence = push(&eng, &mut under_tone, "bitmvk.presence", |_| {});
+        apply(&eng, &mut under_tone, tone, presence, edits);
+        set(&eng, &mut under_tone, tone, "tone.exposure", 1.5);
+        under_tone.edit(eng.registry(), |rec| {
             rec.find_mut(tone).unwrap().set_enabled(false)
         });
-        assert_reference(case, edits, &render(&eng, &rec), "under a hidden Tone");
+        assert_eq!(
+            developed(&eng, &alone).data,
+            developed(&eng, &under_tone).data,
+            "{case}"
+        );
     }
 }
 

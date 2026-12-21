@@ -212,7 +212,11 @@ fn tiled_roi_and_screen_path_match() {
 
 #[test]
 fn raw_tiles_equal_untiled_for_every_demosaic() {
-    for tool in ["bitmvk.demosaic.mhc", "bitmvk.demosaic.bilinear"] {
+    for tool in [
+        "bitmvk.demosaic.lmmse",
+        "bitmvk.demosaic.mhc",
+        "bitmvk.demosaic.bilinear",
+    ] {
         let build = |eng: &Engine| {
             let mut rec = mosaiced(eng, "raw-busy", Cfa::bayer("GRBG"));
             eng.set_demosaic(&mut rec, &ToolId::new(tool)).unwrap();
@@ -220,7 +224,7 @@ fn raw_tiles_equal_untiled_for_every_demosaic() {
             rec
         };
         let (whole, _) = render_with(None, build, RenderRequest::full(RenderScale::SOURCE));
-        let (tiled, s) = render_with(Some(256), build, RenderRequest::full(RenderScale::SOURCE));
+        let (tiled, s) = render_with(Some(272), build, RenderRequest::full(RenderScale::SOURCE));
         assert!(s.tiles > 1);
         assert_same(&whole, &tiled, tool);
     }
@@ -237,7 +241,11 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
     };
     assert_eq!(
         ids(&Cfa::bayer("RGGB")),
-        ["bitmvk.demosaic.mhc", "bitmvk.demosaic.bilinear"]
+        [
+            "bitmvk.demosaic.lmmse",
+            "bitmvk.demosaic.mhc",
+            "bitmvk.demosaic.bilinear"
+        ]
     );
     let xtrans = Cfa::new(
         6,
@@ -250,13 +258,19 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
     assert_eq!(ids(&xtrans), ["bitmvk.demosaic.bilinear"]);
 
     let mut rec = mosaiced(&eng, "pick", Cfa::bayer("RGGB"));
-    assert_eq!(rec.raw().unwrap().demosaic.tool().0, "bitmvk.demosaic.mhc");
-    let mhc = render(&eng, &rec);
-    check_against_reference(&mhc, &Cfa::bayer("RGGB"), reference_mhc, "mhc");
+    assert_eq!(
+        rec.raw().unwrap().demosaic.tool().0,
+        "bitmvk.demosaic.lmmse"
+    );
+    eng.set_demosaic(&mut rec, &ToolId::new("bitmvk.demosaic.mhc"))
+        .unwrap();
+    let mhc = developed(&eng, &rec);
+    let bayer = Cfa::bayer("RGGB");
+    check_against_reference(&mhc, &bayer, reference_mhc, mirrored, "mhc");
     eng.set_demosaic(&mut rec, &ToolId::new("bitmvk.demosaic.bilinear"))
         .unwrap();
-    let bil = render(&eng, &rec);
-    check_against_reference(&bil, &Cfa::bayer("RGGB"), reference_bilinear, "bilinear");
+    let bil = developed(&eng, &rec);
+    check_against_reference(&bil, &bayer, reference_bilinear, repeated, "bilinear");
     assert!(max_diff(&mhc, &bil) > 0.01, "algorithms differ on detail");
     let truth = render(&eng, &textured(&eng, "truth"));
     let err = |p: &Pixels| {
@@ -340,7 +354,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let id = reg.load_dir(&dir).unwrap();
     let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
     let mut rec = mosaiced(&eng, "user-demosaic", Cfa::bayer("BGGR"));
-    assert_eq!(eng.demosaic_tools(&Cfa::bayer("BGGR")).len(), 3);
+    assert_eq!(eng.demosaic_tools(&Cfa::bayer("BGGR")).len(), 4);
     eng.set_demosaic(&mut rec, &id).unwrap();
     let out = render(&eng, &rec);
     let truth = render(&eng, &textured(&eng, "user-truth"));
@@ -376,7 +390,10 @@ fn reference_mhc(
     x: i32,
     y: i32,
 ) -> [f32; 3] {
-    let at = |dx, dy| l(x + dx, y + dy);
+    let at = |dx, dy| {
+        let light: f32 = l(x + dx, y + dy);
+        light.signum() * light.abs().sqrt()
+    };
     let v = at(0, 0);
     let cross = at(0, -1) + at(0, 1) + at(-1, 0) + at(1, 0);
     let far = at(0, -2) + at(0, 2) + at(-2, 0) + at(2, 0);
@@ -399,7 +416,9 @@ fn reference_mhc(
             rgb[2 - c] = (6.0 * v + 2.0 * diag - 1.5 * far) / 8.0;
         }
     }
-    rgb.map(|v| v.max(0.0))
+    let mut light = rgb.map(|v| v * v.abs());
+    light[cfa(x, y)] = l(x, y);
+    light
 }
 
 fn reference_bilinear(
@@ -432,23 +451,30 @@ fn srgb8(v: f32) -> f32 {
     (e * 255.0).round() / 255.0
 }
 
-fn check_against_reference(out: &Pixels, pattern: &Cfa, f: Demosaic, name: &str) {
-    let l = |x: i32, y: i32| {
-        let (x, y) = (
-            x.clamp(0, TW as i32 - 1) as u32,
-            y.clamp(0, TH as i32 - 1) as u32,
-        );
-        texture(x, y)[pattern.color_at(x, y) as usize]
-    };
-    let cfa = |x: i32, y: i32| {
-        pattern.color_at(
-            x.rem_euclid(TW as i32) as u32,
-            y.rem_euclid(TH as i32) as u32,
-        ) as usize
-    };
+type EdgeRule = fn(i32, u32) -> u32;
+
+fn mirrored(i: i32, count: u32) -> u32 {
+    let last = count as i32 - 1;
+    (last - (last - i.abs()).abs()) as u32
+}
+
+fn repeated(i: i32, count: u32) -> u32 {
+    i.clamp(0, count as i32 - 1) as u32
+}
+
+fn check_against_reference(
+    out: &Pixels,
+    pattern: &Cfa,
+    f: Demosaic,
+    beyond_the_edge: EdgeRule,
+    name: &str,
+) {
+    let cfa =
+        |x: i32, y: i32| pattern.color_at(beyond_the_edge(x, TW), beyond_the_edge(y, TH)) as usize;
+    let l = |x: i32, y: i32| texture(beyond_the_edge(x, TW), beyond_the_edge(y, TH))[cfa(x, y)];
     let mut worst = 0.0f32;
-    for y in 2..TH as i32 - 2 {
-        for x in 2..TW as i32 - 2 {
+    for y in 0..TH as i32 {
+        for x in 0..TW as i32 {
             let want = f(&l, &cfa, x, y).map(srgb8);
             let got = px(out, x as u32, y as u32);
             for c in 0..3 {

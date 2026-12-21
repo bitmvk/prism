@@ -156,10 +156,10 @@ fn mosaic_record(eng: &prism_core::Engine, name: &str, f: impl Fn(u32, u32) -> f
 
 #[test]
 fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
-    let eng = engine();
+    let eng = engine_with_mosaic_ceiling();
     let rec = mosaic_record(&eng, "raw-gray", |_, _| 0.18);
     assert!(rec.raw().is_some());
-    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3)).unwrap();
+    let s = px(&developed(&eng, &rec), W / 2, H / 3);
     let want = (srgb_encode(0.18) * 255.0).round() / 255.0;
     for c in 0..3 {
         assert!((s[c] - want).abs() <= 1.0 / 255.0 + 1e-6, "{s:?} vs {want}");
@@ -167,16 +167,17 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     let mut rec = mosaic_record(&eng, "raw-white", |_, _| 1.0);
     let def = eng
         .registry()
-        .tool(&prism_core::ToolId::new("bitmvk.raw.highlight_clip"))
+        .tool(&prism_core::ToolId::new(MOSAIC_CEILING))
         .unwrap()
         .clone();
-    let mut clip = rec.instance(&def);
-    clip.params_checked_on_drop(eng.registry())
-        .set("threshold", 0.5f32);
+    let mut ceiling = rec.instance(&def);
+    ceiling
+        .params_checked_on_drop(eng.registry())
+        .set("level", 0.5f32);
     rec.edit(eng.registry(), |rec| {
-        rec.raw_mut().unwrap().tools.push(clip)
+        rec.raw_mut().unwrap().tools.push(ceiling)
     });
-    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3)).unwrap();
+    let s = px(&developed(&eng, &rec), W / 2, H / 3);
     assert!(
         (s[0] - (srgb_encode(0.5) * 255.0).round() / 255.0).abs() < 1.5 / 255.0,
         "{s:?}"
@@ -193,8 +194,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
 
 #[test]
 fn raw_block_instances_have_a_source_frame_context() {
-    let mut def = common::builtin_variant("bitmvk.raw.highlight_clip");
-    def.id = prism_core::ToolId::new("test.raw.highlight_clip");
+    let mut def = common::mosaic_ceiling_tool();
     let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
     let seen_cb = seen.clone();
     def.callbacks
@@ -215,7 +215,7 @@ fn raw_block_instances_have_a_source_frame_context() {
 
     let mut clip = rec.instance(&def);
     clip.params_checked_on_drop(eng.registry())
-        .set("threshold", 0.8f32);
+        .set("level", 0.8f32);
     let clip_id = clip.id();
     rec.edit(eng.registry(), |rec| {
         rec.raw_mut().unwrap().tools.push(clip)
@@ -230,7 +230,7 @@ fn raw_block_instances_have_a_source_frame_context() {
         Caller::Plan,
         &mut rec,
         clip_id,
-        param_path!("threshold"),
+        param_path!("level"),
         ParamValue::Float(0.7),
     )
     .unwrap();
@@ -238,7 +238,7 @@ fn raw_block_instances_have_a_source_frame_context() {
         rec.find(clip_id)
             .unwrap()
             .params()
-            .at_as::<f32>(param_path!("threshold")),
+            .at_as::<f32>(param_path!("level")),
         Some(0.7)
     );
     let seen = seen
@@ -248,14 +248,6 @@ fn raw_block_instances_have_a_source_frame_context() {
         .expect("raw tool on_change saw its ctx");
     assert_eq!(seen.source_size, Size::new(W, H));
     assert_eq!(seen.frame, ctx.frame);
-}
-
-fn srgb_encode(l: f32) -> f32 {
-    if l <= 0.0031308 {
-        l * 12.92
-    } else {
-        1.055 * l.powf(1.0 / 2.4) - 0.055
-    }
 }
 
 #[test]
@@ -741,6 +733,7 @@ fn bake_tool() -> ToolDef {
             icon: Icon::Raster(vec![0x89, b'P', b'N', b'G']),
             input: InputKind::Rgb,
             output: ToolOutput::Mask,
+            matte: false,
             placement: Placement::Middle,
             category: None,
             gesture: true,
@@ -1164,6 +1157,7 @@ fn mobile_limits_reject_large_workgroups() {
             icon: Icon::Svg("<svg/>".into()),
             input: InputKind::Rgb,
             output: ToolOutput::Image,
+            matte: false,
             placement: Placement::Late,
             category: None,
             gesture: true,
@@ -1288,7 +1282,7 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
         p.set(
             "shadows",
             prism_core::params::WheelVal {
-                hue: 250.0,
+                hue: 60.0,
                 sat: 1.0,
                 lum: 0.0,
             },
@@ -1352,7 +1346,9 @@ fn output_targets_match_the_cpu_reference() {
         let got = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3)).unwrap();
         let working = prism_core::color::rgb_matrix(&Primaries::REC709, &rec.working().primaries)
             .apply([0.3; 3]);
-        let want = rec.output().encode_pixel(&rec.working(), working);
+        let want = rec
+            .output()
+            .encode_clipping_each_channel(&rec.working(), working);
         for c in 0..3 {
             assert!(
                 (got[c] as f64 - want[c]).abs() < 2e-3,

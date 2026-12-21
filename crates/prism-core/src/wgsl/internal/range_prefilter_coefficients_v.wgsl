@@ -1,3 +1,5 @@
+#include "range_prefilter_box.wgsl"
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -7,10 +9,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     for (var dy = -p.radius; dy <= p.radius; dy++) {
         acc += core_load(core_input, px + vec2i(0, dy));
     }
-    let mean = acc / f32(2 * p.radius + 1);
-    let var_i = max(mean.z - mean.x * mean.x, 0.0);
-    let cov_ip = mean.w - mean.x * mean.y;
-    let a = cov_ip / (var_i + p.eps);
-    let b = mean.y - a * mean.x;
-    textureStore(core_out, px, vec4f(a, b, 0.0, 0.0));
+    textureStore(core_out, px, acc / box_taps());
 }

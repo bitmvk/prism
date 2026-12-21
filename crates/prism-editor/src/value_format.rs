@@ -26,6 +26,30 @@ pub(crate) fn is_whole_step(step: f32) -> bool {
     step >= 1.0 && step.fract() == 0.0
 }
 
+const KELVIN_PER_INVERSE_MIRED: f32 = 1e6;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TrackSpacing {
+    Even,
+    Mired,
+}
+
+impl TrackSpacing {
+    pub(crate) fn position_of(self, value: f32) -> f32 {
+        match self {
+            Self::Even => value,
+            Self::Mired => -KELVIN_PER_INVERSE_MIRED / value,
+        }
+    }
+
+    pub(crate) fn value_at(self, position: f32) -> f32 {
+        match self {
+            Self::Even => position,
+            Self::Mired => -KELVIN_PER_INVERSE_MIRED / position,
+        }
+    }
+}
+
 fn is_whole_range(range: (f32, f32)) -> bool {
     range.1 - range.0 >= WHOLE_NUMBER_RANGE_MIN_SPAN
         && range.0.fract() == 0.0
@@ -79,6 +103,13 @@ impl ValueFormat {
             shown_per_stored: 100.0,
             decimals,
             sign: Sign::OnlyWhenNegative,
+        }
+    }
+
+    pub(crate) fn track_spacing(self, (lo, _): (f32, f32)) -> TrackSpacing {
+        match self.unit {
+            ParamUnit::Kelvin if lo > 0.0 => TrackSpacing::Mired,
+            _ => TrackSpacing::Even,
         }
     }
 

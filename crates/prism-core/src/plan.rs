@@ -36,6 +36,7 @@ struct SourceView {
     lens: Option<Arc<LensInfo>>,
     shading: Option<Arc<GainMap>>,
     as_shot: Option<crate::color::Cct>,
+    camera: Option<Arc<crate::calibration::CameraCalibration>>,
 }
 
 #[derive(Clone, Copy)]
@@ -124,6 +125,7 @@ impl Layout {
                 lens: src.lens.clone(),
                 shading: src.shading.clone(),
                 as_shot: src.as_shot,
+                camera: src.camera.clone(),
             },
             failed,
             planned: PlannedHooks::default(),
@@ -294,9 +296,13 @@ impl Layout {
         scale: ReadScale,
     ) -> Ctx {
         let at_source_frame = frame == source_frame(self.source.size);
+        let full_source_size = Size::new(
+            self.source.size.w * self.source.bin_factor,
+            self.source.size.h * self.source.bin_factor,
+        );
         Ctx {
             scale: scale.per_full_res_source_px(self.source.bin_factor),
-            source_size: self.source.size,
+            source_size: full_source_size,
             frame: frame.rect(),
             lens: self.source.lens.clone(),
             shading: self.source.shading.clone(),
@@ -305,6 +311,7 @@ impl Layout {
                 .clone()
                 .filter(|_| sees_lens_warp && at_source_frame),
             as_shot: self.source.as_shot,
+            camera: self.source.camera.clone(),
             host: self.host_data.clone(),
         }
     }
@@ -388,7 +395,9 @@ impl Uniforms {
             return Ok(());
         }
         let def = res.def(inst)?;
+        let working = res.record().working();
         let mut cx = SerializeCtx {
+            working: &working,
             scale: scale.per_full_res_source_px(layout.source.bin_factor),
             res: &mut self.res,
             blobs: lookup,

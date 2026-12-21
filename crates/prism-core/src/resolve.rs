@@ -243,6 +243,13 @@ impl<'r> Resolved<'r> {
             .expect("a resolved record keys every instance of the record it resolved")
     }
 
+    pub(crate) fn mask_stack_key(&self, ms: &MaskStack) -> u64 {
+        *self
+            .keys
+            .get(&ms.id())
+            .expect("a resolved record keys every mask stack of the record it resolved")
+    }
+
     pub(crate) fn entry_key(&self, e: &StackEntry) -> u64 {
         let own = *self
             .keys
@@ -414,6 +421,10 @@ impl<'r> RunView<'r> {
 
     pub(crate) fn entry_key(self, e: &StackEntry) -> u64 {
         self.0.entry_key(e)
+    }
+
+    pub(crate) fn mask_stack_key(self, ms: &MaskStack) -> u64 {
+        self.0.mask_stack_key(ms)
     }
 
     pub(crate) fn raw_key(self) -> u64 {

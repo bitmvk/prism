@@ -677,7 +677,7 @@ pub(crate) fn platform_source(
     )))
 }
 
-pub(crate) const DEFAULT_RAW_TOOLS: [&str; 1] = [VIGNETTE_CORRECTION];
+pub(crate) const DEFAULT_RAW_TOOLS: [&str; 2] = [RAW_NOISE_REDUCTION, VIGNETTE_CORRECTION];
 
 pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut RecordEdit<'_>, tools: &[&str]) {
     for &tool in tools {

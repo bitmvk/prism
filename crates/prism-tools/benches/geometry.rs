@@ -115,6 +115,7 @@ fn main() {
             data,
             wb: [1.0, 1.0, 1.0],
             cam_to_xyz: Primaries::REC709.to_xyz(),
+            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
         }),
     );
     let (_source, mut rec) = eng.add_source(img).unwrap();

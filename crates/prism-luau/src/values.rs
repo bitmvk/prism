@@ -5,6 +5,8 @@ use crate::host_types::{
     STROKE_EVENT, STROKE_POINT,
 };
 use mlua::{Lua, Table, Value, Vector};
+use prism_core::CameraCalibration;
+use prism_core::color::Cct;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::host::LensProfile;
 use prism_core::io::{GainMap, LensInfo, LensWarp};
@@ -389,19 +391,19 @@ pub(crate) fn ctx_to_lua(
             as_shot,
         ],
     )?;
-    if let Value::Table(t) = &v
-        && (ctx.lens.is_some() || ctx.shading.is_some() || ctx.lens_warp.is_some())
-    {
-        t.set_metatable(Some(lens_fields(lua, ctx, lens_profiles.clone())?))?;
+    if let Value::Table(t) = &v {
+        t.set_metatable(Some(on_demand_fields(lua, ctx, lens_profiles.clone())?))?;
     }
     Ok(frozen(v))
 }
 
-fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlua::Result<Table> {
+fn on_demand_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlua::Result<Table> {
     let lens = ctx.lens.as_ref().map(Arc::downgrade);
     let shading = ctx.shading.as_ref().map(Arc::downgrade);
     let warp = ctx.lens_warp.as_ref().map(Arc::downgrade);
     let host = ctx.host.clone();
+    let camera = CameraCalibration::of_source(ctx.camera.as_ref());
+    let developed_under = ctx.as_shot.unwrap_or(Cct::NEUTRAL);
     let (scale, source_size, frame) = (ctx.scale, ctx.source_size, ctx.frame);
     let profile: OnceLock<Option<LensProfile>> = OnceLock::new();
     let index = lua.create_function(move |lua, (t, key): (Table, Value)| {
@@ -449,6 +451,14 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlua::Re
                 Some(w) => lens_warp_to_lua(lua, &w)?,
                 None => Value::Nil,
             },
+            CtxOnDemand::LightThatNeutralises => {
+                let camera = camera.clone();
+                Value::Function(lua.create_function(move |_, xyz: mlua::Vector| {
+                    let xyz = [xyz.x(), xyz.y(), xyz.z()].map(f64::from);
+                    let light = camera.light_that_neutralises(developed_under, xyz);
+                    Ok((light.map(|l| l.x), light.map(|l| l.y)))
+                })?)
+            }
         };
         if !v.is_nil() {
             freeze(&v);
@@ -1266,10 +1276,10 @@ pub(crate) fn count_from_lua(v: &Value, path: &str) -> Conv<u32> {
 }
 
 pub(crate) fn probe_from_lua(r: &mlua::MultiValue) -> Conv<ProbeValue> {
-    let any = |v: &Value, path: String| match v {
+    let any = |v: &Value, list: &str, i: usize| match v {
         Value::Integer(i) => Ok(*i as f32),
         Value::Number(n) => Ok(*n as f32),
-        _ => Err(format!("{path}: expected a number, got {}", type_of(v))),
+        _ => Err(format!("{list}.{i}: expected a number, got {}", type_of(v))),
     };
     let mut vals = r.iter();
     let stat_v = vals.next().cloned().unwrap_or(Value::Nil);
@@ -1283,7 +1293,7 @@ pub(crate) fn probe_from_lua(r: &mlua::MultiValue) -> Conv<ProbeValue> {
     }
     let mut out = ProbeValue::default();
     for (i, v) in stat.iter().enumerate() {
-        out.stat[i] = any(v, format!("probe stat.{i}"))?;
+        out.stat[i] = any(v, "probe stat", i)?;
     }
     if !data_v.is_nil() {
         let data = items(&data_v, "probe data")?;
@@ -1295,7 +1305,7 @@ pub(crate) fn probe_from_lua(r: &mlua::MultiValue) -> Conv<ProbeValue> {
             ));
         }
         out.data = (data.iter().enumerate())
-            .map(|(i, v)| any(v, format!("probe data.{i}")))
+            .map(|(i, v)| any(v, "probe data", i))
             .collect::<Conv<_>>()?;
     }
     Ok(out)
@@ -1416,21 +1426,27 @@ fn items(v: &Value, path: &str) -> Conv<Vec<Value>> {
         return Err(format!("{path}: expected an array, got {}", type_of(v)));
     };
     let n = t.raw_len();
-    let mut count = 0;
-    for pair in t.pairs::<Value, Value>() {
-        let (k, _) = pair.map_err(lua_err)?;
-        let ok = match k {
-            Value::Integer(i) => (1..=n as i64).contains(&i),
-            Value::Number(x) => x.fract() == 0.0 && x >= 1.0 && x <= n as f64,
-            _ => false,
+    let mut values = vec![Value::Nil; n];
+    let mut filled = 0;
+    let mut has_other_keys = false;
+    t.for_each(|key: Value, value: Value| {
+        let position = match key {
+            Value::Integer(i) => usize::try_from(i).ok(),
+            Value::Number(x) if x.fract() == 0.0 && x >= 1.0 => Some(x as usize),
+            _ => None,
         };
-        if !ok {
-            return Err(format!("{path}: expected an array (keys 1 to n, no holes)"));
+        match position.and_then(|i| values.get_mut(i.checked_sub(1)?)) {
+            Some(slot) => {
+                *slot = value;
+                filled += 1;
+            }
+            None => has_other_keys = true,
         }
-        count += 1;
-    }
-    if count != n {
+        Ok(())
+    })
+    .map_err(lua_err)?;
+    if has_other_keys || filled != n {
         return Err(format!("{path}: expected an array (keys 1 to n, no holes)"));
     }
-    (1..=n).map(|i| t.raw_get(i).map_err(lua_err)).collect()
+    Ok(values)
 }

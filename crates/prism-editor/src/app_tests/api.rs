@@ -651,7 +651,7 @@ fn shells_build_panels_and_act_through_the_editor_api() {
 
     assert!(api::stack_panel(&rt.state).is_some());
     assert!(
-        api::raw_panel(&rt.state).is_none(),
+        api::raw_panel(&rt.state, 330.0, 3.0).is_none(),
         "a PNG has no RAW panel"
     );
     assert!(api::geometry_panel(&rt.state, 330.0, 3.0).is_none());

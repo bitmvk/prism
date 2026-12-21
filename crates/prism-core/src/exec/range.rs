@@ -3,40 +3,17 @@ use super::*;
 #[derive(Clone)]
 pub(crate) struct RangeInput {
     pub img: Img,
+    pub prefilter: Img,
     pub frame: FrameExtent,
     pub scale: ReadScale,
     pub key: Key<RangeInputKey>,
 }
 
-#[derive(Clone)]
-pub(crate) struct GuidedScratch {
-    moments_h: Img,
-    ab: Img,
-    ab_h: Img,
-}
-
 const ANALYSIS_BASE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const PREFILTER_COEFFICIENTS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const ANALYSIS_PX_PER_ANALYSIS_PX: f32 = 1.0;
 
 impl<'a> Exec<'a> {
-    pub(super) fn range_guided(&self) -> bool {
-        let canon = self.canonical();
-        self.render_per_canonical(&canon) > self.analysis_scale_for(&canon)
-    }
-
-    pub(super) fn range_ratio(&self) -> f32 {
-        let canon = self.canonical();
-        self.analysis_scale_for(&canon)
-            .per_nonzero(self.render_per_canonical(&canon))
-    }
-
-    pub(super) fn range_radius(&self, ratio: f32) -> i32 {
-        let canon = self.canonical();
-        let render = self.render_per_canonical(&canon);
-        let source = (RANGE_GUIDE_RADIUS * render.get()).round().max(1.0) as i32;
-        let analysis = (2.0 / ratio.max(1e-6)).ceil() as i32;
-        source.max(analysis.max(1))
-    }
-
     pub(super) fn analysis_base(
         &mut self,
         src: &Arc<SourceImage>,
@@ -83,7 +60,7 @@ impl<'a> Exec<'a> {
         } else {
             self.eng.range_inputs.fetch_add(1, Ordering::Relaxed);
             let base = self.analysis_base(&canon, scale, AnalysisReader::RangeMasks)?;
-            let size = padded(frame.px(canon.size.long_edge() as f32, scale)).size();
+            let size = frame.px(canon.size.long_edge() as f32, scale);
             let dst =
                 self.texture_a_cache_keeps(size, wgpu::TextureFormat::Rgba16Float, "range input");
             self.submit();
@@ -93,20 +70,22 @@ impl<'a> Exec<'a> {
                 Stop::Before(ms.id),
                 Some((base, scale)),
             )?;
-            self.in_sub_pass(pass, |ex| {
+            let prefilter = self.in_sub_pass(pass, |ex| {
                 let out = ex.whole_out();
                 ex.each_tile(out, |ex, frame_px, rect| {
                     ex.stamp_into(frame_px, &dst, rect)
-                })
+                })?;
+                ex.prefilter_coefficients(&dst, frame, scale)
             })?;
             let input = RangeInput {
                 img: dst,
+                prefilter,
                 frame,
                 scale,
                 key: key.clone(),
             };
             if self.pass.switches.caching {
-                let bytes = img_bytes(&input.img);
+                let bytes = img_bytes(&input.img) + img_bytes(&input.prefilter);
                 self.eng
                     .caches
                     .put(key, input.clone(), bytes, &self.ctx.hold);
@@ -132,7 +111,11 @@ impl<'a> Exec<'a> {
             origin: [0, 0],
         };
         let mask = self.in_pass(pass, |ex| {
-            ex.run_pixel(&[inst], &frame_px, false, true, input.scale)
+            let smoothed = FramePixels {
+                img: ex.prefiltered(&frame_px, &input.prefilter, ANALYSIS_PX_PER_ANALYSIS_PX)?,
+                ..frame_px.clone()
+            };
+            ex.run_pixel(&[inst], &smoothed, false, true, input.scale)
         })?;
         self.eng.range_masks.fetch_add(1, Ordering::Relaxed);
         if self.pass.switches.caching {
@@ -153,6 +136,15 @@ impl<'a> Exec<'a> {
         let (input_key, frame, scale) = self.range_input_parts(ms);
         let canon = self.canonical();
         let render = self.render_per_canonical(&canon);
+        let ratio = scale.per_nonzero(render);
+        if render > scale {
+            let input = self.range_input(ms, input_key, frame, scale)?;
+            let smoothed = self.prefiltered_guide(ms, guide, &input, ratio)?;
+            self.eng
+                .range_full_resolution_keys
+                .fetch_add(1, Ordering::Relaxed);
+            return self.run_pixel(&[inst], &smoothed, false, true, self.pass.scale);
+        }
         let analysis_key: Key<RangeMaskKey> = input_key.derive(self.res.instance_key(inst));
         let mask = if let Some(m) = self.range_masks.get(&inst.id()).cloned() {
             m
@@ -165,17 +157,7 @@ impl<'a> Exec<'a> {
             self.range_masks.insert(inst.id(), m.clone());
             m
         };
-        if render <= scale {
-            return self.sample_range_mask(guide, &mask, scale.per_nonzero(render));
-        }
-        let ratio = scale.per_nonzero(render);
-        let radius = self.range_radius(ratio);
-        let response = FramePixels {
-            img: self.run_pixel(&[inst], guide, false, true, self.pass.scale)?,
-            ..guide.clone()
-        };
-        self.eng.range_guided.fetch_add(1, Ordering::Relaxed);
-        self.guided_range_mask(guide, &mask, &response, ratio, radius)
+        self.sample_range_mask(guide, &mask, ratio)
     }
 
     fn sample_range_mask(&mut self, guide: &FramePixels, mask: &Img, ratio: f32) -> Result<Img> {
@@ -197,71 +179,96 @@ impl<'a> Exec<'a> {
         Ok(out)
     }
 
-    fn guided_scratch(&mut self, size: crate::geom::Size) -> GuidedScratch {
-        let key = (size.w, size.h);
-        if let Some(scratch) = self.range_scratch.get(&key) {
-            return scratch.clone();
-        }
-        let scratch = GuidedScratch {
-            moments_h: self.texture(size, crate::wgsl::WORKING, "range moments"),
-            ab: self.texture(size, GUIDED_AB_FORMAT, "range guided a b"),
-            ab_h: self.texture(size, GUIDED_AB_FORMAT, "range guided a b"),
+    fn prefiltered_guide(
+        &mut self,
+        ms: &MaskStack,
+        guide: &FramePixels,
+        input: &RangeInput,
+        ratio: f32,
+    ) -> Result<FramePixels> {
+        let at = (guide.region(), self.pass.scale.bits());
+        let img = match self.range_prefiltered.get(&ms.id) {
+            Some((built_at, img)) if *built_at == at => img.clone(),
+            _ => {
+                let img = self.prefiltered(guide, &input.prefilter, ratio)?;
+                self.range_prefiltered.insert(ms.id, (at, img.clone()));
+                img
+            }
         };
-        self.range_scratch.insert(key, scratch.clone());
-        scratch
+        Ok(FramePixels {
+            img,
+            ..guide.clone()
+        })
     }
 
-    fn guided_range_mask(
-        &mut self,
-        guide: &FramePixels,
-        mask: &Img,
-        response: &FramePixels,
-        ratio: f32,
-        r: i32,
-    ) -> Result<Img> {
-        let site = self.site_of(guide, self.pass.scale);
-        let scratch = self.guided_scratch(guide.img.size);
-        let over_the_guide = |img: &Img| FramePixels {
-            img: img.clone(),
-            frame: guide.frame,
-            origin: guide.origin,
-        };
+    fn prefiltered(&mut self, guide: &FramePixels, coefficients: &Img, ratio: f32) -> Result<Img> {
+        let out = self.texture(guide.img.size, crate::wgsl::WORKING, "range prefiltered");
         self.internal(
-            GuidedMomentsHParams {
+            RangePrefilterApplyParams {
                 analysis_px_per_render_px: ratio,
-                radius: r,
             },
-            response,
-            site,
-            &[Res::Tex(mask), Res::Tex(&scratch.moments_h)],
-            scratch.moments_h.size,
-        )?;
-        self.internal(
-            GuidedMomentsVParams {
-                radius: r,
-                eps: RANGE_GUIDE_EPS,
-            },
-            &over_the_guide(&scratch.moments_h),
-            site,
-            &[Res::Tex(&scratch.ab)],
-            scratch.ab.size,
-        )?;
-        self.internal(
-            GuidedAbHParams { radius: r },
-            &over_the_guide(&scratch.ab),
-            site,
-            &[Res::Tex(&scratch.ab_h)],
-            scratch.ab_h.size,
-        )?;
-        let out = self.texture(guide.img.size, wgpu::TextureFormat::R32Float, "range mask");
-        self.internal(
-            GuidedAbVParams { radius: r },
-            &over_the_guide(&scratch.ab_h),
-            site,
-            &[Res::Tex(&response.img), Res::Tex(&out)],
+            guide,
+            self.site_of(guide, self.pass.scale),
+            &[Res::Tex(coefficients), Res::Tex(&out)],
             out.size,
         )?;
         Ok(out)
+    }
+
+    fn prefilter_coefficients(
+        &mut self,
+        analysis: &Img,
+        frame: FrameExtent,
+        scale: ReadScale,
+    ) -> Result<Img> {
+        let over = |img: &Img| FramePixels {
+            img: img.clone(),
+            frame,
+            origin: [0, 0],
+        };
+        let site = self.site_of(&over(analysis), scale);
+        let size = analysis.size;
+        let radius = RANGE_PREFILTER_RADIUS_ANALYSIS_PX;
+        let moments = self.texture(size, crate::wgsl::WORKING, "range prefilter moments");
+        self.internal(
+            RangePrefilterMomentsHParams { radius },
+            &over(analysis),
+            site,
+            &[Res::Tex(&moments)],
+            size,
+        )?;
+        let gain = self.texture(size, crate::wgsl::WORKING, "range prefilter gain");
+        self.internal(
+            RangePrefilterSolveVParams {
+                radius,
+                eps: RANGE_PREFILTER_EPS,
+            },
+            &over(&moments),
+            site,
+            &[Res::Tex(&gain)],
+            size,
+        )?;
+        let gain_across = self.texture(size, crate::wgsl::WORKING, "range prefilter gain");
+        self.internal(
+            RangePrefilterCoefficientsHParams { radius },
+            &over(&gain),
+            site,
+            &[Res::Tex(&gain_across)],
+            size,
+        )?;
+        let coefficients = self.texture_a_cache_keeps(
+            size,
+            PREFILTER_COEFFICIENTS_FORMAT,
+            "range prefilter coefficients",
+        );
+        self.internal(
+            RangePrefilterCoefficientsVParams { radius },
+            &over(&gain_across),
+            site,
+            &[Res::Tex(&coefficients)],
+            size,
+        )?;
+        Ok(coefficients)
     }
 
     fn get_or_build_analysis_base(&mut self, reader: AnalysisReader) -> Result<Img> {

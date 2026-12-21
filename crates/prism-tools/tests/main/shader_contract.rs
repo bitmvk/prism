@@ -8,7 +8,6 @@ use prism_core::render::{Coverage, Render};
 use prism_core::tool::{Blob, BlobData, PassForm, PassWrites, ToolDef, ToolKind};
 use prism_core::{DeviceLimits, Engine, Registry, RenderRequest, Size, ToolId};
 
-const TOOLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../prism-tools/tools");
 const RAW: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/raw_passes");
 
 fn with_raw_passes(tool: &str, dir: &str, id: &str, passes: &[&str]) -> ToolDef {
@@ -22,10 +21,6 @@ fn with_raw_passes(tool: &str, dir: &str, id: &str, passes: &[&str]) -> ToolDef 
     };
     for file in passes {
         let raw = std::fs::read_to_string(format!("{RAW}/{dir}/{file}")).unwrap();
-        let raw = raw.replace(
-            "#include \"shared/clarity.wgsl\"",
-            &std::fs::read_to_string(format!("{TOOLS}/shared/clarity.wgsl")).unwrap(),
-        );
         let pass = (graph.passes.iter_mut())
             .find(|p| p.name == file.trim_end_matches(".wgsl"))
             .unwrap_or_else(|| panic!("{tool} has no pass for {file}"));
@@ -51,18 +46,13 @@ fn run_form_passes_render_like_their_raw_originals() {
             "bitmvk.sharpen",
             "sharpen",
             "test.raw_sharpen",
-            &["blur_h.wgsl", "blur_v.wgsl"],
+            &["base_h.wgsl", "base_v.wgsl"],
         ),
         with_raw_passes(
             "bitmvk.presence",
             "presence",
             "test.raw_presence",
-            &[
-                "clarity_down.wgsl",
-                "clarity_blur_h.wgsl",
-                "clarity_blur_v.wgsl",
-                "clarity_combine.wgsl",
-            ],
+            &["clarity_smooth_h.wgsl"],
         ),
         with_raw_passes(
             "bitmvk.demosaic.bilinear",
@@ -88,7 +78,7 @@ fn run_form_passes_render_like_their_raw_originals() {
         push(&eng, rec, tool, |p| {
             p.set("amount", 200.0f32);
             p.set("radius", 2.5f32);
-            p.set("threshold", 5.0f32);
+            p.set("noise", 5.0f32);
         });
     });
     both("presence", &|rec, ns| {
@@ -241,27 +231,11 @@ fn claims_every_texel(def: &&ToolDef) -> bool {
         .any(|p| p.form == PassForm::Raw(PassWrites::EveryTexel))
 }
 
-const EVERY_TEXEL_CLAIMANTS_RENDERED: [&str; 4] = [
-    "bitmvk.demosaic.mhc",
+const EVERY_TEXEL_CLAIMANTS_RENDERED: [&str; 3] = [
     "bitmvk.mask.feather",
     "bitmvk.mask.subject",
     "bitmvk.presence",
 ];
-
-fn mhc_mosaic(eng: &Engine) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
-    let cfa = Cfa::bayer("RGGB");
-    let data = (0..H)
-        .flat_map(|y| (0..W).map(move |x| (x, y)))
-        .map(|(x, y)| [x as f32 / W as f32, y as f32 / H as f32, 0.3][cfa.color_at(x, y) as usize])
-        .collect();
-    let mut rec = add_photo(
-        eng,
-        mosaic_texels_source("mhc-marker", Size::new(W, H), cfa, data),
-    );
-    eng.set_demosaic(&mut rec, &ToolId::new("bitmvk.demosaic.mhc"))
-        .unwrap();
-    render(eng, &rec)
-}
 
 #[test]
 fn builtin_raw_passes_claiming_every_texel_leave_no_marker_behind() {
@@ -278,18 +252,14 @@ fn builtin_raw_passes_claiming_every_texel_leave_no_marker_behind() {
     let filled_with = |marker: f32| {
         let eng = engine();
         eng.fill_every_texel_raw_outputs_with(marker);
-        (stressed(&eng), mhc_mosaic(&eng))
+        stressed(&eng)
     };
-    let ((img, mask), mosaic) = filled_with(0.0);
+    let (img, mask) = filled_with(0.0);
     for marker in [1000.0, -1000.0] {
-        let ((img_m, mask_m), mosaic_m) = filled_with(marker);
+        let (img_m, mask_m) = filled_with(marker);
         assert!(
             max_diff(&img, &img_m) <= FLOAT_TOL,
             "marker {marker} reached the image"
-        );
-        assert!(
-            max_diff(&mosaic, &mosaic_m) <= FLOAT_TOL,
-            "marker {marker} reached the demosaiced photo"
         );
         let mask_diff = mask
             .iter()

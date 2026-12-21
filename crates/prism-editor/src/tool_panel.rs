@@ -504,7 +504,7 @@ impl Ctl<'_> {
                 };
                 self.group(label, vec![control])
             }
-            (K::Range { default, .. }, V::Range(r)) => {
+            (K::Range { default, max, .. }, V::Range(r)) => {
                 let pick = self.eyedropper(label, kind, path, eyedropper::Size::Label);
                 widgets::range(
                     self,
@@ -514,6 +514,7 @@ impl Ctl<'_> {
                         value: *r,
                         default: *default,
                     },
+                    *max,
                     pick,
                 )
             }
@@ -645,8 +646,11 @@ pub(crate) fn editable(kind: &ParamKind) -> bool {
     }
 }
 
+const TOOLS_HELD_BACK_FROM_THE_APP: [&str; 1] = ["bitmvk.lut"];
+
 pub(crate) fn addable(def: &ToolDef) -> bool {
-    def.input == InputKind::Rgb
+    !TOOLS_HELD_BACK_FROM_THE_APP.contains(&def.id.0.as_str())
+        && def.input == InputKind::Rgb
         && def.output == ToolOutput::Image
         && matches!(
             def.kind,

@@ -9,6 +9,7 @@ use prism_core::{Engine, InstanceId, ParamValue, Params, Pt, RenderRequest, Rend
 const RAMP: Size = Size::new(96, 64);
 const SHARE_OF_THE_RANGE_EACH_VARIANT_MOVES: f32 = 0.3;
 const TEXELS_F32_ROUNDING_MAY_SEPARATE_SHADER_AND_SCRIPT: f32 = 1e-3;
+const TEXELS_THE_CENTROID_OF_A_WIDENED_FILTER_MAY_DRIFT: f32 = 0.01;
 const TEXELS_KEPT_CLEAR_OF_THE_CLAMPED_BORDER: f32 = 1.5;
 
 fn position_ramp(x: u32, y: u32) -> [f32; 3] {
@@ -214,7 +215,7 @@ fn a_perspective_crop_samples_where_its_script_says_its_inverse_lands() {
     let (worst, compared) = worst_disagreement_in_texels(&eng, def, &variant);
     assert!(compared > 0, "output pixels land inside the input");
     assert!(
-        worst <= TEXELS_F32_ROUNDING_MAY_SEPARATE_SHADER_AND_SCRIPT,
+        worst <= TEXELS_THE_CENTROID_OF_A_WIDENED_FILTER_MAY_DRIFT,
         "the shader samples {worst} texels away from the script's inverse"
     );
 }

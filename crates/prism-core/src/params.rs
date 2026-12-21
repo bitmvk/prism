@@ -1,5 +1,7 @@
+use crate::color::WorkingSpace;
 use crate::cost::{Cost, pay};
 use crate::geom::{Mat3, Pt, Rect};
+use crate::perceptual_ramp::PerceptualRamp;
 use crate::shared::Shared;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -32,6 +34,12 @@ pub struct ParamSpec {
 
 fn yes() -> bool {
     true
+}
+
+pub const RANGE_TOP_AT_DIFFUSE_WHITE: f32 = 1.0;
+
+fn diffuse_white() -> f32 {
+    RANGE_TOP_AT_DIFFUSE_WHITE
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +104,12 @@ impl Curve {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StraightCurve {
+    pub(crate) offset: f32,
+    pub(crate) slope: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct CurveEvaluator {
     periodic: bool,
@@ -121,6 +135,30 @@ impl CurveEvaluator {
         }
         cubic_hermite_between_knots(pts, &self.tangents, x)
     }
+
+    pub(crate) fn straight(&self) -> Option<StraightCurve> {
+        let Some(first) = self.knots.first() else {
+            return Some(StraightCurve {
+                offset: 0.0,
+                slope: 1.0,
+            });
+        };
+        if self.knots.iter().all(|knot| knot.y == first.y) {
+            return Some(StraightCurve {
+                offset: first.y,
+                slope: 0.0,
+            });
+        }
+        match self.knots[..] {
+            [start, end] if !self.periodic && start.x == 0.0 && end.x == 1.0 => {
+                Some(StraightCurve {
+                    offset: start.y,
+                    slope: end.y - start.y,
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 fn merge_seam_knots(pts: &mut Vec<Pt>) {
@@ -130,7 +168,7 @@ fn merge_seam_knots(pts: &mut Vec<Pt>) {
     }
 }
 
-fn fritsch_carlson_tangents(pts: &[Pt]) -> Vec<f32> {
+pub(crate) fn fritsch_carlson_tangents(pts: &[Pt]) -> Vec<f32> {
     let n = pts.len();
     let d: Vec<f32> = (0..n - 1)
         .map(|i| (pts[i + 1].y - pts[i].y) / (pts[i + 1].x - pts[i].x).max(1e-6))
@@ -162,7 +200,7 @@ fn fritsch_carlson_tangents(pts: &[Pt]) -> Vec<f32> {
     m
 }
 
-fn cubic_hermite_between_knots(pts: &[Pt], m: &[f32], x: f32) -> f32 {
+pub(crate) fn cubic_hermite_between_knots(pts: &[Pt], m: &[f32], x: f32) -> f32 {
     let n = pts.len();
     let knots_at_or_before_x = pts[1..].partition_point(|p| p.x <= x);
     let i = knots_at_or_before_x.min(n - 2);
@@ -203,45 +241,72 @@ impl Default for ColorRamp {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RampInterpolation {
+    #[default]
+    Linear,
+    Perceptual,
+}
+
+pub(crate) const COINCIDENT_STOPS_APART: f32 = 1e-6;
+
 impl ColorRamp {
-    pub fn eval(&self, t: f32) -> [f32; 3] {
-        self.evaluator().eval(t)
+    pub fn eval(
+        &self,
+        t: f32,
+        interpolation: RampInterpolation,
+        working: &WorkingSpace,
+    ) -> [f32; 3] {
+        self.evaluator(interpolation, working).eval(t)
     }
 
-    pub fn evaluator(&self) -> ColorRampEvaluator {
+    pub fn evaluator(
+        &self,
+        interpolation: RampInterpolation,
+        working: &WorkingSpace,
+    ) -> ColorRampEvaluator {
         let mut stops = self.stops.clone();
         stops.sort_by(|a, b| a.pos.total_cmp(&b.pos));
-        ColorRampEvaluator { stops }
+        ColorRampEvaluator(match interpolation {
+            RampInterpolation::Linear => Interpolator::Linear(stops),
+            RampInterpolation::Perceptual => {
+                Interpolator::Perceptual(PerceptualRamp::through(&stops, &working.primaries))
+            }
+        })
     }
 }
 
 #[derive(Clone, Debug)]
-pub struct ColorRampEvaluator {
-    stops: Vec<RampStop>,
+pub struct ColorRampEvaluator(Interpolator);
+
+#[derive(Clone, Debug)]
+enum Interpolator {
+    Linear(Vec<RampStop>),
+    Perceptual(PerceptualRamp),
 }
 
 impl ColorRampEvaluator {
     pub fn eval(&self, t: f32) -> [f32; 3] {
-        let s = &self.stops;
-        match s.len() {
-            0 => [t; 3],
-            1 => s[0].color,
-            _ => {
-                if t <= s[0].pos {
-                    return s[0].color;
-                }
-                for w in s.windows(2) {
-                    if t <= w[1].pos {
-                        let f = (t - w[0].pos) / (w[1].pos - w[0].pos).max(1e-6);
-                        return std::array::from_fn(|c| {
-                            w[0].color[c] * (1.0 - f) + w[1].color[c] * f
-                        });
-                    }
-                }
-                s[s.len() - 1].color
-            }
+        match &self.0 {
+            Interpolator::Linear(stops) => linear_between_stops(stops, t),
+            Interpolator::Perceptual(ramp) => ramp.eval(t),
         }
     }
+}
+
+fn linear_between_stops(stops: &[RampStop], t: f32) -> [f32; 3] {
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
+        return [t; 3];
+    };
+    if t <= first.pos {
+        return first.color;
+    }
+    let Some(pair) = stops.windows(2).find(|pair| t <= pair[1].pos) else {
+        return last.color;
+    };
+    let f = (t - pair[0].pos) / (pair[1].pos - pair[0].pos).max(COINCIDENT_STOPS_APART);
+    std::array::from_fn(|c| pair[0].color[c] * (1.0 - f) + pair[1].color[c] * f)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -398,6 +463,8 @@ pub enum ParamKind {
         default: RangeVal,
         #[serde(default)]
         picker: bool,
+        #[serde(default = "diffuse_white")]
+        max: f32,
     },
     Color {
         default: [f32; 3],
@@ -417,6 +484,8 @@ pub enum ParamKind {
     Gradient {
         #[serde(default)]
         default: ColorRamp,
+        #[serde(default)]
+        interpolation: RampInterpolation,
     },
     Matrix3 {
         #[serde(default)]
@@ -512,7 +581,7 @@ impl ParamKind {
             K::Color { default, .. } => V::Color(*default),
             K::Wheel { default } => V::Wheel(*default),
             K::Curve { default, .. } => V::Curve(default.clone()),
-            K::Gradient { default } => V::Gradient(default.clone()),
+            K::Gradient { default, .. } => V::Gradient(default.clone()),
             K::Matrix3 { default } => V::Matrix3(*default),
             K::Point { default, .. } => V::Point(*default),
             K::Rect { default, .. } => V::Rect(*default),
@@ -1674,6 +1743,37 @@ mod tests {
             "seam tangent is pinched flat by duplicate 0/1 knots: {left}"
         );
         assert!((c.eval(0.0, true) - c.eval(1.0, true)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_curve_known_to_be_straight_evaluates_to_that_line() {
+        let curves = [
+            (Curve::identity(), false, true),
+            (Curve { points: Vec::new() }, false, true),
+            (curve(&[(1.0, 0.9), (0.0, 0.1)]), false, true),
+            (Curve::flat(0.5), true, true),
+            (curve(&[(0.2, 0.7)]), false, true),
+            (curve(&[(0.0, 0.2), (1.0, 0.8)]), true, true),
+            (curve(&[(0.1, 0.0), (1.0, 1.0)]), false, false),
+            (curve(&[(0.0, 0.0), (0.5, 0.6), (1.0, 1.0)]), false, false),
+            (curve(&[(0.0, 0.2), (0.5, 0.8)]), true, false),
+        ];
+        for (curve, periodic, is_straight) in curves {
+            let evaluator = curve.evaluator(periodic);
+            let line = evaluator.straight();
+            assert_eq!(line.is_some(), is_straight, "{curve:?}");
+            let Some(StraightCurve { offset, slope }) = line else {
+                continue;
+            };
+            for x in [0.0, 0.25, 0.6, 1.0] {
+                let on_the_line = offset + slope * x;
+                assert!(
+                    (evaluator.eval(x) - on_the_line).abs() < 1e-6,
+                    "{curve:?} at {x}: {} on the curve, {on_the_line} on the line",
+                    evaluator.eval(x)
+                );
+            }
+        }
     }
 
     #[test]

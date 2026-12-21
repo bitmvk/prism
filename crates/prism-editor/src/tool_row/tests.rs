@@ -149,8 +149,8 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
             "bitmvk.hsl",
             "bitmvk.color_grading",
             "bitmvk.channel_mixer",
+            "bitmvk.monochrome",
             "bitmvk.gradient_map",
-            "bitmvk.lut",
         ]
     );
     tap(&mut rt, "tools-tab-Masking");

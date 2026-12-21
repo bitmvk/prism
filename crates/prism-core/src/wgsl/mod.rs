@@ -1,4 +1,6 @@
-use crate::params::{ParamKind, ParamSpec, ParamUnit, ParamValue, Params, Stroke};
+use crate::color::WorkingSpace;
+use crate::oklab::oklab_tint_of_wheel;
+use crate::params::{ParamKind, ParamSpec, ParamUnit, ParamValue, Params, StraightCurve, Stroke};
 use crate::util::ContentHash;
 use regex::Regex;
 use std::collections::HashSet;
@@ -12,25 +14,64 @@ pub(crate) mod globals;
 use globals::PARAMS_GROUP;
 pub use globals::prelude;
 
-const CORE_MODULES: [(&str, &str); 3] = [
-    ("core/oklab.wgsl", include_str!("core/oklab.wgsl")),
-    ("core/srgb.wgsl", include_str!("core/srgb.wgsl")),
-    ("core/cct.wgsl", include_str!("core/cct.wgsl")),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IncludableBy {
+    AnyTool,
+    MosaicTools,
+}
+
+struct CoreModule {
+    path: &'static str,
+    wgsl: &'static str,
+    includable_by: IncludableBy,
+}
+
+const CORE_MODULES: [CoreModule; 5] = [
+    CoreModule {
+        path: "core/oklab.wgsl",
+        wgsl: include_str!("core/oklab.wgsl"),
+        includable_by: IncludableBy::AnyTool,
+    },
+    CoreModule {
+        path: "core/srgb.wgsl",
+        wgsl: include_str!("core/srgb.wgsl"),
+        includable_by: IncludableBy::AnyTool,
+    },
+    CoreModule {
+        path: "core/cct.wgsl",
+        wgsl: include_str!("core/cct.wgsl"),
+        includable_by: IncludableBy::AnyTool,
+    },
+    CoreModule {
+        path: "core/falloff.wgsl",
+        wgsl: include_str!("core/falloff.wgsl"),
+        includable_by: IncludableBy::AnyTool,
+    },
+    CoreModule {
+        path: "core/raw_noise.wgsl",
+        wgsl: include_str!("core/raw_noise.wgsl"),
+        includable_by: IncludableBy::MosaicTools,
+    },
 ];
 
+fn core_module_at(path: &str) -> Option<&'static CoreModule> {
+    CORE_MODULES.iter().find(|m| m.path == path)
+}
+
 pub fn core_module(path: &str) -> Option<&'static str> {
-    CORE_MODULES
-        .iter()
-        .find(|(p, _)| *p == path)
-        .map(|(_, src)| *src)
+    core_module_at(path).map(|m| m.wgsl)
+}
+
+pub(crate) fn core_module_includable_by(path: &str) -> Option<IncludableBy> {
+    core_module_at(path).map(|m| m.includable_by)
 }
 
 fn core_names() -> &'static HashSet<String> {
     static N: OnceLock<HashSet<String>> = OnceLock::new();
     N.get_or_init(|| {
         let mut src = String::from(prelude());
-        for (_, m) in CORE_MODULES {
-            src.push_str(m);
+        for m in CORE_MODULES {
+            src.push_str(m.wgsl);
         }
         declared_names(&naga::front::wgsl::parse_str(&src).expect("core modules parse"))
     })
@@ -151,21 +192,52 @@ fn struct_end(fields: &[(String, WTy)]) -> usize {
         .fold(0, |off, (_, t)| round_up(off, t.align()) + t.size())
 }
 
-fn core_struct(name: &str, fields: &[(&str, WTy)]) -> WTy {
-    WTy::Struct(
-        name.into(),
-        fields
-            .iter()
-            .map(|(n, t)| (n.to_string(), t.clone()))
-            .collect(),
-    )
-}
-
 block::gpu_block! {
     pub(crate) struct CoreDataRef as "CoreDataRef" {
         offset: u32,
         count: u32,
         stride: u32,
+    }
+}
+
+block::gpu_block! {
+    struct CoreCurve as "CoreCurve" {
+        row: u32,
+        periodic: u32,
+        straight: u32,
+        offset: f32,
+        slope: f32,
+    }
+}
+
+block::gpu_block! {
+    struct CoreWheel as "CoreWheel" {
+        hue: f32,
+        sat: f32,
+        lum: f32,
+        tint: [f32; 2],
+    }
+}
+
+block::gpu_block! {
+    struct CoreRange as "CoreRange" {
+        lo: f32,
+        hi: f32,
+        feather: f32,
+    }
+}
+
+block::gpu_block! {
+    struct CoreGradient as "CoreGradient" {
+        row: u32,
+    }
+}
+
+block::gpu_block! {
+    struct CoreLut3d as "CoreLut3d" {
+        slot: u32,
+        size: u32,
+        present: u32,
     }
 }
 
@@ -182,59 +254,24 @@ impl CoreDataRef {
             stride: word(2),
         }
     }
-
-    pub(crate) fn write_at(&self, buf: &mut Vec<u8>, at: usize) {
-        use block::GpuBlock;
-        put(buf, at, &self.bytes()[..Self::size()]);
-    }
 }
 
-fn data_ref() -> WTy {
-    use block::GpuBlock;
-    core_struct(CoreDataRef::WGSL_NAME, &CoreDataRef::fields())
+pub(crate) fn put_block<B: block::GpuBlock>(buf: &mut Vec<u8>, at: usize, block: &B) {
+    put(buf, at, &block.bytes()[..B::size()]);
 }
 
-fn core_range() -> WTy {
-    core_struct(
-        "CoreRange",
-        &[("lo", WTy::F32), ("hi", WTy::F32), ("feather", WTy::F32)],
-    )
-}
-
-fn core_wheel() -> WTy {
-    core_struct(
-        "CoreWheel",
-        &[("hue", WTy::F32), ("sat", WTy::F32), ("lum", WTy::F32)],
-    )
-}
-
-fn core_curve() -> WTy {
-    core_struct("CoreCurve", &[("row", WTy::U32), ("periodic", WTy::U32)])
-}
-
-fn core_gradient() -> WTy {
-    core_struct("CoreGradient", &[("row", WTy::U32)])
-}
-
-fn core_lut3d() -> WTy {
-    core_struct(
-        "CoreLut3d",
-        &[
-            ("slot", WTy::U32),
-            ("size", WTy::U32),
-            ("present", WTy::U32),
-        ],
-    )
+fn core_block<B: block::GpuBlock>() -> WTy {
+    B::ty()
 }
 
 pub(crate) fn core_param_structs() -> [WTy; 6] {
     [
-        core_range(),
-        core_wheel(),
-        core_curve(),
-        core_gradient(),
-        core_lut3d(),
-        data_ref(),
+        core_block::<CoreRange>(),
+        core_block::<CoreWheel>(),
+        core_block::<CoreCurve>(),
+        core_block::<CoreGradient>(),
+        core_block::<CoreLut3d>(),
+        core_block::<CoreDataRef>(),
     ]
 }
 
@@ -244,16 +281,16 @@ fn kind_ty(kind: &ParamKind, struct_name: &str) -> WTy {
         K::Float { .. } => WTy::F32,
         K::Int { .. } => WTy::I32,
         K::Bool { .. } | K::Enum { .. } | K::Blob | K::Text { .. } => WTy::U32,
-        K::Range { .. } => core_range(),
-        K::Wheel { .. } => core_wheel(),
+        K::Range { .. } => core_block::<CoreRange>(),
+        K::Wheel { .. } => core_block::<CoreWheel>(),
         K::Color { .. } => WTy::Vec3,
-        K::Curve { .. } => core_curve(),
-        K::Gradient { .. } => core_gradient(),
+        K::Curve { .. } => core_block::<CoreCurve>(),
+        K::Gradient { .. } => core_block::<CoreGradient>(),
         K::Matrix3 { .. } => WTy::Mat3,
         K::Point { .. } => WTy::Vec2,
         K::Rect { .. } => WTy::Vec4,
-        K::Strokes | K::List { .. } => data_ref(),
-        K::Lut3d => core_lut3d(),
+        K::Strokes | K::List { .. } => core_block::<CoreDataRef>(),
+        K::Lut3d => core_block::<CoreLut3d>(),
         K::Struct { fields } => WTy::Struct(
             struct_name.to_string(),
             fields
@@ -545,6 +582,7 @@ pub trait BlobLookup {
 
 pub struct SerializeCtx<'a> {
     pub scale: f32,
+    pub working: &'a WorkingSpace,
     pub res: &'a mut Resources,
     pub blobs: &'a dyn BlobLookup,
 }
@@ -610,14 +648,22 @@ pub fn list_item_ok(kind: &ParamKind) -> bool {
     }
 }
 
-pub(crate) const DAB_LEN: usize = 6;
+pub const DAB_LEN: usize = 8;
+pub(crate) const DAB_CHUNK: usize = 64;
+const DAB_SPACING_PER_RADIUS: f32 = 0.25;
+const DAB_SEED_AND_ANTIALIASING_PX: f32 = 3.0;
+
+pub(crate) fn dab_reach_px(radius_px: f32) -> f32 {
+    radius_px * (1.0 + DAB_SPACING_PER_RADIUS) + DAB_SEED_AND_ANTIALIASING_PX
+}
 
 pub fn stroke_dabs<'a>(strokes: impl IntoIterator<Item = &'a Stroke>) -> Vec<f32> {
-    const DAB_SPACING_PER_RADIUS: f32 = 0.25;
     let mut out = Vec::new();
     for s in strokes {
         let spacing = (s.radius * DAB_SPACING_PER_RADIUS).max(1e-5);
+        let mut previous_dab: Option<crate::geom::Pt> = None;
         let mut emit = |p: crate::geom::Pt, pressure: f32| {
+            let grown_from = previous_dab.replace(p).unwrap_or(p);
             let dab: [f32; DAB_LEN] = [
                 p.x,
                 p.y,
@@ -625,6 +671,8 @@ pub fn stroke_dabs<'a>(strokes: impl IntoIterator<Item = &'a Stroke>) -> Vec<f32
                 s.hardness,
                 s.flow * pressure,
                 if s.erase { 1.0 } else { 0.0 },
+                grown_from.x,
+                grown_from.y,
             ];
             out.extend(dab);
         };
@@ -685,25 +733,55 @@ fn write_value(
         (K::Enum { options, .. }, V::Enum(key)) => {
             put_u32s(buf, off, &[uniform_index(options, key)])
         }
-        (_, V::Range(r)) => put_f32s(buf, off, &[r.lo, r.hi, r.feather]),
-        (_, V::Wheel(w)) => put_f32s(buf, off, &[w.hue, w.sat, w.lum]),
+        (_, V::Range(r)) => {
+            let range = CoreRange {
+                lo: r.lo,
+                hi: r.hi,
+                feather: r.feather,
+            };
+            put_block(buf, off, &range);
+        }
+        (_, V::Wheel(w)) => {
+            let wheel = CoreWheel {
+                hue: w.hue,
+                sat: w.sat,
+                lum: w.lum,
+                tint: oklab_tint_of_wheel(w.hue, w.sat),
+            };
+            put_block(buf, off, &wheel);
+        }
         (_, V::Color(c)) => put_f32s(buf, off, c),
         (K::Curve { periodic, .. }, V::Curve(c)) => {
-            let (c, p) = (c.clone(), *periodic);
-            let content = ("curve", &c, p).content_hash();
-            let row = cx
-                .res
-                .push_row(content, move |x| [c.eval(x, p), 0.0, 0.0, 0.0]);
-            put_u32s(buf, off, &[row, p as u32]);
+            let p = *periodic;
+            let curve = c.evaluator(p);
+            let uniform = match curve.straight() {
+                Some(StraightCurve { offset, slope }) => CoreCurve {
+                    row: 0,
+                    periodic: p as u32,
+                    straight: 1,
+                    offset,
+                    slope,
+                },
+                None => CoreCurve {
+                    row: cx
+                        .res
+                        .push_row(("curve", c, p), move |x| [curve.eval(x), 0.0, 0.0, 0.0]),
+                    periodic: p as u32,
+                    straight: 0,
+                    offset: 0.0,
+                    slope: 0.0,
+                },
+            };
+            put_block(buf, off, &uniform);
         }
-        (_, V::Gradient(g)) => {
-            let content = ("gradient", g).content_hash();
-            let g = g.clone();
+        (K::Gradient { interpolation, .. }, V::Gradient(g)) => {
+            let ramp = g.evaluator(*interpolation, cx.working);
+            let content = ("gradient", g, interpolation, cx.working);
             let row = cx.res.push_row(content, move |t| {
-                let c = g.eval(t);
-                [c[0], c[1], c[2], 1.0]
+                let [r, g, b] = ramp.eval(t);
+                [r, g, b, 1.0]
             });
-            put_u32s(buf, off, &[row]);
+            put_block(buf, off, &CoreGradient { row });
         }
         (_, V::Matrix3(m)) => put_f32s(buf, off, &m.to_wgsl()),
         (_, V::Point(p)) => put_f32s(buf, off, &[p.x, p.y]),
@@ -713,12 +791,12 @@ fn write_value(
             let offset = cx.res.data.len() as u32;
             let count = (dabs.len() / DAB_LEN) as u32;
             cx.res.data.extend(dabs);
-            CoreDataRef {
+            let dabs = CoreDataRef {
                 offset,
                 count,
                 stride: DAB_LEN as u32,
-            }
-            .write_at(buf, off);
+            };
+            put_block(buf, off, &dabs);
         }
         (K::List { item, .. }, V::List(items)) => {
             let mut stride_probe = Vec::new();
@@ -727,22 +805,24 @@ fn write_value(
             for it in items {
                 flatten_value(item, it, &mut cx.res.data);
             }
-            put_u32s(
-                buf,
-                off,
-                &[offset, items.len() as u32, stride_probe.len() as u32],
-            );
+            let list = CoreDataRef {
+                offset,
+                count: items.len() as u32,
+                stride: stride_probe.len() as u32,
+            };
+            put_block(buf, off, &list);
         }
         (K::Lut3d, V::Blob(r)) => {
             const NO_SLOT: u32 = 0;
-            let lut = r.as_ref().and_then(|r| cx.blobs.lut(r));
-            match lut {
-                Some((content, l)) => {
-                    let slot = cx.res.push_lut(("lut", content, LUT_SIZE), l);
-                    put_u32s(buf, off, &[slot, LUT_SIZE as u32, true as u32]);
-                }
-                None => put_u32s(buf, off, &[NO_SLOT, LUT_SIZE as u32, false as u32]),
-            }
+            let slot = (r.as_ref())
+                .and_then(|r| cx.blobs.lut(r))
+                .map(|(content, l)| cx.res.push_lut(("lut", content, LUT_SIZE), l));
+            let lut = CoreLut3d {
+                slot: slot.unwrap_or(NO_SLOT),
+                size: LUT_SIZE as u32,
+                present: slot.is_some() as u32,
+            };
+            put_block(buf, off, &lut);
         }
         (_, V::Blob(r)) => {
             let texels = r
@@ -1164,7 +1244,7 @@ mod tests {
             count: 3,
             stride: 12,
         };
-        written.write_at(&mut uniform, AT);
+        put_block(&mut uniform, AT, &written);
         uniform.extend([0xCD; 4]);
         let read = CoreDataRef::read_at(&uniform, AT);
         assert_eq!((read.offset, read.count, read.stride), (7, 3, 12));
@@ -1235,6 +1315,7 @@ mod tests {
                         feather: 0.0,
                     },
                     picker: false,
+                    max: crate::params::RANGE_TOP_AT_DIFFUSE_WHITE,
                 },
             ),
             spec(
@@ -1255,6 +1336,7 @@ mod tests {
                 "ramp",
                 K::Gradient {
                     default: Default::default(),
+                    interpolation: Default::default(),
                 },
             ),
             spec(
@@ -1345,6 +1427,54 @@ mod tests {
             assert_eq!(offsets_of(&ty), offsets, "field offsets of `{}`", ty.name());
             assert_eq!(ty.top_level_size(), size, "size of `{}`", ty.name());
         }
+    }
+
+    struct NoBlobs;
+
+    impl BlobLookup for NoBlobs {
+        fn lut(&self, _: &crate::params::BlobRef) -> Option<(crate::edit::BlobContent, LutFn)> {
+            None
+        }
+        fn texels(&self, _: &crate::params::BlobRef) -> BlobTexels {
+            BlobTexels::Absent
+        }
+    }
+
+    fn baked_row_of_a_ramp(
+        interpolation: crate::params::RampInterpolation,
+        primaries: crate::color::Primaries,
+    ) -> Option<u64> {
+        let ramp = K::Gradient {
+            default: Default::default(),
+            interpolation,
+        };
+        let mut res = Resources::default();
+        let mut cx = SerializeCtx {
+            scale: 1.0,
+            working: &WorkingSpace { primaries },
+            res: &mut res,
+            blobs: &NoBlobs,
+        };
+        let specs = [spec("ramp", ramp)];
+        serialize_params(&specs, &Params::default(), 1.0, 0, [1.0; 2], &mut cx);
+        res.atlas_content()
+    }
+
+    #[test]
+    fn the_same_ramp_bakes_another_row_per_working_space_and_interpolation() {
+        use crate::color::Primaries;
+        use crate::params::RampInterpolation::{Linear, Perceptual};
+        let rows = [
+            baked_row_of_a_ramp(Perceptual, Primaries::REC2020),
+            baked_row_of_a_ramp(Perceptual, Primaries::PROPHOTO),
+            baked_row_of_a_ramp(Linear, Primaries::REC2020),
+        ];
+        assert_eq!(rows.iter().collect::<HashSet<_>>().len(), rows.len());
+        assert_eq!(
+            rows[0],
+            baked_row_of_a_ramp(Perceptual, Primaries::REC2020),
+            "an unchanged ramp keeps its row"
+        );
     }
 
     #[test]

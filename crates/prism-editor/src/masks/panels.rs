@@ -723,12 +723,12 @@ fn dab_shape(r: f32, hardness: f32, strength: f32) -> Shape {
         b: cb as f32 / 255.0,
         a: 1.0,
     };
-    let smoothstep = |e0: f32, e1: f32, x: f32| {
+    let smootherstep = |e0: f32, e1: f32, x: f32| {
         let t = ((x - e0) / (e1 - e0).max(1e-6)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+        t * t * t * (t * (6.0 * t - 15.0) + 10.0)
     };
     let brush_shader_coverage =
-        |d: f32| strength.clamp(0.0, 1.0) * (1.0 - smoothstep(hardness.clamp(0.0, 1.0), 1.0, d));
+        |d: f32| strength.clamp(0.0, 1.0) * (1.0 - smootherstep(hardness.clamp(0.0, 1.0), 1.0, d));
     let overlay_opacity = |d: f32| crate::masks::OVERLAY_ALPHA * brush_shader_coverage(d);
     let mut s = Shape::new();
     let mut below = 0.0f32;

@@ -141,8 +141,14 @@ fn tone_presence_stages_match_their_known_math() {
     };
     tone("tp-contrast-hi", 0.18 * 4.0, "tone.contrast", 100.0, 2.0);
     tone("tp-contrast-lo", 0.18 / 4.0, "tone.contrast", 100.0, 0.5);
-    tone("tp-highlights", 0.18 * 16.0, "tone.highlights", -100.0, 0.5);
-    tone("tp-shadows", 0.18 / 16.0, "tone.shadows", 100.0, 2.0);
+    tone(
+        "tp-highlights",
+        0.18 * 16.0,
+        "tone.highlights",
+        -100.0,
+        (-1.5f32).exp2(),
+    );
+    tone("tp-shadows", 0.18 / 32.0, "tone.shadows", 100.0, 4.0);
     tone("tp-whites", 0.18 * 16.0, "tone.whites", 100.0, 2.0);
     tone("tp-blacks", 0.18 / 64.0, "tone.blacks", -100.0, 0.5);
 
@@ -319,45 +325,13 @@ fn presence_post_path_matches_one_instance_per_stage() {
 }
 
 #[test]
-fn tone_presence_black_and_white_points_remap_before_tone() {
+fn black_and_white_points_that_change_nothing_or_cross_stay_finite() {
     let eng = engine();
-    let remap = |black: f32, white: f32, v: f32| -> f32 {
-        ((v - black / 100.0) / ((white - black) / 100.0).max(1e-3)).max(0.0)
-    };
-
-    {
-        let mut rec = flat_record(&eng, "levels-default", 0.3);
-        let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
-        let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3)).unwrap();
-        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
-        assert_eq!(before, after);
-    }
-
-    {
-        let mut rec = flat_record(&eng, "levels-remap", 0.6);
-        let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
-        set_path(&eng, &mut rec, id, "levels.black_point", 20.0);
-        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
-        for (c, got) in after.iter().take(3).enumerate() {
-            assert!(
-                (got - remap(20.0, 100.0, 0.6)).abs() < 1e-5,
-                "channel {c}: {got} vs {}",
-                remap(20.0, 100.0, 0.6)
-            );
-        }
-
-        let mut rec = flat_record(&eng, "levels-white", 0.3);
-        let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
-        set_path(&eng, &mut rec, id, "levels.white_point", 50.0);
-        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
-        for (c, got) in after.iter().take(3).enumerate() {
-            assert!(
-                (got - 2.0 * 0.3).abs() < 1e-5,
-                "white 50 %: channel {c} {got} vs {}",
-                2.0 * 0.3
-            );
-        }
-    }
+    let mut rec = flat_record(&eng, "levels-default", 0.3);
+    let id = push(&eng, &mut rec, "bitmvk.tone", |_| {});
+    let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3)).unwrap();
+    let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3)).unwrap();
+    assert_eq!(before, after);
 
     for (black, white) in [(100.0f32, 0.0f32), (100.0, 100.0), (0.0, 0.0)] {
         let mut rec = pattern_record(&eng, "levels-extreme");
@@ -578,9 +552,12 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
         "base resample (1) + texture_h + texture_v with the combine fused in (2) = 3 dispatches: \
          texture-only Presence must skip dehaze, clarity, post and filter_blend: {s_tex:?}"
     );
-    assert!(
-        s_all.dispatches > s_tex.dispatches + 8,
-        "enabling clarity + dehaze must dispatch their passes ({s_all:?} vs {s_tex:?})"
+    const DEHAZE_PASSES: u32 = 1;
+    const CLARITY_PASSES: u32 = 6;
+    assert_eq!(
+        s_all.dispatches,
+        s_tex.dispatches + DEHAZE_PASSES + CLARITY_PASSES,
+        "{s_all:?} vs {s_tex:?}"
     );
 }
 

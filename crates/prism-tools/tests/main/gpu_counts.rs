@@ -108,7 +108,7 @@ fn what_a_second_render_of_an_unchanged_record_creates_and_uploads() {
         buffers_created: 0,
         bind_groups_created: 0,
         submits: 12,
-        uploaded_payload_bytes: 1152,
+        uploaded_payload_bytes: 3840,
     };
     assert_eq!(counts(&eng) - before, want);
 }
@@ -137,7 +137,7 @@ fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
         buffers_created: 1,
         bind_groups_created: 24,
         submits: 12,
-        uploaded_payload_bytes: 9216,
+        uploaded_payload_bytes: 16688,
     };
     assert_eq!(counts(&eng) - before, want);
 }
@@ -161,7 +161,7 @@ fn what_a_tiled_export_creates_and_uploads() {
         buffers_created: 0,
         bind_groups_created: 39,
         submits: 12,
-        uploaded_payload_bytes: 53888,
+        uploaded_payload_bytes: 87424,
     };
     assert_eq!(counts(&eng) - before, want);
 }

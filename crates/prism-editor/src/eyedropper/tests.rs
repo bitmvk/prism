@@ -12,6 +12,8 @@ use crate::{Change, Progress};
 use crate::{entries_rendered_before, set_param, write_param};
 use prism_core::RenderRequest;
 use prism_core::color::Cct;
+
+const LUMINANCE_SLIDER_TOP: f32 = 2.218_784;
 use prism_core::params::ParamPath;
 use prism_core::render::{Render, Stage, WorkingAt};
 use prism_core::tool::Caller;
@@ -297,12 +299,13 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     tap_at(&mut rt, at);
     settled(&mut rt);
     let r = range(&rt);
-    let mid = tone(&rt.state.session.doc.rec().unwrap().working(), want);
+    let top = LUMINANCE_SLIDER_TOP;
+    let mid = luminance_index(&rt.state.session.doc.rec().unwrap().working(), want, top);
     assert!(((r.lo + r.hi) * 0.5 - mid).abs() < 0.03, "{r:?} {mid}");
-    for mid in [0.0, 1.0, 0.5] {
-        let r = centred(r, mid);
+    for mid in [0.0, 1.0, 0.5, top] {
+        let r = centred(r, mid, top);
         assert!((r.hi - r.lo - width).abs() < 1e-5, "{r:?}");
-        assert!(r.lo >= 0.0 && r.hi <= 1.0 + 1e-6, "{r:?}");
+        assert!(r.lo >= 0.0 && r.hi <= top + 1e-6, "{r:?}");
     }
     let key = crate::eyedropper::keys::button(id, "range");
     let b = element_rect(&rt, &key);
@@ -365,7 +368,10 @@ fn preview_is_newest(s: &State) -> bool {
         return false;
     };
     let working = s.session.doc.rec().unwrap().working();
-    !x.dirty && x.previewed == picked(current, &working, rgb).and_then(|v| preview_key(&v))
+    let kind = param_kind(&s.engine.cloned().unwrap(), &a.tool, path);
+    !x.dirty
+        && x.previewed
+            == picked(current, kind.as_ref(), &working, rgb).and_then(|v| preview_key(&v))
 }
 
 fn previewed(rt: &mut Rt) {
@@ -741,7 +747,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         s.find_instance(id).unwrap(),
     );
     assert!(before.iter().all(|e| e.id() != mask));
-    assert_eq!(before.len(), 3, "{before:?}");
+    assert_eq!(before.len(), 2, "tone renders after it: {before:?}");
     tap(
         &mut rt,
         &crate::eyedropper::keys::button(id, crate::eyedropper::keys::HOOK_PICK),
@@ -758,9 +764,9 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         .unwrap()
         .entries();
     assert_eq!(
-        entries.last().map(|e| e.id()),
+        entries.first().map(|e| e.id()),
         Some(id),
-        "the pick committed it into the mask"
+        "the pick committed it into the mask, below tone"
     );
 }
 
@@ -1070,4 +1076,21 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         fill_of(&rt, &crate::eyedropper::keys::face(&key)),
         t.control_off
     );
+}
+
+#[test]
+fn the_picked_luminance_index_continues_in_stops_above_white_up_to_the_slider_top() {
+    let working = WorkingSpace::default();
+    let at = |y: f32| luminance_index(&working, [y; 3], LUMINANCE_SLIDER_TOP);
+    assert!((at(1.0) - 1.0).abs() < 1e-4, "{}", at(1.0));
+    let one_stop = at(4.0) - at(2.0);
+    assert!((one_stop - 0.304_696).abs() < 1e-4, "{one_stop}");
+    let just_above_white = at(1.001) - at(1.0);
+    let just_below_white = at(1.0) - at(0.999);
+    assert!(
+        (just_above_white - just_below_white).abs() < 1e-4,
+        "the index has one slope at white: {just_below_white} below, {just_above_white} above"
+    );
+    assert_eq!(at(1e6), LUMINANCE_SLIDER_TOP);
+    assert_eq!(at(-1.0), 0.0);
 }

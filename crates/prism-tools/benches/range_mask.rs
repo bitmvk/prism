@@ -153,6 +153,7 @@ fn main() {
                 data,
                 wb: [1.0, 1.0, 1.0],
                 cam_to_xyz: Primaries::REC709.to_xyz(),
+                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
             }),
         )
     };
@@ -224,8 +225,8 @@ fn main() {
     let stats = |what: &str| {
         let d = eng.debug_stats();
         eprintln!(
-            "  {what}: range_inputs {} range_masks {} range_guided {} proxy_builds {}",
-            d.range_inputs, d.range_masks, d.range_guided, d.proxy_builds
+            "  {what}: range_inputs {} range_masks {} range_full_resolution_keys {} proxy_builds {}",
+            d.range_inputs, d.range_masks, d.range_full_resolution_keys, d.proxy_builds
         );
     };
 

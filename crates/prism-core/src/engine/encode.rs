@@ -9,6 +9,7 @@ pub(crate) struct EncodeTarget<'t> {
 #[derive(Clone, Copy)]
 pub(crate) struct Spaces<'s> {
     pub(crate) working: &'s WorkingSpace,
+    pub(crate) light: LightReference,
     pub(crate) output: &'s OutputTarget,
 }
 
@@ -167,6 +168,7 @@ impl Engine {
     ) {
         let Spaces {
             working,
+            light,
             output: out,
         } = spaces;
         let texel = [
@@ -180,7 +182,10 @@ impl Engine {
             rect.w,
             rect.h,
         );
-        let m = rgb_matrix(&working.primaries, &out.space.primaries);
+        let output_primaries = &out.space.primaries;
+        let oklab_lms = OklabLms::of(output_primaries);
+        let scene = SceneRendering::between(working, output_primaries);
+        let range = DisplayRange::of(out);
         use crate::internal::EncodeTransfer as T;
         const ONLY_ROW: u32 = 0;
         let (tf, gamma, table) = match &out.space.transfer {
@@ -198,17 +203,26 @@ impl Engine {
             out.bit_depth
         );
         let params = EncodeParams {
-            m,
+            working_to_output: rgb_matrix(&working.primaries, output_primaries),
+            working_to_inset: scene.working_to_inset,
+            inset_to_output: scene.inset_to_output,
+            output_to_oklab_lms: oklab_lms.from_rgb,
+            oklab_lms_to_output: oklab_lms.to_rgb,
             origin: texel,
+            framebuffer_origin_px: abs_origin,
             tf: tf.code(),
             gamma,
             levels_0_for_float_output: levels,
             dither: out.dither as u32,
             row: ONLY_ROW,
-            pq_linear_per_working_one: (SDR_WHITE_NITS / PQ_SIGNAL_ONE_NITS) as f32,
-            pq_peak_linear: out.peak_nits.unwrap_or(PQ_SIGNAL_ONE_NITS as f32)
-                / PQ_SIGNAL_ONE_NITS as f32,
-            framebuffer_origin_px: abs_origin,
+            signal_per_working_one: range.signal_per_working_one as f32,
+            peak: range.peak_in_working as f32,
+            light_is_scene_referred: (light == LightReference::Scene) as u32,
+            scene_curve_ceiling: scene.curve.ceiling as f32,
+            scene_curve_power: scene.curve.power as f32,
+            scene_curve_half_ceiling_power: scene.curve.half_ceiling_power as f32,
+            scene_diffuse_white: scene.curve.diffuse_white as f32,
+            scene_curve_slope_at_diffuse_white: scene.curve.slope_at_diffuse_white as f32,
         };
         let atlas = table.as_ref().unwrap_or(&self.constants.no_rows);
         self.draw_encoded(
@@ -279,6 +293,7 @@ impl Engine {
             Res::Luts(&k.no_luts),
             Res::Buffer(&k.no_data),
             Res::Tex(&k.no_probe_data),
+            Res::Tex(&k.no_image_under_dabs),
         ];
         work.reserve(&[params.len()]);
         let (ring, at) = work.stage(params);

@@ -126,6 +126,10 @@ impl Primaries {
             .expect("Primaries::new refuses primaries that span no colour space")
     }
 
+    pub fn to_xyz_d65(&self) -> Mat3 {
+        adaptation(self.white, Chromaticity::D65).mul(&self.to_xyz())
+    }
+
     fn checked_to_xyz(&self) -> Option<Mat3> {
         let (r, g, b) = (self.r.to_xyz(), self.g.to_xyz(), self.b.to_xyz());
         let s = Mat3::from_cols(r, g, b)
@@ -259,8 +263,7 @@ const PQ_C1: f64 = 3424.0 / 4096.0;
 const PQ_C2: f64 = 2413.0 / 4096.0 * 32.0;
 const PQ_C3: f64 = 2392.0 / 4096.0 * 32.0;
 pub(crate) const PQ_SIGNAL_ONE_NITS: f64 = 10000.0;
-#[cfg(feature = "test-util")]
-const HLG_SDR_WHITE_SCENE_LIGHT: f64 = 0.264_96;
+pub(crate) const HLG_SDR_WHITE_SCENE_LIGHT: f64 = 0.264_96;
 const HLG_A: f64 = 0.178_832_77;
 const HLG_B: f64 = 0.284_668_92;
 const HLG_C: f64 = 0.559_910_73;
@@ -347,28 +350,33 @@ pub struct ColorSpace {
     pub transfer: TransferFn,
 }
 
+pub(crate) const XYZ_TO_BRADFORD_CONES: Mat3 = Mat3([
+    [0.8951, 0.2664, -0.1614],
+    [-0.7502, 1.7135, 0.0367],
+    [0.0389, -0.0685, 1.0296],
+]);
+
 pub fn bradford(from: Chromaticity, to: Chromaticity) -> Mat3 {
-    let m = Mat3([
-        [0.8951, 0.2664, -0.1614],
-        [-0.7502, 1.7135, 0.0367],
-        [0.0389, -0.0685, 1.0296],
-    ]);
+    let m = XYZ_TO_BRADFORD_CONES;
     let s = m.apply(from.to_xyz());
     let d = m.apply(to.to_xyz());
     let scale = Mat3::diag([d[0] / s[0], d[1] / s[1], d[2] / s[2]]);
     m.inverse().unwrap().mul(&scale).mul(&m)
 }
 
-pub fn rgb_matrix(from: &Primaries, to: &Primaries) -> Mat3 {
-    let adapt = if from.white == to.white {
+fn adaptation(from: Chromaticity, to: Chromaticity) -> Mat3 {
+    if from == to {
         Mat3::IDENTITY
     } else {
-        bradford(from.white, to.white)
-    };
+        bradford(from, to)
+    }
+}
+
+pub fn rgb_matrix(from: &Primaries, to: &Primaries) -> Mat3 {
     to.to_xyz()
         .inverse()
         .expect("Primaries::new keeps only invertible XYZ matrices")
-        .mul(&adapt)
+        .mul(&adaptation(from.white, to.white))
         .mul(&from.to_xyz())
 }
 
@@ -534,12 +542,7 @@ impl WorkingSpace {
     }
 
     pub fn to_xyz_d65(&self) -> Mat3 {
-        let adapt = if self.primaries.white() == Chromaticity::D65 {
-            Mat3::IDENTITY
-        } else {
-            bradford(self.primaries.white(), Chromaticity::D65)
-        };
-        adapt.mul(&self.to_xyz())
+        self.primaries.to_xyz_d65()
     }
 }
 
@@ -585,7 +588,7 @@ impl Default for OutputTarget {
 
 impl OutputTarget {
     #[cfg(feature = "test-util")]
-    pub fn encode_pixel(&self, working: &WorkingSpace, rgb: [f64; 3]) -> [f64; 3] {
+    pub fn encode_clipping_each_channel(&self, working: &WorkingSpace, rgb: [f64; 3]) -> [f64; 3] {
         let m = rgb_matrix(&working.primaries, &self.space.primaries);
         let t = m.apply(rgb);
         let peak = self.peak_nits.map(|p| p as f64);

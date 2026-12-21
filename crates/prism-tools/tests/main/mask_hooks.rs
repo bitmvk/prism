@@ -24,15 +24,17 @@ fn feather_reach(def: &ToolDef, radius: f32, scale: f32) -> u32 {
 }
 
 #[test]
-fn a_feather_reaches_three_sigma_and_pads_more_once_it_works_at_an_eighth_of_the_size() {
+fn a_feather_reaches_three_sigma_and_pads_three_coarse_steps_once_it_blurs_on_a_coarser_grid() {
     let def = mask_tool("bitmvk.mask.feather");
     for (radius, scale, reach) in [
         (0.0, 1.0, 2),
         (10.5, 0.25, 6),
-        (42.0, 1.0, 65),
-        (42.000_004, 1.0, 88),
-        (100.0, 0.5, 99),
-        (200.0, 4.0, 1224),
+        (15.99, 1.0, 26),
+        (16.0, 1.0, 32),
+        (31.99, 1.0, 56),
+        (32.0, 1.0, 62),
+        (100.0, 0.5, 89),
+        (200.0, 4.0, 1226),
     ] {
         assert_eq!(
             feather_reach(&def, radius, scale),

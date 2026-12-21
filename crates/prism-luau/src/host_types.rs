@@ -79,11 +79,17 @@ pub(crate) enum CtxOnDemand {
     LensProfile,
     Shading,
     LensWarp,
+    LightThatNeutralises,
 }
 
 impl CtxOnDemand {
-    pub(crate) const ALL: [Self; 4] =
-        [Self::Lens, Self::LensProfile, Self::Shading, Self::LensWarp];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Lens,
+        Self::LensProfile,
+        Self::Shading,
+        Self::LensWarp,
+        Self::LightThatNeutralises,
+    ];
 
     pub(crate) const fn field(self) -> Field {
         match self {
@@ -91,6 +97,10 @@ impl CtxOnDemand {
             Self::LensProfile => field("lens_profile", "LensProfile?"),
             Self::Shading => field("shading", "Shading?"),
             Self::LensWarp => field("lens_warp", "LensWarp?"),
+            Self::LightThatNeutralises => field(
+                "light_that_neutralises",
+                "(developed_xyz_d65: vector) -> (number?, number?)",
+            ),
         }
     }
 

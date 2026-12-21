@@ -8,6 +8,7 @@ use prism_core::host::{HostData, LensProfile};
 
 use mlua::chunk::Compiler;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
+use prism_core::CameraCalibration;
 use prism_core::color::Cct;
 use prism_core::geom::{Rect, Size};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
@@ -1203,6 +1204,7 @@ struct CtxKey {
     source_size: Size,
     frame: Rect,
     as_shot: Option<Cct>,
+    camera: Option<Weak<CameraCalibration>>,
     lens: Option<Weak<LensInfo>>,
     shading: Option<Weak<GainMap>>,
     lens_warp: Option<Weak<LensWarp>>,
@@ -1216,6 +1218,7 @@ impl CtxKey {
             source_size: ctx.source_size,
             frame: ctx.frame,
             as_shot: ctx.as_shot,
+            camera: ctx.camera.as_ref().map(Arc::downgrade),
             lens: ctx.lens.as_ref().map(Arc::downgrade),
             shading: ctx.shading.as_ref().map(Arc::downgrade),
             lens_warp: ctx.lens_warp.as_ref().map(Arc::downgrade),
@@ -1235,6 +1238,7 @@ impl CtxKey {
             && self.source_size == ctx.source_size
             && self.frame == ctx.frame
             && self.as_shot == ctx.as_shot
+            && same(&self.camera, &ctx.camera)
             && same(&self.lens, &ctx.lens)
             && same(&self.shading, &ctx.shading)
             && same(&self.lens_warp, &ctx.lens_warp)

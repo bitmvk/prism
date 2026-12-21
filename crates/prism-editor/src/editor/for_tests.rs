@@ -59,9 +59,9 @@ pub fn stack_panel(s: &State) -> Option<Panel> {
     Some(crate::stack_panel(s, eng, rec).into())
 }
 
-pub fn raw_panel(s: &State) -> Option<Panel> {
+pub fn raw_panel(s: &State, width: f32, scale: f32) -> Option<Panel> {
     let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
-    crate::raw_panel(s, eng, rec).map(Panel::from)
+    crate::raw_panel(s, eng, rec, &Kit::neutral(true), width, scale).map(Panel::from)
 }
 
 pub fn mask_layers_panel(s: &State, mask: InstanceId) -> Option<Panel> {

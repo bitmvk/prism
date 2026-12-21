@@ -3,7 +3,16 @@ use super::*;
 pub(crate) struct Reqs {
     pub(super) need_out: Vec<Region>,
     pub(super) base: Region,
-    pub max_dim: i32,
+    longest_side_read: i32,
+}
+
+impl Reqs {
+    pub(super) fn reads(&self) -> TileReads {
+        TileReads {
+            longest_side: self.longest_side_read,
+            ..TileReads::of(self.base)
+        }
+    }
 }
 
 pub(super) fn mapped_bounds(
@@ -136,21 +145,19 @@ impl<'a> Exec<'a> {
 
     fn mask_back(&self, mask: &Mask, r: Region) -> Result<Region> {
         let mut need = r;
-        let guided = self.range_guided();
-        let radius = self.range_radius(self.range_ratio());
         for l in mask.layers.iter().filter(|l| self.res.runs(&l.source)) {
-            let def = self.res.tool(&l.source)?;
-            if guided && matches!(def.kind, ToolKind::RangeMask { .. }) {
-                need = need.union(r.expand(2 * radius));
-            } else {
-                need = need.union(r.reaching(self.reach(&l.source, ReachAt::LayoutScale)));
-            }
+            need = need.union(r.reaching(self.reach(&l.source, ReachAt::LayoutScale)));
         }
         let mut m = need;
         for md in mask.modifiers.iter().filter(|m| self.res.runs(m)) {
             m = m.reaching(self.reach(md, ReachAt::LayoutScale));
         }
         Ok(need.union(m))
+    }
+
+    fn plate_read_from(&self, ms: &MaskStack, under_the_mask: Region) -> Result<Option<Region>> {
+        let reach = super::plate::plate_reach(self.render_px_per_long_edge());
+        Ok((self.decontaminates(ms)?).then(|| under_the_mask.reaching(reach)))
     }
 
     fn back_entry(&self, e: &StackEntry, r: Region, whole: bool, max: &mut i32) -> Result<Region> {
@@ -183,8 +190,17 @@ impl<'a> Exec<'a> {
                     }
                 }
                 StackEntry::Masked(ms) => {
-                    let inner = self.back_entries(ms.entries(), r, max)?;
-                    r.union(inner).union(self.mask_back(&ms.mask, r)?)
+                    let read = r.union(self.back_entries(ms.entries(), r, max)?);
+                    let masked = match self.entries_read_coverage(ms.entries())? {
+                        true => read,
+                        false => r,
+                    };
+                    match self.plate_read_from(ms, read)? {
+                        Some(plated) => {
+                            plated.union(self.mask_back(&ms.mask, masked.union(plated))?)
+                        }
+                        None => read.union(self.mask_back(&ms.mask, masked)?),
+                    }
                 }
             }
         };
@@ -208,6 +224,11 @@ impl<'a> Exec<'a> {
                 let (at, reach) = self.stop_within(ms.entries());
                 let mut r = self.back_into(&ms.entries()[at], reach, r, max)?;
                 r = self.back_entries(&ms.entries()[..at], r, max)?;
+                if let Some(plated) = self.plate_read_from(ms, r)? {
+                    r = plated.union(self.mask_back(&ms.mask, plated)?);
+                } else if self.entries_read_coverage(ms.entries())? {
+                    r = r.union(self.mask_back(&ms.mask, r)?);
+                }
                 let bound = self.padded_px(self.pass.plan.layout.frame_of(ms.id), self.pass.scale);
                 Ok(r.fit(bound))
             }
@@ -251,7 +272,7 @@ impl<'a> Exec<'a> {
         Ok(Reqs {
             need_out,
             base,
-            max_dim: max,
+            longest_side_read: max,
         })
     }
 

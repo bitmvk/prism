@@ -23,6 +23,7 @@ fn raw_mosaic_offers_demosaic_choice() {
                 data,
                 wb: [2.0, 1.0, 1.5],
                 cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
             }),
         ))
         .unwrap();
@@ -108,6 +109,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
             data: vec![0.2; 96 * 64],
             wb: [2.0, 1.0, 1.5],
             cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
         }),
     );
     img.lens = Some(Arc::new(LensInfo {
@@ -191,6 +193,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
                 data: vec![0.2; 96 * 64],
                 wb: [1.0, 1.0, 1.0],
                 cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
             }),
         ))
         .unwrap();
@@ -286,6 +289,63 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     assert!(rt.state.session.doc.rec().unwrap().raw().is_none());
 }
 
+#[test]
+fn newly_opened_raws_denoise_the_mosaic_first_under_a_raw_panel_slider() {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
+    settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
+    let raw_tools = |rt: &Runtime<State>| -> Vec<String> {
+        let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
+        raw.tools.iter().map(|t| t.tool().0.to_string()).collect()
+    };
+    assert_eq!(
+        raw_tools(&rt),
+        [crate::raw_panel::RAW_NOISE_REDUCTION, VIGNETTE_CORRECTION],
+        "the mosaic is denoised before the lens gain lifts its corners"
+    );
+    let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
+    let id = raw.tools[0].id();
+    let strength = ParamPath::key("strength");
+    let opened_strength = current_scalar(&rt.state, id, &strength).expect("a strength");
+    assert!(opened_strength > 0.0, "raws open denoised");
+    assert_eq!(rt.state.session.doc.history().len(history::Dir::Undo), 0);
+
+    tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    reveal_panel_row(&mut rt, crate::raw_panel::keys::RAW_NOISE_REDUCTION);
+    let (cx, cy) = rt
+        .find(&param_key(id, &strength))
+        .expect("the raw panel shows the noise reduction slider");
+    rt.pointer_down(cx, cy);
+    for step in 1..=10 {
+        rt.pointer_move(cx - 100.0 * step as f32, cy);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(cx - 1000.0, cy);
+    settle(&mut rt, "slid off", idle);
+    assert_eq!(
+        current_scalar(&rt.state, id, &strength),
+        Some(0.0),
+        "sliding to the left end turns raw noise reduction off"
+    );
+    assert_eq!(rt.state.session.doc.history().len(history::Dir::Undo), 1);
+    assert!(
+        rt.state.session.doc.rec().unwrap().stack().is_empty(),
+        "the slider edits the raw stage, not the stack"
+    );
+
+    open_via(&mut rt, "test.png", photo_png());
+    settle(&mut rt, "png open", |s| s.has_preview && idle(s));
+    assert!(
+        rt.find(&param_key(id, &strength)).is_none(),
+        "pictures have no raw stage to denoise"
+    );
+}
+
 fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, InstanceId) {
     use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
     let mut img = SourceImage::new(
@@ -298,6 +358,7 @@ fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, Inst
             data: vec![0.2; 96 * 64],
             wb: [2.0, 1.0, 1.5],
             cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
         }),
     );
     let g = |r: f32| 1.0 + 0.08 * r * r;
@@ -443,6 +504,12 @@ fn lens_xml(k1: f32) -> String {
     )
 }
 
+fn vignette_correction_of(rec: &EditRecord) -> &prism_core::edit::Instance {
+    (rec.raw().expect("a raw record").tools.iter())
+        .find(|t| t.tool().0 == VIGNETTE_CORRECTION)
+        .expect("the raw record corrects vignetting")
+}
+
 fn testmaker_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
     use prism_core::io::{Cfa, LensInfo, Mosaic, SourceImage, SourcePixels};
     let mut img = SourceImage::new(
@@ -455,6 +522,7 @@ fn testmaker_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
             data: vec![0.2; 96 * 64],
             wb: [2.0, 1.0, 1.5],
             cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
+            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
         }),
     );
     img.lens = Some(Arc::new(LensInfo {
@@ -641,7 +709,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         "{:?}",
         texts(&rt)
     );
-    let inst = rt.state.session.doc.rec().unwrap().raw().unwrap().tools[0].id();
+    let inst = vignette_correction_of(rt.state.session.doc.rec().unwrap()).id();
     let value = eng
         .frame_probe_value(rt.state.session.doc.rec().unwrap(), inst)
         .unwrap()
@@ -655,14 +723,12 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         s.set_engine(fresh);
     });
     let fresh = rt.state.engine.cloned().unwrap();
-    let raw = rec.raw().unwrap();
-    let ctx = fresh
-        .tool_ctx(Caller::Plan, &rec, raw.tools[0].id())
-        .unwrap();
-    let def = fresh.registry().tool(raw.tools[0].tool()).unwrap();
+    let vignette = vignette_correction_of(&rec);
+    let ctx = fresh.tool_ctx(Caller::Plan, &rec, vignette.id()).unwrap();
+    let def = fresh.registry().tool(vignette.tool()).unwrap();
     assert_eq!(
         def.callbacks
-            .status(Caller::Gesture, raw.tools[0].params(), &ctx, None)
+            .status(Caller::Gesture, vignette.params(), &ctx, None)
             .defined()
             .unwrap()
             .flatten()

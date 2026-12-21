@@ -1,7 +1,7 @@
 use crate::document::Progress;
 use crate::ramp_bakes::{Ramp, RampBakes};
 use crate::value_entry::{self, ValueField};
-use crate::value_format::{ValueFormat, is_whole_step};
+use crate::value_format::{TrackSpacing, ValueFormat, is_whole_step};
 use crate::{ButtonFeel, IntoButton};
 use crate::{
     CanvasDrag, Ctl, DOUBLE_TAP_WINDOW_SECS, Field, State, current_bool, current_scalar,
@@ -256,6 +256,8 @@ pub(crate) fn grip_shape([w, h]: [f32; 2], color: Color) -> Shape {
 }
 
 const SLIDER_SAME_VALUE_FRACTION: f32 = 1e-4;
+const NOTCHES_PER_RANGE: f32 = 100.0;
+const COARSE_STEP_NOTCHES: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SliderScale {
@@ -276,8 +278,17 @@ impl SliderScale {
         }
     }
 
-    pub(crate) fn span(self) -> f32 {
-        self.hi - self.lo
+    fn spacing(self) -> TrackSpacing {
+        self.format.track_spacing((self.lo, self.hi))
+    }
+
+    fn track_span(self) -> f32 {
+        let spacing = self.spacing();
+        spacing.position_of(self.hi) - spacing.position_of(self.lo)
+    }
+
+    fn has_a_step(self) -> bool {
+        self.step > 0.0 && self.step.is_finite()
     }
 
     pub(crate) fn clamp(self, v: f32) -> f32 {
@@ -285,12 +296,41 @@ impl SliderScale {
     }
 
     pub(crate) fn frac(self, v: f32) -> f32 {
-        ((v - self.lo) / self.span()).clamp(0.0, 1.0)
+        let spacing = self.spacing();
+        let from_lo = spacing.position_of(self.clamp(v)) - spacing.position_of(self.lo);
+        (from_lo / self.track_span()).clamp(0.0, 1.0)
+    }
+
+    pub(crate) fn moved_along_the_track(self, v: f32, fraction: f32) -> f32 {
+        let spacing = self.spacing();
+        let position = spacing.position_of(self.clamp(v)) + fraction * self.track_span();
+        let within = position.clamp(spacing.position_of(self.lo), spacing.position_of(self.hi));
+        self.clamp(spacing.value_at(within))
+    }
+
+    pub(crate) fn notched(self, v: f32, notches: f32) -> f32 {
+        if self.has_a_step() {
+            return self.clamp(v + notches * self.step);
+        }
+        let next = self.moved_along_the_track(v, notches / NOTCHES_PER_RANGE);
+        match self.spacing() {
+            TrackSpacing::Even => next,
+            TrackSpacing::Mired => self.snap(next),
+        }
+    }
+
+    fn coarsely_stepped(self, v: f32, steps: f32) -> f32 {
+        let notches = if self.has_a_step() {
+            steps
+        } else {
+            steps * COARSE_STEP_NOTCHES
+        };
+        self.snap(self.notched(v, notches))
     }
 
     pub(crate) fn snap(self, target: f32) -> f32 {
         let clamped = self.clamp(target);
-        if self.step > 0.0 && self.step.is_finite() {
+        if self.has_a_step() {
             let n = ((clamped - self.lo) / self.step).round();
             self.clamp(self.lo + n * self.step)
         } else {
@@ -299,13 +339,12 @@ impl SliderScale {
     }
 
     pub(crate) fn differs(self, a: f32, b: f32) -> bool {
-        (self.clamp(a) - self.clamp(b)).abs() > self.span() * SLIDER_SAME_VALUE_FRACTION
+        (self.frac(a) - self.frac(b)).abs() > SLIDER_SAME_VALUE_FRACTION
     }
 
     pub(crate) fn is_bipolar(self, default: f32) -> bool {
-        let margin = self.span() * SLIDER_SAME_VALUE_FRACTION;
-        let default = self.clamp(default);
-        default > self.lo + margin && default < self.hi - margin
+        let default = self.frac(default);
+        default > SLIDER_SAME_VALUE_FRACTION && default < 1.0 - SLIDER_SAME_VALUE_FRACTION
     }
 }
 
@@ -409,24 +448,16 @@ pub(crate) fn in_track_zone(y: f32, track_h: f32) -> bool {
 }
 
 pub(crate) fn slider_tap_value(
+    scale: SliderScale,
     value: f32,
     x: f32,
     thumb_x: f32,
-    range: (f32, f32),
-    step: f32,
 ) -> Option<f32> {
     if is_on_slider_thumb(x, thumb_x) {
         return None;
     }
-    let (lo, hi) = range;
-    let span = (hi - lo).max(1e-6);
-    let step = if step > 0.0 && step.is_finite() {
-        step
-    } else {
-        span * 0.01
-    };
-    let dir = if x < thumb_x { -1.0 } else { 1.0 };
-    Some((value + dir * step).clamp(lo, hi))
+    let notch = if x < thumb_x { -1.0 } else { 1.0 };
+    Some(scale.notched(value, notch))
 }
 
 pub(crate) enum SliderTrack {
@@ -504,7 +535,7 @@ pub(crate) fn slider(sl: Slider) -> El {
     let overhang = (SLIDER_HIT_H - track_h) * 0.5;
     let value_text = format.label(value);
     let scale = SliderScale::new(range, step, format);
-    let (lo, hi, span) = (scale.lo, scale.hi, scale.span());
+    let (lo, hi) = (scale.lo, scale.hi);
     let clamped = scale.clamp(value);
     let frac = scale.frac(value);
     let default_frac = scale.frac(default);
@@ -554,11 +585,8 @@ pub(crate) fn slider(sl: Slider) -> El {
     let step_path = path.clone();
     let limit_path = path.clone();
     let set_path = path.clone();
-    let kbd_step = if step > 0.0 && step.is_finite() {
-        step
-    } else {
-        span / 20.0
-    };
+    let kbd_step = (scale.coarsely_stepped(clamped, 1.0) - clamped)
+        .max(clamped - scale.coarsely_stepped(clamped, -1.0));
 
     let mut control = el()
         .key(key.clone())
@@ -625,8 +653,7 @@ pub(crate) fn slider(sl: Slider) -> El {
             };
             let thumb_x_for = |val: f32, ctrl_w: f32| {
                 let tr = (ctrl_w - SLIDER_KNOB_D).max(0.0);
-                let f = ((val - lo) / span).clamp(0.0, 1.0);
-                f * tr + SLIDER_KNOB_D * 0.5
+                scale.frac(val) * tr + SLIDER_KNOB_D * 0.5
             };
             match d.phase {
                 Phase::Down => {
@@ -663,7 +690,7 @@ pub(crate) fn slider(sl: Slider) -> El {
                     } else {
                         dx
                     };
-                    let next = scale.snap(d.data + (dx / travel) * span);
+                    let next = scale.snap(scale.moved_along_the_track(d.data, dx / travel));
                     tx.instant();
                     set_param(s, id, &drag_path, next, Progress::GestureStep);
                 }
@@ -691,7 +718,7 @@ pub(crate) fn slider(sl: Slider) -> El {
                     if !dragged {
                         let cur = live_val(s);
                         let thumb_x = thumb_x_for(cur, d.w);
-                        if let Some(next) = slider_tap_value(cur, d.x, thumb_x, (lo, hi), step) {
+                        if let Some(next) = slider_tap_value(scale, cur, d.x, thumb_x) {
                             set_param(s, id, &drag_path, next, Progress::Completed);
                         }
                         return;
@@ -702,14 +729,14 @@ pub(crate) fn slider(sl: Slider) -> El {
                     } else {
                         dx
                     };
-                    let next = scale.snap(start + (dx / travel) * span);
+                    let next = scale.snap(scale.moved_along_the_track(start, dx / travel));
                     set_param(s, id, &drag_path, next, Progress::Completed);
                 }
             }
         })
         .on_step(move |s: &mut State, delta: i32, _tx| {
             let cur = current_scalar(s, id, &step_path).unwrap_or(clamped);
-            let next = scale.snap(cur + delta as f32 * kbd_step);
+            let next = scale.coarsely_stepped(cur, delta as f32);
             set_param(s, id, &step_path, next, Progress::Completed);
         })
         .on_step_limit(move |s: &mut State, to_max: bool, _tx| {
@@ -1601,7 +1628,7 @@ fn hue_strip_pixels(ramps: &RampBakes, w_px: u32, h_px: u32) -> Pixels {
     })
 }
 
-fn hue_delta(a: f32, b: f32) -> f32 {
+pub(crate) fn hue_delta(a: f32, b: f32) -> f32 {
     (b - a + 180.0).rem_euclid(360.0) - 180.0
 }
 
@@ -1630,6 +1657,14 @@ fn hsl_track_pixels(
     })
 }
 
+const HUE_REACH_TOWARD_THE_NEXT_BAND: f32 = 0.45;
+
+pub(crate) fn band_hue_moved_to([prev, hue, next]: [f32; 3], slider: f32) -> f32 {
+    let toward = if slider < 0.0 { prev } else { next };
+    let gap = hue_delta(hue, toward);
+    (hue + slider.abs() * HUE_REACH_TOWARD_THE_NEXT_BAND * gap).rem_euclid(360.0)
+}
+
 fn bake_hsl_track(
     kind: HslTrackKind,
     [prev_hue, cur_hue, next_hue]: [f32; 3],
@@ -1639,15 +1674,9 @@ fn bake_hsl_track(
     let band = oklch_vivid(cur_hue);
     match kind {
         HslTrackKind::Hue => {
-            let d_prev = hue_delta(cur_hue, prev_hue);
-            let d_next = hue_delta(cur_hue, next_hue);
+            let hues = [prev_hue, cur_hue, next_hue];
             bake_horizontal_gradient(w, h, |t| {
-                let hue = if t < 0.5 {
-                    cur_hue + d_prev * (1.0 - t * 2.0)
-                } else {
-                    cur_hue + d_next * ((t - 0.5) * 2.0)
-                };
-                oklch_vivid(hue.rem_euclid(360.0))
+                oklch_vivid(band_hue_moved_to(hues, t * 2.0 - 1.0))
             })
         }
         HslTrackKind::Sat => {
@@ -2830,7 +2859,7 @@ fn curve_shape(
 
 pub(crate) const RANGE_H: f32 = SLIDER_ROW_H * 2.0;
 
-pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
+pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, top: f32, pick: Option<El>) -> El {
     let (id, width, fit) = (ctl.id, ctl.width, ctl.fit);
     let Param {
         path,
@@ -2848,21 +2877,18 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
         .mb(-SLIDER_HIT_OVERHANG)
         .role("slider")
         .label(format!("{label} range"))
-        .shape_with(move |[w, _], _| range_shape(value, [w, SLIDER_HIT_H]))
+        .shape_with(move |[w, _], _| range_shape(value, RangeTrack::of(w, top), SLIDER_HIT_H))
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
             let Some(ParamValue::Range(mut r)) = current_value(s, id, &bar_path).cloned() else {
                 return;
             };
-            let track = range_track(d.w);
-            let span = (track.1 - track.0).max(1.0);
+            let track = RangeTrack::of(d.w, top);
             match d.phase {
                 Phase::Down => {
                     axis_down(s, &key);
                     s.drag_moved.remove(&key);
-                    let lo_x = track.0 + r.lo * span;
-                    let hi_x = track.0 + r.hi * span;
-                    let on_handle = (d.x - lo_x).abs() <= RANGE_HANDLE_HIT_R
-                        || (d.x - hi_x).abs() <= RANGE_HANDLE_HIT_R;
+                    let on_handle = (d.x - track.x_of(r.lo)).abs() <= RANGE_HANDLE_HIT_R
+                        || (d.x - track.x_of(r.hi)).abs() <= RANGE_HANDLE_HIT_R;
                     if d.clicks >= 2 && on_handle {
                         set_param_value(
                             s,
@@ -2878,7 +2904,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                         d.data = f32::NAN;
                         return;
                     }
-                    let h = nearest_range_handle(r, d.x, track);
+                    let h = track.nearest_handle(r, d.x);
                     d.data = if h == 0 {
                         RangeHandleDrag::Lo { start: r.lo }
                     } else {
@@ -2897,7 +2923,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                     };
                     let (is_lo, start) = handle.is_lo_and_start();
                     note_the_drag_moved(s, &key);
-                    let v = (start + dx / span).clamp(0.0, 1.0);
+                    let v = track.clamp(start + dx * track.value_per_px());
                     if is_lo {
                         r.lo = v.min(r.hi);
                     } else {
@@ -2923,12 +2949,12 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                     };
                     let dragged = s.drag_moved.remove(&key) || d.dx.abs() >= DRAG_SLOP;
                     if !dragged {
-                        let handle_x = track.0 + start * span;
+                        let handle_x = track.x_of(start);
                         if (d.x - handle_x).abs() <= RANGE_HANDLE_HIT_R {
                             return;
                         }
                         let dir = if d.x < handle_x { -1.0 } else { 1.0 };
-                        let v = (start + dir * 0.01).clamp(0.0, 1.0);
+                        let v = track.clamp(start + dir * track.tap_step());
                         if is_lo {
                             r.lo = v.min(r.hi);
                         } else {
@@ -2943,7 +2969,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, pick: Option<El>) -> El {
                         );
                         return;
                     }
-                    let v = (start + dx / span).clamp(0.0, 1.0);
+                    let v = track.clamp(start + dx * track.value_per_px());
                     if is_lo {
                         r.lo = v.min(r.hi);
                     } else {
@@ -3022,37 +3048,80 @@ impl RangeHandleDrag {
     }
 }
 
-pub(crate) fn range_track(w: f32) -> (f32, f32) {
-    (
-        RANGE_HANDLE_R,
-        (w - RANGE_HANDLE_R).max(RANGE_HANDLE_R + 1.0),
-    )
+const TAP_STEP_SHARE_OF_THE_TRACK: f32 = 0.01;
+const FEATHER_RAMP_OPACITY: f32 = 0.45;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RangeTrack {
+    left_px: f32,
+    right_px: f32,
+    top: f32,
 }
 
-#[cfg(test)]
-pub(crate) fn range_value_at(x: f32, track: (f32, f32)) -> f32 {
-    ((x - track.0) / (track.1 - track.0)).clamp(0.0, 1.0)
-}
+impl RangeTrack {
+    pub(crate) fn of(w: f32, top: f32) -> Self {
+        assert!(
+            top > 0.0,
+            "a range track runs from 0 up to a positive top, not {top}"
+        );
+        Self {
+            left_px: RANGE_HANDLE_R,
+            right_px: (w - RANGE_HANDLE_R).max(RANGE_HANDLE_R + 1.0),
+            top,
+        }
+    }
 
-pub(crate) fn nearest_range_handle(v: RangeVal, x: f32, track: (f32, f32)) -> usize {
-    let lo = track.0 + v.lo * (track.1 - track.0);
-    let hi = track.0 + v.hi * (track.1 - track.0);
-    if (x - lo).abs() <= (x - hi).abs() {
-        0
-    } else {
-        1
+    fn span_px(self) -> f32 {
+        (self.right_px - self.left_px).max(1.0)
+    }
+
+    pub(crate) fn x_of(self, v: f32) -> f32 {
+        self.left_px + v / self.top * self.span_px()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn value_at(self, x: f32) -> f32 {
+        self.clamp((x - self.left_px) * self.value_per_px())
+    }
+
+    fn value_per_px(self) -> f32 {
+        self.top / self.span_px()
+    }
+
+    fn tap_step(self) -> f32 {
+        self.top * TAP_STEP_SHARE_OF_THE_TRACK
+    }
+
+    fn clamp(self, v: f32) -> f32 {
+        v.clamp(0.0, self.top)
+    }
+
+    pub(crate) fn nearest_handle(self, v: RangeVal, x: f32) -> usize {
+        if (x - self.x_of(v.lo)).abs() <= (x - self.x_of(v.hi)).abs() {
+            0
+        } else {
+            1
+        }
+    }
+
+    pub(crate) fn feather_ramps_px(self, v: RangeVal) -> [[f32; 2]; 2] {
+        let lo = self.x_of(v.lo);
+        let hi = self.x_of(v.hi);
+        let feather = self.x_of(v.feather.max(0.0)) - self.left_px;
+        [
+            [(lo - feather).max(self.left_px), lo],
+            [hi, (hi + feather).min(self.right_px)],
+        ]
     }
 }
 
-fn range_shape(v: RangeVal, [w, h]: [f32; 2]) -> Shape {
+fn range_shape(v: RangeVal, track: RangeTrack, h: f32) -> Shape {
     let t = tok::theme(true);
-    let (x0, x1) = range_track(w);
-    let span = (x1 - x0).max(1.0);
+    let w = track.right_px + RANGE_HANDLE_R;
     let mid = h * 0.5;
     let bar = SLIDER_BAR_H;
-    let lo = x0 + v.lo * span;
-    let hi = x0 + v.hi * span;
-    let feather = (v.feather.clamp(0.0, 0.5) * span).min((hi - lo) * 0.5);
+    let lo = track.x_of(v.lo);
+    let hi = track.x_of(v.hi);
     let mut s = Shape::new()
         .rounded_rect([0.0, mid - bar * 0.5, w, bar], bar * 0.5, t.control_track)
         .rounded_rect(
@@ -3060,18 +3129,14 @@ fn range_shape(v: RangeVal, [w, h]: [f32; 2]) -> Shape {
             bar * 0.5,
             t.text,
         );
-    if feather > 0.0 {
-        s = s
-            .rounded_rect(
-                [lo, mid - bar * 0.5, feather, bar],
+    for [from, to] in track.feather_ramps_px(v) {
+        if to > from {
+            s = s.rounded_rect(
+                [from, mid - bar * 0.5, to - from, bar],
                 bar * 0.5,
-                Color::BLACK.alpha(0.25),
-            )
-            .rounded_rect(
-                [hi - feather, mid - bar * 0.5, feather, bar],
-                bar * 0.5,
-                Color::BLACK.alpha(0.25),
+                t.text.alpha(FEATHER_RAMP_OPACITY),
             );
+        }
     }
     for at in [lo, hi] {
         s = s

@@ -9,6 +9,15 @@ pub const FG: u8 = 2;
 
 const HARD_AT: f32 = 0.5;
 const UNSURE_STRICTLY_BETWEEN: (f32, f32) = (0.02, 0.98);
+const MOST_UNSURE_SUBJECT_SHARE_BANDED: f64 = 0.25;
+
+fn is_unsure(v: f32) -> bool {
+    v > UNSURE_STRICTLY_BETWEEN.0 && v < UNSURE_STRICTLY_BETWEEN.1
+}
+
+fn bands_unsure_subject(unsure_subject_px: usize, size: Size) -> bool {
+    unsure_subject_px as f64 <= MOST_UNSURE_SUBJECT_SHARE_BANDED * (size.w as f64 * size.h as f64)
+}
 const NO_SITE: f32 = 1e4;
 
 pub fn band_radius(size: Size) -> u32 {
@@ -36,12 +45,17 @@ pub fn trimap(mask: &[f32], size: Size, r: u32) -> Vec<u8> {
     let (w, h) = (size.w as usize, size.h as usize);
     assert_eq!(mask.len(), w * h, "mask size");
     let hard: Vec<bool> = mask.iter().map(|v| *v >= HARD_AT).collect();
+    let unsure_subject_px = mask
+        .iter()
+        .filter(|v| **v >= HARD_AT && is_unsure(**v))
+        .count();
+    let banded_subject = bands_unsure_subject(unsure_subject_px, size);
     let mut seed = vec![false; w * h];
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
             let v = mask[i];
-            if !hard[i] && v > UNSURE_STRICTLY_BETWEEN.0 && v < UNSURE_STRICTLY_BETWEEN.1 {
+            if is_unsure(v) && (banded_subject || !hard[i]) {
                 seed[i] = true;
                 continue;
             }
@@ -443,9 +457,25 @@ mod tests {
         let t = trimap(&soft, size, 2);
         assert_eq!(t[20 * 40 + 22], UNKNOWN);
         assert_eq!(t[20 * 40 + 23], BG);
+    }
+
+    #[test]
+    fn an_uncertain_value_on_the_subject_side_is_banded_unless_most_of_the_subject_is_uncertain() {
+        let size = Size::new(40, 40);
         let mut solid = vec![1.0f32; 1600];
         solid[20 * 40 + 20] = 0.7;
-        assert!(trimap(&solid, size, 2).iter().all(|v| *v == FG));
+        let t = trimap(&solid, size, 2);
+        assert_eq!(
+            t[20 * 40 + 22],
+            UNKNOWN,
+            "a veil the model scores 0.7 is matted"
+        );
+        assert_eq!(t[20 * 40 + 23], FG);
+        let hazy = vec![0.7f32; 1600];
+        assert!(
+            trimap(&hazy, size, 2).iter().all(|v| *v == FG),
+            "a mask uncertain everywhere is not matted as one band"
+        );
     }
 
     #[test]

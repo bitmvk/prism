@@ -17,8 +17,27 @@ impl<'i> Input<'i> {
 
 pub(super) struct Binds<'b> {
     pub(super) staged_params: Option<&'b [u8]>,
+    pub(super) image_under_dabs: Option<&'b Img>,
     pub(super) g1: &'b [Res<'b>],
     pub(super) g2: &'b [Res<'b>],
+}
+
+#[derive(Clone, Copy)]
+struct RawNoise {
+    shot_gain: [f32; 4],
+    read_variance: [f32; 4],
+}
+
+impl RawNoise {
+    const HIDDEN_FROM_THE_STACK: RawNoise = RawNoise {
+        shot_gain: [0.0; 4],
+        read_variance: [0.0; 4],
+    };
+}
+
+fn per_cfa_color([r, g, b]: [f32; 3]) -> [f32; 4] {
+    const NO_FOURTH_CFA_COLOR: f32 = 0.0;
+    [r, g, b, NO_FOURTH_CFA_COLOR]
 }
 
 #[derive(Clone, Copy)]
@@ -30,8 +49,29 @@ pub(super) struct Site {
 }
 
 impl<'a> Exec<'a> {
-    fn globals(&self, site: Site, input_origin: [i32; 2], grid: Size) -> Vec<u8> {
-        let m = WorkingMatrices::of(self.rec().working().to_xyz());
+    fn raw_noise_of_the_mosaic_read_by(&self, tools: &[&Instance]) -> RawNoise {
+        let reads_the_mosaic = tools.iter().any(|t| {
+            self.res
+                .tool(t)
+                .is_ok_and(|def| def.input == crate::tool::InputKind::Mosaic)
+        });
+        match &self.pass.src.pixels {
+            SourcePixels::Mosaic(m) if reads_the_mosaic => RawNoise {
+                shot_gain: per_cfa_color(m.noise.shot_gain),
+                read_variance: per_cfa_color(m.noise.read_variance),
+            },
+            _ => RawNoise::HIDDEN_FROM_THE_STACK,
+        }
+    }
+
+    fn globals(
+        &self,
+        site: Site,
+        input_origin: [i32; 2],
+        grid: Size,
+        raw_noise: RawNoise,
+    ) -> Vec<u8> {
+        let m = WorkingMatrices::of(&self.rec().working());
         const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
         let focal_per_sensor_diagonal = self
             .pass
@@ -55,12 +95,17 @@ impl<'a> Exec<'a> {
         };
         let probe = site.probe.and_then(|id| self.pass.plan.probes.get(&id));
         let (stat, len) = probe.map_or(([0.0; 4], 0), |p| (p.value.stat, p.value.data.len()));
-        let as_shot = self.pass.src.as_shot.unwrap_or(Cct::NEUTRAL);
+        let src = &self.pass.src;
+        let as_shot = src.as_shot.unwrap_or(Cct::NEUTRAL);
+        let working = self.rec().working();
+        let developing =
+            CameraCalibration::of_source(src.camera.as_ref()).developing_into(&working, as_shot);
+        let source_scale = site.scale.per_full_res_source_px(src.bin_factor());
         let globals = CoreGlobals {
             to_xyz: m.to_xyz,
             from_xyz: m.from_xyz,
-            to_oklab_lms: m.to_oklab_lms,
-            from_oklab_lms: m.from_oklab_lms,
+            to_oklab_lms: m.oklab_lms.from_rgb,
+            from_oklab_lms: m.oklab_lms.to_rgb,
             to_srgb_linear: m.to_srgb_linear,
             from_srgb_linear: m.from_srgb_linear,
             frame: site.frame.pt,
@@ -71,14 +116,18 @@ impl<'a> Exec<'a> {
             render_size: [grid.w, grid.h],
             region_size: [rs.w, rs.h],
             cfa_size,
-            source_scale: site
-                .scale
-                .per_full_res_source_px(self.pass.src.bin_factor()),
+            source_scale,
             probe_len: len as u32,
             cfa,
             probe: stat,
             lens_focal: focal_per_sensor_diagonal,
             as_shot: [as_shot.kelvin as f32, as_shot.tint as f32],
+            calibration_mired: developing.mired,
+            xyz_to_camera: UniformArray(developing.xyz_to_camera),
+            balanced_camera_to_working: UniformArray(developing.balanced_camera_to_working),
+            as_shot_working_to_camera: developing.as_shot_working_to_camera,
+            raw_noise_shot_gain: raw_noise.shot_gain,
+            raw_noise_read_variance: raw_noise.read_variance,
         };
         globals.bytes()
     }
@@ -93,7 +142,8 @@ impl<'a> Exec<'a> {
         grid: Size,
     ) {
         let c = self.eng.pipelines.get(self.gpu(), unit);
-        let globals = self.globals(site, input.origin, grid);
+        let raw_noise = self.raw_noise_of_the_mosaic_read_by(tools);
+        let globals = self.globals(site, input.origin, grid, raw_noise);
         let params_len = binds.staged_params.map_or(0, <[u8]>::len);
         self.work.reserve(&[params_len, globals.len()]);
         let staged = binds.staged_params.map(|p| self.work.stage(p));
@@ -103,6 +153,9 @@ impl<'a> Exec<'a> {
             .and_then(|id| self.pass.plan.probes.get(&id))
             .and_then(|p| p.texture(self.eng.gpu()))
             .unwrap_or(&self.eng.constants.no_probe_data);
+        let image_under_dabs = binds
+            .image_under_dabs
+            .unwrap_or(&self.eng.constants.no_image_under_dabs);
         let g0 = [
             Res::Ring(&ring, globals_at),
             Res::Tex(input.img),
@@ -110,6 +163,7 @@ impl<'a> Exec<'a> {
             Res::Luts(&self.pass.core.luts),
             Res::Buffer(&self.pass.core.data),
             Res::Tex(probe_data),
+            Res::Tex(image_under_dabs),
         ];
         let g1: Vec<Res> = (staged.iter().map(|(buffer, at)| Res::Ring(buffer, *at)))
             .chain(binds.g1.iter().copied())
@@ -225,6 +279,7 @@ impl<'a> Exec<'a> {
             site,
             Binds {
                 staged_params: None,
+                image_under_dabs: None,
                 g1: &g1,
                 g2: &[Res::Tex(&out)],
             },
@@ -269,6 +324,7 @@ impl<'a> Exec<'a> {
             site,
             Binds {
                 staged_params: None,
+                image_under_dabs: None,
                 g1: &g1,
                 g2: &[Res::Tex(&out)],
             },
@@ -297,14 +353,26 @@ impl<'a> Exec<'a> {
         let defs = vec![(def, inst)];
         let (bufs, blobs) = self.tool_binds(&defs);
         let mut inter: HashMap<String, Img> = HashMap::new();
+        let coverage = match &self.pass.coverage {
+            Some(of_the_masks_around) => {
+                assert_eq!(
+                    of_the_masks_around.size, input.img.size,
+                    "a coverage has one value for every pixel the tool reads"
+                );
+                of_the_masks_around.clone()
+            }
+            None => self.eng.constants.full_coverage.clone(),
+        };
         let mut site = self.site_of(input, scale);
         site.probe = Some(inst.id());
-        for pass in &graph.passes {
+        for (i, pass) in graph.passes.iter().enumerate() {
+            inter.retain(|name, _| graph.still_needs(name, &graph.passes[i..]));
             if !def.pass_enabled(pass, inst.params()) {
                 if let Some(fb) = &pass.fallback {
                     let alias = match fb {
                         TexRef::Input => input.img.clone(),
                         TexRef::Mask => mask.expect(MASK_ONLY_INSIDE_A_MASK).clone(),
+                        TexRef::Coverage => unreachable!("validation refuses this fallback"),
                         TexRef::Intermediate(n) => {
                             inter.get(n).cloned().ok_or_else(|| EngineError::Tool {
                                 tool: def.id.clone(),
@@ -346,6 +414,7 @@ impl<'a> Exec<'a> {
                     match r {
                         TexRef::Input => {}
                         TexRef::Mask => g2.push(Res::Tex(mask.expect(MASK_ONLY_INSIDE_A_MASK))),
+                        TexRef::Coverage => g2.push(Res::Tex(&coverage)),
                         TexRef::Intermediate(n) => {
                             let t = inter.get(n).ok_or_else(|| EngineError::Tool {
                                 tool: def.id.clone(),
@@ -367,6 +436,7 @@ impl<'a> Exec<'a> {
                     site,
                     Binds {
                         staged_params: None,
+                        image_under_dabs: None,
                         g1: &g1,
                         g2: &g2,
                     },
@@ -403,6 +473,7 @@ impl<'a> Exec<'a> {
             site,
             Binds {
                 staged_params: Some(&bytes),
+                image_under_dabs: None,
                 g1: &[],
                 g2: outputs,
             },

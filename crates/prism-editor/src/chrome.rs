@@ -43,7 +43,7 @@ pub(crate) const PANEL_H: f32 = 260.0;
 
 pub(crate) const LAYER_PANEL_H: f32 = 320.0;
 
-pub(crate) const RAW_PANEL_H: f32 = 250.0;
+pub(crate) const RAW_PANEL_H: f32 = 250.0 + crate::widgets::SLIDER_ROW_H;
 
 pub(crate) const WHEEL_PANEL_H: f32 = 412.0;
 
@@ -541,7 +541,7 @@ pub(crate) fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
     let built = match view {
         PanelView::Stack => Some(stack_panel(s, eng, rec)),
         PanelView::Tool(id) => tool_panel(s, eng, id, k, width, scale),
-        PanelView::Raw => raw_panel(s, eng, rec),
+        PanelView::Raw => raw_panel(s, eng, rec, k, width, scale),
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
         PanelView::MaskFeather(id) => masks::feather_panel(s, id, k, width, scale),
         PanelView::MaskLayers(id) => masks::layers_panel(s, id),

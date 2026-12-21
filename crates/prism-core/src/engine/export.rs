@@ -63,7 +63,7 @@ impl Engine {
                 _ => RenderScale::SOURCE,
             })
         })?;
-        let export = Render::export(RenderRequest::full(scale));
+        let export = Render::export(RenderRequest::full(scale)).sharpening_the_output(sharpening);
         let (size, pixels) = match depth {
             ExportDepth::Eight => {
                 let ((size, data), _) = self.render_from(rec, &export, src, Rgb8)?;
@@ -74,14 +74,10 @@ impl Engine {
                 (size, ExportPixels::Rgb16(data))
             }
         };
-        let mut img = ExportImage {
+        Ok(ExportImage {
             size,
             pixels,
             space: rec.output().space.clone(),
-        };
-        if let Some(s) = sharpening {
-            img.sharpen(s);
-        }
-        Ok(img)
+        })
     }
 }
