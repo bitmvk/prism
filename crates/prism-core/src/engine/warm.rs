@@ -7,9 +7,10 @@ use crate::wgsl::assemble::{
     can_run_inside_the_resample, pass_inside_the_resample_unit, pass_unit, pixel_unit,
 };
 
-const EVERY_DEVELOP_RUNS: [Internal; 7] = [
+const EVERY_DEVELOP_RUNS: [Internal; 8] = [
     Internal::Resample,
     Internal::ResampleInChunks,
+    Internal::ResampleCodesInChunks,
     Internal::LinearizeCodes,
     Internal::WbScale,
     Internal::StampInto,

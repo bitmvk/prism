@@ -86,6 +86,32 @@ fn an_8_bit_source_develops_to_the_pixels_of_its_linear_float_twin() {
 }
 
 #[test]
+fn an_8_bit_source_averaged_from_its_codes_equals_its_linear_float_twin_bit_for_bit() {
+    const OPAQUE_CHANNELS: [usize; 2] = [1, 3];
+    const TILE_THAT_SPLITS_THE_SOURCE: u32 = 160;
+    for channels in OPAQUE_CHANNELS {
+        let bytes = codes(channels);
+        let twin: Vec<[f32; 4]> = bytes.chunks(channels).map(linear_texel).collect();
+        for max_tile in [SIZE.w, TILE_THAT_SPLITS_THE_SOURCE] {
+            for scale in [0.5, 0.31, 0.12].map(RenderScale::new) {
+                let render = Render::final_render(RenderRequest::full(scale));
+                let shrunk = |pixels: SourcePixels| {
+                    let eng = engine();
+                    eng.set_max_tile(max_tile);
+                    let photo = add_photo(&eng, source("shrunk", pixels));
+                    eng.render(&photo.rec, &render, Working).unwrap().0.data
+                };
+                let rgb8 = Rgb8Pixels::new(bytes.clone(), channels as u8, gamma_table());
+                assert!(
+                    shrunk(SourcePixels::Rgb8(rgb8)) == shrunk(SourcePixels::Rgb(twin.clone())),
+                    "{channels} channels at {scale:?} in tiles of {max_tile}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn an_8_bit_source_uploads_one_byte_per_channel() {
     const UNIFORMS_AND_TABLES_AT_MOST: usize = 16 << 10;
     let eng = engine();

@@ -38,6 +38,7 @@ enum MosaicStep<'t> {
 enum UploadedAs {
     TheSourceStoresIt,
     WhiteBalancedMosaic,
+    LinearTexelsOfItsCodes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,9 +115,13 @@ impl<'a> Exec<'a> {
         }
     }
 
-    fn source_uploaded(&self) -> UploadedAs {
+    fn source_uploaded_for(&self, scale: ReadScale) -> UploadedAs {
         match &self.pass.src.pixels {
-            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => UploadedAs::TheSourceStoresIt,
+            SourcePixels::Rgb(_) => UploadedAs::TheSourceStoresIt,
+            SourcePixels::Rgb8(_) => match self.resampling_at(scale) {
+                Resampling::InChunks => UploadedAs::TheSourceStoresIt,
+                _ => UploadedAs::LinearTexelsOfItsCodes,
+            },
             SourcePixels::Mosaic(_) => {
                 match (self.raw_tools_of_the_pass().iter()).all(|t| self.res.noop(t)) {
                     true => UploadedAs::WhiteBalancedMosaic,
@@ -126,10 +131,13 @@ impl<'a> Exec<'a> {
         }
     }
 
-    fn upload_format(&self) -> wgpu::TextureFormat {
-        match &self.pass.src.pixels {
-            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => crate::wgsl::WORKING,
-            SourcePixels::Mosaic(_) => wgpu::TextureFormat::R32Float,
+    fn upload_format(&self, uploaded: UploadedAs) -> wgpu::TextureFormat {
+        match (&self.pass.src.pixels, uploaded) {
+            (SourcePixels::Mosaic(_), _) => wgpu::TextureFormat::R32Float,
+            (SourcePixels::Rgb8(_), UploadedAs::TheSourceStoresIt) => {
+                wgpu::TextureFormat::Rgba8Unorm
+            }
+            _ => crate::wgsl::WORKING,
         }
     }
 
@@ -145,21 +153,24 @@ impl<'a> Exec<'a> {
         if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
             return Ok((*i).clone());
         }
-        let format = self.upload_format();
+        let format = self.upload_format(uploaded);
         let first_x = region.x as usize;
         let img = match &src.pixels {
             SourcePixels::Rgb(_) => self.uploaded(region, format, "source", kept, |y, row| {
                 src.read_rgba_row(first_x, y, row);
             }),
-            SourcePixels::Rgb8(rgb8) => {
-                let codes = self.uploaded(
+            SourcePixels::Rgb8(rgb8) if uploaded == UploadedAs::LinearTexelsOfItsCodes => {
+                let codes = self.upload_source(
                     region,
-                    wgpu::TextureFormat::Rgba8Unorm,
-                    "source codes",
+                    UploadedAs::TheSourceStoresIt,
                     UploadsKept::ForThisTile,
-                    |y, row| rgb8.write_rgba_codes(y * src.size.w as usize + first_x, row),
-                );
+                )?;
                 self.linearized(codes, &rgb8.lut, region, kept)?
+            }
+            SourcePixels::Rgb8(rgb8) => {
+                self.uploaded(region, format, "source codes", kept, |y, row| {
+                    rgb8.write_rgba_codes(y * src.size.w as usize + first_x, row);
+                })
             }
             SourcePixels::Mosaic(m) => self.uploaded(region, format, "mosaic", kept, |y, row| {
                 src.read_mosaic_row(first_x, y, row);
@@ -202,8 +213,9 @@ impl<'a> Exec<'a> {
         }
     }
 
-    fn uploads_worth_keeping(&self, tiles: &[(Region, Region)]) -> UploadsKept {
-        let texel_bytes = crate::gpu::texel_bytes(self.upload_format());
+    fn uploads_worth_keeping(&self, tiles: &[(Region, Region)], scale: ReadScale) -> UploadsKept {
+        let format = self.upload_format(self.source_uploaded_for(scale));
+        let texel_bytes = crate::gpu::texel_bytes(format);
         let bytes: u64 = (tiles.iter())
             .map(|(_, read)| TileReads::of(*read).pixels * texel_bytes as u64)
             .sum();
@@ -235,7 +247,9 @@ impl<'a> Exec<'a> {
             origin: region.origin(),
         };
         self.internal(
-            LinearizeCodesParams::with_values(value_of_each_code),
+            LinearizeCodesParams {
+                value_of_each_code: code_value_rows(value_of_each_code),
+            },
             &input,
             site,
             &[Res::Tex(&linear)],
@@ -253,7 +267,7 @@ impl<'a> Exec<'a> {
     ) -> Result<FramePixels> {
         let src = self.pass.src.clone();
         let frame = source_frame(src.size);
-        let uploaded = self.source_uploaded();
+        let uploaded = self.source_uploaded_for(scale);
         let full = self.upload_source(sreg, uploaded, kept)?;
         let src_site = Site {
             frame,
@@ -345,8 +359,8 @@ impl<'a> Exec<'a> {
             src_size_full_res_px,
             ..
         } = resample;
-        match &self.pass.plan.layout.warp {
-            Some(w) => {
+        match (&self.pass.plan.layout.warp, &src.pixels) {
+            (Some(w), _) => {
                 let mut t = [[0.0f32; 4]; WARP_TABLE];
                 for (row, k) in t.iter_mut().zip(crate::warp::table(w, WARP_TABLE)) {
                     *row = [k[0], k[1], k[2], 0.0];
@@ -362,10 +376,14 @@ impl<'a> Exec<'a> {
                 };
                 self.internal(params, &linear, site, &outputs, out.size)?;
             }
-            None if resampling == Resampling::InChunks => {
+            (None, SourcePixels::Rgb8(rgb8)) if resampling == Resampling::InChunks => {
+                let params = resample.of_codes(&rgb8.lut);
+                self.internal(params, &linear, site, &outputs, out.size)?;
+            }
+            (None, _) if resampling == Resampling::InChunks => {
                 self.internal(resample, &linear, site, &outputs, out.size)?;
             }
-            None => {
+            (None, _) => {
                 let params = ResampleParams {
                     source_to_working,
                     src_px_per_render_px,
@@ -426,7 +444,7 @@ impl<'a> Exec<'a> {
 
     pub(super) fn develop(&mut self, full: Region, scale: ReadScale) -> Result<FramePixels> {
         let tiles = self.develop_tiles(full, scale)?;
-        let kept = self.uploads_worth_keeping(&tiles);
+        let kept = self.uploads_worth_keeping(&tiles, scale);
         if let [(tile, sreg)] = tiles[..] {
             return self.base(tile, sreg, scale, kept);
         }
@@ -449,7 +467,7 @@ impl<'a> Exec<'a> {
 
     pub(super) fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
         let tiles = self.develop_tiles(full, scale)?;
-        let kept = self.uploads_worth_keeping(&tiles);
+        let kept = self.uploads_worth_keeping(&tiles, scale);
         for (tile, sreg) in tiles {
             let b = self.base(tile, sreg, scale, kept)?;
             self.stamp_into(&b, dst, tile)?;

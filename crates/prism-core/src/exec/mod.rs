@@ -47,6 +47,7 @@ use crate::internal::{
     RangePrefilterCoefficientsVParams, RangePrefilterMomentsHParams, RangePrefilterSolveVParams,
     RangeSampleParams, ResampleInChunksParams, ResampleParams, ResampleWarpParams,
     StampFromProxyParams, StampIntoParams, TWO_CHANNEL_FORMAT, WARP_TABLE, WbScaleParams,
+    code_value_rows,
 };
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, ParamPath};
