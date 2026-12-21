@@ -24,6 +24,7 @@ pub(super) fn largest_proxy_scale(size: Size, want: f32, max_side: u32, cap: u64
 
 const PROXY_UPSAMPLE_MIN: f32 = 0.5;
 const CHUNKS_PAY_FROM_SRC_PX_PER_RENDER_PX: f32 = 2.0;
+const FUSING_PAYS_UP_TO_SRC_PX_PER_RENDER_PX: f32 = 12.0;
 
 const NO_PROXY_SCALE: f32 = 0.0;
 
@@ -113,6 +114,11 @@ impl<'a> Exec<'a> {
             None if chunks_pay && self.gpu().workgroup_barriers_are_cheap() => Resampling::InChunks,
             None => Resampling::TexelByTexel,
         }
+    }
+
+    fn fusing_pays_at(&self, scale: ReadScale) -> bool {
+        (self.src_px_per_render_px(scale).iter())
+            .all(|&r| r <= FUSING_PAYS_UP_TO_SRC_PX_PER_RENDER_PX)
     }
 
     fn source_uploaded_for(&self, scale: ReadScale) -> UploadedAs {
@@ -326,7 +332,8 @@ impl<'a> Exec<'a> {
                 let key = self.mosaic_key(sreg, MosaicStep::WhiteBalancedAfter(raw_tools));
                 let demosaic = &raw.demosaic;
                 let resample_params = resample.bytes();
-                let last_pass = (resampling == Resampling::InChunks
+                let last_pass = (self.fusing_pays_at(scale)
+                    && resampling == Resampling::InChunks
                     && self.last_pass_can_run_inside_the_resample(demosaic)?)
                 .then_some(InsideTheResample {
                     resample_params: &resample_params,

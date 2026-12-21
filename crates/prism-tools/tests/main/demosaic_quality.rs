@@ -225,3 +225,24 @@ fn a_demosaic_averaged_as_it_runs_equals_one_averaged_after_writing_every_source
         }
     }
 }
+
+#[test]
+fn a_demosaic_shrunk_far_writes_every_source_texel_on_the_whole_gpu_first() {
+    let size = Size::new(400, 272);
+    let cfa = Cfa::bayer(PATTERNS[0]);
+    let mosaic = noisy_mosaic(detailed_scene(size), size, &cfa, (1e-4, 1e-3));
+    let eng = engine();
+    eng.set_proxy_enabled(false);
+    let rec = add_photo(&eng, mosaic_texels_source("far", size, cfa, mosaic));
+    let view = RenderRequest::full(RenderScale::new(0.05));
+    let dragged = rec.raw().unwrap().demosaic.id();
+    let dispatches_of = |render: Render| {
+        eng.clear_caches();
+        let (_, stats) = eng.render(&rec, &render, Working).unwrap();
+        stats.dispatches
+    };
+    assert_eq!(
+        dispatches_of(Render::preview(view, NEVER_STALE)),
+        dispatches_of(Render::live_preview(view, dragged, NEVER_STALE))
+    );
+}
