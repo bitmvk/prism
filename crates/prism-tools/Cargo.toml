@@ -38,6 +38,10 @@ name = "geometry"
 harness = false
 
 [[bench]]
+name = "journeys"
+harness = false
+
+[[bench]]
 name = "mask_sharpen"
 harness = false
 
