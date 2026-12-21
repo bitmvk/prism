@@ -39,9 +39,10 @@ opt-level = 3
 
 [profile.release]
 opt-level = 3
-lto = "thin"
-codegen-units = 16
-strip = true
+lto = "off"
+codegen-units = 256
+incremental = true
+strip = false
 
 [profile.release.package.prism-lint]
 opt-level = 3
@@ -50,6 +51,8 @@ opt-level = 3
 inherits = "release"
 lto = "thin"
 codegen-units = 16
+incremental = false
+strip = true
 
 [profile.release-android-fast]
 inherits = "release-android"
