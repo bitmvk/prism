@@ -122,7 +122,7 @@ impl ShaderUnit {
             entry,
             workgroup,
             made_from: Vec::new(),
-            reads: PassReads::ParamsOrSharedData,
+            reads: PassReads::everything(),
         }
     }
 
@@ -282,7 +282,7 @@ fn validate_tool_unit(
         entry: entry.to_string(),
         workgroup,
         made_from: Vec::new(),
-        reads: PassReads::ParamsOrSharedData,
+        reads: PassReads::everything(),
     };
     validate_module(&unit.shader(true))
         .map_err(|e| ShaderError::from(format!("loop budget: {}", e.as_inner())))?;
@@ -402,6 +402,13 @@ pub fn pixel_unit(
     )
 }
 
+fn with_its_reads(unit: ShaderUnit) -> ShaderUnit {
+    ShaderUnit {
+        reads: PassReads::of(&unit.module),
+        ..unit
+    }
+}
+
 pub(crate) fn dab_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
     let Some(brush) = def.brush() else {
         return Err(ShaderError::from(format!("{} is not a brush", def.id)));
@@ -425,14 +432,14 @@ pub(crate) fn dab_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
         generated_code_marker(),
         output_decls(&outputs),
     );
-    validate_tool_unit(
+    Ok(with_its_reads(validate_tool_unit(
         src,
         g1,
         outputs.map(|(_, b)| b).to_vec(),
         "core_main",
         &[def],
         WorkgroupMemory::Refused,
-    )
+    )?))
 }
 
 pub(crate) const LOOKS_UNDER_A_DAB: &str = "image_under_dab";
@@ -465,14 +472,14 @@ pub(crate) fn image_under_dabs_unit(def: &Tool) -> Result<ShaderUnit, ShaderErro
         output_decls(&outputs),
         super::DAB_CHUNK,
     );
-    validate_tool_unit(
+    Ok(with_its_reads(validate_tool_unit(
         src,
         g1,
         outputs.map(|(_, b)| b).to_vec(),
         "core_main",
         &[def],
         WorkgroupMemory::Refused,
-    )
+    )?))
 }
 
 pub fn geometry_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
@@ -634,8 +641,14 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         PassForm::Raw(_) => WorkgroupMemory::UpToTheWebGpuMinimum,
         PassForm::Run => WorkgroupMemory::Refused,
     };
-    let mut unit = validate_tool_unit(src, g1, g2, entry, &[def], workgroup_memory)?;
-    unit.reads = PassReads::of(&unit.module);
+    let unit = with_its_reads(validate_tool_unit(
+        src,
+        g1,
+        g2,
+        entry,
+        &[def],
+        workgroup_memory,
+    )?);
     let generated_names = ["core_out", "core_mask", "core_coverage", "core_main"];
     let names = super::declared_names(&unit.module);
     check_tool_names(

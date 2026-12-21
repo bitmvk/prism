@@ -852,13 +852,18 @@ fn write_value(
     }
 }
 
-pub(crate) fn param_offset(specs: &[ParamSpec], key: &str) -> Option<usize> {
+pub(crate) fn param_bytes(specs: &[ParamSpec], key: &str) -> Option<std::ops::Range<usize>> {
     let WTy::Struct(_, fields) = params_ty(specs) else {
         unreachable!()
     };
     let i = specs.iter().position(|s| s.key == key)?;
-    let before = struct_end(&fields[..i]);
-    Some(round_up(before, fields[i].1.align()))
+    let ty = &fields[i].1;
+    let start = round_up(struct_end(&fields[..i]), ty.align());
+    Some(start..start + ty.size())
+}
+
+pub(crate) fn param_offset(specs: &[ParamSpec], key: &str) -> Option<usize> {
+    param_bytes(specs, key).map(|bytes| bytes.start)
 }
 
 pub fn serialize_params(

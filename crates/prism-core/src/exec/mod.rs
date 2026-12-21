@@ -282,6 +282,7 @@ pub(crate) struct Pass {
     inputs: Arc<SourceInputs>,
     develop_inputs: DevelopInputs,
     coverage: Option<Img>,
+    tiles_in_this_render: u64,
     globals_of_the_photo: CoreGlobals,
 }
 
@@ -454,6 +455,7 @@ impl Pass {
             inputs,
             develop_inputs,
             coverage: None,
+            tiles_in_this_render: 1,
             globals_of_the_photo,
         })
     }

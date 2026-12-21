@@ -331,9 +331,7 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
                 .role("switch")
                 .checked(m.mask.invert)
                 .on_press(move |s: &mut State| {
-                    edit_mask_of(s, mask, Progress::Completed, |m| {
-                        m.mask.invert = !m.mask.invert
-                    });
+                    edit_mask_of(s, mask, |m| m.mask.invert = !m.mask.invert);
                 }),
         )
         .child(

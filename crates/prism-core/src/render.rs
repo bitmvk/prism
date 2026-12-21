@@ -574,6 +574,9 @@ impl Engine {
         stop: Option<Stop>,
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
+        if let (Purpose::Preview { live }, TurnClass::Interactive) = (render.purpose, render.turn) {
+            self.caches.follow_the_drag(live);
+        }
         let ctx = RenderCtx::new(self, render.turn, render.cancel);
         let res = self.resolve_with(rec, render.identity_tools);
         let switches = Switches::of(render.purpose).sharpening_the_output(render.output_sharpening);
