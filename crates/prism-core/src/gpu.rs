@@ -71,6 +71,24 @@ struct FramesInFlight {
     end_of_the_frame_before: Option<wgpu::SubmissionIndex>,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Staging {
+    idle_readback: Leaf<Readback>,
+    uploads: Leaf<UploadStaging>,
+}
+
+impl Staging {
+    pub(crate) fn release(&self) {
+        *self.idle_readback.lock() = Readback::default();
+        *self.uploads.lock() = UploadStaging::default();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn uploads_copying(&self) -> usize {
+        self.uploads.lock().copying.len()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct GpuContext {
     pub device: wgpu::Device,
@@ -78,8 +96,7 @@ pub struct GpuContext {
     device_lost: Arc<std::sync::atomic::AtomicBool>,
     counters: Arc<GpuCounters>,
     frames_in_flight: Arc<Leaf<FramesInFlight>>,
-    idle_readback: Arc<Leaf<Readback>>,
-    upload_staging: Arc<Leaf<UploadStaging>>,
+    staging: Arc<Staging>,
     shared_by_every_test_of_the_process: bool,
     pipelines_on_disk: PipelinesOnDisk,
 }
@@ -107,8 +124,7 @@ impl GpuContext {
             device_lost: lost,
             counters: Arc::default(),
             frames_in_flight: Arc::default(),
-            idle_readback: Arc::default(),
-            upload_staging: Arc::default(),
+            staging: Arc::default(),
             shared_by_every_test_of_the_process: false,
             pipelines_on_disk: PipelinesOnDisk::default(),
         }
@@ -157,8 +173,7 @@ impl GpuContext {
             device_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             counters: Arc::default(),
             frames_in_flight: Arc::default(),
-            idle_readback: Arc::default(),
-            upload_staging: Arc::default(),
+            staging: Arc::default(),
             shared_by_every_test_of_the_process: false,
             pipelines_on_disk: PipelinesOnDisk::default(),
         }
@@ -167,8 +182,7 @@ impl GpuContext {
     pub(crate) fn counted_separately(self) -> Self {
         Self {
             counters: Arc::default(),
-            idle_readback: Arc::default(),
-            upload_staging: Arc::default(),
+            staging: Arc::default(),
             ..self
         }
     }
@@ -377,20 +391,19 @@ impl GpuContext {
         area: Region,
         row: impl FnMut(usize, &[u8]),
     ) -> Result<(), GpuError> {
-        let mut readback = std::mem::take(&mut *self.idle_readback.lock());
+        let mut readback = std::mem::take(&mut *self.staging.idle_readback.lock());
         readback.rows_after(self, work, tex, area, row)?;
         let every_staging_buffer_is_unmapped = readback;
-        *self.idle_readback.lock() = every_staging_buffer_is_unmapped;
+        *self.staging.idle_readback.lock() = every_staging_buffer_is_unmapped;
         Ok(())
     }
 
-    pub(crate) fn release_idle_staging(&self) {
-        *self.idle_readback.lock() = Readback::default();
-        *self.upload_staging.lock() = UploadStaging::default();
+    pub(crate) fn staging(&self) -> &Arc<Staging> {
+        &self.staging
     }
 
     fn mapped_upload_staging(&self, bytes: u64) -> wgpu::Buffer {
-        let oldest = self.upload_staging.lock().oldest_once_enough_are_copying();
+        let oldest = self.staging.uploads.lock().oldest_once_enough_are_copying();
         let reused = oldest.filter(|copying| {
             copying.buffer.size() >= bytes && self.wait_for(copying.submitted.clone()).is_ok()
         });
@@ -424,7 +437,8 @@ impl GpuContext {
         );
         enc.map_buffer_on_submit(&staging, wgpu::MapMode::Write, .., |_| {});
         let submitted = self.queue.submit([enc.finish()]);
-        self.upload_staging
+        self.staging
+            .uploads
             .lock()
             .copying
             .push_back(CopyingStaging {
@@ -2097,7 +2111,7 @@ mod tests {
             }
         }
         assert_eq!(created(), 1);
-        gpu.release_idle_staging();
+        gpu.staging.release();
         read_texture_raw(&gpu, first.texture()).unwrap();
         assert_eq!(created(), 2, "a released staging buffer is gone");
     }
@@ -2123,10 +2137,7 @@ mod tests {
         assert_eq!(staged, uploads * size.w as u64 * size.h as u64 * 4);
         let bytes_the_buffers_hold = UPLOADS_COPYING_AT_ONCE as u64 * UPLOAD_CHUNK_BYTES;
         assert!(staged > bytes_the_buffers_hold);
-        assert_eq!(
-            gpu.upload_staging.lock().copying.len(),
-            UPLOADS_COPYING_AT_ONCE
-        );
+        assert_eq!(gpu.staging.uploads_copying(), UPLOADS_COPYING_AT_ONCE);
     }
 
     #[test]
