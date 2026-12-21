@@ -39,6 +39,12 @@ enum UploadedAs {
     WhiteBalancedMosaic,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UploadsKept {
+    ForLaterRenders,
+    ForThisTile,
+}
+
 pub(crate) fn proxy_step(scale: f32) -> f32 {
     if !(scale > 0.0 && scale.is_finite()) {
         return scale;
@@ -96,39 +102,49 @@ impl<'a> Exec<'a> {
         }
     }
 
-    fn upload_source(&mut self, region: Region, uploaded: UploadedAs) -> Result<Img> {
+    fn upload_format(&self) -> wgpu::TextureFormat {
+        match &self.pass.src.pixels {
+            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => crate::wgsl::WORKING,
+            SourcePixels::Mosaic(_) => wgpu::TextureFormat::R32Float,
+        }
+    }
+
+    fn upload_source(
+        &mut self,
+        region: Region,
+        uploaded: UploadedAs,
+        kept: UploadsKept,
+    ) -> Result<Img> {
         let src = self.pass.src.clone();
         let key: Key<UploadKey> =
             (self.pass.inputs.working.source()).key((region, uploaded as u32));
         if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
             return Ok((*i).clone());
         }
+        let format = self.upload_format();
         let first_x = region.x as usize;
         let img = match &src.pixels {
-            SourcePixels::Rgb(_) => {
-                self.uploaded(region, crate::wgsl::WORKING, "source", |y, row| {
-                    src.read_rgba_row(first_x, y, row);
-                })
-            }
+            SourcePixels::Rgb(_) => self.uploaded(region, format, "source", kept, |y, row| {
+                src.read_rgba_row(first_x, y, row);
+            }),
             SourcePixels::Rgb8(rgb8) => {
                 let codes = self.uploaded(
                     region,
                     wgpu::TextureFormat::Rgba8Unorm,
                     "source codes",
+                    UploadsKept::ForThisTile,
                     |y, row| rgb8.write_rgba_codes(y * src.size.w as usize + first_x, row),
                 );
-                self.linearized(codes, &rgb8.lut, region)?
+                self.linearized(codes, &rgb8.lut, region, kept)?
             }
-            SourcePixels::Mosaic(m) => {
-                self.uploaded(region, wgpu::TextureFormat::R32Float, "mosaic", |y, row| {
-                    src.read_mosaic_row(first_x, y, row);
-                    if uploaded == UploadedAs::WhiteBalancedMosaic {
-                        m.white_balance_row(first_x, y, row);
-                    }
-                })
-            }
+            SourcePixels::Mosaic(m) => self.uploaded(region, format, "mosaic", kept, |y, row| {
+                src.read_mosaic_row(first_x, y, row);
+                if uploaded == UploadedAs::WhiteBalancedMosaic {
+                    m.white_balance_row(first_x, y, row);
+                }
+            }),
         };
-        if self.pass.switches.caching {
+        if kept == UploadsKept::ForLaterRenders {
             let bytes = img_bytes(&img);
             self.eng.caches.put(key, img.clone(), bytes, &self.ctx.hold);
         }
@@ -136,16 +152,42 @@ impl<'a> Exec<'a> {
     }
 
     fn uploaded<T: bytemuck::Pod + Send>(
-        &self,
+        &mut self,
         region: Region,
         format: wgpu::TextureFormat,
         label: &str,
+        kept: UploadsKept,
         read_row: impl Fn(usize, &mut [T]) + Sync,
     ) -> Img {
-        let img = self.texture_a_cache_keeps(region.size(), format, label);
+        let img = self.source_texture(region.size(), format, label, kept);
         let first_y = region.y as usize;
         img.fill_rows(self.gpu(), |row, texels| read_row(first_y + row, texels));
         img
+    }
+
+    fn source_texture(
+        &mut self,
+        size: Size,
+        format: wgpu::TextureFormat,
+        label: &str,
+        kept: UploadsKept,
+    ) -> Img {
+        match kept {
+            UploadsKept::ForLaterRenders => self.texture_a_cache_keeps(size, format, label),
+            UploadsKept::ForThisTile => self.texture(size, format, label),
+        }
+    }
+
+    fn uploads_worth_keeping(&self, tiles: &[(Region, Region)]) -> UploadsKept {
+        let texel_bytes = crate::gpu::texel_bytes(self.upload_format());
+        let bytes: u64 = (tiles.iter())
+            .map(|(_, read)| TileReads::of(*read).pixels * texel_bytes as u64)
+            .sum();
+        let fit_together = bytes <= self.eng.caches.share(Store::Uploads);
+        match self.pass.switches.caching && fit_together {
+            true => UploadsKept::ForLaterRenders,
+            false => UploadsKept::ForThisTile,
+        }
     }
 
     fn linearized(
@@ -153,9 +195,10 @@ impl<'a> Exec<'a> {
         codes: Img,
         value_of_each_code: &[f32; 256],
         region: Region,
+        kept: UploadsKept,
     ) -> Result<Img> {
         let frame = source_frame(self.pass.src.size);
-        let linear = self.texture_a_cache_keeps(region.size(), crate::wgsl::WORKING, "source");
+        let linear = self.source_texture(region.size(), crate::wgsl::WORKING, "source", kept);
         let site = Site {
             frame,
             scale: ReadScale::SOURCE,
@@ -182,11 +225,12 @@ impl<'a> Exec<'a> {
         reqs_base: Region,
         sreg: Region,
         scale: ReadScale,
+        kept: UploadsKept,
     ) -> Result<FramePixels> {
         let src = self.pass.src.clone();
         let frame = source_frame(src.size);
         let uploaded = self.source_uploaded();
-        let full = self.upload_source(sreg, uploaded)?;
+        let full = self.upload_source(sreg, uploaded, kept)?;
         let src_site = Site {
             frame,
             scale: ReadScale::SOURCE,
@@ -342,12 +386,13 @@ impl<'a> Exec<'a> {
 
     pub(super) fn develop(&mut self, full: Region, scale: ReadScale) -> Result<FramePixels> {
         let tiles = self.develop_tiles(full, scale)?;
+        let kept = self.uploads_worth_keeping(&tiles);
         if let [(tile, sreg)] = tiles[..] {
-            return self.base(tile, sreg, scale);
+            return self.base(tile, sreg, scale, kept);
         }
         let whole = self.texture(full.size(), crate::wgsl::WORKING, "base");
         for (tile, sreg) in tiles {
-            let b = self.base(tile, sreg, scale)?;
+            let b = self.base(tile, sreg, scale, kept)?;
             let at = [tile.x - full.x, tile.y - full.y];
             self.work.copy(&b.img, &whole, at);
             drop(b);
@@ -363,8 +408,10 @@ impl<'a> Exec<'a> {
     }
 
     pub(super) fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
-        for (tile, sreg) in self.develop_tiles(full, scale)? {
-            let b = self.base(tile, sreg, scale)?;
+        let tiles = self.develop_tiles(full, scale)?;
+        let kept = self.uploads_worth_keeping(&tiles);
+        for (tile, sreg) in tiles {
+            let b = self.base(tile, sreg, scale, kept)?;
             self.stamp_into(&b, dst, tile)?;
             drop(b);
             self.submit();
