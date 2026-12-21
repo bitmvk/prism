@@ -436,7 +436,7 @@ impl GpuContext {
             rows.extent(),
         );
         enc.map_buffer_on_submit(&staging, wgpu::MapMode::Write, .., |_| {});
-        let submitted = self.queue.submit([enc.finish()]);
+        let submitted = self.submit([enc.finish()]);
         self.staging
             .uploads
             .lock()
@@ -707,6 +707,9 @@ impl Img {
         let row_bytes = (row_len * std::mem::size_of::<T>()) as u32;
         let rows_at_once = rows_staged_at_once(UPLOAD_CHUNK_BYTES, padded_row_bytes(row_bytes));
         for first_row in (0..self.size.h).step_by(rows_at_once as usize) {
+            if gpu.is_lost() {
+                return;
+            }
             let band = StagedRows {
                 first_row,
                 rows: rows_at_once.min(self.size.h - first_row),
@@ -2138,6 +2141,21 @@ mod tests {
         let bytes_the_buffers_hold = UPLOADS_COPYING_AT_ONCE as u64 * UPLOAD_CHUNK_BYTES;
         assert!(staged > bytes_the_buffers_hold);
         assert_eq!(gpu.staging.uploads_copying(), UPLOADS_COPYING_AT_ONCE);
+    }
+
+    #[test]
+    fn an_upload_reads_no_more_rows_once_the_gpu_is_lost() {
+        const ROWS: u32 = 4096;
+        const TEXELS_PER_ROW: u32 = 4096;
+        let gpu = GpuContext::headless().unwrap();
+        let img = Img::new(&gpu, Size::new(TEXELS_PER_ROW, ROWS), FORMAT, "rows");
+        let rows_read = AtomicU64::new(0);
+        img.fill_rows(&gpu, |_, _: &mut [f32]| {
+            gpu.mark_lost();
+            rows_read.fetch_add(1, Ordering::Relaxed);
+        });
+        let rows_of_the_first_band = UPLOAD_CHUNK_BYTES / (TEXELS_PER_ROW as u64 * 4);
+        assert_eq!(rows_read.into_inner(), rows_of_the_first_band);
     }
 
     #[test]
