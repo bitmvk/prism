@@ -1,10 +1,12 @@
 use super::Develop;
-use crate::jobs::{AppWake, Job, Jobs};
+use crate::jobs::{AppWake, Job, Jobs, sort_by_key_of_the_job};
 use crate::library::{self, PhotoId, THUMB_BUCKETS};
 use crate::media::Thumb;
 use rune::{Pixels, Tx};
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -25,6 +27,30 @@ pub(crate) enum Loaded {
     Interim(Thumb),
     Develop(Option<Thumb>, DevelopFn),
     Skipped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TileSpot {
+    ListRow(usize),
+    AlwaysOnScreen,
+}
+
+type OnScreen = HashMap<ThumbKey, TileSpot>;
+
+fn rows_away(spot: Option<&TileSpot>, in_view: &Range<usize>) -> usize {
+    match spot {
+        None => usize::MAX,
+        Some(TileSpot::AlwaysOnScreen) => 0,
+        Some(&TileSpot::ListRow(row)) if row < in_view.start => in_view.start - row,
+        Some(&TileSpot::ListRow(row)) => (row + 1).saturating_sub(in_view.end),
+    }
+}
+
+fn wait_of(job: &JobKey, on_screen: &OnScreen, in_view: &Range<usize>) -> usize {
+    match job.slot {
+        Slot::Preview => 0,
+        Slot::Grid => rows_away(on_screen.get(&job.key), in_view),
+    }
 }
 
 pub(crate) struct Rewrite {
@@ -261,10 +287,27 @@ enum NextLoad {
 #[derive(Default)]
 struct Demand {
     asked: Vec<(ThumbKey, f32)>,
-    since_the_view_build: HashSet<ThumbKey>,
+    since_the_view_build: OnScreen,
     changed: bool,
     built: bool,
     preview_asked: bool,
+}
+
+impl Demand {
+    fn is_on_screen(&mut self, key: &ThumbKey, spot: TileSpot) {
+        match self.since_the_view_build.entry(key.clone()) {
+            MapEntry::Vacant(vacant) => {
+                vacant.insert(spot);
+                self.changed = true;
+            }
+            MapEntry::Occupied(mut occupied) => {
+                if *occupied.get() != spot && *occupied.get() != TileSpot::AlwaysOnScreen {
+                    occupied.insert(spot);
+                    self.changed = true;
+                }
+            }
+        }
+    }
 }
 
 struct Preview {
@@ -289,7 +332,8 @@ pub(crate) struct Thumbs {
     develops: Jobs<JobKey, Loaded>,
     to_develop: Vec<(JobKey, Option<Thumb>, DevelopFn)>,
     a_developer_may_come: bool,
-    on_screen: Arc<Mutex<HashSet<ThumbKey>>>,
+    on_screen: Arc<Mutex<OnScreen>>,
+    rows_in_view: Range<usize>,
     entries: RefCell<HashMap<ThumbKey, Entry>>,
     next_generation: Cell<u64>,
     demand: RefCell<Demand>,
@@ -308,6 +352,7 @@ impl Thumbs {
             to_develop: Vec::new(),
             a_developer_may_come: true,
             on_screen: Arc::default(),
+            rows_in_view: 0..0,
             entries: RefCell::default(),
             next_generation: Cell::new(0),
             demand: RefCell::default(),
@@ -366,9 +411,7 @@ impl Thumbs {
     pub(crate) fn record_preview_demand(&self, key: &ThumbKey, px: f32) -> TileImage {
         let mut demand = self.demand.borrow_mut();
         demand.preview_asked = true;
-        if demand.since_the_view_build.insert(key.clone()) {
-            demand.changed = true;
-        }
+        demand.is_on_screen(key, TileSpot::AlwaysOnScreen);
         drop(demand);
         let mut preview = self.preview.borrow_mut();
         if preview.as_ref().is_none_or(|p| p.key != *key) {
@@ -383,12 +426,10 @@ impl Thumbs {
         entry.image()
     }
 
-    pub(crate) fn record_demand(&self, key: &ThumbKey, px: f32) -> TileImage {
+    pub(crate) fn record_demand(&self, key: &ThumbKey, px: f32, spot: TileSpot) -> TileImage {
         let mut demand = self.demand.borrow_mut();
         demand.asked.push((key.clone(), px));
-        if demand.since_the_view_build.insert(key.clone()) {
-            demand.changed = true;
-        }
+        demand.is_on_screen(key, spot);
         drop(demand);
         Self::entry_mut(&mut self.entries.borrow_mut(), &self.next_generation, key).image()
     }
@@ -425,6 +466,18 @@ impl Thumbs {
             self.recency.remove(&before);
         }
         self.recency.insert(used, key.clone());
+    }
+
+    pub(crate) fn show_rows(&mut self, in_view: Range<usize>) {
+        self.rows_in_view = in_view;
+        self.order_the_queues_by_distance_from_the_view();
+    }
+
+    fn order_the_queues_by_distance_from_the_view(&self) {
+        let on_screen = lock(&self.on_screen);
+        let wait = |job: &JobKey| wait_of(job, &on_screen, &self.rows_in_view);
+        self.jobs.sort_queue_by_key(wait);
+        self.develops.sort_queue_by_key(wait);
     }
 
     fn drop_queued_jobs(&mut self, doomed: impl Fn(&JobKey) -> bool) {
@@ -477,6 +530,7 @@ impl Thumbs {
                 q.push_front(job);
             }
         });
+        self.order_the_queues_by_distance_from_the_view();
     }
 
     pub(crate) fn a_retry_is_due(&self, clock: f64) -> bool {
@@ -485,7 +539,7 @@ impl Thumbs {
         }
         let entries = self.entries.borrow();
         let on_the_grid = lock(&self.on_screen)
-            .iter()
+            .keys()
             .any(|k| entries.get(k).is_some_and(|e| e.its_retry_is_due(clock)));
         on_the_grid
             || self
@@ -510,7 +564,7 @@ impl Thumbs {
     }
 
     fn wants(&self, slot: Slot, key: &ThumbKey) -> bool {
-        self.starts_work() && (slot == Slot::Preview || lock(&self.on_screen).contains(key))
+        self.starts_work() && (slot == Slot::Preview || lock(&self.on_screen).contains_key(key))
     }
 
     fn drop_the_preview(&mut self) {
@@ -541,10 +595,14 @@ impl Thumbs {
         let demand = self.demand.get_mut();
         if std::mem::take(&mut demand.changed) {
             let now_on_screen = demand.since_the_view_build.clone();
-            let came: Vec<ThumbKey> = now_on_screen
-                .difference(&lock(&self.on_screen))
-                .cloned()
-                .collect();
+            let came: Vec<ThumbKey> = {
+                let before = lock(&self.on_screen);
+                now_on_screen
+                    .keys()
+                    .filter(|key| !before.contains_key(key))
+                    .cloned()
+                    .collect()
+            };
             *lock(&self.on_screen) = now_on_screen;
             let entries = self.entries.get_mut();
             for key in came {
@@ -630,6 +688,8 @@ impl Thumbs {
             for j in new.into_iter().rev().chain(moved.into_iter().rev()) {
                 q.push_front(j);
             }
+            let on_screen = lock(&self.on_screen);
+            sort_by_key_of_the_job(q, |job| wait_of(job, &on_screen, &self.rows_in_view));
             let mut dropped = Vec::new();
             while q.len() > MAX_QUEUED_THUMB_JOBS
                 && let Some(last_load) = q.iter().rposition(|(k, _)| k.kind == JobKind::LoadsPixels)
@@ -649,7 +709,7 @@ impl Thumbs {
     fn owed_unasked(&mut self, clock: f64) -> Vec<ThumbKey> {
         let entries = self.entries.get_mut();
         lock(&self.on_screen)
-            .iter()
+            .keys()
             .filter(|k| entries.get(k).is_some_and(|e| e.owes_a_load_unasked(clock)))
             .cloned()
             .collect()
@@ -833,7 +893,12 @@ impl Thumbs {
         if !self.starts_work() {
             return;
         }
-        for (job, shown, f) in std::mem::take(&mut self.to_develop) {
+        let mut waiting = std::mem::take(&mut self.to_develop);
+        {
+            let on_screen = lock(&self.on_screen);
+            waiting.sort_by_key(|(job, ..)| wait_of(job, &on_screen, &self.rows_in_view));
+        }
+        for (job, shown, f) in waiting {
             let Some(slot) = self.slot_of(&job) else {
                 continue;
             };
@@ -848,7 +913,7 @@ impl Thumbs {
             self.develops.push_back(
                 job,
                 Box::new(move || {
-                    if !lock(&on_screen).contains(&key) {
+                    if !lock(&on_screen).contains_key(&key) {
                         return Ok(Loaded::Skipped);
                     }
                     match (f(&d, bucket), shown) {
@@ -864,6 +929,7 @@ impl Thumbs {
                 }),
             );
         }
+        self.order_the_queues_by_distance_from_the_view();
     }
 
     fn note_failure(&mut self, slot: Slot, key: &ThumbKey, e: &str, clock: f64, tx: &mut Tx) {
@@ -905,7 +971,7 @@ impl Thumbs {
         while !within_budget(self)
             && let Some((used, key)) = self.recency.pop_first()
         {
-            if on_screen.contains(&key) {
+            if on_screen.contains_key(&key) {
                 kept_on_screen.push((used, key));
                 continue;
             }
@@ -1050,7 +1116,7 @@ mod tests {
         let mut t = Thumbs::new(&AppWake::default());
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let wait = std::sync::Mutex::new(Some(wait));
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| {
             let wait = wait.lock().unwrap().take()?;
             Some(Box::new(move || {
@@ -1074,7 +1140,11 @@ mod tests {
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let wait = Arc::new(Mutex::new(wait));
         for id in 100..100 + THUMB_LOADER_THREADS as u64 {
-            let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(id)), 0.0);
+            let _ = t.record_demand(
+                &ThumbKey::Library(PhotoId::numbered(id)),
+                0.0,
+                TileSpot::AlwaysOnScreen,
+            );
         }
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| {
             let wait = wait.clone();
@@ -1089,10 +1159,49 @@ mod tests {
         go
     }
 
+    fn queued_library_rows(t: &Thumbs) -> Vec<u64> {
+        t.jobs.with_queue(|q| {
+            q.iter()
+                .map(|(job, _)| match &job.key {
+                    ThumbKey::Library(id) => (0..20)
+                        .find(|&row| PhotoId::numbered(row) == *id)
+                        .expect("a tile of one of the rows"),
+                    ThumbKey::Media(uri) => panic!("{uri} is not a tile of the rows"),
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn queued_thumbnails_load_in_the_order_of_their_distance_from_the_rows_in_view() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let go = occupy_every_loader(&mut t);
+        t.a_view_build_begins();
+        for row in 0..20 {
+            let _ = t.record_demand(
+                &ThumbKey::Library(PhotoId::numbered(row)),
+                0.0,
+                TileSpot::ListRow(row as usize),
+            );
+        }
+        t.show_rows(8..10);
+        t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| {
+            Some(Box::new(|| Ok(Loaded::Skipped)))
+        });
+        assert_eq!(queued_library_rows(&t)[..6], [8, 9, 7, 10, 6, 11]);
+        t.show_rows(0..2);
+        let mut first = queued_library_rows(&t)[..4].to_vec();
+        first[..2].sort_unstable();
+        assert_eq!(first, [0, 1, 2, 3]);
+        for _ in 0..THUMB_LOADER_THREADS {
+            go.send(()).unwrap();
+        }
+    }
+
     #[test]
     fn a_rewrite_whose_entry_is_evicted_before_it_runs_still_rewrites_the_file() {
         let mut t = Thumbs::new(&AppWake::default());
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         let go = occupy_every_loader(&mut t);
         let rewritten = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1128,7 +1237,7 @@ mod tests {
     #[test]
     fn a_clone_of_the_pixels_taken_before_an_eviction_still_holds_the_image() {
         let mut t = Thumbs::new(&AppWake::default());
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         t.show_now(&PHOTO, thumb(6));
         let go = occupy_every_loader(&mut t);
@@ -1157,7 +1266,7 @@ mod tests {
     #[test]
     fn a_clone_of_the_pixels_taken_before_a_blank_still_holds_the_image() {
         let mut t = Thumbs::new(&AppWake::default());
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         t.show_now(&PHOTO, thumb(6));
         let flight = t.shown(&PHOTO).expect("the tile shows its image");
@@ -1183,7 +1292,7 @@ mod tests {
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         t.forget_the_pixels_of(&PHOTO);
         t.a_view_build_begins();
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         for _ in 0..THUMB_LOADER_THREADS {
             go.send(()).unwrap();
@@ -1196,7 +1305,9 @@ mod tests {
     #[test]
     fn a_large_thumbnail_loads_small_first_then_sharp() {
         let mut t = Thumbs::new(&AppWake::default());
-        let px = t.record_demand(&PHOTO, 1500.0).pixels;
+        let px = t
+            .record_demand(&PHOTO, 1500.0, TileSpot::AlwaysOnScreen)
+            .pixels;
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let job = |asked: &std::sync::Arc<std::sync::Mutex<Vec<u32>>>| {
             let asked = asked.clone();
@@ -1225,7 +1336,7 @@ mod tests {
             Some(2048),
             "the same image, sharper"
         );
-        let _ = t.record_demand(&PHOTO, 1500.0);
+        let _ = t.record_demand(&PHOTO, 1500.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), job(&asked));
         assert_eq!(*asked.lock().unwrap(), [512, 2048]);
     }
@@ -1233,7 +1344,7 @@ mod tests {
     #[test]
     fn a_thumbnail_that_failed_is_asked_for_again_once_its_retry_is_due_without_the_view_asking() {
         let mut t = Thumbs::new(&AppWake::default());
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let failing = |asked: &std::sync::Arc<std::sync::atomic::AtomicU32>| {
             let asked = asked.clone();
@@ -1256,7 +1367,7 @@ mod tests {
             touched,
             "a waiting retry is not demand"
         );
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), failing(&asked));
         assert_eq!(
             asked.load(std::sync::atomic::Ordering::SeqCst),
@@ -1294,7 +1405,7 @@ mod tests {
         let mut t = Thumbs::new(&AppWake::default());
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let job = fails_once_let_go(wait);
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), &job);
         land_until(&mut t, 0.0, "the load to start", |t, _| {
             t.jobs.with_queue(|q| q.is_empty())
@@ -1307,7 +1418,7 @@ mod tests {
             "the failure is recorded while a photo is open"
         );
         t.follow(Showing::TheLibrary);
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), &job);
         assert!(
             t.jobs.with_queue(|q| q.is_empty()) && !t.jobs.busy(),
@@ -1325,13 +1436,17 @@ mod tests {
         let mut t = Thumbs::new(&AppWake::default());
         let (go, wait) = std::sync::mpsc::channel::<()>();
         t.a_view_build_begins();
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), fails_once_let_go(wait));
         land_until(&mut t, 0.0, "the load to start", |t, _| {
             t.jobs.with_queue(|q| q.is_empty())
         });
         t.a_view_build_begins();
-        let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(2)), 0.0);
+        let _ = t.record_demand(
+            &ThumbKey::Library(PhotoId::numbered(2)),
+            0.0,
+            TileSpot::AlwaysOnScreen,
+        );
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         go.send(()).unwrap();
         land_until(&mut t, 0.0, "the failure", |t, _| !t.jobs.busy());
@@ -1352,19 +1467,23 @@ mod tests {
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let job = fails_once_let_go(wait);
         t.a_view_build_begins();
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), &job);
         land_until(&mut t, 0.0, "the load to start", |t, _| {
             t.jobs.with_queue(|q| q.is_empty())
         });
         t.a_view_build_begins();
-        let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(2)), 0.0);
+        let _ = t.record_demand(
+            &ThumbKey::Library(PhotoId::numbered(2)),
+            0.0,
+            TileSpot::AlwaysOnScreen,
+        );
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         go.send(()).unwrap();
         land_until(&mut t, 0.0, "the failure off screen", |t, _| !t.jobs.busy());
         let back = THUMB_RETRY_FIRST_DELAY.as_secs_f64() * 0.25;
         t.a_view_build_begins();
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         let mut tx = Tx::default();
         t.queue_wanted(back, &mut tx, &job);
         let due = THUMB_RETRY_FIRST_DELAY.as_secs_f64();
@@ -1378,7 +1497,7 @@ mod tests {
             "the wake is at the due time, {woken_in}s away"
         );
         t.a_view_build_begins();
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(due, &mut Tx::default(), &job);
         land_until(&mut t, 0.0, "the retry loads it", |t, _| {
             shown(t, &PHOTO) == Some(4)
@@ -1416,7 +1535,7 @@ mod tests {
         let look = |t: &mut Thumbs| {
             t.a_view_build_begins();
             let preview = t.record_preview_demand(&PHOTO, 2048.0).pixels;
-            let _ = t.record_demand(&PHOTO, 300.0);
+            let _ = t.record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen);
             preview
         };
         t.a_view_build_begins();
@@ -1468,7 +1587,7 @@ mod tests {
         let _go = occupy_every_loader(&mut t);
         t.a_view_build_begins();
         let _ = t.record_preview_demand(&PHOTO, 2048.0);
-        let _ = t.record_demand(&PHOTO, 300.0);
+        let _ = t.record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), &job);
         assert_eq!(
             asked.load(std::sync::atomic::Ordering::SeqCst),
@@ -1481,7 +1600,7 @@ mod tests {
     #[test]
     fn a_thumbnail_that_keeps_failing_is_retried_a_bounded_number_of_times() {
         let mut t = Thumbs::new(&AppWake::default());
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counted = asked.clone();
         let failing = move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
@@ -1524,7 +1643,8 @@ mod tests {
         };
         let look = |t: &mut Thumbs| {
             t.a_view_build_begins();
-            t.record_demand(&PHOTO, 0.0).could_not_load
+            t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen)
+                .could_not_load
         };
         let mut clock = 0.0;
         while !look(&mut t) {
@@ -1591,7 +1711,8 @@ mod tests {
         };
         let look = |t: &mut Thumbs| {
             t.a_view_build_begins();
-            t.record_demand(&PHOTO, 0.0).could_not_load
+            t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen)
+                .could_not_load
         };
         const TRIES: usize = 20;
         let mut clock = 0.0;
@@ -1644,7 +1765,8 @@ mod tests {
         };
         let look = |t: &mut Thumbs| {
             t.a_view_build_begins();
-            t.record_demand(&PHOTO, 0.0).could_not_load
+            t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen)
+                .could_not_load
         };
         let mut clock = 0.0;
         while !look(&mut t) {
@@ -1700,7 +1822,7 @@ mod tests {
         for build in 0..20_000 {
             t.a_view_build_begins();
             if build % 2 == 0 {
-                let _ = t.record_demand(&PHOTO, 0.0);
+                let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
             }
             t.queue_wanted(clock, &mut Tx::default(), &failing);
             let _ = t.land(clock, &mut Tx::default());
@@ -1742,13 +1864,21 @@ mod tests {
         let mut t = Thumbs::new(&AppWake::default());
         let remembered = 1000;
         for id in 0..remembered {
-            let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(id)), 0.0);
+            let _ = t.record_demand(
+                &ThumbKey::Library(PhotoId::numbered(id)),
+                0.0,
+                TileSpot::AlwaysOnScreen,
+            );
         }
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         let before = crate::test_seam::count(crate::test_seam::Seen::ThumbnailEntryTouched);
         let visible = 6;
         for id in 0..visible {
-            let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(id)), 0.0);
+            let _ = t.record_demand(
+                &ThumbKey::Library(PhotoId::numbered(id)),
+                0.0,
+                TileSpot::AlwaysOnScreen,
+            );
         }
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         let touched =
@@ -1772,7 +1902,11 @@ mod tests {
         t.a_view_build_begins();
         let many = 100;
         for id in 0..many {
-            let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(id)), 0.0);
+            let _ = t.record_demand(
+                &ThumbKey::Library(PhotoId::numbered(id)),
+                0.0,
+                TileSpot::AlwaysOnScreen,
+            );
         }
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         assert_eq!(
@@ -1781,11 +1915,18 @@ mod tests {
             "more than a fixed count are on screen"
         );
         t.a_view_build_begins();
-        let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(many)), 0.0);
+        let _ = t.record_demand(
+            &ThumbKey::Library(PhotoId::numbered(many)),
+            0.0,
+            TileSpot::AlwaysOnScreen,
+        );
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         assert_eq!(
             *lock(&t.on_screen),
-            HashSet::from([ThumbKey::Library(PhotoId::numbered(many))])
+            HashMap::from([(
+                ThumbKey::Library(PhotoId::numbered(many)),
+                TileSpot::AlwaysOnScreen
+            )])
         );
         t.a_view_build_begins();
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
@@ -1799,7 +1940,9 @@ mod tests {
     fn the_desk_preview_holds_its_image_outside_the_grids_budget_and_recency() {
         let mut t = Thumbs::new(&AppWake::default());
         t.a_view_build_begins();
-        let tile = t.record_demand(&PHOTO, 300.0).pixels;
+        let tile = t
+            .record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen)
+            .pixels;
         let preview = t.record_preview_demand(&PHOTO, 2048.0).pixels;
         let sized = |_: &ThumbKey, b: u32, _: u32| -> Option<Job<Loaded>> {
             Some(Box::new(move || {
@@ -1814,7 +1957,7 @@ mod tests {
         for _ in 0..2000 {
             t.land(0.0, &mut Tx::default());
             t.a_view_build_begins();
-            let _ = t.record_demand(&PHOTO, 300.0);
+            let _ = t.record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen);
             let _ = t.record_preview_demand(&PHOTO, 2048.0);
             t.queue_wanted(0.0, &mut Tx::default(), sized);
             if preview.with_rgba(|w, _, _| w) == Some(2048) && t.loaded_bucket(&PHOTO).is_some() {
@@ -1912,7 +2055,7 @@ mod tests {
                 Ok(Loaded::Develop(Some(thumb(3)), develop))
             }))
         };
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), stand_in);
         land_until(&mut t, 0.0, "the stand-in", |t, _| !t.to_develop.is_empty());
         t.queue_develops(Developer::NotYet);
@@ -1949,7 +2092,7 @@ mod tests {
         for second in 0..busy_for_seconds {
             let clock = f64::from(second);
             t.a_view_build_begins();
-            let _ = t.record_demand(&PHOTO, 600.0);
+            let _ = t.record_demand(&PHOTO, 600.0, TileSpot::AlwaysOnScreen);
             t.queue_wanted(clock, &mut Tx::default(), decode(&decoded));
             land_until(&mut t, 0.0, "the decode", |t, _| !t.to_develop.is_empty());
             t.queue_develops(Developer::NotYet);
@@ -1979,9 +2122,13 @@ mod tests {
         t.queue_wanted(0.0, &mut Tx::default(), never);
         t.a_view_build_begins();
         let _ = t.record_preview_demand(&PHOTO, 2048.0);
-        let _ = t.record_demand(&PHOTO, 300.0);
+        let _ = t.record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen);
         for id in 1000..1000 + MAX_QUEUED_THUMB_JOBS as u64 {
-            let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(id)), 300.0);
+            let _ = t.record_demand(
+                &ThumbKey::Library(PhotoId::numbered(id)),
+                300.0,
+                TileSpot::AlwaysOnScreen,
+            );
         }
         t.queue_wanted(0.0, &mut Tx::default(), never);
         let queued = |t: &Thumbs, slot: Slot| {
@@ -2026,7 +2173,7 @@ mod tests {
                 }))
             }))
         };
-        let _ = t.record_demand(&PHOTO, 1500.0);
+        let _ = t.record_demand(&PHOTO, 1500.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), job);
         land_until(&mut t, 0.0, "the first pass to start", |t, _| {
             t.jobs.with_queue(|q| q.is_empty())
@@ -2044,7 +2191,7 @@ mod tests {
         );
         assert!(!t.jobs.busy());
         t.follow(Showing::TheLibrary);
-        let _ = t.record_demand(&PHOTO, 1500.0);
+        let _ = t.record_demand(&PHOTO, 1500.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), job);
         assert_eq!(
             asked.load(std::sync::atomic::Ordering::SeqCst),
@@ -2081,7 +2228,7 @@ mod tests {
         let off = ThumbKey::Library(PhotoId::numbered(2));
         t.a_view_build_begins();
         for key in [&off, &PHOTO] {
-            let _ = t.record_demand(key, 0.0);
+            let _ = t.record_demand(key, 0.0, TileSpot::AlwaysOnScreen);
         }
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| {
             Some(Box::new(|| Ok(Loaded::Done(thumb(9)))))
@@ -2090,7 +2237,7 @@ mod tests {
             t.loaded_bucket(&PHOTO).is_some() && t.loaded_bucket(&off).is_some()
         });
         t.a_view_build_begins();
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         t.evict_until(|t| t.bytes == 0);
         assert!(
@@ -2111,7 +2258,7 @@ mod tests {
         let ids = (0..8u64).map(PhotoId::numbered);
         for id in ids.clone() {
             let key = ThumbKey::Library(id);
-            let _ = t.record_demand(&key, 0.0);
+            let _ = t.record_demand(&key, 0.0, TileSpot::AlwaysOnScreen);
             t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
             t.push_front(
                 key.clone(),
@@ -2144,7 +2291,7 @@ mod tests {
     #[test]
     fn a_removed_key_leaves_nothing_behind() {
         let mut t = Thumbs::new(&AppWake::default());
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         t.push_front(PHOTO, 512, Box::new(|| Ok(thumb(1))));
         land_until(&mut t, 0.0, "the thumbnail", |t, _| {
@@ -2192,7 +2339,7 @@ mod tests {
             }))
         };
         t.a_view_build_begins();
-        let _ = t.record_demand(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         t.queue_wanted(0.0, &mut Tx::default(), job);
         let mut landed_from_stand_in = Vec::new();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);

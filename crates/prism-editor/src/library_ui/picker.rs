@@ -275,10 +275,10 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
                 let first = p.visible[i * PICKER_COLS];
                 format!("pick-row-{}", p.items.as_ref().expect("items")[first].uri)
             },
-            |s: &State, at| {
+            |s: &State, at, spot| {
                 let p = &s.lib.picker;
                 let item = &p.items.as_ref().expect("items")[p.visible[at]];
-                pick_cell(s, item)
+                pick_cell(s, item, spot)
             },
         )
     };
@@ -350,10 +350,11 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
     out
 }
 
-pub(super) fn pick_cell(s: &State, item: &MediaItem) -> El {
+pub(super) fn pick_cell(s: &State, item: &MediaItem, spot: TileSpot) -> El {
     let image = s.lib.thumbs.record_demand(
         &ThumbKey::Media(item.uri.clone()),
         SMALLEST_BUCKET_ON_SCREEN_PX,
+        spot,
     );
     let order = s.lib.picker.selected.iter().position(|u| *u == item.uri);
     let uri = item.uri.clone();
@@ -613,6 +614,7 @@ pub(super) fn album_row(
         let image = s.lib.thumbs.record_demand(
             &ThumbKey::Media(uri.to_string()),
             SMALLEST_BUCKET_ON_SCREEN_PX,
+            TileSpot::AlwaysOnScreen,
         );
         thumb = thumb_in(s, thumb, &image, SurfaceFit::Fill);
     }

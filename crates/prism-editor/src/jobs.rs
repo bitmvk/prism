@@ -94,6 +94,13 @@ pub(crate) struct Jobs<K: Send + 'static, T: Send + 'static> {
     spawned: AtomicUsize,
 }
 
+pub(crate) fn sort_by_key_of_the_job<K, T, R: Ord>(
+    queue: &mut VecDeque<(K, Job<T>)>,
+    mut rank: impl FnMut(&K) -> R,
+) {
+    queue.make_contiguous().sort_by_key(|(key, _)| rank(key));
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -150,6 +157,10 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
         let r = f(&mut lock(&self.shared.queue));
         self.wake_worker();
         r
+    }
+
+    pub(crate) fn sort_queue_by_key<R: Ord>(&self, rank: impl FnMut(&K) -> R) {
+        sort_by_key_of_the_job(&mut lock(&self.shared.queue), rank);
     }
 
     pub(crate) fn clear(&self) {

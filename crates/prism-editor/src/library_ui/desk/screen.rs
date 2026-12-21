@@ -585,13 +585,13 @@ fn tile_of_a_photo_removed_since_the_grid_was_laid_out(x: f32, w: f32, h: f32) -
         .child(text(REMOVED_PHOTO).font(SMALL).color(t.text_secondary))
 }
 
-pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> El {
+pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32, spot: TileSpot) -> El {
     let t = tok::theme(true);
     let id = p.id;
     let image = s
         .lib
         .thumbs
-        .record_demand(&ThumbKey::Library(id), w.max(h) * scale);
+        .record_demand(&ThumbKey::Library(id), w.max(h) * scale, spot);
     let selected = s.lib.selection.contains(id);
     let focused = s.lib.desk.focus == Some(id);
     let missing = s.lib.missing.contains(&id);
@@ -733,7 +733,7 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(
+        .child(loads_its_rows_in_view_first(
             col()
                 .key("desk-lib-grid")
                 .w_full()
@@ -757,7 +757,7 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
                             let mut r = el().w_full().h(h + GAP);
                             for &(id, x, w) in tiles {
                                 r = r.child(match s.lib.library.get(id) {
-                                    Some(p) => tile(s, p, x, w, *h, scale),
+                                    Some(p) => tile(s, p, x, w, *h, scale, TileSpot::ListRow(i)),
                                     None => tile_of_a_photo_removed_since_the_grid_was_laid_out(
                                         x, w, *h,
                                     ),
@@ -769,7 +769,7 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
                     },
                 )
                 .virtual_rows_version(items.version()),
-        )
+        ))
 }
 
 pub(super) fn day_head(label: &str, count: usize) -> El {
@@ -911,10 +911,10 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
     };
     let id = p.id;
     let (w, h) = info_preview_box(p);
-    let image = s
-        .lib
-        .thumbs
-        .record_demand(&ThumbKey::Library(id), w * scale);
+    let image =
+        s.lib
+            .thumbs
+            .record_demand(&ThumbKey::Library(id), w * scale, TileSpot::AlwaysOnScreen);
     let meta = meta_of(s, p);
     let mut lines = col().w_full().gap(6.0);
     if let Some(m) = meta {
