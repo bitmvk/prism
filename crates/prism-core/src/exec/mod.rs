@@ -61,8 +61,8 @@ use crate::tool::{
 };
 use crate::util::{ContentHash, mix};
 use crate::wgsl::assemble::{
-    ShaderUnit, can_run_inside_the_resample, dab_unit, geometry_unit, image_under_dabs_unit,
-    looks_under_its_dabs, pass_inside_the_resample_unit, pass_unit, pixel_unit,
+    ShaderUnit, dab_unit, geometry_unit, image_under_dabs_unit, looks_under_its_dabs,
+    pass_inside_the_resample_unit, pass_unit, pixel_unit, writes_what_a_resample_reads,
 };
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
 use crate::wgsl::globals::{

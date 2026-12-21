@@ -4,7 +4,7 @@ use crate::internal::Internal;
 use crate::tool::{InputKind, Tool, ToolKind};
 use crate::wgsl::ShaderError;
 use crate::wgsl::assemble::{
-    can_run_inside_the_resample, pass_inside_the_resample_unit, pass_unit, pixel_unit,
+    pass_inside_the_resample_unit, pass_unit, pixel_unit, writes_what_a_resample_reads,
 };
 
 const EVERY_DEVELOP_RUNS: [Internal; 8] = [
@@ -158,7 +158,7 @@ fn units_a_lone_run_of(def: &Tool) -> Vec<KeyedUnit<'_>> {
         let last = graph.passes.last();
         if let (ToolKind::Demosaic(_), Some(pass)) = (
             &def.kind,
-            last.filter(|pass| can_run_inside_the_resample(pass)),
+            last.filter(|pass| writes_what_a_resample_reads(pass)),
         ) {
             units.push((
                 ShaderUnitKey::PassInsideTheResample {

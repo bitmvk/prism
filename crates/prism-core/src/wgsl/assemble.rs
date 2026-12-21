@@ -2,6 +2,7 @@ pub use super::WORKING;
 use super::budget;
 use super::globals::OUTPUT_GROUP;
 use super::pass_reads::PassReads;
+use super::repeatable::can_run_many_times_in_one_invocation;
 use super::{
     IncludableBy, ShaderError, check_tool_names, line_marker, mangle_names, prelude, tool_decls,
     validate, validate_module, without_comments,
@@ -87,6 +88,7 @@ pub struct ShaderUnit {
     pub workgroup: [u32; 3],
     pub(crate) made_from: Vec<ToolShaders>,
     pub(crate) reads: PassReads,
+    pub(crate) run_can_repeat: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -123,6 +125,7 @@ impl ShaderUnit {
             workgroup,
             made_from: Vec::new(),
             reads: PassReads::ParamsOrSharedData,
+            run_can_repeat: false,
         }
     }
 
@@ -291,6 +294,7 @@ fn validate_tool_unit(
         workgroup,
         made_from: Vec::new(),
         reads: PassReads::ParamsOrSharedData,
+        run_can_repeat: false,
     };
     validate_module(&unit.shader(true))
         .map_err(|e| ShaderError::from(format!("loop budget: {}", e.as_inner())))?;
@@ -578,19 +582,12 @@ fn images_read_by(graph: &FilterGraph, pass: &Pass) -> Result<Vec<(String, Bind)
     Ok(images)
 }
 
-fn can_run_many_times_in_one_invocation(wgsl: &str) -> bool {
-    static LOOP_OR_STATE_KEPT_BETWEEN_RUNS: std::sync::OnceLock<regex::Regex> =
-        std::sync::OnceLock::new();
-    let loop_or_state = LOOP_OR_STATE_KEPT_BETWEEN_RUNS
-        .get_or_init(|| regex::Regex::new(r"\b(for|while|loop)\b|\bvar\s*<\s*private\b").unwrap());
-    !loop_or_state.is_match(&without_comments(wgsl))
-}
+const RUN: &str = "run";
 
-pub(crate) fn can_run_inside_the_resample(pass: &Pass) -> bool {
+pub(crate) fn writes_what_a_resample_reads(pass: &Pass) -> bool {
     pass.form == PassForm::Run
         && pass.writes.format == TexFormat::Rgba32f
         && pass.writes.scale == 1.0
-        && can_run_many_times_in_one_invocation(&pass.wgsl)
 }
 
 pub(crate) fn pass_inside_the_resample_unit(
@@ -599,8 +596,8 @@ pub(crate) fn pass_inside_the_resample_unit(
     pass: &Pass,
 ) -> Result<ShaderUnit, ShaderError> {
     assert!(
-        can_run_inside_the_resample(pass),
-        "a resample runs a pass once for every source texel one invocation loads"
+        writes_what_a_resample_reads(pass),
+        "a resample averages one rgba texel of the pass per source texel"
     );
     const RESAMPLE_BINDINGS: u32 = 1;
     const ENTRY: &str = "main";
@@ -647,7 +644,14 @@ pub(crate) fn pass_inside_the_resample_unit(
         &[def],
         WorkgroupMemory::UpToTheWebGpuMinimum,
     )?;
-    Ok(unit.without_a_loop_budget())
+    let run = format!("{THE_TOOL_IN_ITS_UNIT}{RUN}");
+    match can_run_many_times_in_one_invocation(&unit.module, &run) {
+        true => Ok(unit.without_a_loop_budget()),
+        false => Err(ShaderError::from(format!(
+            "pass `{}` cannot run once for every source texel one invocation loads",
+            pass.name
+        ))),
+    }
 }
 
 fn call_of_run(
@@ -658,7 +662,7 @@ fn call_of_run(
     images: &[String],
 ) -> Result<String, ShaderError> {
     let arguments: String = images.iter().map(|image| format!(", {image}")).collect();
-    let call = format!("{prefix}run(PassCtx(px, dims), {params}{arguments})");
+    let call = format!("{prefix}{RUN}(PassCtx(px, dims), {params}{arguments})");
     Ok(match run_returns_scalar(src, pass, prefix, images.len())? {
         true => format!("vec4f({call}, 0.0, 0.0, 1.0)"),
         false => call,
@@ -727,6 +731,7 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
     };
     let mut unit = validate_tool_unit(src, g1, g2, entry, &[def], workgroup_memory)?;
     unit.reads = PassReads::of(&unit.module);
+    unit.run_can_repeat = can_run_many_times_in_one_invocation(&unit.module, RUN);
     let generated_names = ["core_out", "core_mask", "core_coverage", "core_main"];
     let names = super::declared_names(&unit.module);
     check_tool_names(
@@ -756,7 +761,7 @@ fn run_returns_scalar(
     let Some((_, f)) = module
         .functions
         .iter()
-        .find(|(_, f)| f.name.as_deref() == Some(format!("{prefix}run").as_str()))
+        .find(|(_, f)| f.name.as_deref() == Some(format!("{prefix}{RUN}").as_str()))
     else {
         return Err(ShaderError::from(want));
     };
@@ -803,21 +808,6 @@ mod tests {
              @compute @workgroup_size(1)\nfn main() {{ out = gain * 2.0; }}"
         ))
         .unwrap()
-    }
-
-    #[test]
-    fn a_pass_with_loops_or_private_state_never_runs_many_times_in_one_invocation() {
-        for refused in [
-            "fn run() { for (var i = 0; i < 4; i++) {} }",
-            "fn run() { while (true) {} }",
-            "fn run() { loop { break; } }",
-            "var<private> seen: f32;\nfn run() {}",
-            "var < private > seen: f32;\nfn run() {}",
-        ] {
-            assert!(!can_run_many_times_in_one_invocation(refused), "{refused}");
-        }
-        let straight = "fn run() -> f32 { var looped = 1.0; return looped; } // for while loop";
-        assert!(can_run_many_times_in_one_invocation(straight));
     }
 
     #[test]

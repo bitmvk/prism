@@ -438,7 +438,8 @@ impl<'a> Exec<'a> {
         Ok(last.writes.name == graph.output
             && def.pass_enabled(last, inst.params())
             && !self.keeps_pass_outputs_of(inst)
-            && can_run_inside_the_resample(last))
+            && writes_what_a_resample_reads(last)
+            && self.pass_unit_of(def, graph, last)?.run_can_repeat)
     }
 
     pub(super) fn run_graph_with_its_last_pass(
