@@ -3,6 +3,8 @@ use crate::error::{EngineError, Result};
 use crate::geom::Size;
 use std::borrow::Cow;
 
+mod jpeg;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportFormat {
     Png8,
@@ -341,7 +343,10 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
     let has_matrix_trc_profile = !matches!(img.space.transfer, TransferFn::Pq | TransferFn::Hlg);
     let icc = has_matrix_trc_profile.then(|| crate::icc::write(&img.space));
     match fmt {
-        ExportFormat::Png8 | ExportFormat::Png16 | ExportFormat::Jpeg { .. } => {
+        ExportFormat::Jpeg { quality } => {
+            jpeg::encode(img.rgb8_for(fmt)?, img.size, quality, icc.as_deref(), exif)
+        }
+        ExportFormat::Png8 | ExportFormat::Png16 => {
             use image::ImageEncoder;
             let (bytes, color): (&[u8], _) = match fmt.depth() {
                 ExportDepth::Sixteen => (
@@ -351,29 +356,17 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                 ExportDepth::Eight => (img.rgb8_for(fmt)?, image::ExtendedColorType::Rgb8),
             };
             let mut out = Vec::new();
-            macro_rules! write_with_image_crate_encoder_and_metadata {
-                ($enc:expr) => {{
-                    let mut enc = $enc;
-                    if let Some(icc) = icc {
-                        enc.set_icc_profile(icc)
-                            .map_err(|e| embed_failed(Codec::Image, Metadata::Icc)(&e))?;
-                    }
-                    if let Some(exif) = exif {
-                        enc.set_exif_metadata(exif.to_vec())
-                            .map_err(|e| embed_failed(Codec::Image, Metadata::Exif)(&e))?;
-                    }
-                    enc.write_image(bytes, w, h, color)
-                        .map_err(|e| encoder_failed(Codec::Image)(&e))?;
-                }};
+            let mut enc = image::codecs::png::PngEncoder::new(&mut out);
+            if let Some(icc) = icc {
+                enc.set_icc_profile(icc)
+                    .map_err(|e| embed_failed(Codec::Image, Metadata::Icc)(&e))?;
             }
-            match fmt {
-                ExportFormat::Jpeg { quality } => write_with_image_crate_encoder_and_metadata!(
-                    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
-                ),
-                _ => write_with_image_crate_encoder_and_metadata!(
-                    image::codecs::png::PngEncoder::new(&mut out)
-                ),
+            if let Some(exif) = exif {
+                enc.set_exif_metadata(exif.to_vec())
+                    .map_err(|e| embed_failed(Codec::Image, Metadata::Exif)(&e))?;
             }
+            enc.write_image(bytes, w, h, color)
+                .map_err(|e| encoder_failed(Codec::Image)(&e))?;
             Ok(out)
         }
         ExportFormat::WebP { quality } => {
