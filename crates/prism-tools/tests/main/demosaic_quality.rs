@@ -180,6 +180,10 @@ fn interpolating_square_roots_keeps_the_light_of_shadows_buried_in_noise() {
 #[test]
 fn a_demosaic_averaged_as_it_runs_equals_one_averaged_after_writing_every_source_texel() {
     const SMALLEST_TILES: u32 = 160;
+    if gpu().device.adapter_info().device_type == wgpu::DeviceType::Cpu {
+        eprintln!("a software adapter never averages a demosaic as it runs; skipping");
+        return;
+    }
     let size = Size::new(400, 272);
     let scene = detailed_scene(size);
     for pattern in PATTERNS {
