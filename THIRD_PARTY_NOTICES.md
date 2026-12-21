@@ -28,6 +28,81 @@ This product includes DNG technology under license by Adobe.
 - [rav1e](https://github.com/xiph/rav1e) (BSD-2-Clause) and `avif-serialize` (BSD-3-Clause)
   for AVIF; the `tiff` crate (MIT) for TIFF.
 
+## Code that follows the `image` and `tiff` crates
+
+The parallel JPEG and TIFF writers must produce the same bytes as these two crates, so parts
+of them are adapted from the crates' sources. Both are used under the MIT licence.
+
+From `image` 0.25.10:
+
+- `crates/prism-core/src/export/jpeg.rs` (`ycbcr`, `quantise` and the zigzag order) follows
+  `src/codecs/jpeg/encoder.rs`.
+- `crates/prism-core/src/export/jpeg/entropy.rs` (`push_block`, `push_coefficient`, and the bit
+  writing, byte stuffing and padding) follows `src/codecs/jpeg/encoder.rs`.
+- `crates/prism-core/src/export/jpeg/dct.rs` follows `src/codecs/jpeg/transform.rs`, which is
+  itself a port of IJG code (see the next section).
+
+From `tiff` 0.11.3:
+
+- `crates/prism-core/src/export/deflated_strips.rs` (the tags and their order, the strip size,
+  and predicting and compressing a strip) follows `src/encoder/mod.rs`.
+
+The licence of `image`, from its `LICENSE-MIT`:
+
+```text
+MIT License
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+The licence of `tiff`, from its `LICENSE`:
+
+```text
+MIT License
+
+Copyright (c) 2018 PistonDevelopers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Independent JPEG Group
 
 This software is based in part on the work of the Independent JPEG Group.
