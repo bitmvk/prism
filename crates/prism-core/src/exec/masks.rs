@@ -111,7 +111,29 @@ impl<'a> Exec<'a> {
         let data = &self.pass.plan.uniforms.res.data[first..first + count * DAB_LEN];
         let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
 
-        let others: Vec<_> = inst.params().iter().filter(|(k, _)| *k != param).collect();
+        let defs = [(def, inst)];
+        let unit = self
+            .eng
+            .unit(ShaderUnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
+        let looks_under_a_dab = match image_under.is_some() && looks_under_its_dabs(&unit) {
+            true => {
+                let key = ShaderUnitKey::ImageUnderDabs(ToolVersion::of(def));
+                Some(self.eng.unit(key, || image_under_dabs_unit(def))?)
+            }
+            false => None,
+        };
+        let read_by_the_dabs = |key: &str| {
+            crate::wgsl::param_bytes(&def.params, key).is_none_or(|bytes| {
+                (std::iter::once(&unit).chain(&looks_under_a_dab))
+                    .any(|unit| unit.reads.overlaps_params(&bytes))
+            })
+        };
+        let others: Vec<_> = (inst.params().iter())
+            .filter(|(key, value)| {
+                let is_a_blob = matches!(value, crate::params::ParamValue::Blob(_));
+                *key != param && (is_a_blob || read_by_the_dabs(key))
+            })
+            .collect();
         let raster_inputs = (
             (
                 inst.id(),
@@ -142,22 +164,14 @@ impl<'a> Exec<'a> {
             self.work.copy(&c.img, &acc, [0, 0]);
             done = c.dabs.len();
         }
-        let defs = [(def, inst)];
-        let unit = self
-            .eng
-            .unit(ShaderUnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
-        let image_under_each_dab = if image_under.is_some() && looks_under_its_dabs(&unit) {
-            let key = ShaderUnitKey::ImageUnderDabs(ToolVersion::of(def));
-            let looks_under_a_dab = self.eng.unit(key, || image_under_dabs_unit(def))?;
+        let image_under_each_dab = looks_under_a_dab.map(|looks_under_a_dab| {
             let found = self.texture(
                 Size::new(DAB_CHUNK as u32, 1),
                 crate::wgsl::WORKING,
                 "image under dabs",
             );
-            Some((looks_under_a_dab, found))
-        } else {
-            None
-        };
+            (looks_under_a_dab, found)
+        });
         let (bufs, blobs) = self.tool_binds(&defs);
         let mut chunk_uniforms = uniform_bytes.clone();
         while done < dabs.len() {

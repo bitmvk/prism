@@ -1,6 +1,6 @@
-use crate::edit::BlobContent;
+use crate::edit::{BlobContent, InstanceId};
 use crate::error::{ToolFailure, ToolFailures};
-use crate::exec::{CachedFramePixels, LayerRaster, RangeInput};
+use crate::exec::{CachedFramePixels, LayerRaster, RangeInput, Region};
 use crate::gpu::{Img, LutVolume, RecordingKit, ScratchPool};
 use crate::io::SourceImage;
 use crate::lock::Leaf;
@@ -10,6 +10,7 @@ use crate::resolve::RunView;
 use crate::tool::{CpuImage, ParamReads, ProbeValue, Recorded};
 use crate::util::{ContentHash, Lru, mix};
 use std::any::Any;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -624,6 +625,19 @@ impl Drop for Hold<'_> {
     }
 }
 
+type DraggedTile = (Region, u32);
+
+struct Drag {
+    of: InstanceId,
+    passes: HashMap<DraggedTile, PassesSeen>,
+}
+
+struct PassesSeen {
+    input: u64,
+    outputs: Vec<Option<u64>>,
+    changed: Vec<bool>,
+}
+
 pub(crate) struct Caches {
     total: Leaf<u64>,
     frames: Leaf<Lru<Key<FrameKey>, CachedFramePixels>>,
@@ -643,6 +657,7 @@ pub(crate) struct Caches {
     data_buffers: Leaf<Lru<Key<DataKey>, wgpu::Buffer>>,
     scratch: Leaf<ScratchPool>,
     recording_kits: Leaf<Vec<RecordingKit>>,
+    drag: Leaf<Option<Drag>>,
     pub(crate) tool_failures: ToolFailures,
 }
 
@@ -670,6 +685,7 @@ impl Caches {
             data_buffers: lru(Store::DataBuffers, total),
             scratch: Leaf::new(ScratchPool::new(Store::Scratch.share_of(total))),
             recording_kits: Leaf::default(),
+            drag: Leaf::default(),
             tool_failures: ToolFailures::default(),
         }
     }
@@ -719,6 +735,43 @@ impl Caches {
         for s in Store::ALL {
             self.store(s).lock().trim();
         }
+    }
+
+    pub(crate) fn follow_the_drag(&self, live: Option<InstanceId>) {
+        let mut drag = self.drag.lock();
+        if drag.as_ref().map(|drag| drag.of) != live {
+            *drag = live.map(|of| Drag {
+                of,
+                passes: HashMap::new(),
+            });
+        }
+    }
+
+    pub(crate) fn passes_changed_by_the_drag(
+        &self,
+        of: InstanceId,
+        tile: DraggedTile,
+        input: u64,
+        outputs: Vec<Option<u64>>,
+    ) -> Option<Vec<bool>> {
+        let mut drag = self.drag.lock();
+        let seen_in = &mut drag.as_mut().filter(|drag| drag.of == of)?.passes;
+        let Some(seen) = seen_in.get_mut(&tile).filter(|seen| seen.input == input) else {
+            let changed = vec![false; outputs.len()];
+            let first = PassesSeen {
+                input,
+                outputs,
+                changed,
+            };
+            seen_in.insert(tile, first);
+            return None;
+        };
+        let now_and_before = outputs.iter().zip(&seen.outputs);
+        for (changed, (now, before)) in seen.changed.iter_mut().zip(now_and_before) {
+            *changed |= now.is_some() && before.is_some() && now != before;
+        }
+        seen.outputs = outputs;
+        Some(seen.changed.clone())
     }
 
     pub(crate) fn release_idle(&self) {

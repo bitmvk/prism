@@ -54,6 +54,19 @@ fn pass_output_size(input: Size, pass: &crate::tool::Pass) -> Size {
     Size::new(f(input.w), f(input.h))
 }
 
+fn steady_passes(
+    changing: &[bool],
+    output_keys: &[Option<Key<FrameKey>>],
+    feeders: &[Vec<usize>],
+) -> Vec<bool> {
+    let mut steady: Vec<bool> = Vec::with_capacity(changing.len());
+    for (i, feeders) in feeders.iter().enumerate() {
+        let its_inputs_are_steady = feeders.iter().all(|&from| steady[from]);
+        steady.push(!changing[i] && output_keys[i].is_some() && its_inputs_are_steady);
+    }
+    steady
+}
+
 struct KeptPassOutputs {
     keys: HashMap<usize, Key<FrameKey>>,
     hits: HashMap<usize, Img>,
@@ -561,6 +574,31 @@ impl<'a> Exec<'a> {
         self.eng.unit(key, || pass_unit(def, graph, pass))
     }
 
+    fn shared_content_read(&self, reads: &PassReads, def: &Tool, inst: &Instance) -> u64 {
+        use crate::wgsl::ToolTexture;
+        let shared = &self.pass.plan.uniforms.res;
+        let blobs = self.rec().blobs();
+        let blob_contents: Vec<_> = (crate::wgsl::tool_textures(&def.params).iter())
+            .filter(|_| reads.tool_textures)
+            .filter_map(|texture| match texture {
+                ToolTexture::Blob(key) => Some(
+                    (inst.params())
+                        .at_as::<Option<BlobRef>>(&ParamPath::key(key))
+                        .flatten()
+                        .and_then(|r| blobs.content_of(&r)),
+                ),
+                ToolTexture::ValueOfEachCode => None,
+            })
+            .collect();
+        (
+            reads.atlas.then(|| shared.atlas_content()),
+            reads.luts.then(|| shared.lut_content()),
+            reads.data.then(|| shared.data_content()),
+            blob_contents,
+        )
+            .content_hash()
+    }
+
     fn keeps_pass_outputs_of(&self, inst: &Instance) -> bool {
         self.pass.switches.caching && self.pass.switches.live == Some(inst.id())
     }
@@ -576,51 +614,70 @@ impl<'a> Exec<'a> {
         input_key: &Key<FrameKey>,
     ) -> Result<KeptPassOutputs> {
         let probe = self.pass.plan.probes.get(&inst.id()).map(|p| p.hash);
-        let mut key_of: HashMap<&str, Option<Key<FrameKey>>> = HashMap::new();
+        let uniform = self.pass.plan.uniforms.of(inst);
+        let mut origin_of: HashMap<&str, (Option<Key<FrameKey>>, Option<usize>)> = HashMap::new();
         let mut output_keys: Vec<Option<Key<FrameKey>>> = Vec::with_capacity(graph.passes.len());
-        let mut read_by_what_params_change: Vec<Key<FrameKey>> = Vec::new();
-        for pass in &graph.passes {
-            let read_key = |r: &TexRef| match r {
-                TexRef::Input => Some(input_key.clone()),
-                TexRef::Intermediate(n) => key_of.get(n.as_str()).cloned().flatten(),
-                TexRef::Mask => mask.and_then(|mask| mask.key.cloned()),
-                TexRef::Coverage => None,
+        let mut feeders: Vec<Vec<usize>> = Vec::with_capacity(graph.passes.len());
+        let mut reads_params: Vec<bool> = Vec::with_capacity(graph.passes.len());
+        for (i, pass) in graph.passes.iter().enumerate() {
+            let origin = |r: &TexRef| match r {
+                TexRef::Input => (Some(input_key.clone()), None),
+                TexRef::Intermediate(n) => {
+                    origin_of.get(n.as_str()).cloned().unwrap_or((None, None))
+                }
+                TexRef::Mask => (mask.and_then(|mask| mask.key.cloned()), None),
+                TexRef::Coverage => (None, None),
             };
             if !def.pass_enabled(pass, inst.params()) {
                 if let Some(fb) = &pass.fallback {
-                    key_of.insert(&pass.writes.name, read_key(fb));
+                    let origin = origin(fb);
+                    origin_of.insert(&pass.writes.name, origin);
                 }
                 output_keys.push(None);
+                feeders.push(Vec::new());
+                reads_params.push(false);
                 continue;
             }
             let unit = self.pass_unit_of(def, graph, pass)?;
-            let read_keys: Option<Vec<Key<FrameKey>>> = pass.reads.iter().map(read_key).collect();
-            let key = match (unit.reads, read_keys) {
-                (PassReads::OnlyItsImagesAndSite, Some(reads)) => {
-                    let digests: Vec<u64> = reads.iter().map(Key::digest).collect();
-                    Some(input_key.then((
-                        PASS_OUTPUT,
-                        unit.id.content_hash(),
-                        &pass.name,
-                        digests,
-                        site.region,
-                        site.scale.bits(),
-                        site.frame.pt,
-                        probe,
-                    )))
-                }
-                _ => {
-                    read_by_what_params_change.extend(pass.reads.iter().filter_map(read_key));
-                    None
-                }
-            };
-            key_of.insert(&pass.writes.name, key.clone());
+            let origins: Vec<_> = pass.reads.iter().map(origin).collect();
+            let read_keys: Option<Vec<u64>> = (origins.iter())
+                .map(|(key, _)| Some(key.as_ref()?.digest()))
+                .collect();
+            let key = read_keys.map(|read_keys| {
+                input_key.then((
+                    PASS_OUTPUT,
+                    unit.id.content_hash(),
+                    &pass.name,
+                    read_keys,
+                    (site.region, site.scale.bits(), site.frame.pt, probe),
+                    unit.reads.params_read(uniform),
+                    self.shared_content_read(&unit.reads, def, inst),
+                ))
+            });
+            origin_of.insert(&pass.writes.name, (key.clone(), Some(i)));
             output_keys.push(key);
+            feeders.push(origins.into_iter().filter_map(|(_, from)| from).collect());
+            reads_params.push(unit.reads != PassReads::only_images_and_site());
         }
-        read_by_what_params_change.extend(key_of.get(graph.output.as_str()).cloned().flatten());
+        let digests = (output_keys.iter())
+            .map(|key| key.as_ref().map(Key::digest))
+            .collect();
+        let tile = (site.region, site.scale.bits());
+        let changing = (self.eng.caches)
+            .passes_changed_by_the_drag(inst.id(), tile, input_key.digest(), digests)
+            .unwrap_or(reads_params);
+        let steady = steady_passes(&changing, &output_keys, &feeders);
+        let makes_the_output = origin_of
+            .get(graph.output.as_str())
+            .and_then(|(_, from)| *from);
+        let read_by_what_changes: std::collections::HashSet<usize> = (feeders.iter().enumerate())
+            .filter(|(i, _)| !steady[*i])
+            .flat_map(|(_, feeders)| feeders.iter().copied())
+            .chain(makes_the_output)
+            .collect();
         let keys: HashMap<usize, Key<FrameKey>> = (output_keys.into_iter().enumerate())
-            .filter_map(|(i, k)| Some((i, k?)))
-            .filter(|(_, k)| read_by_what_params_change.contains(k))
+            .filter(|(i, _)| steady[*i] && read_by_what_changes.contains(i))
+            .filter_map(|(i, key)| Some((i, key?)))
             .collect();
         let bytes: u64 = (keys.keys())
             .map(|&i| {

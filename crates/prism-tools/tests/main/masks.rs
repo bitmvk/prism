@@ -817,7 +817,11 @@ fn incremental_brush_equals_a_full_rebuild() {
             .params_checked_on_drop(eng.registry())
             .set("size", 0.1f32)
     });
-    assert!(dabs(check(&rec, FULL, "parameter change")) >= 3);
+    assert_eq!(
+        dabs(check(&rec, FULL, "size of the next stroke")),
+        0,
+        "the dabs already painted do not read the size"
+    );
     let first = rec.stack()[0].clone();
     let tone = exposure(&eng, &mut rec);
     rec.edit(eng.registry(), |rec| {
