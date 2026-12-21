@@ -371,7 +371,7 @@ impl Store {
     ];
 
     fn lends_to_a_drag(self) -> bool {
-        !matches!(self, Store::Frames | Store::Scratch)
+        !matches!(self, Store::Frames | Store::MaskLayers | Store::Scratch)
     }
 
     const fn phone_share(self) -> u64 {
@@ -626,6 +626,8 @@ impl Drop for Hold<'_> {
     }
 }
 
+const IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS: u64 = 4;
+
 type DraggedTile = (Region, u32);
 
 struct Drag {
@@ -732,8 +734,16 @@ impl Caches {
                     .saturating_sub(self.store(s).lock().bytes())
             })
             .sum();
-        let budget = Store::Frames.share_of(total) + idle;
-        self.frames.lock().set_budget(budget);
+        let for_mask_layers =
+            Store::MaskLayers.share_of(total) + idle / IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS;
+        let mask_layers_hold = {
+            let mut mask_layers = self.mask_layers.lock();
+            mask_layers.set_budget(for_mask_layers);
+            mask_layers.bytes()
+        };
+        let for_both = Store::Frames.share_of(total) + Store::MaskLayers.share_of(total) + idle;
+        let for_frames = for_both.saturating_sub(mask_layers_hold);
+        self.frames.lock().set_budget(for_frames);
     }
 
     pub(crate) fn frames_budget(&self) -> u64 {
@@ -771,8 +781,10 @@ impl Caches {
         match live {
             Some(_) => self.lend_idle_shares_to_the_drag(),
             None => {
-                let share = self.share(Store::Frames);
-                self.frames.lock().set_budget(share);
+                for s in [Store::Frames, Store::MaskLayers] {
+                    let share = self.share(s);
+                    self.store(s).lock().set_budget(share);
+                }
             }
         }
     }
@@ -1274,7 +1286,7 @@ mod tests {
 
     fn held_and_promised(caches: &Caches) -> u64 {
         let held: u64 = (Store::ALL.into_iter())
-            .filter(|s| s.lends_to_a_drag())
+            .filter(|s| !matches!(s, Store::Frames | Store::Scratch))
             .map(|s| caches.bytes(s))
             .sum();
         held + caches.frames_budget() + caches.share(Store::Scratch)

@@ -17,7 +17,7 @@ pub(crate) struct PassReads {
 impl PassReads {
     pub(crate) fn everything() -> Self {
         Self {
-            params_bytes: vec![0..usize::MAX],
+            params_bytes: std::iter::once(0..usize::MAX).collect(),
             atlas: true,
             luts: true,
             data: true,

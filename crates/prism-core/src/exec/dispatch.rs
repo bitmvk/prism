@@ -48,7 +48,7 @@ fn per_cfa_color([r, g, b]: [f32; 3]) -> [f32; 4] {
 }
 
 const PASS_OUTPUT: &str = "pass output";
-const FRAMES_BUDGET_PER_BUDGET_OF_KEPT_PASS_OUTPUTS: u64 = 2;
+const FRAMES_A_DRAG_READS_BESIDE_PASS_OUTPUTS: u64 = 3;
 
 fn pass_output_size(input: Size, pass: &crate::tool::Pass) -> Size {
     let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
@@ -102,21 +102,20 @@ fn outputs_worth_keeping(
                 let mut with_it = kept.clone();
                 with_it.insert(i);
                 let saved = texels_left - texels_left_with(&with_it);
-                (saved as f64 / passes[i].bytes as f64, i, with_it)
+                (saved as f64 / passes[i].bytes as f64, with_it)
             })
             .max_by(|(a, ..), (b, ..)| a.total_cmp(b));
         match best {
-            Some((saved_per_byte, _, with_it)) if saved_per_byte > 0.0 => {
-                texels_left = texels_left_with(&with_it);
-                let (still_read, no_longer_read): (BTreeSet<usize>, BTreeSet<usize>) =
-                    with_it.iter().partition(|&&i| {
-                        let without_it = with_it.iter().copied().filter(|&k| k != i).collect();
-                        texels_left_with(&without_it) != texels_left
-                    });
-                kept = match no_longer_read.is_empty() {
-                    true => with_it,
-                    false => still_read,
-                };
+            Some((saved_per_byte, with_the_best)) if saved_per_byte > 0.0 => {
+                texels_left = texels_left_with(&with_the_best);
+                kept = with_the_best.clone();
+                for i in with_the_best {
+                    kept.remove(&i);
+                    let is_still_read = texels_left_with(&kept) != texels_left;
+                    if is_still_read {
+                        kept.insert(i);
+                    }
+                }
             }
             _ => return kept,
         }
@@ -516,7 +515,7 @@ impl<'a> Exec<'a> {
         let mut site = self.site_of(input, scale);
         site.probe = Some(inst.id());
         let kept = match input_key.filter(|_| self.keeps_pass_outputs_of(inst)) {
-            Some(key) => self.kept_pass_outputs(def, graph, inst, input, mask, site, key)?,
+            Some(key) => self.kept_pass_outputs(graph, inst, input, mask, site, key)?,
             None => KeptPassOutputs::none(graph),
         };
         for (i, pass) in graph.passes.iter().enumerate() {
@@ -661,7 +660,6 @@ impl<'a> Exec<'a> {
 
     fn kept_pass_outputs(
         &self,
-        def: &Tool,
         graph: &crate::tool::FilterGraph,
         inst: &Instance,
         input: &FramePixels,
@@ -669,6 +667,7 @@ impl<'a> Exec<'a> {
         site: Site,
         input_key: &Key<FrameKey>,
     ) -> Result<KeptPassOutputs> {
+        let def = self.res.tool(inst)?;
         let probe = self.pass.plan.probes.get(&inst.id()).map(|p| p.hash);
         let uniform = self.pass.plan.uniforms.of(inst);
         let mut origin_of: HashMap<&str, (Option<Key<FrameKey>>, Option<usize>)> = HashMap::new();
@@ -746,9 +745,10 @@ impl<'a> Exec<'a> {
                 }
             })
             .collect();
-        let budget = self.eng.caches.frames_budget()
-            / FRAMES_BUDGET_PER_BUDGET_OF_KEPT_PASS_OUTPUTS
-            / self.pass.tiles_in_this_render;
+        let frames_budget_of_this_tile =
+            self.eng.caches.frames_budget() / self.pass.tiles_in_this_render;
+        let budget = frames_budget_of_this_tile
+            .saturating_sub(FRAMES_A_DRAG_READS_BESIDE_PASS_OUTPUTS * img_bytes(&input.img));
         let steady_ones: Vec<usize> = (0..steady.len()).filter(|&i| steady[i]).collect();
         let runs_with = |kept: &BTreeSet<usize>| {
             KeptPassOutputs::passes_to_run(
@@ -858,9 +858,8 @@ mod tests {
     fn chain_whose_last_pass_reads_every_earlier_one(kept: &BTreeSet<usize>) -> Vec<bool> {
         const LAST: usize = 3;
         let mut runs = [false, false, false, true];
-        for i in (0..LAST).rev() {
-            let read_by_the_last = true;
-            runs[i] = read_by_the_last && !kept.contains(&i);
+        for (i, runs) in runs.iter_mut().enumerate().take(LAST) {
+            *runs = !kept.contains(&i);
         }
         runs.to_vec()
     }
@@ -916,6 +915,21 @@ mod tests {
             [1].into(),
             "the output that does not fit gives way to the one before it"
         );
+    }
+
+    #[test]
+    fn an_output_made_needless_by_a_later_one_gives_its_room_back() {
+        let mut passes = passes();
+        passes[0].bytes = 10;
+        passes[1].bytes = 1000;
+        let kept = outputs_worth_keeping(
+            &passes,
+            [2].into(),
+            &[0, 1, 2],
+            1010,
+            chain_whose_last_pass_reads_the_one_before,
+        );
+        assert_eq!(kept, [1].into());
     }
 
     #[test]
