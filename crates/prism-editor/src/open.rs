@@ -1,4 +1,5 @@
 use super::*;
+use crate::release::EarlierReleases;
 use crate::document::DrawnVersion;
 use crate::session::SessionLife;
 use prism_core::tool::Caller;
@@ -164,6 +165,7 @@ impl State {
         let raw_tools = self.raw_tools();
         self.stop_rendering_the_photo_being_replaced();
         self.trim_what_can_be_rebuilt_off_the_ui_thread();
+        let earlier_releases = self.released.everything_given_so_far();
         self.photo_loader.begin_opening(self.clock);
         let opening = self.opening.insert(crate::session::Opening::new(
             &self.wake,
@@ -186,6 +188,7 @@ impl State {
                         store.as_ref(),
                         &raw_tools,
                         Some(platform.as_ref()),
+                        earlier_releases,
                         h,
                     )
                 },
@@ -277,13 +280,9 @@ impl State {
         self.stop_showing_the_preview();
         let left = std::mem::take(&mut self.preview);
         if had_photo {
-            let done = self.photo_loader.begin_closing(self.clock);
-            let wake = self.wake.clone();
             let engine = self.engine.cloned();
             self.released.release_later(Box::new(move || {
                 drop(left);
-                done.store(true, std::sync::atomic::Ordering::Release);
-                wake.wake();
                 if let Some(engine) = engine {
                     engine.trim_caches();
                 }
@@ -324,6 +323,7 @@ pub(crate) fn open_photo_here(
         &Unsaved,
         &DEFAULT_RAW_TOOLS,
         None,
+        EarlierReleases::default(),
         handle,
     )
 }
@@ -424,6 +424,7 @@ pub(crate) fn open_photo_with(
     store: &dyn EditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
+    earlier_releases: EarlierReleases,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
     let result = open_photo_with_inner(
@@ -434,6 +435,7 @@ pub(crate) fn open_photo_with(
         store,
         raw_tools,
         platform,
+        earlier_releases,
         handle,
     );
     if let Err(e) = &result {
@@ -451,6 +453,7 @@ fn open_photo_with_inner(
     store: &dyn EditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
+    earlier_releases: EarlierReleases,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
     let session_id = life.id();
@@ -487,6 +490,7 @@ fn open_photo_with_inner(
         embedded_slot,
         wake,
     );
+    earlier_releases.wait();
     let _decode_guard = FULL_OPEN_DECODE_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());

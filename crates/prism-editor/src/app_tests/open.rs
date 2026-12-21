@@ -217,6 +217,43 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
 }
 
 #[test]
+fn the_next_photo_is_decoded_only_once_the_closed_one_is_released() {
+    let mut rt = opened();
+    let eng = rt.state.engine.cloned().expect("engine");
+    let (let_it_release, held) = std::sync::mpsc::channel::<()>();
+    rt.state.released.release_later(Box::new(move || {
+        let _ = held.recv();
+    }));
+    rt.update(|s, _| {
+        s.end_session();
+        s.open(FileHandle::from_bytes("b.png", photo_png2()));
+    });
+    let held_long_enough_for_a_decode = std::time::Duration::from_millis(500);
+    std::thread::sleep(held_long_enough_for_a_decode);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.open_in_flight(), "the decode waits for the release");
+    assert_eq!(eng.source_count(), 1, "the closed photo still holds its source");
+
+    let_it_release.send(()).expect("the release waits");
+    settle(&mut rt, "the next photo opens", |s| s.has_preview && idle(s));
+    assert_eq!(eng.source_count(), 1, "one photo is held, the new one");
+}
+
+#[test]
+fn closing_a_photo_shows_no_modal_while_it_is_released() {
+    let mut rt = opened();
+    let (let_it_release, held) = std::sync::mpsc::channel::<()>();
+    rt.state.released.release_later(Box::new(move || {
+        let _ = held.recv();
+    }));
+    rt.update(|s, _| s.end_session());
+    rt.frame(1.0 / 60.0);
+    assert!(!crate::photo_loader::is_blocking(&rt.state));
+    assert!(rt.find(crate::photo_loader::keys::DIALOG).is_none());
+    let_it_release.send(()).expect("the release waits");
+}
+
+#[test]
 fn a_superseded_open_result_is_ignored() {
     let mut rt = opened();
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();

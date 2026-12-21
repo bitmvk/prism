@@ -1465,9 +1465,8 @@ fn remove_an_edited_photo_while_its_save_waits(
     tap(rt, &ThumbKey::Library(a).cell_key());
     tap(rt, "library-delete");
     tap(rt, "delete-ok");
-    settle(rt, "closing loader cleared", |s| {
-        !s.photo_loader.closing_in_flight()
-    });
+    rt.state.released.wait_until_released();
+    rt.frame(1.0 / 60.0);
     assert!(!library_uris(&rt.state).contains(&"fake:a".to_string()));
     assert_eq!(
         rt.state.lib.editing, None,

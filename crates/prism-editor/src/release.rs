@@ -4,6 +4,18 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 type Release = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
+#[must_use = "what was released earlier may still hold memory until this is waited for"]
+pub(crate) struct EarlierReleases(Option<Receiver<()>>);
+
+impl EarlierReleases {
+    pub(crate) fn wait(self) {
+        if let Some(all_released) = self.0 {
+            let _ = all_released.recv();
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct ReleasedOffTheUiThread {
     to_the_worker: OnceLock<Sender<Release>>,
 }
@@ -20,13 +32,19 @@ impl ReleasedOffTheUiThread {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn wait_until_released(&self) {
+    pub(crate) fn everything_given_so_far(&self) -> EarlierReleases {
         let (released, all_released) = channel();
         self.release_later(Box::new(move || {
             let _ = released.send(());
         }));
-        all_released
+        EarlierReleases(Some(all_released))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_until_released(&self) {
+        self.everything_given_so_far()
+            .0
+            .expect("a release is waited for")
             .recv_timeout(std::time::Duration::from_secs(30))
             .expect("the worker releases everything it was given");
     }
