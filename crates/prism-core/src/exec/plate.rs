@@ -111,10 +111,10 @@ impl<'a> Exec<'a> {
         let matte_key = self.res.instance_key(&ms.mask.layers[matte_at].source);
         let keys = input_key.map(|k| {
             [PlateSide::Fore, PlateSide::Back]
-                .map(|side| k.derive::<MaskLayerKey>(("plate estimate", matte_key, side.code())))
+                .map(|side| k.then(("plate estimate", matte_key, side.code())))
         });
         if let Some([fore, back]) = &keys
-            && let (Some(fore), Some(back)) = (self.kept_mask(fore), self.kept_mask(back))
+            && let (Some(fore), Some(back)) = (self.kept_image(fore), self.kept_image(back))
         {
             return Ok([fore, back]);
         }
@@ -125,7 +125,7 @@ impl<'a> Exec<'a> {
             && another_layer_is_live
         {
             for (key, estimate) in keys.into_iter().zip(&estimates) {
-                self.keep_mask(key, estimate);
+                self.keep_image(key, estimate, input);
             }
         }
         Ok(estimates)

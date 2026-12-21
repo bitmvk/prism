@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 pub(super) struct Input<'i> {
@@ -47,7 +48,7 @@ fn per_cfa_color([r, g, b]: [f32; 3]) -> [f32; 4] {
 }
 
 const PASS_OUTPUT: &str = "pass output";
-const FRAMES_SHARE_PER_SHARE_OF_KEPT_PASS_OUTPUTS: u64 = 4;
+const FRAMES_BUDGET_PER_BUDGET_OF_KEPT_PASS_OUTPUTS: u64 = 2;
 
 fn pass_output_size(input: Size, pass: &crate::tool::Pass) -> Size {
     let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
@@ -65,6 +66,61 @@ fn steady_passes(
         steady.push(!changing[i] && output_keys[i].is_some() && its_inputs_are_steady);
     }
     steady
+}
+
+#[derive(Clone, Copy)]
+struct PassToKeep {
+    texels: u64,
+    bytes: u64,
+}
+
+fn outputs_worth_keeping(
+    passes: &[PassToKeep],
+    read_by_what_changes: BTreeSet<usize>,
+    steady: &[usize],
+    budget: u64,
+    runs_with: impl Fn(&BTreeSet<usize>) -> Vec<bool>,
+) -> BTreeSet<usize> {
+    let bytes_of = |kept: &BTreeSet<usize>| kept.iter().map(|&i| passes[i].bytes).sum::<u64>();
+    if bytes_of(&read_by_what_changes) <= budget {
+        return read_by_what_changes;
+    }
+    let texels_left_with = |kept: &BTreeSet<usize>| {
+        let runs = runs_with(kept);
+        (passes.iter().zip(runs))
+            .filter(|(_, runs)| *runs)
+            .map(|(pass, _)| pass.texels)
+            .sum::<u64>()
+    };
+    let mut kept = BTreeSet::new();
+    let mut texels_left = texels_left_with(&kept);
+    loop {
+        let room = budget - bytes_of(&kept);
+        let best = (steady.iter())
+            .filter(|&&i| !kept.contains(&i) && passes[i].bytes <= room)
+            .map(|&i| {
+                let mut with_it = kept.clone();
+                with_it.insert(i);
+                let saved = texels_left - texels_left_with(&with_it);
+                (saved as f64 / passes[i].bytes as f64, i, with_it)
+            })
+            .max_by(|(a, ..), (b, ..)| a.total_cmp(b));
+        match best {
+            Some((saved_per_byte, _, with_it)) if saved_per_byte > 0.0 => {
+                texels_left = texels_left_with(&with_it);
+                let (still_read, no_longer_read): (BTreeSet<usize>, BTreeSet<usize>) =
+                    with_it.iter().partition(|&&i| {
+                        let without_it = with_it.iter().copied().filter(|&k| k != i).collect();
+                        texels_left_with(&without_it) != texels_left
+                    });
+                kept = match no_longer_read.is_empty() {
+                    true => with_it,
+                    false => still_read,
+                };
+            }
+            _ => return kept,
+        }
+    }
 }
 
 struct KeptPassOutputs {
@@ -626,7 +682,7 @@ impl<'a> Exec<'a> {
                     origin_of.get(n.as_str()).cloned().unwrap_or((None, None))
                 }
                 TexRef::Mask => (mask.and_then(|mask| mask.key.cloned()), None),
-                TexRef::Coverage => (None, None),
+                TexRef::Coverage => (Some(input_key.clone()), None),
             };
             if !def.pass_enabled(pass, inst.params()) {
                 if let Some(fb) = &pass.fallback {
@@ -670,31 +726,48 @@ impl<'a> Exec<'a> {
         let makes_the_output = origin_of
             .get(graph.output.as_str())
             .and_then(|(_, from)| *from);
-        let read_by_what_changes: std::collections::HashSet<usize> = (feeders.iter().enumerate())
+        let read_by_what_changes: BTreeSet<usize> = (feeders.iter().enumerate())
             .filter(|(i, _)| !steady[*i])
             .flat_map(|(_, feeders)| feeders.iter().copied())
             .chain(makes_the_output)
+            .filter(|&i| steady[i])
             .collect();
-        let keys: HashMap<usize, Key<FrameKey>> = (output_keys.into_iter().enumerate())
-            .filter(|(i, _)| steady[*i] && read_by_what_changes.contains(i))
-            .filter_map(|(i, key)| Some((i, key?)))
-            .collect();
-        let bytes: u64 = (keys.keys())
-            .map(|&i| {
-                let pass = &graph.passes[i];
+        let passes: Vec<PassToKeep> = (graph.passes.iter())
+            .map(|pass| {
                 let size = pass_output_size(input.img.size, pass);
                 let format = crate::wgsl::assemble::tex_format(pass.writes.format);
                 let bpp = format
                     .block_copy_size(None)
                     .expect("a pass writes a format with one aspect and a fixed texel size");
-                size.w as u64 * size.h as u64 * bpp as u64
+                let texels = size.w as u64 * size.h as u64;
+                PassToKeep {
+                    texels,
+                    bytes: texels * bpp as u64,
+                }
             })
-            .sum();
-        if bytes
-            > self.eng.caches.share(Store::Frames) / FRAMES_SHARE_PER_SHARE_OF_KEPT_PASS_OUTPUTS
-        {
-            return Ok(KeptPassOutputs::none(graph));
-        }
+            .collect();
+        let budget = self.eng.caches.frames_budget()
+            / FRAMES_BUDGET_PER_BUDGET_OF_KEPT_PASS_OUTPUTS
+            / self.pass.tiles_in_this_render;
+        let steady_ones: Vec<usize> = (0..steady.len()).filter(|&i| steady[i]).collect();
+        let runs_with = |kept: &BTreeSet<usize>| {
+            KeptPassOutputs::passes_to_run(
+                graph,
+                |i| kept.contains(&i),
+                |pass| def.pass_enabled(pass, inst.params()),
+            )
+        };
+        let to_keep = outputs_worth_keeping(
+            &passes,
+            read_by_what_changes,
+            &steady_ones,
+            budget,
+            runs_with,
+        );
+        let keys: HashMap<usize, Key<FrameKey>> = (output_keys.into_iter().enumerate())
+            .filter(|(i, _)| to_keep.contains(i))
+            .filter_map(|(i, key)| Some((i, key?)))
+            .collect();
         let hits: HashMap<usize, Img> = (keys.iter())
             .filter_map(|(&i, k)| {
                 let hit = self.eng.caches.get(k, &self.ctx.hold)?;
@@ -770,5 +843,90 @@ impl<'a> Exec<'a> {
             img: out,
             ..input.clone()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL_SIZE: PassToKeep = PassToKeep {
+        texels: 100,
+        bytes: 1600,
+    };
+
+    fn chain_whose_last_pass_reads_every_earlier_one(kept: &BTreeSet<usize>) -> Vec<bool> {
+        const LAST: usize = 3;
+        let mut runs = [false, false, false, true];
+        for i in (0..LAST).rev() {
+            let read_by_the_last = true;
+            runs[i] = read_by_the_last && !kept.contains(&i);
+        }
+        runs.to_vec()
+    }
+
+    fn chain_whose_last_pass_reads_the_one_before(kept: &BTreeSet<usize>) -> Vec<bool> {
+        let nearest = (0..3).rev().find(|i| kept.contains(i));
+        (0..4)
+            .map(|i| nearest.is_none_or(|kept| i > kept))
+            .collect()
+    }
+
+    fn passes() -> [PassToKeep; 4] {
+        [FULL_SIZE; 4]
+    }
+
+    #[test]
+    fn every_output_read_by_what_changes_is_kept_when_they_all_fit() {
+        let kept = outputs_worth_keeping(
+            &passes(),
+            [0, 1, 2].into(),
+            &[0, 1, 2],
+            3 * FULL_SIZE.bytes,
+            chain_whose_last_pass_reads_every_earlier_one,
+        );
+        assert_eq!(kept, [0, 1, 2].into());
+    }
+
+    #[test]
+    fn as_many_outputs_as_fit_are_kept_when_not_all_do() {
+        let kept = outputs_worth_keeping(
+            &passes(),
+            [0, 1, 2].into(),
+            &[0, 1, 2],
+            2 * FULL_SIZE.bytes + 1,
+            chain_whose_last_pass_reads_every_earlier_one,
+        );
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn the_output_that_saves_the_most_work_per_byte_is_kept_first() {
+        let mut passes = passes();
+        passes[2].bytes = 2 * FULL_SIZE.bytes;
+        let kept = outputs_worth_keeping(
+            &passes,
+            [2].into(),
+            &[0, 1, 2],
+            FULL_SIZE.bytes,
+            chain_whose_last_pass_reads_the_one_before,
+        );
+        assert_eq!(
+            kept,
+            [1].into(),
+            "the output that does not fit gives way to the one before it"
+        );
+    }
+
+    #[test]
+    fn nothing_is_kept_without_room() {
+        let kept = outputs_worth_keeping(
+            &passes(),
+            [0, 1, 2].into(),
+            &[0, 1, 2],
+            0,
+            chain_whose_last_pass_reads_every_earlier_one,
+        );
+        assert_eq!(kept, BTreeSet::new());
     }
 }

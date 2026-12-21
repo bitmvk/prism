@@ -159,7 +159,7 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn kept_frame(&self, key: &Key<FrameKey>) -> Option<FramePixels> {
+    pub(super) fn kept_frame(&self, key: &Key<FrameKey>) -> Option<FramePixels> {
         let kept = self.eng.caches.get(key, &self.ctx.hold)?;
         let (img, pt, origin) = &*kept;
         Some(FramePixels {
@@ -169,7 +169,7 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn cache_put(&self, key: Key<FrameKey>, f: &FramePixels) {
+    pub(super) fn cache_put(&self, key: Key<FrameKey>, f: &FramePixels) {
         let bytes = img_bytes(&f.img);
         self.eng.caches.put(
             key,

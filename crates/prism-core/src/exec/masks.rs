@@ -79,7 +79,7 @@ impl<'a> Exec<'a> {
             _ => self.run_graph(inst, input, None, self.pass.scale, input_key)?,
         };
         if let Some(k) = key {
-            self.keep_mask(k, &img);
+            self.layer_put(k, &img, Arc::new([]));
         }
         Ok(img)
     }
@@ -272,13 +272,16 @@ impl<'a> Exec<'a> {
             .collect()
     }
 
-    pub(super) fn keep_mask(&self, key: Key<MaskLayerKey>, img: &Img) {
-        self.layer_put(key, img, Arc::new([]));
+    pub(super) fn keep_image(&self, key: Key<FrameKey>, img: &Img, under: &FramePixels) {
+        let kept = FramePixels {
+            img: img.clone(),
+            ..under.clone()
+        };
+        self.cache_put(key, &kept);
     }
 
-    pub(super) fn kept_mask(&self, key: &Key<MaskLayerKey>) -> Option<Img> {
-        let kept = self.eng.caches.get(key, &self.ctx.hold)?;
-        Some(kept.img.clone())
+    pub(super) fn kept_image(&self, key: &Key<FrameKey>) -> Option<Img> {
+        Some(self.kept_frame(key)?.img)
     }
 
     fn eval_mask(
@@ -288,25 +291,31 @@ impl<'a> Exec<'a> {
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<EvaluatedMask> {
         const MODIFIED_MASK: &str = "the modified mask";
+        const KEPT_PLATE: &str = "the kept plate";
         let modifiers = &ms.mask.modifiers;
         let step_keys =
             input_key.map(|k| self.keys_before_each_modifier_and_after_all(&ms.mask, k));
         let kept_key = |step: usize| {
             let keys = step_keys.as_ref()?;
-            Some(keys[step].derive::<MaskLayerKey>(MODIFIED_MASK))
+            Some(keys[step].then(MODIFIED_MASK))
         };
         let decontaminates = self.decontaminates(ms)?;
         let plate_key = input_key
             .filter(|_| decontaminates)
-            .map(|k| k.derive::<MaskLayerKey>(self.plate_key(&ms.mask)));
-        let mut plate = plate_key.as_ref().and_then(|k| self.kept_mask(k));
+            .map(|k| k.then((KEPT_PLATE, self.plate_key(&ms.mask))));
+        let mut plate = plate_key.as_ref().and_then(|k| self.kept_image(k));
         let kept_step = match decontaminates && plate.is_none() {
             true => None,
             false => (0..=modifiers.len())
                 .rev()
-                .find_map(|step| Some((step, self.kept_mask(&kept_key(step)?)?))),
+                .find_map(|step| Some((step, self.kept_image(&kept_key(step)?)?))),
         };
         let live = self.live_part_of(ms);
+        let the_next_frame_reads_the_plate = match live {
+            Some(LivePart::MaskLayer(_)) => false,
+            Some(_) => true,
+            None => self.pass.switches.live.is_none(),
+        };
         let step_to_keep = match live {
             Some(LivePart::MaskModifier(at)) => Some(at),
             Some(LivePart::Entries | LivePart::TheGroupItself) => Some(modifiers.len()),
@@ -320,9 +329,9 @@ impl<'a> Exec<'a> {
                 if let Some(split) = split {
                     let made = self.plate(ms, input, &split, input_key)?;
                     if let Some(k) = plate_key
-                        && !matches!(live, Some(LivePart::MaskLayer(_)))
+                        && the_next_frame_reads_the_plate
                     {
-                        self.keep_mask(k, &made);
+                        self.keep_image(k, &made, input);
                     }
                     plate = Some(made);
                 }
@@ -334,7 +343,7 @@ impl<'a> Exec<'a> {
             if step_to_keep == Some(step)
                 && let Some(k) = kept_key(step)
             {
-                self.keep_mask(k, &acc);
+                self.keep_image(k, &acc, input);
             }
             if let Some(m) = modifiers.get(step).filter(|m| !res.noop(m)) {
                 let mask = MaskInput {
