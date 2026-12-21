@@ -33,6 +33,12 @@ enum MosaicStep<'t> {
     WhiteBalancedAfter(&'t [Instance]),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UploadedAs {
+    TheSourceStoresIt,
+    WhiteBalancedMosaic,
+}
+
 pub(crate) fn proxy_step(scale: f32) -> f32 {
     if !(scale > 0.0 && scale.is_finite()) {
         return scale;
@@ -78,9 +84,22 @@ impl<'a> Exec<'a> {
         self.pass.use_proxy && self.pass.switches.caching
     }
 
-    fn upload_source(&mut self, region: Region) -> Result<Img> {
+    fn source_uploaded(&self) -> UploadedAs {
+        match &self.pass.src.pixels {
+            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => UploadedAs::TheSourceStoresIt,
+            SourcePixels::Mosaic(_) => {
+                match (self.raw_tools_of_the_pass().iter()).all(|t| self.res.noop(t)) {
+                    true => UploadedAs::WhiteBalancedMosaic,
+                    false => UploadedAs::TheSourceStoresIt,
+                }
+            }
+        }
+    }
+
+    fn upload_source(&mut self, region: Region, uploaded: UploadedAs) -> Result<Img> {
         let src = self.pass.src.clone();
-        let key: Key<UploadKey> = (self.pass.inputs.working.source()).key(region);
+        let key: Key<UploadKey> =
+            (self.pass.inputs.working.source()).key((region, uploaded as u32));
         if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
             return Ok((*i).clone());
         }
@@ -100,9 +119,12 @@ impl<'a> Exec<'a> {
                 );
                 self.linearized(codes, &rgb8.lut, region)?
             }
-            SourcePixels::Mosaic(_) => {
+            SourcePixels::Mosaic(m) => {
                 self.uploaded(region, wgpu::TextureFormat::R32Float, "mosaic", |y, row| {
                     src.read_mosaic_row(first_x, y, row);
+                    if uploaded == UploadedAs::WhiteBalancedMosaic {
+                        m.white_balance_row(first_x, y, row);
+                    }
                 })
             }
         };
@@ -163,7 +185,8 @@ impl<'a> Exec<'a> {
     ) -> Result<FramePixels> {
         let src = self.pass.src.clone();
         let frame = source_frame(src.size);
-        let full = self.upload_source(sreg)?;
+        let uploaded = self.source_uploaded();
+        let full = self.upload_source(sreg, uploaded)?;
         let src_site = Site {
             frame,
             scale: ReadScale::SOURCE,
@@ -182,8 +205,8 @@ impl<'a> Exec<'a> {
                     .rec()
                     .raw()
                     .expect("validation pairs a mosaic source with a raw block");
+                let raw_tools = self.raw_tools_of_the_pass();
                 let res = self.res;
-                let raw_tools = &raw.tools[..self.pass.raw_tools.min(raw.tools.len())];
                 for (k, t) in raw_tools.iter().enumerate().filter(|(_, t)| !res.noop(t)) {
                     let img = match self.res.tool(t)?.kind.graph() {
                         Some(_) => {
@@ -194,15 +217,17 @@ impl<'a> Exec<'a> {
                     };
                     linear = FramePixels { img, ..linear };
                 }
-                let wb = self.texture(linear.img.size, wgpu::TextureFormat::R32Float, "wb");
-                self.internal(
-                    WbScaleParams { wb: m.wb },
-                    &linear,
-                    src_site,
-                    &[Res::Tex(&wb)],
-                    wb.size,
-                )?;
-                linear = FramePixels { img: wb, ..linear };
+                if uploaded != UploadedAs::WhiteBalancedMosaic {
+                    let wb = self.texture(linear.img.size, wgpu::TextureFormat::R32Float, "wb");
+                    self.internal(
+                        WbScaleParams { wb: m.wb },
+                        &linear,
+                        src_site,
+                        &[Res::Tex(&wb)],
+                        wb.size,
+                    )?;
+                    linear = FramePixels { img: wb, ..linear };
+                }
                 let key = self.mosaic_key(sreg, MosaicStep::WhiteBalancedAfter(raw_tools));
                 let rgb =
                     self.run_graph(&raw.demosaic, &linear, None, ReadScale::SOURCE, Some(&key))?;
@@ -266,6 +291,11 @@ impl<'a> Exec<'a> {
             frame,
             origin: reqs_base.origin(),
         })
+    }
+
+    fn raw_tools_of_the_pass(&self) -> &'a [Instance] {
+        let tools = (self.rec().raw()).map_or(&[][..], |raw| &raw.tools);
+        &tools[..self.pass.raw_tools.min(tools.len())]
     }
 
     fn mosaic_key(&self, sreg: Region, step: MosaicStep) -> Key<FrameKey> {

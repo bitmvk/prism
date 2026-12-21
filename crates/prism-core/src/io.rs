@@ -209,6 +209,21 @@ pub struct Mosaic {
     pub noise: NoiseModel,
 }
 
+impl Mosaic {
+    pub(crate) fn white_balance_row(&self, first_x: usize, y: usize, row: &mut [f32]) {
+        const VECTORIZABLE_BLOCK: usize = 64;
+        let period = self.cfa.width as usize;
+        let gains: Vec<f32> = (0..period * VECTORIZABLE_BLOCK.div_ceil(period))
+            .map(|i| self.wb[self.cfa.color_at((first_x + i) as u32, y as u32).min(2) as usize])
+            .collect();
+        for block in row.chunks_mut(gains.len()) {
+            for (level, gain) in block.iter_mut().zip(&gains) {
+                *level *= gain;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LensInfo {
     pub camera_make: String,
