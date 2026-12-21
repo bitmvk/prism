@@ -463,7 +463,7 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
     let decode = || -> image::ImageResult<image::DynamicImage> {
         let (dec, orientation) = decoder(&src.bytes)?;
         let mut img = image::DynamicImage::from_decoder(dec)?;
-        prism_core::orientation::apply_orientation(&mut img, orientation);
+        img.apply_orientation(orientation);
         Ok(img)
     };
     let img = decode().map_err(|e| format!("can't decode it: {e}"))?;

@@ -64,7 +64,7 @@ impl SourceWalk {
     }
 }
 
-pub fn apply_orientation(image: &mut DynamicImage, orientation: Orientation) {
+pub(crate) fn apply_orientation(image: &mut DynamicImage, orientation: Orientation) {
     let Some(turn) = Turn::of(orientation) else {
         return;
     };
