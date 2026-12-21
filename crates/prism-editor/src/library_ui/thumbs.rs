@@ -24,9 +24,25 @@ const THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN: usize = 32 << 20;
 
 pub(crate) enum Loaded {
     Done(Thumb),
+    DoneAtBucket(Thumb, u32),
     Interim(Thumb),
     Develop(Option<Thumb>, DevelopFn),
     Skipped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ThumbSize {
+    pub(crate) bucket: u32,
+    pub(crate) need: u32,
+}
+
+impl ThumbSize {
+    fn for_a_tile(px: f32, bucket: u32) -> Self {
+        Self {
+            bucket,
+            need: needed(px, bucket),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,7 +603,7 @@ impl Thumbs {
         &mut self,
         clock: f64,
         tx: &mut Tx,
-        job: impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>,
+        job: impl Fn(&ThumbKey, ThumbSize, ThumbSize) -> Option<Job<Loaded>>,
     ) {
         if !self.starts_work() {
             return;
@@ -671,7 +687,8 @@ impl Thumbs {
                 }
                 NextLoad::Bucket(b) => b,
             };
-            if let Some(j) = job(&key, b, needed(px, b)) {
+            let wanted = ThumbSize::for_a_tile(px, entry.bucket());
+            if let Some(j) = job(&key, ThumbSize::for_a_tile(px, b), wanted) {
                 let entry = self.entry(&key);
                 entry.queued = Some(JobKind::LoadsPixels);
                 let generation = entry.generation;
@@ -733,7 +750,7 @@ impl Thumbs {
     fn preview_job(
         &mut self,
         clock: f64,
-        job: &impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>,
+        job: &impl Fn(&ThumbKey, ThumbSize, ThumbSize) -> Option<Job<Loaded>>,
     ) -> Option<(JobKey, Job<Loaded>)> {
         let key = self.preview.get_mut().as_ref()?.key.clone();
         if self.the_other_slot_loads(Slot::Preview, &key) {
@@ -745,7 +762,11 @@ impl Thumbs {
         let NextLoad::Bucket(b) = e.next_load(clock) else {
             return None;
         };
-        let j = job(&p.key, b, needed(px, b))?;
+        let j = job(
+            &p.key,
+            ThumbSize::for_a_tile(px, b),
+            ThumbSize::for_a_tile(px, e.bucket()),
+        )?;
         e.queued = Some(JobKind::LoadsPixels);
         Some((
             JobKey::load(Slot::Preview, p.key.clone(), e.generation, b),
@@ -816,6 +837,7 @@ impl Thumbs {
             let key = job.key.clone();
             let (t, loaded) = match r {
                 Ok(Loaded::Done(t)) => (t, job.bucket),
+                Ok(Loaded::DoneAtBucket(t, bucket)) => (t, bucket),
                 Ok(Loaded::Interim(t)) => (t, BELOW_EVERY_BUCKET),
                 Ok(Loaded::Develop(shown, develop)) => {
                     if let Some(t) = &shown {
@@ -1311,7 +1333,8 @@ mod tests {
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let job = |asked: &std::sync::Arc<std::sync::Mutex<Vec<u32>>>| {
             let asked = asked.clone();
-            move |_: &ThumbKey, b: u32, _: u32| -> Option<Job<Loaded>> {
+            move |_: &ThumbKey, now: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
+                let b = now.bucket;
                 asked.lock().unwrap().push(b);
                 Some(Box::new(move || {
                     Ok(Loaded::Done(Thumb {
@@ -1348,7 +1371,7 @@ mod tests {
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let failing = |asked: &std::sync::Arc<std::sync::atomic::AtomicU32>| {
             let asked = asked.clone();
-            move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+            move |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
                 asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Some(Box::new(|| Err("not yet".into())))
             }
@@ -1385,7 +1408,7 @@ mod tests {
 
     fn fails_once_let_go(
         wait: std::sync::mpsc::Receiver<()>,
-    ) -> impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>> {
+    ) -> impl Fn(&ThumbKey, ThumbSize, ThumbSize) -> Option<Job<Loaded>> {
         let wait = Mutex::new(Some(wait));
         move |_, _, _| {
             let wait = lock(&wait).take();
@@ -1511,7 +1534,8 @@ mod tests {
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let wait = Mutex::new(Some(wait));
         let counted = asked.clone();
-        let job = move |_: &ThumbKey, b: u32, _: u32| -> Option<Job<Loaded>> {
+        let job = move |_: &ThumbKey, now: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
+            let b = now.bucket;
             Some(
                 match counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                     0 => Box::new(|| Err("not yet".into())),
@@ -1574,7 +1598,8 @@ mod tests {
         let mut t = Thumbs::new(&AppWake::default());
         let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counted = asked.clone();
-        let job = move |_: &ThumbKey, b: u32, _: u32| -> Option<Job<Loaded>> {
+        let job = move |_: &ThumbKey, now: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
+            let b = now.bucket;
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Some(Box::new(move || {
                 Ok(Loaded::Done(Thumb {
@@ -1603,7 +1628,7 @@ mod tests {
         let _ = t.record_demand(&PHOTO, 0.0, TileSpot::AlwaysOnScreen);
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counted = asked.clone();
-        let failing = move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+        let failing = move |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Some(Box::new(|| Err("never".into())))
         };
@@ -1637,7 +1662,7 @@ mod tests {
         let mut t = Thumbs::new(&AppWake::default());
         let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counted = asked.clone();
-        let failing = move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+        let failing = move |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Some(Box::new(|| Err("never".into())))
         };
@@ -1697,7 +1722,7 @@ mod tests {
         let stands_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let job = {
             let stands_in = stands_in.clone();
-            move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+            move |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
                 let stands_in = stands_in.load(std::sync::atomic::Ordering::SeqCst);
                 Some(Box::new(move || {
                     let develop: DevelopFn = Box::new(|_, _| Err("no engine".into()));
@@ -1752,7 +1777,7 @@ mod tests {
         let loads = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let job = {
             let loads = loads.clone();
-            move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+            move |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
                 let loads = loads.load(std::sync::atomic::Ordering::SeqCst);
                 Some(Box::new(move || {
                     if loads {
@@ -1812,7 +1837,7 @@ mod tests {
         let mut t = Thumbs::new(&AppWake::default());
         let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counted = asked.clone();
-        let failing = move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+        let failing = move |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Some(Box::new(|| Err("never".into())))
         };
@@ -1944,7 +1969,8 @@ mod tests {
             .record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen)
             .pixels;
         let preview = t.record_preview_demand(&PHOTO, 2048.0).pixels;
-        let sized = |_: &ThumbKey, b: u32, _: u32| -> Option<Job<Loaded>> {
+        let sized = |_: &ThumbKey, now: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
+            let b = now.bucket;
             Some(Box::new(move || {
                 Ok(Loaded::Done(Thumb {
                     width: b,
@@ -1992,7 +2018,7 @@ mod tests {
     #[test]
     fn a_preview_whose_first_develop_finds_the_engine_busy_sharpens_once_the_engine_is_free() {
         let mut t = Thumbs::new(&AppWake::default());
-        let stand_in = |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+        let stand_in = |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
             Some(Box::new(|| {
                 let develop: DevelopFn = Box::new(|_, b| {
                     Ok(Some(Thumb {
@@ -2049,7 +2075,7 @@ mod tests {
     #[test]
     fn develops_waiting_for_an_engine_that_cannot_start_are_not_owed_work() {
         let mut t = Thumbs::new(&AppWake::default());
-        let stand_in = |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+        let stand_in = |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
             Some(Box::new(|| {
                 let develop: DevelopFn = Box::new(|_, _| Ok(None));
                 Ok(Loaded::Develop(Some(thumb(3)), develop))
@@ -2074,7 +2100,7 @@ mod tests {
         let decoded = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let decode = |decoded: &Arc<std::sync::atomic::AtomicU32>| {
             let decoded = decoded.clone();
-            move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+            move |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
                 decoded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Some(Box::new(|| {
                     let develop: DevelopFn = Box::new(|_, b| {
@@ -2114,7 +2140,7 @@ mod tests {
     fn a_preview_job_dropped_from_a_full_queue_is_asked_for_again_and_its_tile_waits_for_it() {
         let mut t = Thumbs::new(&AppWake::default());
         let go = occupy_every_loader(&mut t);
-        let never = |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+        let never = |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
             Some(Box::new(|| Ok(Loaded::Skipped)))
         };
         t.a_view_build_begins();
@@ -2159,7 +2185,8 @@ mod tests {
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let wait = Mutex::new(Some(wait));
         let asked = std::sync::atomic::AtomicU32::new(0);
-        let job = |_: &ThumbKey, b: u32, _: u32| -> Option<Job<Loaded>> {
+        let job = |_: &ThumbKey, now: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
+            let b = now.bucket;
             asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let wait = lock(&wait).take();
             Some(Box::new(move || {
@@ -2321,7 +2348,7 @@ mod tests {
     #[test]
     fn a_stand_in_does_not_report_its_dimensions_as_a_landed_aspect() {
         let mut t = Thumbs::new(&AppWake::default());
-        let job = |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+        let job = |_: &ThumbKey, _: ThumbSize, _: ThumbSize| -> Option<Job<Loaded>> {
             Some(Box::new(|| {
                 let stand_in = Thumb {
                     width: 40,

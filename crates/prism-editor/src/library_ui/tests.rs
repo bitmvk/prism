@@ -242,3 +242,35 @@ fn timing_removing_500_of_10_000_photos() {
         "removing {PHOTOS_REMOVED_AT_ONCE} of {PHOTOS_IN_A_LARGE_LIBRARY} photos: best of {TIMED_RUNS} {best:?}, {saves} library saves queued"
     );
 }
+
+#[cfg(not(target_os = "android"))]
+#[test]
+fn a_raw_thumbnail_is_made_once_at_the_size_its_tile_wants() {
+    let dir = app_dir("raw-thumb");
+    let raw = dir.join("a.dng");
+    std::fs::write(&raw, crate::media::test_files::dng(1)).unwrap();
+    let mut library = Library::load(Some(&dir), &AppWake::default());
+    let id = library.import(
+        &[(raw.to_string_lossy().into_owned(), "a.dng".to_string())],
+        now_secs(),
+        OncePlaced::Nothing,
+    )[0];
+    let [first, wanted, _] = crate::library::THUMB_BUCKETS;
+    let size = |bucket| ThumbSize { bucket, need: 1 };
+    let job = library_thumb_job(
+        Arc::new(crate::media::FolderMedia { root: dir.clone() }),
+        library.originals_dir(),
+        library.get(id).unwrap(),
+        &library,
+        size(first),
+        size(wanted),
+    );
+    assert!(matches!(job(), Ok(Loaded::DoneAtBucket(_, bucket)) if bucket == wanted));
+    let file = |bucket| library.thumb_path(id, bucket).unwrap();
+    assert!(file(wanted).exists());
+    assert!(
+        !file(first).exists(),
+        "the raw was not decoded for a smaller thumbnail on the way"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

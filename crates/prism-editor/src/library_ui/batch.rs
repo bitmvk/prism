@@ -326,13 +326,17 @@ fn remake_thumbs(s: &mut State, ids: &[PhotoId]) {
         };
         let key = ThumbKey::Library(id);
         let bucket = lib.thumbs.bucket(&key);
+        let size = ThumbSize {
+            bucket,
+            need: bucket,
+        };
         let job = library_thumb_job(
             lib.media.clone(),
             originals.clone(),
             p,
             &lib.library,
-            bucket,
-            bucket,
+            size,
+            size,
         );
         lib.thumbs.blank(&key);
         rewrites.push(Rewrite { key, bucket, job });
