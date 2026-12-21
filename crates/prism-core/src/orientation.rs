@@ -4,26 +4,24 @@ use image::{DynamicImage, ImageBuffer, Pixel};
 const TILE_SIDE_PX: usize = 32;
 
 #[derive(Clone, Copy)]
-struct Turn {
-    swaps_axes: bool,
+struct AxisSwap {
     mirrors_source_x: bool,
     mirrors_source_y: bool,
 }
 
-impl Turn {
-    fn of(orientation: Orientation) -> Option<Turn> {
-        let (swaps_axes, mirrors_source_x, mirrors_source_y) = match orientation {
-            Orientation::NoTransforms => return None,
-            Orientation::FlipHorizontal => (false, true, false),
-            Orientation::FlipVertical => (false, false, true),
-            Orientation::Rotate180 => (false, true, true),
-            Orientation::Rotate90FlipH => (true, false, false),
-            Orientation::Rotate90 => (true, false, true),
-            Orientation::Rotate270 => (true, true, false),
-            Orientation::Rotate270FlipH => (true, true, true),
+impl AxisSwap {
+    fn of(orientation: Orientation) -> Option<AxisSwap> {
+        let (mirrors_source_x, mirrors_source_y) = match orientation {
+            Orientation::NoTransforms
+            | Orientation::FlipHorizontal
+            | Orientation::FlipVertical
+            | Orientation::Rotate180 => return None,
+            Orientation::Rotate90FlipH => (false, false),
+            Orientation::Rotate90 => (false, true),
+            Orientation::Rotate270 => (true, false),
+            Orientation::Rotate270FlipH => (true, true),
         };
-        Some(Turn {
-            swaps_axes,
+        Some(AxisSwap {
             mirrors_source_x,
             mirrors_source_y,
         })
@@ -38,24 +36,17 @@ struct SourceWalk {
 }
 
 impl SourceWalk {
-    fn over(turn: Turn, width: usize, height: usize) -> SourceWalk {
+    fn over(swap: AxisSwap, width: usize, height: usize) -> SourceWalk {
         let step = |mirrored: bool, stride: usize| {
             let stride = stride as isize;
             if mirrored { -stride } else { stride }
         };
-        let along_x = step(turn.mirrors_source_x, 1);
-        let along_y = step(turn.mirrors_source_y, width);
-        let start_x = if turn.mirrors_source_x { width - 1 } else { 0 };
-        let start_y = if turn.mirrors_source_y { height - 1 } else { 0 };
-        let (per_output_x, per_output_y) = if turn.swaps_axes {
-            (along_y, along_x)
-        } else {
-            (along_x, along_y)
-        };
+        let start_x = if swap.mirrors_source_x { width - 1 } else { 0 };
+        let start_y = if swap.mirrors_source_y { height - 1 } else { 0 };
         SourceWalk {
             first: (start_y * width + start_x) as isize,
-            per_output_x,
-            per_output_y,
+            per_output_x: step(swap.mirrors_source_y, width),
+            per_output_y: step(swap.mirrors_source_x, 1),
         }
     }
 
@@ -65,40 +56,39 @@ impl SourceWalk {
 }
 
 pub(crate) fn apply_orientation(image: &mut DynamicImage, orientation: Orientation) {
-    let Some(turn) = Turn::of(orientation) else {
+    let Some(swap) = AxisSwap::of(orientation) else {
+        image.apply_orientation(orientation);
         return;
     };
     match image {
-        DynamicImage::ImageLuma8(buffer) => turn_buffer::<_, 1>(buffer, turn),
-        DynamicImage::ImageLumaA8(buffer) => turn_buffer::<_, 2>(buffer, turn),
-        DynamicImage::ImageRgb8(buffer) => turn_buffer::<_, 3>(buffer, turn),
-        DynamicImage::ImageRgba8(buffer) => turn_buffer::<_, 4>(buffer, turn),
-        DynamicImage::ImageLuma16(buffer) => turn_buffer::<_, 1>(buffer, turn),
-        DynamicImage::ImageLumaA16(buffer) => turn_buffer::<_, 2>(buffer, turn),
-        DynamicImage::ImageRgb16(buffer) => turn_buffer::<_, 3>(buffer, turn),
-        DynamicImage::ImageRgba16(buffer) => turn_buffer::<_, 4>(buffer, turn),
-        DynamicImage::ImageRgb32F(buffer) => turn_buffer::<_, 3>(buffer, turn),
-        DynamicImage::ImageRgba32F(buffer) => turn_buffer::<_, 4>(buffer, turn),
+        DynamicImage::ImageLuma8(buffer) => swap_buffer_axes::<_, 1>(buffer, swap),
+        DynamicImage::ImageLumaA8(buffer) => swap_buffer_axes::<_, 2>(buffer, swap),
+        DynamicImage::ImageRgb8(buffer) => swap_buffer_axes::<_, 3>(buffer, swap),
+        DynamicImage::ImageRgba8(buffer) => swap_buffer_axes::<_, 4>(buffer, swap),
+        DynamicImage::ImageLuma16(buffer) => swap_buffer_axes::<_, 1>(buffer, swap),
+        DynamicImage::ImageLumaA16(buffer) => swap_buffer_axes::<_, 2>(buffer, swap),
+        DynamicImage::ImageRgb16(buffer) => swap_buffer_axes::<_, 3>(buffer, swap),
+        DynamicImage::ImageRgba16(buffer) => swap_buffer_axes::<_, 4>(buffer, swap),
+        DynamicImage::ImageRgb32F(buffer) => swap_buffer_axes::<_, 3>(buffer, swap),
+        DynamicImage::ImageRgba32F(buffer) => swap_buffer_axes::<_, 4>(buffer, swap),
         other => other.apply_orientation(orientation),
     }
 }
 
-fn turn_buffer<P, const CHANNELS: usize>(buffer: &mut ImageBuffer<P, Vec<P::Subpixel>>, turn: Turn)
-where
+fn swap_buffer_axes<P, const CHANNELS: usize>(
+    buffer: &mut ImageBuffer<P, Vec<P::Subpixel>>,
+    swap: AxisSwap,
+) where
     P: Pixel,
     P::Subpixel: Default + Send + Sync,
 {
     assert_eq!(usize::from(P::CHANNEL_COUNT), CHANNELS);
     let (width, height) = (buffer.width() as usize, buffer.height() as usize);
-    let (turned_width, turned_height) = if turn.swaps_axes {
-        (height, width)
-    } else {
-        (width, height)
-    };
+    let (turned_width, turned_height) = (height, width);
     let mut turned = vec![P::Subpixel::default(); buffer.as_raw().len()];
     if width > 0 && height > 0 {
         let (source, _) = buffer.as_raw().as_chunks::<CHANNELS>();
-        let walk = SourceWalk::over(turn, width, height);
+        let walk = SourceWalk::over(swap, width, height);
         let (pixels, _) = turned.as_chunks_mut::<CHANNELS>();
         let pixels_per_band = TILE_SIDE_PX * turned_width;
         crate::util::for_each_row_in_parallel(
@@ -185,6 +175,27 @@ mod tests {
                         original.color()
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn orientations_that_keep_the_axes_turn_the_buffer_where_it_is() {
+        let keeping_the_axes = [
+            Orientation::Rotate180,
+            Orientation::FlipHorizontal,
+            Orientation::FlipVertical,
+        ];
+        for mut image in every_layout(515, 389) {
+            for orientation in keeping_the_axes {
+                let before = image.as_bytes().as_ptr();
+                apply_orientation(&mut image, orientation);
+                assert_eq!(
+                    image.as_bytes().as_ptr(),
+                    before,
+                    "{:?} {orientation:?} took a second buffer",
+                    image.color()
+                );
             }
         }
     }
