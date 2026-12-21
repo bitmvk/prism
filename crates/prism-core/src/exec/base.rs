@@ -1,3 +1,4 @@
+use super::dispatch::InsideTheResample;
 use super::*;
 
 pub(super) fn proxy_fits(size: Size, scale: f32, max_side: u32, cap: u64) -> bool {
@@ -37,6 +38,13 @@ enum MosaicStep<'t> {
 enum UploadedAs {
     TheSourceStoresIt,
     WhiteBalancedMosaic,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resampling {
+    ThroughTheWarp,
+    InChunks,
+    TexelByTexel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,6 +96,22 @@ pub(crate) fn proxy_content_key(
 impl<'a> Exec<'a> {
     pub(super) fn proxy_mode(&self) -> bool {
         self.pass.use_proxy && self.pass.switches.caching
+    }
+
+    fn src_px_per_render_px(&self, scale: ReadScale) -> [f32; 2] {
+        let src = self.pass.src.size;
+        let fpx = source_frame(src).px(self.pass.long_edge, scale);
+        [src.w as f32 / fpx.w as f32, src.h as f32 / fpx.h as f32]
+    }
+
+    fn resampling_at(&self, scale: ReadScale) -> Resampling {
+        let chunks_pay = (self.src_px_per_render_px(scale).iter())
+            .all(|&r| r >= CHUNKS_PAY_FROM_SRC_PX_PER_RENDER_PX);
+        match &self.pass.plan.layout.warp {
+            Some(_) => Resampling::ThroughTheWarp,
+            None if chunks_pay && self.gpu().workgroup_barriers_are_cheap() => Resampling::InChunks,
+            None => Resampling::TexelByTexel,
+        }
     }
 
     fn source_uploaded(&self) -> UploadedAs {
@@ -242,8 +266,21 @@ impl<'a> Exec<'a> {
             frame,
             origin: sreg.origin(),
         };
-        let matrix = match &src.pixels {
-            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => src.to_working(&self.rec().working()),
+        let out = self.texture(reqs_base.size(), crate::wgsl::WORKING, "base");
+        let developed = FramePixels {
+            img: out.clone(),
+            frame,
+            origin: reqs_base.origin(),
+        };
+        let resampling = self.resampling_at(scale);
+        let resample = ResampleInChunksParams {
+            source_to_working: src.to_working(&self.rec().working()),
+            src_px_per_render_px: self.src_px_per_render_px(scale),
+            src_size_full_res_px: [src.size.w as f32, src.size.h as f32],
+            render_origin_px: reqs_base.origin(),
+        };
+        match &src.pixels {
+            SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => {}
             SourcePixels::Mosaic(m) => {
                 let raw = self
                     .rec()
@@ -273,19 +310,28 @@ impl<'a> Exec<'a> {
                     linear = FramePixels { img: wb, ..linear };
                 }
                 let key = self.mosaic_key(sreg, MosaicStep::WhiteBalancedAfter(raw_tools));
-                let rgb =
-                    self.run_graph(&raw.demosaic, &linear, None, ReadScale::SOURCE, Some(&key))?;
+                let demosaic = &raw.demosaic;
+                let resample_params = resample.bytes();
+                let last_pass = (resampling == Resampling::InChunks
+                    && self.last_pass_can_run_inside_the_resample(demosaic)?)
+                .then_some(InsideTheResample {
+                    resample_params: &resample_params,
+                    resampled: &out,
+                });
+                let rgb = self.run_graph_with_its_last_pass(
+                    demosaic,
+                    &linear,
+                    None,
+                    ReadScale::SOURCE,
+                    Some(&key),
+                    last_pass,
+                )?;
+                if last_pass.is_some() {
+                    return Ok(developed);
+                }
                 linear = FramePixels { img: rgb, ..linear };
-                src.to_working(&self.rec().working())
             }
-        };
-        let fpx = frame.px(self.pass.long_edge, scale);
-        let out = self.texture(reqs_base.size(), crate::wgsl::WORKING, "base");
-        let inv = [
-            src.size.w as f32 / fpx.w as f32,
-            src.size.h as f32 / fpx.h as f32,
-        ];
-        let size = [src.size.w as f32, src.size.h as f32];
+        }
         let site = Site {
             frame,
             scale,
@@ -293,48 +339,42 @@ impl<'a> Exec<'a> {
             probe: None,
         };
         let outputs = [Res::Tex(&out)];
+        let ResampleInChunksParams {
+            source_to_working,
+            src_px_per_render_px,
+            src_size_full_res_px,
+            ..
+        } = resample;
         match &self.pass.plan.layout.warp {
             Some(w) => {
                 let mut t = [[0.0f32; 4]; WARP_TABLE];
                 for (row, k) in t.iter_mut().zip(crate::warp::table(w, WARP_TABLE)) {
                     *row = [k[0], k[1], k[2], 0.0];
                 }
+                let [w_px, h_px] = src_size_full_res_px;
                 let params = ResampleWarpParams {
-                    source_to_working: matrix,
-                    src_px_per_render_px: inv,
-                    src_size_full_res_px: size,
-                    centre_src_px: [w.centre[0] * size[0], w.centre[1] * size[1]],
-                    radius_normalisation_src_px: w.max_radius(size),
+                    source_to_working,
+                    src_px_per_render_px,
+                    src_size_full_res_px,
+                    centre_src_px: [w.centre[0] * w_px, w.centre[1] * h_px],
+                    radius_normalisation_src_px: w.max_radius(src_size_full_res_px),
                     t: UniformArray(t),
                 };
                 self.internal(params, &linear, site, &outputs, out.size)?;
             }
-            None if self.gpu().workgroup_barriers_are_cheap()
-                && inv
-                    .iter()
-                    .all(|&r| r >= CHUNKS_PAY_FROM_SRC_PX_PER_RENDER_PX) =>
-            {
-                let params = ResampleInChunksParams {
-                    source_to_working: matrix,
-                    src_px_per_render_px: inv,
-                    src_size_full_res_px: size,
-                };
-                self.internal(params, &linear, site, &outputs, out.size)?;
+            None if resampling == Resampling::InChunks => {
+                self.internal(resample, &linear, site, &outputs, out.size)?;
             }
             None => {
                 let params = ResampleParams {
-                    source_to_working: matrix,
-                    src_px_per_render_px: inv,
-                    src_size_full_res_px: size,
+                    source_to_working,
+                    src_px_per_render_px,
+                    src_size_full_res_px,
                 };
                 self.internal(params, &linear, site, &outputs, out.size)?;
             }
         }
-        Ok(FramePixels {
-            img: out,
-            frame,
-            origin: reqs_base.origin(),
-        })
+        Ok(developed)
     }
 
     fn raw_tools_of_the_pass(&self) -> &'a [Instance] {

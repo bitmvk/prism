@@ -40,6 +40,7 @@ internal_params! {
         source_to_working: Mat3,
         src_px_per_render_px: [f32; 2],
         src_size_full_res_px: [f32; 2],
+        render_origin_px: [i32; 2],
     }
     ResampleWarp => ResampleWarpParams {
         source_to_working: Mat3,
@@ -82,7 +83,7 @@ internal_params! {
     OutputSharpenFinish => OutputSharpenFinishParams { sigma_px: f32, strength: f32 }
 }
 
-const INTERNAL_WGSL: [(&str, &str); 31] = [
+const INTERNAL_WGSL: [(&str, &str); 32] = [
     ("resample.wgsl", include_str!("wgsl/internal/resample.wgsl")),
     (
         "resample_in_chunks.wgsl",
@@ -97,6 +98,10 @@ const INTERNAL_WGSL: [(&str, &str); 31] = [
         include_str!("wgsl/internal/linearize_codes.wgsl"),
     ),
     ("wb_scale.wgsl", include_str!("wgsl/internal/wb_scale.wgsl")),
+    (
+        "resample_in_chunks_main.wgsl",
+        include_str!("wgsl/internal/resample_in_chunks_main.wgsl"),
+    ),
     (
         "stamp_into.wgsl",
         include_str!("wgsl/internal/stamp_into.wgsl"),
@@ -442,6 +447,18 @@ impl LinearizeCodesParams {
         Self {
             value_of_each_code: UniformArray(std::array::from_fn(|row| rows[row])),
         }
+    }
+}
+
+pub(crate) struct ResampleOfAPass {
+    pub(crate) uniform: String,
+    pub(crate) wgsl: String,
+}
+
+pub(crate) fn resample_in_chunks_of_a_pass() -> ResampleOfAPass {
+    ResampleOfAPass {
+        uniform: ResampleInChunksParams::uniform_decl(PARAMS_GROUP, PARAMS_BINDING, "p"),
+        wgsl: expanded_internal_wgsl("resample_in_chunks_main.wgsl"),
     }
 }
 

@@ -40,6 +40,12 @@ fn per_cfa_color([r, g, b]: [f32; 3]) -> [f32; 4] {
     [r, g, b, NO_FOURTH_CFA_COLOR]
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct InsideTheResample<'r> {
+    pub(super) resample_params: &'r [u8],
+    pub(super) resampled: &'r Img,
+}
+
 const PASS_OUTPUT: &str = "pass output";
 const FRAMES_SHARE_PER_SHARE_OF_KEPT_PASS_OUTPUTS: u64 = 4;
 
@@ -420,6 +426,30 @@ impl<'a> Exec<'a> {
         scale: ReadScale,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
+        self.run_graph_with_its_last_pass(inst, input, mask, scale, input_key, None)
+    }
+
+    pub(super) fn last_pass_can_run_inside_the_resample(&self, inst: &Instance) -> Result<bool> {
+        let def = self.res.tool(inst)?;
+        let Some((graph, last)) = (def.kind.graph()).and_then(|g| Some((g, g.passes.last()?)))
+        else {
+            return Ok(false);
+        };
+        Ok(last.writes.name == graph.output
+            && def.pass_enabled(last, inst.params())
+            && !self.keeps_pass_outputs_of(inst)
+            && can_run_inside_the_resample(last))
+    }
+
+    pub(super) fn run_graph_with_its_last_pass(
+        &mut self,
+        inst: &Instance,
+        input: &FramePixels,
+        mask: Option<&Img>,
+        scale: ReadScale,
+        input_key: Option<&Key<FrameKey>>,
+        last_pass: Option<InsideTheResample>,
+    ) -> Result<Img> {
         let def = self.res.tool(inst)?;
         let graph = def
             .kind
@@ -473,12 +503,18 @@ impl<'a> Exec<'a> {
                 }
                 continue;
             }
-            let unit = self.pass_unit_of(def, graph, pass)?;
+            let is_last = i + 1 == graph.passes.len();
+            let inside_the_resample = last_pass.filter(|_| is_last);
+            let unit = match inside_the_resample {
+                Some(_) => self.pass_inside_the_resample_unit_of(def, graph, pass)?,
+                None => self.pass_unit_of(def, graph, pass)?,
+            };
             let size = pass_output_size(input.img.size, pass);
             let format = crate::wgsl::assemble::tex_format(pass.writes.format);
-            let out = match pass.form.writes_every_texel() {
-                true => self.texture(size, format, &pass.name),
-                false => self.zeroed_texture(size, format, &pass.name),
+            let out = match (inside_the_resample, pass.form.writes_every_texel()) {
+                (Some(resample), _) => resample.resampled.clone(),
+                (None, true) => self.texture(size, format, &pass.name),
+                (None, false) => self.zeroed_texture(size, format, &pass.name),
             };
             #[cfg(feature = "test-util")]
             if let (crate::tool::PassForm::Raw(crate::tool::PassWrites::EveryTexel), Some(marker)) =
@@ -513,12 +549,12 @@ impl<'a> Exec<'a> {
                     Input::of(input),
                     site,
                     Binds {
-                        staged_params: None,
+                        staged_params: inside_the_resample.map(|r| r.resample_params),
                         image_under_dabs: None,
                         g1: &g1,
                         g2: &g2,
                     },
-                    size,
+                    out.size,
                 );
             }
             if let Some(key) = kept.keys.get(&i) {
@@ -551,6 +587,19 @@ impl<'a> Exec<'a> {
             pass: pass.name.clone(),
         };
         self.eng.unit(key, || pass_unit(def, graph, pass))
+    }
+
+    fn pass_inside_the_resample_unit_of(
+        &self,
+        def: &Tool,
+        graph: &crate::tool::FilterGraph,
+        pass: &crate::tool::Pass,
+    ) -> Result<Arc<ShaderUnit>> {
+        let key = ShaderUnitKey::PassInsideTheResample {
+            tool: ToolVersion::of(def),
+            pass: pass.name.clone(),
+        };
+        (self.eng).unit(key, || pass_inside_the_resample_unit(def, graph, pass))
     }
 
     fn keeps_pass_outputs_of(&self, inst: &Instance) -> bool {

@@ -60,8 +60,8 @@ use crate::tool::{
 };
 use crate::util::{ContentHash, mix};
 use crate::wgsl::assemble::{
-    ShaderUnit, dab_unit, geometry_unit, image_under_dabs_unit, looks_under_its_dabs, pass_unit,
-    pixel_unit,
+    ShaderUnit, can_run_inside_the_resample, dab_unit, geometry_unit, image_under_dabs_unit,
+    looks_under_its_dabs, pass_inside_the_resample_unit, pass_unit, pixel_unit,
 };
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
 use crate::wgsl::globals::{
@@ -338,7 +338,10 @@ impl ShaderUnitKey {
             Self::Pixel { tools, .. } | Self::Geometry(tools) => {
                 tools.iter().map(|t| &t.id).collect()
             }
-            Self::Dabs(tool) | Self::ImageUnderDabs(tool) | Self::Pass { tool, .. } => {
+            Self::Dabs(tool)
+            | Self::ImageUnderDabs(tool)
+            | Self::Pass { tool, .. }
+            | Self::PassInsideTheResample { tool, .. } => {
                 vec![&tool.id]
             }
         }
@@ -357,6 +360,10 @@ pub(crate) enum ShaderUnitKey {
     Dabs(ToolVersion),
     ImageUnderDabs(ToolVersion),
     Pass {
+        tool: ToolVersion,
+        pass: String,
+    },
+    PassInsideTheResample {
         tool: ToolVersion,
         pass: String,
     },

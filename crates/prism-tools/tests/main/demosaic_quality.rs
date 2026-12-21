@@ -176,3 +176,48 @@ fn interpolating_square_roots_keeps_the_light_of_shadows_buried_in_noise() {
         );
     }
 }
+
+#[test]
+fn a_demosaic_averaged_as_it_runs_equals_one_averaged_after_writing_every_source_texel() {
+    const SMALLEST_TILES: u32 = 160;
+    let size = Size::new(400, 272);
+    let scene = detailed_scene(size);
+    for pattern in PATTERNS {
+        let cfa = Cfa::bayer(pattern);
+        let mosaic = noisy_mosaic(&scene, size, &cfa, (1e-4, 1e-3));
+        for demosaic in [LMMSE, MHC] {
+            for max_tile in [size.w, SMALLEST_TILES] {
+                for scale in [0.5, 0.31, 0.12].map(RenderScale::new) {
+                    let shrunk = |keeps_its_passes: bool| {
+                        let eng = engine();
+                        eng.set_max_tile(max_tile);
+                        eng.set_proxy_enabled(false);
+                        let source =
+                            mosaic_texels_source("shrunk", size, cfa.clone(), mosaic.clone());
+                        let source = with_camera_white_balance(source, [2.13, 1.0, 1.57]);
+                        let mut rec = add_photo(&eng, source);
+                        eng.set_demosaic(&mut rec, &ToolId::new(demosaic)).unwrap();
+                        let view = RenderRequest::full(scale);
+                        let render = match keeps_its_passes {
+                            true => {
+                                let dragged = rec.raw().unwrap().demosaic.id();
+                                Render::live_preview(view, dragged, NEVER_STALE)
+                            }
+                            false => Render::preview(view, NEVER_STALE),
+                        };
+                        let (rendered, stats) = eng.render(&rec, &render, Working).unwrap();
+                        (rendered.data, stats.dispatches)
+                    };
+                    let (averaged_after, separate_dispatches) = shrunk(true);
+                    let (averaged_as_it_runs, dispatches) = shrunk(false);
+                    let case = format!("{demosaic} {pattern} at {scale:?} in tiles of {max_tile}");
+                    assert!(
+                        dispatches < separate_dispatches,
+                        "{case}: {dispatches} against {separate_dispatches}"
+                    );
+                    assert!(averaged_as_it_runs == averaged_after, "{case}");
+                }
+            }
+        }
+    }
+}
