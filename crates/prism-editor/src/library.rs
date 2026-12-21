@@ -1624,13 +1624,14 @@ impl Library {
         let thumbs = dir.join(THUMBS_DIR);
         let mut plan = Plan::default();
         let upright = dir.join(THUMBS_UPRIGHT_MARK);
-        let unedited_files: Vec<PathBuf> = unedited
-            .iter()
-            .flat_map(|&id| thumb_files(&thumbs, id))
-            .collect();
+        let (possibly_on_their_side, their_thumbs) = (unedited.clone(), thumbs.clone());
         let picks = dir.join(PICKER_DECODED_THUMBS_DIR);
         plan.then(move |plan| {
             if !upright.exists() {
+                let unedited_files = possibly_on_their_side
+                    .into_iter()
+                    .flat_map(|id| thumb_files(&their_thumbs, id))
+                    .collect::<Vec<_>>();
                 plan.then_remove_each(unedited_files);
                 plan.then_remove_the_dir(picks, "the picker's thumbnails");
                 plan.then(move |_| mark(&upright, "the thumbnails upright"));

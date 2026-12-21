@@ -186,7 +186,8 @@ impl State {
         let wake = crate::jobs::AppWake::default();
         let app_data = app_data::AppData::load(dir, &wake);
         if app_data.dir().is_some() {
-            crate::diag::init(app_data.dir(), media.platform_diagnostics());
+            let asked_later = media.clone();
+            crate::diag::init(app_data.dir(), move || asked_later.platform_diagnostics());
         }
         let no_storage = !cfg!(test) && app_data.dir().is_none();
         let mut s = Self {

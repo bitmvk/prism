@@ -206,6 +206,7 @@ impl ToolSet {
         for (id, e) in errors {
             eprintln!("prism: tool package `{id}` doesn't register: {e}");
         }
+        crate::icons::draw_ahead_the_icons_of(reg.tools());
         reg
     }
 }
