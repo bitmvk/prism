@@ -3667,11 +3667,12 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     }
     tap(&mut rt, "library-reset");
     tap(&mut rt, "reset-ok");
-    settle(&mut rt, "reset", |s| s.lib.batch.is_none() && idle(s));
+    settle(&mut rt, "reset", |s| s.lib.batch.is_none());
     assert_eq!(
         toast_text(&rt.state),
         format!("Reset the edits of {} photos", ids.len())
     );
+    settle(&mut rt, "thumbnails remade", idle);
     for &id in &ids {
         assert!(!rt.state.lib.library.get(id).unwrap().edited);
         wait_for(&mut rt, "its thumbnail again", |rt| developed(rt, id));
