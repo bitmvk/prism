@@ -750,7 +750,7 @@ impl SourceImage {
         let mut img =
             image::DynamicImage::from_decoder(dec).map_err(|e| IoError::Decode(e.to_string()))?;
         drop(bytes);
-        img.apply_orientation(exif_orientation);
+        crate::orientation::apply_orientation(&mut img, exif_orientation);
         let space = if format == Some(image::ImageFormat::OpenExr) {
             ColorSpace::builtin("linear-srgb").unwrap()
         } else {
