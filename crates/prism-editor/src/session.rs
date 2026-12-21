@@ -5,11 +5,11 @@ pub(crate) mod view;
 use crate::clock_debounce::ClockDebounce;
 use crate::document::Document;
 use crate::jobs::{AppWake, Background};
-use crate::open::{EmbeddedOut, OpenErr, Opened, ProxyUpgradeOut};
+use crate::open::{EmbeddedSlot, OpenErr, Opened, ProxyUpgradeOut};
 use crate::render::{PreviewOut, SLOW_RENDER_MS};
 use prism_core::edit::SourceId;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -411,7 +411,7 @@ impl Session {
 pub(crate) struct Opening {
     next_jobs: SessionJobs,
     pub(crate) opened: Background<Result<Opened, OpenErr>>,
-    pub(crate) embedded: Arc<Mutex<Option<EmbeddedOut>>>,
+    pub(crate) embedded: EmbeddedSlot,
     library_photo: Option<crate::library::PhotoId>,
 }
 
@@ -420,7 +420,7 @@ impl Opening {
         Self {
             next_jobs: SessionJobs::new(wake),
             opened: wake.background(),
-            embedded: Arc::default(),
+            embedded: EmbeddedSlot::default(),
             library_photo,
         }
     }

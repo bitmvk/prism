@@ -62,6 +62,9 @@ pub(crate) enum At {
     PreviewRendered,
     TileBatchStarted,
     TileBatchAbandoned,
+    EmbeddedPreviewStarted,
+    EmbeddedPreviewFinished,
+    FullOpenDecodeStarting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

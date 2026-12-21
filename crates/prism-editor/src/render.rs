@@ -2741,8 +2741,7 @@ fn poll_the_open(s: &mut State) -> Needs {
 }
 
 fn show_the_embedded_preview(s: &mut State) -> Needs {
-    let embedded = (s.opening.as_ref())
-        .and_then(|o| o.embedded.lock().unwrap_or_else(|p| p.into_inner()).take());
+    let embedded = s.opening.as_ref().and_then(|o| o.embedded.take());
     let Some(emb) = embedded else {
         return Needs::NOTHING;
     };

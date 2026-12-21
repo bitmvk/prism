@@ -3239,8 +3239,89 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     );
 }
 
+const PREVIEW_THREAD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn signal_when_reached(at: crate::test_seam::At) -> Mutex<std::sync::mpsc::Receiver<()>> {
+    let (reached, signal) = std::sync::mpsc::channel();
+    crate::test_seam::on(at, move || {
+        let _ = reached.send(());
+    });
+    Mutex::new(signal)
+}
+
+fn hold_the_full_decode_until_the_preview_finishes() {
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    crate::test_seam::on(crate::test_seam::At::FullOpenDecodeStarting, move || {
+        finished
+            .lock()
+            .unwrap()
+            .recv_timeout(PREVIEW_THREAD_PATIENCE)
+            .expect("the preview finishes beside the decode");
+    });
+}
+
+struct NothingSaved;
+
+impl EditStore for NothingSaved {
+    fn load(&self, _: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
+        Ok(None)
+    }
+    fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
+        Ok(())
+    }
+}
+
+fn open_a_raw_with_a_preview_into(slot: &crate::open::EmbeddedSlot) {
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU").engine;
+    let session = crate::session::Session::none(&crate::jobs::AppWake::default());
+    crate::open::open_photo_with(
+        &eng,
+        &session.life(),
+        slot,
+        &crate::jobs::AppWake::default(),
+        &NothingSaved,
+        &crate::open::DEFAULT_RAW_TOOLS,
+        None,
+        rune::FileHandle::from_bytes("a.dng", synthetic_dng_with_preview(640, 480, 1, true)),
+    )
+    .expect("open");
+}
+
+#[test]
+fn the_full_decode_does_not_wait_for_the_embedded_preview_nor_let_it_arrive_afterwards() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    crate::test_seam::on(crate::test_seam::At::EmbeddedPreviewStarted, move || {
+        let _ = held.lock().unwrap().recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let finished = finished.lock().unwrap();
+    let slot = crate::open::EmbeddedSlot::default();
+
+    open_a_raw_with_a_preview_into(&slot);
+    assert!(
+        finished.try_recv().is_err(),
+        "the photo opened while its preview was still decoding"
+    );
+    release.send(()).expect("the preview thread is waiting");
+    finished
+        .recv_timeout(PREVIEW_THREAD_PATIENCE)
+        .expect("the preview thread ends");
+    assert!(slot.take().is_none(), "a late preview is never published");
+}
+
+#[test]
+fn an_embedded_preview_decoded_before_the_full_photo_is_published() {
+    hold_the_full_decode_until_the_preview_finishes();
+    let slot = crate::open::EmbeddedSlot::default();
+    open_a_raw_with_a_preview_into(&slot);
+    assert!(slot.take().is_some());
+    assert!(slot.take().is_none(), "a preview is taken once");
+}
+
 #[test]
 fn three_stage_open_order_no_black_frames_and_clean_status() {
+    hold_the_full_decode_until_the_preview_finishes();
     let bytes = synthetic_dng_with_preview(3600, 2400, 6, true);
     let mut rt = runtime();
     rt.frame(0.0);
