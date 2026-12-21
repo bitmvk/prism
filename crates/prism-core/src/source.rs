@@ -180,4 +180,22 @@ mod tests {
         drop(second);
         assert_eq!(copying(), [0, 0], "no photo is open");
     }
+
+    #[test]
+    fn a_finished_render_keeps_one_upload_buffer() {
+        const UPLOADED_IN_SEVERAL_BANDS: Size = Size::new(2048, 1536);
+        let eng = crate::engine::KeyedEngine::new(
+            crate::testing::gpu(),
+            crate::registry::Registry::new(crate::registry::DeviceLimits::DESKTOP),
+        )
+        .engine;
+        let photo = add_photo(
+            &eng,
+            rgb_source("several bands", UPLOADED_IN_SEVERAL_BANDS, |_, _| [0.5; 3]),
+        );
+        let request = crate::RenderRequest::full(crate::RenderScale::SOURCE);
+        let render = crate::render::Render::final_render(request);
+        (eng.render(&photo, &render, crate::render::Working)).unwrap();
+        assert_eq!(eng.gpu().staging().uploads_copying(), 1);
+    }
 }

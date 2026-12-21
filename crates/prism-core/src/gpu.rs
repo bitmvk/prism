@@ -83,6 +83,10 @@ impl Staging {
         *self.uploads.lock() = UploadStaging::default();
     }
 
+    pub(crate) fn keep_one_upload_buffer(&self) {
+        self.uploads.lock().copying.truncate(1);
+    }
+
     #[cfg(test)]
     pub(crate) fn uploads_copying(&self) -> usize {
         self.uploads.lock().copying.len()
@@ -403,19 +407,23 @@ impl GpuContext {
     }
 
     fn mapped_upload_staging(&self, bytes: u64) -> wgpu::Buffer {
-        let oldest = self.staging.uploads.lock().oldest_once_enough_are_copying();
-        let reused = oldest.filter(|copying| {
-            copying.buffer.size() >= bytes && self.wait_for(copying.submitted.clone()).is_ok()
-        });
-        match reused {
-            Some(copied) => copied.buffer,
-            None => self.create_buffer(&wgpu::BufferDescriptor {
+        self.copied_upload_staging(bytes).unwrap_or_else(|| {
+            self.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("upload staging"),
                 size: bytes.max(UPLOAD_CHUNK_BYTES),
                 usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: true,
-            }),
+            })
+        })
+    }
+
+    fn copied_upload_staging(&self, bytes: u64) -> Option<wgpu::Buffer> {
+        self.device.poll(wgpu::PollType::Poll).ok()?;
+        let oldest = (self.staging.uploads.lock()).oldest_if_copied_or_enough_are_copying()?;
+        if !oldest.is_mapped_again() {
+            self.wait_for(oldest.submitted.clone()).ok()?;
         }
+        (oldest.is_mapped_again() && oldest.buffer.size() >= bytes).then_some(oldest.buffer)
     }
 
     fn copy_staged_rows(&self, staging: wgpu::Buffer, tex: &wgpu::Texture, rows: StagedRows) {
@@ -435,7 +443,11 @@ impl GpuContext {
             rows.destination(tex),
             rows.extent(),
         );
-        enc.map_buffer_on_submit(&staging, wgpu::MapMode::Write, .., |_| {});
+        let mapped_again = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let copied = mapped_again.clone();
+        enc.map_buffer_on_submit(&staging, wgpu::MapMode::Write, .., move |mapped| {
+            copied.store(mapped.is_ok(), Ordering::Release)
+        });
         let submitted = self.submit([enc.finish()]);
         self.staging
             .uploads
@@ -444,6 +456,7 @@ impl GpuContext {
             .push_back(CopyingStaging {
                 buffer: staging,
                 submitted,
+                mapped_again,
             });
     }
 
@@ -782,6 +795,13 @@ const UPLOADS_COPYING_AT_ONCE: usize = 4;
 struct CopyingStaging {
     buffer: wgpu::Buffer,
     submitted: wgpu::SubmissionIndex,
+    mapped_again: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl CopyingStaging {
+    fn is_mapped_again(&self) -> bool {
+        self.mapped_again.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -790,9 +810,10 @@ struct UploadStaging {
 }
 
 impl UploadStaging {
-    fn oldest_once_enough_are_copying(&mut self) -> Option<CopyingStaging> {
+    fn oldest_if_copied_or_enough_are_copying(&mut self) -> Option<CopyingStaging> {
+        let copied = (self.copying.front()).is_some_and(CopyingStaging::is_mapped_again);
         let enough = self.copying.len() >= UPLOADS_COPYING_AT_ONCE;
-        enough.then(|| self.copying.pop_front()).flatten()
+        self.copying.pop_front_if(|_| copied || enough)
     }
 }
 
@@ -2140,7 +2161,25 @@ mod tests {
         assert_eq!(staged, uploads * size.w as u64 * size.h as u64 * 4);
         let bytes_the_buffers_hold = UPLOADS_COPYING_AT_ONCE as u64 * UPLOAD_CHUNK_BYTES;
         assert!(staged > bytes_the_buffers_hold);
-        assert_eq!(gpu.staging.uploads_copying(), UPLOADS_COPYING_AT_ONCE);
+        assert!((1..=UPLOADS_COPYING_AT_ONCE).contains(&gpu.staging.uploads_copying()));
+    }
+
+    fn upload_one_staged_band(gpu: &GpuContext) {
+        const SIDE_OF_A_BAND_WORTH_STAGING: u32 = 1024;
+        let size = Size::new(SIDE_OF_A_BAND_WORTH_STAGING, SIDE_OF_A_BAND_WORTH_STAGING);
+        let img = Img::new(gpu, size, FORMAT, "one band");
+        img.fill_rows(gpu, |_, row: &mut [f32]| row.fill(0.5));
+    }
+
+    #[test]
+    fn uploads_further_apart_than_a_copy_takes_share_one_staging_buffer() {
+        let gpu = crate::testing::gpu().counted_separately();
+        for _ in 0..UPLOADS_COPYING_AT_ONCE {
+            upload_one_staged_band(&gpu);
+            gpu.wait().unwrap();
+        }
+        assert_eq!(gpu.counts().buffers_created, 1);
+        assert_eq!(gpu.counts().submits, UPLOADS_COPYING_AT_ONCE as u64);
     }
 
     #[test]

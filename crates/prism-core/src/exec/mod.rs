@@ -521,6 +521,7 @@ impl RenderCtx<'_> {
                 work(&mut ex)
             })
         })();
+        self.eng.gpu().staging().keep_one_upload_buffer();
         Planned { plan, result }
     }
 }
