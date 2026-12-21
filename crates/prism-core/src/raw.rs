@@ -44,12 +44,24 @@ pub(crate) struct FullRes {
 }
 
 impl FullRes {
-    pub(crate) fn texels(&self, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
-        self.dev.texels((&self.data).into(), xs, ys)
+    pub(crate) fn read_rgba_row(&self, first_x: usize, y: usize, row: &mut [[f32; 4]]) {
+        match (&self.data).into() {
+            DevData::U16(d) => self.dev.texel_row(d, first_x, y, row),
+            DevData::F32(d) => self.dev.texel_row(d, first_x, y, row),
+        }
     }
 
-    pub(crate) fn mosaic_texels(&self, xs: Range<usize>, ys: Range<usize>) -> Vec<f32> {
-        self.dev.mosaic_texels((&self.data).into(), xs, ys)
+    pub(crate) fn read_mosaic_row(&self, first_x: usize, y: usize, row: &mut [f32]) {
+        assert_eq!(
+            self.dev.kind,
+            DevKind::Cfa,
+            "only a CFA sensor develops to single-channel mosaic rows"
+        );
+        let xs = first_x..first_x + row.len();
+        match (&self.data).into() {
+            DevData::U16(d) => self.dev.mosaic_row(d, xs, y, row),
+            DevData::F32(d) => self.dev.mosaic_row(d, xs, y, row),
+        }
     }
 }
 
@@ -1316,30 +1328,39 @@ impl Develop {
         xs: Range<usize>,
         ys: Range<usize>,
     ) -> Vec<[f32; 4]> {
-        let matrix = self.cam_to_rec2020();
         let mut out = vec![[0.0f32; 4]; xs.len() * ys.len()];
         fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
-            let y = ys.start + row;
-            let texels_at = texels.iter_mut().zip(xs.clone());
-            match self.kind {
-                DevKind::Cfa => {
-                    let mut levels = vec![0.0; xs.len()];
-                    self.mosaic_row(data, xs.clone(), y, &mut levels);
-                    texels_at
-                        .zip(levels)
-                        .for_each(|((t, _), level)| *t = [level, 0.0, 0.0, 1.0]);
-                }
-                DevKind::LinearRgb => texels_at.for_each(|(t, x)| {
-                    let v = matrix.apply(self.camera_rgb(data, x, y));
-                    *t = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
-                }),
-                DevKind::Mono => texels_at.for_each(|(t, x)| {
-                    let v = self.mono_light(data, x, y);
-                    *t = [v, v, v, 1.0];
-                }),
-            }
+            self.texel_row(data, xs.start, ys.start + row, texels);
         });
         out
+    }
+
+    fn texel_row<S: RawSample>(
+        &self,
+        data: &[S],
+        first_x: usize,
+        y: usize,
+        texels: &mut [[f32; 4]],
+    ) {
+        let xs = first_x..first_x + texels.len();
+        match self.kind {
+            DevKind::Cfa => {
+                let mut levels = vec![0.0; texels.len()];
+                self.mosaic_row(data, xs, y, &mut levels);
+                (texels.iter_mut().zip(levels)).for_each(|(t, level)| *t = [level, 0.0, 0.0, 1.0]);
+            }
+            DevKind::LinearRgb => {
+                let matrix = self.cam_to_rec2020();
+                texels.iter_mut().zip(xs).for_each(|(t, x)| {
+                    let v = matrix.apply(self.camera_rgb(data, x, y));
+                    *t = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
+                });
+            }
+            DevKind::Mono => texels.iter_mut().zip(xs).for_each(|(t, x)| {
+                let v = self.mono_light(data, x, y);
+                *t = [v, v, v, 1.0];
+            }),
+        }
     }
 
     fn mosaic_texels(&self, data: DevData, xs: Range<usize>, ys: Range<usize>) -> Vec<f32> {
@@ -1903,8 +1924,9 @@ mod tests {
                 .map(|i| (i * 37 % 256) as u8)
                 .collect();
             let rgb8 = Rgb8Pixels::new(bytes, channels, lut);
-            let codes = rgb8.rgba_codes(size.w as usize, 0..size.w as usize, 0..size.h as usize);
-            let linear = codes.texels.iter().map(|c| rgb8.linear(*c)).collect();
+            let mut codes = vec![[0u8; 4]; (size.w * size.h) as usize];
+            rgb8.write_rgba_codes(0, &mut codes);
+            let linear = codes.iter().map(|c| rgb8.linear(*c)).collect();
             let binned = |pixels: SourcePixels| {
                 let id = SourceId("codes".into());
                 let src = SourceImage::new(id, 1, size, Primaries::REC709, pixels);
@@ -1989,7 +2011,10 @@ mod tests {
                     dev,
                     data: RawImageData::Integer(data.clone()),
                 };
-                let tile = full.texels(1..ow, 2..oh);
+                let mut tile = vec![[0.0; 4]; (ow - 1) * (oh - 2)];
+                for (row, y) in tile.chunks_mut(ow - 1).zip(2..oh) {
+                    full.read_rgba_row(1, y, row);
+                }
                 let expected: Vec<[f32; 4]> = (2..oh)
                     .flat_map(|y| want[y * ow + 1..(y + 1) * ow].iter().copied())
                     .collect();

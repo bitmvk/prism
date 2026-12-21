@@ -3,6 +3,7 @@ use crate::edit::{EditRecord, InstanceId};
 use crate::exec::Region;
 use crate::geom::Size;
 use crate::lock::Leaf;
+use crate::util::fill_rows_in_parallel;
 use crate::wgsl::assemble::{Bind, ShaderUnit, ShaderUnitId};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -78,6 +79,7 @@ pub struct GpuContext {
     counters: Arc<GpuCounters>,
     frames_in_flight: Arc<Leaf<FramesInFlight>>,
     idle_readback: Arc<Leaf<Readback>>,
+    upload_staging: Arc<Leaf<UploadStaging>>,
     shared_by_every_test_of_the_process: bool,
     pipelines_on_disk: PipelinesOnDisk,
 }
@@ -106,6 +108,7 @@ impl GpuContext {
             counters: Arc::default(),
             frames_in_flight: Arc::default(),
             idle_readback: Arc::default(),
+            upload_staging: Arc::default(),
             shared_by_every_test_of_the_process: false,
             pipelines_on_disk: PipelinesOnDisk::default(),
         }
@@ -155,6 +158,7 @@ impl GpuContext {
             counters: Arc::default(),
             frames_in_flight: Arc::default(),
             idle_readback: Arc::default(),
+            upload_staging: Arc::default(),
             shared_by_every_test_of_the_process: false,
             pipelines_on_disk: PipelinesOnDisk::default(),
         }
@@ -164,6 +168,7 @@ impl GpuContext {
         Self {
             counters: Arc::default(),
             idle_readback: Arc::default(),
+            upload_staging: Arc::default(),
             ..self
         }
     }
@@ -379,8 +384,53 @@ impl GpuContext {
         Ok(())
     }
 
-    pub(crate) fn release_idle_readback(&self) {
+    pub(crate) fn release_idle_staging(&self) {
         *self.idle_readback.lock() = Readback::default();
+        *self.upload_staging.lock() = UploadStaging::default();
+    }
+
+    fn mapped_upload_staging(&self, bytes: u64) -> wgpu::Buffer {
+        let oldest = self.upload_staging.lock().oldest_once_enough_are_copying();
+        let reused = oldest.filter(|copying| {
+            copying.buffer.size() >= bytes && self.wait_for(copying.submitted.clone()).is_ok()
+        });
+        match reused {
+            Some(copied) => copied.buffer,
+            None => self.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("upload staging"),
+                size: bytes.max(UPLOAD_CHUNK_BYTES),
+                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: true,
+            }),
+        }
+    }
+
+    fn copy_staged_rows(&self, staging: wgpu::Buffer, tex: &wgpu::Texture, rows: StagedRows) {
+        self.counters
+            .uploaded_payload_bytes
+            .fetch_add(rows.payload_bytes(), Ordering::Relaxed);
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(rows.padded_row_bytes()),
+                    rows_per_image: None,
+                },
+            },
+            rows.destination(tex),
+            rows.extent(),
+        );
+        enc.map_buffer_on_submit(&staging, wgpu::MapMode::Write, .., |_| {});
+        let submitted = self.queue.submit([enc.finish()]);
+        self.upload_staging
+            .lock()
+            .copying
+            .push_back(CopyingStaging {
+                buffer: staging,
+                submitted,
+            });
     }
 
     pub fn wait(&self) -> Result<(), GpuError> {
@@ -581,7 +631,7 @@ impl Img {
         self.tex.format()
     }
 
-    pub(crate) fn upload_pod<T: bytemuck::Pod>(
+    pub(crate) fn upload_pod<T: bytemuck::Pod + Send + Sync>(
         gpu: &GpuContext,
         size: Size,
         format: wgpu::TextureFormat,
@@ -595,30 +645,7 @@ impl Img {
             std::any::type_name::<T>()
         );
         let img = Img::new(gpu, size, format, label);
-        img.write(gpu, bytemuck::cast_slice(texels));
-        img
-    }
-
-    pub(crate) fn upload_pod_region<T: bytemuck::Pod>(
-        gpu: &GpuContext,
-        size: Size,
-        format: wgpu::TextureFormat,
-        texels_of_rows: &[T],
-        row_stride: usize,
-        label: &str,
-    ) -> Img {
-        assert_eq!(
-            format.block_copy_size(None),
-            Some(std::mem::size_of::<T>() as u32),
-            "one {} per {format:?} texel",
-            std::any::type_name::<T>()
-        );
-        let img = Img::new(gpu, size, format, label);
-        img.write_rows(
-            gpu,
-            bytemuck::cast_slice(texels_of_rows),
-            row_stride * std::mem::size_of::<T>(),
-        );
+        img.write(gpu, texels);
         img
     }
 
@@ -635,94 +662,180 @@ impl Img {
         img
     }
 
-    fn write(&self, gpu: &GpuContext, bytes: &[u8]) {
-        let row_bytes = self.size.w as usize * self.texel_bytes();
-        self.write_rows(gpu, bytes, row_bytes);
-    }
-
-    fn texel_bytes(&self) -> usize {
-        self.format()
-            .block_copy_size(None)
-            .expect("uploaded textures have one aspect and a fixed texel size") as usize
-    }
-
-    fn write_rows(&self, gpu: &GpuContext, bytes: &[u8], row_stride_bytes: usize) {
-        let size = self.size;
-        let row_bytes = size.w as usize * self.texel_bytes();
+    fn write<T: bytemuck::Pod + Send + Sync>(&self, gpu: &GpuContext, texels: &[T]) {
+        let row_len = self.elements_per_row::<T>();
         assert!(
-            row_stride_bytes >= row_bytes
-                && bytes.len()
-                    >= (size.h as usize).saturating_sub(1) * row_stride_bytes + row_bytes,
+            texels.len() >= row_len * self.size.h as usize,
             "an upload fills the whole texture"
         );
-        let band = chunk_rows(row_bytes as u64);
-        let mut packed = Vec::new();
-        let mut y0 = 0;
-        while y0 < size.h {
-            let rows = band.min(size.h - y0);
-            let rows_of_the_band = RowsOfABand {
-                first_row: y0 as usize,
-                rows: rows as usize,
-                row_stride_bytes,
+        self.fill_rows(gpu, |y, row: &mut [T]| {
+            row.copy_from_slice(&texels[y * row_len..][..row_len]);
+        });
+    }
+
+    fn elements_per_row<T>(&self) -> usize {
+        let row_bytes = self.size.w as usize * texel_bytes(self.format()) as usize;
+        assert!(
+            row_bytes.is_multiple_of(std::mem::size_of::<T>()),
+            "whole {} fill a row of {:?} texels",
+            std::any::type_name::<T>(),
+            self.format()
+        );
+        row_bytes / std::mem::size_of::<T>()
+    }
+
+    pub(crate) fn fill_rows<T: bytemuck::Pod + Send>(
+        &self,
+        gpu: &GpuContext,
+        fill_row: impl Fn(usize, &mut [T]) + Sync,
+    ) {
+        let row_len = self.elements_per_row::<T>();
+        let row_bytes = (row_len * std::mem::size_of::<T>()) as u32;
+        let rows_at_once = rows_staged_at_once(UPLOAD_CHUNK_BYTES, padded_row_bytes(row_bytes));
+        for first_row in (0..self.size.h).step_by(rows_at_once as usize) {
+            let band = StagedRows {
+                first_row,
+                rows: rows_at_once.min(self.size.h - first_row),
                 row_bytes,
+                texels_per_row: self.size.w,
             };
-            gpu.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                rows_of_the_band.tightly_packed(bytes, &mut packed),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row_bytes as u32),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: size.w,
-                    height: rows,
-                    depth_or_array_layers: 1,
-                },
-            );
-            y0 += rows;
-            let more_bands_to_stage = y0 < size.h;
-            if more_bands_to_stage {
-                gpu.submit([]);
+            let fill_row_of_the_band =
+                |row: usize, texels: &mut [T]| fill_row(first_row as usize + row, texels);
+            if band.payload_bytes() < UPLOAD_WORTH_ITS_OWN_STAGING_BYTES
+                || !self.fill_mapped_band(gpu, band, &fill_row_of_the_band)
+            {
+                self.fill_queued_band(gpu, band, &fill_row_of_the_band);
             }
         }
     }
-}
 
-struct RowsOfABand {
-    first_row: usize,
-    rows: usize,
-    row_stride_bytes: usize,
-    row_bytes: usize,
-}
+    fn fill_mapped_band<T: bytemuck::Pod>(
+        &self,
+        gpu: &GpuContext,
+        band: StagedRows,
+        fill_row: &(impl Fn(usize, &mut [T]) + Sync),
+    ) -> bool {
+        let staging = gpu.mapped_upload_staging(band.staged_bytes());
+        let Ok(mut mapped) = (staging.slice(..band.staged_bytes())).get_mapped_range_mut() else {
+            return false;
+        };
+        let row_bytes = band.row_bytes as usize;
+        fill_rows_in_parallel(
+            &mut mapped,
+            band.padded_row_bytes() as usize,
+            |y, padded_row| {
+                let mut readable_row = vec![T::zeroed(); row_bytes / std::mem::size_of::<T>()];
+                fill_row(y, &mut readable_row);
+                padded_row[..row_bytes].copy_from_slice(bytemuck::cast_slice(&readable_row));
+            },
+        );
+        drop(mapped);
+        staging.unmap();
+        gpu.copy_staged_rows(staging, &self.tex, band);
+        true
+    }
 
-impl RowsOfABand {
-    fn tightly_packed<'b>(&self, bytes: &'b [u8], packed: &'b mut Vec<u8>) -> &'b [u8] {
-        let start = self.first_row * self.row_stride_bytes;
-        if self.row_stride_bytes == self.row_bytes {
-            return &bytes[start..start + self.rows * self.row_bytes];
-        }
-        packed.clear();
-        packed.reserve(self.rows * self.row_bytes);
-        for row in bytes[start..].chunks(self.row_stride_bytes).take(self.rows) {
-            packed.extend_from_slice(&row[..self.row_bytes]);
-        }
-        packed
+    fn fill_queued_band<T: bytemuck::Pod + Send>(
+        &self,
+        gpu: &GpuContext,
+        band: StagedRows,
+        fill_row: &(impl Fn(usize, &mut [T]) + Sync),
+    ) {
+        let row_len = band.row_bytes as usize / std::mem::size_of::<T>();
+        let mut texels = vec![T::zeroed(); row_len * band.rows as usize];
+        fill_rows_in_parallel(&mut texels, row_len, fill_row);
+        gpu.write_texture(
+            band.destination(&self.tex),
+            bytemuck::cast_slice(&texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(band.row_bytes),
+                rows_per_image: None,
+            },
+            band.extent(),
+        );
     }
 }
 
-#[cfg(target_os = "android")]
-const STAGING_CHUNK_BYTES: u64 = 8 << 20;
-#[cfg(not(target_os = "android"))]
-const STAGING_CHUNK_BYTES: u64 = 32 << 20;
+const UPLOAD_CHUNK_BYTES: u64 = 8 << 20;
+const UPLOAD_WORTH_ITS_OWN_STAGING_BYTES: u64 = 2 << 20;
+const UPLOADS_COPYING_AT_ONCE: usize = 4;
 
-fn chunk_rows(row_bytes: u64) -> u32 {
-    (STAGING_CHUNK_BYTES / row_bytes.max(1)).max(1) as u32
+#[derive(Debug)]
+struct CopyingStaging {
+    buffer: wgpu::Buffer,
+    submitted: wgpu::SubmissionIndex,
+}
+
+#[derive(Debug, Default)]
+struct UploadStaging {
+    copying: std::collections::VecDeque<CopyingStaging>,
+}
+
+impl UploadStaging {
+    fn oldest_once_enough_are_copying(&mut self) -> Option<CopyingStaging> {
+        let enough = self.copying.len() >= UPLOADS_COPYING_AT_ONCE;
+        enough.then(|| self.copying.pop_front()).flatten()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct StagedRows {
+    first_row: u32,
+    rows: u32,
+    row_bytes: u32,
+    texels_per_row: u32,
+}
+
+impl StagedRows {
+    fn padded_row_bytes(&self) -> u32 {
+        padded_row_bytes(self.row_bytes)
+    }
+
+    fn payload_bytes(&self) -> u64 {
+        self.row_bytes as u64 * self.rows as u64
+    }
+
+    fn staged_bytes(&self) -> u64 {
+        self.padded_row_bytes() as u64 * self.rows as u64
+    }
+
+    fn destination<'t>(
+        &self,
+        tex: &'t wgpu::Texture,
+    ) -> wgpu::TexelCopyTextureInfo<&'t wgpu::Texture> {
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: self.first_row,
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        }
+    }
+
+    fn extent(&self) -> wgpu::Extent3d {
+        wgpu::Extent3d {
+            width: self.texels_per_row,
+            height: self.rows,
+            depth_or_array_layers: 1,
+        }
+    }
+}
+
+fn padded_row_bytes(row_bytes: u32) -> u32 {
+    row_bytes.div_ceil(COPY_ROW_ALIGNMENT) * COPY_ROW_ALIGNMENT
+}
+
+#[cfg(target_os = "android")]
+const READBACK_CHUNK_BYTES: u64 = 8 << 20;
+#[cfg(not(target_os = "android"))]
+const READBACK_CHUNK_BYTES: u64 = 32 << 20;
+
+fn rows_staged_at_once(chunk_bytes: u64, row_bytes: u32) -> u32 {
+    (chunk_bytes / row_bytes.max(1) as u64).max(1) as u32
 }
 
 pub fn texel_bytes(format: wgpu::TextureFormat) -> u32 {
@@ -813,8 +926,8 @@ impl Readback {
     ) -> Result<(), GpuError> {
         let (w, h) = (area.w as u32, area.h as u32);
         let row_bytes = w * texel_bytes(tex.format());
-        let padded_row = row_bytes.div_ceil(COPY_ROW_ALIGNMENT) * COPY_ROW_ALIGNMENT;
-        let band_rows = chunk_rows(padded_row as u64).min(h.max(1));
+        let padded_row = padded_row_bytes(row_bytes);
+        let band_rows = rows_staged_at_once(READBACK_CHUNK_BYTES, padded_row).min(h.max(1));
         let layout = BandLayout {
             tex,
             area,
@@ -1964,37 +2077,6 @@ mod tests {
     use super::*;
     use crate::edit::{SourceId, SourceRef};
 
-    #[test]
-    fn a_band_of_a_wider_image_stages_only_the_bytes_of_its_own_rows() {
-        let image: Vec<u8> = (0..30).collect();
-        let band = RowsOfABand {
-            first_row: 1,
-            rows: 2,
-            row_stride_bytes: 10,
-            row_bytes: 3,
-        };
-        let mut packed = Vec::new();
-        assert_eq!(
-            band.tightly_packed(&image, &mut packed),
-            &[10, 11, 12, 20, 21, 22]
-        );
-    }
-
-    #[test]
-    fn a_band_of_rows_already_side_by_side_stages_without_a_copy() {
-        let image: Vec<u8> = (0..12).collect();
-        let band = RowsOfABand {
-            first_row: 1,
-            rows: 2,
-            row_stride_bytes: 4,
-            row_bytes: 4,
-        };
-        let mut packed = Vec::new();
-        let staged = band.tightly_packed(&image, &mut packed);
-        assert_eq!(staged, &image[4..12]);
-        assert!(packed.is_empty(), "nothing was copied");
-    }
-
     const SIDE: Size = Size::new(4, 4);
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
@@ -2015,9 +2097,36 @@ mod tests {
             }
         }
         assert_eq!(created(), 1);
-        gpu.release_idle_readback();
+        gpu.release_idle_staging();
         read_texture_raw(&gpu, first.texture()).unwrap();
         assert_eq!(created(), 2, "a released staging buffer is gone");
+    }
+
+    #[test]
+    fn uploads_larger_than_all_their_staging_buffers_keep_every_row_and_reuse_the_buffers() {
+        const WIDTH_THAT_NEEDS_PADDED_ROWS: u32 = 1023;
+        const HEIGHT: u32 = 5000;
+        let size = Size::new(WIDTH_THAT_NEEDS_PADDED_ROWS, HEIGHT);
+        let gpu = crate::testing::gpu().counted_separately();
+        let texel = |x: usize, y: usize| (y * size.w as usize + x) as f32;
+        let uploads = 3;
+        for _ in 0..uploads {
+            let img = Img::new(&gpu, size, FORMAT, "rows");
+            img.fill_rows(&gpu, |y, row: &mut [f32]| {
+                (row.iter_mut().enumerate()).for_each(|(x, t)| *t = texel(x, y));
+            });
+            let read = read_texture(&gpu, img.texture()).unwrap();
+            let wrong = (read.iter().enumerate()).find(|(i, t)| t[0] != *i as f32);
+            assert_eq!(wrong, None);
+        }
+        let staged = gpu.counts().uploaded_payload_bytes;
+        assert_eq!(staged, uploads * size.w as u64 * size.h as u64 * 4);
+        let bytes_the_buffers_hold = UPLOADS_COPYING_AT_ONCE as u64 * UPLOAD_CHUNK_BYTES;
+        assert!(staged > bytes_the_buffers_hold);
+        assert_eq!(
+            gpu.upload_staging.lock().copying.len(),
+            UPLOADS_COPYING_AT_ONCE
+        );
     }
 
     #[test]

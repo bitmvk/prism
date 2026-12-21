@@ -80,69 +80,50 @@ impl<'a> Exec<'a> {
 
     fn upload_source(&mut self, region: Region) -> Result<Img> {
         let src = self.pass.src.clone();
-        let key: Key<UploadKey> = self.pass.inputs.working.source().key(region);
+        let key: Key<UploadKey> = (self.pass.inputs.working.source()).key(region);
         if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
             return Ok((*i).clone());
         }
-        let (x, y) = (
-            region.x as usize..region.x1() as usize,
-            region.y as usize..region.y1() as usize,
-        );
-        let img = match (&src.original, &src.pixels) {
-            (Some(Original::FullRes(full_res)), SourcePixels::Rgb(_) | SourcePixels::Rgb8(_)) => {
-                let texels = full_res.texels(x, y);
-                Img::upload_pod(
-                    self.gpu(),
-                    region.size(),
-                    wgpu::TextureFormat::Rgba32Float,
-                    &texels,
-                    "source",
-                )
+        let first_x = region.x as usize;
+        let img = match &src.pixels {
+            SourcePixels::Rgb(_) => {
+                self.uploaded(region, crate::wgsl::WORKING, "source", |y, row| {
+                    src.read_rgba_row(first_x, y, row);
+                })
             }
-            (Some(Original::FullRes(full_res)), SourcePixels::Mosaic(_)) => {
-                let texels = full_res.mosaic_texels(x, y);
-                Img::upload_pod(
-                    self.gpu(),
-                    region.size(),
-                    wgpu::TextureFormat::R32Float,
-                    &texels,
-                    "mosaic",
-                )
-            }
-            (_, SourcePixels::Rgb(d)) => Img::upload_pod_region(
-                self.gpu(),
-                region.size(),
-                wgpu::TextureFormat::Rgba32Float,
-                &d[y.start * src.size.w as usize + x.start..],
-                src.size.w as usize,
-                "source",
-            ),
-            (_, SourcePixels::Rgb8(rgb8)) => {
-                let codes = rgb8.rgba_codes(src.size.w as usize, x, y);
-                let uploaded = Img::upload_pod_region(
-                    self.gpu(),
-                    region.size(),
+            SourcePixels::Rgb8(rgb8) => {
+                let codes = self.uploaded(
+                    region,
                     wgpu::TextureFormat::Rgba8Unorm,
-                    &codes.texels,
-                    codes.row_stride,
                     "source codes",
+                    |y, row| rgb8.write_rgba_codes(y * src.size.w as usize + first_x, row),
                 );
-                self.linearized(uploaded, &rgb8.lut, region)?
+                self.linearized(codes, &rgb8.lut, region)?
             }
-            (_, SourcePixels::Mosaic(m)) => Img::upload_pod_region(
-                self.gpu(),
-                region.size(),
-                wgpu::TextureFormat::R32Float,
-                &m.data[y.start * src.size.w as usize + x.start..],
-                src.size.w as usize,
-                "mosaic",
-            ),
+            SourcePixels::Mosaic(_) => {
+                self.uploaded(region, wgpu::TextureFormat::R32Float, "mosaic", |y, row| {
+                    src.read_mosaic_row(first_x, y, row);
+                })
+            }
         };
         if self.pass.switches.caching {
             let bytes = img_bytes(&img);
             self.eng.caches.put(key, img.clone(), bytes, &self.ctx.hold);
         }
         Ok(img)
+    }
+
+    fn uploaded<T: bytemuck::Pod + Send>(
+        &self,
+        region: Region,
+        format: wgpu::TextureFormat,
+        label: &str,
+        read_row: impl Fn(usize, &mut [T]) + Sync,
+    ) -> Img {
+        let img = self.texture_a_cache_keeps(region.size(), format, label);
+        let first_y = region.y as usize;
+        img.fill_rows(self.gpu(), |row, texels| read_row(first_y + row, texels));
+        img
     }
 
     fn linearized(
