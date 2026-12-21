@@ -1,6 +1,6 @@
 use super::*;
 use crate::app_tests::{idle, settle, settle_still, tap, toast_text};
-use crate::library::{PhotoId, THUMB_BUCKETS};
+use crate::library::{PhotoId, THUMB_BUCKETS, ThumbPicture};
 use crate::library_ui::desk::screen::folder_row_key;
 use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
@@ -1290,6 +1290,73 @@ fn leave_editor(rt: &mut Rt) {
         escape(rt);
     }
     assert_eq!(rt.state.lib.screen(), Screen::Library);
+}
+
+fn previews_read_back_to_make_a_thumbnail(rt: &mut Rt) -> usize {
+    crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::ReadBack { .. }));
+    let preview = rt.state.preview.size();
+    leave_editor(rt);
+    settle(rt, "left", idle);
+    crate::test_seam::readbacks()
+        .into_iter()
+        .filter(|&read| read == preview)
+        .count()
+}
+
+#[test]
+fn closing_an_unedited_photo_again_keeps_the_thumbnail_prism_developed() {
+    let dir = temp_dir("close-unedited");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+
+    open_from_library(&mut rt, "fake:a");
+    assert_eq!(
+        previews_read_back_to_make_a_thumbnail(&mut rt),
+        1,
+        "the first close replaces the camera's picture"
+    );
+    open_from_library(&mut rt, "fake:a");
+    assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 0);
+
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 1.0);
+    settle(&mut rt, "edited", idle);
+    assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 1);
+    open_from_library(&mut rt, "fake:a");
+    assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 0);
+}
+
+#[test]
+fn closing_a_photo_remakes_a_thumbnail_that_is_no_longer_on_disk() {
+    let dir = temp_dir("close-trimmed");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    open_from_library(&mut rt, "fake:a");
+    previews_read_back_to_make_a_thumbnail(&mut rt);
+    open_from_library(&mut rt, "fake:a");
+    std::fs::remove_dir_all(dir.join("library/thumbs")).unwrap();
+    std::fs::create_dir(dir.join("library/thumbs")).unwrap();
+    assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 1);
+}
+
+#[test]
+fn changing_the_raw_defaults_remakes_the_thumbnail_on_the_next_close() {
+    let dir = temp_dir("close-raw-defaults");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    open_from_library(&mut rt, "fake:a");
+    previews_read_back_to_make_a_thumbnail(&mut rt);
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-raw");
+    tap(&mut rt, crate::settings_ui::keys::SETTING_VIGNETTE);
+    escape(&mut rt);
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
+    open_from_library(&mut rt, "fake:a");
+    assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 1);
 }
 
 #[test]
@@ -3282,11 +3349,14 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
         .lib
         .library
         .thumb_writer(d)
-        .replace_at_its_own_size(&Thumb {
-            width: edited.width(),
-            height: edited.height(),
-            rgba: edited.into_raw(),
-        })
+        .replace_at_its_own_size(
+            &Thumb {
+                width: edited.width(),
+                height: edited.height(),
+                rgba: edited.into_raw(),
+            },
+            ThumbPicture::WholeDevelop,
+        )
         .expect("the edited thumbnail is written");
     assert!(rt.state.lib.library.has_thumb(d));
     media.rewrite("fake:d", |b| *b = b"not a picture".to_vec());

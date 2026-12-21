@@ -385,10 +385,24 @@ pub(crate) enum Written {
     Upright,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ThumbPicture {
+    #[default]
+    MaybeNotTheDevelop,
+    WholeDevelop,
+}
+
 #[derive(Clone, Copy, Default)]
 struct ThumbsOfAPhoto {
     generation: u64,
     files_are_outdated: bool,
+    files_show: ThumbPicture,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OtherSizes {
+    Kept,
+    Removed,
 }
 
 type ThumbsByPhoto = HashMap<PhotoId, ThumbsOfAPhoto>;
@@ -425,13 +439,28 @@ impl LiveThumbs {
             .is_some_and(|thumbs| thumbs.files_are_outdated)
     }
 
-    fn files_now_show(&self, id: PhotoId, generation: u64) {
+    fn files_were_written(&self, id: PhotoId, generation: u64, picture: Option<ThumbPicture>) {
         if let Some(thumbs) = self
             .now()
             .get_mut(&id)
             .filter(|thumbs| thumbs.generation == generation)
         {
             thumbs.files_are_outdated = false;
+            if let Some(picture) = picture {
+                thumbs.files_show = picture;
+            }
+        }
+    }
+
+    fn files_show_the_develop(&self, id: PhotoId) -> bool {
+        self.now().get(&id).is_some_and(|thumbs| {
+            !thumbs.files_are_outdated && thumbs.files_show == ThumbPicture::WholeDevelop
+        })
+    }
+
+    fn forget_that_files_show_the_develop(&self, id: PhotoId) {
+        if let Some(thumbs) = self.now().get_mut(&id) {
+            thumbs.files_show = ThumbPicture::MaybeNotTheDevelop;
         }
     }
 
@@ -638,18 +667,39 @@ impl ThumbWriter {
     }
 
     pub(crate) fn write(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
-        self.store(t, bucket, false)
+        self.store(t, bucket, OtherSizes::Kept, None)
+    }
+
+    pub(crate) fn write_from_the_original(
+        &self,
+        t: &crate::media::Thumb,
+        bucket: u32,
+    ) -> Result<(), String> {
+        let picture = Some(ThumbPicture::MaybeNotTheDevelop);
+        self.store(t, bucket, OtherSizes::Kept, picture)
     }
 
     pub(crate) fn replace(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
-        self.store(t, bucket, true)
+        let picture = Some(ThumbPicture::WholeDevelop);
+        self.store(t, bucket, OtherSizes::Removed, picture)
     }
 
-    pub(crate) fn replace_at_its_own_size(&self, t: &crate::media::Thumb) -> Result<(), String> {
-        self.replace(t, thumb_bucket(t.width.max(t.height) as f32))
+    pub(crate) fn replace_at_its_own_size(
+        &self,
+        t: &crate::media::Thumb,
+        picture: ThumbPicture,
+    ) -> Result<(), String> {
+        let bucket = thumb_bucket(t.width.max(t.height) as f32);
+        self.store(t, bucket, OtherSizes::Removed, Some(picture))
     }
 
-    fn store(&self, t: &crate::media::Thumb, bucket: u32, only: bool) -> Result<(), String> {
+    fn store(
+        &self,
+        t: &crate::media::Thumb,
+        bucket: u32,
+        others: OtherSizes,
+        picture: Option<ThumbPicture>,
+    ) -> Result<(), String> {
         let (Some(dir), Some(path)) = (&self.dir, self.path(bucket)) else {
             return Ok(());
         };
@@ -665,7 +715,7 @@ impl ThumbWriter {
                 staged.discard();
                 return Ok(());
             };
-            if only || thumbs.files_are_outdated {
+            if others == OtherSizes::Removed || thumbs.files_are_outdated {
                 for p in thumb_files(dir, self.id) {
                     remove_file(&p);
                 }
@@ -673,7 +723,8 @@ impl ThumbWriter {
                 remove_file(&thumb_file(dir, self.id, ThumbFile::LegacySingle));
             }
             staged.put_in_place().map_err(|e| e.to_string())?;
-            self.live.files_now_show(self.id, self.generation);
+            self.live
+                .files_were_written(self.id, self.generation, picture);
         }
         if self.written.fetch_add(1, Ordering::Relaxed) % THUMB_WRITES_PER_DISK_CHECK
             == THUMB_WRITES_PER_DISK_CHECK - 1
@@ -1107,10 +1158,22 @@ impl Library {
         ))
     }
 
-    #[cfg(test)]
     pub(crate) fn has_thumb(&self, id: PhotoId) -> bool {
-        let dir = self.dir.as_ref().unwrap().join(THUMBS_DIR);
-        thumb_files(&dir, id).iter().any(|p| p.exists())
+        self.dir.as_ref().is_some_and(|dir| {
+            thumb_files(&dir.join(THUMBS_DIR), id)
+                .iter()
+                .any(|p| p.exists())
+        })
+    }
+
+    pub(crate) fn has_thumb_of_the_develop(&self, id: PhotoId) -> bool {
+        self.live.files_show_the_develop(id) && self.has_thumb(id)
+    }
+
+    pub(crate) fn forget_which_thumbs_show_the_develop(&self) {
+        for thumbs in self.live.now().values_mut() {
+            thumbs.files_show = ThumbPicture::MaybeNotTheDevelop;
+        }
     }
 
     pub(crate) fn thumb_writer(&self, id: PhotoId) -> ThumbWriter {
@@ -1131,6 +1194,7 @@ impl Library {
         if let Some(thumbs) = self.live.now().get_mut(&id) {
             thumbs.generation += 1;
             thumbs.files_are_outdated = true;
+            thumbs.files_show = ThumbPicture::MaybeNotTheDevelop;
         }
         self.thumb_writer(id)
     }
@@ -1138,6 +1202,7 @@ impl Library {
     pub(crate) fn write_the_thumb_if_outdated(
         &self,
         id: PhotoId,
+        picture: ThumbPicture,
         make: impl FnOnce() -> Result<crate::media::Thumb, String> + Send + 'static,
     ) {
         let writer = self.thumb_writer(id);
@@ -1147,7 +1212,9 @@ impl Library {
         self.queue_write(
             WriterJob::Thumb(id),
             Box::new(move || {
-                if let Err(e) = make().and_then(|thumb| writer.replace_at_its_own_size(&thumb)) {
+                let written =
+                    make().and_then(|thumb| writer.replace_at_its_own_size(&thumb, picture));
+                if let Err(e) = written {
                     eprintln!("prism: can't keep a thumbnail: {e}");
                 }
                 Ok(Written::Thumb)
@@ -1419,7 +1486,11 @@ impl Library {
             self.photos_changed();
             self.save();
         }
-        last != opened.0
+        let other_bytes_than_last_time = last != opened.0;
+        if other_bytes_than_last_time {
+            self.live.forget_that_files_show_the_develop(id);
+        }
+        other_bytes_than_last_time
     }
 
     pub(crate) fn store_for(&self, id: PhotoId) -> Arc<dyn EditStore> {
@@ -2348,6 +2419,42 @@ mod tests {
         assert_eq!(thumb_file_id("12-2048.jpg"), Some(PhotoId(12)));
         assert_eq!(thumb_file_id("12.jpg"), Some(PhotoId(12)));
         assert_eq!(thumb_file_id("12-300.jpg"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_thumbnail_is_the_develop_until_the_original_is_written_over_it_or_edits_outdate_it() {
+        let dir = temp_dir("shows-the-develop");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        lib.flush();
+        let id = PhotoId(1);
+        let t = crate::media::Thumb {
+            width: 512,
+            height: 256,
+            rgba: vec![90; 512 * 256 * 4],
+        };
+        assert!(!lib.has_thumb_of_the_develop(id), "never written");
+
+        lib.thumb_writer(id).replace(&t, 1024).unwrap();
+        assert!(lib.has_thumb_of_the_develop(id));
+        lib.thumb_writer(id).write(&t, 512).unwrap();
+        assert!(lib.has_thumb_of_the_develop(id), "a resize shows the same");
+
+        lib.thumb_writer(id)
+            .write_from_the_original(&t, 512)
+            .unwrap();
+        assert!(!lib.has_thumb_of_the_develop(id));
+
+        lib.thumb_writer(id).replace(&t, 1024).unwrap();
+        lib.renew_thumbs(id);
+        assert!(!lib.has_thumb_of_the_develop(id));
+
+        lib.thumb_writer(id).replace(&t, 1024).unwrap();
+        lib.note_opened(id, &SourceId("first".into()), false);
+        assert!(lib.has_thumb_of_the_develop(id));
+        lib.note_opened(id, &SourceId("rewritten".into()), false);
+        assert!(!lib.has_thumb_of_the_develop(id), "other bytes");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

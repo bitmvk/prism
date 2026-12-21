@@ -3,10 +3,12 @@ use crate::bento::{self, Band, Layout};
 use crate::document::ContentVersion;
 use crate::jobs::{AppWake, Background, Job, Jobs};
 use crate::library::{
+    ThumbPicture,
     self, FailureCause, Library, LibraryRevision, OncePlaced, Photo, PhotoId, PlacedImport,
     THUMB_BUCKETS, Written,
 };
 use crate::library_batch::{self, Copied, Done, LeftOut};
+use crate::open::OpenStage;
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::{
     OpenFailure, State, ToastKind, header_button, icon, modal_layers, pill_button, value_entry,
@@ -981,7 +983,7 @@ fn library_thumb_job(
         };
         Ok(match made {
             Loaded::Done(t) => {
-                writer.write(&t, bucket)?;
+                writer.write_from_the_original(&t, bucket)?;
                 if bucket > now.bucket {
                     Loaded::DoneAtBucket(t, bucket)
                 } else {
@@ -1117,7 +1119,10 @@ fn leave_editor(s: &mut State) {
     {
         let edited = !rec.stack().is_empty();
         s.lib.library.note_opened(id, key, edited);
-        if s.has_preview && s.session.shown.fit.crop_view().is_none() {
+        if s.has_preview
+            && s.session.shown.fit.crop_view().is_none()
+            && !thumb_already_shows_the_open_develop(s, id)
+        {
             let writer = s.lib.library.renew_thumbs(id);
             let key = ThumbKey::Library(id);
             let bucket = s.lib.thumbs.bucket(&key);
@@ -1139,12 +1144,13 @@ fn leave_editor(s: &mut State) {
                 );
             }
             let preview = s.preview.clone();
+            let picture = picture_in_the_preview(s);
             s.lib.thumbs.push_front(
                 key,
                 bucket,
                 Box::new(move || {
                     let full = thumb_of_the_preview(&preview)?;
-                    writer.replace_at_its_own_size(&full)?;
+                    writer.replace_at_its_own_size(&full, picture)?;
                     Ok(media::shrink_thumb(&full, bucket))
                 }),
             );
@@ -1164,19 +1170,39 @@ fn thumb_of_the_preview(preview: &crate::gpu_image::GpuImage) -> Result<Thumb, S
     ))
 }
 
-pub(crate) fn keep_the_open_photos_preview_as_its_thumb(s: &State) {
+fn thumb_already_shows_the_open_develop(s: &State, id: PhotoId) -> bool {
+    s.lib
+        .autosave
+        .unchanged_since_opened(s.session.doc.content_version())
+        && s.lib.library.has_thumb_of_the_develop(id)
+}
+
+fn preview_shows_the_whole_edit(s: &State) -> bool {
     let fit = &s.session.shown.fit;
-    let preview_shows_the_whole_edit = s.has_preview
+    s.has_preview
         && fit.crop_view().is_none()
         && fit.drawn() == s.session.doc.drawn_version()
-        && s.hold_without().is_none();
+        && s.hold_without().is_none()
+}
+
+fn picture_in_the_preview(s: &State) -> ThumbPicture {
+    let developed_by_prism = s.session.shown.open_stage > OpenStage::Embedded;
+    match developed_by_prism && preview_shows_the_whole_edit(s) {
+        true => ThumbPicture::WholeDevelop,
+        false => ThumbPicture::MaybeNotTheDevelop,
+    }
+}
+
+pub(crate) fn keep_the_open_photos_preview_as_its_thumb(s: &State) {
     if let Some(id) = s.lib.editing
-        && preview_shows_the_whole_edit
+        && preview_shows_the_whole_edit(s)
     {
         let preview = s.preview.clone();
         s.lib
             .library
-            .write_the_thumb_if_outdated(id, move || thumb_of_the_preview(&preview));
+            .write_the_thumb_if_outdated(id, picture_in_the_preview(s), move || {
+                thumb_of_the_preview(&preview)
+            });
     }
 }
 
