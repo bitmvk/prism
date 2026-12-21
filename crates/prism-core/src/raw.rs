@@ -8,11 +8,11 @@ use crate::dng::{Layout, Stage};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
 use crate::io::{
-    Cfa, CodePixel, CodePixels, GainMap, IoError, LensInfo, LensWarp, LightReference, Mosaic,
-    Rgb8Pixels, SourceImage, SourcePixels,
+    Cfa, CodePixel, CodePixels, GainMap, GainRows, IoError, LensInfo, LensWarp, LightReference,
+    Mosaic, Rgb8Pixels, SourceImage, SourcePixels,
 };
 use crate::noise::{MeasuredPixels, NoiseModel};
-use crate::util::fill_rows_in_parallel;
+use crate::util::{fill_row_bands_in_parallel, fill_rows_in_parallel};
 use dng_tags::DngTags;
 use highlights::{Highlights, SensorFrame, SiteLayout};
 use rawler::RawImage;
@@ -1165,34 +1165,24 @@ impl Develop {
     fn highlights_in<S: RawSample>(&self, data: &[S]) -> Option<Highlights> {
         let balance = self.wb;
         let size = self.size();
-        match self.kind {
-            DevKind::Mono => None,
-            DevKind::Cfa => {
-                let frame = SensorFrame {
-                    size,
-                    layout: SiteLayout::Mosaic(self.cfa().clone()),
-                    balance,
-                    shading: std::array::from_fn(|_| self.mosaic_shading.clone()),
-                };
-                Highlights::found_in(frame, &|y, levels| {
-                    self.sensor_row(data, 0..self.ow, y, levels);
-                })
-            }
-            DevKind::LinearRgb => {
-                let frame = SensorFrame {
-                    size,
-                    layout: SiteLayout::ThreePlanes,
-                    balance,
-                    shading: self.plane_gains.clone(),
-                };
-                Highlights::found_in(frame, &|y, levels| {
-                    let (pixels, _) = levels.as_chunks_mut::<3>();
-                    for (x, pixel) in pixels.iter_mut().enumerate() {
-                        *pixel = std::array::from_fn(|k| self.plane_level(data, x, y, k));
-                    }
-                })
-            }
-        }
+        let (layout, shading) = match self.kind {
+            DevKind::Mono => return None,
+            DevKind::Cfa => (
+                SiteLayout::Mosaic(self.cfa().clone()),
+                std::array::from_fn(|_| self.mosaic_shading.clone()),
+            ),
+            DevKind::LinearRgb => (SiteLayout::ThreePlanes, self.plane_gains.clone()),
+        };
+        let frame = SensorFrame {
+            size,
+            layout,
+            balance,
+            shading,
+        };
+        let levels = self.level_table();
+        Highlights::found_in(frame, &|y, row| {
+            self.sensor_row(data, &levels, 0..self.ow, y, row);
+        })
     }
 
     fn size(&self) -> Size {
@@ -1303,11 +1293,24 @@ impl Develop {
     }
 
     fn camera_rgb<S: RawSample>(&self, data: &[S], x: usize, y: usize) -> [f64; 3] {
-        let shaded = std::array::from_fn(|k| {
-            self.plane_level(data, x, y, k) * self.wb[k] * self.plane_gain(x, y, k)
-        });
+        let levels = std::array::from_fn(|k| self.plane_level(data, x, y, k));
+        let gains = std::array::from_fn(|k| self.plane_gain(x, y, k));
+        self.balanced_and_rebuilt(x, y, levels, gains)
+    }
+
+    fn balanced_and_rebuilt(
+        &self,
+        x: usize,
+        y: usize,
+        levels: [f32; 3],
+        gains: [f32; 3],
+    ) -> [f64; 3] {
+        let shaded = std::array::from_fn(|k| levels[k] * self.wb[k] * gains[k]);
         let rebuilt = match &self.highlights {
-            Some(highlights) => highlights.rebuild_pixel(x, y, shaded),
+            Some(highlights) => {
+                let light_per_level = std::array::from_fn(|k| gains[k] * self.wb[k]);
+                highlights.rebuild_pixel(x, y, shaded, light_per_level)
+            }
             None => shaded,
         };
         rebuilt.map(f64::from)
@@ -1327,26 +1330,51 @@ impl Develop {
         ys: Range<usize>,
     ) -> Vec<[f32; 4]> {
         let matrix = self.cam_to_rec2020();
+        let levels = self.level_table();
+        let gain_rows: [Option<GainRows>; 3] = std::array::from_fn(|k| {
+            (self.plane_gains[k].as_ref()).map(|map| map.rows(self.size(), xs.clone()))
+        });
         let mut out = vec![[0.0f32; 4]; xs.len() * ys.len()];
-        fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
-            let y = ys.start + row;
-            let texels_at = texels.iter_mut().zip(xs.clone());
+        fill_row_bands_in_parallel(&mut out, xs.len(), ROWS_SHARING_SCRATCH, |band, texels| {
+            let texel_rows = (ys.start + band.start..).zip(texels.chunks_mut(xs.len()));
             match self.kind {
                 DevKind::Cfa => {
-                    let mut levels = vec![0.0; xs.len()];
-                    self.mosaic_row(data, xs.clone(), y, &mut levels);
-                    texels_at
-                        .zip(levels)
-                        .for_each(|((t, _), level)| *t = [level, 0.0, 0.0, 1.0]);
+                    let mut samples = vec![0.0; xs.len()];
+                    for (y, texels) in texel_rows {
+                        self.mosaic_row(data, &levels, xs.clone(), y, &mut samples);
+                        for (t, level) in texels.iter_mut().zip(&samples) {
+                            *t = [*level, 0.0, 0.0, 1.0];
+                        }
+                    }
                 }
-                DevKind::LinearRgb => texels_at.for_each(|(t, x)| {
-                    let v = matrix.apply(self.camera_rgb(data, x, y));
-                    *t = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
-                }),
-                DevKind::Mono => texels_at.for_each(|(t, x)| {
-                    let v = self.mono_light(data, x, y);
-                    *t = [v, v, v, 1.0];
-                }),
+                DevKind::LinearRgb => {
+                    let mut samples = vec![0.0; xs.len() * 3];
+                    let mut gains: [Vec<f32>; 3] = std::array::from_fn(|_| vec![1.0; xs.len()]);
+                    for (y, texels) in texel_rows {
+                        self.sensor_row(data, &levels, xs.clone(), y, &mut samples);
+                        for (gain_row, gains) in gain_rows.iter().zip(&mut gains) {
+                            if let Some(gain_row) = gain_row {
+                                gain_row.fill(y, gains);
+                            }
+                        }
+                        let (pixels, _) = samples.as_chunks::<3>();
+                        for (i, (t, &pixel)) in texels.iter_mut().zip(pixels).enumerate() {
+                            let gains_here = std::array::from_fn(|k| gains[k][i]);
+                            let camera =
+                                self.balanced_and_rebuilt(xs.start + i, y, pixel, gains_here);
+                            let v = matrix.apply(camera);
+                            *t = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
+                        }
+                    }
+                }
+                DevKind::Mono => {
+                    for (y, texels) in texel_rows {
+                        for (t, x) in texels.iter_mut().zip(xs.clone()) {
+                            let v = self.mono_light(data, x, y);
+                            *t = [v, v, v, 1.0];
+                        }
+                    }
+                }
             }
         });
         out
@@ -1370,28 +1398,54 @@ impl Develop {
         xs: Range<usize>,
         ys: Range<usize>,
     ) -> Vec<f32> {
+        let levels = self.level_table();
         let mut out = vec![0.0f32; xs.len() * ys.len()];
         fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
-            self.mosaic_row(data, xs.clone(), ys.start + row, texels);
+            self.mosaic_row(data, &levels, xs.clone(), ys.start + row, texels);
         });
         out
     }
 
-    fn mosaic_row<S: RawSample>(&self, data: &[S], xs: Range<usize>, y: usize, texels: &mut [f32]) {
-        self.sensor_row(data, xs.clone(), y, texels);
+    fn mosaic_row<S: RawSample>(
+        &self,
+        data: &[S],
+        levels: &LevelTable,
+        xs: Range<usize>,
+        y: usize,
+        texels: &mut [f32],
+    ) {
+        self.sensor_row(data, levels, xs.clone(), y, texels);
+        self.rebuild_highlights_of_row(data, xs.start, y, texels);
+    }
+
+    fn rebuild_highlights_of_row<S: RawSample>(
+        &self,
+        data: &[S],
+        first_x: usize,
+        y: usize,
+        texels: &mut [f32],
+    ) {
         if let Some(highlights) = &self.highlights {
-            highlights.rebuild_mosaic_row(xs.start, y, texels, |x, y| self.site_level(data, x, y));
+            highlights.rebuild_mosaic_row(first_x, y, texels, |x, y| self.site_level(data, x, y));
         }
     }
 
-    fn sensor_row<S: RawSample>(&self, data: &[S], xs: Range<usize>, y: usize, texels: &mut [f32]) {
-        let levels = self.levels_along_row(xs.start, y);
+    fn sensor_row<S: RawSample>(
+        &self,
+        data: &[S],
+        levels: &LevelTable,
+        xs: Range<usize>,
+        y: usize,
+        texels: &mut [f32],
+    ) {
+        let planes = levels.planes;
+        let levels = levels.along_row(xs.start, y);
         let walk = self.sensor_walk(xs.start, y);
         let blocks = texels.chunks_mut(levels.len());
-        if walk.step == SensorWalk::NEXT_SAMPLE {
+        if walk.step == SensorWalk::NEXT_SAMPLE && planes == 1 {
             let row = &data[walk.first..][..xs.len()];
             for (block, raw) in blocks.zip(row.chunks(levels.len())) {
-                for ((t, v), level) in block.iter_mut().zip(raw).zip(&levels) {
+                for ((t, v), level) in block.iter_mut().zip(raw).zip(levels) {
                     *t = level.normalized(v.value());
                 }
             }
@@ -1399,10 +1453,37 @@ impl Develop {
         }
         let mut at = walk.first;
         for block in blocks {
-            for (t, level) in block.iter_mut().zip(&levels) {
+            self.normalize_stepping(data, at, walk.step, levels, planes, block);
+            at = at.wrapping_add_signed((block.len() / planes) as isize * walk.step);
+        }
+    }
+
+    fn normalize_stepping<S: RawSample>(
+        &self,
+        data: &[S],
+        first: usize,
+        step: isize,
+        levels: &[SampleLevels],
+        planes: usize,
+        texels: &mut [f32],
+    ) {
+        let mut at = first;
+        if planes == 1 {
+            for (t, level) in texels.iter_mut().zip(levels) {
                 *t = level.normalized(data[at].value());
-                at = at.wrapping_add_signed(walk.step);
+                at = at.wrapping_add_signed(step);
             }
+            return;
+        }
+        let pixels = texels
+            .chunks_exact_mut(planes)
+            .zip(levels.chunks_exact(planes));
+        for (pixel, levels) in pixels {
+            let samples = &data[at * self.cpp..][..planes];
+            for ((t, level), v) in pixel.iter_mut().zip(levels).zip(samples) {
+                *t = level.normalized(v.value());
+            }
+            at = at.wrapping_add_signed(step);
         }
     }
 
@@ -1419,23 +1500,40 @@ impl Develop {
         }
     }
 
-    fn levels_along_row(&self, x: usize, y: usize) -> Vec<SampleLevels> {
-        const VECTORIZABLE_BLOCK: usize = 64;
-        let black_period = match self.orientation.transposes() {
-            true => self.bl_h,
-            false => self.bl_w,
+    fn level_table(&self) -> LevelTable {
+        let (cfa_width, cfa_height) =
+            (self.cfa.as_ref()).map_or((1, 1), |(cfa, ..)| (cfa.width, cfa.height));
+        let (black_width, black_height) = match self.orientation.transposes() {
+            true => (self.bl_h, self.bl_w),
+            false => (self.bl_w, self.bl_h),
         };
-        let period = lcm(self.cfa().width, black_period as u32) as usize;
-        let of_phase: Vec<SampleLevels> = (0..period.min(self.ow - x))
-            .map(|phase| {
-                let (sx, sy) = self.map(x + phase, y);
-                let black = self.black(self.x0 + sx, self.y0 + sy, 0);
-                let white = self.whitelevel[self.color(sx, sy) as usize];
-                SampleLevels::between(black, white)
-            })
+        let across_period = (lcm(cfa_width, black_width as u32) as usize).min(self.ow);
+        let down_period = (lcm(cfa_height, black_height as u32) as usize).min(self.oh);
+        let planes = match self.kind {
+            DevKind::LinearRgb => 3,
+            DevKind::Cfa | DevKind::Mono => 1,
+        };
+        let block = PIXELS_LEVELLED_TOGETHER.next_multiple_of(across_period);
+        let levels = (0..down_period)
+            .flat_map(|y| (0..across_period + block).map(move |x| (x % across_period, y)))
+            .flat_map(|(x, y)| (0..planes).map(move |plane| self.sample_levels(x, y, plane)))
             .collect();
-        let whole_periods = VECTORIZABLE_BLOCK.div_ceil(of_phase.len());
-        of_phase.repeat(whole_periods)
+        LevelTable {
+            across_period,
+            down_period,
+            planes,
+            block,
+            levels,
+        }
+    }
+
+    fn sample_levels(&self, x: usize, y: usize, plane: usize) -> SampleLevels {
+        let (sx, sy) = self.map(x, y);
+        let white = match &self.cfa {
+            Some(_) => self.whitelevel[self.color(sx, sy) as usize],
+            None => self.whitelevel[plane],
+        };
+        SampleLevels::between(self.black(self.x0 + sx, self.y0 + sy, plane), white)
     }
 
     fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {
@@ -1466,6 +1564,7 @@ impl Develop {
     ) -> Vec<f32> {
         let cfa = self.cfa();
         let same_colour = SameColourInWindow::of(cfa, bin.min(self.ow));
+        let levels = self.level_table();
         let windows: Vec<usize> = (0..bw)
             .map(|bx| cfa_window(bx, bin, self.ow).start)
             .collect();
@@ -1477,7 +1576,7 @@ impl Develop {
             let mut samples = vec![0.0f32; self.ow];
             let mut counts = vec![0u32; bw];
             for y in cfa_window(by, bin, self.oh) {
-                self.mosaic_row(data, 0..self.ow, y, &mut samples);
+                self.mosaic_row(data, &levels, 0..self.ow, y, &mut samples);
                 let same_colour = same_colour.on_row(y);
                 for (((sum, count), start), colour) in (sites.iter_mut())
                     .zip(&mut counts)
@@ -1575,6 +1674,25 @@ impl Develop {
                 ))
             }
         }
+    }
+}
+
+const ROWS_SHARING_SCRATCH: usize = 64;
+const PIXELS_LEVELLED_TOGETHER: usize = 64;
+
+struct LevelTable {
+    across_period: usize,
+    down_period: usize,
+    planes: usize,
+    block: usize,
+    levels: Vec<SampleLevels>,
+}
+
+impl LevelTable {
+    fn along_row(&self, x: usize, y: usize) -> &[SampleLevels] {
+        let row_len = (self.across_period + self.block) * self.planes;
+        let start = (y % self.down_period) * row_len + (x % self.across_period) * self.planes;
+        &self.levels[start..start + self.block * self.planes]
     }
 }
 
@@ -1901,6 +2019,40 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn linear_rows_equal_the_pixels_developed_one_by_one_in_every_orientation() {
+        let (fw, fh) = (160usize, 150usize);
+        let data: Vec<u16> = (0..fw * fh * 3)
+            .map(|i| (i * 1013 % 1300).min(1000) as u16)
+            .collect();
+        let grid = |boost: f32| {
+            let gains = (0..3 * 3).map(|i| 1.0 + boost * i as f32);
+            let grid = crate::io::GainGrid::new([3, 3], [0.0; 2], [0.5; 2], gains.collect());
+            Some(Arc::new(GainMap::single(grid.expect("a 3 by 3 grid"))))
+        };
+        for orientation in ORIENTATIONS {
+            let crop = (3, 1, 149, 139);
+            let mut dev = develop(DevKind::LinearRgb, None, fw, crop, orientation);
+            dev.blacklevel = (0..12).map(|i| 10.0 + i as f32).collect();
+            (dev.bl_w, dev.bl_h, dev.bl_cpp) = (2, 2, 3);
+            dev.wb = [2.0, 1.0, 1.5];
+            dev.plane_gains = [grid(0.05), None, grid(0.1)];
+            dev.highlights = dev.highlights_of(DevData::U16(&data)).map(Arc::new);
+            assert!(dev.highlights.is_some(), "the ramp clips");
+            let (xs, ys) = (5..dev.ow, 3..dev.oh);
+            let matrix = dev.cam_to_rec2020();
+            let one_by_one: Vec<[f32; 4]> = (ys.clone())
+                .flat_map(|y| xs.clone().map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let v = matrix.apply(dev.camera_rgb(&data, x, y));
+                    [v[0] as f32, v[1] as f32, v[2] as f32, 1.0]
+                })
+                .collect();
+            let rows = dev.texels(DevData::U16(&data), xs, ys);
+            assert!(rows == one_by_one, "{orientation:?}");
         }
     }
 

@@ -1,9 +1,10 @@
 use crate::geom::Size;
-use crate::io::{Cfa, GainMap};
+use crate::io::{Cfa, GainMap, GainRows};
 use crate::util::{fill_rows_in_parallel, for_each_row_in_parallel};
 use std::sync::Arc;
 
 const COLOURS: usize = 3;
+const SAMPLES_SKIPPED_TOGETHER: usize = 64;
 const NEUTRAL_SHARES: [f32; COLOURS] = [1.0 / COLOURS as f32; COLOURS];
 
 #[derive(Clone, Debug)]
@@ -72,8 +73,48 @@ impl SensorFrame {
         self.size.w as usize * self.layout.samples_per_pixel()
     }
 
-    fn is_unshaded(&self) -> bool {
-        self.shading.iter().all(Option::is_none)
+    fn light_rows(&self) -> LightRows<'_> {
+        let mut maps: Vec<&Arc<GainMap>> = Vec::new();
+        let map_of_colour = std::array::from_fn(|c| {
+            let map = self.shading[c].as_ref()?;
+            let known = maps.iter().position(|known| Arc::ptr_eq(known, map));
+            Some(known.unwrap_or_else(|| {
+                maps.push(map);
+                maps.len() - 1
+            }))
+        });
+        let width = self.size.w as usize;
+        LightRows {
+            frame: self,
+            gains: maps.iter().map(|m| m.rows(self.size, 0..width)).collect(),
+            map_of_colour,
+        }
+    }
+}
+
+struct LightRows<'a> {
+    frame: &'a SensorFrame,
+    gains: Vec<GainRows<'a>>,
+    map_of_colour: [Option<usize>; COLOURS],
+}
+
+impl LightRows<'_> {
+    fn scratch(&self) -> Vec<f32> {
+        vec![0.0; self.gains.len() * self.frame.size.w as usize]
+    }
+
+    fn fill(&self, y: usize, colours: &[usize], scratch: &mut [f32], light_per_level: &mut [f32]) {
+        let width = self.frame.size.w as usize;
+        for (map, gains) in self.gains.iter().zip(scratch.chunks_mut(width)) {
+            map.fill(y, gains);
+        }
+        let per_pixel = self.frame.layout.samples_per_pixel();
+        let samples = light_per_level.iter_mut().zip(colours.iter().cycle());
+        for (i, (light, &colour)) in samples.enumerate() {
+            let gain =
+                self.map_of_colour[colour].map_or(1.0, |map| scratch[map * width + i / per_pixel]);
+            *light = gain * self.frame.balance[colour];
+        }
     }
 }
 
@@ -84,7 +125,7 @@ pub(super) struct Highlights {
     frame: SensorFrame,
     clipped_from: [f32; COLOURS],
     opposed_ratio: [f32; COLOURS],
-    shares: ColourShares,
+    shares: Option<ColourShares>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -108,7 +149,12 @@ impl Highlights {
         let clipped_from = LevelHistogram::of(&frame, read_row).clipped_from()?;
         let cells = Cells::measured(&frame, read_row, clipped_from);
         let opposed_ratio = cells.opposed_ratios();
-        let shares = ColourShares::filled_inward(&cells, opposed_ratio);
+        let two_colours_may_clip_at_one_sample = match frame.layout {
+            SiteLayout::Mosaic(_) => cells.two_colours_clip_in_neighbouring_cells(),
+            SiteLayout::ThreePlanes => true,
+        };
+        let shares = two_colours_may_clip_at_one_sample
+            .then(|| ColourShares::filled_inward(&cells, opposed_ratio));
         Some(Self {
             frame,
             clipped_from,
@@ -124,21 +170,40 @@ impl Highlights {
         levels: &mut [f32],
         level_at: impl Fn(usize, usize) -> f32,
     ) {
-        for (i, level) in levels.iter_mut().enumerate() {
-            let x = first_x + i;
-            let colour = self.frame.layout.colour(x, y, 0);
-            if *level >= self.clipped_from[colour] {
-                let seen = self.light_around(x, y, colour, *level, &level_at);
-                *level =
-                    self.rebuilt(x, y, colour, &seen) / self.frame.light_per_level(x, y, colour);
+        let lowest_clip = self
+            .clipped_from
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min);
+        for (block, samples) in levels.chunks_mut(SAMPLES_SKIPPED_TOGETHER).enumerate() {
+            let reaches_a_clip = samples
+                .iter()
+                .fold(false, |any, level| any | (*level >= lowest_clip));
+            if !reaches_a_clip {
+                continue;
+            }
+            let block_x = first_x + block * SAMPLES_SKIPPED_TOGETHER;
+            for (i, level) in samples.iter_mut().enumerate() {
+                let x = block_x + i;
+                let colour = self.frame.layout.colour(x, y, 0);
+                if *level >= self.clipped_from[colour] {
+                    let seen = self.light_around(x, y, colour, *level, &level_at);
+                    *level = self.rebuilt(x, y, colour, &seen)
+                        / self.frame.light_per_level(x, y, colour);
+                }
             }
         }
     }
 
-    pub(super) fn rebuild_pixel(&self, x: usize, y: usize, balanced: [f32; COLOURS]) -> [f32; 3] {
-        let clipped = std::array::from_fn(|c| {
-            balanced[c] >= self.clipped_from[c] * self.frame.light_per_level(x, y, c)
-        });
+    pub(super) fn rebuild_pixel(
+        &self,
+        x: usize,
+        y: usize,
+        balanced: [f32; COLOURS],
+        light_per_level: [f32; COLOURS],
+    ) -> [f32; 3] {
+        let clipped =
+            std::array::from_fn(|c| balanced[c] >= self.clipped_from[c] * light_per_level[c]);
         let seen = LocalLight {
             light: balanced,
             clipped,
@@ -188,7 +253,9 @@ impl Highlights {
         let estimate = match seen.clipped_colours() {
             1 => seen.opposed_mean(colour) * self.opposed_ratio[colour],
             _ => {
-                let shares = self.shares.at(x, y);
+                let shares = (self.shares.as_ref())
+                    .expect("two clipped colours meet only where the shares were filled")
+                    .at(x, y);
                 brightest_consistent_light(shares, seen.light)[colour]
             }
         };
@@ -378,31 +445,36 @@ impl Cells {
         let (across, down) = (w.div_ceil(side), h.div_ceil(side));
         let per_pixel = frame.layout.samples_per_pixel();
         let samples_per_cell = side * per_pixel;
-        let unshaded = frame.is_unshaded();
+        let samples_per_row = frame.samples_per_row();
+        let colour_rows: Vec<Vec<usize>> = (0..frame.layout.period())
+            .map(|y| frame.layout.colours_of_one_period_along_row(y))
+            .collect();
+        assert!(
+            colour_rows
+                .iter()
+                .all(|colours| samples_per_cell.is_multiple_of(colours.len())),
+            "a cell of {side} px holds whole periods of colours"
+        );
+        let light_rows = frame.light_rows();
         let mut seen = vec![LocalLight::default(); across * down];
         fill_rows_in_parallel(&mut seen, across, |cell_y, cells| {
-            let mut levels = vec![0.0; frame.samples_per_row()];
+            let mut levels = vec![0.0; samples_per_row];
             let mut counts = vec![[0u32; COLOURS]; across];
+            let mut light_per_level = vec![0.0; samples_per_row];
+            let mut gains = light_rows.scratch();
             for y in cell_y * side..((cell_y + 1) * side).min(h) {
                 read_row(y, &mut levels);
-                let colours = frame.layout.colours_of_one_period_along_row(y);
-                assert!(
-                    samples_per_cell.is_multiple_of(colours.len()),
-                    "a cell of {side} px holds whole periods of {} colours",
-                    colours.len()
-                );
-                let rows_of_cells = cells.iter_mut().zip(&mut counts);
-                for (cell, ((seen, counts), samples)) in rows_of_cells
-                    .zip(levels.chunks(samples_per_cell))
-                    .enumerate()
-                {
-                    for (i, (level, &colour)) in
-                        samples.iter().zip(colours.iter().cycle()).enumerate()
+                let colours = &colour_rows[y % colour_rows.len()];
+                light_rows.fill(y, colours, &mut gains, &mut light_per_level);
+                let row_of_cells = cells.iter_mut().zip(&mut counts);
+                for ((seen, counts), (samples, light)) in row_of_cells.zip(
+                    levels
+                        .chunks(samples_per_cell)
+                        .zip(light_per_level.chunks(samples_per_cell)),
+                ) {
+                    for ((level, &light_per_level), &colour) in
+                        samples.iter().zip(light).zip(colours.iter().cycle())
                     {
-                        let light_per_level = match unshaded {
-                            true => frame.balance[colour],
-                            false => frame.light_per_level(cell * side + i / per_pixel, y, colour),
-                        };
                         seen.light[colour] += level * light_per_level;
                         seen.clipped[colour] |= *level >= clipped_from[colour];
                         counts[colour] += 1;
@@ -430,6 +502,22 @@ impl Cells {
             seen,
             largest_light,
         }
+    }
+
+    fn two_colours_clip_in_neighbouring_cells(&self) -> bool {
+        let clipped_near = |x: usize, y: usize| {
+            let mut near = [false; COLOURS];
+            for ny in y.saturating_sub(1)..(y + 2).min(self.down) {
+                for nx in x.saturating_sub(1)..(x + 2).min(self.across) {
+                    let clipped = self.seen[ny * self.across + nx].clipped;
+                    near.iter_mut().zip(clipped).for_each(|(n, c)| *n |= c);
+                }
+            }
+            near.iter().filter(|clipped| **clipped).count()
+        };
+        (self.seen.iter().enumerate())
+            .filter(|(_, seen)| seen.clipped_colours() > 0)
+            .any(|(i, _)| clipped_near(i % self.across, i / self.across) > 1)
     }
 
     fn opposed_ratios(&self) -> [f32; COLOURS] {
@@ -783,5 +871,78 @@ mod tests {
                 .for_each(|(i, v)| *v = 1.6 * i as f32 / last);
         };
         assert!(Highlights::found_in(frame, &ramp).is_none());
+    }
+
+    const WIDE: usize = 200;
+    const TALL: usize = 64;
+
+    fn bayer_frame() -> SensorFrame {
+        SensorFrame {
+            size: Size::new(WIDE as u32, TALL as u32),
+            layout: SiteLayout::Mosaic(Cfa::bayer("RGGB")),
+            balance: BALANCE,
+            shading: [None, None, None],
+        }
+    }
+
+    fn found_with_clipped(sites: &[(usize, usize)]) -> Highlights {
+        let level = |x: usize, y: usize| if sites.contains(&(x, y)) { 1.0 } else { 0.5 };
+        let read_row = |y: usize, row: &mut [f32]| {
+            row.iter_mut()
+                .enumerate()
+                .for_each(|(x, v)| *v = level(x, y))
+        };
+        Highlights::found_in(bayer_frame(), &read_row).expect("a clipped site")
+    }
+
+    #[test]
+    fn colour_shares_are_filled_only_where_two_colours_can_clip_at_one_sample() {
+        let one_colour = [(0, 0), (2, 0), (100, 30)];
+        assert!(found_with_clipped(&one_colour).shares.is_none());
+        let two_colours_far_apart = [(0, 0), (101, 30)];
+        assert!(found_with_clipped(&two_colours_far_apart).shares.is_none());
+        let two_colours_across_a_cell_edge = [(2, 0), (5, 0)];
+        assert!(
+            found_with_clipped(&two_colours_across_a_cell_edge)
+                .shares
+                .is_some()
+        );
+        let two_colours_side_by_side = [(100, 30), (101, 30)];
+        assert!(
+            found_with_clipped(&two_colours_side_by_side)
+                .shares
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn rebuilding_a_row_equals_rebuilding_its_samples_one_by_one() {
+        let level = |x: usize, y: usize| {
+            let spot = [0, 63, 64, 127, WIDE - 1].contains(&x);
+            if spot && y.is_multiple_of(2) {
+                1.0
+            } else {
+                0.3
+            }
+        };
+        let read_row = |y: usize, row: &mut [f32]| {
+            row.iter_mut()
+                .enumerate()
+                .for_each(|(x, v)| *v = level(x, y))
+        };
+        let found = Highlights::found_in(bayer_frame(), &read_row).expect("the spots clip");
+        for first_x in [0, 1, 63] {
+            for y in 0..4 {
+                let row: Vec<f32> = (first_x..WIDE).map(|x| level(x, y)).collect();
+                let mut together = row.clone();
+                found.rebuild_mosaic_row(first_x, y, &mut together, level);
+                let mut one_by_one = row;
+                for (i, sample) in one_by_one.iter_mut().enumerate() {
+                    let alone = std::slice::from_mut(sample);
+                    found.rebuild_mosaic_row(first_x + i, y, alone, level);
+                }
+                assert_eq!(together, one_by_one, "row {y} from {first_x}");
+            }
+        }
     }
 }

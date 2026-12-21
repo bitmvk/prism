@@ -1,4 +1,5 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 
 pub(crate) mod content_hash;
 pub use content_hash::ContentHash;
@@ -72,6 +73,31 @@ pub(crate) fn fill_rows_in_parallel<T: Send>(
         out.len()
     );
     for_each_row_in_parallel(out.chunks_mut(row_len).collect(), row_len, fill_row);
+}
+
+pub(crate) fn fill_row_bands_in_parallel<T: Send>(
+    out: &mut [T],
+    row_len: usize,
+    rows_per_band: usize,
+    fill_band: impl Fn(Range<usize>, &mut [T]) + Sync,
+) {
+    if out.is_empty() {
+        return;
+    }
+    assert!(
+        row_len > 0 && rows_per_band > 0 && out.len().is_multiple_of(row_len),
+        "bands of {rows_per_band} rows of {row_len} tile an output of {} elements",
+        out.len()
+    );
+    let band_len = row_len * rows_per_band;
+    for_each_row_in_parallel(
+        out.chunks_mut(band_len).collect(),
+        band_len,
+        |band, rows: &mut [T]| {
+            let first = band * rows_per_band;
+            fill_band(first..first + rows.len() / row_len, rows);
+        },
+    );
 }
 
 pub struct Lru<K, V> {
@@ -259,6 +285,22 @@ mod tests {
             let mut out = vec![(usize::MAX, usize::MAX); rows * row_len];
             fill_rows_in_parallel(&mut out, row_len, |y, row| {
                 row.iter_mut().enumerate().for_each(|(x, o)| *o = (x, y));
+            });
+            for (i, &(x, y)) in out.iter().enumerate() {
+                assert_eq!((x, y), (i % row_len, i / row_len));
+            }
+        }
+    }
+
+    #[test]
+    fn filling_row_bands_hands_each_band_the_rows_it_holds() {
+        for (rows, row_len) in [(0, 3), (1, 1), (7, 3), (300, ELEMENTS_WORTH_A_THREAD / 64)] {
+            let mut out = vec![(usize::MAX, usize::MAX); rows * row_len];
+            fill_row_bands_in_parallel(&mut out, row_len, 4, |band, filled| {
+                assert_eq!(filled.len(), band.len() * row_len);
+                for (y, row) in band.zip(filled.chunks_mut(row_len)) {
+                    row.iter_mut().enumerate().for_each(|(x, o)| *o = (x, y));
+                }
             });
             for (i, &(x, y)) in out.iter().enumerate() {
                 assert_eq!((x, y), (i % row_len, i / row_len));
