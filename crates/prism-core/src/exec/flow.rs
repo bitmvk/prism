@@ -31,6 +31,8 @@ impl<'a> Exec<'a> {
         }
         let caching = Stop::needs_the_whole_developed_base(self.pass.stop, self.rec())
             && self.pass.switches.caching;
+        let caching_the_base =
+            caching || self.pass.switches.caching && self.is_the_whole_source_frame(reqs.base);
         let cache_search_end = match self.pass.stop {
             Some(Stop::MaskOf(id)) => index_holding_mask(entries, id).unwrap_or(entries.len()),
             Some(Stop::BeforeStack { .. }) => 0,
@@ -57,26 +59,24 @@ impl<'a> Exec<'a> {
                     )
                 })
             });
-            match hit {
-                Some((i, f)) => {
-                    img = Some(f);
-                    start = i + 1;
-                }
-                None => {
-                    self.pass.stats.cache_queries += 1;
-                    img = caches.get(&base_key, hold).map(|f| {
-                        let (t, pt, o) = &*f;
-                        FramePixels {
-                            img: t.clone(),
-                            frame: FrameExtent { pt: *pt },
-                            origin: *o,
-                        }
-                    });
-                }
+            if let Some((i, f)) = hit {
+                img = Some(f);
+                start = i + 1;
             }
-            if img.is_some() {
-                self.pass.stats.cache_hits += 1;
-            }
+        }
+        if caching_the_base && img.is_none() {
+            self.pass.stats.cache_queries += 1;
+            img = (self.eng.caches.get(&base_key, &self.ctx.hold)).map(|f| {
+                let (t, pt, o) = &*f;
+                FramePixels {
+                    img: t.clone(),
+                    frame: FrameExtent { pt: *pt },
+                    origin: *o,
+                }
+            });
+        }
+        if img.is_some() {
+            self.pass.stats.cache_hits += 1;
         }
         let base_region = reqs.base;
         self.pass.reqs = Some(reqs);
@@ -94,7 +94,7 @@ impl<'a> Exec<'a> {
                     self.develop(base_region, self.pass.scale)?
                 };
                 self.pass.stats.base_micros += t.elapsed().as_micros() as u64;
-                if caching && !use_proxy {
+                if caching_the_base && !use_proxy {
                     self.cache_put(base_key.clone(), &b);
                 }
                 b
@@ -113,6 +113,12 @@ impl<'a> Exec<'a> {
             input_key.as_ref(),
             true,
         )
+    }
+
+    fn is_the_whole_source_frame(&self, base_region: Region) -> bool {
+        let frame = source_frame(self.pass.src.size).px(self.pass.long_edge, self.pass.scale);
+        let whole = Region::new(0, 0, frame.w as i32, frame.h as i32);
+        base_region.intersect(whole) == whole
     }
 
     pub(super) fn stop_if_stale(&self) -> Result<()> {
