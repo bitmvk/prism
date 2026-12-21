@@ -1959,9 +1959,10 @@ pub(crate) fn should_use_binned_stage(
     rec: &EditRecord,
     size: prism_core::Size,
 ) -> bool {
-    let period = eng
-        .source_cfa(rec)
-        .map_or(1, |c| lcm_u32(c.width, c.height));
+    let Some(cfa) = eng.source_cfa(rec) else {
+        return false;
+    };
+    let period = lcm_u32(cfa.width, cfa.height);
     let long = size.long_edge();
     if long < QUICK_BIN_TARGET_LONG {
         return false;

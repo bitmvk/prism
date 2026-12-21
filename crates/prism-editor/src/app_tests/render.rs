@@ -3283,6 +3283,33 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
 }
 
 #[test]
+fn a_large_photo_without_a_mosaic_opens_in_one_full_render() {
+    const SIZE: [u32; 2] = [3600, 2400];
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(SIZE[0], SIZE[1], |x, y| {
+        image::Rgb([(x / 16) as u8, (y / 16) as u8, 90])
+    })
+    .write_to(&mut png, image::ImageFormat::Png)
+    .unwrap();
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(&mut rt, "large.png", png.into_inner());
+    settle(&mut rt, "the open", |s| {
+        s.session.shown.open_stage == OpenStage::Full && idle(s)
+    });
+    let stages = crate::test_seam::open_stages();
+    assert_eq!(stages.last(), Some(&OpenStage::Full));
+    assert!(
+        !stages.contains(&OpenStage::Binned),
+        "nothing is rendered from a binned copy first: {stages:?}"
+    );
+    let eng = rt.state.engine.get().unwrap();
+    assert_eq!(eng.debug_stats().source_bins, 0);
+    assert_eq!(preview_long_edge(&rt.state), fit_long_edge(&rt.state));
+}
+
+#[test]
 fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
     let bytes = synthetic_dng_with_preview(3600, 2400, 1, true);
     let mut rt = runtime();
