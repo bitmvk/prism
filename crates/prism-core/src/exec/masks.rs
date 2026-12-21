@@ -1,10 +1,19 @@
 use super::*;
 
+use super::flow::KeptResults;
 use super::plate::MatteSplit;
 
 pub(super) struct EvaluatedMask {
     mask: Img,
-    matte_split: Option<MatteSplit>,
+    plate: Option<Img>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LivePart {
+    Entries,
+    MaskLayer(usize),
+    MaskModifier(usize),
+    TheGroupItself,
 }
 
 #[derive(Clone)]
@@ -70,7 +79,7 @@ impl<'a> Exec<'a> {
             _ => self.run_graph(inst, input, None, self.pass.scale, input_key)?,
         };
         if let Some(k) = key {
-            self.layer_put(k, &img, Arc::new([]));
+            self.keep_mask(k, &img);
         }
         Ok(img)
     }
@@ -206,13 +215,131 @@ impl<'a> Exec<'a> {
         Ok(acc)
     }
 
+    pub(super) fn live_part_of(&self, ms: &MaskStack) -> Option<LivePart> {
+        let live = self.pass.switches.live?;
+        let is_live = |tool: &Instance| tool.id() == live;
+        if ms.id == live {
+            return Some(LivePart::TheGroupItself);
+        }
+        if let Some(at) = ms.mask.layers.iter().position(|l| is_live(&l.source)) {
+            return Some(LivePart::MaskLayer(at));
+        }
+        if let Some(at) = ms.mask.modifiers.iter().position(is_live) {
+            return Some(LivePart::MaskModifier(at));
+        }
+        index_holding(ms.entries(), live).map(|_| LivePart::Entries)
+    }
+
+    pub(super) fn layers_key(&self, mask: &Mask) -> u64 {
+        let layers = (mask.layers.iter())
+            .map(|l| {
+                (
+                    self.res.instance_key(&l.source),
+                    l.combine,
+                    l.density,
+                    l.invert,
+                )
+            })
+            .collect::<Vec<_>>();
+        ("the combined layers", layers).content_hash()
+    }
+
+    fn keys_before_each_modifier_and_after_all(
+        &self,
+        mask: &Mask,
+        input_key: &Key<FrameKey>,
+    ) -> Vec<Key<FrameKey>> {
+        let combined = input_key.then(self.layers_key(mask));
+        std::iter::once(combined.clone())
+            .chain(mask.modifiers.iter().scan(combined, |before, m| {
+                *before = before.then(self.res.instance_key(m));
+                Some(before.clone())
+            }))
+            .collect()
+    }
+
+    pub(super) fn keep_mask(&self, key: Key<MaskLayerKey>, img: &Img) {
+        self.layer_put(key, img, Arc::new([]));
+    }
+
+    pub(super) fn kept_mask(&self, key: &Key<MaskLayerKey>) -> Option<Img> {
+        let kept = self.eng.caches.get(key, &self.ctx.hold)?;
+        Some(kept.img.clone())
+    }
+
     fn eval_mask(
         &mut self,
         ms: &MaskStack,
-        mask: &Mask,
         input: &FramePixels,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<EvaluatedMask> {
+        const MODIFIED_MASK: &str = "the modified mask";
+        let modifiers = &ms.mask.modifiers;
+        let step_keys =
+            input_key.map(|k| self.keys_before_each_modifier_and_after_all(&ms.mask, k));
+        let kept_key = |step: usize| {
+            let keys = step_keys.as_ref()?;
+            Some(keys[step].derive::<MaskLayerKey>(MODIFIED_MASK))
+        };
+        let decontaminates = self.decontaminates(ms)?;
+        let plate_key = input_key
+            .filter(|_| decontaminates)
+            .map(|k| k.derive::<MaskLayerKey>(self.plate_key(&ms.mask)));
+        let mut plate = plate_key.as_ref().and_then(|k| self.kept_mask(k));
+        let kept_step = match decontaminates && plate.is_none() {
+            true => None,
+            false => (0..=modifiers.len())
+                .rev()
+                .find_map(|step| Some((step, self.kept_mask(&kept_key(step)?)?))),
+        };
+        let live = self.live_part_of(ms);
+        let step_to_keep = match live {
+            Some(LivePart::MaskModifier(at)) => Some(at),
+            Some(LivePart::Entries | LivePart::TheGroupItself) => Some(modifiers.len()),
+            Some(LivePart::MaskLayer(_)) | None => None,
+        }
+        .filter(|step| kept_step.as_ref().is_none_or(|(kept, _)| kept < step));
+        let (first_step, mut acc) = match kept_step {
+            Some(kept) => kept,
+            None => {
+                let (combined, split) = self.combined_layers(ms, input, input_key)?;
+                if let Some(split) = split {
+                    let made = self.plate(ms, input, &split, input_key)?;
+                    if let Some(k) = plate_key
+                        && !matches!(live, Some(LivePart::MaskLayer(_)))
+                    {
+                        self.keep_mask(k, &made);
+                    }
+                    plate = Some(made);
+                }
+                (0, combined)
+            }
+        };
+        let res = self.res;
+        for step in first_step..=modifiers.len() {
+            if step_to_keep == Some(step)
+                && let Some(k) = kept_key(step)
+            {
+                self.keep_mask(k, &acc);
+            }
+            if let Some(m) = modifiers.get(step).filter(|m| !res.noop(m)) {
+                let mask = MaskInput {
+                    img: &acc,
+                    key: step_keys.as_ref().map(|keys| &keys[step]),
+                };
+                acc = self.run_graph(m, input, Some(mask), self.pass.scale, input_key)?;
+            }
+        }
+        Ok(EvaluatedMask { mask: acc, plate })
+    }
+
+    fn combined_layers(
+        &mut self,
+        ms: &MaskStack,
+        input: &FramePixels,
+        input_key: Option<&Key<FrameKey>>,
+    ) -> Result<(Img, Option<MatteSplit>)> {
+        let mask = &ms.mask;
         let matte_at = match self.decontaminates(ms)? {
             true => self.matte_layer(mask)?,
             false => None,
@@ -266,20 +393,13 @@ impl<'a> Exec<'a> {
             };
             acc = Some(self.combined(acc.as_ref(), &m, params, input)?);
         }
-        let mut acc = match acc {
+        let combined = match acc {
             Some(a) => a,
             None => {
                 self.zeroed_texture(input.img.size, wgpu::TextureFormat::R32Float, "empty mask")
             }
         };
-        let res = self.res;
-        for m in mask.modifiers.iter().filter(|m| !res.noop(m)) {
-            acc = self.run_graph(m, input, Some(&acc), self.pass.scale, None)?;
-        }
-        Ok(EvaluatedMask {
-            mask: acc,
-            matte_split,
-        })
+        Ok((combined, matte_split))
     }
 
     fn combined(
@@ -311,35 +431,22 @@ impl<'a> Exec<'a> {
     }
 
     fn stack_input_under(
-        &mut self,
+        &self,
         ms: &MaskStack,
         evaluated: Option<&EvaluatedMask>,
         input: &FramePixels,
         input_key: Option<&Key<FrameKey>>,
-    ) -> Result<(FramePixels, Option<Key<FrameKey>>)> {
-        let Some(split) = evaluated.and_then(|e| e.matte_split.as_ref()) else {
-            return Ok((input.clone(), input_key.cloned()));
-        };
-        let plate_key = self.plate_key(&ms.mask);
-        let raster_key = input_key.map(|k| k.derive::<MaskLayerKey>(plate_key));
-        let cached = (raster_key.as_ref()).and_then(|k| self.eng.caches.get(k, &self.ctx.hold));
-        let plate = match cached {
-            Some(hit) => hit.img.clone(),
-            None => {
-                let plate = self.plate(input, split, ms.mask.invert)?;
-                if let Some(k) = raster_key {
-                    self.layer_put(k, &plate, Arc::new([]));
-                }
-                plate
-            }
-        };
-        Ok((
-            FramePixels {
-                img: plate,
-                ..input.clone()
-            },
-            input_key.map(|k| k.then(plate_key)),
-        ))
+    ) -> (FramePixels, Option<Key<FrameKey>>) {
+        match evaluated.and_then(|e| e.plate.as_ref()) {
+            Some(plate) => (
+                FramePixels {
+                    img: plate.clone(),
+                    ..input.clone()
+                },
+                input_key.map(|k| k.then(self.plate_key(&ms.mask))),
+            ),
+            None => (input.clone(), input_key.cloned()),
+        }
     }
 
     pub(super) fn entries_read_coverage(&self, entries: &[StackEntry]) -> Result<bool> {
@@ -361,21 +468,53 @@ impl<'a> Exec<'a> {
     fn masked_entries(
         &mut self,
         ms: &MaskStack,
-        mask: Option<&Img>,
+        evaluated: Option<&EvaluatedMask>,
         input: &FramePixels,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Flow> {
-        let covering = match mask {
-            Some(mask) if self.entries_read_coverage(ms.entries())? => mask,
-            _ => return self.stack(ms.entries(), input.clone(), input_key),
+        let covering = match evaluated {
+            Some(evaluated) if self.entries_read_coverage(ms.entries())? => Some(&evaluated.mask),
+            _ => None,
+        };
+        let entries_run_on_a_plate = evaluated.is_some_and(|e| e.plate.is_some());
+        let the_same_result_serves_the_next_frame = match self.live_part_of(ms) {
+            Some(LivePart::TheGroupItself) => true,
+            Some(LivePart::MaskModifier(_)) => covering.is_none(),
+            Some(LivePart::MaskLayer(_)) => covering.is_none() && !entries_run_on_a_plate,
+            Some(LivePart::Entries) | None => false,
+        };
+        let keep = match the_same_result_serves_the_next_frame {
+            true => KeptResults::TheLastOne,
+            false => KeptResults::TheOneBeforeTheLiveTool,
+        };
+        let Some(covering) = covering else {
+            return self.stack(ms.entries(), input.clone(), input_key, keep);
         };
         let around = self.pass.coverage.clone();
         let covered = self.coverage_within(around.as_ref(), covering, ms.mask.invert, input)?;
-        let key_under_the_mask = input_key.map(|k| k.then(self.res.mask_stack_key(ms)));
+        let key_under_the_mask = input_key.map(|k| k.then(self.mask_key(&ms.mask)));
         self.pass.coverage = Some(covered);
-        let flow = self.stack(ms.entries(), input.clone(), key_under_the_mask.as_ref());
+        let flow = self.stack(
+            ms.entries(),
+            input.clone(),
+            key_under_the_mask.as_ref(),
+            keep,
+        );
         self.pass.coverage = around;
         flow
+    }
+
+    fn mask_key(&self, mask: &Mask) -> u64 {
+        let modifiers = (mask.modifiers.iter())
+            .map(|m| self.res.instance_key(m))
+            .collect::<Vec<_>>();
+        (
+            "the finished mask",
+            self.layers_key(mask),
+            modifiers,
+            mask.invert,
+        )
+            .content_hash()
     }
 
     fn coverage_within(
@@ -423,34 +562,33 @@ impl<'a> Exec<'a> {
             let needs_the_mask =
                 self.entries_read_coverage(ms.entries())? || self.decontaminates(ms)?;
             let evaluated = match needs_the_mask {
-                true => Some(self.eval_mask(ms, &ms.mask, input, input_key)?),
+                true => Some(self.eval_mask(ms, input, input_key)?),
                 false => None,
             };
             let (under, under_key) =
-                self.stack_input_under(ms, evaluated.as_ref(), input, input_key)?;
-            let mask = evaluated.as_ref().map(|e| &e.mask);
-            return self.masked_entries(ms, mask, &under, under_key.as_ref());
+                self.stack_input_under(ms, evaluated.as_ref(), input, input_key);
+            return self.masked_entries(ms, evaluated.as_ref(), &under, under_key.as_ref());
         }
         let asked = stop.and_then(Stop::mask) == Some(ms.id);
         if self.res.entries_noop(ms.entries()) && !asked {
             return Ok(Flow::Done(input.clone()));
         }
-        let evaluated = self.eval_mask(ms, &ms.mask, input, input_key)?;
+        let evaluated = self.eval_mask(ms, input, input_key)?;
         if asked {
             return Ok(Flow::Stopped(FramePixels {
                 img: evaluated.mask,
                 ..input.clone()
             }));
         }
-        let (under, under_key) = self.stack_input_under(ms, Some(&evaluated), input, input_key)?;
+        let (under, under_key) = self.stack_input_under(ms, Some(&evaluated), input, input_key);
         let mask = &evaluated.mask;
-        let inner = match self.masked_entries(ms, Some(mask), &under, under_key.as_ref())? {
+        let inner = match self.masked_entries(ms, Some(&evaluated), &under, under_key.as_ref())? {
             Flow::Done(f) => f,
             stopped => return Ok(stopped),
         };
         let out = self.texture(input.img.size, crate::wgsl::WORKING, "ministack");
         let site = self.site_of(input, self.pass.scale);
-        match evaluated.matte_split {
+        match evaluated.plate {
             Some(_) => self.internal(
                 MaskMixPlateParams {
                     opacity: ms.opacity,

@@ -15,6 +15,12 @@ impl<'i> Input<'i> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MaskInput<'m> {
+    pub(super) img: &'m Img,
+    pub(super) key: Option<&'m Key<FrameKey>>,
+}
+
 pub(super) struct Binds<'b> {
     pub(super) staged_params: Option<&'b [u8]>,
     pub(super) image_under_dabs: Option<&'b Img>,
@@ -416,7 +422,7 @@ impl<'a> Exec<'a> {
         &mut self,
         inst: &Instance,
         input: &FramePixels,
-        mask: Option<&Img>,
+        mask: Option<MaskInput>,
         scale: ReadScale,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
@@ -441,7 +447,7 @@ impl<'a> Exec<'a> {
         let mut site = self.site_of(input, scale);
         site.probe = Some(inst.id());
         let kept = match input_key.filter(|_| self.keeps_pass_outputs_of(inst)) {
-            Some(key) => self.kept_pass_outputs(def, graph, inst, input, site, key)?,
+            Some(key) => self.kept_pass_outputs(def, graph, inst, input, mask, site, key)?,
             None => KeptPassOutputs::none(graph),
         };
         for (i, pass) in graph.passes.iter().enumerate() {
@@ -457,7 +463,7 @@ impl<'a> Exec<'a> {
                 if let Some(fb) = &pass.fallback {
                     let alias = match fb {
                         TexRef::Input => input.img.clone(),
-                        TexRef::Mask => mask.expect(MASK_ONLY_INSIDE_A_MASK).clone(),
+                        TexRef::Mask => mask.expect(MASK_ONLY_INSIDE_A_MASK).img.clone(),
                         TexRef::Coverage => unreachable!("validation refuses this fallback"),
                         TexRef::Intermediate(n) => {
                             inter.get(n).cloned().ok_or_else(|| EngineError::Tool {
@@ -491,7 +497,9 @@ impl<'a> Exec<'a> {
                 for r in &pass.reads {
                     match r {
                         TexRef::Input => {}
-                        TexRef::Mask => g2.push(Res::Tex(mask.expect(MASK_ONLY_INSIDE_A_MASK))),
+                        TexRef::Mask => {
+                            g2.push(Res::Tex(mask.expect(MASK_ONLY_INSIDE_A_MASK).img));
+                        }
                         TexRef::Coverage => g2.push(Res::Tex(&coverage)),
                         TexRef::Intermediate(n) => {
                             let t = inter.get(n).ok_or_else(|| EngineError::Tool {
@@ -563,6 +571,7 @@ impl<'a> Exec<'a> {
         graph: &crate::tool::FilterGraph,
         inst: &Instance,
         input: &FramePixels,
+        mask: Option<MaskInput>,
         site: Site,
         input_key: &Key<FrameKey>,
     ) -> Result<KeptPassOutputs> {
@@ -574,7 +583,8 @@ impl<'a> Exec<'a> {
             let read_key = |r: &TexRef| match r {
                 TexRef::Input => Some(input_key.clone()),
                 TexRef::Intermediate(n) => key_of.get(n.as_str()).cloned().flatten(),
-                TexRef::Mask | TexRef::Coverage => None,
+                TexRef::Mask => mask.and_then(|mask| mask.key.cloned()),
+                TexRef::Coverage => None,
             };
             if !def.pass_enabled(pass, inst.params()) {
                 if let Some(fb) = &pass.fallback {
