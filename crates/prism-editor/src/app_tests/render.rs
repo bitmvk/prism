@@ -1302,6 +1302,51 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
 }
 
 #[test]
+fn margin_rings_are_asked_for_only_once_the_visible_tiles_of_their_level_landed() {
+    let mut rt = big_opened();
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "the visible 100% tiles", |s| {
+        let visible_landed = s.visible_tiles_fresh(tiles::TileNamespace::Edited);
+        assert!(
+            visible_landed || !s.tile_worker.has_off_screen_work(),
+            "no margin ring renders while a visible tile is still missing"
+        );
+        visible_landed
+    });
+    settle(&mut rt, "the margin rings", idle);
+    let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    let level = visible[0].level;
+    let (gx, _) = tiles::Pyramid::new(rt.state.session.shown.base_frame_px).grid_dims(level);
+    let right = visible.iter().map(|t| t.tx).max().expect("a visible tile");
+    let left = visible.iter().map(|t| t.tx).min().expect("a visible tile");
+    let beside = match right + 1 < gx {
+        true => right + 1,
+        false => left
+            .checked_sub(1)
+            .expect("the view leaves a column to prefetch"),
+    };
+    let neighbour = tiles::TileRef {
+        tx: beside,
+        ..visible[0]
+    };
+    assert!(
+        rt.state
+            .session
+            .rendered
+            .tiles
+            .has_fresh(&neighbour, rt.state.session.doc.drawn_version()),
+        "the margin ring beside the view is prefetched once the visible tiles are in"
+    );
+}
+
+#[test]
 fn pyramid_pan_by_half_tile_shows_ready_tiles_immediately_with_no_blank_frames() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
@@ -4562,6 +4607,179 @@ fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
 }
 
 #[test]
+fn a_tile_batch_that_finished_but_was_not_drained_is_not_rendered_again() {
+    let rt = opened();
+    let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
+    let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
+    let rendered_before = crate::test_seam::visible_tile_batches_rendered();
+    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    wait_until_a_finished_batch_waits_to_be_drained(&worker);
+    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    let landed = batches_landed_on(&worker);
+    assert_eq!(
+        crate::test_seam::visible_tile_batches_rendered() - rendered_before,
+        1,
+        "asking again for a batch whose result waits to be drained renders nothing more"
+    );
+    assert_eq!(
+        landed.iter().filter(|r| r.is_ok()).count(),
+        1,
+        "the finished batch still lands"
+    );
+}
+
+fn wait_until_a_finished_batch_waits_to_be_drained(worker: &tiles::TileWorker) {
+    const WAITS_FOR_THE_WORKER: usize = 20_000;
+    let finished = (0..WAITS_FOR_THE_WORKER).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        worker.holds_a_finished_batch()
+    });
+    assert!(finished, "the worker finishes the batch");
+}
+
+fn landed_a_final_visible_batch(
+    landed: &[Result<tiles::TileBatchResult, tiles::FailedTileBatch>],
+) -> bool {
+    landed.iter().any(|r| {
+        matches!(r, Ok(batch) if batch.asked.quality == Quality::Final && batch.asked.is_visible)
+    })
+}
+
+type WeakerBatch = fn(tiles::TileBatchJob) -> tiles::TileBatchJob;
+
+const BATCHES_WEAKER_THAN_FINAL_AND_VISIBLE: [(&str, WeakerBatch); 5] = [
+    ("interactive", |job| tiles::TileBatchJob {
+        quality: Quality::Interactive,
+        ..job
+    }),
+    ("off-screen", |job| tiles::TileBatchJob {
+        is_visible: false,
+        ..job
+    }),
+    ("coarse", |job| tiles::TileBatchJob {
+        is_coarse_pass: true,
+        ..job
+    }),
+    ("developed coarser", |job| tiles::TileBatchJob {
+        develop: RenderScale::new(job.develop.get() / 2.0),
+        ..job
+    }),
+    ("binned", |job| tiles::TileBatchJob {
+        binned: true,
+        ..job
+    }),
+];
+
+#[test]
+fn a_finished_batch_weaker_than_final_and_visible_does_not_swallow_a_final_visible_request() {
+    let rt = opened();
+    let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
+    for (weaker_how, weaker) in BATCHES_WEAKER_THAN_FINAL_AND_VISIBLE {
+        let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
+        let rendered_before = crate::test_seam::tile_batches_rendered();
+        worker.set_jobs(vec![weaker(a_whole_level_batch(&rt, &photo))]);
+        wait_until_a_finished_batch_waits_to_be_drained(&worker);
+        worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+        let landed = batches_landed_on(&worker);
+        assert!(
+            landed_a_final_visible_batch(&landed),
+            "the final visible batch is rendered after an undrained {weaker_how} one"
+        );
+        assert_eq!(
+            crate::test_seam::tile_batches_rendered() - rendered_before,
+            2,
+            "the {weaker_how} batch and the final visible one each render once"
+        );
+    }
+}
+
+#[test]
+fn a_running_interactive_batch_does_not_swallow_a_final_request_for_the_same_tiles() {
+    let rt = opened();
+    let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
+    let worker = Arc::new(tiles::TileWorker::new(&crate::jobs::AppWake::default()));
+    let asked_while_running = Arc::new(std::sync::Mutex::new(Some(a_whole_level_batch(
+        &rt, &photo,
+    ))));
+    let ask_it = (worker.clone(), asked_while_running.clone());
+    crate::test_seam::on(crate::test_seam::At::TileBatchStarted, move || {
+        if let Some(final_batch) = ask_it.1.lock().unwrap().take() {
+            ask_it.0.set_jobs(vec![final_batch]);
+        }
+    });
+    worker.set_jobs(vec![tiles::TileBatchJob {
+        quality: Quality::Interactive,
+        ..a_whole_level_batch(&rt, &photo)
+    }]);
+    let landed = batches_landed_on(&worker);
+    assert!(
+        asked_while_running.lock().unwrap().is_none(),
+        "the final batch was asked for while the interactive one ran"
+    );
+    assert!(
+        landed_a_final_visible_batch(&landed),
+        "the final batch is rendered, not answered by the running interactive one"
+    );
+}
+
+#[test]
+fn margin_rings_the_tile_cache_has_no_room_for_are_rendered_once_and_then_let_be() {
+    const FRAMES_A_LOOP_WOULD_SHOW_IN: usize = 30;
+    let off_screen_batches_rendered = || {
+        crate::test_seam::tile_batches_rendered()
+            - crate::test_seam::visible_tile_batches_rendered()
+    };
+    let mut rt = zoomed_to_200_and_settled();
+    let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    let rings = rt.state.margin_ring_slots();
+    assert!(
+        !rings.is_empty(),
+        "the zoomed view leaves rings to prefetch"
+    );
+    rt.update(|s, _| {
+        let room_for_the_visible_tiles_only = visible
+            .iter()
+            .map(|slot| {
+                let tile = s.session.rendered.tiles.get(slot);
+                tile.expect("a settled view holds its visible tiles").bytes
+            })
+            .sum();
+        s.session
+            .rendered
+            .tiles
+            .set_budget(room_for_the_visible_tiles_only);
+        s.session
+            .rendered
+            .tiles
+            .clear_namespace(tiles::TileNamespace::Edited);
+        s.session.rendered.margin_rings_landed = tiles::MarginRingsLanded::default();
+    });
+    let before = off_screen_batches_rendered();
+    settle(&mut rt, "the tiles the tight cache dropped", idle);
+    let rendered_once = off_screen_batches_rendered() - before;
+    assert!(
+        rendered_once > 0,
+        "the margin rings are still prefetched once"
+    );
+    let drawn = rt.state.session.doc.drawn_version();
+    assert!(
+        rings
+            .iter()
+            .any(|slot| !rt.state.session.rendered.tiles.has_fresh(slot, drawn)),
+        "the cache had no room to keep every margin ring"
+    );
+    for _ in 0..FRAMES_A_LOOP_WOULD_SHOW_IN {
+        rt.frame(1.0 / 60.0);
+        assert!(idle(&rt.state), "nothing asks for the evicted rings again");
+    }
+    assert_eq!(
+        off_screen_batches_rendered() - before,
+        rendered_once,
+        "the evicted margin rings are not rendered over and over"
+    );
+}
+
+#[test]
 fn every_kind_of_job_wakes_the_app_when_it_lands() {
     use crate::jobs::AppWake;
     const LANDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
@@ -4635,7 +4853,7 @@ fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered
     assert!(
         landed
             .iter()
-            .any(|r| matches!(r, Ok(batch) if batch.session_id == photo_b.id())),
+            .any(|r| matches!(r, Ok(batch) if batch.asked.session_id == photo_b.id())),
         "photo B's batch is rendered although the worker started under photo A"
     );
 }
@@ -4755,7 +4973,7 @@ fn a_failed_tile_is_given_up_for_its_drawn_version_and_engine_epoch_and_its_caus
 }
 
 #[test]
-fn visible_tiles_that_were_given_up_are_not_stale_work_in_flight() {
+fn tiles_the_zoomed_view_asks_for_that_were_given_up_are_not_stale_work_in_flight() {
     let mut rt = crate::app_tests::big_opened();
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
@@ -4780,13 +4998,14 @@ fn visible_tiles_that_were_given_up_are_not_stale_work_in_flight() {
             "missing visible tiles are owed"
         );
         let (drawn, epoch) = (s.session.doc.drawn_version(), s.engine.epoch());
-        let visible = s
+        let asked_for = s
             .on_screen_tiles(tiles::TileNamespace::Edited)
             .protected
             .into_iter()
+            .chain(s.margin_ring_slots())
             .collect();
         let _ = s.session.rendered.given_up_tiles.give_up(
-            failed_batch(drawn, visible, "out of memory"),
+            failed_batch(drawn, asked_for, "out of memory"),
             drawn,
             epoch,
         );
@@ -5120,13 +5339,19 @@ fn a_view_moved_onto_staged_final_tiles_asks_for_the_fit_refresh_and_drops_a_lat
             .collect();
         s.tile_worker
             .finish_as_the_worker_would(Ok(tiles::TileBatchResult {
-                grid,
-                version: drawn,
+                asked: tiles::BatchAsk {
+                    grid,
+                    version: drawn,
+                    session_id: s.session.id(),
+                    scale: RenderScale::SOURCE,
+                    develop: RenderScale::SOURCE,
+                    binned: false,
+                    live: None,
+                    quality: Quality::Interactive,
+                    is_visible: true,
+                    is_coarse_pass: true,
+                },
                 generation: s.preview_asks.current().0,
-                session_id: s.session.id(),
-                quality: Quality::Interactive,
-                is_visible: true,
-                is_coarse_pass: true,
                 elapsed_ms: 1,
                 tiles: coarse_tiles,
             }));

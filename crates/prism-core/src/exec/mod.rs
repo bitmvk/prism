@@ -26,7 +26,7 @@ use crate::cache::{
     Store, UploadKey, WorkingInputs,
 };
 use crate::calibration::CameraCalibration;
-use crate::color::Cct;
+use crate::color::{Cct, WorkingSpace};
 use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, StackEntry,
     index_holding, index_holding_mask, walk_entries,
@@ -64,7 +64,9 @@ use crate::wgsl::assemble::{
     pixel_unit,
 };
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
-use crate::wgsl::globals::{CoreGlobals, LARGEST_FOOTPRINT_PX, WorkingMatrices};
+use crate::wgsl::globals::{
+    CORE_GLOBALS_BYTES_AT_MOST, CoreGlobals, LARGEST_FOOTPRINT_PX, WorkingMatrices,
+};
 use crate::wgsl::{CoreDataRef, DAB_CHUNK, DAB_LEN, param_offset};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -270,6 +272,7 @@ pub(crate) struct Pass {
     inputs: Arc<SourceInputs>,
     develop_inputs: DevelopInputs,
     coverage: Option<Img>,
+    globals_of_the_photo: CoreGlobals,
 }
 
 const RENDER_CALLER: Caller = Caller::Plan;
@@ -306,7 +309,7 @@ pub(crate) struct ToolVersion {
 }
 
 impl ToolVersion {
-    fn of(def: &Tool) -> Self {
+    pub(crate) fn of(def: &Tool) -> Self {
         Self {
             id: def.id.clone(),
             version: def.version,
@@ -421,6 +424,7 @@ impl Pass {
             }
         }
         let long_edge = src.size.long_edge() as f32;
+        let globals_of_the_photo = globals_of_the_photo(&src, &res.record().working());
         Ok(Self {
             src,
             scale: view.scale,
@@ -438,6 +442,7 @@ impl Pass {
             inputs,
             develop_inputs,
             coverage: None,
+            globals_of_the_photo,
         })
     }
 

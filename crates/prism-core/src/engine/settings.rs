@@ -93,6 +93,10 @@ impl Engine {
         self.caches.clear();
     }
 
+    pub fn is_rendering(&self) -> bool {
+        self.turn.is_taken_or_waited_for()
+    }
+
     pub fn is_gpu_lost(&self) -> bool {
         self.gpu.is_lost()
     }

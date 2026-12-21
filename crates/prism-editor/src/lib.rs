@@ -308,6 +308,7 @@ mod photo_adjust;
 mod photo_gesture;
 mod photo_loader;
 mod photo_taps;
+mod pipeline_warm_up;
 mod ramp_bakes;
 mod release;
 mod rename;

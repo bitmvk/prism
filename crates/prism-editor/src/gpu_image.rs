@@ -645,6 +645,8 @@ struct Gpu {
     drawn_this_frame: HashSet<DrawSite>,
     spare_uniforms: Vec<wgpu::Buffer>,
     spare_meshes: Vec<SlotMesh>,
+    pipelines_on_disk: Option<wgpu::PipelineCache>,
+    compiled_pipelines_not_yet_on_disk: bool,
 }
 
 struct Pipelines {
@@ -683,7 +685,7 @@ impl SlotMesh {
 }
 
 impl Gpu {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, pipelines_on_disk: Option<wgpu::PipelineCache>) -> Self {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -746,7 +748,13 @@ impl Gpu {
             drawn_this_frame: HashSet::new(),
             spare_uniforms: Vec::new(),
             spare_meshes: Vec::new(),
+            pipelines_on_disk,
+            compiled_pipelines_not_yet_on_disk: false,
         }
+    }
+
+    fn take_whether_pipelines_compiled_are_not_yet_on_disk(&mut self) -> bool {
+        std::mem::take(&mut self.compiled_pipelines_not_yet_on_disk)
     }
 
     fn pipeline(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> usize {
@@ -798,7 +806,7 @@ impl Gpu {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: self.pipelines_on_disk.as_ref(),
             })
         };
         let pipe = Pipelines {
@@ -818,6 +826,7 @@ impl Gpu {
             ),
         };
         self.pipelines.push((format, pipe));
+        self.compiled_pipelines_not_yet_on_disk = self.pipelines_on_disk.is_some();
         self.pipelines.len() - 1
     }
 
@@ -1062,14 +1071,22 @@ impl Compositor<State> for PhotoCompositor {
         let key = f.device_key();
         if self.key != Some(key) {
             self.key = Some(key);
-            self.gpu = Some(Gpu::new(f.device));
+            self.gpu = Some(Gpu::new(f.device, f.pipeline_cache()));
             let vulkan = f
                 .adapter()
                 .is_none_or(|a| a.get_info().backend == wgpu::Backend::Vulkan);
-            let shared = GpuContext::shared(f.device.clone(), f.queue.clone());
+            let shared = GpuContext::shared(f.device.clone(), f.queue.clone())
+                .keeping_pipelines_in(f.pipeline_cache());
+            crate::diag::log(format!(
+                "pipelines_kept_on_disk={}",
+                shared.keeps_pipelines_on_disk()
+            ));
             self.shared = Some(shared.clone());
             f.rt.state
                 .gpu_arrived(shared, vulkan || !cfg!(target_os = "android"));
+        }
+        if (self.shared.as_ref()).is_some_and(GpuContext::pipelines_compiled_since_last_saved) {
+            f.note_pipeline_compiled();
         }
         let now = Instant::now();
         let gpu = self.gpu.as_mut().expect("made above");
@@ -1093,6 +1110,9 @@ impl Compositor<State> for PhotoCompositor {
             gpu.draw(device, queue, pass, site, &image, opacity);
         });
         gpu.end_frame();
+        if gpu.take_whether_pipelines_compiled_are_not_yet_on_disk() {
+            f.note_pipeline_compiled();
+        }
         self.fading_until = fading_until;
     }
 
@@ -1240,7 +1260,7 @@ mod tests {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
-            let photo = Gpu::new(&gpu.device);
+            let photo = Gpu::new(&gpu.device, None);
             Self {
                 gpu,
                 tex,
@@ -1585,7 +1605,7 @@ mod tests {
     fn photo_shader_validates_and_its_pipelines_build() {
         let gpu = prism_core::testing::gpu();
         gpu.with_error_scopes(|| -> Result<(), prism_core::gpu::GpuError> {
-            let mut photo = Gpu::new(&gpu.device);
+            let mut photo = Gpu::new(&gpu.device, None);
             photo.pipeline(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
             Ok(())
         })

@@ -50,6 +50,8 @@ gpu_block! {
     }
 }
 
+pub(crate) const CORE_GLOBALS_BYTES_AT_MOST: usize = 2048;
+
 pub(crate) struct WorkingMatrices {
     pub(crate) to_xyz: Mat3,
     pub(crate) from_xyz: Mat3,
@@ -231,6 +233,15 @@ mod tests {
     #[test]
     fn core_globals_lay_out_as_naga_reads_them() {
         assert_matches_naga::<CoreGlobals>(prelude());
+    }
+
+    #[test]
+    fn core_globals_fit_the_stack_buffer_each_dispatch_writes_them_into() {
+        assert!(
+            CoreGlobals::padded_size() <= CORE_GLOBALS_BYTES_AT_MOST,
+            "{} bytes of globals",
+            CoreGlobals::padded_size()
+        );
     }
 
     #[test]

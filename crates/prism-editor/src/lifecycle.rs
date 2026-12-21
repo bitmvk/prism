@@ -13,7 +13,7 @@ pub(crate) fn follow_the_app_lifecycle(app: rune::App<State>) -> rune::App<State
         .on_focus(follow_the_app_focus)
         .on_visibility(|s, visible, _| follow_the_app_visibility(s, visible))
         .on_memory_warning(|s, _| {
-            s.trim_what_can_be_rebuilt();
+            s.give_back_what_can_be_rebuilt_as_memory_runs_low();
             false
         })
 }
@@ -60,7 +60,7 @@ pub(crate) fn trim_once_memory_ran_low(s: &mut State) -> Needs {
         return Needs::NOTHING;
     };
     if s.memory_warning_answers.a_trim_is_owed(told) {
-        s.trim_what_can_be_rebuilt();
+        s.give_back_what_can_be_rebuilt_as_memory_runs_low();
     }
     Needs::NOTHING
 }
@@ -71,32 +71,52 @@ pub(crate) fn follow_the_app_visibility(s: &mut State, visible: bool) {
         s.memory_warning_answers.the_app_became(visible, told);
     }
     if !visible {
+        s.stop_warming_the_pipelines();
         s.settle_and_put_on_disk_as_the_app_goes_to_the_background();
-        s.trim_what_can_be_rebuilt();
+        s.trim_what_the_open_photo_does_not_need();
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trim {
+    WhatTheOpenPhotoDoesNotNeed,
+    EverythingThatCanBeRebuilt,
+}
+
 impl State {
+    fn give_back_what_can_be_rebuilt_as_memory_runs_low(&mut self) {
+        self.stop_warming_the_pipelines();
+        self.trim_what_can_be_rebuilt();
+    }
+
     pub(crate) fn trim_what_can_be_rebuilt(&mut self) {
-        let release = self.take_what_can_be_rebuilt();
+        let release = self.take(Trim::EverythingThatCanBeRebuilt);
         release();
     }
 
     pub(crate) fn trim_what_can_be_rebuilt_off_the_ui_thread(&mut self) {
-        let release = self.take_what_can_be_rebuilt();
+        let release = self.take(Trim::EverythingThatCanBeRebuilt);
         self.released.release_later(Box::new(release));
     }
 
+    fn trim_what_the_open_photo_does_not_need(&mut self) {
+        let release = self.take(Trim::WhatTheOpenPhotoDoesNotNeed);
+        release();
+    }
+
     #[must_use = "what was taken is released by the call this returns"]
-    fn take_what_can_be_rebuilt(&mut self) -> impl FnOnce() + Send + 'static {
-        crate::diag::log("trim_what_can_be_rebuilt");
+    fn take(&mut self, trim: Trim) -> impl FnOnce() + Send + 'static {
+        crate::diag::log(format!("trim {trim:?}"));
         self.lib.trim_the_thumbnails_to_their_open_photo_budget();
         let on_screen: HashSet<TileRef> = [TileNamespace::Edited, TileNamespace::Original]
             .into_iter()
             .flat_map(|ns| self.on_screen_tiles(ns).protected)
             .collect();
         let tiles = self.session.rendered.tiles.take_the_unprotected(&on_screen);
-        let engine = self.engine.cloned();
+        let engine = self
+            .engine
+            .cloned()
+            .filter(|_| trim == Trim::EverythingThatCanBeRebuilt);
         self.ramps.forget_the_bakes();
         let models = (self.ai.store.clone()).filter(|_| self.bakes.running.is_empty());
         move || {
@@ -225,17 +245,38 @@ mod tests {
         assert_eq!(s.ramps.len(), 1, "and trims once");
     }
 
-    #[test]
-    fn trimming_drops_staged_tiles_and_releases_engine_caches() {
+    struct ARenderedPhoto {
+        state: State,
+        engine: std::sync::Arc<prism_core::Engine>,
+        staged: Vec<TileRef>,
+        rev: crate::document::DrawnVersion,
+    }
+
+    impl ARenderedPhoto {
+        fn staged_tiles_left(&self) -> usize {
+            (self.staged.iter())
+                .filter(|slot| {
+                    self.state
+                        .session
+                        .rendered
+                        .tiles
+                        .has_staged_or_committed(slot, self.rev)
+                })
+                .count()
+        }
+    }
+
+    fn a_rendered_photo_with_staged_tiles() -> ARenderedPhoto {
         use prism_core::edit::SourceId;
         use prism_core::io::{SourceImage, SourcePixels};
         use prism_core::{Primaries, Size};
-        let mut s = State::with_media(None, crate::media::for_tests());
-        s.engine
+        let mut state = State::with_media(None, crate::media::for_tests());
+        state
+            .engine
             .put(crate::render::make_engine(prism_core::testing::gpu()).expect("GPU"));
-        let eng = s.engine.cloned().expect("engine");
+        let engine = state.engine.cloned().expect("engine");
         let (w, h) = (800u32, 600u32);
-        let (_source, rec) = eng
+        let (_source, rec) = engine
             .add_source(SourceImage::new(
                 SourceId("trim-cache".into()),
                 7,
@@ -245,7 +286,7 @@ mod tests {
             ))
             .expect("source");
         let preview = crate::render::render_preview(
-            &eng,
+            &engine,
             &std::sync::Arc::new(rec),
             1,
             crate::render::Quality::Final,
@@ -254,11 +295,14 @@ mod tests {
         )
         .expect("preview");
         assert_ne!(preview.image.size(), (0, 0));
-        assert!(eng.cache_bytes() > 0, "the render fills the engine caches");
+        assert!(
+            engine.cache_bytes() > 0,
+            "the render fills the engine caches"
+        );
 
         let rev = crate::document::DrawnVersion::next();
         let gpu = prism_core::testing::gpu();
-        let slots: Vec<TileRef> = [TileNamespace::Edited, TileNamespace::Original]
+        let staged: Vec<TileRef> = [TileNamespace::Edited, TileNamespace::Original]
             .into_iter()
             .map(|namespace| TileRef {
                 namespace,
@@ -269,8 +313,8 @@ mod tests {
                 ty: 0,
             })
             .collect();
-        for &slot in &slots {
-            s.session.rendered.tiles.stage(
+        for &slot in &staged {
+            state.session.rendered.tiles.stage(
                 slot,
                 crate::tiles::StagedTile {
                     edit_rev: rev,
@@ -279,17 +323,87 @@ mod tests {
                     from_a_final_pass: true,
                 },
             );
-            assert!(s.session.rendered.tiles.has_staged_or_committed(&slot, rev));
         }
+        let photo = ARenderedPhoto {
+            state,
+            engine,
+            staged,
+            rev,
+        };
+        assert_eq!(photo.staged_tiles_left(), photo.staged.len());
+        photo
+    }
 
-        s.trim_what_can_be_rebuilt();
+    #[test]
+    fn trimming_drops_staged_tiles_and_releases_engine_caches() {
+        let mut photo = a_rendered_photo_with_staged_tiles();
+        photo.state.trim_what_can_be_rebuilt();
+        assert_eq!(
+            photo.staged_tiles_left(),
+            0,
+            "a staged tile is rebuilt once needed"
+        );
+        assert_eq!(
+            photo.engine.cache_bytes(),
+            0,
+            "the engine caches are released"
+        );
+    }
 
-        for slot in slots {
-            assert!(
-                !s.session.rendered.tiles.has_staged_or_committed(&slot, rev),
-                "a staged tile is rebuilt once needed"
-            );
-        }
-        assert_eq!(eng.cache_bytes(), 0, "the engine caches are released");
+    #[test]
+    fn going_to_the_background_keeps_the_open_photos_engine_caches_warm() {
+        let mut photo = a_rendered_photo_with_staged_tiles();
+        let warm = photo.engine.cache_bytes();
+        follow_the_app_visibility(&mut photo.state, false);
+        assert_eq!(photo.staged_tiles_left(), 0, "off-screen tiles are let go");
+        assert_eq!(
+            photo.engine.cache_bytes(),
+            warm,
+            "the developed photo is still there when the app comes back"
+        );
+    }
+
+    fn a_photo_whose_pipelines_are_warming() -> ARenderedPhoto {
+        let mut photo = a_rendered_photo_with_staged_tiles();
+        photo.state.pipeline_warm_up = Some(crate::pipeline_warm_up::PipelineWarmUp::start(
+            photo.engine.clone(),
+            photo.state.wake.clone(),
+        ));
+        photo
+    }
+
+    #[test]
+    fn going_to_the_background_stops_the_pipeline_warm_up() {
+        let mut photo = a_photo_whose_pipelines_are_warming();
+        follow_the_app_visibility(&mut photo.state, false);
+        assert!(photo.state.pipeline_warm_up.is_none());
+    }
+
+    #[test]
+    fn coming_back_to_the_foreground_leaves_the_pipeline_warm_up_running() {
+        let mut photo = a_photo_whose_pipelines_are_warming();
+        follow_the_app_visibility(&mut photo.state, true);
+        assert!(photo.state.pipeline_warm_up.is_some());
+    }
+
+    #[test]
+    fn a_memory_warning_stops_the_pipeline_warm_up() {
+        let mut photo = a_photo_whose_pipelines_are_warming();
+        memory_runs_low(&photo.state);
+        trim_once_memory_ran_low(&mut photo.state);
+        assert!(photo.state.pipeline_warm_up.is_none());
+    }
+
+    #[test]
+    fn a_memory_warning_releases_the_open_photos_engine_caches() {
+        let mut photo = a_rendered_photo_with_staged_tiles();
+        memory_runs_low(&photo.state);
+        trim_once_memory_ran_low(&mut photo.state);
+        assert_eq!(photo.staged_tiles_left(), 0);
+        assert_eq!(
+            photo.engine.cache_bytes(),
+            0,
+            "low memory gives the engine caches back"
+        );
     }
 }

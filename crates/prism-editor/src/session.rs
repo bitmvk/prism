@@ -171,6 +171,7 @@ pub(crate) struct RenderedSoFar {
     pub(crate) last_tile_render: Option<crate::render::LastTileRender>,
     pub(crate) tiles: crate::tiles::TileCache,
     pub(crate) given_up_tiles: crate::tiles::GivenUpTiles,
+    pub(crate) margin_rings_landed: crate::tiles::MarginRingsLanded,
 }
 
 impl RenderedSoFar {

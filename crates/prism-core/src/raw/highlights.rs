@@ -27,6 +27,15 @@ impl SiteLayout {
         }
     }
 
+    fn colours_of_one_period_along_row(&self, y: usize) -> Vec<usize> {
+        match self {
+            SiteLayout::Mosaic(cfa) => (0..cfa.width as usize)
+                .map(|x| self.colour(x, y, 0))
+                .collect(),
+            SiteLayout::ThreePlanes => (0..COLOURS).collect(),
+        }
+    }
+
     fn period(&self) -> usize {
         match self {
             SiteLayout::Mosaic(cfa) => super::lcm(cfa.width, cfa.height) as usize,
@@ -61,6 +70,10 @@ impl SensorFrame {
 
     fn samples_per_row(&self) -> usize {
         self.size.w as usize * self.layout.samples_per_pixel()
+    }
+
+    fn is_unshaded(&self) -> bool {
+        self.shading.iter().all(Option::is_none)
     }
 }
 
@@ -223,6 +236,15 @@ impl LevelHistogram {
     const BINS_PER_UNIT: f32 = 512.0;
     const BINS: usize = ((Self::HIGHEST - Self::LOWEST) * Self::BINS_PER_UNIT) as usize + 1;
 
+    const EVERY_ROW_UP_TO_SAMPLES: usize = 8_000_000;
+    const ONE_ROW_BAND_IN: usize = 4;
+
+    fn reads_row(frame: &SensorFrame, y: usize) -> bool {
+        let samples = frame.samples_per_row() * frame.size.h as usize;
+        samples <= Self::EVERY_ROW_UP_TO_SAMPLES
+            || (y / frame.layout.period()).is_multiple_of(Self::ONE_ROW_BAND_IN)
+    }
+
     fn of(frame: &SensorFrame, read_row: ReadRow) -> Self {
         const ROWS_PER_BAND: usize = 64;
         let empty = Self {
@@ -239,7 +261,8 @@ impl LevelHistogram {
             |band, histogram: &mut Self| {
                 let mut levels = vec![0.0; samples_per_row];
                 let first = band * ROWS_PER_BAND;
-                for y in first..(first + ROWS_PER_BAND).min(rows) {
+                let band_rows = first..(first + ROWS_PER_BAND).min(rows);
+                for y in band_rows.filter(|y| Self::reads_row(frame, *y)) {
                     read_row(y, &mut levels);
                     histogram.samples += samples_per_row as u64;
                     for (i, level) in levels.iter().enumerate() {
@@ -354,19 +377,36 @@ impl Cells {
         let (w, h) = (frame.size.w as usize, frame.size.h as usize);
         let (across, down) = (w.div_ceil(side), h.div_ceil(side));
         let per_pixel = frame.layout.samples_per_pixel();
+        let samples_per_cell = side * per_pixel;
+        let unshaded = frame.is_unshaded();
         let mut seen = vec![LocalLight::default(); across * down];
         fill_rows_in_parallel(&mut seen, across, |cell_y, cells| {
             let mut levels = vec![0.0; frame.samples_per_row()];
             let mut counts = vec![[0u32; COLOURS]; across];
             for y in cell_y * side..((cell_y + 1) * side).min(h) {
                 read_row(y, &mut levels);
-                for (i, level) in levels.iter().enumerate() {
-                    let (x, plane) = (i / per_pixel, i % per_pixel);
-                    let colour = frame.layout.colour(x, y, plane);
-                    let cell = x / side;
-                    cells[cell].light[colour] += level * frame.light_per_level(x, y, colour);
-                    cells[cell].clipped[colour] |= *level >= clipped_from[colour];
-                    counts[cell][colour] += 1;
+                let colours = frame.layout.colours_of_one_period_along_row(y);
+                assert!(
+                    samples_per_cell.is_multiple_of(colours.len()),
+                    "a cell of {side} px holds whole periods of {} colours",
+                    colours.len()
+                );
+                let rows_of_cells = cells.iter_mut().zip(&mut counts);
+                for (cell, ((seen, counts), samples)) in rows_of_cells
+                    .zip(levels.chunks(samples_per_cell))
+                    .enumerate()
+                {
+                    for (i, (level, &colour)) in
+                        samples.iter().zip(colours.iter().cycle()).enumerate()
+                    {
+                        let light_per_level = match unshaded {
+                            true => frame.balance[colour],
+                            false => frame.light_per_level(cell * side + i / per_pixel, y, colour),
+                        };
+                        seen.light[colour] += level * light_per_level;
+                        seen.clipped[colour] |= *level >= clipped_from[colour];
+                        counts[colour] += 1;
+                    }
                 }
             }
             for (cell, counts) in cells.iter_mut().zip(counts) {
@@ -463,19 +503,24 @@ impl SharesLevel {
     fn halved(&self) -> Self {
         let (across, down) = (self.across.div_ceil(2), self.down.div_ceil(2));
         let mut cells = vec![WeightedShares::default(); across * down];
-        for (i, cell) in self.cells.iter().enumerate() {
-            let sum = &mut cells[(i / self.across / 2) * across + i % self.across / 2];
-            sum.weight += cell.weight;
-            for (s, share) in sum.shares.iter_mut().zip(cell.shares) {
-                *s += share * cell.weight;
+        fill_rows_in_parallel(&mut cells, across, |y, sums| {
+            let finer_rows = (2 * y..(2 * y + 2).min(self.down))
+                .map(|fine_y| &self.cells[fine_y * self.across..][..self.across]);
+            for finer_row in finer_rows {
+                for (sum, pair) in sums.iter_mut().zip(finer_row.chunks(2)) {
+                    for cell in pair {
+                        sum.weight += cell.weight;
+                        for (s, share) in sum.shares.iter_mut().zip(cell.shares) {
+                            *s += share * cell.weight;
+                        }
+                    }
+                }
             }
-        }
-        for cell in &mut cells {
-            if cell.weight > 0.0 {
+            for cell in sums.iter_mut().filter(|cell| cell.weight > 0.0) {
                 cell.shares = cell.shares.map(|s| s / cell.weight);
                 cell.weight = cell.weight.min(1.0);
             }
-        }
+        });
         Self {
             across,
             down,
@@ -484,20 +529,20 @@ impl SharesLevel {
     }
 
     fn filled_from(&mut self, coarser: &SharesLevel) {
-        for (i, cell) in self.cells.iter_mut().enumerate() {
-            if cell.weight >= 1.0 {
-                continue;
+        let at = |v: usize| (v as f32 + 0.5) * 0.5 - 0.5;
+        fill_rows_in_parallel(&mut self.cells, self.across, |y, row| {
+            for (x, cell) in row.iter_mut().enumerate() {
+                if cell.weight >= 1.0 {
+                    continue;
+                }
+                let coarse = bilinear([at(x), at(y)], [coarser.across, coarser.down], |j| {
+                    coarser.cells[j].shares
+                });
+                for (share, filled) in cell.shares.iter_mut().zip(coarse) {
+                    *share = filled + (*share - filled) * cell.weight;
+                }
             }
-            let at = |v: usize| (v as f32 + 0.5) * 0.5 - 0.5;
-            let coarse = bilinear(
-                [at(i % self.across), at(i / self.across)],
-                [coarser.across, coarser.down],
-                |j| coarser.cells[j].shares,
-            );
-            for (share, filled) in cell.shares.iter_mut().zip(coarse) {
-                *share = filled + (*share - filled) * cell.weight;
-            }
-        }
+        });
     }
 }
 

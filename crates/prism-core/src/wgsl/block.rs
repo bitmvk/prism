@@ -106,10 +106,27 @@ pub(crate) trait GpuBlock {
         Self::layout().size
     }
 
+    fn padded_size() -> usize {
+        round_up(Self::size(), UNIFORM_BUFFER_SIZE_MULTIPLE)
+    }
+
     fn bytes(&self) -> Vec<u8> {
-        let mut buf = vec![0u8; round_up(Self::size(), UNIFORM_BUFFER_SIZE_MULTIPLE)];
+        let mut buf = vec![0u8; Self::padded_size()];
         self.write(&mut buf, Self::offsets());
         buf
+    }
+
+    fn bytes_into<'b>(&self, zeroed: &'b mut [u8]) -> &'b [u8] {
+        let padded = Self::padded_size();
+        assert!(
+            zeroed.len() >= padded,
+            "{} needs {padded} bytes, not {}",
+            Self::WGSL_NAME,
+            zeroed.len()
+        );
+        let block = &mut zeroed[..padded];
+        self.write(block, Self::offsets());
+        block
     }
 
     fn decl() -> String {

@@ -79,6 +79,13 @@ pub struct GpuContext {
     frames_in_flight: Arc<Leaf<FramesInFlight>>,
     idle_readback: Arc<Leaf<Readback>>,
     shared_by_every_test_of_the_process: bool,
+    pipelines_on_disk: PipelinesOnDisk,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PipelinesOnDisk {
+    cache: Option<wgpu::PipelineCache>,
+    compiled_since_saved: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl GpuContext {
@@ -100,6 +107,39 @@ impl GpuContext {
             frames_in_flight: Arc::default(),
             idle_readback: Arc::default(),
             shared_by_every_test_of_the_process: false,
+            pipelines_on_disk: PipelinesOnDisk::default(),
+        }
+    }
+
+    pub fn keeping_pipelines_in(self, cache: Option<wgpu::PipelineCache>) -> Self {
+        let cache =
+            cache.filter(|_| (self.device.features()).contains(wgpu::Features::PIPELINE_CACHE));
+        Self {
+            pipelines_on_disk: PipelinesOnDisk {
+                cache,
+                ..self.pipelines_on_disk
+            },
+            ..self
+        }
+    }
+
+    pub fn keeps_pipelines_on_disk(&self) -> bool {
+        self.pipelines_on_disk.cache.is_some()
+    }
+
+    pub fn pipelines_compiled_since_last_saved(&self) -> bool {
+        (self.pipelines_on_disk.compiled_since_saved)
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    pub(crate) fn pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.pipelines_on_disk.cache.as_ref()
+    }
+
+    pub(crate) fn note_a_pipeline_compiled(&self) {
+        if self.keeps_pipelines_on_disk() {
+            (self.pipelines_on_disk.compiled_since_saved)
+                .store(true, std::sync::atomic::Ordering::Release);
         }
     }
 
@@ -116,6 +156,7 @@ impl GpuContext {
             frames_in_flight: Arc::default(),
             idle_readback: Arc::default(),
             shared_by_every_test_of_the_process: false,
+            pipelines_on_disk: PipelinesOnDisk::default(),
         }
     }
 
@@ -615,11 +656,16 @@ impl Img {
             "an upload fills the whole texture"
         );
         let band = chunk_rows(row_bytes as u64);
+        let mut packed = Vec::new();
         let mut y0 = 0;
         while y0 < size.h {
             let rows = band.min(size.h - y0);
-            let start = y0 as usize * row_stride_bytes;
-            let end = (y0 + rows - 1) as usize * row_stride_bytes + row_bytes;
+            let rows_of_the_band = RowsOfABand {
+                first_row: y0 as usize,
+                rows: rows as usize,
+                row_stride_bytes,
+                row_bytes,
+            };
             gpu.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.tex,
@@ -627,10 +673,10 @@ impl Img {
                     origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &bytes[start..end],
+                rows_of_the_band.tightly_packed(bytes, &mut packed),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(row_stride_bytes as u32),
+                    bytes_per_row: Some(row_bytes as u32),
                     rows_per_image: None,
                 },
                 wgpu::Extent3d {
@@ -645,6 +691,28 @@ impl Img {
                 gpu.submit([]);
             }
         }
+    }
+}
+
+struct RowsOfABand {
+    first_row: usize,
+    rows: usize,
+    row_stride_bytes: usize,
+    row_bytes: usize,
+}
+
+impl RowsOfABand {
+    fn tightly_packed<'b>(&self, bytes: &'b [u8], packed: &'b mut Vec<u8>) -> &'b [u8] {
+        let start = self.first_row * self.row_stride_bytes;
+        if self.row_stride_bytes == self.row_bytes {
+            return &bytes[start..start + self.rows * self.row_bytes];
+        }
+        packed.clear();
+        packed.reserve(self.rows * self.row_bytes);
+        for row in bytes[start..].chunks(self.row_stride_bytes).take(self.rows) {
+            packed.extend_from_slice(&row[..self.row_bytes]);
+        }
+        packed
     }
 }
 
@@ -1384,12 +1452,13 @@ impl PipelineCache {
             .compiled_once
             .clone();
         compiled_once
-            .get_or_init(|| Arc::new(compile(&gpu.device, unit, budget)))
+            .get_or_init(|| Arc::new(compile(gpu, unit, budget)))
             .clone()
     }
 }
 
-fn compile(device: &wgpu::Device, unit: &ShaderUnit, loop_budget: bool) -> Compiled {
+fn compile(gpu: &GpuContext, unit: &ShaderUnit, loop_budget: bool) -> Compiled {
+    let device = &gpu.device;
     let layout_of = |entries: &[wgpu::BindGroupLayoutEntry]| {
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -1418,8 +1487,9 @@ fn compile(device: &wgpu::Device, unit: &ShaderUnit, loop_budget: bool) -> Compi
         module: &module,
         entry_point: Some(&unit.entry),
         compilation_options: Default::default(),
-        cache: None,
+        cache: gpu.pipeline_cache(),
     });
+    gpu.note_a_pipeline_compiled();
     Compiled {
         pipeline,
         layouts,
@@ -1882,6 +1952,37 @@ mod tests {
 
     use super::*;
     use crate::edit::{SourceId, SourceRef};
+
+    #[test]
+    fn a_band_of_a_wider_image_stages_only_the_bytes_of_its_own_rows() {
+        let image: Vec<u8> = (0..30).collect();
+        let band = RowsOfABand {
+            first_row: 1,
+            rows: 2,
+            row_stride_bytes: 10,
+            row_bytes: 3,
+        };
+        let mut packed = Vec::new();
+        assert_eq!(
+            band.tightly_packed(&image, &mut packed),
+            &[10, 11, 12, 20, 21, 22]
+        );
+    }
+
+    #[test]
+    fn a_band_of_rows_already_side_by_side_stages_without_a_copy() {
+        let image: Vec<u8> = (0..12).collect();
+        let band = RowsOfABand {
+            first_row: 1,
+            rows: 2,
+            row_stride_bytes: 4,
+            row_bytes: 4,
+        };
+        let mut packed = Vec::new();
+        let staged = band.tightly_packed(&image, &mut packed);
+        assert_eq!(staged, &image[4..12]);
+        assert!(packed.is_empty(), "nothing was copied");
+    }
 
     const SIDE: Size = Size::new(4, 4);
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;

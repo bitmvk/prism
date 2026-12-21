@@ -13,7 +13,7 @@ pub(crate) struct LayerRaster {
     dabs: Arc<[[f32; DAB_LEN]]>,
 }
 
-pub(super) const MAX_FUSED: usize = 8;
+pub(crate) const MAX_FUSED: usize = 8;
 
 fn dab_chunk(dabs: &[[f32; DAB_LEN]]) -> usize {
     dabs.windows(2)

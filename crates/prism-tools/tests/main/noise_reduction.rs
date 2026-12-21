@@ -618,7 +618,7 @@ fn zero_strength_returns_every_pixel_untouched_whatever_the_detail() {
 
 #[test]
 fn each_denoiser_reaches_only_as_far_as_its_longest_chain_of_reads_from_the_photo() {
-    for (tool, farthest_chain_px) in [(NOISE_REDUCTION, 38), (RAW_NOISE_REDUCTION, 22)] {
+    for (tool, farthest_chain_px) in [(NOISE_REDUCTION, 38), (RAW_NOISE_REDUCTION, 10)] {
         let def = builtin_variant(tool);
         let reach = def
             .reach(

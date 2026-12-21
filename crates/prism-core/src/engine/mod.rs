@@ -9,6 +9,7 @@ mod sample_every;
 mod settings;
 mod sources;
 mod uploads;
+mod warm;
 
 pub use encode::display_texture;
 pub(crate) use encode::{EncodeTarget, Spaces};
@@ -16,6 +17,7 @@ use encode::{Encoder, Encoding};
 pub(crate) use probes::{ProbeSite, probe_scale_for, probe_sites};
 use uploads::engine_constants;
 pub use uploads::{EngineId, HostDataKey, KeyedEngine};
+pub use warm::{KeepWarming, PipelinesWarmed};
 
 use crate::cache::{
     AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome,

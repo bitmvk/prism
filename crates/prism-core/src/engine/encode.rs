@@ -25,7 +25,7 @@ fn writes_codes(format: wgpu::TextureFormat) -> bool {
     format.sample_type(None, None) == Some(wgpu::TextureSampleType::Uint)
 }
 
-const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(super) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
     gpu.create_texture(&wgpu::TextureDescriptor {
@@ -82,7 +82,7 @@ impl Engine {
         self.encode(work, frame_px, rect, &into, spaces, hold);
     }
 
-    fn encoder(&self, encoding: Encoding, format: wgpu::TextureFormat) -> Arc<Encoder> {
+    pub(super) fn encoder(&self, encoding: Encoding, format: wgpu::TextureFormat) -> Arc<Encoder> {
         if let Some(e) = self.encoders.lock().get(&(encoding, format)) {
             return e.clone();
         }
@@ -150,8 +150,9 @@ impl Engine {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: self.gpu.pipeline_cache(),
         });
+        self.gpu.note_a_pipeline_compiled();
         let e = Arc::new((pipeline, [g0, g1]));
         self.encoders.lock().insert((encoding, format), e.clone());
         e

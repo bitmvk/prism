@@ -163,12 +163,13 @@ impl Pyramid {
     }
 
     pub(crate) fn develop_scale(&self, level: u8, fit: FitRoom) -> RenderScale {
-        if level == 0 && self.level0_scale < 1.0 {
-            let ImageSize { width, height } = self.frame_px;
-            fit.develop_scale_of(prism_core::Size::new(width, height))
-        } else {
-            RenderScale::SOURCE
+        let level_scale = self.level_scale(level);
+        if level_scale >= 1.0 {
+            return RenderScale::SOURCE;
         }
+        let ImageSize { width, height } = self.frame_px;
+        let shared_with_the_fit = fit.develop_scale_of(prism_core::Size::new(width, height));
+        RenderScale::new(shared_with_the_fit.get().max(level_scale))
     }
 
     pub(crate) fn target_level(&self, displayed_width_px: f32) -> u8 {
@@ -839,28 +840,74 @@ pub(crate) struct TileBatchJob {
     pub live: Option<prism_core::edit::InstanceId>,
 }
 
-type JobKey = (TileGrid, DrawnVersion, [u32; 4], crate::session::SessionId);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BatchAsk {
+    pub grid: TileGrid,
+    pub version: DrawnVersion,
+    pub session_id: crate::session::SessionId,
+    pub scale: RenderScale,
+    pub develop: RenderScale,
+    pub binned: bool,
+    pub live: Option<prism_core::edit::InstanceId>,
+    pub quality: Quality,
+    pub is_visible: bool,
+    pub is_coarse_pass: bool,
+}
+
+type JobKey = (BatchAsk, [u32; 4]);
 
 impl TileBatchJob {
+    fn tiles(&self) -> impl Iterator<Item = TileRef> + '_ {
+        (self.ty0..=self.ty1)
+            .flat_map(move |ty| (self.tx0..=self.tx1).map(move |tx| self.grid.tile(tx, ty)))
+    }
+
+    fn ask(&self) -> BatchAsk {
+        let Self {
+            eng: _,
+            grid,
+            version,
+            generation: _,
+            tx0: _,
+            tx1: _,
+            ty0: _,
+            ty1: _,
+            scale,
+            develop,
+            binned,
+            rec: _,
+            session_id,
+            life: _,
+            is_visible,
+            is_coarse_pass,
+            quality,
+            live,
+        } = self;
+        BatchAsk {
+            grid: *grid,
+            version: *version,
+            session_id: *session_id,
+            scale: *scale,
+            develop: *develop,
+            binned: *binned,
+            live: *live,
+            quality: *quality,
+            is_visible: *is_visible,
+            is_coarse_pass: *is_coarse_pass,
+        }
+    }
+
     fn failed(&self, cause: String) -> FailedTileBatch {
-        let tiles = (self.ty0..=self.ty1)
-            .flat_map(|ty| (self.tx0..=self.tx1).map(move |tx| self.grid.tile(tx, ty)))
-            .collect();
         FailedTileBatch {
             grid: self.grid,
             version: self.version,
-            tiles,
+            tiles: self.tiles().collect(),
             cause,
         }
     }
 
     fn key(&self) -> JobKey {
-        (
-            self.grid,
-            self.version,
-            [self.tx0, self.tx1, self.ty0, self.ty1],
-            self.session_id,
-        )
+        (self.ask(), [self.tx0, self.tx1, self.ty0, self.ty1])
     }
 }
 
@@ -871,13 +918,8 @@ pub(crate) struct TileResult {
 }
 
 pub(crate) struct TileBatchResult {
-    pub grid: TileGrid,
-    pub version: DrawnVersion,
+    pub asked: BatchAsk,
     pub generation: u64,
-    pub session_id: crate::session::SessionId,
-    pub quality: Quality,
-    pub is_visible: bool,
-    pub is_coarse_pass: bool,
     pub elapsed_ms: u64,
     pub tiles: Vec<TileResult>,
 }
@@ -895,11 +937,31 @@ struct Finished {
     result: Result<TileBatchResult, FailedTileBatch>,
 }
 
+impl Finished {
+    fn answers(&self, job: &TileBatchJob) -> bool {
+        match &self.result {
+            Ok(batch) => {
+                let rendered: HashSet<TileRef> = batch.tiles.iter().map(|t| t.at.tile).collect();
+                batch.asked == job.ask() && job.tiles().all(|t| rendered.contains(&t))
+            }
+            Err(failed) => failed.gives_up_every_tile_of(job),
+        }
+    }
+}
+
 pub(crate) struct FailedTileBatch {
     pub grid: TileGrid,
     pub version: DrawnVersion,
     pub tiles: Vec<TileRef>,
     pub cause: String,
+}
+
+impl FailedTileBatch {
+    fn gives_up_every_tile_of(&self, job: &TileBatchJob) -> bool {
+        self.grid == job.grid
+            && self.version == job.version
+            && job.tiles().all(|t| self.tiles.contains(&t))
+    }
 }
 
 #[derive(Default)]
@@ -938,6 +1000,38 @@ impl GivenUpTiles {
         epoch: crate::state::EngineEpoch,
     ) -> bool {
         self.at == Some((drawn, epoch)) && self.tiles.contains(slot)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TilesInView {
+    pub grid: TileGrid,
+    pub range: TileRange,
+    pub drawn: DrawnVersion,
+    pub epoch: crate::state::EngineEpoch,
+}
+
+pub(crate) type TileRange = (u32, u32, u32, u32);
+
+#[derive(Default)]
+pub(crate) struct MarginRingsLanded {
+    around: Option<TilesInView>,
+    slots: HashSet<TileRef>,
+}
+
+impl MarginRingsLanded {
+    pub(crate) fn landed(&mut self, around: TilesInView, slots: impl IntoIterator<Item = TileRef>) {
+        if self.around != Some(around) {
+            *self = Self {
+                around: Some(around),
+                slots: HashSet::new(),
+            };
+        }
+        self.slots.extend(slots);
+    }
+
+    pub(crate) fn has_landed(&self, slot: &TileRef, around: TilesInView) -> bool {
+        self.around == Some(around) && self.slots.contains(slot)
     }
 }
 
@@ -1008,6 +1102,10 @@ impl TileQueue {
 
     fn is_finished_current(&self, f: &Finished) -> bool {
         !self.closed && self.cancellation_for(f.namespace) == f.cancellation
+    }
+
+    fn has_finished_undrained(&self, job: &TileBatchJob) -> bool {
+        (self.completed.iter()).any(|f| self.is_finished_current(f) && f.answers(job))
     }
 
     fn is_queued_current(&self, q: &Queued) -> bool {
@@ -1138,6 +1236,7 @@ impl TileWorker {
         let mut g = self.shared.lock();
         g.bump_all_epochs();
         g.pending.clear();
+        jobs.retain(|j| !g.has_finished_undrained(j));
         let running_key = g.running.as_ref().map(|r| r.key);
         let before = jobs.len();
         jobs.retain(|j| Some(j.key()) != running_key);
@@ -1175,13 +1274,19 @@ impl TileWorker {
     }
 
     #[cfg(test)]
+    pub(crate) fn holds_a_finished_batch(&self) -> bool {
+        let g = self.shared.lock();
+        g.running.is_none() && (g.completed.iter()).any(|f| g.is_finished_current(f))
+    }
+
+    #[cfg(test)]
     pub(crate) fn finish_as_the_worker_would(
         &self,
         result: Result<TileBatchResult, FailedTileBatch>,
     ) {
         let mut g = self.shared.lock();
         let namespace = match &result {
-            Ok(batch) => batch.grid.namespace,
+            Ok(batch) => batch.asked.grid.namespace,
             Err(failed) => failed.grid.namespace,
         };
         let cancellation = g.cancellation_for(namespace);
@@ -1215,6 +1320,15 @@ impl TileWorker {
             .running
             .as_ref()
             .is_some_and(|r| r.is_live_edit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_off_screen_work(&self) -> bool {
+        let g = self.shared.lock();
+        g.running.as_ref().is_some_and(|r| !r.is_visible)
+            || g.pending
+                .iter()
+                .any(|q| !q.job.is_visible && g.is_queued_current(q))
     }
 
     pub(crate) fn has_visible_pending_for(&self, ns: TileNamespace) -> bool {
@@ -1415,13 +1529,8 @@ pub(crate) fn render_tile_batch_unless(
         .collect();
 
     Ok(Some(TileBatchResult {
-        grid: job.grid,
-        version: job.version,
+        asked: job.ask(),
         generation: job.generation,
-        session_id: job.session_id,
-        quality: job.quality,
-        is_visible: job.is_visible,
-        is_coarse_pass: job.is_coarse_pass,
         elapsed_ms,
         tiles,
     }))

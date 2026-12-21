@@ -18,7 +18,8 @@ struct StrideUniform {
 }
 
 impl SampleEvery {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(gpu: &GpuContext) -> Self {
+        let device = &gpu.device;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -67,8 +68,9 @@ impl SampleEvery {
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: gpu.pipeline_cache(),
         });
+        gpu.note_a_pipeline_compiled();
         Self {
             pipeline,
             layout,
@@ -124,9 +126,7 @@ impl Engine {
                 view_formats: crate::gpu::srgb_view_of(wgpu::TextureFormat::Rgba8Unorm),
             })
             .handed_to_the_caller();
-        let pass = self
-            .sample_every
-            .get_or_init(|| SampleEvery::new(&gpu.device));
+        let pass = self.sample_every.get_or_init(|| SampleEvery::new(gpu));
         let stride_buffer = pass.stride_buffer(gpu, stride);
         let group = gpu.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sample every"),

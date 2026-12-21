@@ -4,6 +4,7 @@ use crate::needs::Needs;
 use crate::render::{PREVIEW_LONG_EDGE, Quality};
 use crate::stage::ZoomView;
 use crate::state::State;
+use crate::tiles::Pyramid;
 use prism_core::{RenderScale, Size};
 use rune::Tx;
 
@@ -26,6 +27,14 @@ impl FitRoom {
         stage: Measured::Unmeasured,
         longest_texture_px: MAX_FIT_PREVIEW_LONG_EDGE,
     };
+
+    #[cfg(test)]
+    pub(crate) fn showing(zoom: ZoomView) -> Self {
+        Self {
+            stage: Measured::Measured(zoom),
+            longest_texture_px: MAX_FIT_PREVIEW_LONG_EDGE,
+        }
+    }
 
     pub(crate) fn long_edge_on_screen(&self, aspect: Aspect) -> f32 {
         let on_screen = match self.stage {
@@ -56,8 +65,25 @@ impl FitRoom {
     }
 
     pub(crate) fn develop_scale_of(&self, frame: Size) -> RenderScale {
-        let long_edge = self.develop_long_edge_of(ImageSize::new(frame.w, frame.h));
-        RenderScale::fitting(long_edge, frame)
+        let frame_px = ImageSize::new(frame.w, frame.h);
+        let fit = RenderScale::fitting(self.develop_long_edge_of(frame_px), frame).get();
+        match self.scale_the_zoomed_tiles_show(frame_px) {
+            Some(zoomed) => RenderScale::new(fit.max(zoomed)),
+            None => RenderScale::new(fit),
+        }
+    }
+
+    fn scale_the_zoomed_tiles_show(&self, frame: ImageSize) -> Option<f32> {
+        let Measured::Measured(zoom) = self.stage else {
+            return None;
+        };
+        if !zoom.is_zoomed() || frame.is_empty() {
+            return None;
+        }
+        let pyramid = Pyramid::new(frame);
+        let level = pyramid.target_level(zoom.displayed_width_px(Aspect::of_frame(frame)));
+        let scale = pyramid.level_scale(level);
+        (scale < 1.0).then_some(scale)
     }
 }
 
@@ -183,10 +209,7 @@ mod tests {
             DISPLAY_SCALE,
             StageInsets::NONE,
         );
-        FitRoom {
-            stage: Measured::Measured(ZoomView::of(geometry, ViewTransform::FIT)),
-            longest_texture_px: MAX_FIT_PREVIEW_LONG_EDGE,
-        }
+        FitRoom::showing(ZoomView::of(geometry, ViewTransform::FIT))
     }
 
     #[test]

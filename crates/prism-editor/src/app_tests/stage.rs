@@ -131,14 +131,18 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         "no engine/tile render scheduled mid-pinch"
     );
     assert!(
-        rt.find(crate::stage::keys::RESET_ZOOM).is_some(),
-        "reset-zoom button visible while zoomed"
+        rt.find(crate::stage::keys::RESET_ZOOM).is_none(),
+        "the reset-zoom button waits for the pinch to end: zooming past Fit mid-pinch rebuilds nothing"
     );
     rt.touch(2, TouchPhase::Ended, px + 75.0, py, 0.04);
     rt.touch(1, TouchPhase::Ended, px - 75.0, py, 0.05);
     settle(&mut rt, "final pinch tiles", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
+    assert!(
+        rt.find(crate::stage::keys::RESET_ZOOM).is_some(),
+        "reset-zoom button visible once the pinch zoomed in"
+    );
     let vis_before = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!vis_before.is_empty(), "visible pyramid tiles rendered");
     let min_u_before = vis_before

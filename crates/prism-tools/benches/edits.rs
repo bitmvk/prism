@@ -161,6 +161,27 @@ fn main() {
     };
     eprintln!("source built/registered in {:?}", t0.elapsed());
 
+    let raw_tools: Vec<String> = std::env::var("BENCH_RAW_TOOLS")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    for t in &raw_tools {
+        let def = eng
+            .registry()
+            .tool(&prism_core::ToolId::new(&format!("bitmvk.{t}")))
+            .unwrap_or_else(|| panic!("no raw tool {t}"))
+            .clone();
+        let inst = rec.instance(&def);
+        rec.edit(eng.registry(), |rec| {
+            rec.raw_mut()
+                .expect("BENCH_RAW_TOOLS needs a raw mosaic source")
+                .tools
+                .push(inst)
+        });
+    }
+
     let mut ids: Vec<(String, InstanceId)> = Vec::new();
     for t in &tools {
         ids.push((t.clone(), add_tool(&eng, &mut rec, &format!("bitmvk.{t}"))));

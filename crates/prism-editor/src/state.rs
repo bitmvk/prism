@@ -45,6 +45,7 @@ pub struct State {
     pub(crate) exporting: export_ui::Exporting,
     pub(crate) export_form: export_ui::ExportForm,
     pub(crate) startup: crate::jobs::Background<Result<prism_core::engine::KeyedEngine, String>>,
+    pub(crate) pipeline_warm_up: Option<crate::pipeline_warm_up::PipelineWarmUp>,
     pub(crate) scene_pending: Option<fn(&mut State)>,
     pub(crate) live_edit: Option<InstanceId>,
     pub(crate) wake: crate::jobs::AppWake,
@@ -255,6 +256,7 @@ impl State {
             layout: Layout::Phone,
             shell_shows_the_histogram: false,
             desk: desktop::DesktopShell::default(),
+            pipeline_warm_up: None,
         };
         if no_storage {
             s.toast_what_happened(

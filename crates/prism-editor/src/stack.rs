@@ -5,7 +5,7 @@ pub(crate) fn place(s: &State) -> Place {
     s.masks.open_mask().map_or(Place::Stack, Place::Mask)
 }
 
-fn usually_comes_before(registry: &Registry, tool: &ToolId, other: &ToolId) -> bool {
+pub(crate) fn usually_comes_before(registry: &Registry, tool: &ToolId, other: &ToolId) -> bool {
     let advises = |of: &ToolId, advice: Advisory| {
         registry
             .tool(of)

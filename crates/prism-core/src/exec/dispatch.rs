@@ -48,6 +48,63 @@ pub(super) struct Site {
     pub(super) probe: Option<InstanceId>,
 }
 
+const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
+const LARGEST_FOCAL_PER_SENSOR_DIAGONAL: f32 = 1000.0;
+
+fn focal_per_sensor_diagonal(src: &SourceImage) -> f32 {
+    src.lens
+        .as_ref()
+        .and_then(|l| {
+            let (f, crop) = (l.focal_length?, l.crop_factor?);
+            let sensor_diagonal_mm = FULL_FRAME_DIAGONAL_MM / crop;
+            (f > 0.0 && crop > 0.0).then_some(f / sensor_diagonal_mm)
+        })
+        .unwrap_or(0.0)
+        .clamp(0.0, LARGEST_FOCAL_PER_SENSOR_DIAGONAL)
+}
+
+pub(super) fn globals_of_the_photo(src: &SourceImage, working: &WorkingSpace) -> CoreGlobals {
+    let m = WorkingMatrices::of(working);
+    let (cfa_size, cfa) = match &src.pixels {
+        SourcePixels::Mosaic(m) => (
+            [m.cfa.width, m.cfa.height],
+            CoreGlobals::cfa_colors(&m.cfa.colors),
+        ),
+        _ => ([0, 0], CoreGlobals::cfa_colors(&[])),
+    };
+    let as_shot = src.as_shot.unwrap_or(Cct::NEUTRAL);
+    let developing =
+        CameraCalibration::of_source(src.camera.as_ref()).developing_into(working, as_shot);
+    CoreGlobals {
+        to_xyz: m.to_xyz,
+        from_xyz: m.from_xyz,
+        to_oklab_lms: m.oklab_lms.from_rgb,
+        from_oklab_lms: m.oklab_lms.to_rgb,
+        to_srgb_linear: m.to_srgb_linear,
+        from_srgb_linear: m.from_srgb_linear,
+        frame: [0.0; 2],
+        scale: 0.0,
+        long_edge: src.size.long_edge() as f32,
+        origin: [0; 2],
+        input_origin: [0; 2],
+        render_size: [0; 2],
+        region_size: [0; 2],
+        cfa_size,
+        source_scale: 0.0,
+        probe_len: 0,
+        cfa,
+        probe: [0.0; 4],
+        lens_focal: focal_per_sensor_diagonal(src),
+        as_shot: [as_shot.kelvin as f32, as_shot.tint as f32],
+        calibration_mired: developing.mired,
+        xyz_to_camera: UniformArray(developing.xyz_to_camera),
+        balanced_camera_to_working: UniformArray(developing.balanced_camera_to_working),
+        as_shot_working_to_camera: developing.as_shot_working_to_camera,
+        raw_noise_shot_gain: RawNoise::HIDDEN_FROM_THE_STACK.shot_gain,
+        raw_noise_read_variance: RawNoise::HIDDEN_FROM_THE_STACK.read_variance,
+    }
+}
+
 impl<'a> Exec<'a> {
     fn raw_noise_of_the_mosaic_read_by(&self, tools: &[&Instance]) -> RawNoise {
         let reads_the_mosaic = tools.iter().any(|t| {
@@ -70,66 +127,26 @@ impl<'a> Exec<'a> {
         input_origin: [i32; 2],
         grid: Size,
         raw_noise: RawNoise,
-    ) -> Vec<u8> {
-        let m = WorkingMatrices::of(&self.rec().working());
-        const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
-        let focal_per_sensor_diagonal = self
-            .pass
-            .src
-            .lens
-            .as_ref()
-            .and_then(|l| {
-                let (f, crop) = (l.focal_length?, l.crop_factor?);
-                let sensor_diagonal_mm = FULL_FRAME_DIAGONAL_MM / crop;
-                (f > 0.0 && crop > 0.0).then_some(f / sensor_diagonal_mm)
-            })
-            .unwrap_or(0.0)
-            .clamp(0.0, 1000.0);
+    ) -> CoreGlobals {
         let rs = site.region.size();
-        let (cfa_size, cfa) = match &self.pass.src.pixels {
-            SourcePixels::Mosaic(m) => (
-                [m.cfa.width, m.cfa.height],
-                CoreGlobals::cfa_colors(&m.cfa.colors),
-            ),
-            _ => ([0, 0], CoreGlobals::cfa_colors(&[])),
-        };
         let probe = site.probe.and_then(|id| self.pass.plan.probes.get(&id));
         let (stat, len) = probe.map_or(([0.0; 4], 0), |p| (p.value.stat, p.value.data.len()));
-        let src = &self.pass.src;
-        let as_shot = src.as_shot.unwrap_or(Cct::NEUTRAL);
-        let working = self.rec().working();
-        let developing =
-            CameraCalibration::of_source(src.camera.as_ref()).developing_into(&working, as_shot);
-        let source_scale = site.scale.per_full_res_source_px(src.bin_factor());
-        let globals = CoreGlobals {
-            to_xyz: m.to_xyz,
-            from_xyz: m.from_xyz,
-            to_oklab_lms: m.oklab_lms.from_rgb,
-            from_oklab_lms: m.oklab_lms.to_rgb,
-            to_srgb_linear: m.to_srgb_linear,
-            from_srgb_linear: m.from_srgb_linear,
+        CoreGlobals {
             frame: site.frame.pt,
             scale: site.scale.get(),
-            long_edge: self.pass.long_edge,
             origin: site.region.origin(),
             input_origin,
             render_size: [grid.w, grid.h],
             region_size: [rs.w, rs.h],
-            cfa_size,
-            source_scale,
+            source_scale: site
+                .scale
+                .per_full_res_source_px(self.pass.src.bin_factor()),
             probe_len: len as u32,
-            cfa,
             probe: stat,
-            lens_focal: focal_per_sensor_diagonal,
-            as_shot: [as_shot.kelvin as f32, as_shot.tint as f32],
-            calibration_mired: developing.mired,
-            xyz_to_camera: UniformArray(developing.xyz_to_camera),
-            balanced_camera_to_working: UniformArray(developing.balanced_camera_to_working),
-            as_shot_working_to_camera: developing.as_shot_working_to_camera,
             raw_noise_shot_gain: raw_noise.shot_gain,
             raw_noise_read_variance: raw_noise.read_variance,
-        };
-        globals.bytes()
+            ..self.pass.globals_of_the_photo
+        }
     }
 
     pub(super) fn dispatch(
@@ -143,11 +160,14 @@ impl<'a> Exec<'a> {
     ) {
         let c = self.eng.pipelines.get(self.gpu(), unit);
         let raw_noise = self.raw_noise_of_the_mosaic_read_by(tools);
-        let globals = self.globals(site, input.origin, grid, raw_noise);
+        let mut zeroed = [0u8; CORE_GLOBALS_BYTES_AT_MOST];
+        let globals = self
+            .globals(site, input.origin, grid, raw_noise)
+            .bytes_into(&mut zeroed);
         let params_len = binds.staged_params.map_or(0, <[u8]>::len);
         self.work.reserve(&[params_len, globals.len()]);
         let staged = binds.staged_params.map(|p| self.work.stage(p));
-        let (ring, globals_at) = self.work.stage(&globals);
+        let (ring, globals_at) = self.work.stage(globals);
         let probe_data = site
             .probe
             .and_then(|id| self.pass.plan.probes.get(&id))

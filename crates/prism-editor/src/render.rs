@@ -235,6 +235,46 @@ impl State {
         true
     }
 
+    pub(crate) fn margin_rings_are_owed(&self) -> bool {
+        let Some(view) = self.edited_tiles_in_view() else {
+            return false;
+        };
+        let rendered = &self.session.rendered;
+        margin_ring_slots_of(view).any(|slot| {
+            !rendered.slot_may_commit(&slot, view.drawn, view.epoch)
+                && !rendered.margin_rings_landed.has_landed(&slot, view)
+        })
+    }
+
+    pub(crate) fn edited_tiles_in_view(&self) -> Option<tiles::TilesInView> {
+        let z = self.effective_tile_zoom();
+        let frame_px = self.session.shown.base_frame_px;
+        if !z.is_zoomed() || frame_px.is_empty() {
+            return None;
+        }
+        let pyramid = tiles::Pyramid::new(frame_px);
+        let aspect = crate::geometry::Aspect::of_frame(frame_px);
+        let level = pyramid.target_level(z.displayed_width_px(aspect));
+        Some(tiles::TilesInView {
+            grid: tiles::TileGrid {
+                namespace: tiles::TileNamespace::Edited,
+                crop: self.session.shown.fit.crop_view(),
+                frame_px,
+                level,
+            },
+            range: pyramid.visible_tile_range(level, z.visible_uv(aspect)),
+            drawn: self.session.doc.drawn_version(),
+            epoch: self.engine.epoch(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn margin_ring_slots(&self) -> Vec<tiles::TileRef> {
+        (self.edited_tiles_in_view().into_iter())
+            .flat_map(margin_ring_slots_of)
+            .collect()
+    }
+
     pub(crate) fn best_uniform_edited_level(
         &self,
         pyramid: &tiles::Pyramid,
@@ -469,48 +509,70 @@ impl State {
 
         let mut jobs = Vec::new();
 
-        let mut missing_bounds =
-            |lvl: u8, rx0: u32, rx1: u32, ry0: u32, ry1: u32| -> Option<(u32, u32, u32, u32)> {
-                let mut bx0 = u32::MAX;
-                let mut bx1 = 0u32;
-                let mut by0 = u32::MAX;
-                let mut by1 = 0u32;
-                for ty in ry0..=ry1 {
-                    for tx in rx0..=rx1 {
-                        let slot = tiles::TileRef {
-                            namespace: ns,
-                            crop: crop_view,
-                            frame_px,
-                            level: lvl,
-                            tx,
-                            ty,
-                        };
-                        if self.session.rendered.tiles.has_fresh(&slot, edit_rev) {
-                            self.session.rendered.tiles.touch(&slot);
-                            continue;
-                        }
-                        if self
-                            .session
-                            .rendered
-                            .tiles
-                            .has_staged_or_committed(&slot, edit_rev)
-                            || self.session.rendered.given_up_tiles.has_given_up(
-                                &slot,
-                                edit_rev,
-                                engine_epoch,
-                            )
-                        {
-                            continue;
-                        }
-                        bx0 = bx0.min(tx);
-                        bx1 = bx1.max(tx);
-                        by0 = by0.min(ty);
-                        by1 = by1.max(ty);
+        let around = tiles::TilesInView {
+            grid: tiles::TileGrid {
+                namespace: ns,
+                crop: crop_view,
+                frame_px,
+                level,
+            },
+            range: (tx0, tx1, ty0, ty1),
+            drawn: edit_rev,
+            epoch: engine_epoch,
+        };
+        let mut missing_bounds_asked = |asked: AskedAs,
+                                        lvl: u8,
+                                        rx0: u32,
+                                        rx1: u32,
+                                        ry0: u32,
+                                        ry1: u32|
+         -> Option<tiles::TileRange> {
+            let mut bx0 = u32::MAX;
+            let mut bx1 = 0u32;
+            let mut by0 = u32::MAX;
+            let mut by1 = 0u32;
+            for ty in ry0..=ry1 {
+                for tx in rx0..=rx1 {
+                    let slot = tiles::TileRef {
+                        namespace: ns,
+                        crop: crop_view,
+                        frame_px,
+                        level: lvl,
+                        tx,
+                        ty,
+                    };
+                    if self.session.rendered.tiles.has_fresh(&slot, edit_rev) {
+                        self.session.rendered.tiles.touch(&slot);
+                        continue;
                     }
+                    if self
+                        .session
+                        .rendered
+                        .tiles
+                        .has_staged_or_committed(&slot, edit_rev)
+                        || self.session.rendered.given_up_tiles.has_given_up(
+                            &slot,
+                            edit_rev,
+                            engine_epoch,
+                        )
+                        || (asked == AskedAs::AMarginRing
+                            && (self.session.rendered.margin_rings_landed)
+                                .has_landed(&slot, around))
+                    {
+                        continue;
+                    }
+                    bx0 = bx0.min(tx);
+                    bx1 = bx1.max(tx);
+                    by0 = by0.min(ty);
+                    by1 = by1.max(ty);
                 }
-                (bx0 <= bx1 && by0 <= by1).then_some((bx0, bx1, by0, by1))
-            };
+            }
+            (bx0 <= bx1 && by0 <= by1).then_some((bx0, bx1, by0, by1))
+        };
 
+        let mut missing_bounds = |lvl: u8, rx0: u32, rx1: u32, ry0: u32, ry1: u32| {
+            missing_bounds_asked(AskedAs::OnScreen, lvl, rx0, rx1, ry0, ry1)
+        };
         let target_missing = missing_bounds(level, tx0, tx1, ty0, ty1);
 
         if ns == tiles::TileNamespace::Edited
@@ -542,32 +604,18 @@ impl State {
             ));
         }
 
-        if ns == tiles::TileNamespace::Edited && quality == Quality::Final && !unsettled {
-            let mx0 = tx0.saturating_sub(1);
-            let mx1 = tx1.saturating_add(1).min(gx - 1);
-            if ty0 > 0
-                && let Some((bx0, bx1, by0, by1)) =
-                    missing_bounds(level, mx0, mx1, ty0 - 1, ty0 - 1)
-            {
-                jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
-            }
-            if ty1 + 1 < gy
-                && let Some((bx0, bx1, by0, by1)) =
-                    missing_bounds(level, mx0, mx1, ty1 + 1, ty1 + 1)
-            {
-                jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
-            }
-            if tx0 > 0
-                && let Some((bx0, bx1, by0, by1)) =
-                    missing_bounds(level, tx0 - 1, tx0 - 1, ty0, ty1)
-            {
-                jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
-            }
-            if tx1 + 1 < gx
-                && let Some((bx0, bx1, by0, by1)) =
-                    missing_bounds(level, tx1 + 1, tx1 + 1, ty0, ty1)
-            {
-                jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
+        let the_visible_tiles_are_in_hand = target_missing.is_none();
+        if ns == tiles::TileNamespace::Edited
+            && quality == Quality::Final
+            && !unsettled
+            && the_visible_tiles_are_in_hand
+        {
+            for (rx0, rx1, ry0, ry1) in the_margin_rings_around((tx0, tx1, ty0, ty1), (gx, gy)) {
+                if let Some((bx0, bx1, by0, by1)) =
+                    missing_bounds_asked(AskedAs::AMarginRing, level, rx0, rx1, ry0, ry1)
+                {
+                    jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
+                }
             }
         }
 
@@ -1512,6 +1560,7 @@ impl State {
                 .forget_tools_redefined(before.registry(), eng.registry());
         }
         self.engine.put(keyed);
+        self.warm_the_pipelines_of_the_new_engine();
         crate::ai_masks::replace_the_installed_models(self);
         crate::tool_sources::install_those_awaiting_the_device(self);
         crate::gpu_loss::reopen(self);
@@ -2386,6 +2435,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                     let aspect = s.preview_aspect();
                     s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
                     if p.quality != Quality::Quick
+                        && !s.session.view.gesture_running()
                         && !s.session.original.holding()
                         && !s.session.original.armed()
                         && s.session.drags.geometry.is_none()
@@ -2531,6 +2581,12 @@ fn land_the_original(s: &mut State) -> Needs {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AskedAs {
+    OnScreen,
+    AMarginRing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ZoomTiles {
     Stale,
     Refreshing,
@@ -2553,7 +2609,28 @@ fn zoom_tiles_are_stale(s: &State) -> bool {
         && !s.session.jobs.rendered.is_pending()
         && !s.tile_worker.is_busy()
         && s.base_is_current(crop_view(s))
-        && !s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+        && (!s.visible_tiles_fresh(tiles::TileNamespace::Edited) || s.margin_rings_are_owed())
+}
+
+fn margin_ring_slots_of(view: tiles::TilesInView) -> impl Iterator<Item = tiles::TileRef> {
+    let grid = view.grid;
+    let dims = tiles::Pyramid::new(grid.frame_px).grid_dims(grid.level);
+    the_margin_rings_around(view.range, dims).flat_map(move |(rx0, rx1, ry0, ry1)| {
+        (ry0..=ry1).flat_map(move |ty| (rx0..=rx1).map(move |tx| grid.tile(tx, ty)))
+    })
+}
+
+fn the_margin_rings_around(
+    (tx0, tx1, ty0, ty1): tiles::TileRange,
+    (gx, gy): (u32, u32),
+) -> impl Iterator<Item = tiles::TileRange> {
+    let wide_x0 = tx0.saturating_sub(1);
+    let wide_x1 = tx1.saturating_add(1).min(gx - 1);
+    let above = (ty0 > 0).then(|| (wide_x0, wide_x1, ty0 - 1, ty0 - 1));
+    let below = (ty1 + 1 < gy).then(|| (wide_x0, wide_x1, ty1 + 1, ty1 + 1));
+    let left = (tx0 > 0).then(|| (tx0 - 1, tx0 - 1, ty0, ty1));
+    let right = (tx1 + 1 < gx).then(|| (tx1 + 1, tx1 + 1, ty0, ty1));
+    [above, below, left, right].into_iter().flatten()
 }
 
 fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
@@ -2665,37 +2742,49 @@ pub(crate) fn land_tiles(s: &mut State) -> Needs {
     for res in tile_results {
         match res {
             Ok(batch) => {
-                if batch.session_id != current_open || s.session.doc.rec().is_none() {
+                if batch.asked.session_id != current_open || s.session.doc.rec().is_none() {
                     continue;
                 }
-                if batch.grid.namespace == tiles::TileNamespace::Original
+                if batch.asked.grid.namespace == tiles::TileNamespace::Original
                     && !s.session.original.holding()
                     && !s.session.original.armed()
                 {
                     continue;
                 }
-                if batch.grid.namespace == tiles::TileNamespace::Edited {
-                    let tag = (batch.version, batch.generation, batch.grid.level);
-                    if batch.is_coarse_pass {
-                        let behind = batch.version < s.session.doc.drawn_version()
+                if batch.asked.grid.namespace == tiles::TileNamespace::Edited {
+                    let tag = (
+                        batch.asked.version,
+                        batch.generation,
+                        batch.asked.grid.level,
+                    );
+                    if batch.asked.is_coarse_pass {
+                        let behind = batch.asked.version < s.session.doc.drawn_version()
                             && !s.preview_asks.has_deferred();
                         if behind || tag <= s.session.rendered.last_committed_tile {
                             continue;
                         }
-                    } else if batch.version < s.session.rendered.last_committed_tile.0
+                    } else if batch.asked.version < s.session.rendered.last_committed_tile.0
                         && batch.generation < s.session.rendered.last_committed_tile.1
                     {
                         continue;
                     }
                 }
-                if batch.quality == Quality::Interactive
-                    && batch.is_visible
-                    && !batch.is_coarse_pass
+                if batch.asked.quality == Quality::Interactive
+                    && batch.asked.is_visible
+                    && !batch.asked.is_coarse_pass
                 {
                     saw_interactive = true;
                     s.an_interactive_render_took(batch.elapsed_ms);
                 }
-                let from_a_final_pass = !batch.is_coarse_pass && batch.quality == Quality::Final;
+                let from_a_final_pass =
+                    !batch.asked.is_coarse_pass && batch.asked.quality == Quality::Final;
+                if !batch.asked.is_visible
+                    && let Some(view) = s.edited_tiles_in_view()
+                    && (view.grid, view.drawn) == (batch.asked.grid, batch.asked.version)
+                {
+                    let slots = batch.tiles.iter().map(|tile| tile.at.tile);
+                    s.session.rendered.margin_rings_landed.landed(view, slots);
+                }
                 for tile in batch.tiles {
                     s.session.rendered.tiles.stage(
                         tile.at.tile,
@@ -2709,12 +2798,16 @@ pub(crate) fn land_tiles(s: &mut State) -> Needs {
                 }
                 let pass = LandedPass {
                     generation: batch.generation,
-                    quality: batch.quality,
-                    coarse: batch.is_coarse_pass,
-                    visible: batch.is_visible,
+                    quality: batch.asked.quality,
+                    coarse: batch.asked.is_coarse_pass,
+                    visible: batch.asked.is_visible,
                     elapsed_ms: Some(batch.elapsed_ms),
                 };
-                s.commit_a_settled_level(batch.grid, batch.version, CommitBy::ALandedBatch(pass));
+                s.commit_a_settled_level(
+                    batch.asked.grid,
+                    batch.asked.version,
+                    CommitBy::ALandedBatch(pass),
+                );
             }
             Err(failed) => {
                 if s.gpu_lost() {

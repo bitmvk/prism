@@ -1487,7 +1487,7 @@ fn photo_drag_moved(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct WhatTheViewShows {
-    zoom: ZoomAgainstFit,
+    laid_out_zoom: ZoomAgainstFit,
     animating: bool,
     holding_the_original: bool,
 }
@@ -1495,7 +1495,7 @@ struct WhatTheViewShows {
 impl WhatTheViewShows {
     fn of(s: &State) -> Self {
         Self {
-            zoom: s.zoom().against_fit(),
+            laid_out_zoom: s.laid_out_zoom().against_fit(),
             animating: s.session.view.animation().is_some(),
             holding_the_original: s.session.original.holding(),
         }
@@ -2123,7 +2123,7 @@ pub(crate) fn photo_stage(
     if s.has_preview
         && !s.session.stage.chrome_hidden
         && !matches!(crop_view(s), Some(CropView::Crop(_)))
-        && (!s.zoom().is_at_fit() || s.session.view.animation().is_some_and(|a| !a.to_fit))
+        && (!baked_zoom.is_at_fit() || s.session.view.animation().is_some_and(|a| !a.to_fit))
         && !s.session.view.animation().is_some_and(|a| a.to_fit)
     {
         let reset_label = if baked_zoom.is_at_fit() {

@@ -175,6 +175,11 @@ impl RenderTurn {
         guard(Some(self.clone()))
     }
 
+    pub(crate) fn is_taken_or_waited_for(&self) -> bool {
+        let state = self.lock_state();
+        state.taken || state.interactive_waiting > 0 || !state.background_waiters.is_empty()
+    }
+
     #[cfg(feature = "test-util")]
     pub(crate) fn interactive_waiting(&self) -> usize {
         self.lock_state().interactive_waiting

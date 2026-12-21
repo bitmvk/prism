@@ -52,5 +52,6 @@ mod vendor_lens_warp;
 mod vendor_shading;
 mod vignette;
 mod vignette_correction;
+mod warm_pipelines;
 mod white_balance;
 mod white_balance_pick;

@@ -1166,6 +1166,7 @@ mod stack;
 mod stack_panel;
 mod stage;
 mod tool_panel;
+mod zoom_develop;
 
 pub(crate) fn builtin_variant(id: &str) -> prism_core::tool::ToolDef {
     let mut def = (prism_tools::catalogue::PACKAGES.iter())
