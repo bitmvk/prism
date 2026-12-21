@@ -36,9 +36,9 @@ struct TilePlan<C> {
     pixels_read: u64,
 }
 
-enum TileSide<C> {
+enum Tiling<C> {
     Fits(TilePlan<C>),
-    ReadsTooLong { longest_side: i32 },
+    ReadsTooLong { side: i32, longest_side: i32 },
     ReadsTooManyPixels,
 }
 
@@ -62,6 +62,39 @@ impl TileGrid {
         aligned_up((self.to.0 - self.from.0).max(self.to.1 - self.from.1))
     }
 
+    fn columns_and_rows(&self, side: i32) -> (u32, u32) {
+        let tiles_along = |from: i32, to: i32| (to.abs_diff(from)).div_ceil(side.unsigned_abs());
+        (
+            tiles_along(self.from.0, self.to.0),
+            tiles_along(self.from.1, self.to.1),
+        )
+    }
+
+    fn smallest_side_of_each_layout(&self) -> Vec<i32> {
+        let one_tile = self.side_of_one_tile();
+        let smallest = SMALLEST_TILE_SIDE.min(one_tile);
+        (smallest..=one_tile)
+            .step_by(ALIGN as usize)
+            .filter(|&side| {
+                side == smallest
+                    || self.columns_and_rows(side) != self.columns_and_rows(side - ALIGN)
+            })
+            .collect()
+    }
+
+    fn tile_at(&self, x: i32, y: i32, side: i32) -> Region {
+        Region::new(x, y, side.min(self.to.0 - x), side.min(self.to.1 - y))
+    }
+
+    fn middle_tile(&self, side: i32) -> Region {
+        let (columns, rows) = self.columns_and_rows(side);
+        self.tile_at(
+            self.from.0 + (columns / 2) as i32 * side,
+            self.from.1 + (rows / 2) as i32 * side,
+            side,
+        )
+    }
+
     fn plan_at<C>(
         &self,
         side: i32,
@@ -69,7 +102,7 @@ impl TileGrid {
         most_pixels_read: u64,
         plan: &mut impl FnMut(Region) -> Result<C>,
         reads: &impl Fn(&C) -> TileReads,
-    ) -> Result<TileSide<C>> {
+    ) -> Result<Tiling<C>> {
         let mut planned = TilePlan {
             tiles: Vec::new(),
             longest_side_read: 0,
@@ -78,7 +111,7 @@ impl TileGrid {
         let step = side.max(1) as usize;
         for y in (self.from.1..self.to.1).step_by(step) {
             for x in (self.from.0..self.to.0).step_by(step) {
-                let tile = Region::new(x, y, side.min(self.to.0 - x), side.min(self.to.1 - y));
+                let tile = self.tile_at(x, y, side);
                 let tile_plan = plan(tile)?;
                 let TileReads {
                     longest_side,
@@ -88,14 +121,14 @@ impl TileGrid {
                 planned.pixels_read = planned.pixels_read.saturating_add(pixels);
                 planned.tiles.push((tile, tile_plan));
                 if longest_side > limit {
-                    return Ok(TileSide::ReadsTooLong { longest_side });
+                    return Ok(Tiling::ReadsTooLong { side, longest_side });
                 }
                 if planned.pixels_read > most_pixels_read {
-                    return Ok(TileSide::ReadsTooManyPixels);
+                    return Ok(Tiling::ReadsTooManyPixels);
                 }
             }
         }
-        Ok(TileSide::Fits(planned))
+        Ok(Tiling::Fits(planned))
     }
 }
 
@@ -103,53 +136,43 @@ fn aligned_up(side: i32) -> i32 {
     (side + ALIGN - 1) / ALIGN * ALIGN
 }
 
-fn next_smaller_side(side: i32) -> Option<i32> {
-    (side > SMALLEST_TILE_SIDE).then(|| aligned_up(side / 2).max(SMALLEST_TILE_SIDE))
-}
-
-fn plan_largest_tiles_within<C>(
-    area: Region,
-    limit: i32,
-    bound: TileBound,
-    plan: &mut impl FnMut(Region) -> Result<C>,
-    reads: &impl Fn(&C) -> TileReads,
-) -> Result<TilePlan<C>> {
-    let grid = TileGrid::over(area);
-    let mut side = grid.side_of_one_tile();
-    loop {
-        match grid.plan_at(side, limit, u64::MAX, plan, reads)? {
-            TileSide::Fits(planned) => return Ok(planned),
-            TileSide::ReadsTooManyPixels => unreachable!("no tile plan reads u64::MAX pixels"),
-            TileSide::ReadsTooLong { longest_side } => {
-                side =
-                    next_smaller_side(side).ok_or(EngineError::TooLargeToTile(TooLargeToTile {
-                        bound,
-                        limit_px: limit,
-                        tile_px: side,
-                        need_px: longest_side,
-                    }))?;
-            }
-        }
-    }
-}
-
-fn plan_smaller_tiles_reading_at_most<C>(
+fn plan_fewest_tiles_within<C>(
     area: Region,
     limit: i32,
     most_pixels_read: u64,
     plan: &mut impl FnMut(Region) -> Result<C>,
     reads: &impl Fn(&C) -> TileReads,
-) -> Result<Option<TilePlan<C>>> {
+) -> Result<Tiling<C>> {
     let grid = TileGrid::over(area);
-    let mut side = Some(grid.side_of_one_tile());
-    while let Some(tile_side) = side {
-        match grid.plan_at(tile_side, limit, most_pixels_read, plan, reads)? {
-            TileSide::Fits(planned) => return Ok(Some(planned)),
-            TileSide::ReadsTooManyPixels => return Ok(None),
-            TileSide::ReadsTooLong { .. } => side = next_smaller_side(tile_side),
+    let one_tile = grid.plan_at(
+        grid.side_of_one_tile(),
+        limit,
+        most_pixels_read,
+        plan,
+        reads,
+    )?;
+    if !matches!(one_tile, Tiling::ReadsTooLong { .. }) {
+        return Ok(one_tile);
+    }
+    let sides = grid.smallest_side_of_each_layout();
+    let mut untried = 0..sides.len();
+    while !untried.is_empty() {
+        let middle = untried.start.midpoint(untried.end);
+        let read = plan(grid.middle_tile(sides[middle]))?;
+        match reads(&read).longest_side > limit {
+            true => untried.end = middle,
+            false => untried.start = middle + 1,
         }
     }
-    Ok(None)
+    let sides_a_middle_tile_allows = untried.end.max(1);
+    let mut tiling = one_tile;
+    for &side in sides[..sides_a_middle_tile_allows].iter().rev() {
+        tiling = grid.plan_at(side, limit, most_pixels_read, plan, reads)?;
+        if !matches!(tiling, Tiling::ReadsTooLong { .. }) {
+            break;
+        }
+    }
+    Ok(tiling)
 }
 
 const PREFERRED_TILES_MAY_READ_TIMES_THE_PIXELS: u64 = 2;
@@ -162,16 +185,30 @@ pub(crate) fn plan_tiles<C>(
     mut plan: impl FnMut(Region) -> Result<C>,
     reads: impl Fn(&C) -> TileReads,
 ) -> Result<Vec<(Region, C)>> {
-    let largest = plan_largest_tiles_within(area, limit, bound, &mut plan, &reads)?;
+    let largest = match plan_fewest_tiles_within(area, limit, u64::MAX, &mut plan, &reads)? {
+        Tiling::Fits(planned) => planned,
+        Tiling::ReadsTooManyPixels => unreachable!("no tile plan reads u64::MAX pixels"),
+        Tiling::ReadsTooLong { side, longest_side } => {
+            return Err(EngineError::TooLargeToTile(TooLargeToTile {
+                bound,
+                limit_px: limit,
+                tile_px: side,
+                need_px: longest_side,
+            }));
+        }
+    };
     if largest.longest_side_read <= preferred {
         return Ok(largest.tiles);
     }
     let most_pixels_read = largest
         .pixels_read
         .saturating_mul(PREFERRED_TILES_MAY_READ_TIMES_THE_PIXELS);
-    let smaller =
-        plan_smaller_tiles_reading_at_most(area, preferred, most_pixels_read, &mut plan, &reads)?;
-    Ok(smaller.unwrap_or(largest).tiles)
+    let chosen =
+        match plan_fewest_tiles_within(area, preferred, most_pixels_read, &mut plan, &reads)? {
+            Tiling::Fits(smaller) => smaller,
+            Tiling::ReadsTooLong { .. } | Tiling::ReadsTooManyPixels => largest,
+        };
+    Ok(chosen.tiles)
 }
 
 pub(crate) fn img_bytes(img: &Img) -> u64 {
@@ -302,6 +339,54 @@ mod tests {
             "{}",
             planned.tiles_tried
         );
+    }
+
+    fn tiles_developing_fifty_megapixels_at_a_quarter(preferred: i32) -> usize {
+        const SOURCE_PX_PER_TILE_PX: i32 = 4;
+        const REACH_OF_THE_DEMOSAIC_AND_THE_RESAMPLE: i32 = 12;
+        let source = Region::new(0, 0, 8192, 6144);
+        let tiles = plan_tiles(
+            Region::new(0, 0, 2048, 1536),
+            preferred,
+            LARGEST_SIDE,
+            TileBound::SourceRead,
+            |t| {
+                let k = SOURCE_PX_PER_TILE_PX;
+                Ok(Region::new(t.x * k, t.y * k, t.w * k, t.h * k)
+                    .expand(REACH_OF_THE_DEMOSAIC_AND_THE_RESAMPLE)
+                    .intersect(source))
+            },
+            |read| TileReads::of(*read),
+        );
+        tiles.unwrap().len()
+    }
+
+    #[test]
+    fn a_tile_reading_a_few_pixels_too_many_is_not_halved() {
+        assert_eq!(
+            tiles_developing_fifty_megapixels_at_a_quarter(LARGEST_SIDE),
+            5 * 4
+        );
+        assert_eq!(
+            tiles_developing_fifty_megapixels_at_a_quarter(PREFERRED_SIDE_ON_A_PHONE_UP_TO_6_5_GB),
+            9 * 7
+        );
+    }
+
+    #[test]
+    fn no_other_side_within_the_limit_covers_the_area_with_fewer_tiles() {
+        for halo in 0..=WIDEST_HALO_A_HALF_SIZE_TILE_HAS_ROOM_FOR {
+            let widest_side_within_the_limit = (LARGEST_SIDE - 2 * halo) / ALIGN * ALIGN;
+            let tiles_along =
+                |length: i32| (length as usize).div_ceil(widest_side_within_the_limit as usize);
+            let fewest = tiles_along(TWELVE_MEGAPIXELS.w) * tiles_along(TWELVE_MEGAPIXELS.h);
+            let planned = plan_with_halo(TWELVE_MEGAPIXELS, LARGEST_SIDE, halo);
+            assert!(
+                planned.tiles.len() <= fewest,
+                "halo {halo}: {} tiles instead of {fewest}",
+                planned.tiles.len()
+            );
+        }
     }
 
     #[test]
