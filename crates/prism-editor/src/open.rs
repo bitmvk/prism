@@ -279,10 +279,14 @@ impl State {
         if had_photo {
             let done = self.photo_loader.begin_closing(self.clock);
             let wake = self.wake.clone();
+            let engine = self.engine.cloned();
             self.released.release_later(Box::new(move || {
                 drop(left);
                 done.store(true, std::sync::atomic::Ordering::Release);
                 wake.wake();
+                if let Some(engine) = engine {
+                    engine.trim_caches();
+                }
             }));
         } else {
             self.released.drop_later(left);
