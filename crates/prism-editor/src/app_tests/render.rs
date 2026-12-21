@@ -698,6 +698,91 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
 }
 
 #[test]
+fn a_drag_whose_renders_keep_landing_never_shows_the_slow_render_indicator() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
+    settle(&mut rt, "exposure added", idle);
+    let id = rt.state.open_committed_tool().expect("exposure selected");
+    let path = param_path!("tone.exposure").clone();
+    let (let_one_land, landing) = std::sync::mpsc::channel::<()>();
+    let landing = std::sync::Mutex::new(landing);
+    crate::test_seam::on(crate::test_seam::At::PreviewRendered, move || {
+        let _ = (landing.lock().unwrap()).recv_timeout(Duration::from_secs(5));
+    });
+    let mut step = 0;
+    let mut drag_to_the_next_step = |rt: &mut Runtime<State>| {
+        step += 1;
+        let ev = 0.01 * step as f32;
+        rt.update(|s, _| set_param(s, id, &path, ev, Progress::GestureStep));
+    };
+    drag_to_the_next_step(&mut rt);
+    let started = rt.clock();
+    let longer_than_slow = 3.0 * Duration::from_millis(SLOW_RENDER_MS).as_secs_f64();
+    while rt.clock() - started < longer_than_slow {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.any_render_in_flight(),
+            "a render of the drag is always in flight"
+        );
+        assert!(
+            !rt.state.session.shown.show_render_indicator,
+            "each landing restarts the slow render clock"
+        );
+        drag_to_the_next_step(&mut rt);
+        let landed = crate::test_seam::fits_applied().len();
+        let_one_land.send(()).unwrap();
+        settle_still(&mut rt, "a drag step lands", |_| {
+            crate::test_seam::fits_applied().len() > landed
+        });
+    }
+    drop(let_one_land);
+}
+
+#[test]
+fn a_slider_held_still_mid_drag_stays_interactive_until_it_is_let_go() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
+    settle(&mut rt, "exposure added", idle);
+    let id = rt.state.open_committed_tool().expect("exposure selected");
+    let path = param_path!("tone.exposure").clone();
+    let (cx, cy) = rt
+        .find(&param_key(id, &path))
+        .expect("the panel shows the exposure slider");
+    rt.pointer_down(cx, cy);
+    for step in 1..=5 {
+        rt.pointer_move(cx + 10.0 * step as f32, cy);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(history::gesture_live(&rt.state), "the slider is still held");
+    let held_from = rt.clock();
+    let well_past_the_settle = 4.0 * Duration::from_millis(SETTLE_MS).as_secs_f64();
+    settle_checking(
+        &mut rt,
+        "held still",
+        |s| s.clock - held_from > well_past_the_settle,
+        |rt, step| {
+            assert_ne!(
+                rt.state.preview_asks.asked().map(|a| a.quality),
+                Some(Quality::Final),
+                "frame {step}: a held drag asks for no final"
+            );
+        },
+    );
+    rt.pointer_up(cx + 50.0, cy);
+    settle(&mut rt, "let go", idle);
+    assert_eq!(
+        rt.state.preview_asks.asked().map(|a| a.quality),
+        Some(Quality::Final),
+        "letting go renders the final"
+    );
+    assert!(
+        rt.state
+            .preview_asks
+            .shows_a_final_of(rt.state.engine.epoch())
+    );
+}
+
+#[test]
 fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     let mut rt = runtime();

@@ -67,6 +67,7 @@ use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
 use crate::wgsl::globals::{
     CORE_GLOBALS_BYTES_AT_MOST, CoreGlobals, LARGEST_FOOTPRINT_PX, WorkingMatrices,
 };
+use crate::wgsl::pass_reads::PassReads;
 use crate::wgsl::{CoreDataRef, DAB_CHUNK, DAB_LEN, param_offset};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -245,6 +246,15 @@ impl Switches {
         }
     }
 
+    fn live_tool_develops_the_raw(&self, rec: &EditRecord) -> bool {
+        let (Some(live), Some(raw)) = (self.live, rec.raw()) else {
+            return false;
+        };
+        std::iter::once(&raw.demosaic)
+            .chain(&raw.tools)
+            .any(|t| t.id() == live)
+    }
+
     pub(crate) fn direct_from(base: Option<(Img, ReadScale)>) -> Self {
         Self {
             develops_through_proxy: false,
@@ -411,12 +421,14 @@ impl Pass {
                 .filter(|&c| proxy_reusable(c, scale, proxy_scale));
             let stepped_scale =
                 largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side, cap);
+            let a_proxy_built_now_is_stale_by_the_next_frame =
+                switches.live_tool_develops_the_raw(res.record());
             match cached {
                 Some(c) if !(proxy_too_dense(c, proxy_scale) && stepped_scale >= scale) => {
                     proxy_scale = c;
                     use_proxy = true;
                 }
-                _ if stepped_scale >= scale => {
+                _ if stepped_scale >= scale && !a_proxy_built_now_is_stale_by_the_next_frame => {
                     proxy_scale = stepped_scale;
                     use_proxy = true;
                 }

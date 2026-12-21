@@ -344,32 +344,52 @@ mod tests {
         SliderScale::new(range, 0.0, ValueFormat::of(ParamUnit::Kelvin, range, 0.0))
     }
 
-    fn mired(kelvin: f32) -> f32 {
-        1e6 / kelvin
+    fn inverse_root(kelvin: f32) -> f32 {
+        kelvin.sqrt().recip()
+    }
+
+    const WARMEST_AND_COOLEST: (f32, f32) = (2000.0, 50000.0);
+
+    fn inverse_root_span() -> f32 {
+        inverse_root(WARMEST_AND_COOLEST.0) - inverse_root(WARMEST_AND_COOLEST.1)
     }
 
     #[test]
-    fn a_temperature_track_moves_the_same_mireds_wherever_the_knob_is() {
+    fn a_temperature_track_moves_evenly_in_inverse_root_kelvin_and_centres_daylight() {
         let sc = temperature();
         let w = 400.0;
         let at = |fraction: f32| sc.value_at(KNOB_D * 0.5 + fraction * travel(w), w);
-        assert_eq!((at(0.0), at(1.0)), (2000.0, 50000.0));
+        assert_eq!((at(0.0), at(1.0)), WARMEST_AND_COOLEST);
         for fraction in [0.2, 0.4, 0.6, 0.8] {
-            let expected = 500.0 - fraction * 480.0;
-            assert!((mired(at(fraction)) - expected).abs() < 0.2, "{fraction}");
+            let expected = inverse_root(WARMEST_AND_COOLEST.0) - fraction * inverse_root_span();
+            assert!(
+                (inverse_root(at(fraction)) - expected).abs() < inverse_root_span() * 5e-4,
+                "{fraction}"
+            );
             assert!((sc.frac(at(fraction)) - fraction).abs() < 1e-3);
         }
         let daylight = sc.frac(6500.0);
-        assert!((0.6..0.8).contains(&daylight), "{daylight}");
+        assert!((0.5..0.6).contains(&daylight), "{daylight}");
     }
 
     #[test]
     fn a_temperature_notch_is_a_small_step_at_tungsten_and_a_large_one_in_shade() {
         let sc = temperature();
+        let a_hundredth = inverse_root_span() / 100.0;
+        let mut kelvin_moved = Vec::new();
         for kelvin in [2850.0, 5500.0, 10000.0] {
-            let moved = mired(kelvin) - mired(sc.notched(kelvin, 1.0));
-            assert!((moved - 4.8).abs() < 0.1, "{kelvin} K moved {moved} mired");
+            let notched = sc.notched(kelvin, 1.0);
+            let moved = inverse_root(kelvin) - inverse_root(notched);
+            assert!(
+                (moved / a_hundredth - 1.0).abs() < 0.02,
+                "{kelvin} K moved {moved}"
+            );
+            kelvin_moved.push(notched - kelvin);
         }
+        assert!(
+            kelvin_moved.is_sorted(),
+            "a notch moves more kelvin the cooler the light: {kelvin_moved:?}"
+        );
         assert_eq!(sc.notched(50000.0, 1.0), 50000.0);
         assert_eq!(sc.notched(2000.0, -1.0), 2000.0);
     }

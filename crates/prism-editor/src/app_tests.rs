@@ -11,7 +11,7 @@ use rune::{Env, Runtime};
 use std::sync::atomic::Ordering;
 
 pub(super) fn gpu_image(w: u32, h: u32, rgba: &[u8]) -> GpuImage {
-    GpuImage::upload(&prism_core::testing::gpu(), w, h, rgba)
+    GpuImage::upload(crate::gpu_image::an_engine_for_test_images(), w, h, rgba)
 }
 
 pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
@@ -633,7 +633,7 @@ fn is_drag_frame(_: &State) -> bool {
 
 fn make_drags_coarse(s: &mut State) {
     let slow = crate::drag_detail::DRAG_SLOW_MS as u64 + 30;
-    while s.drag_detail() != crate::drag_detail::DragDetail::THIRD {
+    while s.drag_detail() != crate::drag_detail::LIGHTEST_DETAIL {
         s.an_interactive_render_took(slow);
     }
 }

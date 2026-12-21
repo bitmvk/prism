@@ -1,6 +1,7 @@
 pub use super::WORKING;
 use super::budget;
 use super::globals::OUTPUT_GROUP;
+use super::pass_reads::PassReads;
 use super::{
     IncludableBy, ShaderError, check_tool_names, line_marker, mangle_names, prelude, tool_decls,
     validate, validate_module, without_comments,
@@ -85,6 +86,7 @@ pub struct ShaderUnit {
     pub entry: String,
     pub workgroup: [u32; 3],
     pub(crate) made_from: Vec<ToolShaders>,
+    pub(crate) reads: PassReads,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -120,6 +122,7 @@ impl ShaderUnit {
             entry,
             workgroup,
             made_from: Vec::new(),
+            reads: PassReads::ParamsOrSharedData,
         }
     }
 
@@ -279,6 +282,7 @@ fn validate_tool_unit(
         entry: entry.to_string(),
         workgroup,
         made_from: Vec::new(),
+        reads: PassReads::ParamsOrSharedData,
     };
     validate_module(&unit.shader(true))
         .map_err(|e| ShaderError::from(format!("loop budget: {}", e.as_inner())))?;
@@ -630,7 +634,8 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         PassForm::Raw(_) => WorkgroupMemory::UpToTheWebGpuMinimum,
         PassForm::Run => WorkgroupMemory::Refused,
     };
-    let unit = validate_tool_unit(src, g1, g2, entry, &[def], workgroup_memory)?;
+    let mut unit = validate_tool_unit(src, g1, g2, entry, &[def], workgroup_memory)?;
+    unit.reads = PassReads::of(&unit.module);
     let generated_names = ["core_out", "core_mask", "core_coverage", "core_main"];
     let names = super::declared_names(&unit.module);
     check_tool_names(

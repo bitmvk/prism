@@ -315,7 +315,7 @@ impl SliderScale {
         let next = self.moved_along_the_track(v, notches / NOTCHES_PER_RANGE);
         match self.spacing() {
             TrackSpacing::Even => next,
-            TrackSpacing::Mired => self.snap(next),
+            TrackSpacing::InverseSquareRoot => self.snap(next),
         }
     }
 

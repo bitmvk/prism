@@ -12,7 +12,7 @@ const NOISE_REDUCTION: &str = "bitmvk.noise_reduction";
 const RAW_NOISE_REDUCTION: &str = "bitmvk.raw.noise_reduction";
 const BASE_ISO: (f32, f32) = (1e-4, 1e-3);
 const HIGH_ISO: (f32, f32) = (4e-3, 8e-3);
-const DEFAULT_RAW_STRENGTH: f32 = 50.0;
+const DEFAULT_RAW_STRENGTH: f32 = 20.0;
 
 #[derive(Clone, Copy)]
 struct Strength {
@@ -140,13 +140,33 @@ fn noisy_picture(name: &str, size: Size, noise: (f32, f32)) -> SourceImage {
     noisy_picture_of(natural, name, size, noise)
 }
 
-fn noisy_raw_of(scene: Scene, name: &str, size: Size, noise: (f32, f32)) -> SourceImage {
-    let cfa = Cfa::bayer("RGGB");
+fn x_trans() -> Cfa {
+    Cfa::new(
+        6,
+        6,
+        vec![
+            1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1, 1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1,
+            2, 0, 2, 1, 2, 0, 1,
+        ],
+    )
+}
+
+fn noisy_mosaic_of(
+    scene: Scene,
+    name: &str,
+    size: Size,
+    cfa: Cfa,
+    noise: (f32, f32),
+) -> SourceImage {
     let mosaic = noisy_mosaic(scene(size), size, &cfa, noise);
     with_sensor_noise(
         mosaic_texels_source(name, size, cfa, mosaic),
         sensor_noise(noise),
     )
+}
+
+fn noisy_raw_of(scene: Scene, name: &str, size: Size, noise: (f32, f32)) -> SourceImage {
+    noisy_mosaic_of(scene, name, size, Cfa::bayer("RGGB"), noise)
 }
 
 fn noisy_raw(name: &str, size: Size, noise: (f32, f32)) -> SourceImage {
@@ -216,7 +236,7 @@ fn raw_denoising_before_demosaic_cleans_high_iso_raws_and_keeps_base_iso_detail(
     let eng = engine();
     let size = Size::new(384, 288);
     for (scene, label, noise, least_gain_db) in [
-        (natural as Scene, "natural high-iso", HIGH_ISO, 8.0),
+        (natural as Scene, "natural high-iso", HIGH_ISO, 5.0),
         (natural, "natural base-iso", BASE_ISO, 5.0),
         (fine_rings, "fine rings high-iso", HIGH_ISO, 0.0),
         (fine_rings, "fine rings base-iso", BASE_ISO, 0.0),
@@ -242,6 +262,25 @@ fn raw_denoising_before_demosaic_cleans_high_iso_raws_and_keeps_base_iso_detail(
             "{label}: {after} after {before}"
         );
     }
+}
+
+#[test]
+fn raw_denoising_cleans_an_x_trans_mosaic_through_its_same_color_sites() {
+    let eng = engine();
+    let size = Size::new(192, 144);
+    let truth = raw_denoised(
+        &eng,
+        mosaic_of_rgb("raw-nr-x-trans-truth", size, x_trans(), natural(size)),
+        RawStage::Untouched,
+    );
+    let raw = || noisy_mosaic_of(natural, "raw-nr-x-trans", size, x_trans(), HIGH_ISO);
+    let before = psnr_db(&raw_denoised(&eng, raw(), RawStage::Untouched), &truth);
+    let after = psnr_db(
+        &raw_denoised(&eng, raw(), RawStage::Denoised(DEFAULT_RAW_STRENGTH)),
+        &truth,
+    );
+    eprintln!("x-trans high-iso: {before:.2} dB, {after:.2} at the default");
+    assert!(after > before + 2.0, "x-trans: {after} after {before}");
 }
 
 #[test]

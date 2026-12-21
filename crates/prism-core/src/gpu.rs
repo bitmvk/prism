@@ -1636,6 +1636,7 @@ pub(crate) struct Recording<'a> {
     lent: Vec<Img>,
     lent_identities: std::collections::HashSet<usize>,
     tools: Vec<InstanceId>,
+    latest_of_its_submits: Option<wgpu::SubmissionIndex>,
 }
 
 impl<'a> Recording<'a> {
@@ -1665,6 +1666,7 @@ impl<'a> Recording<'a> {
             lent: Vec::new(),
             lent_identities: std::collections::HashSet::new(),
             tools: Vec::new(),
+            latest_of_its_submits: None,
         }
     }
 
@@ -1834,6 +1836,14 @@ impl<'a> Recording<'a> {
         self.submit_returning_its_index();
     }
 
+    pub(crate) fn submit_and_wait_for_its_own_work(&mut self) -> Result<(), GpuError> {
+        self.submit();
+        match self.latest_of_its_submits.clone() {
+            Some(latest) => self.gpu.wait_for(latest),
+            None => Ok(()),
+        }
+    }
+
     fn submit_returning_its_index(&mut self) -> Option<wgpu::SubmissionIndex> {
         drop(self.compute_pass.take());
         let submitted = self.encoder.take().map(|enc| {
@@ -1841,6 +1851,7 @@ impl<'a> Recording<'a> {
             let submitted = self.gpu.submit([enc.finish()]);
             let suspects = self.suspects();
             self.in_flight.submitted(self.gpu, suspects);
+            self.latest_of_its_submits = Some(submitted.clone());
             submitted
         });
         self.retained.clear();

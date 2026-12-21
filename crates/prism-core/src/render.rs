@@ -127,6 +127,7 @@ pub struct Render<'a> {
     pub(crate) cancel: Option<Cancel<'a>>,
     pub(crate) identity_tools: IdentityTools,
     pub(crate) output_sharpening: Option<Sharpening>,
+    pub(crate) turn: TurnClass,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +167,13 @@ impl<'a> Render<'a> {
             cancel: None,
             identity_tools: IdentityTools::Skipped,
             output_sharpening: None,
+            turn: purpose.turn_class(),
         }
+    }
+
+    pub fn in_background(mut self) -> Self {
+        self.turn = TurnClass::Background;
+        self
     }
 
     pub(crate) fn sharpening_the_output(mut self, sharpening: Option<Sharpening>) -> Self {
@@ -272,7 +279,7 @@ impl Target for Display {
             return Err(EngineError::EmptyRegion);
         }
         let tex = display_texture(eng.gpu(), out.size());
-        let view = tex.create_view(&Default::default());
+        let view = crate::engine::mip_zero_view(&tex);
         let into = EncodeTarget {
             texture: &tex,
             view: &view,
@@ -287,6 +294,7 @@ impl Target for Display {
             eng.encode(work, frame_px, rect, &into, spaces, hold);
             Ok(())
         })?;
+        eng.fill_display_mips(&tex);
         Ok(tex)
     }
 }
@@ -373,7 +381,7 @@ impl Target for MaskOverlay {
             return Err(EngineError::EmptyRegion);
         }
         let tex = display_texture(eng.gpu(), out.size());
-        let view = tex.create_view(&Default::default());
+        let view = crate::engine::mip_zero_view(&tex);
         let into = EncodeTarget {
             texture: &tex,
             view: &view,
@@ -383,6 +391,7 @@ impl Target for MaskOverlay {
             eng.encode_mask_overlay(work, frame_px, rect, &into, &self);
             Ok(())
         })?;
+        eng.fill_display_mips(&tex);
         Ok(tex)
     }
 }
@@ -565,7 +574,7 @@ impl Engine {
         stop: Option<Stop>,
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
-        let ctx = RenderCtx::new(self, render.purpose.turn_class(), render.cancel);
+        let ctx = RenderCtx::new(self, render.turn, render.cancel);
         let res = self.resolve_with(rec, render.identity_tools);
         let switches = Switches::of(render.purpose).sharpening_the_output(render.output_sharpening);
         let crate::exec::Planned {
@@ -611,5 +620,24 @@ impl Engine {
             }
             _ => self.resolve_render_source(rec, render.view),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_sent_to_the_background_takes_the_turn_an_interactive_render_jumps() {
+        let view = RenderRequest::full(crate::scale::RenderScale::SOURCE);
+        assert_eq!(
+            Render::preview(view, NEVER_STALE).turn,
+            TurnClass::Interactive
+        );
+        assert_eq!(
+            Render::preview(view, NEVER_STALE).in_background().turn,
+            TurnClass::Background
+        );
+        assert_eq!(Render::final_render(view).turn, TurnClass::Background);
     }
 }

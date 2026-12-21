@@ -26,6 +26,13 @@ const CHUNKS_PAY_FROM_SRC_PX_PER_RENDER_PX: f32 = 2.0;
 
 const NO_PROXY_SCALE: f32 = 0.0;
 
+const MOSAIC: &str = "mosaic";
+
+enum MosaicStep<'t> {
+    ReadBy(&'t [Instance]),
+    WhiteBalancedAfter(&'t [Instance]),
+}
+
 pub(crate) fn proxy_step(scale: f32) -> f32 {
     if !(scale > 0.0 && scale.is_finite()) {
         return scale;
@@ -195,14 +202,13 @@ impl<'a> Exec<'a> {
                     .raw()
                     .expect("validation pairs a mosaic source with a raw block");
                 let res = self.res;
-                for t in raw
-                    .tools
-                    .iter()
-                    .take(self.pass.raw_tools)
-                    .filter(|t| !res.noop(t))
-                {
+                let raw_tools = &raw.tools[..self.pass.raw_tools.min(raw.tools.len())];
+                for (k, t) in raw_tools.iter().enumerate().filter(|(_, t)| !res.noop(t)) {
                     let img = match self.res.tool(t)?.kind.graph() {
-                        Some(_) => self.run_graph(t, &linear, None, ReadScale::SOURCE)?,
+                        Some(_) => {
+                            let key = self.mosaic_key(sreg, MosaicStep::ReadBy(&raw_tools[..k]));
+                            self.run_graph(t, &linear, None, ReadScale::SOURCE, Some(&key))?
+                        }
                         None => self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?,
                     };
                     linear = FramePixels { img, ..linear };
@@ -216,7 +222,9 @@ impl<'a> Exec<'a> {
                     wb.size,
                 )?;
                 linear = FramePixels { img: wb, ..linear };
-                let rgb = self.run_graph(&raw.demosaic, &linear, None, ReadScale::SOURCE)?;
+                let key = self.mosaic_key(sreg, MosaicStep::WhiteBalancedAfter(raw_tools));
+                let rgb =
+                    self.run_graph(&raw.demosaic, &linear, None, ReadScale::SOURCE, Some(&key))?;
                 linear = FramePixels { img: rgb, ..linear };
                 src.to_working(&self.rec().working())
             }
@@ -277,6 +285,15 @@ impl<'a> Exec<'a> {
             frame,
             origin: reqs_base.origin(),
         })
+    }
+
+    fn mosaic_key(&self, sreg: Region, step: MosaicStep) -> Key<FrameKey> {
+        let (white_balanced, tools) = match step {
+            MosaicStep::ReadBy(before) => (false, before),
+            MosaicStep::WhiteBalancedAfter(tools) => (true, tools),
+        };
+        let tools_key = (tools.iter()).fold(0, |h, t| mix(h, self.res.instance_key(t)));
+        (self.pass.inputs.working).key((MOSAIC, sreg, white_balanced, tools_key))
     }
 
     pub(crate) fn base_key(&self, reqs: &Reqs) -> Key<FrameKey> {
@@ -340,6 +357,8 @@ impl<'a> Exec<'a> {
             self.stamp_into(&b, dst, tile)?;
             drop(b);
             self.submit();
+            self.ctx.let_waiting_interactive_renders_go_first();
+            self.stop_if_stale()?;
         }
         Ok(())
     }

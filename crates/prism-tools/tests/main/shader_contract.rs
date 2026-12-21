@@ -10,7 +10,13 @@ use prism_core::{DeviceLimits, Engine, Registry, RenderRequest, Size, ToolId};
 
 const RAW: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/raw_passes");
 
-fn with_raw_passes(tool: &str, dir: &str, id: &str, passes: &[&str]) -> ToolDef {
+fn with_raw_passes(
+    tool: &str,
+    dir: &str,
+    id: &str,
+    passes: &[&str],
+    replaced_form: PassForm,
+) -> ToolDef {
     let reg = registry();
     let mut def = reg.tool(&ToolId::new(tool)).unwrap().clone();
     def.id = ToolId::new(id);
@@ -24,7 +30,10 @@ fn with_raw_passes(tool: &str, dir: &str, id: &str, passes: &[&str]) -> ToolDef 
         let pass = (graph.passes.iter_mut())
             .find(|p| p.name == file.trim_end_matches(".wgsl"))
             .unwrap_or_else(|| panic!("{tool} has no pass for {file}"));
-        assert_eq!(pass.form, PassForm::Run, "{file} is converted");
+        assert_eq!(
+            pass.form, replaced_form,
+            "{file} is replaced from the form it ships in"
+        );
         pass.wgsl = raw;
         pass.form = PassForm::Raw(PassWrites::EveryTexel);
     }
@@ -39,37 +48,25 @@ fn engine_with(extra: Vec<ToolDef>) -> Engine {
     prism_core::engine::KeyedEngine::new(gpu(), reg).engine
 }
 
+fn renders_alike(eng: &Engine, name: &str, build: &dyn Fn(&mut EditRecord, &str)) {
+    let mut a = pattern_record(eng, &format!("{name}-new"));
+    build(&mut a, "builtin");
+    let mut b = pattern_record(eng, &format!("{name}-raw"));
+    build(&mut b, "test");
+    let d = max_diff(&render(eng, &a), &render(eng, &b));
+    assert!(d <= FLOAT_TOL, "{name}: {d}");
+}
+
 #[test]
-fn run_form_passes_render_like_their_raw_originals() {
-    let eng = engine_with(vec![
-        with_raw_passes(
-            "bitmvk.sharpen",
-            "sharpen",
-            "test.raw_sharpen",
-            &["base_h.wgsl", "base_v.wgsl"],
-        ),
-        with_raw_passes(
-            "bitmvk.presence",
-            "presence",
-            "test.raw_presence",
-            &["clarity_smooth_h.wgsl"],
-        ),
-        with_raw_passes(
-            "bitmvk.demosaic.bilinear",
-            "demosaic/bilinear",
-            "test.raw_bilinear",
-            &["main.wgsl"],
-        ),
-    ]);
-    let both = |name: &str, build: &dyn Fn(&mut EditRecord, &str)| {
-        let mut a = pattern_record(&eng, &format!("{name}-new"));
-        build(&mut a, "builtin");
-        let mut b = pattern_record(&eng, &format!("{name}-raw"));
-        build(&mut b, "test");
-        let d = max_diff(&render(&eng, &a), &render(&eng, &b));
-        assert!(d <= FLOAT_TOL, "{name}: {d}");
-    };
-    both("sharpen", &|rec, ns| {
+fn tiled_sharpen_renders_like_its_per_tap_original() {
+    let eng = engine_with(vec![with_raw_passes(
+        "bitmvk.sharpen",
+        "sharpen",
+        "test.raw_sharpen",
+        &["base_h.wgsl", "base_v.wgsl"],
+        PassForm::Raw(PassWrites::EveryTexel),
+    )]);
+    renders_alike(&eng, "sharpen", &|rec, ns| {
         let tool = if ns == "builtin" {
             "bitmvk.sharpen"
         } else {
@@ -81,6 +78,27 @@ fn run_form_passes_render_like_their_raw_originals() {
             p.set("noise", 5.0f32);
         });
     });
+}
+
+#[test]
+fn run_form_passes_render_like_their_raw_originals() {
+    let eng = engine_with(vec![
+        with_raw_passes(
+            "bitmvk.presence",
+            "presence",
+            "test.raw_presence",
+            &["clarity_smooth_h.wgsl"],
+            PassForm::Run,
+        ),
+        with_raw_passes(
+            "bitmvk.demosaic.bilinear",
+            "demosaic/bilinear",
+            "test.raw_bilinear",
+            &["main.wgsl"],
+            PassForm::Run,
+        ),
+    ]);
+    let both = |name: &str, build: &dyn Fn(&mut EditRecord, &str)| renders_alike(&eng, name, build);
     both("presence", &|rec, ns| {
         let tool = if ns == "builtin" {
             "bitmvk.presence"
@@ -231,10 +249,11 @@ fn claims_every_texel(def: &&ToolDef) -> bool {
         .any(|p| p.form == PassForm::Raw(PassWrites::EveryTexel))
 }
 
-const EVERY_TEXEL_CLAIMANTS_RENDERED: [&str; 3] = [
+const EVERY_TEXEL_CLAIMANTS_RENDERED: [&str; 4] = [
     "bitmvk.mask.feather",
     "bitmvk.mask.subject",
     "bitmvk.presence",
+    "bitmvk.sharpen",
 ];
 
 #[test]

@@ -37,6 +37,10 @@ impl<K> Key<K> {
         Key::new(self.source.clone(), mix(self.hash, more.content_hash()))
     }
 
+    pub(crate) fn digest(&self) -> u64 {
+        self.hash
+    }
+
     pub(crate) fn of_content(content: u64) -> Self {
         static SHARED_BY_EVERY_SOURCE: std::sync::OnceLock<Arc<str>> = std::sync::OnceLock::new();
         Self::new(

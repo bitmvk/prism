@@ -143,9 +143,7 @@ pub(crate) fn reorder_entry(
     let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.rec()) else {
         return false;
     };
-    if let Some(raw) = &rec.raw()
-        && (raw.demosaic.id() == id || raw.tools.iter().any(|t| t.id() == id))
-    {
+    if crate::render::develops_the_raw(rec, id) {
         s.toast_what_happened("RAW entries stay at the bottom", ToastKind::Error);
         return false;
     }

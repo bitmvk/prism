@@ -60,10 +60,11 @@ impl GpuImage {
         self.0.as_ref()?.placed.clone()
     }
 
-    pub(crate) fn upload(gpu: &GpuContext, w: u32, h: u32, rgba: &[u8]) -> Self {
+    pub(crate) fn upload(eng: &prism_core::Engine, w: u32, h: u32, rgba: &[u8]) -> Self {
         if w == 0 || h == 0 {
             return Self::new();
         }
+        let gpu = eng.gpu();
         let tex = display_texture(gpu, Size::new(w, h));
         let row_bytes = w * prism_core::gpu::texel_bytes(tex.format());
         if rgba.len() != row_bytes as usize * h as usize {
@@ -79,15 +80,24 @@ impl GpuImage {
             },
             tex.size(),
         );
+        eng.fill_display_mips(&tex);
         Self::of(gpu, tex, None)
     }
 
-    pub(crate) fn crop(&self, rect: [u32; 4], placed: Option<Arc<EditRecord>>) -> Self {
-        self.crop_all(&[rect], placed).pop().unwrap_or_default()
+    pub(crate) fn crop(
+        &self,
+        eng: &prism_core::Engine,
+        rect: [u32; 4],
+        placed: Option<Arc<EditRecord>>,
+    ) -> Self {
+        self.crop_all(eng, &[rect], placed)
+            .pop()
+            .unwrap_or_default()
     }
 
     pub(crate) fn crop_all(
         &self,
+        eng: &prism_core::Engine,
         rects: &[[u32; 4]],
         placed: Option<Arc<EditRecord>>,
     ) -> Vec<Self> {
@@ -95,12 +105,12 @@ impl GpuImage {
             return rects.iter().map(|_| Self::new()).collect();
         };
         let mut enc = s.gpu.device.create_command_encoder(&Default::default());
-        let crops = rects
+        let crops: Vec<Option<wgpu::Texture>> = rects
             .iter()
             .map(|&[x0, y0, x1, y1]| {
                 let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
                 if w == 0 || h == 0 || x1 > s.tex.width() || y1 > s.tex.height() {
-                    return Self::new();
+                    return None;
                 }
                 let tex = display_texture(&s.gpu, Size::new(w, h));
                 enc.copy_texture_to_texture(
@@ -111,12 +121,21 @@ impl GpuImage {
                     tex.as_image_copy(),
                     tex.size(),
                 );
-                Self::of(&s.gpu, tex, placed.clone())
+                Some(tex)
             })
             .collect();
         crate::test_seam::note(crate::test_seam::Seen::CropsSubmitted);
         s.gpu.queue.submit([enc.finish()]);
         crops
+            .into_iter()
+            .map(|crop| match crop {
+                Some(tex) => {
+                    eng.fill_display_mips(&tex);
+                    Self::of(&s.gpu, tex, placed.clone())
+                }
+                None => Self::new(),
+            })
+            .collect()
     }
 
     pub(crate) fn size(&self) -> (u32, u32) {
@@ -199,7 +218,7 @@ fn site_marks_clipping(data: &[f32; 4]) -> bool {
     data[SITE_DATA_MARK_SHADOWS] > 0.5 || data[SITE_DATA_MARK_HIGHLIGHTS] > 0.5
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Drawn {
     Opaque,
     OverWhatIsBelow,
@@ -491,9 +510,8 @@ struct U {
 @group(0) @binding(4) var img_decoded: texture_2d<f32>;
 const HIGHLIGHT_MARK: vec4f = vec4f(1.0, 40.0 / 255.0, 40.0 / 255.0, 220.0 / 255.0);
 const SHADOW_MARK: vec4f = vec4f(40.0 / 255.0, 110.0 / 255.0, 1.0, 220.0 / 255.0);
-const TEXELS_A_LINEAR_TAP_COVERS: f32 = 2.0;
-const TAP_COUNT_ROUNDING: f32 = 0.01;
-const MOST_TAPS_PER_AXIS: f32 = 8.0;
+const FINEST_MIP_LEVEL: f32 = 0.0;
+const ONE_TEXEL_PER_PIXEL: f32 = 1.0;
 struct V { @builtin(position) pos: vec4f, @location(0) q: vec2f }
 fn clip_pos(p: vec2f) -> vec4f {
     let l = (p - u.frame.xy) / u.frame.zw;
@@ -531,27 +549,15 @@ fn srgb_decode(x: vec3f) -> vec3f {
     let o = a * u.fade_in_opacity;
     return vec4f(rgb * o, o);
 }
-fn taps_that_cover(pixel_in_uv: vec2f) -> vec2f {
+fn mip_level_that_covers(pixel_in_uv: vec2f) -> f32 {
     let texels = pixel_in_uv * vec2f(textureDimensions(img));
-    let taps = ceil(texels / TEXELS_A_LINEAR_TAP_COVERS - TAP_COUNT_ROUNDING);
-    return clamp(taps, vec2f(1.0), vec2f(MOST_TAPS_PER_AXIS));
-}
-fn tap_at(uv: vec2f, pixel_in_uv: vec2f, tap: vec2f, taps: vec2f) -> vec2f {
-    return uv + ((tap + 0.5) / taps - 0.5) * pixel_in_uv;
+    return log2(max(max(texels.x, texels.y), ONE_TEXEL_PER_PIXEL));
 }
 fn sampled(t: texture_2d<f32>, uv: vec2f, pixel_in_uv: vec2f) -> vec3f {
     if (u.nearest > 0.5) {
-        return textureSampleLevel(t, nearest_sampler, uv, 0.0).rgb;
+        return textureSampleLevel(t, nearest_sampler, uv, FINEST_MIP_LEVEL).rgb;
     }
-    let taps = taps_that_cover(pixel_in_uv);
-    var sum = vec3f(0.0);
-    for (var y = 0.0; y < taps.y; y += 1.0) {
-        for (var x = 0.0; x < taps.x; x += 1.0) {
-            let at = tap_at(uv, pixel_in_uv, vec2f(x, y), taps);
-            sum += textureSampleLevel(t, linear_sampler, at, 0.0).rgb;
-        }
-    }
-    return sum / (taps.x * taps.y);
+    return textureSampleLevel(t, linear_sampler, uv, mip_level_that_covers(pixel_in_uv)).rgb;
 }
 @fragment fn fs_clip_marks(v: V) -> @location(0) vec4f {
     let part = u.part_xywh_of_image_frame;
@@ -570,32 +576,18 @@ fn sampled(t: texture_2d<f32>, uv: vec2f, pixel_in_uv: vec2f) -> vec3f {
     let o = clip_alpha(v.pos.xy + u.frame.xy, u.clip, u.fade) * u.fade_in_opacity * mark.a;
     return vec4f(select(srgb_decode(mark.rgb), mark.rgb, u.srgb_blend > 0.5) * o, o);
 }
-fn premultiplied_in_blend_space(p: vec2i, size: vec2i) -> vec4f {
-    let c = textureLoad(img, clamp(p, vec2i(0), size - 1), 0);
-    return vec4f(select(srgb_decode(c.rgb), c.rgb, u.srgb_blend > 0.5) * c.a, c.a);
-}
-fn blended_texels_around(uv: vec2f) -> vec4f {
-    let size = vec2i(textureDimensions(img));
-    let q = uv * vec2f(size) - 0.5;
-    let i = vec2i(floor(q));
-    let f = q - floor(q);
-    let top = mix(premultiplied_in_blend_space(i, size), premultiplied_in_blend_space(i + vec2i(1, 0), size), f.x);
-    let bottom = mix(premultiplied_in_blend_space(i + vec2i(0, 1), size), premultiplied_in_blend_space(i + vec2i(1, 1), size), f.x);
-    return mix(top, bottom, f.y);
+fn straight_in_blend_space(uv: vec2f, level: f32) -> vec4f {
+    if (u.srgb_blend > 0.5) {
+        return textureSampleLevel(img, linear_sampler, uv, level);
+    }
+    return textureSampleLevel(img_decoded, linear_sampler, uv, level);
 }
 @fragment fn fs_over(v: V) -> @location(0) vec4f {
     let part = u.part_xywh_of_image_frame;
     let uv = (v.q - part.xy) / part.zw;
-    let pixel_in_uv = fwidth(uv);
-    let taps = taps_that_cover(pixel_in_uv);
-    var sum = vec4f(0.0);
-    for (var y = 0.0; y < taps.y; y += 1.0) {
-        for (var x = 0.0; x < taps.x; x += 1.0) {
-            sum += blended_texels_around(tap_at(uv, pixel_in_uv, vec2f(x, y), taps));
-        }
-    }
+    let c = straight_in_blend_space(uv, mip_level_that_covers(fwidth(uv)));
     let o = clip_alpha(v.pos.xy + u.frame.xy, u.clip, u.fade) * u.fade_in_opacity;
-    return sum / (taps.x * taps.y) * o;
+    return vec4f(c.rgb * c.a, c.a) * o;
 }
 ";
 
@@ -729,20 +721,29 @@ impl Gpu {
                 ),
             ],
         });
-        let sampler = |label, filter| {
+        let sampler = |label, filter, mipmap_filter| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some(label),
                 address_mode_u: wgpu::AddressMode::ClampToEdge,
                 address_mode_v: wgpu::AddressMode::ClampToEdge,
                 mag_filter: filter,
                 min_filter: filter,
+                mipmap_filter,
                 ..Default::default()
             })
         };
         Self {
             layout,
-            linear_sampler: sampler("photo linear", wgpu::FilterMode::Linear),
-            nearest_sampler: sampler("photo nearest", wgpu::FilterMode::Nearest),
+            linear_sampler: sampler(
+                "photo linear",
+                wgpu::FilterMode::Linear,
+                wgpu::MipmapFilterMode::Linear,
+            ),
+            nearest_sampler: sampler(
+                "photo nearest",
+                wgpu::FilterMode::Nearest,
+                wgpu::MipmapFilterMode::Nearest,
+            ),
             pipelines: Vec::new(),
             slots: HashMap::new(),
             drawn_this_frame: HashSet::new(),
@@ -1228,6 +1229,18 @@ impl State {
 }
 
 #[cfg(test)]
+pub(crate) fn an_engine_for_test_images() -> &'static prism_core::Engine {
+    static ENGINE: std::sync::OnceLock<prism_core::Engine> = std::sync::OnceLock::new();
+    ENGINE.get_or_init(|| {
+        prism_core::engine::KeyedEngine::new(
+            prism_core::testing::gpu(),
+            prism_core::Registry::new(prism_core::DeviceLimits::MOBILE),
+        )
+        .engine
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1371,7 +1384,7 @@ mod tests {
     #[test]
     fn the_same_image_at_two_sites_shows_at_both() {
         let mut target = Target::new();
-        let image = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let image = GpuImage::upload(an_engine_for_test_images(), 4, 4, &[255u8; 4 * 4 * 4]);
         let mark = image.mark().expect("an uploaded image has a mark");
         target.frame(&shown(&image, None), mark, &[LEFT_SITE, RIGHT_SITE]);
         assert_eq!(target.alpha_at(8, 8), 255, "the first site shows the image");
@@ -1382,7 +1395,7 @@ mod tests {
     #[test]
     fn a_frame_with_nothing_changed_makes_no_buffer() {
         let mut target = Target::new();
-        let image = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let image = GpuImage::upload(an_engine_for_test_images(), 4, 4, &[255u8; 4 * 4 * 4]);
         let mark = image.mark().expect("an uploaded image has a mark");
         let image = shown(&image, None);
         target.frame(&image, mark, &[LEFT_SITE, RIGHT_SITE]);
@@ -1399,7 +1412,7 @@ mod tests {
     #[test]
     fn a_frame_with_nothing_changed_writes_no_uniforms_but_a_moved_site_does() {
         let mut target = Target::new();
-        let image = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let image = GpuImage::upload(an_engine_for_test_images(), 4, 4, &[255u8; 4 * 4 * 4]);
         let mark = image.mark().expect("an uploaded image has a mark");
         let image = shown(&image, None);
         target.frame(&image, mark, &[LEFT_SITE, RIGHT_SITE]);
@@ -1433,7 +1446,7 @@ mod tests {
     #[test]
     fn a_warped_image_that_moves_keeps_its_mesh() {
         let mut target = Target::new();
-        let image = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let image = GpuImage::upload(an_engine_for_test_images(), 4, 4, &[255u8; 4 * 4 * 4]);
         let mark = image.mark().expect("an uploaded image has a mark");
         let image = shown(&image, Some(an_unmoving_warp()));
         target.frame(&image, mark, &[LEFT_SITE]);
@@ -1470,7 +1483,12 @@ mod tests {
     fn clip_marks_paint_highlights_red_and_shadows_blue_only_when_asked() {
         let mut target = Target::new();
         target.srgb_blend = true;
-        let image = GpuImage::upload(&target.gpu, 3, 1, &highlight_shadow_and_midtone());
+        let image = GpuImage::upload(
+            an_engine_for_test_images(),
+            3,
+            1,
+            &highlight_shadow_and_midtone(),
+        );
         let mark = image.mark().expect("an uploaded image has a mark");
         let image = shown(&image, None);
         target.site_data = marking(true, true);
@@ -1491,7 +1509,7 @@ mod tests {
         let mut target = Target::new();
         target.srgb_blend = true;
         const CODES: [u8; 4] = [200, 100, 50, 255];
-        let image = GpuImage::upload(&target.gpu, 4, 4, &CODES.repeat(16));
+        let image = GpuImage::upload(an_engine_for_test_images(), 4, 4, &CODES.repeat(16));
         let mark = image.mark().expect("an uploaded image has a mark");
         let image = shown(&image, None);
         for nearest in [false, true] {
@@ -1519,7 +1537,7 @@ mod tests {
         let mut target = Target::new();
         const BRIGHT: u8 = 200;
         let image = GpuImage::upload(
-            &target.gpu,
+            an_engine_for_test_images(),
             2,
             1,
             &[[0, 0, 0, 255], [BRIGHT, BRIGHT, BRIGHT, 255]].concat(),
@@ -1550,10 +1568,18 @@ mod tests {
         );
     }
 
+    fn light_of(code: u8, srgb_blend: bool) -> f32 {
+        match srgb_blend {
+            true => decoded(code),
+            false => code as f32 / 255.0,
+        }
+    }
+
     #[test]
-    fn a_photo_shrunk_far_below_its_pixels_averages_them_instead_of_skipping_some() {
+    fn a_photo_shrunk_far_below_its_pixels_averages_their_light_instead_of_skipping_some() {
         const STRIPE_TEXELS: usize = 2;
         const SHRINK: usize = 10;
+        const HALF_THE_LIGHT: f32 = 0.5;
         let side = LEFT_SITE[2] as usize * SHRINK;
         let stripes: Vec<u8> = (0..side * side)
             .flat_map(|i| {
@@ -1562,22 +1588,30 @@ mod tests {
                 [code, code, code, 255]
             })
             .collect();
-        let mut target = Target::new();
-        target.srgb_blend = true;
-        let image = GpuImage::upload(&target.gpu, side as u32, side as u32, &stripes);
-        let mark = image.mark().expect("an uploaded image has a mark");
-        for drawn in [Drawn::Opaque, Drawn::OverWhatIsBelow] {
-            let image = ShownImage {
-                drawn,
-                ..shown(&image, None)
-            };
-            target.frame(&image, mark, &[LEFT_SITE]);
-            for x in 2..14 {
-                let [grey, _, _, alpha] = target.rgba_at(x, 8);
-                assert!(
-                    grey.abs_diff(128) <= 30 && alpha == 255,
-                    "x {x}: {grey} {alpha}"
-                );
+        let eng = an_engine_for_test_images();
+        let uploaded = GpuImage::upload(eng, side as u32, side as u32, &stripes);
+        let wider = GpuImage::upload(eng, 2 * side as u32, side as u32, &stripes.repeat(2));
+        let cropped = wider.crop(eng, [0, 0, side as u32, side as u32], None);
+        for (what, image) in [("uploaded", &uploaded), ("cropped", &cropped)] {
+            let mark = image.mark().expect("an uploaded image has a mark");
+            for srgb_blend in [true, false] {
+                let mut target = Target::new();
+                target.srgb_blend = srgb_blend;
+                for drawn in [Drawn::Opaque, Drawn::OverWhatIsBelow] {
+                    let shown = ShownImage {
+                        drawn,
+                        ..shown(image, None)
+                    };
+                    target.frame(&shown, mark, &[LEFT_SITE]);
+                    for x in 2..14 {
+                        let [grey, _, _, alpha] = target.rgba_at(x, 8);
+                        let light = light_of(grey, srgb_blend);
+                        assert!(
+                            (light - HALF_THE_LIGHT).abs() < 0.1 && alpha == 255,
+                            "{what} {drawn:?} srgb {srgb_blend} x {x}: {grey} {alpha}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -1585,13 +1619,13 @@ mod tests {
     #[test]
     fn a_new_image_at_the_same_site_reuses_the_retired_uniform_buffer() {
         let mut target = Target::new();
-        let first = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
-        let second = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let first = GpuImage::upload(an_engine_for_test_images(), 4, 4, &[255u8; 4 * 4 * 4]);
+        let second = GpuImage::upload(an_engine_for_test_images(), 4, 4, &[255u8; 4 * 4 * 4]);
         let (first_mark, second_mark) = (first.mark().unwrap(), second.mark().unwrap());
         target.frame(&shown(&first, None), first_mark, &[LEFT_SITE]);
         target.frame(&shown(&second, None), second_mark, &[LEFT_SITE]);
         let made = photo_buffers_made();
-        let third = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let third = GpuImage::upload(an_engine_for_test_images(), 4, 4, &[255u8; 4 * 4 * 4]);
         target.frame(&shown(&third, None), third.mark().unwrap(), &[LEFT_SITE]);
         assert_eq!(
             photo_buffers_made(),

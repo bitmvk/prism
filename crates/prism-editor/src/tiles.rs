@@ -163,13 +163,20 @@ impl Pyramid {
     }
 
     pub(crate) fn develop_scale(&self, level: u8, fit: FitRoom) -> RenderScale {
-        let level_scale = self.level_scale(level);
-        if level_scale >= 1.0 {
-            return RenderScale::SOURCE;
+        let alone = self.develop_scale_of_the_level_alone(level);
+        if alone == RenderScale::SOURCE {
+            return alone;
         }
         let ImageSize { width, height } = self.frame_px;
         let shared_with_the_fit = fit.develop_scale_of(prism_core::Size::new(width, height));
-        RenderScale::new(shared_with_the_fit.get().max(level_scale))
+        RenderScale::new(shared_with_the_fit.get().max(alone.get()))
+    }
+
+    pub(crate) fn develop_scale_of_the_level_alone(&self, level: u8) -> RenderScale {
+        match self.level_scale(level) {
+            s if s >= 1.0 => RenderScale::SOURCE,
+            s => RenderScale::new(s),
+        }
     }
 
     pub(crate) fn target_level(&self, displayed_width_px: f32) -> u8 {
@@ -857,6 +864,13 @@ pub(crate) struct BatchAsk {
 type JobKey = (BatchAsk, [u32; 4]);
 
 impl TileBatchJob {
+    fn priority(&self) -> crate::render::Priority {
+        match self.is_visible {
+            true => crate::render::Priority::Visible,
+            false => crate::render::Priority::Background,
+        }
+    }
+
     fn tiles(&self) -> impl Iterator<Item = TileRef> + '_ {
         (self.ty0..=self.ty1)
             .flat_map(move |ty| (self.tx0..=self.tx1).map(move |tx| self.grid.tile(tx, ty)))
@@ -1479,7 +1493,7 @@ pub(crate) fn render_tile_batch_unless(
     let t0 = std::time::Instant::now();
     let (tex, _) = match eng.render(
         &job.rec,
-        &crate::render::preview_with(req, job.live, stale),
+        &crate::render::preview_with(req, job.live, stale, job.priority()),
         Display,
     ) {
         Ok(r) => r,
@@ -1512,7 +1526,7 @@ pub(crate) fn render_tile_batch_unless(
                 .iter()
                 .map(|&(_, _, px_rect, _)| in_batch(px_rect))
                 .collect();
-            batch.crop_all(&rects, placed)
+            batch.crop_all(eng, &rects, placed)
         }
     };
     let tiles = placements

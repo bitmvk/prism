@@ -25,7 +25,7 @@ fn writes_codes(format: wgpu::TextureFormat) -> bool {
     format.sample_type(None, None) == Some(wgpu::TextureSampleType::Uint)
 }
 
-pub(super) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(crate) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
     gpu.create_texture(&wgpu::TextureDescriptor {
@@ -35,7 +35,7 @@ pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
             height: size.h.max(1),
             depth_or_array_layers: 1,
         },
-        mip_level_count: 1,
+        mip_level_count: super::display_mips::display_mip_levels(size),
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: DISPLAY_FORMAT,
@@ -73,7 +73,7 @@ impl Engine {
         tile: &wgpu::Texture,
         hold: &Hold,
     ) {
-        let view = tile.create_view(&Default::default());
+        let view = super::display_mips::mip_zero_view(tile);
         let into = EncodeTarget {
             texture: tile,
             view: &view,

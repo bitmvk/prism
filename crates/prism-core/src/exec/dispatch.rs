@@ -40,6 +40,60 @@ fn per_cfa_color([r, g, b]: [f32; 3]) -> [f32; 4] {
     [r, g, b, NO_FOURTH_CFA_COLOR]
 }
 
+const PASS_OUTPUT: &str = "pass output";
+const FRAMES_SHARE_PER_SHARE_OF_KEPT_PASS_OUTPUTS: u64 = 4;
+
+fn pass_output_size(input: Size, pass: &crate::tool::Pass) -> Size {
+    let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
+    Size::new(f(input.w), f(input.h))
+}
+
+struct KeptPassOutputs {
+    keys: HashMap<usize, Key<FrameKey>>,
+    hits: HashMap<usize, Img>,
+    runs: Vec<bool>,
+}
+
+impl KeptPassOutputs {
+    fn none(graph: &crate::tool::FilterGraph) -> Self {
+        Self {
+            keys: HashMap::new(),
+            hits: HashMap::new(),
+            runs: vec![true; graph.passes.len()],
+        }
+    }
+
+    fn passes_to_run(
+        graph: &crate::tool::FilterGraph,
+        kept: impl Fn(usize) -> bool,
+        enabled: impl Fn(&crate::tool::Pass) -> bool,
+    ) -> Vec<bool> {
+        let needed = |kept: &dyn Fn(usize) -> bool, runs_anyway: &dyn Fn(usize) -> bool| {
+            let mut wanted: std::collections::HashSet<&str> =
+                std::iter::once(graph.output.as_str()).collect();
+            let mut needed = vec![false; graph.passes.len()];
+            for (i, pass) in graph.passes.iter().enumerate().rev() {
+                let read_later = wanted.remove(pass.writes.name.as_str());
+                if !(read_later || runs_anyway(i)) || kept(i) {
+                    continue;
+                }
+                needed[i] = true;
+                let reads = match enabled(pass) {
+                    true => pass.reads.iter().collect::<Vec<_>>(),
+                    false => pass.fallback.iter().collect(),
+                };
+                wanted.extend(reads.into_iter().filter_map(|r| match r {
+                    TexRef::Intermediate(n) => Some(n.as_str()),
+                    _ => None,
+                }));
+            }
+            needed
+        };
+        let feeds_the_output = needed(&|_| false, &|_| false);
+        needed(&kept, &|i| !feeds_the_output[i])
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Site {
     pub(super) frame: FrameExtent,
@@ -364,6 +418,7 @@ impl<'a> Exec<'a> {
         input: &FramePixels,
         mask: Option<&Img>,
         scale: ReadScale,
+        input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
         let def = self.res.tool(inst)?;
         let graph = def
@@ -385,8 +440,19 @@ impl<'a> Exec<'a> {
         };
         let mut site = self.site_of(input, scale);
         site.probe = Some(inst.id());
+        let kept = match input_key.filter(|_| self.keeps_pass_outputs_of(inst)) {
+            Some(key) => self.kept_pass_outputs(def, graph, inst, input, site, key)?,
+            None => KeptPassOutputs::none(graph),
+        };
         for (i, pass) in graph.passes.iter().enumerate() {
             inter.retain(|name, _| graph.still_needs(name, &graph.passes[i..]));
+            if let Some(hit) = kept.hits.get(&i) {
+                inter.insert(pass.writes.name.clone(), hit.clone());
+                continue;
+            }
+            if !kept.runs[i] {
+                continue;
+            }
             if !def.pass_enabled(pass, inst.params()) {
                 if let Some(fb) = &pass.fallback {
                     let alias = match fb {
@@ -407,16 +473,8 @@ impl<'a> Exec<'a> {
                 }
                 continue;
             }
-            let key = ShaderUnitKey::Pass {
-                tool: ToolVersion::of(def),
-                pass: pass.name.clone(),
-            };
-            let unit = self.eng.unit(key, || pass_unit(def, graph, pass))?;
-            let size = {
-                let s = input.img.size;
-                let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
-                Size::new(f(s.w), f(s.h))
-            };
+            let unit = self.pass_unit_of(def, graph, pass)?;
+            let size = pass_output_size(input.img.size, pass);
             let format = crate::wgsl::assemble::tex_format(pass.writes.format);
             let out = match pass.form.writes_every_texel() {
                 true => self.texture(size, format, &pass.name),
@@ -463,6 +521,15 @@ impl<'a> Exec<'a> {
                     size,
                 );
             }
+            if let Some(key) = kept.keys.get(&i) {
+                let bytes = img_bytes(&out);
+                self.eng.caches.put(
+                    key.clone(),
+                    (out.clone(), input.frame.pt, input.origin),
+                    bytes,
+                    &self.ctx.hold,
+                );
+            }
             inter.insert(pass.writes.name.clone(), out);
         }
         inter
@@ -471,6 +538,108 @@ impl<'a> Exec<'a> {
                 tool: def.id.clone(),
                 failure: ToolFailure::NoOutput,
             })
+    }
+
+    fn pass_unit_of(
+        &self,
+        def: &Tool,
+        graph: &crate::tool::FilterGraph,
+        pass: &crate::tool::Pass,
+    ) -> Result<Arc<ShaderUnit>> {
+        let key = ShaderUnitKey::Pass {
+            tool: ToolVersion::of(def),
+            pass: pass.name.clone(),
+        };
+        self.eng.unit(key, || pass_unit(def, graph, pass))
+    }
+
+    fn keeps_pass_outputs_of(&self, inst: &Instance) -> bool {
+        self.pass.switches.caching && self.pass.switches.live == Some(inst.id())
+    }
+
+    fn kept_pass_outputs(
+        &self,
+        def: &Tool,
+        graph: &crate::tool::FilterGraph,
+        inst: &Instance,
+        input: &FramePixels,
+        site: Site,
+        input_key: &Key<FrameKey>,
+    ) -> Result<KeptPassOutputs> {
+        let probe = self.pass.plan.probes.get(&inst.id()).map(|p| p.hash);
+        let mut key_of: HashMap<&str, Option<Key<FrameKey>>> = HashMap::new();
+        let mut output_keys: Vec<Option<Key<FrameKey>>> = Vec::with_capacity(graph.passes.len());
+        let mut read_by_what_params_change: Vec<Key<FrameKey>> = Vec::new();
+        for pass in &graph.passes {
+            let read_key = |r: &TexRef| match r {
+                TexRef::Input => Some(input_key.clone()),
+                TexRef::Intermediate(n) => key_of.get(n.as_str()).cloned().flatten(),
+                TexRef::Mask | TexRef::Coverage => None,
+            };
+            if !def.pass_enabled(pass, inst.params()) {
+                if let Some(fb) = &pass.fallback {
+                    key_of.insert(&pass.writes.name, read_key(fb));
+                }
+                output_keys.push(None);
+                continue;
+            }
+            let unit = self.pass_unit_of(def, graph, pass)?;
+            let read_keys: Option<Vec<Key<FrameKey>>> = pass.reads.iter().map(read_key).collect();
+            let key = match (unit.reads, read_keys) {
+                (PassReads::OnlyItsImagesAndSite, Some(reads)) => {
+                    let digests: Vec<u64> = reads.iter().map(Key::digest).collect();
+                    Some(input_key.then((
+                        PASS_OUTPUT,
+                        unit.id.content_hash(),
+                        &pass.name,
+                        digests,
+                        site.region,
+                        site.scale.bits(),
+                        site.frame.pt,
+                        probe,
+                    )))
+                }
+                _ => {
+                    read_by_what_params_change.extend(pass.reads.iter().filter_map(read_key));
+                    None
+                }
+            };
+            key_of.insert(&pass.writes.name, key.clone());
+            output_keys.push(key);
+        }
+        read_by_what_params_change.extend(key_of.get(graph.output.as_str()).cloned().flatten());
+        let keys: HashMap<usize, Key<FrameKey>> = (output_keys.into_iter().enumerate())
+            .filter_map(|(i, k)| Some((i, k?)))
+            .filter(|(_, k)| read_by_what_params_change.contains(k))
+            .collect();
+        let bytes: u64 = (keys.keys())
+            .map(|&i| {
+                let pass = &graph.passes[i];
+                let size = pass_output_size(input.img.size, pass);
+                let format = crate::wgsl::assemble::tex_format(pass.writes.format);
+                let bpp = format
+                    .block_copy_size(None)
+                    .expect("a pass writes a format with one aspect and a fixed texel size");
+                size.w as u64 * size.h as u64 * bpp as u64
+            })
+            .sum();
+        if bytes
+            > self.eng.caches.share(Store::Frames) / FRAMES_SHARE_PER_SHARE_OF_KEPT_PASS_OUTPUTS
+        {
+            return Ok(KeptPassOutputs::none(graph));
+        }
+        let hits: HashMap<usize, Img> = (keys.iter())
+            .filter_map(|(&i, k)| {
+                let hit = self.eng.caches.get(k, &self.ctx.hold)?;
+                Some((i, hit.0.clone()))
+            })
+            .collect();
+        let runs = KeptPassOutputs::passes_to_run(
+            graph,
+            |i| hits.contains_key(&i),
+            |pass| def.pass_enabled(pass, inst.params()),
+        );
+        Ok(KeptPassOutputs { keys, hits, runs })
     }
 
     pub(super) fn internal<P: InternalParams>(
@@ -506,8 +675,9 @@ impl<'a> Exec<'a> {
         &mut self,
         inst: &Instance,
         input: &FramePixels,
+        input_key: Option<&Key<FrameKey>>,
     ) -> Result<FramePixels> {
-        let result = self.run_graph(inst, input, None, self.pass.scale)?;
+        let result = self.run_graph(inst, input, None, self.pass.scale, input_key)?;
         if inst.opacity() == 1.0
             && inst.blend() == crate::edit::Blend::Normal
             && result.format() == crate::wgsl::WORKING

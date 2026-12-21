@@ -130,6 +130,7 @@ impl Bench {
                 fit: room,
                 interactive_long_edge: crate::render::PREVIEW_LONG_EDGE,
             },
+            crate::render::Priority::Visible,
         )
         .expect("the fit renders");
     }
@@ -288,6 +289,24 @@ fn a_fit_rendered_while_zoomed_develops_at_the_scale_the_tiles_show() {
         at_full_size.develop_scale_of(frame).get(),
         fit_develop,
         "full-size tiles develop from the source, so the Fit keeps its own proxy"
+    );
+}
+
+#[test]
+fn a_raw_drag_on_dropped_tiles_develops_only_as_densely_as_the_dropped_level() {
+    let pyramid = tiles::Pyramid::new(BENCHED_FRAME);
+    let target = pyramid.max_level - 1;
+    let zoomed = FitRoom::showing(zoom_showing(&pyramid, phone_stage(), target, 0));
+    let dropped = target - crate::drag_detail::DragDetail::QUARTER.level_drop;
+    let alone = pyramid.develop_scale_of_the_level_alone(dropped).get();
+    assert_eq!(alone, pyramid.level_scale(dropped));
+    assert!(
+        alone < pyramid.develop_scale(dropped, zoomed).get(),
+        "sharing the zoom's develop would redo the raw stage at the target's density"
+    );
+    assert_eq!(
+        pyramid.develop_scale_of_the_level_alone(pyramid.max_level),
+        RenderScale::SOURCE
     );
 }
 

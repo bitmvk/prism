@@ -31,6 +31,12 @@ pub(crate) const MAX_TILE_SIDE_PX: u32 = 2048;
 
 const MIB_BYTES: u64 = 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Priority {
+    Visible,
+    Background,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Quality {
     Quick,
@@ -467,6 +473,7 @@ impl State {
         let engine_epoch = self.engine.epoch();
         let uses_binned_stage = self.session.shown.uses_binned_stage;
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
+        let a_drag_redevelops_the_raw = live.is_some_and(|id| develops_the_raw(&rec, id));
         let life = self.session.life();
         let fit = self.fit_room();
 
@@ -479,7 +486,10 @@ impl State {
                           is_coarse_pass: bool,
                           q: Quality| {
             let scale = RenderScale::new(pyramid.level_scale(lvl));
-            let develop = pyramid.develop_scale(lvl, fit);
+            let develop = match a_drag_redevelops_the_raw {
+                true => pyramid.develop_scale_of_the_level_alone(lvl),
+                false => pyramid.develop_scale(lvl, fit),
+            };
             tiles::TileBatchJob {
                 eng: eng.clone(),
                 grid: tiles::TileGrid {
@@ -723,6 +733,7 @@ impl State {
                         &superseded,
                         live,
                         detail,
+                        Priority::Visible,
                     )?;
                     crate::test_seam::reached(crate::test_seam::At::PreviewRendered);
                     let readbacks = if superseded() {
@@ -808,6 +819,7 @@ impl State {
                         &no_longer_owed,
                         None,
                         detail,
+                        Priority::Background,
                     )?;
                     let image = small.image;
                     if image.size() == (0, 0) {
@@ -862,6 +874,7 @@ impl State {
                         &|| life.ended(),
                         None,
                         detail,
+                        Priority::Background,
                     )?;
                     let wanted = if life.ended() {
                         ReadbacksWanted::Nothing
@@ -884,6 +897,15 @@ impl State {
     pub(crate) fn note_render_started(&mut self, tag: u64) {
         if !self.session.shown.show_render_indicator && !self.session.jobs.slow_render.is_pending()
         {
+            self.session.jobs.slow_render.request(tag);
+        }
+    }
+
+    fn restart_the_slow_render_clock(&mut self) {
+        let watched = std::mem::take(&mut self.session.shown.show_render_indicator)
+            || self.session.jobs.slow_render.is_pending();
+        if watched {
+            let tag = self.preview_asks.current().0;
             self.session.jobs.slow_render.request(tag);
         }
     }
@@ -1037,6 +1059,7 @@ impl State {
         let (w, h) = self.preview.size();
         let px = |v: f32, size: u32| ((v * size as f32).round() as u32).min(size);
         let cropped = self.preview.crop(
+            &eng,
             [
                 px(shown.min.x / pre[0], w),
                 px(shown.min.y / pre[1], h),
@@ -1334,7 +1357,11 @@ impl State {
         let edit_rev = self.session.doc.drawn_version();
         let binned = self.session.shown.uses_binned_stage;
         let detail = self.preview_detail();
-        if self.session.original.holding() {
+        let priority = match self.session.original.holding() {
+            true => Priority::Visible,
+            false => Priority::Background,
+        };
+        if priority == Priority::Visible {
             self.note_render_started(generation);
         }
         self.session.jobs.original_rendered.request(move || {
@@ -1358,6 +1385,7 @@ impl State {
                         &|| gens.load(Ordering::SeqCst) != generation || life.ended(),
                         None,
                         detail,
+                        priority,
                     )?;
                     out.session_id = session_id;
                     Ok(out)
@@ -1726,6 +1754,7 @@ pub(crate) fn render_preview(
         &|| false,
         None,
         detail,
+        Priority::Visible,
     )
 }
 
@@ -1748,10 +1777,11 @@ pub(crate) fn render_preview_with(
     stale: &(dyn Fn() -> bool + Sync),
     live: Option<InstanceId>,
     detail: PreviewDetail,
+    priority: Priority,
 ) -> Result<PreviewOut, String> {
-    let (req, frame_px) = whole_photo_request(eng, rec, shown, quality, binned, detail)?;
+    let (req, frame_px) = whole_photo_request(eng, rec, shown, quality, binned, live, detail)?;
     let t0 = std::time::Instant::now();
-    let render = preview_with(req, live, stale);
+    let render = preview_with(req, live, stale, priority);
     let rendered = match shown {
         Shown::Edit => eng.render(rec, &render, Display),
         Shown::Developed => eng.render(rec, &render, Developed(Display)),
@@ -1788,6 +1818,7 @@ fn whole_photo_request(
     shown: Shown,
     quality: Quality,
     binned: bool,
+    live: Option<InstanceId>,
     detail: PreviewDetail,
 ) -> Result<(RenderRequest, crate::geometry::ImageSize), String> {
     let whole = RenderRequest::full(RenderScale::SOURCE);
@@ -1801,21 +1832,44 @@ fn whole_photo_request(
         Quality::Interactive => RenderScale::fitting(detail.interactive_long_edge, frame),
         Quality::Quick => RenderScale::fitting(QUICK_LONG_EDGE, frame),
     };
-    let req = RenderRequest::full(scale).develop_at(detail.fit.develop_scale_of(frame));
+    let a_drag_redevelops_the_raw =
+        quality == Quality::Interactive && live.is_some_and(|id| develops_the_raw(rec, id));
+    let develop = match a_drag_redevelops_the_raw {
+        true => scale,
+        false => detail.fit.develop_scale_of(frame),
+    };
+    let req = RenderRequest::full(scale).develop_at(develop);
     Ok((
-        if binned { req.binned() } else { req },
+        if binned || a_drag_redevelops_the_raw {
+            req.binned()
+        } else {
+            req
+        },
         ImageSize::new(frame.w, frame.h),
     ))
+}
+
+pub(crate) fn develops_the_raw(rec: &EditRecord, id: InstanceId) -> bool {
+    rec.raw().is_some_and(|raw| {
+        std::iter::once(&raw.demosaic)
+            .chain(&raw.tools)
+            .any(|t| t.id() == id)
+    })
 }
 
 pub(crate) fn preview_with<'a>(
     req: RenderRequest,
     dragged: Option<InstanceId>,
     stale: Cancel<'a>,
+    priority: Priority,
 ) -> Render<'a> {
-    match dragged {
+    let render = match dragged {
         Some(inst) => Render::live_preview(req, inst, stale),
         None => Render::preview(req, stale),
+    };
+    match priority {
+        Priority::Visible => render,
+        Priority::Background => render.in_background(),
     }
 }
 
@@ -1852,14 +1906,14 @@ pub(crate) fn render_curve_histogram(
         req = req.binned();
     }
     let (px, _) = eng
-        .render(rec, &Render::preview(req, stale), input)
+        .render(rec, &Render::preview(req, stale).in_background(), input)
         .map_err(render_failure)?;
     let mut weights: Option<Vec<f32>> = None;
     for level in mask_path(rec, inst) {
         let ((size, mask), _) = eng
             .render(
                 rec,
-                &Render::preview(req, stale),
+                &Render::preview(req, stale).in_background(),
                 CoverageInItsFrame(stack_at(level).id()),
             )
             .map_err(render_failure)?;
@@ -2322,7 +2376,9 @@ fn settle_the_preview(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
     }
     if settle == Settle::Settled && s.session.doc.rec().is_some() {
         history::gesture_settled(s);
-        s.render(Quality::Final);
+        if !history::gesture_live(s) {
+            s.render(Quality::Final);
+        }
     }
     Needs::REBUILD
 }
@@ -2378,6 +2434,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                     s.set_preview(p.image);
                     s.publish_readbacks(p.readbacks);
                     s.has_preview = true;
+                    s.restart_the_slow_render_clock();
                     crate::test_seam::note(crate::test_seam::Seen::FitApplied {
                         generation: p.generation,
                         quality: p.quality,
@@ -2427,6 +2484,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                     && s.has_preview
                     && !s.session.jobs.rendered.is_pending()
                     && s.hold_without().is_none()
+                    && !history::gesture_live(s)
                     && !s.original_fit_fresh()
                 {
                     s.schedule_original_fit();
@@ -2503,6 +2561,7 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                     s.set_open_stage(OpenStage::Full);
                     if !s.session.original.holding()
                         && s.hold_without().is_none()
+                        && !history::gesture_live(s)
                         && !s.original_fit_fresh()
                     {
                         s.schedule_original_fit();
@@ -2769,6 +2828,9 @@ pub(crate) fn land_tiles(s: &mut State) -> Needs {
                         continue;
                     }
                 }
+                if batch.asked.is_visible {
+                    s.restart_the_slow_render_clock();
+                }
                 if batch.asked.quality == Quality::Interactive
                     && batch.asked.is_visible
                     && !batch.asked.is_coarse_pass
@@ -3011,5 +3073,89 @@ mod quality_and_constants_tests {
         let caught = |f: fn()| panic_text(std::panic::catch_unwind(f).unwrap_err());
         assert_eq!(caught(|| panic!("plain")), "plain");
         assert_eq!(caught(|| panic!("formatted {}", 1)), "formatted 1");
+    }
+}
+
+#[cfg(test)]
+mod drag_request_tests {
+    use super::*;
+
+    struct RawPhoto {
+        eng: prism_core::engine::KeyedEngine,
+        _source: prism_core::Source,
+        rec: EditRecord,
+        denoise: InstanceId,
+        tone: InstanceId,
+    }
+
+    fn a_raw_photo_with_a_tone_tool() -> RawPhoto {
+        let eng = make_engine(prism_core::testing::gpu()).expect("an engine");
+        let img = prism_core::testing::mosaic_source(
+            "drag request",
+            prism_core::Size::new(96, 64),
+            prism_core::io::Cfa::bayer("RGGB"),
+            |_, _| 0.2,
+        );
+        let (source, mut rec) = eng.engine.add_source(img).expect("the mosaic opens");
+        let tone_def = eng
+            .engine
+            .registry()
+            .tool(&ToolId::new("bitmvk.tone"))
+            .expect("the tone tool")
+            .clone();
+        let tone = rec.instance(&tone_def);
+        let tone_id = tone.id();
+        rec.edit(eng.engine.registry(), |rec| {
+            crate::open::add_default_raw_tools(&eng.engine, rec, &crate::open::DEFAULT_RAW_TOOLS);
+            rec.push(Place::Stack, StackEntry::Tool(tone))
+        });
+        let denoise = rec.raw().expect("a raw block").tools[0].id();
+        RawPhoto {
+            eng,
+            _source: source,
+            rec,
+            denoise,
+            tone: tone_id,
+        }
+    }
+
+    fn request(photo: &RawPhoto, quality: Quality, live: Option<InstanceId>) -> RenderRequest {
+        let detail = PreviewDetail {
+            fit: FitRoom::UNMEASURED,
+            interactive_long_edge: PREVIEW_LONG_EDGE * DragDetail::QUARTER.screen_share,
+        };
+        whole_photo_request(
+            &photo.eng.engine,
+            &photo.rec,
+            Shown::Edit,
+            quality,
+            false,
+            live,
+            detail,
+        )
+        .expect("the request is planned")
+        .0
+    }
+
+    #[test]
+    fn a_drag_of_a_raw_tool_develops_the_binned_mosaic_only_as_densely_as_it_shows() {
+        let photo = a_raw_photo_with_a_tone_tool();
+        let dragged = request(&photo, Quality::Interactive, Some(photo.denoise));
+        assert!(dragged.binned, "the raw stage reruns on the binned mosaic");
+        assert_eq!(dragged.develop, Some(dragged.scale));
+        assert!(develops_the_raw(&photo.rec, photo.denoise));
+        assert!(!develops_the_raw(&photo.rec, photo.tone));
+    }
+
+    #[test]
+    fn a_drag_above_the_raw_stage_and_every_release_develop_as_the_fit_does() {
+        let photo = a_raw_photo_with_a_tone_tool();
+        let released = request(&photo, Quality::Final, None);
+        assert!(!released.binned);
+        let above = request(&photo, Quality::Interactive, Some(photo.tone));
+        assert!(!above.binned, "a cached develop is shared, not redone");
+        assert_eq!(above.develop, released.develop);
+        let raw_released = request(&photo, Quality::Final, Some(photo.denoise));
+        assert!(!raw_released.binned, "a release renders the full mosaic");
     }
 }

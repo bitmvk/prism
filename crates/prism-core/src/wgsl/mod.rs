@@ -10,6 +10,7 @@ pub mod assemble;
 pub(crate) mod block;
 pub mod budget;
 pub(crate) mod globals;
+pub(crate) mod pass_reads;
 
 use globals::PARAMS_GROUP;
 pub use globals::prelude;

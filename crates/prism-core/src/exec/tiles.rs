@@ -365,12 +365,14 @@ impl<'a> Exec<'a> {
             if rect.is_empty() {
                 continue;
             }
+            self.stop_if_stale()?;
             let rendered = self.run_tile(tile)?;
             let frame_px = self.sharpened_for_output(rendered)?;
             sink(self, &frame_px, rect)?;
             drop(frame_px);
             self.submit();
             self.ctx.let_waiting_interactive_renders_go_first();
+            self.stop_if_stale()?;
         }
         Ok(())
     }
@@ -388,7 +390,7 @@ impl<'a> Exec<'a> {
                 rgba,
             )?)
         })?;
-        self.eng.gpu().wait()?;
+        self.work.submit_and_wait_for_its_own_work()?;
         let (size, data) = stitch.finish();
         Ok(StoppedFrame {
             frame: self.pass.out_frame(),

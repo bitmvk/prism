@@ -389,13 +389,13 @@ fn double_tap_defaults_come_from_each_param_kind() {
     };
     let at = |path: &Field| param_key(id, path);
 
-    let negated_mired = |kelvin: f32| -1e6 / kelvin;
+    let negated_inverse_root = |kelvin: f32| -kelvin.sqrt().recip();
     rt.frame(0.0);
     for (path, cur, (lo, hi), want) in [
         (
             Field::from(param_path!("temperature")),
-            negated_mired(4000.0),
-            (negated_mired(2000.0), negated_mired(50000.0)),
+            negated_inverse_root(4000.0),
+            (negated_inverse_root(2000.0), negated_inverse_root(50000.0)),
             V::Float(6500.0),
         ),
         (

@@ -143,6 +143,22 @@ impl<'a> Exec<'a> {
         k.then((self.res.entry_key(e), self.probe_hash(e)))
     }
 
+    fn key_before(
+        &self,
+        entries: &[StackEntry],
+        i: usize,
+        keys: Option<&[Key<FrameKey>]>,
+        input_key: Option<&Key<FrameKey>>,
+    ) -> Option<Key<FrameKey>> {
+        match keys {
+            Some(k) if i > 0 => Some(k[i - 1].clone()),
+            _ => input_key.map(|k| {
+                let before = &entries[..i];
+                before.iter().fold(k.clone(), |k, e| self.entry_key(&k, e))
+            }),
+        }
+    }
+
     fn cache_put(&self, key: Key<FrameKey>, f: &FramePixels) {
         let bytes = img_bytes(&f.img);
         self.eng.caches.put(
@@ -240,7 +256,8 @@ impl<'a> Exec<'a> {
                     } else {
                         match &def.kind {
                             ToolKind::Filter(_) => {
-                                img = self.run_filter_tool(inst, &img)?;
+                                let key = self.key_before(entries, i, keys, input_key);
+                                img = self.run_filter_tool(inst, &img, key.as_ref())?;
                                 i += 1;
                             }
                             _ => unreachable!("validation keeps `{}` out of the stack", def.id),
@@ -249,13 +266,7 @@ impl<'a> Exec<'a> {
                 }
                 StackEntry::Masked(ms) if !ms.enabled && !reaches_into(stop, &entries[i]) => i += 1,
                 StackEntry::Masked(ms) => {
-                    let key = match keys {
-                        Some(k) if i > 0 => Some(k[i - 1].clone()),
-                        _ => input_key.map(|k| {
-                            let before = &entries[..i];
-                            before.iter().fold(k.clone(), |k, e| self.entry_key(&k, e))
-                        }),
-                    };
+                    let key = self.key_before(entries, i, keys, input_key);
                     match self.run_mask_stack(ms, &img, key.as_ref())? {
                         Flow::Done(f) => img = f,
                         stopped => return Ok(stopped),

@@ -67,7 +67,7 @@ impl<'a> Exec<'a> {
             kind if kind.is_pixel_shader() => {
                 self.run_pixel(&[inst], input, false, true, self.pass.scale)?
             }
-            _ => self.run_graph(inst, input, None, self.pass.scale)?,
+            _ => self.run_graph(inst, input, None, self.pass.scale, input_key)?,
         };
         if let Some(k) = key {
             self.layer_put(k, &img, Arc::new([]));
@@ -274,7 +274,7 @@ impl<'a> Exec<'a> {
         };
         let res = self.res;
         for m in mask.modifiers.iter().filter(|m| !res.noop(m)) {
-            acc = self.run_graph(m, input, Some(&acc), self.pass.scale)?;
+            acc = self.run_graph(m, input, Some(&acc), self.pass.scale, None)?;
         }
         Ok(EvaluatedMask {
             mask: acc,

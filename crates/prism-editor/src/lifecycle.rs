@@ -301,7 +301,6 @@ mod tests {
         );
 
         let rev = crate::document::DrawnVersion::next();
-        let gpu = prism_core::testing::gpu();
         let staged: Vec<TileRef> = [TileNamespace::Edited, TileNamespace::Original]
             .into_iter()
             .map(|namespace| TileRef {
@@ -318,7 +317,7 @@ mod tests {
                 slot,
                 crate::tiles::StagedTile {
                     edit_rev: rev,
-                    image: crate::gpu_image::GpuImage::upload(&gpu, 4, 4, &[200u8; 64]),
+                    image: crate::gpu_image::GpuImage::upload(&engine, 4, 4, &[200u8; 64]),
                     uv: crate::geometry::UvRect::new(0.0, 0.0, 0.25, 0.25),
                     from_a_final_pass: true,
                 },

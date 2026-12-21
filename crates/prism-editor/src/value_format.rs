@@ -26,26 +26,24 @@ pub(crate) fn is_whole_step(step: f32) -> bool {
     step >= 1.0 && step.fract() == 0.0
 }
 
-const KELVIN_PER_INVERSE_MIRED: f32 = 1e6;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TrackSpacing {
     Even,
-    Mired,
+    InverseSquareRoot,
 }
 
 impl TrackSpacing {
     pub(crate) fn position_of(self, value: f32) -> f32 {
         match self {
             Self::Even => value,
-            Self::Mired => -KELVIN_PER_INVERSE_MIRED / value,
+            Self::InverseSquareRoot => -value.sqrt().recip(),
         }
     }
 
     pub(crate) fn value_at(self, position: f32) -> f32 {
         match self {
             Self::Even => position,
-            Self::Mired => -KELVIN_PER_INVERSE_MIRED / position,
+            Self::InverseSquareRoot => (position * position).recip(),
         }
     }
 }
@@ -108,7 +106,7 @@ impl ValueFormat {
 
     pub(crate) fn track_spacing(self, (lo, _): (f32, f32)) -> TrackSpacing {
         match self.unit {
-            ParamUnit::Kelvin if lo > 0.0 => TrackSpacing::Mired,
+            ParamUnit::Kelvin if lo > 0.0 => TrackSpacing::InverseSquareRoot,
             _ => TrackSpacing::Even,
         }
     }
@@ -459,5 +457,36 @@ mod tests {
         let kelvin = ValueFormat::of(ParamUnit::Kelvin, (2000.0, 50000.0), 0.0);
         assert_eq!(kelvin.parse("6,500"), None);
         assert_eq!(kelvin.parse("4800 K"), Some(4800.0));
+    }
+
+    #[test]
+    fn a_kelvin_track_centres_daylight_and_gives_a_quarter_to_each_of_warm_and_cool_light() {
+        const WARMEST: f32 = 2000.0;
+        const COOLEST: f32 = 50000.0;
+        let spacing = ValueFormat::of(ParamUnit::Kelvin, (WARMEST, COOLEST), 0.0)
+            .track_spacing((WARMEST, COOLEST));
+        let along = |kelvin: f32| {
+            (spacing.position_of(kelvin) - spacing.position_of(WARMEST))
+                / (spacing.position_of(COOLEST) - spacing.position_of(WARMEST))
+        };
+        for (kelvin, fraction) in [
+            (3100.0, 0.25),
+            (5560.0, 0.5),
+            (6500.0, 0.56),
+            (12500.0, 0.75),
+        ] {
+            assert!(
+                (along(kelvin) - fraction).abs() < 0.005,
+                "{kelvin} K sits at {}",
+                along(kelvin)
+            );
+        }
+        for kelvin in [WARMEST, 3200.0, 6500.0, COOLEST] {
+            let back = spacing.value_at(spacing.position_of(kelvin));
+            assert!(
+                (back - kelvin).abs() < kelvin * 1e-5,
+                "{kelvin} K came back {back}"
+            );
+        }
     }
 }
