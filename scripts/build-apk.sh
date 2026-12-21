@@ -65,7 +65,13 @@ export "CXXSTDLIB_${TARGET_ENV}=c++_static"
 export "AR_${TARGET_ENV}=$NDK_BIN/llvm-ar"
 export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$CC_PATH"
 COMPILER_RT_BUILTINS="$(ls -1 "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/*/lib/linux/libclang_rt.builtins-"${TARGET%%-*}"-android.a | tail -n 1)"
-SHARED_LIBRARY_SIZE_LINK_ARGS="-C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=safe"
+if [ "$PROFILE" = "release-android-fast" ]; then
+  SHARED_LIBRARY_SIZE_LINK_ARGS="-C link-arg=-Wl,--pack-dyn-relocs=android"
+  ZIP_COMPRESS_LEVEL=1
+else
+  SHARED_LIBRARY_SIZE_LINK_ARGS="-C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=safe"
+  ZIP_COMPRESS_LEVEL=9
+fi
 export "CARGO_TARGET_${TARGET_UPPER}_RUSTFLAGS=-C link-arg=$COMPILER_RT_BUILTINS $SHARED_LIBRARY_SIZE_LINK_ARGS"
 
 echo "Building prism-android $VERSION ($TARGET, $PROFILE)..."
@@ -146,10 +152,10 @@ cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
 "$NDK_BIN/llvm-strip" --strip-all -o "$OUT/apk/lib/$ABI/libprism_android.so" "$SO"
 cp "$LITERT_DIR"/*.so "$OUT/apk/lib/$ABI/"
 mapfile -t LIBS < <(cd "$OUT/apk" && ls lib/"$ABI"/*.so)
-python3 -I - "$OUT/unaligned.apk" "$OUT/apk" "${LIBS[@]}" <<'PY'
+python3 -I - "$OUT/unaligned.apk" "$OUT/apk" "$ZIP_COMPRESS_LEVEL" "${LIBS[@]}" <<'PY'
 import sys, zipfile
-apk, base, *libs = sys.argv[1:]
-with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+apk, base, level, *libs = sys.argv[1:]
+with zipfile.ZipFile(apk, "a", zipfile.ZIP_DEFLATED, compresslevel=int(level)) as z:
     for name in ("classes.dex", *libs):
         z.write(f"{base}/{name}", name)
 PY
