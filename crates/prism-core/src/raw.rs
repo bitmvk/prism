@@ -401,31 +401,37 @@ fn binned_codes<P: CodePixel>(
     size: Size,
     bin: usize,
 ) -> Vec<[f32; 4]> {
-    binned_rgba(codes, size, bin, |code| rgb8.linear(code.rgba()))
+    let width = size.w as usize;
+    binned_rgba(size, bin, |y, row| {
+        for (texel, code) in row.iter_mut().zip(&codes[y * width..]) {
+            *texel = rgb8.linear(code.rgba());
+        }
+    })
 }
 
-fn binned_rgba<P: Copy + Sync>(
-    pixels: &[P],
+fn binned_rgba(
     size: Size,
     bin: usize,
-    texel_of: impl Fn(P) -> [f32; 4] + Sync,
+    read_row: impl Fn(usize, &mut [[f32; 4]]) + Sync,
 ) -> Vec<[f32; 4]> {
     let (w, h) = (size.w as usize, size.h as usize);
     let (bw, bh) = (w.div_ceil(bin), h.div_ceil(bin));
     let mut out = vec![[0.0f32; 4]; bw * bh];
-    fill_rows_in_parallel(&mut out, bw, |by, binned_row| {
+    fill_rows_in_parallel(&mut out, bw, |by, sums| {
         let ys = by * bin..(by * bin + bin).min(h);
-        for (bx, binned) in binned_row.iter_mut().enumerate() {
-            let xs = bx * bin..(bx * bin + bin).min(w);
-            let mut sum = [0.0f32; 4];
-            for y in ys.clone() {
-                for pixel in &pixels[y * w..][xs.clone()] {
-                    let texel = texel_of(*pixel);
+        let rows = ys.len();
+        let mut texels = vec![[0.0f32; 4]; w];
+        for y in ys {
+            read_row(y, &mut texels);
+            for (sum, pixels) in sums.iter_mut().zip(texels.chunks(bin)) {
+                for texel in pixels {
                     sum.iter_mut().zip(texel).for_each(|(s, v)| *s += v);
                 }
             }
-            let per_pixel = 1.0 / (xs.len() * ys.len()) as f32;
-            *binned = sum.map(|s| s * per_pixel);
+        }
+        for (sum, pixels) in sums.iter_mut().zip(texels.chunks(bin)) {
+            let per_pixel = 1.0 / (pixels.len() * rows) as f32;
+            *sum = sum.map(|s| s * per_pixel);
         }
     });
     out
@@ -442,7 +448,6 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
             let cfa = &m.cfa;
             let pw = cfa.width as usize;
             let ph = cfa.height as usize;
-            let data = &m.data;
             let mut out = vec![0.0f32; bw * bh];
             let mut per_colour_offsets: [Vec<(usize, usize)>; 3] = Default::default();
             for dy in 0..ph {
@@ -457,16 +462,19 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
             fill_rows_in_parallel(&mut out, bw, |by, binned_row| {
                 let y_in_bounds = fast_aligned && (by + 1) * bin_u <= sh;
                 let ys = cfa_window(by, bin_u, sh);
+                let mut data = vec![0.0f32; sw * ys.len()];
+                for (row, y) in data.chunks_mut(sw).zip(ys.clone()) {
+                    src.read_mosaic_row(0, y, row);
+                }
                 for (bx, binned) in binned_row.iter_mut().enumerate() {
                     let target = cfa.color_at(bx as u32, by as u32).min(2);
                     if y_in_bounds && (bx + 1) * bin_u <= sw {
                         let x0 = bx * bin_u;
-                        let y0 = by * bin_u;
                         let pts = &per_colour_offsets[target as usize];
                         let mut sum = 0.0f32;
                         let cnt = (cells_y * cells_x * pts.len()) as f32;
                         for cy in 0..cells_y {
-                            let base_y = y0 + cy * ph;
+                            let base_y = cy * ph;
                             for &(dx, dy) in pts {
                                 let row = (base_y + dy) * sw + x0 + dx;
                                 for cx in 0..cells_x {
@@ -480,7 +488,7 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                         let mut sum = 0.0f32;
                         let mut cnt = 0u32;
                         for y in ys.clone() {
-                            let row = y * sw;
+                            let row = (y - ys.start) * sw;
                             for x in xs.clone() {
                                 if cfa.color_at(x as u32, y as u32) == target {
                                     sum += data[row + x];
@@ -502,9 +510,9 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                     .averaged_over(m.cfa.samples_averaged_by_binning(bin)),
             })
         }
-        SourcePixels::Rgb(texels) => {
-            SourcePixels::Rgb(binned_rgba(texels, src.size, bin_u, |texel| texel))
-        }
+        SourcePixels::Rgb(_) => SourcePixels::Rgb(binned_rgba(src.size, bin_u, |y, row| {
+            src.read_rgba_row(0, y, row)
+        })),
         SourcePixels::Rgb8(rgb8) => SourcePixels::Rgb(match rgb8.pixels() {
             CodePixels::Grey(codes) => binned_codes(rgb8, codes, src.size, bin_u),
             CodePixels::GreyAlpha(codes) => binned_codes(rgb8, codes, src.size, bin_u),
@@ -569,17 +577,32 @@ pub(crate) fn decode_full(
     };
     let capture = opened.capture(&src);
     let dev = Develop::of_capture(&opened.raw, &capture, bytes)?;
+    Ok(developed_as_it_is_read(
+        opened.raw.data,
+        dev,
+        capture,
+        id,
+        content_hash,
+        bytes,
+    ))
+}
+
+fn developed_as_it_is_read(
+    data: RawImageData,
+    dev: Develop,
+    capture: Capture,
+    id: SourceId,
+    content_hash: u64,
+    bytes: &[u8],
+) -> SourceImage {
     let pixels = match dev.kind {
         DevKind::Cfa => SourcePixels::Mosaic(dev.mosaic(Vec::new(), UNBINNED)),
         DevKind::LinearRgb | DevKind::Mono => SourcePixels::Rgb(Vec::new()),
     };
     let mut img = SourceImage::new(id, content_hash, dev.size(), dev.primaries(), pixels);
     attach_metadata(&mut img, capture, &dev, bytes);
-    img.original = Some(Original::FullRes(Box::new(FullRes {
-        dev,
-        data: opened.raw.data,
-    })));
-    Ok(img)
+    img.original = Some(Original::FullRes(Box::new(FullRes { dev, data })));
+    img
 }
 
 fn decode_source(
@@ -596,9 +619,14 @@ fn decode_source(
     let dev = Develop::of_capture(&opened.raw, &capture, &bytes)?;
     let full_size = dev.size();
     if !over_cap(full_size.w, full_size.h, max_megapixels) {
-        let mut img = dev.source((&opened.raw.data).into(), id, content_hash)?;
-        attach_metadata(&mut img, capture, &dev, &bytes);
-        return Ok(Some(img));
+        return Ok(Some(developed_as_it_is_read(
+            opened.raw.data,
+            dev,
+            capture,
+            id,
+            content_hash,
+            &bytes,
+        )));
     }
     let bin = bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels);
     let (pixels, primaries, size) = dev.binned((&opened.raw.data).into(), bin)?;
@@ -1257,22 +1285,6 @@ impl Develop {
         self.plane_level(data, x, y, 0) * self.plane_gain(x, y, 0)
     }
 
-    fn source(
-        &self,
-        data: DevData,
-        id: SourceId,
-        content_hash: u64,
-    ) -> Result<SourceImage, IoError> {
-        let (pixels, primaries) = self.pixels(data)?;
-        Ok(SourceImage::new(
-            id,
-            content_hash,
-            self.size(),
-            primaries,
-            pixels,
-        ))
-    }
-
     fn mosaic(&self, data: Vec<f32>, bin: u32) -> Mosaic {
         Mosaic {
             cfa: self.cfa().clone(),
@@ -1313,26 +1325,6 @@ impl Develop {
             None => shaded,
         };
         rebuilt.map(f64::from)
-    }
-
-    fn texels(&self, data: DevData, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
-        match data {
-            DevData::U16(d) => self.texels_of(d, xs, ys),
-            DevData::F32(d) => self.texels_of(d, xs, ys),
-        }
-    }
-
-    fn texels_of<S: RawSample>(
-        &self,
-        data: &[S],
-        xs: Range<usize>,
-        ys: Range<usize>,
-    ) -> Vec<[f32; 4]> {
-        let mut out = vec![[0.0f32; 4]; xs.len() * ys.len()];
-        fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
-            self.texel_row(data, xs.start, ys.start + row, texels);
-        });
-        out
     }
 
     fn texel_row<S: RawSample>(
@@ -1447,18 +1439,6 @@ impl Develop {
             .collect();
         let whole_periods = VECTORIZABLE_BLOCK.div_ceil(of_phase.len());
         of_phase.repeat(whole_periods)
-    }
-
-    fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {
-        let pixels = match self.kind {
-            DevKind::Cfa => SourcePixels::Mosaic(
-                self.mosaic(self.mosaic_texels(data, 0..self.ow, 0..self.oh), UNBINNED),
-            ),
-            DevKind::LinearRgb | DevKind::Mono => {
-                SourcePixels::Rgb(self.texels(data, 0..self.ow, 0..self.oh))
-            }
-        };
-        Ok((pixels, self.primaries()))
     }
 
     fn binned(&self, data: DevData, bin: u32) -> Result<(SourcePixels, Primaries, Size), IoError> {
@@ -1774,6 +1754,56 @@ mod tests {
             2,
             "non-mosaic period 1: any integer n is valid"
         );
+    }
+
+    impl Develop {
+        fn source(
+            &self,
+            data: DevData,
+            id: SourceId,
+            content_hash: u64,
+        ) -> Result<SourceImage, IoError> {
+            let (pixels, primaries) = self.pixels(data)?;
+            Ok(SourceImage::new(
+                id,
+                content_hash,
+                self.size(),
+                primaries,
+                pixels,
+            ))
+        }
+
+        fn texels(&self, data: DevData, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
+            match data {
+                DevData::U16(d) => self.texels_of(d, xs, ys),
+                DevData::F32(d) => self.texels_of(d, xs, ys),
+            }
+        }
+
+        fn texels_of<S: RawSample>(
+            &self,
+            data: &[S],
+            xs: Range<usize>,
+            ys: Range<usize>,
+        ) -> Vec<[f32; 4]> {
+            let mut out = vec![[0.0f32; 4]; xs.len() * ys.len()];
+            fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
+                self.texel_row(data, xs.start, ys.start + row, texels);
+            });
+            out
+        }
+
+        fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {
+            let pixels = match self.kind {
+                DevKind::Cfa => SourcePixels::Mosaic(
+                    self.mosaic(self.mosaic_texels(data, 0..self.ow, 0..self.oh), UNBINNED),
+                ),
+                DevKind::LinearRgb | DevKind::Mono => {
+                    SourcePixels::Rgb(self.texels(data, 0..self.ow, 0..self.oh))
+                }
+            };
+            Ok((pixels, self.primaries()))
+        }
     }
 
     #[test]
@@ -2103,6 +2133,50 @@ mod tests {
         let binned = bin_source_image(&src, 2);
         assert_eq!(binned.size, Size::new(6, 4));
         assert_eq!(binned.bin_factor(), 2);
+    }
+
+    #[test]
+    fn a_raw_developed_as_it_is_read_bins_like_the_same_raw_developed_in_memory() {
+        let (fw, fh) = (150usize, 140usize);
+        let sample = |i: usize| (i * 40503 % 60000) as u16;
+        let kinds = (patterns().into_iter())
+            .map(|(n, flat)| (DevKind::Cfa, Some((n, flat)), n as u32))
+            .chain([(DevKind::LinearRgb, None, 1), (DevKind::Mono, None, 1)]);
+        for (kind, cfa, period) in kinds {
+            for orientation in ORIENTATIONS {
+                let crop = (3, 1, 143, 135);
+                let cfa = cfa.as_ref().map(|(n, flat)| (*n, flat.as_slice()));
+                let mut dev = develop(kind, cfa, fw, crop, orientation);
+                dev.wb = [2.0, 1.0, 1.5];
+                let data: Vec<u16> = (0..fw * fh * dev.cpp).map(sample).collect();
+                let in_memory = dev
+                    .source(DevData::U16(&data), SourceId("kept".into()), 1)
+                    .unwrap();
+                let mut as_it_is_read = in_memory.clone();
+                match &mut as_it_is_read.pixels {
+                    SourcePixels::Mosaic(m) => m.data.clear(),
+                    SourcePixels::Rgb(texels) => texels.clear(),
+                    SourcePixels::Rgb8(_) => panic!("developed pixels are mosaic or f32 rgb"),
+                }
+                as_it_is_read.original = Some(Original::FullRes(Box::new(FullRes {
+                    dev,
+                    data: RawImageData::Integer(data),
+                })));
+                for bin in [2 * period, 4 * period] {
+                    let binned = [&in_memory, &as_it_is_read].map(|src| {
+                        match bin_source_image(src, bin).pixels {
+                            SourcePixels::Mosaic(m) => m.data,
+                            SourcePixels::Rgb(texels) => texels.into_flattened(),
+                            SourcePixels::Rgb8(_) => panic!("binned pixels are linear"),
+                        }
+                    });
+                    assert!(
+                        !binned[0].is_empty() && binned[0] == binned[1],
+                        "{kind:?} {orientation:?} bin {bin}"
+                    );
+                }
+            }
+        }
     }
 
     fn synthetic_dng(
