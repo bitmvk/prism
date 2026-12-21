@@ -1,3 +1,4 @@
+mod container;
 mod dng_tags;
 mod highlights;
 
@@ -115,6 +116,9 @@ pub(crate) fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Option<(Size, Vec<
 }
 
 pub(crate) fn raw_aspect(bytes: Arc<Vec<u8>>) -> Result<Option<f32>, IoError> {
+    if container::rules_out_raw(&bytes) {
+        return Ok(None);
+    }
     let inspected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let src = RawSource::new_from_shared_vec(bytes);
         let Ok(decoder) = rawler::get_decoder(&src) else {
@@ -166,6 +170,9 @@ pub(crate) fn embedded_preview_at_least(
     bytes: Arc<Vec<u8>>,
     min_px: u32,
 ) -> Result<Option<(Size, Vec<u8>)>, IoError> {
+    if container::rules_out_raw(&bytes) {
+        return Ok(None);
+    }
     let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let src = RawSource::new_from_shared_vec(bytes.clone());
         let Ok(decoder) = rawler::get_decoder(&src) else {
@@ -536,6 +543,9 @@ pub fn decode_with_limit(
     bytes: Arc<Vec<u8>>,
     max_megapixels: u32,
 ) -> Result<Option<SourceImage>, IoError> {
+    if container::rules_out_raw(&bytes) {
+        return Ok(None);
+    }
     decode_source(
         RawSource::new_from_shared_vec(bytes.clone()),
         id,
