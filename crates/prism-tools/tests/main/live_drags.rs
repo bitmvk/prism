@@ -1,0 +1,769 @@
+use crate::common;
+use common::*;
+use prism_core::edit::{EditRecord, InstanceId, MaskLayer, Place, RawBlock, StackEntry};
+use prism_core::engine::{PHONE_CACHE_TOTAL, RenderStats};
+use prism_core::geom::Mat3;
+use prism_core::params::{
+    ColorRamp, Curve, ParamKind, ParamPath, ParamSpec, RampStop, RangeVal, Stroke, StrokePoint,
+    WheelVal,
+};
+use prism_core::render::{NEVER_STALE, Render, Working};
+use prism_core::tool::{Blob, BlobData, InputKind, ToolDef, ToolKind, ToolOutput};
+use prism_core::{
+    Combine, Engine, ParamValue, Params, Pt, Rect, RenderRequest, RenderScale, Size,
+};
+
+const PHOTO: Size = Size::new(96, 64);
+const FULL: RenderRequest = RenderRequest::full(RenderScale::SOURCE);
+const CACHE_THAT_HOLDS_A_FEW_FRAMES: u64 = 6 << 20;
+const TILE_SMALLER_THAN_THE_PHOTO: u32 = 64;
+
+fn scene(x: u32, y: u32) -> [f32; 3] {
+    let (u, v) = (x as f32 / PHOTO.w as f32, y as f32 / PHOTO.h as f32);
+    let edge = if (x / 11 + y / 7) % 2 == 0 { 0.22 } else { 0.0 };
+    [
+        0.1 + 0.6 * u + edge,
+        0.05 + 0.5 * v + edge,
+        0.3 + 0.2 * (u - v),
+    ]
+}
+
+fn wavy_stroke(row: usize, strokes: usize) -> Stroke {
+    let y = (0.05 + 0.6 * row as f32 / strokes as f32).min(0.9);
+    Stroke {
+        points: (0..9)
+            .map(|k| StrokePoint {
+                at: Pt::new(
+                    0.05 + 0.11 * k as f32,
+                    y + if k % 2 == 0 { 0.0 } else { 0.03 },
+                ),
+                pressure: 1.0,
+            })
+            .collect(),
+        radius: 0.05,
+        hardness: 0.4,
+        flow: 0.7,
+        erase: row % 5 == 4,
+    }
+}
+
+fn blob(channels: u8, size: Size, value: impl Fn(u32) -> f32) -> Blob {
+    Blob {
+        width: size.w,
+        height: size.h,
+        channels,
+        data: BlobData::F32((0..size.w * size.h * u32::from(channels)).map(value).collect()),
+    }
+}
+
+fn half_covered_bitmaps() -> [Blob; 2] {
+    let size = Size::new(8, 6);
+    [
+        blob(1, size, |i| (i % 8 < 4) as u32 as f32),
+        blob(1, size, |i| (i / 8 < 3) as u32 as f32),
+    ]
+}
+
+fn cubes() -> [Blob; 2] {
+    let corner = |i: u32| {
+        let (texel, channel) = (i / 3, i % 3);
+        ((texel >> channel) & 1) as f32
+    };
+    let size = Size::new(2, 4);
+    [
+        blob(3, size, corner),
+        blob(3, size, move |i| corner(i).powi(2) * 0.8 + 0.1),
+    ]
+}
+
+fn values_across(kind: &ParamKind) -> Vec<ParamValue> {
+    use ParamValue as V;
+    let far = |default: f32, min: f32, max: f32, share: f32| match max - default >= default - min {
+        true => default + (max - default) * share,
+        false => default - (default - min) * share,
+    };
+    match kind {
+        ParamKind::Float {
+            default, min, max, ..
+        } => vec![
+            V::Float(far(*default, *min, *max, 0.3)),
+            V::Float(far(*default, *min, *max, 0.45)),
+            V::Float(*min),
+            V::Float(*default),
+        ],
+        ParamKind::Int { min, max, .. } => vec![V::Int((min + 1).min(*max)), V::Int(*max)],
+        ParamKind::Bool { default } => vec![V::Bool(!default), V::Bool(*default)],
+        ParamKind::Enum { options, .. } => {
+            (options.iter().rev().map(|o| V::Enum(o.key.clone()))).collect()
+        }
+        ParamKind::Range { max, .. } => [(0.1, 0.5), (0.3, 0.6)]
+            .map(|(lo, hi)| {
+                V::Range(RangeVal {
+                    lo: lo * max,
+                    hi: hi * max,
+                    feather: 0.1 * max,
+                })
+            })
+            .to_vec(),
+        ParamKind::Color { .. } => vec![V::Color([0.6, 0.3, 0.2]), V::Color([0.1, 0.4, 0.5])],
+        ParamKind::Wheel { .. } => [(30.0, 0.5, 0.0), (200.0, 0.3, 0.1)]
+            .map(|(hue, sat, lum)| V::Wheel(WheelVal { hue, sat, lum }))
+            .to_vec(),
+        ParamKind::Curve { .. } => [0.7, 0.4]
+            .map(|middle| {
+                V::Curve(Curve {
+                    points: vec![Pt::new(0.0, 0.0), Pt::new(0.5, middle), Pt::new(1.0, 1.0)],
+                })
+            })
+            .into_iter()
+            .chain([kind.default_value()])
+            .collect(),
+        ParamKind::Gradient { .. } => [[0.1, 0.2, 0.5], [0.5, 0.1, 0.1]]
+            .map(|dark| {
+                let stop = |pos, color| RampStop { pos, color };
+                V::Gradient(ColorRamp {
+                    stops: vec![stop(0.0, dark), stop(1.0, [0.9, 0.8, 0.7])],
+                })
+            })
+            .to_vec(),
+        ParamKind::Matrix3 { .. } => {
+            [1.2, 0.8].map(|red| V::Matrix3(Mat3::diag([red, 1.0, 1.0]))).to_vec()
+        }
+        ParamKind::Point { .. } => vec![V::Point(Pt::new(0.3, 0.2)), V::Point(Pt::new(0.6, 0.4))],
+        ParamKind::Rect { .. } => [0.1, 0.2]
+            .map(|at| V::Rect(Rect::new(Pt::new(at, at), Pt::new(0.7, 0.5))))
+            .to_vec(),
+        ParamKind::Strokes => [2, 3]
+            .map(|n| V::from((0..n).map(|i| wavy_stroke(i, n)).collect::<Vec<_>>()))
+            .to_vec(),
+        ParamKind::Lut3d => cubes().map(|b| V::Blob(Some(b.content_ref()))).to_vec(),
+        ParamKind::Blob => half_covered_bitmaps()
+            .map(|b| V::Blob(Some(b.content_ref())))
+            .to_vec(),
+        ParamKind::Text { .. } => vec![V::Text("a".into()), V::Text(String::new())],
+        ParamKind::Struct { fields } => vec![V::Struct(
+            fields
+                .iter()
+                .map(|f| (f.key.clone(), first_value(f)))
+                .collect(),
+        )],
+        ParamKind::List { default_len, .. } if *default_len == 0 => Vec::new(),
+        ParamKind::List {
+            item, default_len, ..
+        } => (values_across(item).into_iter())
+            .map(|v| V::List(vec![v; *default_len]))
+            .collect(),
+    }
+}
+
+fn first_value(spec: &ParamSpec) -> ParamValue {
+    values_across(&spec.kind)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| spec.kind.default_value())
+}
+
+struct DraggedParam {
+    path: ParamPath,
+    values: Vec<ParamValue>,
+}
+
+fn every_param(def: &ToolDef) -> Vec<DraggedParam> {
+    let allowed = |path: ParamPath, kind: &ParamKind| DraggedParam {
+        values: (values_across(kind).into_iter())
+            .filter(|v| def.check_param(&path, v).is_ok())
+            .collect(),
+        path,
+    };
+    (def.params.iter())
+        .flat_map(|spec| {
+            let path = ParamPath::key(&spec.key);
+            match &spec.kind {
+                ParamKind::Struct { fields } => (fields.iter())
+                    .map(|f| allowed(path.clone().field(&f.key), &f.kind))
+                    .collect(),
+                kind => vec![allowed(path, kind)],
+            }
+        })
+        .collect()
+}
+
+fn write(params: &mut Params, path: &ParamPath, value: &ParamValue) {
+    let mut dotted = path.to_string();
+    match dotted.find('.') {
+        Some(dot) => {
+            let field = dotted.split_off(dot + 1);
+            dotted.pop();
+            set_field(params, &dotted, &field, value.clone());
+        }
+        None => params.set(&dotted, value.clone()),
+    }
+}
+
+fn with_every_param_changed(def: &ToolDef, params: &mut Params) {
+    for param in every_param(def) {
+        if let Some(value) = param.values.first() {
+            write(params, &param.path, value);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spot {
+    OnTheStack,
+    InAGroup,
+    InAGroupWithACoverageReader,
+    InAGroupInsideAGroup,
+    AsTheMaskOfAGroup,
+    AsTheMaskOfACoverageReader,
+    AsTheModifierOfAGroup,
+    AsARawTool,
+    AsTheDemosaic,
+}
+
+impl Spot {
+    fn every_spot_of(def: &ToolDef) -> &'static [Spot] {
+        match (&def.kind, def.input, def.output) {
+            (ToolKind::Demosaic(_), ..) => &[Spot::AsTheDemosaic],
+            (_, InputKind::Mosaic, _) => &[Spot::AsARawTool],
+            (_, InputKind::Mask, _) => &[Spot::AsTheModifierOfAGroup],
+            (_, _, ToolOutput::Mask) => &[
+                Spot::AsTheMaskOfAGroup,
+                Spot::AsTheMaskOfACoverageReader,
+            ],
+            (ToolKind::Geometry(_), ..) => &[Spot::OnTheStack],
+            _ => &[
+                Spot::OnTheStack,
+                Spot::InAGroup,
+                Spot::InAGroupWithACoverageReader,
+                Spot::InAGroupInsideAGroup,
+            ],
+        }
+    }
+
+    fn needs_a_mosaic(self) -> bool {
+        matches!(self, Spot::AsARawTool | Spot::AsTheDemosaic)
+    }
+}
+
+fn tone(eng: &Engine, rec: &mut EditRecord, exposure: f32) -> StackEntry {
+    StackEntry::Tool(inst(eng, rec, "bitmvk.tone", |p| {
+        set_field(p, "tone", "exposure", exposure);
+        set_field(p, "tone", "shadows", 30.0f32);
+    }))
+}
+
+fn grain(eng: &Engine, rec: &mut EditRecord) -> StackEntry {
+    StackEntry::Tool(inst(eng, rec, "bitmvk.grain", |p| {
+        p.set("amount", 60.0f32);
+    }))
+}
+
+fn radial(eng: &Engine, rec: &mut EditRecord) -> MaskLayer {
+    layer(
+        inst(eng, rec, "bitmvk.mask.radial", |_| {}),
+        Combine::Add,
+    )
+}
+
+fn feather(eng: &Engine, rec: &mut EditRecord) -> prism_core::Instance {
+    inst(eng, rec, "bitmvk.mask.feather", |p| p.set("radius", 6.0f32))
+}
+
+fn push_group(
+    eng: &Engine,
+    rec: &mut EditRecord,
+    layers: Vec<MaskLayer>,
+    modifiers: Vec<prism_core::Instance>,
+    entries: Vec<StackEntry>,
+) -> InstanceId {
+    let mut group = masked(rec, "group", layers, entries);
+    group.mask.modifiers = modifiers;
+    let id = group.id();
+    rec.edit(eng.registry(), |rec| {
+        rec.push(Place::Stack, StackEntry::Masked(group))
+    });
+    id
+}
+
+fn source_for(spot: Spot, name: &str) -> prism_core::io::SourceImage {
+    match spot.needs_a_mosaic() {
+        true => mosaic_of_rgb(name, PHOTO, prism_core::io::Cfa::bayer("RGGB"), scene),
+        false => rgb_source(name, PHOTO, scene),
+    }
+}
+
+fn photo_with(eng: &Engine, def: &ToolDef, spot: Spot, name: &str) -> (Photo, InstanceId) {
+    let mut rec = add_photo(eng, source_for(spot, name));
+    rec.edit(eng.registry(), |rec| {
+        for b in half_covered_bitmaps().into_iter().chain(cubes()) {
+            rec.put_blob(b);
+        }
+    });
+    let dragged = inst(eng, &mut rec, &def.id.0, |p| with_every_param_changed(def, p));
+    let id = dragged.id();
+    if spot.needs_a_mosaic() {
+        let bilinear = rec.raw().expect("a mosaic develops").demosaic.clone();
+        let raw = match spot {
+            Spot::AsTheDemosaic => RawBlock {
+                demosaic: dragged,
+                tools: Vec::new(),
+            },
+            _ => RawBlock {
+                demosaic: bilinear,
+                tools: vec![dragged],
+            },
+        };
+        rec.edit(eng.registry(), |rec| rec.set_raw(Some(raw)));
+        return (rec, id);
+    }
+    let before = tone(eng, &mut rec, 0.3);
+    rec.edit(eng.registry(), |rec| rec.push(Place::Stack, before));
+    let mut layers = vec![radial(eng, &mut rec)];
+    let mut modifiers = vec![feather(eng, &mut rec)];
+    let mut entries = vec![tone(eng, &mut rec, 0.8)];
+    match spot {
+        Spot::OnTheStack => {
+            rec.edit(eng.registry(), |rec| {
+                rec.push(Place::Stack, StackEntry::Tool(dragged))
+            });
+        }
+        Spot::InAGroup => {
+            entries.push(StackEntry::Tool(dragged));
+            entries.push(tone(eng, &mut rec, -0.2));
+        }
+        Spot::InAGroupWithACoverageReader => {
+            entries.insert(0, grain(eng, &mut rec));
+            entries.push(StackEntry::Tool(dragged));
+        }
+        Spot::InAGroupInsideAGroup => {
+            let inner_layers = vec![layer(
+                inst(eng, &mut rec, "bitmvk.mask.linear", |_| {}),
+                Combine::Add,
+            )];
+            let inner_entries = vec![tone(eng, &mut rec, 0.4), StackEntry::Tool(dragged)];
+            entries.push(StackEntry::Masked(masked(
+                &mut rec,
+                "inner",
+                inner_layers,
+                inner_entries,
+            )));
+        }
+        Spot::AsTheMaskOfAGroup => layers.insert(0, layer(dragged, Combine::Add)),
+        Spot::AsTheMaskOfACoverageReader => {
+            layers.insert(0, layer(dragged, Combine::Add));
+            entries.push(grain(eng, &mut rec));
+        }
+        Spot::AsTheModifierOfAGroup => modifiers = vec![dragged],
+        Spot::AsARawTool | Spot::AsTheDemosaic => {
+            unreachable!("a raw spot returned above")
+        }
+    }
+    if spot != Spot::OnTheStack {
+        push_group(eng, &mut rec, layers, modifiers, entries);
+    }
+    let after = tone(eng, &mut rec, 0.1);
+    rec.edit(eng.registry(), |rec| rec.push(Place::Stack, after));
+    (rec, id)
+}
+
+fn bits(pixels: &prism_core::render::Pixels<prism_core::render::LinearIn>) -> Vec<[u32; 4]> {
+    pixels.data.iter().map(|p| p.map(f32::to_bits)).collect()
+}
+
+fn dragged_frame(
+    eng: &Engine,
+    rec: &EditRecord,
+    request: RenderRequest,
+    dragged: InstanceId,
+) -> (Vec<[u32; 4]>, RenderStats) {
+    let live = Render::live_preview(request, dragged, NEVER_STALE);
+    let (pixels, stats) = (eng.render(rec, &live, Working)).unwrap_or_else(|e| panic!("{e}"));
+    (bits(&pixels), stats)
+}
+
+fn settled_frame(eng: &Engine, rec: &EditRecord, request: RenderRequest) -> Vec<[u32; 4]> {
+    let settled = Render::preview(request, NEVER_STALE);
+    bits(&(eng.render(rec, &settled, Working)).unwrap_or_else(|e| panic!("{e}")).0)
+}
+
+struct DragsAndColdRenders {
+    warm: Engine,
+    cold: Engine,
+}
+
+impl DragsAndColdRenders {
+    fn new(cache_total: u64, preferred_tile: Option<u32>) -> Self {
+        let engine = || {
+            let eng = engine();
+            eng.set_cache_budget(cache_total);
+            if let Some(side) = preferred_tile {
+                eng.set_preferred_tile(side);
+            }
+            eng
+        };
+        Self {
+            warm: engine(),
+            cold: engine(),
+        }
+    }
+
+    fn cold_frame(&self, rec: &EditRecord) -> Vec<[u32; 4]> {
+        self.cold.clear_caches();
+        settled_frame(&self.cold, rec, FULL)
+    }
+
+    fn check(&self, rec: &EditRecord, dragged: InstanceId, what: &dyn Fn() -> String) {
+        let want = self.cold_frame(rec);
+        let (live, _) = dragged_frame(&self.warm, rec, FULL, dragged);
+        assert!(live == want, "{}: a dragged frame is stale", what());
+    }
+
+    fn check_settled(&self, rec: &EditRecord, what: &dyn Fn() -> String) {
+        let settled = settled_frame(&self.warm, rec, FULL);
+        assert!(
+            settled == self.cold_frame(rec),
+            "{}: the frame after the drag is stale",
+            what()
+        );
+    }
+
+    fn drag_every_param_of(&self, def: &ToolDef, spot: Spot) {
+        let name = format!("live-drag-{}-{spot:?}", def.id);
+        let (mut rec, id) = photo_with(&self.warm, def, spot, &name);
+        let _the_same_photo = add_photo(&self.cold, source_for(spot, &name));
+        let busy = rec.find(id).expect("the dragged tool").params().clone();
+        for DraggedParam { path, values } in every_param(def) {
+            for value in &values {
+                rec.edit(self.warm.registry(), |rec| {
+                    let mut params = (rec.find_mut(id).expect("the dragged tool"))
+                        .params_checked_on_drop(self.warm.registry());
+                    write(&mut params, &path, value);
+                });
+                self.check(&rec, id, &|| {
+                    format!("{} {spot:?}, {path} at {value:?}", def.id)
+                });
+            }
+            self.check_settled(&rec, &|| format!("{} {spot:?}, {path}", def.id));
+            rec.edit(self.warm.registry(), |rec| {
+                *(rec.find_mut(id).expect("the dragged tool"))
+                    .params_checked_on_drop(self.warm.registry()) = busy.clone();
+            });
+            self.check(&rec, id, &|| {
+                format!("{} {spot:?}, {path} put back", def.id)
+            });
+        }
+    }
+
+    fn drag_every_param_of_every_tool(&self, spots: impl Fn(Spot) -> bool) {
+        let registry = registry();
+        for def in registry.tools() {
+            for spot in Spot::every_spot_of(def) {
+                if spots(*spot) {
+                    self.drag_every_param_of(def, *spot);
+                }
+            }
+        }
+    }
+}
+
+fn is_outside_a_group(spot: Spot) -> bool {
+    matches!(
+        spot,
+        Spot::OnTheStack | Spot::AsARawTool | Spot::AsTheDemosaic
+    )
+}
+
+#[test]
+fn dragging_any_param_of_any_tool_outside_a_group_shows_what_a_cold_render_shows() {
+    DragsAndColdRenders::new(PHONE_CACHE_TOTAL, None)
+        .drag_every_param_of_every_tool(is_outside_a_group);
+}
+
+#[test]
+fn dragging_any_param_of_any_tool_inside_a_group_shows_what_a_cold_render_shows() {
+    DragsAndColdRenders::new(PHONE_CACHE_TOTAL, None)
+        .drag_every_param_of_every_tool(|spot| !is_outside_a_group(spot));
+}
+
+#[test]
+fn dragging_any_param_shows_what_a_cold_render_shows_when_the_caches_are_almost_full() {
+    DragsAndColdRenders::new(
+        CACHE_THAT_HOLDS_A_FEW_FRAMES,
+        Some(TILE_SMALLER_THAN_THE_PHOTO),
+    )
+    .drag_every_param_of_every_tool(|_| true);
+}
+
+struct MattedGroup {
+    rec: Photo,
+    group: InstanceId,
+    subject: InstanceId,
+    brush: InstanceId,
+    inner_tone: InstanceId,
+}
+
+fn matted_group(eng: &Engine, name: &str) -> MattedGroup {
+    let mut rec = add_photo(eng, source_for(Spot::InAGroup, name));
+    let [bitmap, _] = half_covered_bitmaps();
+    let bitmap = rec.edit(eng.registry(), |rec| rec.put_blob(bitmap));
+    let subject = inst(eng, &mut rec, "bitmvk.mask.subject", |p| {
+        p.set("bitmap", ParamValue::Blob(Some(bitmap)))
+    });
+    let brush = inst(eng, &mut rec, "bitmvk.mask.brush", |p| {
+        p.set("strokes", vec![wavy_stroke(0, 2), wavy_stroke(1, 2)])
+    });
+    let (subject_id, brush_id) = (subject.id(), brush.id());
+    let before = tone(eng, &mut rec, 0.3);
+    rec.edit(eng.registry(), |rec| rec.push(Place::Stack, before));
+    let first = tone(eng, &mut rec, 0.8);
+    let second = tone(eng, &mut rec, -0.4);
+    let inner_tone = second.id();
+    let modifiers = vec![feather(eng, &mut rec)];
+    let group = push_group(
+        eng,
+        &mut rec,
+        vec![
+            layer(subject, Combine::Add),
+            layer(brush, Combine::Subtract),
+        ],
+        modifiers,
+        vec![first, second],
+    );
+    MattedGroup {
+        rec,
+        group,
+        subject: subject_id,
+        brush: brush_id,
+        inner_tone,
+    }
+}
+
+fn change_group(
+    eng: &Engine,
+    rec: &mut EditRecord,
+    group: InstanceId,
+    f: impl FnOnce(&mut prism_core::edit::MaskStack),
+) {
+    rec.edit(eng.registry(), |rec| {
+        f(rec.find_mask_stack_mut(group).expect("the group"))
+    });
+}
+
+#[test]
+fn dragging_a_layer_an_inner_tool_or_the_opacity_of_a_matted_group_shows_what_a_cold_render_shows()
+{
+    for cache_total in [PHONE_CACHE_TOTAL, CACHE_THAT_HOLDS_A_FEW_FRAMES] {
+        let both = DragsAndColdRenders::new(cache_total, None);
+        let name = "live-drag-matted-group";
+        let MattedGroup {
+            mut rec,
+            group,
+            subject,
+            brush,
+            inner_tone,
+        } = matted_group(&both.warm, name);
+        let _the_same_photo = add_photo(&both.cold, source_for(Spot::InAGroup, name));
+        let registry = both.warm.registry();
+        for step in [0.9f32, 0.5, 0.2, 0.7] {
+            for (at, id) in [(0, subject), (1, brush)] {
+                change_group(&both.warm, &mut rec, group, |g| {
+                    g.mask.layers[at].density = step
+                });
+                both.check(&rec, id, &|| format!("density {step} of layer {at}"));
+            }
+            change_group(&both.warm, &mut rec, group, |g| g.opacity = step);
+            both.check(&rec, group, &|| format!("group opacity {step}"));
+            rec.edit(registry, |rec| {
+                let inst = rec.find_mut(inner_tone).expect("the inner tone");
+                set_field(
+                    &mut inst.params_checked_on_drop(registry),
+                    "tone",
+                    "exposure",
+                    step,
+                );
+            });
+            both.check(&rec, inner_tone, &|| format!("inner exposure {step}"));
+            rec.edit(registry, |rec| {
+                (rec.find_mut(subject).expect("the subject"))
+                    .params_checked_on_drop(registry)
+                    .set("feather", 10.0 * step);
+            });
+            both.check(&rec, subject, &|| format!("subject feather {step}"));
+            rec.edit(registry, |rec| {
+                let strokes: Vec<Stroke> =
+                    (0..(10.0 * step) as usize).map(|i| wavy_stroke(i, 9)).collect();
+                (rec.find_mut(brush).expect("the brush"))
+                    .params_checked_on_drop(registry)
+                    .set("strokes", strokes);
+            });
+            both.check(&rec, brush, &|| format!("{step} of the strokes painted"));
+            change_group(&both.warm, &mut rec, group, |g| {
+                g.mask.layers[1].invert = !g.mask.layers[1].invert
+            });
+            both.check(&rec, brush, &|| format!("brush inverted at {step}"));
+            change_group(&both.warm, &mut rec, group, |g| {
+                g.mask.invert = !g.mask.invert
+            });
+            both.check(&rec, group, &|| format!("mask inverted at {step}"));
+        }
+        both.check_settled(&rec, &|| "the matted group".into());
+    }
+}
+
+const FIT_ON_A_PHONE: Size = Size::new(1440, 960);
+const LOW_RAM_PHONE_CACHE_TOTAL: u64 = 256 << 20;
+const FRAMES_UNTIL_A_DRAG_IS_STEADY: usize = 3;
+
+struct MeasuredDrag {
+    what: &'static str,
+    build: fn(&Engine, &mut EditRecord) -> InstanceId,
+    step: fn(&mut Params, f32),
+}
+
+fn noise_reduction(eng: &Engine, rec: &mut EditRecord) -> StackEntry {
+    StackEntry::Tool(inst(eng, rec, "bitmvk.noise_reduction", |p| {
+        p.set("luminance", 40.0f32);
+    }))
+}
+
+fn noise_reduction_and_tone_under_a_feathered_layer(
+    eng: &Engine,
+    rec: &mut EditRecord,
+) -> [InstanceId; 2] {
+    let entries = vec![
+        noise_reduction(eng, rec),
+        StackEntry::Tool(inst(eng, rec, "bitmvk.tone", |p| {
+            set_field(p, "tone", "exposure", 0.5f32)
+        })),
+    ];
+    let tone = entries[1].id();
+    let modifier = inst(eng, rec, "bitmvk.mask.feather", |_| {});
+    let feather = modifier.id();
+    let layers = vec![radial(eng, rec)];
+    push_group(eng, rec, layers, vec![modifier], entries);
+    [tone, feather]
+}
+
+fn on_the_stack(eng: &Engine, rec: &mut EditRecord, tool: StackEntry) -> InstanceId {
+    let id = tool.id();
+    rec.edit(eng.registry(), |rec| rec.push(Place::Stack, tool));
+    id
+}
+
+const MEASURED_DRAGS: [MeasuredDrag; 7] = [
+    MeasuredDrag {
+        what: "Tone Exposure in [Noise Reduction, Tone] under Feather Mask",
+        build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[0],
+        step: |p, at| set_field(p, "tone", "exposure", at),
+    },
+    MeasuredDrag {
+        what: "Feather radius over [Noise Reduction, Tone]",
+        build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
+        step: |p, at| p.set("radius", 10.0 + 30.0 * at),
+    },
+    MeasuredDrag {
+        what: "Brush Size with 30 strokes",
+        build: |eng, rec| {
+            const STROKES: usize = 30;
+            let brush = inst(eng, rec, "bitmvk.mask.brush", |p| {
+                let strokes: Vec<Stroke> = (0..STROKES).map(|i| wavy_stroke(i, STROKES)).collect();
+                p.set("strokes", strokes);
+            });
+            let id = brush.id();
+            let entries = vec![tone(eng, rec, 0.5)];
+            push_group(
+                eng,
+                rec,
+                vec![layer(brush, Combine::Add)],
+                Vec::new(),
+                entries,
+            );
+            id
+        },
+        step: |p, at| p.set("size", 0.02 + 0.1 * at),
+    },
+    MeasuredDrag {
+        what: "Presence Vibrance with all of Presence on",
+        build: |eng, rec| {
+            let presence = inst(eng, rec, "bitmvk.presence", |p| {
+                for key in ["texture", "clarity", "dehaze", "vibrance", "saturation"] {
+                    set_field(p, "presence", key, 20.0f32);
+                }
+            });
+            on_the_stack(eng, rec, StackEntry::Tool(presence))
+        },
+        step: |p, at| set_field(p, "presence", "vibrance", 10.0 + 50.0 * at),
+    },
+    MeasuredDrag {
+        what: "Noise Reduction Luminance",
+        build: |eng, rec| {
+            let nr = noise_reduction(eng, rec);
+            on_the_stack(eng, rec, nr)
+        },
+        step: |p, at| p.set("luminance", 10.0 + 60.0 * at),
+    },
+    MeasuredDrag {
+        what: "Blur Amount",
+        build: |eng, rec| {
+            let blur = inst(eng, rec, "bitmvk.blur", |p| {
+                p.set("radius", 5.0f32);
+                p.set("amount", 80.0f32);
+            });
+            on_the_stack(eng, rec, StackEntry::Tool(blur))
+        },
+        step: |p, at| p.set("amount", 10.0 + 60.0 * at),
+    },
+    MeasuredDrag {
+        what: "Sharpen Amount",
+        build: |eng, rec| {
+            let sharpen = inst(eng, rec, "bitmvk.sharpen", |p| p.set("amount", 50.0f32));
+            on_the_stack(eng, rec, StackEntry::Tool(sharpen))
+        },
+        step: |p, at| p.set("amount", 10.0 + 60.0 * at),
+    },
+];
+
+fn dispatches_of_each_frame(
+    drag: &MeasuredDrag,
+    cache_total: u64,
+    scale: f32,
+) -> [u32; FRAMES_UNTIL_A_DRAG_IS_STEADY] {
+    let eng = engine();
+    eng.set_cache_budget(cache_total);
+    let source = rgb_source("measured-drag", FIT_ON_A_PHONE, |x, y| {
+        scene(x / 15, y / 15).map(|v| v + ((x * 7 + y * 13) % 5) as f32 * 0.01)
+    });
+    let mut rec = add_photo(&eng, source);
+    let id = (drag.build)(&eng, &mut rec);
+    std::array::from_fn(|frame| {
+        let at = (frame + 1) as f32 / FRAMES_UNTIL_A_DRAG_IS_STEADY as f32;
+        rec.edit(eng.registry(), |rec| {
+            (drag.step)(
+                &mut (rec.find_mut(id).expect("the dragged tool"))
+                    .params_checked_on_drop(eng.registry()),
+                at,
+            )
+        });
+        let request = RenderRequest::full(RenderScale::new(scale));
+        dragged_frame(&eng, &rec, request, id).1.dispatches
+    })
+}
+
+#[test]
+fn print_dispatches() {
+    for drag in &MEASURED_DRAGS {
+        for (phone, total) in [
+            ("phone", PHONE_CACHE_TOTAL),
+            ("low-RAM phone", LOW_RAM_PHONE_CACHE_TOTAL),
+        ] {
+            for scale in [1.0, 0.5] {
+                println!(
+                    "{:<62} {phone:<14} x{scale:<4} {:?}",
+                    drag.what,
+                    dispatches_of_each_frame(drag, total, scale)
+                );
+            }
+        }
+    }
+}
