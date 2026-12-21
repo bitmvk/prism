@@ -20,3 +20,24 @@ fn every_workspace_member_runs_the_comment_lint_from_its_build_script() {
         );
     }
 }
+
+#[test]
+fn workspace_tests_contain_no_comments() {
+    let workspace: toml::Table = WORKSPACE_MANIFEST.parse().unwrap();
+    let members = workspace["workspace"]["members"]
+        .as_array()
+        .expect("the workspace lists its members");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let test_dirs: Vec<_> = members
+        .iter()
+        .filter_map(|member| member.as_str())
+        .map(|member| root.join(member).join("tests"))
+        .filter(|dir| dir.is_dir())
+        .collect();
+    let comments = prism_lint::find_comments(&test_dirs);
+    assert!(
+        comments.is_empty(),
+        "{}\n{comments:?}",
+        prism_lint::NO_COMMENTS_RULE
+    );
+}
