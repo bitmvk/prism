@@ -310,13 +310,14 @@ impl State {
     }
 }
 
+const LARGEST_PREVIEW_SHOWN_AS_IT_IS: u32 = 2 * PREVIEW_LONG_EDGE as u32;
+
 pub(crate) fn fit_embedded_rgba(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
     let long = w.max(h);
-    let max_long = PREVIEW_LONG_EDGE as u32;
-    if long <= max_long || w == 0 || h == 0 {
+    if long <= LARGEST_PREVIEW_SHOWN_AS_IT_IS || w == 0 || h == 0 {
         return (w, h, rgba);
     }
-    let scale = max_long as f32 / long as f32;
+    let scale = PREVIEW_LONG_EDGE / long as f32;
     let nw = ((w as f32 * scale).round() as u32).max(1);
     let nh = ((h as f32 * scale).round() as u32).max(1);
     let Some(img) = image::RgbaImage::from_raw(w, h, rgba) else {
@@ -758,6 +759,23 @@ pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut RecordEdit<'_>, tool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_preview_above_twice_the_preview_size_is_resized() {
+        let fitted = |width: u32| {
+            let (w, h, rgba) = fit_embedded_rgba(width, 1, vec![7; width as usize * 4]);
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+            w
+        };
+        assert_eq!(
+            fitted(LARGEST_PREVIEW_SHOWN_AS_IT_IS),
+            LARGEST_PREVIEW_SHOWN_AS_IT_IS
+        );
+        assert_eq!(
+            fitted(LARGEST_PREVIEW_SHOWN_AS_IT_IS + 1),
+            PREVIEW_LONG_EDGE as u32
+        );
+    }
 
     #[test]
     fn the_bytes_handed_to_the_decoder_are_not_kept_behind_it() {
