@@ -162,9 +162,9 @@ mod tests {
     #[test]
     fn a_photo_enters_a_stage_only_once_every_older_one_is_past_it() {
         let line = ExportLine::new(AppWake::default());
-        let older = line.join(PhotoId::numbered(1));
+        let older = line.join(PhotoId::for_test(1));
         let younger = reaching(
-            line.join(PhotoId::numbered(2)),
+            line.join(PhotoId::for_test(2)),
             &[Stage::Rendering, Stage::Encoding, Stage::Writing],
         );
         assert!(younger.recv_timeout(LONG_ENOUGH_TO_HAVE_MOVED).is_err());
@@ -186,16 +186,16 @@ mod tests {
             younger.recv_timeout(LONG_ENOUGH_TO_HAVE_MOVED).is_err(),
             "files are written in the batch's order"
         );
-        assert!(!line.leave(PhotoId::numbered(1), ItsEngine::Held));
+        assert!(!line.leave(PhotoId::for_test(1), ItsEngine::Held));
         assert_eq!(younger.recv_timeout(NEVER), Ok(Ok(Stage::Writing)));
     }
 
     #[test]
     fn giving_up_spares_the_one_under_way_and_releases_those_waiting_behind_it() {
         let line = ExportLine::new(AppWake::default());
-        let under_way = line.join(PhotoId::numbered(1));
-        let waiting = reaching(line.join(PhotoId::numbered(2)), &[Stage::Rendering]);
-        let opening = line.join(PhotoId::numbered(3));
+        let under_way = line.join(PhotoId::for_test(1));
+        let waiting = reaching(line.join(PhotoId::for_test(2)), &[Stage::Rendering]);
+        let opening = line.join(PhotoId::for_test(3));
         assert!(line.someone_is_opening());
 
         line.give_up_behind_the_one_under_way();
@@ -207,9 +207,9 @@ mod tests {
             !line.someone_is_opening(),
             "a given up photo holds no other one back"
         );
-        assert!(!line.leave(PhotoId::numbered(1), ItsEngine::Held));
-        assert!(line.leave(PhotoId::numbered(2), ItsEngine::Held));
-        let retried = line.join(PhotoId::numbered(1));
+        assert!(!line.leave(PhotoId::for_test(1), ItsEngine::Held));
+        assert!(line.leave(PhotoId::for_test(2), ItsEngine::Held));
+        let retried = line.join(PhotoId::for_test(1));
         line.give_up_behind_the_one_under_way();
         assert!(
             !line.leave(retried.id, ItsEngine::Held),
@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn a_lost_engine_gives_up_those_behind_unless_its_own_photo_was_already_given_up() {
         let line = ExportLine::new(AppWake::default());
-        let [first, second] = [1, 2].map(PhotoId::numbered);
+        let [first, second] = [1, 2].map(PhotoId::for_test);
         line.join(first);
         line.join(second);
         assert!(!line.leave(first, ItsEngine::WasLost));

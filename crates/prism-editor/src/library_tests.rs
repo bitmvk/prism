@@ -475,7 +475,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
 }
 
 fn element_pixels(rt: &Rt, key: &str) -> (u32, u32) {
-    let id = PhotoId::numbered(key.rsplit('-').next().unwrap().parse().unwrap());
+    let id = PhotoId::for_test(key.rsplit('-').next().unwrap().parse().unwrap());
     let px = rt.state.lib_thumb(id).expect("thumbnail requested");
     px.with_rgba(|w, h, _| (w, h)).unwrap_or((0, 0))
 }
