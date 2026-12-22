@@ -461,13 +461,58 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
         }
     }
     let decode = || -> image::ImageResult<image::DynamicImage> {
-        let (dec, orientation) = decoder(&src.bytes)?;
-        let mut img = image::DynamicImage::from_decoder(dec)?;
+        let scaled = std::panic::catch_unwind(|| scaled_jpeg(&src.bytes, long_edge));
+        let (mut img, orientation) = match scaled.ok().flatten() {
+            Some(scaled) => scaled,
+            None => {
+                let (dec, orientation) = decoder(&src.bytes)?;
+                (image::DynamicImage::from_decoder(dec)?, orientation)
+            }
+        };
         img.apply_orientation(orientation);
         Ok(img)
     };
     let img = decode().map_err(|e| format!("can't decode it: {e}"))?;
     Ok(fit_thumb(img, long_edge))
+}
+
+const MAX_JPEG_DECODING_BUFFER_BYTES: usize = 512 << 20;
+
+fn scaled_jpeg(
+    bytes: &[u8],
+    long_edge: u32,
+) -> Option<(image::DynamicImage, image::metadata::Orientation)> {
+    if !bytes.starts_with(&crate::jpeg::marker::SOI) {
+        return None;
+    }
+    let mut dec = jpeg_decoder::Decoder::new(bytes);
+    dec.set_max_decoding_buffer_size(MAX_JPEG_DECODING_BUFFER_BYTES);
+    dec.read_info().ok()?;
+    let info = dec.info()?;
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    let long = width.max(height);
+    if long / 2 < long_edge {
+        return None;
+    }
+    let fit =
+        |side: u32| (u64::from(side) * u64::from(long_edge)).div_ceil(u64::from(long)) as u16;
+    let (width, height) = dec.scale(fit(width), fit(height)).ok()?;
+    let pixels = dec.decode().ok()?;
+    let (width, height) = (u32::from(width), u32::from(height));
+    let img = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => image::DynamicImage::ImageRgb8(
+            image::RgbImage::from_raw(width, height, pixels)?,
+        ),
+        jpeg_decoder::PixelFormat::L8 => image::DynamicImage::ImageLuma8(
+            image::GrayImage::from_raw(width, height, pixels)?,
+        ),
+        _ => return None,
+    };
+    let orientation = dec
+        .exif_data()
+        .and_then(image::metadata::Orientation::from_exif_chunk)
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    Some((img, orientation))
 }
 
 fn memory_source(bytes: Vec<u8>) -> prism_core::io::MemorySource {
@@ -1144,6 +1189,63 @@ mod tests {
                 assert!((got - want).abs() < 0.02, "{what} {o}: aspect {got}");
             }
         }
+    }
+
+    fn gradient_jpeg<P>(width: u32, height: u32, pixel: impl Fn(u32, u32) -> P) -> Vec<u8>
+    where
+        P: image::Pixel<Subpixel = u8> + image::PixelWithColorType,
+    {
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92)
+            .encode_image(&image::ImageBuffer::from_fn(width, height, pixel))
+            .unwrap();
+        out
+    }
+
+    fn smooth_colour(x: u32, y: u32) -> image::Rgb<u8> {
+        image::Rgb([(x / 8) as u8, (y / 6) as u8, ((x + y) / 14) as u8])
+    }
+
+    #[test]
+    fn a_large_jpeg_is_decoded_only_as_large_as_the_thumbnail_needs() {
+        let colour = gradient_jpeg(2000, 1200, smooth_colour);
+        let decoded = |long_edge| {
+            scaled_jpeg(&colour, long_edge).map(|(img, _)| (img.width(), img.height()))
+        };
+        assert_eq!(decoded(200), Some((250, 150)), "an eighth");
+        assert_eq!(decoded(512), Some((1000, 600)), "a half");
+        assert_eq!(decoded(1001), None, "decoded whole");
+        let grey = gradient_jpeg(2000, 1200, |x, y| image::Luma([(x + y) as u8]));
+        let (img, _) = scaled_jpeg(&grey, 200).expect("a grey JPEG scales too");
+        assert_eq!((img.width(), img.color()), (250, image::ColorType::L8));
+    }
+
+    #[test]
+    fn a_thumbnail_from_a_scaled_decode_looks_like_one_from_the_whole_picture() {
+        let jpeg = gradient_jpeg(2000, 1200, smooth_colour);
+        let whole = fit_thumb(image::load_from_memory(&jpeg).unwrap(), 256);
+        let scaled = thumbnail_of(jpeg, 256).unwrap();
+        assert_eq!(
+            (scaled.width, scaled.height),
+            (whole.width, whole.height),
+            "the same size"
+        );
+        let apart: u64 = scaled
+            .rgba
+            .iter()
+            .zip(&whole.rgba)
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+            .sum();
+        let mean_apart = apart as f64 / whole.rgba.len() as f64;
+        assert!(mean_apart < 2.0, "mean difference {mean_apart}");
+    }
+
+    #[test]
+    fn a_jpeg_cut_short_still_gets_a_thumbnail() {
+        let mut jpeg = gradient_jpeg(2000, 1200, smooth_colour);
+        jpeg.truncate(jpeg.len() / 2);
+        let thumb = thumbnail_of(jpeg, 256).expect("what arrived is shown");
+        assert_eq!(thumb.width, 256);
     }
 
     #[test]
