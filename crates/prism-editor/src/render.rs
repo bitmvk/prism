@@ -705,6 +705,11 @@ impl State {
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
         let detail = self.preview_detail();
         self.session.shown.render_in_flight = Some(generation);
+        self.session.jobs.reads_of_the_fit = Some(crate::session::FitReads {
+            ticket,
+            edit_rev,
+            readbacks,
+        });
         if track_slow {
             self.note_render_started(generation);
         }
@@ -771,11 +776,21 @@ impl State {
         }
     }
 
+    fn a_pending_fit_render_will_read(&self, wanted: ReadbacksWanted) -> bool {
+        self.session.jobs.rendered.is_pending()
+            && self.session.jobs.reads_of_the_fit.is_some_and(|fit| {
+                fit.ticket == self.preview_asks.current()
+                    && fit.edit_rev == self.session.doc.drawn_version()
+                    && fit.readbacks.reads_at_least(wanted)
+            })
+    }
+
     fn ask_the_look_of_the_zoomed_photo(&mut self) {
         let wanted = self.what_the_zoomed_view_owes();
         let drawn = self.session.doc.drawn_version();
         let job = &self.session.jobs.look_while_zoomed;
         if self.published_holds(wanted)
+            || self.a_pending_fit_render_will_read(wanted)
             || job.job.in_flight()
             || job
                 .asked_for
