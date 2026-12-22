@@ -2528,7 +2528,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
 }
 
 #[test]
-fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold() {
+fn zoomed_original_renders_once_the_press_has_stayed_still_and_is_ready_by_hold_threshold() {
     let mut rt = big_opened();
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("bitmvk.tone"));
@@ -2567,9 +2567,18 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     );
     assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     assert_eq!(
+        crate::test_seam::tile_batches_submitted(),
+        jobs_before,
+        "press-down alone renders nothing: it may be a tap or the start of a pan"
+    );
+    for _ in 0..frames_until_a_still_press_renders_the_original() {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.session.original.holding());
+    assert_eq!(
         crate::test_seam::tile_batches_submitted() - jobs_before,
         1,
-        "press-down while zoomed must immediately queue 1 batched speculative Original ROI job"
+        "a press that stayed still queues 1 batched speculative Original ROI job"
     );
 
     let mut ready_on_threshold_frame = false;
@@ -2679,7 +2688,9 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     let pan_before = rt.state.zoom().pan;
     rt.frame(1.0);
     rt.pointer_down(px, py);
-    rt.frame(1.0 / 60.0);
+    for _ in 0..frames_until_a_still_press_renders_the_original() {
+        rt.frame(1.0 / 60.0);
+    }
     assert!(crate::test_seam::tile_batches_submitted() > jobs_before_pan);
     assert!(!rt.state.session.original.holding());
     rt.pointer_move(px + 50.0, py + 20.0);
@@ -2710,7 +2721,9 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     let zoom_before_pinch = rt.state.zoom().zoom;
     rt.frame(1.0);
     rt.touch(10, TouchPhase::Started, px - 30.0, py, 10.0);
-    rt.frame(1.0 / 60.0);
+    for _ in 0..frames_until_a_still_press_renders_the_original() {
+        rt.frame(1.0 / 60.0);
+    }
     assert!(crate::test_seam::tile_batches_submitted() > jobs_before_pinch);
     assert!(!rt.state.session.original.holding());
     rt.touch(11, TouchPhase::Started, px + 30.0, py, 10.02);
@@ -6434,4 +6447,57 @@ fn every_missing_tile_is_asked_for_once_and_never_over_more_than_the_box_around_
             "{set:#x}: {asked:?}"
         );
     }
+}
+
+fn frames_until_a_still_press_renders_the_original() -> u32 {
+    const THE_FRAME_THAT_TAKES_THE_PRESS: u32 = 1;
+    let held = crate::stage::RENDER_ORIGINAL_AFTER_HOLDING_MS as f64 / 1000.0;
+    THE_FRAME_THAT_TAKES_THE_PRESS + (held * 60.0).ceil() as u32
+}
+
+fn pressed_on_a_zoomed_photo_with_fresh_tiles() -> (Runtime<State>, (f32, f32)) {
+    let mut rt = big_opened();
+    rt.frame(1.0);
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "100% edited tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    rt.frame(1.0);
+    rt.pointer_down(px, py);
+    (rt, (px, py))
+}
+
+#[test]
+fn a_quick_tap_while_zoomed_renders_no_original() {
+    let (mut rt, (px, py)) = pressed_on_a_zoomed_photo_with_fresh_tiles();
+    let jobs_before = crate::test_seam::tile_batches_submitted();
+    for _ in 0..frames_until_a_still_press_renders_the_original() - 2 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(px, py);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
+    }
+    assert_eq!(crate::test_seam::tile_batches_submitted(), jobs_before);
+}
+
+#[test]
+fn a_press_that_starts_a_pan_before_the_delay_never_renders_or_shows_the_original() {
+    let (mut rt, (px, py)) = pressed_on_a_zoomed_photo_with_fresh_tiles();
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(px - 3.0 * crate::stage::RUNE_TOUCH_SLOP_PT, py);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.session.original.holding());
+        assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
+    }
+    settle(&mut rt, "the panned view", idle);
+    assert!(!rt.state.visible_tiles_fresh(tiles::TileNamespace::Original));
+    rt.pointer_up(px, py);
 }

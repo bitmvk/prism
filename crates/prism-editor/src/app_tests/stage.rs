@@ -2765,7 +2765,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
 
 #[test]
 fn two_gesture_ends_render_tiles_on_the_tile_worker_that_is_already_running() {
-    let mut rt = big_opened();
+    let mut rt = big_opened_at(crate::geometry::ImageSize::new(3600, 2400));
     rt.frame(1.0 / 60.0);
     let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
     rt.frame(1.0);
@@ -2784,23 +2784,28 @@ fn two_gesture_ends_render_tiles_on_the_tile_worker_that_is_already_running() {
         ))
     };
     let workers_before = tile_workers();
-    let batches_before = crate::test_seam::tile_batches_submitted();
-    for gesture in 1..=2 {
+    const PAST_THE_MARGIN_TILES_PT: f32 = 160.0;
+    const STEPS: u8 = 6;
+    let one_way_then_past_the_start_the_other_way = [1.0, -2.0];
+    for way in one_way_then_past_the_start_the_other_way {
+        let batches_before = crate::test_seam::tile_batches_submitted();
         rt.pointer_down(px, py);
         rt.frame(1.0 / 60.0);
-        for i in 1..=6 {
-            rt.pointer_move(px + i as f32 * 8.0 * gesture as f32, py + i as f32 * 4.0);
+        for step in 1..=STEPS {
+            let along = way * PAST_THE_MARGIN_TILES_PT * f32::from(step) / f32::from(STEPS);
+            rt.pointer_move(px - along, py - along);
             rt.frame(1.0 / 60.0);
         }
-        rt.pointer_up(px + 48.0 * gesture as f32, py + 24.0);
+        let travelled = way * PAST_THE_MARGIN_TILES_PT;
+        rt.pointer_up(px - travelled, py - travelled);
         settle(&mut rt, "sharp tiles after pan", |s| {
             idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
         });
+        assert!(
+            crate::test_seam::tile_batches_submitted() > batches_before,
+            "the pan going {way} schedules sharp tiles"
+        );
     }
-    assert!(
-        crate::test_seam::tile_batches_submitted() > batches_before,
-        "each pan end schedules sharp tiles"
-    );
     assert_eq!(
         tile_workers(),
         workers_before,

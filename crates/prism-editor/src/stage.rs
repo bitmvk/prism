@@ -7,11 +7,13 @@ use crate::geometry::UvRect;
 use crate::geometry::{StageChrome, StageInsets, StagePt, StageRect, StageSize};
 use crate::needs::Needs;
 use crate::photo_gesture::{DoubleTapDrag, PhotoGesture, PhotoGestureEnd, left_the_slop};
+use crate::session::original::PressHeldStill;
 use crate::session::view::{How, ViewTransform};
 use crate::{ButtonFeel, IntoButton};
 use prism_core::tool::Caller;
 
 pub(crate) const HOLD_ORIGINAL_MS: u64 = 300;
+pub(crate) const RENDER_ORIGINAL_AFTER_HOLDING_MS: u64 = 120;
 
 pub(crate) const RUNE_TOUCH_SLOP_PT: f32 = 8.0;
 
@@ -1241,11 +1243,10 @@ pub(crate) fn handle_photo_drag(
             }
             s.end_view_animation();
             s.session.original.arm();
-            tx.drag_repeat_after(Duration::from_millis(HOLD_ORIGINAL_MS));
+            tx.drag_repeat_after(Duration::from_millis(RENDER_ORIGINAL_AFTER_HOLDING_MS));
             if s.zoom().is_zoomed() {
                 s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
                 s.session.drags.photo = Some(PhotoGesture::pressed(Some(s.zoom().pan)));
-                s.speculate_original_tiles();
             } else {
                 s.session.drags.photo = Some(PhotoGesture::pressed(None));
             }
@@ -1363,6 +1364,33 @@ fn double_tap_released(
     s.start_double_tap_zoom(dtd.anchor, aspect, tx);
 }
 
+fn photo_held_still(s: &mut State, offset: StagePt, tx: &mut Tx) -> Needs {
+    let the_hold_is_armed = s.session.original.armed() && !s.session.original.holding();
+    let still_a_hold_in_the_making =
+        s.session.drags.photo.as_ref().is_some_and(|pressed| {
+            pressed.becomes_a_hold_once_held_still(offset, the_hold_is_armed)
+        });
+    if !still_a_hold_in_the_making {
+        return Needs::NOTHING;
+    }
+    match s.session.original.the_press_stayed_still() {
+        None => Needs::NOTHING,
+        Some(PressHeldStill::LongEnoughToRenderTheOriginal) => {
+            s.speculate_original_tiles();
+            tx.drag_repeat_after(Duration::from_millis(
+                HOLD_ORIGINAL_MS - RENDER_ORIGINAL_AFTER_HOLDING_MS,
+            ));
+            Needs::NOTHING
+        }
+        Some(PressHeldStill::LongEnoughToShowTheOriginal) => {
+            s.session.taps.forget_the_last_tap();
+            s.session.drags.photo = Some(PhotoGesture::Tap { pans_from: None });
+            s.start_original_hold();
+            Needs::REBUILD
+        }
+    }
+}
+
 fn photo_drag_moved(
     s: &mut State,
     d: &Drag,
@@ -1427,17 +1455,7 @@ fn photo_drag_moved(
         };
     }
     if tx.drag_repeat() {
-        let the_hold_is_armed = s.session.original.armed() && !s.session.original.holding();
-        if s.session.drags.photo.as_ref().is_some_and(|pressed| {
-            pressed.becomes_a_hold_once_held_still(StagePt::new(d.dx, d.dy), the_hold_is_armed)
-        }) {
-            s.session.original.disarm();
-            s.session.taps.forget_the_last_tap();
-            s.session.drags.photo = Some(PhotoGesture::Tap { pans_from: None });
-            s.start_original_hold();
-            return Needs::REBUILD;
-        }
-        return Needs::NOTHING;
+        return photo_held_still(s, StagePt::new(d.dx, d.dy), tx);
     }
     if s.session.original.holding() {
         return Needs::NOTHING;
