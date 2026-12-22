@@ -859,6 +859,7 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
         "leaving the editor lets go of the photo"
     );
     assert_eq!(rt.state.lib.editing, None);
+    settle(&mut rt, "a is closed and taps are let through", idle);
 
     media.remove("fake:c");
     tap(&mut rt, &ThumbKey::Library(c).cell_key());

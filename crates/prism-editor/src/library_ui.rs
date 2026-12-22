@@ -1049,7 +1049,7 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
     let id = photo_on_stage(s)?;
     let flight = s.lib.flight.as_ref().filter(|f| f.id == id);
     let aspect = match flight {
-        _ if s.has_preview => lay.aspect,
+        _ if s.picture_on_stage().is_some() => lay.aspect,
         Some(f) => crate::geometry::Aspect::of_ratio(f.aspect),
         None => crate::geometry::Aspect::of_ratio(s.lib.library.get(id)?.aspect_or_assumed()),
     };
@@ -1103,7 +1103,7 @@ fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let ours = photo_on_stage(s) == Some(f.id);
-    if s.has_preview || !ours || s.lib.screen() != Screen::Editor {
+    if s.picture_on_stage().is_some() || !ours || s.lib.screen() != Screen::Editor {
         s.lib.flight = None;
         return true;
     }

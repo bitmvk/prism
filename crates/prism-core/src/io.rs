@@ -331,18 +331,89 @@ impl GainGrid {
     }
 
     pub fn gain_at(&self, u: f32, v: f32) -> f32 {
-        let [nx, ny] = self.points.map(|n| n as usize);
-        let axis = |p: f32, o: f32, s: f32, n: usize| {
-            let t = ((p - o) / s).clamp(0.0, (n - 1) as f32);
-            let i = (t.floor() as usize).min(n.saturating_sub(2));
-            (i, (i + 1).min(n - 1), t - i as f32)
-        };
-        let (x0, x1, fx) = axis(u, self.origin[0], self.spacing[0], nx);
-        let (y0, y1, fy) = axis(v, self.origin[1], self.spacing[1], ny);
+        self.gain_between(self.knots_across(u), self.knots_down(v))
+    }
+
+    fn knots_across(&self, u: f32) -> KnotsAround {
+        KnotsAround::position(u, self.origin[0], self.spacing[0], self.points[0] as usize)
+    }
+
+    fn knots_down(&self, v: f32) -> KnotsAround {
+        KnotsAround::position(v, self.origin[1], self.spacing[1], self.points[1] as usize)
+    }
+
+    fn gain_between(&self, across: KnotsAround, down: KnotsAround) -> f32 {
+        let nx = self.points[0] as usize;
         let g = |x: usize, y: usize| self.gains[y * nx + x];
+        let (x0, x1, fx) = (across.low, across.high, across.toward_high);
+        let (y0, y1, fy) = (down.low, down.high, down.toward_high);
         let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * fx;
         let bottom = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * fx;
         top + (bottom - top) * fy
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct KnotsAround {
+    low: usize,
+    high: usize,
+    toward_high: f32,
+}
+
+impl KnotsAround {
+    fn position(at: f32, origin: f32, spacing: f32, knots: usize) -> Self {
+        let t = ((at - origin) / spacing).clamp(0.0, (knots - 1) as f32);
+        let low = (t.floor() as usize).min(knots.saturating_sub(2));
+        Self {
+            low,
+            high: (low + 1).min(knots - 1),
+            toward_high: t - low as f32,
+        }
+    }
+}
+
+fn centre_of_pixel(at: u32, length: u32) -> f32 {
+    (at as f32 + 0.5) / length.max(1) as f32
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GainRows {
+    map: Arc<GainMap>,
+    size: Size,
+    knots_across_by_row_phase: Vec<KnotsAround>,
+}
+
+impl GainRows {
+    pub(crate) fn of(map: Arc<GainMap>, size: Size) -> Self {
+        let [columns, rows] = map.period.map(|p| p as usize);
+        let knots_across_by_row_phase = (0..rows)
+            .flat_map(|row_phase| (0..size.w).map(move |x| (row_phase, x)))
+            .map(|(row_phase, x)| {
+                let grid = &map.grids[row_phase * columns + x as usize % columns];
+                grid.knots_across(centre_of_pixel(x, size.w))
+            })
+            .collect();
+        Self {
+            map,
+            size,
+            knots_across_by_row_phase,
+        }
+    }
+
+    pub(crate) fn fill(&self, first_x: usize, y: usize, gains: &mut [f32]) {
+        let [columns, rows] = self.map.period.map(|p| p as usize);
+        let row_phase = y % rows;
+        let row = row_phase * self.size.w as usize;
+        let knots = &self.knots_across_by_row_phase[row + first_x..][..gains.len()];
+        let v = centre_of_pixel(y as u32, self.size.h);
+        for column_phase in 0..columns {
+            let grid = &self.map.grids[row_phase * columns + column_phase];
+            let down = grid.knots_down(v);
+            let first = (column_phase + columns - first_x % columns) % columns;
+            for (gain, across) in gains.iter_mut().zip(knots).skip(first).step_by(columns) {
+                *gain = grid.gain_between(*across, down);
+            }
+        }
     }
 }
 
@@ -385,10 +456,7 @@ impl GainMap {
     pub fn gain_at(&self, x: u32, y: u32, size: Size) -> f32 {
         let [pw, ph] = self.period;
         let grid = &self.grids[((y % ph) * pw + x % pw) as usize];
-        grid.gain_at(
-            (x as f32 + 0.5) / size.w.max(1) as f32,
-            (y as f32 + 0.5) / size.h.max(1) as f32,
-        )
+        grid.gain_at(centre_of_pixel(x, size.w), centre_of_pixel(y, size.h))
     }
 }
 
@@ -621,7 +689,19 @@ pub struct SourceImage {
     pub(crate) original: Option<Original>,
 }
 
-const CONTENT_HASH_SET_ONCE_HASHED: u64 = 0;
+struct ContentHashing(std::thread::JoinHandle<u64>);
+
+impl ContentHashing {
+    fn beside_the_decode(bytes: Arc<Vec<u8>>) -> Self {
+        Self(std::thread::spawn(move || hash_bytes(&bytes)))
+    }
+
+    fn finish(self) -> u64 {
+        self.0
+            .join()
+            .expect("hashing a file's bytes does not panic")
+    }
+}
 
 impl SourceImage {
     pub const DEFAULT_MAX_MEGAPIXELS: u32 = 64;
@@ -722,22 +802,10 @@ impl SourceImage {
                 std::sync::Arc::new(v)
             }
         };
-        let (content_hash, raw) = std::thread::scope(|s| {
-            let hashing = s.spawn(|| hash_bytes(&bytes));
-            let raw = crate::raw::decode_with_limit(
-                id.clone(),
-                CONTENT_HASH_SET_ONCE_HASHED,
-                bytes.clone(),
-                max_megapixels,
-            );
-            let hash = hashing
-                .join()
-                .expect("hashing a file's bytes does not panic");
-            (hash, raw)
-        });
-        if let Some(mut img) = raw? {
-            img.content_hash = content_hash;
-            return Ok(img);
+        let hashing = ContentHashing::beside_the_decode(bytes.clone());
+        if let Some(raw) = crate::raw::read(bytes.clone(), max_megapixels)? {
+            drop(bytes);
+            return raw.develop(id, || hashing.finish());
         }
         let reader = image::ImageReader::new(Cursor::new(bytes.as_slice()))
             .with_guessed_format()
@@ -789,7 +857,7 @@ impl SourceImage {
         };
         Ok(SourceImage::new(
             id,
-            content_hash,
+            hashing.finish(),
             size,
             space.primaries,
             pixels,
@@ -1132,6 +1200,27 @@ mod gain_map_tests {
             vec![1.0; (points[0] * points[1]) as usize],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn gain_rows_equal_the_gain_read_at_each_pixel() {
+        let size = Size::new(37, 23);
+        let grid = |seed: f32| {
+            let gains = (0..5 * 4).map(|i| 1.0 + seed * (i as f32).sin().abs());
+            GainGrid::new([5, 4], [0.05, 0.1], [0.2, 0.3], gains.collect()).unwrap()
+        };
+        let map = GainMap::new([3, 2], (0..6).map(|i| grid(i as f32 * 0.3)).collect()).unwrap();
+        let rows = GainRows::of(Arc::new(map.clone()), size);
+        for xs in [0..37, 5..36, 7..8] {
+            for y in 0..23 {
+                let mut gains = vec![0.0; xs.len()];
+                rows.fill(xs.start, y, &mut gains);
+                let one_by_one: Vec<f32> = (xs.clone())
+                    .map(|x| map.gain_at(x as u32, y as u32, size))
+                    .collect();
+                assert_eq!(gains, one_by_one, "row {y} of {xs:?}");
+            }
+        }
     }
 
     #[test]
