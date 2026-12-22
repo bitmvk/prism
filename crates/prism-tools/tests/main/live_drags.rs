@@ -691,8 +691,8 @@ fn dragging_a_layer_an_inner_tool_or_the_opacity_of_a_matted_group_shows_what_a_
 
 const FIT_ON_A_PHONE: Size = Size::new(1440, 960);
 const FIT_ON_A_HALF_SIZE_PHONE: Size = Size::new(720, 480);
-const ZOOMED_IN_ON: Size = Size::new(1536, 1152);
-const ON_SCREEN_WHEN_ZOOMED_IN: Region = Region::new(512, 128, 640, 896);
+const ZOOMED_IN_ON: Size = Size::new(3072, 2304);
+const ON_SCREEN_WHEN_ZOOMED_IN: Region = Region::new(1024, 256, 1280, 1792);
 const PIXELS_OF_A_PHONE_PER_PIXEL_OF_HALF_ITS_SIZE: u64 = 4;
 
 struct DragView {
@@ -705,13 +705,13 @@ struct DragView {
 }
 
 const THE_ZOOMED_PHOTO_AT_FIT: RenderRequest = RenderRequest::full(RenderScale::new(
-    FIT_ON_A_HALF_SIZE_PHONE.w as f32 / ZOOMED_IN_ON.w as f32,
+    FIT_ON_A_PHONE.w as f32 / ZOOMED_IN_ON.w as f32,
 ));
 
 static DRAG_VIEWS: [DragView; 3] = [
     DragView {
         name: "phone",
-        cache_total: PHONE_CACHE_TOTAL,
+        cache_total: PHONE_CACHE_TOTAL / PIXELS_OF_A_PHONE_PER_PIXEL_OF_HALF_ITS_SIZE,
         preferred_tile: 1024,
         photo: FIT_ON_A_HALF_SIZE_PHONE,
         request: FULL,
@@ -727,8 +727,8 @@ static DRAG_VIEWS: [DragView; 3] = [
     },
     DragView {
         name: "6 GB phone zoomed in",
-        cache_total: (384 << 20) / PIXELS_OF_A_PHONE_PER_PIXEL_OF_HALF_ITS_SIZE,
-        preferred_tile: 512,
+        cache_total: 384 << 20,
+        preferred_tile: 1024,
         photo: ZOOMED_IN_ON,
         request: RenderRequest {
             region: Some(ON_SCREEN_WHEN_ZOOMED_IN),
@@ -866,14 +866,14 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[0],
         step: Step::Param(|p, at| set_field(p, "tone", "exposure", at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [2, 4, 12],
+        steady_dispatches_in_each_view: [2, 4, 8],
     },
     MeasuredDrag {
         what: "Feather radius over [Noise Reduction, Tone]",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
         step: Step::Param(|p, at| p.set("radius", 10.0 + 15.0 * at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [6, 12, 36],
+        steady_dispatches_in_each_view: [6, 12, 24],
     },
     MeasuredDrag {
         what: "Brush Size with 30 strokes",
@@ -896,7 +896,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         },
         step: Step::Param(|p, at| p.set("size", 0.02 + 0.1 * at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [2, 8, 12],
+        steady_dispatches_in_each_view: [2, 8, 24],
     },
     MeasuredDrag {
         what: "Presence Vibrance with all of Presence on",
@@ -910,7 +910,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         },
         step: Step::Param(|p, at| set_field(p, "presence", "vibrance", 10.0 + 50.0 * at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [1, 4, 6],
+        steady_dispatches_in_each_view: [1, 4, 12],
     },
     MeasuredDrag {
         what: "Noise Reduction Luminance",
@@ -920,7 +920,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         },
         step: Step::Param(|p, at| p.set("luminance", 10.0 + 60.0 * at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [1, 4, 48],
+        steady_dispatches_in_each_view: [1, 4, 16],
     },
     MeasuredDrag {
         what: "Blur Amount",
@@ -992,21 +992,21 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[1],
         step: Step::Param(paint_strokes),
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [24, 108, 76],
+        steady_dispatches_in_each_view: [24, 108, 55],
     },
     MeasuredDrag {
         what: "Radial density over [Noise Reduction, Tone] with the overlay",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[2],
         step: Step::LayerDensity,
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [14, 28, 74],
+        steady_dispatches_in_each_view: [14, 28, 60],
     },
     MeasuredDrag {
         what: "Feather radius over [Noise Reduction, Tone] with the overlay",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
         step: Step::Param(|p, at| p.set("radius", 10.0 + 15.0 * at)),
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [12, 24, 64],
+        steady_dispatches_in_each_view: [12, 24, 52],
     },
     MeasuredDrag {
         what: "Blur Radius",
@@ -1016,7 +1016,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         },
         step: Step::Param(|p, at| p.set("radius", 10.0 + 6.0 * at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [12, 24, 72],
+        steady_dispatches_in_each_view: [12, 24, 48],
     },
 ];
 
@@ -1068,21 +1068,12 @@ impl OpenView {
     }
 }
 
-fn end_the_drag_before(eng: &Engine, rec: &EditRecord) {
-    const ONE_CORNER: RenderRequest = RenderRequest {
-        region: Some(Region::new(0, 0, 8, 8)),
-        ..FULL
-    };
-    settled_frame(eng, rec, ONE_CORNER);
-}
-
 fn dispatches_of_frames_at<const FRAMES: usize>(
     drag: &MeasuredDrag,
     OpenView { view, eng, photo }: &OpenView,
     steps: [f32; FRAMES],
 ) -> [u32; FRAMES] {
     let mut rec = photo.rec.clone();
-    end_the_drag_before(eng, &rec);
     eng.clear_caches();
     let id = (drag.build)(eng, &mut rec);
     steps.map(|at| {
@@ -1132,7 +1123,7 @@ fn a_steady_drag_reruns_only_the_dispatches_its_param_reaches() {
     assert!(slower_than_expected.is_empty(), "{slower_than_expected:#?}");
 }
 
-const FRAMES_OF_A_SWEEP: usize = 10;
+const FRAMES_OF_A_SWEEP: usize = 20;
 
 struct Sweep {
     of: MeasuredDrag,
@@ -1155,13 +1146,13 @@ fn sweeps_that_change_a_reach() -> [Sweep; 3] {
             "Feather radius from 0 to 60",
             |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
             |p, at| p.set("radius", 60.0 * at),
-            [78, 325, 1055],
+            [138, 493, 848],
         ),
         sweep(
             "Subject Feather from 0 to 50",
             |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
             |p, at| p.set("feather", 50.0 * at),
-            [303, 813, 343],
+            [593, 1538, 632],
         ),
         sweep(
             "Blur Radius from 0 to 60",
@@ -1172,7 +1163,7 @@ fn sweeps_that_change_a_reach() -> [Sweep; 3] {
                 on_the_stack(eng, rec, StackEntry::Tool(blur))
             },
             |p, at| p.set("radius", 60.0 * at),
-            [135, 727, 520],
+            [255, 1213, 1724],
         ),
     ]
 }
