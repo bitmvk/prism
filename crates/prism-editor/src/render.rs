@@ -536,11 +536,8 @@ impl State {
                                         rx1: u32,
                                         ry0: u32,
                                         ry1: u32|
-         -> Option<tiles::TileRange> {
-            let mut bx0 = u32::MAX;
-            let mut bx1 = 0u32;
-            let mut by0 = u32::MAX;
-            let mut by1 = 0u32;
+         -> Vec<tiles::TileRange> {
+            let mut missing = Vec::new();
             for ty in ry0..=ry1 {
                 for tx in rx0..=rx1 {
                     let slot = tiles::TileRef {
@@ -571,13 +568,10 @@ impl State {
                     {
                         continue;
                     }
-                    bx0 = bx0.min(tx);
-                    bx1 = bx1.max(tx);
-                    by0 = by0.min(ty);
-                    by1 = by1.max(ty);
+                    missing.push((tx, ty));
                 }
             }
-            (bx0 <= bx1 && by0 <= by1).then_some((bx0, bx1, by0, by1))
+            tiles::rectangles_covering(&missing)
         };
 
         let mut missing_bounds = |lvl: u8, rx0: u32, rx1: u32, ry0: u32, ry1: u32| {
@@ -590,11 +584,11 @@ impl State {
             && !dragging
             && level > 0
             && self.session.rendered.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS
-            && target_missing.is_some()
+            && !target_missing.is_empty()
         {
             let coarse = tiles::Pyramid::coarse_level(level);
             let (cx0, cx1, cy0, cy1) = pyramid.visible_tile_range(coarse, visible_uv);
-            if let Some((cvx0, cvx1, cvy0, cvy1)) = missing_bounds(coarse, cx0, cx1, cy0, cy1) {
+            for (cvx0, cvx1, cvy0, cvy1) in missing_bounds(coarse, cx0, cx1, cy0, cy1) {
                 jobs.push(make_batch(
                     coarse,
                     cvx0,
@@ -608,20 +602,20 @@ impl State {
             }
         }
 
-        if let Some((vx0, vx1, vy0, vy1)) = target_missing {
+        let the_visible_tiles_are_in_hand = target_missing.is_empty();
+        for (vx0, vx1, vy0, vy1) in target_missing {
             jobs.push(make_batch(
                 level, vx0, vx1, vy0, vy1, true, unsettled, quality,
             ));
         }
 
-        let the_visible_tiles_are_in_hand = target_missing.is_none();
         if ns == tiles::TileNamespace::Edited
             && quality == Quality::Final
             && !unsettled
             && the_visible_tiles_are_in_hand
         {
             for (rx0, rx1, ry0, ry1) in the_margin_rings_around((tx0, tx1, ty0, ty1), (gx, gy)) {
-                if let Some((bx0, bx1, by0, by1)) =
+                for (bx0, bx1, by0, by1) in
                     missing_bounds_asked(AskedAs::AMarginRing, level, rx0, rx1, ry0, ry1)
                 {
                     jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));

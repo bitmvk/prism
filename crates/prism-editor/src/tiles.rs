@@ -1036,6 +1036,44 @@ pub(crate) struct TilesInView {
 
 pub(crate) type TileRange = (u32, u32, u32, u32);
 
+fn bounds_of(tiles: impl Iterator<Item = (u32, u32)>) -> Option<TileRange> {
+    tiles.fold(None, |bounds, (tx, ty)| {
+        Some(match bounds {
+            None => (tx, tx, ty, ty),
+            Some((x0, x1, y0, y1)) => (x0.min(tx), x1.max(tx), y0.min(ty), y1.max(ty)),
+        })
+    })
+}
+
+fn tiles_in((x0, x1, y0, y1): TileRange) -> u64 {
+    u64::from(x1 - x0 + 1) * u64::from(y1 - y0 + 1)
+}
+
+type BandOfACut = fn((u32, u32), u32) -> bool;
+
+pub(crate) fn rectangles_covering(tiles: &[(u32, u32)]) -> Vec<TileRange> {
+    let Some(whole) = bounds_of(tiles.iter().copied()) else {
+        return Vec::new();
+    };
+    let (x0, x1, y0, y1) = whole;
+    let above_the_row: BandOfACut = |(_, ty), cut| ty <= cut;
+    let left_of_the_column: BandOfACut = |(tx, _), cut| tx <= cut;
+    let two_bands = (y0..y1)
+        .map(|cut| (cut, above_the_row))
+        .chain((x0..x1).map(|cut| (cut, left_of_the_column)))
+        .filter_map(|(cut, first_band)| {
+            let band = |first: bool| {
+                bounds_of((tiles.iter().copied()).filter(|&t| first_band(t, cut) == first))
+            };
+            Some([band(true)?, band(false)?])
+        })
+        .min_by_key(|bands| bands.map(tiles_in).iter().sum::<u64>());
+    match two_bands {
+        Some(bands) if bands.map(tiles_in).iter().sum::<u64>() < tiles_in(whole) => bands.to_vec(),
+        _ => vec![whole],
+    }
+}
+
 impl TilesInView {
     fn shows_the_same_view_as(self, other: Self) -> bool {
         self.grid.crop == other.grid.crop

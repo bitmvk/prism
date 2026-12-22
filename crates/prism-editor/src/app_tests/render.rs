@@ -6373,3 +6373,65 @@ fn a_zoomed_desktop_drag_renders_its_tiles_at_the_target_level_until_it_is_slow(
     );
     settle(&mut rt, "the drag's tiles", idle);
 }
+
+fn covered_by(rectangles: &[tiles::TileRange], (tx, ty): (u32, u32)) -> usize {
+    rectangles
+        .iter()
+        .filter(|(x0, x1, y0, y1)| (*x0..=*x1).contains(&tx) && (*y0..=*y1).contains(&ty))
+        .count()
+}
+
+#[test]
+fn a_diagonal_pan_asks_for_the_two_bands_it_uncovered_rather_than_the_whole_view() {
+    let (columns, rows) = (6u32, 10u32);
+    let uncovered: Vec<(u32, u32)> = (0..rows)
+        .flat_map(|ty| (0..columns).map(move |tx| (tx, ty)))
+        .filter(|&(tx, ty)| tx == columns - 1 || ty == rows - 1)
+        .collect();
+    let asked = tiles::rectangles_covering(&uncovered);
+    assert_eq!(asked.len(), 2);
+    for ty in 0..rows {
+        for tx in 0..columns {
+            let wanted = usize::from(uncovered.contains(&(tx, ty)));
+            assert_eq!(covered_by(&asked, (tx, ty)), wanted, "tile {tx},{ty}");
+        }
+    }
+}
+
+#[test]
+fn every_missing_tile_is_asked_for_once_and_never_over_more_than_the_box_around_them() {
+    const SIDE: u32 = 4;
+    let grid: Vec<(u32, u32)> = (0..SIDE)
+        .flat_map(|ty| (0..SIDE).map(move |tx| (tx, ty)))
+        .collect();
+    for set in 0u32..1 << grid.len() {
+        let missing: Vec<(u32, u32)> = grid
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| set >> at & 1 == 1)
+            .map(|(_, &tile)| tile)
+            .collect();
+        let asked = tiles::rectangles_covering(&missing);
+        assert!(asked.len() <= 2, "{set:#x}: {asked:?}");
+        assert!(
+            missing.iter().all(|&tile| covered_by(&asked, tile) == 1),
+            "{set:#x}: {asked:?}"
+        );
+        assert!(
+            grid.iter().all(|&tile| covered_by(&asked, tile) <= 1),
+            "{set:#x} asks for a tile twice: {asked:?}"
+        );
+        let area: usize = grid.iter().map(|&tile| covered_by(&asked, tile)).sum();
+        let around = |pick: fn(&(u32, u32)) -> u32| {
+            let along = missing.iter().map(pick);
+            along
+                .clone()
+                .max()
+                .map_or(0, |max| max + 1 - along.min().unwrap_or(0))
+        };
+        assert!(
+            area <= (around(|t| t.0) * around(|t| t.1)) as usize,
+            "{set:#x}: {asked:?}"
+        );
+    }
+}
