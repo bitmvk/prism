@@ -1284,6 +1284,85 @@ pub fn mangle(block: &str, prefix: &str) -> Result<String, ShaderError> {
     Ok(mangle_names(block, prefix)?.0)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Module,
+    StructMembers,
+    Function,
+}
+
+struct Word<'s> {
+    text: &'s str,
+    range: std::ops::Range<usize>,
+    scope: Scope,
+    char_before: Option<char>,
+    char_after: Option<char>,
+}
+
+impl Word<'_> {
+    fn names_a_struct_member(&self) -> bool {
+        self.char_before == Some('.')
+            || (self.scope == Scope::StructMembers && self.char_after == Some(':'))
+    }
+
+    fn names_an_attribute(&self) -> bool {
+        self.char_before == Some('@')
+    }
+}
+
+fn words(code_without_comments: &str) -> Vec<Word<'_>> {
+    static TOKEN: OnceLock<Regex> = OnceLock::new();
+    let token = TOKEN.get_or_init(|| {
+        Regex::new(
+            r"(?<word>[\p{XID_Start}_]\p{XID_Continue}*)|(?<number>[0-9][0-9A-Za-z_.]*)|[{}]",
+        )
+        .unwrap()
+    });
+    let visible = |c: &char| !c.is_whitespace();
+    let mut words: Vec<Word> = Vec::new();
+    let (mut scope, mut depth) = (Scope::Module, 0usize);
+    for found in token.captures_iter(code_without_comments) {
+        let whole = found.get(0).expect("a match has a whole");
+        if found.name("word").is_some() {
+            words.push(Word {
+                text: whole.as_str(),
+                range: whole.range(),
+                scope,
+                char_before: (code_without_comments[..whole.start()].chars())
+                    .rev()
+                    .find(visible),
+                char_after: code_without_comments[whole.end()..].chars().find(visible),
+            });
+        } else if whole.as_str() == "{" {
+            if depth == 0 {
+                let opens_a_struct = matches!(words.as_slice(), [.., before_its_name, _] if before_its_name.text == "struct");
+                scope = match opens_a_struct {
+                    true => Scope::StructMembers,
+                    false => Scope::Function,
+                };
+            }
+            depth += 1;
+        } else if whole.as_str() == "}" {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                scope = Scope::Module;
+            }
+        }
+    }
+    words
+}
+
+fn module_constants<'s>(words: &[Word<'s>]) -> HashSet<&'s str> {
+    (words.windows(2))
+        .filter(|pair| {
+            pair[0].text == "const"
+                && pair[0].scope == Scope::Module
+                && !pair[0].names_an_attribute()
+        })
+        .map(|pair| pair[1].text)
+        .collect()
+}
+
 pub(crate) fn mangle_names(
     block: &str,
     prefix: &str,
@@ -1293,25 +1372,19 @@ pub(crate) fn mangle_names(
         .difference(prelude_names())
         .cloned()
         .collect();
-    static IDENT: OnceLock<Regex> = OnceLock::new();
-    let re = IDENT.get_or_init(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").unwrap());
-    let skip = comments(block);
+    let code = without_comments(block);
+    let words = words(&code);
+    let constants_naga_drops_when_untyped = module_constants(&words);
     let mut out = String::with_capacity(block.len() + 64);
     let mut last = 0;
-    for m in re.find_iter(block) {
-        if skip.iter().any(|r| r.contains(&m.start())) {
-            continue;
-        }
-        let prev = block[..m.start()]
-            .chars()
-            .rev()
-            .find(|c| !c.is_whitespace());
-        out.push_str(&block[last..m.start()]);
-        if names.contains(m.as_str()) && prev != Some('.') && prev != Some('@') {
+    for word in &words {
+        let is_the_tools =
+            names.contains(word.text) || constants_naga_drops_when_untyped.contains(word.text);
+        if is_the_tools && !word.names_a_struct_member() && !word.names_an_attribute() {
+            out.push_str(&block[last..word.range.start]);
             out.push_str(prefix);
+            last = word.range.start;
         }
-        out.push_str(m.as_str());
-        last = m.end();
     }
     out.push_str(&block[last..]);
     Ok((out, names))
@@ -1637,5 +1710,47 @@ mod tests {
             m,
             "// helper: see helper.wgsl\nfn t0_helper() -> f32 { /* helper */ return 1.0; }"
         );
+    }
+
+    #[test]
+    fn mangling_prefixes_the_constants_of_a_module_whether_or_not_they_have_a_type() {
+        let block = "const TYPED: f32 = 1.0;\nconst UNTYPED = 2.0;\nconst\n  SUM=TYPED+UNTYPED;\n\
+                     fn f() -> f32 { return SUM * UNTYPED; }";
+        assert_eq!(
+            mangle(block, "t0_").unwrap(),
+            "const t0_TYPED: f32 = 1.0;\nconst t0_UNTYPED = 2.0;\nconst\n  t0_SUM=t0_TYPED+t0_UNTYPED;\n\
+             fn t0_f() -> f32 { return t0_SUM * t0_UNTYPED; }"
+        );
+    }
+
+    #[test]
+    fn mangling_is_not_fooled_by_what_only_looks_like_a_constant_of_the_module() {
+        let block = "// const commented = 1.0;\n/* const blocked = 1.0; /* const nested = 1.0; */ */\n\
+                     struct S { commented: f32, blocked: f32, nested: f32 }\n\
+                     fn f(s: S) -> f32 {\n    const local = 3.0;\n    { const deeper = 4.0; }\n    \
+                     let blocked = local;\n    return s.commented + s.nested + blocked;\n}\n\
+                     fn g(local: f32, deeper: f32) -> f32 { return local + deeper; }";
+        assert_eq!(
+            mangle(block, "t0_").unwrap(),
+            (block.replace("struct S", "struct t0_S"))
+                .replace("s: S", "s: t0_S")
+                .replace("fn f", "fn t0_f")
+                .replace("fn g", "fn t0_g")
+        );
+    }
+
+    #[test]
+    fn mangling_a_constant_leaves_members_and_literals_that_spell_the_same_alone() {
+        let block = "const radius = 3.0;\nconst f = 2.0;\nconst größe = 5.0;\nconst gr = 6.0;\n\
+                     struct S { @align(16) radius: f32, f : vec2f }\n\
+                     fn g(s: S) -> f32 { return s.radius * radius + s.f.x * f + 1.0f + 0x0f + größe + gr; }";
+        let mangled = mangle(block, "t0_").unwrap();
+        assert_eq!(
+            mangled,
+            "const t0_radius = 3.0;\nconst t0_f = 2.0;\nconst t0_größe = 5.0;\nconst t0_gr = 6.0;\n\
+             struct t0_S { @align(16) radius: f32, f : vec2f }\n\
+             fn t0_g(s: t0_S) -> f32 { return s.radius * t0_radius + s.f.x * t0_f + 1.0f + 0x0f + t0_größe + t0_gr; }"
+        );
+        parse(&mangled).unwrap();
     }
 }
