@@ -183,12 +183,8 @@ fn release_an_exposure_drag_while_zoomed(
     settle(&mut rt, "the tool is in", idle);
     hold_a_pointer_down(&mut rt.state);
     rt.update(|s, _| set_param(s, id, &exposure(), 0.5, Progress::GestureStep));
-    settle(&mut rt, "the look of the held drag", |s| {
-        s.session.published.look.as_ref().is_some_and(|look| {
-            look.edit_rev == s.session.doc.drawn_version()
-                && !s.session.jobs.look_while_zoomed.job.is_pending()
-        })
-    });
+    settle(&mut rt, "the held drag", idle);
+    the_published_look_is_of_the_drawn_version(&rt);
     before_the_release(&rt);
     let readbacks_before = crate::test_seam::readbacks().len();
     let_the_pointer_go(&mut rt.state);
