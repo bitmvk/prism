@@ -315,7 +315,7 @@ pub(crate) fn start_batch(s: &mut State, kind: BatchKind) {
     if kind == BatchKind::Reset {
         reset_at_once(s);
     }
-    start_jobs_while_there_is_room(s);
+    start_the_next_job_if_there_is_room(s);
     finish_batch_if_done(s);
 }
 
@@ -359,21 +359,30 @@ fn remake_thumbs(s: &mut State, ids: &[PhotoId]) {
     lib.thumbs.rewrite(rewrites);
 }
 
-pub(super) fn start_jobs_while_there_is_room(s: &mut State) -> bool {
+enum NextPhoto {
+    Stays,
+    IsCounted,
+    HasItsJob,
+}
+
+pub(super) fn start_the_next_job_if_there_is_room(s: &mut State) -> bool {
     let mut moved_on = false;
     while s
         .lib
         .batch
         .as_ref()
         .is_some_and(|b| b.has_room_for_a_job(&s.lib.export_line))
-        && start_or_count_the_next_photo(s)
     {
-        moved_on = true;
+        match start_or_count_the_next_photo(s) {
+            NextPhoto::Stays => break,
+            NextPhoto::IsCounted => moved_on = true,
+            NextPhoto::HasItsJob => return true,
+        }
     }
     moved_on
 }
 
-pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
+fn start_or_count_the_next_photo(s: &mut State) -> NextPhoto {
     let ctx = s
         .engine
         .cloned()
@@ -390,19 +399,19 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
     );
     let lib = &mut s.lib;
     let Some(b) = lib.batch.as_mut().filter(|b| b.run == Run::Going) else {
-        return false;
+        return NextPhoto::Stays;
     };
     let Some(&id) = b.todo.front() else {
-        return false;
+        return NextPhoto::Stays;
     };
     let cannot_be_worked_on = lib.library.get(id).is_none() || ctx.is_none();
     if cannot_be_worked_on && b.in_flight > 0 {
-        return false;
+        return NextPhoto::Stays;
     }
     let Some(p) = lib.library.get(id) else {
         b.todo.pop_front();
         b.failed.push("a photo was removed".into());
-        return true;
+        return NextPhoto::IsCounted;
     };
     let handle = FileHandle::from_provider(
         p.name.clone(),
@@ -434,11 +443,11 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
             let wait = b.gpu_wait.get_or_insert(GpuWait::begins(clock));
             wait.polled(clock);
             if !engine_cannot_start && !wait.left().is_zero() {
-                return false;
+                return NextPhoto::Stays;
             }
             b.todo.pop_front();
             b.skipped.push(NotStarted::TheGpuCannotStart);
-            return true;
+            return NextPhoto::IsCounted;
         }
         (BatchKind::Reset, _) => unreachable!("a reset is finished when it starts"),
     };
@@ -446,11 +455,12 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
     b.in_flight += 1;
     b.gpu_wait = None;
     lib.batch_jobs.push_back(id, job);
-    true
+    crate::test_seam::reached(crate::test_seam::At::BatchJobQueued);
+    NextPhoto::HasItsJob
 }
 
 pub(crate) fn start_the_waiting_batch(s: &mut State) {
-    start_jobs_while_there_is_room(s);
+    start_the_next_job_if_there_is_room(s);
     finish_batch_if_done(s);
 }
 
@@ -533,7 +543,7 @@ fn finish_message(b: &Batch, left_out: Option<LeftOut>) -> (String, ToastKind) {
 
 pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
     let landed = land_batch(s);
-    let moved_on = start_jobs_while_there_is_room(s);
+    let moved_on = start_the_next_job_if_there_is_room(s);
     finish_batch_if_done(s);
     if let Some(next_poll) = s
         .lib

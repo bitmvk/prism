@@ -2920,6 +2920,29 @@ fn a_batch_waiting_for_the_engine_says_so_and_starts_as_the_engine_is_set() {
 }
 
 #[test]
+fn one_pass_queues_one_export_job_even_if_that_photo_has_already_opened() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    export_three_and_wait_for_a_lost_engine(&mut rt, &media);
+    let line = rt.state.lib.export_line();
+    crate::test_seam::on(crate::test_seam::At::BatchJobQueued, move || {
+        let gives_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while line.someone_is_opening() {
+            assert!(
+                std::time::Instant::now() < gives_up,
+                "the queued job never opened its photo"
+            );
+            std::thread::yield_now();
+        }
+    });
+    let keyed = crate::render::make_engine(crate::render::own_gpu().unwrap()).unwrap();
+    rt.state.set_engine(keyed);
+    assert_eq!(rt.state.lib.batch.as_ref().map(|b| b.jobs_built()), Some(1));
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 3 photos");
+}
+
+#[test]
 fn a_batch_waiting_for_an_engine_that_cannot_start_ends_with_the_photos_not_started_skipped() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);

@@ -616,6 +616,11 @@ impl LibraryUi {
     }
 
     #[cfg(test)]
+    pub(crate) fn export_line(&self) -> Arc<ExportLine> {
+        Arc::clone(&self.export_line)
+    }
+
+    #[cfg(test)]
     pub(crate) fn wait_until_the_batch_and_copy_jobs_ran(
         &self,
         deadline: std::time::Instant,
