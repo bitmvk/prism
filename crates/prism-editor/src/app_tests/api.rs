@@ -171,6 +171,68 @@ fn a_photo_opened_on_the_phone_publishes_its_look_once_the_shell_switches_to_the
     );
 }
 
+fn release_an_exposure_drag_while_zoomed(
+    before_the_release: impl FnOnce(&Runtime<State>),
+) -> (Runtime<State>, Vec<(u32, u32)>) {
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
+    settle(&mut rt, "on the desktop", idle);
+    zoom_to_200_percent(&mut rt);
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
+    let id = rt.state.open_committed_tool().unwrap();
+    settle(&mut rt, "the tool is in", idle);
+    hold_a_pointer_down(&mut rt.state);
+    rt.update(|s, _| set_param(s, id, &exposure(), 0.5, Progress::GestureStep));
+    settle(&mut rt, "the held drag", idle);
+    the_published_look_is_of_the_drawn_version(&rt);
+    before_the_release(&rt);
+    let readbacks_before = crate::test_seam::readbacks().len();
+    let_the_pointer_go(&mut rt.state);
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::Completed));
+    settle(&mut rt, "the release settled", idle);
+    let readbacks = crate::test_seam::readbacks()[readbacks_before..].to_vec();
+    (rt, readbacks)
+}
+
+fn read_by_the_look_job((width, height): (u32, u32)) -> bool {
+    width.max(height) == crate::readback::LOOK_LONG_EDGE_PX
+}
+
+fn the_published_look_is_of_the_drawn_version(rt: &Runtime<State>) {
+    assert_eq!(
+        rt.state.session.published.look.as_ref().unwrap().edit_rev,
+        rt.state.session.doc.drawn_version()
+    );
+}
+
+#[test]
+fn releasing_a_slider_while_zoomed_reads_the_look_back_once() {
+    let (rt, readbacks) = release_an_exposure_drag_while_zoomed(|_| {});
+    assert!(
+        readbacks.len() == 1 && !read_by_the_look_job(readbacks[0]),
+        "the fit refresh delivers the look: {readbacks:?}"
+    );
+    the_published_look_is_of_the_drawn_version(&rt);
+}
+
+#[test]
+fn a_superseded_fit_refresh_leaves_the_zoomed_look_to_be_asked_for_again() {
+    let (rt, readbacks) = release_an_exposure_drag_while_zoomed(|rt| {
+        let wanted = rt.state.preview_asks.wanted();
+        let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        crate::test_seam::on(crate::test_seam::At::PreviewRendered, move || {
+            if once.swap(false, Ordering::SeqCst) {
+                wanted.supersede_from_a_worker();
+            }
+        });
+    });
+    assert!(
+        readbacks.iter().copied().any(read_by_the_look_job),
+        "the look job runs after all: {readbacks:?}"
+    );
+    the_published_look_is_of_the_drawn_version(&rt);
+}
+
 fn readbacks_of_a_settled_edit(rt: &mut Runtime<State>) -> Vec<(u32, u32)> {
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
     let id = rt.state.open_committed_tool().unwrap();
@@ -738,6 +800,23 @@ fn the_histogram_shown_before_the_first_render_lands_gets_its_look_without_an_ed
     assert!(
         api::photo_histogram(&rt.state).is_some(),
         "the look is published for the shown histogram"
+    );
+}
+
+#[test]
+fn the_frame_that_lands_a_render_without_the_shown_histogram_asks_for_one_with_it() {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(&mut rt, "test.png", photo_png());
+    settle(&mut rt, "the first render is asked", |s| {
+        s.session.jobs.rendered.in_flight() && !s.has_preview
+    });
+    rt.update(|s, _| api::show_the_photo_histogram(s, true));
+    settle(&mut rt, "the first render lands", |s| s.has_preview);
+    assert!(
+        rt.state.session.jobs.rendered.in_flight(),
+        "nothing else may be running that would wake the app to ask later"
     );
 }
 

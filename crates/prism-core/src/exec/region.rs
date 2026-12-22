@@ -113,6 +113,16 @@ impl Region {
             Region::new(bound.x, bound.y, ALIGN, ALIGN)
         }
     }
+    pub(super) fn texels(&self) -> u64 {
+        self.w.max(0) as u64 * self.h.max(0) as u64
+    }
+    pub(super) fn is_worth_cropping_to(self, part: Self) -> bool {
+        const PERCENT_OF_THE_PART_A_CROP_MUST_SAVE: u64 = 50;
+        let saved = self.texels().saturating_sub(part.texels());
+        self.intersect(part) == part
+            && !part.is_empty()
+            && saved * 100 >= part.texels() * PERCENT_OF_THE_PART_A_CROP_MUST_SAVE
+    }
     pub fn is_empty(&self) -> bool {
         self.w <= 0 || self.h <= 0
     }
@@ -125,4 +135,21 @@ pub(crate) fn padded(px: Size) -> Region {
         ceil_to(px.w as i32, ALIGN),
         ceil_to(px.h as i32, ALIGN),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crop_is_worth_it_only_when_it_drops_half_of_what_stays_and_stays_inside() {
+        let part = Region::new(64, 64, 256, 256);
+        assert!(part.expand(64).is_worth_cropping_to(part));
+        assert!(!part.expand(16).is_worth_cropping_to(part));
+        assert!(!part.is_worth_cropping_to(part));
+        let partly_outside = Region::new(0, 0, 512, 128);
+        assert!(!partly_outside.is_worth_cropping_to(part));
+        let nothing = Region::new(64, 64, 0, 0);
+        assert!(!part.is_worth_cropping_to(nothing));
+    }
 }

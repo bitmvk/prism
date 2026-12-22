@@ -24,7 +24,7 @@ impl<'a> Exec<'a> {
         let developed = Stop::BeforeStack {
             raw_tools: self.res.raw_tool_count(),
         };
-        let pass = self.sub_pass(src.clone(), scale, developed, None)?;
+        let pass = self.sub_pass(src.clone(), scale, developed, Switches::direct_from(None))?;
         self.in_sub_pass(pass, |ex| ex.get_or_build_analysis_base(reader))
     }
 
@@ -37,7 +37,9 @@ impl<'a> Exec<'a> {
             self.res,
             self.res.raw_key(),
             self.res.key_rendered_before(ms.id),
+            self.ctx.analysis_develop,
             self.pass.plan.layout.host_data.generation(),
+            self.pass.shared_content_tools_may_read,
         )
         .derive((scale.bits(), canon.size));
         (key, frame, scale)
@@ -68,7 +70,8 @@ impl<'a> Exec<'a> {
                 canon.clone(),
                 scale,
                 Stop::Before(ms.id),
-                Some((base, scale)),
+                Switches::direct_from(Some((base, scale)))
+                    .keeping_the_analysis_before(self.pass.switches.live, ms.id),
             )?;
             let prefilter = self.in_sub_pass(pass, |ex| {
                 let out = ex.whole_out();
@@ -104,7 +107,12 @@ impl<'a> Exec<'a> {
     ) -> Result<Img> {
         let key: Key<RangeMaskKey> = input.key.derive(self.res.instance_key(inst));
         self.submit();
-        let pass = self.sub_pass(self.canonical(), input.scale, Stop::Before(ms.id), None)?;
+        let pass = self.sub_pass(
+            self.canonical(),
+            input.scale,
+            Stop::Before(ms.id),
+            Switches::direct_from(None),
+        )?;
         let frame_px = FramePixels {
             img: input.img.clone(),
             frame: input.frame,
@@ -274,26 +282,41 @@ impl<'a> Exec<'a> {
     fn get_or_build_analysis_base(&mut self, reader: AnalysisReader) -> Result<Img> {
         let scale = self.pass.scale;
         let key: Key<AnalysisBaseKey> = self.proxy_content().derive((scale.bits(), reader));
-        if let Some(img) = self.eng.caches.analysis_base(&key, reader, &self.ctx.hold) {
+        let develop = self.ctx.analysis_develop;
+        let kept = (self.eng.caches)
+            .analysis_base(&key, reader, develop, &self.ctx.hold)
+            .or_else(|| self.ctx.base_only_this_render_reads(&key));
+        if let Some(img) = kept {
             return Ok(img);
         }
         let frame = source_frame(self.pass.src.size);
         let full = self.padded_px(frame, scale);
         let base = self.texture_a_cache_keeps(full.size(), ANALYSIS_BASE_FORMAT, "analysis base");
-        match self.cached_proxy_at_least(scale) {
+        let proxy = match develop {
+            AnalysisDevelop::DirectOrFromACachedProxy => self.cached_proxy_at_least(scale),
+            AnalysisDevelop::AlwaysDirect => None,
+        };
+        let developed_directly = proxy.is_none();
+        match proxy {
             Some((proxy, proxy_scale)) => {
                 self.downsample_proxy(&proxy, proxy_scale, &base, full, scale)?
             }
             None => self.develop_into(&base, full, scale)?,
         }
-        self.eng.caches.keep_analysis_base(
-            AnalysisBase {
-                key,
-                reader,
-                img: base.clone(),
-            },
-            &self.ctx.hold,
-        );
+        match develop {
+            AnalysisDevelop::DirectOrFromACachedProxy => self.eng.caches.keep_analysis_base(
+                AnalysisBase {
+                    key,
+                    reader,
+                    developed_directly,
+                    img: base.clone(),
+                },
+                &self.ctx.hold,
+            ),
+            AnalysisDevelop::AlwaysDirect => {
+                self.ctx.keep_base_from_other_renders(key, base.clone());
+            }
+        }
         Ok(base)
     }
 }

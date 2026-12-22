@@ -216,6 +216,87 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
     assert_eq!((size.w, size.h), (320, 200));
 }
 
+fn a_signal_that_a_decode_waits_for_earlier_releases() -> std::sync::mpsc::Receiver<()> {
+    let (waits, waiting) = std::sync::mpsc::channel();
+    let waits = std::sync::Mutex::new(waits);
+    crate::test_seam::on(
+        crate::test_seam::At::DecodeWaitsForEarlierReleases,
+        move || {
+            let _ = waits.lock().unwrap().send(());
+        },
+    );
+    waiting
+}
+
+#[test]
+fn the_next_photo_is_decoded_only_once_the_closed_one_is_released() {
+    let mut rt = opened();
+    let eng = rt.state.engine.cloned().expect("engine");
+    let (let_it_release, held) = std::sync::mpsc::channel::<()>();
+    rt.state.released.release_later(Box::new(move || {
+        let _ = held.recv();
+    }));
+    let decode_is_waiting = a_signal_that_a_decode_waits_for_earlier_releases();
+    rt.update(|s, _| {
+        s.end_session();
+        s.open(FileHandle::from_bytes("b.png", photo_png2()));
+    });
+    decode_is_waiting
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the decode waits for the release");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.open_in_flight(),
+        "the decode waits for the release"
+    );
+    assert_eq!(
+        eng.source_count(),
+        1,
+        "the closed photo still holds its source"
+    );
+
+    let_it_release.send(()).expect("the release waits");
+    settle(&mut rt, "the next photo opens", |s| {
+        s.has_preview && idle(s)
+    });
+    assert_eq!(eng.source_count(), 1, "one photo is held, the new one");
+}
+
+#[test]
+fn closing_a_photo_shows_no_modal_while_it_is_released() {
+    let mut rt = opened();
+    let (let_it_release, held) = std::sync::mpsc::channel::<()>();
+    rt.state.released.release_later(Box::new(move || {
+        let _ = held.recv();
+    }));
+    rt.update(|s, _| s.end_session());
+    rt.frame(1.0 / 60.0);
+    assert!(!crate::photo_loader::is_blocking(&rt.state));
+    assert!(rt.find(crate::photo_loader::keys::DIALOG).is_none());
+    let_it_release.send(()).expect("the release waits");
+}
+
+struct CountsItsReads(Arc<std::sync::atomic::AtomicUsize>);
+
+impl rune::FileHandleProvider for CountsItsReads {
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(std::io::Cursor::new(photo_png())))
+    }
+}
+
+#[test]
+fn a_superseded_open_does_not_read_its_file() {
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU").engine;
+    let session = crate::session::Session::none(&crate::jobs::AppWake::default());
+    let superseded = session.life();
+    drop(session);
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let photo = FileHandle::from_provider("a.png", CountsItsReads(reads.clone()));
+    assert!(open_photo_here(&eng, &superseded, photo).is_err());
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 #[test]
 fn a_superseded_open_result_is_ignored() {
     let mut rt = opened();

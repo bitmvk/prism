@@ -107,8 +107,8 @@ fn what_a_second_render_of_an_unchanged_record_creates_and_uploads() {
         textures_created: 1,
         buffers_created: 0,
         bind_groups_created: 0,
-        submits: 12,
-        uploaded_payload_bytes: 3840,
+        submits: 6,
+        uploaded_payload_bytes: 1920,
     };
     assert_eq!(counts(&eng) - before, want);
 }
@@ -133,11 +133,11 @@ fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
     });
     preview(&eng, &rec);
     let want = GpuCounts {
-        textures_created: 12,
+        textures_created: 5,
         buffers_created: 1,
-        bind_groups_created: 24,
-        submits: 12,
-        uploaded_payload_bytes: 16688,
+        bind_groups_created: 11,
+        submits: 6,
+        uploaded_payload_bytes: 8624,
     };
     assert_eq!(counts(&eng) - before, want);
 }
@@ -157,11 +157,11 @@ fn what_a_tiled_export_creates_and_uploads() {
     )
     .unwrap();
     let want = GpuCounts {
-        textures_created: 17,
+        textures_created: 15,
         buffers_created: 0,
-        bind_groups_created: 39,
-        submits: 12,
-        uploaded_payload_bytes: 87424,
+        bind_groups_created: 37,
+        submits: 6,
+        uploaded_payload_bytes: 42624,
     };
     assert_eq!(counts(&eng) - before, want);
 }

@@ -5,11 +5,11 @@ pub(crate) mod view;
 use crate::clock_debounce::ClockDebounce;
 use crate::document::Document;
 use crate::jobs::{AppWake, Background};
-use crate::open::{EmbeddedOut, OpenErr, Opened, ProxyUpgradeOut};
+use crate::open::{EmbeddedSlot, OpenErr, Opened, ProxyUpgradeOut};
 use crate::render::{PreviewOut, SLOW_RENDER_MS};
 use prism_core::edit::SourceId;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -59,6 +59,14 @@ pub(crate) struct SessionJobs {
     pub(crate) curve_histograms: crate::curve_histograms::CurveHistograms,
     pub(crate) look_builds: Background<crate::desktop::scopes::BuiltFromTheLook>,
     pub(crate) look_while_zoomed: LookWhileZoomed,
+    pub(crate) reads_of_the_fit: Option<FitReads>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FitReads {
+    pub(crate) ticket: crate::preview::Ticket,
+    pub(crate) edit_rev: crate::document::DrawnVersion,
+    pub(crate) readbacks: crate::readback::ReadbacksWanted,
 }
 
 pub(crate) struct LookWhileZoomed {
@@ -86,6 +94,7 @@ impl SessionJobs {
                 job: wake.background(),
                 asked_for: None,
             },
+            reads_of_the_fit: None,
         }
     }
 }
@@ -102,6 +111,7 @@ pub(crate) struct OpenPhoto {
     pub(crate) name: String,
     pub(crate) exif: Option<Arc<[u8]>>,
     pub(crate) key: Option<SourceId>,
+    pub(crate) raw_defaults: crate::open::RawDefaults,
 }
 
 #[derive(Debug)]
@@ -142,7 +152,7 @@ pub(crate) struct ShownPreview {
     pub(crate) fit: crate::session::view::FitBase,
     pub(crate) open_stage: crate::open::OpenStage,
     pub(crate) uses_binned_stage: bool,
-    pub(crate) embedded_session: SessionId,
+    pub(crate) awaited_preview: Option<EmbeddedSlot>,
     pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
 }
@@ -398,6 +408,7 @@ impl Session {
             name: o.name,
             exif: o.source_exif,
             key: Some(o.key),
+            raw_defaults: opening.raw_defaults,
         };
         let mut doc = Document::default();
         doc.open(o.rec);
@@ -411,8 +422,10 @@ impl Session {
 pub(crate) struct Opening {
     next_jobs: SessionJobs,
     pub(crate) opened: Background<Result<Opened, OpenErr>>,
-    pub(crate) embedded: Arc<Mutex<Option<EmbeddedOut>>>,
+    pub(crate) embedded: EmbeddedSlot,
+    pub(crate) early_picture: Option<crate::gpu_image::GpuImage>,
     library_photo: Option<crate::library::PhotoId>,
+    pub(crate) raw_defaults: crate::open::RawDefaults,
 }
 
 impl Opening {
@@ -420,8 +433,10 @@ impl Opening {
         Self {
             next_jobs: SessionJobs::new(wake),
             opened: wake.background(),
-            embedded: Arc::default(),
+            embedded: EmbeddedSlot::default(),
+            early_picture: None,
             library_photo,
+            raw_defaults: Default::default(),
         }
     }
 

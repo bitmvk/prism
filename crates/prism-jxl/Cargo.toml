@@ -7,6 +7,9 @@ publish = false
 links = "jxl"
 description = "Prism's own encode-only binding to libjxl (JPEG XL)"
 
+[lints]
+workspace = true
+
 [build-dependencies]
 prism-lint = { path = "../prism-lint" }
 toml.workspace = true

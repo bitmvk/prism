@@ -53,7 +53,7 @@ impl State {
     }
 
     pub(crate) fn preview_aspect(&self) -> crate::geometry::Aspect {
-        if let Some(aspect) = self.view_aspect() {
+        if let Some(aspect) = self.early_picture_aspect().or_else(|| self.view_aspect()) {
             aspect
         } else if self.session.shown.frame_px.width > 0 && self.session.shown.frame_px.height > 0 {
             crate::geometry::Aspect::of_frame(self.session.shown.frame_px)
@@ -364,7 +364,12 @@ impl State {
         {
             return;
         }
-        let on_screen = self.on_screen_tiles(grid.namespace);
+        let original = &self.session.original;
+        let spared_by_eviction = match original.armed() || original.holding() {
+            true => tiles::TileNamespace::Original,
+            false => grid.namespace,
+        };
+        let on_screen = self.on_screen_tiles(spared_by_eviction);
         let committed = self
             .session
             .rendered
@@ -472,7 +477,7 @@ impl State {
         );
         let engine_epoch = self.engine.epoch();
         let uses_binned_stage = self.session.shown.uses_binned_stage;
-        let live = self.live_edit.filter(|_| quality == Quality::Interactive);
+        let live = (self.session.doc.live_edit()).filter(|_| quality == Quality::Interactive);
         let a_drag_redevelops_the_raw = live.is_some_and(|id| develops_the_raw(&rec, id));
         let life = self.session.life();
         let fit = self.fit_room();
@@ -536,11 +541,8 @@ impl State {
                                         rx1: u32,
                                         ry0: u32,
                                         ry1: u32|
-         -> Option<tiles::TileRange> {
-            let mut bx0 = u32::MAX;
-            let mut bx1 = 0u32;
-            let mut by0 = u32::MAX;
-            let mut by1 = 0u32;
+         -> Vec<tiles::TileRange> {
+            let mut missing = Vec::new();
             for ty in ry0..=ry1 {
                 for tx in rx0..=rx1 {
                     let slot = tiles::TileRef {
@@ -571,13 +573,10 @@ impl State {
                     {
                         continue;
                     }
-                    bx0 = bx0.min(tx);
-                    bx1 = bx1.max(tx);
-                    by0 = by0.min(ty);
-                    by1 = by1.max(ty);
+                    missing.push((tx, ty));
                 }
             }
-            (bx0 <= bx1 && by0 <= by1).then_some((bx0, bx1, by0, by1))
+            tiles::rectangles_covering(&missing)
         };
 
         let mut missing_bounds = |lvl: u8, rx0: u32, rx1: u32, ry0: u32, ry1: u32| {
@@ -590,11 +589,11 @@ impl State {
             && !dragging
             && level > 0
             && self.session.rendered.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS
-            && target_missing.is_some()
+            && !target_missing.is_empty()
         {
             let coarse = tiles::Pyramid::coarse_level(level);
             let (cx0, cx1, cy0, cy1) = pyramid.visible_tile_range(coarse, visible_uv);
-            if let Some((cvx0, cvx1, cvy0, cvy1)) = missing_bounds(coarse, cx0, cx1, cy0, cy1) {
+            for (cvx0, cvx1, cvy0, cvy1) in missing_bounds(coarse, cx0, cx1, cy0, cy1) {
                 jobs.push(make_batch(
                     coarse,
                     cvx0,
@@ -608,20 +607,20 @@ impl State {
             }
         }
 
-        if let Some((vx0, vx1, vy0, vy1)) = target_missing {
+        let the_visible_tiles_are_in_hand = target_missing.is_empty();
+        for (vx0, vx1, vy0, vy1) in target_missing {
             jobs.push(make_batch(
                 level, vx0, vx1, vy0, vy1, true, unsettled, quality,
             ));
         }
 
-        let the_visible_tiles_are_in_hand = target_missing.is_none();
         if ns == tiles::TileNamespace::Edited
             && quality == Quality::Final
             && !unsettled
             && the_visible_tiles_are_in_hand
         {
             for (rx0, rx1, ry0, ry1) in the_margin_rings_around((tx0, tx1, ty0, ty1), (gx, gy)) {
-                if let Some((bx0, bx1, by0, by1)) =
+                for (bx0, bx1, by0, by1) in
                     missing_bounds_asked(AskedAs::AMarginRing, level, rx0, rx1, ry0, ry1)
                 {
                     jobs.push(make_batch(level, bx0, bx1, by0, by1, false, false, quality));
@@ -629,7 +628,7 @@ impl State {
             }
         }
 
-        self.tile_worker.set_jobs(jobs);
+        self.tile_worker.set_jobs(around, jobs);
         if (ns == tiles::TileNamespace::Edited || self.session.original.holding())
             && self.tile_worker.has_visible_pending_for(ns)
         {
@@ -653,7 +652,7 @@ impl State {
         };
         let busy = Busy {
             zoomed: true,
-            fit_rendering: self.session.jobs.rendered.is_pending(),
+            fit_rendering: self.session.jobs.rendered.in_flight(),
             live_tiles_rendering: self.tile_worker.running_live_edit(),
         };
         match self.preview_asks.ask(ask, false, busy, || route) {
@@ -708,9 +707,14 @@ impl State {
         };
         let wanted = self.preview_asks.wanted();
         let generation = ticket.0;
-        let live = self.live_edit.filter(|_| quality == Quality::Interactive);
+        let live = (self.session.doc.live_edit()).filter(|_| quality == Quality::Interactive);
         let detail = self.preview_detail();
         self.session.shown.render_in_flight = Some(generation);
+        self.session.jobs.reads_of_the_fit = Some(crate::session::FitReads {
+            ticket,
+            edit_rev,
+            readbacks,
+        });
         if track_slow {
             self.note_render_started(generation);
         }
@@ -777,11 +781,21 @@ impl State {
         }
     }
 
+    fn a_pending_fit_render_will_read(&self, wanted: ReadbacksWanted) -> bool {
+        self.session.jobs.rendered.is_pending()
+            && self.session.jobs.reads_of_the_fit.is_some_and(|fit| {
+                fit.ticket == self.preview_asks.current()
+                    && fit.edit_rev == self.session.doc.drawn_version()
+                    && fit.readbacks.reads_at_least(wanted)
+            })
+    }
+
     fn ask_the_look_of_the_zoomed_photo(&mut self) {
         let wanted = self.what_the_zoomed_view_owes();
         let drawn = self.session.doc.drawn_version();
         let job = &self.session.jobs.look_while_zoomed;
         if self.published_holds(wanted)
+            || self.a_pending_fit_render_will_read(wanted)
             || job.job.in_flight()
             || job
                 .asked_for
@@ -1161,7 +1175,7 @@ impl State {
         }
         let busy = Busy {
             zoomed,
-            fit_rendering: self.session.jobs.rendered.is_pending(),
+            fit_rendering: self.session.jobs.rendered.in_flight(),
             live_tiles_rendering: self.tile_worker.running_live_edit(),
         };
         let may_use_tiles = allow_zoom
@@ -1959,9 +1973,10 @@ pub(crate) fn should_use_binned_stage(
     rec: &EditRecord,
     size: prism_core::Size,
 ) -> bool {
-    let period = eng
-        .source_cfa(rec)
-        .map_or(1, |c| lcm_u32(c.width, c.height));
+    let Some(cfa) = eng.source_cfa(rec) else {
+        return false;
+    };
+    let period = lcm_u32(cfa.width, cfa.height);
     let long = size.long_edge();
     if long < QUICK_BIN_TARGET_LONG {
         return false;
@@ -2059,7 +2074,6 @@ pub(crate) enum InFlight {
     CropSettle,
     Engine,
     Open,
-    PhotoClose,
     Tiles,
     FitRefreshACommitAskedFor,
     StaleZoomTiles,
@@ -2220,10 +2234,6 @@ const POLLED: &[Polled] = &[
         owes: ONLY_REACTS_WITHIN_THE_POLL,
     },
     Polled {
-        poll: |s, _| render_once_the_settled_preview_owes_more_readbacks(s),
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
         poll: |s, p| {
             p.stale_zoom_tiles = notice_stale_zoom_tiles(s);
             Needs::NOTHING
@@ -2240,18 +2250,11 @@ const POLLED: &[Polled] = &[
     },
     Polled {
         poll: |s, p| crate::photo_loader::poll(s, p.clock, p.tx),
-        owes: |s| {
-            s.photo_loader
-                .closing_in_flight()
-                .then_some(InFlight::PhotoClose)
-        },
+        owes: ONLY_REACTS_WITHIN_THE_POLL,
     },
     Polled {
         poll: |s, _| land_tiles(s),
-        owes: |s| match (
-            s.tile_worker.is_busy(),
-            s.session.rendered.a_commit_wants_the_fit_refreshed,
-        ) {
+        owes: |s| match (s.tile_worker.is_busy(), a_fit_refresh_is_due(s)) {
             (true, _) => Some(InFlight::Tiles),
             (false, true) => Some(InFlight::FitRefreshACommitAskedFor),
             (false, false) => None,
@@ -2270,6 +2273,10 @@ const POLLED: &[Polled] = &[
             (s.session.jobs.proxy_upgrade.in_flight() || s.session.shown.uses_binned_stage)
                 .then_some(InFlight::ProxyUpgrade)
         },
+    },
+    Polled {
+        poll: |s, _| render_once_the_settled_preview_owes_more_readbacks(s),
+        owes: ONLY_REACTS_WITHIN_THE_POLL,
     },
     Polled {
         poll: |s, _| follow_the_look_of_the_zoomed_photo(s),
@@ -2427,13 +2434,8 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                     w.max(h)
                 };
                 if shown {
-                    if p.frame_px.width > 0 && p.frame_px.height > 0 {
-                        s.session.shown.frame_px = p.frame_px;
-                        s.session.shown.base_frame_px = p.frame_px;
-                    }
-                    s.set_preview(p.image);
+                    s.show_a_render(p.image, p.frame_px);
                     s.publish_readbacks(p.readbacks);
-                    s.has_preview = true;
                     s.restart_the_slow_render_clock();
                     crate::test_seam::note(crate::test_seam::Seen::FitApplied {
                         generation: p.generation,
@@ -2546,13 +2548,8 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                     && p.image.size() != (0, 0)
                 {
                     if !s.fit_is_behind_sharper_tiles(&p) {
-                        if p.frame_px.width > 0 && p.frame_px.height > 0 {
-                            s.session.shown.frame_px = p.frame_px;
-                            s.session.shown.base_frame_px = p.frame_px;
-                        }
-                        s.set_preview(p.image);
+                        s.show_a_render(p.image, p.frame_px);
                         s.publish_readbacks(p.readbacks);
-                        s.has_preview = true;
                         s.session.shown.fit_long_edge = p.fit_long_edge;
                         s.session.shown.fit.drew_at_least(p.edit_rev);
                         s.session.shown.fit.landed(p.crop_view, p.rec);
@@ -2732,35 +2729,11 @@ fn poll_the_engine(s: &mut State) -> Needs {
 }
 
 fn poll_the_open(s: &mut State) -> Needs {
-    let embedded = show_the_embedded_preview(s);
+    let embedded = s.poll_the_embedded_preview();
     let Some(r) = s.opening.as_mut().and_then(|o| o.opened.take()) else {
         return embedded;
     };
     s.open_result(r);
-    Needs::REBUILD
-}
-
-fn show_the_embedded_preview(s: &mut State) -> Needs {
-    let embedded = (s.opening.as_ref())
-        .and_then(|o| o.embedded.lock().unwrap_or_else(|p| p.into_inner()).take());
-    let Some(emb) = embedded else {
-        return Needs::NOTHING;
-    };
-    let current_open = s.opening.as_ref().map(|o| o.id());
-    if Some(emb.session_id) != current_open
-        || s.session.shown.open_stage != OpenStage::None
-        || emb.w == 0
-        || emb.h == 0
-        || emb.rgba.is_empty()
-    {
-        return Needs::NOTHING;
-    }
-    s.set_preview_rgba(emb.w, emb.h, &emb.rgba);
-    s.has_preview = true;
-    s.session.shown.frame_px = ImageSize::new(emb.w, emb.h);
-    s.session.shown.base_frame_px = ImageSize::new(emb.w, emb.h);
-    s.session.shown.embedded_session = emb.session_id;
-    s.set_open_stage(OpenStage::Embedded);
     Needs::REBUILD
 }
 
@@ -2779,11 +2752,17 @@ pub(crate) enum CommitBy {
     TilesStagedEarlier,
 }
 
+fn a_fit_refresh_is_due(s: &State) -> bool {
+    s.session.rendered.a_commit_wants_the_fit_refreshed && !s.session.original.holding()
+}
+
 fn refresh_the_fit_a_commit_asked_for(s: &mut State) {
-    if std::mem::take(&mut s.session.rendered.a_commit_wants_the_fit_refreshed)
-        && s.session.drags.geometry.is_none()
+    if !a_fit_refresh_is_due(s) {
+        return;
+    }
+    s.session.rendered.a_commit_wants_the_fit_refreshed = false;
+    if s.session.drags.geometry.is_none()
         && s.zoom().is_zoomed()
-        && !s.session.original.holding()
         && !s.session.jobs.rendered.is_pending()
     {
         s.refresh_fit_in_background();

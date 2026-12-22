@@ -20,6 +20,12 @@ pub(crate) struct LetGo {
     pub(crate) was_holding: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PressHeldStill {
+    LongEnoughToRenderTheOriginal,
+    LongEnoughToShowTheOriginal,
+}
+
 #[derive(Default)]
 pub(crate) struct Original {
     wanted: Arc<AtomicU64>,
@@ -27,7 +33,7 @@ pub(crate) struct Original {
     fit: Option<OriginalFit>,
     asked_raw: Option<RawBlock>,
     asked_without: MaskOff,
-    armed: bool,
+    awaiting: Option<PressHeldStill>,
     holding: bool,
 }
 
@@ -37,15 +43,23 @@ impl Original {
     }
 
     pub(crate) fn armed(&self) -> bool {
-        self.armed
+        self.awaiting.is_some()
     }
 
     pub(crate) fn arm(&mut self) {
-        self.armed = true;
+        self.awaiting = Some(PressHeldStill::LongEnoughToRenderTheOriginal);
     }
 
     pub(crate) fn disarm(&mut self) {
-        self.armed = false;
+        self.awaiting = None;
+    }
+
+    pub(crate) fn the_press_stayed_still(&mut self) -> Option<PressHeldStill> {
+        let reached = self.awaiting.take();
+        if reached == Some(PressHeldStill::LongEnoughToRenderTheOriginal) {
+            self.awaiting = Some(PressHeldStill::LongEnoughToShowTheOriginal);
+        }
+        reached
     }
 
     pub(crate) fn hold(&mut self) {
@@ -54,7 +68,7 @@ impl Original {
 
     pub(crate) fn let_go(&mut self) -> LetGo {
         LetGo {
-            was_armed: std::mem::take(&mut self.armed),
+            was_armed: self.awaiting.take().is_some(),
             was_holding: std::mem::take(&mut self.holding),
         }
     }

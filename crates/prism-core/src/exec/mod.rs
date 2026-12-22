@@ -21,9 +21,9 @@ pub(crate) use reqs::*;
 pub(crate) use tiles::*;
 
 use crate::cache::{
-    AnalysisBase, AnalysisBaseKey, AnalysisReader, DevelopInputs, FrameKey, Key, MaskLayerKey,
-    ProbeOutcome, ProxyContentKey, ProxyEntry, ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey,
-    Store, UploadKey, WorkingInputs,
+    AnalysedTile, AnalysisBase, AnalysisBaseKey, AnalysisDevelop, AnalysisPrefix, AnalysisReader,
+    DevelopInputs, FrameKey, Key, MaskLayerKey, ProbeOutcome, ProxyContentKey, ProxyEntry,
+    ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
 };
 use crate::calibration::CameraCalibration;
 use crate::color::{Cct, WorkingSpace};
@@ -32,7 +32,7 @@ use crate::edit::{
     index_holding, index_holding_mask, walk_entries,
 };
 use crate::engine::{
-    Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_PREFILTER_EPS,
+    Engine, EngineUnit, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_PREFILTER_EPS,
     RANGE_PREFILTER_RADIUS_ANALYSIS_PX, ReadView, RenderStats, StoppedFrame, probe_scale_for,
 };
 use crate::error::{EngineError, Result, TileBound, TooLargeToTile, ToolFailure};
@@ -47,6 +47,7 @@ use crate::internal::{
     RangePrefilterCoefficientsVParams, RangePrefilterMomentsHParams, RangePrefilterSolveVParams,
     RangeSampleParams, ResampleInChunksParams, ResampleParams, ResampleWarpParams,
     StampFromProxyParams, StampIntoParams, TWO_CHANNEL_FORMAT, WARP_TABLE, WbScaleParams,
+    code_value_rows,
 };
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, ParamPath};
@@ -60,8 +61,8 @@ use crate::tool::{
 };
 use crate::util::{ContentHash, mix};
 use crate::wgsl::assemble::{
-    ShaderUnit, dab_unit, geometry_unit, image_under_dabs_unit, looks_under_its_dabs, pass_unit,
-    pixel_unit,
+    dab_unit, geometry_unit, image_under_dabs_unit, pass_inside_the_resample_unit, pass_unit,
+    pixel_unit, writes_what_a_resample_reads,
 };
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
 use crate::wgsl::globals::{
@@ -214,12 +215,19 @@ impl FramePixels {
 
 pub(crate) type CachedFramePixels = (Img, [f32; 2], [i32; 2]);
 
+#[derive(Clone, Copy)]
+struct KeptAnalysis {
+    dragged: InstanceId,
+    read_by: InstanceId,
+}
+
 pub(crate) struct Switches {
     caching: bool,
     develops_through_proxy: bool,
     live: Option<InstanceId>,
     cancellable: bool,
     base: Option<(Img, ReadScale)>,
+    keeps_the_analysis: Option<KeptAnalysis>,
     output_sharpening: Option<Sharpening>,
 }
 
@@ -235,6 +243,7 @@ impl Switches {
             live,
             cancellable: true,
             base: None,
+            keeps_the_analysis: None,
             output_sharpening: None,
         }
     }
@@ -263,6 +272,13 @@ impl Switches {
             ..Self::of(Purpose::Final)
         }
     }
+
+    fn keeping_the_analysis_before(self, dragged: Option<InstanceId>, read_by: InstanceId) -> Self {
+        Self {
+            keeps_the_analysis: dragged.map(|dragged| KeptAnalysis { dragged, read_by }),
+            ..self
+        }
+    }
 }
 
 pub(crate) struct Pass {
@@ -282,7 +298,10 @@ pub(crate) struct Pass {
     inputs: Arc<SourceInputs>,
     develop_inputs: DevelopInputs,
     coverage: Option<Img>,
+    pixels_read_by_this_render: u64,
     globals_of_the_photo: CoreGlobals,
+    shared_content_tools_may_read: Option<u64>,
+    shared_content_raw_tools_may_read: Option<u64>,
 }
 
 const RENDER_CALLER: Caller = Caller::Plan;
@@ -338,7 +357,10 @@ impl ShaderUnitKey {
             Self::Pixel { tools, .. } | Self::Geometry(tools) => {
                 tools.iter().map(|t| &t.id).collect()
             }
-            Self::Dabs(tool) | Self::ImageUnderDabs(tool) | Self::Pass { tool, .. } => {
+            Self::Dabs(tool)
+            | Self::ImageUnderDabs(tool)
+            | Self::Pass { tool, .. }
+            | Self::PassInsideTheResample { tool, .. } => {
                 vec![&tool.id]
             }
         }
@@ -357,6 +379,10 @@ pub(crate) enum ShaderUnitKey {
     Dabs(ToolVersion),
     ImageUnderDabs(ToolVersion),
     Pass {
+        tool: ToolVersion,
+        pass: String,
+    },
+    PassInsideTheResample {
         tool: ToolVersion,
         pass: String,
     },
@@ -394,6 +420,14 @@ impl Pass {
         let scale = view.scale.get();
         let mut proxy_scale = view.develop.get();
         let core = eng.core_resources(&plan.uniforms.res, &ctx.hold);
+        let shared_content_read_by = |tools: Vec<&Instance>| {
+            (eng.any_may_read_what_other_tools_share(tools)).then(|| plan.uniforms.res.content())
+        };
+        let raw_tools_and_demosaic = (res.record().raw().iter())
+            .flat_map(|raw| raw.tools.iter().chain([&raw.demosaic]))
+            .collect();
+        let shared_content_tools_may_read = shared_content_read_by(res.record().instances());
+        let shared_content_raw_tools_may_read = shared_content_read_by(raw_tools_and_demosaic);
         let is_binned = matches!(src.original, Some(Original::QuickBinned { .. }));
         let data_gen = plan.layout.host_data.generation();
         assert_eq!(
@@ -412,11 +446,12 @@ impl Pass {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.caches.share(Store::Proxies);
             let slot = (inputs.working.source().id(), is_binned);
-            let proxy_content = inputs.proxy_content(res.run_view());
+            let proxy_content =
+                inputs.proxy_content(res.run_view(), shared_content_raw_tools_may_read);
             let cached = eng
                 .caches
                 .proxy(&slot, &ctx.hold)
-                .filter(|e| e.content_key == *proxy_content)
+                .filter(|e| e.content_key == proxy_content)
                 .map(|e| e.scale.get())
                 .filter(|&c| proxy_reusable(c, scale, proxy_scale));
             let stepped_scale =
@@ -454,7 +489,10 @@ impl Pass {
             inputs,
             develop_inputs,
             coverage: None,
+            pixels_read_by_this_render: 0,
             globals_of_the_photo,
+            shared_content_tools_may_read,
+            shared_content_raw_tools_may_read,
         })
     }
 
@@ -513,6 +551,7 @@ impl RenderCtx<'_> {
                 work(&mut ex)
             })
         })();
+        self.eng.gpu().staging().keep_one_upload_buffer();
         Planned { plan, result }
     }
 }
@@ -566,15 +605,10 @@ impl<'a> Exec<'a> {
         src: Arc<SourceImage>,
         scale: ReadScale,
         stop: Stop,
-        base: Option<(Img, ReadScale)>,
+        switches: Switches,
     ) -> Result<Pass> {
-        self.res.plan_pass(
-            self.ctx,
-            src,
-            ReadView::whole(scale),
-            Some(stop),
-            Switches::direct_from(base),
-        )
+        self.res
+            .plan_pass(self.ctx, src, ReadView::whole(scale), Some(stop), switches)
     }
 
     fn texture(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {

@@ -8,9 +8,7 @@ use crate::noise::NoiseModel;
 use crate::raw::Original;
 use crate::util::{fill_rows_in_parallel, hash_bytes};
 pub use crate::warp::LensWarp;
-use std::borrow::Cow;
 use std::io::{Cursor, Read, Seek};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -211,6 +209,21 @@ pub struct Mosaic {
     pub noise: NoiseModel,
 }
 
+impl Mosaic {
+    pub(crate) fn white_balance_row(&self, first_x: usize, y: usize, row: &mut [f32]) {
+        const VECTORIZABLE_BLOCK: usize = 64;
+        let period = self.cfa.width as usize;
+        let gains: Vec<f32> = (0..period * VECTORIZABLE_BLOCK.div_ceil(period))
+            .map(|i| self.wb[self.cfa.color_at((first_x + i) as u32, y as u32).min(2) as usize])
+            .collect();
+        for block in row.chunks_mut(gains.len()) {
+            for (level, gain) in block.iter_mut().zip(&gains) {
+                *level *= gain;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LensInfo {
     pub camera_make: String,
@@ -318,18 +331,89 @@ impl GainGrid {
     }
 
     pub fn gain_at(&self, u: f32, v: f32) -> f32 {
-        let [nx, ny] = self.points.map(|n| n as usize);
-        let axis = |p: f32, o: f32, s: f32, n: usize| {
-            let t = ((p - o) / s).clamp(0.0, (n - 1) as f32);
-            let i = (t.floor() as usize).min(n.saturating_sub(2));
-            (i, (i + 1).min(n - 1), t - i as f32)
-        };
-        let (x0, x1, fx) = axis(u, self.origin[0], self.spacing[0], nx);
-        let (y0, y1, fy) = axis(v, self.origin[1], self.spacing[1], ny);
+        self.gain_between(self.knots_across(u), self.knots_down(v))
+    }
+
+    fn knots_across(&self, u: f32) -> KnotsAround {
+        KnotsAround::position(u, self.origin[0], self.spacing[0], self.points[0] as usize)
+    }
+
+    fn knots_down(&self, v: f32) -> KnotsAround {
+        KnotsAround::position(v, self.origin[1], self.spacing[1], self.points[1] as usize)
+    }
+
+    fn gain_between(&self, across: KnotsAround, down: KnotsAround) -> f32 {
+        let nx = self.points[0] as usize;
         let g = |x: usize, y: usize| self.gains[y * nx + x];
+        let (x0, x1, fx) = (across.low, across.high, across.toward_high);
+        let (y0, y1, fy) = (down.low, down.high, down.toward_high);
         let top = g(x0, y0) + (g(x1, y0) - g(x0, y0)) * fx;
         let bottom = g(x0, y1) + (g(x1, y1) - g(x0, y1)) * fx;
         top + (bottom - top) * fy
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct KnotsAround {
+    low: usize,
+    high: usize,
+    toward_high: f32,
+}
+
+impl KnotsAround {
+    fn position(at: f32, origin: f32, spacing: f32, knots: usize) -> Self {
+        let t = ((at - origin) / spacing).clamp(0.0, (knots - 1) as f32);
+        let low = (t.floor() as usize).min(knots.saturating_sub(2));
+        Self {
+            low,
+            high: (low + 1).min(knots - 1),
+            toward_high: t - low as f32,
+        }
+    }
+}
+
+fn centre_of_pixel(at: u32, length: u32) -> f32 {
+    (at as f32 + 0.5) / length.max(1) as f32
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GainRows {
+    map: Arc<GainMap>,
+    size: Size,
+    knots_across_by_row_phase: Vec<KnotsAround>,
+}
+
+impl GainRows {
+    pub(crate) fn of(map: Arc<GainMap>, size: Size) -> Self {
+        let [columns, rows] = map.period.map(|p| p as usize);
+        let knots_across_by_row_phase = (0..rows)
+            .flat_map(|row_phase| (0..size.w).map(move |x| (row_phase, x)))
+            .map(|(row_phase, x)| {
+                let grid = &map.grids[row_phase * columns + x as usize % columns];
+                grid.knots_across(centre_of_pixel(x, size.w))
+            })
+            .collect();
+        Self {
+            map,
+            size,
+            knots_across_by_row_phase,
+        }
+    }
+
+    pub(crate) fn fill(&self, first_x: usize, y: usize, gains: &mut [f32]) {
+        let [columns, rows] = self.map.period.map(|p| p as usize);
+        let row_phase = y % rows;
+        let row = row_phase * self.size.w as usize;
+        let knots = &self.knots_across_by_row_phase[row + first_x..][..gains.len()];
+        let v = centre_of_pixel(y as u32, self.size.h);
+        for column_phase in 0..columns {
+            let grid = &self.map.grids[row_phase * columns + column_phase];
+            let down = grid.knots_down(v);
+            let first = (column_phase + columns - first_x % columns) % columns;
+            for (gain, across) in gains.iter_mut().zip(knots).skip(first).step_by(columns) {
+                *gain = grid.gain_between(*across, down);
+            }
+        }
     }
 }
 
@@ -372,10 +456,7 @@ impl GainMap {
     pub fn gain_at(&self, x: u32, y: u32, size: Size) -> f32 {
         let [pw, ph] = self.period;
         let grid = &self.grids[((y % ph) * pw + x % pw) as usize];
-        grid.gain_at(
-            (x as f32 + 0.5) / size.w.max(1) as f32,
-            (y as f32 + 0.5) / size.h.max(1) as f32,
-        )
+        grid.gain_at(centre_of_pixel(x, size.w), centre_of_pixel(y, size.h))
     }
 }
 
@@ -428,27 +509,18 @@ impl Rgb8Pixels {
         }
     }
 
-    pub(crate) fn rgba_codes(
-        &self,
-        source_width: usize,
-        xs: Range<usize>,
-        ys: Range<usize>,
-    ) -> RgbaCodes<'_> {
-        let packed_row_stride = xs.len();
-        let packed = match self.pixels() {
-            CodePixels::Rgba(pixels) => {
-                return RgbaCodes {
-                    texels: Cow::Borrowed(&pixels[ys.start * source_width + xs.start..]),
-                    row_stride: source_width,
-                };
+    pub(crate) fn write_rgba_codes(&self, from: usize, row: &mut [[u8; 4]]) {
+        fn write<P: CodePixel>(pixels: &[P], row: &mut [[u8; 4]]) {
+            for (texel, pixel) in row.iter_mut().zip(pixels) {
+                *texel = pixel.rgba();
             }
-            CodePixels::Grey(pixels) => packed_rgba_codes(pixels, source_width, xs, ys),
-            CodePixels::GreyAlpha(pixels) => packed_rgba_codes(pixels, source_width, xs, ys),
-            CodePixels::Rgb(pixels) => packed_rgba_codes(pixels, source_width, xs, ys),
-        };
-        RgbaCodes {
-            texels: Cow::Owned(packed),
-            row_stride: packed_row_stride,
+        }
+        let pixels = from..from + row.len();
+        match self.pixels() {
+            CodePixels::Grey(codes) => write(&codes[pixels], row),
+            CodePixels::GreyAlpha(codes) => write(&codes[pixels], row),
+            CodePixels::Rgb(codes) => write(&codes[pixels], row),
+            CodePixels::Rgba(codes) => write(&codes[pixels], row),
         }
     }
 }
@@ -461,11 +533,6 @@ pub(crate) enum CodePixels<'a> {
     GreyAlpha(&'a [[u8; 2]]),
     Rgb(&'a [[u8; 3]]),
     Rgba(&'a [[u8; 4]]),
-}
-
-pub(crate) struct RgbaCodes<'a> {
-    pub(crate) texels: Cow<'a, [[u8; 4]]>,
-    pub(crate) row_stride: usize,
 }
 
 pub(crate) trait CodePixel: Copy + Sync {
@@ -497,22 +564,6 @@ impl CodePixel for [u8; 4] {
     fn rgba(self) -> [u8; 4] {
         self
     }
-}
-
-fn packed_rgba_codes<P: CodePixel>(
-    pixels: &[P],
-    source_width: usize,
-    xs: Range<usize>,
-    ys: Range<usize>,
-) -> Vec<[u8; 4]> {
-    let mut out = vec![[0u8; 4]; xs.len() * ys.len()];
-    fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
-        let from = (ys.start + row) * source_width + xs.start;
-        for (texel, pixel) in texels.iter_mut().zip(&pixels[from..][..xs.len()]) {
-            *texel = pixel.rgba();
-        }
-    });
-    out
 }
 
 fn rgba_texels<S: Sync, const CHANNELS: usize>(
@@ -638,7 +689,19 @@ pub struct SourceImage {
     pub(crate) original: Option<Original>,
 }
 
-const CONTENT_HASH_SET_ONCE_HASHED: u64 = 0;
+struct ContentHashing(std::thread::JoinHandle<u64>);
+
+impl ContentHashing {
+    fn beside_the_decode(bytes: Arc<Vec<u8>>) -> Self {
+        Self(std::thread::spawn(move || hash_bytes(&bytes)))
+    }
+
+    fn finish(self) -> u64 {
+        self.0
+            .join()
+            .expect("hashing a file's bytes does not panic")
+    }
+}
 
 impl SourceImage {
     pub const DEFAULT_MAX_MEGAPIXELS: u32 = 64;
@@ -684,6 +747,28 @@ impl SourceImage {
         }
     }
 
+    pub(crate) fn read_rgba_row(&self, first_x: usize, y: usize, row: &mut [[f32; 4]]) {
+        let from = y * self.size.w as usize + first_x;
+        match (&self.original, &self.pixels) {
+            (Some(Original::FullRes(full_res)), _) => full_res.read_rgba_row(first_x, y, row),
+            (_, SourcePixels::Rgb(texels)) => row.copy_from_slice(&texels[from..][..row.len()]),
+            (_, SourcePixels::Rgb8(_) | SourcePixels::Mosaic(_)) => {
+                panic!("only linear rgb pixels are read as rgba rows")
+            }
+        }
+    }
+
+    pub(crate) fn read_mosaic_row(&self, first_x: usize, y: usize, row: &mut [f32]) {
+        let from = y * self.size.w as usize + first_x;
+        match (&self.original, &self.pixels) {
+            (Some(Original::FullRes(full_res)), _) => full_res.read_mosaic_row(first_x, y, row),
+            (_, SourcePixels::Mosaic(m)) => row.copy_from_slice(&m.data[from..][..row.len()]),
+            (_, SourcePixels::Rgb(_) | SourcePixels::Rgb8(_)) => {
+                panic!("only a mosaic is read as mosaic rows")
+            }
+        }
+    }
+
     pub(crate) fn bin_factor(&self) -> u32 {
         match &self.original {
             Some(Original::BinnedRaw(o)) => o.bin.max(1),
@@ -717,22 +802,10 @@ impl SourceImage {
                 std::sync::Arc::new(v)
             }
         };
-        let (content_hash, raw) = std::thread::scope(|s| {
-            let hashing = s.spawn(|| hash_bytes(&bytes));
-            let raw = crate::raw::decode_with_limit(
-                id.clone(),
-                CONTENT_HASH_SET_ONCE_HASHED,
-                bytes.clone(),
-                max_megapixels,
-            );
-            let hash = hashing
-                .join()
-                .expect("hashing a file's bytes does not panic");
-            (hash, raw)
-        });
-        if let Some(mut img) = raw? {
-            img.content_hash = content_hash;
-            return Ok(img);
+        let hashing = ContentHashing::beside_the_decode(bytes.clone());
+        if let Some(raw) = crate::raw::read(bytes.clone(), max_megapixels)? {
+            drop(bytes);
+            return raw.develop(id, || hashing.finish());
         }
         let reader = image::ImageReader::new(Cursor::new(bytes.as_slice()))
             .with_guessed_format()
@@ -750,7 +823,7 @@ impl SourceImage {
         let mut img =
             image::DynamicImage::from_decoder(dec).map_err(|e| IoError::Decode(e.to_string()))?;
         drop(bytes);
-        img.apply_orientation(exif_orientation);
+        crate::orientation::apply_orientation(&mut img, exif_orientation);
         let space = if format == Some(image::ImageFormat::OpenExr) {
             ColorSpace::builtin("linear-srgb").unwrap()
         } else {
@@ -784,7 +857,7 @@ impl SourceImage {
         };
         Ok(SourceImage::new(
             id,
-            content_hash,
+            hashing.finish(),
             size,
             space.primaries,
             pixels,
@@ -999,12 +1072,6 @@ mod rgb8_tests {
         std::array::from_fn(|i| i as f32 / 255.0)
     }
 
-    fn rows_of(codes: &RgbaCodes, width: usize, height: usize) -> Vec<[u8; 4]> {
-        (0..height)
-            .flat_map(|y| codes.texels[y * codes.row_stride..][..width].to_vec())
-            .collect()
-    }
-
     #[test]
     fn a_region_of_8_bit_pixels_keeps_its_codes_whatever_the_channels() {
         let bytes: Vec<u8> = (0..24).collect();
@@ -1017,9 +1084,12 @@ mod rgb8_tests {
         ];
         for (channels, codes_of_pixel) in expected {
             let pixels = Rgb8Pixels::new(bytes.clone(), channels, linear_lut());
-            let codes = pixels.rgba_codes(3, 1..3, 0..2);
+            let mut codes = [[0; 4]; 4];
+            let (first_row, second_row) = codes.split_at_mut(2);
+            pixels.write_rgba_codes(1, first_row);
+            pixels.write_rgba_codes(4, second_row);
             assert_eq!(
-                rows_of(&codes, 2, 2),
+                codes,
                 [1, 2, 4, 5].map(codes_of_pixel),
                 "{channels} channels"
             );
@@ -1130,6 +1200,27 @@ mod gain_map_tests {
             vec![1.0; (points[0] * points[1]) as usize],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn gain_rows_equal_the_gain_read_at_each_pixel() {
+        let size = Size::new(37, 23);
+        let grid = |seed: f32| {
+            let gains = (0..5 * 4).map(|i| 1.0 + seed * (i as f32).sin().abs());
+            GainGrid::new([5, 4], [0.05, 0.1], [0.2, 0.3], gains.collect()).unwrap()
+        };
+        let map = GainMap::new([3, 2], (0..6).map(|i| grid(i as f32 * 0.3)).collect()).unwrap();
+        let rows = GainRows::of(Arc::new(map.clone()), size);
+        for xs in [0..37, 5..36, 7..8] {
+            for y in 0..23 {
+                let mut gains = vec![0.0; xs.len()];
+                rows.fill(xs.start, y, &mut gains);
+                let one_by_one: Vec<f32> = (xs.clone())
+                    .map(|x| map.gain_at(x as u32, y as u32, size))
+                    .collect();
+                assert_eq!(gains, one_by_one, "row {y} of {xs:?}");
+            }
+        }
     }
 
     #[test]

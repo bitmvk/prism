@@ -8,7 +8,7 @@ use crate::gpu_image::GpuImage;
 use crate::jobs::{AppWake, Background};
 use crate::kept::{Kept, Versioned};
 use crate::params::ChoiceRefused;
-use crate::render::{SUPERSEDED, render_failure};
+use crate::render::{Priority, SUPERSEDED, preview_with, render_failure};
 use crate::{
     Ctl, Field, HEADER_H, PANEL_HEADER_H, PanelParts, PanelView, Place, QUICK_LONG_EDGE,
     RUNE_TOUCH_SLOP_PT, STACK_ROW_GAP, STACK_ROW_H, StageLayout, State, ToastKind,
@@ -390,19 +390,21 @@ pub(crate) fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolD
     Some((m, l, def))
 }
 
-fn edit_mask(s: &mut State, progress: Progress, f: impl FnOnce(&mut MaskStack)) {
+fn edit_mask(s: &mut State, f: impl FnOnce(&mut MaskStack)) {
     if let Some(id) = s.masks.open_mask() {
-        edit_mask_of(s, id, progress, f);
+        edit_mask_of(s, id, f);
     }
 }
 
-fn edit_mask_of(s: &mut State, id: InstanceId, progress: Progress, f: impl FnOnce(&mut MaskStack)) {
-    s.apply(Change::recorded(progress), |rec| {
-        if let Some(m) = rec.find_mask_stack_mut(id) {
-            f(m);
-            make_first_enabled_layer_add(m);
-        }
-    });
+fn edit_mask_of(s: &mut State, id: InstanceId, f: impl FnOnce(&mut MaskStack)) {
+    s.apply(Change::COMPLETED, |rec| edit_mask_in(rec, id, f));
+}
+
+fn edit_mask_in(rec: &mut RecordEdit<'_>, id: InstanceId, f: impl FnOnce(&mut MaskStack)) {
+    if let Some(m) = rec.find_mask_stack_mut(id) {
+        f(m);
+        make_first_enabled_layer_add(m);
+    }
 }
 
 fn make_first_enabled_layer_add(m: &mut MaskStack) {
@@ -416,10 +418,15 @@ fn is_first_enabled_layer(layers: &[MaskLayer], i: usize) -> bool {
 }
 
 fn edit_layer(s: &mut State, id: InstanceId, progress: Progress, f: impl FnOnce(&mut MaskLayer)) {
-    edit_mask(s, progress, |m| {
-        if let Some(l) = m.mask.layers.iter_mut().find(|l| l.source.id() == id) {
-            f(l);
-        }
+    let Some(mask) = s.masks.open_mask() else {
+        return;
+    };
+    s.apply_to_instance(id, progress, |rec| {
+        edit_mask_in(rec, mask, |m| {
+            if let Some(l) = m.mask.layers.iter_mut().find(|l| l.source.id() == id) {
+                f(l);
+            }
+        })
     });
 }
 
@@ -460,7 +467,7 @@ fn layer_that_would_turn_add(s: &State, change: LayerChange) -> Option<String> {
 
 fn apply_change(s: &mut State, change: LayerChange) {
     let LayerChange::Delete(id) = change else {
-        return edit_mask(s, Progress::Completed, |m| change.apply(&mut m.mask.layers));
+        return edit_mask(s, |m| change.apply(&mut m.mask.layers));
     };
     s.instance_menu = false;
     if s.masks.open_layer() == Some(id) {
@@ -472,7 +479,7 @@ fn apply_change(s: &mut State, change: LayerChange) {
             delete_mask(s, m.id());
             s.toast_what_happened("Last layer deleted \u{2014} mask removed", ToastKind::Info);
         }
-        _ => edit_mask(s, Progress::Completed, |m| change.apply(&mut m.mask.layers)),
+        _ => edit_mask(s, |m| change.apply(&mut m.mask.layers)),
     }
 }
 
@@ -731,7 +738,7 @@ fn toggle_feather(s: &mut State, mask: InstanceId) {
     if !has {
         return add_feather(s, mask);
     }
-    edit_mask_of(s, mask, Progress::Completed, |m| {
+    edit_mask_of(s, mask, |m| {
         if let Some(f) = m
             .mask
             .modifiers
@@ -1318,19 +1325,21 @@ fn render_overlay(
     eng: &Engine,
     rec: &EditRecord,
     mask: InstanceId,
-    long_edge: f32,
-    fit: FitRoom,
-    binned: bool,
+    req: RenderRequest,
+    dragged: Option<InstanceId>,
     stale: Cancel,
 ) -> Result<GpuImage, String> {
-    let req = mask_request(eng, rec, long_edge, DevelopAt::TheFit(fit), binned)?;
     let overlay = MaskOverlay {
         mask,
         color: OVERLAY_RGB,
         opacity: OVERLAY_ALPHA,
     };
     let (tex, _) = eng
-        .render(rec, &Render::preview(req, stale), overlay)
+        .render(
+            rec,
+            &preview_with(req, dragged, stale, Priority::Visible),
+            overlay,
+        )
         .map_err(render_failure)?;
     Ok(GpuImage::of(eng.gpu(), tex, None))
 }
@@ -1430,20 +1439,15 @@ fn request_overlay(s: &mut State) {
     let binned = s.session.shown.uses_binned_stage;
     let fit = s.fit_room();
     let edit_rev = s.session.doc.drawn_version();
+    let dragged = s.session.doc.live_edit();
     s.masks.requested = Some((key, edit_rev));
     s.masks.overlay_req.request(move || {
         guard(
             move || {
                 let stale = || epochs.load(Ordering::SeqCst) != key.epoch || life.ended();
-                let img = render_overlay(
-                    &eng,
-                    &rec,
-                    key.mask,
-                    key.long_edge as f32,
-                    fit,
-                    binned,
-                    &stale,
-                )?;
+                let long_edge = key.long_edge as f32;
+                let req = mask_request(&eng, &rec, long_edge, DevelopAt::TheFit(fit), binned)?;
+                let img = render_overlay(&eng, &rec, key.mask, req, dragged, &stale)?;
                 Ok(OverlayOut { key, edit_rev, img })
             },
             |e| e,
@@ -1483,15 +1487,9 @@ pub(crate) fn render_preview(
     binned: bool,
     stale: Cancel,
 ) -> Result<GpuImage, String> {
-    render_overlay(
-        eng,
-        rec,
-        mask,
-        PICK_PREVIEW_LONG_EDGE_PX,
-        fit,
-        binned,
-        stale,
-    )
+    let develop = DevelopAt::TheFit(fit);
+    let req = mask_request(eng, rec, PICK_PREVIEW_LONG_EDGE_PX, develop, binned)?;
+    render_overlay(eng, rec, mask, req, None, stale)
 }
 
 pub(crate) fn show_preview(s: &mut State, mask: InstanceId, img: GpuImage) {
@@ -1877,12 +1875,12 @@ fn layer_mapping(s: &State) -> Option<Mapping> {
     Mapping::new(s.engine.get()?, s.session.doc.snapshot()?, l.source.id())
 }
 
-fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
+fn edit_layer_live(s: &mut State, layer: InstanceId, f: impl FnOnce(&mut RecordEdit<'_>)) {
     if !overlay_on(s) {
-        s.apply(Change::GESTURE_STEP, f);
+        s.apply_to_instance(layer, Progress::GestureStep, f);
         return;
     }
-    s.apply_a_step_the_mask_overlay_draws_without_rendering_the_photo(f);
+    s.apply_a_step_the_mask_overlay_draws_without_rendering_the_photo(layer, f);
 }
 
 fn brush_radius_pt(
@@ -2111,7 +2109,7 @@ fn flush_stroke(s: &mut State) {
     let live = strokes_of(&st.scratch).to_vec();
     let Some(eng) = s.engine.cloned() else { return };
     let mut written = Ok(());
-    edit_live(s, |rec| {
+    edit_layer_live(s, layer, |rec| {
         written = write_strokes(&eng, rec, layer, base, &live)
     });
     if let Err(refused) = written {
@@ -2355,7 +2353,7 @@ fn move_handle(s: &mut State, by: StagePt, progress: Progress) {
         }
     };
     if progress == Progress::GestureStep {
-        edit_live(s, write);
+        edit_layer_live(s, layer, write);
     } else {
         s.apply(Change::recorded(progress), write);
     }

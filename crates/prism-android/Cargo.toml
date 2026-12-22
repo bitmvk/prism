@@ -5,6 +5,9 @@ license.workspace = true
 version.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [lib]
 name = "prism_android"
 crate-type = ["cdylib", "rlib"]

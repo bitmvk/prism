@@ -272,6 +272,10 @@ pub(super) fn idle(s: &State) -> bool {
     !s.anything_in_flight()
 }
 
+pub(super) fn settle_idle_and(rt: &mut Runtime<State>, what: &str, also: impl Fn(&State) -> bool) {
+    settle(rt, what, |s| idle(s) && also(s));
+}
+
 pub(super) fn idle_but(held: InFlight) -> impl Fn(&State) -> bool {
     move |s| s.in_flight().all(|owner| owner == held)
 }
@@ -761,7 +765,7 @@ pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
     def
 }
 
-pub(super) fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
+pub(crate) fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
     let le16 = |v: u16| {
         let mut b = [0u8; 4];
         b[..2].copy_from_slice(&v.to_le_bytes());

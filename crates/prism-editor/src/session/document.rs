@@ -30,20 +30,29 @@ pub(crate) enum Undo {
 pub(crate) struct Change {
     pub(crate) progress: Progress,
     pub(crate) undo: Undo,
+    dragged: Option<InstanceId>,
 }
 
 impl Change {
     pub(crate) const COMPLETED: Self = Self::recorded(Progress::Completed);
-    pub(crate) const GESTURE_STEP: Self = Self::recorded(Progress::GestureStep);
     pub(crate) const OUTSIDE_UNDO: Self = Self {
         progress: Progress::Completed,
         undo: Undo::NotRecorded,
+        dragged: None,
     };
 
     pub(crate) const fn recorded(progress: Progress) -> Self {
         Self {
             progress,
             undo: Undo::Recorded,
+            dragged: None,
+        }
+    }
+
+    pub(crate) const fn dragging(self, instance: InstanceId) -> Self {
+        Self {
+            dragged: Some(instance),
+            ..self
         }
     }
 }
@@ -198,6 +207,10 @@ impl OpenTool {
     }
 }
 
+struct RunningGesture {
+    dragged: Option<InstanceId>,
+}
+
 #[derive(Default)]
 pub(crate) struct Document {
     rec: Option<Arc<EditRecord>>,
@@ -206,7 +219,7 @@ pub(crate) struct Document {
     content: ContentVersion,
     drawn: DrawnVersionWatch,
     overlay_drawn: OverlayDrawnVersion,
-    gesture_running: bool,
+    running_gesture: Option<RunningGesture>,
     gesture_start: Option<GestureStart>,
     with_pending: OnceCell<Arc<EditRecord>>,
     contexts_not_followed: Vec<ContextNotFollowed>,
@@ -258,7 +271,11 @@ impl Document {
     }
 
     pub(crate) fn gesture_running(&self) -> bool {
-        self.gesture_running
+        self.running_gesture.is_some()
+    }
+
+    pub(crate) fn live_edit(&self) -> Option<InstanceId> {
+        self.running_gesture.as_ref()?.dragged
     }
 
     pub(crate) fn history(&self) -> &History {
@@ -351,7 +368,12 @@ impl Document {
             }
         }
         self.with_pending = OnceCell::new();
-        self.gesture_running = change.progress != Progress::Completed;
+        self.running_gesture = match change.progress {
+            Progress::GestureStep | Progress::GestureStepDrawnByAnOverlay => Some(RunningGesture {
+                dragged: change.dragged,
+            }),
+            Progress::Completed => None,
+        };
         if change.progress == Progress::Completed {
             self.history.end_gesture(rec, Some(eng));
         }
@@ -441,7 +463,7 @@ impl Document {
     }
 
     pub(crate) fn end_gesture(&mut self, eng: Option<&Engine>) {
-        self.gesture_running = false;
+        self.running_gesture = None;
         let Some(rec) = &self.rec else { return };
         self.history.end_gesture(rec, eng);
         let Some(start) = self.gesture_start.take() else {
@@ -518,7 +540,7 @@ impl Document {
         });
         self.contexts_not_followed.extend(not_followed);
         self.with_pending = OnceCell::new();
-        self.gesture_running = false;
+        self.running_gesture = None;
         self.gesture_start = None;
         self.content = ContentVersion::next();
         self.drawn.advance();

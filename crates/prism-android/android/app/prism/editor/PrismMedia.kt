@@ -9,6 +9,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -22,6 +23,8 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -55,6 +58,11 @@ object PrismMedia {
     @JvmStatic
     private external fun nativeMemoryRanLow()
 
+    @JvmStatic
+    private external fun nativeImagesChanged()
+
+    private var imagesObserver: ContentObserver? = null
+
     private fun appendDiag(line: String) {
         try {
             val dir = appContext?.filesDir ?: activity?.filesDir ?: return
@@ -70,6 +78,23 @@ object PrismMedia {
         appContext = a.applicationContext
         installCrashHandler()
         nativeAttach()
+    }
+
+    fun watchImages(context: Context) {
+        if (imagesObserver != null) return
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                nativeImagesChanged()
+            }
+        }
+        try {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer,
+            )
+            imagesObserver = observer
+        } catch (e: RuntimeException) {
+            appendDiag("[android] can't watch the photos for changes: $e")
+        }
     }
 
     private fun installCrashHandler() {
@@ -420,6 +445,7 @@ object PrismMedia {
                     out.append(clean(c.getString(3))).append(FIELD_END)
                     out.append(clean(c.getString(4))).append(FIELD_END)
                     out.append(date).append(FIELD_END)
+                    out.append(modifiedSeconds).append(FIELD_END)
                     out.append(RECORD_END)
                 }
             } ?: return null

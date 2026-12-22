@@ -1,3 +1,4 @@
+mod container;
 mod dng_tags;
 mod highlights;
 
@@ -7,8 +8,8 @@ use crate::dng::{Layout, Stage};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
 use crate::io::{
-    Cfa, CodePixel, CodePixels, GainMap, IoError, LensInfo, LensWarp, LightReference, Mosaic,
-    Rgb8Pixels, SourceImage, SourcePixels,
+    Cfa, CodePixel, CodePixels, GainMap, GainRows, IoError, LensInfo, LensWarp, LightReference,
+    Mosaic, Rgb8Pixels, SourceImage, SourcePixels,
 };
 use crate::noise::{MeasuredPixels, NoiseModel};
 use crate::util::fill_rows_in_parallel;
@@ -40,16 +41,37 @@ pub(crate) struct OriginalRaw {
 #[derive(Clone, Debug)]
 pub(crate) struct FullRes {
     dev: Develop,
+    tables: RowTables,
     data: RawImageData,
 }
 
 impl FullRes {
-    pub(crate) fn texels(&self, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
-        self.dev.texels((&self.data).into(), xs, ys)
+    fn new(dev: Develop, data: RawImageData) -> Self {
+        Self {
+            tables: dev.row_tables(),
+            dev,
+            data,
+        }
     }
 
-    pub(crate) fn mosaic_texels(&self, xs: Range<usize>, ys: Range<usize>) -> Vec<f32> {
-        self.dev.mosaic_texels((&self.data).into(), xs, ys)
+    pub(crate) fn read_rgba_row(&self, first_x: usize, y: usize, row: &mut [[f32; 4]]) {
+        match (&self.data).into() {
+            DevData::U16(d) => self.dev.texel_row(d, &self.tables, first_x, y, row),
+            DevData::F32(d) => self.dev.texel_row(d, &self.tables, first_x, y, row),
+        }
+    }
+
+    pub(crate) fn read_mosaic_row(&self, first_x: usize, y: usize, row: &mut [f32]) {
+        assert_eq!(
+            self.dev.kind,
+            DevKind::Cfa,
+            "only a CFA sensor develops to single-channel mosaic rows"
+        );
+        let levels = &self.tables.levels;
+        match (&self.data).into() {
+            DevData::U16(d) => self.dev.mosaic_row(d, levels, first_x, y, row),
+            DevData::F32(d) => self.dev.mosaic_row(d, levels, first_x, y, row),
+        }
     }
 }
 
@@ -110,11 +132,10 @@ pub(crate) fn parse_the_camera_catalog_in_the_background() {
     });
 }
 
-pub(crate) fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Option<(Size, Vec<u8>)>, IoError> {
-    embedded_preview_at_least(bytes, u32::MAX)
-}
-
 pub(crate) fn raw_aspect(bytes: Arc<Vec<u8>>) -> Result<Option<f32>, IoError> {
+    if container::rules_out_raw(&bytes) {
+        return Ok(None);
+    }
     let inspected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let src = RawSource::new_from_shared_vec(bytes);
         let Ok(decoder) = rawler::get_decoder(&src) else {
@@ -162,28 +183,108 @@ pub(crate) fn raw_aspect(bytes: Arc<Vec<u8>>) -> Result<Option<f32>, IoError> {
     }
 }
 
+type Preview = Option<(Size, Vec<u8>)>;
+
 pub(crate) fn embedded_preview_at_least(
-    bytes: Arc<Vec<u8>>,
+    file: impl Fn() -> Result<Arc<Vec<u8>>, IoError>,
     min_px: u32,
-) -> Result<Option<(Size, Vec<u8>)>, IoError> {
-    let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let src = RawSource::new_from_shared_vec(bytes.clone());
-        let Ok(decoder) = rawler::get_decoder(&src) else {
+) -> Result<Preview, IoError> {
+    let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(raw) = RawWithPreviews::found_in(file()?) else {
             return Ok(None);
         };
-        let long = |img: &image::DynamicImage| img.width().max(img.height());
+        let Some(cut_out) = raw.smallest_jpeg_at_least(min_px) else {
+            return Ok(raw.best_preview(min_px));
+        };
+        drop(raw);
+        let preview = cut_out.decoded(min_px);
+        if preview.is_some() {
+            return Ok(preview);
+        }
+        Ok(RawWithPreviews::found_in(file()?).and_then(|raw| raw.best_preview(min_px)))
+    }));
+    match extracted {
+        Ok(res) => res,
+        Err(_) => Err(IoError::Decode(
+            "raw embedded preview decoder panicked on this file".into(),
+        )),
+    }
+}
+
+struct JpegCutOut {
+    jpeg: Vec<u8>,
+    orientation: Option<Orientation>,
+}
+
+impl JpegCutOut {
+    fn decoded(self, min_px: u32) -> Preview {
+        let img = decode_jpeg_at_least(&self.jpeg, min_px)?;
+        drop(self.jpeg);
+        Some(upright_rgba(img, self.orientation))
+    }
+}
+
+fn upright_rgba(mut img: image::DynamicImage, orientation: Option<Orientation>) -> (Size, Vec<u8>) {
+    if let Some(ori) = orientation
+        && let Some(ori) = image::metadata::Orientation::from_exif(ori.to_u16() as u8)
+    {
+        img.apply_orientation(ori);
+    }
+    let rgba = img.into_rgba8();
+    (Size::new(rgba.width(), rgba.height()), rgba.into_raw())
+}
+
+struct RawWithPreviews {
+    bytes: Arc<Vec<u8>>,
+    src: RawSource,
+    decoder: Box<dyn rawler::decoders::Decoder>,
+    jpegs: Vec<EmbeddedJpeg>,
+}
+
+impl RawWithPreviews {
+    fn found_in(bytes: Arc<Vec<u8>>) -> Option<Self> {
+        if container::rules_out_raw(&bytes) {
+            return None;
+        }
+        let src = RawSource::new_from_shared_vec(bytes.clone());
+        let decoder = rawler::get_decoder(&src).ok()?;
         let jpegs = embedded_jpegs(&bytes);
-        let mut best = jpegs
+        Some(Self {
+            bytes,
+            src,
+            decoder,
+            jpegs,
+        })
+    }
+
+    fn orientation(&self) -> Option<Orientation> {
+        file_orientation(self.decoder.as_ref(), &self.src, None)
+    }
+
+    fn smallest_jpeg_at_least(&self, min_px: u32) -> Option<JpegCutOut> {
+        let jpeg = self.jpegs.iter().find(|j| j.long >= min_px)?;
+        let onwards = &self.bytes[jpeg.start..];
+        let length = jpeg_length(onwards).unwrap_or(onwards.len());
+        Some(JpegCutOut {
+            jpeg: onwards[..length].to_vec(),
+            orientation: self.orientation(),
+        })
+    }
+
+    fn best_preview(&self, min_px: u32) -> Preview {
+        let long = |img: &image::DynamicImage| img.width().max(img.height());
+        let mut best = self
+            .jpegs
             .iter()
             .filter(|j| j.long >= min_px)
-            .find_map(|j| decode_jpeg_at_least(&bytes[j.start..], min_px));
+            .find_map(|j| decode_jpeg_at_least(&self.bytes[j.start..], min_px));
         if best.is_none() {
             let params = RawDecodeParams::default();
             for kind in 0..3 {
                 let img = match kind {
-                    0 => decoder.thumbnail_image(&src, &params),
-                    1 => decoder.preview_image(&src, &params),
-                    _ => decoder.full_image(&src, &params),
+                    0 => self.decoder.thumbnail_image(&self.src, &params),
+                    1 => self.decoder.preview_image(&self.src, &params),
+                    _ => self.decoder.full_image(&self.src, &params),
                 };
                 let Ok(Some(img)) = img else {
                     continue;
@@ -207,31 +308,16 @@ pub(crate) fn embedded_preview_at_least(
         }
         let best_long = best.as_ref().map_or(0, long);
         if best_long < min_px
-            && let Some(img) = jpegs
+            && let Some(img) = self
+                .jpegs
                 .iter()
                 .rev()
                 .filter(|j| j.long > best_long)
-                .find_map(|j| decode_jpeg_at_least(&bytes[j.start..], min_px))
+                .find_map(|j| decode_jpeg_at_least(&self.bytes[j.start..], min_px))
         {
             best = Some(img);
         }
-        let Some(mut img) = best else {
-            return Ok(None);
-        };
-        if let Some(ori) = file_orientation(decoder.as_ref(), &src, None)
-            && let Some(ori) = image::metadata::Orientation::from_exif(ori.to_u16() as u8)
-        {
-            img.apply_orientation(ori);
-        }
-        let rgba = img.to_rgba8();
-        let size = Size::new(rgba.width(), rgba.height());
-        Ok(Some((size, rgba.into_raw())))
-    }));
-    match extracted {
-        Ok(res) => res,
-        Err(_) => Err(IoError::Decode(
-            "raw embedded preview decoder panicked on this file".into(),
-        )),
+        Some(upright_rgba(best?, self.orientation()))
     }
 }
 
@@ -263,11 +349,24 @@ fn embedded_jpegs(bytes: &[u8]) -> Vec<EmbeddedJpeg> {
 #[cfg(test)]
 thread_local! {
     static JPEG_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WATCHED_FILE: std::cell::RefCell<WatchedFile> = std::cell::RefCell::default();
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct WatchedFile {
+    file: std::sync::Weak<Vec<u8>>,
+    held_while_decoding: bool,
 }
 
 fn decode_jpeg_at_least(b: &[u8], min_px: u32) -> Option<image::DynamicImage> {
     #[cfg(test)]
-    JPEG_DECODES.with(|n| n.set(n.get() + 1));
+    {
+        JPEG_DECODES.with(|n| n.set(n.get() + 1));
+        WATCHED_FILE.with_borrow_mut(|watched| {
+            watched.held_while_decoding |= watched.file.strong_count() > 0;
+        });
+    }
     let scaled = || {
         let mut d = jpeg_decoder::Decoder::new(b);
         const MAX_DECODING_BUFFER_BYTES: usize = 512 << 20;
@@ -324,6 +423,23 @@ fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
             m if no_colour_frame_can_follow(m) => return None,
             _ if len < 2 => return None,
             _ => at += 2 + len,
+        }
+    }
+}
+
+fn jpeg_length(b: &[u8]) -> Option<usize> {
+    const MARKER_BYTES: usize = 2;
+    let mut at = MARKER_BYTES;
+    loop {
+        at += memchr::memchr(0xFF, b.get(at..)?)?;
+        match *b.get(at + 1)? {
+            0xFF => at += 1,
+            0xD9 => return Some(at + MARKER_BYTES),
+            0x00 | 0x01 | 0xD0..=0xD8 => at += MARKER_BYTES,
+            _ => {
+                let segment = u16::from_be_bytes([*b.get(at + 2)?, *b.get(at + 3)?]);
+                at += MARKER_BYTES + segment as usize;
+            }
         }
     }
 }
@@ -389,31 +505,37 @@ fn binned_codes<P: CodePixel>(
     size: Size,
     bin: usize,
 ) -> Vec<[f32; 4]> {
-    binned_rgba(codes, size, bin, |code| rgb8.linear(code.rgba()))
+    let width = size.w as usize;
+    binned_rgba(size, bin, |y, row| {
+        for (texel, code) in row.iter_mut().zip(&codes[y * width..]) {
+            *texel = rgb8.linear(code.rgba());
+        }
+    })
 }
 
-fn binned_rgba<P: Copy + Sync>(
-    pixels: &[P],
+fn binned_rgba(
     size: Size,
     bin: usize,
-    texel_of: impl Fn(P) -> [f32; 4] + Sync,
+    read_row: impl Fn(usize, &mut [[f32; 4]]) + Sync,
 ) -> Vec<[f32; 4]> {
     let (w, h) = (size.w as usize, size.h as usize);
     let (bw, bh) = (w.div_ceil(bin), h.div_ceil(bin));
     let mut out = vec![[0.0f32; 4]; bw * bh];
-    fill_rows_in_parallel(&mut out, bw, |by, binned_row| {
+    fill_rows_in_parallel(&mut out, bw, |by, sums| {
         let ys = by * bin..(by * bin + bin).min(h);
-        for (bx, binned) in binned_row.iter_mut().enumerate() {
-            let xs = bx * bin..(bx * bin + bin).min(w);
-            let mut sum = [0.0f32; 4];
-            for y in ys.clone() {
-                for pixel in &pixels[y * w..][xs.clone()] {
-                    let texel = texel_of(*pixel);
+        let rows = ys.len();
+        let mut texels = vec![[0.0f32; 4]; w];
+        for y in ys {
+            read_row(y, &mut texels);
+            for (sum, pixels) in sums.iter_mut().zip(texels.chunks(bin)) {
+                for texel in pixels {
                     sum.iter_mut().zip(texel).for_each(|(s, v)| *s += v);
                 }
             }
-            let per_pixel = 1.0 / (xs.len() * ys.len()) as f32;
-            *binned = sum.map(|s| s * per_pixel);
+        }
+        for (sum, pixels) in sums.iter_mut().zip(texels.chunks(bin)) {
+            let per_pixel = 1.0 / (pixels.len() * rows) as f32;
+            *sum = sum.map(|s| s * per_pixel);
         }
     });
     out
@@ -430,7 +552,6 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
             let cfa = &m.cfa;
             let pw = cfa.width as usize;
             let ph = cfa.height as usize;
-            let data = &m.data;
             let mut out = vec![0.0f32; bw * bh];
             let mut per_colour_offsets: [Vec<(usize, usize)>; 3] = Default::default();
             for dy in 0..ph {
@@ -445,16 +566,19 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
             fill_rows_in_parallel(&mut out, bw, |by, binned_row| {
                 let y_in_bounds = fast_aligned && (by + 1) * bin_u <= sh;
                 let ys = cfa_window(by, bin_u, sh);
+                let mut data = vec![0.0f32; sw * ys.len()];
+                for (row, y) in data.chunks_mut(sw).zip(ys.clone()) {
+                    src.read_mosaic_row(0, y, row);
+                }
                 for (bx, binned) in binned_row.iter_mut().enumerate() {
                     let target = cfa.color_at(bx as u32, by as u32).min(2);
                     if y_in_bounds && (bx + 1) * bin_u <= sw {
                         let x0 = bx * bin_u;
-                        let y0 = by * bin_u;
                         let pts = &per_colour_offsets[target as usize];
                         let mut sum = 0.0f32;
                         let cnt = (cells_y * cells_x * pts.len()) as f32;
                         for cy in 0..cells_y {
-                            let base_y = y0 + cy * ph;
+                            let base_y = cy * ph;
                             for &(dx, dy) in pts {
                                 let row = (base_y + dy) * sw + x0 + dx;
                                 for cx in 0..cells_x {
@@ -468,7 +592,7 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                         let mut sum = 0.0f32;
                         let mut cnt = 0u32;
                         for y in ys.clone() {
-                            let row = y * sw;
+                            let row = (y - ys.start) * sw;
                             for x in xs.clone() {
                                 if cfa.color_at(x as u32, y as u32) == target {
                                     sum += data[row + x];
@@ -490,9 +614,9 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                     .averaged_over(m.cfa.samples_averaged_by_binning(bin)),
             })
         }
-        SourcePixels::Rgb(texels) => {
-            SourcePixels::Rgb(binned_rgba(texels, src.size, bin_u, |texel| texel))
-        }
+        SourcePixels::Rgb(_) => SourcePixels::Rgb(binned_rgba(src.size, bin_u, |y, row| {
+            src.read_rgba_row(0, y, row)
+        })),
         SourcePixels::Rgb8(rgb8) => SourcePixels::Rgb(match rgb8.pixels() {
             CodePixels::Grey(codes) => binned_codes(rgb8, codes, src.size, bin_u),
             CodePixels::GreyAlpha(codes) => binned_codes(rgb8, codes, src.size, bin_u),
@@ -536,13 +660,83 @@ pub fn decode_with_limit(
     bytes: Arc<Vec<u8>>,
     max_megapixels: u32,
 ) -> Result<Option<SourceImage>, IoError> {
-    decode_source(
-        RawSource::new_from_shared_vec(bytes.clone()),
-        id,
-        content_hash,
-        bytes,
-        max_megapixels,
-    )
+    read(bytes, max_megapixels)?
+        .map(|raw| raw.develop(id, || content_hash))
+        .transpose()
+}
+
+pub(crate) struct ReadRaw {
+    data: RawImageData,
+    dev: Develop,
+    metadata: Metadata,
+    over_cap: Option<OverCap>,
+}
+
+struct OverCap {
+    bin: u32,
+    bytes: Arc<Vec<u8>>,
+}
+
+pub(crate) fn read(bytes: Arc<Vec<u8>>, max_megapixels: u32) -> Result<Option<ReadRaw>, IoError> {
+    if container::rules_out_raw(&bytes) {
+        return Ok(None);
+    }
+    let src = RawSource::new_from_shared_vec(bytes.clone());
+    let Some(opened) = decode_real(&src)? else {
+        return Ok(None);
+    };
+    let capture = opened.capture(&src);
+    let dev = Develop::of_capture(&opened.raw, &capture, &bytes)?;
+    let full_size = dev.size();
+    let over_cap = over_cap(full_size.w, full_size.h, max_megapixels).then(|| OverCap {
+        bin: bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels),
+        bytes: bytes.clone(),
+    });
+    let metadata = Metadata::of(capture, &dev, &bytes, over_cap.is_some());
+    Ok(Some(ReadRaw {
+        data: opened.raw.data,
+        dev,
+        metadata,
+        over_cap,
+    }))
+}
+
+impl ReadRaw {
+    pub(crate) fn develop(
+        mut self,
+        id: SourceId,
+        wait_for_the_content_hash: impl FnOnce() -> u64,
+    ) -> Result<SourceImage, IoError> {
+        self.dev.find_highlights((&self.data).into());
+        let full_size = self.dev.size();
+        let (pixels, primaries, size, original) = match self.over_cap {
+            None => {
+                let developed_as_it_is_read = match self.dev.kind {
+                    DevKind::Cfa => SourcePixels::Mosaic(self.dev.mosaic(Vec::new(), UNBINNED)),
+                    DevKind::LinearRgb | DevKind::Mono => SourcePixels::Rgb(Vec::new()),
+                };
+                let primaries = self.dev.primaries();
+                let full_res = FullRes::new(self.dev, self.data);
+                let original = Original::FullRes(Box::new(full_res));
+                (developed_as_it_is_read, primaries, full_size, original)
+            }
+            Some(OverCap { bin, bytes }) => {
+                let (pixels, primaries, size) = self.dev.binned((&self.data).into(), bin)?;
+                let original = Original::BinnedRaw(OriginalRaw {
+                    #[cfg(feature = "test-util")]
+                    size: full_size,
+                    bin,
+                    bytes,
+                });
+                (pixels, primaries, size, original)
+            }
+        };
+        let content_hash = wait_for_the_content_hash();
+        let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
+        self.metadata.attach(&mut img);
+        img.original = Some(original);
+        Ok(img)
+    }
 }
 
 pub(crate) fn decode_full(
@@ -550,55 +744,10 @@ pub(crate) fn decode_full(
     content_hash: u64,
     bytes: &Arc<Vec<u8>>,
 ) -> Result<SourceImage, IoError> {
-    let src = RawSource::new_from_shared_vec(bytes.clone());
-    let opened = decode_real(&src)?;
-    let Some(opened) = opened else {
-        return Err(IoError::Decode("not a raw file".into()));
-    };
-    let capture = opened.capture(&src);
-    let dev = Develop::of_capture(&opened.raw, &capture, bytes)?;
-    let pixels = match dev.kind {
-        DevKind::Cfa => SourcePixels::Mosaic(dev.mosaic(Vec::new(), UNBINNED)),
-        DevKind::LinearRgb | DevKind::Mono => SourcePixels::Rgb(Vec::new()),
-    };
-    let mut img = SourceImage::new(id, content_hash, dev.size(), dev.primaries(), pixels);
-    attach_metadata(&mut img, capture, &dev, bytes);
-    img.original = Some(Original::FullRes(Box::new(FullRes {
-        dev,
-        data: opened.raw.data,
-    })));
-    Ok(img)
-}
-
-fn decode_source(
-    src: RawSource,
-    id: SourceId,
-    content_hash: u64,
-    bytes: Arc<Vec<u8>>,
-    max_megapixels: u32,
-) -> Result<Option<SourceImage>, IoError> {
-    let Some(opened) = decode_real(&src)? else {
-        return Ok(None);
-    };
-    let capture = opened.capture(&src);
-    let dev = Develop::of_capture(&opened.raw, &capture, &bytes)?;
-    let full_size = dev.size();
-    if !over_cap(full_size.w, full_size.h, max_megapixels) {
-        let mut img = dev.source((&opened.raw.data).into(), id, content_hash)?;
-        attach_metadata(&mut img, capture, &dev, &bytes);
-        return Ok(Some(img));
-    }
-    let bin = bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels);
-    let (pixels, primaries, size) = dev.binned((&opened.raw.data).into(), bin)?;
-    let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
-    attach_metadata(&mut img, capture, &dev, &bytes);
-    img.original = Some(Original::BinnedRaw(OriginalRaw {
-        #[cfg(feature = "test-util")]
-        size: full_size,
-        bin,
-        bytes,
-    }));
-    Ok(Some(img))
+    const NO_CAP: u32 = 0;
+    read(bytes.clone(), NO_CAP)?
+        .ok_or_else(|| IoError::Decode("not a raw file".into()))?
+        .develop(id, || content_hash)
 }
 
 #[derive(Default)]
@@ -664,22 +813,39 @@ fn or_default_when_the_decoder_panics<T: Default>(read: impl FnOnce() -> T) -> T
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_default()
 }
 
-fn attach_metadata(img: &mut SourceImage, capture: Capture, dev: &Develop, bytes: &[u8]) {
-    let opcodes = capture.dng.bytes(DngTag::OpcodeList3);
-    img.as_shot = dev.as_shot;
-    img.camera = dev.calibration.clone();
-    img.light = LightReference::Scene;
-    img.lens = capture.lens.map(Arc::new);
-    img.shading = dev
-        .mosaic_shading
-        .clone()
-        .filter(|g| img.size == dev.size() || binnable(g, dev.cfa()));
-    img.lens_warp = or_default_when_the_decoder_panics(|| {
-        dng_lens_warp(dev, opcodes.as_deref()).or_else(|| {
-            crate::warp::vendor::lens_warp(bytes, dev.vendor_frame(&capture.dng).as_ref()?)
-        })
-    })
-    .map(Arc::new);
+struct Metadata {
+    as_shot: Option<Cct>,
+    camera: Option<Arc<CameraCalibration>>,
+    lens: Option<Arc<LensInfo>>,
+    shading: Option<Arc<GainMap>>,
+    lens_warp: Option<Arc<LensWarp>>,
+}
+
+impl Metadata {
+    fn of(capture: Capture, dev: &Develop, bytes: &[u8], binned: bool) -> Self {
+        let opcodes = capture.dng.bytes(DngTag::OpcodeList3);
+        let lens_warp = or_default_when_the_decoder_panics(|| {
+            dng_lens_warp(dev, opcodes.as_deref()).or_else(|| {
+                crate::warp::vendor::lens_warp(bytes, dev.vendor_frame(&capture.dng).as_ref()?)
+            })
+        });
+        Self {
+            as_shot: dev.as_shot,
+            camera: dev.calibration.clone(),
+            lens: capture.lens.map(Arc::new),
+            shading: (dev.mosaic_shading.clone()).filter(|g| !binned || binnable(g, dev.cfa())),
+            lens_warp: lens_warp.map(Arc::new),
+        }
+    }
+
+    fn attach(self, img: &mut SourceImage) {
+        img.as_shot = self.as_shot;
+        img.camera = self.camera;
+        img.light = LightReference::Scene;
+        img.lens = self.lens;
+        img.shading = self.shading;
+        img.lens_warp = self.lens_warp;
+    }
 }
 
 fn dng_lens_warp(dev: &Develop, list3: Option<&[u8]>) -> Option<LensWarp> {
@@ -957,8 +1123,11 @@ impl Develop {
         }
         let data = DevData::from(&raw.data);
         dev.mosaic_noise = dev.mosaic_noise_of(data, capture);
-        dev.highlights = dev.highlights_of(data).map(Arc::new);
         Ok(dev)
+    }
+
+    fn find_highlights(&mut self, data: DevData) {
+        self.highlights = self.highlights_of(data).map(Arc::new);
     }
 
     fn new(raw: &RawImage, calibration: Option<CameraCalibration>) -> Result<Self, IoError> {
@@ -1155,34 +1324,24 @@ impl Develop {
     fn highlights_in<S: RawSample>(&self, data: &[S]) -> Option<Highlights> {
         let balance = self.wb;
         let size = self.size();
-        match self.kind {
-            DevKind::Mono => None,
-            DevKind::Cfa => {
-                let frame = SensorFrame {
-                    size,
-                    layout: SiteLayout::Mosaic(self.cfa().clone()),
-                    balance,
-                    shading: std::array::from_fn(|_| self.mosaic_shading.clone()),
-                };
-                Highlights::found_in(frame, &|y, levels| {
-                    self.sensor_row(data, 0..self.ow, y, levels);
-                })
-            }
-            DevKind::LinearRgb => {
-                let frame = SensorFrame {
-                    size,
-                    layout: SiteLayout::ThreePlanes,
-                    balance,
-                    shading: self.plane_gains.clone(),
-                };
-                Highlights::found_in(frame, &|y, levels| {
-                    let (pixels, _) = levels.as_chunks_mut::<3>();
-                    for (x, pixel) in pixels.iter_mut().enumerate() {
-                        *pixel = std::array::from_fn(|k| self.plane_level(data, x, y, k));
-                    }
-                })
-            }
-        }
+        let (layout, shading) = match self.kind {
+            DevKind::Mono => return None,
+            DevKind::Cfa => (
+                SiteLayout::Mosaic(self.cfa().clone()),
+                std::array::from_fn(|_| self.mosaic_shading.clone()),
+            ),
+            DevKind::LinearRgb => (SiteLayout::ThreePlanes, self.plane_gains.clone()),
+        };
+        let frame = SensorFrame {
+            size,
+            layout,
+            balance,
+            shading,
+        };
+        let levels = self.level_table();
+        Highlights::found_in(frame, &|y, row| {
+            self.sensor_row(data, &levels, 0, y, row);
+        })
     }
 
     fn size(&self) -> Size {
@@ -1245,22 +1404,6 @@ impl Develop {
         self.plane_level(data, x, y, 0) * self.plane_gain(x, y, 0)
     }
 
-    fn source(
-        &self,
-        data: DevData,
-        id: SourceId,
-        content_hash: u64,
-    ) -> Result<SourceImage, IoError> {
-        let (pixels, primaries) = self.pixels(data)?;
-        Ok(SourceImage::new(
-            id,
-            content_hash,
-            self.size(),
-            primaries,
-            pixels,
-        ))
-    }
-
     fn mosaic(&self, data: Vec<f32>, bin: u32) -> Mosaic {
         Mosaic {
             cfa: self.cfa().clone(),
@@ -1293,53 +1436,93 @@ impl Develop {
     }
 
     fn camera_rgb<S: RawSample>(&self, data: &[S], x: usize, y: usize) -> [f64; 3] {
-        let shaded = std::array::from_fn(|k| {
-            self.plane_level(data, x, y, k) * self.wb[k] * self.plane_gain(x, y, k)
-        });
+        let levels = std::array::from_fn(|k| self.plane_level(data, x, y, k));
+        let gains = std::array::from_fn(|k| self.plane_gain(x, y, k));
+        self.balanced_and_rebuilt(x, y, levels, gains)
+    }
+
+    fn balanced_and_rebuilt(
+        &self,
+        x: usize,
+        y: usize,
+        levels: [f32; 3],
+        gains: [f32; 3],
+    ) -> [f64; 3] {
+        let shaded = std::array::from_fn(|k| levels[k] * self.wb[k] * gains[k]);
         let rebuilt = match &self.highlights {
-            Some(highlights) => highlights.rebuild_pixel(x, y, shaded),
+            Some(highlights) => {
+                let light_per_level = std::array::from_fn(|k| gains[k] * self.wb[k]);
+                highlights.rebuild_pixel(x, y, shaded, light_per_level)
+            }
             None => shaded,
         };
         rebuilt.map(f64::from)
     }
 
-    fn texels(&self, data: DevData, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
-        match data {
-            DevData::U16(d) => self.texels_of(d, xs, ys),
-            DevData::F32(d) => self.texels_of(d, xs, ys),
+    fn row_tables(&self) -> RowTables {
+        RowTables {
+            levels: self.level_table(),
+            plane_gains: std::array::from_fn(|k| {
+                let map = self.plane_gains[k].as_ref()?;
+                Some(GainRows::of(map.clone(), self.size()))
+            }),
+            cam_to_rec2020: self.cam_to_rec2020(),
         }
     }
 
-    fn texels_of<S: RawSample>(
+    fn texel_row<S: RawSample>(
         &self,
         data: &[S],
-        xs: Range<usize>,
-        ys: Range<usize>,
-    ) -> Vec<[f32; 4]> {
-        let matrix = self.cam_to_rec2020();
-        let mut out = vec![[0.0f32; 4]; xs.len() * ys.len()];
-        fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
-            let y = ys.start + row;
-            let texels_at = texels.iter_mut().zip(xs.clone());
-            match self.kind {
-                DevKind::Cfa => {
-                    let mut levels = vec![0.0; xs.len()];
-                    self.mosaic_row(data, xs.clone(), y, &mut levels);
-                    texels_at
-                        .zip(levels)
-                        .for_each(|((t, _), level)| *t = [level, 0.0, 0.0, 1.0]);
-                }
-                DevKind::LinearRgb => texels_at.for_each(|(t, x)| {
-                    let v = matrix.apply(self.camera_rgb(data, x, y));
-                    *t = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
-                }),
-                DevKind::Mono => texels_at.for_each(|(t, x)| {
-                    let v = self.mono_light(data, x, y);
-                    *t = [v, v, v, 1.0];
-                }),
+        tables: &RowTables,
+        first_x: usize,
+        y: usize,
+        texels: &mut [[f32; 4]],
+    ) {
+        let blocks = texels.chunks_mut(PIXELS_DEVELOPED_TOGETHER);
+        for (block, texels) in blocks.enumerate() {
+            let x = first_x + block * PIXELS_DEVELOPED_TOGETHER;
+            self.texel_block(data, tables, x, y, texels);
+        }
+    }
+
+    fn texel_block<S: RawSample>(
+        &self,
+        data: &[S],
+        tables: &RowTables,
+        first_x: usize,
+        y: usize,
+        texels: &mut [[f32; 4]],
+    ) {
+        let mut samples = [0.0; PIXELS_DEVELOPED_TOGETHER * CFA_COLOURS];
+        let samples = &mut samples[..texels.len() * tables.levels.planes];
+        if self.kind == DevKind::Cfa {
+            self.mosaic_row(data, &tables.levels, first_x, y, samples);
+            for (t, level) in texels.iter_mut().zip(samples) {
+                *t = [*level, 0.0, 0.0, 1.0];
             }
-        });
-        out
+            return;
+        }
+        self.sensor_row(data, &tables.levels, first_x, y, samples);
+        let mut gains = [[1.0; PIXELS_DEVELOPED_TOGETHER]; CFA_COLOURS];
+        for (rows, gains) in tables.plane_gains.iter().zip(&mut gains) {
+            if let Some(rows) = rows {
+                rows.fill(first_x, y, &mut gains[..texels.len()]);
+            }
+        }
+        if self.kind == DevKind::Mono {
+            for ((t, level), gain) in texels.iter_mut().zip(samples).zip(gains[0]) {
+                let v = *level * gain;
+                *t = [v, v, v, 1.0];
+            }
+            return;
+        }
+        let (pixels, _) = samples.as_chunks::<CFA_COLOURS>();
+        for (i, (t, levels)) in texels.iter_mut().zip(pixels).enumerate() {
+            let gains = std::array::from_fn(|k| gains[k][i]);
+            let camera = self.balanced_and_rebuilt(first_x + i, y, *levels, gains);
+            let v = tables.cam_to_rec2020.apply(camera);
+            *t = [v[0] as f32, v[1] as f32, v[2] as f32, 1.0];
+        }
     }
 
     fn mosaic_texels(&self, data: DevData, xs: Range<usize>, ys: Range<usize>) -> Vec<f32> {
@@ -1360,28 +1543,55 @@ impl Develop {
         xs: Range<usize>,
         ys: Range<usize>,
     ) -> Vec<f32> {
+        let levels = self.level_table();
         let mut out = vec![0.0f32; xs.len() * ys.len()];
         fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
-            self.mosaic_row(data, xs.clone(), ys.start + row, texels);
+            self.mosaic_row(data, &levels, xs.start, ys.start + row, texels);
         });
         out
     }
 
-    fn mosaic_row<S: RawSample>(&self, data: &[S], xs: Range<usize>, y: usize, texels: &mut [f32]) {
-        self.sensor_row(data, xs.clone(), y, texels);
+    fn mosaic_row<S: RawSample>(
+        &self,
+        data: &[S],
+        levels: &LevelTable,
+        first_x: usize,
+        y: usize,
+        texels: &mut [f32],
+    ) {
+        self.sensor_row(data, levels, first_x, y, texels);
+        self.rebuild_highlights_of_row(data, first_x, y, texels);
+    }
+
+    fn rebuild_highlights_of_row<S: RawSample>(
+        &self,
+        data: &[S],
+        first_x: usize,
+        y: usize,
+        texels: &mut [f32],
+    ) {
         if let Some(highlights) = &self.highlights {
-            highlights.rebuild_mosaic_row(xs.start, y, texels, |x, y| self.site_level(data, x, y));
+            highlights.rebuild_mosaic_row(first_x, y, texels, |x, y| self.site_level(data, x, y));
         }
     }
 
-    fn sensor_row<S: RawSample>(&self, data: &[S], xs: Range<usize>, y: usize, texels: &mut [f32]) {
-        let levels = self.levels_along_row(xs.start, y);
-        let walk = self.sensor_walk(xs.start, y);
+    fn sensor_row<S: RawSample>(
+        &self,
+        data: &[S],
+        levels: &LevelTable,
+        first_x: usize,
+        y: usize,
+        texels: &mut [f32],
+    ) {
+        let planes = levels.planes;
+        let levels = levels.along_row(first_x, y);
+        let walk = self.sensor_walk(first_x, y);
+        let samples = texels.len();
         let blocks = texels.chunks_mut(levels.len());
-        if walk.step == SensorWalk::NEXT_SAMPLE {
-            let row = &data[walk.first..][..xs.len()];
+        if walk.step == SensorWalk::NEXT_SAMPLE && planes == 1 {
+            let row = &data[walk.first..][..samples];
             for (block, raw) in blocks.zip(row.chunks(levels.len())) {
-                for ((t, v), level) in block.iter_mut().zip(raw).zip(&levels) {
+                for ((t, v), level) in block.iter_mut().zip(raw).zip(levels) {
                     *t = level.normalized(v.value());
                 }
             }
@@ -1389,10 +1599,37 @@ impl Develop {
         }
         let mut at = walk.first;
         for block in blocks {
-            for (t, level) in block.iter_mut().zip(&levels) {
+            self.normalize_stepping(data, at, walk.step, levels, planes, block);
+            at = at.wrapping_add_signed((block.len() / planes) as isize * walk.step);
+        }
+    }
+
+    fn normalize_stepping<S: RawSample>(
+        &self,
+        data: &[S],
+        first: usize,
+        step: isize,
+        levels: &[SampleLevels],
+        planes: usize,
+        texels: &mut [f32],
+    ) {
+        let mut at = first;
+        if planes == 1 {
+            for (t, level) in texels.iter_mut().zip(levels) {
                 *t = level.normalized(data[at].value());
-                at = at.wrapping_add_signed(walk.step);
+                at = at.wrapping_add_signed(step);
             }
+            return;
+        }
+        let pixels = texels
+            .chunks_exact_mut(planes)
+            .zip(levels.chunks_exact(planes));
+        for (pixel, levels) in pixels {
+            let samples = &data[at * self.cpp..][..planes];
+            for ((t, level), v) in pixel.iter_mut().zip(levels).zip(samples) {
+                *t = level.normalized(v.value());
+            }
+            at = at.wrapping_add_signed(step);
         }
     }
 
@@ -1409,35 +1646,40 @@ impl Develop {
         }
     }
 
-    fn levels_along_row(&self, x: usize, y: usize) -> Vec<SampleLevels> {
-        const VECTORIZABLE_BLOCK: usize = 64;
-        let black_period = match self.orientation.transposes() {
-            true => self.bl_h,
-            false => self.bl_w,
+    fn level_table(&self) -> LevelTable {
+        let (cfa_width, cfa_height) =
+            (self.cfa.as_ref()).map_or((1, 1), |(cfa, ..)| (cfa.width, cfa.height));
+        let (black_width, black_height) = match self.orientation.transposes() {
+            true => (self.bl_h, self.bl_w),
+            false => (self.bl_w, self.bl_h),
         };
-        let period = lcm(self.cfa().width, black_period as u32) as usize;
-        let of_phase: Vec<SampleLevels> = (0..period.min(self.ow - x))
-            .map(|phase| {
-                let (sx, sy) = self.map(x + phase, y);
-                let black = self.black(self.x0 + sx, self.y0 + sy, 0);
-                let white = self.whitelevel[self.color(sx, sy) as usize];
-                SampleLevels::between(black, white)
-            })
+        let across_period = (lcm(cfa_width, black_width as u32) as usize).min(self.ow);
+        let down_period = (lcm(cfa_height, black_height as u32) as usize).min(self.oh);
+        let planes = match self.kind {
+            DevKind::LinearRgb => 3,
+            DevKind::Cfa | DevKind::Mono => 1,
+        };
+        let block = PIXELS_LEVELLED_TOGETHER.next_multiple_of(across_period);
+        let levels = (0..down_period)
+            .flat_map(|y| (0..across_period + block).map(move |x| (x % across_period, y)))
+            .flat_map(|(x, y)| (0..planes).map(move |plane| self.sample_levels(x, y, plane)))
             .collect();
-        let whole_periods = VECTORIZABLE_BLOCK.div_ceil(of_phase.len());
-        of_phase.repeat(whole_periods)
+        LevelTable {
+            across_period,
+            down_period,
+            planes,
+            block,
+            levels,
+        }
     }
 
-    fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {
-        let pixels = match self.kind {
-            DevKind::Cfa => SourcePixels::Mosaic(
-                self.mosaic(self.mosaic_texels(data, 0..self.ow, 0..self.oh), UNBINNED),
-            ),
-            DevKind::LinearRgb | DevKind::Mono => {
-                SourcePixels::Rgb(self.texels(data, 0..self.ow, 0..self.oh))
-            }
+    fn sample_levels(&self, x: usize, y: usize, plane: usize) -> SampleLevels {
+        let (sx, sy) = self.map(x, y);
+        let white = match &self.cfa {
+            Some(_) => self.whitelevel[self.color(sx, sy) as usize],
+            None => self.whitelevel[plane],
         };
-        Ok((pixels, self.primaries()))
+        SampleLevels::between(self.black(self.x0 + sx, self.y0 + sy, plane), white)
     }
 
     fn binned(&self, data: DevData, bin: u32) -> Result<(SourcePixels, Primaries, Size), IoError> {
@@ -1456,6 +1698,7 @@ impl Develop {
     ) -> Vec<f32> {
         let cfa = self.cfa();
         let same_colour = SameColourInWindow::of(cfa, bin.min(self.ow));
+        let levels = self.level_table();
         let windows: Vec<usize> = (0..bw)
             .map(|bx| cfa_window(bx, bin, self.ow).start)
             .collect();
@@ -1467,7 +1710,7 @@ impl Develop {
             let mut samples = vec![0.0f32; self.ow];
             let mut counts = vec![0u32; bw];
             for y in cfa_window(by, bin, self.oh) {
-                self.mosaic_row(data, 0..self.ow, y, &mut samples);
+                self.mosaic_row(data, &levels, 0, y, &mut samples);
                 let same_colour = same_colour.on_row(y);
                 for (((sum, count), start), colour) in (sites.iter_mut())
                     .zip(&mut counts)
@@ -1568,6 +1811,33 @@ impl Develop {
     }
 }
 
+const PIXELS_DEVELOPED_TOGETHER: usize = 64;
+const PIXELS_LEVELLED_TOGETHER: usize = 64;
+
+#[derive(Clone, Debug)]
+struct RowTables {
+    levels: LevelTable,
+    plane_gains: [Option<GainRows>; CFA_COLOURS],
+    cam_to_rec2020: Mat3,
+}
+
+#[derive(Clone, Debug)]
+struct LevelTable {
+    across_period: usize,
+    down_period: usize,
+    planes: usize,
+    block: usize,
+    levels: Vec<SampleLevels>,
+}
+
+impl LevelTable {
+    fn along_row(&self, x: usize, y: usize) -> &[SampleLevels] {
+        let row_len = (self.across_period + self.block) * self.planes;
+        let start = (y % self.down_period) * row_len + (x % self.across_period) * self.planes;
+        &self.levels[start..start + self.block * self.planes]
+    }
+}
+
 struct SensorWalk {
     first: usize,
     step: isize,
@@ -1577,7 +1847,7 @@ impl SensorWalk {
     const NEXT_SAMPLE: isize = 1;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct SampleLevels {
     black: f32,
     range: f32,
@@ -1755,6 +2025,57 @@ mod tests {
         );
     }
 
+    impl Develop {
+        fn source(
+            &self,
+            data: DevData,
+            id: SourceId,
+            content_hash: u64,
+        ) -> Result<SourceImage, IoError> {
+            let (pixels, primaries) = self.pixels(data)?;
+            Ok(SourceImage::new(
+                id,
+                content_hash,
+                self.size(),
+                primaries,
+                pixels,
+            ))
+        }
+
+        fn texels(&self, data: DevData, xs: Range<usize>, ys: Range<usize>) -> Vec<[f32; 4]> {
+            match data {
+                DevData::U16(d) => self.texels_of(d, xs, ys),
+                DevData::F32(d) => self.texels_of(d, xs, ys),
+            }
+        }
+
+        fn texels_of<S: RawSample>(
+            &self,
+            data: &[S],
+            xs: Range<usize>,
+            ys: Range<usize>,
+        ) -> Vec<[f32; 4]> {
+            let tables = self.row_tables();
+            let mut out = vec![[0.0f32; 4]; xs.len() * ys.len()];
+            fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
+                self.texel_row(data, &tables, xs.start, ys.start + row, texels);
+            });
+            out
+        }
+
+        fn pixels(&self, data: DevData) -> Result<(SourcePixels, Primaries), IoError> {
+            let pixels = match self.kind {
+                DevKind::Cfa => SourcePixels::Mosaic(
+                    self.mosaic(self.mosaic_texels(data, 0..self.ow, 0..self.oh), UNBINNED),
+                ),
+                DevKind::LinearRgb | DevKind::Mono => {
+                    SourcePixels::Rgb(self.texels(data, 0..self.ow, 0..self.oh))
+                }
+            };
+            Ok((pixels, self.primaries()))
+        }
+    }
+
     #[test]
     fn lcm_of_the_pattern_dims() {
         assert_eq!(lcm(2, 2), 2);
@@ -1895,6 +2216,52 @@ mod tests {
     }
 
     #[test]
+    fn a_read_raw_keeps_its_file_only_to_export_it_at_full_size_later() {
+        let bytes = Arc::new(synthetic_dng(64, 48, 1, None));
+        let under_the_cap = read(bytes.clone(), 0).unwrap().expect("a raw");
+        assert_eq!(Arc::strong_count(&bytes), 1);
+        drop(under_the_cap);
+        let big = Arc::new(synthetic_dng(1600, 1200, 1, None));
+        let over_the_cap = read(big.clone(), 1).unwrap().expect("a raw");
+        assert_eq!(Arc::strong_count(&big), 2);
+        drop(over_the_cap);
+    }
+
+    #[test]
+    fn linear_rows_equal_the_pixels_developed_one_by_one_in_every_orientation() {
+        let (fw, fh) = (160usize, 150usize);
+        let data: Vec<u16> = (0..fw * fh * 3)
+            .map(|i| (i * 1013 % 1300).min(1000) as u16)
+            .collect();
+        let grid = |boost: f32| {
+            let gains = (0..3 * 3).map(|i| 1.0 + boost * i as f32);
+            let grid = crate::io::GainGrid::new([3, 3], [0.0; 2], [0.5; 2], gains.collect());
+            Some(Arc::new(GainMap::single(grid.expect("a 3 by 3 grid"))))
+        };
+        for orientation in ORIENTATIONS {
+            let crop = (3, 1, 149, 139);
+            let mut dev = develop(DevKind::LinearRgb, None, fw, crop, orientation);
+            dev.blacklevel = (0..12).map(|i| 10.0 + i as f32).collect();
+            (dev.bl_w, dev.bl_h, dev.bl_cpp) = (2, 2, 3);
+            dev.wb = [2.0, 1.0, 1.5];
+            dev.plane_gains = [grid(0.05), None, grid(0.1)];
+            dev.highlights = dev.highlights_of(DevData::U16(&data)).map(Arc::new);
+            assert!(dev.highlights.is_some(), "the ramp clips");
+            let (xs, ys) = (5..dev.ow, 3..dev.oh);
+            let matrix = dev.cam_to_rec2020();
+            let one_by_one: Vec<[f32; 4]> = (ys.clone())
+                .flat_map(|y| xs.clone().map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let v = matrix.apply(dev.camera_rgb(&data, x, y));
+                    [v[0] as f32, v[1] as f32, v[2] as f32, 1.0]
+                })
+                .collect();
+            let rows = dev.texels(DevData::U16(&data), xs, ys);
+            assert!(rows == one_by_one, "{orientation:?}");
+        }
+    }
+
+    #[test]
     fn binning_8_bit_codes_equals_binning_the_linear_values_they_stand_for() {
         let size = Size::new(7, 5);
         let lut = std::array::from_fn(|i| (i as f32 / 255.0).powi(2));
@@ -1903,8 +2270,9 @@ mod tests {
                 .map(|i| (i * 37 % 256) as u8)
                 .collect();
             let rgb8 = Rgb8Pixels::new(bytes, channels, lut);
-            let codes = rgb8.rgba_codes(size.w as usize, 0..size.w as usize, 0..size.h as usize);
-            let linear = codes.texels.iter().map(|c| rgb8.linear(*c)).collect();
+            let mut codes = vec![[0u8; 4]; (size.w * size.h) as usize];
+            rgb8.write_rgba_codes(0, &mut codes);
+            let linear = codes.iter().map(|c| rgb8.linear(*c)).collect();
             let binned = |pixels: SourcePixels| {
                 let id = SourceId("codes".into());
                 let src = SourceImage::new(id, 1, size, Primaries::REC709, pixels);
@@ -1985,11 +2353,11 @@ mod tests {
                     SourcePixels::Rgb8(_) => panic!("developed pixels are mosaic or f32 rgb"),
                 };
                 let (ow, oh) = (dev.ow, dev.oh);
-                let full = FullRes {
-                    dev,
-                    data: RawImageData::Integer(data.clone()),
-                };
-                let tile = full.texels(1..ow, 2..oh);
+                let full = FullRes::new(dev, RawImageData::Integer(data.clone()));
+                let mut tile = vec![[0.0; 4]; (ow - 1) * (oh - 2)];
+                for (row, y) in tile.chunks_mut(ow - 1).zip(2..oh) {
+                    full.read_rgba_row(1, y, row);
+                }
                 let expected: Vec<[f32; 4]> = (2..oh)
                     .flat_map(|y| want[y * ow + 1..(y + 1) * ow].iter().copied())
                     .collect();
@@ -2078,6 +2446,50 @@ mod tests {
         let binned = bin_source_image(&src, 2);
         assert_eq!(binned.size, Size::new(6, 4));
         assert_eq!(binned.bin_factor(), 2);
+    }
+
+    #[test]
+    fn a_raw_developed_as_it_is_read_bins_like_the_same_raw_developed_in_memory() {
+        let (fw, fh) = (150usize, 140usize);
+        let sample = |i: usize| (i * 40503 % 60000) as u16;
+        let kinds = (patterns().into_iter())
+            .map(|(n, flat)| (DevKind::Cfa, Some((n, flat)), n as u32))
+            .chain([(DevKind::LinearRgb, None, 1), (DevKind::Mono, None, 1)]);
+        for (kind, cfa, period) in kinds {
+            for orientation in ORIENTATIONS {
+                let crop = (3, 1, 143, 135);
+                let cfa = cfa.as_ref().map(|(n, flat)| (*n, flat.as_slice()));
+                let mut dev = develop(kind, cfa, fw, crop, orientation);
+                dev.wb = [2.0, 1.0, 1.5];
+                let data: Vec<u16> = (0..fw * fh * dev.cpp).map(sample).collect();
+                let in_memory = dev
+                    .source(DevData::U16(&data), SourceId("kept".into()), 1)
+                    .unwrap();
+                let mut as_it_is_read = in_memory.clone();
+                match &mut as_it_is_read.pixels {
+                    SourcePixels::Mosaic(m) => m.data.clear(),
+                    SourcePixels::Rgb(texels) => texels.clear(),
+                    SourcePixels::Rgb8(_) => panic!("developed pixels are mosaic or f32 rgb"),
+                }
+                as_it_is_read.original = Some(Original::FullRes(Box::new(FullRes::new(
+                    dev,
+                    RawImageData::Integer(data),
+                ))));
+                for bin in [2 * period, 4 * period] {
+                    let binned = [&in_memory, &as_it_is_read].map(|src| {
+                        match bin_source_image(src, bin).pixels {
+                            SourcePixels::Mosaic(m) => m.data,
+                            SourcePixels::Rgb(texels) => texels.into_flattened(),
+                            SourcePixels::Rgb8(_) => panic!("binned pixels are linear"),
+                        }
+                    });
+                    assert!(
+                        !binned[0].is_empty() && binned[0] == binned[1],
+                        "{kind:?} {orientation:?} bin {bin}"
+                    );
+                }
+            }
+        }
     }
 
     fn synthetic_dng(
@@ -2201,6 +2613,14 @@ mod tests {
             out.extend_from_slice(jpeg);
         }
         out
+    }
+
+    fn embedded_preview_at_least(bytes: Arc<Vec<u8>>, min_px: u32) -> Result<Preview, IoError> {
+        super::embedded_preview_at_least(|| Ok(bytes.clone()), min_px)
+    }
+
+    fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Preview, IoError> {
+        embedded_preview_at_least(bytes, u32::MAX)
     }
 
     #[test]
@@ -2390,6 +2810,53 @@ mod tests {
             "the smallest big enough"
         );
         assert_eq!(decodes(&more, 30), (1, 40, 20, true), "80 at 1/2 scale");
+    }
+
+    #[test]
+    fn the_file_is_let_go_once_its_preview_is_cut_out() {
+        let dng = synthetic_dng(64, 32, 1, Some((64, 32, &quadrant_jpeg(64, 32))));
+        let file = std::cell::RefCell::new(Some(Arc::new(dng)));
+        WATCHED_FILE.set(WatchedFile {
+            file: Arc::downgrade(file.borrow().as_ref().unwrap()),
+            held_while_decoding: false,
+        });
+        let handed_over_once = || {
+            let handed = file.borrow_mut().take();
+            handed.ok_or_else(|| IoError::Decode("asked for twice".into()))
+        };
+        let preview = super::embedded_preview_at_least(handed_over_once, 64).unwrap();
+        assert_eq!(preview.expect("a preview").0, Size::new(64, 32));
+        assert!(!WATCHED_FILE.with_borrow(|watched| watched.held_while_decoding));
+    }
+
+    #[test]
+    fn a_large_jpeg_that_does_not_decode_leaves_the_smaller_preview() {
+        let small = quadrant_jpeg(16, 8);
+        let mut damaged = quadrant_jpeg(80, 40);
+        let scan = memchr::memmem::find(&damaged, b"\xFF\xDA").expect("a scan");
+        damaged.truncate(scan);
+        damaged.extend_from_slice(b"\xFF\xD9");
+        let orf = Arc::new(test_files::orf(1, &[&small, &damaged]));
+        let (size, _) = embedded_preview_at_least(orf, 40)
+            .unwrap()
+            .expect("the smaller preview");
+        assert_eq!(size, Size::new(16, 8));
+    }
+
+    #[test]
+    fn an_embedded_jpeg_ends_at_its_own_end_marker() {
+        let mut thumbnail_inside = quadrant_jpeg(40, 24);
+        let thumbnail = quadrant_jpeg(16, 8);
+        let mut segment = b"\xFF\xE1".to_vec();
+        segment.extend_from_slice(&(thumbnail.len() as u16 + 2).to_be_bytes());
+        segment.extend_from_slice(&thumbnail);
+        thumbnail_inside.splice(2..2, segment);
+        for jpeg in [quadrant_jpeg(40, 24), thumbnail_inside] {
+            let mut in_a_file = jpeg.clone();
+            in_a_file.extend_from_slice(b"\x00\xFF\xD9 what follows it in the file");
+            assert_eq!(jpeg_length(&in_a_file), Some(jpeg.len()));
+            assert_eq!(jpeg_length(&jpeg[..jpeg.len() - 2]), None, "cut off");
+        }
     }
 
     fn rawler_preview_at_least(bytes: &Arc<Vec<u8>>, min_px: u32) -> Option<(u32, u32)> {

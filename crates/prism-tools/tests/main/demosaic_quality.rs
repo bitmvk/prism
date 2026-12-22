@@ -176,3 +176,73 @@ fn interpolating_square_roots_keeps_the_light_of_shadows_buried_in_noise() {
         );
     }
 }
+
+#[test]
+fn a_demosaic_averaged_as_it_runs_equals_one_averaged_after_writing_every_source_texel() {
+    const SMALLEST_TILES: u32 = 160;
+    if gpu().device.adapter_info().device_type == wgpu::DeviceType::Cpu {
+        eprintln!("a software adapter never averages a demosaic as it runs; skipping");
+        return;
+    }
+    let size = Size::new(400, 272);
+    let scene = detailed_scene(size);
+    for pattern in PATTERNS {
+        let cfa = Cfa::bayer(pattern);
+        let mosaic = noisy_mosaic(&scene, size, &cfa, (1e-4, 1e-3));
+        for demosaic in [LMMSE, MHC] {
+            for max_tile in [size.w, SMALLEST_TILES] {
+                for scale in [0.5, 0.31, 0.12].map(RenderScale::new) {
+                    let shrunk = |keeps_its_passes: bool| {
+                        let eng = engine();
+                        eng.set_max_tile(max_tile);
+                        eng.set_proxy_enabled(false);
+                        let source =
+                            mosaic_texels_source("shrunk", size, cfa.clone(), mosaic.clone());
+                        let source = with_camera_white_balance(source, [2.13, 1.0, 1.57]);
+                        let mut rec = add_photo(&eng, source);
+                        eng.set_demosaic(&mut rec, &ToolId::new(demosaic)).unwrap();
+                        let view = RenderRequest::full(scale);
+                        let render = match keeps_its_passes {
+                            true => {
+                                let dragged = rec.raw().unwrap().demosaic.id();
+                                Render::live_preview(view, dragged, NEVER_STALE)
+                            }
+                            false => Render::preview(view, NEVER_STALE),
+                        };
+                        let (rendered, stats) = eng.render(&rec, &render, Working).unwrap();
+                        (rendered.data, stats.dispatches)
+                    };
+                    let (averaged_after, separate_dispatches) = shrunk(true);
+                    let (averaged_as_it_runs, dispatches) = shrunk(false);
+                    let case = format!("{demosaic} {pattern} at {scale:?} in tiles of {max_tile}");
+                    assert!(
+                        dispatches < separate_dispatches,
+                        "{case}: {dispatches} against {separate_dispatches}"
+                    );
+                    assert!(averaged_as_it_runs == averaged_after, "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_demosaic_shrunk_far_writes_every_source_texel_on_the_whole_gpu_first() {
+    let size = Size::new(400, 272);
+    let cfa = Cfa::bayer(PATTERNS[0]);
+    let mosaic = noisy_mosaic(detailed_scene(size), size, &cfa, (1e-4, 1e-3));
+    let eng = engine();
+    eng.set_proxy_enabled(false);
+    let rec = add_photo(&eng, mosaic_texels_source("far", size, cfa, mosaic));
+    let view = RenderRequest::full(RenderScale::new(0.05));
+    let dragged = rec.raw().unwrap().demosaic.id();
+    let dispatches_of = |render: Render| {
+        eng.clear_caches();
+        let (_, stats) = eng.render(&rec, &render, Working).unwrap();
+        stats.dispatches
+    };
+    assert_eq!(
+        dispatches_of(Render::preview(view, NEVER_STALE)),
+        dispatches_of(Render::live_preview(view, dragged, NEVER_STALE))
+    );
+}

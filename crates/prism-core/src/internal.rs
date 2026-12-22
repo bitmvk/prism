@@ -40,6 +40,14 @@ internal_params! {
         source_to_working: Mat3,
         src_px_per_render_px: [f32; 2],
         src_size_full_res_px: [f32; 2],
+        render_origin_px: [i32; 2],
+    }
+    ResampleCodesInChunks => ResampleCodesInChunksParams {
+        source_to_working: Mat3,
+        src_px_per_render_px: [f32; 2],
+        src_size_full_res_px: [f32; 2],
+        render_origin_px: [i32; 2],
+        value_of_each_code: UniformArray<[f32; 4], CODE_VALUE_ROWS>,
     }
     ResampleWarp => ResampleWarpParams {
         source_to_working: Mat3,
@@ -82,7 +90,7 @@ internal_params! {
     OutputSharpenFinish => OutputSharpenFinishParams { sigma_px: f32, strength: f32 }
 }
 
-const INTERNAL_WGSL: [(&str, &str); 31] = [
+const INTERNAL_WGSL: [(&str, &str); 34] = [
     ("resample.wgsl", include_str!("wgsl/internal/resample.wgsl")),
     (
         "resample_in_chunks.wgsl",
@@ -97,6 +105,18 @@ const INTERNAL_WGSL: [(&str, &str); 31] = [
         include_str!("wgsl/internal/linearize_codes.wgsl"),
     ),
     ("wb_scale.wgsl", include_str!("wgsl/internal/wb_scale.wgsl")),
+    (
+        "resample_in_chunks_main.wgsl",
+        include_str!("wgsl/internal/resample_in_chunks_main.wgsl"),
+    ),
+    (
+        "resample_codes_in_chunks.wgsl",
+        include_str!("wgsl/internal/resample_codes_in_chunks.wgsl"),
+    ),
+    (
+        "value_of_each_code.wgsl",
+        include_str!("wgsl/internal/value_of_each_code.wgsl"),
+    ),
     (
         "stamp_into.wgsl",
         include_str!("wgsl/internal/stamp_into.wgsl"),
@@ -231,16 +251,17 @@ fn unit<P: InternalParams>(file: &str, outputs: &[(&str, Bind)]) -> ShaderUnit {
         output_decls(outputs),
         expanded_internal_wgsl(file)
     );
-    let module =
-        crate::wgsl::validate(&src).unwrap_or_else(|e| panic!("internal shader invalid:\n{e}"));
+    let validated = crate::wgsl::ValidatedModule::of_source(&src)
+        .unwrap_or_else(|e| panic!("internal shader invalid:\n{e}"));
     let g2 = outputs.iter().map(|(_, b)| b.clone()).collect();
-    ShaderUnit::core(src, module, vec![Bind::RingUniform], g2)
+    ShaderUnit::core(src, validated, vec![Bind::RingUniform], g2)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Internal {
     Resample,
     ResampleInChunks,
+    ResampleCodesInChunks,
     ResampleWarp,
     LinearizeCodes,
     WbScale,
@@ -269,9 +290,10 @@ pub(crate) enum Internal {
 
 impl Internal {
     #[cfg(test)]
-    const ALL: [Internal; 26] = [
+    const ALL: [Internal; 27] = [
         Internal::Resample,
         Internal::ResampleInChunks,
+        Internal::ResampleCodesInChunks,
         Internal::ResampleWarp,
         Internal::LinearizeCodes,
         Internal::WbScale,
@@ -306,6 +328,10 @@ impl Internal {
             Internal::ResampleInChunks => {
                 unit::<ResampleInChunksParams>("resample_in_chunks.wgsl", &[("core_out", WORK_OUT)])
             }
+            Internal::ResampleCodesInChunks => unit::<ResampleCodesInChunksParams>(
+                "resample_codes_in_chunks.wgsl",
+                &[("core_out", WORK_OUT)],
+            ),
             Internal::ResampleWarp => {
                 unit::<ResampleWarpParams>("resample_warp.wgsl", &[("core_out", WORK_OUT)])
             }
@@ -436,12 +462,37 @@ const CODES_OF_8_BITS: usize = 256;
 const CODES_PER_ROW: usize = 4;
 const CODE_VALUE_ROWS: usize = CODES_OF_8_BITS / CODES_PER_ROW;
 
-impl LinearizeCodesParams {
-    pub(crate) fn with_values(value_of_each_code: &[f32; CODES_OF_8_BITS]) -> Self {
-        let (rows, _) = value_of_each_code.as_chunks::<CODES_PER_ROW>();
-        Self {
-            value_of_each_code: UniformArray(std::array::from_fn(|row| rows[row])),
+pub(crate) fn code_value_rows(
+    value_of_each_code: &[f32; CODES_OF_8_BITS],
+) -> UniformArray<[f32; CODES_PER_ROW], CODE_VALUE_ROWS> {
+    let (rows, _) = value_of_each_code.as_chunks::<CODES_PER_ROW>();
+    UniformArray(std::array::from_fn(|row| rows[row]))
+}
+
+impl ResampleInChunksParams {
+    pub(crate) fn of_codes(
+        self,
+        value_of_each_code: &[f32; CODES_OF_8_BITS],
+    ) -> ResampleCodesInChunksParams {
+        ResampleCodesInChunksParams {
+            source_to_working: self.source_to_working,
+            src_px_per_render_px: self.src_px_per_render_px,
+            src_size_full_res_px: self.src_size_full_res_px,
+            render_origin_px: self.render_origin_px,
+            value_of_each_code: code_value_rows(value_of_each_code),
         }
+    }
+}
+
+pub(crate) struct ResampleOfAPass {
+    pub(crate) uniform: String,
+    pub(crate) wgsl: String,
+}
+
+pub(crate) fn resample_in_chunks_of_a_pass() -> ResampleOfAPass {
+    ResampleOfAPass {
+        uniform: ResampleInChunksParams::uniform_decl(PARAMS_GROUP, PARAMS_BINDING, "p"),
+        wgsl: expanded_internal_wgsl("resample_in_chunks_main.wgsl"),
     }
 }
 

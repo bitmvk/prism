@@ -1,6 +1,9 @@
+mod installed_tools;
+
 use crate::jobs::Jobs;
 use crate::session::PendingDropped;
 use crate::{State, ToastKind};
+use installed_tools::InstalledTools;
 use prism_core::package::PackageAge;
 use prism_core::tool::RETIRED_BUILTIN_NAMESPACE;
 use prism_core::{DeviceLimits, Engine, Registry};
@@ -84,7 +87,7 @@ pub(crate) enum Adding {
 
 pub(crate) struct ToolSources {
     file: Option<PathBuf>,
-    pub(crate) store: Option<Store>,
+    pub(crate) store: Option<InstalledTools>,
     pub(crate) sources: Vec<Source>,
     pub(crate) names: BTreeMap<String, String>,
     pub(crate) warned: bool,
@@ -113,9 +116,9 @@ impl ToolSources {
             .and_then(|f| std::fs::read(f).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        let store = app_dir.map(|d| Store::new(d.join(TOOLS_DIR)));
-        if let Some(store) = &store
-            && let Err(e) = store.remove_namespace(RETIRED_BUILTIN_NAMESPACE)
+        let mut store = app_dir.map(|d| InstalledTools::read_from(d.join(TOOLS_DIR)));
+        if let Some(tools) = &mut store
+            && let Err(e) = tools.change(|store| store.remove_namespace(RETIRED_BUILTIN_NAMESPACE))
         {
             eprintln!("prism: old copies of the built-in tools can't be deleted: {e}");
         }
@@ -159,7 +162,7 @@ impl ToolSources {
 
     pub(crate) fn tool_set(&self) -> ToolSet {
         ToolSet {
-            store: self.store.clone(),
+            store: self.store.as_ref().map(InstalledTools::store_for_a_worker),
             on: (self.sources.iter())
                 .filter(|s| s.on)
                 .filter_map(|s| s.namespace().map(str::to_string))
@@ -203,6 +206,7 @@ impl ToolSet {
         for (id, e) in errors {
             eprintln!("prism: tool package `{id}` doesn't register: {e}");
         }
+        crate::icons::draw_ahead_the_icons_of(reg.tools());
         reg
     }
 }
@@ -523,8 +527,9 @@ pub(crate) fn remove(s: &mut State, address: &str) {
     let Some(src) = s.sources.source(address).filter(|src| !src.is_default()) else {
         return;
     };
-    if let (Some(store), Some(ns)) = (&s.sources.store, src.namespace())
-        && let Err(e) = store.remove_namespace(ns)
+    let namespace = src.namespace().map(str::to_string);
+    if let (Some(tools), Some(ns)) = (&mut s.sources.store, namespace)
+        && let Err(e) = tools.change(|store| store.remove_namespace(&ns))
     {
         s.toast_what_happened(format!("Couldn't delete its tools: {e}"), ToastKind::Error);
     }
@@ -535,7 +540,12 @@ pub(crate) fn remove(s: &mut State, address: &str) {
 }
 
 pub(crate) fn install(s: &mut State, address: &str, id: &str) {
-    let Some(store) = s.sources.store.clone() else {
+    let Some(store) = s
+        .sources
+        .store
+        .as_ref()
+        .map(InstalledTools::store_for_a_worker)
+    else {
         s.toast_what_happened("Tools can't be kept on this device", ToastKind::Error);
         return;
     };
@@ -591,15 +601,20 @@ pub(crate) fn update_all(s: &mut State, address: &str) {
 }
 
 pub(crate) fn revert(s: &mut State, address: &str, id: &str) {
-    let (Some(store), Some(src)) = (s.sources.store.clone(), s.sources.source(address)) else {
+    let Some(ns) = s
+        .sources
+        .source(address)
+        .and_then(|src| src.namespace())
+        .map(str::to_string)
+    else {
         return;
     };
-    let Some(ns) = src.namespace().map(str::to_string) else {
+    let Some(tools) = &mut s.sources.store else {
         return;
     };
-    let r = match store.get(&ns, id) {
-        Some(p) if p.previous.is_some() => store.revert(&ns, id).map(|_| ()),
-        Some(_) => store.remove(&ns, id),
+    let r = match tools.get(&ns, id) {
+        Some(p) if p.previous.is_some() => tools.change(|store| store.revert(&ns, id).map(|_| ())),
+        Some(_) => tools.change(|store| store.remove(&ns, id)),
         None => return,
     };
     match r {
@@ -661,7 +676,13 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
         }
     }
     let mut installed = false;
-    for (id, r) in s.sources.installs.take_done() {
+    let installs_done = s.sources.installs.take_done();
+    if !installs_done.is_empty()
+        && let Some(tools) = &mut s.sources.store
+    {
+        tools.reread();
+    }
+    for (id, r) in installs_done {
         changed = true;
         s.sources.installing.remove(&id);
         match r {

@@ -239,7 +239,7 @@ impl Engine {
         &self,
         key: ShaderUnitKey,
         build: impl FnOnce() -> std::result::Result<ShaderUnit, ShaderError>,
-    ) -> Result<Arc<ShaderUnit>> {
+    ) -> Result<Arc<EngineUnit>> {
         if let Some(u) = self.units.lock().get(&key) {
             return Ok(u.clone());
         }
@@ -249,7 +249,7 @@ impl Engine {
             .into_iter()
             .filter_map(|id| self.registry().shaders_of(id))
             .collect();
-        let u = Arc::new(u);
+        let u = Arc::new(EngineUnit::new(u));
         self.units.lock().insert(key, u.clone());
         Ok(u)
     }

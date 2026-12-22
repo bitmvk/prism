@@ -201,6 +201,18 @@ pub struct Reach {
     pub along: Along,
 }
 
+impl Reach {
+    fn key_of_its_reads(&self, params: &Params) -> u64 {
+        match &self.length {
+            ReachLength::Terms(terms) => {
+                let read = terms.param.as_ref().and_then(|p| params.at(&p.path));
+                read.content_hash()
+            }
+            ReachLength::Hook => params.content_hash(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReachLength {
     Terms(ReachTerms),
@@ -252,6 +264,8 @@ impl Length {
         }
     }
 }
+
+const FARTHEST_REACH_OF_A_PASS_PX: f32 = (1 << 20) as f32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReachPx {
@@ -1633,6 +1647,27 @@ impl Tool {
             .is_some_and(|b| self.any_changed(&b.image_when, params))
     }
 
+    pub(crate) fn key_of_what_the_layout_reads(&self, params: &Params) -> u64 {
+        const NOTHING: u64 = 0;
+        match (&self.kind, self.kind.graph()) {
+            (ToolKind::Geometry(_), _) => params.content_hash(),
+            (ToolKind::Brush(_), _) if self.brush_reads_image(params) => {
+                self.widest_stroke_radius_pt(params).content_hash()
+            }
+            (_, Some(graph)) => (graph.passes.iter())
+                .map(|pass| {
+                    self.pass_enabled(pass, params).then(|| {
+                        pass.reach
+                            .as_ref()
+                            .map(|reach| reach.key_of_its_reads(params))
+                    })
+                })
+                .collect::<Vec<Option<Option<u64>>>>()
+                .content_hash(),
+            _ => NOTHING,
+        }
+    }
+
     fn widest_stroke_radius_pt(&self, params: &Params) -> f32 {
         let Some(brush) = self.brush() else {
             return 0.0;
@@ -1842,7 +1877,7 @@ impl ToolDef {
                 }
             },
         };
-        Ok(px.max(0.0).ceil() as u32)
+        Ok(px.clamp(0.0, FARTHEST_REACH_OF_A_PASS_PX).ceil() as u32)
     }
 
     pub fn apply_param(

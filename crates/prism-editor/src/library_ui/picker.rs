@@ -1,6 +1,7 @@
 use super::*;
 use crate::DialogTone;
 use crate::UiIcon;
+use crate::library::PickThumb;
 use crate::{ButtonFeel, IntoButton};
 
 pub(super) const PICKER_COLS: usize = 4;
@@ -35,6 +36,23 @@ impl Within {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Listing {
+    access: Access,
+    items_revision: u64,
+}
+
+impl Listing {
+    fn current(media: &dyn Media) -> Option<Self> {
+        Some(Self {
+            access: media.access(),
+            items_revision: media.items_revision()?,
+        })
+    }
+}
+
+type Listed = (Option<Listing>, Result<Vec<MediaItem>, String>);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Filter {
     pub(crate) kinds: BTreeSet<MediaKind>,
@@ -52,7 +70,8 @@ pub(crate) struct Picker {
     pub(crate) items: Option<Vec<MediaItem>>,
     pub(super) by_uri: HashMap<String, usize>,
     pub(crate) albums: Vec<Album>,
-    pub(super) loading: Background<Result<Vec<MediaItem>, String>>,
+    pub(super) loading: Background<Listed>,
+    pub(super) listed: Option<Listing>,
     pub(crate) error: Option<String>,
     pub(super) asked: bool,
     pub(crate) album: Option<String>,
@@ -86,6 +105,7 @@ impl Picker {
             by_uri: HashMap::new(),
             albums: Vec::new(),
             loading: wake.background(),
+            listed: None,
             error: None,
             asked: false,
             album: None,
@@ -103,11 +123,20 @@ pub(super) fn pick_thumb_job(
     uri: String,
     kind: MediaKind,
     listed: bool,
-    cache: Option<PathBuf>,
+    cache: Option<PickThumb>,
     bucket: u32,
     need: u32,
 ) -> Job<Loaded> {
     Box::new(move || {
+        let kept = cache.as_ref().and_then(PickThumb::read);
+        if let Some(t) = kept.filter(|t| t.width.max(t.height) >= need) {
+            return Ok(Loaded::Done(t));
+        }
+        let keep = |t: &Thumb| {
+            if let Some(cache) = &cache {
+                cache.keep(t);
+            }
+        };
         let raw = match listed {
             true => kind == MediaKind::Raw,
             false => media::is_raw(kind, &media.open(&uri, "")?),
@@ -115,16 +144,12 @@ pub(super) fn pick_thumb_job(
         let mut small = None;
         if !raw {
             match system_thumb(media.as_ref(), &uri, bucket, need)? {
-                Ok(t) => return Ok(Loaded::Done(t)),
+                Ok(t) => {
+                    keep(&t);
+                    return Ok(Loaded::Done(t));
+                }
                 Err(s) => small = s,
             }
-        }
-        if let Some((width, height, rgba)) = cache.as_deref().and_then(library::read_thumb) {
-            return Ok(Loaded::Done(Thumb {
-                width,
-                height,
-                rgba,
-            }));
         }
         let file = media.open(&uri, "")?;
         let t = match raw {
@@ -134,23 +159,26 @@ pub(super) fn pick_thumb_job(
             },
             false => decode_non_raw_thumb(media.as_ref(), &file, bucket, small)?,
         };
-        if let Some(path) = &cache
-            && let Err(e) = library::write_thumb(path, t.width, t.height, &t.rgba)
-        {
-            eprintln!("prism: can't keep a picker thumbnail: {e}");
-        }
+        keep(&t);
         Ok(Loaded::Done(t))
     })
 }
 
 pub(crate) fn open_picker(s: &mut State) {
     s.lib.show(Screen::Picker);
+    let current = Listing::current(s.lib.media.as_ref());
     let p = &mut s.lib.picker;
     p.selected.clear();
     p.copied.clear();
     p.sheet = None;
     p.asked = false;
-    load_items(s);
+    let holds_the_current_list = p.items.is_some() && current.is_some() && p.listed == current;
+    if holds_the_current_list {
+        p.error = None;
+        s.lib.refilter();
+    } else {
+        load_items(s);
+    }
 }
 
 pub(super) fn load_items(s: &mut State) {
@@ -159,10 +187,11 @@ pub(super) fn load_items(s: &mut State) {
     }
     s.lib.picker.error = None;
     let media = s.lib.media.clone();
-    s.lib
-        .picker
-        .loading
-        .request(move || crate::guard(move || media.items(), |p| p));
+    let listing = Listing::current(media.as_ref());
+    s.lib.picker.loading.request(move || {
+        let items = crate::guard(move || media.items(), |p| p);
+        (listing, items)
+    });
 }
 
 pub(super) fn toggle_pick(s: &mut State, uri: &str) {
@@ -275,10 +304,10 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
                 let first = p.visible[i * PICKER_COLS];
                 format!("pick-row-{}", p.items.as_ref().expect("items")[first].uri)
             },
-            |s: &State, at| {
+            |s: &State, at, spot| {
                 let p = &s.lib.picker;
                 let item = &p.items.as_ref().expect("items")[p.visible[at]];
-                pick_cell(s, item)
+                pick_cell(s, item, spot)
             },
         )
     };
@@ -350,10 +379,11 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
     out
 }
 
-pub(super) fn pick_cell(s: &State, item: &MediaItem) -> El {
+pub(super) fn pick_cell(s: &State, item: &MediaItem, spot: TileSpot) -> El {
     let image = s.lib.thumbs.record_demand(
         &ThumbKey::Media(item.uri.clone()),
         SMALLEST_BUCKET_ON_SCREEN_PX,
+        spot,
     );
     let order = s.lib.picker.selected.iter().position(|u| *u == item.uri);
     let uri = item.uri.clone();
@@ -613,6 +643,7 @@ pub(super) fn album_row(
         let image = s.lib.thumbs.record_demand(
             &ThumbKey::Media(uri.to_string()),
             SMALLEST_BUCKET_ON_SCREEN_PX,
+            TileSpot::AlwaysOnScreen,
         );
         thumb = thumb_in(s, thumb, &image, SurfaceFit::Fill);
     }

@@ -27,6 +27,15 @@ pub(crate) enum TileNamespace {
     Original,
 }
 
+impl TileNamespace {
+    fn other(self) -> Self {
+        match self {
+            Self::Edited => Self::Original,
+            Self::Original => Self::Edited,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TileRef {
     pub namespace: TileNamespace,
@@ -923,6 +932,13 @@ impl TileBatchJob {
     fn key(&self) -> JobKey {
         (self.ask(), [self.tx0, self.tx1, self.ty0, self.ty1])
     }
+
+    fn tiles_on_screen(&self) -> u32 {
+        match self.is_visible {
+            true => (self.tx1 - self.tx0 + 1) * (self.ty1 - self.ty0 + 1),
+            false => 0,
+        }
+    }
 }
 
 pub(crate) struct TileResult {
@@ -1027,6 +1043,55 @@ pub(crate) struct TilesInView {
 
 pub(crate) type TileRange = (u32, u32, u32, u32);
 
+fn bounds_of(tiles: impl Iterator<Item = (u32, u32)>) -> Option<TileRange> {
+    tiles.fold(None, |bounds, (tx, ty)| {
+        Some(match bounds {
+            None => (tx, tx, ty, ty),
+            Some((x0, x1, y0, y1)) => (x0.min(tx), x1.max(tx), y0.min(ty), y1.max(ty)),
+        })
+    })
+}
+
+fn tiles_in((x0, x1, y0, y1): TileRange) -> u64 {
+    u64::from(x1 - x0 + 1) * u64::from(y1 - y0 + 1)
+}
+
+type BandOfACut = fn((u32, u32), u32) -> bool;
+
+pub(crate) fn rectangles_covering(tiles: &[(u32, u32)]) -> Vec<TileRange> {
+    let Some(whole) = bounds_of(tiles.iter().copied()) else {
+        return Vec::new();
+    };
+    let (x0, x1, y0, y1) = whole;
+    let above_the_row: BandOfACut = |(_, ty), cut| ty <= cut;
+    let left_of_the_column: BandOfACut = |(tx, _), cut| tx <= cut;
+    let two_bands = (y0..y1)
+        .map(|cut| (cut, above_the_row))
+        .chain((x0..x1).map(|cut| (cut, left_of_the_column)))
+        .filter_map(|(cut, first_band)| {
+            let band = |first: bool| {
+                bounds_of((tiles.iter().copied()).filter(|&t| first_band(t, cut) == first))
+            };
+            Some([band(true)?, band(false)?])
+        })
+        .min_by_key(|bands| bands.map(tiles_in).iter().sum::<u64>());
+    match two_bands {
+        Some(bands) if bands.map(tiles_in).iter().sum::<u64>() < tiles_in(whole) => bands.to_vec(),
+        _ => vec![whole],
+    }
+}
+
+impl TilesInView {
+    fn shows_the_same_view_as(self, other: Self) -> bool {
+        self.grid.crop == other.grid.crop
+            && self.grid.frame_px == other.grid.frame_px
+            && self.grid.level == other.grid.level
+            && self.range == other.range
+            && self.drawn == other.drawn
+            && self.epoch == other.epoch
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct MarginRingsLanded {
     around: Option<TilesInView>,
@@ -1064,6 +1129,7 @@ struct RunningBatch {
 }
 
 struct TileQueue {
+    asked_for: [Option<TilesInView>; 2],
     epochs: [Epoch; 2],
     cancellations: [Epoch; 2],
     pending: VecDeque<Queued>,
@@ -1094,9 +1160,29 @@ impl TileQueue {
         self.epochs[i] = self.epochs[i].wrapping_add(1);
     }
 
-    fn bump_all_epochs(&mut self) {
-        self.bump_epoch(TileNamespace::Edited);
-        self.bump_epoch(TileNamespace::Original);
+    fn supersede(&mut self, ns: TileNamespace) {
+        self.bump_epoch(ns);
+        self.pending.retain(|q| q.job.grid.namespace != ns);
+    }
+
+    fn supersede_what_this_view_replaces(&mut self, view: TilesInView) {
+        let ns = view.grid.namespace;
+        self.supersede(ns);
+        if self.asked_for[Self::ns_idx(ns.other())]
+            .is_some_and(|before| !before.shows_the_same_view_as(view))
+        {
+            self.supersede(ns.other());
+        }
+        self.asked_for[Self::ns_idx(ns)] = Some(view);
+    }
+
+    fn put_the_visible_work_first(&mut self, asked_now: TileNamespace) {
+        self.pending.make_contiguous().sort_by_key(|queued| {
+            (
+                !queued.job.is_visible,
+                queued.job.grid.namespace != asked_now,
+            )
+        });
     }
 
     fn cancellation_for(&self, ns: TileNamespace) -> Epoch {
@@ -1215,6 +1301,7 @@ impl TileWorker {
         let wake = wake.clone();
         let shared = Arc::new(TileShared {
             queue: Mutex::new(TileQueue {
+                asked_for: [None, None],
                 epochs: [0, 0],
                 cancellations: [0, 0],
                 pending: VecDeque::new(),
@@ -1246,10 +1333,13 @@ impl Drop for TileWorker {
 }
 
 impl TileWorker {
-    pub(crate) fn set_jobs(&self, mut jobs: Vec<TileBatchJob>) {
+    pub(crate) fn set_jobs(&self, view: TilesInView, mut jobs: Vec<TileBatchJob>) {
+        assert!(
+            jobs.iter().all(|j| j.grid.namespace == view.grid.namespace),
+            "a view asks for the tiles of one namespace"
+        );
         let mut g = self.shared.lock();
-        g.bump_all_epochs();
-        g.pending.clear();
+        g.supersede_what_this_view_replaces(view);
         jobs.retain(|j| !g.has_finished_undrained(j));
         let running_key = g.running.as_ref().map(|r| r.key);
         let before = jobs.len();
@@ -1266,10 +1356,12 @@ impl TileWorker {
         for j in jobs {
             crate::test_seam::note(crate::test_seam::Seen::TileBatchSubmitted {
                 level: j.grid.level,
+                tiles_on_screen: j.tiles_on_screen(),
             });
             let epoch = g.epoch_for(j.grid.namespace);
             g.pending.push_back(Queued { epoch, job: j });
         }
+        g.put_the_visible_work_first(view.grid.namespace);
         drop(g);
         self.shared.work.notify_one();
     }

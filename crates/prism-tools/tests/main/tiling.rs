@@ -230,6 +230,17 @@ fn raw_tiles_equal_untiled_for_every_demosaic() {
     }
 }
 
+fn x_trans() -> Cfa {
+    Cfa::new(
+        6,
+        6,
+        vec![
+            1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1, 1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1,
+            2, 0, 2, 1, 2, 0, 1,
+        ],
+    )
+}
+
 #[test]
 fn demosaic_is_selectable_and_matches_the_pattern() {
     let eng = engine();
@@ -247,14 +258,7 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
             "bitmvk.demosaic.bilinear"
         ]
     );
-    let xtrans = Cfa::new(
-        6,
-        6,
-        vec![
-            1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1, 1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1,
-            2, 0, 2, 1, 2, 0, 1,
-        ],
-    );
+    let xtrans = x_trans();
     assert_eq!(ids(&xtrans), ["bitmvk.demosaic.bilinear"]);
 
     let mut rec = mosaiced(&eng, "pick", Cfa::bayer("RGGB"));
@@ -486,6 +490,32 @@ fn check_against_reference(
         worst <= 1.0 / 255.0 + 1e-6,
         "{name}: GPU differs from the reference by {worst}"
     );
+}
+
+#[test]
+fn a_preview_that_drops_spent_halos_equals_a_final_render_that_carries_them() {
+    const TILE: u32 = 320;
+    let eng = engine();
+    eng.set_max_tile(TILE);
+    eng.set_proxy_enabled(false);
+    let mut rec = textured(&eng, "spent-halos");
+    busy_stack(&eng, &mut rec);
+    let dragged = rec.stack().last().expect("the busy stack").id();
+    let whole = RenderRequest::full(RenderScale::SOURCE);
+    let zoomed = whole.region(Region::new(150, 60, 96, 64));
+    for (what, view) in [("tiled", whole), ("zoomed", zoomed)] {
+        let encoded = |render: &Render| eng.render(&rec, render, Encoded).unwrap().0;
+        let carried = encoded(&Render::final_render(view));
+        let never_stale = prism_core::render::NEVER_STALE;
+        let halos_dropped = || eng.debug_stats().halos_dropped;
+        let dropped_by_the_final_render = halos_dropped();
+        for frame in ["cold", "with the frame before the dragged tool kept"] {
+            let dropped = encoded(&Render::live_preview(view, dragged, never_stale));
+            assert_eq!(dropped.size, carried.size);
+            assert!(dropped.data == carried.data, "{what}, {frame}");
+        }
+        assert!(halos_dropped() > dropped_by_the_final_render, "{what}");
+    }
 }
 
 #[test]
@@ -780,4 +810,44 @@ fn a_small_export_of_a_large_source_reads_it_in_parts_and_equals_the_untiled_one
         "the output fits one tile, only its source does not"
     );
     assert_same(&whole, &limited, "small export");
+}
+
+#[test]
+fn a_mosaic_white_balanced_while_uploading_equals_one_white_balanced_after_a_raw_tool() {
+    for cfa in [Cfa::bayer("RGGB"), x_trans()] {
+        let eng = engine_with_mosaic_ceiling();
+        eng.set_max_tile(160);
+        let sensor = mosaic_texels_source(
+            "balanced-upload",
+            Size::new(TW, TH),
+            cfa.clone(),
+            (0..TH)
+                .flat_map(|y| (0..TW).map(move |x| (x, y)))
+                .map(|(x, y)| texture(x, y)[cfa.color_at(x, y) as usize])
+                .collect(),
+        );
+        let without = add_photo(&eng, with_camera_white_balance(sensor, [2.13, 1.0, 1.57]));
+        let mut with = without.rec.clone();
+        let changes_nothing = inst(&eng, &mut with, MOSAIC_CEILING, |p| p.set("level", 1.0f32));
+        with.edit(eng.registry(), |rec| {
+            rec.raw_mut().unwrap().tools.push(changes_nothing)
+        });
+        for scale in [RenderScale::SOURCE, RenderScale::new(0.3)] {
+            let render = Render::final_render(RenderRequest::full(scale));
+            let (balanced_while_uploading, uploading) = eng
+                .render(&without, &render, prism_core::render::Working)
+                .unwrap();
+            let (balanced_after_the_tool, after) = eng
+                .render(&with, &render, prism_core::render::Working)
+                .unwrap();
+            assert!(
+                after.dispatches > uploading.dispatches,
+                "the raw tool and the white balance after it ran: {after:?} vs {uploading:?}"
+            );
+            assert!(
+                balanced_while_uploading.data == balanced_after_the_tool.data,
+                "{cfa:?} at {scale:?}"
+            );
+        }
+    }
 }

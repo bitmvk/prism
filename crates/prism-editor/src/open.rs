@@ -1,6 +1,12 @@
 use super::*;
 use crate::document::DrawnVersion;
+use crate::geometry::ImageSize;
+use crate::gpu_image::GpuImage;
+use crate::library::SavedEditStore;
+use crate::release::{EarlierReleases, Released};
 use crate::session::SessionLife;
+use crate::turns::{Turn, TurnTaken};
+use prism_core::io::{ReadSeek, SourceIo};
 use prism_core::tool::Caller;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -10,6 +16,11 @@ pub(crate) enum OpenStage {
     Embedded,
     Binned,
     Full,
+}
+
+fn frame_of(picture: &GpuImage) -> ImageSize {
+    let (width, height) = picture.size();
+    ImageSize::new(width, height)
 }
 
 struct Unsaved;
@@ -24,7 +35,7 @@ impl EditStore for Unsaved {
 }
 
 pub(crate) struct Persistence {
-    store: Arc<dyn EditStore>,
+    store: Arc<dyn SavedEditStore>,
     library_photo: Option<crate::library::PhotoId>,
 }
 
@@ -48,7 +59,7 @@ impl Persistence {
     }
 
     #[cfg(test)]
-    pub(crate) fn kept_by(store: Arc<dyn EditStore>) -> Self {
+    pub(crate) fn kept_by(store: Arc<dyn SavedEditStore>) -> Self {
         Self {
             store,
             library_photo: None,
@@ -69,8 +80,6 @@ pub(crate) struct Opened {
 
 const CONTENT_KEY_XXH64_SEED: u64 = 0;
 
-static FULL_OPEN_DECODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 pub(crate) fn content_key(bytes: &[u8]) -> SourceId {
     key_of(
         twox_hash::XxHash64::oneshot(CONTENT_KEY_XXH64_SEED, bytes),
@@ -83,10 +92,97 @@ pub(crate) fn key_of(hash: u64, len: u64) -> SourceId {
 }
 
 pub(crate) struct EmbeddedOut {
-    pub(crate) session_id: crate::session::SessionId,
-    pub(crate) w: u32,
-    pub(crate) h: u32,
-    pub(crate) rgba: Vec<u8>,
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+}
+
+#[derive(Default)]
+pub(crate) struct EmbeddedSlot(Arc<Mutex<Option<EmbeddedOut>>>);
+
+impl EmbeddedSlot {
+    pub(crate) fn take(&self) -> Option<EmbeddedOut> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    fn sender(&self) -> EmbeddedSender {
+        EmbeddedSender(Arc::downgrade(&self.0))
+    }
+}
+
+#[derive(Clone)]
+struct EmbeddedSender(std::sync::Weak<Mutex<Option<EmbeddedOut>>>);
+
+impl EmbeddedSender {
+    fn is_awaited(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    fn send(&self, preview: EmbeddedOut) -> bool {
+        let Some(slot) = self.0.upgrade() else {
+            return false;
+        };
+        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(preview);
+        true
+    }
+}
+
+const PIXELS_PER_MEGAPIXEL: u64 = 1_000_000;
+const MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS: &[u8] = b"Konica Minolta Photo Imaging, Inc.";
+const LONGEST_LEADING_EXIF_SEGMENT: usize = (64 << 10) + 4;
+
+#[derive(Default)]
+pub(crate) struct OpenTurns {
+    reading: Turn,
+    decoding: Turn,
+    previewing: Turn,
+}
+
+impl OpenTurns {
+    pub(crate) fn hold_back_the_decodes(&self) -> TurnTaken<'_> {
+        self.decoding
+            .take_while(|| true)
+            .expect("a turn that is always wanted is taken")
+    }
+
+    fn let_the_superseded_leave(&self) {
+        self.reading.let_the_unwanted_leave();
+        self.decoding.let_the_unwanted_leave();
+        self.previewing.let_the_unwanted_leave();
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct OpenRun {
+    life: SessionLife,
+    turns: Arc<OpenTurns>,
+    embedded: EmbeddedSender,
+    wake: crate::jobs::AppWake,
+}
+
+impl OpenRun {
+    pub(crate) fn new(
+        life: SessionLife,
+        turns: &Arc<OpenTurns>,
+        slot: &EmbeddedSlot,
+        wake: &crate::jobs::AppWake,
+    ) -> Self {
+        Self {
+            life,
+            turns: Arc::clone(turns),
+            embedded: slot.sender(),
+            wake: wake.clone(),
+        }
+    }
+
+    fn superseded(&self) -> OpenErr {
+        OpenErr::of(OpenFailure::Superseded, "superseded", self.life.id())
+    }
+
+    fn take<'t>(&self, turn: &'t Turn) -> Result<TurnTaken<'t>, OpenErr> {
+        turn.take_while(|| !self.life.ended())
+            .ok_or_else(|| self.superseded())
+    }
 }
 
 pub(crate) struct ProxyUpgradeOut {
@@ -133,6 +229,61 @@ impl OpenErr {
 }
 
 impl State {
+    fn early_picture_on_stage(&self) -> Option<&GpuImage> {
+        let early = self.opening.as_ref()?.early_picture.as_ref();
+        early.filter(|_| !self.has_preview)
+    }
+
+    pub(crate) fn picture_on_stage(&self) -> Option<&GpuImage> {
+        match self.has_preview {
+            true => Some(&self.preview),
+            false => self.early_picture_on_stage(),
+        }
+    }
+
+    pub(crate) fn early_picture_aspect(&self) -> Option<crate::geometry::Aspect> {
+        let early = self.early_picture_on_stage()?;
+        Some(crate::geometry::Aspect::of_frame(frame_of(early)))
+    }
+
+    pub(crate) fn poll_the_embedded_preview(&mut self) -> crate::needs::Needs {
+        let slot = match &self.opening {
+            Some(opening) => Some(&opening.embedded),
+            None => self.session.shown.awaited_preview.as_ref(),
+        };
+        let out = slot.and_then(EmbeddedSlot::take);
+        let (Some(out), Some(eng)) = (out, self.engine.get()) else {
+            return crate::needs::Needs::NOTHING;
+        };
+        let early = GpuImage::upload(eng, out.w, out.h, &out.rgba);
+        if early.mark().is_none() {
+            return crate::needs::Needs::NOTHING;
+        }
+        match &mut self.opening {
+            Some(opening) => opening.early_picture = Some(early),
+            None => self.show_until_the_first_render(early),
+        }
+        crate::needs::Needs::REBUILD
+    }
+
+    fn show_until_the_first_render(&mut self, early: GpuImage) {
+        self.session.shown.frame_px = frame_of(&early);
+        self.session.shown.base_frame_px = frame_of(&early);
+        self.set_preview(early);
+        self.has_preview = true;
+        self.set_open_stage(OpenStage::Embedded);
+    }
+
+    pub(crate) fn show_a_render(&mut self, picture: GpuImage, frame_px: ImageSize) {
+        if !frame_px.is_empty() {
+            self.session.shown.frame_px = frame_px;
+            self.session.shown.base_frame_px = frame_px;
+        }
+        self.set_preview(picture);
+        self.has_preview = true;
+        self.session.shown.awaited_preview = None;
+    }
+
     pub(crate) fn set_open_stage(&mut self, stage: OpenStage) {
         if self.session.shown.open_stage != stage {
             self.session.shown.open_stage = stage;
@@ -147,11 +298,10 @@ impl State {
         self.open_photo(handle, Persistence::unsaved());
     }
 
-    pub(crate) fn raw_tools(&self) -> Vec<&'static str> {
-        DEFAULT_RAW_TOOLS
-            .into_iter()
-            .filter(|&t| t != VIGNETTE_CORRECTION || self.settings.raw_vignette_correction)
-            .collect()
+    pub(crate) fn raw_defaults(&self) -> RawDefaults {
+        RawDefaults {
+            vignette_correction: self.settings.raw_vignette_correction,
+        }
     }
 
     pub(crate) fn open_photo(&mut self, handle: FileHandle, persistence: Persistence) {
@@ -161,31 +311,39 @@ impl State {
         };
         library_ui::save_now(self);
         self.lib.show(library_ui::Screen::Editor);
-        let raw_tools = self.raw_tools();
+        let raw_defaults = self.raw_defaults();
+        let raw_tools = raw_defaults.tools();
         self.stop_rendering_the_photo_being_replaced();
         self.trim_what_can_be_rebuilt_off_the_ui_thread();
+        let earlier_releases = self.released.everything_given_so_far();
         self.photo_loader.begin_opening(self.clock);
         let opening = self.opening.insert(crate::session::Opening::new(
             &self.wake,
             persistence.library_photo,
         ));
-        let life = opening.life();
-        let (embedded_slot, wake) = (opening.embedded.clone(), self.wake.clone());
+        opening.raw_defaults = raw_defaults;
+        self.open_turns.let_the_superseded_leave();
+        self.released.let_the_unwanted_leave();
+        let run = OpenRun::new(
+            opening.life(),
+            &self.open_turns,
+            &opening.embedded,
+            &self.wake,
+        );
         let platform = self.lib.media.clone();
         let store = persistence.store;
-        let session_id = life.id();
+        let session_id = opening.id();
         opening.opened.request(move || {
             let h = handle;
             guard(
                 move || {
                     open_photo_with(
                         &eng,
-                        &life,
-                        &embedded_slot,
-                        &wake,
+                        &run,
                         store.as_ref(),
                         &raw_tools,
                         Some(platform.as_ref()),
+                        earlier_releases,
                         h,
                     )
                 },
@@ -226,7 +384,7 @@ impl State {
     }
 
     pub(crate) fn land_an_open(&mut self, o: Opened) {
-        let opening = match self.opening.take() {
+        let mut opening = match self.opening.take() {
             Some(opening) if opening.id() == o.session_id => opening,
             other => {
                 self.opening = other;
@@ -236,28 +394,21 @@ impl State {
         let library_photo = opening.library_photo();
         library_ui::save_now(self);
         self.preview_asks.supersede();
-        let embedded_preview_on_screen = self.session.shown.open_stage == OpenStage::Embedded
-            && self.session.shown.embedded_session == o.session_id
-            && self.has_preview;
-        let emb_frame_px = self.session.shown.frame_px;
+        let early_picture = opening.early_picture.take();
+        let awaited_preview = std::mem::take(&mut opening.embedded);
         let use_binned_stage = o.use_binned_stage;
         crate::diag::log(format!(
             "open_photo landed name={} binned={use_binned_stage}",
             o.name
         ));
-        let session_id = o.session_id;
         self.close_what_belongs_to_the_photo_being_left();
         let (session, not_followed) = crate::session::Session::of_an_open(opening, o);
         self.replace_session(session);
         self.report_contexts_not_followed(not_followed);
-        if embedded_preview_on_screen {
-            self.has_preview = true;
-            self.session.shown.frame_px = emb_frame_px;
-            self.session.shown.base_frame_px = emb_frame_px;
-            self.session.shown.open_stage = OpenStage::Embedded;
-            self.session.shown.embedded_session = session_id;
-        } else {
-            self.stop_showing_the_preview();
+        self.stop_showing_the_preview();
+        match early_picture {
+            Some(early) => self.show_until_the_first_render(early),
+            None => self.session.shown.awaited_preview = Some(awaited_preview),
         }
         self.session.shown.uses_binned_stage = use_binned_stage;
         self.render(Quality::Final);
@@ -270,6 +421,8 @@ impl State {
         self.close_what_belongs_to_the_photo_being_left();
         self.replace_session(crate::session::Session::none(&self.wake));
         self.opening = None;
+        self.open_turns.let_the_superseded_leave();
+        self.released.let_the_unwanted_leave();
         self.clear_render_busy();
         self.session.original.rendering_stopped();
         self.lib.editing = None;
@@ -277,12 +430,13 @@ impl State {
         self.stop_showing_the_preview();
         let left = std::mem::take(&mut self.preview);
         if had_photo {
-            let done = self.photo_loader.begin_closing(self.clock);
-            let wake = self.wake.clone();
+            let engine = self.engine.cloned();
             self.released.release_later(Box::new(move || {
+                crate::test_seam::reached(crate::test_seam::At::PhotoReleaseStarted);
                 drop(left);
-                done.store(true, std::sync::atomic::Ordering::Release);
-                wake.wake();
+                if let Some(engine) = engine {
+                    engine.trim_caches();
+                }
             }));
         } else {
             self.released.drop_later(left);
@@ -290,13 +444,14 @@ impl State {
     }
 }
 
+const LARGEST_PREVIEW_SHOWN_AS_IT_IS: u32 = 2 * PREVIEW_LONG_EDGE as u32;
+
 pub(crate) fn fit_embedded_rgba(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
     let long = w.max(h);
-    let max_long = PREVIEW_LONG_EDGE as u32;
-    if long <= max_long || w == 0 || h == 0 {
+    if long <= LARGEST_PREVIEW_SHOWN_AS_IT_IS || w == 0 || h == 0 {
         return (w, h, rgba);
     }
-    let scale = max_long as f32 / long as f32;
+    let scale = PREVIEW_LONG_EDGE / long as f32;
     let nw = ((w as f32 * scale).round() as u32).max(1);
     let nh = ((h as f32 * scale).round() as u32).max(1);
     let Some(img) = image::RgbaImage::from_raw(w, h, rgba) else {
@@ -311,125 +466,97 @@ pub(crate) fn open_photo_here(
     life: &SessionLife,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
-    let slot = Mutex::new(None);
+    let run = OpenRun::new(
+        life.clone(),
+        &Arc::default(),
+        &EmbeddedSlot::default(),
+        &crate::jobs::AppWake::default(),
+    );
     open_photo_with(
         eng,
-        life,
-        &slot,
-        &crate::jobs::AppWake::default(),
+        &run,
         &Unsaved,
         &DEFAULT_RAW_TOOLS,
         None,
+        EarlierReleases::default(),
         handle,
     )
 }
 
-fn bail_if_superseded(life: &SessionLife) -> Result<(), OpenErr> {
-    let session_id = life.id();
-    if life.ended() {
-        return Err(OpenErr::of(
-            OpenFailure::Superseded,
-            "superseded",
-            session_id,
-        ));
+const EMBEDDED_PREVIEW_THREAD: &str = "embedded preview";
+
+fn send_the_embedded_preview_beside_the_decode(file: BytesHandedToTheDecoder, run: OpenRun) {
+    let spawned = crate::test_seam::spawn(EMBEDDED_PREVIEW_THREAD, move || {
+        crate::test_seam::reached(crate::test_seam::At::EmbeddedPreviewStarted);
+        send_the_embedded_preview(file, &run);
+        crate::test_seam::reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    });
+    if let Err(e) = spawned {
+        crate::diag::log(format!("open_photo no preview thread: {e}"));
     }
-    Ok(())
 }
 
-fn publish_embedded_preview_unless_edited(
-    eng: &Engine,
-    source: &MemorySource,
-    store: &dyn EditStore,
-    life: &SessionLife,
-    embedded_slot: &Mutex<Option<EmbeddedOut>>,
-    wake: &crate::jobs::AppWake,
-) {
-    let session_id = life.id();
-    let saved = store
-        .load(&source.id)
-        .ok()
-        .flatten()
-        .and_then(|s| eng.admit(s).ok());
-    if saved.as_ref().is_some_and(|r| !r.stack().is_empty()) {
+fn send_the_embedded_preview(file: BytesHandedToTheDecoder, run: &OpenRun) {
+    let awaited = || run.embedded.is_awaited();
+    let Some(_one_at_a_time) = run.turns.previewing.take_while(awaited) else {
         return;
-    }
-    let Ok(Some((size, rgba))) =
-        Engine::embedded_preview_at_least(source, PREVIEW_LONG_EDGE as u32)
+    };
+    crate::test_seam::note(crate::test_seam::Seen::EmbeddedPreviewDecoded);
+    let Ok(Some((size, rgba))) = Engine::embedded_preview_at_least(&file, PREVIEW_LONG_EDGE as u32)
     else {
         return;
     };
-    if life.ended() {
+    if !awaited() {
         return;
     }
     let (w, h, rgba) = fit_embedded_rgba(size.w, size.h, rgba);
-    if w > 0 && h > 0 && !rgba.is_empty() && !life.ended() {
-        *embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(EmbeddedOut {
-            session_id,
-            w,
-            h,
-            rgba,
-        });
-        wake.wake();
+    if run.embedded.send(EmbeddedOut { w, h, rgba }) {
+        run.wake.wake();
     }
 }
 
-type LoadedRecord = (SourceId, Option<prism_core::edit::SavedRecord>);
-
-struct LoadedOnce<'s> {
-    store: &'s dyn EditStore,
-    loaded: Mutex<Option<LoadedRecord>>,
+pub(crate) enum SavedEdits {
+    Nothing,
+    Admitted(EditRecord),
+    Refused(String),
 }
 
-impl<'s> LoadedOnce<'s> {
-    fn new(store: &'s dyn EditStore) -> Self {
-        Self {
-            store,
-            loaded: Mutex::new(None),
-        }
+impl SavedEdits {
+    pub(crate) fn read(
+        eng: &Engine,
+        store: &dyn SavedEditStore,
+        id: &SourceId,
+    ) -> Result<Self, IoError> {
+        let Some(saved) = store.load(id)? else {
+            return Ok(Self::Nothing);
+        };
+        Ok(match saved.admit(eng) {
+            Ok(rec) => Self::Admitted(rec),
+            Err(why) => Self::Refused(why.to_string()),
+        })
     }
 
-    fn remembered(&self) -> std::sync::MutexGuard<'_, Option<LoadedRecord>> {
-        self.loaded.lock().unwrap_or_else(|p| p.into_inner())
-    }
-}
-
-impl EditStore for LoadedOnce<'_> {
-    fn load(&self, id: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
-        if let Some((at, saved)) = self.remembered().as_ref()
-            && at == id
-        {
-            return Ok(saved.clone());
-        }
-        let saved = self.store.load(id)?;
-        *self.remembered() = Some((id.clone(), saved.clone()));
-        Ok(saved)
-    }
-
-    fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
-        self.remembered().take();
-        self.store.save(id, rec)
+    fn holds_a_tool(&self) -> bool {
+        matches!(self, Self::Admitted(rec) if !rec.stack().is_empty())
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_photo_with(
     eng: &Engine,
-    life: &SessionLife,
-    embedded_slot: &Mutex<Option<EmbeddedOut>>,
-    wake: &crate::jobs::AppWake,
-    store: &dyn EditStore,
+    run: &OpenRun,
+    store: &dyn SavedEditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
+    earlier_releases: EarlierReleases,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
     let result = open_photo_with_inner(
         eng,
-        life,
-        embedded_slot,
-        wake,
+        run,
         store,
         raw_tools,
         platform,
+        earlier_releases,
         handle,
     );
     if let Err(e) = &result {
@@ -438,19 +565,18 @@ pub(crate) fn open_photo_with(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
 fn open_photo_with_inner(
     eng: &Engine,
-    life: &SessionLife,
-    embedded_slot: &Mutex<Option<EmbeddedOut>>,
-    wake: &crate::jobs::AppWake,
-    store: &dyn EditStore,
+    run: &OpenRun,
+    store: &dyn SavedEditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
+    earlier_releases: EarlierReleases,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
-    let session_id = life.id();
+    let session_id = run.life.id();
     let name = handle.name().to_string();
+    let reading = run.take(&run.turns.reading)?;
     let bytes: Arc<Vec<u8>> = Arc::new(handle.read_bytes().map_err(|e| {
         OpenErr::of(
             OpenFailure::Unreadable,
@@ -458,6 +584,8 @@ fn open_photo_with_inner(
             session_id,
         )
     })?);
+    drop(reading);
+    crate::test_seam::note_a_file_in_memory(&bytes);
     crate::diag::log(format!(
         "open_photo read_bytes len={} name={name}",
         bytes.len()
@@ -470,31 +598,38 @@ fn open_photo_with_inner(
         ));
     }
     let key = content_key(&bytes);
-    let store = &LoadedOnce::new(store);
-    bail_if_superseded(life)?;
-    publish_embedded_preview_unless_edited(
-        eng,
-        &MemorySource {
-            id: key.clone(),
-            bytes: bytes.clone(),
-        },
-        store,
-        life,
-        embedded_slot,
-        wake,
-    );
-    let _decode_guard = FULL_OPEN_DECODE_LOCK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    bail_if_superseded(life)?;
+    let source_exif = crate::exif::extract(&bytes).map(Arc::from);
+    let shows_an_embedded_preview = media::raw_signature(&bytes);
+    let read_to_decide_on_the_preview = shows_an_embedded_preview
+        .then(|| SavedEdits::read(eng, store, &key).ok())
+        .flatten();
+    let holds_edits =
+        (read_to_decide_on_the_preview.as_ref()).is_some_and(SavedEdits::holds_a_tool);
+    if shows_an_embedded_preview && !holds_edits {
+        send_the_embedded_preview_beside_the_decode(
+            BytesHandedToTheDecoder::new(key.clone(), bytes.clone()),
+            run.clone(),
+        );
+    }
+    let released = earlier_releases
+        .wait_while(|| !run.life.ended())
+        .ok_or_else(|| run.superseded())?;
+    let decoding = run.take(&run.turns.decoding)?;
+    crate::test_seam::reached(crate::test_seam::At::FullOpenDecodeStarting);
+    let saved = match read_to_decide_on_the_preview {
+        Some(saved) => saved,
+        None => SavedEdits::read(eng, store, &key)
+            .map_err(|e| OpenErr::in_the_engine(e.to_string(), session_id))?,
+    };
     let (size, source, rec, contexts_not_followed) = open_bytes(
         eng,
-        bytes.clone(),
-        store,
+        bytes,
+        saved,
         &key,
         raw_tools,
         platform,
         Caller::Plan,
+        released,
     )
     .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
     let kind = match &source.image().pixels {
@@ -506,9 +641,7 @@ fn open_photo_with_inner(
         "open_photo decoded size={}x{} kind={kind}",
         size.w, size.h
     ));
-    drop(_decode_guard);
-    let source_exif = crate::exif::extract(&bytes).map(Arc::from);
-    drop(bytes);
+    drop(decoding);
     let use_binned_stage = should_use_binned_stage(eng, &rec, size);
     Ok(Opened {
         source,
@@ -522,14 +655,84 @@ fn open_photo_with_inner(
     })
 }
 
+struct BytesHandedToTheDecoder {
+    id: SourceId,
+    bytes: Mutex<Option<Arc<Vec<u8>>>>,
+}
+
+impl BytesHandedToTheDecoder {
+    fn new(id: SourceId, bytes: Arc<Vec<u8>>) -> Self {
+        Self {
+            id,
+            bytes: Mutex::new(Some(bytes)),
+        }
+    }
+}
+
+impl SourceIo for BytesHandedToTheDecoder {
+    fn id(&self) -> SourceId {
+        self.id.clone()
+    }
+
+    fn read(&self) -> Result<Box<dyn ReadSeek>, IoError> {
+        Err(std::io::Error::other("the file's bytes were already handed over").into())
+    }
+
+    fn bytes(&self) -> Option<Arc<Vec<u8>>> {
+        self.bytes.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+}
+
+fn most_pixels_decoded(max_megapixels: u32) -> u64 {
+    match max_megapixels {
+        0 => u64::MAX,
+        m => u64::from(m) * PIXELS_PER_MEGAPIXEL,
+    }
+}
+
+pub(crate) fn within_the_decode_limit(
+    (width, height): (u32, u32),
+    max_megapixels: u32,
+) -> Result<(), String> {
+    if u64::from(width) * u64::from(height) <= most_pixels_decoded(max_megapixels) {
+        return Ok(());
+    }
+    Err(IoError::TooLarge {
+        width,
+        height,
+        max_megapixels,
+    }
+    .to_string())
+}
+
+pub(crate) fn size_in_the_header_of_a_picture_that_is_never_a_raw(
+    bytes: &[u8],
+) -> Option<Result<(u32, u32), String>> {
+    use image::ImageFormat;
+    let format = image::guess_format(bytes).ok()?;
+    let never_a_raw = match format {
+        ImageFormat::Png | ImageFormat::WebP | ImageFormat::OpenExr => true,
+        ImageFormat::Jpeg => !bytes[..bytes.len().min(LONGEST_LEADING_EXIF_SEGMENT)]
+            .windows(MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS.len())
+            .any(|w| w == MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS),
+        _ => false,
+    };
+    never_a_raw.then(|| {
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+            .into_dimensions()
+            .map_err(|e| IoError::Decode(e.to_string()).to_string())
+    })
+}
+
 pub(crate) fn open_bytes(
     eng: &Engine,
     bytes: Arc<Vec<u8>>,
-    store: &dyn EditStore,
+    saved: SavedEdits,
     key: &SourceId,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
     caller: Caller,
+    _nothing_released_earlier_is_still_held: Released,
 ) -> Result<
     (
         prism_core::Size,
@@ -539,67 +742,49 @@ pub(crate) fn open_bytes(
     ),
     String,
 > {
-    let src = MemorySource {
-        id: key.clone(),
-        bytes,
-    };
-    let saved = store.load(&src.id).map_err(|e| e.to_string())?.is_some();
-    let (size, handle, source, cfa, mut rec) = match eng.open(&src, store) {
-        Ok((handle, rec)) => {
-            let img = handle.image().clone();
-            let cfa = match &img.pixels {
-                SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
-                SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => None,
-            };
-            let source = SourceRef {
-                id: img.id.clone(),
-                content_hash: img.content_hash,
-            };
-            (img.size, handle, source, cfa, rec)
-        }
-        Err(e) if !media::is_heif(&src.bytes) => return Err(e.to_string()),
+    crate::test_seam::reached(crate::test_seam::At::FileDecodeStarting);
+    let heif_bytes = media::is_heif(&bytes).then(|| bytes.clone());
+    let src = BytesHandedToTheDecoder::new(key.clone(), bytes);
+    let img = match prism_core::io::SourceImage::decode_with_limit(&src, eng.max_megapixels()) {
+        Ok(img) => img,
         Err(e) => {
-            let max = eng.max_megapixels();
-            let max_pixels = match max {
-                0 => u64::MAX,
-                m => m as u64 * 1_000_000,
+            let Some(bytes) = heif_bytes else {
+                return Err(e.to_string());
             };
-            if let Some((width, height)) = media::heif_size(&src.bytes)
-                && width as u64 * height as u64 > max_pixels
-            {
-                let max_megapixels = max;
-                return Err(IoError::TooLarge {
-                    width,
-                    height,
-                    max_megapixels,
-                }
-                .to_string());
+            let max = eng.max_megapixels();
+            let max_pixels = most_pixels_decoded(max);
+            if let Some(size) = media::heif_size(&bytes) {
+                within_the_decode_limit(size, max)?;
             }
-            let decoded = platform.map(|m| platform_source(m, &src.id, &src.bytes, max_pixels));
+            let decoded = platform.map(|m| platform_source(m, &src.id, &bytes, max_pixels));
             let Some(img) = decoded.transpose()?.flatten() else {
                 return Err(e.to_string());
             };
-            let (size, source) = (
-                img.size,
-                SourceRef {
-                    id: img.id.clone(),
-                    content_hash: img.content_hash,
-                },
-            );
-            let (handle, fresh) = eng.add_source(img).map_err(|e| e.to_string())?;
-            let saved = store.load(&src.id).map_err(|e| e.to_string())?;
-            let rec = match saved {
-                Some(saved) => eng.admit(saved).map_err(|e| e.to_string())?,
-                None => fresh,
-            };
-            (size, handle, source, None, rec)
+            img
         }
     };
+    let saved = match saved {
+        SavedEdits::Nothing => None,
+        SavedEdits::Admitted(rec) => Some(rec),
+        SavedEdits::Refused(why) => return Err(why),
+    };
+    let size = img.size;
+    let cfa = match &img.pixels {
+        SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
+        SourcePixels::Rgb(_) | SourcePixels::Rgb8(_) => None,
+    };
+    let source = SourceRef {
+        id: img.id.clone(),
+        content_hash: img.content_hash,
+    };
+    let (handle, fresh) = eng.add_source(img).map_err(|e| e.to_string())?;
+    let nothing_was_saved = saved.is_none();
+    let mut rec = saved.unwrap_or(fresh);
     let contexts_not_followed = match rec.source().id != source.id {
         true => refit_record_to_other_bytes(eng, caller, &mut rec, source, cfa.as_ref(), raw_tools),
         false => Vec::new(),
     };
-    if !saved {
+    if nothing_was_saved {
         rec.edit(eng.registry(), |rec| {
             add_default_raw_tools(eng, rec, raw_tools)
         });
@@ -679,6 +864,20 @@ pub(crate) fn platform_source(
 
 pub(crate) const DEFAULT_RAW_TOOLS: [&str; 2] = [RAW_NOISE_REDUCTION, VIGNETTE_CORRECTION];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RawDefaults {
+    pub(crate) vignette_correction: bool,
+}
+
+impl RawDefaults {
+    pub(crate) fn tools(self) -> Vec<&'static str> {
+        DEFAULT_RAW_TOOLS
+            .into_iter()
+            .filter(|&t| t != VIGNETTE_CORRECTION || self.vignette_correction)
+            .collect()
+    }
+}
+
 pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut RecordEdit<'_>, tools: &[&str]) {
     for &tool in tools {
         let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
@@ -702,6 +901,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_preview_above_twice_the_preview_size_is_resized() {
+        let fitted = |width: u32| {
+            let (w, h, rgba) = fit_embedded_rgba(width, 1, vec![7; width as usize * 4]);
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+            w
+        };
+        assert_eq!(
+            fitted(LARGEST_PREVIEW_SHOWN_AS_IT_IS),
+            LARGEST_PREVIEW_SHOWN_AS_IT_IS
+        );
+        assert_eq!(
+            fitted(LARGEST_PREVIEW_SHOWN_AS_IT_IS + 1),
+            PREVIEW_LONG_EDGE as u32
+        );
+    }
+
+    #[test]
+    fn the_bytes_handed_to_the_decoder_are_not_kept_behind_it() {
+        let bytes = Arc::new(vec![1, 2, 3]);
+        let source = BytesHandedToTheDecoder::new(SourceId("a".into()), bytes.clone());
+        let handed = source.bytes().expect("the first reader gets them");
+        assert_eq!(Arc::strong_count(&bytes), 2);
+        drop(handed);
+        assert_eq!(Arc::strong_count(&bytes), 1);
+        assert!(source.bytes().is_none() && source.read().is_err());
+    }
+
+    #[test]
     fn compact_opaque_rgba_compacts_opaque_pixels_to_three_channels() {
         let rgba = vec![1, 2, 3, 255, 4, 5, 6, 255];
         assert_eq!(compact_opaque_rgba(rgba), (vec![1, 2, 3, 4, 5, 6], 3));
@@ -712,5 +939,134 @@ mod tests {
         let rgba = vec![1, 2, 3, 255, 4, 5, 6, 128];
         let expected = rgba.clone();
         assert_eq!(compact_opaque_rgba(rgba), (expected, 4));
+    }
+
+    struct CountingStore {
+        saved: serde_json::Value,
+        loads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingStore {
+        fn holding(saved: serde_json::Value) -> Self {
+            Self {
+                saved,
+                loads: Default::default(),
+            }
+        }
+
+        fn loads(&self) -> usize {
+            self.loads.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    impl EditStore for CountingStore {
+        fn load(&self, _: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
+            self.loads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(Some(prism_core::edit::SavedRecord::from_value(
+                self.saved.clone(),
+            )))
+        }
+        fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
+            Ok(())
+        }
+    }
+
+    fn open_from(eng: &Engine, store: &CountingStore, file: Vec<u8>) -> Result<Opened, OpenErr> {
+        let run = OpenRun::new(
+            SessionLife::begin(),
+            &Arc::default(),
+            &EmbeddedSlot::default(),
+            &crate::jobs::AppWake::default(),
+        );
+        let handle = FileHandle::from_bytes("saved", file);
+        open_photo_with(
+            eng,
+            &run,
+            store,
+            &[],
+            None,
+            EarlierReleases::default(),
+            handle,
+        )
+    }
+
+    fn a_raw_and_a_png() -> [(&'static str, Vec<u8>); 2] {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("a PNG");
+        [
+            ("a raw", media::test_files::dng(1)),
+            ("a PNG", png.into_inner()),
+        ]
+    }
+
+    fn engine_counting_migration_attempts(attempts: Arc<std::sync::atomic::AtomicUsize>) -> Engine {
+        let mut grade = crate::app_tests::test_tool("grade", vec![]);
+        grade.version = 2;
+        grade.callbacks.set_migrate(prism_core::tool::Migrations {
+            steps_from: [1].into(),
+            run: Arc::new(move |_, _| {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(prism_core::tool::HookError {
+                    reason: "out of memory".into(),
+                    fault: prism_core::tool::HookFault::OutOfMemory,
+                })
+            }),
+        });
+        let mut registry = prism_core::Registry::new(prism_core::DeviceLimits::DESKTOP);
+        registry
+            .install(&prism_tools::Builtins)
+            .expect("the built-ins register");
+        registry.add_tool(grade).expect("the test tool registers");
+        crate::render::make_engine_with(prism_core::testing::gpu(), registry)
+            .expect("an engine")
+            .engine
+    }
+
+    #[test]
+    fn a_photo_opens_with_one_read_and_one_admission_of_its_saved_edits() {
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let eng = engine_counting_migration_attempts(attempts.clone());
+        let grade = eng.registry().tool(&ToolId::new("grade")).expect("added");
+        for (what, file) in a_raw_and_a_png() {
+            let mut record = EditRecord::new(SourceRef {
+                id: content_key(&file),
+                content_hash: prism_core::util::hash_bytes(&file),
+            });
+            let at_the_old_version = record.instance(grade).as_saved_at_version(1, |_| ());
+            record.edit_as_an_older_app_saved_it(|record| {
+                record.set_stack(vec![prism_core::edit::StackEntry::Tool(at_the_old_version)])
+            });
+            let store = CountingStore::holding(serde_json::to_value(&record).unwrap());
+            attempts.store(0, std::sync::atomic::Ordering::Relaxed);
+            let opened = open_from(&eng, &store, file).map_err(|e| e.msg);
+            assert_eq!(opened.expect("it opens").rec.stack().len(), 1, "{what}");
+            assert_eq!(store.loads(), 1, "{what}: one read");
+            assert_eq!(
+                attempts.load(std::sync::atomic::Ordering::Relaxed),
+                1,
+                "{what}: each admission retries a migration that ran out of memory, so one ran"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_the_app_cannot_read_is_read_once_and_reported_as_admit_reports_it() {
+        let eng = crate::render::make_engine(prism_core::testing::gpu())
+            .expect("an engine")
+            .engine;
+        let broken = serde_json::json!({ "format_version": u32::MAX });
+        let why = eng
+            .admit(prism_core::edit::SavedRecord::from_value(broken.clone()))
+            .expect_err("a record from a newer app is refused")
+            .to_string();
+        for (what, file) in a_raw_and_a_png() {
+            let store = CountingStore::holding(broken.clone());
+            let opened = open_from(&eng, &store, file).map_err(|e| e.msg);
+            assert_eq!(opened.map(|_| ()).expect_err("it does not open"), why);
+            assert_eq!(store.loads(), 1, "{what}: one read");
+        }
     }
 }

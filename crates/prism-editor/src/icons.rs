@@ -1,6 +1,7 @@
 use crate::{Pixels, png_pixels, svg_pixels};
 use prism_core::Instance;
 use prism_core::tool::{Icon, ToolDef, ToolId};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
@@ -100,43 +101,13 @@ impl<'a> IconId<'a> {
 }
 
 pub(crate) struct Icons {
-    ui: HashMap<UiIcon, Pixels>,
+    ui: HashMap<UiIcon, OnceCell<Pixels>>,
     tools: HashMap<ToolId, Pixels>,
     tool_options: HashMap<ToolId, HashMap<String, Pixels>>,
 }
 
-fn svg_rgba(svg: &str) -> Option<(u32, u32, Vec<u8>)> {
-    let px = svg_pixels(svg)?;
-    px.with_rgba(|w, h, rgba| (w, h, rgba.to_vec()))
-}
-
-fn png_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let px = png_pixels(png)?;
-    px.with_rgba(|w, h, rgba| (w, h, rgba.to_vec()))
-}
-
-fn pixels_from_rgba((w, h, rgba): &(u32, u32, Vec<u8>)) -> Pixels {
-    let px = Pixels::new();
-    px.set(*w, *h, rgba.clone());
-    px
-}
-
-fn cached_ui_rgba() -> &'static HashMap<UiIcon, (u32, u32, Vec<u8>)> {
-    static UI: OnceLock<HashMap<UiIcon, (u32, u32, Vec<u8>)>> = OnceLock::new();
-    UI.get_or_init(|| {
-        UiIcon::ALL
-            .iter()
-            .map(|&icon| {
-                let rgba = svg_rgba(icon.svg())
-                    .unwrap_or_else(|| panic!("the built-in icon {icon:?} is a drawable svg"));
-                (icon, rgba)
-            })
-            .collect()
-    })
-}
-
 fn raster_cached(icon: &Icon) -> Option<Pixels> {
-    static RASTER: OnceLock<Mutex<HashMap<u64, Option<(u32, u32, Vec<u8>)>>>> = OnceLock::new();
+    static RASTER: OnceLock<Mutex<HashMap<u64, Option<Pixels>>>> = OnceLock::new();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     match icon {
         Icon::Svg(svg) => {
@@ -151,25 +122,33 @@ fn raster_cached(icon: &Icon) -> Option<Pixels> {
     let key = hasher.finish();
     let cache = RASTER.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(found) = cache.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
-        return found.as_ref().map(pixels_from_rgba);
+        return found.clone();
     }
     let built = match icon {
-        Icon::Svg(svg) => svg_rgba(svg),
-        Icon::Raster(png) => png_rgba(png),
+        Icon::Svg(svg) => svg_pixels(svg),
+        Icon::Raster(png) => png_pixels(png),
     };
-    let out = built.as_ref().map(pixels_from_rgba);
     cache
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .insert(key, built);
-    out
+        .insert(key, built.clone());
+    built
+}
+
+pub(crate) fn draw_ahead_the_icons_of<'a>(tools: impl IntoIterator<Item = &'a ToolDef>) {
+    for def in tools {
+        raster_cached(&def.icon);
+        for icon in def.option_icons.values() {
+            raster_cached(icon);
+        }
+    }
 }
 
 impl Icons {
     pub(crate) fn with_the_built_in_ones() -> Self {
-        let ui = cached_ui_rgba()
+        let ui = UiIcon::ALL
             .iter()
-            .map(|(&icon, rgba)| (icon, pixels_from_rgba(rgba)))
+            .map(|&icon| (icon, OnceCell::new()))
             .collect();
         Self {
             ui,
@@ -178,6 +157,12 @@ impl Icons {
         }
     }
 
+    fn ui_icon(&self, icon: UiIcon) -> &Pixels {
+        self.ui[&icon].get_or_init(|| {
+            svg_pixels(icon.svg())
+                .unwrap_or_else(|| panic!("the built-in icon {icon:?} is a drawable svg"))
+        })
+    }
     pub(crate) fn learn_the_icons_of<'a>(&mut self, tools: impl IntoIterator<Item = &'a ToolDef>) {
         for def in tools {
             if let Some(p) = raster_cached(&def.icon) {
@@ -194,14 +179,14 @@ impl Icons {
 
     pub(crate) fn pixels(&self, id: IconId) -> &Pixels {
         let tools = match id {
-            IconId::Ui(icon) => return &self.ui[&icon],
+            IconId::Ui(icon) => return self.ui_icon(icon),
             IconId::Tool(tool) => self.tools.get(tool),
             IconId::ToolOption(tool, file) => {
                 (self.tool_options.get(tool).and_then(|o| o.get(file)))
                     .or_else(|| self.tools.get(tool))
             }
         };
-        tools.unwrap_or(&self.ui[&A_TOOL_WITHOUT_ITS_ICON])
+        tools.unwrap_or_else(|| self.ui_icon(A_TOOL_WITHOUT_ITS_ICON))
     }
 
     #[cfg(test)]
@@ -247,10 +232,14 @@ mod tests {
     }
 
     #[test]
-    fn every_ui_icon_is_listed_once_so_each_is_rasterised_at_load() {
+    fn every_ui_icon_is_listed_once_and_drawn_only_when_first_asked_for() {
         let listed: std::collections::HashSet<UiIcon> = UiIcon::ALL.iter().copied().collect();
         assert_eq!(listed.len(), UiIcon::ALL.len());
         let icons = Icons::with_the_built_in_ones();
-        assert_eq!(icons.ui.len(), UiIcon::ALL.len());
+        assert!(icons.ui.values().all(|drawn| drawn.get().is_none()));
+        for &icon in UiIcon::ALL {
+            let _ = icons.pixels(icon.into());
+        }
+        assert!(icons.ui.values().all(|drawn| drawn.get().is_some()));
     }
 }

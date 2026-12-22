@@ -63,9 +63,21 @@ fn stale_render_answers_never_reach_the_preview() {
     );
 }
 
+fn add_a_tone_to_drag(rt: &mut Runtime<State>) -> InstanceId {
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
+    settle(rt, "a tone to drag", idle);
+    rt.state.open_committed_tool().expect("the added tone")
+}
+
+fn drag_the_exposure(s: &mut State, tone: InstanceId, to: f32) {
+    let exposure = param_path!("tone.exposure");
+    set_param(s, tone, exposure, to, Progress::GestureStep);
+}
+
 #[test]
 fn interactive_frames_are_smaller_and_reuse_the_proxy() {
     let mut rt = big_opened();
+    let tone = add_a_tone_to_drag(&mut rt);
     let eng = rt.state.engine.cloned().unwrap();
     let before = eng.debug_stats();
     assert!(before.proxy_builds >= 1, "the first preview built a proxy");
@@ -74,7 +86,7 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
     for i in 0..3 {
         rt.update(|s, _| {
             make_drags_coarse(s);
-            s.apply(Change::GESTURE_STEP, |_| {});
+            drag_the_exposure(s, tone, 0.1 * (i + 1) as f32);
         });
         settle(&mut rt, "interactive frame", is_drag_frame);
         assert!(
@@ -101,9 +113,10 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
 #[test]
 fn a_late_interactive_frame_never_replaces_the_final() {
     let mut rt = big_opened();
+    let tone = add_a_tone_to_drag(&mut rt);
     rt.update(|s, _| {
         make_drags_coarse(s);
-        s.apply(Change::GESTURE_STEP, |_| {});
+        drag_the_exposure(s, tone, 0.1);
     });
     settle(&mut rt, "interactive frame", is_drag_frame);
     let interactive_gen = rt.state.preview_asks.current().0;
@@ -2528,7 +2541,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
 }
 
 #[test]
-fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold() {
+fn zoomed_original_renders_once_the_press_has_stayed_still_and_is_ready_by_hold_threshold() {
     let mut rt = big_opened();
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("bitmvk.tone"));
@@ -2552,8 +2565,8 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
         rt.pointer_up(px, py);
         rt.frame(1.0 / 60.0);
     }
-    settle(&mut rt, "100% edited tiles", |s| {
-        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    settle_idle_and(&mut rt, "100% edited tiles", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
     let jobs_before = crate::test_seam::tile_batches_submitted();
@@ -2567,9 +2580,18 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     );
     assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     assert_eq!(
+        crate::test_seam::tile_batches_submitted(),
+        jobs_before,
+        "press-down alone renders nothing: it may be a tap or the start of a pan"
+    );
+    for _ in 0..frames_until_a_still_press_renders_the_original() {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.state.session.original.holding());
+    assert_eq!(
         crate::test_seam::tile_batches_submitted() - jobs_before,
         1,
-        "press-down while zoomed must immediately queue 1 batched speculative Original ROI job"
+        "a press that stayed still queues 1 batched speculative Original ROI job"
     );
 
     let mut ready_on_threshold_frame = false;
@@ -2671,15 +2693,17 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         rt.pointer_up(px, py);
         rt.frame(1.0 / 60.0);
     }
-    settle(&mut rt, "100% tiles", |s| {
-        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    settle_idle_and(&mut rt, "100% tiles", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
     let jobs_before_pan = crate::test_seam::tile_batches_submitted();
     let pan_before = rt.state.zoom().pan;
     rt.frame(1.0);
     rt.pointer_down(px, py);
-    rt.frame(1.0 / 60.0);
+    for _ in 0..frames_until_a_still_press_renders_the_original() {
+        rt.frame(1.0 / 60.0);
+    }
     assert!(crate::test_seam::tile_batches_submitted() > jobs_before_pan);
     assert!(!rt.state.session.original.holding());
     rt.pointer_move(px + 50.0, py + 20.0);
@@ -2692,8 +2716,8 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     }
     rt.pointer_up(px + 50.0, py + 20.0);
-    settle(&mut rt, "pan settled", |s| {
-        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    settle_idle_and(&mut rt, "pan settled", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert!((rt.state.zoom().pan.x - pan_before.x).abs() > 10.0);
     assert!(
@@ -2710,7 +2734,9 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     let zoom_before_pinch = rt.state.zoom().zoom;
     rt.frame(1.0);
     rt.touch(10, TouchPhase::Started, px - 30.0, py, 10.0);
-    rt.frame(1.0 / 60.0);
+    for _ in 0..frames_until_a_still_press_renders_the_original() {
+        rt.frame(1.0 / 60.0);
+    }
     assert!(crate::test_seam::tile_batches_submitted() > jobs_before_pinch);
     assert!(!rt.state.session.original.holding());
     rt.touch(11, TouchPhase::Started, px + 30.0, py, 10.02);
@@ -2726,8 +2752,8 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     }
     rt.touch(11, TouchPhase::Ended, px + 60.0, py, 10.5);
     rt.touch(10, TouchPhase::Ended, px - 60.0, py, 10.52);
-    settle(&mut rt, "pinch settled", |s| {
-        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    settle_idle_and(&mut rt, "pinch settled", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert!(
         rt.state.zoom().zoom > zoom_before_pinch,
@@ -2970,6 +2996,27 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
         rt.state.session.doc.drawn_version(),
         "a deduped nudge must leave the fit layer marked current"
     );
+}
+
+#[test]
+fn a_final_that_finished_but_has_not_landed_yet_is_not_rendered_again() {
+    let mut rt = big_opened();
+    rt.update(|s, _| {
+        s.preview_asks.forget_the_ask();
+        s.render(Quality::Final);
+        let asked = s.preview_asks.current();
+        let asked_at = std::time::Instant::now();
+        while s.session.jobs.rendered.is_pending() {
+            assert!(asked_at.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            s.session.jobs.rendered.in_flight(),
+            "its answer waits for the next poll"
+        );
+        s.render(Quality::Final);
+        assert_eq!(s.preview_asks.current(), asked);
+    });
 }
 
 #[test]
@@ -3239,8 +3286,132 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     );
 }
 
+const PREVIEW_THREAD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn signal_when_reached(at: crate::test_seam::At) -> Mutex<std::sync::mpsc::Receiver<()>> {
+    let (reached, signal) = std::sync::mpsc::channel();
+    crate::test_seam::on(at, move || {
+        let _ = reached.send(());
+    });
+    Mutex::new(signal)
+}
+
+fn hold_the_full_decode_until_the_preview_finishes() {
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    crate::test_seam::on(crate::test_seam::At::FullOpenDecodeStarting, move || {
+        finished
+            .lock()
+            .unwrap()
+            .recv_timeout(PREVIEW_THREAD_PATIENCE)
+            .expect("the preview finishes beside the decode");
+    });
+}
+
+struct NothingSaved;
+
+impl EditStore for NothingSaved {
+    fn load(&self, _: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
+        Ok(None)
+    }
+    fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
+        Ok(())
+    }
+}
+
+fn open_a_raw_with_a_preview_into(slot: &crate::open::EmbeddedSlot) {
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU").engine;
+    let wake = crate::jobs::AppWake::default();
+    let session = crate::session::Session::none(&wake);
+    crate::open::open_photo_with(
+        &eng,
+        &crate::open::OpenRun::new(session.life(), &Arc::default(), slot, &wake),
+        &NothingSaved,
+        &crate::open::DEFAULT_RAW_TOOLS,
+        None,
+        crate::release::EarlierReleases::default(),
+        rune::FileHandle::from_bytes("a.dng", synthetic_dng_with_preview(640, 480, 1, true)),
+    )
+    .expect("open");
+}
+
+fn wait_for(signal: &Mutex<std::sync::mpsc::Receiver<()>>, what: &str) {
+    signal
+        .lock()
+        .unwrap()
+        .recv_timeout(PREVIEW_THREAD_PATIENCE)
+        .expect(what);
+}
+
+fn open_the_raw_with_a_preview() -> Runtime<State> {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let bytes = synthetic_dng_with_preview(3600, 2400, 6, true);
+    open_via(&mut rt, "portrait.dng", bytes);
+    settle(&mut rt, "the open", |s| {
+        s.session.shown.open_stage == OpenStage::Full && idle(s)
+    });
+    rt
+}
+
+#[test]
+fn an_embedded_preview_that_outlasts_the_decode_is_shown_until_the_first_render() {
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let (rendered, first_render) = std::sync::mpsc::channel();
+    let first_render = Mutex::new(first_render);
+    crate::test_seam::on(crate::test_seam::At::EmbeddedPreviewStarted, move || {
+        wait_for(&first_render, "the decode does not wait for the preview");
+    });
+    let before_the_first_render_lands = Mutex::new(Some(rendered));
+    crate::test_seam::on(crate::test_seam::At::PreviewRendered, move || {
+        if let Some(rendered) = before_the_first_render_lands.lock().unwrap().take() {
+            rendered.send(()).expect("the preview thread is waiting");
+            wait_for(&finished, "the preview finishes");
+        }
+    });
+    open_the_raw_with_a_preview();
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Embedded, OpenStage::Binned, OpenStage::Full]
+    );
+}
+
+#[test]
+fn an_embedded_preview_never_replaces_a_render_of_the_photo() {
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let (release, held) = std::sync::mpsc::channel();
+    let held = Mutex::new(held);
+    crate::test_seam::on(crate::test_seam::At::EmbeddedPreviewStarted, move || {
+        wait_for(&held, "the photo opens without its preview");
+    });
+    let mut rt = open_the_raw_with_a_preview();
+    release.send(()).expect("the preview thread is waiting");
+    wait_for(&finished, "the preview finishes");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.session.shown.open_stage, OpenStage::Full);
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Binned, OpenStage::Full]
+    );
+    assert_eq!(
+        crate::test_seam::count(crate::test_seam::Seen::EmbeddedPreviewDecoded),
+        0,
+        "nobody waits for it once the photo's own render landed"
+    );
+}
+
+#[test]
+fn an_embedded_preview_decoded_before_the_full_photo_is_published() {
+    hold_the_full_decode_until_the_preview_finishes();
+    let slot = crate::open::EmbeddedSlot::default();
+    open_a_raw_with_a_preview_into(&slot);
+    assert!(slot.take().is_some());
+    assert!(slot.take().is_none(), "a preview is taken once");
+}
+
 #[test]
 fn three_stage_open_order_no_black_frames_and_clean_status() {
+    hold_the_full_decode_until_the_preview_finishes();
     let bytes = synthetic_dng_with_preview(3600, 2400, 6, true);
     let mut rt = runtime();
     rt.frame(0.0);
@@ -3279,6 +3450,297 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
         "open must progress Embedded -> Binned -> Full in order"
     );
     assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(2400, 3600));
+    assert_eq!(preview_long_edge(&rt.state), fit_long_edge(&rt.state));
+}
+
+const COMPRESSION_TAG: u16 = 259;
+const COMPRESSION_NO_DECODER_KNOWS: u16 = 65_000;
+const FIRST_IFD_AT: usize = 8;
+const IFD_ENTRY_BYTES: usize = 12;
+
+fn raw_with_a_preview_that_cannot_be_developed(w: u32, h: u32) -> Vec<u8> {
+    let mut dng = synthetic_dng_with_preview(w, h, 1, true);
+    let entries = u16::from_le_bytes([dng[FIRST_IFD_AT], dng[FIRST_IFD_AT + 1]]) as usize;
+    let compression = (0..entries)
+        .map(|i| FIRST_IFD_AT + 2 + i * IFD_ENTRY_BYTES)
+        .find(|at| dng[*at..at + 2] == COMPRESSION_TAG.to_le_bytes())
+        .expect("a compression tag");
+    dng[compression + 8..compression + 10]
+        .copy_from_slice(&COMPRESSION_NO_DECODER_KNOWS.to_le_bytes());
+    dng
+}
+
+fn picture_on_stage_size(s: &State) -> Option<(u32, u32)> {
+    s.picture_on_stage().map(|picture| picture.size())
+}
+
+fn failed_to_open(s: &State) -> bool {
+    toast_text(s).starts_with("Could not open") && idle(s)
+}
+
+#[test]
+fn the_early_picture_of_a_failed_open_leaves_the_stage_with_it() {
+    hold_the_full_decode_until_the_preview_finishes();
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let unreadable = raw_with_a_preview_that_cannot_be_developed(3600, 2400);
+    open_via(&mut rt, "damaged.dng", unreadable);
+    settle(&mut rt, "the failed open", failed_to_open);
+    assert_eq!(picture_on_stage_size(&rt.state), None);
+    assert!(rt.find(crate::stage::keys::PREVIEW_FIT).is_none());
+    assert!(texts(&rt).iter().any(|t| t == "No photo yet"));
+
+    open_via(
+        &mut rt,
+        "portrait.dng",
+        synthetic_dng_with_preview(3600, 2400, 6, true),
+    );
+    settle_checking(
+        &mut rt,
+        "the next open",
+        |s| s.session.shown.open_stage == OpenStage::Full && idle(s),
+        |rt, frame| {
+            if let Some((w, h)) = picture_on_stage_size(&rt.state) {
+                assert!(h > w, "frame {frame} shows the failed photo: {w}x{h}");
+            }
+        },
+    );
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Embedded, OpenStage::Binned, OpenStage::Full],
+        "the next photo shows its own preview"
+    );
+}
+
+const PAST_THE_FADE_OF_A_PHOTO_THAT_LANDS_AS_THE_LOADER_STEPS: f64 = 1.0;
+const ONE_FRAME: f64 = 1.0 / 60.0;
+const HALF_OF_JUST_SHORT_OF_A_LOADER_STEP: f64 = (0.3 - ONE_FRAME * 1.5) / 2.0;
+
+#[test]
+fn a_failed_open_never_puts_its_picture_over_the_open_photo() {
+    let (preview_finished, finished) = std::sync::mpsc::channel::<()>();
+    let finished = Mutex::new(finished);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    crate::test_seam::on(crate::test_seam::At::PreviewRendered, move || {
+        let _ = finished
+            .lock()
+            .unwrap()
+            .recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    open_via(&mut rt, "kept.png", photo_png());
+    settle(&mut rt, "the photo lands", |s| {
+        s.session.doc.rec().is_some()
+    });
+    assert!(!rt.state.has_preview, "its first render is still running");
+    let kept = rt.state.session.id();
+
+    hold_the_full_decode_until_the_preview_finishes();
+    let unreadable = raw_with_a_preview_that_cannot_be_developed(3600, 2400);
+    open_via(&mut rt, "damaged.dng", unreadable);
+    settle(&mut rt, "the failed open", |s| {
+        toast_text(s).starts_with("Could not open")
+    });
+    assert_eq!(rt.state.session.id(), kept);
+    assert_eq!(rt.state.session.shown.open_stage, OpenStage::None);
+    assert_eq!(picture_on_stage_size(&rt.state), None);
+
+    drop(preview_finished);
+    settle(&mut rt, "the kept photo is back", |s| {
+        s.has_preview && idle(s)
+    });
+    rt.frame(PAST_THE_FADE_OF_A_PHOTO_THAT_LANDS_AS_THE_LOADER_STEPS);
+    assert_photo_visible_this_frame(&rt, "the kept photo");
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
+}
+
+#[test]
+fn a_failed_open_over_a_shown_photo_leaves_its_picture_as_it_was() {
+    let mut rt = opened();
+    let shown = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
+    hold_the_full_decode_until_the_preview_finishes();
+    let unreadable = raw_with_a_preview_that_cannot_be_developed(3600, 2400);
+    open_via(&mut rt, "damaged.dng", unreadable);
+    settle_checking(&mut rt, "the failed open", failed_to_open, |rt, frame| {
+        assert_photo_visible_this_frame(rt, &format!("frame {frame}"));
+        assert_eq!(picture_on_stage_size(&rt.state), Some((320, 200)));
+    });
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
+    assert_eq!(
+        rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap(),
+        shown
+    );
+}
+
+#[test]
+fn an_open_that_replaces_another_shows_its_own_early_picture() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    crate::test_seam::on(crate::test_seam::At::FullOpenDecodeStarting, move || {
+        let _ = held.lock().unwrap().recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(
+        &mut rt,
+        "landscape.dng",
+        synthetic_dng_with_preview(3600, 2400, 1, true),
+    );
+    settle(&mut rt, "the first early picture", |s| {
+        picture_on_stage_size(s).is_some_and(|(w, h)| w > h)
+    });
+    assert!(rt.find(crate::stage::keys::PREVIEW_FIT).is_some());
+
+    open_via(
+        &mut rt,
+        "portrait.dng",
+        synthetic_dng_with_preview(3600, 2400, 6, true),
+    );
+    assert_eq!(
+        picture_on_stage_size(&rt.state),
+        None,
+        "the replaced photo is gone at once"
+    );
+    settle(&mut rt, "the second early picture", |s| {
+        picture_on_stage_size(s).is_some_and(|(w, h)| h > w)
+    });
+    assert!(rt.state.open_in_flight());
+    drop(release);
+    settle(&mut rt, "the second open", |s| {
+        s.session.shown.open_stage == OpenStage::Full && idle(s)
+    });
+    assert_eq!(rt.state.session.photo.name, "portrait.dng");
+}
+
+#[test]
+fn quick_opens_hold_only_the_newest_file_beside_the_one_being_decoded() {
+    const DECODED_AND_NEWEST: usize = 2;
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    crate::test_seam::on(crate::test_seam::At::FullOpenDecodeStarting, move || {
+        let _ = held.lock().unwrap().recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    for n in 0..6 {
+        open_via(
+            &mut rt,
+            &format!("{n}.dng"),
+            synthetic_dng_with_preview(640 + 2 * n, 480, 1, true),
+        );
+        settle(&mut rt, "its early picture", |s| {
+            picture_on_stage_size(s).is_some()
+        });
+        settle(
+            &mut rt,
+            "the opens it replaced let go of their files",
+            |_| crate::test_seam::files_in_memory() <= DECODED_AND_NEWEST,
+        );
+    }
+    drop(release);
+    settle(&mut rt, "the last open", |s| {
+        s.session.photo.name == "5.dng" && s.has_preview && idle(s)
+    });
+    assert_eq!(crate::test_seam::files_in_memory(), 0);
+}
+
+#[test]
+fn a_superseded_open_does_not_decode_its_embedded_preview() {
+    let (started, first_started) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let first_waits = Mutex::new(Some((started, held)));
+    crate::test_seam::on(crate::test_seam::At::EmbeddedPreviewStarted, move || {
+        let Some((started, held)) = first_waits.lock().unwrap().take() else {
+            return;
+        };
+        started.send(()).expect("the test is waiting");
+        let _ = held.recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let raw = |orientation| synthetic_dng_with_preview(3600, 2400, orientation, true);
+    open_via(&mut rt, "replaced.dng", raw(1));
+    wait_for(&Mutex::new(first_started), "the first preview thread runs");
+    open_via(&mut rt, "portrait.dng", raw(6));
+    drop(release);
+    wait_for(&finished, "one preview thread ends");
+    wait_for(&finished, "the other preview thread ends");
+    assert_eq!(
+        crate::test_seam::count(crate::test_seam::Seen::EmbeddedPreviewDecoded),
+        1
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_a_raw_starts_no_preview_thread() {
+    let _rt = opened();
+    assert_eq!(
+        crate::test_seam::count(crate::test_seam::Seen::ThreadSpawned("embedded preview")),
+        0
+    );
+}
+
+#[test]
+fn the_early_picture_of_the_next_photo_waits_for_its_open_and_takes_over_without_a_blank() {
+    let mut rt = opened();
+    crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::OpenStage(_)));
+    let left = rt.state.session.id();
+    hold_the_full_decode_until_the_preview_finishes();
+    open_via(
+        &mut rt,
+        "portrait.dng",
+        synthetic_dng_with_preview(3600, 2400, 6, true),
+    );
+    settle_checking(
+        &mut rt,
+        "the next open",
+        |s| s.session.shown.open_stage == OpenStage::Full && idle(s) && s.session.id() != left,
+        |rt, frame| {
+            assert_photo_visible_this_frame(rt, &format!("frame {frame}"));
+            let (w, h) = picture_on_stage_size(&rt.state).expect("a picture on every frame");
+            assert_eq!(
+                h > w,
+                rt.state.session.id() != left,
+                "frame {frame}: the picture belongs to the photo the editor shows"
+            );
+        },
+    );
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Embedded, OpenStage::Binned, OpenStage::Full]
+    );
+}
+
+#[test]
+fn a_large_photo_without_a_mosaic_opens_in_one_full_render() {
+    const SIZE: [u32; 2] = [3600, 2400];
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(SIZE[0], SIZE[1], |x, y| {
+        image::Rgb([(x / 16) as u8, (y / 16) as u8, 90])
+    })
+    .write_to(&mut png, image::ImageFormat::Png)
+    .unwrap();
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(&mut rt, "large.png", png.into_inner());
+    settle(&mut rt, "the open", |s| {
+        s.session.shown.open_stage == OpenStage::Full && idle(s)
+    });
+    let stages = crate::test_seam::open_stages();
+    assert_eq!(stages.last(), Some(&OpenStage::Full));
+    assert!(
+        !stages.contains(&OpenStage::Binned),
+        "nothing is rendered from a binned copy first: {stages:?}"
+    );
+    let eng = rt.state.engine.get().unwrap();
+    assert_eq!(eng.debug_stats().source_bins, 0);
     assert_eq!(preview_long_edge(&rt.state), fit_long_edge(&rt.state));
 }
 
@@ -4658,16 +5120,135 @@ fn batches_landed_on(
     landed
 }
 
+fn the_view_of(rt: &Runtime<State>, job: &tiles::TileBatchJob) -> tiles::TilesInView {
+    tiles::TilesInView {
+        grid: job.grid,
+        range: (job.tx0, job.tx1, job.ty0, job.ty1),
+        drawn: job.version,
+        epoch: rt.state.engine.epoch(),
+    }
+}
+
+fn of_the_original(job: tiles::TileBatchJob) -> tiles::TileBatchJob {
+    tiles::TileBatchJob {
+        grid: tiles::TileGrid {
+            namespace: tiles::TileNamespace::Original,
+            ..job.grid
+        },
+        ..job
+    }
+}
+
+fn off_screen(job: tiles::TileBatchJob) -> tiles::TileBatchJob {
+    tiles::TileBatchJob {
+        is_visible: false,
+        ..job
+    }
+}
+
+fn namespaces_rendered_after_asking_for_both(
+    edited_batches_on_screen_waiting: usize,
+    original_view_of: impl Fn(tiles::TilesInView) -> tiles::TilesInView,
+) -> Vec<(tiles::TileNamespace, bool)> {
+    let rt = opened();
+    let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
+    let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let (reached, started) = std::sync::mpsc::channel();
+    let started = Mutex::new(started);
+    crate::test_seam::on(crate::test_seam::At::TileBatchStarted, move || {
+        let _ = reached.send(());
+        let _ = held.lock().unwrap().recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    let edited = a_whole_level_batch(&rt, &photo);
+    let edited_view = the_view_of(&rt, &edited);
+    let prefetch = tiles::TileBatchJob {
+        tx1: 0,
+        ty1: 0,
+        ..off_screen(a_whole_level_batch(&rt, &photo))
+    };
+    let mut edited_jobs = vec![edited, prefetch];
+    edited_jobs
+        .extend((0..edited_batches_on_screen_waiting).map(|_| a_whole_level_batch(&rt, &photo)));
+    worker.set_jobs(edited_view, edited_jobs);
+    wait_for(&started, "the visible batch starts");
+    let original = of_the_original(a_whole_level_batch(&rt, &photo));
+    let original_view = original_view_of(the_view_of(&rt, &original));
+    worker.set_jobs(original_view, vec![original]);
+    drop(release);
+    batches_landed_on(&worker)
+        .into_iter()
+        .map(|r| {
+            let Ok(batch) = r else {
+                panic!("a rendered batch");
+            };
+            (batch.asked.grid.namespace, batch.asked.is_visible)
+        })
+        .collect()
+}
+
+#[test]
+fn asking_for_the_original_of_the_same_view_keeps_the_edited_work_and_renders_it_after_what_shows()
+{
+    use tiles::TileNamespace::{Edited, Original};
+    assert_eq!(
+        namespaces_rendered_after_asking_for_both(0, |view| view),
+        [(Edited, true), (Original, true), (Edited, false)]
+    );
+}
+
+#[test]
+fn asking_for_the_original_of_another_view_drops_the_edited_work() {
+    use tiles::TileNamespace::Original;
+    let panned = |view: tiles::TilesInView| tiles::TilesInView {
+        range: (view.range.0, view.range.1, view.range.2, view.range.3 + 1),
+        ..view
+    };
+    assert_eq!(
+        namespaces_rendered_after_asking_for_both(0, panned),
+        [(Original, true)]
+    );
+}
+
+#[test]
+fn asking_for_the_original_of_a_newer_version_drops_the_edited_work() {
+    use tiles::TileNamespace::Original;
+    let newer = |view: tiles::TilesInView| tiles::TilesInView {
+        drawn: crate::document::DrawnVersion::next(),
+        ..view
+    };
+    assert_eq!(
+        namespaces_rendered_after_asking_for_both(0, newer),
+        [(Original, true)]
+    );
+}
+
+#[test]
+fn what_was_asked_for_last_goes_ahead_of_other_waiting_work_on_screen() {
+    use tiles::TileNamespace::{Edited, Original};
+    assert_eq!(
+        namespaces_rendered_after_asking_for_both(1, |view| view),
+        [
+            (Edited, true),
+            (Original, true),
+            (Edited, true),
+            (Edited, false)
+        ]
+    );
+}
+
 #[test]
 fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
     let worker = Arc::new(tiles::TileWorker::new(&crate::jobs::AppWake::default()));
     let first_start = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let view = the_view_of(&rt, &a_whole_level_batch(&rt, &photo));
     let cancel_it = worker.clone();
     crate::test_seam::on(crate::test_seam::At::TileBatchStarted, move || {
         if first_start.swap(false, Ordering::SeqCst) {
-            cancel_it.set_jobs(Vec::new());
+            cancel_it.set_jobs(view, Vec::new());
         }
     });
     let kept = Arc::new(std::sync::Mutex::new(Some(a_whole_level_batch(
@@ -4676,10 +5257,10 @@ fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
     let keep_it = (worker.clone(), kept.clone());
     crate::test_seam::on(crate::test_seam::At::TileBatchAbandoned, move || {
         if let Some(again) = keep_it.1.lock().unwrap().take() {
-            keep_it.0.set_jobs(vec![again]);
+            keep_it.0.set_jobs(view, vec![again]);
         }
     });
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
     let landed = batches_landed_on(&worker);
     assert!(
         kept.lock().unwrap().is_none(),
@@ -4696,10 +5277,11 @@ fn a_tile_batch_that_finished_but_was_not_drained_is_not_rendered_again() {
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
     let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
+    let view = the_view_of(&rt, &a_whole_level_batch(&rt, &photo));
     let rendered_before = crate::test_seam::visible_tile_batches_rendered();
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
     wait_until_a_finished_batch_waits_to_be_drained(&worker);
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
     let landed = batches_landed_on(&worker);
     assert_eq!(
         crate::test_seam::visible_tile_batches_rendered() - rendered_before,
@@ -4759,12 +5341,13 @@ const BATCHES_WEAKER_THAN_FINAL_AND_VISIBLE: [(&str, WeakerBatch); 5] = [
 fn a_finished_batch_weaker_than_final_and_visible_does_not_swallow_a_final_visible_request() {
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
+    let view = the_view_of(&rt, &a_whole_level_batch(&rt, &photo));
     for (weaker_how, weaker) in BATCHES_WEAKER_THAN_FINAL_AND_VISIBLE {
         let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
         let rendered_before = crate::test_seam::tile_batches_rendered();
-        worker.set_jobs(vec![weaker(a_whole_level_batch(&rt, &photo))]);
+        worker.set_jobs(view, vec![weaker(a_whole_level_batch(&rt, &photo))]);
         wait_until_a_finished_batch_waits_to_be_drained(&worker);
-        worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+        worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
         let landed = batches_landed_on(&worker);
         assert!(
             landed_a_final_visible_batch(&landed),
@@ -4783,19 +5366,23 @@ fn a_running_interactive_batch_does_not_swallow_a_final_request_for_the_same_til
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
     let worker = Arc::new(tiles::TileWorker::new(&crate::jobs::AppWake::default()));
+    let view = the_view_of(&rt, &a_whole_level_batch(&rt, &photo));
     let asked_while_running = Arc::new(std::sync::Mutex::new(Some(a_whole_level_batch(
         &rt, &photo,
     ))));
     let ask_it = (worker.clone(), asked_while_running.clone());
     crate::test_seam::on(crate::test_seam::At::TileBatchStarted, move || {
         if let Some(final_batch) = ask_it.1.lock().unwrap().take() {
-            ask_it.0.set_jobs(vec![final_batch]);
+            ask_it.0.set_jobs(view, vec![final_batch]);
         }
     });
-    worker.set_jobs(vec![tiles::TileBatchJob {
-        quality: Quality::Interactive,
-        ..a_whole_level_batch(&rt, &photo)
-    }]);
+    worker.set_jobs(
+        view,
+        vec![tiles::TileBatchJob {
+            quality: Quality::Interactive,
+            ..a_whole_level_batch(&rt, &photo)
+        }],
+    );
     let landed = batches_landed_on(&worker);
     assert!(
         asked_while_running.lock().unwrap().is_none(),
@@ -4884,7 +5471,8 @@ fn every_kind_of_job_wakes_the_app_when_it_lands() {
     };
     let tile_batch = |wake: &AppWake| -> Running {
         let worker = tiles::TileWorker::new(wake);
-        worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+        let batch = a_whole_level_batch(&rt, &photo);
+        worker.set_jobs(the_view_of(&rt, &batch), vec![batch]);
         Box::new(worker)
     };
     let kinds: [(&str, StartsAJob); 3] = [
@@ -4915,10 +5503,11 @@ fn the_tile_worker_survives_a_panicking_waker() {
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
     let wake = crate::jobs::AppWake::default();
     wake.attach(Arc::new(|| panic!("a waker that panics")));
+    let view = the_view_of(&rt, &a_whole_level_batch(&rt, &photo));
     let worker = tiles::TileWorker::new(&wake);
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
     assert!(batches_landed_on(&worker).iter().any(Result::is_ok));
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
     assert!(
         batches_landed_on(&worker).iter().any(Result::is_ok),
         "the worker still renders after its waker panicked"
@@ -4930,10 +5519,12 @@ fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered
     let rt = opened();
     let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
     let photo_a = crate::session::Session::none(&crate::jobs::AppWake::default());
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo_a)]);
+    let first = a_whole_level_batch(&rt, &photo_a);
+    let view = the_view_of(&rt, &first);
+    worker.set_jobs(view, vec![first]);
     drop(photo_a);
     let photo_b = crate::session::Session::none(&crate::jobs::AppWake::default());
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo_b)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo_b)]);
     let landed = batches_landed_on(&worker);
     assert!(
         landed
@@ -5723,6 +6314,7 @@ fn a_slow_interactive_render() -> u64 {
 #[test]
 fn a_desktop_drag_renders_the_fit_at_its_full_on_screen_size() {
     let mut rt = big_desk();
+    let tone = add_a_tone_to_drag(&mut rt);
     let on_screen = on_screen_fit_long_edge(&rt.state);
     assert!(
         on_screen > PREVIEW_LONG_EDGE * DRAG_SCREEN_SHARE && on_screen < PREVIEW_LONG_EDGE,
@@ -5730,7 +6322,7 @@ fn a_desktop_drag_renders_the_fit_at_its_full_on_screen_size() {
     );
     assert_eq!(rt.state.drag_long_edge(), on_screen);
     rt.update(|s, _| {
-        s.apply(Change::GESTURE_STEP, |_| {});
+        drag_the_exposure(s, tone, 0.1);
     });
     settle(&mut rt, "a full-size interactive frame", |s| {
         (preview_long_edge(s) as f32 - on_screen).abs() <= 1.0
@@ -5840,4 +6432,305 @@ fn a_zoomed_desktop_drag_renders_its_tiles_at_the_target_level_until_it_is_slow(
         "a slow one drops to coarser tiles"
     );
     settle(&mut rt, "the drag's tiles", idle);
+}
+
+fn covered_by(rectangles: &[tiles::TileRange], (tx, ty): (u32, u32)) -> usize {
+    rectangles
+        .iter()
+        .filter(|(x0, x1, y0, y1)| (*x0..=*x1).contains(&tx) && (*y0..=*y1).contains(&ty))
+        .count()
+}
+
+#[test]
+fn a_diagonal_pan_asks_for_the_two_bands_it_uncovered_rather_than_the_whole_view() {
+    let (columns, rows) = (6u32, 10u32);
+    let uncovered: Vec<(u32, u32)> = (0..rows)
+        .flat_map(|ty| (0..columns).map(move |tx| (tx, ty)))
+        .filter(|&(tx, ty)| tx == columns - 1 || ty == rows - 1)
+        .collect();
+    let asked = tiles::rectangles_covering(&uncovered);
+    assert_eq!(asked.len(), 2);
+    for ty in 0..rows {
+        for tx in 0..columns {
+            let wanted = usize::from(uncovered.contains(&(tx, ty)));
+            assert_eq!(covered_by(&asked, (tx, ty)), wanted, "tile {tx},{ty}");
+        }
+    }
+}
+
+#[test]
+fn every_missing_tile_is_asked_for_once_and_never_over_more_than_the_box_around_them() {
+    const SIDE: u32 = 4;
+    let grid: Vec<(u32, u32)> = (0..SIDE)
+        .flat_map(|ty| (0..SIDE).map(move |tx| (tx, ty)))
+        .collect();
+    for set in 0u32..1 << grid.len() {
+        let missing: Vec<(u32, u32)> = grid
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| set >> at & 1 == 1)
+            .map(|(_, &tile)| tile)
+            .collect();
+        let asked = tiles::rectangles_covering(&missing);
+        assert!(asked.len() <= 2, "{set:#x}: {asked:?}");
+        assert!(
+            missing.iter().all(|&tile| covered_by(&asked, tile) == 1),
+            "{set:#x}: {asked:?}"
+        );
+        assert!(
+            grid.iter().all(|&tile| covered_by(&asked, tile) <= 1),
+            "{set:#x} asks for a tile twice: {asked:?}"
+        );
+        let area: usize = grid.iter().map(|&tile| covered_by(&asked, tile)).sum();
+        let around = |pick: fn(&(u32, u32)) -> u32| {
+            let along = missing.iter().map(pick);
+            along
+                .clone()
+                .max()
+                .map_or(0, |max| max + 1 - along.min().unwrap_or(0))
+        };
+        assert!(
+            area <= (around(|t| t.0) * around(|t| t.1)) as usize,
+            "{set:#x}: {asked:?}"
+        );
+    }
+}
+
+fn frames_until_a_still_press_renders_the_original() -> u32 {
+    const THE_FRAME_THAT_TAKES_THE_PRESS: u32 = 1;
+    let held = crate::stage::RENDER_ORIGINAL_AFTER_HOLDING_MS as f64 / 1000.0;
+    THE_FRAME_THAT_TAKES_THE_PRESS + (held * 60.0).ceil() as u32
+}
+
+fn pressed_on_a_zoomed_photo_with_fresh_tiles() -> (Runtime<State>, (f32, f32), u64) {
+    let mut rt = big_opened();
+    rt.frame(1.0);
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle_idle_and(&mut rt, "100% edited tiles", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    rt.frame(1.0);
+    let jobs_before_the_press = crate::test_seam::tile_batches_submitted();
+    rt.pointer_down(px, py);
+    (rt, (px, py), jobs_before_the_press)
+}
+
+#[test]
+fn a_quick_tap_while_zoomed_renders_no_original() {
+    let (mut rt, (px, py), jobs_before) = pressed_on_a_zoomed_photo_with_fresh_tiles();
+    for _ in 0..frames_until_a_still_press_renders_the_original() - 2 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(px, py);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
+    }
+    assert_eq!(crate::test_seam::tile_batches_submitted(), jobs_before);
+}
+
+#[test]
+fn a_press_that_starts_a_pan_before_the_delay_never_renders_or_shows_the_original() {
+    let (mut rt, (px, py), jobs_before) = pressed_on_a_zoomed_photo_with_fresh_tiles();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        crate::test_seam::tile_batches_submitted(),
+        jobs_before,
+        "nothing is rendered for the press before it moves"
+    );
+    rt.pointer_move(px - 3.0 * crate::stage::RUNE_TOUCH_SLOP_PT, py);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.session.original.holding());
+        assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
+    }
+    settle(&mut rt, "the panned view", idle);
+    assert!(!rt.state.visible_tiles_fresh(tiles::TileNamespace::Original));
+    rt.pointer_up(px, py);
+}
+
+fn hold_at(at: crate::test_seam::At) -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    crate::test_seam::on(at, move || {
+        let _ = held.lock().unwrap().recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    release
+}
+
+fn wait_just_short_of_the_first_loader_step(rt: &mut Runtime<State>) {
+    rt.frame(HALF_OF_JUST_SHORT_OF_A_LOADER_STEP);
+    rt.frame(HALF_OF_JUST_SHORT_OF_A_LOADER_STEP);
+    assert!(rt.find(crate::photo_loader::keys::DIALOG).is_some());
+}
+
+#[test]
+fn an_early_picture_that_lands_as_the_loader_steps_shows_whole_at_once() {
+    let release_preview = hold_at(crate::test_seam::At::EmbeddedPreviewStarted);
+    let _release_decode = hold_at(crate::test_seam::At::FullOpenDecodeStarting);
+    let preview_finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(
+        &mut rt,
+        "portrait.dng",
+        synthetic_dng_with_preview(3600, 2400, 6, true),
+    );
+    rt.frame(ONE_FRAME);
+    wait_just_short_of_the_first_loader_step(&mut rt);
+    assert_eq!(picture_on_stage_size(&rt.state), None);
+
+    drop(release_preview);
+    wait_for(&preview_finished, "the early picture is decoded");
+    rt.frame(ONE_FRAME);
+
+    assert!(picture_on_stage_size(&rt.state).is_some() && !rt.state.has_preview);
+    let faded: Vec<(Option<String>, f32)> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            let key = e.key.as_deref().unwrap_or_default();
+            key.starts_with(crate::stage::keys::PREVIEW) && !e.exiting && e.opacity < 0.99
+        })
+        .map(|e| (e.key, e.opacity))
+        .collect();
+    assert_eq!(faded, [], "the early picture appears at once");
+}
+
+#[test]
+fn a_first_render_that_lands_as_the_loader_steps_shows_whole_at_once() {
+    let release_render = hold_at(crate::test_seam::At::PreviewRendered);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(&mut rt, "kept.png", photo_png());
+    rt.frame(ONE_FRAME);
+    wait_just_short_of_the_first_loader_step(&mut rt);
+    let patience = std::time::Instant::now();
+    while !rt.state.session.jobs.rendered.is_pending() {
+        assert!(patience.elapsed() < PREVIEW_THREAD_PATIENCE);
+        std::thread::sleep(Duration::from_millis(1));
+        rt.frame(0.0);
+    }
+    assert!(!rt.state.has_preview);
+
+    drop(release_render);
+    let patience = std::time::Instant::now();
+    while rt.state.session.jobs.rendered.is_pending() {
+        assert!(patience.elapsed() < PREVIEW_THREAD_PATIENCE);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    rt.frame(ONE_FRAME);
+
+    assert!(rt.state.has_preview);
+    assert_photo_visible_this_frame(&rt, "the frame the first render lands");
+}
+
+fn holding_the_original_while_zoomed() -> (Runtime<State>, (f32, f32)) {
+    let mut rt = zoomed_to_200_and_settled();
+    rt.frame(1.0);
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
+    rt.pointer_down(px, py);
+    settle_idle_and(&mut rt, "the held original", |s| {
+        s.session.original.holding() && s.visible_tiles_fresh(tiles::TileNamespace::Original)
+    });
+    (rt, (px, py))
+}
+
+#[test]
+fn edited_tiles_that_land_while_the_original_is_held_do_not_evict_it() {
+    let (mut rt, _) = holding_the_original_while_zoomed();
+    let on_screen: HashSet<tiles::TileRef> =
+        [tiles::TileNamespace::Edited, tiles::TileNamespace::Original]
+            .into_iter()
+            .flat_map(|ns| current_visible_tiles(&rt.state, ns))
+            .collect();
+    let margin_tile = rt.state.margin_ring_slots()[0];
+    rt.update(|s, _| {
+        let room_for_what_is_on_screen = on_screen
+            .iter()
+            .map(|slot| {
+                let tile = s.session.rendered.tiles.get(slot);
+                tile.expect("a held view keeps both sets").bytes
+            })
+            .sum();
+        drop(s.session.rendered.tiles.take_the_unprotected(&on_screen));
+        s.session
+            .rendered
+            .tiles
+            .set_budget(room_for_what_is_on_screen);
+        stage_a_final_tile(s, margin_tile);
+        let grid = tiles::TileGrid {
+            namespace: margin_tile.namespace,
+            crop: margin_tile.crop,
+            frame_px: margin_tile.frame_px,
+            level: margin_tile.level,
+        };
+        let drawn = s.session.doc.drawn_version();
+        s.commit_a_settled_level(grid, drawn, crate::render::CommitBy::TilesStagedEarlier);
+    });
+    assert!(
+        rt.state.visible_tiles_fresh(tiles::TileNamespace::Original),
+        "the original on screen outlives a margin tile that does not fit"
+    );
+}
+
+#[test]
+fn a_fit_refresh_asked_for_while_the_original_is_held_runs_after_the_release() {
+    let (mut rt, (px, py)) = holding_the_original_while_zoomed();
+    let fits_before = crate::test_seam::fits_applied().len();
+    rt.state.session.rendered.a_commit_wants_the_fit_refreshed = true;
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "held with the refresh waiting", idle);
+    assert_eq!(crate::test_seam::fits_applied().len(), fits_before);
+    rt.pointer_up(px, py);
+    settle_idle_and(&mut rt, "the refreshed fit", |_| {
+        crate::test_seam::fits_applied().len() > fits_before
+    });
+}
+
+#[test]
+fn a_two_tile_diagonal_pan_asks_for_the_fifteen_tiles_it_uncovered() {
+    const TILES_PANNED: f32 = 2.0;
+    const PHONE_DEVICE_PX_PER_PT: f32 = 3.0;
+    let mut rt = big_opened_at(ImageSize::new(4000, 4000));
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let frame_px = s.session.shown.frame_px;
+        let one_to_one = s.zoom().one_to_one_zoom(frame_px);
+        let mut zoomed = s.zoom();
+        zoomed.zoom_at(one_to_one, zoomed.stage_size().centre(), aspect, frame_px);
+        s.set_view(
+            zoomed.transform(),
+            crate::session::view::How::SettledWithoutRendering,
+        );
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed to 1:1 with its margins", idle);
+    let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    let columns: HashSet<u32> = visible.iter().map(|t| t.tx).collect();
+    let rows: HashSet<u32> = visible.iter().map(|t| t.ty).collect();
+    assert_eq!((columns.len(), rows.len()), (6, 10));
+    let level = visible[0].level;
+    crate::test_seam::forget(|seen| {
+        matches!(seen, crate::test_seam::Seen::TileBatchSubmitted { .. })
+    });
+    rt.update(|s, _| {
+        let tile_pt = tiles::TILE_PX as f32 / PHONE_DEVICE_PX_PER_PT;
+        let aspect = s.preview_aspect();
+        let across = TILES_PANNED * tile_pt;
+        s.change_view(crate::session::view::How::SettledWithoutRendering, |z| {
+            z.set_pan(StagePt::new(across, across), aspect)
+        });
+        s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
+    });
+    assert_eq!(crate::test_seam::tiles_on_screen_submitted_at(level), 15);
 }

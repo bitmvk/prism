@@ -33,7 +33,7 @@ impl Engine {
 
     pub fn trim_caches(&self) {
         self.caches.release_idle();
-        self.gpu.release_idle_readback();
+        self.gpu.staging().release();
     }
 
     pub fn cache_bytes(&self) -> u64 {
@@ -63,6 +63,7 @@ impl Engine {
         DebugStats {
             cache_entries,
             cache_bytes,
+            mask_layer_bytes: self.caches.bytes(crate::cache::Store::MaskLayers),
             upload_entries,
             upload_bytes,
             upload_share: self.caches.share(crate::cache::Store::Uploads),
@@ -72,6 +73,7 @@ impl Engine {
             probe_inputs: self.probe_inputs.load(Ordering::Relaxed),
             range_inputs: self.range_inputs.load(Ordering::Relaxed),
             tiles_run: self.tiles_run.load(Ordering::Relaxed),
+            halos_dropped: self.halos_dropped.load(Ordering::Relaxed),
             range_masks: self.range_masks.load(Ordering::Relaxed),
             range_full_resolution_keys: self.range_full_resolution_keys.load(Ordering::Relaxed),
             blob_uploads: self.blob_uploads.load(Ordering::Relaxed),
@@ -153,5 +155,6 @@ impl Engine {
     #[cfg(feature = "test-util")]
     pub fn set_loop_budget(&self, on: bool) {
         self.pipelines.set_loop_budget(on);
+        self.units.lock().clear();
     }
 }

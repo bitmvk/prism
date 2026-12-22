@@ -12,6 +12,7 @@ pub(crate) enum SaveDue {
 
 #[derive(Default)]
 pub(crate) struct Autosave {
+    as_opened: ContentVersion,
     saved: ContentVersion,
     queued: ContentVersion,
     last_change: (ContentVersion, f64),
@@ -20,10 +21,15 @@ pub(crate) struct Autosave {
 impl Autosave {
     pub(crate) fn opened(&mut self, version: ContentVersion, clock: f64) {
         *self = Self {
+            as_opened: version,
             saved: version,
             queued: version,
             last_change: (version, clock),
         };
+    }
+
+    pub(crate) fn unchanged_since_opened(&self, version: ContentVersion) -> bool {
+        version == self.as_opened
     }
 
     pub(crate) fn opened_over_edits_not_on_disk(&mut self) {

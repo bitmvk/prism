@@ -79,6 +79,7 @@ pub struct MediaItem {
     pub album: String,
     pub kind: MediaKind,
     pub date: i64,
+    pub modified: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +140,7 @@ pub fn parse_media_store(text: &str) -> Vec<MediaItem> {
                     album.to_string()
                 },
                 date: date.parse().unwrap_or(0),
+                modified: f.next().and_then(|m| m.parse().ok()).unwrap_or(0),
             })
         })
         .collect()
@@ -203,6 +205,9 @@ pub trait Media: Send + Sync {
         0
     }
     fn memory_warnings(&self) -> Option<&MemoryWarnings> {
+        None
+    }
+    fn items_revision(&self) -> Option<u64> {
         None
     }
     fn items(&self) -> Result<Vec<MediaItem>, String>;
@@ -274,6 +279,7 @@ pub struct ExportSink {
     pub heic: std::sync::atomic::AtomicBool,
     pub folder: std::sync::Mutex<Option<Option<ExportLocation>>>,
     pub released: std::sync::Mutex<Vec<ExportLocation>>,
+    pub when_a_heic_is_encoded: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
     picking: std::sync::atomic::AtomicBool,
 }
 
@@ -321,6 +327,9 @@ impl ExportSink {
     pub(crate) fn heic(&self, img: &prism_core::ExportImage) -> Result<Vec<u8>, String> {
         if !self.heic.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("HEIC isn't available on this device".into());
+        }
+        if let Some(hook) = self.when_a_heic_is_encoded.lock().unwrap().as_ref() {
+            hook();
         }
         let yuv = crate::export::i420(img);
         Ok([
@@ -461,13 +470,63 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
         }
     }
     let decode = || -> image::ImageResult<image::DynamicImage> {
-        let (dec, orientation) = decoder(&src.bytes)?;
-        let mut img = image::DynamicImage::from_decoder(dec)?;
+        let scaled = std::panic::catch_unwind(|| scaled_jpeg(&src.bytes, long_edge));
+        let (mut img, orientation) = match scaled.ok().flatten() {
+            Some(scaled) => scaled,
+            None => {
+                let (dec, orientation) = decoder(&src.bytes)?;
+                (image::DynamicImage::from_decoder(dec)?, orientation)
+            }
+        };
         img.apply_orientation(orientation);
         Ok(img)
     };
     let img = decode().map_err(|e| format!("can't decode it: {e}"))?;
     Ok(fit_thumb(img, long_edge))
+}
+
+const MAX_JPEG_DECODING_BUFFER_BYTES: usize = 512 << 20;
+
+fn scaled_jpeg(
+    bytes: &[u8],
+    long_edge: u32,
+) -> Option<(image::DynamicImage, image::metadata::Orientation)> {
+    if !bytes.starts_with(&crate::jpeg::marker::SOI) {
+        return None;
+    }
+    let mut dec = jpeg_decoder::Decoder::new(bytes);
+    dec.set_max_decoding_buffer_size(MAX_JPEG_DECODING_BUFFER_BYTES);
+    dec.read_info().ok()?;
+    let info = dec.info()?;
+    if !matches!(
+        info.pixel_format,
+        jpeg_decoder::PixelFormat::RGB24 | jpeg_decoder::PixelFormat::L8
+    ) {
+        return None;
+    }
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    let long = width.max(height);
+    if long / 2 < long_edge {
+        return None;
+    }
+    let fit = |side: u32| (u64::from(side) * u64::from(long_edge)).div_ceil(u64::from(long)) as u16;
+    let (width, height) = dec.scale(fit(width), fit(height)).ok()?;
+    let pixels = dec.decode().ok()?;
+    let (width, height) = (u32::from(width), u32::from(height));
+    let img = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => {
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(width, height, pixels)?)
+        }
+        jpeg_decoder::PixelFormat::L8 => {
+            image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(width, height, pixels)?)
+        }
+        _ => return None,
+    };
+    let orientation = dec
+        .exif_data()
+        .and_then(image::metadata::Orientation::from_exif_chunk)
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    Some((img, orientation))
 }
 
 fn memory_source(bytes: Vec<u8>) -> prism_core::io::MemorySource {
@@ -721,6 +780,7 @@ impl FolderMedia {
                 album,
                 kind,
                 date,
+                modified: date,
             });
         }
     }
@@ -859,6 +919,10 @@ pub(crate) mod test_files {
     }
 
     pub(crate) fn jpeg(o: u16) -> Vec<u8> {
+        with_orientation(&jpeg_bytes(), o)
+    }
+
+    pub(crate) fn with_orientation(jpeg: &[u8], o: u16) -> Vec<u8> {
         let mut tiff = b"II*\0\x08\0\0\0".to_vec();
         tiff.extend_from_slice(&1u16.to_le_bytes());
         tiff.extend_from_slice(&0x0112u16.to_le_bytes());
@@ -868,7 +932,6 @@ pub(crate) mod test_files {
         tiff.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
         let mut app1 = b"Exif\0\0".to_vec();
         app1.extend_from_slice(&tiff);
-        let jpeg = jpeg_bytes();
         let mut out = jpeg[..2].to_vec();
         out.extend_from_slice(&[0xFF, 0xE1]);
         out.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
@@ -1146,6 +1209,90 @@ mod tests {
         }
     }
 
+    fn gradient_jpeg<P>(width: u32, height: u32, pixel: impl Fn(u32, u32) -> P) -> Vec<u8>
+    where
+        P: image::Pixel<Subpixel = u8> + image::PixelWithColorType,
+    {
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92)
+            .encode_image(&image::ImageBuffer::from_fn(width, height, pixel))
+            .unwrap();
+        out
+    }
+
+    fn smooth_colour(x: u32, y: u32) -> image::Rgb<u8> {
+        image::Rgb([(x / 8) as u8, (y / 6) as u8, ((x + y) / 14) as u8])
+    }
+
+    #[test]
+    fn a_large_jpeg_is_decoded_only_as_large_as_the_thumbnail_needs() {
+        let colour = gradient_jpeg(2000, 1200, smooth_colour);
+        let decoded =
+            |long_edge| scaled_jpeg(&colour, long_edge).map(|(img, _)| (img.width(), img.height()));
+        assert_eq!(decoded(200), Some((250, 150)), "an eighth");
+        assert_eq!(decoded(512), Some((1000, 600)), "a half");
+        assert_eq!(decoded(1001), None, "decoded whole");
+        let grey = gradient_jpeg(2000, 1200, |x, y| image::Luma([(x + y) as u8]));
+        let (img, _) = scaled_jpeg(&grey, 200).expect("a grey JPEG scales too");
+        assert_eq!((img.width(), img.color()), (250, image::ColorType::L8));
+    }
+
+    #[test]
+    fn a_thumbnail_from_a_scaled_decode_looks_like_one_from_the_whole_picture() {
+        let jpeg = gradient_jpeg(2000, 1200, smooth_colour);
+        let whole = fit_thumb(image::load_from_memory(&jpeg).unwrap(), 256);
+        let scaled = thumbnail_of(jpeg, 256).unwrap();
+        assert_eq!(
+            (scaled.width, scaled.height),
+            (whole.width, whole.height),
+            "the same size"
+        );
+        let apart: u64 = scaled
+            .rgba
+            .iter()
+            .zip(&whole.rgba)
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+            .sum();
+        let mean_apart = apart as f64 / whole.rgba.len() as f64;
+        assert!(mean_apart < 2.0, "mean difference {mean_apart}");
+    }
+
+    #[test]
+    fn a_scaled_decode_puts_every_pixel_where_its_orientation_says() {
+        let upright = gradient_jpeg(2000, 1200, smooth_colour);
+        for o in 1..=8 {
+            let turned = test_files::with_orientation(&upright, u16::from(o));
+            assert!(scaled_jpeg(&turned, 256).is_some(), "{o}: decoded reduced");
+            let mut whole = image::load_from_memory(&upright).unwrap();
+            whole.apply_orientation(image::metadata::Orientation::from_exif(o).unwrap());
+            let whole = fit_thumb(whole, 256);
+            let scaled = thumbnail_of(turned, 256).unwrap();
+            assert_eq!(
+                (scaled.width, scaled.height),
+                (whole.width, whole.height),
+                "orientation {o}"
+            );
+            let furthest_apart = scaled
+                .rgba
+                .iter()
+                .zip(&whole.rgba)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max();
+            assert!(
+                furthest_apart <= Some(8),
+                "orientation {o}: {furthest_apart:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_jpeg_cut_short_still_gets_a_thumbnail() {
+        let mut jpeg = gradient_jpeg(2000, 1200, smooth_colour);
+        jpeg.truncate(jpeg.len() / 2);
+        let thumb = thumbnail_of(jpeg, 256).expect("what arrived is shown");
+        assert_eq!(thumb.width, 256);
+    }
+
     #[test]
     fn raws_are_known_by_kind_or_content() {
         let jpeg = FileHandle::from_bytes("a.jpg", test_files::jpeg(1));
@@ -1204,6 +1351,7 @@ mod tests {
             album: album.into(),
             kind: MediaKind::Jpeg,
             date: 0,
+            modified: 0,
         };
         let items = [item("1", "b"), item("2", "a"), item("3", "b")];
         let a = albums(&items);

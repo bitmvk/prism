@@ -1,4 +1,5 @@
 use super::*;
+use crate::lock::TurnClass;
 
 const PROBE_LONG_EDGE: f32 = 128.0;
 
@@ -17,6 +18,8 @@ struct ProbeWalk<'w, 'r> {
     src: &'w SourceImage,
     layout: &'w Layout,
     only: Option<InstanceId>,
+    analysis_develop: AnalysisDevelop,
+    shared_content_tools_may_read: Option<u64>,
     probe_scale: ReadScale,
     found: Vec<ProbeSite<'r>>,
 }
@@ -98,13 +101,19 @@ impl<'r> ProbeWalk<'_, 'r> {
         if self.only.is_some_and(|id| id != inst.id()) {
             return Ok(());
         }
+        let analysis_develop = match input {
+            Stop::BeforeStack { .. } => AnalysisDevelop::AlwaysDirect,
+            _ => self.analysis_develop,
+        };
         let ctx = self.layout.ctx_of(def, inst.id(), self.probe_scale);
         let key = Engine::probe_input_key_for_entries(
             self.src,
             self.res.run_view(),
             raw_key,
             entries_key,
+            analysis_develop,
             self.layout.host_data.generation(),
+            self.shared_content_tools_may_read,
         );
         let needed = match probe.needed(inst.params(), &ctx) {
             HookOutcome::Value(needed) => needed,
@@ -134,12 +143,16 @@ pub(crate) fn probe_sites<'r>(
     layout: &Layout,
     stop: Option<Stop>,
     only: Option<InstanceId>,
+    analysis_develop: AnalysisDevelop,
+    shared_content_tools_may_read: Option<u64>,
 ) -> Result<Vec<ProbeSite<'r>>> {
     let mut walk = ProbeWalk {
         res,
         src,
         layout,
         only,
+        analysis_develop,
+        shared_content_tools_may_read,
         probe_scale: probe_scale_for(src),
         found: Vec::new(),
     };
@@ -179,12 +192,12 @@ impl RenderCtx<'_> {
         src: &SourceImage,
         at: LayoutAt,
     ) -> Result<Arc<Layout>> {
+        self.eng.check_valid_src(res, Some(src))?;
         let key = Layout::key_for(res, src, at, &self.host_data);
         if let Some(layout) = self.eng.caches.get(&key, &self.hold) {
             layout.mark_failures(res);
             return Ok(layout);
         }
-        self.eng.check_valid_src(res, Some(src))?;
         let layout = Layout::build(caller, res, src, at, self.host_data.clone())?;
         match layout.failures_explained_by_their_inputs() {
             true => {
@@ -199,7 +212,11 @@ impl RenderCtx<'_> {
         self.eng
             .caches
             .get_or_build(layout.uniforms_key(res), &self.hold, || {
-                let uniforms = Uniforms::build(res, layout)?;
+                let earlier = self.eng.caches.newest_uniform_resources();
+                let uniforms = Uniforms::build(res, layout, earlier)?;
+                if self.class == TurnClass::Interactive {
+                    self.eng.caches.note_newest_uniforms(&uniforms);
+                }
                 let bytes = uniforms.bytes();
                 Ok((uniforms, bytes))
             })
@@ -216,9 +233,23 @@ impl Engine {
         res: RunView,
         raw_key: u64,
         entries_key: u64,
+        analysis_develop: AnalysisDevelop,
         data_gen: u64,
+        shared_content_tools_may_read: Option<u64>,
     ) -> Key<ProbeInputKey> {
-        DevelopInputs::with_raw_key(src, res, raw_key, data_gen).key(entries_key)
+        DevelopInputs::with_raw_key(src, res, raw_key, data_gen).key((
+            entries_key,
+            analysis_develop,
+            shared_content_tools_may_read,
+        ))
+    }
+
+    pub(crate) fn any_may_read_what_other_tools_share<'i>(
+        &self,
+        tools: impl IntoIterator<Item = &'i Instance>,
+    ) -> bool {
+        (tools.into_iter())
+            .any(|inst| (self.registry()).may_read_what_other_tools_share(inst.tool()))
     }
 
     pub fn frame_probe_value(
@@ -233,7 +264,10 @@ impl Engine {
         let ctx = RenderCtx::final_render(self);
         for src in [Some(full), binned].into_iter().flatten() {
             let layout = ctx.layout(Caller::Plan, &res, &src, ReadScale::SOURCE)?;
-            let sites = probe_sites(&res, &src, &layout, Some(Stop::After(inst)), Some(inst))?;
+            let shared_content = match self.any_may_read_what_other_tools_share(rec.instances()) {
+                true => Some(ctx.uniforms(&res, &layout)?.res.content()),
+                false => None,
+            };
             let computed = |site: &ProbeSite| match self.caches.probe_outcome(
                 &site.site_key,
                 site.inst.params(),
@@ -242,8 +276,20 @@ impl Engine {
                 Some(ProbeOutcome::Computed(value)) => Some(value),
                 _ => None,
             };
-            if let Some(v) = sites.iter().find_map(computed) {
-                return Ok(Some(v));
+            for develop in AnalysisDevelop::ALL {
+                let stop = Some(Stop::After(inst));
+                let sites = probe_sites(
+                    &res,
+                    &src,
+                    &layout,
+                    stop,
+                    Some(inst),
+                    develop,
+                    shared_content,
+                )?;
+                if let Some(v) = sites.iter().find_map(computed) {
+                    return Ok(Some(v));
+                }
             }
         }
         Ok(None)

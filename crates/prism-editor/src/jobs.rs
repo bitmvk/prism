@@ -94,6 +94,13 @@ pub(crate) struct Jobs<K: Send + 'static, T: Send + 'static> {
     spawned: AtomicUsize,
 }
 
+pub(crate) fn sort_by_key_of_the_job<K, T, R: Ord>(
+    queue: &mut VecDeque<(K, Job<T>)>,
+    mut rank: impl FnMut(&K) -> R,
+) {
+    queue.make_contiguous().sort_by_key(|(key, _)| rank(key));
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -152,6 +159,10 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
         r
     }
 
+    pub(crate) fn sort_queue_by_key<R: Ord>(&self, rank: impl FnMut(&K) -> R) {
+        sort_by_key_of_the_job(&mut lock(&self.shared.queue), rank);
+    }
+
     pub(crate) fn clear(&self) {
         lock(&self.shared.queue).clear();
     }
@@ -195,11 +206,14 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
     }
 
     fn wake_worker(&self) {
-        let queued = lock(&self.shared.queue).len();
+        let queued_and_running = {
+            let q = lock(&self.shared.queue);
+            q.len() + lock(&self.shared.running).len()
+        };
         let spawned = self.spawned.load(Ordering::SeqCst);
-        let idle_needed = queued.min(self.threads);
-        if spawned < idle_needed {
-            for _ in spawned..idle_needed {
+        let threads_needed = queued_and_running.min(self.threads);
+        if spawned < threads_needed {
+            for _ in spawned..threads_needed {
                 self.spawn();
             }
         }
@@ -358,6 +372,36 @@ mod tests {
             .map(|(_, r)| r.unwrap())
             .collect();
         assert_eq!(done, [1, 2]);
+    }
+
+    #[test]
+    fn a_job_queued_while_another_runs_gets_a_thread_of_its_own() {
+        let jobs: Jobs<String, u32> = AppWake::default().pool("test-jobs", 2);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        jobs.push_back(
+            "held".into(),
+            Box::new(move || {
+                let _ = held.recv();
+                Ok(1)
+            }),
+        );
+        while lock(&jobs.shared.running).is_empty() {
+            std::thread::yield_now();
+        }
+        let (ran, hear) = std::sync::mpsc::channel();
+        jobs.push_back(
+            "meanwhile".into(),
+            Box::new(move || {
+                let _ = ran.send(());
+                Ok(2)
+            }),
+        );
+        assert!(
+            hear.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+            "it waited behind the running job"
+        );
+        drop(release);
+        assert_eq!(wait_idle(&jobs).len(), 2);
     }
 
     #[test]

@@ -3,6 +3,10 @@ use crate::error::{EngineError, Result};
 use crate::geom::Size;
 use std::borrow::Cow;
 
+mod deflated_strips;
+mod jpeg;
+mod png;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportFormat {
     Png8,
@@ -341,44 +345,23 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
     let has_matrix_trc_profile = !matches!(img.space.transfer, TransferFn::Pq | TransferFn::Hlg);
     let icc = has_matrix_trc_profile.then(|| crate::icc::write(&img.space));
     match fmt {
-        ExportFormat::Png8 | ExportFormat::Png16 | ExportFormat::Jpeg { .. } => {
-            use image::ImageEncoder;
-            let (bytes, color): (&[u8], _) = match fmt.depth() {
-                ExportDepth::Sixteen => (
-                    bytemuck::cast_slice(img.rgb16_for(fmt)?),
-                    image::ExtendedColorType::Rgb16,
-                ),
-                ExportDepth::Eight => (img.rgb8_for(fmt)?, image::ExtendedColorType::Rgb8),
-            };
-            let mut out = Vec::new();
-            macro_rules! write_with_image_crate_encoder_and_metadata {
-                ($enc:expr) => {{
-                    let mut enc = $enc;
-                    if let Some(icc) = icc {
-                        enc.set_icc_profile(icc)
-                            .map_err(|e| embed_failed(Codec::Image, Metadata::Icc)(&e))?;
-                    }
-                    if let Some(exif) = exif {
-                        enc.set_exif_metadata(exif.to_vec())
-                            .map_err(|e| embed_failed(Codec::Image, Metadata::Exif)(&e))?;
-                    }
-                    enc.write_image(bytes, w, h, color)
-                        .map_err(|e| encoder_failed(Codec::Image)(&e))?;
-                }};
-            }
-            match fmt {
-                ExportFormat::Jpeg { quality } => write_with_image_crate_encoder_and_metadata!(
-                    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
-                ),
-                _ => write_with_image_crate_encoder_and_metadata!(
-                    image::codecs::png::PngEncoder::new(&mut out)
-                ),
-            }
-            Ok(out)
+        ExportFormat::Jpeg { quality } => {
+            jpeg::encode(img.rgb8_for(fmt)?, img.size, quality, icc.as_deref(), exif)
         }
+        ExportFormat::Png8 => png::encode(
+            png::Samples::Eight(img.rgb8_for(fmt)?),
+            img.size,
+            icc.as_deref(),
+            exif,
+        ),
+        ExportFormat::Png16 => png::encode(
+            png::Samples::Sixteen(img.rgb16_for(fmt)?),
+            img.size,
+            icc.as_deref(),
+            exif,
+        ),
         ExportFormat::WebP { quality } => {
-            let bitstream = webp_bitstream(img.rgb8_for(fmt)?, w, h, quality)?;
-            Ok(webp_with_metadata(&bitstream, w, h, icc.as_deref(), exif))
+            webp(img.rgb8_for(fmt)?, w, h, quality, icc.as_deref(), exif)
         }
         ExportFormat::Tiff8 | ExportFormat::Tiff16 => tiff(img, fmt, icc.as_deref(), exif),
         ExportFormat::Jxl {
@@ -468,7 +451,14 @@ fn cicp_primaries(p: &Primaries) -> Option<Cicp> {
     .map(|(_, c)| c)
 }
 
-fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec<u8>> {
+fn webp(
+    rgb: &[u8],
+    w: u32,
+    h: u32,
+    quality: Option<u8>,
+    icc: Option<&[u8]>,
+    exif: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     #![allow(unsafe_code)]
     const WEBP_MAX_SIDE: u32 = 16383;
     if w > WEBP_MAX_SIDE || h > WEBP_MAX_SIDE {
@@ -508,12 +498,13 @@ fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec
             &"libwebp could not encode the image",
         ));
     }
-    let bytes = unsafe { std::slice::from_raw_parts(out, len) }.to_vec();
+    let bitstream = unsafe { std::slice::from_raw_parts(out, len) };
+    let file = webp_with_metadata(bitstream, w, h, icc, exif);
     unsafe { libwebp_sys::WebPFree(out.cast()) };
-    Ok(bytes)
+    Ok(file)
 }
 
-pub(crate) fn webp_with_metadata(
+fn webp_with_metadata(
     bitstream: &[u8],
     w: u32,
     h: u32,
@@ -660,69 +651,98 @@ fn exif_dirs(t: &[u8]) -> Option<[Vec<ExifEntry>; 3]> {
     Some([ifd0, sub(exif_at), sub(gps_at)])
 }
 
+struct TiffMetadata<'a> {
+    ifd0: Vec<ExifEntry>,
+    icc: Option<&'a [u8]>,
+    exif_at: Option<u32>,
+    gps_at: Option<u32>,
+}
+
+impl<'a> TiffMetadata<'a> {
+    fn write_sub_directories<W: std::io::Write + std::io::Seek>(
+        encoder: &mut tiff::encoder::TiffEncoder<W>,
+        icc: Option<&'a [u8]>,
+        exif: Option<&[u8]>,
+    ) -> Result<Self> {
+        let [ifd0, exif_ifd, gps_ifd] = exif.and_then(exif_dirs).unwrap_or_default();
+        Ok(Self {
+            ifd0,
+            icc,
+            exif_at: write_sub_ifd(encoder, &exif_ifd)?,
+            gps_at: write_sub_ifd(encoder, &gps_ifd)?,
+        })
+    }
+
+    fn write_tags<W: std::io::Write + std::io::Seek>(
+        &self,
+        d: &mut tiff::encoder::DirectoryEncoder<'_, W, tiff::encoder::TiffKindStandard>,
+    ) -> Result<()> {
+        use tiff::tags::{Tag, Type};
+        let tf = |e: tiff::TiffError| encoder_failed(Codec::Tiff)(&e);
+        let mut dir = tiff::Directory::empty();
+        for e in &self.ifd0 {
+            if let Some(ty) = Type::from_u16(e.typ) {
+                let entry = d.write_entry_bytes(ty, &e.data).map_err(tf)?;
+                dir.extend([(Tag::from_u16_exhaustive(e.tag), entry)]);
+            }
+        }
+        if let Some(icc) = self.icc {
+            let entry = d.write_entry_bytes(Type::UNDEFINED, icc).map_err(tf)?;
+            dir.extend([(Tag::IccProfile, entry)]);
+        }
+        d.extend_from(&dir);
+        if let Some(at) = self.exif_at {
+            d.write_tag(Tag::ExifDirectory, at).map_err(tf)?;
+        }
+        if let Some(at) = self.gps_at {
+            d.write_tag(Tag::GpsDirectory, at).map_err(tf)?;
+        }
+        Ok(())
+    }
+}
+
+fn write_sub_ifd<W: std::io::Write + std::io::Seek>(
+    encoder: &mut tiff::encoder::TiffEncoder<W>,
+    entries: &[ExifEntry],
+) -> Result<Option<u32>> {
+    use tiff::tags::{Tag, Type};
+    let tf = |e: tiff::TiffError| encoder_failed(Codec::Tiff)(&e);
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let mut d = encoder.extra_directory().map_err(tf)?;
+    let mut dir = tiff::Directory::empty();
+    for e in entries {
+        let ty = Type::from_u16(e.typ).ok_or_else(|| {
+            embed_failed(Codec::Tiff, Metadata::Exif)(&format!("unknown EXIF type {}", e.typ))
+        })?;
+        let entry = d.write_entry_bytes(ty, &e.data).map_err(tf)?;
+        dir.extend([(Tag::from_u16_exhaustive(e.tag), entry)]);
+    }
+    d.extend_from(&dir);
+    Ok(Some(d.finish_with_offsets().map_err(tf)?.offset))
+}
+
 fn tiff(
     img: &ExportImage,
     fmt: ExportFormat,
     icc: Option<&[u8]>,
     exif: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
-    use tiff::encoder::{Compression, DeflateLevel, TiffEncoder, colortype};
-    use tiff::tags::{Predictor, Tag, Type};
-    let tf = |e: tiff::TiffError| encoder_failed(Codec::Tiff)(&e);
+    use tiff::encoder::{TiffEncoder, colortype};
     let mut cursor = std::io::Cursor::new(Vec::new());
-    let mut enc = TiffEncoder::new(&mut cursor)
-        .map_err(tf)?
-        .with_compression(Compression::Deflate(DeflateLevel::Balanced))
-        .with_predictor(Predictor::Horizontal);
-    let [ifd0, exif_ifd, gps_ifd] = exif.and_then(exif_dirs).unwrap_or_default();
-    let mut write_sub_ifd = |entries: &[ExifEntry]| -> Result<Option<u32>> {
-        if entries.is_empty() {
-            return Ok(None);
-        }
-        let mut d = enc.extra_directory().map_err(tf)?;
-        let mut dir = tiff::Directory::empty();
-        for e in entries {
-            let ty = Type::from_u16(e.typ).ok_or_else(|| {
-                embed_failed(Codec::Tiff, Metadata::Exif)(&format!("unknown EXIF type {}", e.typ))
-            })?;
-            let entry = d.write_entry_bytes(ty, &e.data).map_err(tf)?;
-            dir.extend([(Tag::from_u16_exhaustive(e.tag), entry)]);
-        }
-        d.extend_from(&dir);
-        Ok(Some(d.finish_with_offsets().map_err(tf)?.offset))
-    };
-    let exif_at = write_sub_ifd(&exif_ifd)?;
-    let gps_at = write_sub_ifd(&gps_ifd)?;
-    let (w, h) = (img.size.w, img.size.h);
-    macro_rules! write_image {
-        ($ct:ty, $data:expr) => {{
-            let mut im = enc.new_image::<$ct>(w, h).map_err(tf)?;
-            let d = im.encoder();
-            let mut dir = tiff::Directory::empty();
-            for e in &ifd0 {
-                if let Some(ty) = Type::from_u16(e.typ) {
-                    let entry = d.write_entry_bytes(ty, &e.data).map_err(tf)?;
-                    dir.extend([(Tag::from_u16_exhaustive(e.tag), entry)]);
-                }
-            }
-            if let Some(icc) = icc {
-                let entry = d.write_entry_bytes(Type::UNDEFINED, icc).map_err(tf)?;
-                dir.extend([(Tag::IccProfile, entry)]);
-            }
-            d.extend_from(&dir);
-            if let Some(at) = exif_at {
-                d.write_tag(Tag::ExifDirectory, at).map_err(tf)?;
-            }
-            if let Some(at) = gps_at {
-                d.write_tag(Tag::GpsDirectory, at).map_err(tf)?;
-            }
-            im.write_data($data).map_err(tf)?;
-        }};
-    }
+    let mut enc = TiffEncoder::new(&mut cursor).map_err(|e| encoder_failed(Codec::Tiff)(&e))?;
+    let metadata = TiffMetadata::write_sub_directories(&mut enc, icc, exif)?;
     if fmt == ExportFormat::Tiff16 {
-        write_image!(colortype::RGB16, img.rgb16_for(fmt)?);
+        let samples = img.rgb16_for(fmt)?;
+        deflated_strips::write_image::<colortype::RGB16, _>(&mut enc, img.size, samples, |d| {
+            metadata.write_tags(d)
+        })?;
     } else {
-        write_image!(colortype::RGB8, img.rgb8_for(fmt)?);
+        let samples = img.rgb8_for(fmt)?;
+        deflated_strips::write_image::<colortype::RGB8, _>(&mut enc, img.size, samples, |d| {
+            metadata.write_tags(d)
+        })?;
     }
     Ok(cursor.into_inner())
 }

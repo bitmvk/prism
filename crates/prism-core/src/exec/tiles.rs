@@ -36,9 +36,9 @@ struct TilePlan<C> {
     pixels_read: u64,
 }
 
-enum TileSide<C> {
+enum Tiling<C> {
     Fits(TilePlan<C>),
-    ReadsTooLong { longest_side: i32 },
+    ReadsTooLong { side: i32, longest_side: i32 },
     ReadsTooManyPixels,
 }
 
@@ -62,6 +62,39 @@ impl TileGrid {
         aligned_up((self.to.0 - self.from.0).max(self.to.1 - self.from.1))
     }
 
+    fn columns_and_rows(&self, side: i32) -> (u32, u32) {
+        let tiles_along = |from: i32, to: i32| (to.abs_diff(from)).div_ceil(side.unsigned_abs());
+        (
+            tiles_along(self.from.0, self.to.0),
+            tiles_along(self.from.1, self.to.1),
+        )
+    }
+
+    fn smallest_side_of_each_layout(&self) -> Vec<i32> {
+        let one_tile = self.side_of_one_tile();
+        let smallest = SMALLEST_TILE_SIDE.min(one_tile);
+        (smallest..=one_tile)
+            .step_by(ALIGN as usize)
+            .filter(|&side| {
+                side == smallest
+                    || self.columns_and_rows(side) != self.columns_and_rows(side - ALIGN)
+            })
+            .collect()
+    }
+
+    fn tile_at(&self, x: i32, y: i32, side: i32) -> Region {
+        Region::new(x, y, side.min(self.to.0 - x), side.min(self.to.1 - y))
+    }
+
+    fn middle_tile(&self, side: i32) -> Region {
+        let (columns, rows) = self.columns_and_rows(side);
+        self.tile_at(
+            self.from.0 + (columns / 2) as i32 * side,
+            self.from.1 + (rows / 2) as i32 * side,
+            side,
+        )
+    }
+
     fn plan_at<C>(
         &self,
         side: i32,
@@ -69,7 +102,7 @@ impl TileGrid {
         most_pixels_read: u64,
         plan: &mut impl FnMut(Region) -> Result<C>,
         reads: &impl Fn(&C) -> TileReads,
-    ) -> Result<TileSide<C>> {
+    ) -> Result<Tiling<C>> {
         let mut planned = TilePlan {
             tiles: Vec::new(),
             longest_side_read: 0,
@@ -78,7 +111,7 @@ impl TileGrid {
         let step = side.max(1) as usize;
         for y in (self.from.1..self.to.1).step_by(step) {
             for x in (self.from.0..self.to.0).step_by(step) {
-                let tile = Region::new(x, y, side.min(self.to.0 - x), side.min(self.to.1 - y));
+                let tile = self.tile_at(x, y, side);
                 let tile_plan = plan(tile)?;
                 let TileReads {
                     longest_side,
@@ -88,14 +121,14 @@ impl TileGrid {
                 planned.pixels_read = planned.pixels_read.saturating_add(pixels);
                 planned.tiles.push((tile, tile_plan));
                 if longest_side > limit {
-                    return Ok(TileSide::ReadsTooLong { longest_side });
+                    return Ok(Tiling::ReadsTooLong { side, longest_side });
                 }
                 if planned.pixels_read > most_pixels_read {
-                    return Ok(TileSide::ReadsTooManyPixels);
+                    return Ok(Tiling::ReadsTooManyPixels);
                 }
             }
         }
-        Ok(TileSide::Fits(planned))
+        Ok(Tiling::Fits(planned))
     }
 }
 
@@ -103,53 +136,43 @@ fn aligned_up(side: i32) -> i32 {
     (side + ALIGN - 1) / ALIGN * ALIGN
 }
 
-fn next_smaller_side(side: i32) -> Option<i32> {
-    (side > SMALLEST_TILE_SIDE).then(|| aligned_up(side / 2).max(SMALLEST_TILE_SIDE))
-}
-
-fn plan_largest_tiles_within<C>(
-    area: Region,
-    limit: i32,
-    bound: TileBound,
-    plan: &mut impl FnMut(Region) -> Result<C>,
-    reads: &impl Fn(&C) -> TileReads,
-) -> Result<TilePlan<C>> {
-    let grid = TileGrid::over(area);
-    let mut side = grid.side_of_one_tile();
-    loop {
-        match grid.plan_at(side, limit, u64::MAX, plan, reads)? {
-            TileSide::Fits(planned) => return Ok(planned),
-            TileSide::ReadsTooManyPixels => unreachable!("no tile plan reads u64::MAX pixels"),
-            TileSide::ReadsTooLong { longest_side } => {
-                side =
-                    next_smaller_side(side).ok_or(EngineError::TooLargeToTile(TooLargeToTile {
-                        bound,
-                        limit_px: limit,
-                        tile_px: side,
-                        need_px: longest_side,
-                    }))?;
-            }
-        }
-    }
-}
-
-fn plan_smaller_tiles_reading_at_most<C>(
+fn plan_fewest_tiles_within<C>(
     area: Region,
     limit: i32,
     most_pixels_read: u64,
     plan: &mut impl FnMut(Region) -> Result<C>,
     reads: &impl Fn(&C) -> TileReads,
-) -> Result<Option<TilePlan<C>>> {
+) -> Result<Tiling<C>> {
     let grid = TileGrid::over(area);
-    let mut side = Some(grid.side_of_one_tile());
-    while let Some(tile_side) = side {
-        match grid.plan_at(tile_side, limit, most_pixels_read, plan, reads)? {
-            TileSide::Fits(planned) => return Ok(Some(planned)),
-            TileSide::ReadsTooManyPixels => return Ok(None),
-            TileSide::ReadsTooLong { .. } => side = next_smaller_side(tile_side),
+    let one_tile = grid.plan_at(
+        grid.side_of_one_tile(),
+        limit,
+        most_pixels_read,
+        plan,
+        reads,
+    )?;
+    if !matches!(one_tile, Tiling::ReadsTooLong { .. }) {
+        return Ok(one_tile);
+    }
+    let sides = grid.smallest_side_of_each_layout();
+    let mut untried = 0..sides.len();
+    while !untried.is_empty() {
+        let middle = untried.start.midpoint(untried.end);
+        let read = plan(grid.middle_tile(sides[middle]))?;
+        match reads(&read).longest_side > limit {
+            true => untried.end = middle,
+            false => untried.start = middle + 1,
         }
     }
-    Ok(None)
+    let sides_a_middle_tile_allows = untried.end.max(1);
+    let mut tiling = one_tile;
+    for &side in sides[..sides_a_middle_tile_allows].iter().rev() {
+        tiling = grid.plan_at(side, limit, most_pixels_read, plan, reads)?;
+        if !matches!(tiling, Tiling::ReadsTooLong { .. }) {
+            break;
+        }
+    }
+    Ok(tiling)
 }
 
 const PREFERRED_TILES_MAY_READ_TIMES_THE_PIXELS: u64 = 2;
@@ -162,16 +185,30 @@ pub(crate) fn plan_tiles<C>(
     mut plan: impl FnMut(Region) -> Result<C>,
     reads: impl Fn(&C) -> TileReads,
 ) -> Result<Vec<(Region, C)>> {
-    let largest = plan_largest_tiles_within(area, limit, bound, &mut plan, &reads)?;
+    let largest = match plan_fewest_tiles_within(area, limit, u64::MAX, &mut plan, &reads)? {
+        Tiling::Fits(planned) => planned,
+        Tiling::ReadsTooManyPixels => unreachable!("no tile plan reads u64::MAX pixels"),
+        Tiling::ReadsTooLong { side, longest_side } => {
+            return Err(EngineError::TooLargeToTile(TooLargeToTile {
+                bound,
+                limit_px: limit,
+                tile_px: side,
+                need_px: longest_side,
+            }));
+        }
+    };
     if largest.longest_side_read <= preferred {
         return Ok(largest.tiles);
     }
     let most_pixels_read = largest
         .pixels_read
         .saturating_mul(PREFERRED_TILES_MAY_READ_TIMES_THE_PIXELS);
-    let smaller =
-        plan_smaller_tiles_reading_at_most(area, preferred, most_pixels_read, &mut plan, &reads)?;
-    Ok(smaller.unwrap_or(largest).tiles)
+    let chosen =
+        match plan_fewest_tiles_within(area, preferred, most_pixels_read, &mut plan, &reads)? {
+            Tiling::Fits(smaller) => smaller,
+            Tiling::ReadsTooLong { .. } | Tiling::ReadsTooManyPixels => largest,
+        };
+    Ok(chosen.tiles)
 }
 
 pub(crate) fn img_bytes(img: &Img) -> u64 {
@@ -185,6 +222,7 @@ pub(crate) fn img_bytes(img: &Img) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ToolDef;
 
     const TWELVE_MEGAPIXELS: Region = Region::new(0, 0, 4080, 3072);
     const PREFERRED_SIDE_ON_A_PHONE_UP_TO_6_5_GB: i32 = 1024;
@@ -304,6 +342,54 @@ mod tests {
         );
     }
 
+    fn tiles_developing_fifty_megapixels_at_a_quarter(preferred: i32) -> usize {
+        const SOURCE_PX_PER_TILE_PX: i32 = 4;
+        const REACH_OF_THE_DEMOSAIC_AND_THE_RESAMPLE: i32 = 12;
+        let source = Region::new(0, 0, 8192, 6144);
+        let tiles = plan_tiles(
+            Region::new(0, 0, 2048, 1536),
+            preferred,
+            LARGEST_SIDE,
+            TileBound::SourceRead,
+            |t| {
+                let k = SOURCE_PX_PER_TILE_PX;
+                Ok(Region::new(t.x * k, t.y * k, t.w * k, t.h * k)
+                    .expand(REACH_OF_THE_DEMOSAIC_AND_THE_RESAMPLE)
+                    .intersect(source))
+            },
+            |read| TileReads::of(*read),
+        );
+        tiles.unwrap().len()
+    }
+
+    #[test]
+    fn a_tile_reading_a_few_pixels_too_many_is_not_halved() {
+        assert_eq!(
+            tiles_developing_fifty_megapixels_at_a_quarter(LARGEST_SIDE),
+            5 * 4
+        );
+        assert_eq!(
+            tiles_developing_fifty_megapixels_at_a_quarter(PREFERRED_SIDE_ON_A_PHONE_UP_TO_6_5_GB),
+            9 * 7
+        );
+    }
+
+    #[test]
+    fn no_other_side_within_the_limit_covers_the_area_with_fewer_tiles() {
+        for halo in 0..=WIDEST_HALO_A_HALF_SIZE_TILE_HAS_ROOM_FOR {
+            let widest_side_within_the_limit = (LARGEST_SIDE - 2 * halo) / ALIGN * ALIGN;
+            let tiles_along =
+                |length: i32| (length as usize).div_ceil(widest_side_within_the_limit as usize);
+            let fewest = tiles_along(TWELVE_MEGAPIXELS.w) * tiles_along(TWELVE_MEGAPIXELS.h);
+            let planned = plan_with_halo(TWELVE_MEGAPIXELS, LARGEST_SIDE, halo);
+            assert!(
+                planned.tiles.len() <= fewest,
+                "halo {halo}: {} tiles instead of {fewest}",
+                planned.tiles.len()
+            );
+        }
+    }
+
     #[test]
     fn a_downscaled_source_read_keeps_the_preferred_tile() {
         const SOURCE_PX_PER_TILE_PX: i32 = 4;
@@ -327,24 +413,169 @@ mod tests {
             "{tiles:?}"
         );
     }
+
+    fn blur_reaching(px_per_step: f32) -> ToolDef {
+        let manifest = crate::package::in_this_package_format(&format!(
+            r#"
+id = "user.reaching_blur"
+version = 1
+name = "Reaching Blur"
+icon = "icon.svg"
+output = "image"
+
+[[params]]
+key = "steps"
+label = "Steps"
+kind = {{ float = {{ default = 0.0, min = 0.0, max = 100.0, unit = "source_pixels" }} }}
+
+[kind]
+type = "filter"
+output = "out"
+
+[[kind.passes]]
+name = "out"
+wgsl = "out.wgsl"
+reach = {{ param = "steps", times = {px_per_step:?} }}
+writes = {{ name = "out", format = "rgba32f" }}
+"#
+        ));
+        ToolDef::from_files(&|name| match name {
+            "tool.toml" => Some(manifest.as_bytes().to_vec()),
+            "icon.svg" => Some(b"<svg/>".to_vec()),
+            "out.wgsl" => Some(
+                b"fn run(ctx: PassCtx, p: Params) -> vec4f { return textureLoad(core_input, ctx.px, 0); }"
+                    .to_vec(),
+            ),
+            _ => None,
+        })
+        .expect("a blur whose reach follows its param")
+    }
+
+    struct TilesOfADrag {
+        eng: Engine,
+        photo: crate::testing::Photo,
+        dragged: InstanceId,
+    }
+
+    const PHOTO_LARGER_THAN_A_TILE: Size = Size::new(800, 640);
+    const PREFERRED_SIDE: i32 = 256;
+    const MAX_SIDE: i32 = 1024;
+
+    impl TilesOfADrag {
+        fn of(def: ToolDef) -> Self {
+            let mut reg = crate::Registry::new(crate::DeviceLimits::DESKTOP);
+            reg.add_tool(def.clone()).expect("the blur registers");
+            let eng = crate::engine::KeyedEngine::new(crate::testing::gpu(), reg).engine;
+            eng.set_preferred_tile(PREFERRED_SIDE as u32);
+            eng.set_max_tile(MAX_SIDE as u32);
+            let source =
+                crate::testing::rgb_source("tiles-of-a-drag", PHOTO_LARGER_THAN_A_TILE, |_, _| {
+                    [0.5; 3]
+                });
+            let mut photo = crate::testing::add_photo(&eng, source);
+            let dragged = photo.rec.edit(eng.registry(), |rec| {
+                let inst = rec.instance(&def);
+                let id = inst.id();
+                rec.push(crate::edit::Place::Stack, StackEntry::Tool(inst));
+                id
+            });
+            Self {
+                eng,
+                photo,
+                dragged,
+            }
+        }
+
+        fn longest_side_a_tile_reads(&mut self, steps: f32, live: Option<InstanceId>) -> i32 {
+            let (eng, dragged) = (&self.eng, self.dragged);
+            self.photo.rec.edit(eng.registry(), |rec| {
+                let inst = rec.find_mut(dragged).expect("the dragged blur");
+                inst.params_checked_on_drop(eng.registry())
+                    .set("steps", steps);
+            });
+            eng.caches.follow_the_drag(live);
+            let src = eng.source(&self.photo.rec).expect("the photo is open");
+            let res = eng.resolve(&self.photo.rec);
+            let switches = Switches::of(Purpose::Preview { live });
+            let view = ReadView::whole(ReadScale::SOURCE);
+            RenderCtx::new(eng, crate::lock::TurnClass::Interactive, None)
+                .run(&res, src, view, None, switches, |ex| {
+                    let tiles = ex.tiles(ex.whole_out())?;
+                    Ok((tiles.iter().map(|tile| tile.reqs.reads().longest_side)).max())
+                })
+                .expect("the tiles are planned")
+                .expect("a photo has a tile")
+        }
+    }
+
+    #[test]
+    fn a_dragged_reach_grows_no_tile_past_the_preferred_side_a_settled_render_keeps() {
+        let mut drag = TilesOfADrag::of(blur_reaching(1.0));
+        let dragged = Some(drag.dragged);
+        let steps = || (0..12).map(|steps| steps as f32);
+        let live: Vec<i32> = steps()
+            .map(|at| drag.longest_side_a_tile_reads(at, dragged))
+            .collect();
+        let settled: Vec<i32> = steps()
+            .map(|at| drag.longest_side_a_tile_reads(at, None))
+            .collect();
+        assert!(
+            settled.iter().all(|&side| side <= PREFERRED_SIDE),
+            "{settled:?}"
+        );
+        assert!(
+            live.iter().all(|&side| side <= PREFERRED_SIDE),
+            "{live:?} while dragging, {settled:?} settled"
+        );
+    }
+
+    #[test]
+    fn a_reach_farther_than_any_photo_reads_the_whole_photo_settled_and_dragged() {
+        let mut drag = TilesOfADrag::of(blur_reaching(1e9));
+        for live in [None, Some(drag.dragged)] {
+            for steps in [1.0, 100.0] {
+                assert_eq!(
+                    drag.longest_side_a_tile_reads(steps, live),
+                    PHOTO_LARGER_THAN_A_TILE.w as i32,
+                    "{steps} steps, live {live:?}"
+                );
+            }
+        }
+    }
 }
 
 impl<'a> Exec<'a> {
     pub(crate) fn tiles(&self, out: Region) -> Result<Vec<Tile>> {
         let limit = self.eng.max_tile() as i32;
         let preferred = self.eng.preferred_tile().min(self.eng.max_tile()) as i32;
+        let sharpened_from = |tile: Region| tile.expand(self.output_sharpening_reach());
         let planned = plan_tiles(
             out,
             preferred,
             limit,
             TileBound::TextureSize,
-            |tile| self.requirements(tile.expand(self.output_sharpening_reach())),
+            |tile| self.requirements(sharpened_from(tile)),
             Reqs::reads,
         )?;
-        Ok(planned
+        let the_drag_changes_a_reach = self.the_drag_changes_a_reach();
+        planned
             .into_iter()
-            .map(|(region, reqs)| Tile::new(region, reqs))
-            .collect())
+            .map(|(region, exact)| {
+                let longest_side_a_tile_may_read = match exact.reads().longest_side <= preferred {
+                    true => preferred,
+                    false => limit,
+                };
+                let reqs = match the_drag_changes_a_reach {
+                    true => self.requirements_the_next_drag_frame_shares(
+                        sharpened_from(region),
+                        exact,
+                        longest_side_a_tile_may_read,
+                    )?,
+                    false => exact,
+                };
+                Ok(Tile::new(region, reqs))
+            })
+            .collect()
     }
 
     pub(super) fn whole_out(&self) -> Region {
@@ -360,7 +591,10 @@ impl<'a> Exec<'a> {
         out: Region,
         mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>,
     ) -> Result<()> {
-        for tile in self.tiles(out)? {
+        let tiles = self.tiles(out)?;
+        self.pass.pixels_read_by_this_render =
+            tiles.iter().map(|tile| tile.reqs.reads().pixels).sum();
+        for tile in tiles {
             let rect = tile.region.intersect(out);
             if rect.is_empty() {
                 continue;

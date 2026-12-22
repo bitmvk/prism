@@ -76,6 +76,7 @@ pub struct ValidatedTool {
     def: Arc<ToolDef>,
     widest_workgroup_invocations: u32,
     reads_frame_placement: bool,
+    may_read_what_other_tools_share: bool,
     shaders: crate::wgsl::assemble::ToolShaders,
 }
 
@@ -108,10 +109,12 @@ impl ValidatedTool {
             .max()
             .unwrap_or(0);
         let reads_frame_placement = reads_frame_placement(&def, &units);
+        let may_read_what_other_tools_share = may_read_what_other_tools_share(&def, &units);
         Ok(Self {
             def: Arc::new(def),
             widest_workgroup_invocations,
             reads_frame_placement,
+            may_read_what_other_tools_share,
             shaders: crate::wgsl::assemble::ToolShaders::of(&units),
         })
     }
@@ -287,6 +290,10 @@ impl Registry {
         self.tools.get(id).map(|t| t.def.as_ref())
     }
 
+    pub(crate) fn may_read_what_other_tools_share(&self, id: &ToolId) -> bool {
+        (self.tools.get(id)).is_some_and(|tool| tool.may_read_what_other_tools_share)
+    }
+
     pub fn bitmap_mask(&self) -> &ToolDef {
         self.tool(&ToolId::new(BITMAP_MASK))
             .expect("every registry holds the core bitmap mask")
@@ -357,11 +364,14 @@ fn assemble_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
         msg: e.message,
         unresolved_name: e.unresolved_name,
     };
+    let checked = |unit: Result<ShaderUnit, crate::wgsl::ShaderError>| {
+        unit.map(ShaderUnit::without_its_validated_module)
+    };
     match &def.kind {
         ToolKind::Brush(_) => {
-            let mut units = vec![dab_unit(def).map_err(|e| shader(None, e))?];
+            let mut units = vec![checked(dab_unit(def)).map_err(|e| shader(None, e))?];
             if looks_under_its_dabs(&units[0]) {
-                units.push(image_under_dabs_unit(def).map_err(|e| shader(None, e))?);
+                units.push(checked(image_under_dabs_unit(def)).map_err(|e| shader(None, e))?);
             }
             Ok(units)
         }
@@ -372,10 +382,12 @@ fn assemble_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
                 _ => (crate::wgsl::WORKING, false),
             };
             Ok(vec![
-                pixel_unit(&[def], fmt, mask).map_err(|e| shader(None, e))?,
+                checked(pixel_unit(&[def], fmt, mask)).map_err(|e| shader(None, e))?,
             ])
         }
-        ToolKind::Geometry(_) => Ok(vec![geometry_unit(&[def]).map_err(|e| shader(None, e))?]),
+        ToolKind::Geometry(_) => Ok(vec![
+            checked(geometry_unit(&[def])).map_err(|e| shader(None, e))?,
+        ]),
         ToolKind::Filter(_) | ToolKind::Demosaic(_) => {
             let g = def.kind.graph().unwrap();
             let mut units = Vec::with_capacity(g.passes.len() + 1);
@@ -386,12 +398,12 @@ fn assemble_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
                     crate::wgsl::WORKING
                 };
                 units.push(
-                    pixel_unit(&[def], fmt, def.output == ToolOutput::Mask)
+                    checked(pixel_unit(&[def], fmt, def.output == ToolOutput::Mask))
                         .map_err(|e| shader(Some("pixel"), e))?,
                 );
             }
             for p in &g.passes {
-                units.push(pass_unit(def, g, p).map_err(|e| shader(Some(&p.name), e))?);
+                units.push(checked(pass_unit(def, g, p)).map_err(|e| shader(Some(&p.name), e))?);
             }
             Ok(units)
         }
@@ -509,6 +521,12 @@ fn zero_the_outputs_of_raw_passes(def: &mut ToolDef) {
             pass.form = PassForm::Raw(PassWrites::SomeTexels);
         }
     }
+}
+
+fn may_read_what_other_tools_share(def: &ToolDef, units: &[ShaderUnit]) -> bool {
+    (units.iter()).any(|unit| {
+        ToolFunctions::of_unit(&unit.module).may_read_what_other_tools_share(&def.params)
+    })
 }
 
 fn reads_frame_placement(def: &ToolDef, units: &[ShaderUnit]) -> bool {

@@ -1,8 +1,12 @@
 use crate::document::ContentVersion;
 use crate::jobs::Jobs;
+use crate::open::RawDefaults;
+use crate::state::EngineEpoch;
 use cleanup::{Cleanup, Plan};
+use edit_files::EditFiles;
+pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
-use prism_core::io::{CatalogStore, EditStore, IoError};
+use prism_core::io::IoError;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -12,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 mod cleanup;
+mod edit_files;
 
 pub(crate) const LIBRARY_VERSION: u32 = 1;
 const LIBRARY_DIR: &str = "library";
@@ -24,9 +29,11 @@ const THUMBS_UPRIGHT_MARK: &str = "thumbs-upright";
 const THUMBS_SHARP_MARK: &str = "thumbs-sharp";
 const PICKS_BUCKETED_MARK: &str = "picks-bucketed";
 const THUMB_DISK_CAP_BYTES: u64 = 500 << 20;
+const THUMB_DISK_TRIMMED_TO_BYTES: u64 = 468 << 20;
 const ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED: usize = 1;
 const THUMB_WRITES_PER_DISK_CHECK: usize = 64;
 const MAX_PICKER_THUMBS_CACHED: usize = 4000;
+const PICKS_WRITTEN_PER_COUNT_CHECK: usize = 256;
 const COPY_SCHEME: &str = "copy:";
 pub(crate) const THUMB_BUCKETS: [u32; 3] = [512, 1024, 2048];
 pub(crate) const THUMB_MIN_FRACTION_OF_TILE_PX: f32 = 0.85;
@@ -49,7 +56,7 @@ pub(crate) struct PhotoId(u64);
 
 impl PhotoId {
     #[cfg(test)]
-    pub(crate) const fn numbered(n: u64) -> Self {
+    pub(crate) const fn for_test(n: u64) -> Self {
         Self(n)
     }
 
@@ -135,8 +142,10 @@ pub(crate) enum WriterJob {
     RemovePhotoFiles(PhotoId),
     Record(SourceId),
     Thumb(PhotoId),
+    OutdatedThumbs(PhotoId),
     Upright,
     Sweep,
+    RemovedCopies,
     #[cfg(test)]
     HeldByATest,
 }
@@ -144,8 +153,8 @@ pub(crate) enum WriterJob {
 impl WriterJob {
     fn is_cleanup(&self) -> bool {
         match self {
-            Self::RemovePhotoFiles(_) | Self::Upright | Self::Sweep => true,
-            Self::Library | Self::Record(_) | Self::Thumb(_) => false,
+            Self::RemovePhotoFiles(_) | Self::Upright | Self::Sweep | Self::RemovedCopies => true,
+            Self::Library | Self::Record(_) | Self::Thumb(_) | Self::OutdatedThumbs(_) => false,
             #[cfg(test)]
             Self::HeldByATest => false,
         }
@@ -376,18 +385,40 @@ pub(crate) enum Written {
     Library,
     Record { queued_by: Option<SessionSave> },
     RecordWriteFailed { why: String },
+    RecordRemovalFailed { why: String },
     RecordOfARemovedPhotoSkipped,
     RecordRemoved,
+    RecordKeptUntilTheLibraryIsSaved,
     Thumb,
     Cleanup,
     CleanupGoesOn,
     Upright,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DevelopedWith {
+    pub(crate) engine: EngineEpoch,
+    pub(crate) raw_defaults: RawDefaults,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ThumbPicture {
+    #[default]
+    MaybeNotTheDevelop,
+    WholeDevelop(DevelopedWith),
+}
+
 #[derive(Clone, Copy, Default)]
 struct ThumbsOfAPhoto {
     generation: u64,
     files_are_outdated: bool,
+    files_show: ThumbPicture,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OtherSizes {
+    Kept,
+    Removed,
 }
 
 type ThumbsByPhoto = HashMap<PhotoId, ThumbsOfAPhoto>;
@@ -424,13 +455,28 @@ impl LiveThumbs {
             .is_some_and(|thumbs| thumbs.files_are_outdated)
     }
 
-    fn files_now_show(&self, id: PhotoId, generation: u64) {
+    fn files_were_written(&self, id: PhotoId, generation: u64, picture: Option<ThumbPicture>) {
         if let Some(thumbs) = self
             .now()
             .get_mut(&id)
             .filter(|thumbs| thumbs.generation == generation)
         {
             thumbs.files_are_outdated = false;
+            if let Some(picture) = picture {
+                thumbs.files_show = picture;
+            }
+        }
+    }
+
+    fn files_show_the_develop(&self, id: PhotoId, with: DevelopedWith) -> bool {
+        self.now().get(&id).is_some_and(|thumbs| {
+            !thumbs.files_are_outdated && thumbs.files_show == ThumbPicture::WholeDevelop(with)
+        })
+    }
+
+    fn forget_that_files_show_the_develop(&self, id: PhotoId) {
+        if let Some(thumbs) = self.now().get_mut(&id) {
+            thumbs.files_show = ThumbPicture::MaybeNotTheDevelop;
         }
     }
 
@@ -465,8 +511,15 @@ pub(crate) enum FailureCause {
     AlreadyReported,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum LibraryWrite {
+    ARecord,
+    ARemoval,
+    TheLibrary,
+}
+
 struct FailedWrite {
-    why: String,
+    reported: HashSet<(LibraryWrite, String)>,
     retry_at: Option<f64>,
 }
 
@@ -506,13 +559,13 @@ impl<S: std::borrow::Borrow<LibraryStore>> HeldSave<S> {
 }
 
 pub(crate) struct LibraryStore {
-    disk: Option<CatalogStore>,
+    disk: Option<EditFiles>,
     not_on_disk_yet: Mutex<HashMap<String, Queued>>,
     seq: AtomicU64,
 }
 
 impl LibraryStore {
-    fn new(disk: Option<CatalogStore>) -> Self {
+    fn new(disk: Option<EditFiles>) -> Self {
         Self {
             disk,
             not_on_disk_yet: Mutex::new(HashMap::new()),
@@ -547,8 +600,10 @@ impl LibraryStore {
             .collect()
     }
 
-    fn holds_any(&self) -> bool {
-        !lock(&self.not_on_disk_yet).is_empty()
+    fn holds_a_save(&self) -> bool {
+        lock(&self.not_on_disk_yet)
+            .values()
+            .any(|q| matches!(q.change, QueuedChange::Save { .. }))
     }
 
     fn release(&self, source: &str, seq: u64) {
@@ -561,6 +616,14 @@ impl LibraryStore {
         }
     }
 
+    fn held_removals(&self) -> Vec<SourceId> {
+        lock(&self.not_on_disk_yet)
+            .iter()
+            .filter(|(_, q)| matches!(q.change, QueuedChange::Removal))
+            .map(|(key, _)| SourceId(key.clone()))
+            .collect()
+    }
+
     fn holds_unwritten(&self, key: &SourceId) -> bool {
         lock(&self.not_on_disk_yet)
             .get(&key.0)
@@ -571,31 +634,41 @@ impl LibraryStore {
         let Some(disk) = &self.disk else {
             return Ok(());
         };
-        let bytes = serde_json::to_vec_pretty(rec).map_err(|e| e.to_string())?;
-        write_atomic(&disk.path_for(key), &bytes).map_err(|e| e.to_string())
+        disk.write(key, rec).map_err(|e| e.to_string())
     }
-}
 
-impl EditStore for LibraryStore {
-    fn load(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
+    fn queued_or_read<T>(
+        &self,
+        id: &SourceId,
+        whole: impl FnOnce(SavedRecord) -> T,
+        read: impl FnOnce(&EditFiles) -> Result<Option<T>, IoError>,
+    ) -> Result<Option<T>, IoError> {
         match lock(&self.not_on_disk_yet).get(&id.0).map(|q| &q.change) {
             Some(QueuedChange::Save { rec, .. }) => {
-                return Ok(Some(SavedRecord::current(EditRecord::clone(rec))));
+                return Ok(Some(whole(SavedRecord::current(EditRecord::clone(rec)))));
             }
             Some(QueuedChange::Removal) => return Ok(None),
             None => {}
         }
-        match &self.disk {
-            Some(disk) => disk.load(id),
-            None => Ok(None),
-        }
+        self.disk.as_ref().map_or(Ok(None), read)
     }
 
-    fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
+    #[cfg(test)]
+    fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), String> {
         let held = HeldSave::of(self, id, &Arc::new(rec.clone()), None);
-        self.write(id, rec).map_err(std::io::Error::other)?;
+        self.write(id, rec)?;
         held.release_once_written_or_its_photo_removed();
         Ok(())
+    }
+}
+
+impl SavedEditStore for LibraryStore {
+    fn load(&self, id: &SourceId) -> Result<Option<SavedEdit>, IoError> {
+        self.queued_or_read(id, SavedEdit::whole, |disk| disk.read(id))
+    }
+
+    fn load_without_masks(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
+        self.queued_or_read(id, |rec| rec, |disk| disk.read_without_masks(id))
     }
 }
 
@@ -604,13 +677,13 @@ struct EntryStore {
     key: SourceId,
 }
 
-impl EditStore for EntryStore {
-    fn load(&self, _id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
+impl SavedEditStore for EntryStore {
+    fn load(&self, _id: &SourceId) -> Result<Option<SavedEdit>, IoError> {
         self.store.load(&self.key)
     }
 
-    fn save(&self, _id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
-        self.store.save(&self.key, rec)
+    fn load_without_masks(&self, _id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
+        self.store.load_without_masks(&self.key)
     }
 }
 
@@ -620,7 +693,7 @@ pub(crate) struct ThumbWriter {
     generation: u64,
     dir: Option<PathBuf>,
     live: LiveThumbs,
-    written: Arc<AtomicUsize>,
+    disk_use: Arc<Mutex<ThumbDiskUse>>,
 }
 
 impl ThumbWriter {
@@ -637,18 +710,44 @@ impl ThumbWriter {
     }
 
     pub(crate) fn write(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
-        self.store(t, bucket, false)
+        self.store(t, bucket, OtherSizes::Kept, None)
     }
 
-    pub(crate) fn replace(&self, t: &crate::media::Thumb, bucket: u32) -> Result<(), String> {
-        self.store(t, bucket, true)
+    pub(crate) fn write_from_the_original(
+        &self,
+        t: &crate::media::Thumb,
+        bucket: u32,
+    ) -> Result<(), String> {
+        let picture = Some(ThumbPicture::MaybeNotTheDevelop);
+        self.store(t, bucket, OtherSizes::Kept, picture)
     }
 
-    pub(crate) fn replace_at_its_own_size(&self, t: &crate::media::Thumb) -> Result<(), String> {
-        self.replace(t, thumb_bucket(t.width.max(t.height) as f32))
+    pub(crate) fn replace(
+        &self,
+        t: &crate::media::Thumb,
+        bucket: u32,
+        developed_with: DevelopedWith,
+    ) -> Result<(), String> {
+        let picture = Some(ThumbPicture::WholeDevelop(developed_with));
+        self.store(t, bucket, OtherSizes::Removed, picture)
     }
 
-    fn store(&self, t: &crate::media::Thumb, bucket: u32, only: bool) -> Result<(), String> {
+    pub(crate) fn replace_at_its_own_size(
+        &self,
+        t: &crate::media::Thumb,
+        picture: ThumbPicture,
+    ) -> Result<(), String> {
+        let bucket = thumb_bucket(t.width.max(t.height) as f32);
+        self.store(t, bucket, OtherSizes::Removed, Some(picture))
+    }
+
+    fn store(
+        &self,
+        t: &crate::media::Thumb,
+        bucket: u32,
+        others: OtherSizes,
+        picture: Option<ThumbPicture>,
+    ) -> Result<(), String> {
         let (Some(dir), Some(path)) = (&self.dir, self.path(bucket)) else {
             return Ok(());
         };
@@ -656,6 +755,7 @@ impl ThumbWriter {
             return Ok(());
         }
         let jpeg = encode_thumb(t.width, t.height, &t.rgba)?;
+        let len = jpeg.len() as u64;
         let staged = StagedWrite::beside(&path, &jpeg, Durability::Regenerable)
             .map_err(|e| e.to_string())?;
         {
@@ -664,7 +764,7 @@ impl ThumbWriter {
                 staged.discard();
                 return Ok(());
             };
-            if only || thumbs.files_are_outdated {
+            if others == OtherSizes::Removed || thumbs.files_are_outdated {
                 for p in thumb_files(dir, self.id) {
                     remove_file(&p);
                 }
@@ -672,29 +772,31 @@ impl ThumbWriter {
                 remove_file(&thumb_file(dir, self.id, ThumbFile::LegacySingle));
             }
             staged.put_in_place().map_err(|e| e.to_string())?;
-            self.live.files_now_show(self.id, self.generation);
+            self.live
+                .files_were_written(self.id, self.generation, picture);
         }
-        if self.written.fetch_add(1, Ordering::Relaxed) % THUMB_WRITES_PER_DISK_CHECK
-            == THUMB_WRITES_PER_DISK_CHECK - 1
-        {
-            trim_thumbs(dir, THUMB_DISK_CAP_BYTES);
+        let scan_the_folder = {
+            let mut disk_use = lock(&self.disk_use);
+            disk_use.wrote(len, bucket > THUMB_BUCKETS[0]);
+            disk_use.a_check_is_due() && disk_use.may_need_trimming(THUMB_DISK_CAP_BYTES)
+        };
+        if scan_the_folder {
+            trim_thumbs(
+                dir,
+                THUMB_DISK_CAP_BYTES,
+                THUMB_DISK_TRIMMED_TO_BYTES,
+                &self.disk_use,
+            );
         }
         Ok(())
     }
 
-    pub(crate) fn remove(&self) {
-        if let Some(dir) = &self.dir {
-            let _turn = self.live.on_a_worker_changing_the_files();
-            if self.while_current().is_some() {
-                for path in thumb_files(dir, self.id) {
-                    remove_file(&path);
-                }
-            }
-        }
+    pub(crate) fn files_are_outdated(&self) -> bool {
+        self.live.files_are_outdated(self.id)
     }
 
-    fn files_are_outdated(&self) -> bool {
-        self.live.files_are_outdated(self.id)
+    pub(crate) fn its_photo_is_unchanged_since(&self) -> bool {
+        self.while_current().is_some()
     }
 
     pub(crate) fn read_at_least(&self, bucket: u32) -> Option<crate::media::Thumb> {
@@ -790,41 +892,140 @@ impl ThumbOnDisk {
     }
 }
 
-fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64) -> Vec<PathBuf> {
-    let mut total: u64 = thumbs.iter().map(|t| t.len).sum();
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ThumbBytes {
+    all: u64,
+    trimmable: u64,
+}
+
+impl ThumbBytes {
+    fn add(&mut self, len: u64, larger_than_the_smallest_bucket: bool) {
+        self.all += len;
+        if larger_than_the_smallest_bucket {
+            self.trimmable += len;
+        }
+    }
+
+    fn since(self, earlier: Self) -> Self {
+        Self {
+            all: self.all - earlier.all,
+            trimmable: self.trimmable - earlier.trimmable,
+        }
+    }
+
+    fn plus(self, more: Self) -> Self {
+        Self {
+            all: self.all + more.all,
+            trimmable: self.trimmable + more.trimmable,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ScannedFolder {
+    left: ThumbBytes,
+    written_before_it: ThumbBytes,
+}
+
+#[derive(Default)]
+struct ThumbDiskUse {
+    writes: usize,
+    written: ThumbBytes,
+    last_scan: Option<ScannedFolder>,
+}
+
+impl ThumbDiskUse {
+    fn wrote(&mut self, len: u64, larger_than_the_smallest_bucket: bool) {
+        self.writes += 1;
+        self.written.add(len, larger_than_the_smallest_bucket);
+    }
+
+    fn a_check_is_due(&self) -> bool {
+        self.writes.is_multiple_of(THUMB_WRITES_PER_DISK_CHECK)
+    }
+
+    fn at_most(&self) -> Option<ThumbBytes> {
+        self.last_scan
+            .map(|scan| scan.left.plus(self.written.since(scan.written_before_it)))
+    }
+
+    fn may_need_trimming(&self, cap: u64) -> bool {
+        self.at_most()
+            .is_none_or(|held| held.all > cap && held.trimmable > 0)
+    }
+
+    fn scanned(&mut self, left: ThumbBytes, written_before_it: ThumbBytes) {
+        self.last_scan = Some(ScannedFolder {
+            left,
+            written_before_it,
+        });
+    }
+}
+
+struct Trim {
+    paths: Vec<PathBuf>,
+    left: ThumbBytes,
+}
+
+fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64, trimmed_to: u64) -> Trim {
+    let mut left = ThumbBytes::default();
+    for t in &thumbs {
+        left.add(t.len, t.larger_than_the_smallest_bucket);
+    }
     let mut large: Vec<ThumbOnDisk> = thumbs
         .into_iter()
         .filter(|t| t.larger_than_the_smallest_bucket)
         .collect();
     large.sort_by(|a, b| (a.used, a.len, &a.path).cmp(&(b.used, b.len, &b.path)));
-    let mut trimmed = Vec::new();
+    let goal = match left.all > cap {
+        true => trimmed_to,
+        false => cap,
+    };
+    let mut paths = Vec::new();
     for t in large {
-        if total <= cap {
+        if left.all <= goal {
             break;
         }
-        total -= t.len;
-        trimmed.push(t.path);
+        left.all -= t.len;
+        left.trimmable -= t.len;
+        paths.push(t.path);
     }
-    trimmed
+    Trim { paths, left }
 }
 
-fn trim_thumbs(dir: &Path, cap: u64) {
+fn trim_thumbs(dir: &Path, cap: u64, trimmed_to: u64, disk_use: &Mutex<ThumbDiskUse>) {
+    let written_before = lock(disk_use).written;
+    crate::test_seam::note(crate::test_seam::Seen::ThumbFolderScanned);
     let thumbs = cleanup::entries(dir)
         .iter()
         .filter_map(ThumbOnDisk::of)
         .collect();
-    for path in thumbs_to_trim(thumbs, cap) {
+    let trim = thumbs_to_trim(thumbs, cap, trimmed_to);
+    lock(disk_use).scanned(trim.left, written_before);
+    for path in trim.paths {
         remove_file(&path);
     }
 }
 
 impl Plan {
-    fn then_trim_thumbs(&mut self, dir: PathBuf, cap: u64) {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let tally = seen.clone();
-        self.then_for_each_entry_of(dir, move |e| lock(&tally).extend(ThumbOnDisk::of(&e)));
+    fn then_trim_thumbs(
+        &mut self,
+        dir: PathBuf,
+        cap: u64,
+        trimmed_to: u64,
+        disk_use: Arc<Mutex<ThumbDiskUse>>,
+    ) {
         self.then(move |plan| {
-            plan.then_remove_each(thumbs_to_trim(std::mem::take(&mut *lock(&seen)), cap))
+            let written_before = lock(&disk_use).written;
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let tally = seen.clone();
+            plan.then_for_each_entry_of(dir, move |e| lock(&tally).extend(ThumbOnDisk::of(&e)));
+            plan.then(move |plan| {
+                let seen = std::mem::take(&mut *lock(&seen));
+                let trim = thumbs_to_trim(seen, cap, trimmed_to);
+                lock(&disk_use).scanned(trim.left, written_before);
+                plan.then_remove_each(trim.paths);
+            });
         });
     }
 }
@@ -833,6 +1034,63 @@ fn mark(path: &Path, what: &str) {
     if let Err(e) = write_atomic(path, b"") {
         eprintln!("prism: can't mark {what}: {e}");
     }
+}
+
+pub(crate) struct PickThumb {
+    path: PathBuf,
+    written: Arc<AtomicUsize>,
+}
+
+impl PickThumb {
+    pub(crate) fn read(&self) -> Option<crate::media::Thumb> {
+        let (width, height, rgba) = read_used(&self.path)?;
+        Some(crate::media::Thumb {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    pub(crate) fn keep(&self, t: &crate::media::Thumb) {
+        let a_jpeg_would_lose_its_transparency =
+            t.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != u8::MAX);
+        if a_jpeg_would_lose_its_transparency {
+            return;
+        }
+        if let Err(e) = write_thumb(&self.path, t.width, t.height, &t.rgba) {
+            eprintln!("prism: can't keep a picker thumbnail: {e}");
+            return;
+        }
+        let written = self.written.fetch_add(1, Ordering::Relaxed) + 1;
+        if written.is_multiple_of(PICKS_WRITTEN_PER_COUNT_CHECK)
+            && let Some(dir) = self.path.parent()
+        {
+            for path in picks_beyond(dir, MAX_PICKER_THUMBS_CACHED) {
+                remove_file(&path);
+            }
+        }
+    }
+}
+
+fn picks_beyond(dir: &Path, limit: usize) -> Vec<PathBuf> {
+    let picks = cleanup::entries(dir);
+    let surplus = picks.len().saturating_sub(limit);
+    if surplus == 0 {
+        return Vec::new();
+    }
+    let mut by_last_use: Vec<(std::time::SystemTime, PathBuf)> = picks
+        .iter()
+        .map(|e| {
+            let used = e.metadata().and_then(|m| m.modified());
+            (used.unwrap_or(std::time::UNIX_EPOCH), e.path())
+        })
+        .collect();
+    by_last_use.sort();
+    by_last_use
+        .into_iter()
+        .take(surplus)
+        .map(|(_, path)| path)
+        .collect()
 }
 
 fn thumb_files(dir: &Path, id: PhotoId) -> Vec<PathBuf> {
@@ -866,8 +1124,12 @@ pub(crate) struct Library {
     revision: LibraryRevision,
     store: Arc<LibraryStore>,
     live: LiveThumbs,
-    thumbs_written: Arc<AtomicUsize>,
+    thumb_disk_use: Arc<Mutex<ThumbDiskUse>>,
+    picks_written: Arc<AtomicUsize>,
     writer: Jobs<WriterJob, Written>,
+    copies_to_delete: Arc<Mutex<HashSet<PathBuf>>>,
+    saves_queued: AtomicU64,
+    last_save_on_disk: Arc<AtomicU64>,
     failed_write: Option<FailedWrite>,
     upright: Arc<AtomicBool>,
     warning: Option<String>,
@@ -957,9 +1219,7 @@ impl Library {
                 .max()
                 .unwrap_or(PhotoId(1)),
         );
-        let disk = dir.as_ref().map(|d| CatalogStore {
-            dir: d.join(EDITS_DIR),
-        });
+        let disk = dir.as_ref().map(|d| EditFiles::in_dir(d.join(EDITS_DIR)));
         let mut lib = Self {
             dir,
             next_id,
@@ -972,11 +1232,15 @@ impl Library {
             revision: LibraryRevision::default(),
             store: Arc::new(LibraryStore::new(disk)),
             live: LiveThumbs::default(),
-            thumbs_written: Arc::new(AtomicUsize::new(0)),
+            thumb_disk_use: Arc::default(),
+            picks_written: Arc::default(),
             writer: wake.pool(
                 "prism-library-writer",
                 ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED,
             ),
+            copies_to_delete: Arc::default(),
+            saves_queued: AtomicU64::new(0),
+            last_save_on_disk: Arc::default(),
             failed_write: None,
             upright: Arc::new(AtomicBool::new(true)),
             warning,
@@ -1019,6 +1283,11 @@ impl Library {
 
     pub(crate) fn meta(&self, id: PhotoId) -> Option<&Meta> {
         self.get(id)?.meta.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_all_meta_again(&mut self) {
+        self.meta_to_read = self.photos.iter().map(|p| p.id).collect();
     }
 
     pub(crate) fn has_meta_to_read(&self) -> bool {
@@ -1095,7 +1364,7 @@ impl Library {
     }
 
     #[cfg(test)]
-    pub(crate) fn store(&self) -> Arc<dyn EditStore> {
+    pub(crate) fn store(&self) -> Arc<dyn SavedEditStore> {
         self.store.clone()
     }
 
@@ -1117,10 +1386,16 @@ impl Library {
         ))
     }
 
-    #[cfg(test)]
     pub(crate) fn has_thumb(&self, id: PhotoId) -> bool {
-        let dir = self.dir.as_ref().unwrap().join(THUMBS_DIR);
-        thumb_files(&dir, id).iter().any(|p| p.exists())
+        self.dir.as_ref().is_some_and(|dir| {
+            thumb_files(&dir.join(THUMBS_DIR), id)
+                .iter()
+                .any(|p| p.exists())
+        })
+    }
+
+    pub(crate) fn has_thumb_of_the_develop(&self, id: PhotoId, with: DevelopedWith) -> bool {
+        self.live.files_show_the_develop(id, with) && self.has_thumb(id)
     }
 
     pub(crate) fn thumb_writer(&self, id: PhotoId) -> ThumbWriter {
@@ -1133,7 +1408,7 @@ impl Library {
                 .map_or(0, |thumbs| thumbs.generation),
             dir: self.dir.as_ref().map(|d| d.join(THUMBS_DIR)),
             live: self.live.clone(),
-            written: self.thumbs_written.clone(),
+            disk_use: self.thumb_disk_use.clone(),
         }
     }
 
@@ -1141,6 +1416,7 @@ impl Library {
         if let Some(thumbs) = self.live.now().get_mut(&id) {
             thumbs.generation += 1;
             thumbs.files_are_outdated = true;
+            thumbs.files_show = ThumbPicture::MaybeNotTheDevelop;
         }
         self.thumb_writer(id)
     }
@@ -1148,6 +1424,7 @@ impl Library {
     pub(crate) fn write_the_thumb_if_outdated(
         &self,
         id: PhotoId,
+        picture: ThumbPicture,
         make: impl FnOnce() -> Result<crate::media::Thumb, String> + Send + 'static,
     ) {
         let writer = self.thumb_writer(id);
@@ -1157,7 +1434,9 @@ impl Library {
         self.queue_write(
             WriterJob::Thumb(id),
             Box::new(move || {
-                if let Err(e) = make().and_then(|thumb| writer.replace_at_its_own_size(&thumb)) {
+                let written =
+                    make().and_then(|thumb| writer.replace_at_its_own_size(&thumb, picture));
+                if let Err(e) = written {
                     eprintln!("prism: can't keep a thumbnail: {e}");
                 }
                 Ok(Written::Thumb)
@@ -1165,8 +1444,15 @@ impl Library {
         );
     }
 
-    pub(crate) fn pick_thumb_path(&self, uri: &str, date: i64, bucket: u32) -> Option<PathBuf> {
-        let key = prism_core::util::hash_bytes(format!("{date}:{bucket}:{uri}").as_bytes());
+    pub(crate) fn pick_thumb(&self, uri: &str, modified: i64, bucket: u32) -> Option<PickThumb> {
+        Some(PickThumb {
+            path: self.pick_thumb_path(uri, modified, bucket)?,
+            written: self.picks_written.clone(),
+        })
+    }
+
+    pub(crate) fn pick_thumb_path(&self, uri: &str, modified: i64, bucket: u32) -> Option<PathBuf> {
+        let key = prism_core::util::hash_bytes(format!("{modified}:{bucket}:{uri}").as_bytes());
         self.dir.as_ref().map(|d| {
             d.join(PICKER_DECODED_THUMBS_DIR)
                 .join(format!("{key:016x}.jpg"))
@@ -1217,77 +1503,174 @@ impl Library {
         ids
     }
 
+    #[cfg(test)]
     pub(crate) fn remove(&mut self, id: PhotoId) {
-        let Some(&at) = self.by_id.get(&id) else {
-            return;
-        };
-        let photo = self.photos_mut().remove(at);
-        self.reindex();
-        self.held.read_or_gone(id);
-        self.photos_changed();
-        if let Some(source) = photo
-            .source
-            .filter(|s| !self.photos.iter().any(|p| p.source.as_ref() == Some(s)))
-        {
-            self.remove_the_record(SourceId(source));
-        }
-        let (thumbs, copy) = (
-            self.dir
-                .as_ref()
-                .map(|d| thumb_files(&d.join(THUMBS_DIR), id))
-                .unwrap_or_default(),
-            Self::copy_name(&photo.uri)
-                .map(str::to_string)
-                .zip(self.originals_dir()),
-        );
-        let live = self.live.clone();
-        let mut plan = Plan::default();
-        plan.then_for_each(
-            thumbs
-                .into_iter()
-                .chain(copy.map(|(name, dir)| dir.join(name))),
-            move |path| {
-                let _turn = live.on_a_worker_changing_the_files();
-                remove_file(&path);
-            },
-        );
-        self.queue_cleanup(
-            WriterJob::RemovePhotoFiles(id),
-            Cleanup::new(plan, Written::Cleanup),
-        );
-        self.save();
+        self.remove_many(&[id]);
     }
 
-    pub(crate) fn reset_edits(&mut self, id: PhotoId) -> Vec<PhotoId> {
-        let Some(key) = self.get(id).and_then(Self::record_of).map(str::to_string) else {
-            return Vec::new();
-        };
-        let sharing: Vec<usize> = (0..self.photos.len())
-            .filter(|&i| Self::record_of(&self.photos[i]) == Some(key.as_str()))
+    pub(crate) fn remove_many(&mut self, ids: &[PhotoId]) {
+        let doomed: HashSet<PhotoId> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.by_id.contains_key(id))
             .collect();
-        if !sharing.iter().any(|&i| self.photos[i].edited) {
+        let Some(&first) = ids.iter().find(|id| doomed.contains(id)) else {
+            return;
+        };
+        let removed: Vec<Photo> = self
+            .photos_mut()
+            .extract_if(.., |p| doomed.contains(&p.id))
+            .collect();
+        self.reindex();
+        for photo in &removed {
+            self.held.read_or_gone(photo.id);
+        }
+        self.photos_changed();
+        self.hold_the_removal_of_records_nothing_uses_any_more(&removed);
+        self.hold_the_removal_of_the_copies_of(&removed);
+        self.save();
+        self.remove_the_thumbs_of(first, &removed);
+    }
+
+    fn hold_the_removal_of_records_nothing_uses_any_more(&self, removed: &[Photo]) {
+        let mut unused: HashSet<&str> =
+            removed.iter().filter_map(|p| p.source.as_deref()).collect();
+        for source in self.photos.iter().filter_map(|p| p.source.as_deref()) {
+            unused.remove(source);
+        }
+        for source in unused {
+            self.store.hold_the_removal(&SourceId(source.to_string()));
+        }
+    }
+
+    fn hold_the_removal_of_the_copies_of(&self, removed: &[Photo]) {
+        let Some(originals_dir) = self.originals_dir() else {
+            return;
+        };
+        let copies = removed
+            .iter()
+            .filter_map(|photo| Self::copy_name(&photo.uri))
+            .map(|name| originals_dir.join(name));
+        lock(&self.copies_to_delete).extend(copies);
+    }
+
+    fn delete_the_removed_copies_after_the_last_queued_save(&self) {
+        let held: Vec<PathBuf> = lock(&self.copies_to_delete).iter().cloned().collect();
+        if held.is_empty() {
+            return;
+        }
+        let needed_save = self.saves_queued.load(Ordering::SeqCst);
+        let last_save_on_disk = self.last_save_on_disk.clone();
+        let (live, still_held) = (self.live.clone(), self.copies_to_delete.clone());
+        let mut plan = Plan::default();
+        plan.then_for_each(held, move |path| {
+            if last_save_on_disk.load(Ordering::SeqCst) < needed_save {
+                return;
+            }
+            let _turn = live.on_a_worker_changing_the_files();
+            remove_file(&path);
+            lock(&still_held).remove(&path);
+        });
+        self.queue_cleanup(
+            WriterJob::RemovedCopies,
+            Cleanup::new(plan, Written::Cleanup),
+        );
+    }
+
+    fn remove_the_thumbs_of(&self, first_removed: PhotoId, removed: &[Photo]) {
+        let Some(thumbs_dir) = self.dir.as_ref().map(|d| d.join(THUMBS_DIR)) else {
+            return;
+        };
+        let files: Vec<PathBuf> = removed
+            .iter()
+            .flat_map(|photo| thumb_files(&thumbs_dir, photo.id))
+            .collect();
+        let live = self.live.clone();
+        let mut plan = Plan::default();
+        plan.then_for_each(files, move |path| {
+            let _turn = live.on_a_worker_changing_the_files();
+            remove_file(&path);
+        });
+        self.queue_cleanup(
+            WriterJob::RemovePhotoFiles(first_removed),
+            Cleanup::new(plan, Written::Cleanup),
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_edits(&mut self, id: PhotoId) -> Vec<PhotoId> {
+        self.reset_edits_many(&[id])
+    }
+
+    pub(crate) fn reset_edits_many(&mut self, ids: &[PhotoId]) -> Vec<PhotoId> {
+        let asked: HashSet<&str> = ids
+            .iter()
+            .filter_map(|&id| self.get(id).and_then(Self::record_of))
+            .collect();
+        let edited: HashSet<String> = self
+            .photos
+            .iter()
+            .filter(|p| p.edited)
+            .filter_map(Self::record_of)
+            .filter(|key| asked.contains(key))
+            .map(str::to_string)
+            .collect();
+        if edited.is_empty() {
             return Vec::new();
         }
+        let sharing: Vec<usize> = (0..self.photos.len())
+            .filter(|&i| Self::record_of(&self.photos[i]).is_some_and(|key| edited.contains(key)))
+            .collect();
         for &i in &sharing {
             self.photos_mut()[i].edited = false;
         }
         self.photos_changed();
+        for key in edited {
+            self.store.hold_the_removal(&SourceId(key));
+        }
         self.save();
-        self.remove_the_record(SourceId(key));
         sharing.iter().map(|&i| self.photos[i].id).collect()
     }
 
-    fn remove_the_record(&self, key: SourceId) {
-        let seq = self.store.hold_the_removal(&key);
-        let Some(path) = self.store.disk.as_ref().map(|d| d.path_for(&key)) else {
+    pub(crate) fn outdate_thumbs(&self, ids: &[PhotoId]) {
+        let (Some(&first), Some(dir)) = (ids.first(), &self.dir) else {
             return;
         };
-        let store = self.store.clone();
+        for &id in ids {
+            self.renew_thumbs(id);
+        }
+        let (live, dir, ids) = (self.live.clone(), dir.join(THUMBS_DIR), ids.to_vec());
         self.queue_write(
-            WriterJob::Record(key.clone()),
+            WriterJob::OutdatedThumbs(first),
             Box::new(move || {
-                if let Err(e) = remove_unless_gone(&path) {
-                    return Ok(Written::RecordWriteFailed { why: e.to_string() });
+                for id in ids {
+                    live.remove_the_files_if_outdated(&dir, id);
+                }
+                Ok(Written::Thumb)
+            }),
+        );
+    }
+
+    fn remove_the_record_after_the_last_queued_save(&self, key: SourceId) {
+        let seq = self.store.hold_the_removal(&key);
+        if self.store.disk.is_none() {
+            return;
+        }
+        let store = self.store.clone();
+        let needed_save = self.saves_queued.load(Ordering::SeqCst);
+        let last_save_on_disk = self.last_save_on_disk.clone();
+        let job = WriterJob::Record(key.clone());
+        self.writer.with_queue(|q| q.retain(|(k, _)| *k != job));
+        self.queue_write(
+            job,
+            Box::new(move || {
+                if last_save_on_disk.load(Ordering::SeqCst) < needed_save {
+                    return Ok(Written::RecordKeptUntilTheLibraryIsSaved);
+                }
+                if let Some(disk) = &store.disk
+                    && let Err(e) = disk.remove(&key)
+                {
+                    return Ok(Written::RecordRemovalFailed { why: e.to_string() });
                 }
                 store.release(&key.0, seq);
                 Ok(Written::RecordRemoved)
@@ -1368,10 +1751,14 @@ impl Library {
             self.photos_changed();
             self.save();
         }
-        last != opened.0
+        let other_bytes_than_last_time = last != opened.0;
+        if other_bytes_than_last_time {
+            self.live.forget_that_files_show_the_develop(id);
+        }
+        other_bytes_than_last_time
     }
 
-    pub(crate) fn store_for(&self, id: PhotoId) -> Arc<dyn EditStore> {
+    pub(crate) fn store_for(&self, id: PhotoId) -> Arc<dyn SavedEditStore> {
         match self.get(id).and_then(|p| p.source.clone()) {
             Some(key) => Arc::new(EntryStore {
                 store: self.store.clone(),
@@ -1409,6 +1796,12 @@ impl Library {
         queued_by: Option<SessionSave>,
     ) {
         let held = HeldSave::of(self.store.clone(), &key, rec, queued_by);
+        let photos_of_these_bytes: Vec<PhotoId> = self
+            .photos
+            .iter()
+            .filter(|p| Self::record_of(p) == Some(key.0.as_str()))
+            .map(|p| p.id)
+            .collect();
         let (live, rec) = (self.live.clone(), Arc::clone(rec));
         let thumbs_dir = self.dir.as_ref().map(|d| d.join(THUMBS_DIR));
         self.queue_write(
@@ -1418,8 +1811,11 @@ impl Library {
                     held.release_once_written_or_its_photo_removed();
                     return Ok(Written::RecordOfARemovedPhotoSkipped);
                 }
-                if let (Some(by), Some(dir)) = (queued_by, &thumbs_dir) {
-                    live.remove_the_files_if_outdated(dir, by.photo);
+                if let Some(dir) = &thumbs_dir {
+                    let saved_by = queued_by.map(|by| by.photo);
+                    for photo in saved_by.into_iter().chain(photos_of_these_bytes) {
+                        live.remove_the_files_if_outdated(dir, photo);
+                    }
                 }
                 if let Err(why) = held.store.write(&key, &rec) {
                     return Ok(Written::RecordWriteFailed { why });
@@ -1430,22 +1826,38 @@ impl Library {
         );
     }
 
-    pub(crate) fn record_write_failed(&mut self, why: String, clock: f64) -> FailureCause {
-        let cause = match self.failed_write.as_ref().is_some_and(|f| f.why == why) {
+    pub(crate) fn record_write_failed(
+        &mut self,
+        write: LibraryWrite,
+        why: String,
+        clock: f64,
+    ) -> FailureCause {
+        let failed = self.failed_write.get_or_insert_with(|| FailedWrite {
+            reported: HashSet::new(),
+            retry_at: None,
+        });
+        failed.retry_at = Some(clock + RETRY_A_FAILED_SAVE_AFTER_SECS);
+        let cause = match failed.reported.iter().any(|(_, told)| *told == why) {
             true => FailureCause::AlreadyReported,
             false => FailureCause::New,
         };
-        self.failed_write = Some(FailedWrite {
-            why,
-            retry_at: Some(clock + RETRY_A_FAILED_SAVE_AFTER_SECS),
-        });
+        failed.reported.insert((write, why));
         cause
     }
 
-    pub(crate) fn record_write_landed(&mut self) {
-        if !self.store.holds_any() {
-            self.failed_write = None;
+    pub(crate) fn record_write_landed(&mut self, write: LibraryWrite) {
+        if self.store.holds_a_save() {
+            return;
         }
+        if !self.holds_removals() {
+            self.failed_write = None;
+        } else if let Some(failed) = &mut self.failed_write {
+            failed.reported.retain(|&(failed, _)| failed != write);
+        }
+    }
+
+    pub(crate) fn holds_removals(&self) -> bool {
+        !self.store.held_removals().is_empty() || !lock(&self.copies_to_delete).is_empty()
     }
 
     pub(crate) fn retry_records_not_on_disk(&mut self, clock: f64) -> Option<Duration> {
@@ -1493,13 +1905,25 @@ impl Library {
     }
 
     fn write_held_records_again(&self) {
+        let the_library_is_behind_its_removals = self.holds_removals()
+            && self.last_save_on_disk.load(Ordering::SeqCst)
+                < self.saves_queued.load(Ordering::SeqCst);
+        if the_library_is_behind_its_removals {
+            self.save();
+        }
         for (key, change) in self.store.held() {
             match change {
                 QueuedChange::Save { rec, queued_by } => {
                     self.queue_record_write(key, &rec, queued_by)
                 }
-                QueuedChange::Removal => self.remove_the_record(key),
+                QueuedChange::Removal if !the_library_is_behind_its_removals => {
+                    self.remove_the_record_after_the_last_queued_save(key)
+                }
+                QueuedChange::Removal => {}
             }
+        }
+        if !the_library_is_behind_its_removals {
+            self.delete_the_removed_copies_after_the_last_queued_save();
         }
     }
 
@@ -1548,14 +1972,21 @@ impl Library {
             photos: Arc::clone(&self.photos),
         };
         let path = dir.join(LIBRARY_FILE);
+        let this_save = self.saves_queued.fetch_add(1, Ordering::SeqCst) + 1;
+        let last_save_on_disk = self.last_save_on_disk.clone();
         self.queue_write(
             WriterJob::Library,
             Box::new(move || {
                 let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
                 write_atomic(&path, &bytes).map_err(|e| format!("can't save the library: {e}"))?;
+                last_save_on_disk.store(this_save, Ordering::SeqCst);
                 Ok(Written::Library)
             }),
         );
+        for key in self.store.held_removals() {
+            self.remove_the_record_after_the_last_queued_save(key);
+        }
+        self.delete_the_removed_copies_after_the_last_queued_save();
     }
 
     fn clean_old_thumbs(&self) {
@@ -1573,13 +2004,14 @@ impl Library {
         let thumbs = dir.join(THUMBS_DIR);
         let mut plan = Plan::default();
         let upright = dir.join(THUMBS_UPRIGHT_MARK);
-        let unedited_files: Vec<PathBuf> = unedited
-            .iter()
-            .flat_map(|&id| thumb_files(&thumbs, id))
-            .collect();
+        let (possibly_on_their_side, their_thumbs) = (unedited.clone(), thumbs.clone());
         let picks = dir.join(PICKER_DECODED_THUMBS_DIR);
         plan.then(move |plan| {
             if !upright.exists() {
+                let unedited_files = possibly_on_their_side
+                    .into_iter()
+                    .flat_map(|id| thumb_files(&their_thumbs, id))
+                    .collect::<Vec<_>>();
                 plan.then_remove_each(unedited_files);
                 plan.then_remove_the_dir(picks, "the picker's thumbnails");
                 plan.then(move |_| mark(&upright, "the thumbnails upright"));
@@ -1626,7 +2058,20 @@ impl Library {
                 remove_file(&e.path());
             }
         });
-        plan.then_trim_thumbs(dir.join(THUMBS_DIR), THUMB_DISK_CAP_BYTES);
+        let store = self.store.clone();
+        plan.then_for_each_entry_of(dir.join(EDITS_DIR), move |e| {
+            if let Some(disk) = &store.disk
+                && let Err(e) = disk.delete_masks_left_without_a_record(&e.path())
+            {
+                eprintln!("prism: can't delete the masks of no edit: {e}");
+            }
+        });
+        plan.then_trim_thumbs(
+            dir.join(THUMBS_DIR),
+            THUMB_DISK_CAP_BYTES,
+            THUMB_DISK_TRIMMED_TO_BYTES,
+            self.thumb_disk_use.clone(),
+        );
         plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let older_than_this_launch = e
@@ -1649,10 +2094,8 @@ impl Library {
             }
         });
         plan.then(move |plan| {
-            let picks = cleanup::entries(&picks_to_count);
-            if picks.len() > MAX_PICKER_THUMBS_CACHED {
-                plan.then_remove_each(picks.iter().map(std::fs::DirEntry::path));
-            }
+            let surplus = picks_beyond(&picks_to_count, MAX_PICKER_THUMBS_CACHED);
+            plan.then_remove_each(surplus);
         });
         self.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan, Written::Cleanup));
     }
@@ -1686,6 +2129,20 @@ fn remove_file(path: &Path) {
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     StagedWrite::beside(path, bytes, Durability::SyncedToDisk)?.put_in_place()
+}
+
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    match std::fs::File::open(dir)?.sync_all() {
+        Err(e) if this_storage_syncs_no_folders(&e) => Ok(()),
+        synced => synced,
+    }
+}
+
+fn this_storage_syncs_no_folders(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1737,9 +2194,8 @@ impl StagedWrite {
         }
         if self.durability == Durability::SyncedToDisk
             && let Some(dir) = self.path.parent()
-            && let Ok(d) = std::fs::File::open(dir)
         {
-            let _ = d.sync_all();
+            let _ = sync_dir(dir);
         }
         Ok(())
     }
@@ -1836,6 +2292,7 @@ pub(crate) fn read_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
 mod tests {
     use super::*;
     use prism_core::edit::SourceRef;
+    use prism_core::io::CatalogStore;
 
     pub(crate) fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1859,6 +2316,34 @@ mod tests {
             id: SourceId(source.into()),
             content_hash: 0,
         })
+    }
+
+    #[test]
+    fn removing_many_photos_saves_the_library_once() {
+        let dir = temp_dir("remove-many");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let ids = lib.import(&[pair("a"), pair("b"), pair("c")], 0, OncePlaced::Nothing);
+        let saves = || crate::test_seam::count(crate::test_seam::Seen::LibrarySaveQueued);
+        let before = saves();
+        lib.remove_many(&[ids[0], ids[2], ids[0]]);
+        assert_eq!(saves(), before + 1);
+        assert_eq!(uris(&lib), ["b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edits_are_saved_compact_and_read_the_same_as_indented_files() {
+        let dir = temp_dir("compact-edits");
+        let id = SourceId("photo-a".into());
+        let rec = record("photo-a");
+        let store = LibraryStore::new(Some(EditFiles::in_dir(dir.clone())));
+        let file = CatalogStore { dir }.path_for(&id);
+        store.save(&id, &rec).unwrap();
+        let compact = std::fs::read(&file).unwrap();
+        assert!(!compact.contains(&b'\n'), "saved without indentation");
+        let from_compact = format!("{:?}", store.load(&id).unwrap());
+        std::fs::write(&file, serde_json::to_vec_pretty(&rec).unwrap()).unwrap();
+        assert_eq!(format!("{:?}", store.load(&id).unwrap()), from_compact);
     }
 
     fn uris(l: &Library) -> Vec<String> {
@@ -2175,6 +2660,130 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn the_record_outlives_a_library_that_could_not_be_saved(
+        tag: &str,
+        drop_the_edits: impl FnOnce(&mut Library),
+    ) {
+        let dir = temp_dir(tag);
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        let rec = record("photo-a");
+        lib.note_opened(PhotoId(1), &rec.source().id, true);
+        lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
+        lib.flush();
+        let record_on_disk = || {
+            CatalogStore {
+                dir: dir.join(LIBRARY_DIR).join(EDITS_DIR),
+            }
+            .load(&rec.source().id)
+            .unwrap()
+            .is_some()
+        };
+        let catalog = dir.join(LIBRARY_DIR).join(LIBRARY_FILE);
+        let last_saved = std::fs::read(&catalog).unwrap();
+        std::fs::remove_file(&catalog).unwrap();
+        std::fs::create_dir_all(catalog.join("in the way")).unwrap();
+
+        drop_the_edits(&mut lib);
+        let written = lib.flush();
+        assert!(written.iter().any(|(_, r)| r.is_err()), "{written:?}");
+        assert!(record_on_disk(), "the catalog on disk still names it");
+        assert!(
+            lib.store().load(&rec.source().id).unwrap().is_none(),
+            "this run has dropped the edits"
+        );
+
+        std::fs::remove_dir_all(&catalog).unwrap();
+        std::fs::write(&catalog, &last_saved).unwrap();
+        let restarted = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        restarted.flush();
+        assert!(restarted.get(PhotoId(1)).unwrap().edited);
+        assert!(restarted.store().load(&rec.source().id).unwrap().is_some());
+
+        lib.save();
+        lib.flush();
+        assert!(!record_on_disk(), "deleted once a save succeeds");
+        assert_eq!(lib.records_not_on_disk_yet(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_removed_photos_record_is_deleted_only_once_the_library_is_saved() {
+        the_record_outlives_a_library_that_could_not_be_saved("unsaved-remove", |lib| {
+            lib.remove(PhotoId(1));
+        });
+    }
+
+    #[test]
+    fn a_reset_photos_record_is_deleted_only_once_the_library_is_saved() {
+        the_record_outlives_a_library_that_could_not_be_saved("unsaved-reset", |lib| {
+            assert_eq!(lib.reset_edits(PhotoId(1)), [PhotoId(1)]);
+        });
+    }
+
+    #[test]
+    fn a_removed_copy_is_deleted_only_once_the_library_is_saved() {
+        let dir = temp_dir("unsaved-remove-copy");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let originals = lib.originals_dir().unwrap();
+        std::fs::create_dir_all(&originals).unwrap();
+        let copy = originals.join("shot.jpg");
+        std::fs::write(&copy, b"the only copy").unwrap();
+        lib.import(
+            &[(format!("{COPY_SCHEME}shot.jpg"), "shot.jpg".into())],
+            0,
+            OncePlaced::Nothing,
+        );
+        lib.flush();
+        let catalog = dir.join(LIBRARY_DIR).join(LIBRARY_FILE);
+        std::fs::remove_file(&catalog).unwrap();
+        std::fs::create_dir_all(catalog.join("in the way")).unwrap();
+
+        lib.remove(PhotoId(1));
+        lib.flush();
+        assert!(copy.exists(), "the catalog on disk still names it");
+
+        std::fs::remove_dir_all(&catalog).unwrap();
+        lib.save();
+        lib.flush();
+        assert!(!copy.exists(), "deleted once a save succeeds");
+        assert!(!lib.holds_removals());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_over_the_cap_is_trimmed_far_enough_below_it_to_stay_unscanned() {
+        let dir = temp_dir("trimmed-below-the-cap");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        lib.flush();
+        let thumbs = dir.join(LIBRARY_DIR).join(THUMBS_DIR);
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let large_files = 100;
+        for i in 0..=large_files {
+            std::fs::File::create(thumbs.join(format!("{}-2048.jpg", 1000 + i)))
+                .unwrap()
+                .set_len(THUMB_DISK_CAP_BYTES / large_files)
+                .unwrap();
+        }
+        let t = crate::media::Thumb {
+            width: 8,
+            height: 8,
+            rgba: vec![9; 8 * 8 * 4],
+        };
+        let writer = lib.thumb_writer(PhotoId(1));
+        for _ in 0..THUMB_WRITES_PER_DISK_CHECK {
+            writer.write(&t, 512).unwrap();
+        }
+        let left: u64 = std::fs::read_dir(&thumbs)
+            .unwrap()
+            .map(|e| e.unwrap().metadata().unwrap().len())
+            .sum();
+        assert!(left <= THUMB_DISK_TRIMMED_TO_BYTES, "{left} bytes left");
+        assert!(left > THUMB_DISK_TRIMMED_TO_BYTES - THUMB_DISK_CAP_BYTES / large_files);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_save_of_a_photo_the_library_no_longer_holds_saves_nothing_and_keeps_its_removal() {
         let dir = temp_dir("save-after-remove");
@@ -2219,7 +2828,8 @@ mod tests {
             rgba: vec![200; 1600 * 800 * 4],
         };
         assert!(w.read_at_least(512).is_none(), "nothing kept yet");
-        w.replace(&big, thumb_bucket(1600.0)).unwrap();
+        w.replace(&big, thumb_bucket(1600.0), Default::default())
+            .unwrap();
         assert!(
             lib.thumb_path(PhotoId(1), 2048).unwrap().exists(),
             "1600 px goes in 2048's"
@@ -2231,7 +2841,7 @@ mod tests {
             "and kept"
         );
         assert_eq!(w.read_below(2048).map(|t| t.width), Some(512));
-        w.replace(&small, 512).unwrap();
+        w.replace(&small, 512, Default::default()).unwrap();
         assert!(
             !lib.thumb_path(PhotoId(1), 2048).unwrap().exists(),
             "replaced: no other bucket"
@@ -2239,7 +2849,9 @@ mod tests {
         assert!(w.read_at_least(1024).is_none());
 
         let thumbs = dir.join(LIBRARY_DIR).join(THUMBS_DIR);
-        w.remove();
+        for path in thumb_files(&thumbs, PhotoId(1)) {
+            remove_file(&path);
+        }
         const LEGACY_SINGLE_THUMB_LONG_EDGE_PX: u32 = 384;
         let legacy = thumb_file(&thumbs, PhotoId(1), ThumbFile::LegacySingle);
         let (width, height) = (LEGACY_SINGLE_THUMB_LONG_EDGE_PX, 192);
@@ -2270,6 +2882,152 @@ mod tests {
     }
 
     #[test]
+    fn a_thumbnail_is_the_develop_until_the_original_is_written_over_it_or_edits_outdate_it() {
+        let dir = temp_dir("shows-the-develop");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        lib.flush();
+        let id = PhotoId(1);
+        let t = crate::media::Thumb {
+            width: 512,
+            height: 256,
+            rgba: vec![90; 512 * 256 * 4],
+        };
+        assert!(
+            !lib.has_thumb_of_the_develop(id, Default::default()),
+            "never written"
+        );
+
+        lib.thumb_writer(id)
+            .replace(&t, 1024, Default::default())
+            .unwrap();
+        assert!(lib.has_thumb_of_the_develop(id, Default::default()));
+        lib.thumb_writer(id).write(&t, 512).unwrap();
+        assert!(
+            lib.has_thumb_of_the_develop(id, Default::default()),
+            "a resize shows the same"
+        );
+
+        lib.thumb_writer(id)
+            .write_from_the_original(&t, 512)
+            .unwrap();
+        assert!(!lib.has_thumb_of_the_develop(id, Default::default()));
+
+        lib.thumb_writer(id)
+            .replace(&t, 1024, Default::default())
+            .unwrap();
+        lib.renew_thumbs(id);
+        assert!(!lib.has_thumb_of_the_develop(id, Default::default()));
+
+        lib.thumb_writer(id)
+            .replace(&t, 1024, Default::default())
+            .unwrap();
+        lib.note_opened(id, &SourceId("first".into()), false);
+        assert!(lib.has_thumb_of_the_develop(id, Default::default()));
+        lib.note_opened(id, &SourceId("rewritten".into()), false);
+        assert!(
+            !lib.has_thumb_of_the_develop(id, Default::default()),
+            "other bytes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_thumbnail_folder_is_scanned_only_while_it_may_hold_more_than_the_cap() {
+        let mut held = ThumbDiskUse::default();
+        assert!(
+            held.may_need_trimming(1000),
+            "a folder not yet seen may be full"
+        );
+
+        held.wrote(100, false);
+        let before_the_scan = held.written;
+        held.wrote(100, true);
+        let found = ThumbBytes {
+            all: 700,
+            trimmable: 300,
+        };
+        held.scanned(found, before_the_scan);
+        assert_eq!(
+            held.at_most(),
+            Some(ThumbBytes {
+                all: 800,
+                trimmable: 400
+            }),
+            "a write during the scan counts, listed or not"
+        );
+        assert!(!held.may_need_trimming(800));
+        held.wrote(1, false);
+        assert!(held.may_need_trimming(800));
+
+        let only_small = ThumbBytes {
+            all: 900,
+            trimmable: 0,
+        };
+        held.scanned(only_small, held.written);
+        assert!(!held.may_need_trimming(800), "nothing in it can be trimmed");
+        held.wrote(1, true);
+        assert!(held.may_need_trimming(800));
+    }
+
+    #[test]
+    fn a_folder_left_over_the_cap_is_trimmed_and_then_not_scanned_again() {
+        let dir = temp_dir("left-over-the-cap");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        lib.flush();
+        let thumbs = dir.join(LIBRARY_DIR).join(THUMBS_DIR);
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let left_by_an_earlier_run = thumbs.join("9-2048.jpg");
+        std::fs::File::create(&left_by_an_earlier_run)
+            .unwrap()
+            .set_len(THUMB_DISK_CAP_BYTES + 1)
+            .unwrap();
+        let t = crate::media::Thumb {
+            width: 8,
+            height: 8,
+            rgba: vec![9; 8 * 8 * 4],
+        };
+        let writer = lib.thumb_writer(PhotoId(1));
+        let write = |times: usize| {
+            for _ in 0..times {
+                writer.write(&t, 512).unwrap();
+            }
+        };
+        let scans = || crate::test_seam::count(crate::test_seam::Seen::ThumbFolderScanned);
+
+        write(THUMB_WRITES_PER_DISK_CHECK);
+        assert!(!left_by_an_earlier_run.exists());
+        assert_eq!(scans(), 1);
+        write(3 * THUMB_WRITES_PER_DISK_CHECK);
+        assert_eq!(scans(), 1, "under the cap, the folder is left unread");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn picker_thumbnails_over_the_limit_lose_the_least_recently_used() {
+        let dir = temp_dir("picks-limit");
+        let now = std::time::SystemTime::now();
+        for (name, age) in [("a.jpg", 50), ("b.jpg", 400), ("c.jpg", 10), ("d.jpg", 300)] {
+            let p = dir.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(now - std::time::Duration::from_secs(age))
+                .unwrap();
+        }
+        assert_eq!(picks_beyond(&dir, 4), Vec::<PathBuf>::new());
+        assert_eq!(
+            picks_beyond(&dir, 2),
+            [dir.join("b.jpg"), dir.join("d.jpg")]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_writer_older_than_a_reset_writes_nothing() {
         let dir = temp_dir("stale-writer");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
@@ -2282,11 +3040,12 @@ mod tests {
         };
         let old = lib.thumb_writer(PhotoId(1));
         let reset = lib.renew_thumbs(PhotoId(1));
-        reset.replace(&thumb(40), 512).unwrap();
+        reset.replace(&thumb(40), 512, Default::default()).unwrap();
         old.write(&thumb(220), 512).unwrap();
         old.write(&thumb(220), 1024).unwrap();
-        old.replace(&thumb(220), 2048).unwrap();
-        old.remove();
+        old.replace(&thumb(220), 2048, Default::default()).unwrap();
+        lib.live
+            .remove_the_files_if_outdated(&dir.join(LIBRARY_DIR).join(THUMBS_DIR), PhotoId(1));
         let kept = lib
             .thumb_writer(PhotoId(1))
             .read_at_least(512)
@@ -2353,14 +3112,14 @@ mod tests {
         file("2-1024.jpg", 300, 200);
         file("3-2048.jpg", 400, 100);
         file("2-512.jpg", 100, 900);
-        trim_thumbs(&thumbs, 1000);
+        trim_thumbs(&thumbs, 1000, 1000, &Default::default());
         let left = |n: &str| thumbs.join(n).exists();
         assert!(!left("1-2048.jpg"));
         assert!(
             left("2-1024.jpg") && left("3-2048.jpg"),
             "under the cap after one"
         );
-        trim_thumbs(&thumbs, 300);
+        trim_thumbs(&thumbs, 300, 300, &Default::default());
         assert!(!left("2-1024.jpg") && !left("3-2048.jpg"));
         assert!(
             left("1-512.jpg") && left("2-512.jpg"),
@@ -2398,6 +3157,8 @@ mod tests {
         trim_thumbs(
             lib.thumb_path(PhotoId(1), 1024).unwrap().parent().unwrap(),
             size + 10,
+            size + 10,
+            &Default::default(),
         );
         assert!(
             lib.thumb_path(PhotoId(1), 1024).unwrap().exists(),
@@ -2592,7 +3353,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            on_disk.contains("\"content_hash\": 2"),
+            on_disk.contains("\"content_hash\":2"),
             "the new photo's edit is on disk: {on_disk}"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -2712,6 +3473,36 @@ mod tests {
     }
 
     #[test]
+    fn one_write_for_two_photos_of_the_same_bytes_removes_the_outdated_thumbnails_of_both() {
+        let dir = temp_dir("same-bytes");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
+        let rec = record("photo-a");
+        let ids = [PhotoId(1), PhotoId(2)];
+        let t = crate::media::Thumb {
+            width: 1,
+            height: 1,
+            rgba: vec![9; 4],
+        };
+        for id in ids {
+            lib.note_opened(id, &rec.source().id, true);
+            lib.thumb_writer(id).write(&t, 512).unwrap();
+        }
+        lib.flush();
+        let release = lib.hold_the_writer_until_dropped();
+        for id in ids {
+            lib.save_record(id, &Arc::new(rec.clone()), ContentVersion::next());
+        }
+        drop(release);
+        lib.flush();
+        for id in ids {
+            let file = lib.thumb_path(id, 512).unwrap();
+            assert!(!file.exists(), "photo {id} keeps its outdated thumbnail");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_save_that_could_not_be_written_is_reported_and_keeps_its_record_until_a_write_lands() {
         let dir = temp_dir("unwritable");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
@@ -2780,7 +3571,7 @@ mod tests {
             queued.push(version);
             lib.save_record(PhotoId(1), &Arc::new(rec.clone()), version);
             let saved = lib.store().load(&rec.source().id).unwrap().unwrap();
-            assert_eq!(eng.admit(saved).unwrap().source().content_hash, rev);
+            assert_eq!(saved.admit(&eng).unwrap().source().content_hash, rev);
         }
         let done = lib.flush();
         let revs: Vec<ContentVersion> = done
@@ -2801,7 +3592,7 @@ mod tests {
             dir: dir.join("library/edits"),
         };
         let saved = disk.load(&rec.source().id).unwrap().unwrap();
-        assert_eq!(eng.admit(saved).unwrap().source().content_hash, 20);
+        assert_eq!(saved.admit(&eng).unwrap().source().content_hash, 20);
         assert!(lib.store.not_on_disk_yet.lock().unwrap().is_empty());
         let leftovers: Vec<_> = std::fs::read_dir(dir.join("library/edits"))
             .unwrap()
@@ -2907,6 +3698,32 @@ mod tests {
         let third = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         third.flush();
         assert!(third.thumb_path(PhotoId(2), 1024).unwrap().exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_removed_photo_leaves_the_saved_library_before_its_edits_are_deleted() {
+        let dir = temp_dir("remove-order");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
+        let ids = [PhotoId(1), PhotoId(2)];
+        for (id, source) in ids.into_iter().zip(["photo-a", "photo-b"]) {
+            let rec = record(source);
+            lib.note_opened(id, &rec.source().id, true);
+            lib.save_record(id, &Arc::new(rec), ContentVersion::next());
+        }
+        lib.flush();
+        let hold = lib.hold_the_writer_until_dropped();
+        lib.remove_many(&ids);
+        drop(hold);
+        let written: Vec<WriterJob> = lib.flush().into_iter().map(|(job, _)| job).collect();
+        let place = |wanted: &WriterJob| written.iter().position(|job| job == wanted).unwrap();
+        for source in ["photo-a", "photo-b"] {
+            assert!(
+                place(&WriterJob::Library) < place(&WriterJob::Record(SourceId(source.into()))),
+                "{written:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::document::DrawnVersion;
+use crate::library::DevelopedWith;
 use prism_core::engine::HostDataKey;
 
 pub(crate) struct ByAStateApplier(());
@@ -47,9 +48,9 @@ pub struct State {
     pub(crate) startup: crate::jobs::Background<Result<prism_core::engine::KeyedEngine, String>>,
     pub(crate) pipeline_warm_up: Option<crate::pipeline_warm_up::PipelineWarmUp>,
     pub(crate) scene_pending: Option<fn(&mut State)>,
-    pub(crate) live_edit: Option<InstanceId>,
     pub(crate) wake: crate::jobs::AppWake,
     pub(crate) opening: Option<crate::session::Opening>,
+    pub(crate) open_turns: Arc<crate::open::OpenTurns>,
     pub(crate) clock: f64,
     pub(crate) photo_adjust: photo_adjust::PhotoAdjust,
     pub(crate) metrics: crate::frame_metrics::FrameMetrics,
@@ -148,13 +149,6 @@ impl State {
         self.session.published.publish(readbacks, crop_view_now)
     }
 
-    pub(crate) fn set_preview_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
-        if let Some(eng) = self.engine.get() {
-            let image = GpuImage::upload(eng, w, h, rgba);
-            self.set_preview(image);
-        }
-    }
-
     pub(crate) fn phone(&self) -> bool {
         self.layout == Layout::Phone
     }
@@ -186,7 +180,8 @@ impl State {
         let wake = crate::jobs::AppWake::default();
         let app_data = app_data::AppData::load(dir, &wake);
         if app_data.dir().is_some() {
-            crate::diag::init(app_data.dir(), media.platform_diagnostics());
+            let asked_later = media.clone();
+            crate::diag::init(app_data.dir(), move || asked_later.platform_diagnostics());
         }
         let no_storage = !cfg!(test) && app_data.dir().is_none();
         let mut s = Self {
@@ -203,9 +198,9 @@ impl State {
             export_form: Default::default(),
             startup: wake.background(),
             scene_pending: None,
-            live_edit: None,
             wake: wake.clone(),
             opening: None,
+            open_turns: Arc::default(),
             clock: 0.0,
             photo_adjust: photo_adjust::PhotoAdjust::default(),
             metrics: crate::frame_metrics::FrameMetrics::default(),
@@ -456,6 +451,15 @@ impl State {
         Some(out)
     }
 
+    pub(crate) fn apply_to_instance(
+        &mut self,
+        id: InstanceId,
+        progress: crate::Progress,
+        f: impl FnOnce(&mut RecordEdit<'_>),
+    ) {
+        self.apply(Change::recorded(progress).dragging(id), f);
+    }
+
     pub(crate) fn apply_outside_undo_rendering_only_what_it_redrew<T>(
         &mut self,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
@@ -474,13 +478,14 @@ impl State {
 
     pub(crate) fn apply_a_step_the_mask_overlay_draws_without_rendering_the_photo<T>(
         &mut self,
+        dragged: InstanceId,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
     ) -> Option<T> {
         let eng = self.engine.cloned()?;
         self.session.apply(
             ByAStateApplier(()),
             &eng,
-            Change::recorded(crate::Progress::GestureStepDrawnByAnOverlay),
+            Change::recorded(crate::Progress::GestureStepDrawnByAnOverlay).dragging(dragged),
             f,
         )
     }
@@ -561,9 +566,6 @@ impl State {
     }
 
     fn after_document_change(&mut self) {
-        if !self.session.doc.gesture_running() {
-            self.live_edit = None;
-        }
         if matches!(crop_view(self), Some(CropView::Crop(_)))
             && self.effective_tile_zoom().is_zoomed()
             && self.session.view.crop.settle != Some(f64::INFINITY)
@@ -607,9 +609,10 @@ impl State {
         self.exporting.start(rec.source().id.clone(), move || {
             guard(
                 move || {
-                    let file =
-                        export::render_file(&eng, &rec, source_exif.as_deref(), &choice, &*media)?;
+                    let rendered =
+                        export::render_photo(&eng, &rec, source_exif.as_deref(), &choice)?;
                     drop(photo_source);
+                    let file = export::encode_file(rendered, &choice, &*media)?;
                     let name = media.write_export(&location, &name, choice.mime(), &file.bytes)?;
                     Ok(ExportOut {
                         name,
@@ -758,6 +761,20 @@ impl State {
         };
         change(self, &held.engine, &held.host_data);
         self.the_engines_output_changed(follow);
+    }
+
+    pub(crate) fn what_the_open_photo_is_developed_with(&self) -> DevelopedWith {
+        DevelopedWith {
+            engine: self.engine.epoch(),
+            raw_defaults: self.session.photo.raw_defaults,
+        }
+    }
+
+    pub(crate) fn what_a_photo_opened_now_would_be_developed_with(&self) -> DevelopedWith {
+        DevelopedWith {
+            engine: self.engine.epoch(),
+            raw_defaults: self.raw_defaults(),
+        }
     }
 
     pub(crate) fn the_engines_output_changed(&mut self, follow: impl FnOnce(&mut Self)) {

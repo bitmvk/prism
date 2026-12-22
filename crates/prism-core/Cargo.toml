@@ -4,6 +4,9 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[lints]
+workspace = true
+
 [features]
 test-util = []
 
@@ -27,6 +30,8 @@ jpeg-decoder = { version = "0.3", default-features = false }
 prism-jxl = { path = "../prism-jxl" }
 libwebp-sys = "0.14"
 tiff = "0.11"
+crc32fast = "1"
+simd-adler32 = "0.3"
 avif-serialize = "0.8.9"
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]

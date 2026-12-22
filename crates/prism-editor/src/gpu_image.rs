@@ -38,6 +38,47 @@ const SITE_DATA_MARK_HIGHLIGHTS: usize = 3;
 const SPARE_UNIFORM_BUFFERS_KEPT: usize = 16;
 const SPARE_MESHES_KEPT: usize = 4;
 
+fn every_level_of_a_crop_is_a_crop_of_that_level(
+    whole: &wgpu::Texture,
+    [x0, y0, x1, y1]: [u32; 4],
+    crop_levels: u32,
+) -> bool {
+    let texels_under_one_of_the_coarsest_level = 1u32 << (crop_levels - 1);
+    crop_levels <= whole.mip_level_count()
+        && [x0, y0, x1, y1, whole.width(), whole.height()]
+            .iter()
+            .all(|edge| edge.is_multiple_of(texels_under_one_of_the_coarsest_level))
+}
+
+fn copy_level_from(
+    enc: &mut wgpu::CommandEncoder,
+    whole: &wgpu::Texture,
+    [x, y]: [u32; 2],
+    crop: &wgpu::Texture,
+    level: u32,
+) {
+    enc.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+            mip_level: level,
+            origin: wgpu::Origin3d {
+                x: x >> level,
+                y: y >> level,
+                z: 0,
+            },
+            ..whole.as_image_copy()
+        },
+        wgpu::TexelCopyTextureInfo {
+            mip_level: level,
+            ..crop.as_image_copy()
+        },
+        wgpu::Extent3d {
+            width: crop.width() >> level,
+            height: crop.height() >> level,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 impl GpuImage {
     pub(crate) fn new() -> Self {
         Self(None)
@@ -105,23 +146,23 @@ impl GpuImage {
             return rects.iter().map(|_| Self::new()).collect();
         };
         let mut enc = s.gpu.device.create_command_encoder(&Default::default());
-        let crops: Vec<Option<wgpu::Texture>> = rects
+        let crops: Vec<Option<(wgpu::Texture, bool)>> = rects
             .iter()
-            .map(|&[x0, y0, x1, y1]| {
+            .map(|&rect| {
+                let [x0, y0, x1, y1] = rect;
                 let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
                 if w == 0 || h == 0 || x1 > s.tex.width() || y1 > s.tex.height() {
                     return None;
                 }
                 let tex = display_texture(&s.gpu, Size::new(w, h));
-                enc.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
-                        ..s.tex.as_image_copy()
-                    },
-                    tex.as_image_copy(),
-                    tex.size(),
-                );
-                Some(tex)
+                let levels = tex.mip_level_count();
+                let mips_are_copied =
+                    every_level_of_a_crop_is_a_crop_of_that_level(&s.tex, rect, levels);
+                let levels_copied = if mips_are_copied { levels } else { 1 };
+                for level in 0..levels_copied {
+                    copy_level_from(&mut enc, &s.tex, [x0, y0], &tex, level);
+                }
+                Some((tex, mips_are_copied))
             })
             .collect();
         crate::test_seam::note(crate::test_seam::Seen::CropsSubmitted);
@@ -129,8 +170,10 @@ impl GpuImage {
         crops
             .into_iter()
             .map(|crop| match crop {
-                Some(tex) => {
-                    eng.fill_display_mips(&tex);
+                Some((tex, mips_are_copied)) => {
+                    if !mips_are_copied {
+                        eng.fill_display_mips(&tex);
+                    }
                     Self::of(&s.gpu, tex, placed.clone())
                 }
                 None => Self::new(),
@@ -304,7 +347,12 @@ pub(crate) fn shown_image<'s>(
             Drawn::Opaque,
         )
     };
-    overlay().or_else(preview).or_else(original).or_else(tile)
+    let early = || shown(s.picture_on_stage()?, whole, None, false, Drawn::Opaque);
+    overlay()
+        .or_else(preview)
+        .or_else(original)
+        .or_else(tile)
+        .or_else(early)
 }
 
 #[cfg(test)]
@@ -1573,6 +1621,110 @@ mod tests {
             true => decoded(code),
             false => code as f32 / 255.0,
         }
+    }
+
+    fn level_codes(image: &GpuImage, level: u32) -> Vec<u8> {
+        let shown = image.0.as_ref().expect("a non-empty image");
+        let size = wgpu::Extent3d {
+            width: (shown.tex.width() >> level).max(1),
+            height: (shown.tex.height() >> level).max(1),
+            depth_or_array_layers: 1,
+        };
+        let held = shown.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("one display level"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: shown.tex.format(),
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut enc = (shown.gpu.device).create_command_encoder(&Default::default());
+        enc.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                mip_level: level,
+                ..shown.tex.as_image_copy()
+            },
+            held.as_image_copy(),
+            size,
+        );
+        shown.gpu.queue.submit([enc.finish()]);
+        prism_core::gpu::read_texture_raw(&shown.gpu, &held).expect("the level reads back")
+    }
+
+    fn noisy_codes(w: u32, h: u32) -> Vec<u8> {
+        (0..w * h)
+            .flat_map(|i| [i.wrapping_mul(97), i.wrapping_mul(31) >> 3, i >> 5])
+            .collect::<Vec<u32>>()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r as u8, g as u8, b as u8, u8::MAX])
+            .collect()
+    }
+
+    fn uploaded_part(whole: &GpuImage, [x0, y0, x1, y1]: [u32; 4]) -> GpuImage {
+        let codes = level_codes(whole, 0);
+        let row = whole.size().0 as usize * 4;
+        let part: Vec<u8> = (y0 as usize..y1 as usize)
+            .flat_map(|y| &codes[y * row + x0 as usize * 4..y * row + x1 as usize * 4])
+            .copied()
+            .collect();
+        GpuImage::upload(an_engine_for_test_images(), x1 - x0, y1 - y0, &part)
+    }
+
+    #[test]
+    fn every_level_of_a_crop_equals_the_level_built_from_the_crop_alone() {
+        let eng = an_engine_for_test_images();
+        let aligned = [[0, 0, 128, 96], [128, 0, 256, 96], [128, 96, 256, 160]];
+        let unaligned = [[0, 0, 128, 96], [3, 5, 90, 71], [255, 0, 256, 160]];
+        for ((w, h), rects) in [
+            ((256, 160), aligned),
+            ((256, 160), unaligned),
+            ((257, 163), aligned),
+        ] {
+            let whole = GpuImage::upload(eng, w, h, &noisy_codes(w, h));
+            for (rect, crop) in rects.iter().zip(whole.crop_all(eng, &rects, None)) {
+                let alone = uploaded_part(&whole, *rect);
+                let levels = alone.0.as_ref().unwrap().tex.mip_level_count();
+                assert_eq!(crop.0.as_ref().unwrap().tex.mip_level_count(), levels);
+                for level in 0..levels {
+                    assert_eq!(
+                        level_codes(&crop, level),
+                        level_codes(&alone, level),
+                        "level {level} of {rect:?} in {w}x{h}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_without_mips_is_cropped_with_mips_of_its_own() {
+        let eng = an_engine_for_test_images();
+        let whole = GpuImage::upload(eng, 128, 128, &noisy_codes(128, 128));
+        let flat = whole.sampled_every(eng, 1).expect("a non-empty image");
+        assert_eq!(flat.0.as_ref().unwrap().tex.mip_level_count(), 1);
+        let rect = [0, 0, 64, 64];
+        let crop = flat.crop(eng, rect, None);
+        let alone = uploaded_part(&whole, rect);
+        assert_eq!(level_codes(&crop, 3), level_codes(&alone, 3));
+    }
+
+    #[test]
+    fn aligned_crops_take_their_mips_from_the_whole_without_building_any() {
+        let gpu = prism_core::testing::gpu();
+        let registry = prism_core::Registry::new(prism_core::DeviceLimits::MOBILE);
+        let eng = prism_core::engine::KeyedEngine::new(gpu, registry).engine;
+        let whole = GpuImage::upload(&eng, 1024, 512, &noisy_codes(1024, 512));
+        let mips_built_for = |rects: &[[u32; 4]]| {
+            let before = eng.debug_stats().gpu;
+            whole.crop_all(&eng, rects, None);
+            (eng.debug_stats().gpu - before).bind_groups_created
+        };
+        assert_eq!(mips_built_for(&[[0, 0, 512, 512], [512, 0, 1024, 512]]), 0);
+        assert_eq!(mips_built_for(&[[0, 0, 512, 512], [1, 0, 513, 512]]), 5);
     }
 
     #[test]
