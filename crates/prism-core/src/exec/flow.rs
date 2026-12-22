@@ -35,7 +35,7 @@ pub(super) enum KeptResults {
 pub(super) struct DraggedAnalysis {
     dragged: InstanceId,
     at: usize,
-    tile: Region,
+    tile: AnalysedTile,
 }
 
 impl<'a> Exec<'a> {
@@ -69,10 +69,9 @@ impl<'a> Exec<'a> {
         let mut img = None;
         let dragged_analysis = self.dragged_analysis(entries, &reqs);
         if let Some(analysis) = dragged_analysis
-            && let Some(prefix) = (self.eng.caches)
-                .analysis_before_the_dragged_tool(self.pass.plan.layout.key(), analysis.tile)
-            && prefix.entries_run <= analysis.at
-            && *keys.before(prefix.entries_run) == prefix.key
+            && let Some(prefix) = (self.eng.caches).analysis_before_the_dragged_tool(|kept| {
+                kept.entries_run <= analysis.at && *keys.before(kept.entries_run) == kept.key
+            })
         {
             img = Some(prefix.result);
             start = prefix.entries_run;
@@ -129,11 +128,24 @@ impl<'a> Exec<'a> {
     }
 
     fn dragged_analysis(&self, entries: &[StackEntry], reqs: &Reqs) -> Option<DraggedAnalysis> {
-        let dragged = self.pass.switches.keeps_the_analysis_before?;
-        Some(DraggedAnalysis {
+        let KeptAnalysis { dragged, read_by } = self.pass.switches.keeps_the_analysis?;
+        let at = index_holding(entries, dragged)?;
+        let region = *reqs.need_out.last()?;
+        let tile = AnalysedTile { read_by, region };
+        (self.runs_more_than_pixel_tools(&entries[..at])).then_some(DraggedAnalysis {
             dragged,
-            at: index_holding(entries, dragged)?,
-            tile: *reqs.need_out.last()?,
+            at,
+            tile,
+        })
+    }
+
+    fn runs_more_than_pixel_tools(&self, entries: &[StackEntry]) -> bool {
+        let runs = |e: &&StackEntry| !self.res.entries_noop(std::slice::from_ref(*e));
+        entries.iter().filter(runs).any(|e| match e {
+            StackEntry::Tool(inst) => {
+                !(self.res.tool(inst)).is_ok_and(|def| is_pixel_run(def, inst))
+            }
+            StackEntry::Masked(_) => true,
         })
     }
 
@@ -379,7 +391,6 @@ impl<'a> Exec<'a> {
                 {
                     self.eng.caches.keep_analysis_before_the_dragged_tool(
                         analysis.dragged,
-                        self.pass.plan.layout.key(),
                         analysis.tile,
                         AnalysisPrefix {
                             entries_run: first,

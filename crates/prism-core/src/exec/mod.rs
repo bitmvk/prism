@@ -21,9 +21,9 @@ pub(crate) use reqs::*;
 pub(crate) use tiles::*;
 
 use crate::cache::{
-    AnalysisBase, AnalysisBaseKey, AnalysisDevelop, AnalysisPrefix, AnalysisReader, DevelopInputs,
-    FrameKey, Key, MaskLayerKey, ProbeOutcome, ProxyContentKey, ProxyEntry, ProxyKey, ProxySlot,
-    RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
+    AnalysedTile, AnalysisBase, AnalysisBaseKey, AnalysisDevelop, AnalysisPrefix, AnalysisReader,
+    DevelopInputs, FrameKey, Key, MaskLayerKey, ProbeOutcome, ProxyContentKey, ProxyEntry,
+    ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
 };
 use crate::calibration::CameraCalibration;
 use crate::color::{Cct, WorkingSpace};
@@ -215,13 +215,19 @@ impl FramePixels {
 
 pub(crate) type CachedFramePixels = (Img, [f32; 2], [i32; 2]);
 
+#[derive(Clone, Copy)]
+struct KeptAnalysis {
+    dragged: InstanceId,
+    read_by: InstanceId,
+}
+
 pub(crate) struct Switches {
     caching: bool,
     develops_through_proxy: bool,
     live: Option<InstanceId>,
     cancellable: bool,
     base: Option<(Img, ReadScale)>,
-    keeps_the_analysis_before: Option<InstanceId>,
+    keeps_the_analysis: Option<KeptAnalysis>,
     output_sharpening: Option<Sharpening>,
 }
 
@@ -237,7 +243,7 @@ impl Switches {
             live,
             cancellable: true,
             base: None,
-            keeps_the_analysis_before: None,
+            keeps_the_analysis: None,
             output_sharpening: None,
         }
     }
@@ -267,9 +273,9 @@ impl Switches {
         }
     }
 
-    fn keeping_the_analysis_before(self, dragged: Option<InstanceId>) -> Self {
+    fn keeping_the_analysis_before(self, dragged: Option<InstanceId>, read_by: InstanceId) -> Self {
         Self {
-            keeps_the_analysis_before: dragged,
+            keeps_the_analysis: dragged.map(|dragged| KeptAnalysis { dragged, read_by }),
             ..self
         }
     }

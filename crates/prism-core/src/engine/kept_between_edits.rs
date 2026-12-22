@@ -295,61 +295,97 @@ fn range_mask() -> ToolDef {
     )
 }
 
-#[test]
-fn a_drag_below_a_range_mask_analyses_the_tools_before_the_dragged_one_once() {
-    let tools = [
-        image_filter("test.before", "reach = { render_px = 1 }"),
-        image_filter("test.dragged", ""),
-        range_mask(),
-        image_filter("test.inside", ""),
-    ];
-    let mut edited = Edited::with_tools(&tools);
-    let [before, dragged, range, inside] = &tools;
-    let [before, dragged, range] = [before, dragged, range].map(|def| edited.rec.instance(def));
-    let (before_id, dragged_id) = (before.id(), dragged.id());
-    edited.push(StackEntry::Tool(before));
-    edited.push(StackEntry::Tool(dragged));
-    edited.under_a_mask(range, vec![], inside);
-    let kept_after_a_frame = |edited: &mut Edited, id: InstanceId, strength: f32| {
-        edited.set(id, set_to("strength", strength));
+struct DragBelowARangeMask {
+    edited: Edited,
+    before: InstanceId,
+    dragged: InstanceId,
+}
+
+impl DragBelowARangeMask {
+    fn of(before: ToolDef, dragged: ToolDef) -> Self {
+        let tools = [
+            before,
+            dragged,
+            range_mask(),
+            image_filter("test.inside", ""),
+        ];
+        let mut edited = Edited::with_tools(&tools);
+        let [before, dragged, range, inside] = &tools;
+        let [before, dragged, range] = [before, dragged, range].map(|def| edited.rec.instance(def));
+        let (before_id, dragged_id) = (before.id(), dragged.id());
+        edited.push(StackEntry::Tool(before));
+        edited.push(StackEntry::Tool(dragged));
+        edited.under_a_mask(range, vec![], inside);
+        Self {
+            edited,
+            before: before_id,
+            dragged: dragged_id,
+        }
+    }
+
+    fn analysis_kept_after_setting(
+        &mut self,
+        id: InstanceId,
+        key: &'static str,
+        value: f32,
+    ) -> Option<Img> {
+        let Self {
+            edited, dragged, ..
+        } = self;
+        edited.set(id, set_to(key, value));
         let view = RenderRequest::full(RenderScale::SOURCE);
-        let render = Render::live_preview(view, dragged_id, NEVER_STALE);
+        let render = Render::live_preview(view, *dragged, NEVER_STALE);
         edited.eng.render(&edited.rec, &render, Display).unwrap();
         let mut kept = edited.eng.caches.analyses_kept_by_the_drag();
-        assert_eq!(kept.len(), 1);
-        kept.remove(0).result.img
-    };
-    let first = kept_after_a_frame(&mut edited, dragged_id, 0.1);
-    let second = kept_after_a_frame(&mut edited, dragged_id, 0.2);
-    assert!(second.same_texture(&first));
-    let with_another_tool_edited = kept_after_a_frame(&mut edited, before_id, 0.3);
-    assert!(!with_another_tool_edited.same_texture(&first));
-    edited.eng.caches.follow_the_drag(None);
-    assert!(edited.eng.caches.analyses_kept_by_the_drag().is_empty());
+        assert!(kept.len() <= 1, "this photo is one tile");
+        Some(kept.pop()?.result.img)
+    }
+
+    fn analysis_kept_after_dragging(&mut self, key: &'static str, to: f32) -> Option<Img> {
+        self.analysis_kept_after_setting(self.dragged, key, to)
+    }
+}
+
+fn reaching_one_px(id: &str) -> ToolDef {
+    image_filter(id, "reach = { render_px = 1 }")
 }
 
 #[test]
-fn a_dragged_crop_keeps_the_analysis_of_its_newest_layout_only() {
-    let tools = [
-        image_filter("test.before", "reach = { render_px = 1 }"),
-        frame_shortening_geometry(),
-        range_mask(),
-        image_filter("test.inside", ""),
-    ];
-    let mut edited = Edited::with_tools(&tools);
-    let [before, crop, range, inside] = &tools;
-    let [before, crop, range] = [before, crop, range].map(|def| edited.rec.instance(def));
-    let crop_id = crop.id();
-    edited.push(StackEntry::Tool(before));
-    edited.push(StackEntry::Tool(crop));
-    edited.under_a_mask(range, vec![], inside);
-    for strength in [0.1, 0.5, 0.9] {
-        edited.set(crop_id, set_to("strength", strength));
-        let view = RenderRequest::full(RenderScale::SOURCE);
-        let render = Render::live_preview(view, crop_id, NEVER_STALE);
-        edited.eng.render(&edited.rec, &render, Display).unwrap();
-        assert_eq!(edited.eng.caches.analyses_kept_by_the_drag().len(), 1);
-    }
+fn a_drag_below_a_range_mask_analyses_the_tools_before_the_dragged_one_once() {
+    let before = reaching_one_px("test.before");
+    let mut drag = DragBelowARangeMask::of(before, image_filter("test.dragged", ""));
+    let first = drag.analysis_kept_after_dragging("strength", 0.1).unwrap();
+    let second = drag.analysis_kept_after_dragging("strength", 0.2).unwrap();
+    assert!(second.same_texture(&first));
+    let with_another_tool_edited = drag.analysis_kept_after_setting(drag.before, "strength", 0.3);
+    assert!(with_another_tool_edited.is_none());
+}
+
+#[test]
+fn a_drag_that_makes_a_new_layout_each_frame_reuses_the_analysis_the_layout_leaves_alone() {
+    let dragged = reaching_by_hook(image_filter("test.dragged", "reach = { hook = true }"));
+    let mut drag = DragBelowARangeMask::of(reaching_one_px("test.before"), dragged);
+    let first = drag.analysis_kept_after_dragging("size", 5.0).unwrap();
+    let layout = drag.edited.layout();
+    let second = drag.analysis_kept_after_dragging("size", 9.0).unwrap();
+    assert!(!Arc::ptr_eq(&layout, &drag.edited.layout()));
+    assert!(second.same_texture(&first));
+}
+
+#[test]
+fn a_dragged_crop_reuses_the_analysis_of_the_frame_it_crops() {
+    let before = reaching_one_px("test.before");
+    let mut drag = DragBelowARangeMask::of(before, frame_shortening_geometry());
+    let [first, second, third] = [0.1, 0.5, 0.9]
+        .map(|strength| (drag.analysis_kept_after_dragging("strength", strength)).unwrap());
+    assert!(second.same_texture(&first) && third.same_texture(&first));
+}
+
+#[test]
+fn a_drag_keeps_no_analysis_of_pixel_tools_as_they_run_again_in_one_dispatch() {
+    let mut drag = DragBelowARangeMask::of(halving(), image_filter("test.dragged", ""));
+    let kept = drag.analysis_kept_after_dragging("strength", 0.1);
+    assert!(kept.is_none());
 }
 
 fn halving() -> ToolDef {

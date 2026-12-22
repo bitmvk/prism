@@ -722,7 +722,7 @@ fn at_the_phone_budget_a_drag_above_three_range_layers_rebuilds_no_range_mask_or
 }
 
 #[test]
-fn a_drag_below_a_range_mask_shows_what_a_cold_render_shows() {
+fn a_drag_below_two_range_masks_shows_what_a_cold_render_shows() {
     let (warm, cold) = (engine(), engine());
     for eng in [&warm, &cold] {
         eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
@@ -736,21 +736,27 @@ fn a_drag_below_a_range_mask_shows_what_a_cold_render_shows() {
     let above = push(&warm, &mut rec, "bitmvk.presence", |p| {
         set_field(p, "presence", "texture", 30.0f32)
     });
-    let range = range_layer(&warm, &mut rec, 0.3, 0.6);
-    push_range(&warm, &mut rec, vec![range]);
+    for (lo, hi) in [(0.3, 0.6), (0.5, 0.9)] {
+        let range = range_layer(&warm, &mut rec, lo, hi);
+        push_range(&warm, &mut rec, vec![range]);
+    }
 
     let fit = RenderRequest::full(RenderScale::new(0.4));
     let zoomed = RenderRequest::full(RenderScale::SOURCE)
         .region(prism_core::Region::new(900, 300, 512, 384));
-    let edits: [(InstanceId, &str, &str, f32); 6] = [
+    let edits: [(InstanceId, &str, &str, f32); 9] = [
         (dragged, "tone", "exposure", 0.2),
         (dragged, "tone", "exposure", 0.5),
+        (dragged, "tone", "shadows", 20.0),
+        (dragged, "tone", "shadows", 35.0),
+        (dragged, "tone", "shadows", 0.0),
         (below, "presence", "clarity", 10.0),
         (dragged, "tone", "exposure", 0.7),
         (above, "presence", "texture", 60.0),
         (dragged, "tone", "exposure", 0.4),
     ];
     for (view, req) in [("fit", fit), ("zoomed", zoomed)] {
+        warm.clear_caches();
         for (id, group, key, value) in edits {
             rec.edit(warm.registry(), |rec| {
                 let inst = rec.find_mut(id).unwrap();

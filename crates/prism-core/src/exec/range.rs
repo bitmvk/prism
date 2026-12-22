@@ -71,7 +71,7 @@ impl<'a> Exec<'a> {
                 scale,
                 Stop::Before(ms.id),
                 Switches::direct_from(Some((base, scale)))
-                    .keeping_the_analysis_before(self.pass.switches.live),
+                    .keeping_the_analysis_before(self.pass.switches.live, ms.id),
             )?;
             let prefilter = self.in_sub_pass(pass, |ex| {
                 let out = ex.whole_out();
