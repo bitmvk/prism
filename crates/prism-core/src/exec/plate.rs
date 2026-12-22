@@ -1,3 +1,4 @@
+use super::masks::LivePart;
 use super::*;
 use crate::internal::{
     PlateChooseParams, PlateFuseParams, PlateGatherHParams, PlateGatherVParams, PlateSide,
@@ -67,38 +68,22 @@ impl<'a> Exec<'a> {
     }
 
     pub(super) fn plate_key(&self, mask: &Mask) -> u64 {
-        let layers = (mask.layers.iter())
-            .map(|l| {
-                (
-                    self.res.instance_key(&l.source),
-                    l.combine,
-                    l.density,
-                    l.invert,
-                )
-            })
-            .collect::<Vec<_>>();
-        ("the plate under", layers, mask.invert).content_hash()
+        ("the plate under", self.layers_key(mask), mask.invert).content_hash()
     }
 
     pub(super) fn plate(
         &mut self,
+        ms: &MaskStack,
         input: &FramePixels,
         split: &MatteSplit,
-        invert: bool,
+        input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
         let site = self.site_of(input, self.pass.scale);
-        let (mut fore, mut back) = (input.img.clone(), input.img.clone());
-        for gather in gathers(self.render_px_per_long_edge()) {
-            let fore_nearby = self.gathered(input, site, split, &fore, PlateSide::Fore, gather)?;
-            let back_nearby = self.gathered(input, site, split, &back, PlateSide::Back, gather)?;
-            let nearby = [&fore_nearby, &back_nearby];
-            fore = self.fused(input, site, split, nearby, PlateSide::Fore)?;
-            back = self.fused(input, site, split, nearby, PlateSide::Back)?;
-        }
+        let [fore, back] = self.plate_estimates(ms, input, split, input_key)?;
         let plate = self.texture(input.img.size, crate::wgsl::WORKING, "plate");
         self.internal(
             PlateChooseParams {
-                invert: invert as u32,
+                invert: ms.mask.invert as u32,
             },
             input,
             site,
@@ -113,6 +98,50 @@ impl<'a> Exec<'a> {
             plate.size,
         )?;
         Ok(plate)
+    }
+
+    fn plate_estimates(
+        &mut self,
+        ms: &MaskStack,
+        input: &FramePixels,
+        split: &MatteSplit,
+        input_key: Option<&Key<FrameKey>>,
+    ) -> Result<[Img; 2]> {
+        let matte_at = (self.matte_layer(&ms.mask)?).expect("a plate goes under a matte");
+        let matte_key = self.res.instance_key(&ms.mask.layers[matte_at].source);
+        let keys = input_key.map(|k| {
+            [PlateSide::Fore, PlateSide::Back]
+                .map(|side| k.then(("plate estimate", matte_key, side.code())))
+        });
+        if let Some([fore, back]) = &keys
+            && let (Some(fore), Some(back)) = (self.kept_image(fore), self.kept_image(back))
+        {
+            return Ok([fore, back]);
+        }
+        let estimates = self.new_plate_estimates(input, split)?;
+        let another_layer_is_live =
+            matches!(self.live_part_of(ms), Some(LivePart::MaskLayer(at)) if at != matte_at);
+        if let Some(keys) = keys
+            && another_layer_is_live
+        {
+            for (key, estimate) in keys.into_iter().zip(&estimates) {
+                self.keep_image(key, estimate, input);
+            }
+        }
+        Ok(estimates)
+    }
+
+    fn new_plate_estimates(&mut self, input: &FramePixels, split: &MatteSplit) -> Result<[Img; 2]> {
+        let site = self.site_of(input, self.pass.scale);
+        let (mut fore, mut back) = (input.img.clone(), input.img.clone());
+        for gather in gathers(self.render_px_per_long_edge()) {
+            let fore_nearby = self.gathered(input, site, split, &fore, PlateSide::Fore, gather)?;
+            let back_nearby = self.gathered(input, site, split, &back, PlateSide::Back, gather)?;
+            let nearby = [&fore_nearby, &back_nearby];
+            fore = self.fused(input, site, split, nearby, PlateSide::Fore)?;
+            back = self.fused(input, site, split, nearby, PlateSide::Back)?;
+        }
+        Ok([fore, back])
     }
 
     fn gathered(

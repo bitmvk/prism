@@ -173,9 +173,8 @@ pub(crate) fn choose(
         }
         return;
     }
-    s.live_edit = (progress == Progress::GestureStep).then_some(id);
     let mut chosen = Ok(());
-    s.apply(Change::recorded(progress), |rec| {
+    s.apply_to_instance(id, progress, |rec| {
         if let Some(inst) = rec.find_mut(id) {
             chosen = inst.change_params(def, |params| {
                 apply_choices(def, params, &choices, ctx.as_ref())

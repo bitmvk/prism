@@ -1242,3 +1242,38 @@ fn a_developed_render_is_the_base_of_a_full_render_at_the_same_scale_from_the_sa
         "the developed render is the full render's base"
     );
 }
+
+#[test]
+fn a_curve_histogram_refresh_reads_the_develop_of_the_one_before() {
+    let input_of_the_curve = |eng: &Engine, rec: &EditRecord, curve| {
+        let fit = RenderRequest::full(RenderScale::new(0.25)).develop_at(RenderScale::new(0.5));
+        let render = Render::preview(fit, prism_core::render::NEVER_STALE).in_background();
+        let input = prism_core::render::InputInItsFrame(curve);
+        eng.render(rec, &render, input).unwrap().0.data
+    };
+    let photo_with_a_curve = |eng: &Engine| {
+        let mut rec = mosaiced(eng, "histogram");
+        let tone = push(eng, &mut rec, "bitmvk.tone", |_| {});
+        let curve = push(eng, &mut rec, "bitmvk.tone_curve", |_| {});
+        (rec, tone, curve)
+    };
+    let brighten = |eng: &Engine, rec: &mut EditRecord, tone| {
+        rec.edit(eng.registry(), |rec| {
+            let mut params = (rec.find_mut(tone).unwrap()).params_checked_on_drop(eng.registry());
+            set_field(&mut params, "tone", "exposure", 0.7f32)
+        })
+    };
+    let eng = engine();
+    let (mut rec, tone, curve) = photo_with_a_curve(&eng);
+    let before_the_edit = input_of_the_curve(&eng, &rec, curve);
+    let developed = eng.debug_stats().direct_develops;
+    brighten(&eng, &mut rec, tone);
+    let refreshed = input_of_the_curve(&eng, &rec, curve);
+    assert_eq!(eng.debug_stats().direct_develops, developed);
+    assert_ne!(refreshed, before_the_edit);
+
+    let fresh_eng = engine();
+    let (mut rec, tone, curve) = photo_with_a_curve(&fresh_eng);
+    brighten(&fresh_eng, &mut rec, tone);
+    assert!(refreshed == input_of_the_curve(&fresh_eng, &rec, curve));
+}

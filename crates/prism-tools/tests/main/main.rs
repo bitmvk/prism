@@ -20,6 +20,7 @@ mod integer_output;
 mod lens_blur;
 mod lens_lookup;
 mod lens_warp;
+mod live_drags;
 mod luau_bake;
 mod luau_bench;
 mod luau_example;

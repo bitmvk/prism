@@ -1,6 +1,6 @@
-use crate::edit::BlobContent;
+use crate::edit::{BlobContent, InstanceId};
 use crate::error::{ToolFailure, ToolFailures};
-use crate::exec::{CachedFramePixels, LayerRaster, RangeInput};
+use crate::exec::{CachedFramePixels, LayerRaster, RangeInput, Region};
 use crate::gpu::{Img, LutVolume, RecordingKit, ScratchPool};
 use crate::io::SourceImage;
 use crate::lock::Leaf;
@@ -10,6 +10,7 @@ use crate::resolve::RunView;
 use crate::tool::{CpuImage, ParamReads, ProbeValue, Recorded};
 use crate::util::{ContentHash, Lru, mix};
 use std::any::Any;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -369,6 +370,10 @@ impl Store {
         Store::Scratch,
     ];
 
+    fn lends_to_a_drag(self) -> bool {
+        !matches!(self, Store::Frames | Store::MaskLayers | Store::Scratch)
+    }
+
     const fn phone_share(self) -> u64 {
         match self {
             Store::Frames => 76 * MIB,
@@ -542,7 +547,6 @@ trait Budgeted {
     fn trim(&mut self);
     fn clear(&mut self);
     fn forget_source(&mut self, id: &str);
-    #[cfg(any(test, feature = "test-util"))]
     fn bytes(&self) -> u64;
 }
 
@@ -563,7 +567,6 @@ impl<K: Eq + Hash + Clone + OfSource, V> Budgeted for Lru<K, V> {
         self.retain(|k| !k.of_source(id));
     }
 
-    #[cfg(any(test, feature = "test-util"))]
     fn bytes(&self) -> u64 {
         Lru::bytes(self)
     }
@@ -584,7 +587,6 @@ impl Budgeted for ScratchPool {
 
     fn forget_source(&mut self, _: &str) {}
 
-    #[cfg(any(test, feature = "test-util"))]
     fn bytes(&self) -> u64 {
         ScratchPool::bytes(self)
     }
@@ -624,6 +626,21 @@ impl Drop for Hold<'_> {
     }
 }
 
+const IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS: u64 = 4;
+
+type DraggedTile = (Region, u32);
+
+struct Drag {
+    of: InstanceId,
+    passes: HashMap<DraggedTile, PassesSeen>,
+}
+
+struct PassesSeen {
+    input: u64,
+    outputs: Vec<Option<u64>>,
+    changed: Vec<bool>,
+}
+
 pub(crate) struct Caches {
     total: Leaf<u64>,
     frames: Leaf<Lru<Key<FrameKey>, CachedFramePixels>>,
@@ -643,6 +660,7 @@ pub(crate) struct Caches {
     data_buffers: Leaf<Lru<Key<DataKey>, wgpu::Buffer>>,
     scratch: Leaf<ScratchPool>,
     recording_kits: Leaf<Vec<RecordingKit>>,
+    drag: Leaf<Option<Drag>>,
     pub(crate) tool_failures: ToolFailures,
 }
 
@@ -670,6 +688,7 @@ impl Caches {
             data_buffers: lru(Store::DataBuffers, total),
             scratch: Leaf::new(ScratchPool::new(Store::Scratch.share_of(total))),
             recording_kits: Leaf::default(),
+            drag: Leaf::default(),
             tool_failures: ToolFailures::default(),
         }
     }
@@ -700,6 +719,35 @@ impl Caches {
         for s in Store::ALL {
             self.store(s).lock().set_budget(s.share_of(total));
         }
+        self.lend_idle_shares_to_the_drag();
+    }
+
+    fn lend_idle_shares_to_the_drag(&self) {
+        if self.drag.lock().is_none() {
+            return;
+        }
+        let total = self.total();
+        let idle: u64 = (Store::ALL.into_iter())
+            .filter(|s| s.lends_to_a_drag())
+            .map(|s| {
+                s.share_of(total)
+                    .saturating_sub(self.store(s).lock().bytes())
+            })
+            .sum();
+        let for_mask_layers =
+            Store::MaskLayers.share_of(total) + idle / IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS;
+        let mask_layers_hold = {
+            let mut mask_layers = self.mask_layers.lock();
+            mask_layers.set_budget(for_mask_layers);
+            mask_layers.bytes()
+        };
+        let for_both = Store::Frames.share_of(total) + Store::MaskLayers.share_of(total) + idle;
+        let for_frames = for_both.saturating_sub(mask_layers_hold);
+        self.frames.lock().set_budget(for_frames);
+    }
+
+    pub(crate) fn frames_budget(&self) -> u64 {
+        self.frames.lock().budget()
     }
 
     pub(crate) fn total(&self) -> u64 {
@@ -719,6 +767,53 @@ impl Caches {
         for s in Store::ALL {
             self.store(s).lock().trim();
         }
+    }
+
+    pub(crate) fn follow_the_drag(&self, live: Option<InstanceId>) {
+        let mut drag = self.drag.lock();
+        if drag.as_ref().map(|drag| drag.of) != live {
+            *drag = live.map(|of| Drag {
+                of,
+                passes: HashMap::new(),
+            });
+        }
+        drop(drag);
+        match live {
+            Some(_) => self.lend_idle_shares_to_the_drag(),
+            None => {
+                for s in [Store::Frames, Store::MaskLayers] {
+                    let share = self.share(s);
+                    self.store(s).lock().set_budget(share);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn passes_changed_by_the_drag(
+        &self,
+        of: InstanceId,
+        tile: DraggedTile,
+        input: u64,
+        outputs: Vec<Option<u64>>,
+    ) -> Option<Vec<bool>> {
+        let mut drag = self.drag.lock();
+        let seen_in = &mut drag.as_mut().filter(|drag| drag.of == of)?.passes;
+        let Some(seen) = seen_in.get_mut(&tile).filter(|seen| seen.input == input) else {
+            let changed = vec![false; outputs.len()];
+            let first = PassesSeen {
+                input,
+                outputs,
+                changed,
+            };
+            seen_in.insert(tile, first);
+            return None;
+        };
+        let now_and_before = outputs.iter().zip(&seen.outputs);
+        for (changed, (now, before)) in seen.changed.iter_mut().zip(now_and_before) {
+            *changed |= now.is_some() && before.is_some() && now != before;
+        }
+        seen.outputs = outputs;
+        Some(seen.changed.clone())
     }
 
     pub(crate) fn release_idle(&self) {
@@ -762,6 +857,7 @@ impl Caches {
     ) -> Arc<K::Value> {
         let value = hold.keep_if_read_again::<K>(Arc::new(value));
         K::lru(self).lock().put(key, value.clone(), bytes);
+        self.lend_idle_shares_to_the_drag();
         value
     }
 
@@ -836,6 +932,7 @@ impl Caches {
         self.blob_textures
             .lock()
             .put(blob.clone(), img.clone(), bytes);
+        self.lend_idle_shares_to_the_drag();
         Some(img)
     }
 
@@ -853,6 +950,8 @@ impl Caches {
         if !binned {
             proxies.retain(|(source, binned)| !(*binned && *source == id));
         }
+        drop(proxies);
+        self.lend_idle_shares_to_the_drag();
     }
 
     pub(crate) fn analysis_base(
@@ -874,6 +973,7 @@ impl Caches {
         let slot = (base.key.source.clone(), base.reader);
         let base = hold.keep(Arc::new(base));
         self.analysis_bases.lock().put(slot, base, bytes);
+        self.lend_idle_shares_to_the_drag();
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -1182,5 +1282,51 @@ mod tests {
             1,
             "the entry is freed when the render's hold drops"
         );
+    }
+
+    fn held_and_promised(caches: &Caches) -> u64 {
+        let held: u64 = (Store::ALL.into_iter())
+            .filter(|s| !matches!(s, Store::Frames | Store::Scratch))
+            .map(|s| caches.bytes(s))
+            .sum();
+        held + caches.frames_budget() + caches.share(Store::Scratch)
+    }
+
+    fn hold_a_probe_input(caches: &Caches, content: u64, bytes: u64) {
+        let hold = Hold::new(caches);
+        let key = Key::<ProbeInputKey>::of_content(content);
+        caches.put(
+            key,
+            CpuImage {
+                size: crate::geom::Size::new(0, 0),
+                data: Vec::new(),
+            },
+            bytes,
+            &hold,
+        );
+    }
+
+    #[test]
+    fn a_drag_borrows_only_what_other_stores_do_not_hold() {
+        const DRAGGED: InstanceId = InstanceId(1);
+        for total in [256 * MIB, PHONE_CACHE_TOTAL, DESKTOP_CACHE_TOTAL] {
+            let caches = Caches::new(total);
+            let most = total - binned_sources_reserve_of(total);
+            let share = caches.share(Store::Frames);
+            caches.follow_the_drag(Some(DRAGGED));
+            let lent = caches.frames_budget();
+            assert!(lent > share, "{lent} of {share}");
+            assert!(held_and_promised(&caches) <= most);
+            const HELD_BY_ANOTHER_STORE: u64 = MIB;
+            hold_a_probe_input(&caches, 1, HELD_BY_ANOTHER_STORE);
+            assert_eq!(
+                caches.frames_budget(),
+                lent - HELD_BY_ANOTHER_STORE,
+                "a store that needs its share again gets it back at once"
+            );
+            assert!(held_and_promised(&caches) <= most);
+            caches.follow_the_drag(None);
+            assert_eq!(caches.frames_budget(), share, "the loan ends with the drag");
+        }
     }
 }

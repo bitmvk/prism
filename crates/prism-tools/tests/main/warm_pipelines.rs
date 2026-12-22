@@ -2,7 +2,8 @@ use crate::common;
 use common::*;
 use prism_core::engine::KeepWarming;
 use prism_core::io::Cfa;
-use prism_core::{Size, ToolId};
+use prism_core::render::{Encoded, Render};
+use prism_core::{RenderRequest, RenderScale, Size, ToolId};
 
 const RAW_NOISE_REDUCTION: &str = "bitmvk.raw.noise_reduction";
 
@@ -60,6 +61,8 @@ fn a_warmed_raw_develop_renders_a_mosaic_without_compiling_another_pipeline() {
     assert!(!warmed.stopped_early);
     let before = compiled_pipelines(&eng);
     render(&eng, &rec);
+    let shrunk = Render::final_render(RenderRequest::full(RenderScale::new(0.25)));
+    eng.render(&rec, &shrunk, Encoded).unwrap();
     assert_eq!(
         compiled_pipelines(&eng),
         before,

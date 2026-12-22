@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 pub(super) struct Input<'i> {
@@ -13,6 +14,12 @@ impl<'i> Input<'i> {
             origin: frame_px.origin,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct MaskInput<'m> {
+    pub(super) img: &'m Img,
+    pub(super) key: Option<&'m Key<FrameKey>>,
 }
 
 pub(super) struct Binds<'b> {
@@ -40,12 +47,85 @@ fn per_cfa_color([r, g, b]: [f32; 3]) -> [f32; 4] {
     [r, g, b, NO_FOURTH_CFA_COLOR]
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct InsideTheResample<'r> {
+    pub(super) resample_params: &'r [u8],
+    pub(super) resampled: &'r Img,
+}
+
 const PASS_OUTPUT: &str = "pass output";
-const FRAMES_SHARE_PER_SHARE_OF_KEPT_PASS_OUTPUTS: u64 = 4;
+const FRAMES_A_DRAG_READS_BESIDE_PASS_OUTPUTS: u64 = 3;
 
 fn pass_output_size(input: Size, pass: &crate::tool::Pass) -> Size {
     let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
     Size::new(f(input.w), f(input.h))
+}
+
+fn steady_passes(
+    changing: &[bool],
+    output_keys: &[Option<Key<FrameKey>>],
+    feeders: &[Vec<usize>],
+) -> Vec<bool> {
+    let mut steady: Vec<bool> = Vec::with_capacity(changing.len());
+    for (i, feeders) in feeders.iter().enumerate() {
+        let its_inputs_are_steady = feeders.iter().all(|&from| steady[from]);
+        steady.push(!changing[i] && output_keys[i].is_some() && its_inputs_are_steady);
+    }
+    steady
+}
+
+#[derive(Clone, Copy)]
+struct PassToKeep {
+    texels: u64,
+    bytes: u64,
+}
+
+fn outputs_worth_keeping(
+    passes: &[PassToKeep],
+    read_by_what_changes: BTreeSet<usize>,
+    steady: &[usize],
+    budget: u64,
+    runs_with: impl Fn(&BTreeSet<usize>) -> Vec<bool>,
+) -> BTreeSet<usize> {
+    let bytes_of = |kept: &BTreeSet<usize>| kept.iter().map(|&i| passes[i].bytes).sum::<u64>();
+    if bytes_of(&read_by_what_changes) <= budget {
+        return read_by_what_changes;
+    }
+    let texels_left_with = |kept: &BTreeSet<usize>| {
+        let runs = runs_with(kept);
+        (passes.iter().zip(runs))
+            .filter(|(_, runs)| *runs)
+            .map(|(pass, _)| pass.texels)
+            .sum::<u64>()
+    };
+    let mut kept = BTreeSet::new();
+    let mut texels_left = texels_left_with(&kept);
+    loop {
+        let room = budget - bytes_of(&kept);
+        let best = (steady.iter())
+            .filter(|&&i| !kept.contains(&i) && passes[i].bytes <= room)
+            .map(|&i| {
+                let mut with_it = kept.clone();
+                with_it.insert(i);
+                let saved = texels_left - texels_left_with(&with_it);
+                (saved as f64 / passes[i].bytes as f64, with_it)
+            })
+            .max_by(|(a, ..), (b, ..)| a.total_cmp(b));
+        match best {
+            Some((saved_per_byte, with_the_best)) if saved_per_byte > 0.0 => {
+                texels_left = texels_left_with(&with_the_best);
+                kept = with_the_best.clone();
+                for i in with_the_best {
+                    kept.remove(&i);
+                    let is_still_read = texels_left_with(&kept) != texels_left;
+                    if is_still_read {
+                        kept.insert(i);
+                    }
+                }
+            }
+            _ => return kept,
+        }
+    }
 }
 
 struct KeptPassOutputs {
@@ -416,9 +496,34 @@ impl<'a> Exec<'a> {
         &mut self,
         inst: &Instance,
         input: &FramePixels,
-        mask: Option<&Img>,
+        mask: Option<MaskInput>,
         scale: ReadScale,
         input_key: Option<&Key<FrameKey>>,
+    ) -> Result<Img> {
+        self.run_graph_with_its_last_pass(inst, input, mask, scale, input_key, None)
+    }
+
+    pub(super) fn last_pass_can_run_inside_the_resample(&self, inst: &Instance) -> Result<bool> {
+        let def = self.res.tool(inst)?;
+        let Some((graph, last)) = (def.kind.graph()).and_then(|g| Some((g, g.passes.last()?)))
+        else {
+            return Ok(false);
+        };
+        Ok(last.writes.name == graph.output
+            && def.pass_enabled(last, inst.params())
+            && !self.keeps_pass_outputs_of(inst)
+            && writes_what_a_resample_reads(last)
+            && self.pass_unit_of(def, graph, last)?.run_can_repeat)
+    }
+
+    pub(super) fn run_graph_with_its_last_pass(
+        &mut self,
+        inst: &Instance,
+        input: &FramePixels,
+        mask: Option<MaskInput>,
+        scale: ReadScale,
+        input_key: Option<&Key<FrameKey>>,
+        last_pass: Option<InsideTheResample>,
     ) -> Result<Img> {
         let def = self.res.tool(inst)?;
         let graph = def
@@ -441,7 +546,7 @@ impl<'a> Exec<'a> {
         let mut site = self.site_of(input, scale);
         site.probe = Some(inst.id());
         let kept = match input_key.filter(|_| self.keeps_pass_outputs_of(inst)) {
-            Some(key) => self.kept_pass_outputs(def, graph, inst, input, site, key)?,
+            Some(key) => self.kept_pass_outputs(graph, inst, input, mask, site, key)?,
             None => KeptPassOutputs::none(graph),
         };
         for (i, pass) in graph.passes.iter().enumerate() {
@@ -457,7 +562,7 @@ impl<'a> Exec<'a> {
                 if let Some(fb) = &pass.fallback {
                     let alias = match fb {
                         TexRef::Input => input.img.clone(),
-                        TexRef::Mask => mask.expect(MASK_ONLY_INSIDE_A_MASK).clone(),
+                        TexRef::Mask => mask.expect(MASK_ONLY_INSIDE_A_MASK).img.clone(),
                         TexRef::Coverage => unreachable!("validation refuses this fallback"),
                         TexRef::Intermediate(n) => {
                             inter.get(n).cloned().ok_or_else(|| EngineError::Tool {
@@ -473,12 +578,18 @@ impl<'a> Exec<'a> {
                 }
                 continue;
             }
-            let unit = self.pass_unit_of(def, graph, pass)?;
+            let is_last = i + 1 == graph.passes.len();
+            let inside_the_resample = last_pass.filter(|_| is_last);
+            let unit = match inside_the_resample {
+                Some(_) => self.pass_inside_the_resample_unit_of(def, graph, pass)?,
+                None => self.pass_unit_of(def, graph, pass)?,
+            };
             let size = pass_output_size(input.img.size, pass);
             let format = crate::wgsl::assemble::tex_format(pass.writes.format);
-            let out = match pass.form.writes_every_texel() {
-                true => self.texture(size, format, &pass.name),
-                false => self.zeroed_texture(size, format, &pass.name),
+            let out = match (inside_the_resample, pass.form.writes_every_texel()) {
+                (Some(resample), _) => resample.resampled.clone(),
+                (None, true) => self.texture(size, format, &pass.name),
+                (None, false) => self.zeroed_texture(size, format, &pass.name),
             };
             #[cfg(feature = "test-util")]
             if let (crate::tool::PassForm::Raw(crate::tool::PassWrites::EveryTexel), Some(marker)) =
@@ -491,7 +602,9 @@ impl<'a> Exec<'a> {
                 for r in &pass.reads {
                     match r {
                         TexRef::Input => {}
-                        TexRef::Mask => g2.push(Res::Tex(mask.expect(MASK_ONLY_INSIDE_A_MASK))),
+                        TexRef::Mask => {
+                            g2.push(Res::Tex(mask.expect(MASK_ONLY_INSIDE_A_MASK).img));
+                        }
                         TexRef::Coverage => g2.push(Res::Tex(&coverage)),
                         TexRef::Intermediate(n) => {
                             let t = inter.get(n).ok_or_else(|| EngineError::Tool {
@@ -513,12 +626,12 @@ impl<'a> Exec<'a> {
                     Input::of(input),
                     site,
                     Binds {
-                        staged_params: None,
+                        staged_params: inside_the_resample.map(|r| r.resample_params),
                         image_under_dabs: None,
                         g1: &g1,
                         g2: &g2,
                     },
-                    size,
+                    out.size,
                 );
             }
             if let Some(key) = kept.keys.get(&i) {
@@ -553,81 +666,158 @@ impl<'a> Exec<'a> {
         self.eng.unit(key, || pass_unit(def, graph, pass))
     }
 
+    fn shared_content_read(&self, reads: &PassReads, def: &Tool, inst: &Instance) -> u64 {
+        use crate::wgsl::ToolTexture;
+        let shared = &self.pass.plan.uniforms.res;
+        let blobs = self.rec().blobs();
+        let blob_contents: Vec<_> = (crate::wgsl::tool_textures(&def.params).iter())
+            .filter(|_| reads.tool_textures)
+            .filter_map(|texture| match texture {
+                ToolTexture::Blob(key) => Some(
+                    (inst.params())
+                        .at_as::<Option<BlobRef>>(&ParamPath::key(key))
+                        .flatten()
+                        .and_then(|r| blobs.content_of(&r)),
+                ),
+                ToolTexture::ValueOfEachCode => None,
+            })
+            .collect();
+        (
+            reads.atlas.then(|| shared.atlas_content()),
+            reads.luts.then(|| shared.lut_content()),
+            reads.data.then(|| shared.data_content()),
+            blob_contents,
+        )
+            .content_hash()
+    }
+
+    fn pass_inside_the_resample_unit_of(
+        &self,
+        def: &Tool,
+        graph: &crate::tool::FilterGraph,
+        pass: &crate::tool::Pass,
+    ) -> Result<Arc<ShaderUnit>> {
+        let key = ShaderUnitKey::PassInsideTheResample {
+            tool: ToolVersion::of(def),
+            pass: pass.name.clone(),
+        };
+        (self.eng).unit(key, || pass_inside_the_resample_unit(def, graph, pass))
+    }
+
     fn keeps_pass_outputs_of(&self, inst: &Instance) -> bool {
         self.pass.switches.caching && self.pass.switches.live == Some(inst.id())
     }
 
     fn kept_pass_outputs(
         &self,
-        def: &Tool,
         graph: &crate::tool::FilterGraph,
         inst: &Instance,
         input: &FramePixels,
+        mask: Option<MaskInput>,
         site: Site,
         input_key: &Key<FrameKey>,
     ) -> Result<KeptPassOutputs> {
+        let def = self.res.tool(inst)?;
         let probe = self.pass.plan.probes.get(&inst.id()).map(|p| p.hash);
-        let mut key_of: HashMap<&str, Option<Key<FrameKey>>> = HashMap::new();
+        let uniform = self.pass.plan.uniforms.of(inst);
+        let mut origin_of: HashMap<&str, (Option<Key<FrameKey>>, Option<usize>)> = HashMap::new();
         let mut output_keys: Vec<Option<Key<FrameKey>>> = Vec::with_capacity(graph.passes.len());
-        let mut read_by_what_params_change: Vec<Key<FrameKey>> = Vec::new();
-        for pass in &graph.passes {
-            let read_key = |r: &TexRef| match r {
-                TexRef::Input => Some(input_key.clone()),
-                TexRef::Intermediate(n) => key_of.get(n.as_str()).cloned().flatten(),
-                TexRef::Mask | TexRef::Coverage => None,
+        let mut feeders: Vec<Vec<usize>> = Vec::with_capacity(graph.passes.len());
+        let mut reads_params: Vec<bool> = Vec::with_capacity(graph.passes.len());
+        for (i, pass) in graph.passes.iter().enumerate() {
+            let origin = |r: &TexRef| match r {
+                TexRef::Input => (Some(input_key.clone()), None),
+                TexRef::Intermediate(n) => {
+                    origin_of.get(n.as_str()).cloned().unwrap_or((None, None))
+                }
+                TexRef::Mask => (mask.and_then(|mask| mask.key.cloned()), None),
+                TexRef::Coverage => (Some(input_key.clone()), None),
             };
             if !def.pass_enabled(pass, inst.params()) {
                 if let Some(fb) = &pass.fallback {
-                    key_of.insert(&pass.writes.name, read_key(fb));
+                    let origin = origin(fb);
+                    origin_of.insert(&pass.writes.name, origin);
                 }
                 output_keys.push(None);
+                feeders.push(Vec::new());
+                reads_params.push(false);
                 continue;
             }
             let unit = self.pass_unit_of(def, graph, pass)?;
-            let read_keys: Option<Vec<Key<FrameKey>>> = pass.reads.iter().map(read_key).collect();
-            let key = match (unit.reads, read_keys) {
-                (PassReads::OnlyItsImagesAndSite, Some(reads)) => {
-                    let digests: Vec<u64> = reads.iter().map(Key::digest).collect();
-                    Some(input_key.then((
-                        PASS_OUTPUT,
-                        unit.id.content_hash(),
-                        &pass.name,
-                        digests,
-                        site.region,
-                        site.scale.bits(),
-                        site.frame.pt,
-                        probe,
-                    )))
-                }
-                _ => {
-                    read_by_what_params_change.extend(pass.reads.iter().filter_map(read_key));
-                    None
-                }
-            };
-            key_of.insert(&pass.writes.name, key.clone());
+            let origins: Vec<_> = pass.reads.iter().map(origin).collect();
+            let read_keys: Option<Vec<u64>> = (origins.iter())
+                .map(|(key, _)| Some(key.as_ref()?.digest()))
+                .collect();
+            let key = read_keys.map(|read_keys| {
+                input_key.then((
+                    PASS_OUTPUT,
+                    unit.id.content_hash(),
+                    &pass.name,
+                    read_keys,
+                    (site.region, site.scale.bits(), site.frame.pt, probe),
+                    unit.reads.params_read(uniform),
+                    self.shared_content_read(&unit.reads, def, inst),
+                ))
+            });
+            origin_of.insert(&pass.writes.name, (key.clone(), Some(i)));
             output_keys.push(key);
+            feeders.push(origins.into_iter().filter_map(|(_, from)| from).collect());
+            reads_params.push(unit.reads != PassReads::only_images_and_site());
         }
-        read_by_what_params_change.extend(key_of.get(graph.output.as_str()).cloned().flatten());
-        let keys: HashMap<usize, Key<FrameKey>> = (output_keys.into_iter().enumerate())
-            .filter_map(|(i, k)| Some((i, k?)))
-            .filter(|(_, k)| read_by_what_params_change.contains(k))
+        let digests = (output_keys.iter())
+            .map(|key| key.as_ref().map(Key::digest))
             .collect();
-        let bytes: u64 = (keys.keys())
-            .map(|&i| {
-                let pass = &graph.passes[i];
+        let tile = (site.region, site.scale.bits());
+        let changing = (self.eng.caches)
+            .passes_changed_by_the_drag(inst.id(), tile, input_key.digest(), digests)
+            .unwrap_or(reads_params);
+        let steady = steady_passes(&changing, &output_keys, &feeders);
+        let makes_the_output = origin_of
+            .get(graph.output.as_str())
+            .and_then(|(_, from)| *from);
+        let read_by_what_changes: BTreeSet<usize> = (feeders.iter().enumerate())
+            .filter(|(i, _)| !steady[*i])
+            .flat_map(|(_, feeders)| feeders.iter().copied())
+            .chain(makes_the_output)
+            .filter(|&i| steady[i])
+            .collect();
+        let passes: Vec<PassToKeep> = (graph.passes.iter())
+            .map(|pass| {
                 let size = pass_output_size(input.img.size, pass);
                 let format = crate::wgsl::assemble::tex_format(pass.writes.format);
                 let bpp = format
                     .block_copy_size(None)
                     .expect("a pass writes a format with one aspect and a fixed texel size");
-                size.w as u64 * size.h as u64 * bpp as u64
+                let texels = size.w as u64 * size.h as u64;
+                PassToKeep {
+                    texels,
+                    bytes: texels * bpp as u64,
+                }
             })
-            .sum();
-        if bytes
-            > self.eng.caches.share(Store::Frames) / FRAMES_SHARE_PER_SHARE_OF_KEPT_PASS_OUTPUTS
-        {
-            return Ok(KeptPassOutputs::none(graph));
-        }
+            .collect();
+        let frames_budget_of_this_tile =
+            self.eng.caches.frames_budget() / self.pass.tiles_in_this_render;
+        let budget = frames_budget_of_this_tile
+            .saturating_sub(FRAMES_A_DRAG_READS_BESIDE_PASS_OUTPUTS * img_bytes(&input.img));
+        let steady_ones: Vec<usize> = (0..steady.len()).filter(|&i| steady[i]).collect();
+        let runs_with = |kept: &BTreeSet<usize>| {
+            KeptPassOutputs::passes_to_run(
+                graph,
+                |i| kept.contains(&i),
+                |pass| def.pass_enabled(pass, inst.params()),
+            )
+        };
+        let to_keep = outputs_worth_keeping(
+            &passes,
+            read_by_what_changes,
+            &steady_ones,
+            budget,
+            runs_with,
+        );
+        let keys: HashMap<usize, Key<FrameKey>> = (output_keys.into_iter().enumerate())
+            .filter(|(i, _)| to_keep.contains(i))
+            .filter_map(|(i, key)| Some((i, key?)))
+            .collect();
         let hits: HashMap<usize, Img> = (keys.iter())
             .filter_map(|(&i, k)| {
                 let hit = self.eng.caches.get(k, &self.ctx.hold)?;
@@ -703,5 +893,104 @@ impl<'a> Exec<'a> {
             img: out,
             ..input.clone()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL_SIZE: PassToKeep = PassToKeep {
+        texels: 100,
+        bytes: 1600,
+    };
+
+    fn chain_whose_last_pass_reads_every_earlier_one(kept: &BTreeSet<usize>) -> Vec<bool> {
+        const LAST: usize = 3;
+        let mut runs = [false, false, false, true];
+        for (i, runs) in runs.iter_mut().enumerate().take(LAST) {
+            *runs = !kept.contains(&i);
+        }
+        runs.to_vec()
+    }
+
+    fn chain_whose_last_pass_reads_the_one_before(kept: &BTreeSet<usize>) -> Vec<bool> {
+        let nearest = (0..3).rev().find(|i| kept.contains(i));
+        (0..4)
+            .map(|i| nearest.is_none_or(|kept| i > kept))
+            .collect()
+    }
+
+    fn passes() -> [PassToKeep; 4] {
+        [FULL_SIZE; 4]
+    }
+
+    #[test]
+    fn every_output_read_by_what_changes_is_kept_when_they_all_fit() {
+        let kept = outputs_worth_keeping(
+            &passes(),
+            [0, 1, 2].into(),
+            &[0, 1, 2],
+            3 * FULL_SIZE.bytes,
+            chain_whose_last_pass_reads_every_earlier_one,
+        );
+        assert_eq!(kept, [0, 1, 2].into());
+    }
+
+    #[test]
+    fn as_many_outputs_as_fit_are_kept_when_not_all_do() {
+        let kept = outputs_worth_keeping(
+            &passes(),
+            [0, 1, 2].into(),
+            &[0, 1, 2],
+            2 * FULL_SIZE.bytes + 1,
+            chain_whose_last_pass_reads_every_earlier_one,
+        );
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn the_output_that_saves_the_most_work_per_byte_is_kept_first() {
+        let mut passes = passes();
+        passes[2].bytes = 2 * FULL_SIZE.bytes;
+        let kept = outputs_worth_keeping(
+            &passes,
+            [2].into(),
+            &[0, 1, 2],
+            FULL_SIZE.bytes,
+            chain_whose_last_pass_reads_the_one_before,
+        );
+        assert_eq!(
+            kept,
+            [1].into(),
+            "the output that does not fit gives way to the one before it"
+        );
+    }
+
+    #[test]
+    fn an_output_made_needless_by_a_later_one_gives_its_room_back() {
+        let mut passes = passes();
+        passes[0].bytes = 10;
+        passes[1].bytes = 1000;
+        let kept = outputs_worth_keeping(
+            &passes,
+            [2].into(),
+            &[0, 1, 2],
+            1010,
+            chain_whose_last_pass_reads_the_one_before,
+        );
+        assert_eq!(kept, [1].into());
+    }
+
+    #[test]
+    fn nothing_is_kept_without_room() {
+        let kept = outputs_worth_keeping(
+            &passes(),
+            [0, 1, 2].into(),
+            &[0, 1, 2],
+            0,
+            chain_whose_last_pass_reads_every_earlier_one,
+        );
+        assert_eq!(kept, BTreeSet::new());
     }
 }

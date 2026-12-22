@@ -21,6 +21,7 @@ mod lock;
 mod makernote;
 mod noise;
 mod oklab;
+mod orientation;
 pub mod package;
 mod perceptual_ramp;
 mod plan;

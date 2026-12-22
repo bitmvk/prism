@@ -457,6 +457,16 @@ impl State {
         Some(out)
     }
 
+    pub(crate) fn apply_to_instance(
+        &mut self,
+        id: InstanceId,
+        progress: crate::Progress,
+        f: impl FnOnce(&mut RecordEdit<'_>),
+    ) {
+        self.live_edit = (progress == crate::Progress::GestureStep).then_some(id);
+        self.apply(Change::recorded(progress), f);
+    }
+
     pub(crate) fn apply_outside_undo_rendering_only_what_it_redrew<T>(
         &mut self,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,

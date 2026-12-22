@@ -85,6 +85,42 @@ fn an_8_bit_source_develops_to_the_pixels_of_its_linear_float_twin() {
     }
 }
 
+fn linear_twin_with_the_alpha_the_gpu_decodes(bytes: &[u8], channels: usize) -> Vec<[f32; 4]> {
+    let rgb8 = Rgb8Pixels::new(bytes.to_vec(), channels as u8, gamma_table());
+    let decoded = full_size_pixels(&engine(), source("alpha", SourcePixels::Rgb8(rgb8)));
+    (bytes.chunks(channels).zip(decoded))
+        .map(|(pixel, [.., alpha])| {
+            let [r, g, b, _] = linear_texel(pixel);
+            [r, g, b, alpha]
+        })
+        .collect()
+}
+
+#[test]
+fn an_8_bit_source_averaged_from_its_codes_equals_its_linear_float_twin_bit_for_bit() {
+    const TILE_THAT_SPLITS_THE_SOURCE: u32 = 160;
+    for channels in 1..=4usize {
+        let bytes = codes(channels);
+        let twin = linear_twin_with_the_alpha_the_gpu_decodes(&bytes, channels);
+        for max_tile in [SIZE.w, TILE_THAT_SPLITS_THE_SOURCE] {
+            for scale in [0.5, 0.31, 0.12].map(RenderScale::new) {
+                let render = Render::final_render(RenderRequest::full(scale));
+                let shrunk = |pixels: SourcePixels| {
+                    let eng = engine();
+                    eng.set_max_tile(max_tile);
+                    let photo = add_photo(&eng, source("shrunk", pixels));
+                    eng.render(&photo.rec, &render, Working).unwrap().0.data
+                };
+                let rgb8 = Rgb8Pixels::new(bytes.clone(), channels as u8, gamma_table());
+                assert!(
+                    shrunk(SourcePixels::Rgb8(rgb8)) == shrunk(SourcePixels::Rgb(twin.clone())),
+                    "{channels} channels at {scale:?} in tiles of {max_tile}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn an_8_bit_source_uploads_one_byte_per_channel() {
     const UNIFORMS_AND_TABLES_AT_MOST: usize = 16 << 10;
