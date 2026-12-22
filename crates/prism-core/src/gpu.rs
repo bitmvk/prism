@@ -1777,7 +1777,6 @@ impl ScratchPool {
         self.free_bytes = 0;
     }
 
-    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn bytes(&self) -> u64 {
         self.free_bytes
     }
