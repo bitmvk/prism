@@ -380,6 +380,7 @@ pub(crate) enum Written {
     RecordWriteFailed { why: String },
     RecordOfARemovedPhotoSkipped,
     RecordRemoved,
+    RecordKeptUntilTheLibraryIsSaved,
     Thumb,
     Cleanup,
     CleanupGoesOn,
@@ -590,6 +591,14 @@ impl LibraryStore {
         if pending.get(source).is_some_and(|q| q.seq == seq) {
             pending.remove(source);
         }
+    }
+
+    fn held_removals(&self) -> Vec<SourceId> {
+        lock(&self.not_on_disk_yet)
+            .iter()
+            .filter(|(_, q)| matches!(q.change, QueuedChange::Removal))
+            .map(|(key, _)| SourceId(key.clone()))
+            .collect()
     }
 
     fn holds_unwritten(&self, key: &SourceId) -> bool {
@@ -1060,6 +1069,8 @@ pub(crate) struct Library {
     thumb_disk_use: Arc<Mutex<ThumbDiskUse>>,
     picks_written: Arc<AtomicUsize>,
     writer: Jobs<WriterJob, Written>,
+    saves_queued: AtomicU64,
+    last_save_on_disk: Arc<AtomicU64>,
     failed_write: Option<FailedWrite>,
     upright: Arc<AtomicBool>,
     warning: Option<String>,
@@ -1170,6 +1181,8 @@ impl Library {
                 "prism-library-writer",
                 ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED,
             ),
+            saves_queued: AtomicU64::new(0),
+            last_save_on_disk: Arc::default(),
             failed_write: None,
             upright: Arc::new(AtomicBool::new(true)),
             warning,
@@ -1461,19 +1474,20 @@ impl Library {
             self.held.read_or_gone(photo.id);
         }
         self.photos_changed();
+        self.hold_the_removal_of_records_nothing_uses_any_more(&removed);
         self.save();
-        self.remove_the_records_nothing_uses_any_more(&removed);
         self.remove_the_files_of(first, &removed);
     }
 
-    fn remove_the_records_nothing_uses_any_more(&self, removed: &[Photo]) {
+    fn hold_the_removal_of_records_nothing_uses_any_more(&self, removed: &[Photo]) {
         let mut unused: HashSet<&str> =
             removed.iter().filter_map(|p| p.source.as_deref()).collect();
         for source in self.photos.iter().filter_map(|p| p.source.as_deref()) {
             unused.remove(source);
         }
         for source in unused {
-            self.remove_the_record(SourceId(source.to_string()));
+            self.store
+                .hold_the_removal(&SourceId(source.to_string()));
         }
     }
 
@@ -1533,10 +1547,10 @@ impl Library {
             self.photos_mut()[i].edited = false;
         }
         self.photos_changed();
-        self.save();
         for key in edited {
-            self.remove_the_record(SourceId(key));
+            self.store.hold_the_removal(&SourceId(key));
         }
+        self.save();
         sharing.iter().map(|&i| self.photos[i].id).collect()
     }
 
@@ -1559,15 +1573,22 @@ impl Library {
         );
     }
 
-    fn remove_the_record(&self, key: SourceId) {
+    fn remove_the_record_after_the_last_queued_save(&self, key: SourceId) {
         let seq = self.store.hold_the_removal(&key);
         let Some(path) = self.store.disk.as_ref().map(|d| d.path_for(&key)) else {
             return;
         };
         let store = self.store.clone();
+        let needed_save = self.saves_queued.load(Ordering::SeqCst);
+        let last_save_on_disk = self.last_save_on_disk.clone();
+        let job = WriterJob::Record(key.clone());
+        self.writer.with_queue(|q| q.retain(|(k, _)| *k != job));
         self.queue_write(
-            WriterJob::Record(key.clone()),
+            job,
             Box::new(move || {
+                if last_save_on_disk.load(Ordering::SeqCst) < needed_save {
+                    return Ok(Written::RecordKeptUntilTheLibraryIsSaved);
+                }
                 if let Err(e) = remove_unless_gone(&path) {
                     return Ok(Written::RecordWriteFailed { why: e.to_string() });
                 }
@@ -1784,7 +1805,7 @@ impl Library {
                 QueuedChange::Save { rec, queued_by } => {
                     self.queue_record_write(key, &rec, queued_by)
                 }
-                QueuedChange::Removal => self.remove_the_record(key),
+                QueuedChange::Removal => self.remove_the_record_after_the_last_queued_save(key),
             }
         }
     }
@@ -1834,14 +1855,20 @@ impl Library {
             photos: Arc::clone(&self.photos),
         };
         let path = dir.join(LIBRARY_FILE);
+        let this_save = self.saves_queued.fetch_add(1, Ordering::SeqCst) + 1;
+        let last_save_on_disk = self.last_save_on_disk.clone();
         self.queue_write(
             WriterJob::Library,
             Box::new(move || {
                 let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
                 write_atomic(&path, &bytes).map_err(|e| format!("can't save the library: {e}"))?;
+                last_save_on_disk.store(this_save, Ordering::SeqCst);
                 Ok(Written::Library)
             }),
         );
+        for key in self.store.held_removals() {
+            self.remove_the_record_after_the_last_queued_save(key);
+        }
     }
 
     fn clean_old_thumbs(&self) {
@@ -2490,6 +2517,67 @@ mod tests {
                 .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn the_record_outlives_a_library_that_could_not_be_saved(
+        tag: &str,
+        drop_the_edits: impl FnOnce(&mut Library),
+    ) {
+        let dir = temp_dir(tag);
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        let rec = record("photo-a");
+        lib.note_opened(PhotoId(1), &rec.source().id, true);
+        lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
+        lib.flush();
+        let record_on_disk = || {
+            CatalogStore {
+                dir: dir.join(LIBRARY_DIR).join(EDITS_DIR),
+            }
+            .load(&rec.source().id)
+            .unwrap()
+            .is_some()
+        };
+        let catalog = dir.join(LIBRARY_DIR).join(LIBRARY_FILE);
+        let last_saved = std::fs::read(&catalog).unwrap();
+        std::fs::remove_file(&catalog).unwrap();
+        std::fs::create_dir_all(catalog.join("in the way")).unwrap();
+
+        drop_the_edits(&mut lib);
+        let written = lib.flush();
+        assert!(written.iter().any(|(_, r)| r.is_err()), "{written:?}");
+        assert!(record_on_disk(), "the catalog on disk still names it");
+        assert!(
+            lib.store().load(&rec.source().id).unwrap().is_none(),
+            "this run has dropped the edits"
+        );
+
+        std::fs::remove_dir_all(&catalog).unwrap();
+        std::fs::write(&catalog, &last_saved).unwrap();
+        let restarted = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        restarted.flush();
+        assert!(restarted.get(PhotoId(1)).unwrap().edited);
+        assert!(restarted.store().load(&rec.source().id).unwrap().is_some());
+
+        lib.save();
+        lib.flush();
+        assert!(!record_on_disk(), "deleted once a save succeeds");
+        assert_eq!(lib.records_not_on_disk_yet(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_removed_photos_record_is_deleted_only_once_the_library_is_saved() {
+        the_record_outlives_a_library_that_could_not_be_saved("unsaved-remove", |lib| {
+            lib.remove(PhotoId(1));
+        });
+    }
+
+    #[test]
+    fn a_reset_photos_record_is_deleted_only_once_the_library_is_saved() {
+        the_record_outlives_a_library_that_could_not_be_saved("unsaved-reset", |lib| {
+            assert_eq!(lib.reset_edits(PhotoId(1)), [PhotoId(1)]);
+        });
     }
 
     #[test]
