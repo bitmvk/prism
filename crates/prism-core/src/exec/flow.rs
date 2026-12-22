@@ -69,7 +69,8 @@ impl<'a> Exec<'a> {
         let mut img = None;
         let dragged_analysis = self.dragged_analysis(entries, &reqs);
         if let Some(analysis) = dragged_analysis
-            && let Some(prefix) = (self.eng.caches).analysis_before_the_dragged_tool(analysis.tile)
+            && let Some(prefix) = (self.eng.caches)
+                .analysis_before_the_dragged_tool(self.pass.plan.layout.key(), analysis.tile)
             && prefix.entries_run <= analysis.at
             && *keys.before(prefix.entries_run) == prefix.key
         {
@@ -377,6 +378,7 @@ impl<'a> Exec<'a> {
                 {
                     self.eng.caches.keep_analysis_before_the_dragged_tool(
                         analysis.dragged,
+                        self.pass.plan.layout.key(),
                         analysis.tile,
                         AnalysisPrefix {
                             entries_run: first,

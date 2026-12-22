@@ -560,6 +560,8 @@ trait Budgeted {
     fn clear(&mut self);
     fn forget_source(&mut self, id: &str);
     fn bytes(&self) -> u64;
+    #[cfg(test)]
+    fn pretend_to_hold(&mut self, bytes: u64);
 }
 
 impl<K: Eq + Hash + Clone + OfSource, V> Budgeted for Lru<K, V> {
@@ -582,6 +584,11 @@ impl<K: Eq + Hash + Clone + OfSource, V> Budgeted for Lru<K, V> {
     fn bytes(&self) -> u64 {
         Lru::bytes(self)
     }
+
+    #[cfg(test)]
+    fn pretend_to_hold(&mut self, bytes: u64) {
+        Lru::pretend_to_hold(self, bytes);
+    }
 }
 
 impl Budgeted for ScratchPool {
@@ -601,6 +608,11 @@ impl Budgeted for ScratchPool {
 
     fn bytes(&self) -> u64 {
         ScratchPool::bytes(self)
+    }
+
+    #[cfg(test)]
+    fn pretend_to_hold(&mut self, _: u64) {
+        unreachable!("no test fills the scratch pool: a drag borrows nothing from it");
     }
 }
 
@@ -646,7 +658,7 @@ struct Drag {
     of: InstanceId,
     passes: HashMap<DraggedTile, PassesSeen>,
     uniforms_too_large_to_cache: Option<KeptUniforms>,
-    analysis_before_the_dragged_tool: HashMap<Region, AnalysisPrefix>,
+    analysis_before_the_dragged_tool: Option<AnalysisUnderALayout>,
 }
 
 impl Drag {
@@ -655,12 +667,32 @@ impl Drag {
             .uniforms_too_large_to_cache
             .iter()
             .map(|kept| kept.bytes);
-        let prefixes = self
-            .analysis_before_the_dragged_tool
-            .values()
-            .map(AnalysisPrefix::bytes);
+        let prefixes = (self.analysis_before_the_dragged_tool.iter())
+            .flat_map(|analysis| analysis.tiles.values().map(AnalysisPrefix::bytes));
         uniforms.chain(prefixes).sum()
     }
+
+    fn give_up_what_exceeds(&mut self, bytes_it_may_keep: u64) {
+        if self.kept_bytes() > bytes_it_may_keep {
+            self.analysis_before_the_dragged_tool = None;
+        }
+        if self.kept_bytes() > bytes_it_may_keep {
+            self.uniforms_too_large_to_cache = None;
+        }
+    }
+
+    fn analysis_under(&mut self, layout: &Key<LayoutKey>) -> &mut AnalysisUnderALayout {
+        (self.analysis_before_the_dragged_tool).take_if(|analysis| analysis.layout != *layout);
+        (self.analysis_before_the_dragged_tool).get_or_insert_with(|| AnalysisUnderALayout {
+            layout: layout.clone(),
+            tiles: HashMap::new(),
+        })
+    }
+}
+
+struct AnalysisUnderALayout {
+    layout: Key<LayoutKey>,
+    tiles: HashMap<Region, AnalysisPrefix>,
 }
 
 #[derive(Clone)]
@@ -781,9 +813,20 @@ impl Caches {
             .sum()
     }
 
+    fn bytes_the_drag_may_keep(&self) -> u64 {
+        let mask_layers_hold = self.mask_layers.lock().bytes();
+        let borrowed_by_mask_layers =
+            mask_layers_hold.saturating_sub(self.share(Store::MaskLayers));
+        self.idle_shares().saturating_sub(borrowed_by_mask_layers)
+    }
+
     fn lend_idle_shares_to_the_drag(&self) {
-        let kept_by_the_drag = match &*self.drag.lock() {
-            Some(drag) => drag.kept_bytes(),
+        let may_keep = self.bytes_the_drag_may_keep();
+        let kept_by_the_drag = match &mut *self.drag.lock() {
+            Some(drag) => {
+                drag.give_up_what_exceeds(may_keep);
+                drag.kept_bytes()
+            }
             None => return,
         };
         let total = self.total();
@@ -821,34 +864,46 @@ impl Caches {
     fn forget_what_the_drag_keeps(&self) {
         if let Some(drag) = self.drag.lock().as_mut() {
             drag.uniforms_too_large_to_cache = None;
-            drag.analysis_before_the_dragged_tool.clear();
+        }
+        self.forget_the_analysis_before_the_dragged_tool();
+    }
+
+    fn forget_the_analysis_before_the_dragged_tool(&self) {
+        if let Some(drag) = self.drag.lock().as_mut() {
+            drag.analysis_before_the_dragged_tool = None;
         }
     }
 
-    pub(crate) fn analysis_before_the_dragged_tool(&self, tile: Region) -> Option<AnalysisPrefix> {
-        let drag = self.drag.lock();
-        (drag.as_ref()?.analysis_before_the_dragged_tool.get(&tile)).cloned()
+    pub(crate) fn analysis_before_the_dragged_tool(
+        &self,
+        layout: &Key<LayoutKey>,
+        tile: Region,
+    ) -> Option<AnalysisPrefix> {
+        let mut drag = self.drag.lock();
+        (drag.as_mut()?.analysis_under(layout).tiles.get(&tile)).cloned()
     }
 
     #[cfg(test)]
     pub(crate) fn analyses_kept_by_the_drag(&self) -> Vec<AnalysisPrefix> {
         let drag = self.drag.lock();
         (drag.iter())
-            .flat_map(|drag| drag.analysis_before_the_dragged_tool.values().cloned())
+            .flat_map(|drag| &drag.analysis_before_the_dragged_tool)
+            .flat_map(|analysis| analysis.tiles.values().cloned())
             .collect()
     }
 
     pub(crate) fn keep_analysis_before_the_dragged_tool(
         &self,
         of: InstanceId,
+        layout: &Key<LayoutKey>,
         tile: Region,
         prefix: AnalysisPrefix,
     ) {
-        let idle = self.idle_shares();
+        let may_keep = self.bytes_the_drag_may_keep();
         if let Some(drag) = self.drag.lock().as_mut().filter(|drag| drag.of == of) {
-            drag.analysis_before_the_dragged_tool.remove(&tile);
-            if drag.kept_bytes() + prefix.bytes() <= idle {
-                drag.analysis_before_the_dragged_tool.insert(tile, prefix);
+            drag.analysis_under(layout).tiles.remove(&tile);
+            if drag.kept_bytes() + prefix.bytes() <= may_keep {
+                drag.analysis_under(layout).tiles.insert(tile, prefix);
             }
         }
         self.lend_idle_shares_to_the_drag();
@@ -884,7 +939,7 @@ impl Caches {
                 of,
                 passes: HashMap::new(),
                 uniforms_too_large_to_cache: None,
-                analysis_before_the_dragged_tool: HashMap::new(),
+                analysis_before_the_dragged_tool: None,
             });
         }
         drop(drag);
@@ -946,12 +1001,14 @@ impl Caches {
         for s in [Store::Frames, Store::MaskLayers, Store::ProbeInputs] {
             self.store(s).lock().forget_source(id);
         }
+        self.forget_the_analysis_before_the_dragged_tool();
     }
 
     pub(crate) fn forget_source(&self, id: &str) {
         for s in Store::ALL {
             self.store(s).lock().forget_source(id);
         }
+        self.forget_the_analysis_before_the_dragged_tool();
         self.tool_failures.forget_source(id);
     }
 
@@ -1443,7 +1500,8 @@ mod tests {
             .filter(|s| !matches!(s, Store::Frames | Store::Scratch))
             .map(|s| caches.bytes(s))
             .sum();
-        held + caches.frames_budget() + caches.share(Store::Scratch)
+        let kept_by_the_drag = caches.drag.lock().as_ref().map_or(0, Drag::kept_bytes);
+        held + caches.frames_budget() + caches.share(Store::Scratch) + kept_by_the_drag
     }
 
     fn hold_a_probe_input(caches: &Caches, content: u64, bytes: u64) {
@@ -1462,7 +1520,6 @@ mod tests {
 
     #[test]
     fn a_drag_borrows_only_what_other_stores_do_not_hold() {
-        const DRAGGED: InstanceId = InstanceId(1);
         for total in [256 * MIB, PHONE_CACHE_TOTAL, DESKTOP_CACHE_TOTAL] {
             let caches = Caches::new(total);
             let most = total - binned_sources_reserve_of(total);
@@ -1486,7 +1543,6 @@ mod tests {
 
     #[test]
     fn dabs_a_drag_keeps_past_their_share_come_out_of_what_it_borrows() {
-        const DRAGGED: InstanceId = InstanceId(1);
         const DABS_OF_A_LONG_PAINTING_BYTES: usize =
             STROKE_DABS_OF_A_LONG_PAINTING as usize * crate::wgsl::DAB_LEN * R32F_BYTES as usize;
         let caches = Caches::new(PHONE_CACHE_TOTAL);
@@ -1515,30 +1571,156 @@ mod tests {
         assert_eq!(budgets(), (frames, mask_layers));
     }
 
-    #[test]
-    fn an_analysis_a_drag_keeps_comes_out_of_what_it_borrows_and_must_fit_in_it() {
-        const DRAGGED: InstanceId = InstanceId(1);
-        const ANOTHER_TOOL: InstanceId = InstanceId(2);
-        const TILE: Region = Region::new(0, 0, 512, 512);
-        let gpu = crate::testing::gpu();
-        let analysis = || AnalysisPrefix {
+    const DRAGGED: InstanceId = InstanceId(1);
+    const ANALYSIS_TILE: Region = Region::new(0, 0, 512, 512);
+    const LARGEST_ANALYSIS: Region = Region::new(0, 0, 2048, 1536);
+    const PHONE_TOTALS: [u64; 2] = [256 * MIB, PHONE_CACHE_TOTAL];
+
+    fn layout_numbered(content: u64) -> Key<LayoutKey> {
+        Key::of_content(content)
+    }
+
+    fn analysis_of(gpu: &crate::gpu::GpuContext, tile: Region) -> AnalysisPrefix {
+        AnalysisPrefix {
             entries_run: 1,
             key: Key::of_content(1),
             result: FramePixels {
-                img: Img::new(&gpu, TILE.size(), crate::wgsl::WORKING, "analysis"),
-                frame: crate::exec::FrameExtent { pt: [512.0; 2] },
-                origin: TILE.origin(),
+                img: Img::new(gpu, tile.size(), crate::wgsl::WORKING, "analysis"),
+                frame: crate::exec::FrameExtent {
+                    pt: [tile.w as f32, tile.h as f32],
+                },
+                origin: tile.origin(),
             },
+        }
+    }
+
+    fn a_drag_that_keeps_dabs_and_an_analysis(total: u64) -> Caches {
+        const DABS_BYTES: usize =
+            STROKE_DABS_OF_A_LONG_PAINTING as usize * crate::wgsl::DAB_LEN * R32F_BYTES as usize;
+        let caches = Caches::new(total);
+        caches.follow_the_drag(Some(DRAGGED));
+        caches.note_newest_uniforms(&Uniforms::holding_data_of(DABS_BYTES));
+        caches.keep_analysis_before_the_dragged_tool(
+            DRAGGED,
+            &layout_numbered(1),
+            LARGEST_ANALYSIS,
+            analysis_of(&crate::testing::gpu(), LARGEST_ANALYSIS),
+        );
+        assert_eq!(caches.analyses_kept_by_the_drag().len(), 1);
+        assert!(caches.newest_uniform_resources().is_some());
+        let mask_layers = caches.share(Store::MaskLayers);
+        (caches.mask_layers.lock()).pretend_to_hold(mask_layers);
+        caches
+    }
+
+    fn lending_stores() -> impl Iterator<Item = Store> {
+        Store::ALL.into_iter().filter(|s| s.lends_to_a_drag())
+    }
+
+    #[test]
+    fn a_drag_gives_up_what_it_keeps_before_frames_lose_their_share_as_other_stores_fill() {
+        for total in PHONE_TOTALS {
+            let caches = a_drag_that_keeps_dabs_and_an_analysis(total);
+            let most = total - binned_sources_reserve_of(total);
+            let share = caches.share(Store::Frames);
+            for filled in lending_stores() {
+                let full = caches.share(filled);
+                caches.store(filled).lock().pretend_to_hold(full);
+                caches.lend_idle_shares_to_the_drag();
+                let at = format!("{filled:?} filled at {} MiB", total / MIB);
+                assert!(caches.frames_budget() >= share, "{at}");
+                assert!(held_and_promised(&caches) <= most, "{at}");
+            }
+            assert!(caches.analyses_kept_by_the_drag().is_empty());
+            assert!(caches.newest_uniform_resources().is_none());
+            assert_eq!(caches.frames_budget(), share);
+        }
+    }
+
+    #[test]
+    fn a_drag_gives_up_its_analysis_before_its_dabs_and_both_before_mask_layers_in_use() {
+        for total in PHONE_TOTALS {
+            let caches = a_drag_that_keeps_dabs_and_an_analysis(total);
+            let share = caches.share(Store::Frames);
+            let kept = caches.drag.lock().as_ref().unwrap().kept_bytes();
+            let mut must_stay_idle = kept;
+            for lending in lending_stores() {
+                let idle = must_stay_idle.min(caches.share(lending));
+                must_stay_idle -= idle;
+                let held = caches.share(lending) - idle;
+                caches.store(lending).lock().pretend_to_hold(held);
+            }
+            caches.lend_idle_shares_to_the_drag();
+            assert_eq!(caches.analyses_kept_by_the_drag().len(), 1);
+            assert_eq!(caches.frames_budget(), share);
+
+            let mask_layers_in_use_past_their_share = |bytes: u64| {
+                let in_use = caches.share(Store::MaskLayers) + bytes;
+                caches.mask_layers.lock().pretend_to_hold(in_use);
+                caches.lend_idle_shares_to_the_drag();
+                assert!(caches.frames_budget() >= share);
+            };
+            mask_layers_in_use_past_their_share(1);
+            assert!(caches.analyses_kept_by_the_drag().is_empty());
+            assert!(caches.newest_uniform_resources().is_some());
+            mask_layers_in_use_past_their_share(kept);
+            assert!(caches.newest_uniform_resources().is_none());
+        }
+    }
+
+    #[test]
+    fn an_analysis_a_drag_keeps_ends_with_the_layout_it_was_made_under() {
+        let gpu = crate::testing::gpu();
+        let caches = Caches::new(PHONE_CACHE_TOTAL);
+        caches.follow_the_drag(Some(DRAGGED));
+        let right_of = |tile: Region| Region::new(tile.w, 0, tile.w, tile.h);
+        let keep = |layout: u64, tile: Region| {
+            let analysis = analysis_of(&gpu, tile);
+            caches.keep_analysis_before_the_dragged_tool(
+                DRAGGED,
+                &layout_numbered(layout),
+                tile,
+                analysis,
+            );
         };
-        let bytes = analysis().bytes();
+        let kept = || caches.analyses_kept_by_the_drag().len();
+        keep(1, ANALYSIS_TILE);
+        keep(1, right_of(ANALYSIS_TILE));
+        assert_eq!(kept(), 2, "every tile of one analysis");
+        keep(2, right_of(ANALYSIS_TILE));
+        assert_eq!(kept(), 1);
+        let of_another_layout =
+            caches.analysis_before_the_dragged_tool(&layout_numbered(3), ANALYSIS_TILE);
+        assert!(of_another_layout.is_none());
+        assert_eq!(kept(), 0, "freed before the next one is made");
+    }
+
+    #[test]
+    fn an_analysis_a_drag_keeps_is_forgotten_with_its_photo_and_after_a_failed_render() {
+        for forget in [Caches::forget_source, Caches::forget_renders_of_source] {
+            let caches = a_drag_that_keeps_dabs_and_an_analysis(PHONE_CACHE_TOTAL);
+            forget(&caches, "the photo of the drag");
+            assert!(caches.analyses_kept_by_the_drag().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_analysis_a_drag_keeps_comes_out_of_what_it_borrows_and_must_fit_in_it() {
+        const ANOTHER_TOOL: InstanceId = InstanceId(2);
+        let gpu = crate::testing::gpu();
+        let layout = layout_numbered(1);
+        let keep = |caches: &Caches, dragged: InstanceId| {
+            let analysis = analysis_of(&gpu, ANALYSIS_TILE);
+            caches.keep_analysis_before_the_dragged_tool(dragged, &layout, ANALYSIS_TILE, analysis);
+            (caches.analysis_before_the_dragged_tool(&layout, ANALYSIS_TILE)).is_some()
+        };
+        let bytes = analysis_of(&gpu, ANALYSIS_TILE).bytes();
         let caches = Caches::new(PHONE_CACHE_TOTAL);
         caches.follow_the_drag(Some(DRAGGED));
         let lent = caches.frames_budget();
-        caches.keep_analysis_before_the_dragged_tool(ANOTHER_TOOL, TILE, analysis());
-        assert!(caches.analysis_before_the_dragged_tool(TILE).is_none());
+        assert!(!keep(&caches, ANOTHER_TOOL));
         for _ in 0..2 {
-            caches.keep_analysis_before_the_dragged_tool(DRAGGED, TILE, analysis());
-            assert!(caches.analysis_before_the_dragged_tool(TILE).is_some());
+            assert!(keep(&caches, DRAGGED));
             assert_eq!(caches.frames_budget(), lent - bytes);
         }
         caches.follow_the_drag(None);
@@ -1546,8 +1728,6 @@ mod tests {
 
         let with_too_little_to_lend = Caches::new(bytes);
         with_too_little_to_lend.follow_the_drag(Some(DRAGGED));
-        with_too_little_to_lend.keep_analysis_before_the_dragged_tool(DRAGGED, TILE, analysis());
-        let kept = with_too_little_to_lend.analyses_kept_by_the_drag();
-        assert!(kept.is_empty());
+        assert!(!keep(&with_too_little_to_lend, DRAGGED));
     }
 }

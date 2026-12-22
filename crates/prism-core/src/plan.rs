@@ -321,6 +321,10 @@ impl Layout {
         BYTES_PER_PLACED_ID * (self.frames.len() + self.frames_out.len()) as u64
     }
 
+    pub(crate) fn key(&self) -> &Key<LayoutKey> {
+        &self.key
+    }
+
     pub(crate) fn uniforms_key(&self, res: &Resolved) -> Key<UniformsKey> {
         self.key.derive((res.stack_key(), res.left_out()))
     }

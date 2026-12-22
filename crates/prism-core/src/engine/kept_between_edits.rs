@@ -319,6 +319,30 @@ fn a_drag_below_a_range_mask_analyses_the_tools_before_the_dragged_one_once() {
     assert!(edited.eng.caches.analyses_kept_by_the_drag().is_empty());
 }
 
+#[test]
+fn a_dragged_crop_keeps_the_analysis_of_its_newest_layout_only() {
+    let tools = [
+        image_filter("test.before", "reach = { render_px = 1 }"),
+        frame_shortening_geometry(),
+        range_mask(),
+        image_filter("test.inside", ""),
+    ];
+    let mut edited = Edited::with_tools(&tools);
+    let [before, crop, range, inside] = &tools;
+    let [before, crop, range] = [before, crop, range].map(|def| edited.rec.instance(def));
+    let crop_id = crop.id();
+    edited.push(StackEntry::Tool(before));
+    edited.push(StackEntry::Tool(crop));
+    edited.under_a_mask(range, vec![], inside);
+    for strength in [0.1, 0.5, 0.9] {
+        edited.set(crop_id, set_to("strength", strength));
+        let view = RenderRequest::full(RenderScale::SOURCE);
+        let render = Render::live_preview(view, crop_id, NEVER_STALE);
+        edited.eng.render(&edited.rec, &render, Display).unwrap();
+        assert_eq!(edited.eng.caches.analyses_kept_by_the_drag().len(), 1);
+    }
+}
+
 fn halving() -> ToolDef {
     tool(
         "test.halve",
