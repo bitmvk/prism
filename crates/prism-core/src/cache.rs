@@ -669,7 +669,7 @@ struct Drag {
     first_reach_at: HashMap<ScaleBits, ReachPx>,
     changed_the_reach: bool,
     uniforms_too_large_to_cache: Option<KeptUniforms>,
-    analysis_before_the_dragged_tool: HashMap<AnalysedTile, AnalysisPrefix>,
+    analysis_before_the_dragged_tool: HashMap<AnalysedTile, KeptPrefix>,
     can_reuse_an_analysis: bool,
 }
 
@@ -679,7 +679,8 @@ impl Drag {
             .uniforms_too_large_to_cache
             .iter()
             .map(|kept| kept.bytes);
-        let prefixes = (self.analysis_before_the_dragged_tool.values()).map(AnalysisPrefix::bytes);
+        let kept = self.analysis_before_the_dragged_tool.values();
+        let prefixes = kept.map(|kept| kept.prefix.bytes());
         uniforms.chain(prefixes).sum()
     }
 
@@ -697,20 +698,45 @@ impl Drag {
         self.can_reuse_an_analysis = false;
     }
 
-    fn keep_analysis_while_every_frame_can_reuse_it(
+    fn keep_analysis_while_frames_reuse_it(
         &mut self,
         tile: AnalysedTile,
         prefix: AnalysisPrefix,
         bytes_it_may_keep: u64,
     ) {
-        let mut kept = self.analysis_before_the_dragged_tool.keys();
-        let an_earlier_one_went_unused = kept.any(|earlier| earlier.is_replaced_by(&tile));
+        let replaced = (self.analysis_before_the_dragged_tool)
+            .extract_if(|earlier, _| earlier.is_replaced_by(&tile));
+        let went_unused_in_a_row = (replaced.map(|(_, earlier)| earlier.went_unused_in_a_row()))
+            .max()
+            .unwrap_or(0);
         let fits = self.kept_bytes() + prefix.bytes() <= bytes_it_may_keep;
-        if an_earlier_one_went_unused || !fits {
+        if went_unused_in_a_row > ANALYSES_THAT_MAY_GO_UNUSED_IN_A_ROW || !fits {
             self.keep_no_more_analyses();
         }
         if self.can_reuse_an_analysis {
-            self.analysis_before_the_dragged_tool.insert(tile, prefix);
+            let kept = KeptPrefix {
+                prefix,
+                reused: false,
+                went_unused_in_a_row_before_it: went_unused_in_a_row,
+            };
+            self.analysis_before_the_dragged_tool.insert(tile, kept);
+        }
+    }
+}
+
+const ANALYSES_THAT_MAY_GO_UNUSED_IN_A_ROW: u32 = 1;
+
+struct KeptPrefix {
+    prefix: AnalysisPrefix,
+    reused: bool,
+    went_unused_in_a_row_before_it: u32,
+}
+
+impl KeptPrefix {
+    fn went_unused_in_a_row(&self) -> u32 {
+        match self.reused {
+            true => 0,
+            false => self.went_unused_in_a_row_before_it + 1,
         }
     }
 }
@@ -931,16 +957,19 @@ impl Caches {
         &self,
         starts_this_analysis: impl Fn(&AnalysisPrefix) -> bool,
     ) -> Option<AnalysisPrefix> {
-        let drag = self.drag.lock();
-        let mut kept = drag.as_ref()?.analysis_before_the_dragged_tool.values();
-        kept.find(|prefix| starts_this_analysis(prefix)).cloned()
+        let mut drag = self.drag.lock();
+        let mut kept = drag.as_mut()?.analysis_before_the_dragged_tool.values_mut();
+        let reused = kept.find(|kept| starts_this_analysis(&kept.prefix))?;
+        reused.reused = true;
+        Some(reused.prefix.clone())
     }
 
     #[cfg(test)]
     pub(crate) fn analyses_kept_by_the_drag(&self) -> Vec<AnalysisPrefix> {
         let drag = self.drag.lock();
         (drag.iter())
-            .flat_map(|drag| drag.analysis_before_the_dragged_tool.values().cloned())
+            .flat_map(|drag| drag.analysis_before_the_dragged_tool.values())
+            .map(|kept| kept.prefix.clone())
             .collect()
     }
 
@@ -952,7 +981,7 @@ impl Caches {
     ) {
         let may_keep = self.bytes_the_drag_may_keep();
         if let Some(drag) = self.drag.lock().as_mut().filter(|drag| drag.of == of) {
-            drag.keep_analysis_while_every_frame_can_reuse_it(tile, prefix, may_keep);
+            drag.keep_analysis_while_frames_reuse_it(tile, prefix, may_keep);
         }
         self.lend_idle_shares_to_the_drag();
     }
@@ -1828,7 +1857,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_that_analyses_a_tile_again_keeps_no_analysis_until_it_ends() {
+    fn a_drag_that_analyses_a_tile_again_twice_in_a_row_keeps_no_analysis_until_it_ends() {
         let gpu = crate::testing::gpu();
         let caches = Caches::new(PHONE_CACHE_TOTAL);
         let right_of = |tile: Region| Region::new(tile.w, 0, tile.w, tile.h);
@@ -1847,11 +1876,37 @@ mod tests {
             assert_eq!(keep(ANALYSIS_TILE), 1);
             assert_eq!(keep(right_of(ANALYSIS_TILE)), 2, "another tile of it");
             assert_eq!(keep_for(ANOTHER_RANGE_MASK, wider), 3);
-            assert_eq!(keep(analysed_again), 0);
+            assert!(
+                keep(analysed_again) > 0,
+                "a frame may change the reach once"
+            );
+            assert_eq!(keep(ANALYSIS_TILE), 0);
             assert_eq!(caches.frames_budget(), lent);
             assert_eq!(keep(ANALYSIS_TILE), 0);
             caches.end_the_drag();
         }
+    }
+
+    #[test]
+    fn a_drag_that_reused_an_analysis_may_replace_it_whenever_a_frame_needs_another() {
+        const REPLACEMENTS: usize = 5;
+        let gpu = crate::testing::gpu();
+        let caches = Caches::new(PHONE_CACHE_TOTAL);
+        caches.follow_the_drag(Some(DRAGGED));
+        let with_entries_run = |entries_run: usize| {
+            let tile = read_by(RANGE_MASK, ANALYSIS_TILE);
+            let analysis = AnalysisPrefix {
+                entries_run,
+                ..analysis_of(&gpu, ANALYSIS_TILE)
+            };
+            caches.keep_analysis_before_the_dragged_tool(DRAGGED, tile, analysis);
+        };
+        for entries_run in 1..=REPLACEMENTS {
+            with_entries_run(entries_run);
+            let reused = caches.analysis_before_the_dragged_tool(|_| true);
+            assert_eq!(reused.map(|prefix| prefix.entries_run), Some(entries_run));
+        }
+        assert_eq!(caches.analyses_kept_by_the_drag().len(), 1);
     }
 
     #[test]

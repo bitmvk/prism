@@ -357,8 +357,10 @@ fn a_drag_below_a_range_mask_analyses_the_tools_before_the_dragged_one_once() {
     let first = drag.analysis_kept_after_dragging("strength", 0.1).unwrap();
     let second = drag.analysis_kept_after_dragging("strength", 0.2).unwrap();
     assert!(second.same_texture(&first));
-    let with_another_tool_edited = drag.analysis_kept_after_setting(drag.before, "strength", 0.3);
-    assert!(with_another_tool_edited.is_none());
+    let edited = (drag.analysis_kept_after_setting(drag.before, "strength", 0.3)).unwrap();
+    assert!(!edited.same_texture(&first), "another tool changed");
+    let after_it = drag.analysis_kept_after_dragging("strength", 0.4).unwrap();
+    assert!(after_it.same_texture(&edited));
 }
 
 #[test]
