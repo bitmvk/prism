@@ -53,7 +53,7 @@ pub(crate) struct PhotoId(u64);
 
 impl PhotoId {
     #[cfg(test)]
-    pub(crate) const fn numbered(n: u64) -> Self {
+    pub(crate) const fn for_test(n: u64) -> Self {
         Self(n)
     }
 

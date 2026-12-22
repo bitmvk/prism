@@ -2617,6 +2617,15 @@ fn leased_numbers(leases: &[VmLease<'_>]) -> Vec<usize> {
 }
 
 #[test]
+fn the_vm_the_script_was_loaded_into_serves_whichever_thread_calls_first() {
+    let pool = &std::thread::spawn(|| Pool::new(pool_vm())).join().unwrap();
+    let first = pool
+        .lease(AnyVm, || unreachable!("the loaded VM is idle"))
+        .unwrap();
+    assert_eq!(first.number, VmNumber(0));
+}
+
+#[test]
 fn a_returned_vm_wakes_the_any_vm_waiter_even_when_a_numbered_waiter_waits_too() {
     let pool = &Pool::new(pool_vm());
     let mut leases: Vec<VmLease<'_>> = (0..MAX_VMS)

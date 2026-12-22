@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 mod deflated_strips;
 mod jpeg;
+mod png;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportFormat {
@@ -347,32 +348,20 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
         ExportFormat::Jpeg { quality } => {
             jpeg::encode(img.rgb8_for(fmt)?, img.size, quality, icc.as_deref(), exif)
         }
-        ExportFormat::Png8 | ExportFormat::Png16 => {
-            use image::ImageEncoder;
-            let (bytes, color): (&[u8], _) = match fmt.depth() {
-                ExportDepth::Sixteen => (
-                    bytemuck::cast_slice(img.rgb16_for(fmt)?),
-                    image::ExtendedColorType::Rgb16,
-                ),
-                ExportDepth::Eight => (img.rgb8_for(fmt)?, image::ExtendedColorType::Rgb8),
-            };
-            let mut out = Vec::new();
-            let mut enc = image::codecs::png::PngEncoder::new(&mut out);
-            if let Some(icc) = icc {
-                enc.set_icc_profile(icc)
-                    .map_err(|e| embed_failed(Codec::Image, Metadata::Icc)(&e))?;
-            }
-            if let Some(exif) = exif {
-                enc.set_exif_metadata(exif.to_vec())
-                    .map_err(|e| embed_failed(Codec::Image, Metadata::Exif)(&e))?;
-            }
-            enc.write_image(bytes, w, h, color)
-                .map_err(|e| encoder_failed(Codec::Image)(&e))?;
-            Ok(out)
-        }
+        ExportFormat::Png8 => png::encode(
+            png::Samples::Eight(img.rgb8_for(fmt)?),
+            img.size,
+            icc.as_deref(),
+            exif,
+        ),
+        ExportFormat::Png16 => png::encode(
+            png::Samples::Sixteen(img.rgb16_for(fmt)?),
+            img.size,
+            icc.as_deref(),
+            exif,
+        ),
         ExportFormat::WebP { quality } => {
-            let bitstream = webp_bitstream(img.rgb8_for(fmt)?, w, h, quality)?;
-            Ok(webp_with_metadata(&bitstream, w, h, icc.as_deref(), exif))
+            webp(img.rgb8_for(fmt)?, w, h, quality, icc.as_deref(), exif)
         }
         ExportFormat::Tiff8 | ExportFormat::Tiff16 => tiff(img, fmt, icc.as_deref(), exif),
         ExportFormat::Jxl {
@@ -462,7 +451,14 @@ fn cicp_primaries(p: &Primaries) -> Option<Cicp> {
     .map(|(_, c)| c)
 }
 
-fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec<u8>> {
+fn webp(
+    rgb: &[u8],
+    w: u32,
+    h: u32,
+    quality: Option<u8>,
+    icc: Option<&[u8]>,
+    exif: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     #![allow(unsafe_code)]
     const WEBP_MAX_SIDE: u32 = 16383;
     if w > WEBP_MAX_SIDE || h > WEBP_MAX_SIDE {
@@ -502,12 +498,13 @@ fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec
             &"libwebp could not encode the image",
         ));
     }
-    let bytes = unsafe { std::slice::from_raw_parts(out, len) }.to_vec();
+    let bitstream = unsafe { std::slice::from_raw_parts(out, len) };
+    let file = webp_with_metadata(bitstream, w, h, icc, exif);
     unsafe { libwebp_sys::WebPFree(out.cast()) };
-    Ok(bytes)
+    Ok(file)
 }
 
-pub(crate) fn webp_with_metadata(
+fn webp_with_metadata(
     bitstream: &[u8],
     w: u32,
     h: u32,

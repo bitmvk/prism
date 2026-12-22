@@ -115,7 +115,7 @@ impl<'a> Exec<'a> {
         let unit = self
             .eng
             .unit(ShaderUnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
-        let looks_under_a_dab = match image_under.is_some() && looks_under_its_dabs(&unit) {
+        let looks_under_a_dab = match image_under.is_some() && unit.looks_under_its_dabs {
             true => {
                 let key = ShaderUnitKey::ImageUnderDabs(ToolVersion::of(def));
                 Some(self.eng.unit(key, || image_under_dabs_unit(def))?)

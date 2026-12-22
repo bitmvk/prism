@@ -11,7 +11,7 @@ use prism_core::edit::{
 };
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
-use prism_core::io::{EditStore, IoError, MemorySource, SourcePixels};
+use prism_core::io::{EditStore, IoError, SourcePixels};
 use prism_core::params::{
     Curve, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, Params, PathSeg, WheelVal,
 };
@@ -321,6 +321,7 @@ mod tiles;
 mod tool_row;
 mod tool_sources;
 mod tool_sources_ui;
+mod turns;
 mod value_entry;
 mod value_format;
 mod white_balance;

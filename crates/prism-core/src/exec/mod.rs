@@ -32,7 +32,7 @@ use crate::edit::{
     index_holding, index_holding_mask, walk_entries,
 };
 use crate::engine::{
-    Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_PREFILTER_EPS,
+    Engine, EngineUnit, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_PREFILTER_EPS,
     RANGE_PREFILTER_RADIUS_ANALYSIS_PX, ReadView, RenderStats, StoppedFrame, probe_scale_for,
 };
 use crate::error::{EngineError, Result, TileBound, TooLargeToTile, ToolFailure};
@@ -61,8 +61,8 @@ use crate::tool::{
 };
 use crate::util::{ContentHash, mix};
 use crate::wgsl::assemble::{
-    ShaderUnit, dab_unit, geometry_unit, image_under_dabs_unit, looks_under_its_dabs,
-    pass_inside_the_resample_unit, pass_unit, pixel_unit, writes_what_a_resample_reads,
+    dab_unit, geometry_unit, image_under_dabs_unit, pass_inside_the_resample_unit, pass_unit,
+    pixel_unit, writes_what_a_resample_reads,
 };
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
 use crate::wgsl::globals::{

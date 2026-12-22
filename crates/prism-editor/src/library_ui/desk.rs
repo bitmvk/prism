@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn the_info_panels_preview_of_a_very_tall_photo_keeps_its_own_shape_limit() {
         let tall = Photo {
-            id: PhotoId::numbered(1),
+            id: PhotoId::for_test(1),
             uri: "fake:tall".into(),
             name: "tall.jpg".into(),
             added: 0,
@@ -565,7 +565,7 @@ mod tests {
     #[test]
     fn rows_fill_the_width_and_the_last_row_keeps_its_height() {
         let a = [(1, 1.5), (2, 1.5), (3, 1.0), (4, 1.0)]
-            .map(|(id, aspect)| (PhotoId::numbered(id), aspect));
+            .map(|(id, aspect)| (PhotoId::for_test(id), aspect));
         let rows = justify(&a, 400.0, 100.0, 4.0);
         let Item::Row { h, tiles } = &rows[0] else {
             panic!()

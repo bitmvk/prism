@@ -17,6 +17,10 @@ use prism_core::tool::Caller;
 use rune::FileHandle;
 use std::sync::Arc;
 
+pub(crate) mod line;
+
+use line::{Stage, Turn};
+
 #[derive(Clone)]
 pub(crate) struct Ctx {
     pub(crate) eng: Arc<Engine>,
@@ -194,26 +198,57 @@ pub(crate) fn export_job(
     choice: ExportChoice,
     media: Arc<dyn Media>,
     location: ExportLocation,
+    turn: Turn,
 ) -> Job<Done> {
     unless_its_engine_is_lost(
         ctx.eng.clone(),
         Box::new(move || {
-            let name = export::file_name(export::stem(handle.name()), choice.format.extension());
-            let file = with_photo(&ctx, handle, store.as_ref(), |eng, o| {
-                export::render_file(
-                    eng,
-                    &o.rec,
-                    o.source_exif.as_deref(),
-                    &choice,
-                    media.as_ref(),
-                )
-            })?;
-            media.write_export(&location, &name, choice.mime(), &file.bytes)?;
-            Ok(Done::Exported {
-                warning: file.warning.is_some(),
-            })
+            let exported = guard(
+                || {
+                    let store = store.as_ref();
+                    export_in_turn(
+                        &ctx,
+                        handle,
+                        store,
+                        &choice,
+                        media.as_ref(),
+                        &location,
+                        &turn,
+                    )
+                },
+                |p| format!("it crashed ({p})"),
+            );
+            turn.reach(Stage::Writing)?;
+            exported
         }),
     )
+}
+
+fn export_in_turn(
+    ctx: &Ctx,
+    handle: FileHandle,
+    store: &dyn EditStore,
+    choice: &ExportChoice,
+    media: &dyn Media,
+    location: &ExportLocation,
+    turn: &Turn,
+) -> Result<Done, String> {
+    let name = export::file_name(export::stem(handle.name()), choice.format.extension());
+    let rendered = {
+        let photo_and_its_decoded_source = open(ctx, handle, store)?;
+        let Open {
+            rec, source_exif, ..
+        } = &photo_and_its_decoded_source;
+        turn.reach(Stage::Rendering)?;
+        export::render_photo(&ctx.eng, rec, source_exif.as_deref(), choice)?
+    };
+    turn.reach(Stage::Encoding)?;
+    let file = export::encode_file(rendered, choice, media)?;
+    turn.reach(Stage::Writing)?;
+    media.write_export(location, &name, choice.mime(), &file.bytes)?;
+    Ok(Done::Exported {
+        warning: file.warning.is_some(),
+    })
 }
 
 pub(crate) fn paste_job(

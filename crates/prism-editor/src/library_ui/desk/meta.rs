@@ -68,7 +68,7 @@ mod tests {
         let path = temp_file("cached.jpg", b"not a photo");
         let uri = path.to_string_lossy().into_owned();
         let on_disk = read_meta(&MetaToRead {
-            id: PhotoId::numbered(1),
+            id: PhotoId::for_test(1),
             uri: uri.clone(),
             cached: None,
         });
@@ -77,7 +77,7 @@ mod tests {
             ..on_disk.clone()
         };
         let job = |cached| MetaToRead {
-            id: PhotoId::numbered(1),
+            id: PhotoId::for_test(1),
             uri: uri.clone(),
             cached: Some(cached),
         };

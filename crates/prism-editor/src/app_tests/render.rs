@@ -2973,6 +2973,27 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
 }
 
 #[test]
+fn a_final_that_finished_but_has_not_landed_yet_is_not_rendered_again() {
+    let mut rt = big_opened();
+    rt.update(|s, _| {
+        s.preview_asks.forget_the_ask();
+        s.render(Quality::Final);
+        let asked = s.preview_asks.current();
+        let asked_at = std::time::Instant::now();
+        while s.session.jobs.rendered.is_pending() {
+            assert!(asked_at.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            s.session.jobs.rendered.in_flight(),
+            "its answer waits for the next poll"
+        );
+        s.render(Quality::Final);
+        assert_eq!(s.preview_asks.current(), asked);
+    });
+}
+
+#[test]
 fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
@@ -3239,8 +3260,132 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     );
 }
 
+const PREVIEW_THREAD_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn signal_when_reached(at: crate::test_seam::At) -> Mutex<std::sync::mpsc::Receiver<()>> {
+    let (reached, signal) = std::sync::mpsc::channel();
+    crate::test_seam::on(at, move || {
+        let _ = reached.send(());
+    });
+    Mutex::new(signal)
+}
+
+fn hold_the_full_decode_until_the_preview_finishes() {
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    crate::test_seam::on(crate::test_seam::At::FullOpenDecodeStarting, move || {
+        finished
+            .lock()
+            .unwrap()
+            .recv_timeout(PREVIEW_THREAD_PATIENCE)
+            .expect("the preview finishes beside the decode");
+    });
+}
+
+struct NothingSaved;
+
+impl EditStore for NothingSaved {
+    fn load(&self, _: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
+        Ok(None)
+    }
+    fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
+        Ok(())
+    }
+}
+
+fn open_a_raw_with_a_preview_into(slot: &crate::open::EmbeddedSlot) {
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU").engine;
+    let wake = crate::jobs::AppWake::default();
+    let session = crate::session::Session::none(&wake);
+    crate::open::open_photo_with(
+        &eng,
+        &crate::open::OpenRun::new(session.life(), &Arc::default(), slot, &wake),
+        &NothingSaved,
+        &crate::open::DEFAULT_RAW_TOOLS,
+        None,
+        crate::release::EarlierReleases::default(),
+        rune::FileHandle::from_bytes("a.dng", synthetic_dng_with_preview(640, 480, 1, true)),
+    )
+    .expect("open");
+}
+
+fn wait_for(signal: &Mutex<std::sync::mpsc::Receiver<()>>, what: &str) {
+    signal
+        .lock()
+        .unwrap()
+        .recv_timeout(PREVIEW_THREAD_PATIENCE)
+        .expect(what);
+}
+
+fn open_the_raw_with_a_preview() -> Runtime<State> {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let bytes = synthetic_dng_with_preview(3600, 2400, 6, true);
+    open_via(&mut rt, "portrait.dng", bytes);
+    settle(&mut rt, "the open", |s| {
+        s.session.shown.open_stage == OpenStage::Full && idle(s)
+    });
+    rt
+}
+
+#[test]
+fn an_embedded_preview_that_outlasts_the_decode_is_shown_until_the_first_render() {
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let (rendered, first_render) = std::sync::mpsc::channel();
+    let first_render = Mutex::new(first_render);
+    crate::test_seam::on(crate::test_seam::At::EmbeddedPreviewStarted, move || {
+        wait_for(&first_render, "the decode does not wait for the preview");
+    });
+    let before_the_first_render_lands = Mutex::new(Some(rendered));
+    crate::test_seam::on(crate::test_seam::At::PreviewRendered, move || {
+        if let Some(rendered) = before_the_first_render_lands.lock().unwrap().take() {
+            rendered.send(()).expect("the preview thread is waiting");
+            wait_for(&finished, "the preview finishes");
+        }
+    });
+    open_the_raw_with_a_preview();
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Embedded, OpenStage::Binned, OpenStage::Full]
+    );
+}
+
+#[test]
+fn an_embedded_preview_never_replaces_a_render_of_the_photo() {
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let (release, held) = std::sync::mpsc::channel();
+    let held = Mutex::new(held);
+    crate::test_seam::on(crate::test_seam::At::EmbeddedPreviewStarted, move || {
+        wait_for(&held, "the photo opens without its preview");
+    });
+    let mut rt = open_the_raw_with_a_preview();
+    release.send(()).expect("the preview thread is waiting");
+    wait_for(&finished, "the preview finishes");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.session.shown.open_stage, OpenStage::Full);
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Binned, OpenStage::Full]
+    );
+    assert_eq!(
+        crate::test_seam::count(crate::test_seam::Seen::EmbeddedPreviewDecoded),
+        0,
+        "nobody waits for it once the photo's own render landed"
+    );
+}
+
+#[test]
+fn an_embedded_preview_decoded_before_the_full_photo_is_published() {
+    hold_the_full_decode_until_the_preview_finishes();
+    let slot = crate::open::EmbeddedSlot::default();
+    open_a_raw_with_a_preview_into(&slot);
+    assert!(slot.take().is_some());
+    assert!(slot.take().is_none(), "a preview is taken once");
+}
+
 #[test]
 fn three_stage_open_order_no_black_frames_and_clean_status() {
+    hold_the_full_decode_until_the_preview_finishes();
     let bytes = synthetic_dng_with_preview(3600, 2400, 6, true);
     let mut rt = runtime();
     rt.frame(0.0);
@@ -3280,6 +3425,268 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
     );
     assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(2400, 3600));
     assert_eq!(preview_long_edge(&rt.state), fit_long_edge(&rt.state));
+}
+
+const COMPRESSION_TAG: u16 = 259;
+const COMPRESSION_NO_DECODER_KNOWS: u16 = 65_000;
+const FIRST_IFD_AT: usize = 8;
+const IFD_ENTRY_BYTES: usize = 12;
+
+fn raw_with_a_preview_that_cannot_be_developed(w: u32, h: u32) -> Vec<u8> {
+    let mut dng = synthetic_dng_with_preview(w, h, 1, true);
+    let entries = u16::from_le_bytes([dng[FIRST_IFD_AT], dng[FIRST_IFD_AT + 1]]) as usize;
+    let compression = (0..entries)
+        .map(|i| FIRST_IFD_AT + 2 + i * IFD_ENTRY_BYTES)
+        .find(|at| dng[*at..at + 2] == COMPRESSION_TAG.to_le_bytes())
+        .expect("a compression tag");
+    dng[compression + 8..compression + 10]
+        .copy_from_slice(&COMPRESSION_NO_DECODER_KNOWS.to_le_bytes());
+    dng
+}
+
+fn picture_on_stage_size(s: &State) -> Option<(u32, u32)> {
+    s.picture_on_stage().map(|picture| picture.size())
+}
+
+fn failed_to_open(s: &State) -> bool {
+    toast_text(s).starts_with("Could not open") && idle(s)
+}
+
+#[test]
+fn the_early_picture_of_a_failed_open_leaves_the_stage_with_it() {
+    hold_the_full_decode_until_the_preview_finishes();
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let unreadable = raw_with_a_preview_that_cannot_be_developed(3600, 2400);
+    open_via(&mut rt, "damaged.dng", unreadable);
+    settle(&mut rt, "the failed open", failed_to_open);
+    assert_eq!(picture_on_stage_size(&rt.state), None);
+    assert!(rt.find(crate::stage::keys::PREVIEW_FIT).is_none());
+    assert!(texts(&rt).iter().any(|t| t == "No photo yet"));
+
+    open_via(
+        &mut rt,
+        "portrait.dng",
+        synthetic_dng_with_preview(3600, 2400, 6, true),
+    );
+    settle_checking(
+        &mut rt,
+        "the next open",
+        |s| s.session.shown.open_stage == OpenStage::Full && idle(s),
+        |rt, frame| {
+            if let Some((w, h)) = picture_on_stage_size(&rt.state) {
+                assert!(h > w, "frame {frame} shows the failed photo: {w}x{h}");
+            }
+        },
+    );
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Embedded, OpenStage::Binned, OpenStage::Full],
+        "the next photo shows its own preview"
+    );
+}
+
+const PAST_THE_FADE_OF_A_PHOTO_THAT_LANDS_AS_THE_LOADER_STEPS: f64 = 1.0;
+
+#[test]
+fn a_failed_open_never_puts_its_picture_over_the_open_photo() {
+    let (preview_finished, finished) = std::sync::mpsc::channel::<()>();
+    let finished = Mutex::new(finished);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    crate::test_seam::on(crate::test_seam::At::PreviewRendered, move || {
+        let _ = finished
+            .lock()
+            .unwrap()
+            .recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    open_via(&mut rt, "kept.png", photo_png());
+    settle(&mut rt, "the photo lands", |s| {
+        s.session.doc.rec().is_some()
+    });
+    assert!(!rt.state.has_preview, "its first render is still running");
+    let kept = rt.state.session.id();
+
+    hold_the_full_decode_until_the_preview_finishes();
+    let unreadable = raw_with_a_preview_that_cannot_be_developed(3600, 2400);
+    open_via(&mut rt, "damaged.dng", unreadable);
+    settle(&mut rt, "the failed open", |s| {
+        toast_text(s).starts_with("Could not open")
+    });
+    assert_eq!(rt.state.session.id(), kept);
+    assert_eq!(rt.state.session.shown.open_stage, OpenStage::None);
+    assert_eq!(picture_on_stage_size(&rt.state), None);
+
+    drop(preview_finished);
+    settle(&mut rt, "the kept photo is back", |s| {
+        s.has_preview && idle(s)
+    });
+    rt.frame(PAST_THE_FADE_OF_A_PHOTO_THAT_LANDS_AS_THE_LOADER_STEPS);
+    assert_photo_visible_this_frame(&rt, "the kept photo");
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
+}
+
+#[test]
+fn a_failed_open_over_a_shown_photo_leaves_its_picture_as_it_was() {
+    let mut rt = opened();
+    let shown = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
+    hold_the_full_decode_until_the_preview_finishes();
+    let unreadable = raw_with_a_preview_that_cannot_be_developed(3600, 2400);
+    open_via(&mut rt, "damaged.dng", unreadable);
+    settle_checking(&mut rt, "the failed open", failed_to_open, |rt, frame| {
+        assert_photo_visible_this_frame(rt, &format!("frame {frame}"));
+        assert_eq!(picture_on_stage_size(&rt.state), Some((320, 200)));
+    });
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
+    assert_eq!(
+        rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap(),
+        shown
+    );
+}
+
+#[test]
+fn an_open_that_replaces_another_shows_its_own_early_picture() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    crate::test_seam::on(crate::test_seam::At::FullOpenDecodeStarting, move || {
+        let _ = held.lock().unwrap().recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(
+        &mut rt,
+        "landscape.dng",
+        synthetic_dng_with_preview(3600, 2400, 1, true),
+    );
+    settle(&mut rt, "the first early picture", |s| {
+        picture_on_stage_size(s).is_some_and(|(w, h)| w > h)
+    });
+    assert!(rt.find(crate::stage::keys::PREVIEW_FIT).is_some());
+
+    open_via(
+        &mut rt,
+        "portrait.dng",
+        synthetic_dng_with_preview(3600, 2400, 6, true),
+    );
+    assert_eq!(
+        picture_on_stage_size(&rt.state),
+        None,
+        "the replaced photo is gone at once"
+    );
+    settle(&mut rt, "the second early picture", |s| {
+        picture_on_stage_size(s).is_some_and(|(w, h)| h > w)
+    });
+    assert!(rt.state.open_in_flight());
+    drop(release);
+    settle(&mut rt, "the second open", |s| {
+        s.session.shown.open_stage == OpenStage::Full && idle(s)
+    });
+    assert_eq!(rt.state.session.photo.name, "portrait.dng");
+}
+
+#[test]
+fn quick_opens_hold_only_the_newest_file_beside_the_one_being_decoded() {
+    const DECODED_AND_NEWEST: usize = 2;
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    crate::test_seam::on(crate::test_seam::At::FullOpenDecodeStarting, move || {
+        let _ = held.lock().unwrap().recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    for n in 0..6 {
+        open_via(
+            &mut rt,
+            &format!("{n}.dng"),
+            synthetic_dng_with_preview(640 + 2 * n, 480, 1, true),
+        );
+        settle(&mut rt, "its early picture", |s| {
+            picture_on_stage_size(s).is_some()
+        });
+        settle(
+            &mut rt,
+            "the opens it replaced let go of their files",
+            |_| crate::test_seam::files_in_memory() <= DECODED_AND_NEWEST,
+        );
+    }
+    drop(release);
+    settle(&mut rt, "the last open", |s| {
+        s.session.photo.name == "5.dng" && s.has_preview && idle(s)
+    });
+    assert_eq!(crate::test_seam::files_in_memory(), 0);
+}
+
+#[test]
+fn a_superseded_open_does_not_decode_its_embedded_preview() {
+    let (started, first_started) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let first_waits = Mutex::new(Some((started, held)));
+    crate::test_seam::on(crate::test_seam::At::EmbeddedPreviewStarted, move || {
+        let Some((started, held)) = first_waits.lock().unwrap().take() else {
+            return;
+        };
+        started.send(()).expect("the test is waiting");
+        let _ = held.recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let raw = |orientation| synthetic_dng_with_preview(3600, 2400, orientation, true);
+    open_via(&mut rt, "replaced.dng", raw(1));
+    wait_for(&Mutex::new(first_started), "the first preview thread runs");
+    open_via(&mut rt, "portrait.dng", raw(6));
+    drop(release);
+    wait_for(&finished, "one preview thread ends");
+    wait_for(&finished, "the other preview thread ends");
+    assert_eq!(
+        crate::test_seam::count(crate::test_seam::Seen::EmbeddedPreviewDecoded),
+        1
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_a_raw_starts_no_preview_thread() {
+    let _rt = opened();
+    assert_eq!(
+        crate::test_seam::count(crate::test_seam::Seen::ThreadSpawned("embedded preview")),
+        0
+    );
+}
+
+#[test]
+fn the_early_picture_of_the_next_photo_waits_for_its_open_and_takes_over_without_a_blank() {
+    let mut rt = opened();
+    crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::OpenStage(_)));
+    let left = rt.state.session.id();
+    hold_the_full_decode_until_the_preview_finishes();
+    open_via(
+        &mut rt,
+        "portrait.dng",
+        synthetic_dng_with_preview(3600, 2400, 6, true),
+    );
+    settle_checking(
+        &mut rt,
+        "the next open",
+        |s| s.session.shown.open_stage == OpenStage::Full && idle(s) && s.session.id() != left,
+        |rt, frame| {
+            assert_photo_visible_this_frame(rt, &format!("frame {frame}"));
+            let (w, h) = picture_on_stage_size(&rt.state).expect("a picture on every frame");
+            assert_eq!(
+                h > w,
+                rt.state.session.id() != left,
+                "frame {frame}: the picture belongs to the photo the editor shows"
+            );
+        },
+    );
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Embedded, OpenStage::Binned, OpenStage::Full]
+    );
 }
 
 #[test]

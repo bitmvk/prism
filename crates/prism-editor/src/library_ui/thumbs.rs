@@ -1126,7 +1126,7 @@ impl Thumbs {
 mod tests {
     use super::*;
 
-    const PHOTO: ThumbKey = ThumbKey::Library(PhotoId::numbered(1));
+    const PHOTO: ThumbKey = ThumbKey::Library(PhotoId::for_test(1));
 
     fn thumb(v: u8) -> Thumb {
         Thumb {
@@ -1182,7 +1182,7 @@ mod tests {
         let wait = Arc::new(Mutex::new(wait));
         for id in 100..100 + THUMB_LOADER_THREADS as u64 {
             let _ = t.record_demand(
-                &ThumbKey::Library(PhotoId::numbered(id)),
+                &ThumbKey::Library(PhotoId::for_test(id)),
                 0.0,
                 TileSpot::AlwaysOnScreen,
             );
@@ -1205,7 +1205,7 @@ mod tests {
             q.iter()
                 .map(|(job, _)| match &job.key {
                     ThumbKey::Library(id) => (0..20)
-                        .find(|&row| PhotoId::numbered(row) == *id)
+                        .find(|&row| PhotoId::for_test(row) == *id)
                         .expect("a tile of one of the rows"),
                     ThumbKey::Media(uri) => panic!("{uri} is not a tile of the rows"),
                 })
@@ -1220,7 +1220,7 @@ mod tests {
         t.a_view_build_begins();
         for row in 0..20 {
             let _ = t.record_demand(
-                &ThumbKey::Library(PhotoId::numbered(row)),
+                &ThumbKey::Library(PhotoId::for_test(row)),
                 0.0,
                 TileSpot::ListRow(row as usize),
             );
@@ -1485,7 +1485,7 @@ mod tests {
         });
         t.a_view_build_begins();
         let _ = t.record_demand(
-            &ThumbKey::Library(PhotoId::numbered(2)),
+            &ThumbKey::Library(PhotoId::for_test(2)),
             0.0,
             TileSpot::AlwaysOnScreen,
         );
@@ -1516,7 +1516,7 @@ mod tests {
         });
         t.a_view_build_begins();
         let _ = t.record_demand(
-            &ThumbKey::Library(PhotoId::numbered(2)),
+            &ThumbKey::Library(PhotoId::for_test(2)),
             0.0,
             TileSpot::AlwaysOnScreen,
         );
@@ -1909,7 +1909,7 @@ mod tests {
         let remembered = 1000;
         for id in 0..remembered {
             let _ = t.record_demand(
-                &ThumbKey::Library(PhotoId::numbered(id)),
+                &ThumbKey::Library(PhotoId::for_test(id)),
                 0.0,
                 TileSpot::AlwaysOnScreen,
             );
@@ -1919,7 +1919,7 @@ mod tests {
         let visible = 6;
         for id in 0..visible {
             let _ = t.record_demand(
-                &ThumbKey::Library(PhotoId::numbered(id)),
+                &ThumbKey::Library(PhotoId::for_test(id)),
                 0.0,
                 TileSpot::AlwaysOnScreen,
             );
@@ -1935,7 +1935,7 @@ mod tests {
         );
         assert_eq!(
             t.recency.values().next_back(),
-            Some(&ThumbKey::Library(PhotoId::numbered(visible - 1))),
+            Some(&ThumbKey::Library(PhotoId::for_test(visible - 1))),
             "the latest demanded is the most recent"
         );
     }
@@ -1947,7 +1947,7 @@ mod tests {
         let many = 100;
         for id in 0..many {
             let _ = t.record_demand(
-                &ThumbKey::Library(PhotoId::numbered(id)),
+                &ThumbKey::Library(PhotoId::for_test(id)),
                 0.0,
                 TileSpot::AlwaysOnScreen,
             );
@@ -1960,7 +1960,7 @@ mod tests {
         );
         t.a_view_build_begins();
         let _ = t.record_demand(
-            &ThumbKey::Library(PhotoId::numbered(many)),
+            &ThumbKey::Library(PhotoId::for_test(many)),
             0.0,
             TileSpot::AlwaysOnScreen,
         );
@@ -1968,7 +1968,7 @@ mod tests {
         assert_eq!(
             *lock(&t.on_screen),
             HashMap::from([(
-                ThumbKey::Library(PhotoId::numbered(many)),
+                ThumbKey::Library(PhotoId::for_test(many)),
                 TileSpot::AlwaysOnScreen
             )])
         );
@@ -2170,7 +2170,7 @@ mod tests {
         let _ = t.record_demand(&PHOTO, 300.0, TileSpot::AlwaysOnScreen);
         for id in 1000..1000 + MAX_QUEUED_THUMB_LOADS as u64 {
             let _ = t.record_demand(
-                &ThumbKey::Library(PhotoId::numbered(id)),
+                &ThumbKey::Library(PhotoId::for_test(id)),
                 300.0,
                 TileSpot::AlwaysOnScreen,
             );
@@ -2205,7 +2205,7 @@ mod tests {
         let first = 1000;
         let rewrites = (first..=first + MAX_QUEUED_THUMB_LOADS as u64)
             .map(|id| Rewrite {
-                key: ThumbKey::Library(PhotoId::numbered(id)),
+                key: ThumbKey::Library(PhotoId::for_test(id)),
                 bucket: 256,
                 job: Box::new(|| Ok(Loaded::Skipped)),
             })
@@ -2320,7 +2320,7 @@ mod tests {
     #[test]
     fn what_is_on_screen_is_not_evicted_even_over_the_budget() {
         let mut t = Thumbs::new(&AppWake::default());
-        let off = ThumbKey::Library(PhotoId::numbered(2));
+        let off = ThumbKey::Library(PhotoId::for_test(2));
         t.a_view_build_begins();
         for key in [&off, &PHOTO] {
             let _ = t.record_demand(key, 0.0, TileSpot::AlwaysOnScreen);
@@ -2350,7 +2350,7 @@ mod tests {
     fn opening_a_photo_keeps_the_most_recent_thumbnails_within_a_budget() {
         let mut t = Thumbs::new(&AppWake::default());
         let big = THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN / 4;
-        let ids = (0..8u64).map(PhotoId::numbered);
+        let ids = (0..8u64).map(PhotoId::for_test);
         for id in ids.clone() {
             let key = ThumbKey::Library(id);
             let _ = t.record_demand(&key, 0.0, TileSpot::AlwaysOnScreen);
@@ -2377,7 +2377,7 @@ mod tests {
             .collect();
         assert_eq!(
             kept,
-            [4, 5, 6, 7].map(PhotoId::numbered),
+            [4, 5, 6, 7].map(PhotoId::for_test),
             "the most recently used are kept"
         );
         assert!(!t.in_flight());

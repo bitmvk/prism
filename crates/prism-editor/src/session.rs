@@ -5,11 +5,11 @@ pub(crate) mod view;
 use crate::clock_debounce::ClockDebounce;
 use crate::document::Document;
 use crate::jobs::{AppWake, Background};
-use crate::open::{EmbeddedOut, OpenErr, Opened, ProxyUpgradeOut};
+use crate::open::{EmbeddedSlot, OpenErr, Opened, ProxyUpgradeOut};
 use crate::render::{PreviewOut, SLOW_RENDER_MS};
 use prism_core::edit::SourceId;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -143,7 +143,7 @@ pub(crate) struct ShownPreview {
     pub(crate) fit: crate::session::view::FitBase,
     pub(crate) open_stage: crate::open::OpenStage,
     pub(crate) uses_binned_stage: bool,
-    pub(crate) embedded_session: SessionId,
+    pub(crate) awaited_preview: Option<EmbeddedSlot>,
     pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
 }
@@ -413,7 +413,8 @@ impl Session {
 pub(crate) struct Opening {
     next_jobs: SessionJobs,
     pub(crate) opened: Background<Result<Opened, OpenErr>>,
-    pub(crate) embedded: Arc<Mutex<Option<EmbeddedOut>>>,
+    pub(crate) embedded: EmbeddedSlot,
+    pub(crate) early_picture: Option<crate::gpu_image::GpuImage>,
     library_photo: Option<crate::library::PhotoId>,
     pub(crate) raw_defaults: crate::open::RawDefaults,
 }
@@ -423,7 +424,8 @@ impl Opening {
         Self {
             next_jobs: SessionJobs::new(wake),
             opened: wake.background(),
-            embedded: Arc::default(),
+            embedded: EmbeddedSlot::default(),
+            early_picture: None,
             library_photo,
             raw_defaults: Default::default(),
         }

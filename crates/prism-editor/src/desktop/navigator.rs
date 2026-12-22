@@ -107,9 +107,9 @@ fn body(s: &State, width: f32) -> El {
         .label("Navigator")
         .help("Click or drag to move the view")
         .cursor(Cursor::Pointer);
-    if s.has_preview && s.preview.mark().is_some() {
+    if let Some(picture) = s.picture_on_stage().filter(|p| p.mark().is_some()) {
         frame = frame.child(
-            s.preview.paint_fit(
+            picture.paint_fit(
                 el().key(crate::desktop::keys::DESK_NAVIGATOR_PHOTO)
                     .size(w, h)
                     .absolute(0.0, 0.0)

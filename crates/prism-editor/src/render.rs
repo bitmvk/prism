@@ -53,7 +53,7 @@ impl State {
     }
 
     pub(crate) fn preview_aspect(&self) -> crate::geometry::Aspect {
-        if let Some(aspect) = self.view_aspect() {
+        if let Some(aspect) = self.early_picture_aspect().or_else(|| self.view_aspect()) {
             aspect
         } else if self.session.shown.frame_px.width > 0 && self.session.shown.frame_px.height > 0 {
             crate::geometry::Aspect::of_frame(self.session.shown.frame_px)
@@ -653,7 +653,7 @@ impl State {
         };
         let busy = Busy {
             zoomed: true,
-            fit_rendering: self.session.jobs.rendered.is_pending(),
+            fit_rendering: self.session.jobs.rendered.in_flight(),
             live_tiles_rendering: self.tile_worker.running_live_edit(),
         };
         match self.preview_asks.ask(ask, false, busy, || route) {
@@ -1161,7 +1161,7 @@ impl State {
         }
         let busy = Busy {
             zoomed,
-            fit_rendering: self.session.jobs.rendered.is_pending(),
+            fit_rendering: self.session.jobs.rendered.in_flight(),
             live_tiles_rendering: self.tile_worker.running_live_edit(),
         };
         let may_use_tiles = allow_zoom
@@ -2220,10 +2220,6 @@ const POLLED: &[Polled] = &[
         owes: ONLY_REACTS_WITHIN_THE_POLL,
     },
     Polled {
-        poll: |s, _| render_once_the_settled_preview_owes_more_readbacks(s),
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
         poll: |s, p| {
             p.stale_zoom_tiles = notice_stale_zoom_tiles(s);
             Needs::NOTHING
@@ -2266,6 +2262,10 @@ const POLLED: &[Polled] = &[
             (s.session.jobs.proxy_upgrade.in_flight() || s.session.shown.uses_binned_stage)
                 .then_some(InFlight::ProxyUpgrade)
         },
+    },
+    Polled {
+        poll: |s, _| render_once_the_settled_preview_owes_more_readbacks(s),
+        owes: ONLY_REACTS_WITHIN_THE_POLL,
     },
     Polled {
         poll: |s, _| follow_the_look_of_the_zoomed_photo(s),
@@ -2423,13 +2423,8 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                     w.max(h)
                 };
                 if shown {
-                    if p.frame_px.width > 0 && p.frame_px.height > 0 {
-                        s.session.shown.frame_px = p.frame_px;
-                        s.session.shown.base_frame_px = p.frame_px;
-                    }
-                    s.set_preview(p.image);
+                    s.show_a_render(p.image, p.frame_px);
                     s.publish_readbacks(p.readbacks);
-                    s.has_preview = true;
                     s.restart_the_slow_render_clock();
                     crate::test_seam::note(crate::test_seam::Seen::FitApplied {
                         generation: p.generation,
@@ -2542,13 +2537,8 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                     && p.image.size() != (0, 0)
                 {
                     if !s.fit_is_behind_sharper_tiles(&p) {
-                        if p.frame_px.width > 0 && p.frame_px.height > 0 {
-                            s.session.shown.frame_px = p.frame_px;
-                            s.session.shown.base_frame_px = p.frame_px;
-                        }
-                        s.set_preview(p.image);
+                        s.show_a_render(p.image, p.frame_px);
                         s.publish_readbacks(p.readbacks);
-                        s.has_preview = true;
                         s.session.shown.fit_long_edge = p.fit_long_edge;
                         s.session.shown.fit.drew_at_least(p.edit_rev);
                         s.session.shown.fit.landed(p.crop_view, p.rec);
@@ -2728,35 +2718,11 @@ fn poll_the_engine(s: &mut State) -> Needs {
 }
 
 fn poll_the_open(s: &mut State) -> Needs {
-    let embedded = show_the_embedded_preview(s);
+    let embedded = s.poll_the_embedded_preview();
     let Some(r) = s.opening.as_mut().and_then(|o| o.opened.take()) else {
         return embedded;
     };
     s.open_result(r);
-    Needs::REBUILD
-}
-
-fn show_the_embedded_preview(s: &mut State) -> Needs {
-    let embedded = (s.opening.as_ref())
-        .and_then(|o| o.embedded.lock().unwrap_or_else(|p| p.into_inner()).take());
-    let Some(emb) = embedded else {
-        return Needs::NOTHING;
-    };
-    let current_open = s.opening.as_ref().map(|o| o.id());
-    if Some(emb.session_id) != current_open
-        || s.session.shown.open_stage != OpenStage::None
-        || emb.w == 0
-        || emb.h == 0
-        || emb.rgba.is_empty()
-    {
-        return Needs::NOTHING;
-    }
-    s.set_preview_rgba(emb.w, emb.h, &emb.rgba);
-    s.has_preview = true;
-    s.session.shown.frame_px = ImageSize::new(emb.w, emb.h);
-    s.session.shown.base_frame_px = ImageSize::new(emb.w, emb.h);
-    s.session.shown.embedded_session = emb.session_id;
-    s.set_open_stage(OpenStage::Embedded);
     Needs::REBUILD
 }
 

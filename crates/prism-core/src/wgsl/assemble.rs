@@ -4,8 +4,8 @@ use super::globals::OUTPUT_GROUP;
 use super::pass_reads::PassReads;
 use super::repeatable::can_run_many_times_in_one_invocation;
 use super::{
-    IncludableBy, ShaderError, check_tool_names, line_marker, mangle_names, prelude, tool_decls,
-    validate, validate_module, without_comments,
+    IncludableBy, ShaderError, ValidatedModule, check_tool_names, line_marker, mangle_names, parse,
+    prelude, tool_decls, validate_module, validate_source, without_comments,
 };
 use crate::tool::{FilterGraph, InputKind, Pass, PassForm, TexFormat, TexRef, Tool, ToolKind};
 use std::sync::Arc;
@@ -89,6 +89,7 @@ pub struct ShaderUnit {
     pub(crate) made_from: Vec<ToolShaders>,
     pub(crate) reads: PassReads,
     pub(crate) run_can_repeat: bool,
+    validated_as_dispatched: Option<Arc<ValidatedModule>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,16 +109,17 @@ impl ToolShaders {
 impl ShaderUnit {
     pub(crate) fn core(
         src: String,
-        module: naga::Module,
+        validated: ValidatedModule,
         g1: Vec<Bind>,
         g2: Vec<Bind>,
     ) -> ShaderUnit {
+        let module = validated.module.clone();
         let workgroup = module.entry_points[0].workgroup_size;
         let entry = module.entry_points[0].name.clone();
         ShaderUnit {
             id: ShaderUnitId::of_unit(&src, &g1, &g2, &entry, None),
             src,
-            module: Arc::new(module),
+            module,
             budget: None,
             g1,
             g2,
@@ -126,6 +128,14 @@ impl ShaderUnit {
             made_from: Vec::new(),
             reads: PassReads::everything(),
             run_can_repeat: false,
+            validated_as_dispatched: Some(Arc::new(validated)),
+        }
+    }
+
+    pub(crate) fn without_its_validated_module(self) -> ShaderUnit {
+        ShaderUnit {
+            validated_as_dispatched: None,
+            ..self
         }
     }
 
@@ -133,8 +143,13 @@ impl ShaderUnit {
         ShaderUnit {
             id: ShaderUnitId::of_unit(&self.src, &self.g1, &self.g2, &self.entry, None),
             budget: None,
-            ..self
+            ..self.without_its_validated_module()
         }
+    }
+
+    pub(crate) fn validated(&self, with_loop_budget: bool) -> Option<&ValidatedModule> {
+        (self.validated_as_dispatched.as_deref())
+            .filter(|_| with_loop_budget || self.budget.is_none())
     }
 
     pub fn shader(&self, with_loop_budget: bool) -> naga::Module {
@@ -227,6 +242,31 @@ fn with_overrides_at_their_defaults(module: naga::Module) -> Result<naga::Module
     Ok(resolved.into_owned())
 }
 
+type ValidatedWithItsBudget =
+    Result<ValidatedModule, Box<naga::WithSpan<naga::valid::ValidationError>>>;
+
+fn parse_and_validate_with_a_loop_budget(
+    src: &str,
+    budget: u32,
+) -> Result<(naga::Module, ValidatedWithItsBudget), ShaderError> {
+    let parsed = parse(src)?;
+    let validated_as_written = !parsed.overrides.is_empty();
+    if validated_as_written {
+        validate_source(src, &parsed)?;
+    }
+    let module = with_overrides_at_their_defaults(parsed)?;
+    let mut budgeted = module.clone();
+    budget::apply(&mut budgeted, budget);
+    let budgeted = validate_module(&budgeted).map(|info| ValidatedModule {
+        module: Arc::new(budgeted),
+        info,
+    });
+    if budgeted.is_err() && !validated_as_written {
+        validate_source(src, &module)?;
+    }
+    Ok((module, budgeted))
+}
+
 fn validate_tool_unit(
     src: String,
     g1: Vec<Bind>,
@@ -235,7 +275,8 @@ fn validate_tool_unit(
     tools: &[&Tool],
     workgroup_memory: WorkgroupMemory,
 ) -> Result<ShaderUnit, ShaderError> {
-    let module = with_overrides_at_their_defaults(validate(&src)?)?;
+    let budget = tools.iter().map(|d| d.loop_budget).sum();
+    let (module, budgeted) = parse_and_validate_with_a_loop_budget(&src, budget)?;
     let bound = module
         .global_variables
         .iter()
@@ -282,8 +323,9 @@ fn validate_tool_unit(
         )));
     }
     let workgroup = ep.workgroup_size;
-    let budget = tools.iter().map(|d| d.loop_budget).sum();
-    let unit = ShaderUnit {
+    let budgeted =
+        budgeted.map_err(|e| ShaderError::from(format!("loop budget: {}", e.as_inner())))?;
+    Ok(ShaderUnit {
         id: ShaderUnitId::of_unit(&src, &g1, &g2, entry, Some(budget)),
         src,
         module: Arc::new(module),
@@ -295,10 +337,8 @@ fn validate_tool_unit(
         made_from: Vec::new(),
         reads: PassReads::everything(),
         run_can_repeat: false,
-    };
-    validate_module(&unit.shader(true))
-        .map_err(|e| ShaderError::from(format!("loop budget: {}", e.as_inner())))?;
-    Ok(unit)
+        validated_as_dispatched: Some(Arc::new(budgeted)),
+    })
 }
 
 fn check_tool_text(wgsl: &str, label: &str, input: InputKind) -> Result<(), ShaderError> {
@@ -415,8 +455,9 @@ pub fn pixel_unit(
 }
 
 fn with_its_reads(unit: ShaderUnit) -> ShaderUnit {
+    let validated = (unit.validated(true)).expect("a tool unit is validated as it is assembled");
     ShaderUnit {
-        reads: PassReads::of(&unit.module),
+        reads: PassReads::of(&validated.module, &validated.info),
         ..unit
     }
 }
@@ -619,7 +660,7 @@ pub(crate) fn pass_inside_the_resample_unit(
     let named: Vec<(&str, Bind)> = (outputs.iter())
         .map(|(n, b)| (n.as_str(), b.clone()))
         .collect();
-    let mut src = format!(
+    let src = format!(
         "{}\n{}\n{}\n{}{block}\n{}\n{}",
         line_marker(1, "<prelude>"),
         prelude(),
@@ -628,29 +669,30 @@ pub(crate) fn pass_inside_the_resample_unit(
         generated_code_marker(),
         output_decls(&named),
     );
-    let run = call_of_run(
-        &src,
+    let g2: Vec<Bind> = outputs.into_iter().map(|(_, b)| b).collect();
+    let call = RunCall {
         pass,
-        THE_TOOL_IN_ITS_UNIT,
-        &format!("{THE_TOOL_IN_ITS_UNIT}params"),
-        &images,
-    )?;
-    src.push_str(&format!(
-        "fn source_texel(at: vec2i) -> vec4f {{\n\
-         \x20   let dims = textureDimensions(core_input);\n\
-         \x20   let px = clamp(at, vec2i(0), vec2i(dims) - 1);\n\
-         \x20   return {run};\n}}\n{}",
-        resample.wgsl
-    ));
-    let g2 = outputs.into_iter().map(|(_, b)| b).collect();
-    let unit = validate_tool_unit(
-        src,
-        g1,
-        g2,
-        ENTRY,
-        &[def],
-        WorkgroupMemory::UpToTheWebGpuMinimum,
-    )?;
+        prefix: THE_TOOL_IN_ITS_UNIT,
+        params: &format!("{THE_TOOL_IN_ITS_UNIT}params"),
+        images: &images,
+    };
+    let unit = unit_calling_run(&call, &src, |run| {
+        let src = format!(
+            "{src}fn source_texel(at: vec2i) -> vec4f {{\n\
+             \x20   let dims = textureDimensions(core_input);\n\
+             \x20   let px = clamp(at, vec2i(0), vec2i(dims) - 1);\n\
+             \x20   return {run};\n}}\n{}",
+            resample.wgsl
+        );
+        validate_tool_unit(
+            src,
+            g1.clone(),
+            g2.clone(),
+            ENTRY,
+            &[def],
+            WorkgroupMemory::UpToTheWebGpuMinimum,
+        )
+    })?;
     let run = format!("{THE_TOOL_IN_ITS_UNIT}{RUN}");
     match can_run_many_times_in_one_invocation(&unit.module, &run) {
         true => Ok(unit.without_a_loop_budget()),
@@ -661,19 +703,60 @@ pub(crate) fn pass_inside_the_resample_unit(
     }
 }
 
-fn call_of_run(
-    src: &str,
-    pass: &Pass,
-    prefix: &str,
-    params: &str,
-    images: &[String],
-) -> Result<String, ShaderError> {
-    let arguments: String = images.iter().map(|image| format!(", {image}")).collect();
-    let call = format!("{prefix}{RUN}(PassCtx(px, dims), {params}{arguments})");
-    Ok(match run_returns_scalar(src, pass, prefix, images.len())? {
-        true => format!("vec4f({call}, 0.0, 0.0, 1.0)"),
-        false => call,
-    })
+struct RunCall<'a> {
+    pass: &'a Pass,
+    prefix: &'a str,
+    params: &'a str,
+    images: &'a [String],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunReturns {
+    Scalar,
+    Rgba,
+}
+
+impl RunCall<'_> {
+    fn expression(&self, returns: RunReturns) -> String {
+        let arguments: String = (self.images.iter())
+            .map(|image| format!(", {image}"))
+            .collect();
+        let call = format!(
+            "{}{RUN}(PassCtx(px, dims), {}{arguments})",
+            self.prefix, self.params
+        );
+        match returns {
+            RunReturns::Scalar => format!("vec4f({call}, 0.0, 0.0, 1.0)"),
+            RunReturns::Rgba => call,
+        }
+    }
+}
+
+fn run_returns_by_its_text(wgsl: &str) -> RunReturns {
+    let code = without_comments(wgsl);
+    let declares_a_scalar = (code.split_once(&format!("fn {RUN}(")))
+        .and_then(|(_, parameters_on)| parameters_on.split_once(')'))
+        .and_then(|(_, after_parameters)| after_parameters.trim_start().strip_prefix("->"))
+        .is_some_and(|returned| returned.trim_start().starts_with("f32"));
+    match declares_a_scalar {
+        true => RunReturns::Scalar,
+        false => RunReturns::Rgba,
+    }
+}
+
+fn unit_calling_run(
+    call: &RunCall,
+    source_without_the_call: &str,
+    unit_around: impl Fn(&str) -> Result<ShaderUnit, ShaderError>,
+) -> Result<ShaderUnit, ShaderError> {
+    let guessed = run_returns_by_its_text(&call.pass.wgsl);
+    if let Ok(unit) = unit_around(&call.expression(guessed))
+        && run_returns(&unit.module, call).is_ok_and(|declared| declared == guessed)
+    {
+        return Ok(unit);
+    }
+    let declared = run_returns(&parse(source_without_the_call)?, call)?;
+    unit_around(&call.expression(declared))
 }
 
 pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderUnit, ShaderError> {
@@ -717,33 +800,43 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         line_marker(1, &label),
         pass.wgsl
     ));
-    let entry = match form {
-        PassForm::Raw(_) => "main",
+    let assembled = match form {
+        PassForm::Raw(_) => validate_tool_unit(
+            src,
+            g1,
+            g2,
+            "main",
+            &[def],
+            WorkgroupMemory::UpToTheWebGpuMinimum,
+        ),
         PassForm::Run => {
-            let call = call_of_run(&src, pass, "", "core_internal_params", &run_texture_args)?;
-            src.push_str(&format!(
-                "{}\n@compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
-                 \x20   let dims = textureDimensions(core_out);\n\
-                 \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
-                 \x20   let px = vec2i(id.xy);\n\
-                 \x20   textureStore(core_out, px, {call});\n}}\n",
-                generated_code_marker(),
-            ));
-            "core_main"
+            let call = RunCall {
+                pass,
+                prefix: "",
+                params: "core_internal_params",
+                images: &run_texture_args,
+            };
+            unit_calling_run(&call, &src, |run| {
+                let src = format!(
+                    "{src}{}\n@compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
+                     \x20   let dims = textureDimensions(core_out);\n\
+                     \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
+                     \x20   let px = vec2i(id.xy);\n\
+                     \x20   textureStore(core_out, px, {run});\n}}\n",
+                    generated_code_marker(),
+                );
+                validate_tool_unit(
+                    src,
+                    g1.clone(),
+                    g2.clone(),
+                    "core_main",
+                    &[def],
+                    WorkgroupMemory::Refused,
+                )
+            })
         }
     };
-    let workgroup_memory = match form {
-        PassForm::Raw(_) => WorkgroupMemory::UpToTheWebGpuMinimum,
-        PassForm::Run => WorkgroupMemory::Refused,
-    };
-    let mut unit = with_its_reads(validate_tool_unit(
-        src,
-        g1,
-        g2,
-        entry,
-        &[def],
-        workgroup_memory,
-    )?);
+    let mut unit = with_its_reads(assembled?);
     unit.run_can_repeat = can_run_many_times_in_one_invocation(&unit.module, RUN);
     let generated_names = ["core_out", "core_mask", "core_coverage", "core_main"];
     let names = super::declared_names(&unit.module);
@@ -755,14 +848,10 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
     Ok(unit)
 }
 
-fn run_returns_scalar(
-    src: &str,
-    pass: &Pass,
-    prefix: &str,
-    reads: usize,
-) -> Result<bool, ShaderError> {
+fn run_returns(module: &naga::Module, call: &RunCall) -> Result<RunReturns, ShaderError> {
     use naga::{ImageClass, ImageDimension, ScalarKind, TypeInner, VectorSize};
-    let module = super::parse(src)?;
+    let &RunCall { pass, prefix, .. } = call;
+    let reads = call.images.len();
     let want = format!(
         "pass `{}` must define `fn run(ctx: PassCtx, p: Params{}) -> vec4f` (or `-> f32`), \
          with one `texture_2d<f32>` per entry in `reads`",
@@ -798,15 +887,15 @@ fn run_returns_scalar(
         && named(f.arguments[1].ty, &format!("{prefix}Params"))
         && f.arguments[2..].iter().all(|a| texture(a.ty));
     let scalar = match f.result.as_ref().map(|r| &ty(r.ty).inner) {
-        Some(TypeInner::Scalar(s)) if *s == naga::Scalar::F32 => Some(true),
+        Some(TypeInner::Scalar(s)) if *s == naga::Scalar::F32 => Some(RunReturns::Scalar),
         Some(TypeInner::Vector {
             size: VectorSize::Quad,
             scalar,
-        }) if *scalar == naga::Scalar::F32 => Some(false),
+        }) if *scalar == naga::Scalar::F32 => Some(RunReturns::Rgba),
         _ => None,
     };
     match (args_ok, scalar) {
-        (true, Some(s)) => Ok(s),
+        (true, Some(returns)) => Ok(returns),
         _ => Err(ShaderError::from(want)),
     }
 }
@@ -816,7 +905,7 @@ mod tests {
     use super::*;
 
     fn shader_returning(declaration: &str) -> naga::Module {
-        validate(&format!(
+        super::super::validate(&format!(
             "{declaration}\n@group(0) @binding(0) var<storage, read_write> out: f32;\n\
              @compute @workgroup_size(1)\nfn main() {{ out = gain * 2.0; }}"
         ))
