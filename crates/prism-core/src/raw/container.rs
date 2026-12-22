@@ -20,9 +20,15 @@ fn is_webp(bytes: &[u8]) -> bool {
 }
 
 fn is_picture_jpeg(bytes: &[u8]) -> bool {
-    let could_hold_a_raw = bytes.starts_with(JPEG_WITH_LEADING_EXIF)
-        && memchr::memmem::find(bytes, MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS).is_some();
+    let could_hold_a_raw = leading_exif_segment(bytes)
+        .is_some_and(|exif| memchr::memmem::find(exif, MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS).is_some());
     bytes.starts_with(JPEG_START) && !could_hold_a_raw
+}
+
+fn leading_exif_segment(bytes: &[u8]) -> Option<&[u8]> {
+    let segment = bytes.strip_prefix(JPEG_WITH_LEADING_EXIF)?;
+    let length = u16::from_be_bytes(*segment.first_chunk()?) as usize;
+    Some(&segment[..length.min(segment.len())])
 }
 
 fn is_iso_file_without_the_raw_brand(bytes: &[u8]) -> bool {
@@ -69,6 +75,25 @@ mod tests {
         bytes.extend_from_slice(b"\x00\x60Exif\0\0II*\0\x08\0\0\0");
         bytes.extend_from_slice(make);
         padded(&bytes)
+    }
+
+    #[test]
+    fn a_maker_named_only_after_the_exif_segment_leaves_a_jpeg_a_picture() {
+        let mut bytes = exif_jpeg_made_by(b"Canon\0");
+        bytes.extend_from_slice(MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS);
+        assert!(rules_out_raw(&bytes));
+        let source = RawSource::new_from_shared_vec(Arc::new(bytes));
+        assert!(rawler::get_decoder(&source).is_err(), "rawler refuses it");
+    }
+
+    #[test]
+    fn an_exif_segment_cut_off_by_the_end_of_the_file_is_read_as_far_as_it_goes() {
+        let whole = exif_jpeg_made_by(MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS);
+        let up_to_the_make = memchr::memmem::find(&whole, MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS)
+            .expect("the make")
+            + MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS.len();
+        assert!(!rules_out_raw(&whole[..up_to_the_make]));
+        assert!(rules_out_raw(JPEG_WITH_LEADING_EXIF));
     }
 
     #[test]
