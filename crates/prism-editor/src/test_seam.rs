@@ -62,6 +62,7 @@ pub(crate) enum At {
     PreviewRendered,
     TileBatchStarted,
     TileBatchAbandoned,
+    BatchJobQueued,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
