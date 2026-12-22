@@ -154,6 +154,12 @@ impl<'a> Exec<'a> {
                 *key != param && (is_a_blob || read_by_the_dabs(key))
             })
             .collect();
+        let mut blob_contents = Vec::new();
+        for value in inst.params().values() {
+            value.for_each_blob_ref(&mut |blob| {
+                blob_contents.push(self.rec().blobs().content_of(blob));
+            });
+        }
         let raster_inputs = (
             (
                 inst.id(),
@@ -163,6 +169,7 @@ impl<'a> Exec<'a> {
                 inst.blend(),
             ),
             others,
+            blob_contents,
             (input.frame.pt, self.pass.scale.bits(), region),
         );
         let raster_key: Key<MaskLayerKey> = match image_under.flatten() {
@@ -739,5 +746,121 @@ impl<'a> Exec<'a> {
             frame: mask.frame,
             origin: tile.origin(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::{Blobs, Mask, MaskLayer, Place, StackEntry};
+    use crate::params::{BlobRef, ParamValue, Stroke, StrokePoint};
+    use crate::render::{Coverage, NEVER_STALE, Render};
+    use crate::tool::{Blob, BlobData, ToolDef};
+    use crate::{Combine, Pt, RenderRequest, RenderScale};
+
+    const BRUSH_SHAPED_BY_AN_IMAGE: &str = r#"
+id = "user.stamp"
+version = 1
+name = "Stamp"
+icon = "icon.svg"
+output = "mask"
+
+[[params]]
+key = "strokes"
+label = "Strokes"
+kind = "strokes"
+
+[[params]]
+key = "stamp"
+label = "Stamp"
+kind = "blob"
+
+[kind]
+type = "brush"
+wgsl = "shader.wgsl"
+strokes = "strokes"
+"#;
+
+    fn brush_shaped_by_an_image() -> ToolDef {
+        let manifest = crate::package::in_this_package_format(BRUSH_SHAPED_BY_AN_IMAGE);
+        ToolDef::from_files(&|name| match name {
+            "tool.toml" => Some(manifest.clone().into_bytes()),
+            "icon.svg" => Some(b"<svg/>".to_vec()),
+            "shader.wgsl" => Some(
+                b"fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {
+                    return max(core_dab_base(), blob_stamp_sample(ctx.pos, ctx.frame).r);
+                }"
+                .to_vec(),
+            ),
+            _ => None,
+        })
+        .expect("a brush shaped by an image")
+    }
+
+    #[test]
+    fn a_brush_paints_with_what_its_image_holds_now_and_not_with_what_the_name_held_before() {
+        let def = brush_shaped_by_an_image();
+        let mut registry = crate::Registry::new(crate::DeviceLimits::DESKTOP);
+        registry.add_tool(def.clone()).expect("the brush registers");
+        let eng = crate::engine::KeyedEngine::new(crate::testing::gpu(), registry).engine;
+        let size = Size::new(32, 32);
+        let source = crate::testing::flat_source("stamped", size, [0.5; 3]);
+        let mut photo = crate::testing::add_photo(&eng, source);
+
+        let stamp = BlobRef("named-by-hand".into());
+        let across_the_photo = Stroke {
+            points: [0.1, 0.9]
+                .map(|x| StrokePoint {
+                    at: Pt::new(x, 0.5),
+                    pressure: 1.0,
+                })
+                .to_vec(),
+            radius: 0.5,
+            hardness: 1.0,
+            flow: 1.0,
+            erase: false,
+        };
+        let painted_group = photo.rec.edit(eng.registry(), |rec| {
+            let mut brush = rec.instance(&def);
+            let mut params = brush.params_checked_on_drop(eng.registry());
+            params.set("strokes", vec![across_the_photo]);
+            params.set("stamp", ParamValue::Blob(Some(stamp.clone())));
+            drop(params);
+            let layer = MaskLayer {
+                source: brush,
+                combine: Combine::Add,
+                density: 1.0,
+                invert: false,
+            };
+            let mask = Mask {
+                layers: vec![layer],
+                modifiers: Vec::new(),
+                invert: false,
+            };
+            let group = rec.mask_stack("painted", mask);
+            let id = group.id();
+            rec.push(Place::Stack, StackEntry::Masked(group));
+            id
+        });
+        let mut coverage_with_a_stamp_of = |value: f32| {
+            let blob = Blob {
+                width: 1,
+                height: 1,
+                channels: 1,
+                data: BlobData::F32(vec![value]),
+            };
+            photo.rec.edit(eng.registry(), |rec| {
+                rec.merge_blobs(&Blobs::from_saved([(stamp.clone(), blob)].into()));
+            });
+            let whole = RenderRequest::full(RenderScale::SOURCE);
+            let preview = Render::preview(whole, NEVER_STALE);
+            let ((_, coverage), _) = (eng.render(&photo.rec, &preview, Coverage(painted_group)))
+                .expect("the mask renders");
+            coverage[coverage.len() / 2]
+        };
+        assert_eq!(
+            [0.25, 0.75].map(&mut coverage_with_a_stamp_of),
+            [0.25, 0.75]
+        );
     }
 }
