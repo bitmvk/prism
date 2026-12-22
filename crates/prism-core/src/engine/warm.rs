@@ -80,7 +80,7 @@ impl Engine {
                 let Ok(unit) = self.unit(key, || build()) else {
                     return Compile::NothingToCompile;
                 };
-                self.pipelines.get(&self.gpu, &unit);
+                unit.pipeline(&self.pipelines, &self.gpu);
                 Compile::Compiled
             }));
         }

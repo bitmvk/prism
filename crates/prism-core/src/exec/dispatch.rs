@@ -285,14 +285,14 @@ impl<'a> Exec<'a> {
 
     pub(super) fn dispatch(
         &mut self,
-        unit: &ShaderUnit,
+        unit: &EngineUnit,
         tools: &[&Instance],
         input: Input,
         site: Site,
         binds: Binds,
         grid: Size,
     ) {
-        let c = self.eng.pipelines.get(self.gpu(), unit);
+        let c = unit.pipeline(&self.eng.pipelines, self.gpu());
         let raw_noise = self.raw_noise_of_the_mosaic_read_by(tools);
         let mut zeroed = [0u8; CORE_GLOBALS_BYTES_AT_MOST];
         let globals = self
@@ -658,7 +658,7 @@ impl<'a> Exec<'a> {
         def: &Tool,
         graph: &crate::tool::FilterGraph,
         pass: &crate::tool::Pass,
-    ) -> Result<Arc<ShaderUnit>> {
+    ) -> Result<Arc<EngineUnit>> {
         let key = ShaderUnitKey::Pass {
             tool: ToolVersion::of(def),
             pass: pass.name.clone(),
@@ -696,7 +696,7 @@ impl<'a> Exec<'a> {
         def: &Tool,
         graph: &crate::tool::FilterGraph,
         pass: &crate::tool::Pass,
-    ) -> Result<Arc<ShaderUnit>> {
+    ) -> Result<Arc<EngineUnit>> {
         let key = ShaderUnitKey::PassInsideTheResample {
             tool: ToolVersion::of(def),
             pass: pass.name.clone(),
@@ -751,7 +751,7 @@ impl<'a> Exec<'a> {
             let key = read_keys.map(|read_keys| {
                 input_key.then((
                     PASS_OUTPUT,
-                    unit.id.content_hash(),
+                    unit.content_hash,
                     &pass.name,
                     read_keys,
                     (site.region, site.scale.bits(), site.frame.pt, probe),
