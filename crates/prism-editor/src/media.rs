@@ -274,6 +274,7 @@ pub struct ExportSink {
     pub heic: std::sync::atomic::AtomicBool,
     pub folder: std::sync::Mutex<Option<Option<ExportLocation>>>,
     pub released: std::sync::Mutex<Vec<ExportLocation>>,
+    pub when_a_heic_is_encoded: std::sync::Mutex<Option<Box<dyn Fn() + Send>>>,
     picking: std::sync::atomic::AtomicBool,
 }
 
@@ -321,6 +322,9 @@ impl ExportSink {
     pub(crate) fn heic(&self, img: &prism_core::ExportImage) -> Result<Vec<u8>, String> {
         if !self.heic.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("HEIC isn't available on this device".into());
+        }
+        if let Some(hook) = self.when_a_heic_is_encoded.lock().unwrap().as_ref() {
+            hook();
         }
         let yuv = crate::export::i420(img);
         Ok([

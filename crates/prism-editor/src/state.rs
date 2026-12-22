@@ -50,6 +50,7 @@ pub struct State {
     pub(crate) live_edit: Option<InstanceId>,
     pub(crate) wake: crate::jobs::AppWake,
     pub(crate) opening: Option<crate::session::Opening>,
+    pub(crate) open_turns: Arc<crate::open::OpenTurns>,
     pub(crate) clock: f64,
     pub(crate) photo_adjust: photo_adjust::PhotoAdjust,
     pub(crate) metrics: crate::frame_metrics::FrameMetrics,
@@ -148,13 +149,6 @@ impl State {
         self.session.published.publish(readbacks, crop_view_now)
     }
 
-    pub(crate) fn set_preview_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
-        if let Some(eng) = self.engine.get() {
-            let image = GpuImage::upload(eng, w, h, rgba);
-            self.set_preview(image);
-        }
-    }
-
     pub(crate) fn phone(&self) -> bool {
         self.layout == Layout::Phone
     }
@@ -207,6 +201,7 @@ impl State {
             live_edit: None,
             wake: wake.clone(),
             opening: None,
+            open_turns: Arc::default(),
             clock: 0.0,
             photo_adjust: photo_adjust::PhotoAdjust::default(),
             metrics: crate::frame_metrics::FrameMetrics::default(),
@@ -618,9 +613,10 @@ impl State {
         self.exporting.start(rec.source().id.clone(), move || {
             guard(
                 move || {
-                    let file =
-                        export::render_file(&eng, &rec, source_exif.as_deref(), &choice, &*media)?;
+                    let rendered =
+                        export::render_photo(&eng, &rec, source_exif.as_deref(), &choice)?;
                     drop(photo_source);
+                    let file = export::encode_file(rendered, &choice, &*media)?;
                     let name = media.write_export(&location, &name, choice.mime(), &file.bytes)?;
                     Ok(ExportOut {
                         name,
