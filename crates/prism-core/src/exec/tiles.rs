@@ -222,6 +222,7 @@ pub(crate) fn img_bytes(img: &Img) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ToolDef;
 
     const TWELVE_MEGAPIXELS: Region = Region::new(0, 0, 4080, 3072);
     const PREFERRED_SIDE_ON_A_PHONE_UP_TO_6_5_GB: i32 = 1024;
@@ -412,6 +413,121 @@ mod tests {
             "{tiles:?}"
         );
     }
+
+    fn blur_reaching(px_per_step: f32) -> ToolDef {
+        let manifest = crate::package::in_this_package_format(&format!(
+            r#"
+id = "user.reaching_blur"
+version = 1
+name = "Reaching Blur"
+icon = "icon.svg"
+output = "image"
+
+[[params]]
+key = "steps"
+label = "Steps"
+kind = {{ float = {{ default = 0.0, min = 0.0, max = 100.0, unit = "source_pixels" }} }}
+
+[kind]
+type = "filter"
+output = "out"
+
+[[kind.passes]]
+name = "out"
+wgsl = "out.wgsl"
+reach = {{ param = "steps", times = {px_per_step:?} }}
+writes = {{ name = "out", format = "rgba32f" }}
+"#
+        ));
+        ToolDef::from_files(&|name| match name {
+            "tool.toml" => Some(manifest.as_bytes().to_vec()),
+            "icon.svg" => Some(b"<svg/>".to_vec()),
+            "out.wgsl" => Some(
+                b"fn run(ctx: PassCtx, p: Params) -> vec4f { return textureLoad(core_input, ctx.px, 0); }"
+                    .to_vec(),
+            ),
+            _ => None,
+        })
+        .expect("a blur whose reach follows its param")
+    }
+
+    struct TilesOfADrag {
+        eng: Engine,
+        photo: crate::testing::Photo,
+        dragged: InstanceId,
+    }
+
+    const PHOTO_LARGER_THAN_A_TILE: Size = Size::new(800, 640);
+    const PREFERRED_SIDE: i32 = 256;
+    const MAX_SIDE: i32 = 1024;
+
+    impl TilesOfADrag {
+        fn of(def: ToolDef) -> Self {
+            let mut reg = crate::Registry::new(crate::DeviceLimits::DESKTOP);
+            reg.add_tool(def.clone()).expect("the blur registers");
+            let eng = crate::engine::KeyedEngine::new(crate::testing::gpu(), reg).engine;
+            eng.set_preferred_tile(PREFERRED_SIDE as u32);
+            eng.set_max_tile(MAX_SIDE as u32);
+            let source =
+                crate::testing::rgb_source("tiles-of-a-drag", PHOTO_LARGER_THAN_A_TILE, |_, _| {
+                    [0.5; 3]
+                });
+            let mut photo = crate::testing::add_photo(&eng, source);
+            let dragged = photo.rec.edit(eng.registry(), |rec| {
+                let inst = rec.instance(&def);
+                let id = inst.id();
+                rec.push(crate::edit::Place::Stack, StackEntry::Tool(inst));
+                id
+            });
+            Self {
+                eng,
+                photo,
+                dragged,
+            }
+        }
+
+        fn longest_side_a_tile_reads(&mut self, steps: f32, live: Option<InstanceId>) -> i32 {
+            let (eng, dragged) = (&self.eng, self.dragged);
+            self.photo.rec.edit(eng.registry(), |rec| {
+                let inst = rec.find_mut(dragged).expect("the dragged blur");
+                inst.params_checked_on_drop(eng.registry())
+                    .set("steps", steps);
+            });
+            eng.caches.follow_the_drag(live);
+            let src = eng.source(&self.photo.rec).expect("the photo is open");
+            let res = eng.resolve(&self.photo.rec);
+            let switches = Switches::of(Purpose::Preview { live });
+            let view = ReadView::whole(ReadScale::SOURCE);
+            RenderCtx::new(eng, crate::lock::TurnClass::Interactive, None)
+                .run(&res, src, view, None, switches, |ex| {
+                    let tiles = ex.tiles(ex.whole_out())?;
+                    Ok((tiles.iter().map(|tile| tile.reqs.reads().longest_side)).max())
+                })
+                .expect("the tiles are planned")
+                .expect("a photo has a tile")
+        }
+    }
+
+    #[test]
+    fn a_dragged_reach_grows_no_tile_past_the_preferred_side_a_settled_render_keeps() {
+        let mut drag = TilesOfADrag::of(blur_reaching(1.0));
+        let dragged = Some(drag.dragged);
+        let steps = || (0..12).map(|steps| steps as f32);
+        let live: Vec<i32> = steps()
+            .map(|at| drag.longest_side_a_tile_reads(at, dragged))
+            .collect();
+        let settled: Vec<i32> = steps()
+            .map(|at| drag.longest_side_a_tile_reads(at, None))
+            .collect();
+        assert!(
+            settled.iter().all(|&side| side <= PREFERRED_SIDE),
+            "{settled:?}"
+        );
+        assert!(
+            live.iter().all(|&side| side <= PREFERRED_SIDE),
+            "{live:?} while dragging, {settled:?} settled"
+        );
+    }
 }
 
 impl<'a> Exec<'a> {
@@ -431,11 +547,15 @@ impl<'a> Exec<'a> {
         planned
             .into_iter()
             .map(|(region, exact)| {
+                let longest_side_a_tile_may_read = match exact.reads().longest_side <= preferred {
+                    true => preferred,
+                    false => limit,
+                };
                 let reqs = match the_drag_changes_a_reach {
                     true => self.requirements_the_next_drag_frame_shares(
                         sharpened_from(region),
                         exact,
-                        limit,
+                        longest_side_a_tile_may_read,
                     )?,
                     false => exact,
                 };
