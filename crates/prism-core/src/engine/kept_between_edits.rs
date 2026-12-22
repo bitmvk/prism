@@ -532,6 +532,32 @@ fn a_preview_that_stops_before_a_tool_drops_no_halo_for_the_tools_it_leaves_out(
     assert_eq!(halos_dropped(), 1);
 }
 
+#[test]
+fn a_texture_the_caches_let_go_is_bound_by_no_parked_recording() {
+    let wide = image_filter("test.wide", "reach = { render_px = 16 }");
+    let mut edited = Edited::with_tools(std::slice::from_ref(&wide));
+    let tool = edited.rec.instance(&wide);
+    edited.push(StackEntry::Tool(tool));
+    let binds_a_dead_texture =
+        |edited: &Edited| (edited.eng.caches).a_parked_recording_binds_a_dead_texture();
+    let show = |edited: &Edited| {
+        let view = RenderRequest::full(RenderScale::SOURCE);
+        let preview = Render::preview(view, NEVER_STALE);
+        edited.eng.render(&edited.rec, &preview, Display).unwrap();
+    };
+    show(&edited);
+    assert!(!binds_a_dead_texture(&edited), "after a render");
+    edited.eng.caches.clear();
+    assert!(!binds_a_dead_texture(&edited), "after clearing the caches");
+    show(&edited);
+    let id = edited.rec.source().id.0.clone();
+    edited.eng.caches.forget_renders_of_source(&id);
+    assert!(!binds_a_dead_texture(&edited), "after the photo is redone");
+    show(&edited);
+    edited.eng.caches.forget_source(&id);
+    assert!(!binds_a_dead_texture(&edited), "after the photo is closed");
+}
+
 fn mask_reading(id: &str, wgsl_value: &str, params: &str) -> ToolDef {
     tool(
         id,

@@ -945,6 +945,18 @@ impl Caches {
         for s in Store::ALL {
             self.store(s).lock().trim();
         }
+        self.unbind_dead_textures_from_parked_recordings();
+    }
+
+    fn unbind_dead_textures_from_parked_recordings(&self) {
+        for kit in self.recording_kits.lock().iter_mut() {
+            kit.unbind_dead_textures();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn a_parked_recording_binds_a_dead_texture(&self) -> bool {
+        (self.recording_kits.lock().iter()).any(RecordingKit::binds_a_dead_texture)
     }
 
     pub(crate) fn follow_the_drag(&self, live: Option<InstanceId>) {
@@ -1061,6 +1073,7 @@ impl Caches {
         for store in self.stores_after_ending_the_drag() {
             store.lock().clear();
         }
+        self.unbind_dead_textures_from_parked_recordings();
     }
 
     pub(crate) fn forget_renders_of_source(&self, id: &str) {
@@ -1068,12 +1081,14 @@ impl Caches {
             self.store(s).lock().forget_source(id);
         }
         self.forget_the_analysis_before_the_dragged_tool();
+        self.unbind_dead_textures_from_parked_recordings();
     }
 
     pub(crate) fn forget_source(&self, id: &str) {
         for store in self.stores_after_ending_the_drag() {
             store.lock().forget_source(id);
         }
+        self.unbind_dead_textures_from_parked_recordings();
         self.tool_failures.forget_source(id);
     }
 

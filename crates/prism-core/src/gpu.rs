@@ -1367,6 +1367,17 @@ pub(crate) struct RecordingKit {
     groups: BindGroups,
 }
 
+impl RecordingKit {
+    pub(crate) fn unbind_dead_textures(&mut self) {
+        self.groups.forget_dead_textures();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn binds_a_dead_texture(&self) -> bool {
+        self.groups.0.values().any(|group| !group.textures_alive())
+    }
+}
+
 const MOST_DYNAMIC_OFFSETS_IN_A_GROUP: usize = 4;
 
 struct DynamicOffsets {
