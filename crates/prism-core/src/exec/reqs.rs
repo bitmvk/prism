@@ -2,6 +2,7 @@ use super::*;
 
 pub(crate) struct Reqs {
     pub(super) need_out: Vec<Region>,
+    pub(super) left_by: Vec<Region>,
     pub(super) base: Region,
     longest_side_read: i32,
 }
@@ -247,6 +248,33 @@ impl<'a> Exec<'a> {
             .expect("a stopped render's stop is in the entries it walks back through")
     }
 
+    fn regions_left_by_each_entry(
+        &self,
+        entries: &[StackEntry],
+        base: Region,
+        need_out: &[Region],
+    ) -> Result<Vec<Region>> {
+        let runs = |e: &StackEntry| {
+            !self.res.entries_noop(std::slice::from_ref(e)) || reaches_into(self.pass.stop, e)
+        };
+        let last_to_run = entries.iter().rposition(runs).unwrap_or(0);
+        let drops_spent_halos = self.pass.switches.caching;
+        let mut held = base;
+        let mut left_by = Vec::with_capacity(entries.len());
+        for (i, e) in entries.iter().enumerate() {
+            if let StackEntry::Tool(t) = e
+                && self.res.changes_geometry(t)?
+            {
+                held = need_out[i];
+            }
+            if drops_spent_halos && i < last_to_run && held.is_worth_cropping_to(need_out[i]) {
+                held = need_out[i];
+            }
+            left_by.push(held);
+        }
+        Ok(left_by)
+    }
+
     pub fn requirements(&self, out: Region) -> Result<Reqs> {
         let stop = self.pass.stop;
         let final_bound = self.padded_px(self.pass.out_frame(), self.pass.scale);
@@ -269,8 +297,10 @@ impl<'a> Exec<'a> {
             r = self.back_entry(&entries[i], r, whole, &mut max)?;
         }
         let base = r;
+        let left_by = self.regions_left_by_each_entry(entries, base, &need_out)?;
         Ok(Reqs {
             need_out,
+            left_by,
             base,
             longest_side_read: max,
         })

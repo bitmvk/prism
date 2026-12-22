@@ -144,12 +144,16 @@ struct Edited {
 
 impl Edited {
     fn with_tools(defs: &[ToolDef]) -> Self {
+        Self::of_a_photo(PHOTO, defs)
+    }
+
+    fn of_a_photo(size: Size, defs: &[ToolDef]) -> Self {
         let mut registry = Registry::new(crate::registry::DeviceLimits::DESKTOP);
         for def in defs {
             registry.add_tool(def.clone()).unwrap();
         }
         let eng = KeyedEngine::new(crate::testing::gpu(), registry).engine;
-        let source = crate::testing::flat_source("kept-between-edits", PHOTO, [0.2; 3]);
+        let source = crate::testing::flat_source("kept-between-edits", size, [0.2; 3]);
         let rec = crate::testing::add_photo(&eng, source);
         Self { eng, rec }
     }
@@ -361,4 +365,35 @@ fn a_painting_too_large_for_the_cache_keeps_its_dabs_until_the_drag_ends() {
     );
     painting.edited.eng.caches.follow_the_drag(None);
     assert!(kept.upgrade().is_none(), "freed when the drag ends");
+}
+
+#[test]
+fn a_preview_keeps_of_a_filters_result_only_what_the_tools_after_it_read() {
+    const LARGE_PHOTO: Size = Size::new(256, 192);
+    const ZOOMED_IN_ON: Region = Region::new(96, 64, 32, 32);
+    const REACH: u32 = 48;
+    let bytes_of = |size: Size| {
+        let texel = crate::wgsl::WORKING.block_copy_size(None);
+        size.w as u64 * size.h as u64 * texel.expect("an uncompressed format") as u64
+    };
+    let wide = image_filter("test.wide", &format!("reach = {{ render_px = {REACH} }}"));
+    let after_it = tool(
+        "test.after",
+        "",
+        "[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"",
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px * 0.5; }",
+    );
+    let mut edited = Edited::of_a_photo(LARGE_PHOTO, &[wide.clone(), after_it.clone()]);
+    let tools = [&wide, &after_it].map(|def| edited.rec.instance(def));
+    let dragged = tools[1].id();
+    for tool in tools {
+        edited.push(StackEntry::Tool(tool));
+    }
+    let view = RenderRequest::full(RenderScale::SOURCE).region(ZOOMED_IN_ON);
+    let render = Render::live_preview(view, dragged, NEVER_STALE);
+    edited.eng.render(&edited.rec, &render, Display).unwrap();
+    let kept = edited.eng.caches.bytes(crate::cache::Store::Frames);
+    let shown = ZOOMED_IN_ON.size();
+    let developed = Size::new(shown.w + 2 * REACH, shown.h + 2 * REACH);
+    assert_eq!(kept, bytes_of(developed) + bytes_of(shown));
 }

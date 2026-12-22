@@ -44,14 +44,8 @@ impl<'a> Exec<'a> {
         let base_key = self.base_key(&reqs);
         let mut after_each_entry = Vec::with_capacity(entries.len());
         let mut k = base_key.clone();
-        let mut produced = reqs.base;
-        for (i, e) in entries.iter().enumerate() {
-            if let StackEntry::Tool(t) = e
-                && self.res.changes_geometry(t)?
-            {
-                produced = reqs.need_out[i];
-            }
-            k = self.entry_key(&k, e).then(produced);
+        for (e, left) in entries.iter().zip(&reqs.left_by) {
+            k = self.entry_key(&k, e).then(left);
             after_each_entry.push(k.clone());
         }
         let keys = StackKeys {
@@ -185,6 +179,22 @@ impl<'a> Exec<'a> {
         );
     }
 
+    fn cropped(&mut self, whole: FramePixels, to: Region) -> FramePixels {
+        let held = whole.region();
+        if held == to {
+            return whole;
+        }
+        assert_eq!(held.intersect(to), to, "a crop lies in what it is cut from");
+        let part = self.texture(to.size(), whole.img.format(), "cropped");
+        let at = [to.x - held.x, to.y - held.y];
+        self.work.copy_part(&whole.img, at, &part);
+        FramePixels {
+            img: part,
+            origin: to.origin(),
+            ..whole
+        }
+    }
+
     pub(super) fn stack(
         &mut self,
         entries: &[StackEntry],
@@ -309,6 +319,9 @@ impl<'a> Exec<'a> {
             }
             if stop.is_some_and(|s| entries[first..i].iter().any(|e| s.is_after(e.id()))) {
                 return Ok(Flow::Stopped(img));
+            }
+            if let Some(reqs) = self.pass.reqs.as_ref().filter(|_| top) {
+                img = self.cropped(img, reqs.left_by[i - 1]);
             }
             let Some(keys) = keys else {
                 continue;
