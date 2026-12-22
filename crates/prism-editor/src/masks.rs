@@ -1439,7 +1439,7 @@ fn request_overlay(s: &mut State) {
     let binned = s.session.shown.uses_binned_stage;
     let fit = s.fit_room();
     let edit_rev = s.session.doc.drawn_version();
-    let dragged = s.live_edit;
+    let dragged = s.session.doc.live_edit();
     s.masks.requested = Some((key, edit_rev));
     s.masks.overlay_req.request(move || {
         guard(

@@ -4574,11 +4574,15 @@ fn which_layer_is_live_while_a_layer_drag_is_shown_by(shown_by: DragShownBy) {
             rt.pointer_move(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
             crate::app_tests::frame_and_let_jobs_land(rt, 1.0 / 60.0);
         }
-        let live = rt.state.live_edit;
+        let live = rt.state.session.doc.live_edit();
         rt.pointer_up(to.0, to.1);
         rt.frame(1.0 / 60.0);
         settled(rt);
-        assert_eq!(rt.state.live_edit, None, "nothing is live after the drag");
+        assert_eq!(
+            rt.state.session.doc.live_edit(),
+            None,
+            "nothing is live after the drag"
+        );
         live.expect("the dragged layer is live")
     }
 
@@ -4595,9 +4599,9 @@ fn which_layer_is_live_while_a_layer_drag_is_shown_by(shown_by: DragShownBy) {
     show_the_drag(&mut rt);
 
     rt.update(|s, _| set_density(s, radial, 0.5, Progress::GestureStep));
-    assert_eq!(rt.state.live_edit, Some(radial));
+    assert_eq!(rt.state.session.doc.live_edit(), Some(radial));
     rt.update(|s, _| set_density(s, radial, 0.4, Progress::Completed));
-    assert_eq!(rt.state.live_edit, None);
+    assert_eq!(rt.state.session.doc.live_edit(), None);
 
     let center = centre_handle(&rt, radial);
     let aside = (center.0 + 30.0, center.1 + 10.0);

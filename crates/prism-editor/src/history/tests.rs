@@ -514,6 +514,28 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
     settled(&mut rt);
 }
 
+#[test]
+fn an_undo_a_pause_or_a_tool_reload_in_mid_drag_leaves_nothing_live() {
+    let endings: [(&str, fn(&mut Rt)); 3] = [
+        ("an undo", undo),
+        ("a pause", |rt| {
+            rt.frame(UNENDED_GESTURE_QUIET_SECS + 0.1);
+        }),
+        ("a tool reload", |rt| {
+            land_a_tool_reload(rt, tone_one_version_newer().0)
+        }),
+    ];
+    for (ending, end) in endings {
+        let mut rt = opened();
+        let id = tone(&mut rt, 0.5);
+        rt.update(|s, _| set_param(s, id, &exposure(), 0.8, Progress::GestureStep));
+        assert_eq!(rt.state.session.doc.live_edit(), Some(id));
+        end(&mut rt);
+        assert_eq!(rt.state.session.doc.live_edit(), None, "after {ending}");
+        settled(&mut rt);
+    }
+}
+
 fn tone_one_version_newer() -> (prism_core::engine::KeyedEngine, u32) {
     let newer = tone_def_one_version_newer();
     let version = newer.version;
