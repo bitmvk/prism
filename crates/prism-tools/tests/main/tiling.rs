@@ -230,6 +230,17 @@ fn raw_tiles_equal_untiled_for_every_demosaic() {
     }
 }
 
+fn x_trans() -> Cfa {
+    Cfa::new(
+        6,
+        6,
+        vec![
+            1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1, 1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1,
+            2, 0, 2, 1, 2, 0, 1,
+        ],
+    )
+}
+
 #[test]
 fn demosaic_is_selectable_and_matches_the_pattern() {
     let eng = engine();
@@ -247,14 +258,7 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
             "bitmvk.demosaic.bilinear"
         ]
     );
-    let xtrans = Cfa::new(
-        6,
-        6,
-        vec![
-            1, 1, 0, 1, 1, 2, 1, 1, 2, 1, 1, 0, 2, 0, 1, 0, 2, 1, 1, 1, 2, 1, 1, 0, 1, 1, 0, 1, 1,
-            2, 0, 2, 1, 2, 0, 1,
-        ],
-    );
+    let xtrans = x_trans();
     assert_eq!(ids(&xtrans), ["bitmvk.demosaic.bilinear"]);
 
     let mut rec = mosaiced(&eng, "pick", Cfa::bayer("RGGB"));
@@ -780,4 +784,44 @@ fn a_small_export_of_a_large_source_reads_it_in_parts_and_equals_the_untiled_one
         "the output fits one tile, only its source does not"
     );
     assert_same(&whole, &limited, "small export");
+}
+
+#[test]
+fn a_mosaic_white_balanced_while_uploading_equals_one_white_balanced_after_a_raw_tool() {
+    for cfa in [Cfa::bayer("RGGB"), x_trans()] {
+        let eng = engine_with_mosaic_ceiling();
+        eng.set_max_tile(160);
+        let sensor = mosaic_texels_source(
+            "balanced-upload",
+            Size::new(TW, TH),
+            cfa.clone(),
+            (0..TH)
+                .flat_map(|y| (0..TW).map(move |x| (x, y)))
+                .map(|(x, y)| texture(x, y)[cfa.color_at(x, y) as usize])
+                .collect(),
+        );
+        let without = add_photo(&eng, with_camera_white_balance(sensor, [2.13, 1.0, 1.57]));
+        let mut with = without.rec.clone();
+        let changes_nothing = inst(&eng, &mut with, MOSAIC_CEILING, |p| p.set("level", 1.0f32));
+        with.edit(eng.registry(), |rec| {
+            rec.raw_mut().unwrap().tools.push(changes_nothing)
+        });
+        for scale in [RenderScale::SOURCE, RenderScale::new(0.3)] {
+            let render = Render::final_render(RenderRequest::full(scale));
+            let (balanced_while_uploading, uploading) = eng
+                .render(&without, &render, prism_core::render::Working)
+                .unwrap();
+            let (balanced_after_the_tool, after) = eng
+                .render(&with, &render, prism_core::render::Working)
+                .unwrap();
+            assert!(
+                after.dispatches > uploading.dispatches,
+                "the raw tool and the white balance after it ran: {after:?} vs {uploading:?}"
+            );
+            assert!(
+                balanced_while_uploading.data == balanced_after_the_tool.data,
+                "{cfa:?} at {scale:?}"
+            );
+        }
+    }
 }

@@ -47,6 +47,7 @@ use crate::internal::{
     RangePrefilterCoefficientsVParams, RangePrefilterMomentsHParams, RangePrefilterSolveVParams,
     RangeSampleParams, ResampleInChunksParams, ResampleParams, ResampleWarpParams,
     StampFromProxyParams, StampIntoParams, TWO_CHANNEL_FORMAT, WARP_TABLE, WbScaleParams,
+    code_value_rows,
 };
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, ParamPath};
@@ -60,8 +61,8 @@ use crate::tool::{
 };
 use crate::util::{ContentHash, mix};
 use crate::wgsl::assemble::{
-    ShaderUnit, dab_unit, geometry_unit, image_under_dabs_unit, looks_under_its_dabs, pass_unit,
-    pixel_unit,
+    ShaderUnit, dab_unit, geometry_unit, image_under_dabs_unit, looks_under_its_dabs,
+    pass_inside_the_resample_unit, pass_unit, pixel_unit, writes_what_a_resample_reads,
 };
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
 use crate::wgsl::globals::{
@@ -339,7 +340,10 @@ impl ShaderUnitKey {
             Self::Pixel { tools, .. } | Self::Geometry(tools) => {
                 tools.iter().map(|t| &t.id).collect()
             }
-            Self::Dabs(tool) | Self::ImageUnderDabs(tool) | Self::Pass { tool, .. } => {
+            Self::Dabs(tool)
+            | Self::ImageUnderDabs(tool)
+            | Self::Pass { tool, .. }
+            | Self::PassInsideTheResample { tool, .. } => {
                 vec![&tool.id]
             }
         }
@@ -358,6 +362,10 @@ pub(crate) enum ShaderUnitKey {
     Dabs(ToolVersion),
     ImageUnderDabs(ToolVersion),
     Pass {
+        tool: ToolVersion,
+        pass: String,
+    },
+    PassInsideTheResample {
         tool: ToolVersion,
         pass: String,
     },
@@ -515,6 +523,7 @@ impl RenderCtx<'_> {
                 work(&mut ex)
             })
         })();
+        self.eng.gpu().staging().keep_one_upload_buffer();
         Planned { plan, result }
     }
 }

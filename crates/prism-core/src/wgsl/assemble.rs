@@ -2,6 +2,7 @@ pub use super::WORKING;
 use super::budget;
 use super::globals::OUTPUT_GROUP;
 use super::pass_reads::PassReads;
+use super::repeatable::can_run_many_times_in_one_invocation;
 use super::{
     IncludableBy, ShaderError, check_tool_names, line_marker, mangle_names, prelude, tool_decls,
     validate, validate_module, without_comments,
@@ -87,6 +88,7 @@ pub struct ShaderUnit {
     pub workgroup: [u32; 3],
     pub(crate) made_from: Vec<ToolShaders>,
     pub(crate) reads: PassReads,
+    pub(crate) run_can_repeat: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -123,6 +125,15 @@ impl ShaderUnit {
             workgroup,
             made_from: Vec::new(),
             reads: PassReads::everything(),
+            run_can_repeat: false,
+        }
+    }
+
+    fn without_a_loop_budget(self) -> ShaderUnit {
+        ShaderUnit {
+            id: ShaderUnitId::of_unit(&self.src, &self.g1, &self.g2, &self.entry, None),
+            budget: None,
+            ..self
         }
     }
 
@@ -283,6 +294,7 @@ fn validate_tool_unit(
         workgroup,
         made_from: Vec::new(),
         reads: PassReads::everything(),
+        run_can_repeat: false,
     };
     validate_module(&unit.shader(true))
         .map_err(|e| ShaderError::from(format!("loop budget: {}", e.as_inner())))?;
@@ -444,10 +456,10 @@ pub(crate) fn dab_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
 
 pub(crate) const LOOKS_UNDER_A_DAB: &str = "image_under_dab";
 pub(crate) const WHAT_A_DAB_FOUND: &str = "core_image_under_dab";
-const THE_BRUSH_IN_ITS_UNIT: &str = "t0_";
+const THE_TOOL_IN_ITS_UNIT: &str = "t0_";
 
 pub(crate) fn looks_under_its_dabs(dab_unit: &ShaderUnit) -> bool {
-    let looks_under_a_dab = format!("{THE_BRUSH_IN_ITS_UNIT}{LOOKS_UNDER_A_DAB}");
+    let looks_under_a_dab = format!("{THE_TOOL_IN_ITS_UNIT}{LOOKS_UNDER_A_DAB}");
     (dab_unit.module.functions.iter())
         .any(|(_, f)| f.name.as_deref() == Some(looks_under_a_dab.as_str()))
 }
@@ -459,12 +471,12 @@ pub(crate) fn image_under_dabs_unit(def: &Tool) -> Result<ShaderUnit, ShaderErro
     let (block, mut g1) = tool_block(def, 0, 0, &brush.wgsl)?;
     g1[0] = Bind::RingUniform;
     let outputs = [("core_out", Bind::StorageTex(WORKING))];
-    let dabs = format!("{THE_BRUSH_IN_ITS_UNIT}params.{}", brush.strokes);
+    let dabs = format!("{THE_TOOL_IN_ITS_UNIT}params.{}", brush.strokes);
     let src = format!(
         "{}\n{}\n{block}\n{}\n{}\
          @compute @workgroup_size({}, 1)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
          \x20   if (id.x >= {dabs}.count || id.y != 0u) {{ return; }}\n\
-         \x20   let found = {THE_BRUSH_IN_ITS_UNIT}{LOOKS_UNDER_A_DAB}(core_dab({dabs}, id.x), {THE_BRUSH_IN_ITS_UNIT}params);\n\
+         \x20   let found = {THE_TOOL_IN_ITS_UNIT}{LOOKS_UNDER_A_DAB}(core_dab({dabs}, id.x), {THE_TOOL_IN_ITS_UNIT}params);\n\
          \x20   textureStore(core_out, vec2i(id.xy), found);\n}}\n",
         line_marker(1, "<prelude>"),
         prelude(),
@@ -551,6 +563,119 @@ fn decl_of<'a>(graph: &'a FilterGraph, name: &str) -> Option<&'a crate::tool::Te
         .find(|w| w.name == name)
 }
 
+fn images_read_by(graph: &FilterGraph, pass: &Pass) -> Result<Vec<(String, Bind)>, ShaderError> {
+    let mut images: Vec<(String, Bind)> = Vec::new();
+    for r in &pass.reads {
+        let b = images.len();
+        let name = match r {
+            TexRef::Input => continue,
+            TexRef::Mask => "core_mask".to_string(),
+            TexRef::Coverage => "core_coverage".to_string(),
+            TexRef::Intermediate(name) => {
+                decl_of(graph, name).ok_or_else(|| {
+                    ShaderError::from(format!(
+                        "pass `{}` reads unknown intermediate `{name}`",
+                        pass.name
+                    ))
+                })?;
+                match pass.form {
+                    PassForm::Raw(_) => format!("tex_{name}"),
+                    PassForm::Run => format!("core_internal_read_{b}"),
+                }
+            }
+        };
+        images.push((name, Bind::Texture));
+    }
+    Ok(images)
+}
+
+const RUN: &str = "run";
+
+pub(crate) fn writes_what_a_resample_reads(pass: &Pass) -> bool {
+    pass.form == PassForm::Run
+        && pass.writes.format == TexFormat::Rgba32f
+        && pass.writes.scale == 1.0
+}
+
+pub(crate) fn pass_inside_the_resample_unit(
+    def: &Tool,
+    graph: &FilterGraph,
+    pass: &Pass,
+) -> Result<ShaderUnit, ShaderError> {
+    assert!(
+        writes_what_a_resample_reads(pass),
+        "a resample averages one rgba texel of the pass per source texel"
+    );
+    const RESAMPLE_BINDINGS: u32 = 1;
+    const ENTRY: &str = "main";
+    let resample = crate::internal::resample_in_chunks_of_a_pass();
+    let (block, tool_binds) = tool_block(def, 0, RESAMPLE_BINDINGS, &pass.wgsl)?;
+    let g1: Vec<Bind> = std::iter::once(Bind::RingUniform)
+        .chain(tool_binds)
+        .collect();
+    let mut outputs = images_read_by(graph, pass)?;
+    let images: Vec<String> = outputs.iter().map(|(name, _)| name.clone()).collect();
+    outputs.push(("core_out".into(), Bind::StorageTex(WORKING)));
+    let named: Vec<(&str, Bind)> = (outputs.iter())
+        .map(|(n, b)| (n.as_str(), b.clone()))
+        .collect();
+    let mut src = format!(
+        "{}\n{}\n{}\n{}{block}\n{}\n{}",
+        line_marker(1, "<prelude>"),
+        prelude(),
+        generated_code_marker(),
+        resample.uniform,
+        generated_code_marker(),
+        output_decls(&named),
+    );
+    let run = call_of_run(
+        &src,
+        pass,
+        THE_TOOL_IN_ITS_UNIT,
+        &format!("{THE_TOOL_IN_ITS_UNIT}params"),
+        &images,
+    )?;
+    src.push_str(&format!(
+        "fn source_texel(at: vec2i) -> vec4f {{\n\
+         \x20   let dims = textureDimensions(core_input);\n\
+         \x20   let px = clamp(at, vec2i(0), vec2i(dims) - 1);\n\
+         \x20   return {run};\n}}\n{}",
+        resample.wgsl
+    ));
+    let g2 = outputs.into_iter().map(|(_, b)| b).collect();
+    let unit = validate_tool_unit(
+        src,
+        g1,
+        g2,
+        ENTRY,
+        &[def],
+        WorkgroupMemory::UpToTheWebGpuMinimum,
+    )?;
+    let run = format!("{THE_TOOL_IN_ITS_UNIT}{RUN}");
+    match can_run_many_times_in_one_invocation(&unit.module, &run) {
+        true => Ok(unit.without_a_loop_budget()),
+        false => Err(ShaderError::from(format!(
+            "pass `{}` cannot run once for every source texel one invocation loads",
+            pass.name
+        ))),
+    }
+}
+
+fn call_of_run(
+    src: &str,
+    pass: &Pass,
+    prefix: &str,
+    params: &str,
+    images: &[String],
+) -> Result<String, ShaderError> {
+    let arguments: String = images.iter().map(|image| format!(", {image}")).collect();
+    let call = format!("{prefix}{RUN}(PassCtx(px, dims), {params}{arguments})");
+    Ok(match run_returns_scalar(src, pass, prefix, images.len())? {
+        true => format!("vec4f({call}, 0.0, 0.0, 1.0)"),
+        false => call,
+    })
+}
+
 pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderUnit, ShaderError> {
     check_tool_text(
         &pass.wgsl,
@@ -573,30 +698,8 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
     let g1: Vec<Bind> = std::iter::once(Bind::Uniform)
         .chain((1..n).map(|_| Bind::Texture))
         .collect();
-    let mut outputs: Vec<(String, Bind)> = Vec::new();
-    let mut run_texture_args = Vec::new();
-    for r in &pass.reads {
-        let b = outputs.len();
-        let name = match r {
-            TexRef::Input => continue,
-            TexRef::Mask => "core_mask".to_string(),
-            TexRef::Coverage => "core_coverage".to_string(),
-            TexRef::Intermediate(name) => {
-                decl_of(graph, name).ok_or_else(|| {
-                    ShaderError::from(format!(
-                        "pass `{}` reads unknown intermediate `{name}`",
-                        pass.name
-                    ))
-                })?;
-                match form {
-                    PassForm::Raw(_) => format!("tex_{name}"),
-                    PassForm::Run => format!("core_internal_read_{b}"),
-                }
-            }
-        };
-        run_texture_args.push(name.clone());
-        outputs.push((name, Bind::Texture));
-    }
+    let mut outputs = images_read_by(graph, pass)?;
+    let run_texture_args: Vec<String> = outputs.iter().map(|(name, _)| name.clone()).collect();
     outputs.push((
         "core_out".into(),
         Bind::StorageTex(tex_format(pass.writes.format)),
@@ -617,15 +720,7 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
     let entry = match form {
         PassForm::Raw(_) => "main",
         PassForm::Run => {
-            let scalar = run_returns_scalar(&src, pass, run_texture_args.len())?;
-            let mut call = String::from("run(PassCtx(px, dims), core_internal_params");
-            for a in &run_texture_args {
-                call.push_str(&format!(", {a}"));
-            }
-            call.push(')');
-            if scalar {
-                call = format!("vec4f({call}, 0.0, 0.0, 1.0)");
-            }
+            let call = call_of_run(&src, pass, "", "core_internal_params", &run_texture_args)?;
             src.push_str(&format!(
                 "{}\n@compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
                  \x20   let dims = textureDimensions(core_out);\n\
@@ -641,7 +736,7 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         PassForm::Raw(_) => WorkgroupMemory::UpToTheWebGpuMinimum,
         PassForm::Run => WorkgroupMemory::Refused,
     };
-    let unit = with_its_reads(validate_tool_unit(
+    let mut unit = with_its_reads(validate_tool_unit(
         src,
         g1,
         g2,
@@ -649,6 +744,7 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         &[def],
         workgroup_memory,
     )?);
+    unit.run_can_repeat = can_run_many_times_in_one_invocation(&unit.module, RUN);
     let generated_names = ["core_out", "core_mask", "core_coverage", "core_main"];
     let names = super::declared_names(&unit.module);
     check_tool_names(
@@ -659,7 +755,12 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
     Ok(unit)
 }
 
-fn run_returns_scalar(src: &str, pass: &Pass, reads: usize) -> Result<bool, ShaderError> {
+fn run_returns_scalar(
+    src: &str,
+    pass: &Pass,
+    prefix: &str,
+    reads: usize,
+) -> Result<bool, ShaderError> {
     use naga::{ImageClass, ImageDimension, ScalarKind, TypeInner, VectorSize};
     let module = super::parse(src)?;
     let want = format!(
@@ -673,7 +774,7 @@ fn run_returns_scalar(src: &str, pass: &Pass, reads: usize) -> Result<bool, Shad
     let Some((_, f)) = module
         .functions
         .iter()
-        .find(|(_, f)| f.name.as_deref() == Some("run"))
+        .find(|(_, f)| f.name.as_deref() == Some(format!("{prefix}{RUN}").as_str()))
     else {
         return Err(ShaderError::from(want));
     };
@@ -694,7 +795,7 @@ fn run_returns_scalar(src: &str, pass: &Pass, reads: usize) -> Result<bool, Shad
     };
     let args_ok = f.arguments.len() == 2 + reads
         && named(f.arguments[0].ty, "PassCtx")
-        && named(f.arguments[1].ty, "Params")
+        && named(f.arguments[1].ty, &format!("{prefix}Params"))
         && f.arguments[2..].iter().all(|a| texture(a.ty));
     let scalar = match f.result.as_ref().map(|r| &ty(r.ty).inner) {
         Some(TypeInner::Scalar(s)) if *s == naga::Scalar::F32 => Some(true),

@@ -315,7 +315,7 @@ impl Engine {
         let max_tile = gpu.device.limits().max_texture_dimension_2d;
         let caches = Arc::new(Caches::new(PHONE_CACHE_TOTAL));
         let sources = Arc::new(SourceTable::default());
-        sources.caches_follow(&caches);
+        sources.memory_follows(&caches, gpu.staging());
         let zero_tex = Img::upload_pod(
             &gpu,
             Size::new(1, 1),
@@ -378,7 +378,7 @@ impl Engine {
     pub fn with_registry(&self, registry: Registry) -> KeyedEngine {
         let mut eng = Engine::without_its_key(self.gpu.clone(), registry);
         eng.sources = self.sources.clone();
-        eng.sources.caches_follow(&eng.caches);
+        eng.sources.memory_follows(&eng.caches, eng.gpu.staging());
         eng.turn = self.turn.clone();
         eng.pipelines =
             crate::gpu::ServedPipelines::new(self.pipelines.cache().clone(), &eng.registry);

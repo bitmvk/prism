@@ -60,23 +60,23 @@ impl<'a> Exec<'a> {
         };
         let caching = Stop::needs_the_whole_developed_base(self.pass.stop, self.rec())
             && self.pass.switches.caching;
+        let caching_the_base =
+            caching || self.pass.switches.caching && self.is_the_whole_source_frame(reqs.base);
         let use_proxy = self.proxy_mode();
         let mut start = 0;
         let mut img = None;
         if caching {
-            match self.last_kept_result(entries, &keys) {
-                Some((i, f)) => {
-                    img = Some(f);
-                    start = i + 1;
-                }
-                None => {
-                    self.pass.stats.cache_queries += 1;
-                    img = self.kept_frame(&keys.input);
-                }
+            if let Some((i, f)) = self.last_kept_result(entries, &keys) {
+                img = Some(f);
+                start = i + 1;
             }
-            if img.is_some() {
-                self.pass.stats.cache_hits += 1;
-            }
+        }
+        if caching_the_base && img.is_none() {
+            self.pass.stats.cache_queries += 1;
+            img = self.kept_frame(&keys.input);
+        }
+        if img.is_some() {
+            self.pass.stats.cache_hits += 1;
         }
         let base_region = reqs.base;
         self.pass.reqs = Some(reqs);
@@ -94,7 +94,7 @@ impl<'a> Exec<'a> {
                     self.develop(base_region, self.pass.scale)?
                 };
                 self.pass.stats.base_micros += t.elapsed().as_micros() as u64;
-                if caching && !use_proxy {
+                if caching_the_base && !use_proxy {
                     self.cache_put(keys.input.clone(), &b);
                 }
                 b
@@ -111,6 +111,12 @@ impl<'a> Exec<'a> {
             KeptResults::EveryOneBeforeTheLiveTool,
             true,
         )
+    }
+
+    fn is_the_whole_source_frame(&self, base_region: Region) -> bool {
+        let frame = source_frame(self.pass.src.size).px(self.pass.long_edge, self.pass.scale);
+        let whole = Region::new(0, 0, frame.w as i32, frame.h as i32);
+        base_region.intersect(whole) == whole
     }
 
     pub(super) fn stop_if_stale(&self) -> Result<()> {

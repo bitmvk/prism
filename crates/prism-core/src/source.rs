@@ -1,4 +1,5 @@
 use crate::cache::Caches;
+use crate::gpu::Staging;
 use crate::io::SourceImage;
 use crate::lock::Leaf;
 use std::collections::HashMap;
@@ -48,7 +49,7 @@ impl Opened {
 impl Drop for Opened {
     fn drop(&mut self) {
         let id = &self.image.id.0;
-        let released = {
+        let (released, was_the_last_one_open) = {
             let mut open = self.table.open.lock();
             let still_this_one = open
                 .get(id)
@@ -56,10 +57,13 @@ impl Drop for Opened {
             if still_this_one {
                 open.remove(id);
             }
-            still_this_one
+            (still_this_one, open.is_empty())
         };
         if released {
             self.table.forget_everywhere(id);
+        }
+        if was_the_last_one_open {
+            self.table.release_staging_everywhere();
         }
     }
 }
@@ -67,12 +71,20 @@ impl Drop for Opened {
 #[derive(Default)]
 pub(crate) struct SourceTable {
     open: Leaf<HashMap<String, Weak<Opened>>>,
-    caches: Leaf<Vec<Weak<Caches>>>,
+    followers: Leaf<Vec<Follower>>,
+}
+
+struct Follower {
+    caches: Weak<Caches>,
+    staging: Weak<Staging>,
 }
 
 impl SourceTable {
-    pub(crate) fn caches_follow(&self, caches: &Arc<Caches>) {
-        self.caches.lock().push(Arc::downgrade(caches));
+    pub(crate) fn memory_follows(&self, caches: &Arc<Caches>, staging: &Arc<Staging>) {
+        self.followers.lock().push(Follower {
+            caches: Arc::downgrade(caches),
+            staging: Arc::downgrade(staging),
+        });
     }
 
     pub(crate) fn insert(self: &Arc<Self>, image: SourceImage) -> Source {
@@ -115,14 +127,75 @@ impl SourceTable {
     }
 
     fn forget_everywhere(&self, id: &str) {
-        let following: Vec<Arc<Caches>> = self
-            .caches
-            .lock()
-            .iter()
-            .filter_map(Weak::upgrade)
-            .collect();
-        for caches in following {
+        for caches in self.still_alive(|follower| &follower.caches) {
             caches.forget_source(id);
         }
+    }
+
+    fn release_staging_everywhere(&self) {
+        for staging in self.still_alive(|follower| &follower.staging) {
+            staging.release();
+        }
+    }
+
+    fn still_alive<T>(&self, part: impl Fn(&Follower) -> &Weak<T>) -> Vec<Arc<T>> {
+        (self.followers.lock().iter())
+            .filter_map(|follower| part(follower).upgrade())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Engine;
+    use crate::geom::Size;
+    use crate::gpu::Img;
+    use crate::testing::{add_photo, rgb_source};
+
+    fn upload_enough_to_keep_staging(eng: &Engine) {
+        let size = Size::new(1024, 1024);
+        let img = Img::new(eng.gpu(), size, wgpu::TextureFormat::R32Float, "large");
+        img.fill_rows(eng.gpu(), |_, row: &mut [f32]| row.fill(1.0));
+    }
+
+    #[test]
+    fn upload_staging_lives_until_the_last_open_source_of_every_engine_closes() {
+        let eng = crate::engine::KeyedEngine::new(
+            crate::testing::gpu(),
+            crate::registry::Registry::new(crate::registry::DeviceLimits::DESKTOP),
+        )
+        .engine;
+        let sibling = eng.with_registry(crate::registry::Registry::new(
+            crate::registry::DeviceLimits::DESKTOP,
+        ));
+        let engines = [&eng, &sibling.engine];
+        let copying = || engines.map(|eng| eng.gpu().staging().uploads_copying());
+        let size = Size::new(8, 8);
+        let first = add_photo(&eng, rgb_source("first", size, |_, _| [0.5; 3]));
+        let second = add_photo(&eng, rgb_source("second", size, |_, _| [0.5; 3]));
+        engines.into_iter().for_each(upload_enough_to_keep_staging);
+        assert_eq!(copying(), [1, 1]);
+        drop(first);
+        assert_eq!(copying(), [1, 1], "another photo is still open");
+        drop(second);
+        assert_eq!(copying(), [0, 0], "no photo is open");
+    }
+
+    #[test]
+    fn a_finished_render_keeps_one_upload_buffer() {
+        const UPLOADED_IN_SEVERAL_BANDS: Size = Size::new(2048, 1536);
+        let eng = crate::engine::KeyedEngine::new(
+            crate::testing::gpu(),
+            crate::registry::Registry::new(crate::registry::DeviceLimits::DESKTOP),
+        )
+        .engine;
+        let photo = add_photo(
+            &eng,
+            rgb_source("several bands", UPLOADED_IN_SEVERAL_BANDS, |_, _| [0.5; 3]),
+        );
+        let request = crate::RenderRequest::full(crate::RenderScale::SOURCE);
+        let render = crate::render::Render::final_render(request);
+        (eng.render(&photo, &render, crate::render::Working)).unwrap();
+        assert_eq!(eng.gpu().staging().uploads_copying(), 1);
     }
 }

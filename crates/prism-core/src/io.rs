@@ -8,9 +8,7 @@ use crate::noise::NoiseModel;
 use crate::raw::Original;
 use crate::util::{fill_rows_in_parallel, hash_bytes};
 pub use crate::warp::LensWarp;
-use std::borrow::Cow;
 use std::io::{Cursor, Read, Seek};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -209,6 +207,21 @@ pub struct Mosaic {
     pub wb: [f32; 3],
     pub cam_to_xyz: Mat3,
     pub noise: NoiseModel,
+}
+
+impl Mosaic {
+    pub(crate) fn white_balance_row(&self, first_x: usize, y: usize, row: &mut [f32]) {
+        const VECTORIZABLE_BLOCK: usize = 64;
+        let period = self.cfa.width as usize;
+        let gains: Vec<f32> = (0..period * VECTORIZABLE_BLOCK.div_ceil(period))
+            .map(|i| self.wb[self.cfa.color_at((first_x + i) as u32, y as u32).min(2) as usize])
+            .collect();
+        for block in row.chunks_mut(gains.len()) {
+            for (level, gain) in block.iter_mut().zip(&gains) {
+                *level *= gain;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -428,27 +441,18 @@ impl Rgb8Pixels {
         }
     }
 
-    pub(crate) fn rgba_codes(
-        &self,
-        source_width: usize,
-        xs: Range<usize>,
-        ys: Range<usize>,
-    ) -> RgbaCodes<'_> {
-        let packed_row_stride = xs.len();
-        let packed = match self.pixels() {
-            CodePixels::Rgba(pixels) => {
-                return RgbaCodes {
-                    texels: Cow::Borrowed(&pixels[ys.start * source_width + xs.start..]),
-                    row_stride: source_width,
-                };
+    pub(crate) fn write_rgba_codes(&self, from: usize, row: &mut [[u8; 4]]) {
+        fn write<P: CodePixel>(pixels: &[P], row: &mut [[u8; 4]]) {
+            for (texel, pixel) in row.iter_mut().zip(pixels) {
+                *texel = pixel.rgba();
             }
-            CodePixels::Grey(pixels) => packed_rgba_codes(pixels, source_width, xs, ys),
-            CodePixels::GreyAlpha(pixels) => packed_rgba_codes(pixels, source_width, xs, ys),
-            CodePixels::Rgb(pixels) => packed_rgba_codes(pixels, source_width, xs, ys),
-        };
-        RgbaCodes {
-            texels: Cow::Owned(packed),
-            row_stride: packed_row_stride,
+        }
+        let pixels = from..from + row.len();
+        match self.pixels() {
+            CodePixels::Grey(codes) => write(&codes[pixels], row),
+            CodePixels::GreyAlpha(codes) => write(&codes[pixels], row),
+            CodePixels::Rgb(codes) => write(&codes[pixels], row),
+            CodePixels::Rgba(codes) => write(&codes[pixels], row),
         }
     }
 }
@@ -461,11 +465,6 @@ pub(crate) enum CodePixels<'a> {
     GreyAlpha(&'a [[u8; 2]]),
     Rgb(&'a [[u8; 3]]),
     Rgba(&'a [[u8; 4]]),
-}
-
-pub(crate) struct RgbaCodes<'a> {
-    pub(crate) texels: Cow<'a, [[u8; 4]]>,
-    pub(crate) row_stride: usize,
 }
 
 pub(crate) trait CodePixel: Copy + Sync {
@@ -497,22 +496,6 @@ impl CodePixel for [u8; 4] {
     fn rgba(self) -> [u8; 4] {
         self
     }
-}
-
-fn packed_rgba_codes<P: CodePixel>(
-    pixels: &[P],
-    source_width: usize,
-    xs: Range<usize>,
-    ys: Range<usize>,
-) -> Vec<[u8; 4]> {
-    let mut out = vec![[0u8; 4]; xs.len() * ys.len()];
-    fill_rows_in_parallel(&mut out, xs.len(), |row, texels| {
-        let from = (ys.start + row) * source_width + xs.start;
-        for (texel, pixel) in texels.iter_mut().zip(&pixels[from..][..xs.len()]) {
-            *texel = pixel.rgba();
-        }
-    });
-    out
 }
 
 fn rgba_texels<S: Sync, const CHANNELS: usize>(
@@ -681,6 +664,28 @@ impl SourceImage {
                 .expect("a working space's primaries span XYZ")
                 .mul(&bradford(Chromaticity::D65, working.primaries.white()))
                 .mul(&m.cam_to_xyz),
+        }
+    }
+
+    pub(crate) fn read_rgba_row(&self, first_x: usize, y: usize, row: &mut [[f32; 4]]) {
+        let from = y * self.size.w as usize + first_x;
+        match (&self.original, &self.pixels) {
+            (Some(Original::FullRes(full_res)), _) => full_res.read_rgba_row(first_x, y, row),
+            (_, SourcePixels::Rgb(texels)) => row.copy_from_slice(&texels[from..][..row.len()]),
+            (_, SourcePixels::Rgb8(_) | SourcePixels::Mosaic(_)) => {
+                panic!("only linear rgb pixels are read as rgba rows")
+            }
+        }
+    }
+
+    pub(crate) fn read_mosaic_row(&self, first_x: usize, y: usize, row: &mut [f32]) {
+        let from = y * self.size.w as usize + first_x;
+        match (&self.original, &self.pixels) {
+            (Some(Original::FullRes(full_res)), _) => full_res.read_mosaic_row(first_x, y, row),
+            (_, SourcePixels::Mosaic(m)) => row.copy_from_slice(&m.data[from..][..row.len()]),
+            (_, SourcePixels::Rgb(_) | SourcePixels::Rgb8(_)) => {
+                panic!("only a mosaic is read as mosaic rows")
+            }
         }
     }
 
@@ -999,12 +1004,6 @@ mod rgb8_tests {
         std::array::from_fn(|i| i as f32 / 255.0)
     }
 
-    fn rows_of(codes: &RgbaCodes, width: usize, height: usize) -> Vec<[u8; 4]> {
-        (0..height)
-            .flat_map(|y| codes.texels[y * codes.row_stride..][..width].to_vec())
-            .collect()
-    }
-
     #[test]
     fn a_region_of_8_bit_pixels_keeps_its_codes_whatever_the_channels() {
         let bytes: Vec<u8> = (0..24).collect();
@@ -1017,9 +1016,12 @@ mod rgb8_tests {
         ];
         for (channels, codes_of_pixel) in expected {
             let pixels = Rgb8Pixels::new(bytes.clone(), channels, linear_lut());
-            let codes = pixels.rgba_codes(3, 1..3, 0..2);
+            let mut codes = [[0; 4]; 4];
+            let (first_row, second_row) = codes.split_at_mut(2);
+            pixels.write_rgba_codes(1, first_row);
+            pixels.write_rgba_codes(4, second_row);
             assert_eq!(
-                rows_of(&codes, 2, 2),
+                codes,
                 [1, 2, 4, 5].map(codes_of_pixel),
                 "{channels} channels"
             );
