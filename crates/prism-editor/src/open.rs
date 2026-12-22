@@ -90,59 +90,20 @@ pub(crate) struct EmbeddedOut {
     pub(crate) rgba: Vec<u8>,
 }
 
-#[derive(Default)]
-enum PreviewArrival {
-    #[default]
-    NotYet,
-    Waiting(EmbeddedOut),
-    TooLate,
-}
-
 #[derive(Clone, Default)]
-pub(crate) struct EmbeddedSlot(Arc<Mutex<PreviewArrival>>);
+pub(crate) struct EmbeddedSlot(Arc<Mutex<Option<EmbeddedOut>>>);
 
 impl EmbeddedSlot {
-    fn arrival(&self) -> std::sync::MutexGuard<'_, PreviewArrival> {
+    fn preview(&self) -> std::sync::MutexGuard<'_, Option<EmbeddedOut>> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub(crate) fn take(&self) -> Option<EmbeddedOut> {
-        let mut arrival = self.arrival();
-        match std::mem::take(&mut *arrival) {
-            PreviewArrival::Waiting(preview) => Some(preview),
-            other => {
-                *arrival = other;
-                None
-            }
-        }
+        self.preview().take()
     }
 
-    fn publish(&self, preview: EmbeddedOut) -> bool {
-        let mut arrival = self.arrival();
-        let in_time = matches!(*arrival, PreviewArrival::NotYet);
-        if in_time {
-            *arrival = PreviewArrival::Waiting(preview);
-        }
-        in_time
-    }
-
-    fn is_closed(&self) -> bool {
-        matches!(*self.arrival(), PreviewArrival::TooLate)
-    }
-
-    fn closed_when_dropped(&self) -> ClosesTheSlot<'_> {
-        ClosesTheSlot(self)
-    }
-}
-
-struct ClosesTheSlot<'s>(&'s EmbeddedSlot);
-
-impl Drop for ClosesTheSlot<'_> {
-    fn drop(&mut self) {
-        let mut arrival = self.0.arrival();
-        if matches!(*arrival, PreviewArrival::NotYet) {
-            *arrival = PreviewArrival::TooLate;
-        }
+    fn publish(&self, preview: EmbeddedOut) {
+        *self.preview() = Some(preview);
     }
 }
 
@@ -297,6 +258,7 @@ impl State {
             && self.session.shown.embedded_session == o.session_id
             && self.has_preview;
         let emb_frame_px = self.session.shown.frame_px;
+        let awaited_preview = opening.embedded.clone();
         let use_binned_stage = o.use_binned_stage;
         crate::diag::log(format!(
             "open_photo landed name={} binned={use_binned_stage}",
@@ -315,6 +277,7 @@ impl State {
             self.session.shown.embedded_session = session_id;
         } else {
             self.stop_showing_the_preview();
+            self.session.shown.awaited_preview = awaited_preview;
         }
         self.session.shown.uses_binned_stage = use_binned_stage;
         self.render(Quality::Final);
@@ -431,22 +394,20 @@ fn publish_embedded_preview(
     else {
         return;
     };
-    if life.ended() || slot.is_closed() {
+    if life.ended() {
         return;
     }
     let (w, h, rgba) = fit_embedded_rgba(size.w, size.h, rgba);
     if w == 0 || h == 0 || rgba.is_empty() || life.ended() {
         return;
     }
-    let published = slot.publish(EmbeddedOut {
+    slot.publish(EmbeddedOut {
         session_id: life.id(),
         w,
         h,
         rgba,
     });
-    if published {
-        wake.wake();
-    }
+    wake.wake();
 }
 
 type LoadedRecord = (SourceId, Option<prism_core::edit::SavedRecord>);
@@ -549,7 +510,6 @@ fn open_photo_with_inner(
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     let store = &LoadedOnce::new(store);
     bail_if_superseded(life)?;
-    let _no_preview_after_the_full_photo = embedded_slot.closed_when_dropped();
     if !has_saved_edits(eng, &key, store) {
         publish_embedded_preview_beside_the_decode(
             MemorySource {

@@ -3308,27 +3308,65 @@ fn open_a_raw_with_a_preview_into(slot: &crate::open::EmbeddedSlot) {
     .expect("open");
 }
 
+fn wait_for(signal: &Mutex<std::sync::mpsc::Receiver<()>>, what: &str) {
+    signal
+        .lock()
+        .unwrap()
+        .recv_timeout(PREVIEW_THREAD_PATIENCE)
+        .expect(what);
+}
+
+fn open_the_raw_with_a_preview() -> Runtime<State> {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let bytes = synthetic_dng_with_preview(3600, 2400, 6, true);
+    open_via(&mut rt, "portrait.dng", bytes);
+    settle(&mut rt, "the open", |s| {
+        s.session.shown.open_stage == OpenStage::Full && idle(s)
+    });
+    rt
+}
+
 #[test]
-fn the_full_decode_does_not_wait_for_the_embedded_preview_nor_let_it_arrive_afterwards() {
-    let (release, held) = std::sync::mpsc::channel::<()>();
+fn an_embedded_preview_that_outlasts_the_decode_is_shown_until_the_first_render() {
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let (rendered, first_render) = std::sync::mpsc::channel();
+    let first_render = Mutex::new(first_render);
+    crate::test_seam::on(crate::test_seam::At::EmbeddedPreviewStarted, move || {
+        wait_for(&first_render, "the decode does not wait for the preview");
+    });
+    let before_the_first_render_lands = Mutex::new(Some(rendered));
+    crate::test_seam::on(crate::test_seam::At::PreviewRendered, move || {
+        if let Some(rendered) = before_the_first_render_lands.lock().unwrap().take() {
+            rendered.send(()).expect("the preview thread is waiting");
+            wait_for(&finished, "the preview finishes");
+        }
+    });
+    open_the_raw_with_a_preview();
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Embedded, OpenStage::Binned, OpenStage::Full]
+    );
+}
+
+#[test]
+fn an_embedded_preview_never_replaces_a_render_of_the_photo() {
+    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let (release, held) = std::sync::mpsc::channel();
     let held = Mutex::new(held);
     crate::test_seam::on(crate::test_seam::At::EmbeddedPreviewStarted, move || {
-        let _ = held.lock().unwrap().recv_timeout(PREVIEW_THREAD_PATIENCE);
+        wait_for(&held, "the photo opens without its preview");
     });
-    let finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
-    let finished = finished.lock().unwrap();
-    let slot = crate::open::EmbeddedSlot::default();
-
-    open_a_raw_with_a_preview_into(&slot);
-    assert!(
-        finished.try_recv().is_err(),
-        "the photo opened while its preview was still decoding"
-    );
+    let mut rt = open_the_raw_with_a_preview();
     release.send(()).expect("the preview thread is waiting");
-    finished
-        .recv_timeout(PREVIEW_THREAD_PATIENCE)
-        .expect("the preview thread ends");
-    assert!(slot.take().is_none(), "a late preview is never published");
+    wait_for(&finished, "the preview finishes");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.session.shown.open_stage, OpenStage::Full);
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Binned, OpenStage::Full]
+    );
 }
 
 #[test]

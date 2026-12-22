@@ -2742,12 +2742,14 @@ fn poll_the_open(s: &mut State) -> Needs {
 }
 
 fn show_the_embedded_preview(s: &mut State) -> Needs {
-    let embedded = s.opening.as_ref().and_then(|o| o.embedded.take());
-    let Some(emb) = embedded else {
+    let (slot, its_session) = match &s.opening {
+        Some(opening) => (&opening.embedded, opening.id()),
+        None => (&s.session.shown.awaited_preview, s.session.id()),
+    };
+    let Some(emb) = slot.take() else {
         return Needs::NOTHING;
     };
-    let current_open = s.opening.as_ref().map(|o| o.id());
-    if Some(emb.session_id) != current_open
+    if emb.session_id != its_session
         || s.session.shown.open_stage != OpenStage::None
         || emb.w == 0
         || emb.h == 0
