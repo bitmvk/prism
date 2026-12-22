@@ -139,7 +139,7 @@ impl<'a> Exec<'a> {
                 scale,
             )),
         };
-        let pass = self.sub_pass(src.clone(), scale, input, developed)?;
+        let pass = self.sub_pass(src.clone(), scale, input, Switches::direct_from(developed))?;
         let stopped = self.in_sub_pass(pass, Self::read_whole)?;
         let bytes =
             stopped.size.w as u64 * stopped.size.h as u64 * std::mem::size_of::<[f32; 4]>() as u64;

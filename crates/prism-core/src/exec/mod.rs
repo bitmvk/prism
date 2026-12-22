@@ -21,9 +21,9 @@ pub(crate) use reqs::*;
 pub(crate) use tiles::*;
 
 use crate::cache::{
-    AnalysisBase, AnalysisBaseKey, AnalysisDevelop, AnalysisReader, DevelopInputs, FrameKey, Key,
-    MaskLayerKey, ProbeOutcome, ProxyContentKey, ProxyEntry, ProxyKey, ProxySlot, RangeInputKey,
-    RangeMaskKey, Store, UploadKey, WorkingInputs,
+    AnalysisBase, AnalysisBaseKey, AnalysisDevelop, AnalysisPrefix, AnalysisReader, DevelopInputs,
+    FrameKey, Key, MaskLayerKey, ProbeOutcome, ProxyContentKey, ProxyEntry, ProxyKey, ProxySlot,
+    RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
 };
 use crate::calibration::CameraCalibration;
 use crate::color::{Cct, WorkingSpace};
@@ -221,6 +221,7 @@ pub(crate) struct Switches {
     live: Option<InstanceId>,
     cancellable: bool,
     base: Option<(Img, ReadScale)>,
+    keeps_the_analysis_before: Option<InstanceId>,
     output_sharpening: Option<Sharpening>,
 }
 
@@ -236,6 +237,7 @@ impl Switches {
             live,
             cancellable: true,
             base: None,
+            keeps_the_analysis_before: None,
             output_sharpening: None,
         }
     }
@@ -262,6 +264,13 @@ impl Switches {
             cancellable: false,
             base,
             ..Self::of(Purpose::Final)
+        }
+    }
+
+    fn keeping_the_analysis_before(self, dragged: Option<InstanceId>) -> Self {
+        Self {
+            keeps_the_analysis_before: dragged,
+            ..self
         }
     }
 }
@@ -577,15 +586,10 @@ impl<'a> Exec<'a> {
         src: Arc<SourceImage>,
         scale: ReadScale,
         stop: Stop,
-        base: Option<(Img, ReadScale)>,
+        switches: Switches,
     ) -> Result<Pass> {
-        self.res.plan_pass(
-            self.ctx,
-            src,
-            ReadView::whole(scale),
-            Some(stop),
-            Switches::direct_from(base),
-        )
+        self.res
+            .plan_pass(self.ctx, src, ReadView::whole(scale), Some(stop), switches)
     }
 
     fn texture(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {

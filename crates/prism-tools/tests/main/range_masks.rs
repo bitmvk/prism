@@ -722,6 +722,58 @@ fn at_the_phone_budget_a_drag_above_three_range_layers_rebuilds_no_range_mask_or
 }
 
 #[test]
+fn a_drag_below_a_range_mask_shows_what_a_cold_render_shows() {
+    let (warm, cold) = (engine(), engine());
+    for eng in [&warm, &cold] {
+        eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
+    }
+    let mut rec = noisy_record(&warm, "dragged-below");
+    let _the_same_photo = noisy_record(&cold, "dragged-below");
+    let below = push(&warm, &mut rec, "bitmvk.presence", |p| {
+        set_field(p, "presence", "clarity", 40.0f32)
+    });
+    let dragged = push(&warm, &mut rec, "bitmvk.tone", |_| {});
+    let above = push(&warm, &mut rec, "bitmvk.presence", |p| {
+        set_field(p, "presence", "texture", 30.0f32)
+    });
+    let range = range_layer(&warm, &mut rec, 0.3, 0.6);
+    push_range(&warm, &mut rec, vec![range]);
+
+    let fit = RenderRequest::full(RenderScale::new(0.4));
+    let zoomed = RenderRequest::full(RenderScale::SOURCE)
+        .region(prism_core::Region::new(900, 300, 512, 384));
+    let edits: [(InstanceId, &str, &str, f32); 6] = [
+        (dragged, "tone", "exposure", 0.2),
+        (dragged, "tone", "exposure", 0.5),
+        (below, "presence", "clarity", 10.0),
+        (dragged, "tone", "exposure", 0.7),
+        (above, "presence", "texture", 60.0),
+        (dragged, "tone", "exposure", 0.4),
+    ];
+    for (view, req) in [("fit", fit), ("zoomed", zoomed)] {
+        for (id, group, key, value) in edits {
+            rec.edit(warm.registry(), |rec| {
+                let inst = rec.find_mut(id).unwrap();
+                let mut params = inst.params_checked_on_drop(warm.registry());
+                set_field(&mut params, group, key, value)
+            });
+            let never_stale = prism_core::render::NEVER_STALE;
+            let live = Render::live_preview(req, dragged, never_stale);
+            let (shown, _) = warm.render(&rec, &live, Encoded).unwrap();
+            cold.clear_caches();
+            let (expected, _) = cold
+                .render(&rec, &Render::preview(req, never_stale), Encoded)
+                .unwrap();
+            assert!(
+                shown.data == expected.data,
+                "{view}, {key} {value}: differs by {}",
+                max_diff(&shown, &expected)
+            );
+        }
+    }
+}
+
+#[test]
 fn full_resolution_keys_are_counted_cached_and_skip_the_analysis_mask() {
     let eng = engine();
     let mut rec = step_record(&eng, "full-resolution-cache");

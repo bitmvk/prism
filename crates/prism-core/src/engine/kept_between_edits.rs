@@ -277,6 +277,48 @@ fn an_edit_of_a_mask_modifiers_reach_makes_a_new_layout() {
     assert!(!edited.keeps_its_layout_when(id, set_to("size", 9.0)));
 }
 
+fn range_mask() -> ToolDef {
+    tool(
+        "test.range",
+        "output = \"mask\"",
+        &format!("[kind]\ntype = \"range_mask\"\nwgsl = \"main.wgsl\"\n{FLOATS}"),
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }",
+    )
+}
+
+#[test]
+fn a_drag_below_a_range_mask_analyses_the_tools_before_the_dragged_one_once() {
+    let tools = [
+        image_filter("test.before", "reach = { render_px = 1 }"),
+        image_filter("test.dragged", ""),
+        range_mask(),
+        image_filter("test.inside", ""),
+    ];
+    let mut edited = Edited::with_tools(&tools);
+    let [before, dragged, range, inside] = &tools;
+    let [before, dragged, range] = [before, dragged, range].map(|def| edited.rec.instance(def));
+    let (before_id, dragged_id) = (before.id(), dragged.id());
+    edited.push(StackEntry::Tool(before));
+    edited.push(StackEntry::Tool(dragged));
+    edited.under_a_mask(range, vec![], inside);
+    let kept_after_a_frame = |edited: &mut Edited, id: InstanceId, strength: f32| {
+        edited.set(id, set_to("strength", strength));
+        let view = RenderRequest::full(RenderScale::SOURCE);
+        let render = Render::live_preview(view, dragged_id, NEVER_STALE);
+        edited.eng.render(&edited.rec, &render, Display).unwrap();
+        let mut kept = edited.eng.caches.analyses_kept_by_the_drag();
+        assert_eq!(kept.len(), 1);
+        kept.remove(0).result.img
+    };
+    let first = kept_after_a_frame(&mut edited, dragged_id, 0.1);
+    let second = kept_after_a_frame(&mut edited, dragged_id, 0.2);
+    assert!(second.same_texture(&first));
+    let with_another_tool_edited = kept_after_a_frame(&mut edited, before_id, 0.3);
+    assert!(!with_another_tool_edited.same_texture(&first));
+    edited.eng.caches.follow_the_drag(None);
+    assert!(edited.eng.caches.analyses_kept_by_the_drag().is_empty());
+}
+
 struct Painting {
     edited: Edited,
     brush: InstanceId,

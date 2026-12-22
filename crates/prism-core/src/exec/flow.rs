@@ -28,6 +28,14 @@ pub(super) enum KeptResults {
     EveryOneBeforeTheLiveTool,
     TheOneBeforeTheLiveTool,
     TheLastOne,
+    TheAnalysisBeforeTheDraggedTool(DraggedAnalysis),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DraggedAnalysis {
+    dragged: InstanceId,
+    at: usize,
+    tile: Region,
 }
 
 impl<'a> Exec<'a> {
@@ -59,6 +67,15 @@ impl<'a> Exec<'a> {
         let use_proxy = self.proxy_mode();
         let mut start = 0;
         let mut img = None;
+        let dragged_analysis = self.dragged_analysis(entries, &reqs);
+        if let Some(analysis) = dragged_analysis
+            && let Some(prefix) = (self.eng.caches).analysis_before_the_dragged_tool(analysis.tile)
+            && prefix.entries_run <= analysis.at
+            && *keys.before(prefix.entries_run) == prefix.key
+        {
+            img = Some(prefix.result);
+            start = prefix.entries_run;
+        }
         if caching {
             if let Some((i, f)) = self.last_kept_result(entries, &keys) {
                 img = Some(f);
@@ -101,10 +118,22 @@ impl<'a> Exec<'a> {
             entries,
             start,
             img,
-            caching.then_some(&keys),
-            KeptResults::EveryOneBeforeTheLiveTool,
+            (caching || dragged_analysis.is_some()).then_some(&keys),
+            match dragged_analysis {
+                Some(analysis) => KeptResults::TheAnalysisBeforeTheDraggedTool(analysis),
+                None => KeptResults::EveryOneBeforeTheLiveTool,
+            },
             true,
         )
+    }
+
+    fn dragged_analysis(&self, entries: &[StackEntry], reqs: &Reqs) -> Option<DraggedAnalysis> {
+        let dragged = self.pass.switches.keeps_the_analysis_before?;
+        Some(DraggedAnalysis {
+            dragged,
+            at: index_holding(entries, dragged)?,
+            tile: *reqs.need_out.last()?,
+        })
     }
 
     fn is_the_whole_source_frame(&self, base_region: Region) -> bool {
@@ -242,6 +271,10 @@ impl<'a> Exec<'a> {
                 self.stop_if_stale()?;
             }
             let first = i;
+            let keys_of_results_kept_inside = match keep {
+                KeptResults::TheAnalysisBeforeTheDraggedTool(_) => None,
+                _ => keys,
+            };
             let before = img.clone();
             let stops_after = |e: &StackEntry| stop == Some(Stop::After(e.id()));
             let stops_before = |e: &StackEntry| stop == Some(Stop::Before(e.id()));
@@ -299,7 +332,7 @@ impl<'a> Exec<'a> {
                     } else {
                         match &def.kind {
                             ToolKind::Filter(_) => {
-                                let key = keys.map(|k| k.before(i));
+                                let key = keys_of_results_kept_inside.map(|k| k.before(i));
                                 img = self.run_filter_tool(inst, &img, key)?;
                                 i += 1;
                             }
@@ -309,7 +342,7 @@ impl<'a> Exec<'a> {
                 }
                 StackEntry::Masked(ms) if !ms.enabled && !reaches_into(stop, &entries[i]) => i += 1,
                 StackEntry::Masked(ms) => {
-                    let key = keys.map(|k| k.before(i));
+                    let key = keys_of_results_kept_inside.map(|k| k.before(i));
                     match self.run_mask_stack(ms, &img, key)? {
                         Flow::Done(f) => img = f,
                         stopped => return Ok(stopped),
@@ -337,6 +370,20 @@ impl<'a> Exec<'a> {
                     if live_tool_ran && !before.img.same_texture(&started_from) =>
                 {
                     self.cache_put(keys.before(first).clone(), &before);
+                }
+                KeptResults::TheAnalysisBeforeTheDraggedTool(analysis)
+                    if (first..i).contains(&analysis.at)
+                        && !before.img.same_texture(&started_from) =>
+                {
+                    self.eng.caches.keep_analysis_before_the_dragged_tool(
+                        analysis.dragged,
+                        analysis.tile,
+                        AnalysisPrefix {
+                            entries_run: first,
+                            key: keys.before(first).clone(),
+                            result: before,
+                        },
+                    );
                 }
                 KeptResults::TheLastOne if i == n && !img.img.same_texture(&started_from) => {
                     self.cache_put(keys.after(n - 1).clone(), &img);

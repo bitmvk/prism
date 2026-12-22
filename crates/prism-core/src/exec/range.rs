@@ -24,7 +24,7 @@ impl<'a> Exec<'a> {
         let developed = Stop::BeforeStack {
             raw_tools: self.res.raw_tool_count(),
         };
-        let pass = self.sub_pass(src.clone(), scale, developed, None)?;
+        let pass = self.sub_pass(src.clone(), scale, developed, Switches::direct_from(None))?;
         self.in_sub_pass(pass, |ex| ex.get_or_build_analysis_base(reader))
     }
 
@@ -69,7 +69,8 @@ impl<'a> Exec<'a> {
                 canon.clone(),
                 scale,
                 Stop::Before(ms.id),
-                Some((base, scale)),
+                Switches::direct_from(Some((base, scale)))
+                    .keeping_the_analysis_before(self.pass.switches.live),
             )?;
             let prefilter = self.in_sub_pass(pass, |ex| {
                 let out = ex.whole_out();
@@ -105,7 +106,12 @@ impl<'a> Exec<'a> {
     ) -> Result<Img> {
         let key: Key<RangeMaskKey> = input.key.derive(self.res.instance_key(inst));
         self.submit();
-        let pass = self.sub_pass(self.canonical(), input.scale, Stop::Before(ms.id), None)?;
+        let pass = self.sub_pass(
+            self.canonical(),
+            input.scale,
+            Stop::Before(ms.id),
+            Switches::direct_from(None),
+        )?;
         let frame_px = FramePixels {
             img: input.img.clone(),
             frame: input.frame,
