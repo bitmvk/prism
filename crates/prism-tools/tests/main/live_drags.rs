@@ -878,7 +878,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         },
         step: Step::Param(|p, at| set_field(p, "presence", "vibrance", 10.0 + 50.0 * at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [1, 4, 60],
+        steady_dispatches_in_each_view: [1, 4, 12],
     },
     MeasuredDrag {
         what: "Noise Reduction Luminance",
@@ -888,7 +888,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         },
         step: Step::Param(|p, at| p.set("luminance", 10.0 + 60.0 * at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [1, 22, 30],
+        steady_dispatches_in_each_view: [1, 12, 16],
     },
     MeasuredDrag {
         what: "Blur Amount",
@@ -932,21 +932,21 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
         step: Step::Param(|p, at| p.set("contrast", 60.0 * at)),
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [31, 138, 53],
+        steady_dispatches_in_each_view: [31, 128, 48],
     },
     MeasuredDrag {
         what: "Subject Shift Edge with the overlay",
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
         step: Step::Param(|p, at| p.set("shift", 5.0 * at)),
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [32, 146, 58],
+        steady_dispatches_in_each_view: [32, 136, 53],
     },
     MeasuredDrag {
         what: "Subject Shift Edge",
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
         step: Step::Param(|p, at| p.set("shift", 5.0 * at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [29, 126, 29],
+        steady_dispatches_in_each_view: [29, 116, 29],
     },
     MeasuredDrag {
         what: "Subject Feather",
@@ -1107,7 +1107,7 @@ fn sweeps_that_change_a_reach() -> [Sweep; 3] {
             "Subject Feather from 0 to 50",
             |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
             |p, at| p.set("feather", 50.0 * at),
-            [593, 1610, 734],
+            [593, 1540, 659],
         ),
         sweep(
             "Blur Radius from 0 to 60",

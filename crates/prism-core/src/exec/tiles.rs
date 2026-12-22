@@ -373,7 +373,8 @@ impl<'a> Exec<'a> {
         mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>,
     ) -> Result<()> {
         let tiles = self.tiles(out)?;
-        self.pass.tiles_in_this_render = tiles.len().max(1) as u64;
+        self.pass.pixels_read_by_this_render =
+            tiles.iter().map(|tile| tile.reqs.reads().pixels).sum();
         for tile in tiles {
             let rect = tile.region.intersect(out);
             if rect.is_empty() {
