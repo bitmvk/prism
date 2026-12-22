@@ -339,18 +339,14 @@ fn bail_if_superseded(life: &SessionLife) -> Result<(), OpenErr> {
 fn publish_embedded_preview_unless_edited(
     eng: &Engine,
     source: &MemorySource,
-    store: &dyn EditStore,
+    store: &LoadedOnce,
     life: &SessionLife,
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
     wake: &crate::jobs::AppWake,
 ) {
     let session_id = life.id();
-    let saved = store
-        .load(&source.id)
-        .ok()
-        .flatten()
-        .and_then(|s| eng.admit(s).ok());
-    if saved.as_ref().is_some_and(|r| !r.stack().is_empty()) {
+    let saved = store.admit_once(eng, &source.id);
+    if matches!(&saved, Ok(SavedEdits::Admitted(rec)) if !rec.stack().is_empty()) {
         return;
     }
     let Ok(Some((size, rgba))) =
@@ -375,6 +371,12 @@ fn publish_embedded_preview_unless_edited(
 
 type LoadedRecord = (SourceId, Option<prism_core::edit::SavedRecord>);
 
+enum SavedEdits {
+    Nothing,
+    Admitted(EditRecord),
+    Refused,
+}
+
 struct LoadedOnce<'s> {
     store: &'s dyn EditStore,
     loaded: Mutex<Option<LoadedRecord>>,
@@ -390,6 +392,24 @@ impl<'s> LoadedOnce<'s> {
 
     fn remembered(&self) -> std::sync::MutexGuard<'_, Option<LoadedRecord>> {
         self.loaded.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn admit_once(&self, eng: &Engine, id: &SourceId) -> Result<SavedEdits, IoError> {
+        let remembered = self.remembered().take().filter(|(at, _)| at == id);
+        let saved = match remembered {
+            Some((_, saved)) => saved,
+            None => self.store.load(id)?,
+        };
+        let Some(saved) = saved else {
+            *self.remembered() = Some((id.clone(), None));
+            return Ok(SavedEdits::Nothing);
+        };
+        let Ok(rec) = eng.admit(saved) else {
+            return Ok(SavedEdits::Refused);
+        };
+        let admitted = prism_core::edit::SavedRecord::current(rec.clone());
+        *self.remembered() = Some((id.clone(), Some(admitted)));
+        Ok(SavedEdits::Admitted(rec))
     }
 }
 
@@ -543,7 +563,11 @@ pub(crate) fn open_bytes(
         id: key.clone(),
         bytes,
     };
-    let saved = store.load(&src.id).map_err(|e| e.to_string())?.is_some();
+    let store = &LoadedOnce::new(store);
+    let saved = !matches!(
+        store.admit_once(eng, &src.id).map_err(|e| e.to_string())?,
+        SavedEdits::Nothing
+    );
     let (size, handle, source, cfa, mut rec) = match eng.open(&src, store) {
         Ok((handle, rec)) => {
             let img = handle.image().clone();
@@ -712,5 +736,77 @@ mod tests {
         let rgba = vec![1, 2, 3, 255, 4, 5, 6, 128];
         let expected = rgba.clone();
         assert_eq!(compact_opaque_rgba(rgba), (expected, 4));
+    }
+
+    struct CountingStore {
+        saved: Option<serde_json::Value>,
+        loads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl EditStore for CountingStore {
+        fn load(&self, _: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
+            self.loads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(self
+                .saved
+                .clone()
+                .map(prism_core::edit::SavedRecord::from_value))
+        }
+        fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_saved_record_is_read_and_parsed_once_however_often_the_open_asks() {
+        let eng = crate::render::make_engine(prism_core::testing::gpu())
+            .expect("an engine")
+            .engine;
+        let id = SourceId("saved".into());
+        let record = EditRecord::new(SourceRef {
+            id: id.clone(),
+            content_hash: 0,
+        });
+        let counting = CountingStore {
+            saved: Some(serde_json::to_value(&record).unwrap()),
+            loads: Default::default(),
+        };
+        let store = LoadedOnce::new(&counting);
+        for _ in 0..3 {
+            let admitted = store.admit_once(&eng, &id).unwrap();
+            assert!(matches!(admitted, SavedEdits::Admitted(rec) if rec == record));
+        }
+        let kept = format!("{:?}", store.load(&id).unwrap().expect("a record"));
+        assert!(kept.starts_with("SavedRecord(Current("), "{kept}");
+        assert_eq!(counting.loads.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_record_the_app_cannot_read_is_reported_by_the_open_as_admit_reports_it() {
+        let eng = crate::render::make_engine(prism_core::testing::gpu())
+            .expect("an engine")
+            .engine;
+        let broken = serde_json::json!({ "format_version": u32::MAX });
+        let counting = CountingStore {
+            saved: Some(broken.clone()),
+            loads: Default::default(),
+        };
+        let why = eng
+            .admit(prism_core::edit::SavedRecord::from_value(broken))
+            .expect_err("a record from a newer app is refused")
+            .to_string();
+        let store = LoadedOnce::new(&counting);
+        let id = SourceId("broken".into());
+        assert!(matches!(
+            store.admit_once(&eng, &id),
+            Ok(SavedEdits::Refused)
+        ));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("a PNG");
+        let png = Arc::new(png.into_inner());
+        let opened = open_bytes(&eng, png, &store, &id, &[], None, Caller::Plan);
+        assert_eq!(opened.map(|_| ()).expect_err("it does not open"), why);
     }
 }
