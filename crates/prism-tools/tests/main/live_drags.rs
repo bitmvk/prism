@@ -918,14 +918,14 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
         step: Step::LayerDensity,
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [27, 108, 27],
+        steady_dispatches_in_each_view: [15, 60, 15],
     },
     MeasuredDrag {
         what: "Subject density with the overlay",
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
         step: Step::LayerDensity,
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [30, 120, 43],
+        steady_dispatches_in_each_view: [18, 72, 31],
     },
     MeasuredDrag {
         what: "Subject Edge Contrast with the overlay",

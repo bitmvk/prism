@@ -636,6 +636,7 @@ struct Drag {
     of: InstanceId,
     passes: HashMap<DraggedTile, PassesSeen>,
     masks_of_the_layer: HashMap<InputDigest, Key<MaskLayerKey>>,
+    mattes: HashMap<InputDigest, u64>,
     first_reach_at: HashMap<ScaleBits, ReachPx>,
     changed_the_reach: bool,
 }
@@ -781,6 +782,7 @@ impl Caches {
                 of,
                 passes: HashMap::new(),
                 masks_of_the_layer: HashMap::new(),
+                mattes: HashMap::new(),
                 first_reach_at: HashMap::new(),
                 changed_the_reach: false,
             });
@@ -810,6 +812,17 @@ impl Caches {
         if let Some(replaced) = replaced {
             self.mask_layers.lock().forget(&replaced);
         }
+    }
+
+    pub(crate) fn the_drag_kept_the_matte(
+        &self,
+        of: InstanceId,
+        input: InputDigest,
+        matte: u64,
+    ) -> bool {
+        (self.drag.lock().as_mut())
+            .filter(|drag| drag.of == of)
+            .is_some_and(|drag| drag.mattes.insert(input, matte) == Some(matte))
     }
 
     pub(crate) fn the_drag_changed_the_reach(
