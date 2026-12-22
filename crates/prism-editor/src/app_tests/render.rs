@@ -5208,6 +5208,19 @@ fn asking_for_the_original_of_another_view_drops_the_edited_work() {
 }
 
 #[test]
+fn asking_for_the_original_of_a_newer_version_drops_the_edited_work() {
+    use tiles::TileNamespace::Original;
+    let newer = |view: tiles::TilesInView| tiles::TilesInView {
+        drawn: crate::document::DrawnVersion::next(),
+        ..view
+    };
+    assert_eq!(
+        namespaces_rendered_after_asking_for_both(newer),
+        [(Original, true)]
+    );
+}
+
+#[test]
 fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());

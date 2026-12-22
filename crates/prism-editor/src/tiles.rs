@@ -1080,6 +1080,7 @@ impl TilesInView {
             && self.grid.frame_px == other.grid.frame_px
             && self.grid.level == other.grid.level
             && self.range == other.range
+            && self.drawn == other.drawn
             && self.epoch == other.epoch
     }
 }
