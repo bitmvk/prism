@@ -129,7 +129,7 @@ impl<'a> Exec<'a> {
         let whole_stroke = CoreDataRef::read_at(&uniform_bytes, at);
         let (first, count) = (whole_stroke.offset as usize, whole_stroke.count as usize);
         let data = &self.pass.plan.uniforms.res.data[first..first + count * DAB_LEN];
-        let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
+        let dabs: &[[f32; DAB_LEN]] = bytemuck::cast_slice(data);
 
         let defs = [(def, inst)];
         let unit = self
@@ -178,6 +178,7 @@ impl<'a> Exec<'a> {
         {
             return Ok(c.img.clone());
         }
+        let dabs: Arc<[[f32; DAB_LEN]]> = dabs.into();
         let acc = self.zeroed_texture(region.size(), wgpu::TextureFormat::R32Float, "dabs");
         let mut done = 0;
         if let Some(c) = cached {
