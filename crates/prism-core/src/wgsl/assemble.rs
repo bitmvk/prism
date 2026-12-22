@@ -4,8 +4,9 @@ use super::globals::OUTPUT_GROUP;
 use super::pass_reads::PassReads;
 use super::repeatable::can_run_many_times_in_one_invocation;
 use super::{
-    IncludableBy, ShaderError, ValidatedModule, check_tool_names, line_marker, mangle_names, parse,
-    prelude, tool_decls, validate_module, validate_source, without_comments,
+    IncludableBy, ShaderError, ValidatedModule, check_tool_names, declared_names, line_marker,
+    mangle_names, parse, prelude, tool_decls, validate_module, validate_source, without_comments,
+    words,
 };
 use crate::tool::{FilterGraph, InputKind, Pass, PassForm, TexFormat, TexRef, Tool, ToolKind};
 use std::sync::Arc;
@@ -790,7 +791,10 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         .map(|(n, b)| (n.as_str(), b.clone()))
         .collect();
     src.push_str(&output_decls(&named));
-    let g2: Vec<Bind> = outputs.into_iter().map(|(_, b)| b).collect();
+    let (mut generated_names, g2): (Vec<String>, Vec<Bind>) = outputs.into_iter().unzip();
+    if form == PassForm::Run {
+        generated_names.push("core_main".into());
+    }
     let label = format!("{} pass {}", def.id, pass.name);
     src.push_str(&format!(
         "\n// ── {} / pass {} ──\n{}\n{}\n",
@@ -837,13 +841,9 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
     };
     let mut unit = with_its_reads(assembled?);
     unit.run_can_repeat = can_run_many_times_in_one_invocation(&unit.module, RUN);
-    let generated_names = ["core_out", "core_mask", "core_coverage", "core_main"];
-    let names = super::declared_names(&unit.module);
-    check_tool_names(
-        names
-            .iter()
-            .filter(|n| !generated_names.contains(&n.as_str())),
-    )?;
+    let code = without_comments(&pass.wgsl);
+    let names = declared_names(&unit.module, &words(&code));
+    check_tool_names(names.iter().filter(|n| !generated_names.contains(n)))?;
     Ok(unit)
 }
 

@@ -464,6 +464,75 @@ fn shaders_outside_the_contract_are_refused() {
     Registry::new(DeviceLimits::MOBILE).add_tool(def).unwrap();
 }
 
+const RUN: &str = "fn run(ctx: PassCtx, p: Params) -> vec4f { return vec4f(p.gain); }\n";
+const RAW_MAIN: &str = "@compute @workgroup_size(1) fn main() {}\n";
+
+fn assert_every_kind_of_shader_refuses(declaration: &str, name: &str) {
+    let want = format!("`{name}`: names starting with `core_` are reserved for the app");
+    let refusals = [
+        ("pixel", refusal(&format!("{declaration}\n{APPLY}"), &[])),
+        (
+            "run pass",
+            filter(&format!("{declaration}\n{RUN}"), "", false).expect_err(declaration),
+        ),
+        (
+            "raw pass",
+            raw_filter(&format!("{declaration}\n{RAW_MAIN}")).expect_err(declaration),
+        ),
+    ];
+    for (kind, refused) in refusals {
+        assert!(
+            refused.contains(&want),
+            "{kind}: {declaration}\n→ {refused}"
+        );
+    }
+}
+
+#[test]
+fn a_constant_without_a_type_may_not_take_a_name_of_the_app() {
+    assert_every_kind_of_shader_refuses("const core_mine = 2.0;", "core_mine");
+    assert_every_kind_of_shader_refuses("const\n  core_mine=vec2(1, 2);", "core_mine");
+}
+
+#[test]
+fn an_alias_of_a_struct_may_not_take_a_name_of_the_app() {
+    assert_every_kind_of_shader_refuses(
+        "struct Mine { a: f32 }\nalias core_mine = Mine;",
+        "core_mine",
+    );
+}
+
+#[test]
+fn an_alias_of_another_alias_may_not_take_a_name_of_the_app() {
+    assert_every_kind_of_shader_refuses(
+        "alias Weight = f32;\nalias core_mine = Weight;",
+        "core_mine",
+    );
+}
+
+#[test]
+fn a_shader_may_not_declare_an_image_of_the_app_it_does_not_read() {
+    assert_every_kind_of_shader_refuses("const core_mask: f32 = 1.0;", "core_mask");
+    assert_every_kind_of_shader_refuses("fn core_coverage() {}", "core_coverage");
+}
+
+#[test]
+fn a_raw_pass_may_not_name_a_function_like_the_entry_point_of_a_run_pass() {
+    let refused = raw_filter(&format!("fn core_main() {{}}\n{RAW_MAIN}")).unwrap_err();
+    assert!(
+        refused.contains("`core_main`: names starting with `core_` are reserved for the app"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_name_of_the_app_inside_a_function_or_a_comment_is_no_declaration() {
+    let inside = "// const core_mine = 1.0;\nstruct Mine { core_mine: f32 }\n\
+                  fn mine() -> f32 { const core_mine = 2.0; return core_mine; }\n";
+    filter(&format!("{inside}{RUN}"), "", false).unwrap();
+    raw_filter(&format!("{inside}{RAW_MAIN}")).unwrap();
+}
+
 #[test]
 fn errors_point_at_the_authors_file_and_line() {
     let e = refusal(

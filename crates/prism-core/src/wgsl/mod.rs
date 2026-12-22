@@ -1,9 +1,10 @@
 use crate::color::WorkingSpace;
 use crate::oklab::oklab_tint_of_wheel;
 use crate::params::{ParamKind, ParamSpec, ParamUnit, ParamValue, Params, StraightCurve, Stroke};
+use crate::shared::Shared;
 use crate::util::ContentHash;
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 pub mod assemble;
@@ -75,7 +76,7 @@ fn core_names() -> &'static HashSet<String> {
         for m in CORE_MODULES {
             src.push_str(m.wgsl);
         }
-        declared_names(&naga::front::wgsl::parse_str(&src).expect("core modules parse"))
+        names_declared_by_the_app(&src)
     })
 }
 
@@ -505,12 +506,24 @@ fn content_of<F>(items: &[Lazy<F>]) -> Option<u64> {
     (!contents.is_empty()).then(|| contents.content_hash())
 }
 
+#[cfg(test)]
+thread_local! {
+    static STROKES_LAID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn strokes_laid_by_this_thread() -> usize {
+    STROKES_LAID.with(|n| n.get())
+}
+
 #[derive(Default)]
 pub struct Resources {
     atlas_rows: Vec<Lazy<AtlasRowFn>>,
     luts: Vec<Lazy<LutFn>>,
     pub(crate) data: Vec<f32>,
     data_content: std::sync::OnceLock<Option<u64>>,
+    dabs_by_stroke: HashMap<u64, std::ops::Range<usize>>,
+    dabs_to_reuse: Option<Arc<Resources>>,
 }
 
 pub const ATLAS_WIDTH: usize = 4096;
@@ -518,6 +531,33 @@ pub const LUT_SIZE: usize = 33;
 pub(crate) const LUT_TEXELS: usize = LUT_SIZE * LUT_SIZE * LUT_SIZE;
 
 impl Resources {
+    pub(crate) fn reusing_dabs_of(earlier: Option<Arc<Resources>>) -> Self {
+        Self {
+            dabs_to_reuse: earlier,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn finished(mut self) -> Arc<Self> {
+        self.dabs_to_reuse = None;
+        Arc::new(self)
+    }
+
+    fn push_dabs_of(&mut self, stroke: &Shared<Stroke>) {
+        let content = stroke.memoized_content_hash();
+        let from = self.data.len();
+        let earlier = self.dabs_to_reuse.as_deref();
+        match earlier.and_then(|r| Some(&r.data[r.dabs_by_stroke.get(&content)?.clone()])) {
+            Some(dabs) => self.data.extend_from_slice(dabs),
+            None => {
+                self.data.extend(stroke_dabs([&**stroke]));
+                #[cfg(test)]
+                STROKES_LAID.with(|n| n.set(n.get() + 1));
+            }
+        }
+        self.dabs_by_stroke.insert(content, from..self.data.len());
+    }
+
     pub(crate) fn push_row(
         &mut self,
         content: impl ContentHash,
@@ -567,6 +607,15 @@ impl Resources {
             .flat_map(|lut| (lut.build)())
             .map(|c| [c[0], c[1], c[2], OPAQUE])
             .collect()
+    }
+
+    pub(crate) fn content(&self) -> u64 {
+        (
+            self.atlas_content(),
+            self.lut_content(),
+            self.data_content(),
+        )
+            .content_hash()
     }
 
     pub(crate) fn data_content(&self) -> Option<u64> {
@@ -789,13 +838,11 @@ fn write_value(
         (_, V::Point(p)) => put_f32s(buf, off, &[p.x, p.y]),
         (_, V::Rect(r)) => put_f32s(buf, off, &[r.min.x, r.min.y, r.max.x, r.max.y]),
         (_, V::Strokes(s)) => {
-            let dabs = stroke_dabs(s.iter().map(|stroke| &**stroke));
-            let offset = cx.res.data.len() as u32;
-            let count = (dabs.len() / DAB_LEN) as u32;
-            cx.res.data.extend(dabs);
+            let from = cx.res.data.len();
+            s.iter().for_each(|stroke| cx.res.push_dabs_of(stroke));
             let dabs = CoreDataRef {
-                offset,
-                count,
+                offset: from as u32,
+                count: ((cx.res.data.len() - from) / DAB_LEN) as u32,
                 stride: DAB_LEN as u32,
             };
             put_block(buf, off, &dabs);
@@ -902,8 +949,11 @@ pub fn serialize_params(
     buf
 }
 
-fn declared_names(m: &naga::Module) -> HashSet<String> {
-    let mut s = HashSet::new();
+fn declared_names(m: &naga::Module, words: &[Word]) -> HashSet<String> {
+    let names_naga_drops_from_some = module_constants_and_aliases(words);
+    let mut s: HashSet<String> = (names_naga_drops_from_some.into_iter())
+        .map(str::to_string)
+        .collect();
     s.extend(m.types.iter().filter_map(|(_, t)| t.name.clone()));
     s.extend(m.functions.iter().filter_map(|(_, f)| f.name.clone()));
     s.extend(
@@ -918,9 +968,12 @@ fn declared_names(m: &naga::Module) -> HashSet<String> {
 
 fn prelude_names() -> &'static HashSet<String> {
     static N: OnceLock<HashSet<String>> = OnceLock::new();
-    N.get_or_init(|| {
-        declared_names(&naga::front::wgsl::parse_str(prelude()).expect("prelude parses"))
-    })
+    N.get_or_init(|| names_declared_by_the_app(prelude()))
+}
+
+fn names_declared_by_the_app(wgsl: &str) -> HashSet<String> {
+    let module = naga::front::wgsl::parse_str(wgsl).expect("the app's own shaders parse");
+    declared_names(&module, &words(&without_comments(wgsl)))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -955,6 +1008,9 @@ const FRAME_PLACEMENT_FUNCTIONS: [&str; 7] = [
     "core_probe_len",
     "core_probe_data",
 ];
+
+const CONTENT_SHARED_BY_ALL_TOOLS: [&str; 3] = ["core_atlas", "core_luts", "core_data"];
+const READS_DATA_AT_ANY_INDEX: &str = "core_data_at";
 
 const PIXEL_CTX: &str = "PixelCtx";
 const FRAME_PLACEMENT_CTX_FIELDS: [&str; 2] = ["pos", "frame"];
@@ -1024,6 +1080,11 @@ impl<'m> ToolFunctions<'m> {
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn may_read_what_other_tools_share(&self, stores_data_of_its_own: bool) -> bool {
+        (CONTENT_SHARED_BY_ALL_TOOLS.iter()).any(|global| self.read_global(global))
+            || (!stores_data_of_its_own && self.call(READS_DATA_AT_ANY_INDEX))
     }
 
     pub(crate) fn read_global(&self, global: &str) -> bool {
@@ -1229,34 +1290,105 @@ pub fn mangle(block: &str, prefix: &str) -> Result<String, ShaderError> {
     Ok(mangle_names(block, prefix)?.0)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Module,
+    StructMembers,
+    Function,
+}
+
+struct Word<'s> {
+    text: &'s str,
+    range: std::ops::Range<usize>,
+    scope: Scope,
+    char_before: Option<char>,
+    char_after: Option<char>,
+}
+
+impl Word<'_> {
+    fn names_a_struct_member(&self) -> bool {
+        self.char_before == Some('.')
+            || (self.scope == Scope::StructMembers && self.char_after == Some(':'))
+    }
+
+    fn names_an_attribute(&self) -> bool {
+        self.char_before == Some('@')
+    }
+}
+
+fn words(code_without_comments: &str) -> Vec<Word<'_>> {
+    static TOKEN: OnceLock<Regex> = OnceLock::new();
+    let token = TOKEN.get_or_init(|| {
+        Regex::new(
+            r"(?<attribute_that_takes_names_of_wgsl>@\s*(?:builtin|interpolate|diagnostic)\s*\([^)]*\))|(?<word>[\p{XID_Start}_]\p{XID_Continue}*)|(?<number>[0-9][0-9A-Za-z_.]*)|[{}]",
+        )
+        .unwrap()
+    });
+    let visible = |c: &char| !c.is_whitespace();
+    let mut words: Vec<Word> = Vec::new();
+    let (mut scope, mut depth) = (Scope::Module, 0usize);
+    for found in token.captures_iter(code_without_comments) {
+        let whole = found.get(0).expect("a match has a whole");
+        if found.name("word").is_some() {
+            words.push(Word {
+                text: whole.as_str(),
+                range: whole.range(),
+                scope,
+                char_before: (code_without_comments[..whole.start()].chars())
+                    .rev()
+                    .find(visible),
+                char_after: code_without_comments[whole.end()..].chars().find(visible),
+            });
+        } else if whole.as_str() == "{" {
+            if depth == 0 {
+                let opens_a_struct = matches!(words.as_slice(), [.., before_its_name, _] if before_its_name.text == "struct");
+                scope = match opens_a_struct {
+                    true => Scope::StructMembers,
+                    false => Scope::Function,
+                };
+            }
+            depth += 1;
+        } else if whole.as_str() == "}" {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                scope = Scope::Module;
+            }
+        }
+    }
+    words
+}
+
+fn module_constants_and_aliases<'s>(words: &[Word<'s>]) -> HashSet<&'s str> {
+    (words.windows(2))
+        .filter(|pair| {
+            matches!(pair[0].text, "const" | "alias")
+                && pair[0].scope == Scope::Module
+                && !pair[0].names_an_attribute()
+        })
+        .map(|pair| pair[1].text)
+        .collect()
+}
+
 pub(crate) fn mangle_names(
     block: &str,
     prefix: &str,
 ) -> Result<(String, HashSet<String>), ShaderError> {
     let module = parse(&format!("{}\n{block}", prelude()))?;
-    let names: HashSet<String> = declared_names(&module)
+    let code = without_comments(block);
+    let words = words(&code);
+    let names: HashSet<String> = declared_names(&module, &words)
         .difference(prelude_names())
         .cloned()
         .collect();
-    static IDENT: OnceLock<Regex> = OnceLock::new();
-    let re = IDENT.get_or_init(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").unwrap());
-    let skip = comments(block);
     let mut out = String::with_capacity(block.len() + 64);
     let mut last = 0;
-    for m in re.find_iter(block) {
-        if skip.iter().any(|r| r.contains(&m.start())) {
-            continue;
-        }
-        let prev = block[..m.start()]
-            .chars()
-            .rev()
-            .find(|c| !c.is_whitespace());
-        out.push_str(&block[last..m.start()]);
-        if names.contains(m.as_str()) && prev != Some('.') && prev != Some('@') {
+    for word in &words {
+        if names.contains(word.text) && !word.names_a_struct_member() && !word.names_an_attribute()
+        {
+            out.push_str(&block[last..word.range.start]);
             out.push_str(prefix);
+            last = word.range.start;
         }
-        out.push_str(m.as_str());
-        last = m.end();
     }
     out.push_str(&block[last..]);
     Ok((out, names))
@@ -1471,6 +1603,59 @@ mod tests {
         }
     }
 
+    fn straight_stroke(to: f32) -> Shared<Stroke> {
+        let points = [0.0, to].map(|x| crate::params::StrokePoint {
+            at: crate::geom::Pt::new(x, 0.5),
+            pressure: 1.0,
+        });
+        Shared::new(Stroke {
+            points: points.to_vec(),
+            radius: 0.05,
+            hardness: 0.5,
+            flow: 1.0,
+            erase: false,
+        })
+    }
+
+    fn painted_with(strokes: &[Shared<Stroke>], earlier: Option<Arc<Resources>>) -> Arc<Resources> {
+        let mut res = Resources::reusing_dabs_of(earlier);
+        let mut cx = SerializeCtx {
+            scale: 1.0,
+            working: &WorkingSpace {
+                primaries: crate::color::Primaries::REC709,
+            },
+            res: &mut res,
+            blobs: &NoBlobs,
+        };
+        let mut params = Params::default();
+        params.set("strokes", strokes.to_vec());
+        let specs = [spec("strokes", K::Strokes)];
+        serialize_params(&specs, &params, 1.0, 0, [1.0; 2], &mut cx);
+        res.finished()
+    }
+
+    #[test]
+    fn dabs_reused_from_earlier_resources_equal_the_ones_laid_afresh() {
+        let [a, b, c] = [0.3, 0.6, 0.9].map(straight_stroke);
+        let earlier = painted_with(&[a.clone(), b.clone()], None);
+        let now = [b.clone(), c, a, b];
+        let reused = painted_with(&now, Some(earlier));
+        assert_eq!(reused.data, painted_with(&now, None).data);
+        assert!(reused.dabs_to_reuse.is_none());
+    }
+
+    #[test]
+    fn only_a_stroke_the_earlier_resources_lack_is_laid_again() {
+        const MARK: f32 = 123.0;
+        let [kept, new] = [0.3, 0.6].map(straight_stroke);
+        let mut earlier = Arc::into_inner(painted_with(std::slice::from_ref(&kept), None)).unwrap();
+        earlier.data.fill(MARK);
+        let dabs_kept = earlier.data.len();
+        let res = painted_with(&[kept, new], Some(Arc::new(earlier)));
+        assert!(res.data[..dabs_kept].iter().all(|&v| v == MARK));
+        assert!(res.data[dabs_kept..].iter().all(|&v| v != MARK));
+    }
+
     fn baked_row_of_a_ramp(
         interpolation: crate::params::RampInterpolation,
         primaries: crate::color::Primaries,
@@ -1529,5 +1714,107 @@ mod tests {
             m,
             "// helper: see helper.wgsl\nfn t0_helper() -> f32 { /* helper */ return 1.0; }"
         );
+    }
+
+    #[test]
+    fn mangling_prefixes_the_constants_of_a_module_whether_or_not_they_have_a_type() {
+        let block = "const TYPED: f32 = 1.0;\nconst UNTYPED = 2.0;\nconst\n  SUM=TYPED+UNTYPED;\n\
+                     fn f() -> f32 { return SUM * UNTYPED; }";
+        assert_eq!(
+            mangle(block, "t0_").unwrap(),
+            "const t0_TYPED: f32 = 1.0;\nconst t0_UNTYPED = 2.0;\nconst\n  t0_SUM=t0_TYPED+t0_UNTYPED;\n\
+             fn t0_f() -> f32 { return t0_SUM * t0_UNTYPED; }"
+        );
+    }
+
+    #[test]
+    fn mangling_is_not_fooled_by_what_only_looks_like_a_constant_of_the_module() {
+        let block = "// const commented = 1.0;\n/* const blocked = 1.0; /* const nested = 1.0; */ */\n\
+                     struct S { commented: f32, blocked: f32, nested: f32 }\n\
+                     fn f(s: S) -> f32 {\n    const local = 3.0;\n    { const deeper = 4.0; }\n    \
+                     let blocked = local;\n    return s.commented + s.nested + blocked;\n}\n\
+                     fn g(local: f32, deeper: f32) -> f32 { return local + deeper; }";
+        assert_eq!(
+            mangle(block, "t0_").unwrap(),
+            (block.replace("struct S", "struct t0_S"))
+                .replace("s: S", "s: t0_S")
+                .replace("fn f", "fn t0_f")
+                .replace("fn g", "fn t0_g")
+        );
+    }
+
+    #[test]
+    fn mangling_a_constant_leaves_members_and_literals_that_spell_the_same_alone() {
+        let block = "const radius = 3.0;\nconst f = 2.0;\nconst größe = 5.0;\nconst gr = 6.0;\n\
+                     struct S { @align(16) radius: f32, f : vec2f }\n\
+                     fn g(s: S) -> f32 { return s.radius * radius + s.f.x * f + 1.0f + 0x0f + größe + gr; }";
+        let mangled = mangle(block, "t0_").unwrap();
+        assert_eq!(
+            mangled,
+            "const t0_radius = 3.0;\nconst t0_f = 2.0;\nconst t0_größe = 5.0;\nconst t0_gr = 6.0;\n\
+             struct t0_S { @align(16) radius: f32, f : vec2f }\n\
+             fn t0_g(s: t0_S) -> f32 { return s.radius * t0_radius + s.f.x * t0_f + 1.0f + 0x0f + t0_größe + t0_gr; }"
+        );
+        parse(&mangled).unwrap();
+    }
+
+    #[test]
+    fn mangling_prefixes_aliases_of_builtin_types_of_structs_and_of_other_aliases() {
+        let block = "struct S { a: f32 }\nalias Weight = f32;\nalias Pixel = PixelCtx;\nalias Same = S;\nalias Again = Weight;\n\
+                     fn f(at: Pixel, s: Same) -> Again { return s.a; }";
+        let mangled = mangle(block, "t0_").unwrap();
+        assert_eq!(
+            mangled,
+            "struct t0_S { a: f32 }\nalias t0_Weight = f32;\nalias t0_Pixel = PixelCtx;\nalias t0_Same = t0_S;\nalias t0_Again = t0_Weight;\n\
+             fn t0_f(at: t0_Pixel, s: t0_Same) -> t0_Again { return s.a; }"
+        );
+    }
+
+    #[test]
+    fn mangling_leaves_the_names_attributes_take_from_wgsl_to_wgsl() {
+        let block = "const local_invocation_id = 2.0;\nconst linear = 3.0;\nconst center = 4.0;\nconst size = 8;\n\
+                     struct I { @location(0) @interpolate(linear, center) x: f32 }\n\
+                     @fragment fn shown(i: I) -> @location(0) vec4f { return vec4f(i.x * linear * center); }\n\
+                     @compute @workgroup_size(size) fn run(@ builtin( local_invocation_id ) id: vec3u) { let x = f32(id.x) * local_invocation_id; }";
+        let mangled = mangle(block, "t0_").unwrap();
+        assert_eq!(
+            mangled,
+            "const t0_local_invocation_id = 2.0;\nconst t0_linear = 3.0;\nconst t0_center = 4.0;\nconst t0_size = 8;\n\
+             struct t0_I { @location(0) @interpolate(linear, center) x: f32 }\n\
+             @fragment fn shown(i: t0_I) -> @location(0) vec4f { return vec4f(i.x * t0_linear * t0_center); }\n\
+             @compute @workgroup_size(t0_size) fn run(@ builtin( local_invocation_id ) id: vec3u) { let x = f32(id.x) * t0_local_invocation_id; }"
+        );
+        parse(&mangled).unwrap();
+    }
+
+    #[test]
+    fn wgsl_itself_refuses_a_constant_named_like_an_address_space_an_access_mode_or_a_format() {
+        for (name, use_of_the_name) in [
+            ("uniform", "@group(1) @binding(0) var<uniform> u: vec4f;"),
+            ("private", "var<private> u: vec4f;"),
+            (
+                "read",
+                "@group(1) @binding(0) var<storage, read> u: array<f32>;",
+            ),
+            (
+                "write",
+                "@group(1) @binding(0) var u: texture_storage_2d<rgba32float, write>;",
+            ),
+            (
+                "rgba32float",
+                "@group(1) @binding(0) var u: texture_storage_2d<rgba32float, write>;",
+            ),
+            (
+                "function",
+                "fn g(p: ptr<function, f32>) -> f32 { return *p; }",
+            ),
+        ] {
+            let block = format!("{use_of_the_name}\nconst {name} = 1.0;");
+            let refused = mangle(&block, "t0_").expect_err(name).message;
+            assert!(
+                refused.contains(&format!("`{name}` resolves to a declaration")),
+                "{refused}"
+            );
+        }
     }
 }

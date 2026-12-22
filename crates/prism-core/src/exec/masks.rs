@@ -22,6 +22,16 @@ pub(crate) struct LayerRaster {
     dabs: Arc<[[f32; DAB_LEN]]>,
 }
 
+#[cfg(test)]
+impl LayerRaster {
+    pub(crate) fn without_dabs(img: Img) -> Self {
+        Self {
+            img,
+            dabs: Arc::new([]),
+        }
+    }
+}
+
 pub(crate) const MAX_FUSED: usize = 8;
 
 fn dab_chunk(dabs: &[[f32; DAB_LEN]]) -> usize {
@@ -171,6 +181,7 @@ impl<'a> Exec<'a> {
             others,
             blob_contents,
             (input.frame.pt, self.pass.scale.bits(), region),
+            self.pass.shared_content_tools_may_read,
         );
         let raster_key: Key<MaskLayerKey> = match image_under.flatten() {
             Some(image) => image.derive(raster_inputs),

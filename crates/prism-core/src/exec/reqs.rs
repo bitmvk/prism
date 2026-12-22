@@ -2,6 +2,7 @@ use super::*;
 
 pub(crate) struct Reqs {
     pub(super) need_out: Vec<Region>,
+    pub(super) left_by: Vec<Region>,
     pub(super) base: Region,
     longest_side_read: i32,
 }
@@ -299,6 +300,34 @@ impl<'a> Exec<'a> {
             .expect("a stopped render's stop is in the entries it walks back through")
     }
 
+    fn regions_left_by_each_entry(
+        &self,
+        entries: &[StackEntry],
+        entered: usize,
+        base: Region,
+        need_out: &[Region],
+    ) -> Result<Vec<Region>> {
+        let runs = |e: &StackEntry| {
+            !self.res.entries_noop(std::slice::from_ref(e)) || reaches_into(self.pass.stop, e)
+        };
+        let last_to_run = entries[..entered].iter().rposition(runs).unwrap_or(0);
+        let drops_spent_halos = self.pass.switches.caching;
+        let mut held = base;
+        let mut left_by = Vec::with_capacity(entries.len());
+        for (i, e) in entries.iter().enumerate() {
+            if let StackEntry::Tool(t) = e
+                && self.res.changes_geometry(t)?
+            {
+                held = need_out[i];
+            }
+            if drops_spent_halos && i < last_to_run && held.is_worth_cropping_to(need_out[i]) {
+                held = need_out[i];
+            }
+            left_by.push(held);
+        }
+        Ok(left_by)
+    }
+
     pub(crate) fn requirements(&self, out: Region) -> Result<Reqs> {
         self.requirements_with(out, LiveReach::AsFarAsTheToolReads)
     }
@@ -338,13 +367,17 @@ impl<'a> Exec<'a> {
         };
         let entries = self.rec().stack();
         let mut need_out = vec![r; entries.len()];
-        let walked = match stop {
-            _ if Stop::renders_final_frame(stop) => entries.len(),
-            Some(Stop::BeforeStack { .. }) => 0,
+        let (walked, entered) = match stop {
+            _ if Stop::renders_final_frame(stop) => (entries.len(), entries.len()),
+            Some(Stop::BeforeStack { .. }) => (0, 0),
             _ => {
                 let (at, reach) = self.stop_within(entries);
+                let entered = match reach {
+                    Reach::Excluded => at,
+                    Reach::Through | Reach::Inside(_) => at + 1,
+                };
                 r = self.back_into(&entries[at], reach, r, &mut walk)?;
-                at
+                (at, entered)
             }
         };
         for i in (0..walked).rev() {
@@ -352,8 +385,10 @@ impl<'a> Exec<'a> {
             r = self.back_entry(&entries[i], r, whole, &mut walk)?;
         }
         let base = r;
+        let left_by = self.regions_left_by_each_entry(entries, entered, base, &need_out)?;
         Ok(Reqs {
             need_out,
+            left_by,
             base,
             longest_side_read: walk.longest_side_read,
         })

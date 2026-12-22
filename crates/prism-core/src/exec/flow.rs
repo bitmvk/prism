@@ -28,6 +28,14 @@ pub(super) enum KeptResults {
     EveryOneBeforeTheLiveTool,
     TheOneBeforeTheLiveTool,
     TheLastOne,
+    TheAnalysisBeforeTheDraggedTool(DraggedAnalysis),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DraggedAnalysis {
+    dragged: InstanceId,
+    at: usize,
+    tile: AnalysedTile,
 }
 
 impl<'a> Exec<'a> {
@@ -44,14 +52,8 @@ impl<'a> Exec<'a> {
         let base_key = self.base_key(&reqs);
         let mut after_each_entry = Vec::with_capacity(entries.len());
         let mut k = base_key.clone();
-        let mut produced = reqs.base;
-        for (i, e) in entries.iter().enumerate() {
-            if let StackEntry::Tool(t) = e
-                && self.res.changes_geometry(t)?
-            {
-                produced = reqs.need_out[i];
-            }
-            k = self.entry_key(&k, e).then(produced);
+        for (e, left) in entries.iter().zip(&reqs.left_by) {
+            k = self.entry_key(&k, e).then(left);
             after_each_entry.push(k.clone());
         }
         let keys = StackKeys {
@@ -65,6 +67,15 @@ impl<'a> Exec<'a> {
         let use_proxy = self.proxy_mode();
         let mut start = 0;
         let mut img = None;
+        let dragged_analysis = self.dragged_analysis(entries, &reqs);
+        if let Some(analysis) = dragged_analysis
+            && let Some(prefix) = (self.eng.caches).analysis_before_the_dragged_tool(|kept| {
+                kept.entries_run <= analysis.at && *keys.before(kept.entries_run) == kept.key
+            })
+        {
+            img = Some(prefix.result);
+            start = prefix.entries_run;
+        }
         if caching {
             if let Some((i, f)) = self.last_kept_result(entries, &keys) {
                 img = Some(f);
@@ -107,10 +118,35 @@ impl<'a> Exec<'a> {
             entries,
             start,
             img,
-            caching.then_some(&keys),
-            KeptResults::EveryOneBeforeTheLiveTool,
+            (caching || dragged_analysis.is_some()).then_some(&keys),
+            match dragged_analysis {
+                Some(analysis) => KeptResults::TheAnalysisBeforeTheDraggedTool(analysis),
+                None => KeptResults::EveryOneBeforeTheLiveTool,
+            },
             true,
         )
+    }
+
+    fn dragged_analysis(&self, entries: &[StackEntry], reqs: &Reqs) -> Option<DraggedAnalysis> {
+        let KeptAnalysis { dragged, read_by } = self.pass.switches.keeps_the_analysis?;
+        let at = index_holding(entries, dragged)?;
+        let region = *reqs.need_out.last()?;
+        let tile = AnalysedTile { read_by, region };
+        (self.runs_more_than_pixel_tools(&entries[..at])).then_some(DraggedAnalysis {
+            dragged,
+            at,
+            tile,
+        })
+    }
+
+    fn runs_more_than_pixel_tools(&self, entries: &[StackEntry]) -> bool {
+        let runs = |e: &&StackEntry| !self.res.entries_noop(std::slice::from_ref(*e));
+        entries.iter().filter(runs).any(|e| match e {
+            StackEntry::Tool(inst) => {
+                !(self.res.tool(inst)).is_ok_and(|def| is_pixel_run(def, inst))
+            }
+            StackEntry::Masked(_) => true,
+        })
     }
 
     fn is_the_whole_source_frame(&self, base_region: Region) -> bool {
@@ -185,6 +221,23 @@ impl<'a> Exec<'a> {
         );
     }
 
+    fn cropped(&mut self, whole: FramePixels, to: Region) -> FramePixels {
+        let held = whole.region();
+        if held == to {
+            return whole;
+        }
+        assert_eq!(held.intersect(to), to, "a crop lies in what it is cut from");
+        self.eng.halos_dropped.fetch_add(1, Ordering::Relaxed);
+        let part = self.texture(to.size(), whole.img.format(), "cropped");
+        let at = [to.x - held.x, to.y - held.y];
+        self.work.copy_part(&whole.img, at, &part);
+        FramePixels {
+            img: part,
+            origin: to.origin(),
+            ..whole
+        }
+    }
+
     pub(super) fn stack(
         &mut self,
         entries: &[StackEntry],
@@ -232,6 +285,10 @@ impl<'a> Exec<'a> {
                 self.stop_if_stale()?;
             }
             let first = i;
+            let keys_of_results_kept_inside = match keep {
+                KeptResults::TheAnalysisBeforeTheDraggedTool(_) => None,
+                _ => keys,
+            };
             let before = img.clone();
             let stops_after = |e: &StackEntry| stop == Some(Stop::After(e.id()));
             let stops_before = |e: &StackEntry| stop == Some(Stop::Before(e.id()));
@@ -289,7 +346,7 @@ impl<'a> Exec<'a> {
                     } else {
                         match &def.kind {
                             ToolKind::Filter(_) => {
-                                let key = keys.map(|k| k.before(i));
+                                let key = keys_of_results_kept_inside.map(|k| k.before(i));
                                 img = self.run_filter_tool(inst, &img, key)?;
                                 i += 1;
                             }
@@ -299,7 +356,7 @@ impl<'a> Exec<'a> {
                 }
                 StackEntry::Masked(ms) if !ms.enabled && !reaches_into(stop, &entries[i]) => i += 1,
                 StackEntry::Masked(ms) => {
-                    let key = keys.map(|k| k.before(i));
+                    let key = keys_of_results_kept_inside.map(|k| k.before(i));
                     match self.run_mask_stack(ms, &img, key)? {
                         Flow::Done(f) => img = f,
                         stopped => return Ok(stopped),
@@ -309,6 +366,9 @@ impl<'a> Exec<'a> {
             }
             if stop.is_some_and(|s| entries[first..i].iter().any(|e| s.is_after(e.id()))) {
                 return Ok(Flow::Stopped(img));
+            }
+            if let Some(reqs) = self.pass.reqs.as_ref().filter(|_| top) {
+                img = self.cropped(img, reqs.left_by[i - 1]);
             }
             let Some(keys) = keys else {
                 continue;
@@ -324,6 +384,20 @@ impl<'a> Exec<'a> {
                     if live_tool_ran && !before.img.same_texture(&started_from) =>
                 {
                     self.cache_put(keys.before(first).clone(), &before);
+                }
+                KeptResults::TheAnalysisBeforeTheDraggedTool(analysis)
+                    if (first..i).contains(&analysis.at)
+                        && !before.img.same_texture(&started_from) =>
+                {
+                    self.eng.caches.keep_analysis_before_the_dragged_tool(
+                        analysis.dragged,
+                        analysis.tile,
+                        AnalysisPrefix {
+                            entries_run: first,
+                            key: keys.before(first).clone(),
+                            result: before,
+                        },
+                    );
                 }
                 KeptResults::TheLastOne if i == n && !img.img.same_texture(&started_from) => {
                     self.cache_put(keys.after(n - 1).clone(), &img);

@@ -413,7 +413,13 @@ impl<'a> Exec<'a> {
             MosaicStep::WhiteBalancedAfter(tools) => (true, tools),
         };
         let tools_key = (tools.iter()).fold(0, |h, t| mix(h, self.res.instance_key(t)));
-        (self.pass.inputs.working).key((MOSAIC, sreg, white_balanced, tools_key))
+        (self.pass.inputs.working).key((
+            MOSAIC,
+            sreg,
+            white_balanced,
+            tools_key,
+            self.pass.shared_content_raw_tools_may_read,
+        ))
     }
 
     pub(crate) fn base_key(&self, reqs: &Reqs) -> Key<FrameKey> {
@@ -423,13 +429,16 @@ impl<'a> Exec<'a> {
         } else {
             DEVELOPED_DIRECTLY
         };
-        self.pass
-            .develop_inputs
-            .key((self.pass.scale.bits(), proxy_scale_bits, reqs.base))
+        self.pass.develop_inputs.key((
+            self.pass.scale.bits(),
+            proxy_scale_bits,
+            reqs.base,
+            self.pass.shared_content_tools_may_read,
+        ))
     }
 
-    pub(super) fn proxy_content(&self) -> &Key<ProxyContentKey> {
-        self.pass.inputs.proxy_content(self.res)
+    pub(super) fn proxy_content(&self) -> Key<ProxyContentKey> {
+        (self.pass.inputs).proxy_content(self.res, self.pass.shared_content_raw_tools_may_read)
     }
 
     pub(crate) fn proxy_key(&self) -> Key<ProxyKey> {
@@ -490,7 +499,7 @@ impl<'a> Exec<'a> {
         let slot: ProxySlot = (self.pass.inputs.working.source().id(), self.pass.is_binned);
         let key = self.proxy_key();
         let data_gen = self.pass.plan.layout.host_data.generation();
-        let content_key = self.proxy_content().clone();
+        let content_key = self.proxy_content();
         enum Found {
             Same(Img),
             Denser(Img, ReadScale),
@@ -542,7 +551,7 @@ impl<'a> Exec<'a> {
     pub(super) fn cached_proxy_at_least(&self, scale: ReadScale) -> Option<(Img, ReadScale)> {
         let slot: ProxySlot = (self.pass.inputs.working.source().id(), self.pass.is_binned);
         let entry = self.eng.caches.proxy(&slot, &self.ctx.hold)?;
-        (entry.content_key == *self.proxy_content() && entry.scale >= scale)
+        (entry.content_key == self.proxy_content() && entry.scale >= scale)
             .then(|| (entry.img.clone(), entry.scale))
     }
 

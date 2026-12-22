@@ -73,6 +73,7 @@ impl Engine {
             probe_inputs: self.probe_inputs.load(Ordering::Relaxed),
             range_inputs: self.range_inputs.load(Ordering::Relaxed),
             tiles_run: self.tiles_run.load(Ordering::Relaxed),
+            halos_dropped: self.halos_dropped.load(Ordering::Relaxed),
             range_masks: self.range_masks.load(Ordering::Relaxed),
             range_full_resolution_keys: self.range_full_resolution_keys.load(Ordering::Relaxed),
             blob_uploads: self.blob_uploads.load(Ordering::Relaxed),

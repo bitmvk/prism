@@ -2,6 +2,8 @@ mod bake;
 mod display_mips;
 mod encode;
 mod export;
+#[cfg(test)]
+mod kept_between_edits;
 mod mapping;
 mod params;
 mod probes;
@@ -24,8 +26,8 @@ pub use uploads::{EngineId, HostDataKey, KeyedEngine};
 pub use warm::{KeepWarming, PipelinesWarmed};
 
 use crate::cache::{
-    AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome,
-    ProbeSiteKey,
+    AnalysisDevelop, AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey,
+    ProbeOutcome, ProbeSiteKey,
 };
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::color::{OutputTarget, TransferFn, WorkingSpace, rgb_matrix};
@@ -169,6 +171,7 @@ pub struct DebugStats {
     pub probe_inputs: u64,
     pub range_inputs: u64,
     pub tiles_run: u64,
+    pub halos_dropped: u64,
     pub range_masks: u64,
     pub range_full_resolution_keys: u64,
     pub blob_uploads: u64,
@@ -249,6 +252,7 @@ pub struct Engine {
     pub(crate) probe_inputs: AtomicU64,
     pub(crate) range_inputs: AtomicU64,
     pub(crate) tiles_run: AtomicU64,
+    pub(crate) halos_dropped: AtomicU64,
     pub(crate) range_masks: AtomicU64,
     pub(crate) range_full_resolution_keys: AtomicU64,
     blob_uploads: AtomicU64,
@@ -341,6 +345,7 @@ impl Engine {
             probe_inputs: AtomicU64::new(0),
             range_inputs: AtomicU64::new(0),
             tiles_run: AtomicU64::new(0),
+            halos_dropped: AtomicU64::new(0),
             range_masks: AtomicU64::new(0),
             range_full_resolution_keys: AtomicU64::new(0),
             blob_uploads: AtomicU64::new(0),
@@ -501,6 +506,64 @@ mod tests {
     }
 
     #[test]
+    fn a_param_the_layout_does_not_read_keeps_the_layout_and_is_still_checked() {
+        let mut registry = Registry::new(crate::registry::DeviceLimits::DESKTOP);
+        let mut def = probe_tool();
+        def.tool.params = vec![crate::params::ParamSpec {
+            key: "strength".into(),
+            label: "Strength".into(),
+            kind: crate::params::ParamKind::Float {
+                default: 0.0,
+                min: 0.0,
+                max: 1.0,
+                unit: crate::params::ParamUnit::Plain,
+            },
+            hidden: false,
+            gesture: true,
+        }]
+        .into();
+        registry.add_tool(def.clone()).unwrap();
+        let eng = KeyedEngine::new(crate::testing::gpu(), registry).engine;
+        let photo = crate::testing::flat_source("kept-layout", Size::new(16, 16), [0.2; 3]);
+        let mut rec = crate::testing::add_photo(&eng, photo);
+        let id = rec.edit(eng.registry(), |rec| {
+            let inst = rec.instance(&def);
+            let id = inst.id();
+            rec.push(crate::edit::Place::Stack, StackEntry::Tool(inst));
+            id
+        });
+        let src = eng.source(&rec).unwrap();
+        let ctx = RenderCtx::new(&eng, crate::lock::TurnClass::Interactive, None);
+        let layout_of = |rec: &crate::edit::EditRecord| {
+            let res = eng.resolve(rec);
+            let layout = ctx.layout(Caller::Plan, &res, &src, ReadScale::SOURCE);
+            layout.map(|layout| {
+                let uniforms = ctx.uniforms(&res, &layout).unwrap();
+                (layout, uniforms)
+            })
+        };
+        let (layout, uniforms) = layout_of(&rec).unwrap();
+        rec.edit(eng.registry(), |rec| {
+            (rec.find_mut(id).unwrap())
+                .params_checked_on_drop(eng.registry())
+                .set("strength", 0.5f32)
+        });
+        let (layout_after, uniforms_after) = layout_of(&rec).unwrap();
+        assert!(Arc::ptr_eq(&layout, &layout_after));
+        assert!(!Arc::ptr_eq(&uniforms, &uniforms_after));
+
+        rec.edit(eng.registry(), |rec| {
+            let inst = rec.find_mut(id).unwrap();
+            *inst = inst.with_saved_params(|p| p.set("strength", true));
+        });
+        let refused = layout_of(&rec).map(|_| ()).unwrap_err();
+        assert!(
+            matches!(refused, crate::error::EngineError::Invalid(_)),
+            "{refused}"
+        );
+    }
+
+    #[test]
     fn ending_a_gesture_takes_back_the_budget_its_drag_borrowed() {
         let reg = Registry::new(crate::registry::DeviceLimits::MOBILE);
         let eng = KeyedEngine::new(crate::testing::gpu(), reg).engine;
@@ -617,14 +680,18 @@ mod tests {
                 res.run_view(),
                 res.raw_key(),
                 NOTHING_RENDERED,
-                g1
+                AnalysisDevelop::DirectOrFromACachedProxy,
+                g1,
+                None
             ),
             Engine::probe_input_key_for_entries(
                 &src,
                 res.run_view(),
                 res.raw_key(),
                 NOTHING_RENDERED,
-                g2
+                AnalysisDevelop::DirectOrFromACachedProxy,
+                g2,
+                None
             ),
             "probe_input_key must include host_data generation"
         );

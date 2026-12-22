@@ -493,6 +493,32 @@ fn check_against_reference(
 }
 
 #[test]
+fn a_preview_that_drops_spent_halos_equals_a_final_render_that_carries_them() {
+    const TILE: u32 = 320;
+    let eng = engine();
+    eng.set_max_tile(TILE);
+    eng.set_proxy_enabled(false);
+    let mut rec = textured(&eng, "spent-halos");
+    busy_stack(&eng, &mut rec);
+    let dragged = rec.stack().last().expect("the busy stack").id();
+    let whole = RenderRequest::full(RenderScale::SOURCE);
+    let zoomed = whole.region(Region::new(150, 60, 96, 64));
+    for (what, view) in [("tiled", whole), ("zoomed", zoomed)] {
+        let encoded = |render: &Render| eng.render(&rec, render, Encoded).unwrap().0;
+        let carried = encoded(&Render::final_render(view));
+        let never_stale = prism_core::render::NEVER_STALE;
+        let halos_dropped = || eng.debug_stats().halos_dropped;
+        let dropped_by_the_final_render = halos_dropped();
+        for frame in ["cold", "with the frame before the dragged tool kept"] {
+            let dropped = encoded(&Render::live_preview(view, dragged, never_stale));
+            assert_eq!(dropped.size, carried.size);
+            assert!(dropped.data == carried.data, "{what}, {frame}");
+        }
+        assert!(halos_dropped() > dropped_by_the_final_render, "{what}");
+    }
+}
+
+#[test]
 fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
     use prism_core::render::{Stage, WorkingAt};
     const TILE: u32 = 320;

@@ -1968,6 +1968,24 @@ impl<'a> Recording<'a> {
         self.passed();
     }
 
+    pub(crate) fn copy_part(&mut self, from: &Img, at: [i32; 2], to: &Img) {
+        self.retain(from);
+        self.retain(to);
+        self.encoder_outside_any_pass().copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: at[0] as u32,
+                    y: at[1] as u32,
+                    z: 0,
+                },
+                ..from.tex.as_image_copy()
+            },
+            to.tex.as_image_copy(),
+            to.tex.size(),
+        );
+        self.passed();
+    }
+
     #[cfg(feature = "test-util")]
     pub(crate) fn fill_with(&mut self, img: &Img, marker: f32) {
         let extent = img.tex.size();

@@ -116,6 +116,12 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
         self.budget_bytes
     }
 
+    #[cfg(test)]
+    pub(crate) fn pretend_to_hold(&mut self, bytes: u64) {
+        assert!(self.map.is_empty(), "real entries would be miscounted");
+        self.used_bytes = bytes;
+    }
+
     pub fn get(&mut self, k: &K) -> Option<std::sync::Arc<V>> {
         let idx = *self.map.get(k)?;
         let v = self.entries[idx].as_ref()?.value.clone();
