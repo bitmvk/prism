@@ -24,8 +24,8 @@ pub use uploads::{EngineId, HostDataKey, KeyedEngine};
 pub use warm::{KeepWarming, PipelinesWarmed};
 
 use crate::cache::{
-    AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome,
-    ProbeSiteKey,
+    AnalysisDevelop, AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey,
+    ProbeOutcome, ProbeSiteKey,
 };
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::color::{OutputTarget, TransferFn, WorkingSpace, rgb_matrix};
@@ -604,6 +604,7 @@ mod tests {
                 res.run_view(),
                 res.raw_key(),
                 NOTHING_RENDERED,
+                AnalysisDevelop::DirectOrFromACachedProxy,
                 g1
             ),
             Engine::probe_input_key_for_entries(
@@ -611,6 +612,7 @@ mod tests {
                 res.run_view(),
                 res.raw_key(),
                 NOTHING_RENDERED,
+                AnalysisDevelop::DirectOrFromACachedProxy,
                 g2
             ),
             "probe_input_key must include host_data generation"

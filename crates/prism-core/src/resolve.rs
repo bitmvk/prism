@@ -448,8 +448,9 @@ impl<'r> RunView<'r> {
         src: &crate::io::SourceImage,
         layout: &crate::plan::Layout,
         stop: Option<crate::exec::Stop>,
+        analysis_develop: crate::cache::AnalysisDevelop,
     ) -> crate::error::Result<Vec<crate::engine::ProbeSite<'r>>> {
-        crate::engine::probe_sites(self.0, src, layout, stop, None)
+        crate::engine::probe_sites(self.0, src, layout, stop, None, analysis_develop)
     }
 }
 

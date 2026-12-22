@@ -6,6 +6,7 @@ mod common;
 mod demosaic_quality;
 mod display_transform;
 mod engine_api;
+mod export_determinism;
 mod export_sharpening;
 mod export_uploads;
 mod failed_hooks;

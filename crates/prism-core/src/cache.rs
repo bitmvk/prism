@@ -315,6 +315,7 @@ pub(crate) struct ProxyEntry {
 pub(crate) struct AnalysisBase {
     pub(crate) key: Key<AnalysisBaseKey>,
     pub(crate) reader: AnalysisReader,
+    pub(crate) developed_directly: bool,
     pub(crate) img: Img,
 }
 
@@ -322,6 +323,16 @@ pub(crate) struct AnalysisBase {
 pub(crate) enum AnalysisReader {
     RangeMasks,
     Probes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) enum AnalysisDevelop {
+    DirectOrFromACachedProxy,
+    AlwaysDirect,
+}
+
+impl AnalysisDevelop {
+    pub(crate) const ALL: [Self; 2] = [Self::DirectOrFromACachedProxy, Self::AlwaysDirect];
 }
 
 type AnalysisSlot = (Arc<str>, AnalysisReader);
@@ -958,6 +969,7 @@ impl Caches {
         &self,
         key: &Key<AnalysisBaseKey>,
         reader: AnalysisReader,
+        develop: AnalysisDevelop,
         hold: &Hold,
     ) -> Option<Img> {
         let hit = self
@@ -965,7 +977,11 @@ impl Caches {
             .lock()
             .get(&(key.source.clone(), reader))?;
         let hit = hold.keep(hit);
-        (hit.key == *key).then(|| hit.img.clone())
+        let developed_as_asked = match develop {
+            AnalysisDevelop::DirectOrFromACachedProxy => true,
+            AnalysisDevelop::AlwaysDirect => hit.developed_directly,
+        };
+        (hit.key == *key && developed_as_asked).then(|| hit.img.clone())
     }
 
     pub(crate) fn keep_analysis_base(&self, base: AnalysisBase, hold: &Hold) {

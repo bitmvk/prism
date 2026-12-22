@@ -1,5 +1,5 @@
 use crate::cache::Hold;
-use crate::cache::{Key, ProxyContentKey, WorkingInputs};
+use crate::cache::{AnalysisDevelop, Key, ProxyContentKey, WorkingInputs};
 use crate::color::{BitDepth, OutputTarget, WorkingSpace};
 use crate::edit::{EditRecord, InstanceId, index_holding, index_holding_mask};
 use crate::engine::{
@@ -31,6 +31,13 @@ impl Purpose {
             Purpose::Final | Purpose::Export => TurnClass::Background,
         }
     }
+
+    fn analysis_develop(self) -> AnalysisDevelop {
+        match self {
+            Purpose::Preview { .. } | Purpose::Final => AnalysisDevelop::DirectOrFromACachedProxy,
+            Purpose::Export => AnalysisDevelop::AlwaysDirect,
+        }
+    }
 }
 
 pub type Cancel<'a> = &'a (dyn Fn() -> bool + Sync);
@@ -46,6 +53,7 @@ pub(crate) struct RenderCtx<'a> {
     pub(crate) hold: Hold<'a>,
     pub(crate) host_data: HostData,
     pub(crate) cancel: Option<Cancel<'a>>,
+    pub(crate) analysis_develop: AnalysisDevelop,
     sources: Leaf<Vec<Arc<SourceInputs>>>,
     class: TurnClass,
     turn: std::cell::OnceCell<crate::lock::TurnGuard>,
@@ -72,6 +80,7 @@ impl<'a> RenderCtx<'a> {
             hold: Hold::new(&eng.caches),
             host_data: eng.host_data(),
             cancel,
+            analysis_develop: AnalysisDevelop::DirectOrFromACachedProxy,
             sources: Leaf::new(Vec::new()),
             class,
             turn: std::cell::OnceCell::new(),
@@ -577,7 +586,10 @@ impl Engine {
         if let (Purpose::Preview { live }, TurnClass::Interactive) = (render.purpose, render.turn) {
             self.caches.follow_the_drag(live);
         }
-        let ctx = RenderCtx::new(self, render.turn, render.cancel);
+        let ctx = RenderCtx {
+            analysis_develop: render.purpose.analysis_develop(),
+            ..RenderCtx::new(self, render.turn, render.cancel)
+        };
         let res = self.resolve_with(rec, render.identity_tools);
         let switches = Switches::of(render.purpose).sharpening_the_output(render.output_sharpening);
         let crate::exec::Planned {

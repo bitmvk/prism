@@ -17,6 +17,7 @@ struct ProbeWalk<'w, 'r> {
     src: &'w SourceImage,
     layout: &'w Layout,
     only: Option<InstanceId>,
+    analysis_develop: AnalysisDevelop,
     probe_scale: ReadScale,
     found: Vec<ProbeSite<'r>>,
 }
@@ -98,12 +99,17 @@ impl<'r> ProbeWalk<'_, 'r> {
         if self.only.is_some_and(|id| id != inst.id()) {
             return Ok(());
         }
+        let analysis_develop = match input {
+            Stop::BeforeStack { .. } => AnalysisDevelop::AlwaysDirect,
+            _ => self.analysis_develop,
+        };
         let ctx = self.layout.ctx_of(def, inst.id(), self.probe_scale);
         let key = Engine::probe_input_key_for_entries(
             self.src,
             self.res.run_view(),
             raw_key,
             entries_key,
+            analysis_develop,
             self.layout.host_data.generation(),
         );
         let needed = match probe.needed(inst.params(), &ctx) {
@@ -134,12 +140,14 @@ pub(crate) fn probe_sites<'r>(
     layout: &Layout,
     stop: Option<Stop>,
     only: Option<InstanceId>,
+    analysis_develop: AnalysisDevelop,
 ) -> Result<Vec<ProbeSite<'r>>> {
     let mut walk = ProbeWalk {
         res,
         src,
         layout,
         only,
+        analysis_develop,
         probe_scale: probe_scale_for(src),
         found: Vec::new(),
     };
@@ -216,9 +224,11 @@ impl Engine {
         res: RunView,
         raw_key: u64,
         entries_key: u64,
+        analysis_develop: AnalysisDevelop,
         data_gen: u64,
     ) -> Key<ProbeInputKey> {
-        DevelopInputs::with_raw_key(src, res, raw_key, data_gen).key(entries_key)
+        DevelopInputs::with_raw_key(src, res, raw_key, data_gen)
+            .key((entries_key, analysis_develop))
     }
 
     pub fn frame_probe_value(
@@ -233,7 +243,6 @@ impl Engine {
         let ctx = RenderCtx::final_render(self);
         for src in [Some(full), binned].into_iter().flatten() {
             let layout = ctx.layout(Caller::Plan, &res, &src, ReadScale::SOURCE)?;
-            let sites = probe_sites(&res, &src, &layout, Some(Stop::After(inst)), Some(inst))?;
             let computed = |site: &ProbeSite| match self.caches.probe_outcome(
                 &site.site_key,
                 site.inst.params(),
@@ -242,8 +251,12 @@ impl Engine {
                 Some(ProbeOutcome::Computed(value)) => Some(value),
                 _ => None,
             };
-            if let Some(v) = sites.iter().find_map(computed) {
-                return Ok(Some(v));
+            for develop in AnalysisDevelop::ALL {
+                let stop = Some(Stop::After(inst));
+                let sites = probe_sites(&res, &src, &layout, stop, Some(inst), develop)?;
+                if let Some(v) = sites.iter().find_map(computed) {
+                    return Ok(Some(v));
+                }
             }
         }
         Ok(None)

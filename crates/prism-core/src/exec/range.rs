@@ -37,6 +37,7 @@ impl<'a> Exec<'a> {
             self.res,
             self.res.raw_key(),
             self.res.key_rendered_before(ms.id),
+            self.ctx.analysis_develop,
             self.pass.plan.layout.host_data.generation(),
         )
         .derive((scale.bits(), canon.size));
@@ -274,13 +275,19 @@ impl<'a> Exec<'a> {
     fn get_or_build_analysis_base(&mut self, reader: AnalysisReader) -> Result<Img> {
         let scale = self.pass.scale;
         let key: Key<AnalysisBaseKey> = self.proxy_content().derive((scale.bits(), reader));
-        if let Some(img) = self.eng.caches.analysis_base(&key, reader, &self.ctx.hold) {
+        let develop = self.ctx.analysis_develop;
+        if let Some(img) = (self.eng.caches).analysis_base(&key, reader, develop, &self.ctx.hold) {
             return Ok(img);
         }
         let frame = source_frame(self.pass.src.size);
         let full = self.padded_px(frame, scale);
         let base = self.texture_a_cache_keeps(full.size(), ANALYSIS_BASE_FORMAT, "analysis base");
-        match self.cached_proxy_at_least(scale) {
+        let proxy = match develop {
+            AnalysisDevelop::DirectOrFromACachedProxy => self.cached_proxy_at_least(scale),
+            AnalysisDevelop::AlwaysDirect => None,
+        };
+        let developed_directly = proxy.is_none();
+        match proxy {
             Some((proxy, proxy_scale)) => {
                 self.downsample_proxy(&proxy, proxy_scale, &base, full, scale)?
             }
@@ -290,6 +297,7 @@ impl<'a> Exec<'a> {
             AnalysisBase {
                 key,
                 reader,
+                developed_directly,
                 img: base.clone(),
             },
             &self.ctx.hold,

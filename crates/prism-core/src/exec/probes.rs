@@ -46,7 +46,9 @@ impl<'a> Exec<'a> {
         let pass = &self.pass;
         let layout = pass.plan.layout.clone();
         let src = pass.src.clone();
-        for site in self.res.probe_sites(&src, &layout, pass.stop)? {
+        let analysis_develop = self.ctx.analysis_develop;
+        let sites = (self.res).probe_sites(&src, &layout, pass.stop, analysis_develop)?;
+        for site in sites {
             let id = site.inst.id();
             let inst = site.inst;
             let outcome =
