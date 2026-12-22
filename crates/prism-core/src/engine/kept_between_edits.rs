@@ -490,6 +490,25 @@ fn a_painting_too_large_for_the_cache_keeps_its_dabs_until_the_drag_ends() {
 }
 
 #[test]
+fn a_background_render_between_the_frames_of_a_drag_leaves_the_dabs_the_drag_keeps() {
+    const TOTAL_WITH_LITTLE_ROOM_FOR_UNIFORMS: u64 = 2 << 20;
+    let mut painting = Painting::of(STROKES_ALREADY_PAINTED);
+    (painting.edited.eng).set_cache_budget(TOTAL_WITH_LITTLE_ROOM_FOR_UNIFORMS);
+    painting.render(Some(painting.brush));
+    let another_photo = crate::testing::rgb_source("another", PHOTO, |x, y| {
+        [x as f32 / 64.0, y as f32 / 48.0, 0.5]
+    });
+    let (_open, another) = painting.edited.eng.add_source(another_photo).unwrap();
+    let view = RenderRequest::full(RenderScale::SOURCE);
+    let in_the_background = Render::final_render(view);
+    (painting.edited.eng)
+        .render(&another, &in_the_background, Display)
+        .unwrap();
+    let laid = painting.strokes_laid_by_each_frame_of_a_drag_that_paints_one_more();
+    assert_eq!(laid, [1, 1, 1, 1]);
+}
+
+#[test]
 fn a_preview_keeps_of_a_filters_result_only_what_the_tools_after_it_read() {
     const LARGE_PHOTO: Size = Size::new(256, 192);
     const ZOOMED_IN_ON: Region = Region::new(96, 64, 32, 32);

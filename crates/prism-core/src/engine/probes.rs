@@ -1,4 +1,5 @@
 use super::*;
+use crate::lock::TurnClass;
 
 const PROBE_LONG_EDGE: f32 = 128.0;
 
@@ -213,7 +214,9 @@ impl RenderCtx<'_> {
             .get_or_build(layout.uniforms_key(res), &self.hold, || {
                 let earlier = self.eng.caches.newest_uniform_resources();
                 let uniforms = Uniforms::build(res, layout, earlier)?;
-                self.eng.caches.note_newest_uniforms(&uniforms);
+                if self.class == TurnClass::Interactive {
+                    self.eng.caches.note_newest_uniforms(&uniforms);
+                }
                 let bytes = uniforms.bytes();
                 Ok((uniforms, bytes))
             })
