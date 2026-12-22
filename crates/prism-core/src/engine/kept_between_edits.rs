@@ -320,6 +320,13 @@ impl Painting {
             })
             .collect()
     }
+
+    fn outgrows_the_cache_of_uniforms(&self) -> bool {
+        let caches = &self.edited.eng.caches;
+        let strokes = self.strokes.iter();
+        let dab_bytes = std::mem::size_of_val(crate::wgsl::stroke_dabs(strokes).as_slice());
+        dab_bytes as u64 > caches.share(crate::cache::Store::Uniforms)
+    }
 }
 
 const STROKES_ALREADY_PAINTED: usize = 6;
@@ -329,6 +336,29 @@ fn a_frame_of_a_drag_lays_only_the_dabs_of_the_stroke_it_adds() {
     let mut painting = Painting::of(STROKES_ALREADY_PAINTED);
     let first = painting.strokes_laid_by_a_frame(Some(painting.brush));
     assert_eq!(first, STROKES_ALREADY_PAINTED);
+    assert!(!painting.outgrows_the_cache_of_uniforms());
     let laid = painting.strokes_laid_by_each_frame_of_a_drag_that_paints_one_more();
     assert_eq!(laid, [1, 1, 1, 1]);
+}
+
+#[test]
+fn a_painting_too_large_for_the_cache_keeps_its_dabs_until_the_drag_ends() {
+    const TOTAL_WITH_LITTLE_ROOM_FOR_UNIFORMS: u64 = 2 << 20;
+    let mut painting = Painting::of(STROKES_ALREADY_PAINTED);
+    (painting.edited.eng).set_cache_budget(TOTAL_WITH_LITTLE_ROOM_FOR_UNIFORMS);
+    assert!(painting.outgrows_the_cache_of_uniforms());
+    painting.render(Some(painting.brush));
+    let laid = painting.strokes_laid_by_each_frame_of_a_drag_that_paints_one_more();
+    assert_eq!(laid, [1, 1, 1, 1]);
+
+    let kept = Arc::downgrade(
+        &painting
+            .edited
+            .eng
+            .caches
+            .newest_uniform_resources()
+            .unwrap(),
+    );
+    painting.edited.eng.caches.follow_the_drag(None);
+    assert!(kept.upgrade().is_none(), "freed when the drag ends");
 }

@@ -417,6 +417,17 @@ impl Uniforms {
             .expect("uniforms are serialized for every instance that runs")
     }
 
+    #[cfg(test)]
+    pub(crate) fn holding_data_of(bytes: usize) -> Self {
+        let mut res = Resources::default();
+        res.data = vec![0.0; bytes / std::mem::size_of::<f32>()];
+        Self {
+            by_instance: HashMap::new(),
+            res: Arc::new(res),
+            on_gpu: OnceLock::new(),
+        }
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
         let blocks = self.by_instance.values().map(Vec::len).sum::<usize>();
         (blocks + std::mem::size_of_val(self.res.data.as_slice())) as u64

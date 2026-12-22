@@ -209,7 +209,7 @@ impl RenderCtx<'_> {
             .get_or_build(layout.uniforms_key(res), &self.hold, || {
                 let earlier = self.eng.caches.newest_uniform_resources();
                 let uniforms = Uniforms::build(res, layout, earlier)?;
-                self.eng.caches.note_uniform_resources(&uniforms.res);
+                self.eng.caches.note_newest_uniforms(&uniforms);
                 let bytes = uniforms.bytes();
                 Ok((uniforms, bytes))
             })

@@ -645,6 +645,12 @@ type DraggedTile = (Region, u32);
 struct Drag {
     of: InstanceId,
     passes: HashMap<DraggedTile, PassesSeen>,
+    uniforms_too_large_to_cache: Option<KeptUniforms>,
+}
+
+struct KeptUniforms {
+    _resources: Arc<Resources>,
+    bytes: u64,
 }
 
 struct PassesSeen {
@@ -737,9 +743,10 @@ impl Caches {
     }
 
     fn lend_idle_shares_to_the_drag(&self) {
-        if self.drag.lock().is_none() {
-            return;
-        }
+        let kept_by_the_drag = match &*self.drag.lock() {
+            Some(drag) => (drag.uniforms_too_large_to_cache.as_ref()).map_or(0, |kept| kept.bytes),
+            None => return,
+        };
         let total = self.total();
         let idle: u64 = (Store::ALL.into_iter())
             .filter(|s| s.lends_to_a_drag())
@@ -748,14 +755,16 @@ impl Caches {
                     .saturating_sub(self.store(s).lock().bytes())
             })
             .sum();
+        let shares = Store::Frames.share_of(total) + Store::MaskLayers.share_of(total);
+        let for_both = (shares + idle).saturating_sub(kept_by_the_drag);
+        let lent = for_both.saturating_sub(shares);
         let for_mask_layers =
-            Store::MaskLayers.share_of(total) + idle / IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS;
+            Store::MaskLayers.share_of(total) + lent / IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS;
         let mask_layers_hold = {
             let mut mask_layers = self.mask_layers.lock();
             mask_layers.set_budget(for_mask_layers);
             mask_layers.bytes()
         };
-        let for_both = Store::Frames.share_of(total) + Store::MaskLayers.share_of(total) + idle;
         let for_frames = for_both.saturating_sub(mask_layers_hold);
         self.frames.lock().set_budget(for_frames);
     }
@@ -764,8 +773,22 @@ impl Caches {
         self.newest_uniform_resources.lock().upgrade()
     }
 
-    pub(crate) fn note_uniform_resources(&self, resources: &Arc<Resources>) {
-        *self.newest_uniform_resources.lock() = Arc::downgrade(resources);
+    pub(crate) fn note_newest_uniforms(&self, uniforms: &Uniforms) {
+        *self.newest_uniform_resources.lock() = Arc::downgrade(&uniforms.res);
+        let bytes = uniforms.bytes();
+        let outgrew_the_cache = bytes > self.share(Store::Uniforms);
+        if let Some(drag) = self.drag.lock().as_mut() {
+            drag.uniforms_too_large_to_cache = outgrew_the_cache.then(|| KeptUniforms {
+                _resources: uniforms.res.clone(),
+                bytes,
+            });
+        }
+    }
+
+    fn forget_uniforms_kept_by_the_drag(&self) {
+        if let Some(drag) = self.drag.lock().as_mut() {
+            drag.uniforms_too_large_to_cache = None;
+        }
     }
 
     pub(crate) fn frames_budget(&self) -> u64 {
@@ -797,6 +820,7 @@ impl Caches {
             *drag = live.map(|of| Drag {
                 of,
                 passes: HashMap::new(),
+                uniforms_too_large_to_cache: None,
             });
         }
         drop(drag);
@@ -842,6 +866,7 @@ impl Caches {
         for s in Store::ALL {
             self.store(s).lock().clear();
         }
+        self.forget_uniforms_kept_by_the_drag();
         self.recording_kits.lock().clear();
     }
 
@@ -850,6 +875,7 @@ impl Caches {
         for s in Store::ALL {
             self.store(s).lock().clear();
         }
+        self.forget_uniforms_kept_by_the_drag();
     }
 
     pub(crate) fn forget_renders_of_source(&self, id: &str) {
@@ -1392,5 +1418,36 @@ mod tests {
             caches.follow_the_drag(None);
             assert_eq!(caches.frames_budget(), share, "the loan ends with the drag");
         }
+    }
+
+    #[test]
+    fn dabs_a_drag_keeps_past_their_share_come_out_of_what_it_borrows() {
+        const DRAGGED: InstanceId = InstanceId(1);
+        const DABS_OF_A_LONG_PAINTING_BYTES: usize =
+            STROKE_DABS_OF_A_LONG_PAINTING as usize * crate::wgsl::DAB_LEN * R32F_BYTES as usize;
+        let caches = Caches::new(PHONE_CACHE_TOTAL);
+        let budgets = || (caches.frames_budget(), caches.mask_layers.lock().budget());
+        caches.follow_the_drag(Some(DRAGGED));
+        let (frames, mask_layers) = budgets();
+        let small = Uniforms::holding_data_of(MIB as usize);
+        caches.note_newest_uniforms(&small);
+        caches.lend_idle_shares_to_the_drag();
+        drop(small);
+        assert_eq!(budgets(), (frames, mask_layers));
+        assert!(caches.newest_uniform_resources().is_none());
+
+        let large = Uniforms::holding_data_of(DABS_OF_A_LONG_PAINTING_BYTES);
+        caches.note_newest_uniforms(&large);
+        caches.lend_idle_shares_to_the_drag();
+        drop(large);
+        let kept = DABS_OF_A_LONG_PAINTING_BYTES as u64;
+        assert_eq!(caches.frames_budget(), frames - kept);
+        assert!(caches.mask_layers.lock().budget() < mask_layers);
+        assert!(caches.newest_uniform_resources().is_some());
+
+        caches.release_idle();
+        caches.lend_idle_shares_to_the_drag();
+        assert!(caches.newest_uniform_resources().is_none());
+        assert_eq!(budgets(), (frames, mask_layers));
     }
 }
