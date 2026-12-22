@@ -528,6 +528,20 @@ writes = {{ name = "out", format = "rgba32f" }}
             "{live:?} while dragging, {settled:?} settled"
         );
     }
+
+    #[test]
+    fn a_reach_farther_than_any_photo_reads_the_whole_photo_settled_and_dragged() {
+        let mut drag = TilesOfADrag::of(blur_reaching(1e9));
+        for live in [None, Some(drag.dragged)] {
+            for steps in [1.0, 100.0] {
+                assert_eq!(
+                    drag.longest_side_a_tile_reads(steps, live),
+                    PHOTO_LARGER_THAN_A_TILE.w as i32,
+                    "{steps} steps, live {live:?}"
+                );
+            }
+        }
+    }
 }
 
 impl<'a> Exec<'a> {
