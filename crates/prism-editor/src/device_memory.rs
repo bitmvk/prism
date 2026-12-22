@@ -16,6 +16,8 @@ const DEFAULT_THUMB_OPEN_PHOTO_BYTES: usize = 32 << 20;
 const LOW_RAM_THUMB_LOADER_THREADS: usize = 1;
 const MID_RAM_THUMB_LOADER_THREADS: usize = 2;
 const DEFAULT_THUMB_LOADER_THREADS: usize = 3;
+const LOW_RAM_EXPORT_PHOTOS_AT_ONCE: usize = 1;
+const DEFAULT_EXPORT_PHOTOS_AT_ONCE: usize = 2;
 const KIB: u64 = 1024;
 
 #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
@@ -85,6 +87,25 @@ pub(crate) fn android_thumb_loader_threads(total_ram: Option<u64>) -> usize {
         Some(b) if b <= LOW_RAM_DEVICE_MAX_BYTES => LOW_RAM_THUMB_LOADER_THREADS,
         Some(b) if b <= MID_RAM_DEVICE_MAX_BYTES => MID_RAM_THUMB_LOADER_THREADS,
         _ => DEFAULT_THUMB_LOADER_THREADS,
+    }
+}
+
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+pub(crate) fn android_export_photos_at_once(total_ram: Option<u64>) -> usize {
+    match total_ram {
+        Some(b) if b <= LOW_RAM_DEVICE_MAX_BYTES => LOW_RAM_EXPORT_PHOTOS_AT_ONCE,
+        _ => DEFAULT_EXPORT_PHOTOS_AT_ONCE,
+    }
+}
+
+pub(crate) fn export_photos_at_once() -> usize {
+    #[cfg(target_os = "android")]
+    {
+        android_export_photos_at_once(total_ram_bytes())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        DEFAULT_EXPORT_PHOTOS_AT_ONCE
     }
 }
 
@@ -339,6 +360,25 @@ mod tests {
             android_thumb_loader_threads(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
             DEFAULT_THUMB_LOADER_THREADS
         );
+    }
+
+    #[test]
+    fn only_a_low_ram_android_exports_one_photo_at_a_time() {
+        for (ram, photos) in [
+            (Some(LOW_RAM_4GB), LOW_RAM_EXPORT_PHOTOS_AT_ONCE),
+            (
+                Some(LOW_RAM_DEVICE_MAX_BYTES),
+                LOW_RAM_EXPORT_PHOTOS_AT_ONCE,
+            ),
+            (
+                Some(LOW_RAM_DEVICE_MAX_BYTES + 1),
+                DEFAULT_EXPORT_PHOTOS_AT_ONCE,
+            ),
+            (Some(HIGH_RAM_8GB), DEFAULT_EXPORT_PHOTOS_AT_ONCE),
+            (None, DEFAULT_EXPORT_PHOTOS_AT_ONCE),
+        ] {
+            assert_eq!(android_export_photos_at_once(ram), photos, "{ram:?}");
+        }
     }
 
     #[test]

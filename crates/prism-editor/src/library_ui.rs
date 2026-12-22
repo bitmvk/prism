@@ -1,11 +1,15 @@
 use crate::autosave::{Autosave, SaveDue};
 use crate::bento::{self, Band, Layout};
+use crate::device_memory::export_photos_at_once;
 use crate::document::ContentVersion;
 use crate::jobs::{AppWake, Background, Job, Jobs};
 use crate::library::{
     self, FailureCause, Library, LibraryRevision, OncePlaced, Photo, PhotoId, PlacedImport,
     THUMB_BUCKETS, Written,
 };
+#[cfg(test)]
+use crate::library_batch::line::Stage;
+use crate::library_batch::line::{ExportLine, ItsEngine};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::{
@@ -277,6 +281,7 @@ pub(crate) struct LibraryUi {
     pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) batch: Option<Batch>,
     batch_jobs: Jobs<PhotoId, Done>,
+    export_line: Arc<ExportLine>,
     aspect_todo: VecDeque<PhotoId>,
     aspect_jobs: Jobs<String, Vec<(PhotoId, Option<f32>)>>,
     aspect_reading: Vec<PhotoId>,
@@ -329,7 +334,8 @@ impl LibraryUi {
             confirm: None,
             copied: None,
             batch: None,
-            batch_jobs: wake.pool("prism-batch", BATCH_JOBS_AT_ONCE),
+            batch_jobs: wake.pool("prism-batch", export_photos_at_once()),
+            export_line: ExportLine::new(wake.clone()),
             aspect_todo: VecDeque::new(),
             aspect_jobs: wake.pool("prism-aspects", 1),
             aspect_found: Vec::new(),
@@ -602,6 +608,11 @@ impl LibraryUi {
     #[cfg(test)]
     pub(crate) fn unknown(&self) -> &HashSet<PhotoId> {
         &self.unknown
+    }
+
+    #[cfg(test)]
+    pub(crate) fn export_stage_of(&self, id: PhotoId) -> Option<Stage> {
+        self.export_line.stage_of(id)
     }
 
     #[cfg(test)]

@@ -338,18 +338,24 @@ impl ExportChoice {
     }
 }
 
-pub(crate) struct Rendered {
+pub(crate) struct RenderedPhoto {
+    img: ExportImage,
+    encoder: ExportEncoder,
+    exif: Option<Vec<u8>>,
+    warning: Option<String>,
+}
+
+pub(crate) struct EncodedFile {
     pub(crate) bytes: Vec<u8>,
     pub(crate) warning: Option<String>,
 }
 
-pub(crate) fn render_file(
+pub(crate) fn render_photo(
     eng: &Engine,
     rec: &EditRecord,
     source_exif: Option<&[u8]>,
     choice: &ExportChoice,
-    media: &dyn Media,
-) -> Result<Rendered, String> {
+) -> Result<RenderedPhoto, String> {
     let encoder = choice
         .core_format()
         .map_or(ExportEncoder::Platform8Bit, ExportEncoder::Format);
@@ -367,6 +373,25 @@ pub(crate) fn render_file(
         img.crop_even();
     }
     let (exif, warning) = exif_for(&img, source_exif, choice);
+    Ok(RenderedPhoto {
+        img,
+        encoder,
+        exif,
+        warning,
+    })
+}
+
+pub(crate) fn encode_file(
+    photo: RenderedPhoto,
+    choice: &ExportChoice,
+    media: &dyn Media,
+) -> Result<EncodedFile, String> {
+    let RenderedPhoto {
+        img,
+        encoder,
+        exif,
+        warning,
+    } = photo;
     let bytes = match encoder {
         ExportEncoder::Format(fmt) => {
             prism_core::export::encode(&img, fmt, exif.as_deref()).map_err(|e| e.to_string())?
@@ -377,7 +402,7 @@ pub(crate) fn render_file(
             exif.as_deref(),
         )?,
     };
-    Ok(Rendered { bytes, warning })
+    Ok(EncodedFile { bytes, warning })
 }
 
 fn exif_for(
@@ -545,7 +570,8 @@ mod tests {
         let size = prism_core::Size::new(64, 64);
         let flat = prism_core::testing::flat_source("flat", size, [grey; 3]);
         let photo = prism_core::testing::add_photo(&eng, flat);
-        let file = render_file(&eng, &photo.rec, None, choice, &crate::media::NoMedia).unwrap();
+        let rendered = render_photo(&eng, &photo.rec, None, choice).unwrap();
+        let file = encode_file(rendered, choice, &crate::media::NoMedia).unwrap();
         let image = image::load_from_memory(&file.bytes).unwrap().into_rgb16();
         image.pixels().map(|p| p.0[0]).collect()
     }

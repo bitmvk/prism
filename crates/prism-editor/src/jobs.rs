@@ -206,11 +206,14 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
     }
 
     fn wake_worker(&self) {
-        let queued = lock(&self.shared.queue).len();
+        let queued_and_running = {
+            let q = lock(&self.shared.queue);
+            q.len() + lock(&self.shared.running).len()
+        };
         let spawned = self.spawned.load(Ordering::SeqCst);
-        let idle_needed = queued.min(self.threads);
-        if spawned < idle_needed {
-            for _ in spawned..idle_needed {
+        let threads_needed = queued_and_running.min(self.threads);
+        if spawned < threads_needed {
+            for _ in spawned..threads_needed {
                 self.spawn();
             }
         }
@@ -369,6 +372,36 @@ mod tests {
             .map(|(_, r)| r.unwrap())
             .collect();
         assert_eq!(done, [1, 2]);
+    }
+
+    #[test]
+    fn a_job_queued_while_another_runs_gets_a_thread_of_its_own() {
+        let jobs: Jobs<String, u32> = AppWake::default().pool("test-jobs", 2);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        jobs.push_back(
+            "held".into(),
+            Box::new(move || {
+                let _ = held.recv();
+                Ok(1)
+            }),
+        );
+        while lock(&jobs.shared.running).is_empty() {
+            std::thread::yield_now();
+        }
+        let (ran, hear) = std::sync::mpsc::channel();
+        jobs.push_back(
+            "meanwhile".into(),
+            Box::new(move || {
+                let _ = ran.send(());
+                Ok(2)
+            }),
+        );
+        assert!(
+            hear.recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+            "it waited behind the running job"
+        );
+        drop(release);
+        assert_eq!(wait_idle(&jobs).len(), 2);
     }
 
     #[test]

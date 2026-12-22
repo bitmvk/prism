@@ -618,8 +618,9 @@ impl State {
         self.exporting.start(rec.source().id.clone(), move || {
             guard(
                 move || {
-                    let file =
-                        export::render_file(&eng, &rec, source_exif.as_deref(), &choice, &*media)?;
+                    let rendered =
+                        export::render_photo(&eng, &rec, source_exif.as_deref(), &choice)?;
+                    let file = export::encode_file(rendered, &choice, &*media)?;
                     drop(photo_source);
                     let name = media.write_export(&location, &name, choice.mime(), &file.bytes)?;
                     Ok(ExportOut {
