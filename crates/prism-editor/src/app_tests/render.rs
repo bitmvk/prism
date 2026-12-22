@@ -6502,7 +6502,7 @@ fn frames_until_a_still_press_renders_the_original() -> u32 {
     THE_FRAME_THAT_TAKES_THE_PRESS + (held * 60.0).ceil() as u32
 }
 
-fn pressed_on_a_zoomed_photo_with_fresh_tiles() -> (Runtime<State>, (f32, f32)) {
+fn pressed_on_a_zoomed_photo_with_fresh_tiles() -> (Runtime<State>, (f32, f32), u64) {
     let mut rt = big_opened();
     rt.frame(1.0);
     let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
@@ -6515,14 +6515,14 @@ fn pressed_on_a_zoomed_photo_with_fresh_tiles() -> (Runtime<State>, (f32, f32)) 
         s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     rt.frame(1.0);
+    let jobs_before_the_press = crate::test_seam::tile_batches_submitted();
     rt.pointer_down(px, py);
-    (rt, (px, py))
+    (rt, (px, py), jobs_before_the_press)
 }
 
 #[test]
 fn a_quick_tap_while_zoomed_renders_no_original() {
-    let (mut rt, (px, py)) = pressed_on_a_zoomed_photo_with_fresh_tiles();
-    let jobs_before = crate::test_seam::tile_batches_submitted();
+    let (mut rt, (px, py), jobs_before) = pressed_on_a_zoomed_photo_with_fresh_tiles();
     for _ in 0..frames_until_a_still_press_renders_the_original() - 2 {
         rt.frame(1.0 / 60.0);
     }
@@ -6536,8 +6536,13 @@ fn a_quick_tap_while_zoomed_renders_no_original() {
 
 #[test]
 fn a_press_that_starts_a_pan_before_the_delay_never_renders_or_shows_the_original() {
-    let (mut rt, (px, py)) = pressed_on_a_zoomed_photo_with_fresh_tiles();
+    let (mut rt, (px, py), jobs_before) = pressed_on_a_zoomed_photo_with_fresh_tiles();
     rt.frame(1.0 / 60.0);
+    assert_eq!(
+        crate::test_seam::tile_batches_submitted(),
+        jobs_before,
+        "nothing is rendered for the press before it moves"
+    );
     rt.pointer_move(px - 3.0 * crate::stage::RUNE_TOUCH_SLOP_PT, py);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -6690,4 +6695,42 @@ fn a_fit_refresh_asked_for_while_the_original_is_held_runs_after_the_release() {
     settle_idle_and(&mut rt, "the refreshed fit", |_| {
         crate::test_seam::fits_applied().len() > fits_before
     });
+}
+
+#[test]
+fn a_two_tile_diagonal_pan_asks_for_the_fifteen_tiles_it_uncovered() {
+    const TILES_PANNED: f32 = 2.0;
+    const PHONE_DEVICE_PX_PER_PT: f32 = 3.0;
+    let mut rt = big_opened_at(ImageSize::new(4000, 4000));
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let frame_px = s.session.shown.frame_px;
+        let one_to_one = s.zoom().one_to_one_zoom(frame_px);
+        let mut zoomed = s.zoom();
+        zoomed.zoom_at(one_to_one, zoomed.stage_size().centre(), aspect, frame_px);
+        s.set_view(
+            zoomed.transform(),
+            crate::session::view::How::SettledWithoutRendering,
+        );
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed to 1:1 with its margins", idle);
+    let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    let columns: HashSet<u32> = visible.iter().map(|t| t.tx).collect();
+    let rows: HashSet<u32> = visible.iter().map(|t| t.ty).collect();
+    assert_eq!((columns.len(), rows.len()), (6, 10));
+    let level = visible[0].level;
+    crate::test_seam::forget(|seen| {
+        matches!(seen, crate::test_seam::Seen::TileBatchSubmitted { .. })
+    });
+    rt.update(|s, _| {
+        let tile_pt = tiles::TILE_PX as f32 / PHONE_DEVICE_PX_PER_PT;
+        let aspect = s.preview_aspect();
+        let across = TILES_PANNED * tile_pt;
+        s.change_view(crate::session::view::How::SettledWithoutRendering, |z| {
+            z.set_pan(StagePt::new(across, across), aspect)
+        });
+        s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
+    });
+    assert_eq!(crate::test_seam::tiles_on_screen_submitted_at(level), 15);
 }

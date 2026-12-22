@@ -20,6 +20,7 @@ pub(crate) enum Seen {
     CurveHistogramRendered,
     TileBatchSubmitted {
         level: u8,
+        tiles_on_screen: u32,
     },
     TileBatchRendered {
         visible: bool,
@@ -303,10 +304,25 @@ mod seam {
             seam.seen
                 .iter()
                 .filter_map(|s| match *s {
-                    Seen::TileBatchSubmitted { level } => Some(level),
+                    Seen::TileBatchSubmitted { level, .. } => Some(level),
                     _ => None,
                 })
                 .max()
+        })
+    }
+
+    pub(crate) fn tiles_on_screen_submitted_at(asked_level: u8) -> u32 {
+        with_seam(|seam| {
+            seam.seen
+                .iter()
+                .filter_map(|s| match *s {
+                    Seen::TileBatchSubmitted {
+                        level,
+                        tiles_on_screen,
+                    } if level == asked_level => Some(tiles_on_screen),
+                    _ => None,
+                })
+                .sum()
         })
     }
 

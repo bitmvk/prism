@@ -932,6 +932,13 @@ impl TileBatchJob {
     fn key(&self) -> JobKey {
         (self.ask(), [self.tx0, self.tx1, self.ty0, self.ty1])
     }
+
+    fn tiles_on_screen(&self) -> u32 {
+        match self.is_visible {
+            true => (self.tx1 - self.tx0 + 1) * (self.ty1 - self.ty0 + 1),
+            false => 0,
+        }
+    }
 }
 
 pub(crate) struct TileResult {
@@ -1349,6 +1356,7 @@ impl TileWorker {
         for j in jobs {
             crate::test_seam::note(crate::test_seam::Seen::TileBatchSubmitted {
                 level: j.grid.level,
+                tiles_on_screen: j.tiles_on_screen(),
             });
             let epoch = g.epoch_for(j.grid.namespace);
             g.pending.push_back(Queued { epoch, job: j });
