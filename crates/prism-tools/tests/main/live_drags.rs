@@ -1,17 +1,18 @@
 use crate::common;
 use common::*;
 use prism_core::edit::{EditRecord, InstanceId, MaskLayer, Place, RawBlock, StackEntry};
-use prism_core::engine::{PHONE_CACHE_TOTAL, RenderStats};
+use prism_core::engine::PHONE_CACHE_TOTAL;
 use prism_core::geom::Mat3;
 use prism_core::params::{
     ColorRamp, Curve, ParamKind, ParamPath, ParamSpec, RampStop, RangeVal, Stroke, StrokePoint,
     WheelVal,
 };
-use prism_core::render::{Coverage, NEVER_STALE, Render, Working};
+use prism_core::render::{Coverage, LinearIn, NEVER_STALE, Pixels, Render, Target, Working};
 use prism_core::tool::{Blob, BlobData, InputKind, ToolDef, ToolKind, ToolOutput};
 use prism_core::{
     Combine, Engine, ParamValue, Params, Pt, Rect, Region, RenderRequest, RenderScale, Size,
 };
+use std::rc::Rc;
 
 const PHOTO: Size = Size::new(96, 64);
 const FULL: RenderRequest = RenderRequest::full(RenderScale::SOURCE);
@@ -370,7 +371,7 @@ fn photo_with(eng: &Engine, def: &ToolDef, spot: Spot, name: &str) -> (Photo, In
     (rec, id)
 }
 
-fn bits(pixels: &prism_core::render::Pixels<prism_core::render::LinearIn>) -> Vec<[u32; 4]> {
+fn bits(pixels: &Pixels<LinearIn>) -> Vec<[u32; 4]> {
     pixels.data.iter().map(|p| p.map(f32::to_bits)).collect()
 }
 
@@ -379,10 +380,25 @@ fn dragged_frame(
     rec: &EditRecord,
     request: RenderRequest,
     dragged: InstanceId,
-) -> (Vec<[u32; 4]>, RenderStats) {
+) -> Vec<[u32; 4]> {
     let live = Render::live_preview(request, dragged, NEVER_STALE);
-    let (pixels, stats) = (eng.render(rec, &live, Working)).unwrap_or_else(|e| panic!("{e}"));
-    (bits(&pixels), stats)
+    bits(
+        &(eng.render(rec, &live, Working))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .0,
+    )
+}
+
+fn dispatches_of_a_live_frame(
+    eng: &Engine,
+    rec: &EditRecord,
+    request: RenderRequest,
+    dragged: InstanceId,
+    read_back: impl Target,
+) -> u32 {
+    let live = Render::live_preview(request, dragged, NEVER_STALE);
+    let (_, stats) = (eng.render(rec, &live, read_back)).unwrap_or_else(|e| panic!("{e}"));
+    stats.dispatches
 }
 
 fn settled_frame(eng: &Engine, rec: &EditRecord, request: RenderRequest) -> Vec<[u32; 4]> {
@@ -405,15 +421,19 @@ fn group_masked_by(rec: &EditRecord, tool: InstanceId) -> Option<InstanceId> {
     })
 }
 
-fn overlay(
-    eng: &Engine,
-    rec: &EditRecord,
-    group: InstanceId,
-    render: &Render,
-) -> (Vec<u32>, RenderStats) {
-    let ((_, covered), stats) =
+fn overlay(eng: &Engine, rec: &EditRecord, group: InstanceId, render: &Render) -> Vec<u32> {
+    let ((_, covered), _) =
         (eng.render(rec, render, Coverage(group))).unwrap_or_else(|e| panic!("{e}"));
-    (covered.into_iter().map(f32::to_bits).collect(), stats)
+    covered.into_iter().map(f32::to_bits).collect()
+}
+
+fn with_the_same_sources_and_compiled_shaders(eng: &Engine) -> Engine {
+    eng.with_registry(registry()).engine
+}
+
+struct ColdRender {
+    photo: Vec<[u32; 4]>,
+    overlay_of_the_dragged_mask: Option<Vec<u32>>,
 }
 
 struct DragsAndColdRenders {
@@ -423,53 +443,56 @@ struct DragsAndColdRenders {
 
 impl DragsAndColdRenders {
     fn new(cache_total: u64, preferred_tile: Option<u32>) -> Self {
-        let engine = || {
-            let eng = engine();
-            eng.set_cache_budget(cache_total);
-            if let Some(side) = preferred_tile {
-                eng.set_preferred_tile(side);
-            }
-            eng
-        };
-        Self {
-            warm: engine(),
-            cold: engine(),
+        let warm = engine();
+        warm.set_cache_budget(cache_total);
+        if let Some(side) = preferred_tile {
+            warm.set_preferred_tile(side);
         }
+        let cold = with_the_same_sources_and_compiled_shaders(&warm);
+        Self { warm, cold }
     }
 
-    fn cold_frame(&self, rec: &EditRecord) -> Vec<[u32; 4]> {
+    fn cold_render(&self, rec: &EditRecord, dragged: InstanceId) -> ColdRender {
+        let overlay_of_the_dragged_mask = group_masked_by(rec, dragged).map(|group| {
+            self.cold.clear_caches();
+            let cold = Render::preview(FULL, NEVER_STALE);
+            overlay(&self.cold, rec, group, &cold)
+        });
         self.cold.clear_caches();
-        settled_frame(&self.cold, rec, FULL)
-    }
-
-    fn check_overlay(
-        &self,
-        rec: &EditRecord,
-        group: InstanceId,
-        dragged: InstanceId,
-        what: &dyn Fn() -> String,
-    ) {
-        self.cold.clear_caches();
-        let cold = Render::preview(FULL, NEVER_STALE);
-        let (want, _) = overlay(&self.cold, rec, group, &cold);
-        let warm = Render::live_preview(FULL, dragged, NEVER_STALE);
-        let (live, _) = overlay(&self.warm, rec, group, &warm);
-        assert!(live == want, "{}: a dragged overlay is stale", what());
+        ColdRender {
+            photo: settled_frame(&self.cold, rec, FULL),
+            overlay_of_the_dragged_mask,
+        }
     }
 
     fn check(&self, rec: &EditRecord, dragged: InstanceId, what: &dyn Fn() -> String) {
-        if let Some(group) = group_masked_by(rec, dragged) {
-            self.check_overlay(rec, group, dragged, what);
-        }
-        let want = self.cold_frame(rec);
-        let (live, _) = dragged_frame(&self.warm, rec, FULL, dragged);
-        assert!(live == want, "{}: a dragged frame is stale", what());
+        self.check_against(&self.cold_render(rec, dragged), rec, dragged, what);
     }
 
-    fn check_settled(&self, rec: &EditRecord, what: &dyn Fn() -> String) {
+    fn check_against(
+        &self,
+        cold: &ColdRender,
+        rec: &EditRecord,
+        dragged: InstanceId,
+        what: &dyn Fn() -> String,
+    ) {
+        if let Some(group) = group_masked_by(rec, dragged) {
+            let live = Render::live_preview(FULL, dragged, NEVER_STALE);
+            let live = overlay(&self.warm, rec, group, &live);
+            assert!(
+                Some(live) == cold.overlay_of_the_dragged_mask,
+                "{}: a dragged overlay is stale",
+                what()
+            );
+        }
+        let live = dragged_frame(&self.warm, rec, FULL, dragged);
+        assert!(live == cold.photo, "{}: a dragged frame is stale", what());
+    }
+
+    fn check_settled(&self, cold: &ColdRender, rec: &EditRecord, what: &dyn Fn() -> String) {
         let settled = settled_frame(&self.warm, rec, FULL);
         assert!(
-            settled == self.cold_frame(rec),
+            settled == cold.photo,
             "{}: the frame after the drag is stale",
             what()
         );
@@ -478,25 +501,31 @@ impl DragsAndColdRenders {
     fn drag_every_param_of(&self, def: &ToolDef, spot: Spot) {
         let name = format!("live-drag-{}-{spot:?}", def.id);
         let (mut rec, id) = photo_with(&self.warm, def, spot, &name);
-        let _the_same_photo = add_photo(&self.cold, source_for(spot, &name));
         let busy = rec.find(id).expect("the dragged tool").params().clone();
+        let busy_cold = Rc::new(self.cold_render(&rec, id));
         for DraggedParam { path, values } in every_param(def) {
+            let mut cold = busy_cold.clone();
             for value in &values {
                 rec.edit(self.warm.registry(), |rec| {
                     let mut params = (rec.find_mut(id).expect("the dragged tool"))
                         .params_checked_on_drop(self.warm.registry());
                     write(&mut params, &path, value);
                 });
-                self.check(&rec, id, &|| {
+                let is_busy = *rec.find(id).expect("the dragged tool").params() == busy;
+                cold = match is_busy {
+                    true => busy_cold.clone(),
+                    false => Rc::new(self.cold_render(&rec, id)),
+                };
+                self.check_against(&cold, &rec, id, &|| {
                     format!("{} {spot:?}, {path} at {value:?}", def.id)
                 });
             }
-            self.check_settled(&rec, &|| format!("{} {spot:?}, {path}", def.id));
+            self.check_settled(&cold, &rec, &|| format!("{} {spot:?}, {path}", def.id));
             rec.edit(self.warm.registry(), |rec| {
                 *(rec.find_mut(id).expect("the dragged tool"))
                     .params_checked_on_drop(self.warm.registry()) = busy.clone();
             });
-            self.check(&rec, id, &|| {
+            self.check_against(&busy_cold, &rec, id, &|| {
                 format!("{} {spot:?}, {path} put back", def.id)
             });
         }
@@ -550,8 +579,9 @@ struct MattedGroup {
     inner_tone: InstanceId,
 }
 
-fn matted_group(eng: &Engine, name: &str) -> MattedGroup {
-    let mut rec = add_photo(eng, source_for(Spot::InAGroup, name));
+fn matted_group(eng: &Engine) -> MattedGroup {
+    let source = source_for(Spot::InAGroup, "live-drag-matted-group");
+    let mut rec = add_photo(eng, source);
     let [bitmap, _] = half_covered_bitmaps();
     let bitmap = rec.edit(eng.registry(), |rec| rec.put_blob(bitmap));
     let subject = inst(eng, &mut rec, "bitmvk.mask.subject", |p| {
@@ -602,15 +632,13 @@ fn dragging_a_layer_an_inner_tool_or_the_opacity_of_a_matted_group_shows_what_a_
 {
     for cache_total in [PHONE_CACHE_TOTAL, CACHE_THAT_HOLDS_A_FEW_FRAMES] {
         let both = DragsAndColdRenders::new(cache_total, None);
-        let name = "live-drag-matted-group";
         let MattedGroup {
             mut rec,
             group,
             subject,
             brush,
             inner_tone,
-        } = matted_group(&both.warm, name);
-        let _the_same_photo = add_photo(&both.cold, source_for(Spot::InAGroup, name));
+        } = matted_group(&both.warm);
         let registry = both.warm.registry();
         for step in [0.9f32, 0.5, 0.2, 0.7] {
             for (at, id) in [(0, subject), (1, brush)] {
@@ -655,7 +683,9 @@ fn dragging_a_layer_an_inner_tool_or_the_opacity_of_a_matted_group_shows_what_a_
             });
             both.check(&rec, group, &|| format!("mask inverted at {step}"));
         }
-        both.check_settled(&rec, &|| "the matted group".into());
+        both.check_settled(&both.cold_render(&rec, group), &rec, &|| {
+            "the matted group".into()
+        });
     }
 }
 
@@ -676,7 +706,7 @@ const THE_ZOOMED_PHOTO_AT_FIT: RenderRequest = RenderRequest::full(RenderScale::
     FIT_ON_A_PHONE.w as f32 / ZOOMED_IN_ON.w as f32,
 ));
 
-const DRAG_VIEWS: [DragView; 3] = [
+static DRAG_VIEWS: [DragView; 3] = [
     DragView {
         name: "phone",
         cache_total: PHONE_CACHE_TOTAL,
@@ -1010,47 +1040,69 @@ fn apply_step(eng: &Engine, rec: &mut EditRecord, dragged: InstanceId, step: &St
 
 fn dispatches_of_each_frame(
     drag: &MeasuredDrag,
-    view: &DragView,
+    view: &OpenView,
 ) -> [u32; FRAMES_UNTIL_A_DRAG_IS_STEADY] {
     let steps =
         std::array::from_fn(|frame| (frame + 1) as f32 / FRAMES_UNTIL_A_DRAG_IS_STEADY as f32);
     dispatches_of_frames_at(drag, view, steps)
 }
 
+struct OpenView {
+    view: &'static DragView,
+    eng: Engine,
+    photo: Photo,
+}
+
+impl OpenView {
+    fn new(view: &'static DragView) -> Self {
+        let eng = engine();
+        eng.set_cache_budget(view.cache_total);
+        eng.set_preferred_tile(view.preferred_tile);
+        let source = rgb_source("measured-drag", view.photo, |x, y| {
+            scene(x / 15, y / 15).map(|v| v + ((x * 7 + y * 13) % 5) as f32 * 0.01)
+        });
+        let photo = add_photo(&eng, source);
+        Self { view, eng, photo }
+    }
+}
+
+fn end_the_drag_before(eng: &Engine, rec: &EditRecord) {
+    const ONE_CORNER: RenderRequest = RenderRequest {
+        region: Some(Region::new(0, 0, 8, 8)),
+        ..FULL
+    };
+    settled_frame(eng, rec, ONE_CORNER);
+}
+
 fn dispatches_of_frames_at<const FRAMES: usize>(
     drag: &MeasuredDrag,
-    view: &DragView,
+    OpenView { view, eng, photo }: &OpenView,
     steps: [f32; FRAMES],
 ) -> [u32; FRAMES] {
-    let eng = engine();
-    eng.set_cache_budget(view.cache_total);
-    eng.set_preferred_tile(view.preferred_tile);
-    let source = rgb_source("measured-drag", view.photo, |x, y| {
-        scene(x / 15, y / 15).map(|v| v + ((x * 7 + y * 13) % 5) as f32 * 0.01)
-    });
-    let mut rec = add_photo(&eng, source);
-    let id = (drag.build)(&eng, &mut rec);
+    let mut rec = photo.rec.clone();
+    end_the_drag_before(eng, &rec);
+    eng.clear_caches();
+    let id = (drag.build)(eng, &mut rec);
     steps.map(|at| {
-        apply_step(&eng, &mut rec, id, &drag.step, at);
+        apply_step(eng, &mut rec, id, &drag.step, at);
         let of_the_overlay = match drag.shows {
             Shows::ThePhoto => 0,
             Shows::TheOverlayThenThePhoto => {
                 let group = group_masked_by(&rec, id).expect(A_LAYER_MASKS_A_GROUP);
-                let live = Render::live_preview(view.overlay_request, id, NEVER_STALE);
-                overlay(&eng, &rec, group, &live).1.dispatches
+                dispatches_of_a_live_frame(eng, &rec, view.overlay_request, id, Coverage(group))
             }
         };
-        of_the_overlay + dragged_frame(&eng, &rec, view.request, id).1.dispatches
+        of_the_overlay + dispatches_of_a_live_frame(eng, &rec, view.request, id, Working)
     })
 }
 
-fn in_every_view_at_once(measure: impl Fn(usize, &DragView) -> Vec<String> + Sync) -> Vec<String> {
+fn in_every_view_at_once(measure: impl Fn(usize, &OpenView) -> Vec<String> + Sync) -> Vec<String> {
     std::thread::scope(|threads| {
         let measuring: Vec<_> = (DRAG_VIEWS.iter().enumerate())
             .map(|(at, view)| {
                 threads.spawn({
                     let measure = &measure;
-                    move || measure(at, view)
+                    move || measure(at, &OpenView::new(view))
                 })
             })
             .collect();
@@ -1062,12 +1114,12 @@ fn in_every_view_at_once(measure: impl Fn(usize, &DragView) -> Vec<String> + Syn
 
 #[test]
 fn a_steady_drag_reruns_only_the_dispatches_its_param_reaches() {
-    let slower_than_expected = in_every_view_at_once(|at, view| {
+    let slower_than_expected = in_every_view_at_once(|at, open| {
         let mut slower = Vec::new();
         for drag in &MEASURED_DRAGS {
-            let frames = dispatches_of_each_frame(drag, view);
+            let frames = dispatches_of_each_frame(drag, open);
             let expected = drag.steady_dispatches_in_each_view[at];
-            let measured = format!("{}, {}: {frames:?}", drag.what, view.name);
+            let measured = format!("{}, {}: {frames:?}", drag.what, open.view.name);
             println!("{measured}");
             if frames[FRAMES_UNTIL_A_DRAG_IS_STEADY - 1] > expected {
                 slower.push(format!("{measured}, expected {expected}"));
@@ -1127,15 +1179,15 @@ fn sweeps_that_change_a_reach() -> [Sweep; 3] {
 fn a_drag_that_changes_a_reach_keeps_what_the_reach_does_not_change() {
     let steps: [f32; FRAMES_OF_A_SWEEP] =
         std::array::from_fn(|frame| (frame + 1) as f32 / FRAMES_OF_A_SWEEP as f32);
-    let slower_than_expected = in_every_view_at_once(|at, view| {
+    let slower_than_expected = in_every_view_at_once(|at, open| {
         let mut slower = Vec::new();
         for sweep in sweeps_that_change_a_reach() {
-            let frames = dispatches_of_frames_at(&sweep.of, view, steps);
+            let frames = dispatches_of_frames_at(&sweep.of, open, steps);
             let of_the_whole_sweep: u32 = frames.iter().sum();
             let expected = sweep.dispatches_of_the_whole_sweep_in_each_view[at];
             let measured = format!(
                 "{}, {}: {of_the_whole_sweep} {frames:?}",
-                sweep.of.what, view.name
+                sweep.of.what, open.view.name
             );
             println!("SWEEP {measured}");
             if of_the_whole_sweep > expected {
@@ -1175,7 +1227,7 @@ fn a_dragged_reach_splits_a_render_into_the_same_tiles_as_a_settled_one() {
         );
         let (mut settled, mut live) = (Vec::new(), Vec::new());
         let tiles = tiles_run_by(&mut || settled = settled_frame(&eng, &rec, FULL));
-        let live_tiles = tiles_run_by(&mut || live = dragged_frame(&eng, &rec, FULL, dragged).0);
+        let live_tiles = tiles_run_by(&mut || live = dragged_frame(&eng, &rec, FULL, dragged));
         assert_eq!(live_tiles, tiles, "radius {radius}");
         assert!(live == settled, "radius {radius}: a dragged frame differs");
         tile_counts.insert(tiles);
@@ -1203,7 +1255,7 @@ fn dragging_a_mask_layer_keeps_only_its_newest_mask() {
             &move_center,
             frame as f32 / FRAMES as f32,
         );
-        dragged_frame(&eng, &rec, FULL, dragged);
+        dispatches_of_a_live_frame(&eng, &rec, FULL, dragged, Working);
         eng.debug_stats().mask_layer_bytes
     });
     println!("HELD {held_after_each_frame:?}");
