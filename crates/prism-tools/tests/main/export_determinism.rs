@@ -175,3 +175,34 @@ fn an_export_probes_the_photo_once_and_only_for_a_tool_that_reads_it() {
     exported(&eng, &rec);
     assert_eq!(analyses(), (1, 0), "a second export reuses the probe");
 }
+
+fn shown_at(eng: &Engine, rec: &EditRecord, scale: f32) -> Vec<u8> {
+    let view = RenderRequest::full(RenderScale::new(scale));
+    let (shown, _) = eng
+        .render(rec, &Render::preview(view, NEVER_STALE), Display)
+        .unwrap();
+    prism_core::gpu::read_texture_raw(eng.gpu(), &shown).unwrap()
+}
+
+#[test]
+fn a_view_is_the_same_whether_or_not_the_photo_was_exported_before_it() {
+    let edits: [fn(&Engine, &mut EditRecord); 2] =
+        [dehazed_after_a_tone, brightened_in_a_luminance_range];
+    for edit in edits {
+        let view_after_the_edit = |exported_before_it: bool| {
+            let eng = engine();
+            let mut rec = hazy_jpeg_like_photo(&eng);
+            viewed_at(&eng, &rec, FIT_SCALE);
+            edit(&eng, &mut rec);
+            if exported_before_it {
+                exported(&eng, &rec);
+            }
+            shown_at(&eng, &rec, FIT_SCALE)
+        };
+        assert_same_codes(
+            &view_after_the_edit(true),
+            &view_after_the_edit(false),
+            "a view after an export",
+        );
+    }
+}

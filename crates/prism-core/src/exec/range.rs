@@ -276,7 +276,10 @@ impl<'a> Exec<'a> {
         let scale = self.pass.scale;
         let key: Key<AnalysisBaseKey> = self.proxy_content().derive((scale.bits(), reader));
         let develop = self.ctx.analysis_develop;
-        if let Some(img) = (self.eng.caches).analysis_base(&key, reader, develop, &self.ctx.hold) {
+        let kept = (self.eng.caches)
+            .analysis_base(&key, reader, develop, &self.ctx.hold)
+            .or_else(|| self.ctx.base_only_this_render_reads(&key));
+        if let Some(img) = kept {
             return Ok(img);
         }
         let frame = source_frame(self.pass.src.size);
@@ -293,15 +296,20 @@ impl<'a> Exec<'a> {
             }
             None => self.develop_into(&base, full, scale)?,
         }
-        self.eng.caches.keep_analysis_base(
-            AnalysisBase {
-                key,
-                reader,
-                developed_directly,
-                img: base.clone(),
-            },
-            &self.ctx.hold,
-        );
+        match develop {
+            AnalysisDevelop::DirectOrFromACachedProxy => self.eng.caches.keep_analysis_base(
+                AnalysisBase {
+                    key,
+                    reader,
+                    developed_directly,
+                    img: base.clone(),
+                },
+                &self.ctx.hold,
+            ),
+            AnalysisDevelop::AlwaysDirect => {
+                self.ctx.keep_base_from_other_renders(key, base.clone());
+            }
+        }
         Ok(base)
     }
 }

@@ -1,5 +1,5 @@
 use crate::cache::Hold;
-use crate::cache::{AnalysisDevelop, Key, ProxyContentKey, WorkingInputs};
+use crate::cache::{AnalysisBaseKey, AnalysisDevelop, Key, ProxyContentKey, WorkingInputs};
 use crate::color::{BitDepth, OutputTarget, WorkingSpace};
 use crate::edit::{EditRecord, InstanceId, index_holding, index_holding_mask};
 use crate::engine::{
@@ -10,7 +10,7 @@ use crate::exec::proxy_content_key;
 use crate::exec::{Exec, Region, Stop, Switches};
 use crate::export::Sharpening;
 use crate::geom::Size;
-use crate::gpu::{Stitcher, TileTarget, rgba_f32};
+use crate::gpu::{Img, Stitcher, TileTarget, rgba_f32};
 use crate::host::HostData;
 use crate::io::SourceImage;
 use crate::lock::{Leaf, TurnClass};
@@ -54,6 +54,7 @@ pub(crate) struct RenderCtx<'a> {
     pub(crate) host_data: HostData,
     pub(crate) cancel: Option<Cancel<'a>>,
     pub(crate) analysis_develop: AnalysisDevelop,
+    bases_only_this_render_reads: Leaf<Vec<(Key<AnalysisBaseKey>, Img)>>,
     sources: Leaf<Vec<Arc<SourceInputs>>>,
     class: TurnClass,
     turn: std::cell::OnceCell<crate::lock::TurnGuard>,
@@ -81,6 +82,7 @@ impl<'a> RenderCtx<'a> {
             host_data: eng.host_data(),
             cancel,
             analysis_develop: AnalysisDevelop::DirectOrFromACachedProxy,
+            bases_only_this_render_reads: Leaf::default(),
             sources: Leaf::new(Vec::new()),
             class,
             turn: std::cell::OnceCell::new(),
@@ -118,6 +120,16 @@ impl<'a> RenderCtx<'a> {
         });
         sources.push(inputs.clone());
         inputs
+    }
+
+    pub(crate) fn base_only_this_render_reads(&self, key: &Key<AnalysisBaseKey>) -> Option<Img> {
+        let bases = self.bases_only_this_render_reads.lock();
+        let (_, img) = bases.iter().find(|(built_for, _)| built_for == key)?;
+        Some(img.clone())
+    }
+
+    pub(crate) fn keep_base_from_other_renders(&self, key: Key<AnalysisBaseKey>, img: Img) {
+        self.bases_only_this_render_reads.lock().push((key, img));
     }
 
     pub(crate) fn final_render(eng: &'a Engine) -> Self {
