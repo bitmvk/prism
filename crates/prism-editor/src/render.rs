@@ -2254,10 +2254,7 @@ const POLLED: &[Polled] = &[
     },
     Polled {
         poll: |s, _| land_tiles(s),
-        owes: |s| match (
-            s.tile_worker.is_busy(),
-            s.session.rendered.a_commit_wants_the_fit_refreshed,
-        ) {
+        owes: |s| match (s.tile_worker.is_busy(), a_fit_refresh_is_due(s)) {
             (true, _) => Some(InFlight::Tiles),
             (false, true) => Some(InFlight::FitRefreshACommitAskedFor),
             (false, false) => None,
@@ -2755,11 +2752,17 @@ pub(crate) enum CommitBy {
     TilesStagedEarlier,
 }
 
+fn a_fit_refresh_is_due(s: &State) -> bool {
+    s.session.rendered.a_commit_wants_the_fit_refreshed && !s.session.original.holding()
+}
+
 fn refresh_the_fit_a_commit_asked_for(s: &mut State) {
-    if std::mem::take(&mut s.session.rendered.a_commit_wants_the_fit_refreshed)
-        && s.session.drags.geometry.is_none()
+    if !a_fit_refresh_is_due(s) {
+        return;
+    }
+    s.session.rendered.a_commit_wants_the_fit_refreshed = false;
+    if s.session.drags.geometry.is_none()
         && s.zoom().is_zoomed()
-        && !s.session.original.holding()
         && !s.session.jobs.rendered.is_pending()
     {
         s.refresh_fit_in_background();

@@ -6657,3 +6657,19 @@ fn edited_tiles_that_land_while_the_original_is_held_do_not_evict_it() {
         "the original on screen outlives a margin tile that does not fit"
     );
 }
+
+#[test]
+fn a_fit_refresh_asked_for_while_the_original_is_held_runs_after_the_release() {
+    let (mut rt, (px, py)) = holding_the_original_while_zoomed();
+    let fits_before = crate::test_seam::fits_applied().len();
+    rt.state.session.rendered.a_commit_wants_the_fit_refreshed = true;
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "held with the refresh waiting", idle);
+    assert_eq!(crate::test_seam::fits_applied().len(), fits_before);
+    rt.pointer_up(px, py);
+    settle_idle_and(&mut rt, "the refreshed fit", |_| {
+        crate::test_seam::fits_applied().len() > fits_before
+    });
+}
