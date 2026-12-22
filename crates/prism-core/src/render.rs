@@ -56,7 +56,7 @@ pub(crate) struct RenderCtx<'a> {
     pub(crate) analysis_develop: AnalysisDevelop,
     bases_only_this_render_reads: Leaf<Vec<(Key<AnalysisBaseKey>, Img)>>,
     sources: Leaf<Vec<Arc<SourceInputs>>>,
-    class: TurnClass,
+    pub(crate) class: TurnClass,
     turn: std::cell::OnceCell<crate::lock::TurnGuard>,
 }
 

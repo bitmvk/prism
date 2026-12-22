@@ -3,9 +3,11 @@ use common::*;
 use prism_core::RenderScale;
 use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::gpu::ENCODER_RETAINS_AT_MOST;
-use prism_core::params::{Stroke, StrokePoint};
+use prism_core::params::{RangeVal, Stroke, StrokePoint};
 use prism_core::render::{Encoded, Render, Working};
-use prism_core::{Engine, ExportEncoder, ExportFormat, ExportSize, Pt, RenderRequest, Size};
+use prism_core::{
+    Combine, Engine, ExportEncoder, ExportFormat, ExportSize, Pt, RenderRequest, Size,
+};
 
 const MIB: u64 = 1 << 20;
 const CACHE_TOTAL: u64 = 16 * MIB;
@@ -118,6 +120,55 @@ fn a_long_stack_at_the_largest_tile_releases_each_steps_textures() {
     );
 }
 
+fn tone_in_a_luminance_range(eng: &Engine, rec: &mut EditRecord, lo: f32, hi: f32) {
+    let range = inst(eng, rec, "bitmvk.mask.luminance", |p| {
+        let feather = 0.05;
+        p.set("range", RangeVal { lo, hi, feather })
+    });
+    let tone = inst(eng, rec, "bitmvk.tone", |p| {
+        set_field(p, "tone", "exposure", 0.5f32)
+    });
+    let layers = vec![layer(range, Combine::Add)];
+    let masked = masked(rec, "range", layers, vec![StackEntry::Tool(tone)]);
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(masked))
+    });
+}
+
+#[test]
+fn released_textures_leave_the_card_before_many_more_are_released() {
+    const MAX_TILE: u32 = 512;
+    const PHOTO: Size = Size::new(2048, 1536);
+    const SUBMITS_WHOSE_TEXTURES_MAY_STAY: u64 = 2;
+    let whole_photo_texture = PHOTO.w as u64 * PHOTO.h as u64 * RGBA32F_BYTES;
+    let eng = small_cache_engine(MAX_TILE);
+    let mut rec = gradient(&eng, "memory-released", PHOTO);
+    push(&eng, &mut rec, "bitmvk.noise_reduction", |p| {
+        p.set("luminance", 40.0f32)
+    });
+    tone_in_a_luminance_range(&eng, &mut rec, 0.2, 0.5);
+    tone_in_a_luminance_range(&eng, &mut rec, 0.4, 0.9);
+    let view = RenderRequest::full(RenderScale::SOURCE);
+    let preview = Render::preview(view, prism_core::render::NEVER_STALE);
+    let png = ExportEncoder::Format(ExportFormat::Png8);
+    let shown = || drop(eng.render(&rec, &preview, Working).unwrap());
+    let exported = || drop((eng.export_image(&rec, png, ExportSize::Original, None)).unwrap());
+    for (what, render) in [("a preview", &shown as &dyn Fn()), ("an export", &exported)] {
+        eng.clear_caches();
+        eng.gpu().wait().unwrap();
+        eng.restart_texture_peak();
+        render();
+        let textures = eng.debug_stats().textures;
+        let bound = textures.peak_bytes + SUBMITS_WHOSE_TEXTURES_MAY_STAY * whole_photo_texture;
+        assert!(
+            textures.peak_bytes_on_the_card <= bound,
+            "{what}: {} MiB were on the card, though no more than {} MiB were ever in use",
+            textures.peak_bytes_on_the_card / MIB,
+            textures.peak_bytes / MIB
+        );
+    }
+}
+
 #[test]
 fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
     const SIDE: u32 = 1024;
@@ -160,7 +211,7 @@ fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
     let ms = masked(
         &mut rec,
         "dabs",
-        vec![layer(brush, prism_core::Combine::Add)],
+        vec![layer(brush, Combine::Add)],
         vec![StackEntry::Tool(inside)],
     );
     rec.edit(eng.registry(), |rec| {

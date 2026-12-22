@@ -72,10 +72,12 @@ fn viewed_at(eng: &Engine, rec: &EditRecord, scale: f32) {
 }
 
 fn exported(eng: &Engine, rec: &EditRecord) -> Vec<u8> {
+    exported_at(eng, rec, ExportSize::Original)
+}
+
+fn exported_at(eng: &Engine, rec: &EditRecord, size: ExportSize) -> Vec<u8> {
     let encoder = ExportEncoder::Format(ExportFormat::Png8);
-    let image = eng
-        .export_image(rec, encoder, ExportSize::Original, None)
-        .unwrap();
+    let image = eng.export_image(rec, encoder, size, None).unwrap();
     match image.pixels {
         ExportPixels::Rgb8(codes) => codes,
         ExportPixels::Rgb16(_) => unreachable!("an 8-bit PNG is exported from 8-bit codes"),
@@ -153,6 +155,55 @@ fn a_dehaze_above_a_range_mask_exports_the_same_whatever_was_viewed_before() {
         brightened_in_a_luminance_range(eng, rec);
         dehazed_after_a_tone(eng, rec);
     });
+}
+
+#[test]
+fn a_scaled_export_neither_reads_nor_replaces_the_proxy_of_a_view() {
+    const VIEWS_THAT_BUILD_A_PROXY: [f32; 2] = [0.35, FIT_SCALE];
+    const LONG_EDGES: [u32; 2] = [1024, 1800];
+    type Edit = fn(&Engine, &mut EditRecord);
+    let edits: [(&str, Edit); 2] = [
+        ("Dehaze", dehazed_after_a_tone),
+        ("a range mask", brightened_in_a_luminance_range),
+    ];
+    type OpenPhoto = fn(&Engine) -> Photo;
+    let photos: [(&str, OpenPhoto); 2] = [("a JPEG", hazy_jpeg_like_photo), ("a raw", hazy_raw)];
+    let mut differences = Vec::new();
+    for ((edited_with, edit), (kind, photo)) in edits.into_iter().zip(photos) {
+        let opened = || {
+            let eng = engine();
+            let mut rec = photo(&eng);
+            edit(&eng, &mut rec);
+            (eng, rec)
+        };
+        let sizes = LONG_EDGES.map(ExportSize::LongEdge);
+        let cold = sizes.map(|size| {
+            let (eng, rec) = opened();
+            let codes = exported_at(&eng, &rec, size);
+            assert_eq!(eng.debug_stats().proxy_bytes, 0, "an export keeps no proxy");
+            codes
+        });
+        for view in VIEWS_THAT_BUILD_A_PROXY {
+            let (eng, rec) = opened();
+            viewed_at(&eng, &rec, view);
+            let built_by_the_view = eng.debug_stats();
+            assert!(built_by_the_view.proxy_builds > 0, "a view builds a proxy");
+            for (size, cold) in sizes.into_iter().zip(&cold) {
+                let what = format!("{kind} with {edited_with} at {size:?} after a view at {view}");
+                differences.extend(difference(&exported_at(&eng, &rec, size), cold, &what));
+            }
+            let now = eng.debug_stats();
+            assert_eq!(
+                (now.proxy_builds, now.proxy_bytes),
+                (
+                    built_by_the_view.proxy_builds,
+                    built_by_the_view.proxy_bytes
+                ),
+                "the view's proxy stays"
+            );
+        }
+    }
+    assert_no_differences(differences);
 }
 
 #[test]

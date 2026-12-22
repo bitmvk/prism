@@ -19,12 +19,63 @@ struct GpuCounters {
     uploaded_payload_bytes: AtomicU64,
     live_texture_bytes: AtomicU64,
     peak_texture_bytes: AtomicU64,
+    peak_texture_bytes_on_the_card: AtomicU64,
+    released: ReleasedTextures,
+}
+
+impl GpuCounters {
+    fn count_new_texture(&self, bytes: u64) {
+        self.textures_created.fetch_add(1, Ordering::Relaxed);
+        let live = self.live_texture_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        self.peak_texture_bytes.fetch_max(live, Ordering::Relaxed);
+        self.peak_texture_bytes_on_the_card
+            .fetch_max(live + self.released.bytes_still_held(), Ordering::Relaxed);
+    }
+
+    fn count_released_texture(&self, bytes: u64) {
+        self.released.bytes.fetch_add(bytes, Ordering::Release);
+        self.live_texture_bytes.fetch_sub(bytes, Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug, Default)]
+struct ReleasedTextures {
+    bytes: AtomicU64,
+    bytes_freed: Arc<AtomicU64>,
+    held_by: Leaf<std::collections::VecDeque<HeldUntilDone>>,
+}
+
+#[derive(Debug)]
+struct HeldUntilDone {
+    submitted: wgpu::SubmissionIndex,
+    bytes_released_so_far: u64,
+}
+
+impl ReleasedTextures {
+    fn bytes_still_held(&self) -> u64 {
+        let freed = self.bytes_freed.load(Ordering::Acquire);
+        self.bytes.load(Ordering::Acquire) - freed
+    }
+
+    fn take_the_oldest_holder_over(&self, cap: u64) -> Option<wgpu::SubmissionIndex> {
+        let mut held_by = self.held_by.lock();
+        let freed = self.bytes_freed.load(Ordering::Acquire);
+        while (held_by.front()).is_some_and(|oldest| oldest.bytes_released_so_far <= freed) {
+            held_by.pop_front();
+        }
+        let held_before_the_latest = held_by.iter().rev().nth(1)?.bytes_released_so_far - freed;
+        (held_before_the_latest > cap)
+            .then(|| held_by.pop_front())
+            .flatten()
+            .map(|oldest| oldest.submitted)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextureMemory {
     pub live_bytes: u64,
     pub peak_bytes: u64,
+    pub peak_bytes_on_the_card: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -209,26 +260,24 @@ impl GpuContext {
         TextureMemory {
             live_bytes: c.live_texture_bytes.load(Ordering::Relaxed),
             peak_bytes: c.peak_texture_bytes.load(Ordering::Relaxed),
+            peak_bytes_on_the_card: c.peak_texture_bytes_on_the_card.load(Ordering::Relaxed),
         }
     }
 
     #[cfg(feature = "test-util")]
     pub(crate) fn restart_peak_texture_bytes(&self) {
         let c = &self.counters;
-        c.peak_texture_bytes.store(
-            c.live_texture_bytes.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
+        let live = c.live_texture_bytes.load(Ordering::Relaxed);
+        c.peak_texture_bytes.store(live, Ordering::Relaxed);
+        c.peak_texture_bytes_on_the_card
+            .store(live + c.released.bytes_still_held(), Ordering::Relaxed);
     }
 
     pub(crate) fn create_texture(&self, desc: &wgpu::TextureDescriptor) -> GpuTexture {
-        let c = &self.counters;
-        c.textures_created.fetch_add(1, Ordering::Relaxed);
         let s = desc.size;
         let texel = desc.format.block_copy_size(None).unwrap_or(0) as u64;
         let bytes = s.width as u64 * s.height as u64 * s.depth_or_array_layers as u64 * texel;
-        let live = c.live_texture_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        c.peak_texture_bytes.fetch_max(live, Ordering::Relaxed);
+        self.counters.count_new_texture(bytes);
         GpuTexture {
             texture: self.device.create_texture(desc),
             bytes,
@@ -295,6 +344,48 @@ impl GpuContext {
         let submitted = self.queue.submit(commands);
         self.frames_in_flight.lock().latest_submit = Some(submitted.clone());
         submitted
+    }
+
+    pub(crate) fn hold_released_textures_within(&self, cap: u64) -> Result<(), GpuError> {
+        self.free_released_textures_once_the_latest_submit_is_done();
+        self.collect_finished_work()?;
+        while let Some(oldest) = self.counters.released.take_the_oldest_holder_over(cap) {
+            self.wait_for(oldest)?;
+        }
+        Ok(())
+    }
+
+    fn free_released_textures_once_the_latest_submit_is_done(&self) {
+        let released = &self.counters.released;
+        let bytes_released_so_far = released.bytes.load(Ordering::Acquire);
+        let Some(submitted) = self.frames_in_flight.lock().latest_submit.clone() else {
+            return;
+        };
+        {
+            let mut held_by = released.held_by.lock();
+            let already_held = held_by.back().map_or_else(
+                || released.bytes_freed.load(Ordering::Acquire),
+                |latest| latest.bytes_released_so_far,
+            );
+            if bytes_released_so_far <= already_held {
+                return;
+            }
+            held_by.push_back(HeldUntilDone {
+                submitted,
+                bytes_released_so_far,
+            });
+        }
+        let bytes_freed = released.bytes_freed.clone();
+        self.queue.on_submitted_work_done(move || {
+            bytes_freed.fetch_max(bytes_released_so_far, Ordering::AcqRel);
+        });
+    }
+
+    fn collect_finished_work(&self) -> Result<(), GpuError> {
+        self.device
+            .poll(wgpu::PollType::Poll)
+            .map(|_| ())
+            .map_err(|e| GpuError::Poll(e.to_string()))
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -485,11 +576,7 @@ impl GpuContext {
         };
         match the_frame_before {
             Some(end) => self.wait_for(end),
-            None => self
-                .device
-                .poll(wgpu::PollType::Poll)
-                .map(|_| ())
-                .map_err(|e| GpuError::Poll(e.to_string())),
+            None => self.collect_finished_work(),
         }
     }
 }
@@ -562,9 +649,7 @@ impl PartialEq for GpuTexture {
 
 impl Drop for GpuTexture {
     fn drop(&mut self) {
-        self.counters
-            .live_texture_bytes
-            .fetch_sub(self.bytes, Ordering::Relaxed);
+        self.counters.count_released_texture(self.bytes);
     }
 }
 
@@ -1280,6 +1365,17 @@ impl BindGroups {
 pub(crate) struct RecordingKit {
     ring_buffer: Option<wgpu::Buffer>,
     groups: BindGroups,
+}
+
+impl RecordingKit {
+    pub(crate) fn unbind_dead_textures(&mut self) {
+        self.groups.forget_dead_textures();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn binds_a_dead_texture(&self) -> bool {
+        self.groups.0.values().any(|group| !group.textures_alive())
+    }
 }
 
 const MOST_DYNAMIC_OFFSETS_IN_A_GROUP: usize = 4;
@@ -2040,15 +2136,20 @@ impl<'a> Recording<'a> {
         self.retained_lent_bytes = 0;
         self.recycle_lent();
         self.reused_groups.forget_dead_textures();
+        let _a_lost_gpu_is_reported_when_the_frame_ends = self
+            .gpu
+            .hold_released_textures_within(self.bytes_one_submit_retains_at_most());
         submitted
     }
 
-    fn passed(&mut self) {
-        let limit = self
-            .pool
+    fn bytes_one_submit_retains_at_most(&self) -> u64 {
+        self.pool
             .share(crate::cache::Store::Scratch)
-            .min(ENCODER_RETAINS_AT_MOST);
-        if self.retained_lent_bytes > limit {
+            .min(ENCODER_RETAINS_AT_MOST)
+    }
+
+    fn passed(&mut self) {
+        if self.retained_lent_bytes > self.bytes_one_submit_retains_at_most() {
             self.submit();
         }
     }

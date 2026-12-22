@@ -357,8 +357,10 @@ fn a_drag_below_a_range_mask_analyses_the_tools_before_the_dragged_one_once() {
     let first = drag.analysis_kept_after_dragging("strength", 0.1).unwrap();
     let second = drag.analysis_kept_after_dragging("strength", 0.2).unwrap();
     assert!(second.same_texture(&first));
-    let with_another_tool_edited = drag.analysis_kept_after_setting(drag.before, "strength", 0.3);
-    assert!(with_another_tool_edited.is_none());
+    let edited = (drag.analysis_kept_after_setting(drag.before, "strength", 0.3)).unwrap();
+    assert!(!edited.same_texture(&first), "another tool changed");
+    let after_it = drag.analysis_kept_after_dragging("strength", 0.4).unwrap();
+    assert!(after_it.same_texture(&edited));
 }
 
 #[test]
@@ -488,6 +490,25 @@ fn a_painting_too_large_for_the_cache_keeps_its_dabs_until_the_drag_ends() {
 }
 
 #[test]
+fn a_background_render_between_the_frames_of_a_drag_leaves_the_dabs_the_drag_keeps() {
+    const TOTAL_WITH_LITTLE_ROOM_FOR_UNIFORMS: u64 = 2 << 20;
+    let mut painting = Painting::of(STROKES_ALREADY_PAINTED);
+    (painting.edited.eng).set_cache_budget(TOTAL_WITH_LITTLE_ROOM_FOR_UNIFORMS);
+    painting.render(Some(painting.brush));
+    let another_photo = crate::testing::rgb_source("another", PHOTO, |x, y| {
+        [x as f32 / 64.0, y as f32 / 48.0, 0.5]
+    });
+    let (_open, another) = painting.edited.eng.add_source(another_photo).unwrap();
+    let view = RenderRequest::full(RenderScale::SOURCE);
+    let in_the_background = Render::final_render(view);
+    (painting.edited.eng)
+        .render(&another, &in_the_background, Display)
+        .unwrap();
+    let laid = painting.strokes_laid_by_each_frame_of_a_drag_that_paints_one_more();
+    assert_eq!(laid, [1, 1, 1, 1]);
+}
+
+#[test]
 fn a_preview_keeps_of_a_filters_result_only_what_the_tools_after_it_read() {
     const LARGE_PHOTO: Size = Size::new(256, 192);
     const ZOOMED_IN_ON: Region = Region::new(96, 64, 32, 32);
@@ -530,6 +551,32 @@ fn a_preview_that_stops_before_a_tool_drops_no_halo_for_the_tools_it_leaves_out(
     assert_eq!(halos_dropped(), 0);
     edited.eng.render(&edited.rec, &preview, Working).unwrap();
     assert_eq!(halos_dropped(), 1);
+}
+
+#[test]
+fn a_texture_the_caches_let_go_is_bound_by_no_parked_recording() {
+    let wide = image_filter("test.wide", "reach = { render_px = 16 }");
+    let mut edited = Edited::with_tools(std::slice::from_ref(&wide));
+    let tool = edited.rec.instance(&wide);
+    edited.push(StackEntry::Tool(tool));
+    let binds_a_dead_texture =
+        |edited: &Edited| (edited.eng.caches).a_parked_recording_binds_a_dead_texture();
+    let show = |edited: &Edited| {
+        let view = RenderRequest::full(RenderScale::SOURCE);
+        let preview = Render::preview(view, NEVER_STALE);
+        edited.eng.render(&edited.rec, &preview, Display).unwrap();
+    };
+    show(&edited);
+    assert!(!binds_a_dead_texture(&edited), "after a render");
+    edited.eng.caches.clear();
+    assert!(!binds_a_dead_texture(&edited), "after clearing the caches");
+    show(&edited);
+    let id = edited.rec.source().id.0.clone();
+    edited.eng.caches.forget_renders_of_source(&id);
+    assert!(!binds_a_dead_texture(&edited), "after the photo is redone");
+    show(&edited);
+    edited.eng.caches.forget_source(&id);
+    assert!(!binds_a_dead_texture(&edited), "after the photo is closed");
 }
 
 fn mask_reading(id: &str, wgsl_value: &str, params: &str) -> ToolDef {
@@ -721,6 +768,35 @@ kind = { list = { item = { float = { default = 0.0, min = 0.0, max = 1.0, unit =
     assert!(!follows_others("core_data_at(p.levels.offset)", LEVELS));
     assert!(follows_others("core_data_at(0u)", ""));
     assert!(follows_others("core_data[p.levels.offset]", LEVELS));
+    let stored = |key: &str, kind: &str| {
+        format!("[[params]]\nkey = \"{key}\"\nlabel = \"Stored\"\nkind = {kind}\n")
+    };
+    let readers = [
+        (
+            "core_curve(CoreCurve(), 0.5)",
+            stored("levels", r#"{ curve = {} }"#),
+        ),
+        (
+            "core_gradient(CoreGradient(), 0.5).r",
+            stored("levels", r#"{ gradient = {} }"#),
+        ),
+        (
+            "core_lut3d(CoreLut3d(), px.rgb).r",
+            stored("levels", r#""lut3d""#),
+        ),
+        (
+            "core_dab(CoreDataRef(), 0u).flow",
+            stored("levels", r#""strokes""#),
+        ),
+    ];
+    for (reads, own) in &readers {
+        assert!(follows_others(reads, ""), "{reads}");
+        assert!(follows_others(reads, LEVELS), "{reads} beside a list");
+        assert!(
+            !follows_others(reads, own),
+            "{reads} beside a param it reads"
+        );
+    }
     assert!(follows_others("textureLoad(core_atlas, vec2i(0), 0).r", ""));
     assert!(follows_others("textureLoad(core_luts, vec3i(0), 0).r", ""));
 }

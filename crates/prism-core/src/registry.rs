@@ -524,16 +524,8 @@ fn zero_the_outputs_of_raw_passes(def: &mut ToolDef) {
 }
 
 fn may_read_what_other_tools_share(def: &ToolDef, units: &[ShaderUnit]) -> bool {
-    fn stores_data(kind: &ParamKind) -> bool {
-        match kind {
-            ParamKind::List { .. } | ParamKind::Strokes => true,
-            ParamKind::Struct { fields } => fields.iter().any(|field| stores_data(&field.kind)),
-            _ => false,
-        }
-    }
-    let stores_data_of_its_own = def.params.iter().any(|spec| stores_data(&spec.kind));
     (units.iter()).any(|unit| {
-        ToolFunctions::of_unit(&unit.module).may_read_what_other_tools_share(stores_data_of_its_own)
+        ToolFunctions::of_unit(&unit.module).may_read_what_other_tools_share(&def.params)
     })
 }
 
