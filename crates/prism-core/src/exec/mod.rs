@@ -294,6 +294,7 @@ pub(crate) struct Pass {
     coverage: Option<Img>,
     tiles_in_this_render: u64,
     globals_of_the_photo: CoreGlobals,
+    shared_content_tools_may_read: Option<u64>,
 }
 
 const RENDER_CALLER: Caller = Caller::Plan;
@@ -412,6 +413,10 @@ impl Pass {
         let scale = view.scale.get();
         let mut proxy_scale = view.develop.get();
         let core = eng.core_resources(&plan.uniforms.res, &ctx.hold);
+        let some_tool_may_read_what_others_share = (res.record().instances().iter())
+            .any(|tool| eng.registry().may_read_what_other_tools_share(tool.tool()));
+        let shared_content_tools_may_read =
+            some_tool_may_read_what_others_share.then(|| plan.uniforms.res.content());
         let is_binned = matches!(src.original, Some(Original::QuickBinned { .. }));
         let data_gen = plan.layout.host_data.generation();
         assert_eq!(
@@ -474,6 +479,7 @@ impl Pass {
             coverage: None,
             tiles_in_this_render: 1,
             globals_of_the_photo,
+            shared_content_tools_may_read,
         })
     }
 

@@ -144,6 +144,7 @@ impl<'a> Exec<'a> {
             ),
             others,
             (input.frame.pt, self.pass.scale.bits(), region),
+            self.pass.shared_content_tools_may_read,
         );
         let raster_key: Key<MaskLayerKey> = match image_under.flatten() {
             Some(image) => image.derive(raster_inputs),

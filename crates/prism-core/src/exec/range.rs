@@ -40,7 +40,11 @@ impl<'a> Exec<'a> {
             self.ctx.analysis_develop,
             self.pass.plan.layout.host_data.generation(),
         )
-        .derive((scale.bits(), canon.size));
+        .derive((
+            scale.bits(),
+            canon.size,
+            self.pass.shared_content_tools_may_read,
+        ));
         (key, frame, scale)
     }
 

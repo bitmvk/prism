@@ -423,9 +423,12 @@ impl<'a> Exec<'a> {
         } else {
             DEVELOPED_DIRECTLY
         };
-        self.pass
-            .develop_inputs
-            .key((self.pass.scale.bits(), proxy_scale_bits, reqs.base))
+        self.pass.develop_inputs.key((
+            self.pass.scale.bits(),
+            proxy_scale_bits,
+            reqs.base,
+            self.pass.shared_content_tools_may_read,
+        ))
     }
 
     pub(super) fn proxy_content(&self) -> &Key<ProxyContentKey> {

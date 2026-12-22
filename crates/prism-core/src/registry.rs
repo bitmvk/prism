@@ -76,6 +76,7 @@ pub struct ValidatedTool {
     def: Arc<ToolDef>,
     widest_workgroup_invocations: u32,
     reads_frame_placement: bool,
+    may_read_what_other_tools_share: bool,
     shaders: crate::wgsl::assemble::ToolShaders,
 }
 
@@ -108,10 +109,12 @@ impl ValidatedTool {
             .max()
             .unwrap_or(0);
         let reads_frame_placement = reads_frame_placement(&def, &units);
+        let may_read_what_other_tools_share = may_read_what_other_tools_share(&def, &units);
         Ok(Self {
             def: Arc::new(def),
             widest_workgroup_invocations,
             reads_frame_placement,
+            may_read_what_other_tools_share,
             shaders: crate::wgsl::assemble::ToolShaders::of(&units),
         })
     }
@@ -285,6 +288,10 @@ impl Registry {
 
     pub fn tool(&self, id: &ToolId) -> Option<&ToolDef> {
         self.tools.get(id).map(|t| t.def.as_ref())
+    }
+
+    pub(crate) fn may_read_what_other_tools_share(&self, id: &ToolId) -> bool {
+        (self.tools.get(id)).is_some_and(|tool| tool.may_read_what_other_tools_share)
     }
 
     pub fn bitmap_mask(&self) -> &ToolDef {
@@ -514,6 +521,20 @@ fn zero_the_outputs_of_raw_passes(def: &mut ToolDef) {
             pass.form = PassForm::Raw(PassWrites::SomeTexels);
         }
     }
+}
+
+fn may_read_what_other_tools_share(def: &ToolDef, units: &[ShaderUnit]) -> bool {
+    fn stores_data(kind: &ParamKind) -> bool {
+        match kind {
+            ParamKind::List { .. } | ParamKind::Strokes => true,
+            ParamKind::Struct { fields } => fields.iter().any(|field| stores_data(&field.kind)),
+            _ => false,
+        }
+    }
+    let stores_data_of_its_own = def.params.iter().any(|spec| stores_data(&spec.kind));
+    (units.iter()).any(|unit| {
+        ToolFunctions::of_unit(&unit.module).may_read_what_other_tools_share(stores_data_of_its_own)
+    })
 }
 
 fn reads_frame_placement(def: &ToolDef, units: &[ShaderUnit]) -> bool {

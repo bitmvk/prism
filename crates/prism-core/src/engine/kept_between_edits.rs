@@ -5,7 +5,7 @@ use crate::edit::{
 use crate::geom::{Pt, Rect};
 use crate::params::{ParamPath, Params, Stroke, StrokePoint};
 use crate::plan::Layout;
-use crate::render::{Display, NEVER_STALE, Render};
+use crate::render::{Display, NEVER_STALE, Render, Working};
 use crate::testing::Photo;
 use crate::tool::{Length, ToolDef};
 
@@ -319,6 +319,15 @@ fn a_drag_below_a_range_mask_analyses_the_tools_before_the_dragged_one_once() {
     assert!(edited.eng.caches.analyses_kept_by_the_drag().is_empty());
 }
 
+fn halving() -> ToolDef {
+    tool(
+        "test.halve",
+        "",
+        "[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"",
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px * 0.5; }",
+    )
+}
+
 struct Painting {
     edited: Edited,
     brush: InstanceId,
@@ -419,12 +428,7 @@ fn a_preview_keeps_of_a_filters_result_only_what_the_tools_after_it_read() {
         size.w as u64 * size.h as u64 * texel.expect("an uncompressed format") as u64
     };
     let wide = image_filter("test.wide", &format!("reach = {{ render_px = {REACH} }}"));
-    let after_it = tool(
-        "test.after",
-        "",
-        "[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"",
-        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px * 0.5; }",
-    );
+    let after_it = halving();
     let mut edited = Edited::of_a_photo(LARGE_PHOTO, &[wide.clone(), after_it.clone()]);
     let tools = [&wide, &after_it].map(|def| edited.rec.instance(def));
     let dragged = tools[1].id();
@@ -438,4 +442,62 @@ fn a_preview_keeps_of_a_filters_result_only_what_the_tools_after_it_read() {
     let shown = ZOOMED_IN_ON.size();
     let developed = Size::new(shown.w + 2 * REACH, shown.h + 2 * REACH);
     assert_eq!(kept, bytes_of(developed) + bytes_of(shown));
+}
+
+fn mask_reading(id: &str, wgsl_value: &str, params: &str) -> ToolDef {
+    tool(
+        id,
+        "output = \"mask\"",
+        &format!("[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"\n{params}"),
+        &format!("fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {{ return {wgsl_value}; }}"),
+    )
+}
+
+#[test]
+fn a_tool_reading_what_another_tool_stores_follows_edits_of_that_tool() {
+    let flow_of_the_first_dab = "core_data_at(4u)";
+    let peeking = mask_reading("test.peeking", flow_of_the_first_dab, "");
+    let (brush, inside) = (brush(), halving());
+    let mut edited = Edited::with_tools(&[peeking.clone(), brush.clone(), inside.clone()]);
+    let [peeking, painted] = [&peeking, &brush].map(|def| edited.rec.instance(def));
+    let brush_id = painted.id();
+    edited.under_a_mask(peeking, vec![], &inside);
+    edited.under_a_mask(painted, vec![], &inside);
+    let mut shown = Vec::new();
+    for flow in [0.2, 0.9] {
+        let stroke = Stroke {
+            flow,
+            ..stroke(0, 0.05)
+        };
+        edited.set(brush_id, |params| params.set("strokes", vec![stroke]));
+        let view = RenderRequest::full(RenderScale::SOURCE);
+        let live = Render::live_preview(view, brush_id, NEVER_STALE);
+        let render = || (edited.eng.render(&edited.rec, &live, Working).unwrap().0).data;
+        let kept_from_before = render();
+        edited.eng.clear_caches();
+        assert!(kept_from_before == render(), "flow {flow}");
+        shown.push(kept_from_before);
+    }
+    assert!(shown[0] != shown[1]);
+}
+
+#[test]
+fn only_a_tool_that_may_reach_data_it_does_not_store_follows_the_edits_of_others() {
+    const LEVELS: &str = r#"
+[[params]]
+key = "levels"
+label = "Levels"
+kind = { list = { item = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }, default_len = 2, max_len = 2 } }
+"#;
+    let follows_others = |wgsl_value: &str, params: &str| {
+        let def = mask_reading("test.reads", wgsl_value, params);
+        let edited = Edited::with_tools(std::slice::from_ref(&def));
+        (edited.eng.registry()).may_read_what_other_tools_share(&def.id)
+    };
+    assert!(!follows_others("px.r", ""));
+    assert!(!follows_others("core_data_at(p.levels.offset)", LEVELS));
+    assert!(follows_others("core_data_at(0u)", ""));
+    assert!(follows_others("core_data[p.levels.offset]", LEVELS));
+    assert!(follows_others("textureLoad(core_atlas, vec2i(0), 0).r", ""));
+    assert!(follows_others("textureLoad(core_luts, vec3i(0), 0).r", ""));
 }
