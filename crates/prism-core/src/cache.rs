@@ -776,9 +776,12 @@ impl Caches {
     }
 
     pub(crate) fn follow_the_drag(&self, live: Option<InstanceId>) {
+        let Some(of) = live else {
+            return self.end_the_drag();
+        };
         let mut drag = self.drag.lock();
-        if drag.as_ref().map(|drag| drag.of) != live {
-            *drag = live.map(|of| Drag {
+        if drag.as_ref().is_none_or(|drag| drag.of != of) {
+            *drag = Some(Drag {
                 of,
                 passes: HashMap::new(),
                 masks_of_the_layer: HashMap::new(),
@@ -788,15 +791,20 @@ impl Caches {
             });
         }
         drop(drag);
-        match live {
-            Some(_) => self.lend_idle_shares_to_the_drag(),
-            None => {
-                for s in [Store::Frames, Store::MaskLayers] {
-                    let share = self.share(s);
-                    self.store(s).lock().set_budget(share);
-                }
-            }
+        self.lend_idle_shares_to_the_drag();
+    }
+
+    pub(crate) fn end_the_drag(&self) {
+        *self.drag.lock() = None;
+        for s in [Store::Frames, Store::MaskLayers] {
+            let share = self.share(s);
+            self.store(s).lock().set_budget(share);
         }
+    }
+
+    fn stores_after_ending_the_drag(&self) -> impl Iterator<Item = &Leaf<dyn Budgeted>> {
+        self.end_the_drag();
+        Store::ALL.into_iter().map(|s| self.store(s))
     }
 
     pub(crate) fn forget_the_mask_replaced_by_the_drag(
@@ -867,16 +875,16 @@ impl Caches {
     }
 
     pub(crate) fn release_idle(&self) {
-        for s in Store::ALL {
-            self.store(s).lock().clear();
+        for store in self.stores_after_ending_the_drag() {
+            store.lock().clear();
         }
         self.recording_kits.lock().clear();
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn clear(&self) {
-        for s in Store::ALL {
-            self.store(s).lock().clear();
+        for store in self.stores_after_ending_the_drag() {
+            store.lock().clear();
         }
     }
 
@@ -887,8 +895,8 @@ impl Caches {
     }
 
     pub(crate) fn forget_source(&self, id: &str) {
-        for s in Store::ALL {
-            self.store(s).lock().forget_source(id);
+        for store in self.stores_after_ending_the_drag() {
+            store.lock().forget_source(id);
         }
         self.tool_failures.forget_source(id);
     }
@@ -1377,6 +1385,36 @@ mod tests {
             assert!(held_and_promised(&caches) <= most);
             caches.follow_the_drag(None);
             assert_eq!(caches.frames_budget(), share, "the loan ends with the drag");
+        }
+    }
+
+    #[test]
+    fn letting_a_photo_or_every_cache_go_ends_the_drag_that_filled_them() {
+        const DRAGGED: InstanceId = InstanceId(1);
+        let at_full_size = crate::scale::ReadScale::SOURCE.bits();
+        let reaching = |px| ReachPx { x: px, y: px };
+        let endings: [(&str, fn(&Caches)); 4] = [
+            ("the gesture ended", Caches::end_the_drag),
+            ("the photo closed", |caches| caches.forget_source("photo")),
+            ("the app went idle", Caches::release_idle),
+            ("the caches were cleared", Caches::clear),
+        ];
+        for (what, end) in endings {
+            let caches = Caches::new(PHONE_CACHE_TOTAL);
+            caches.follow_the_drag(Some(DRAGGED));
+            caches.the_drag_changed_the_reach(DRAGGED, at_full_size, reaching(1));
+            assert!(caches.the_drag_changed_the_reach(DRAGGED, at_full_size, reaching(2)));
+            end(&caches);
+            assert_eq!(
+                caches.frames_budget(),
+                caches.share(Store::Frames),
+                "{what}, and the frames still borrow"
+            );
+            caches.follow_the_drag(Some(DRAGGED));
+            assert!(
+                !caches.the_drag_changed_the_reach(DRAGGED, at_full_size, reaching(3)),
+                "{what}, and the next drag of the same id still knows the last one"
+            );
         }
     }
 }
