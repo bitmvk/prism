@@ -5092,16 +5092,104 @@ fn batches_landed_on(
     landed
 }
 
+fn the_view_of(rt: &Runtime<State>, job: &tiles::TileBatchJob) -> tiles::TilesInView {
+    tiles::TilesInView {
+        grid: job.grid,
+        range: (job.tx0, job.tx1, job.ty0, job.ty1),
+        drawn: job.version,
+        epoch: rt.state.engine.epoch(),
+    }
+}
+
+fn of_the_original(job: tiles::TileBatchJob) -> tiles::TileBatchJob {
+    tiles::TileBatchJob {
+        grid: tiles::TileGrid {
+            namespace: tiles::TileNamespace::Original,
+            ..job.grid
+        },
+        ..job
+    }
+}
+
+fn off_screen(job: tiles::TileBatchJob) -> tiles::TileBatchJob {
+    tiles::TileBatchJob {
+        is_visible: false,
+        ..job
+    }
+}
+
+fn namespaces_rendered_after_asking_for_both(
+    original_view_of: impl Fn(tiles::TilesInView) -> tiles::TilesInView,
+) -> Vec<(tiles::TileNamespace, bool)> {
+    let rt = opened();
+    let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
+    let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let (reached, started) = std::sync::mpsc::channel();
+    let started = Mutex::new(started);
+    crate::test_seam::on(crate::test_seam::At::TileBatchStarted, move || {
+        let _ = reached.send(());
+        let _ = held.lock().unwrap().recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    let edited = a_whole_level_batch(&rt, &photo);
+    let edited_view = the_view_of(&rt, &edited);
+    let prefetch = tiles::TileBatchJob {
+        tx1: 0,
+        ty1: 0,
+        ..off_screen(a_whole_level_batch(&rt, &photo))
+    };
+    worker.set_jobs(edited_view, vec![edited, prefetch]);
+    wait_for(&started, "the visible batch starts");
+    let original = of_the_original(a_whole_level_batch(&rt, &photo));
+    let original_view = original_view_of(the_view_of(&rt, &original));
+    worker.set_jobs(original_view, vec![original]);
+    drop(release);
+    batches_landed_on(&worker)
+        .into_iter()
+        .map(|r| {
+            let Ok(batch) = r else {
+                panic!("a rendered batch");
+            };
+            (batch.asked.grid.namespace, batch.asked.is_visible)
+        })
+        .collect()
+}
+
+#[test]
+fn asking_for_the_original_of_the_same_view_keeps_the_edited_work_and_renders_it_after_what_shows()
+{
+    use tiles::TileNamespace::{Edited, Original};
+    assert_eq!(
+        namespaces_rendered_after_asking_for_both(|view| view),
+        [(Edited, true), (Original, true), (Edited, false)]
+    );
+}
+
+#[test]
+fn asking_for_the_original_of_another_view_drops_the_edited_work() {
+    use tiles::TileNamespace::Original;
+    let panned = |view: tiles::TilesInView| tiles::TilesInView {
+        range: (view.range.0, view.range.1, view.range.2, view.range.3 + 1),
+        ..view
+    };
+    assert_eq!(
+        namespaces_rendered_after_asking_for_both(panned),
+        [(Original, true)]
+    );
+}
+
 #[test]
 fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
     let worker = Arc::new(tiles::TileWorker::new(&crate::jobs::AppWake::default()));
     let first_start = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let view = the_view_of(&rt, &a_whole_level_batch(&rt, &photo));
     let cancel_it = worker.clone();
     crate::test_seam::on(crate::test_seam::At::TileBatchStarted, move || {
         if first_start.swap(false, Ordering::SeqCst) {
-            cancel_it.set_jobs(Vec::new());
+            cancel_it.set_jobs(view, Vec::new());
         }
     });
     let kept = Arc::new(std::sync::Mutex::new(Some(a_whole_level_batch(
@@ -5110,10 +5198,10 @@ fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
     let keep_it = (worker.clone(), kept.clone());
     crate::test_seam::on(crate::test_seam::At::TileBatchAbandoned, move || {
         if let Some(again) = keep_it.1.lock().unwrap().take() {
-            keep_it.0.set_jobs(vec![again]);
+            keep_it.0.set_jobs(view, vec![again]);
         }
     });
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
     let landed = batches_landed_on(&worker);
     assert!(
         kept.lock().unwrap().is_none(),
@@ -5130,10 +5218,11 @@ fn a_tile_batch_that_finished_but_was_not_drained_is_not_rendered_again() {
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
     let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
+    let view = the_view_of(&rt, &a_whole_level_batch(&rt, &photo));
     let rendered_before = crate::test_seam::visible_tile_batches_rendered();
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
     wait_until_a_finished_batch_waits_to_be_drained(&worker);
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
     let landed = batches_landed_on(&worker);
     assert_eq!(
         crate::test_seam::visible_tile_batches_rendered() - rendered_before,
@@ -5193,12 +5282,13 @@ const BATCHES_WEAKER_THAN_FINAL_AND_VISIBLE: [(&str, WeakerBatch); 5] = [
 fn a_finished_batch_weaker_than_final_and_visible_does_not_swallow_a_final_visible_request() {
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
+    let view = the_view_of(&rt, &a_whole_level_batch(&rt, &photo));
     for (weaker_how, weaker) in BATCHES_WEAKER_THAN_FINAL_AND_VISIBLE {
         let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
         let rendered_before = crate::test_seam::tile_batches_rendered();
-        worker.set_jobs(vec![weaker(a_whole_level_batch(&rt, &photo))]);
+        worker.set_jobs(view, vec![weaker(a_whole_level_batch(&rt, &photo))]);
         wait_until_a_finished_batch_waits_to_be_drained(&worker);
-        worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+        worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
         let landed = batches_landed_on(&worker);
         assert!(
             landed_a_final_visible_batch(&landed),
@@ -5217,19 +5307,23 @@ fn a_running_interactive_batch_does_not_swallow_a_final_request_for_the_same_til
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
     let worker = Arc::new(tiles::TileWorker::new(&crate::jobs::AppWake::default()));
+    let view = the_view_of(&rt, &a_whole_level_batch(&rt, &photo));
     let asked_while_running = Arc::new(std::sync::Mutex::new(Some(a_whole_level_batch(
         &rt, &photo,
     ))));
     let ask_it = (worker.clone(), asked_while_running.clone());
     crate::test_seam::on(crate::test_seam::At::TileBatchStarted, move || {
         if let Some(final_batch) = ask_it.1.lock().unwrap().take() {
-            ask_it.0.set_jobs(vec![final_batch]);
+            ask_it.0.set_jobs(view, vec![final_batch]);
         }
     });
-    worker.set_jobs(vec![tiles::TileBatchJob {
-        quality: Quality::Interactive,
-        ..a_whole_level_batch(&rt, &photo)
-    }]);
+    worker.set_jobs(
+        view,
+        vec![tiles::TileBatchJob {
+            quality: Quality::Interactive,
+            ..a_whole_level_batch(&rt, &photo)
+        }],
+    );
     let landed = batches_landed_on(&worker);
     assert!(
         asked_while_running.lock().unwrap().is_none(),
@@ -5318,7 +5412,8 @@ fn every_kind_of_job_wakes_the_app_when_it_lands() {
     };
     let tile_batch = |wake: &AppWake| -> Running {
         let worker = tiles::TileWorker::new(wake);
-        worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+        let batch = a_whole_level_batch(&rt, &photo);
+        worker.set_jobs(the_view_of(&rt, &batch), vec![batch]);
         Box::new(worker)
     };
     let kinds: [(&str, StartsAJob); 3] = [
@@ -5349,10 +5444,11 @@ fn the_tile_worker_survives_a_panicking_waker() {
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
     let wake = crate::jobs::AppWake::default();
     wake.attach(Arc::new(|| panic!("a waker that panics")));
+    let view = the_view_of(&rt, &a_whole_level_batch(&rt, &photo));
     let worker = tiles::TileWorker::new(&wake);
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
     assert!(batches_landed_on(&worker).iter().any(Result::is_ok));
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo)]);
     assert!(
         batches_landed_on(&worker).iter().any(Result::is_ok),
         "the worker still renders after its waker panicked"
@@ -5364,10 +5460,12 @@ fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered
     let rt = opened();
     let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
     let photo_a = crate::session::Session::none(&crate::jobs::AppWake::default());
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo_a)]);
+    let first = a_whole_level_batch(&rt, &photo_a);
+    let view = the_view_of(&rt, &first);
+    worker.set_jobs(view, vec![first]);
     drop(photo_a);
     let photo_b = crate::session::Session::none(&crate::jobs::AppWake::default());
-    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo_b)]);
+    worker.set_jobs(view, vec![a_whole_level_batch(&rt, &photo_b)]);
     let landed = batches_landed_on(&worker);
     assert!(
         landed

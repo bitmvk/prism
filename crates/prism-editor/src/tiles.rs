@@ -27,6 +27,15 @@ pub(crate) enum TileNamespace {
     Original,
 }
 
+impl TileNamespace {
+    fn other(self) -> Self {
+        match self {
+            Self::Edited => Self::Original,
+            Self::Original => Self::Edited,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TileRef {
     pub namespace: TileNamespace,
@@ -1027,6 +1036,16 @@ pub(crate) struct TilesInView {
 
 pub(crate) type TileRange = (u32, u32, u32, u32);
 
+impl TilesInView {
+    fn shows_the_same_view_as(self, other: Self) -> bool {
+        self.grid.crop == other.grid.crop
+            && self.grid.frame_px == other.grid.frame_px
+            && self.grid.level == other.grid.level
+            && self.range == other.range
+            && self.epoch == other.epoch
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct MarginRingsLanded {
     around: Option<TilesInView>,
@@ -1064,6 +1083,7 @@ struct RunningBatch {
 }
 
 struct TileQueue {
+    asked_for: [Option<TilesInView>; 2],
     epochs: [Epoch; 2],
     cancellations: [Epoch; 2],
     pending: VecDeque<Queued>,
@@ -1094,9 +1114,26 @@ impl TileQueue {
         self.epochs[i] = self.epochs[i].wrapping_add(1);
     }
 
-    fn bump_all_epochs(&mut self) {
-        self.bump_epoch(TileNamespace::Edited);
-        self.bump_epoch(TileNamespace::Original);
+    fn supersede(&mut self, ns: TileNamespace) {
+        self.bump_epoch(ns);
+        self.pending.retain(|q| q.job.grid.namespace != ns);
+    }
+
+    fn supersede_what_this_view_replaces(&mut self, view: TilesInView) {
+        let ns = view.grid.namespace;
+        self.supersede(ns);
+        if self.asked_for[Self::ns_idx(ns.other())]
+            .is_some_and(|before| !before.shows_the_same_view_as(view))
+        {
+            self.supersede(ns.other());
+        }
+        self.asked_for[Self::ns_idx(ns)] = Some(view);
+    }
+
+    fn put_the_visible_work_first(&mut self) {
+        self.pending
+            .make_contiguous()
+            .sort_by_key(|queued| !queued.job.is_visible);
     }
 
     fn cancellation_for(&self, ns: TileNamespace) -> Epoch {
@@ -1215,6 +1252,7 @@ impl TileWorker {
         let wake = wake.clone();
         let shared = Arc::new(TileShared {
             queue: Mutex::new(TileQueue {
+                asked_for: [None, None],
                 epochs: [0, 0],
                 cancellations: [0, 0],
                 pending: VecDeque::new(),
@@ -1246,10 +1284,13 @@ impl Drop for TileWorker {
 }
 
 impl TileWorker {
-    pub(crate) fn set_jobs(&self, mut jobs: Vec<TileBatchJob>) {
+    pub(crate) fn set_jobs(&self, view: TilesInView, mut jobs: Vec<TileBatchJob>) {
+        assert!(
+            jobs.iter().all(|j| j.grid.namespace == view.grid.namespace),
+            "a view asks for the tiles of one namespace"
+        );
         let mut g = self.shared.lock();
-        g.bump_all_epochs();
-        g.pending.clear();
+        g.supersede_what_this_view_replaces(view);
         jobs.retain(|j| !g.has_finished_undrained(j));
         let running_key = g.running.as_ref().map(|r| r.key);
         let before = jobs.len();
@@ -1270,6 +1311,7 @@ impl TileWorker {
             let epoch = g.epoch_for(j.grid.namespace);
             g.pending.push_back(Queued { epoch, job: j });
         }
+        g.put_the_visible_work_first();
         drop(g);
         self.shared.work.notify_one();
     }

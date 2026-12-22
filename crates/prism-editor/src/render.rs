@@ -629,7 +629,7 @@ impl State {
             }
         }
 
-        self.tile_worker.set_jobs(jobs);
+        self.tile_worker.set_jobs(around, jobs);
         if (ns == tiles::TileNamespace::Edited || self.session.original.holding())
             && self.tile_worker.has_visible_pending_for(ns)
         {
