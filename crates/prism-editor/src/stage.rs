@@ -1786,7 +1786,8 @@ pub(crate) fn photo_stage(
         aspect,
         baked: ref baked_zoom,
     } = *lay;
-    let preview = if s.has_preview {
+    let picture_on_stage = s.picture_on_stage();
+    let preview = if let Some(picture) = picture_on_stage {
         let mut p = el()
             .key(crate::stage::keys::PREVIEW)
             .w_full()
@@ -1828,7 +1829,7 @@ pub(crate) fn photo_stage(
         if baked_zoom.is_zoomed() {
             let [ix, iy, iw, ih] = baked_zoom.image_rect(stage_size, aspect).to_xywh();
             scale_layer = scale_layer.child(
-                s.preview
+                picture
                     .paint(el(), ImageFilter::Linear)
                     .key(crate::stage::keys::PREVIEW_FIT)
                     .absolute(ix, iy)
@@ -1961,7 +1962,7 @@ pub(crate) fn photo_stage(
             let fit_pixels = if original_pixels_ready && let Some(orig) = s.session.original.fit() {
                 &orig.pixels
             } else {
-                &s.preview
+                picture
             };
             let unplaced = original_pixels_ready
                 && s.session
@@ -2104,7 +2105,7 @@ pub(crate) fn photo_stage(
         preview = preview.child(badge);
     }
     preview = preview.children(photo_adjust::overlay(s));
-    if s.has_preview
+    if picture_on_stage.is_some()
         && !s.session.stage.chrome_hidden
         && (s.session.shown.show_render_indicator || s.waiting_on_open_or_export())
     {
@@ -2179,7 +2180,7 @@ pub(crate) fn photo_stage(
             .child(pill);
         preview = preview.child(reset_btn);
     }
-    if s.has_preview {
+    if picture_on_stage.is_some() {
         preview = col()
             .key(crate::stage::keys::PREVIEW_STAGE)
             .w_full()

@@ -304,7 +304,12 @@ pub(crate) fn shown_image<'s>(
             Drawn::Opaque,
         )
     };
-    overlay().or_else(preview).or_else(original).or_else(tile)
+    let early = || shown(s.picture_on_stage()?, whole, None, false, Drawn::Opaque);
+    overlay()
+        .or_else(preview)
+        .or_else(original)
+        .or_else(tile)
+        .or_else(early)
 }
 
 #[cfg(test)]

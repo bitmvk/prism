@@ -53,7 +53,7 @@ impl State {
     }
 
     pub(crate) fn preview_aspect(&self) -> crate::geometry::Aspect {
-        if let Some(aspect) = self.view_aspect() {
+        if let Some(aspect) = self.early_picture_aspect().or_else(|| self.view_aspect()) {
             aspect
         } else if self.session.shown.frame_px.width > 0 && self.session.shown.frame_px.height > 0 {
             crate::geometry::Aspect::of_frame(self.session.shown.frame_px)
@@ -2733,36 +2733,11 @@ fn poll_the_engine(s: &mut State) -> Needs {
 }
 
 fn poll_the_open(s: &mut State) -> Needs {
-    let embedded = show_the_embedded_preview(s);
+    let embedded = s.poll_the_embedded_preview();
     let Some(r) = s.opening.as_mut().and_then(|o| o.opened.take()) else {
         return embedded;
     };
     s.open_result(r);
-    Needs::REBUILD
-}
-
-fn show_the_embedded_preview(s: &mut State) -> Needs {
-    let (slot, its_session) = match &s.opening {
-        Some(opening) => (&opening.embedded, opening.id()),
-        None => (&s.session.shown.awaited_preview, s.session.id()),
-    };
-    let Some(emb) = slot.take() else {
-        return Needs::NOTHING;
-    };
-    if emb.session_id != its_session
-        || s.session.shown.open_stage != OpenStage::None
-        || emb.w == 0
-        || emb.h == 0
-        || emb.rgba.is_empty()
-    {
-        return Needs::NOTHING;
-    }
-    s.set_preview_rgba(emb.w, emb.h, &emb.rgba);
-    s.has_preview = true;
-    s.session.shown.frame_px = ImageSize::new(emb.w, emb.h);
-    s.session.shown.base_frame_px = ImageSize::new(emb.w, emb.h);
-    s.session.shown.embedded_session = emb.session_id;
-    s.set_open_stage(OpenStage::Embedded);
     Needs::REBUILD
 }
 

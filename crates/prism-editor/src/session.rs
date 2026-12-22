@@ -142,7 +142,6 @@ pub(crate) struct ShownPreview {
     pub(crate) fit: crate::session::view::FitBase,
     pub(crate) open_stage: crate::open::OpenStage,
     pub(crate) uses_binned_stage: bool,
-    pub(crate) embedded_session: SessionId,
     pub(crate) awaited_preview: EmbeddedSlot,
     pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
@@ -413,6 +412,7 @@ pub(crate) struct Opening {
     next_jobs: SessionJobs,
     pub(crate) opened: Background<Result<Opened, OpenErr>>,
     pub(crate) embedded: EmbeddedSlot,
+    pub(crate) early_picture: Option<crate::gpu_image::GpuImage>,
     library_photo: Option<crate::library::PhotoId>,
 }
 
@@ -422,6 +422,7 @@ impl Opening {
             next_jobs: SessionJobs::new(wake),
             opened: wake.background(),
             embedded: EmbeddedSlot::default(),
+            early_picture: None,
             library_photo,
         }
     }

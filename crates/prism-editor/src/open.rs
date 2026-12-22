@@ -1,5 +1,7 @@
 use super::*;
 use crate::document::DrawnVersion;
+use crate::geometry::ImageSize;
+use crate::gpu_image::GpuImage;
 use crate::session::SessionLife;
 use prism_core::io::{ReadSeek, SourceIo};
 use prism_core::tool::Caller;
@@ -11,6 +13,11 @@ pub(crate) enum OpenStage {
     Embedded,
     Binned,
     Full,
+}
+
+fn frame_of(picture: &GpuImage) -> ImageSize {
+    let (width, height) = picture.size();
+    ImageSize::new(width, height)
 }
 
 struct Unsaved;
@@ -84,10 +91,9 @@ pub(crate) fn key_of(hash: u64, len: u64) -> SourceId {
 }
 
 pub(crate) struct EmbeddedOut {
-    pub(crate) session_id: crate::session::SessionId,
-    pub(crate) w: u32,
-    pub(crate) h: u32,
-    pub(crate) rgba: Vec<u8>,
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
 }
 
 #[derive(Clone, Default)]
@@ -151,6 +157,51 @@ impl OpenErr {
 }
 
 impl State {
+    fn early_picture_on_stage(&self) -> Option<&GpuImage> {
+        let early = self.opening.as_ref()?.early_picture.as_ref();
+        early.filter(|_| !self.has_preview)
+    }
+
+    pub(crate) fn picture_on_stage(&self) -> Option<&GpuImage> {
+        match self.has_preview {
+            true => Some(&self.preview),
+            false => self.early_picture_on_stage(),
+        }
+    }
+
+    pub(crate) fn early_picture_aspect(&self) -> Option<crate::geometry::Aspect> {
+        let early = self.early_picture_on_stage()?;
+        Some(crate::geometry::Aspect::of_frame(frame_of(early)))
+    }
+
+    pub(crate) fn poll_the_embedded_preview(&mut self) -> crate::needs::Needs {
+        let slot = match &self.opening {
+            Some(opening) => &opening.embedded,
+            None => &self.session.shown.awaited_preview,
+        };
+        let (Some(out), Some(eng)) = (slot.take(), self.engine.get()) else {
+            return crate::needs::Needs::NOTHING;
+        };
+        let early = GpuImage::upload(eng, out.w, out.h, &out.rgba);
+        if early.mark().is_none() {
+            return crate::needs::Needs::NOTHING;
+        }
+        match &mut self.opening {
+            Some(opening) => opening.early_picture = Some(early),
+            None if !self.has_preview => self.show_until_the_first_render(early),
+            None => return crate::needs::Needs::NOTHING,
+        }
+        crate::needs::Needs::REBUILD
+    }
+
+    fn show_until_the_first_render(&mut self, early: GpuImage) {
+        self.session.shown.frame_px = frame_of(&early);
+        self.session.shown.base_frame_px = frame_of(&early);
+        self.set_preview(early);
+        self.has_preview = true;
+        self.set_open_stage(OpenStage::Embedded);
+    }
+
     pub(crate) fn set_open_stage(&mut self, stage: OpenStage) {
         if self.session.shown.open_stage != stage {
             self.session.shown.open_stage = stage;
@@ -244,7 +295,7 @@ impl State {
     }
 
     pub(crate) fn land_an_open(&mut self, o: Opened) {
-        let opening = match self.opening.take() {
+        let mut opening = match self.opening.take() {
             Some(opening) if opening.id() == o.session_id => opening,
             other => {
                 self.opening = other;
@@ -254,30 +305,21 @@ impl State {
         let library_photo = opening.library_photo();
         library_ui::save_now(self);
         self.preview_asks.supersede();
-        let embedded_preview_on_screen = self.session.shown.open_stage == OpenStage::Embedded
-            && self.session.shown.embedded_session == o.session_id
-            && self.has_preview;
-        let emb_frame_px = self.session.shown.frame_px;
-        let awaited_preview = opening.embedded.clone();
+        let early_picture = opening.early_picture.take();
+        let awaited_preview = std::mem::take(&mut opening.embedded);
         let use_binned_stage = o.use_binned_stage;
         crate::diag::log(format!(
             "open_photo landed name={} binned={use_binned_stage}",
             o.name
         ));
-        let session_id = o.session_id;
         self.close_what_belongs_to_the_photo_being_left();
         let (session, not_followed) = crate::session::Session::of_an_open(opening, o);
         self.replace_session(session);
         self.report_contexts_not_followed(not_followed);
-        if embedded_preview_on_screen {
-            self.has_preview = true;
-            self.session.shown.frame_px = emb_frame_px;
-            self.session.shown.base_frame_px = emb_frame_px;
-            self.session.shown.open_stage = OpenStage::Embedded;
-            self.session.shown.embedded_session = session_id;
-        } else {
-            self.stop_showing_the_preview();
-            self.session.shown.awaited_preview = awaited_preview;
+        self.stop_showing_the_preview();
+        match early_picture {
+            Some(early) => self.show_until_the_first_render(early),
+            None => self.session.shown.awaited_preview = awaited_preview,
         }
         self.session.shown.uses_binned_stage = use_binned_stage;
         self.render(Quality::Final);
@@ -402,12 +444,7 @@ fn publish_embedded_preview(
     if w == 0 || h == 0 || rgba.is_empty() || life.ended() {
         return;
     }
-    slot.publish(EmbeddedOut {
-        session_id: life.id(),
-        w,
-        h,
-        rgba,
-    });
+    slot.publish(EmbeddedOut { w, h, rgba });
     wake.wake();
 }
 

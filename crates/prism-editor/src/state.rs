@@ -148,13 +148,6 @@ impl State {
         self.session.published.publish(readbacks, crop_view_now)
     }
 
-    pub(crate) fn set_preview_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
-        if let Some(eng) = self.engine.get() {
-            let image = GpuImage::upload(eng, w, h, rgba);
-            self.set_preview(image);
-        }
-    }
-
     pub(crate) fn phone(&self) -> bool {
         self.layout == Layout::Phone
     }

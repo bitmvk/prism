@@ -3422,6 +3422,153 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
     assert_eq!(preview_long_edge(&rt.state), fit_long_edge(&rt.state));
 }
 
+const COMPRESSION_TAG: u16 = 259;
+const COMPRESSION_NO_DECODER_KNOWS: u16 = 65_000;
+const FIRST_IFD_AT: usize = 8;
+const IFD_ENTRY_BYTES: usize = 12;
+
+fn raw_with_a_preview_that_cannot_be_developed(w: u32, h: u32) -> Vec<u8> {
+    let mut dng = synthetic_dng_with_preview(w, h, 1, true);
+    let entries = u16::from_le_bytes([dng[FIRST_IFD_AT], dng[FIRST_IFD_AT + 1]]) as usize;
+    let compression = (0..entries)
+        .map(|i| FIRST_IFD_AT + 2 + i * IFD_ENTRY_BYTES)
+        .find(|at| dng[*at..at + 2] == COMPRESSION_TAG.to_le_bytes())
+        .expect("a compression tag");
+    dng[compression + 8..compression + 10]
+        .copy_from_slice(&COMPRESSION_NO_DECODER_KNOWS.to_le_bytes());
+    dng
+}
+
+fn picture_on_stage_size(s: &State) -> Option<(u32, u32)> {
+    s.picture_on_stage().map(|picture| picture.size())
+}
+
+fn failed_to_open(s: &State) -> bool {
+    toast_text(s).starts_with("Could not open") && idle(s)
+}
+
+#[test]
+fn the_early_picture_of_a_failed_open_leaves_the_stage_with_it() {
+    hold_the_full_decode_until_the_preview_finishes();
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let unreadable = raw_with_a_preview_that_cannot_be_developed(3600, 2400);
+    open_via(&mut rt, "damaged.dng", unreadable);
+    settle(&mut rt, "the failed open", failed_to_open);
+    assert_eq!(picture_on_stage_size(&rt.state), None);
+    assert!(rt.find(crate::stage::keys::PREVIEW_FIT).is_none());
+    assert!(texts(&rt).iter().any(|t| t == "No photo yet"));
+
+    open_via(
+        &mut rt,
+        "portrait.dng",
+        synthetic_dng_with_preview(3600, 2400, 6, true),
+    );
+    settle_checking(
+        &mut rt,
+        "the next open",
+        |s| s.session.shown.open_stage == OpenStage::Full && idle(s),
+        |rt, frame| {
+            if let Some((w, h)) = picture_on_stage_size(&rt.state) {
+                assert!(h > w, "frame {frame} shows the failed photo: {w}x{h}");
+            }
+        },
+    );
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Embedded, OpenStage::Binned, OpenStage::Full],
+        "the next photo shows its own preview"
+    );
+}
+
+#[test]
+fn a_failed_open_never_puts_its_picture_over_the_open_photo() {
+    let (preview_finished, finished) = std::sync::mpsc::channel::<()>();
+    let finished = Mutex::new(finished);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    crate::test_seam::on(crate::test_seam::At::PreviewRendered, move || {
+        let _ = finished
+            .lock()
+            .unwrap()
+            .recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    open_via(&mut rt, "kept.png", photo_png());
+    settle(&mut rt, "the photo lands", |s| {
+        s.session.doc.rec().is_some()
+    });
+    assert!(!rt.state.has_preview, "its first render is still running");
+    let kept = rt.state.session.id();
+
+    hold_the_full_decode_until_the_preview_finishes();
+    let unreadable = raw_with_a_preview_that_cannot_be_developed(3600, 2400);
+    open_via(&mut rt, "damaged.dng", unreadable);
+    settle(&mut rt, "the failed open", |s| {
+        toast_text(s).starts_with("Could not open")
+    });
+    assert_eq!(rt.state.session.id(), kept);
+    assert_eq!(rt.state.session.shown.open_stage, OpenStage::None);
+    assert_eq!(picture_on_stage_size(&rt.state), None);
+
+    drop(preview_finished);
+    settle(&mut rt, "the kept photo is back", |s| {
+        s.has_preview && idle(s)
+    });
+    assert_photo_visible_this_frame(&rt, "the kept photo");
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
+}
+
+#[test]
+fn a_failed_open_over_a_shown_photo_leaves_its_picture_as_it_was() {
+    let mut rt = opened();
+    let shown = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
+    hold_the_full_decode_until_the_preview_finishes();
+    let unreadable = raw_with_a_preview_that_cannot_be_developed(3600, 2400);
+    open_via(&mut rt, "damaged.dng", unreadable);
+    settle_checking(&mut rt, "the failed open", failed_to_open, |rt, frame| {
+        assert_photo_visible_this_frame(rt, &format!("frame {frame}"));
+        assert_eq!(picture_on_stage_size(&rt.state), Some((320, 200)));
+    });
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
+    assert_eq!(
+        rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap(),
+        shown
+    );
+}
+
+#[test]
+fn the_early_picture_of_the_next_photo_waits_for_its_open_and_takes_over_without_a_blank() {
+    let mut rt = opened();
+    crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::OpenStage(_)));
+    let left = rt.state.session.id();
+    hold_the_full_decode_until_the_preview_finishes();
+    open_via(
+        &mut rt,
+        "portrait.dng",
+        synthetic_dng_with_preview(3600, 2400, 6, true),
+    );
+    settle_checking(
+        &mut rt,
+        "the next open",
+        |s| s.session.shown.open_stage == OpenStage::Full && idle(s) && s.session.id() != left,
+        |rt, frame| {
+            assert_photo_visible_this_frame(rt, &format!("frame {frame}"));
+            let (w, h) = picture_on_stage_size(&rt.state).expect("a picture on every frame");
+            assert_eq!(
+                h > w,
+                rt.state.session.id() != left,
+                "frame {frame}: the picture belongs to the photo the editor shows"
+            );
+        },
+    );
+    assert_eq!(
+        crate::test_seam::open_stages(),
+        [OpenStage::Embedded, OpenStage::Binned, OpenStage::Full]
+    );
+}
+
 #[test]
 fn a_large_photo_without_a_mosaic_opens_in_one_full_render() {
     const SIZE: [u32; 2] = [3600, 2400];
