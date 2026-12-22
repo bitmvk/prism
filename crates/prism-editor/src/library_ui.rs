@@ -1531,7 +1531,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         tx.wake_after(wait);
     }
     if !s.phone() {
-        changed |= desk::poll(s);
+        changed |= desk::poll(s, clock, tx);
     }
     changed |= land_the_import_copies(s);
     if s.lib.screen() == Screen::Picker && s.lib.picker.items.is_none() {

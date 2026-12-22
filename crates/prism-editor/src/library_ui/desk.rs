@@ -16,6 +16,7 @@ use screen::*;
 const RECENT_HOURS: i64 = 7 * 24;
 const META_QUEUED_AT_MOST: usize = 48;
 const META_QUEUED_REFILLED_BELOW: usize = META_QUEUED_AT_MOST / 4;
+const META_COMMIT_INTERVAL: Duration = Duration::from_millis(300);
 const RAW_EXTENSIONS: [&str; 12] = [
     "nef", "cr2", "cr3", "arw", "dng", "raf", "orf", "rw2", "pef", "srw", "nrw", "raw",
 ];
@@ -158,6 +159,8 @@ pub(crate) struct Desk {
     scans: Jobs<String, Vec<(String, String)>>,
     scanned: bool,
     meta_jobs: Jobs<PhotoId, (PhotoId, Meta)>,
+    meta_found: Vec<(PhotoId, Meta)>,
+    meta_commits: OncePer,
     counts: Kept<CountsKey, DeskCounts>,
     rows: Kept<RowsKey, Vec<Item>>,
 }
@@ -181,6 +184,8 @@ impl Desk {
             scans: wake.pool("prism-scan", 1),
             scanned: false,
             meta_jobs: wake.pool("prism-meta", 2),
+            meta_found: Vec::new(),
+            meta_commits: OncePer::new(META_COMMIT_INTERVAL),
             counts: Kept::new(crate::test_seam::Seen::DeskCountsComputed),
             rows: Kept::new(crate::test_seam::Seen::DeskRowsLaidOut),
         }
@@ -188,10 +193,11 @@ impl Desk {
 }
 
 fn is_raw(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    RAW_EXTENSIONS
-        .iter()
-        .any(|x| lower.ends_with(&format!(".{x}")))
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        RAW_EXTENSIONS
+            .iter()
+            .any(|x| extension.eq_ignore_ascii_case(x))
+    })
 }
 
 fn folder_prefix(folder: &str) -> String {
@@ -201,7 +207,8 @@ fn folder_prefix(folder: &str) -> String {
 }
 
 fn under(uri: &str, folder: &str) -> bool {
-    uri.starts_with(&folder_prefix(folder))
+    uri.strip_prefix(folder.trim_end_matches(MAIN_SEPARATOR))
+        .is_some_and(|rest| rest.starts_with(MAIN_SEPARATOR))
 }
 
 pub(super) fn folder_name(folder: &str) -> String {
@@ -210,7 +217,7 @@ pub(super) fn folder_name(folder: &str) -> String {
         .map_or_else(|| folder.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-pub(crate) fn poll(s: &mut State) -> bool {
+pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if !s.lib.desk.scanned {
         s.lib.desk.scanned = true;
@@ -229,15 +236,30 @@ pub(crate) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     for (_, r) in s.lib.desk.meta_jobs.take_done() {
-        if let Ok((id, m)) = r {
-            s.lib.library.set_meta(id, m);
-            changed = true;
+        if let Ok((id, m)) = r
+            && s.lib.library.meta(id) != Some(&m)
+        {
+            s.lib.desk.meta_found.push((id, m));
         }
     }
     queue_meta_to_read(s);
     let reading_settled = !s.lib.library.has_meta_to_read() && !s.lib.desk.meta_jobs.busy();
+    changed |= commit_meta_read(s, reading_settled, clock, tx);
     s.lib.library.save_meta_read(reading_settled);
     changed
+}
+
+fn commit_meta_read(s: &mut State, reading_settled: bool, clock: f64, tx: &mut Tx) -> bool {
+    let lib = &mut s.lib;
+    let nothing_found = lib.desk.meta_found.is_empty();
+    if nothing_found || !(reading_settled || lib.desk.meta_commits.is_due(clock, tx)) {
+        return false;
+    }
+    lib.desk.meta_commits.took_its_turn(clock);
+    for (id, meta) in lib.desk.meta_found.drain(..) {
+        lib.library.set_meta(id, meta);
+    }
+    true
 }
 
 fn queue_meta_to_read(s: &mut State) {
@@ -370,7 +392,7 @@ fn count(
             .collect(),
         ..DeskCounts::default()
     };
-    let mut subfolders: Vec<std::collections::BTreeMap<String, PlacedAndReading>> =
+    let mut subfolders: Vec<std::collections::BTreeMap<&str, PlacedAndReading>> =
         vec![Default::default(); folders.len()];
     let prefixes: Vec<String> = folders.iter().map(|f| folder_prefix(f)).collect();
     for p in lib.photos_placed_or_held() {
@@ -382,7 +404,7 @@ fn count(
             counts.folders[i].photos.add(held);
             if let Some((first, _)) = rest.split_once(MAIN_SEPARATOR) {
                 subfolders[i]
-                    .entry(format!("{prefix}{first}"))
+                    .entry(&p.uri[..prefix.len() + first.len()])
                     .or_default()
                     .add(held);
             }
@@ -401,7 +423,10 @@ fn count(
         }
     }
     for (f, subs) in counts.folders.iter_mut().zip(subfolders) {
-        f.subfolders = subs.into_iter().collect();
+        f.subfolders = subs
+            .into_iter()
+            .map(|(subfolder, photos)| (subfolder.to_string(), photos))
+            .collect();
     }
     counts
 }
@@ -500,6 +525,16 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_raw_file_is_known_by_its_extension_in_either_case() {
+        for name in ["a.dng", "a.DNG", "a.b.Cr3"] {
+            assert!(is_raw(name), "{name}");
+        }
+        for name in ["a.jpg", "dng", "a.dng.jpg", "adng"] {
+            assert!(!is_raw(name), "{name}");
+        }
+    }
 
     #[test]
     fn the_info_panels_preview_of_a_very_tall_photo_keeps_its_own_shape_limit() {

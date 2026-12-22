@@ -4966,6 +4966,63 @@ fn a_second_desk_library_frame_with_nothing_changed_walks_no_photos_and_lays_out
     );
 }
 
+const PHOTOS_TAKING_MANY_ROUNDS_OF_METADATA_JOBS: usize = 500;
+
+fn read_all_metadata_while_the_clock_stands_still(rt: &mut Rt) {
+    for _ in 0..3000 {
+        rt.frame(0.0);
+        if !rt.state.lib.library.has_meta_to_read() && idle(&rt.state) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the metadata is still being read");
+}
+
+#[test]
+fn metadata_read_from_disk_is_applied_in_batches_and_unchanged_metadata_redraws_nothing() {
+    use crate::test_seam::Seen::{DeskCountsComputed, ViewBuilt};
+    let dir = temp_dir("meta-batches");
+    let found: Vec<(String, String)> = (0..PHOTOS_TAKING_MANY_ROUNDS_OF_METADATA_JOBS)
+        .map(|i| {
+            let path = dir.join(format!("{i}.dng"));
+            std::fs::write(&path, b"x").unwrap();
+            (path.to_string_lossy().into_owned(), format!("{i}.dng"))
+        })
+        .collect();
+    let mut rt = desk_on(phone());
+    settle(&mut rt, "quiet", idle);
+    let counted = walks(DeskCountsComputed);
+    rt.update(move |s, _| {
+        let ids = s
+            .lib
+            .library
+            .import(&found, 1, crate::library::OncePlaced::Nothing);
+        let placed: Vec<(PhotoId, Option<f32>)> =
+            ids.into_iter().map(|id| (id, Some(1.5))).collect();
+        assert!(s.lib.library.place_with_aspects_read(&placed));
+    });
+    read_all_metadata_while_the_clock_stands_still(&mut rt);
+    let every_placed_photo_has_its_metadata = rt
+        .state
+        .lib
+        .library
+        .placed()
+        .all(|p| rt.state.lib.library.meta(p.id).is_some());
+    assert!(every_placed_photo_has_its_metadata);
+    let recounts = walks(DeskCountsComputed) - counted;
+    assert!(
+        recounts <= 3,
+        "the placing, the first batch and the rest: {recounts} counts"
+    );
+    let built = walks(ViewBuilt);
+    rt.update(|s, _| s.lib.library.read_all_meta_again());
+    read_all_metadata_while_the_clock_stands_still(&mut rt);
+    let rebuilt = walks(ViewBuilt) - built;
+    assert!(rebuilt <= 1, "only the update itself: {rebuilt} builds");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_metadata_change_that_does_not_move_a_photo_re_justifies_nothing() {
     use crate::test_seam::Seen::{DeskRowsLaidOut, LibraryShownComputed};

@@ -1214,6 +1214,11 @@ impl Library {
         self.get(id)?.meta.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn read_all_meta_again(&mut self) {
+        self.meta_to_read = self.photos.iter().map(|p| p.id).collect();
+    }
+
     pub(crate) fn has_meta_to_read(&self) -> bool {
         !self.meta_to_read.is_empty()
     }
