@@ -76,7 +76,7 @@ fn core_names() -> &'static HashSet<String> {
         for m in CORE_MODULES {
             src.push_str(m.wgsl);
         }
-        declared_names(&naga::front::wgsl::parse_str(&src).expect("core modules parse"))
+        names_declared_by_the_app(&src)
     })
 }
 
@@ -949,8 +949,11 @@ pub fn serialize_params(
     buf
 }
 
-fn declared_names(m: &naga::Module) -> HashSet<String> {
-    let mut s = HashSet::new();
+fn declared_names(m: &naga::Module, words: &[Word]) -> HashSet<String> {
+    let names_naga_drops_from_some = module_constants_and_aliases(words);
+    let mut s: HashSet<String> = (names_naga_drops_from_some.into_iter())
+        .map(str::to_string)
+        .collect();
     s.extend(m.types.iter().filter_map(|(_, t)| t.name.clone()));
     s.extend(m.functions.iter().filter_map(|(_, f)| f.name.clone()));
     s.extend(
@@ -965,9 +968,12 @@ fn declared_names(m: &naga::Module) -> HashSet<String> {
 
 fn prelude_names() -> &'static HashSet<String> {
     static N: OnceLock<HashSet<String>> = OnceLock::new();
-    N.get_or_init(|| {
-        declared_names(&naga::front::wgsl::parse_str(prelude()).expect("prelude parses"))
-    })
+    N.get_or_init(|| names_declared_by_the_app(prelude()))
+}
+
+fn names_declared_by_the_app(wgsl: &str) -> HashSet<String> {
+    let module = naga::front::wgsl::parse_str(wgsl).expect("the app's own shaders parse");
+    declared_names(&module, &words(&without_comments(wgsl)))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1368,19 +1374,17 @@ pub(crate) fn mangle_names(
     prefix: &str,
 ) -> Result<(String, HashSet<String>), ShaderError> {
     let module = parse(&format!("{}\n{block}", prelude()))?;
-    let names: HashSet<String> = declared_names(&module)
+    let code = without_comments(block);
+    let words = words(&code);
+    let names: HashSet<String> = declared_names(&module, &words)
         .difference(prelude_names())
         .cloned()
         .collect();
-    let code = without_comments(block);
-    let words = words(&code);
-    let names_naga_drops_from_some = module_constants_and_aliases(&words);
     let mut out = String::with_capacity(block.len() + 64);
     let mut last = 0;
     for word in &words {
-        let is_the_tools =
-            names.contains(word.text) || names_naga_drops_from_some.contains(word.text);
-        if is_the_tools && !word.names_a_struct_member() && !word.names_an_attribute() {
+        if names.contains(word.text) && !word.names_a_struct_member() && !word.names_an_attribute()
+        {
             out.push_str(&block[last..word.range.start]);
             out.push_str(prefix);
             last = word.range.start;
