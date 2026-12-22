@@ -1143,8 +1143,32 @@ pub fn parse(src: &str) -> Result<naga::Module, ShaderError> {
 
 pub fn validate(src: &str) -> Result<naga::Module, ShaderError> {
     let module = parse(src)?;
-    validate_module(&module).map_err(|e| validation_error(src, &e))?;
+    validate_source(src, &module)?;
     Ok(module)
+}
+
+fn validate_source(
+    src: &str,
+    module: &naga::Module,
+) -> Result<naga::valid::ModuleInfo, ShaderError> {
+    validate_module(module).map_err(|e| validation_error(src, &e))
+}
+
+#[derive(Debug)]
+pub(crate) struct ValidatedModule {
+    pub(crate) module: std::sync::Arc<naga::Module>,
+    pub(crate) info: naga::valid::ModuleInfo,
+}
+
+impl ValidatedModule {
+    pub(crate) fn of_source(src: &str) -> Result<Self, ShaderError> {
+        let module = parse(src)?;
+        let info = validate_source(src, &module)?;
+        Ok(Self {
+            module: std::sync::Arc::new(module),
+            info,
+        })
+    }
 }
 
 pub(crate) fn validate_module(

@@ -1484,6 +1484,14 @@ pub fn create_shader_module(device: &wgpu::Device, module: &naga::Module) -> wgp
     )
     .validate(module)
     .unwrap_or_else(|e| panic!("a shader Prism assembled validates: {e:?}"));
+    create_validated_shader_module(device, module, &info)
+}
+
+fn create_validated_shader_module(
+    device: &wgpu::Device,
+    module: &naga::Module,
+    info: &naga::valid::ModuleInfo,
+) -> wgpu::ShaderModule {
     let checked = if cfg!(target_os = "android") && is_arm_mali_vulkan(&device.adapter_info()) {
         naga::proc::BoundsCheckPolicy::Unchecked
     } else {
@@ -1500,7 +1508,7 @@ pub fn create_shader_module(device: &wgpu::Device, module: &naga::Module) -> wgp
         },
         ..Default::default()
     };
-    let spirv = naga::back::spv::write_vec(module, &info, &options, None)
+    let spirv = naga::back::spv::write_vec(module, info, &options, None)
         .unwrap_or_else(|e| panic!("a valid shader has a SPIR-V form: {e}"));
     device.create_shader_spv(&spirv)
 }
@@ -1631,7 +1639,12 @@ fn compile(gpu: &GpuContext, unit: &ShaderUnit, loop_budget: bool) -> Compiled {
         bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1]), Some(&layouts[2])],
         immediate_size: 0,
     });
-    let module = create_shader_module(device, &unit.shader(loop_budget));
+    let module = match unit.validated(loop_budget) {
+        Some(validated) => {
+            create_validated_shader_module(device, &validated.module, &validated.info)
+        }
+        None => create_shader_module(device, &unit.shader(loop_budget)),
+    };
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
         layout: Some(&pipeline_layout),

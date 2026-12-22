@@ -35,10 +35,7 @@ impl PassReads {
         }
     }
 
-    pub(crate) fn of(module: &naga::Module) -> Self {
-        let Ok(info) = super::validate_module(module) else {
-            return Self::everything();
-        };
+    pub(crate) fn of(module: &naga::Module, info: &naga::valid::ModuleInfo) -> Self {
         let [entry] = module.entry_points.as_slice() else {
             return Self::everything();
         };
@@ -61,7 +58,7 @@ impl PassReads {
                 PARAMS_GROUP if binding.binding == PARAMS_UNIFORM_BINDING => {
                     let mut walk = UniformWalk {
                         module,
-                        info: &info,
+                        info,
                         uniform: global,
                         read: Vec::new(),
                         walked: HashSet::new(),
@@ -224,7 +221,7 @@ mod tests {
     const CURVE: Range<usize> = 16..32;
     const PARAMS: Range<usize> = 0..32;
 
-    fn reads_of_a_pass_whose_run_returns(body: &str, helpers: &str) -> PassReads {
+    fn pass_whose_run_returns(body: &str, helpers: &str) -> crate::wgsl::ValidatedModule {
         let src = format!(
             "struct Globals {{ scale: f32 }}\n\
              struct Curve {{ row: f32, slope: f32, tint: vec2f }}\n\
@@ -244,7 +241,12 @@ mod tests {
                  textureStore(core_out, px, run(PassCtx(px), core_internal_params));\n\
              }}\n"
         );
-        PassReads::of(&naga::front::wgsl::parse_str(&src).expect("the test pass parses"))
+        crate::wgsl::ValidatedModule::of_source(&src).expect("the test pass is valid")
+    }
+
+    fn reads_of_a_pass_whose_run_returns(body: &str, helpers: &str) -> PassReads {
+        let pass = pass_whose_run_returns(body, helpers);
+        PassReads::of(&pass.module, &pass.info)
     }
 
     fn only_params(params_bytes: &[Range<usize>]) -> PassReads {
@@ -289,6 +291,22 @@ mod tests {
             "fn strength() -> f32 { return core_internal_params.radius; }",
         );
         assert_eq!(reads, only_params(&[RADIUS]));
+    }
+
+    #[test]
+    fn a_loop_budget_does_not_change_what_a_pass_reads() {
+        let written = pass_whose_run_returns(
+            "var sum = 0.0; for (var i = 0; i < ctx.px.x; i++) { sum += strength(p); } \
+             return vec4f(sum);",
+            "fn strength(q: Params) -> f32 { var s = q.curve.row; \
+             while (s < q.amount) { s += 1.0; } return s; }",
+        );
+        let mut budgeted = (*written.module).clone();
+        crate::wgsl::budget::apply(&mut budgeted, 8);
+        let info = crate::wgsl::validate_module(&budgeted).expect("the budgeted pass is valid");
+        let reads = PassReads::of(&budgeted, &info);
+        assert_eq!(reads, PassReads::of(&written.module, &written.info));
+        assert_eq!(reads, only_params(&[AMOUNT, CURVE_ROW]));
     }
 
     #[test]

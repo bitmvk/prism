@@ -139,6 +139,23 @@ fn a_filter_names_its_output_texture() {
 }
 
 #[test]
+fn a_run_that_returns_a_scalar_behind_an_alias_still_assembles() {
+    let kind = "type = \"filter\"\noutput = \"result\"\n\n[[kind.passes]]\nname = \"p\"\nwgsl = \"p.wgsl\"\n\
+                writes = { name = \"result\", format = \"r32f\" }\n";
+    let aliased = format!(
+        "alias Coverage = f32;\n{}",
+        ONE_PASS.replace(
+            "fn run(ctx: PassCtx, p: Params) -> f32",
+            "fn run (ctx: PassCtx, p: Params) -> Coverage"
+        )
+    );
+    assert!(aliased.contains("-> Coverage"));
+    Registry::new(DeviceLimits::MOBILE)
+        .add_tool(package(kind, "", &[("p.wgsl", &aliased)]))
+        .unwrap();
+}
+
+#[test]
 fn a_pass_is_raw_only_when_its_manifest_says_so() {
     let kind = |raw: &str| {
         format!(
