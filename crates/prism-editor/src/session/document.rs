@@ -34,7 +34,6 @@ pub(crate) struct Change {
 
 impl Change {
     pub(crate) const COMPLETED: Self = Self::recorded(Progress::Completed);
-    pub(crate) const GESTURE_STEP: Self = Self::recorded(Progress::GestureStep);
     pub(crate) const OUTSIDE_UNDO: Self = Self {
         progress: Progress::Completed,
         undo: Undo::NotRecorded,
