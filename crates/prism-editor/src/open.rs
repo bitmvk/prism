@@ -282,6 +282,7 @@ impl State {
         if had_photo {
             let engine = self.engine.cloned();
             self.released.release_later(Box::new(move || {
+                crate::test_seam::reached(crate::test_seam::At::PhotoReleaseStarted);
                 drop(left);
                 if let Some(engine) = engine {
                     engine.trim_caches();

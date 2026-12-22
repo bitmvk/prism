@@ -931,6 +931,30 @@ fn settings_change_and_are_kept() {
 }
 
 #[test]
+fn a_tap_on_another_photo_while_the_closed_one_is_still_released_opens_it() {
+    use crate::test_seam::{At, on};
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    open_from_library(&mut rt, "fake:a");
+    let (hold_the_release, release_dropped) = std::sync::mpsc::channel::<()>();
+    let release_dropped = Mutex::new(release_dropped);
+    on(At::PhotoReleaseStarted, move || {
+        let _ = release_dropped.lock().unwrap().recv();
+    });
+    escape(&mut rt);
+    let c = photo_id(&rt.state, "fake:c");
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
+    assert_eq!(rt.state.lib.screen(), Screen::Editor);
+    let being_opened = rt.state.opening.as_ref().and_then(|o| o.library_photo());
+    assert_eq!(being_opened, Some(c), "the tap was not lost");
+    assert!(rt.state.open_in_flight(), "the release is still held");
+    drop(hold_the_release);
+    settle(&mut rt, "c opens", |s| s.has_preview && idle(s));
+    assert_eq!(rt.state.lib.editing, Some(c));
+}
+
+#[test]
 fn a_failed_open_after_another_photo_leaves_both_untouched() {
     let dir = temp_dir("second-open");
     let media = phone();

@@ -61,6 +61,7 @@ pub(crate) enum Seen {
 pub(crate) enum At {
     ThumbnailDevelopStarted,
     ExportCheckStarted,
+    PhotoReleaseStarted,
     PreviewRendered,
     TileBatchStarted,
     TileBatchAbandoned,
