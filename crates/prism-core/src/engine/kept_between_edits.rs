@@ -5,7 +5,7 @@ use crate::edit::{
 use crate::geom::{Pt, Rect};
 use crate::params::{ParamPath, Params, Stroke, StrokePoint};
 use crate::plan::Layout;
-use crate::render::{Display, NEVER_STALE, Render, Working};
+use crate::render::{Display, NEVER_STALE, Render, Stage, Working, WorkingAt};
 use crate::testing::Photo;
 use crate::tool::{Length, ToolDef};
 
@@ -475,6 +475,25 @@ fn a_preview_keeps_of_a_filters_result_only_what_the_tools_after_it_read() {
     let shown = ZOOMED_IN_ON.size();
     let developed = Size::new(shown.w + 2 * REACH, shown.h + 2 * REACH);
     assert_eq!(kept, bytes_of(developed) + bytes_of(shown));
+}
+
+#[test]
+fn a_preview_that_stops_before_a_tool_drops_no_halo_for_the_tools_it_leaves_out() {
+    let wide = image_filter("test.wide", "reach = { render_px = 16 }");
+    let left_out = halving();
+    let mut edited = Edited::with_tools(&[wide.clone(), left_out.clone()]);
+    let [wide, left_out] = [&wide, &left_out].map(|def| edited.rec.instance(def));
+    let left_out_id = left_out.id();
+    edited.push(StackEntry::Tool(wide));
+    edited.push(StackEntry::Tool(left_out));
+    let view = RenderRequest::full(RenderScale::SOURCE).region(Region::new(24, 16, 16, 16));
+    let preview = Render::preview(view, NEVER_STALE);
+    let halos_dropped = || edited.eng.halos_dropped.load(Ordering::Relaxed);
+    let stopped = WorkingAt(Stage::Before(left_out_id));
+    edited.eng.render(&edited.rec, &preview, stopped).unwrap();
+    assert_eq!(halos_dropped(), 0);
+    edited.eng.render(&edited.rec, &preview, Working).unwrap();
+    assert_eq!(halos_dropped(), 1);
 }
 
 fn mask_reading(id: &str, wgsl_value: &str, params: &str) -> ToolDef {

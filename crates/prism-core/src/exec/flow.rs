@@ -215,6 +215,7 @@ impl<'a> Exec<'a> {
             return whole;
         }
         assert_eq!(held.intersect(to), to, "a crop lies in what it is cut from");
+        self.eng.halos_dropped.fetch_add(1, Ordering::Relaxed);
         let part = self.texture(to.size(), whole.img.format(), "cropped");
         let at = [to.x - held.x, to.y - held.y];
         self.work.copy_part(&whole.img, at, &part);

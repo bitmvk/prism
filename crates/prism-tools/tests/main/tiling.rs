@@ -507,11 +507,14 @@ fn a_preview_that_drops_spent_halos_equals_a_final_render_that_carries_them() {
         let encoded = |render: &Render| eng.render(&rec, render, Encoded).unwrap().0;
         let carried = encoded(&Render::final_render(view));
         let never_stale = prism_core::render::NEVER_STALE;
+        let halos_dropped = || eng.debug_stats().halos_dropped;
+        let dropped_by_the_final_render = halos_dropped();
         for frame in ["cold", "with the frame before the dragged tool kept"] {
             let dropped = encoded(&Render::live_preview(view, dragged, never_stale));
             assert_eq!(dropped.size, carried.size);
             assert!(dropped.data == carried.data, "{what}, {frame}");
         }
+        assert!(halos_dropped() > dropped_by_the_final_render, "{what}");
     }
 }
 

@@ -251,13 +251,14 @@ impl<'a> Exec<'a> {
     fn regions_left_by_each_entry(
         &self,
         entries: &[StackEntry],
+        entered: usize,
         base: Region,
         need_out: &[Region],
     ) -> Result<Vec<Region>> {
         let runs = |e: &StackEntry| {
             !self.res.entries_noop(std::slice::from_ref(e)) || reaches_into(self.pass.stop, e)
         };
-        let last_to_run = entries.iter().rposition(runs).unwrap_or(0);
+        let last_to_run = entries[..entered].iter().rposition(runs).unwrap_or(0);
         let drops_spent_halos = self.pass.switches.caching;
         let mut held = base;
         let mut left_by = Vec::with_capacity(entries.len());
@@ -283,13 +284,17 @@ impl<'a> Exec<'a> {
         let mut max = r.w.max(r.h);
         let entries = self.rec().stack();
         let mut need_out = vec![r; entries.len()];
-        let walked = match stop {
-            _ if Stop::renders_final_frame(stop) => entries.len(),
-            Some(Stop::BeforeStack { .. }) => 0,
+        let (walked, entered) = match stop {
+            _ if Stop::renders_final_frame(stop) => (entries.len(), entries.len()),
+            Some(Stop::BeforeStack { .. }) => (0, 0),
             _ => {
                 let (at, reach) = self.stop_within(entries);
+                let entered = match reach {
+                    Reach::Excluded => at,
+                    Reach::Through | Reach::Inside(_) => at + 1,
+                };
                 r = self.back_into(&entries[at], reach, r, &mut max)?;
-                at
+                (at, entered)
             }
         };
         for i in (0..walked).rev() {
@@ -297,7 +302,7 @@ impl<'a> Exec<'a> {
             r = self.back_entry(&entries[i], r, whole, &mut max)?;
         }
         let base = r;
-        let left_by = self.regions_left_by_each_entry(entries, base, &need_out)?;
+        let left_by = self.regions_left_by_each_entry(entries, entered, base, &need_out)?;
         Ok(Reqs {
             need_out,
             left_by,
