@@ -485,9 +485,11 @@ impl State {
 
     pub(crate) fn apply_a_step_the_mask_overlay_draws_without_rendering_the_photo<T>(
         &mut self,
+        dragged: InstanceId,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
     ) -> Option<T> {
         let eng = self.engine.cloned()?;
+        self.live_edit = Some(dragged);
         self.session.apply(
             ByAStateApplier(()),
             &eng,

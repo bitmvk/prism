@@ -156,6 +156,12 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
         self.trim();
     }
 
+    pub fn forget(&mut self, k: &K) {
+        if let Some(&idx) = self.map.get(k) {
+            self.remove(idx);
+        }
+    }
+
     pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
         let mut drop = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {

@@ -157,6 +157,7 @@ pub struct RenderStats {
 pub struct DebugStats {
     pub cache_entries: usize,
     pub cache_bytes: u64,
+    pub mask_layer_bytes: u64,
     pub upload_entries: usize,
     pub upload_bytes: u64,
     pub upload_share: u64,

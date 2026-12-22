@@ -418,18 +418,30 @@ impl<'a> Exec<'a> {
     pub(crate) fn tiles(&self, out: Region) -> Result<Vec<Tile>> {
         let limit = self.eng.max_tile() as i32;
         let preferred = self.eng.preferred_tile().min(self.eng.max_tile()) as i32;
+        let sharpened_from = |tile: Region| tile.expand(self.output_sharpening_reach());
         let planned = plan_tiles(
             out,
             preferred,
             limit,
             TileBound::TextureSize,
-            |tile| self.requirements(tile.expand(self.output_sharpening_reach())),
+            |tile| self.requirements(sharpened_from(tile)),
             Reqs::reads,
         )?;
-        Ok(planned
+        let the_drag_changes_a_reach = self.the_drag_changes_a_reach();
+        planned
             .into_iter()
-            .map(|(region, reqs)| Tile::new(region, reqs))
-            .collect())
+            .map(|(region, exact)| {
+                let reqs = match the_drag_changes_a_reach {
+                    true => self.requirements_the_next_drag_frame_shares(
+                        sharpened_from(region),
+                        exact,
+                        limit,
+                    )?,
+                    false => exact,
+                };
+                Ok(Tile::new(region, reqs))
+            })
+            .collect()
     }
 
     pub(super) fn whole_out(&self) -> Region {
@@ -446,7 +458,8 @@ impl<'a> Exec<'a> {
         mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>,
     ) -> Result<()> {
         let tiles = self.tiles(out)?;
-        self.pass.tiles_in_this_render = tiles.len().max(1) as u64;
+        self.pass.pixels_read_by_this_render =
+            tiles.iter().map(|tile| tile.reqs.reads().pixels).sum();
         for tile in tiles {
             let rect = tile.region.intersect(out);
             if rect.is_empty() {

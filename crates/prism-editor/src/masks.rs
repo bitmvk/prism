@@ -8,7 +8,7 @@ use crate::gpu_image::GpuImage;
 use crate::jobs::{AppWake, Background};
 use crate::kept::{Kept, Versioned};
 use crate::params::ChoiceRefused;
-use crate::render::{SUPERSEDED, render_failure};
+use crate::render::{Priority, SUPERSEDED, preview_with, render_failure};
 use crate::{
     Ctl, Field, HEADER_H, PANEL_HEADER_H, PanelParts, PanelView, Place, QUICK_LONG_EDGE,
     RUNE_TOUCH_SLOP_PT, STACK_ROW_GAP, STACK_ROW_H, StageLayout, State, ToastKind,
@@ -1325,19 +1325,21 @@ fn render_overlay(
     eng: &Engine,
     rec: &EditRecord,
     mask: InstanceId,
-    long_edge: f32,
-    fit: FitRoom,
-    binned: bool,
+    req: RenderRequest,
+    dragged: Option<InstanceId>,
     stale: Cancel,
 ) -> Result<GpuImage, String> {
-    let req = mask_request(eng, rec, long_edge, DevelopAt::TheFit(fit), binned)?;
     let overlay = MaskOverlay {
         mask,
         color: OVERLAY_RGB,
         opacity: OVERLAY_ALPHA,
     };
     let (tex, _) = eng
-        .render(rec, &Render::preview(req, stale), overlay)
+        .render(
+            rec,
+            &preview_with(req, dragged, stale, Priority::Visible),
+            overlay,
+        )
         .map_err(render_failure)?;
     Ok(GpuImage::of(eng.gpu(), tex, None))
 }
@@ -1437,20 +1439,15 @@ fn request_overlay(s: &mut State) {
     let binned = s.session.shown.uses_binned_stage;
     let fit = s.fit_room();
     let edit_rev = s.session.doc.drawn_version();
+    let dragged = s.live_edit;
     s.masks.requested = Some((key, edit_rev));
     s.masks.overlay_req.request(move || {
         guard(
             move || {
                 let stale = || epochs.load(Ordering::SeqCst) != key.epoch || life.ended();
-                let img = render_overlay(
-                    &eng,
-                    &rec,
-                    key.mask,
-                    key.long_edge as f32,
-                    fit,
-                    binned,
-                    &stale,
-                )?;
+                let long_edge = key.long_edge as f32;
+                let req = mask_request(&eng, &rec, long_edge, DevelopAt::TheFit(fit), binned)?;
+                let img = render_overlay(&eng, &rec, key.mask, req, dragged, &stale)?;
                 Ok(OverlayOut { key, edit_rev, img })
             },
             |e| e,
@@ -1490,15 +1487,9 @@ pub(crate) fn render_preview(
     binned: bool,
     stale: Cancel,
 ) -> Result<GpuImage, String> {
-    render_overlay(
-        eng,
-        rec,
-        mask,
-        PICK_PREVIEW_LONG_EDGE_PX,
-        fit,
-        binned,
-        stale,
-    )
+    let develop = DevelopAt::TheFit(fit);
+    let req = mask_request(eng, rec, PICK_PREVIEW_LONG_EDGE_PX, develop, binned)?;
+    render_overlay(eng, rec, mask, req, None, stale)
 }
 
 pub(crate) fn show_preview(s: &mut State, mask: InstanceId, img: GpuImage) {
@@ -1889,7 +1880,7 @@ fn edit_layer_live(s: &mut State, layer: InstanceId, f: impl FnOnce(&mut RecordE
         s.apply_to_instance(layer, Progress::GestureStep, f);
         return;
     }
-    s.apply_a_step_the_mask_overlay_draws_without_rendering_the_photo(f);
+    s.apply_a_step_the_mask_overlay_draws_without_rendering_the_photo(layer, f);
 }
 
 fn brush_radius_pt(

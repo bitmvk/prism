@@ -7,7 +7,7 @@ use crate::lock::Leaf;
 use crate::params::Params;
 use crate::plan::{Layout, Uniforms};
 use crate::resolve::RunView;
-use crate::tool::{CpuImage, ParamReads, ProbeValue, Recorded};
+use crate::tool::{CpuImage, ParamReads, ProbeValue, ReachPx, Recorded};
 use crate::util::{ContentHash, Lru, mix};
 use std::any::Any;
 use std::collections::HashMap;
@@ -628,11 +628,17 @@ impl Drop for Hold<'_> {
 
 const IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS: u64 = 4;
 
-type DraggedTile = (Region, u32);
+type ScaleBits = u32;
+type InputDigest = u64;
+type DraggedTile = (Region, ScaleBits);
 
 struct Drag {
     of: InstanceId,
     passes: HashMap<DraggedTile, PassesSeen>,
+    masks_of_the_layer: HashMap<InputDigest, Key<MaskLayerKey>>,
+    mattes: HashMap<InputDigest, u64>,
+    first_reach_at: HashMap<ScaleBits, ReachPx>,
+    changed_the_reach: bool,
 }
 
 struct PassesSeen {
@@ -775,6 +781,10 @@ impl Caches {
             *drag = live.map(|of| Drag {
                 of,
                 passes: HashMap::new(),
+                masks_of_the_layer: HashMap::new(),
+                mattes: HashMap::new(),
+                first_reach_at: HashMap::new(),
+                changed_the_reach: false,
             });
         }
         drop(drag);
@@ -787,6 +797,46 @@ impl Caches {
                 }
             }
         }
+    }
+
+    pub(crate) fn forget_the_mask_replaced_by_the_drag(
+        &self,
+        of: InstanceId,
+        input: InputDigest,
+        now: &Key<MaskLayerKey>,
+    ) {
+        let replaced = (self.drag.lock().as_mut())
+            .filter(|drag| drag.of == of)
+            .and_then(|drag| drag.masks_of_the_layer.insert(input, now.clone()))
+            .filter(|before| before != now);
+        if let Some(replaced) = replaced {
+            self.mask_layers.lock().forget(&replaced);
+        }
+    }
+
+    pub(crate) fn the_drag_kept_the_matte(
+        &self,
+        of: InstanceId,
+        input: InputDigest,
+        matte: u64,
+    ) -> bool {
+        (self.drag.lock().as_mut())
+            .filter(|drag| drag.of == of)
+            .is_some_and(|drag| drag.mattes.insert(input, matte) == Some(matte))
+    }
+
+    pub(crate) fn the_drag_changed_the_reach(
+        &self,
+        of: InstanceId,
+        scale: ScaleBits,
+        reach: ReachPx,
+    ) -> bool {
+        let mut drag = self.drag.lock();
+        let Some(drag) = drag.as_mut().filter(|drag| drag.of == of) else {
+            return false;
+        };
+        drag.changed_the_reach |= *drag.first_reach_at.entry(scale).or_insert(reach) != reach;
+        drag.changed_the_reach
     }
 
     pub(crate) fn passes_changed_by_the_drag(
@@ -810,7 +860,7 @@ impl Caches {
         };
         let now_and_before = outputs.iter().zip(&seen.outputs);
         for (changed, (now, before)) in seen.changed.iter_mut().zip(now_and_before) {
-            *changed |= now.is_some() && before.is_some() && now != before;
+            *changed |= now != before;
         }
         seen.outputs = outputs;
         Some(seen.changed.clone())

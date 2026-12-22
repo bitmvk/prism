@@ -53,6 +53,21 @@ fn dab_bounds(dabs: &[[f32; DAB_LEN]], k: f32) -> Region {
         .unwrap_or(Region::new(0, 0, 0, 0))
 }
 
+fn groups_around(entries: &[StackEntry], tool: InstanceId) -> Vec<&MaskStack> {
+    walk_entries(entries, |node, slot| match node.id() == tool {
+        true => ControlFlow::Break(
+            (slot.levels())
+                .filter_map(|level| match level.entry() {
+                    StackEntry::Masked(group) => Some(group),
+                    StackEntry::Tool(_) => None,
+                })
+                .collect(),
+        ),
+        false => ControlFlow::Continue(()),
+    })
+    .unwrap_or_default()
+}
+
 impl<'a> Exec<'a> {
     fn mask_source(
         &mut self,
@@ -78,7 +93,12 @@ impl<'a> Exec<'a> {
             }
             _ => self.run_graph(inst, input, None, self.pass.scale, input_key)?,
         };
-        if let Some(k) = key {
+        if let (Some(k), Some(input_key)) = (key, input_key) {
+            (self.eng.caches).forget_the_mask_replaced_by_the_drag(
+                inst.id(),
+                input_key.digest(),
+                &k,
+            );
             self.layer_put(k, &img, Arc::new([]));
         }
         Ok(img)
@@ -109,7 +129,7 @@ impl<'a> Exec<'a> {
         let whole_stroke = CoreDataRef::read_at(&uniform_bytes, at);
         let (first, count) = (whole_stroke.offset as usize, whole_stroke.count as usize);
         let data = &self.pass.plan.uniforms.res.data[first..first + count * DAB_LEN];
-        let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
+        let dabs: &[[f32; DAB_LEN]] = bytemuck::cast_slice(data);
 
         let defs = [(def, inst)];
         let unit = self
@@ -158,6 +178,7 @@ impl<'a> Exec<'a> {
         {
             return Ok(c.img.clone());
         }
+        let dabs: Arc<[[f32; DAB_LEN]]> = dabs.into();
         let acc = self.zeroed_texture(region.size(), wgpu::TextureFormat::R32Float, "dabs");
         let mut done = 0;
         if let Some(c) = cached {
@@ -242,6 +263,36 @@ impl<'a> Exec<'a> {
             return Some(LivePart::MaskModifier(at));
         }
         index_holding(ms.entries(), live).map(|_| LivePart::Entries)
+    }
+
+    pub(super) fn frame_bytes_the_drag_reads_beside_pass_outputs(
+        &self,
+        dragged: &Instance,
+        input: &FramePixels,
+    ) -> Result<u64> {
+        let frame = img_bytes(&input.img);
+        let mask = input.img.size.w as u64 * input.img.size.h as u64 * size_of::<f32>() as u64;
+        let the_input_of_the_group_or_tool = frame;
+        let mut bytes = the_input_of_the_group_or_tool;
+        for ms in groups_around(self.rec().stack(), dragged.id()) {
+            let matte_at = match self.decontaminates(ms)? {
+                true => self.matte_layer(&ms.mask)?,
+                false => None,
+            };
+            let plate = matte_at.map_or(0, |_| frame);
+            let plate_estimates = 2 * frame;
+            let result_of_the_inner_tools = frame;
+            bytes += match self.live_part_of(ms) {
+                Some(LivePart::MaskLayer(at)) if matte_at == Some(at) => 0,
+                Some(LivePart::MaskLayer(_)) if matte_at.is_some() => plate_estimates,
+                Some(LivePart::MaskLayer(_)) => result_of_the_inner_tools,
+                Some(LivePart::MaskModifier(_) | LivePart::Entries) => {
+                    mask + plate + result_of_the_inner_tools
+                }
+                Some(LivePart::TheGroupItself) | None => 0,
+            };
+        }
+        Ok(bytes)
     }
 
     pub(super) fn layers_key(&self, mask: &Mask) -> u64 {
