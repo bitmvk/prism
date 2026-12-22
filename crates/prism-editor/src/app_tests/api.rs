@@ -742,6 +742,23 @@ fn the_histogram_shown_before_the_first_render_lands_gets_its_look_without_an_ed
 }
 
 #[test]
+fn the_frame_that_lands_a_render_without_the_shown_histogram_asks_for_one_with_it() {
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(&mut rt, "test.png", photo_png());
+    settle(&mut rt, "the first render is asked", |s| {
+        s.session.jobs.rendered.in_flight() && !s.has_preview
+    });
+    rt.update(|s, _| api::show_the_photo_histogram(s, true));
+    settle(&mut rt, "the first render lands", |s| s.has_preview);
+    assert!(
+        rt.state.session.jobs.rendered.in_flight(),
+        "nothing else may be running that would wake the app to ask later"
+    );
+}
+
+#[test]
 fn a_photo_opened_in_the_desktop_app_publishes_its_look_and_draws_its_scopes() {
     let mut rt = crate::app_hooks(crate::app_tests::desktop_app())
         .headless_runtime((1200.0, 800.0), Env::new(true, 2.0));

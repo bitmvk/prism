@@ -2221,10 +2221,6 @@ const POLLED: &[Polled] = &[
         owes: ONLY_REACTS_WITHIN_THE_POLL,
     },
     Polled {
-        poll: |s, _| render_once_the_settled_preview_owes_more_readbacks(s),
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
         poll: |s, p| {
             p.stale_zoom_tiles = notice_stale_zoom_tiles(s);
             Needs::NOTHING
@@ -2271,6 +2267,10 @@ const POLLED: &[Polled] = &[
             (s.session.jobs.proxy_upgrade.in_flight() || s.session.shown.uses_binned_stage)
                 .then_some(InFlight::ProxyUpgrade)
         },
+    },
+    Polled {
+        poll: |s, _| render_once_the_settled_preview_owes_more_readbacks(s),
+        owes: ONLY_REACTS_WITHIN_THE_POLL,
     },
     Polled {
         poll: |s, _| follow_the_look_of_the_zoomed_photo(s),
