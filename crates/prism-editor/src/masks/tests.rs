@@ -4548,8 +4548,23 @@ pub(crate) fn skip_placing(rt: &mut Rt) {
     rt.update(|s, _| s.masks.view.as_mut().expect("mask mode").place = None);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum DragShownBy {
+    ThePhoto,
+    TheOverlay,
+}
+
 #[test]
 fn density_stroke_and_handle_drags_tell_the_renderer_which_layer_is_live() {
+    which_layer_is_live_while_a_layer_drag_is_shown_by(DragShownBy::ThePhoto);
+}
+
+#[test]
+fn a_layer_drag_that_only_the_overlay_shows_is_live_too() {
+    which_layer_is_live_while_a_layer_drag_is_shown_by(DragShownBy::TheOverlay);
+}
+
+fn which_layer_is_live_while_a_layer_drag_is_shown_by(shown_by: DragShownBy) {
     fn live_edits_while_dragging(rt: &mut Rt, from: (f32, f32), to: (f32, f32)) -> InstanceId {
         rt.frame(0.0);
         rt.pointer_down(from.0, from.1);
@@ -4559,35 +4574,41 @@ fn density_stroke_and_handle_drags_tell_the_renderer_which_layer_is_live() {
             rt.pointer_move(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
             crate::app_tests::frame_and_let_jobs_land(rt, 1.0 / 60.0);
         }
-        let live = rt.state.live_edit;
+        let live = rt.state.session.doc.live_edit();
         rt.pointer_up(to.0, to.1);
         rt.frame(1.0 / 60.0);
         settled(rt);
-        assert_eq!(rt.state.live_edit, None, "nothing is live after the drag");
+        assert_eq!(
+            rt.state.session.doc.live_edit(),
+            None,
+            "nothing is live after the drag"
+        );
         live.expect("the dragged layer is live")
     }
 
-    fn show_the_photo_without_its_overlay(rt: &mut Rt) {
-        rt.update(|s, _| toggle_overlay(s));
+    let show_the_drag = |rt: &mut Rt| {
+        if shown_by == DragShownBy::ThePhoto {
+            rt.update(|s, _| toggle_overlay(s));
+        }
         settled(rt);
-        assert!(!overlay_on(&rt.state), "the photo itself shows the drag");
-    }
+        assert_eq!(overlay_on(&rt.state), shown_by == DragShownBy::TheOverlay);
+    };
 
     let mut rt = opened();
     let radial = add(&mut rt, "bitmvk.mask.radial");
-    show_the_photo_without_its_overlay(&mut rt);
+    show_the_drag(&mut rt);
 
     rt.update(|s, _| set_density(s, radial, 0.5, Progress::GestureStep));
-    assert_eq!(rt.state.live_edit, Some(radial));
+    assert_eq!(rt.state.session.doc.live_edit(), Some(radial));
     rt.update(|s, _| set_density(s, radial, 0.4, Progress::Completed));
-    assert_eq!(rt.state.live_edit, None);
+    assert_eq!(rt.state.session.doc.live_edit(), None);
 
     let center = centre_handle(&rt, radial);
     let aside = (center.0 + 30.0, center.1 + 10.0);
     assert_eq!(live_edits_while_dragging(&mut rt, center, aside), radial);
 
     let brush = add_layer_of(&mut rt, "bitmvk.mask.brush");
-    show_the_photo_without_its_overlay(&mut rt);
+    show_the_drag(&mut rt);
     let (from, to) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.7, 0.5]));
     assert_eq!(live_edits_while_dragging(&mut rt, from, to), brush);
 }

@@ -265,6 +265,8 @@ impl Length {
     }
 }
 
+const FARTHEST_REACH_OF_A_PASS_PX: f32 = (1 << 20) as f32;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReachPx {
     pub x: u32,
@@ -1875,7 +1877,7 @@ impl ToolDef {
                 }
             },
         };
-        Ok(px.max(0.0).ceil() as u32)
+        Ok(px.clamp(0.0, FARTHEST_REACH_OF_A_PASS_PX).ceil() as u32)
     }
 
     pub fn apply_param(

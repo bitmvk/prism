@@ -4,14 +4,15 @@ use crate::device_memory::export_photos_at_once;
 use crate::document::ContentVersion;
 use crate::jobs::{AppWake, Background, Job, Jobs};
 use crate::library::{
-    self, FailureCause, Library, LibraryRevision, OncePlaced, Photo, PhotoId, PlacedImport,
-    THUMB_BUCKETS, Written,
+    self, FailureCause, Library, LibraryRevision, LibraryWrite, OncePlaced, Photo, PhotoId,
+    PlacedImport, SavedEditStore, THUMB_BUCKETS, ThumbPicture, WriterJob, Written,
 };
 #[cfg(test)]
 use crate::library_batch::line::Stage;
 use crate::library_batch::line::{ExportLine, ItsEngine};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
+use crate::open::OpenStage;
 use crate::{
     OpenFailure, State, ToastKind, header_button, icon, modal_layers, pill_button, value_entry,
 };
@@ -281,6 +282,9 @@ pub(crate) struct LibraryUi {
     pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) batch: Option<Batch>,
     batch_jobs: Jobs<PhotoId, Done>,
+    photos_at_once: usize,
+    pasted_thumbs_to_refresh: VecDeque<PhotoId>,
+    export_check: Background<ExportCheck>,
     export_line: Arc<ExportLine>,
     aspect_todo: VecDeque<PhotoId>,
     aspect_jobs: Jobs<String, Vec<(PhotoId, Option<f32>)>>,
@@ -308,6 +312,11 @@ pub(crate) struct LibraryUi {
 }
 
 impl LibraryUi {
+    #[cfg(test)]
+    pub(crate) fn set_photos_at_once(&mut self, photos: usize) {
+        self.photos_at_once = photos;
+    }
+
     pub(crate) fn new(app_dir: Option<&Path>, media: Arc<dyn Media>, wake: &AppWake) -> Self {
         let checked = (media.access(), media.resumes());
         let mut ui = Self {
@@ -335,7 +344,10 @@ impl LibraryUi {
             copied: None,
             batch: None,
             batch_jobs: wake.pool("prism-batch", export_photos_at_once()),
+            photos_at_once: export_photos_at_once(),
             export_line: ExportLine::new(wake.clone()),
+            pasted_thumbs_to_refresh: VecDeque::new(),
+            export_check: wake.background(),
             aspect_todo: VecDeque::new(),
             aspect_jobs: wake.pool("prism-aspects", 1),
             aspect_found: Vec::new(),
@@ -633,6 +645,7 @@ impl LibraryUi {
             || self.originals.in_flight()
             || self.copying.busy()
             || self.batch_jobs.busy()
+            || self.export_check.in_flight()
             || self.aspect_jobs.busy()
             || !self.aspect_todo.is_empty()
             || self.library.holds_any()
@@ -819,7 +832,8 @@ impl Develop {
         Some(Self {
             ctx: library_batch::Ctx {
                 eng: s.engine.cloned()?,
-                raw_tools: s.raw_tools(),
+                developed_with: s.what_a_photo_opened_now_would_be_developed_with(),
+                earlier_releases: s.released.everything_given_so_far(),
                 platform: None,
             },
             life: s.session.life(),
@@ -829,7 +843,7 @@ impl Develop {
     fn develop(
         &self,
         file: FileHandle,
-        store: &dyn EditStore,
+        store: &dyn SavedEditStore,
         long_edge: u32,
     ) -> Result<Option<Thumb>, String> {
         library_batch::develop_thumb(&self.ctx, file, store, long_edge, || {
@@ -850,7 +864,8 @@ impl Develop {
         Self {
             ctx: library_batch::Ctx {
                 eng: Arc::new(keyed.engine),
-                raw_tools: Vec::new(),
+                developed_with: Default::default(),
+                earlier_releases: Default::default(),
                 platform: None,
             },
             life: crate::session::SessionLife::begin(),
@@ -997,7 +1012,7 @@ fn library_thumb_job(
         };
         Ok(match made {
             Loaded::Done(t) => {
-                writer.write(&t, bucket)?;
+                writer.write_from_the_original(&t, bucket)?;
                 if bucket > now.bucket {
                     Loaded::DoneAtBucket(t, bucket)
                 } else {
@@ -1133,7 +1148,10 @@ fn leave_editor(s: &mut State) {
     {
         let edited = !rec.stack().is_empty();
         s.lib.library.note_opened(id, key, edited);
-        if s.has_preview && s.session.shown.fit.crop_view().is_none() {
+        if s.has_preview
+            && s.session.shown.fit.crop_view().is_none()
+            && !thumb_already_shows_the_open_develop(s, id)
+        {
             let writer = s.lib.library.renew_thumbs(id);
             let key = ThumbKey::Library(id);
             let bucket = s.lib.thumbs.bucket(&key);
@@ -1155,12 +1173,13 @@ fn leave_editor(s: &mut State) {
                 );
             }
             let preview = s.preview.clone();
+            let picture = picture_in_the_preview(s);
             s.lib.thumbs.push_front(
                 key,
                 bucket,
                 Box::new(move || {
                     let full = thumb_of_the_preview(&preview)?;
-                    writer.replace_at_its_own_size(&full)?;
+                    writer.replace_at_its_own_size(&full, picture)?;
                     Ok(media::shrink_thumb(&full, bucket))
                 }),
             );
@@ -1180,19 +1199,46 @@ fn thumb_of_the_preview(preview: &crate::gpu_image::GpuImage) -> Result<Thumb, S
     ))
 }
 
-pub(crate) fn keep_the_open_photos_preview_as_its_thumb(s: &State) {
+fn thumb_already_shows_the_open_develop(s: &State, id: PhotoId) -> bool {
+    let a_reopen_would_develop_with = s.what_a_photo_opened_now_would_be_developed_with();
+    s.lib
+        .autosave
+        .unchanged_since_opened(s.session.doc.content_version())
+        && s.lib
+            .library
+            .has_thumb_of_the_develop(id, a_reopen_would_develop_with)
+}
+
+fn preview_shows_the_whole_edit(s: &State) -> bool {
     let fit = &s.session.shown.fit;
-    let preview_shows_the_whole_edit = s.has_preview
+    s.has_preview
         && fit.crop_view().is_none()
         && fit.drawn() == s.session.doc.drawn_version()
-        && s.hold_without().is_none();
+        && s.hold_without().is_none()
+}
+
+fn picture_in_the_preview(s: &State) -> ThumbPicture {
+    let developed_by_prism = s.session.shown.open_stage > OpenStage::Embedded;
+    let rendered_by_the_engine_as_it_is_now = s.preview_asks.shows_a_final_of(s.engine.epoch());
+    match developed_by_prism
+        && rendered_by_the_engine_as_it_is_now
+        && preview_shows_the_whole_edit(s)
+    {
+        true => ThumbPicture::WholeDevelop(s.what_the_open_photo_is_developed_with()),
+        false => ThumbPicture::MaybeNotTheDevelop,
+    }
+}
+
+pub(crate) fn keep_the_open_photos_preview_as_its_thumb(s: &State) {
     if let Some(id) = s.lib.editing
-        && preview_shows_the_whole_edit
+        && preview_shows_the_whole_edit(s)
     {
         let preview = s.preview.clone();
         s.lib
             .library
-            .write_the_thumb_if_outdated(id, move || thumb_of_the_preview(&preview));
+            .write_the_thumb_if_outdated(id, picture_in_the_preview(s), move || {
+                thumb_of_the_preview(&preview)
+            });
     }
 }
 
@@ -1491,7 +1537,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         open_photo(s, id);
         changed = true;
     }
-    if let Some(r) = s.lib.picker.loading.take() {
+    if let Some((listing, r)) = s.lib.picker.loading.take() {
         let p = &mut s.lib.picker;
         match r {
             Ok(items) => {
@@ -1508,6 +1554,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
                     .map(|(i, it)| (it.uri.clone(), i))
                     .collect();
                 p.items = Some(items);
+                p.listed = listing;
             }
             Err(e) => p.error = Some(e),
         }
@@ -1515,12 +1562,13 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         changed = true;
     }
     changed |= land_checks(s, clock, tx);
+    changed |= batch::land_the_export_check(s);
     changed |= land_writes(s, clock);
     if let Some(wait) = s.lib.library.retry_records_not_on_disk(clock) {
         tx.wake_after(wait);
     }
     if !s.phone() {
-        changed |= desk::poll(s);
+        changed |= desk::poll(s, clock, tx);
     }
     changed |= land_the_import_copies(s);
     if s.lib.screen() == Screen::Picker && s.lib.picker.items.is_none() {
@@ -1552,9 +1600,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
                     .by_uri
                     .get(uri)
                     .and_then(|&i| picker.items.as_ref()?.get(i));
-                let date = item.map_or(0, |it| it.date);
                 let kind = item.map_or(MediaKind::Other, |it| it.kind);
-                let cache = lib.pick_thumb_path(uri, date, now.bucket);
+                let cache = item.and_then(|it| lib.pick_thumb(uri, it.modified, now.bucket));
                 Some(pick_thumb_job(
                     media.clone(),
                     uri.clone(),
@@ -1675,6 +1722,9 @@ fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     s.lib.check_the_originals_placed();
+    if s.lib.screen() != Screen::Library {
+        return changed;
+    }
     let now = (s.lib.media.access(), s.lib.media.resumes());
     if now != s.lib.checked {
         s.lib.checked = now;
@@ -1712,28 +1762,51 @@ pub(crate) fn land_what_finished_but_was_not_taken(s: &mut State) {
     land_the_import_copies(s);
 }
 
+fn edits_not_saved(s: &mut State, write: LibraryWrite, why: String, clock: f64) {
+    let message = format!("Edits not saved: {why}");
+    if s.lib.library.record_write_failed(write, why, clock) == FailureCause::New {
+        s.toast_what_happened(message, ToastKind::Error);
+    }
+}
+
 pub(crate) fn land_writes(s: &mut State, clock: f64) -> bool {
     let mut changed = false;
-    for (_, r) in s.lib.library.take_written() {
+    for (job, r) in s.lib.library.take_written() {
         match r {
             Ok(Written::Record { queued_by }) => {
-                s.lib.library.record_write_landed();
+                s.lib.library.record_write_landed(LibraryWrite::ARecord);
                 if let Some(by) = queued_by
                     && s.lib.editing == Some(by.photo)
                 {
                     s.lib.autosave.landed_in_the_order_queued(by.rev);
                 }
             }
-            Ok(Written::RecordRemoved) => s.lib.library.record_write_landed(),
+            Ok(Written::RecordRemoved) => {
+                s.lib.library.record_write_landed(LibraryWrite::ARemoval);
+            }
             Ok(Written::RecordWriteFailed { why }) => {
-                let message = format!("Edits not saved: {why}");
-                if s.lib.library.record_write_failed(why, clock) == FailureCause::New {
-                    s.toast_what_happened(message, ToastKind::Error);
-                }
+                edits_not_saved(s, LibraryWrite::ARecord, why, clock);
                 changed = true;
+            }
+            Ok(Written::RecordRemovalFailed { why }) => {
+                edits_not_saved(s, LibraryWrite::ARemoval, why, clock);
+                changed = true;
+            }
+            Ok(Written::Library) => {
+                s.lib.library.record_write_landed(LibraryWrite::TheLibrary);
             }
             Ok(Written::Upright) => changed = true,
             Ok(_) => {}
+            Err(why) if job == WriterJob::Library && s.lib.library.holds_removals() => {
+                let cause =
+                    s.lib
+                        .library
+                        .record_write_failed(LibraryWrite::TheLibrary, why.clone(), clock);
+                if cause == FailureCause::New {
+                    s.toast_what_happened(why, ToastKind::Error);
+                }
+                changed = true;
+            }
             Err(e) => {
                 s.toast_what_happened(e, ToastKind::Error);
                 changed = true;

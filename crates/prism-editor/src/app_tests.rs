@@ -761,7 +761,7 @@ pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
     def
 }
 
-pub(super) fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
+pub(crate) fn synthetic_dng(w: u32, h: u32) -> Vec<u8> {
     let le16 = |v: u16| {
         let mut b = [0u8; 4];
         b[..2].copy_from_slice(&v.to_le_bytes());

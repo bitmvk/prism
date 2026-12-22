@@ -119,10 +119,16 @@ impl<'a> Exec<'a> {
             return Ok([fore, back]);
         }
         let estimates = self.new_plate_estimates(input, split)?;
-        let another_layer_is_live =
-            matches!(self.live_part_of(ms), Some(LivePart::MaskLayer(at)) if at != matte_at);
+        let the_next_frame_reads_them = match (self.live_part_of(ms), input_key) {
+            (Some(LivePart::MaskLayer(at)), Some(input_key)) if at == matte_at => {
+                let matte = ms.mask.layers[matte_at].source.id();
+                (self.eng.caches).the_drag_kept_the_matte(matte, input_key.digest(), matte_key)
+            }
+            (Some(LivePart::MaskLayer(_)), _) => true,
+            _ => false,
+        };
         if let Some(keys) = keys
-            && another_layer_is_live
+            && the_next_frame_reads_them
         {
             for (key, estimate) in keys.into_iter().zip(&estimates) {
                 self.keep_image(key, estimate, input);

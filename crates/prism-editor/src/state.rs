@@ -1,5 +1,6 @@
 use super::*;
 use crate::document::DrawnVersion;
+use crate::library::DevelopedWith;
 use prism_core::engine::HostDataKey;
 
 pub(crate) struct ByAStateApplier(());
@@ -47,7 +48,6 @@ pub struct State {
     pub(crate) startup: crate::jobs::Background<Result<prism_core::engine::KeyedEngine, String>>,
     pub(crate) pipeline_warm_up: Option<crate::pipeline_warm_up::PipelineWarmUp>,
     pub(crate) scene_pending: Option<fn(&mut State)>,
-    pub(crate) live_edit: Option<InstanceId>,
     pub(crate) wake: crate::jobs::AppWake,
     pub(crate) opening: Option<crate::session::Opening>,
     pub(crate) open_turns: Arc<crate::open::OpenTurns>,
@@ -198,7 +198,6 @@ impl State {
             export_form: Default::default(),
             startup: wake.background(),
             scene_pending: None,
-            live_edit: None,
             wake: wake.clone(),
             opening: None,
             open_turns: Arc::default(),
@@ -458,8 +457,7 @@ impl State {
         progress: crate::Progress,
         f: impl FnOnce(&mut RecordEdit<'_>),
     ) {
-        self.live_edit = (progress == crate::Progress::GestureStep).then_some(id);
-        self.apply(Change::recorded(progress), f);
+        self.apply(Change::recorded(progress).dragging(id), f);
     }
 
     pub(crate) fn apply_outside_undo_rendering_only_what_it_redrew<T>(
@@ -480,13 +478,14 @@ impl State {
 
     pub(crate) fn apply_a_step_the_mask_overlay_draws_without_rendering_the_photo<T>(
         &mut self,
+        dragged: InstanceId,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
     ) -> Option<T> {
         let eng = self.engine.cloned()?;
         self.session.apply(
             ByAStateApplier(()),
             &eng,
-            Change::recorded(crate::Progress::GestureStepDrawnByAnOverlay),
+            Change::recorded(crate::Progress::GestureStepDrawnByAnOverlay).dragging(dragged),
             f,
         )
     }
@@ -567,9 +566,6 @@ impl State {
     }
 
     fn after_document_change(&mut self) {
-        if !self.session.doc.gesture_running() {
-            self.live_edit = None;
-        }
         if matches!(crop_view(self), Some(CropView::Crop(_)))
             && self.effective_tile_zoom().is_zoomed()
             && self.session.view.crop.settle != Some(f64::INFINITY)
@@ -765,6 +761,20 @@ impl State {
         };
         change(self, &held.engine, &held.host_data);
         self.the_engines_output_changed(follow);
+    }
+
+    pub(crate) fn what_the_open_photo_is_developed_with(&self) -> DevelopedWith {
+        DevelopedWith {
+            engine: self.engine.epoch(),
+            raw_defaults: self.session.photo.raw_defaults,
+        }
+    }
+
+    pub(crate) fn what_a_photo_opened_now_would_be_developed_with(&self) -> DevelopedWith {
+        DevelopedWith {
+            engine: self.engine.epoch(),
+            raw_defaults: self.raw_defaults(),
+        }
     }
 
     pub(crate) fn the_engines_output_changed(&mut self, follow: impl FnOnce(&mut Self)) {

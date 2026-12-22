@@ -54,7 +54,6 @@ pub(super) struct InsideTheResample<'r> {
 }
 
 const PASS_OUTPUT: &str = "pass output";
-const FRAMES_A_DRAG_READS_BESIDE_PASS_OUTPUTS: u64 = 3;
 
 fn pass_output_size(input: Size, pass: &crate::tool::Pass) -> Size {
     let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
@@ -708,6 +707,13 @@ impl<'a> Exec<'a> {
         self.pass.switches.caching && self.pass.switches.live == Some(inst.id())
     }
 
+    fn frames_budget_of_this_tile(&self) -> u64 {
+        let of_this_tile = (self.pass.reqs.as_ref()).map_or(1, |reqs| reqs.reads().pixels.max(1));
+        let of_all_tiles = self.pass.pixels_read_by_this_render.max(of_this_tile);
+        let budget = self.eng.caches.frames_budget() as u128;
+        (budget * of_this_tile as u128 / of_all_tiles as u128) as u64
+    }
+
     fn kept_pass_outputs(
         &self,
         graph: &crate::tool::FilterGraph,
@@ -795,10 +801,8 @@ impl<'a> Exec<'a> {
                 }
             })
             .collect();
-        let frames_budget_of_this_tile =
-            self.eng.caches.frames_budget() / self.pass.tiles_in_this_render;
-        let budget = frames_budget_of_this_tile
-            .saturating_sub(FRAMES_A_DRAG_READS_BESIDE_PASS_OUTPUTS * img_bytes(&input.img));
+        let budget = (self.frames_budget_of_this_tile())
+            .saturating_sub(self.frame_bytes_the_drag_reads_beside_pass_outputs(inst, input)?);
         let steady_ones: Vec<usize> = (0..steady.len()).filter(|&i| steady[i]).collect();
         let runs_with = |kept: &BTreeSet<usize>| {
             KeptPassOutputs::passes_to_run(

@@ -63,6 +63,7 @@ impl Engine {
         DebugStats {
             cache_entries,
             cache_bytes,
+            mask_layer_bytes: self.caches.bytes(crate::cache::Store::MaskLayers),
             upload_entries,
             upload_bytes,
             upload_share: self.caches.share(crate::cache::Store::Uploads),
