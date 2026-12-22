@@ -4,6 +4,9 @@ edition.workspace = true
 license = "MIT AND CC-BY-SA-3.0"
 version.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 prism-core = { path = "../prism-core" }
 prism-luau = { path = "../prism-luau" }

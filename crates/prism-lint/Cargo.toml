@@ -4,5 +4,8 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[lints]
+workspace = true
+
 [dev-dependencies]
 toml.workspace = true

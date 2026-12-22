@@ -7,6 +7,9 @@ edition = "2024"
 license = "MIT"
 version = "0.10.180+60fps"
 
+[workspace.lints.rust]
+unconditional_recursion = "deny"
+
 [workspace.metadata.android]
 ndk = "29.0.14206865"
 min_api = 26
