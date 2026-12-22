@@ -3,7 +3,7 @@ use crate::jobs::Job;
 use crate::library::PRERENDERED_THUMB_LONG_EDGE_PX;
 use crate::media::Media;
 use crate::media::Thumb;
-use crate::{PREVIEW_LONG_EDGE, content_key, export, guard, open_bytes};
+use crate::{PREVIEW_LONG_EDGE, SavedEdits, content_key, export, guard, open_bytes};
 use prism_core::Engine;
 use prism_core::Registry;
 use prism_core::RenderScale;
@@ -153,10 +153,11 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
     let key = content_key(&bytes);
     let platform = ctx.platform.as_deref();
     let source_exif = crate::exif::extract(&bytes);
+    let saved = SavedEdits::read(&ctx.eng, store, &key).map_err(|e| e.to_string())?;
     let (_, source, rec, _contexts_not_followed_show_in_the_editor_not_in_a_batch) = open_bytes(
         &ctx.eng,
         bytes,
-        store,
+        saved,
         &key,
         &ctx.raw_tools,
         platform,
