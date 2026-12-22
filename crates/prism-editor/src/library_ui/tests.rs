@@ -253,6 +253,22 @@ fn a_library_a_removal_waits_for_is_saved_again_by_the_timed_retry_and_on_pause(
 }
 
 #[test]
+fn a_saved_edit_does_not_repeat_the_report_of_what_still_fails() {
+    let mut reset = ResetWithALibraryThatCannotBeSaved::new("not-repeated");
+    reset.s.toasts.dismiss_all();
+    reset
+        .s
+        .lib
+        .library
+        .save_record(reset.other, &reset.other_edit, ContentVersion::next());
+    reset.land(0.0);
+    reset.s.lib.library.write_the_held_records_now();
+    reset.land(0.0);
+    assert_eq!(toast_text(&reset.s), "");
+    let _ = std::fs::remove_dir_all(&reset.dir);
+}
+
+#[test]
 fn a_record_written_while_a_removal_waits_forgets_the_failures_already_reported() {
     use std::os::unix::fs::PermissionsExt;
     let mut reset = ResetWithALibraryThatCannotBeSaved::new("forgotten-failures");

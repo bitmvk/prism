@@ -4,8 +4,8 @@ use crate::device_memory::export_photos_at_once;
 use crate::document::ContentVersion;
 use crate::jobs::{AppWake, Background, Job, Jobs};
 use crate::library::{
-    self, FailureCause, Library, LibraryRevision, OncePlaced, Photo, PhotoId, PlacedImport,
-    THUMB_BUCKETS, ThumbPicture, WriterJob, Written,
+    self, FailureCause, Library, LibraryRevision, LibraryWrite, OncePlaced, Photo, PhotoId,
+    PlacedImport, THUMB_BUCKETS, ThumbPicture, WriterJob, Written,
 };
 #[cfg(test)]
 use crate::library_batch::line::Stage;
@@ -1762,31 +1762,47 @@ pub(crate) fn land_what_finished_but_was_not_taken(s: &mut State) {
     land_the_import_copies(s);
 }
 
+fn edits_not_saved(s: &mut State, write: LibraryWrite, why: String, clock: f64) {
+    let message = format!("Edits not saved: {why}");
+    if s.lib.library.record_write_failed(write, why, clock) == FailureCause::New {
+        s.toast_what_happened(message, ToastKind::Error);
+    }
+}
+
 pub(crate) fn land_writes(s: &mut State, clock: f64) -> bool {
     let mut changed = false;
     for (job, r) in s.lib.library.take_written() {
         match r {
             Ok(Written::Record { queued_by }) => {
-                s.lib.library.record_write_landed();
+                s.lib.library.record_write_landed(LibraryWrite::ARecord);
                 if let Some(by) = queued_by
                     && s.lib.editing == Some(by.photo)
                 {
                     s.lib.autosave.landed_in_the_order_queued(by.rev);
                 }
             }
-            Ok(Written::RecordRemoved) => s.lib.library.record_write_landed(),
+            Ok(Written::RecordRemoved) => {
+                s.lib.library.record_write_landed(LibraryWrite::ARemoval);
+            }
             Ok(Written::RecordWriteFailed { why }) => {
-                let message = format!("Edits not saved: {why}");
-                if s.lib.library.record_write_failed(why, clock) == FailureCause::New {
-                    s.toast_what_happened(message, ToastKind::Error);
-                }
+                edits_not_saved(s, LibraryWrite::ARecord, why, clock);
                 changed = true;
             }
-            Ok(Written::Library) => s.lib.library.record_write_landed(),
+            Ok(Written::RecordRemovalFailed { why }) => {
+                edits_not_saved(s, LibraryWrite::ARemoval, why, clock);
+                changed = true;
+            }
+            Ok(Written::Library) => {
+                s.lib.library.record_write_landed(LibraryWrite::TheLibrary);
+            }
             Ok(Written::Upright) => changed = true,
             Ok(_) => {}
             Err(why) if job == WriterJob::Library && s.lib.library.holds_removals() => {
-                if s.lib.library.record_write_failed(why.clone(), clock) == FailureCause::New {
+                let cause =
+                    s.lib
+                        .library
+                        .record_write_failed(LibraryWrite::TheLibrary, why.clone(), clock);
+                if cause == FailureCause::New {
                     s.toast_what_happened(why, ToastKind::Error);
                 }
                 changed = true;

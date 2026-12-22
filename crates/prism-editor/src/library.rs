@@ -382,6 +382,7 @@ pub(crate) enum Written {
     Library,
     Record { queued_by: Option<SessionSave> },
     RecordWriteFailed { why: String },
+    RecordRemovalFailed { why: String },
     RecordOfARemovedPhotoSkipped,
     RecordRemoved,
     RecordKeptUntilTheLibraryIsSaved,
@@ -507,8 +508,15 @@ pub(crate) enum FailureCause {
     AlreadyReported,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum LibraryWrite {
+    ARecord,
+    ARemoval,
+    TheLibrary,
+}
+
 struct FailedWrite {
-    reported: HashSet<String>,
+    reported: HashSet<(LibraryWrite, String)>,
     retry_at: Option<f64>,
 }
 
@@ -1649,7 +1657,7 @@ impl Library {
                     return Ok(Written::RecordKeptUntilTheLibraryIsSaved);
                 }
                 if let Err(e) = remove_unless_gone(&path) {
-                    return Ok(Written::RecordWriteFailed { why: e.to_string() });
+                    return Ok(Written::RecordRemovalFailed { why: e.to_string() });
                 }
                 store.release(&key.0, seq);
                 Ok(Written::RecordRemoved)
@@ -1775,6 +1783,12 @@ impl Library {
         queued_by: Option<SessionSave>,
     ) {
         let held = HeldSave::of(self.store.clone(), &key, rec, queued_by);
+        let photos_of_these_bytes: Vec<PhotoId> = self
+            .photos
+            .iter()
+            .filter(|p| Self::record_of(p) == Some(key.0.as_str()))
+            .map(|p| p.id)
+            .collect();
         let (live, rec) = (self.live.clone(), Arc::clone(rec));
         let thumbs_dir = self.dir.as_ref().map(|d| d.join(THUMBS_DIR));
         self.queue_write(
@@ -1784,8 +1798,11 @@ impl Library {
                     held.release_once_written_or_its_photo_removed();
                     return Ok(Written::RecordOfARemovedPhotoSkipped);
                 }
-                if let (Some(by), Some(dir)) = (queued_by, &thumbs_dir) {
-                    live.remove_the_files_if_outdated(dir, by.photo);
+                if let Some(dir) = &thumbs_dir {
+                    let saved_by = queued_by.map(|by| by.photo);
+                    for photo in saved_by.into_iter().chain(photos_of_these_bytes) {
+                        live.remove_the_files_if_outdated(dir, photo);
+                    }
                 }
                 if let Err(why) = held.store.write(&key, &rec) {
                     return Ok(Written::RecordWriteFailed { why });
@@ -1796,26 +1813,33 @@ impl Library {
         );
     }
 
-    pub(crate) fn record_write_failed(&mut self, why: String, clock: f64) -> FailureCause {
+    pub(crate) fn record_write_failed(
+        &mut self,
+        write: LibraryWrite,
+        why: String,
+        clock: f64,
+    ) -> FailureCause {
         let failed = self.failed_write.get_or_insert_with(|| FailedWrite {
             reported: HashSet::new(),
             retry_at: None,
         });
         failed.retry_at = Some(clock + RETRY_A_FAILED_SAVE_AFTER_SECS);
-        match failed.reported.insert(why) {
-            true => FailureCause::New,
-            false => FailureCause::AlreadyReported,
-        }
+        let cause = match failed.reported.iter().any(|(_, told)| *told == why) {
+            true => FailureCause::AlreadyReported,
+            false => FailureCause::New,
+        };
+        failed.reported.insert((write, why));
+        cause
     }
 
-    pub(crate) fn record_write_landed(&mut self) {
+    pub(crate) fn record_write_landed(&mut self, write: LibraryWrite) {
         if self.store.holds_a_save() {
             return;
         }
         if !self.holds_removals() {
             self.failed_write = None;
         } else if let Some(failed) = &mut self.failed_write {
-            failed.reported.clear();
+            failed.reported.retain(|&(failed, _)| failed != write);
         }
     }
 
@@ -3410,6 +3434,36 @@ mod tests {
         again.flush();
         assert!(!again.thumb_path(PhotoId(1), 512).unwrap().exists());
         assert_eq!(uris(&again), ["b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_write_for_two_photos_of_the_same_bytes_removes_the_outdated_thumbnails_of_both() {
+        let dir = temp_dir("same-bytes");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
+        let rec = record("photo-a");
+        let ids = [PhotoId(1), PhotoId(2)];
+        let t = crate::media::Thumb {
+            width: 1,
+            height: 1,
+            rgba: vec![9; 4],
+        };
+        for id in ids {
+            lib.note_opened(id, &rec.source().id, true);
+            lib.thumb_writer(id).write(&t, 512).unwrap();
+        }
+        lib.flush();
+        let release = lib.hold_the_writer_until_dropped();
+        for id in ids {
+            lib.save_record(id, &Arc::new(rec.clone()), ContentVersion::next());
+        }
+        drop(release);
+        lib.flush();
+        for id in ids {
+            let file = lib.thumb_path(id, 512).unwrap();
+            assert!(!file.exists(), "photo {id} keeps its outdated thumbnail");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
