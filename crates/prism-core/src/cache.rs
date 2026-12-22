@@ -987,12 +987,11 @@ impl Caches {
             .analysis_bases
             .lock()
             .get(&(key.source.clone(), reader))?;
-        let hit = hold.keep(hit);
         let developed_as_asked = match develop {
             AnalysisDevelop::DirectOrFromACachedProxy => true,
             AnalysisDevelop::AlwaysDirect => hit.developed_directly,
         };
-        (hit.key == *key && developed_as_asked).then(|| hit.img.clone())
+        (hit.key == *key && developed_as_asked).then(|| hold.keep(hit).img.clone())
     }
 
     pub(crate) fn keep_analysis_base(&self, base: AnalysisBase, hold: &Hold) {
@@ -1216,6 +1215,44 @@ mod tests {
             !caches.uploads.lock().contains(&key()),
             "trimmed while the render still runs, once its tile let go"
         );
+    }
+
+    #[test]
+    fn a_render_holds_only_the_analysis_base_it_uses() {
+        let gpu = crate::testing::gpu().counted_separately();
+        let live_bytes = || gpu.texture_memory().live_bytes;
+        let key = |content: u64| Key::<AnalysisBaseKey>::new("s".into(), content);
+        let before = live_bytes();
+        let held_by_a_render_asking_for = |content: u64, develop: AnalysisDevelop| {
+            let caches = Caches::new(PHONE_CACHE_TOTAL);
+            let from_a_proxy = AnalysisBase {
+                key: key(1),
+                reader: AnalysisReader::RangeMasks,
+                developed_directly: false,
+                img: Img::new(
+                    &gpu,
+                    crate::geom::Size::new(64, 64),
+                    wgpu::TextureFormat::Rgba16Float,
+                    "base",
+                ),
+            };
+            caches.keep_analysis_base(from_a_proxy, &Hold::new(&caches));
+            let render = Hold::new(&caches);
+            let used = caches
+                .analysis_base(&key(content), AnalysisReader::RangeMasks, develop, &render)
+                .is_some();
+            caches.release_idle();
+            (used, live_bytes() - before)
+        };
+        let base_bytes = square(64, RGBA16F_BYTES);
+        let as_a_view = AnalysisDevelop::DirectOrFromACachedProxy;
+        assert_eq!(
+            held_by_a_render_asking_for(1, as_a_view),
+            (true, base_bytes)
+        );
+        assert_eq!(held_by_a_render_asking_for(2, as_a_view), (false, 0));
+        let as_an_export = AnalysisDevelop::AlwaysDirect;
+        assert_eq!(held_by_a_render_asking_for(1, as_an_export), (false, 0));
     }
 
     #[test]
