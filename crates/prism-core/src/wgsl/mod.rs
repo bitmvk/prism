@@ -506,6 +506,16 @@ fn content_of<F>(items: &[Lazy<F>]) -> Option<u64> {
     (!contents.is_empty()).then(|| contents.content_hash())
 }
 
+#[cfg(test)]
+thread_local! {
+    static STROKES_LAID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn strokes_laid_by_this_thread() -> usize {
+    STROKES_LAID.with(|n| n.get())
+}
+
 #[derive(Default)]
 pub struct Resources {
     atlas_rows: Vec<Lazy<AtlasRowFn>>,
@@ -539,7 +549,11 @@ impl Resources {
         let earlier = self.dabs_to_reuse.as_deref();
         match earlier.and_then(|r| Some(&r.data[r.dabs_by_stroke.get(&content)?.clone()])) {
             Some(dabs) => self.data.extend_from_slice(dabs),
-            None => self.data.extend(stroke_dabs([&**stroke])),
+            None => {
+                self.data.extend(stroke_dabs([&**stroke]));
+                #[cfg(test)]
+                STROKES_LAID.with(|n| n.set(n.get() + 1));
+            }
         }
         self.dabs_by_stroke.insert(content, from..self.data.len());
     }

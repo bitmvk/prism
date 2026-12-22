@@ -2,6 +2,8 @@ mod bake;
 mod display_mips;
 mod encode;
 mod export;
+#[cfg(test)]
+mod kept_between_edits;
 mod mapping;
 mod params;
 mod probes;

@@ -1,0 +1,334 @@
+use super::*;
+use crate::edit::{
+    Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Place, StackEntry,
+};
+use crate::geom::{Pt, Rect};
+use crate::params::{ParamPath, Params, Stroke, StrokePoint};
+use crate::plan::Layout;
+use crate::render::{Display, NEVER_STALE, Render};
+use crate::testing::Photo;
+use crate::tool::{Length, ToolDef};
+
+const PHOTO: Size = Size::new(64, 48);
+
+const FLOATS: &str = r#"
+[[params]]
+key = "size"
+label = "Size"
+kind = { float = { default = 1.0, min = 0.0, max = 32.0, unit = "source_pixels" } }
+
+[[params]]
+key = "strength"
+label = "Strength"
+kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
+"#;
+
+fn tool(id: &str, head: &str, kind_and_params: &str, wgsl: &str) -> ToolDef {
+    let manifest = crate::package::in_this_package_format(&format!(
+        "id = \"{id}\"\nversion = 1\nname = \"{id}\"\nicon = \"icon.svg\"\n{head}\n{kind_and_params}"
+    ));
+    ToolDef::from_files(&|name| match name {
+        "tool.toml" => Some(manifest.as_bytes().to_vec()),
+        "icon.svg" => Some(b"<svg/>".to_vec()),
+        "main.wgsl" => Some(wgsl.as_bytes().to_vec()),
+        _ => None,
+    })
+    .expect("a tool this test wrote")
+}
+
+fn filter(id: &str, head: &str, pass: &str, wgsl: &str) -> ToolDef {
+    let kind = format!(
+        "[kind]\ntype = \"filter\"\noutput = \"out\"\n[[kind.passes]]\nname = \"p\"\nwgsl = \"main.wgsl\"\n{pass}\n{FLOATS}"
+    );
+    tool(id, head, &kind, wgsl)
+}
+
+fn float(params: &Params, key: &str) -> f32 {
+    (params.at_as(&ParamPath::key(key))).expect("a float this test declared")
+}
+
+fn image_filter(id: &str, pass: &str) -> ToolDef {
+    filter(
+        id,
+        "",
+        &format!("writes = {{ name = \"out\", format = \"rgba32f\" }}\n{pass}"),
+        "fn run(ctx: PassCtx, p: Params) -> vec4f { return textureLoad(core_input, ctx.px, 0); }",
+    )
+}
+
+fn reaching_by_hook(mut def: ToolDef) -> ToolDef {
+    def.callbacks.set_reach(Arc::new(|_, params, _, _| {
+        Ok(Length::SourcePx(float(params, "size")))
+    }));
+    def
+}
+
+fn widening_mask_modifier() -> ToolDef {
+    reaching_by_hook(filter(
+        "test.widen",
+        "input = \"mask\"\noutput = \"mask\"",
+        "reads = [\"mask\"]\nreach = { hook = true }\nwrites = { name = \"out\", format = \"r32f\" }",
+        "fn run(ctx: PassCtx, p: Params, mask: texture_2d<f32>) -> f32 { return textureLoad(mask, ctx.px, 0).r; }",
+    ))
+}
+
+fn frame_shortening_geometry() -> ToolDef {
+    let mut def = tool(
+        "test.shorten",
+        "",
+        &format!(
+            "[kind]\ntype = \"geometry\"\nwgsl = \"main.wgsl\"\nframe = \"changes\"\n{FLOATS}"
+        ),
+        "fn inverse(out_pos: vec2f, ctx: PixelCtx, p: Params) -> vec2f { return out_pos; }",
+    );
+    (def.callbacks).set_inverse(Arc::new(|_, _, _| Ok(Arc::new(|_, at| Ok(at.to_vec())))));
+    (def.callbacks).set_bounds(Arc::new(|_, params, _, frame: Rect| {
+        let height = frame.height() * (1.0 - 0.5 * float(params, "strength"));
+        Ok(Rect::new(
+            frame.min,
+            Pt::new(frame.max.x, frame.min.y + height),
+        ))
+    }));
+    def
+}
+
+fn brush() -> ToolDef {
+    tool(
+        "test.brush",
+        "output = \"mask\"",
+        r#"[kind]
+type = "brush"
+wgsl = "main.wgsl"
+strokes = "strokes"
+image_when = ["follow"]
+
+[[params]]
+key = "strokes"
+label = "Strokes"
+kind = "strokes"
+
+[[params]]
+key = "follow"
+label = "Follow"
+kind = { bool = { default = false } }
+"#,
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { \
+         var c = core_dab_base(); \
+         for (var i = 0u; i < p.strokes.count; i++) { \
+         let dab = core_dab(p.strokes, i); \
+         if (distance(ctx.pos, dab.pos) < dab.radius) { c = max(c, dab.flow); } } \
+         if (p.follow != 0u) { c *= textureLoad(core_input, ctx.px, 0).r; } \
+         return c; }",
+    )
+}
+
+fn stroke(row: usize, radius: f32) -> Stroke {
+    let y = 0.1 + 0.1 * (row % 6) as f32;
+    let points = [0.1, 0.9].map(|x| StrokePoint {
+        at: Pt::new(x, y),
+        pressure: 1.0,
+    });
+    Stroke {
+        points: points.to_vec(),
+        radius,
+        hardness: 0.5,
+        flow: 0.5 + 0.01 * row as f32,
+        erase: false,
+    }
+}
+
+struct Edited {
+    eng: Engine,
+    rec: Photo,
+}
+
+impl Edited {
+    fn with_tools(defs: &[ToolDef]) -> Self {
+        let mut registry = Registry::new(crate::registry::DeviceLimits::DESKTOP);
+        for def in defs {
+            registry.add_tool(def.clone()).unwrap();
+        }
+        let eng = KeyedEngine::new(crate::testing::gpu(), registry).engine;
+        let source = crate::testing::flat_source("kept-between-edits", PHOTO, [0.2; 3]);
+        let rec = crate::testing::add_photo(&eng, source);
+        Self { eng, rec }
+    }
+
+    fn push(&mut self, entry: StackEntry) {
+        (self.rec).edit(self.eng.registry(), |rec| rec.push(Place::Stack, entry));
+    }
+
+    fn set(&mut self, id: InstanceId, write: impl FnOnce(&mut Params)) {
+        self.rec.edit(self.eng.registry(), |rec| {
+            let inst = rec.find_mut(id).unwrap();
+            write(&mut inst.params_checked_on_drop(self.eng.registry()))
+        });
+    }
+
+    fn under_a_mask(&mut self, source: Instance, modifiers: Vec<Instance>, inside: &ToolDef) {
+        let mask = Mask {
+            layers: vec![MaskLayer {
+                source,
+                combine: Combine::Add,
+                density: 1.0,
+                invert: false,
+            }],
+            modifiers,
+            invert: false,
+        };
+        let inside = StackEntry::Tool(self.rec.instance(inside));
+        let stack: MaskStack = self.rec.mask_stack("", mask).with_entries(vec![inside]);
+        self.push(StackEntry::Masked(stack));
+    }
+
+    fn layout(&self) -> Arc<Layout> {
+        let src = self.eng.source(&self.rec).unwrap();
+        let ctx = RenderCtx::new(&self.eng, crate::lock::TurnClass::Interactive, None);
+        let res = self.eng.resolve(&self.rec);
+        ctx.layout(Caller::Plan, &res, &src, ReadScale::SOURCE)
+            .unwrap()
+    }
+
+    fn keeps_its_layout_when(&mut self, id: InstanceId, write: impl FnOnce(&mut Params)) -> bool {
+        let before = self.layout();
+        self.set(id, write);
+        let after = self.layout();
+        Arc::ptr_eq(&before, &after)
+    }
+}
+
+fn one_tool(def: ToolDef) -> (Edited, InstanceId) {
+    let mut edited = Edited::with_tools(std::slice::from_ref(&def));
+    let inst = edited.rec.instance(&def);
+    let id = inst.id();
+    edited.push(StackEntry::Tool(inst));
+    (edited, id)
+}
+
+fn set_to(key: &'static str, value: f32) -> impl FnOnce(&mut Params) {
+    move |params| params.set(key, value)
+}
+
+#[test]
+fn a_geometry_edit_makes_a_new_layout() {
+    let (mut edited, id) = one_tool(frame_shortening_geometry());
+    let before = edited.layout().final_frame;
+    assert!(!edited.keeps_its_layout_when(id, set_to("strength", 0.5)));
+    assert_ne!(edited.layout().final_frame, before);
+}
+
+#[test]
+fn turning_a_pass_on_makes_a_new_layout_and_changing_its_strength_does_not() {
+    let pass = "reach = { render_px = 4 }\nwhen = [\"strength\"]\nfallback = \"input\"";
+    let (mut edited, id) = one_tool(image_filter("test.when", pass));
+    assert!(!edited.keeps_its_layout_when(id, set_to("strength", 0.5)));
+    assert!(edited.keeps_its_layout_when(id, set_to("strength", 0.7)));
+    assert!(!edited.keeps_its_layout_when(id, set_to("strength", 0.0)));
+}
+
+#[test]
+fn an_edit_of_what_a_filters_reach_reads_makes_a_new_layout() {
+    let by_terms = "reach = { param = \"size\", times = 2.0, render_px = 1 }";
+    let (mut edited, id) = one_tool(image_filter("test.terms", by_terms));
+    assert!(!edited.keeps_its_layout_when(id, set_to("size", 5.0)));
+    assert!(edited.keeps_its_layout_when(id, set_to("strength", 0.5)));
+
+    let by_hook = "reach = { hook = true }";
+    let (mut edited, id) = one_tool(reaching_by_hook(image_filter("test.hook", by_hook)));
+    assert!(!edited.keeps_its_layout_when(id, set_to("size", 5.0)));
+}
+
+#[test]
+fn only_a_brush_that_reads_the_image_makes_a_new_layout_and_only_for_a_wider_stroke() {
+    let (brush, inside) = (brush(), image_filter("test.inside", ""));
+    let mut edited = Edited::with_tools(&[brush.clone(), inside.clone()]);
+    let source = edited.rec.instance(&brush);
+    let id = source.id();
+    edited.under_a_mask(source, vec![], &inside);
+    let painted = |radii: &[f32]| {
+        let strokes: Vec<Stroke> = (radii.iter().enumerate())
+            .map(|(row, &radius)| stroke(row, radius))
+            .collect();
+        move |params: &mut Params| params.set("strokes", strokes)
+    };
+    assert!(edited.keeps_its_layout_when(id, painted(&[0.05])));
+    assert!(edited.keeps_its_layout_when(id, painted(&[0.05, 0.2])));
+    assert!(!edited.keeps_its_layout_when(id, |params| params.set("follow", true)));
+    assert!(edited.keeps_its_layout_when(id, painted(&[0.05, 0.2, 0.1])));
+    assert!(!edited.keeps_its_layout_when(id, painted(&[0.05, 0.2, 0.3])));
+}
+
+#[test]
+fn an_edit_of_a_mask_modifiers_reach_makes_a_new_layout() {
+    let tools = [
+        brush(),
+        widening_mask_modifier(),
+        image_filter("test.inside", ""),
+    ];
+    let mut edited = Edited::with_tools(&tools);
+    let [brush, widen, inside] = &tools;
+    let (source, modifier) = (edited.rec.instance(brush), edited.rec.instance(widen));
+    let id = modifier.id();
+    edited.under_a_mask(source, vec![modifier], inside);
+    assert!(!edited.keeps_its_layout_when(id, set_to("size", 9.0)));
+}
+
+struct Painting {
+    edited: Edited,
+    brush: InstanceId,
+    strokes: Vec<Stroke>,
+}
+
+impl Painting {
+    fn of(strokes: usize) -> Self {
+        let (def, inside) = (brush(), image_filter("test.inside", ""));
+        let mut edited = Edited::with_tools(&[def.clone(), inside.clone()]);
+        let source = edited.rec.instance(&def);
+        let brush = source.id();
+        edited.under_a_mask(source, vec![], &inside);
+        Self {
+            edited,
+            brush,
+            strokes: (0..strokes).map(|row| stroke(row, 0.02)).collect(),
+        }
+    }
+
+    fn render(&mut self, live: Option<InstanceId>) {
+        let strokes = self.strokes.clone();
+        (self.edited).set(self.brush, |params| params.set("strokes", strokes));
+        let view = RenderRequest::full(RenderScale::SOURCE);
+        let render = match live {
+            Some(id) => Render::live_preview(view, id, NEVER_STALE),
+            None => Render::preview(view, NEVER_STALE),
+        };
+        let rec: &EditRecord = &self.edited.rec;
+        self.edited.eng.render(rec, &render, Display).unwrap();
+    }
+
+    fn strokes_laid_by_a_frame(&mut self, live: Option<InstanceId>) -> usize {
+        let before = crate::wgsl::strokes_laid_by_this_thread();
+        self.render(live);
+        crate::wgsl::strokes_laid_by_this_thread() - before
+    }
+
+    fn strokes_laid_by_each_frame_of_a_drag_that_paints_one_more(&mut self) -> Vec<usize> {
+        const FRAMES: usize = 4;
+        (0..FRAMES)
+            .map(|_| {
+                self.strokes.push(stroke(self.strokes.len(), 0.02));
+                self.strokes_laid_by_a_frame(Some(self.brush))
+            })
+            .collect()
+    }
+}
+
+const STROKES_ALREADY_PAINTED: usize = 6;
+
+#[test]
+fn a_frame_of_a_drag_lays_only_the_dabs_of_the_stroke_it_adds() {
+    let mut painting = Painting::of(STROKES_ALREADY_PAINTED);
+    let first = painting.strokes_laid_by_a_frame(Some(painting.brush));
+    assert_eq!(first, STROKES_ALREADY_PAINTED);
+    let laid = painting.strokes_laid_by_each_frame_of_a_drag_that_paints_one_more();
+    assert_eq!(laid, [1, 1, 1, 1]);
+}
