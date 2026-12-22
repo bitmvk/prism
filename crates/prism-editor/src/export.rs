@@ -426,34 +426,64 @@ fn exif_for(
 pub fn i420(img: &ExportImage) -> Vec<u8> {
     let (w, h) = (img.size.w as usize, img.size.h as usize);
     let rgb = img.to_rgb8();
+    let (cw, ch) = (w / 2, h / 2);
+    let mut out = vec![0u8; w * h + 2 * cw * ch];
+    let (luma, chroma) = out.split_at_mut(w * h);
+    let (mut cb, mut cr) = chroma.split_at_mut(cw * ch);
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let row_pairs_per_band = h.div_ceil(2).div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let luma_bands = luma.chunks_mut((2 * row_pairs_per_band * w).max(1));
+        for (band, luma) in luma_bands.enumerate() {
+            let chroma_len = cb.len().min(row_pairs_per_band * cw);
+            let (cb_band, cb_rest) = std::mem::take(&mut cb).split_at_mut(chroma_len);
+            let (cr_band, cr_rest) = std::mem::take(&mut cr).split_at_mut(chroma_len);
+            (cb, cr) = (cb_rest, cr_rest);
+            let first_row = band * 2 * row_pairs_per_band;
+            let rgb = &rgb;
+            scope.spawn(move || i420_row_pairs(rgb, w, first_row, luma, cb_band, cr_band));
+        }
+    });
+    out
+}
+
+fn i420_row_pairs(
+    rgb: &[u8],
+    w: usize,
+    first_row: usize,
+    luma: &mut [u8],
+    cb: &mut [u8],
+    cr: &mut [u8],
+) {
     let px = |x: usize, y: usize| {
         let i = (y * w + x) * 3;
         [rgb[i], rgb[i + 1], rgb[i + 2]].map(|v| v as f32)
     };
-    let mut out = vec![0u8; w * h + 2 * (w / 2) * (h / 2)];
-    for y in 0..h {
-        for x in 0..w {
-            let [r, g, b] = px(x, y);
-            out[y * w + x] = bt709_luma(r, g, b).round().clamp(0.0, 255.0) as u8;
+    let code = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+    let cw = w / 2;
+    for (pair, rows) in luma.chunks_mut(2 * w).enumerate() {
+        let top = first_row + 2 * pair;
+        for (dy, row) in rows.chunks_mut(w).enumerate() {
+            for (x, out) in row.iter_mut().enumerate() {
+                let [r, g, b] = px(x, top + dy);
+                *out = code(bt709_luma(r, g, b));
+            }
         }
-    }
-    let (cw, ch) = (w / 2, h / 2);
-    for y in 0..ch {
+        if rows.len() < 2 * w {
+            continue;
+        }
         for x in 0..cw {
             let mut s = [0f32; 3];
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let p = px(2 * x + dx, 2 * y + dy);
+                let p = px(2 * x + dx, top + dy);
                 (0..3).for_each(|c| s[c] += p[c] / 4.0);
             }
             let [r, g, b] = s;
             let l = bt709_luma(r, g, b);
-            let u = (b - l) / BT709_CB_DIVISOR + FULL_RANGE_CHROMA_ZERO;
-            let v = (r - l) / BT709_CR_DIVISOR + FULL_RANGE_CHROMA_ZERO;
-            out[w * h + y * cw + x] = u.round().clamp(0.0, 255.0) as u8;
-            out[w * h + cw * ch + y * cw + x] = v.round().clamp(0.0, 255.0) as u8;
+            cb[pair * cw + x] = code((b - l) / BT709_CB_DIVISOR + FULL_RANGE_CHROMA_ZERO);
+            cr[pair * cw + x] = code((r - l) / BT709_CR_DIVISOR + FULL_RANGE_CHROMA_ZERO);
         }
     }
-    out
 }
 
 const BT709_CB_DIVISOR: f32 = 1.8556;
@@ -632,6 +662,65 @@ mod tests {
         assert_eq!(&yuv[..3], &[255, 0, 128]);
         assert_eq!(yuv[3], 54, "red's BT.709 luma (0.2126)");
         assert!(yuv[5] > 128 && yuv[4] < 128);
+    }
+
+    fn i420_a_plane_at_a_time(rgb: &[u8], w: usize, h: usize) -> Vec<u8> {
+        let px = |x: usize, y: usize| {
+            let i = (y * w + x) * 3;
+            [rgb[i], rgb[i + 1], rgb[i + 2]].map(|v| v as f32)
+        };
+        let (cw, ch) = (w / 2, h / 2);
+        let chroma_sample = |x: usize, y: usize| {
+            let mut s = [0f32; 3];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let p = px(2 * x + dx, 2 * y + dy);
+                (0..3).for_each(|c| s[c] += p[c] / 4.0);
+            }
+            s
+        };
+        let code = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+        let mut out = Vec::new();
+        for y in 0..h {
+            out.extend((0..w).map(|x| {
+                let [r, g, b] = px(x, y);
+                code(bt709_luma(r, g, b))
+            }));
+        }
+        for (channel, divisor) in [(2, BT709_CB_DIVISOR), (0, BT709_CR_DIVISOR)] {
+            for y in 0..ch {
+                out.extend((0..cw).map(|x| {
+                    let s = chroma_sample(x, y);
+                    let l = bt709_luma(s[0], s[1], s[2]);
+                    code((s[channel] - l) / divisor + FULL_RANGE_CHROMA_ZERO)
+                }));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn i420_in_bands_of_rows_gives_the_bytes_of_one_plane_at_a_time_at_any_size() {
+        let sizes = [
+            (1, 1),
+            (1, 9),
+            (9, 1),
+            (2, 2),
+            (3, 5),
+            (7, 64),
+            (64, 7),
+            (641, 483),
+        ];
+        for (w, h) in sizes {
+            let rgb: Vec<u8> = (0..w * h * 3)
+                .map(|i: usize| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+                .collect();
+            let img = ExportImage {
+                size: prism_core::Size::new(w as u32, h as u32),
+                pixels: prism_core::ExportPixels::Rgb8(rgb.clone()),
+                space: ExportSpace::Srgb.color_space(),
+            };
+            assert!(i420(&img) == i420_a_plane_at_a_time(&rgb, w, h), "{w}x{h}");
+        }
     }
 
     #[test]
