@@ -9,6 +9,7 @@ mod engine_api;
 mod export_sharpening;
 mod export_uploads;
 mod failed_hooks;
+mod fused_tools;
 mod geometry;
 mod gpu_counts;
 mod gpu_memory;
