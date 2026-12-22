@@ -1485,6 +1485,39 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
 }
 
 #[test]
+fn an_export_encodes_holding_only_the_photo_the_editor_still_has_open() {
+    let media = phone();
+    media.exports.heic.store(true, Ordering::SeqCst);
+    let mut rt = app_on(media.clone(), None);
+    rt.update(|s, _| s.settings.export_format = crate::export::FileFormat::Heic);
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && idle(s));
+    let eng = rt.state.engine.cloned().unwrap();
+    let sources_while_encoding = Arc::new(Mutex::new(Vec::new()));
+    let counted = sources_while_encoding.clone();
+    let counting = eng.clone();
+    *media.exports.when_a_heic_is_encoded.lock().unwrap() = Some(Box::new(move || {
+        counted.lock().unwrap().push(counting.source_count());
+    }));
+
+    crate::app_tests::export_now(&mut rt);
+    settle(&mut rt, "written with the photo open", |s| {
+        toast_text(s).starts_with("Exported") && idle(s)
+    });
+    let held = eng.hold_renders();
+    crate::app_tests::export_now(&mut rt);
+    rt.frame(1.0 / 60.0);
+    escape(&mut rt);
+    assert!(rt.state.session.doc.rec().is_none());
+    drop(held);
+    wait_for(&mut rt, "written after leaving", |_| {
+        media.exports.files.lock().unwrap().len() == 2
+    });
+
+    assert_eq!(*sources_while_encoding.lock().unwrap(), [1, 0]);
+}
+
+#[test]
 fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c"]);

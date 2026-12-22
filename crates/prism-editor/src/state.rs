@@ -620,8 +620,8 @@ impl State {
                 move || {
                     let rendered =
                         export::render_photo(&eng, &rec, source_exif.as_deref(), &choice)?;
-                    let file = export::encode_file(rendered, &choice, &*media)?;
                     drop(photo_source);
+                    let file = export::encode_file(rendered, &choice, &*media)?;
                     let name = media.write_export(&location, &name, choice.mime(), &file.bytes)?;
                     Ok(ExportOut {
                         name,
