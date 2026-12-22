@@ -3,6 +3,7 @@ use crate::document::DrawnVersion;
 use crate::geometry::ImageSize;
 use crate::gpu_image::GpuImage;
 use crate::session::SessionLife;
+use crate::turns::{Turn, TurnTaken};
 use prism_core::io::{ReadSeek, SourceIo};
 use prism_core::tool::Caller;
 
@@ -77,8 +78,6 @@ pub(crate) struct Opened {
 
 const CONTENT_KEY_XXH64_SEED: u64 = 0;
 
-static FULL_OPEN_DECODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 pub(crate) fn content_key(bytes: &[u8]) -> SourceId {
     key_of(
         twox_hash::XxHash64::oneshot(CONTENT_KEY_XXH64_SEED, bytes),
@@ -96,20 +95,81 @@ pub(crate) struct EmbeddedOut {
     rgba: Vec<u8>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct EmbeddedSlot(Arc<Mutex<Option<EmbeddedOut>>>);
 
 impl EmbeddedSlot {
-    fn preview(&self) -> std::sync::MutexGuard<'_, Option<EmbeddedOut>> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
     pub(crate) fn take(&self) -> Option<EmbeddedOut> {
-        self.preview().take()
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).take()
     }
 
-    fn publish(&self, preview: EmbeddedOut) {
-        *self.preview() = Some(preview);
+    fn sender(&self) -> EmbeddedSender {
+        EmbeddedSender(Arc::downgrade(&self.0))
+    }
+}
+
+#[derive(Clone)]
+struct EmbeddedSender(std::sync::Weak<Mutex<Option<EmbeddedOut>>>);
+
+impl EmbeddedSender {
+    fn is_awaited(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    fn send(&self, preview: EmbeddedOut) -> bool {
+        let Some(slot) = self.0.upgrade() else {
+            return false;
+        };
+        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(preview);
+        true
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct OpenTurns {
+    reading: Turn,
+    decoding: Turn,
+    previewing: Turn,
+}
+
+impl OpenTurns {
+    fn let_the_superseded_leave(&self) {
+        self.reading.let_the_unwanted_leave();
+        self.decoding.let_the_unwanted_leave();
+        self.previewing.let_the_unwanted_leave();
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct OpenRun {
+    life: SessionLife,
+    turns: Arc<OpenTurns>,
+    embedded: EmbeddedSender,
+    wake: crate::jobs::AppWake,
+}
+
+impl OpenRun {
+    pub(crate) fn new(
+        life: SessionLife,
+        turns: &Arc<OpenTurns>,
+        slot: &EmbeddedSlot,
+        wake: &crate::jobs::AppWake,
+    ) -> Self {
+        Self {
+            life,
+            turns: Arc::clone(turns),
+            embedded: slot.sender(),
+            wake: wake.clone(),
+        }
+    }
+
+    fn superseded(&self) -> OpenErr {
+        OpenErr::of(OpenFailure::Superseded, "superseded", self.life.id())
+    }
+
+    fn take<'t>(&self, turn: &'t Turn) -> Result<TurnTaken<'t>, OpenErr> {
+        turn.take_while(|| !self.life.ended())
+            .ok_or_else(|| self.superseded())
     }
 }
 
@@ -238,20 +298,23 @@ impl State {
             &self.wake,
             persistence.library_photo,
         ));
-        let life = opening.life();
-        let (embedded_slot, wake) = (opening.embedded.clone(), self.wake.clone());
+        self.open_turns.let_the_superseded_leave();
+        let run = OpenRun::new(
+            opening.life(),
+            &self.open_turns,
+            &opening.embedded,
+            &self.wake,
+        );
         let platform = self.lib.media.clone();
         let store = persistence.store;
-        let session_id = life.id();
+        let session_id = opening.id();
         opening.opened.request(move || {
             let h = handle;
             guard(
                 move || {
                     open_photo_with(
                         &eng,
-                        &life,
-                        &embedded_slot,
-                        &wake,
+                        &run,
                         store.as_ref(),
                         &raw_tools,
                         Some(platform.as_ref()),
@@ -332,6 +395,7 @@ impl State {
         self.close_what_belongs_to_the_photo_being_left();
         self.replace_session(crate::session::Session::none(&self.wake));
         self.opening = None;
+        self.open_turns.let_the_superseded_leave();
         self.clear_render_busy();
         self.session.original.rendering_stopped();
         self.lib.editing = None;
@@ -374,29 +438,13 @@ pub(crate) fn open_photo_here(
     life: &SessionLife,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
-    let slot = EmbeddedSlot::default();
-    open_photo_with(
-        eng,
-        life,
-        &slot,
+    let run = OpenRun::new(
+        life.clone(),
+        &Arc::default(),
+        &EmbeddedSlot::default(),
         &crate::jobs::AppWake::default(),
-        &Unsaved,
-        &DEFAULT_RAW_TOOLS,
-        None,
-        handle,
-    )
-}
-
-fn bail_if_superseded(life: &SessionLife) -> Result<(), OpenErr> {
-    let session_id = life.id();
-    if life.ended() {
-        return Err(OpenErr::of(
-            OpenFailure::Superseded,
-            "superseded",
-            session_id,
-        ));
-    }
-    Ok(())
+    );
+    open_photo_with(eng, &run, &Unsaved, &DEFAULT_RAW_TOOLS, None, handle)
 }
 
 fn has_saved_edits(eng: &Engine, id: &SourceId, store: &dyn EditStore) -> bool {
@@ -410,14 +458,10 @@ fn has_saved_edits(eng: &Engine, id: &SourceId, store: &dyn EditStore) -> bool {
 
 const EMBEDDED_PREVIEW_THREAD: &str = "embedded preview";
 
-fn publish_embedded_preview_beside_the_decode(
-    source: MemorySource,
-    life: SessionLife,
-    slot: EmbeddedSlot,
-    wake: crate::jobs::AppWake,
-) {
+fn send_the_embedded_preview_beside_the_decode(file: BytesHandedToTheDecoder, run: OpenRun) {
     let spawned = crate::test_seam::spawn(EMBEDDED_PREVIEW_THREAD, move || {
-        publish_embedded_preview(&source, &life, &slot, &wake);
+        crate::test_seam::reached(crate::test_seam::At::EmbeddedPreviewStarted);
+        send_the_embedded_preview(file, &run);
         crate::test_seam::reached(crate::test_seam::At::EmbeddedPreviewFinished);
     });
     if let Err(e) = spawned {
@@ -425,27 +469,23 @@ fn publish_embedded_preview_beside_the_decode(
     }
 }
 
-fn publish_embedded_preview(
-    source: &MemorySource,
-    life: &SessionLife,
-    slot: &EmbeddedSlot,
-    wake: &crate::jobs::AppWake,
-) {
-    crate::test_seam::reached(crate::test_seam::At::EmbeddedPreviewStarted);
-    let Ok(Some((size, rgba))) =
-        Engine::embedded_preview_at_least(source, PREVIEW_LONG_EDGE as u32)
+fn send_the_embedded_preview(file: BytesHandedToTheDecoder, run: &OpenRun) {
+    let awaited = || run.embedded.is_awaited();
+    let Some(_one_at_a_time) = run.turns.previewing.take_while(awaited) else {
+        return;
+    };
+    crate::test_seam::note(crate::test_seam::Seen::EmbeddedPreviewDecoded);
+    let Ok(Some((size, rgba))) = Engine::embedded_preview_at_least(&file, PREVIEW_LONG_EDGE as u32)
     else {
         return;
     };
-    if life.ended() {
+    if !awaited() {
         return;
     }
     let (w, h, rgba) = fit_embedded_rgba(size.w, size.h, rgba);
-    if w == 0 || h == 0 || rgba.is_empty() || life.ended() {
-        return;
+    if run.embedded.send(EmbeddedOut { w, h, rgba }) {
+        run.wake.wake();
     }
-    slot.publish(EmbeddedOut { w, h, rgba });
-    wake.wake();
 }
 
 type LoadedRecord = (SourceId, Option<prism_core::edit::SavedRecord>);
@@ -486,46 +526,32 @@ impl EditStore for LoadedOnce<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_photo_with(
     eng: &Engine,
-    life: &SessionLife,
-    embedded_slot: &EmbeddedSlot,
-    wake: &crate::jobs::AppWake,
+    run: &OpenRun,
     store: &dyn EditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
-    let result = open_photo_with_inner(
-        eng,
-        life,
-        embedded_slot,
-        wake,
-        store,
-        raw_tools,
-        platform,
-        handle,
-    );
+    let result = open_photo_with_inner(eng, run, store, raw_tools, platform, handle);
     if let Err(e) = &result {
         crate::diag::log(format!("open_photo error={}", e.msg));
     }
     result
 }
 
-#[allow(clippy::too_many_arguments)]
 fn open_photo_with_inner(
     eng: &Engine,
-    life: &SessionLife,
-    embedded_slot: &EmbeddedSlot,
-    wake: &crate::jobs::AppWake,
+    run: &OpenRun,
     store: &dyn EditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
-    let session_id = life.id();
+    let session_id = run.life.id();
     let name = handle.name().to_string();
+    let reading = run.take(&run.turns.reading)?;
     let bytes: Arc<Vec<u8>> = Arc::new(handle.read_bytes().map_err(|e| {
         OpenErr::of(
             OpenFailure::Unreadable,
@@ -533,6 +559,8 @@ fn open_photo_with_inner(
             session_id,
         )
     })?);
+    drop(reading);
+    crate::test_seam::note_a_file_in_memory(&bytes);
     crate::diag::log(format!(
         "open_photo read_bytes len={} name={name}",
         bytes.len()
@@ -547,22 +575,13 @@ fn open_photo_with_inner(
     let key = content_key(&bytes);
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     let store = &LoadedOnce::new(store);
-    bail_if_superseded(life)?;
-    if !has_saved_edits(eng, &key, store) {
-        publish_embedded_preview_beside_the_decode(
-            MemorySource {
-                id: key.clone(),
-                bytes: bytes.clone(),
-            },
-            life.clone(),
-            embedded_slot.clone(),
-            wake.clone(),
+    if media::raw_signature(&bytes) && !has_saved_edits(eng, &key, store) {
+        send_the_embedded_preview_beside_the_decode(
+            BytesHandedToTheDecoder::new(key.clone(), bytes.clone()),
+            run.clone(),
         );
     }
-    let _decode_guard = FULL_OPEN_DECODE_LOCK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    bail_if_superseded(life)?;
+    let decoding = run.take(&run.turns.decoding)?;
     crate::test_seam::reached(crate::test_seam::At::FullOpenDecodeStarting);
     let (size, source, rec, contexts_not_followed) =
         open_bytes(eng, bytes, store, &key, raw_tools, platform, Caller::Plan)
@@ -576,7 +595,7 @@ fn open_photo_with_inner(
         "open_photo decoded size={}x{} kind={kind}",
         size.w, size.h
     ));
-    drop(_decode_guard);
+    drop(decoding);
     let use_binned_stage = should_use_binned_stage(eng, &rec, size);
     Ok(Opened {
         source,

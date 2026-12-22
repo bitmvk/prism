@@ -54,6 +54,7 @@ pub(crate) enum Seen {
     DeskHistogramShaped,
     RampBaked,
     ViewBuilt,
+    EmbeddedPreviewDecoded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -74,6 +75,9 @@ pub(crate) enum Hold {
 
 #[cfg(not(test))]
 pub(crate) fn note(_: Seen) {}
+
+#[cfg(not(test))]
+pub(crate) fn note_a_file_in_memory(_: &std::sync::Arc<Vec<u8>>) {}
 
 #[cfg(not(test))]
 pub(crate) fn held(_: Hold) -> bool {
@@ -124,7 +128,7 @@ mod seam {
     use crate::session::document::DrawnVersion;
     use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, Weak};
 
     type Hook = Arc<dyn Fn() + Send + Sync>;
 
@@ -134,6 +138,7 @@ mod seam {
         held: HashSet<Hold>,
         hooks: HashMap<At, Hook>,
         wall_clock_secs: Option<i64>,
+        files: Vec<Weak<Vec<u8>>>,
     }
 
     thread_local! {
@@ -146,6 +151,14 @@ mod seam {
 
     pub(crate) fn note(seen: Seen) {
         with_seam(|seam| seam.seen.push(seen));
+    }
+
+    pub(crate) fn note_a_file_in_memory(file: &Arc<Vec<u8>>) {
+        with_seam(|seam| seam.files.push(Arc::downgrade(file)));
+    }
+
+    pub(crate) fn files_in_memory() -> usize {
+        with_seam(|seam| seam.files.iter().filter(|f| f.strong_count() > 0).count())
     }
 
     pub(crate) fn held(hold: Hold) -> bool {

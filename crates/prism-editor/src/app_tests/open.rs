@@ -216,6 +216,27 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
     assert_eq!((size.w, size.h), (320, 200));
 }
 
+struct CountsItsReads(Arc<std::sync::atomic::AtomicUsize>);
+
+impl rune::FileHandleProvider for CountsItsReads {
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(std::io::Cursor::new(photo_png())))
+    }
+}
+
+#[test]
+fn a_superseded_open_does_not_read_its_file() {
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU").engine;
+    let session = crate::session::Session::none(&crate::jobs::AppWake::default());
+    let superseded = session.life();
+    drop(session);
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let photo = FileHandle::from_provider("a.png", CountsItsReads(reads.clone()));
+    assert!(open_photo_here(&eng, &superseded, photo).is_err());
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 #[test]
 fn a_superseded_open_result_is_ignored() {
     let mut rt = opened();
