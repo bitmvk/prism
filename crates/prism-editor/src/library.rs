@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -650,7 +650,7 @@ pub(crate) struct ThumbWriter {
     generation: u64,
     dir: Option<PathBuf>,
     live: LiveThumbs,
-    written: Arc<AtomicUsize>,
+    disk_use: Arc<Mutex<ThumbDiskUse>>,
 }
 
 impl ThumbWriter {
@@ -707,6 +707,7 @@ impl ThumbWriter {
             return Ok(());
         }
         let jpeg = encode_thumb(t.width, t.height, &t.rgba)?;
+        let len = jpeg.len() as u64;
         let staged = StagedWrite::beside(&path, &jpeg, Durability::Regenerable)
             .map_err(|e| e.to_string())?;
         {
@@ -726,10 +727,13 @@ impl ThumbWriter {
             self.live
                 .files_were_written(self.id, self.generation, picture);
         }
-        if self.written.fetch_add(1, Ordering::Relaxed) % THUMB_WRITES_PER_DISK_CHECK
-            == THUMB_WRITES_PER_DISK_CHECK - 1
-        {
-            trim_thumbs(dir, THUMB_DISK_CAP_BYTES);
+        let scan_the_folder = {
+            let mut disk_use = lock(&self.disk_use);
+            disk_use.wrote(len, bucket > THUMB_BUCKETS[0]);
+            disk_use.a_check_is_due() && disk_use.may_need_trimming(THUMB_DISK_CAP_BYTES)
+        };
+        if scan_the_folder {
+            trim_thumbs(dir, THUMB_DISK_CAP_BYTES, &self.disk_use);
         }
         Ok(())
     }
@@ -831,41 +835,129 @@ impl ThumbOnDisk {
     }
 }
 
-fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64) -> Vec<PathBuf> {
-    let mut total: u64 = thumbs.iter().map(|t| t.len).sum();
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ThumbBytes {
+    all: u64,
+    trimmable: u64,
+}
+
+impl ThumbBytes {
+    fn add(&mut self, len: u64, larger_than_the_smallest_bucket: bool) {
+        self.all += len;
+        if larger_than_the_smallest_bucket {
+            self.trimmable += len;
+        }
+    }
+
+    fn since(self, earlier: Self) -> Self {
+        Self {
+            all: self.all - earlier.all,
+            trimmable: self.trimmable - earlier.trimmable,
+        }
+    }
+
+    fn plus(self, more: Self) -> Self {
+        Self {
+            all: self.all + more.all,
+            trimmable: self.trimmable + more.trimmable,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ScannedFolder {
+    left: ThumbBytes,
+    written_before_it: ThumbBytes,
+}
+
+#[derive(Default)]
+struct ThumbDiskUse {
+    writes: usize,
+    written: ThumbBytes,
+    last_scan: Option<ScannedFolder>,
+}
+
+impl ThumbDiskUse {
+    fn wrote(&mut self, len: u64, larger_than_the_smallest_bucket: bool) {
+        self.writes += 1;
+        self.written.add(len, larger_than_the_smallest_bucket);
+    }
+
+    fn a_check_is_due(&self) -> bool {
+        self.writes.is_multiple_of(THUMB_WRITES_PER_DISK_CHECK)
+    }
+
+    fn at_most(&self) -> Option<ThumbBytes> {
+        self.last_scan
+            .map(|scan| scan.left.plus(self.written.since(scan.written_before_it)))
+    }
+
+    fn may_need_trimming(&self, cap: u64) -> bool {
+        self.at_most()
+            .is_none_or(|held| held.all > cap && held.trimmable > 0)
+    }
+
+    fn scanned(&mut self, left: ThumbBytes, written_before_it: ThumbBytes) {
+        self.last_scan = Some(ScannedFolder {
+            left,
+            written_before_it,
+        });
+    }
+}
+
+struct Trim {
+    paths: Vec<PathBuf>,
+    left: ThumbBytes,
+}
+
+fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64) -> Trim {
+    let mut left = ThumbBytes::default();
+    for t in &thumbs {
+        left.add(t.len, t.larger_than_the_smallest_bucket);
+    }
     let mut large: Vec<ThumbOnDisk> = thumbs
         .into_iter()
         .filter(|t| t.larger_than_the_smallest_bucket)
         .collect();
     large.sort_by(|a, b| (a.used, a.len, &a.path).cmp(&(b.used, b.len, &b.path)));
-    let mut trimmed = Vec::new();
+    let mut paths = Vec::new();
     for t in large {
-        if total <= cap {
+        if left.all <= cap {
             break;
         }
-        total -= t.len;
-        trimmed.push(t.path);
+        left.all -= t.len;
+        left.trimmable -= t.len;
+        paths.push(t.path);
     }
-    trimmed
+    Trim { paths, left }
 }
 
-fn trim_thumbs(dir: &Path, cap: u64) {
+fn trim_thumbs(dir: &Path, cap: u64, disk_use: &Mutex<ThumbDiskUse>) {
+    let written_before = lock(disk_use).written;
+    crate::test_seam::note(crate::test_seam::Seen::ThumbFolderScanned);
     let thumbs = cleanup::entries(dir)
         .iter()
         .filter_map(ThumbOnDisk::of)
         .collect();
-    for path in thumbs_to_trim(thumbs, cap) {
+    let trim = thumbs_to_trim(thumbs, cap);
+    lock(disk_use).scanned(trim.left, written_before);
+    for path in trim.paths {
         remove_file(&path);
     }
 }
 
 impl Plan {
-    fn then_trim_thumbs(&mut self, dir: PathBuf, cap: u64) {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let tally = seen.clone();
-        self.then_for_each_entry_of(dir, move |e| lock(&tally).extend(ThumbOnDisk::of(&e)));
+    fn then_trim_thumbs(&mut self, dir: PathBuf, cap: u64, disk_use: Arc<Mutex<ThumbDiskUse>>) {
         self.then(move |plan| {
-            plan.then_remove_each(thumbs_to_trim(std::mem::take(&mut *lock(&seen)), cap))
+            let written_before = lock(&disk_use).written;
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let tally = seen.clone();
+            plan.then_for_each_entry_of(dir, move |e| lock(&tally).extend(ThumbOnDisk::of(&e)));
+            plan.then(move |plan| {
+                let trim = thumbs_to_trim(std::mem::take(&mut *lock(&seen)), cap);
+                lock(&disk_use).scanned(trim.left, written_before);
+                plan.then_remove_each(trim.paths);
+            });
         });
     }
 }
@@ -907,7 +999,7 @@ pub(crate) struct Library {
     revision: LibraryRevision,
     store: Arc<LibraryStore>,
     live: LiveThumbs,
-    thumbs_written: Arc<AtomicUsize>,
+    thumb_disk_use: Arc<Mutex<ThumbDiskUse>>,
     writer: Jobs<WriterJob, Written>,
     failed_write: Option<FailedWrite>,
     upright: Arc<AtomicBool>,
@@ -1013,7 +1105,7 @@ impl Library {
             revision: LibraryRevision::default(),
             store: Arc::new(LibraryStore::new(disk)),
             live: LiveThumbs::default(),
-            thumbs_written: Arc::new(AtomicUsize::new(0)),
+            thumb_disk_use: Arc::default(),
             writer: wake.pool(
                 "prism-library-writer",
                 ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED,
@@ -1186,7 +1278,7 @@ impl Library {
                 .map_or(0, |thumbs| thumbs.generation),
             dir: self.dir.as_ref().map(|d| d.join(THUMBS_DIR)),
             live: self.live.clone(),
-            written: self.thumbs_written.clone(),
+            disk_use: self.thumb_disk_use.clone(),
         }
     }
 
@@ -1749,7 +1841,11 @@ impl Library {
                 remove_file(&e.path());
             }
         });
-        plan.then_trim_thumbs(dir.join(THUMBS_DIR), THUMB_DISK_CAP_BYTES);
+        plan.then_trim_thumbs(
+            dir.join(THUMBS_DIR),
+            THUMB_DISK_CAP_BYTES,
+            self.thumb_disk_use.clone(),
+        );
         plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let older_than_this_launch = e
@@ -2459,6 +2555,75 @@ mod tests {
     }
 
     #[test]
+    fn the_thumbnail_folder_is_scanned_only_while_it_may_hold_more_than_the_cap() {
+        let mut held = ThumbDiskUse::default();
+        assert!(held.may_need_trimming(1000), "a folder not yet seen may be full");
+
+        held.wrote(100, false);
+        let before_the_scan = held.written;
+        held.wrote(100, true);
+        let found = ThumbBytes {
+            all: 700,
+            trimmable: 300,
+        };
+        held.scanned(found, before_the_scan);
+        assert_eq!(
+            held.at_most(),
+            Some(ThumbBytes {
+                all: 800,
+                trimmable: 400
+            }),
+            "a write during the scan counts, listed or not"
+        );
+        assert!(!held.may_need_trimming(800));
+        held.wrote(1, false);
+        assert!(held.may_need_trimming(800));
+
+        let only_small = ThumbBytes {
+            all: 900,
+            trimmable: 0,
+        };
+        held.scanned(only_small, held.written);
+        assert!(!held.may_need_trimming(800), "nothing in it can be trimmed");
+        held.wrote(1, true);
+        assert!(held.may_need_trimming(800));
+    }
+
+    #[test]
+    fn a_folder_left_over_the_cap_is_trimmed_and_then_not_scanned_again() {
+        let dir = temp_dir("left-over-the-cap");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        lib.flush();
+        let thumbs = dir.join(LIBRARY_DIR).join(THUMBS_DIR);
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let left_by_an_earlier_run = thumbs.join("9-2048.jpg");
+        std::fs::File::create(&left_by_an_earlier_run)
+            .unwrap()
+            .set_len(THUMB_DISK_CAP_BYTES + 1)
+            .unwrap();
+        let t = crate::media::Thumb {
+            width: 8,
+            height: 8,
+            rgba: vec![9; 8 * 8 * 4],
+        };
+        let writer = lib.thumb_writer(PhotoId(1));
+        let write = |times: usize| {
+            for _ in 0..times {
+                writer.write(&t, 512).unwrap();
+            }
+        };
+        let scans = || crate::test_seam::count(crate::test_seam::Seen::ThumbFolderScanned);
+
+        write(THUMB_WRITES_PER_DISK_CHECK);
+        assert!(!left_by_an_earlier_run.exists());
+        assert_eq!(scans(), 1);
+        write(3 * THUMB_WRITES_PER_DISK_CHECK);
+        assert_eq!(scans(), 1, "under the cap, the folder is left unread");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_writer_older_than_a_reset_writes_nothing() {
         let dir = temp_dir("stale-writer");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
@@ -2543,14 +2708,14 @@ mod tests {
         file("2-1024.jpg", 300, 200);
         file("3-2048.jpg", 400, 100);
         file("2-512.jpg", 100, 900);
-        trim_thumbs(&thumbs, 1000);
+        trim_thumbs(&thumbs, 1000, &Default::default());
         let left = |n: &str| thumbs.join(n).exists();
         assert!(!left("1-2048.jpg"));
         assert!(
             left("2-1024.jpg") && left("3-2048.jpg"),
             "under the cap after one"
         );
-        trim_thumbs(&thumbs, 300);
+        trim_thumbs(&thumbs, 300, &Default::default());
         assert!(!left("2-1024.jpg") && !left("3-2048.jpg"));
         assert!(
             left("1-512.jpg") && left("2-512.jpg"),
@@ -2588,6 +2753,7 @@ mod tests {
         trim_thumbs(
             lib.thumb_path(PhotoId(1), 1024).unwrap().parent().unwrap(),
             size + 10,
+            &Default::default(),
         );
         assert!(
             lib.thumb_path(PhotoId(1), 1024).unwrap().exists(),

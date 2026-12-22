@@ -45,6 +45,7 @@ pub(crate) enum Seen {
     DeskRowsLaidOut,
     LibraryMediaUseComputed,
     LibrarySaveQueued,
+    ThumbFolderScanned,
     SettingsFileWritten {
         file: crate::settings_writer::SettingsFile,
         on_the_writer_thread: bool,
