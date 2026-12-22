@@ -1,23 +1,32 @@
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 
 type Release = Box<dyn FnOnce() + Send>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 #[must_use = "what was released earlier may still hold memory until this is waited for"]
-pub(crate) struct EarlierReleases(Option<Receiver<()>>);
+pub(crate) struct EarlierReleases(Option<Arc<Mutex<Receiver<()>>>>);
+
+pub(crate) struct Released(());
 
 impl EarlierReleases {
-    pub(crate) fn wait(self) {
-        if let Some(all_released) = self.0 {
-            let _ = all_released.recv();
+    pub(crate) fn wait(&self) -> Released {
+        if let Some(all_released) = &self.0 {
+            crate::test_seam::reached(crate::test_seam::At::DecodeWaitsForEarlierReleases);
+            let _ = all_released
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .recv();
         }
+        Released(())
     }
 }
 
 #[derive(Default)]
 pub(crate) struct ReleasedOffTheUiThread {
     to_the_worker: OnceLock<Sender<Release>>,
+    still_to_run: Arc<AtomicUsize>,
 }
 
 impl ReleasedOffTheUiThread {
@@ -26,47 +35,57 @@ impl ReleasedOffTheUiThread {
     }
 
     pub(crate) fn release_later(&self, release: Release) {
-        let worker = self.to_the_worker.get_or_init(spawn_the_worker);
+        let worker = self
+            .to_the_worker
+            .get_or_init(|| spawn_the_worker(self.still_to_run.clone()));
+        self.still_to_run.fetch_add(1, Ordering::SeqCst);
         if let Err(no_worker) = worker.send(release) {
-            run(no_worker.0);
+            run(no_worker.0, &self.still_to_run);
         }
     }
 
     pub(crate) fn everything_given_so_far(&self) -> EarlierReleases {
-        let (released, all_released) = channel();
-        self.release_later(Box::new(move || {
-            let _ = released.send(());
-        }));
-        EarlierReleases(Some(all_released))
+        if self.still_to_run.load(Ordering::SeqCst) == 0 {
+            return EarlierReleases::default();
+        }
+        let (all_released_when_dropped, all_released) = channel();
+        self.release_later(Box::new(move || drop(all_released_when_dropped)));
+        EarlierReleases(Some(Arc::new(Mutex::new(all_released))))
     }
 
     #[cfg(test)]
     pub(crate) fn wait_until_released(&self) {
-        self.everything_given_so_far()
-            .0
-            .expect("a release is waited for")
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .expect("the worker releases everything it was given");
+        if let Some(all_released) = self.everything_given_so_far().0 {
+            let waited = all_released
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .recv_timeout(std::time::Duration::from_secs(30));
+            assert_eq!(
+                waited,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+                "the worker releases everything it was given"
+            );
+        }
     }
 }
 
-fn spawn_the_worker() -> Sender<Release> {
+fn spawn_the_worker(still_to_run: Arc<AtomicUsize>) -> Sender<Release> {
     let (to_the_worker, releases) = channel();
-    if let Err(e) =
-        crate::test_seam::spawn("prism-release", move || run_each_until_the_end(&releases))
-    {
+    if let Err(e) = crate::test_seam::spawn("prism-release", move || {
+        run_each_until_the_end(&releases, &still_to_run)
+    }) {
         eprintln!("prism: photos are released on the UI thread, no worker can start: {e}");
     }
     to_the_worker
 }
 
-fn run_each_until_the_end(releases: &Receiver<Release>) {
+fn run_each_until_the_end(releases: &Receiver<Release>, still_to_run: &AtomicUsize) {
     for release in releases {
-        run(release);
+        run(release, still_to_run);
     }
 }
 
-fn run(release: Release) {
+fn run(release: Release, still_to_run: &AtomicUsize) {
     let ran = crate::guard(
         || {
             release();
@@ -77,6 +96,7 @@ fn run(release: Release) {
     if let Err(panic) = ran {
         eprintln!("prism: releasing what a photo held panicked: {panic}");
     }
+    still_to_run.fetch_sub(1, Ordering::SeqCst);
 }
 
 #[cfg(test)]

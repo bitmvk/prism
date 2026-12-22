@@ -123,5 +123,4 @@ mod tests {
         let active = loader.active.as_ref().expect("opening loader is active");
         assert_eq!(active.pace.mode(), SpinnerMode::Stepped);
     }
-
 }

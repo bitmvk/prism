@@ -1,4 +1,5 @@
 use super::*;
+use crate::library::DevelopedWith;
 
 pub(super) const BATCH_FAILURES_NAMED: usize = 3;
 pub(super) const BATCH_JOBS_AT_ONCE: usize = 1;
@@ -392,7 +393,8 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
         .filter(|eng| !eng.is_gpu_lost())
         .map(|eng| library_batch::Ctx {
             eng,
-            raw_tools: s.raw_tools(),
+            developed_with: s.what_a_photo_opened_now_would_be_developed_with(),
+            earlier_releases: s.released.everything_given_so_far(),
             platform: Some(s.lib.media.clone()),
         });
     let (choice, location) = (batch_choice(s).0, s.settings.export_location.clone());
@@ -586,13 +588,14 @@ pub(super) fn land_batch(s: &mut State) -> bool {
                 key,
                 rec,
                 thumb,
+                developed_with,
             }) => {
                 b.done += 1;
                 s.lib.library.note_opened(id, &key, true);
                 s.lib
                     .library
                     .save_record(id, &Arc::new(*rec), ContentVersion::default());
-                show_thumb(s, id, thumb);
+                show_thumb(s, id, thumb, developed_with);
             }
             Err(e) => {
                 let name = s
@@ -609,7 +612,7 @@ pub(super) fn land_batch(s: &mut State) -> bool {
     landed
 }
 
-pub(super) fn show_thumb(s: &mut State, id: PhotoId, thumb: Thumb) {
+pub(super) fn show_thumb(s: &mut State, id: PhotoId, thumb: Thumb, developed_with: DevelopedWith) {
     let writer = s.lib.library.renew_thumbs(id);
     let key = ThumbKey::Library(id);
     let kept = library::thumb_bucket(thumb.width.max(thumb.height) as f32);
@@ -617,7 +620,7 @@ pub(super) fn show_thumb(s: &mut State, id: PhotoId, thumb: Thumb) {
         key,
         kept,
         Box::new(move || {
-            writer.replace(&thumb, kept)?;
+            writer.replace(&thumb, kept, developed_with)?;
             Ok(thumb)
         }),
     );

@@ -1467,6 +1467,82 @@ fn closing_a_photo_remakes_a_thumbnail_that_is_no_longer_on_disk() {
     assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 1);
 }
 
+fn the_engines_data_changes(rt: &mut Rt) {
+    rt.update(|s, _| s.the_engines_output_changed(|_| {}));
+    settle(rt, "drawn again", idle);
+}
+
+fn a_photo_whose_thumbnail_prism_developed(rt: &mut Rt) {
+    import(rt, &["fake:a", "fake:c"]);
+    settle(rt, "imported", idle);
+    open_from_library(rt, "fake:a");
+    previews_read_back_to_make_a_thumbnail(rt);
+}
+
+#[test]
+fn engine_data_changed_while_another_photo_is_open_remakes_the_thumbnail_on_the_next_close() {
+    let dir = temp_dir("close-engine-changed-elsewhere");
+    let mut rt = app_on(phone(), Some(&dir));
+    a_photo_whose_thumbnail_prism_developed(&mut rt);
+    open_from_library(&mut rt, "fake:c");
+    the_engines_data_changes(&mut rt);
+    previews_read_back_to_make_a_thumbnail(&mut rt);
+    open_from_library(&mut rt, "fake:a");
+    assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 1);
+}
+
+#[test]
+fn engine_data_changed_while_the_photo_is_open_remakes_its_thumbnail() {
+    let dir = temp_dir("close-engine-changed-here");
+    let mut rt = app_on(phone(), Some(&dir));
+    a_photo_whose_thumbnail_prism_developed(&mut rt);
+    open_from_library(&mut rt, "fake:a");
+    the_engines_data_changes(&mut rt);
+    assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 1);
+    open_from_library(&mut rt, "fake:a");
+    assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 0);
+}
+
+#[test]
+fn raw_defaults_changed_while_the_photo_is_open_remake_the_thumbnail_on_the_next_close() {
+    let dir = temp_dir("close-raw-defaults-while-open");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    open_from_library(&mut rt, "fake:a");
+    rt.update(|s, _| s.settings.raw_vignette_correction = false);
+    previews_read_back_to_make_a_thumbnail(&mut rt);
+    open_from_library(&mut rt, "fake:a");
+    assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 1);
+}
+
+#[test]
+fn a_batch_export_decodes_only_once_a_closed_photo_is_released() {
+    use crate::test_seam::{At, on};
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    let (waits, waiting) = std::sync::mpsc::channel();
+    let waits = Mutex::new(waits);
+    on(At::DecodeWaitsForEarlierReleases, move || {
+        let _ = waits.lock().unwrap().send(());
+    });
+    let (let_it_release, held) = std::sync::mpsc::channel::<()>();
+    rt.state.released.release_later(Box::new(move || {
+        let _ = held.recv();
+    }));
+    let c = photo_id(&rt.state, "fake:c");
+    long_press(&mut rt, &ThumbKey::Library(c).cell_key());
+    tap(&mut rt, "library-export");
+    waiting
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the export waits for the release");
+    assert!(rt.state.lib.batch.is_some(), "nothing is exported yet");
+    let_it_release.send(()).expect("the release waits");
+    settle(&mut rt, "exported", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 1 photo");
+}
+
 #[test]
 fn changing_the_raw_defaults_remakes_the_thumbnail_on_the_next_close() {
     let dir = temp_dir("close-raw-defaults");
@@ -3513,7 +3589,7 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
                 height: edited.height(),
                 rgba: edited.into_raw(),
             },
-            ThumbPicture::WholeDevelop,
+            ThumbPicture::WholeDevelop(Default::default()),
         )
         .expect("the edited thumbnail is written");
     assert!(rt.state.lib.library.has_thumb(d));

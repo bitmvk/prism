@@ -1,8 +1,8 @@
 use super::*;
 use crate::DialogTone;
 use crate::UiIcon;
-use crate::{ButtonFeel, IntoButton};
 use crate::library::PickThumb;
+use crate::{ButtonFeel, IntoButton};
 
 pub(super) const PICKER_COLS: usize = 4;
 pub(super) const DAY_SECS: i64 = 24 * 60 * 60;
@@ -128,7 +128,8 @@ pub(super) fn pick_thumb_job(
     need: u32,
 ) -> Job<Loaded> {
     Box::new(move || {
-        if let Some(t) = cache.as_ref().and_then(PickThumb::read) {
+        let kept = cache.as_ref().and_then(PickThumb::read);
+        if let Some(t) = kept.filter(|t| t.width.max(t.height) >= need) {
             return Ok(Loaded::Done(t));
         }
         let keep = |t: &Thumb| {

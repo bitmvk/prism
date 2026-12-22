@@ -1,6 +1,6 @@
 use super::*;
-use crate::release::EarlierReleases;
 use crate::document::DrawnVersion;
+use crate::release::{EarlierReleases, Released};
 use crate::session::SessionLife;
 use prism_core::tool::Caller;
 
@@ -148,11 +148,10 @@ impl State {
         self.open_photo(handle, Persistence::unsaved());
     }
 
-    pub(crate) fn raw_tools(&self) -> Vec<&'static str> {
-        DEFAULT_RAW_TOOLS
-            .into_iter()
-            .filter(|&t| t != VIGNETTE_CORRECTION || self.settings.raw_vignette_correction)
-            .collect()
+    pub(crate) fn raw_defaults(&self) -> RawDefaults {
+        RawDefaults {
+            vignette_correction: self.settings.raw_vignette_correction,
+        }
     }
 
     pub(crate) fn open_photo(&mut self, handle: FileHandle, persistence: Persistence) {
@@ -162,7 +161,8 @@ impl State {
         };
         library_ui::save_now(self);
         self.lib.show(library_ui::Screen::Editor);
-        let raw_tools = self.raw_tools();
+        let raw_defaults = self.raw_defaults();
+        let raw_tools = raw_defaults.tools();
         self.stop_rendering_the_photo_being_replaced();
         self.trim_what_can_be_rebuilt_off_the_ui_thread();
         let earlier_releases = self.released.everything_given_so_far();
@@ -171,6 +171,7 @@ impl State {
             &self.wake,
             persistence.library_photo,
         ));
+        opening.raw_defaults = raw_defaults;
         let life = opening.life();
         let (embedded_slot, wake) = (opening.embedded.clone(), self.wake.clone());
         let platform = self.lib.media.clone();
@@ -491,7 +492,7 @@ fn open_photo_with_inner(
         embedded_slot,
         wake,
     );
-    earlier_releases.wait();
+    let released = earlier_releases.wait();
     let _decode_guard = FULL_OPEN_DECODE_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -504,6 +505,7 @@ fn open_photo_with_inner(
         raw_tools,
         platform,
         Caller::Plan,
+        released,
     )
     .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
     let kind = match &source.image().pixels {
@@ -539,6 +541,7 @@ pub(crate) fn open_bytes(
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
     caller: Caller,
+    _nothing_released_earlier_is_still_held: Released,
 ) -> Result<
     (
         prism_core::Size,
@@ -687,6 +690,20 @@ pub(crate) fn platform_source(
 }
 
 pub(crate) const DEFAULT_RAW_TOOLS: [&str; 2] = [RAW_NOISE_REDUCTION, VIGNETTE_CORRECTION];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RawDefaults {
+    pub(crate) vignette_correction: bool,
+}
+
+impl RawDefaults {
+    pub(crate) fn tools(self) -> Vec<&'static str> {
+        DEFAULT_RAW_TOOLS
+            .into_iter()
+            .filter(|&t| t != VIGNETTE_CORRECTION || self.vignette_correction)
+            .collect()
+    }
+}
 
 pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut RecordEdit<'_>, tools: &[&str]) {
     for &tool in tools {

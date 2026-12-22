@@ -1,8 +1,9 @@
 use crate::export::{ExportChoice, ExportLocation};
 use crate::jobs::Job;
-use crate::library::PRERENDERED_THUMB_LONG_EDGE_PX;
+use crate::library::{DevelopedWith, PRERENDERED_THUMB_LONG_EDGE_PX};
 use crate::media::Media;
 use crate::media::Thumb;
+use crate::release::EarlierReleases;
 use crate::{PREVIEW_LONG_EDGE, content_key, export, guard, open_bytes};
 use prism_core::Engine;
 use prism_core::Registry;
@@ -19,7 +20,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(crate) struct Ctx {
     pub(crate) eng: Arc<Engine>,
-    pub(crate) raw_tools: Vec<&'static str>,
+    pub(crate) developed_with: DevelopedWith,
+    pub(crate) earlier_releases: EarlierReleases,
     pub(crate) platform: Option<Arc<dyn crate::media::Media>>,
 }
 
@@ -119,6 +121,7 @@ pub(crate) enum Done {
         key: SourceId,
         rec: Box<EditRecord>,
         thumb: Thumb,
+        developed_with: DevelopedWith,
     },
     TheEngineWasLost,
 }
@@ -149,14 +152,16 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
     let key = content_key(&bytes);
     let platform = ctx.platform.as_deref();
     let source_exif = crate::exif::extract(&bytes);
+    let released = ctx.earlier_releases.wait();
     let (_, source, rec, _contexts_not_followed_show_in_the_editor_not_in_a_batch) = open_bytes(
         &ctx.eng,
         bytes,
         store,
         &key,
-        &ctx.raw_tools,
+        &ctx.developed_with.raw_defaults.tools(),
         platform,
         Caller::Plan,
+        released,
     )?;
     Ok(Open {
         _kept_open: source,
@@ -236,6 +241,7 @@ pub(crate) fn paste_job(
                     key: o.key,
                     rec: Box::new(o.rec),
                     thumb,
+                    developed_with: ctx.developed_with,
                 })
             })
         }),

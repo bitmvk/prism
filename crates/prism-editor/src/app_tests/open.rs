@@ -216,6 +216,18 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
     assert_eq!((size.w, size.h), (320, 200));
 }
 
+fn a_signal_that_a_decode_waits_for_earlier_releases() -> std::sync::mpsc::Receiver<()> {
+    let (waits, waiting) = std::sync::mpsc::channel();
+    let waits = std::sync::Mutex::new(waits);
+    crate::test_seam::on(
+        crate::test_seam::At::DecodeWaitsForEarlierReleases,
+        move || {
+            let _ = waits.lock().unwrap().send(());
+        },
+    );
+    waiting
+}
+
 #[test]
 fn the_next_photo_is_decoded_only_once_the_closed_one_is_released() {
     let mut rt = opened();
@@ -224,18 +236,29 @@ fn the_next_photo_is_decoded_only_once_the_closed_one_is_released() {
     rt.state.released.release_later(Box::new(move || {
         let _ = held.recv();
     }));
+    let decode_is_waiting = a_signal_that_a_decode_waits_for_earlier_releases();
     rt.update(|s, _| {
         s.end_session();
         s.open(FileHandle::from_bytes("b.png", photo_png2()));
     });
-    let held_long_enough_for_a_decode = std::time::Duration::from_millis(500);
-    std::thread::sleep(held_long_enough_for_a_decode);
+    decode_is_waiting
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the decode waits for the release");
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.open_in_flight(), "the decode waits for the release");
-    assert_eq!(eng.source_count(), 1, "the closed photo still holds its source");
+    assert!(
+        rt.state.open_in_flight(),
+        "the decode waits for the release"
+    );
+    assert_eq!(
+        eng.source_count(),
+        1,
+        "the closed photo still holds its source"
+    );
 
     let_it_release.send(()).expect("the release waits");
-    settle(&mut rt, "the next photo opens", |s| s.has_preview && idle(s));
+    settle(&mut rt, "the next photo opens", |s| {
+        s.has_preview && idle(s)
+    });
     assert_eq!(eng.source_count(), 1, "one photo is held, the new one");
 }
 

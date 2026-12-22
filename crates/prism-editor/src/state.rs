@@ -1,5 +1,6 @@
 use super::*;
 use crate::document::DrawnVersion;
+use crate::library::DevelopedWith;
 use prism_core::engine::HostDataKey;
 
 pub(crate) struct ByAStateApplier(());
@@ -769,6 +770,20 @@ impl State {
         };
         change(self, &held.engine, &held.host_data);
         self.the_engines_output_changed(follow);
+    }
+
+    pub(crate) fn what_the_open_photo_is_developed_with(&self) -> DevelopedWith {
+        DevelopedWith {
+            engine: self.engine.epoch(),
+            raw_defaults: self.session.photo.raw_defaults,
+        }
+    }
+
+    pub(crate) fn what_a_photo_opened_now_would_be_developed_with(&self) -> DevelopedWith {
+        DevelopedWith {
+            engine: self.engine.epoch(),
+            raw_defaults: self.raw_defaults(),
+        }
     }
 
     pub(crate) fn the_engines_output_changed(&mut self, follow: impl FnOnce(&mut Self)) {

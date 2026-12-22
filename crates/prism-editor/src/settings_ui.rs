@@ -1127,10 +1127,7 @@ fn raw_page(s: &State) -> Vec<El> {
                 "Vignette correction",
                 "Turns on lens vignette correction when a RAW photo is opened for the first time.",
                 s.settings.raw_vignette_correction,
-                |s, on| {
-                    set(s, |st| st.raw_vignette_correction = on);
-                    s.lib.library.forget_which_thumbs_show_the_develop();
-                },
+                |s, on| set(s, |st| st.raw_vignette_correction = on),
             )],
         ),
     ]

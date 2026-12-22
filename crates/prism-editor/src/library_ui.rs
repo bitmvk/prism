@@ -3,13 +3,12 @@ use crate::bento::{self, Band, Layout};
 use crate::document::ContentVersion;
 use crate::jobs::{AppWake, Background, Job, Jobs};
 use crate::library::{
-    ThumbPicture,
     self, FailureCause, Library, LibraryRevision, OncePlaced, Photo, PhotoId, PlacedImport,
-    THUMB_BUCKETS, Written,
+    THUMB_BUCKETS, ThumbPicture, WriterJob, Written,
 };
 use crate::library_batch::{self, Copied, Done, LeftOut};
-use crate::open::OpenStage;
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
+use crate::open::OpenStage;
 use crate::{
     OpenFailure, State, ToastKind, header_button, icon, modal_layers, pill_button, value_entry,
 };
@@ -808,7 +807,8 @@ impl Develop {
         Some(Self {
             ctx: library_batch::Ctx {
                 eng: s.engine.cloned()?,
-                raw_tools: s.raw_tools(),
+                developed_with: s.what_a_photo_opened_now_would_be_developed_with(),
+                earlier_releases: s.released.everything_given_so_far(),
                 platform: None,
             },
             life: s.session.life(),
@@ -839,7 +839,8 @@ impl Develop {
         Self {
             ctx: library_batch::Ctx {
                 eng: Arc::new(keyed.engine),
-                raw_tools: Vec::new(),
+                developed_with: Default::default(),
+                earlier_releases: Default::default(),
                 platform: None,
             },
             life: crate::session::SessionLife::begin(),
@@ -1174,10 +1175,13 @@ fn thumb_of_the_preview(preview: &crate::gpu_image::GpuImage) -> Result<Thumb, S
 }
 
 fn thumb_already_shows_the_open_develop(s: &State, id: PhotoId) -> bool {
+    let a_reopen_would_develop_with = s.what_a_photo_opened_now_would_be_developed_with();
     s.lib
         .autosave
         .unchanged_since_opened(s.session.doc.content_version())
-        && s.lib.library.has_thumb_of_the_develop(id)
+        && s.lib
+            .library
+            .has_thumb_of_the_develop(id, a_reopen_would_develop_with)
 }
 
 fn preview_shows_the_whole_edit(s: &State) -> bool {
@@ -1190,8 +1194,12 @@ fn preview_shows_the_whole_edit(s: &State) -> bool {
 
 fn picture_in_the_preview(s: &State) -> ThumbPicture {
     let developed_by_prism = s.session.shown.open_stage > OpenStage::Embedded;
-    match developed_by_prism && preview_shows_the_whole_edit(s) {
-        true => ThumbPicture::WholeDevelop,
+    let rendered_by_the_engine_as_it_is_now = s.preview_asks.shows_a_final_of(s.engine.epoch());
+    match developed_by_prism
+        && rendered_by_the_engine_as_it_is_now
+        && preview_shows_the_whole_edit(s)
+    {
+        true => ThumbPicture::WholeDevelop(s.what_the_open_photo_is_developed_with()),
         false => ThumbPicture::MaybeNotTheDevelop,
     }
 }
@@ -1731,7 +1739,7 @@ pub(crate) fn land_what_finished_but_was_not_taken(s: &mut State) {
 
 pub(crate) fn land_writes(s: &mut State, clock: f64) -> bool {
     let mut changed = false;
-    for (_, r) in s.lib.library.take_written() {
+    for (job, r) in s.lib.library.take_written() {
         match r {
             Ok(Written::Record { queued_by }) => {
                 s.lib.library.record_write_landed();
@@ -1749,8 +1757,15 @@ pub(crate) fn land_writes(s: &mut State, clock: f64) -> bool {
                 }
                 changed = true;
             }
+            Ok(Written::Library) => s.lib.library.record_write_landed(),
             Ok(Written::Upright) => changed = true,
             Ok(_) => {}
+            Err(why) if job == WriterJob::Library && s.lib.library.holds_removals() => {
+                if s.lib.library.record_write_failed(why.clone(), clock) == FailureCause::New {
+                    s.toast_what_happened(why, ToastKind::Error);
+                }
+                changed = true;
+            }
             Err(e) => {
                 s.toast_what_happened(e, ToastKind::Error);
                 changed = true;

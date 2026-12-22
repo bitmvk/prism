@@ -102,6 +102,7 @@ pub(crate) struct OpenPhoto {
     pub(crate) name: String,
     pub(crate) exif: Option<Arc<[u8]>>,
     pub(crate) key: Option<SourceId>,
+    pub(crate) raw_defaults: crate::open::RawDefaults,
 }
 
 #[derive(Debug)]
@@ -398,6 +399,7 @@ impl Session {
             name: o.name,
             exif: o.source_exif,
             key: Some(o.key),
+            raw_defaults: opening.raw_defaults,
         };
         let mut doc = Document::default();
         doc.open(o.rec);
@@ -413,6 +415,7 @@ pub(crate) struct Opening {
     pub(crate) opened: Background<Result<Opened, OpenErr>>,
     pub(crate) embedded: Arc<Mutex<Option<EmbeddedOut>>>,
     library_photo: Option<crate::library::PhotoId>,
+    pub(crate) raw_defaults: crate::open::RawDefaults,
 }
 
 impl Opening {
@@ -422,6 +425,7 @@ impl Opening {
             opened: wake.background(),
             embedded: Arc::default(),
             library_photo,
+            raw_defaults: Default::default(),
         }
     }
 
