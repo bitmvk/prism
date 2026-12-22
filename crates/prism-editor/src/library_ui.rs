@@ -282,6 +282,7 @@ pub(crate) struct LibraryUi {
     pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) batch: Option<Batch>,
     batch_jobs: Jobs<PhotoId, Done>,
+    photos_at_once: usize,
     pasted_thumbs_to_refresh: VecDeque<PhotoId>,
     export_check: Background<ExportCheck>,
     export_line: Arc<ExportLine>,
@@ -311,6 +312,11 @@ pub(crate) struct LibraryUi {
 }
 
 impl LibraryUi {
+    #[cfg(test)]
+    pub(crate) fn set_photos_at_once(&mut self, photos: usize) {
+        self.photos_at_once = photos;
+    }
+
     pub(crate) fn new(app_dir: Option<&Path>, media: Arc<dyn Media>, wake: &AppWake) -> Self {
         let checked = (media.access(), media.resumes());
         let mut ui = Self {
@@ -338,6 +344,7 @@ impl LibraryUi {
             copied: None,
             batch: None,
             batch_jobs: wake.pool("prism-batch", export_photos_at_once()),
+            photos_at_once: export_photos_at_once(),
             export_line: ExportLine::new(wake.clone()),
             pasted_thumbs_to_refresh: VecDeque::new(),
             export_check: wake.background(),

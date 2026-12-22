@@ -6311,6 +6311,91 @@ fn a_tile_whose_pasted_thumbnail_the_editor_made_first_loads_it_again() {
     let _ = std::fs::remove_dir_all(&paste.dir);
 }
 
+fn told_when_reached(at: crate::test_seam::At) -> std::sync::mpsc::Receiver<()> {
+    let (reached, was_reached) = std::sync::mpsc::channel();
+    let reached = Mutex::new(reached);
+    crate::test_seam::on(at, move || {
+        let _ = reached.lock().unwrap().send(());
+    });
+    was_reached
+}
+
+const LONG_ENOUGH_TO_HAVE_STARTED_A_DECODE: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn open_while_a_pasted_thumbnail_is_made(
+    tag: &str,
+    photos_at_once: Option<usize>,
+    then: impl FnOnce(&std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>),
+) {
+    let mut paste = PasteOverDarkEdit::selected(tag);
+    if let Some(photos) = photos_at_once {
+        paste
+            .rt
+            .update(move |s, _| s.lib.set_photos_at_once(photos));
+    }
+    let (started, release) = hold_at(crate::test_seam::At::PastedThumbRefreshStarted);
+    paste.start();
+    paste.wait_until_the_edits_are_saved();
+    started
+        .recv_timeout(LONG_ENOUGH_FOR_A_HELD_JOB)
+        .expect("the first refresh starts");
+    let decoding = told_when_reached(crate::test_seam::At::FullOpenDecodeStarting);
+    tap(&mut paste.rt, &ThumbKey::Library(paste.target).cell_key());
+    then(&decoding, release);
+    settle(&mut paste.rt, "open and refreshed", |s| {
+        s.has_preview && idle(s)
+    });
+    let _ = std::fs::remove_dir_all(&paste.dir);
+}
+
+#[test]
+fn an_open_decodes_after_the_pasted_thumbnail_being_made_where_one_photo_fits() {
+    open_while_a_pasted_thumbnail_is_made("open-after-refresh", Some(1), |decoding, release| {
+        assert!(
+            decoding
+                .recv_timeout(LONG_ENOUGH_TO_HAVE_STARTED_A_DECODE)
+                .is_err(),
+            "two photos were being decoded at once"
+        );
+        drop(release);
+        decoding
+            .recv_timeout(LONG_ENOUGH_FOR_A_HELD_JOB)
+            .expect("the open decodes once the thumbnail is made");
+    });
+}
+
+#[test]
+fn an_open_does_not_wait_for_a_pasted_thumbnail_where_two_photos_fit() {
+    open_while_a_pasted_thumbnail_is_made("open-beside-refresh", None, |decoding, release| {
+        decoding
+            .recv_timeout(LONG_ENOUGH_FOR_A_HELD_JOB)
+            .expect("the open decodes beside the thumbnail");
+        drop(release);
+    });
+}
+
+#[test]
+fn no_pasted_thumbnail_is_started_ahead_of_a_photo_waiting_to_open() {
+    let mut paste = PasteOverDarkEdit::selected("open-before-refresh");
+    let (_, release) = hold_at(crate::test_seam::At::PasteJobStarted);
+    let refreshing = told_when_reached(crate::test_seam::At::PastedThumbRefreshStarted);
+    paste.start();
+    tap(&mut paste.rt, &ThumbKey::Library(paste.target).cell_key());
+    assert_eq!(paste.rt.state.lib.screen(), Screen::Library, "it waits");
+    drop(release);
+    wait_for(&mut paste.rt, "open", |rt| rt.state.has_preview);
+    assert!(
+        refreshing
+            .recv_timeout(LONG_ENOUGH_TO_HAVE_STARTED_A_DECODE)
+            .is_err(),
+        "a thumbnail was started ahead of the open"
+    );
+    leave_editor(&mut paste.rt);
+    settle(&mut paste.rt, "refreshed", idle);
+    assert!(paste.is_current(paste.other_target));
+    let _ = std::fs::remove_dir_all(&paste.dir);
+}
+
 #[test]
 fn a_pasted_thumbnail_that_could_not_be_refreshed_stays_old_until_the_library_develops_it() {
     let mut paste = PasteOverDarkEdit::selected("paste-refresh-fails");

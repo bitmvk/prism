@@ -88,11 +88,9 @@ impl Batch {
         self.done + self.skipped.len() + self.failed.len()
     }
 
-    pub(super) fn has_room_for_a_job(&self, line: &ExportLine) -> bool {
+    pub(super) fn has_room_for_a_job(&self, line: &ExportLine, photos_at_once: usize) -> bool {
         match self.kind {
-            BatchKind::Export => {
-                self.in_flight < export_photos_at_once() && !line.someone_is_opening()
-            }
+            BatchKind::Export => self.in_flight < photos_at_once && !line.someone_is_opening(),
             BatchKind::Paste | BatchKind::Reset => self.in_flight < PASTES_AT_ONCE,
         }
     }
@@ -403,7 +401,7 @@ pub(super) fn start_the_next_job_if_there_is_room(s: &mut State) -> bool {
         .lib
         .batch
         .as_ref()
-        .is_some_and(|b| b.has_room_for_a_job(&s.lib.export_line))
+        .is_some_and(|b| b.has_room_for_a_job(&s.lib.export_line, s.lib.photos_at_once))
     {
         match start_or_count_the_next_photo(s) {
             NextPhoto::Stays => break,
@@ -501,6 +499,7 @@ pub(crate) fn start_the_waiting_batch(s: &mut State) {
 fn refresh_the_next_pasted_thumb_if_free(s: &mut State) -> bool {
     let something_else_comes_first = s.lib.batch.is_some()
         || s.lib.batch_jobs.busy()
+        || s.lib.pending_open.is_some()
         || s.lib.screen() == Screen::Editor
         || s.export_running()
         || s.finishing_export();
@@ -512,6 +511,7 @@ fn refresh_the_next_pasted_thumb_if_free(s: &mut State) -> bool {
     };
     let mut reloads_a_tile = false;
     let developed_with = s.what_a_photo_opened_now_would_be_developed_with();
+    let opens_wait_for_it = (s.lib.photos_at_once == 1).then(|| Arc::clone(&s.open_turns));
     while let Some(id) = s.lib.pasted_thumbs_to_refresh.pop_front() {
         let lib = &s.lib;
         let writer = lib.library.thumb_writer(id);
@@ -538,7 +538,14 @@ fn refresh_the_next_pasted_thumb_if_free(s: &mut State) -> bool {
             platform: Some(lib.media.clone()),
         };
         let store = lib.library.store_for(id);
-        let job = library_batch::refresh_pasted_thumb_job(ctx, id, handle, store, writer);
+        let job = library_batch::refresh_pasted_thumb_job(
+            ctx,
+            id,
+            handle,
+            store,
+            writer,
+            opens_wait_for_it,
+        );
         s.lib.batch_jobs.push_back(id, job);
         break;
     }

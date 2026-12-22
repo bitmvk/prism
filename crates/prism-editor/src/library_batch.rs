@@ -3,6 +3,7 @@ use crate::jobs::Job;
 use crate::library::{DevelopedWith, PRERENDERED_THUMB_LONG_EDGE_PX, ThumbWriter};
 use crate::media::Media;
 use crate::media::Thumb;
+use crate::open::OpenTurns;
 use crate::release::EarlierReleases;
 use crate::{PREVIEW_LONG_EDGE, SavedEdits, content_key, export, guard, open_bytes};
 use prism_core::Engine;
@@ -262,6 +263,7 @@ pub(crate) fn paste_job(
     unless_its_engine_is_lost(
         ctx.eng.clone(),
         Box::new(move || {
+            crate::test_seam::reached(crate::test_seam::At::PasteJobStarted);
             with_photo(&ctx, handle, store.as_ref(), |eng, mut o| {
                 copied.paste_into(eng.registry(), &mut o.rec);
                 let errors: Vec<String> = eng
@@ -291,8 +293,12 @@ pub(crate) fn refresh_pasted_thumb_job(
     handle: FileHandle,
     store: Arc<dyn EditStore>,
     writer: ThumbWriter,
+    opens_wait_for_it: Option<Arc<OpenTurns>>,
 ) -> Job<Done> {
     Box::new(move || {
+        let _no_open_decodes_beside_it = opens_wait_for_it
+            .as_deref()
+            .map(OpenTurns::hold_back_the_decodes);
         let thumb = with_photo(&ctx, handle, store.as_ref(), |eng, o| {
             crate::test_seam::reached(crate::test_seam::At::PastedThumbRefreshStarted);
             render_thumb(eng, &o.rec, PRERENDERED_THUMB_LONG_EDGE_PX)

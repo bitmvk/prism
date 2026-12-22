@@ -134,6 +134,12 @@ pub(crate) struct OpenTurns {
 }
 
 impl OpenTurns {
+    pub(crate) fn hold_back_the_decodes(&self) -> TurnTaken<'_> {
+        self.decoding
+            .take_while(|| true)
+            .expect("a turn that is always wanted is taken")
+    }
+
     fn let_the_superseded_leave(&self) {
         self.reading.let_the_unwanted_leave();
         self.decoding.let_the_unwanted_leave();
