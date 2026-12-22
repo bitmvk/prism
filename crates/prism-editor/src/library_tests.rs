@@ -1977,8 +1977,8 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
         !has(&rt, "settings-dialog"),
         "the dialog gives way to the picker"
     );
-    settle(&mut rt, "the picked folder", |s| {
-        s.settings.export_location == folder
+    settle(&mut rt, "the picked folder is on disk", |s| {
+        s.settings.export_location == folder && idle(s)
     });
     rt.frame(0.0);
     assert_eq!(text_of(&rt, "setting-export-where-detail"), "Exports");
