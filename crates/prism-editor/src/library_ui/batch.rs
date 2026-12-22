@@ -465,15 +465,17 @@ fn start_or_count_the_next_photo(s: &mut State) -> NextPhoto {
     );
     let store = lib.library.store_for(id);
     let job = match (b.kind, ctx) {
-        (BatchKind::Export, Some(ctx)) => library_batch::export_job(
-            ctx,
-            handle,
-            store,
-            choice,
-            lib.media.clone(),
-            location,
-            lib.export_line.join(id),
-        ),
+        (BatchKind::Export, Some(ctx)) => {
+            Box::new(s.exporting.a_quit_waits_for(library_batch::export_job(
+                ctx,
+                handle,
+                store,
+                choice,
+                lib.media.clone(),
+                location,
+                lib.export_line.join(id),
+            )))
+        }
         (BatchKind::Paste, Some(ctx)) => {
             let copied = b
                 .copied
@@ -563,7 +565,7 @@ fn refresh_the_next_pasted_thumb_if_free(s: &mut State) -> bool {
     reloads_a_tile
 }
 
-pub(super) fn stop_batch(s: &mut State) {
+pub(crate) fn stop_batch(s: &mut State) {
     let Some(b) = s.lib.batch.as_mut() else {
         return;
     };

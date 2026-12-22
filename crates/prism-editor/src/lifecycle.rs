@@ -6,10 +6,15 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_EXIT: Duration = Duration::from_secs(5);
+const LONGEST_WAIT_FOR_THE_EXPORT_UNDER_WAY_ON_QUIT: Duration = Duration::from_secs(30);
 pub(crate) const LONGEST_WAIT_FOR_THE_WRITES_ON_PAUSE: Duration = Duration::from_millis(250);
 
 pub(crate) fn follow_the_app_lifecycle(app: rune::App<State>) -> rune::App<State> {
     app.on_close(|s, _| s.put_on_disk_and_clean_up_before_exit())
+        .on_quit_cleanup(
+            LONGEST_WAIT_FOR_THE_EXPORT_UNDER_WAY_ON_QUIT,
+            |s, quit, _| s.quit_once_the_export_under_way_is_written(quit),
+        )
         .on_focus(follow_the_app_focus)
         .on_visibility(|s, visible, _| follow_the_app_visibility(s, visible))
         .on_memory_warning(|s, _| {
@@ -145,6 +150,12 @@ impl State {
             );
         }
         crate::diag::wait_for_the_lines_logged_so_far();
+    }
+
+    fn quit_once_the_export_under_way_is_written(&mut self, quit: rune::QuitCleanup) {
+        crate::library_ui::land_what_finished_but_was_not_taken(self);
+        crate::library_ui::batch::stop_batch(self);
+        self.exporting.quit_once_none_is_under_way(quit);
     }
 
     pub(crate) fn put_on_disk_what_is_not_there_yet(&mut self, at_most: Duration) {

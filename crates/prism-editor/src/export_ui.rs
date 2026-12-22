@@ -59,7 +59,13 @@ impl EdgeEntry {
     }
 }
 
+#[derive(Default)]
+struct ExportsUnderWay {
+    the_quit_that_waits_for_them: std::sync::OnceLock<rune::QuitCleanup>,
+}
+
 pub(crate) struct Exporting {
+    under_way: std::sync::Arc<ExportsUnderWay>,
     job: crate::jobs::Background<Result<crate::ExportOut, String>>,
     source: Option<prism_core::edit::SourceId>,
 }
@@ -67,9 +73,27 @@ pub(crate) struct Exporting {
 impl Exporting {
     pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
         Self {
+            under_way: Default::default(),
             job: wake.background(),
             source: None,
         }
+    }
+
+    pub(crate) fn a_quit_waits_for<T>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> impl FnOnce() -> T + Send + 'static {
+        let under_way = self.under_way.clone();
+        move || {
+            let _until_the_work_ends = under_way;
+            work()
+        }
+    }
+
+    pub(crate) fn quit_once_none_is_under_way(&mut self, quit: rune::QuitCleanup) {
+        let under_way = std::mem::take(&mut self.under_way);
+        let first = under_way.the_quit_that_waits_for_them.set(quit).is_ok();
+        assert!(first, "each quit takes the exports under way with it");
     }
 
     pub(crate) fn of(&self) -> Option<&prism_core::edit::SourceId> {
@@ -86,7 +110,7 @@ impl Exporting {
         work: impl FnOnce() -> Result<crate::ExportOut, String> + Send + 'static,
     ) {
         self.source = Some(source);
-        self.job.request(work);
+        self.job.request(self.a_quit_waits_for(work));
     }
 
     pub(crate) fn take_finished(&mut self) -> Option<Result<crate::ExportOut, String>> {

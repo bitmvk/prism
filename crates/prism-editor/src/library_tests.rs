@@ -3467,6 +3467,62 @@ fn stopping_a_batch_finishes_the_photo_under_way_and_skips_the_one_rendered_ahea
     assert_eq!(exported_names(&media), ["a.heic"]);
 }
 
+fn quit(rt: &mut Rt) {
+    rt.request_quit(rune::QuitReason::User);
+}
+
+fn wait_until_the_quit_ends(rt: &mut Rt) {
+    let gives_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.quit_cleanup_status() == rune::QuitCleanupStatus::Waiting {
+        assert!(
+            std::time::Instant::now() < gives_up,
+            "the export under way never let the quit go"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.quit_cleanup_status(), rune::QuitCleanupStatus::Completed);
+}
+
+#[test]
+fn quitting_waits_for_the_photo_a_batch_is_exporting_and_skips_the_rest() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    let release = export_three_as_heic_with_the_first_held_while_it_encodes(&mut rt, &media);
+    quit(&mut rt);
+    assert_eq!(
+        rt.quit_cleanup_status(),
+        rune::QuitCleanupStatus::Waiting,
+        "the first photo still encodes"
+    );
+    drop(release);
+    wait_until_the_quit_ends(&mut rt);
+    assert_eq!(exported_names(&media), ["a.heic"]);
+}
+
+#[test]
+fn quitting_waits_for_the_open_photos_export() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    let release = hold_the_first_encode(&media);
+    rt.update(|s, _| s.settings.export_format = crate::export::FileFormat::Heic);
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && idle(s));
+    crate::app_tests::export_now(&mut rt);
+    quit(&mut rt);
+    assert_eq!(rt.quit_cleanup_status(), rune::QuitCleanupStatus::Waiting);
+    drop(release);
+    wait_until_the_quit_ends(&mut rt);
+    assert_eq!(exported_names(&media), ["a.heic"]);
+}
+
+#[test]
+fn quitting_with_no_export_under_way_ends_at_once() {
+    let mut rt = app_on(phone(), None);
+    quit(&mut rt);
+    assert_eq!(rt.quit_cleanup_status(), rune::QuitCleanupStatus::Completed);
+}
+
 #[test]
 fn a_photo_opened_ahead_of_one_that_loses_the_engine_goes_back_behind_it() {
     let media = phone();
