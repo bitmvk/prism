@@ -247,6 +247,7 @@ mod tests {
 
     struct ARenderedPhoto {
         state: State,
+        _source: prism_core::Source,
         engine: std::sync::Arc<prism_core::Engine>,
         staged: Vec<TileRef>,
         rev: crate::document::DrawnVersion,
@@ -276,7 +277,7 @@ mod tests {
             .put(crate::render::make_engine(prism_core::testing::gpu()).expect("GPU"));
         let engine = state.engine.cloned().expect("engine");
         let (w, h) = (800u32, 600u32);
-        let (_source, rec) = engine
+        let (source, rec) = engine
             .add_source(SourceImage::new(
                 SourceId("trim-cache".into()),
                 7,
@@ -325,6 +326,7 @@ mod tests {
         }
         let photo = ARenderedPhoto {
             state,
+            _source: source,
             engine,
             staged,
             rev,
@@ -346,6 +348,19 @@ mod tests {
             photo.engine.cache_bytes(),
             0,
             "the engine caches are released"
+        );
+    }
+
+    #[test]
+    fn closing_a_photo_releases_the_engine_caches_off_the_ui_thread() {
+        let mut photo = a_rendered_photo_with_staged_tiles();
+        photo.state.has_preview = true;
+        photo.state.end_session();
+        photo.state.released.wait_until_released();
+        assert_eq!(
+            photo.engine.cache_bytes(),
+            0,
+            "the next open clears them before it renders, so they only hold memory"
         );
     }
 

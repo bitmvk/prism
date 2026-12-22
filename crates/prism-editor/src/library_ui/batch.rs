@@ -1,4 +1,5 @@
 use super::*;
+use crate::library::{DevelopedWith, ThumbWriter};
 
 pub(super) const BATCH_FAILURES_NAMED: usize = 3;
 const PASTES_AT_ONCE: usize = 1;
@@ -87,11 +88,9 @@ impl Batch {
         self.done + self.skipped.len() + self.failed.len()
     }
 
-    pub(super) fn has_room_for_a_job(&self, line: &ExportLine) -> bool {
+    pub(super) fn has_room_for_a_job(&self, line: &ExportLine, photos_at_once: usize) -> bool {
         match self.kind {
-            BatchKind::Export => {
-                self.in_flight < export_photos_at_once() && !line.someone_is_opening()
-            }
+            BatchKind::Export => self.in_flight < photos_at_once && !line.someone_is_opening(),
             BatchKind::Paste | BatchKind::Reset => self.in_flight < PASTES_AT_ONCE,
         }
     }
@@ -193,34 +192,65 @@ pub(super) fn ask_paste(s: &mut State) {
     }
 }
 
+type StoredRecord = (Arc<dyn EditStore>, SourceId);
+
+pub(crate) struct ExportCheck {
+    asked_with: SelectionMade,
+    missing_tools: usize,
+}
+
 pub(super) fn ask_export(s: &mut State) {
     if s.lib.selection.is_empty() {
         return;
     }
-    let missing = missing_tools(s);
-    if missing > 0 {
-        s.lib.confirm = Some(LibraryConfirm::Export {
-            missing_tools: missing,
-        });
-    } else {
-        start_batch(s, BatchKind::Export);
+    let records = records_of_the_edited_targets(s);
+    match s.engine.cloned() {
+        Some(eng) if !records.is_empty() => {
+            let asked_with = SelectionMade::now(&s.lib);
+            s.lib.export_check.request(move || {
+                crate::test_seam::reached(crate::test_seam::At::ExportCheckStarted);
+                ExportCheck {
+                    asked_with,
+                    missing_tools: missing_tools(&eng, &records),
+                }
+            });
+        }
+        _ => start_batch(s, BatchKind::Export),
     }
 }
 
-pub(super) fn missing_tools(s: &State) -> usize {
-    let Some(eng) = s.engine.get() else {
-        return 0;
-    };
+fn records_of_the_edited_targets(s: &State) -> Vec<StoredRecord> {
     batch_targets(s)
         .into_iter()
         .filter_map(|id| {
             let p = s.lib.library.get(id).filter(|p| p.edited)?;
-            let key = prism_core::edit::SourceId(Library::record_of(p)?.to_string());
-            let saved = s.lib.library.store_for(id).load(&key).ok().flatten()?;
-            eng.admit(saved).ok()
+            let key = SourceId(Library::record_of(p)?.to_string());
+            Some((s.lib.library.store_for(id), key))
         })
+        .collect()
+}
+
+fn missing_tools(eng: &prism_core::Engine, records: &[StoredRecord]) -> usize {
+    records
+        .iter()
+        .filter_map(|(store, key)| eng.admit(store.load(key).ok().flatten()?).ok())
         .map(|rec| eng.skipped(&rec).len())
         .sum()
+}
+
+pub(super) fn land_the_export_check(s: &mut State) -> bool {
+    let Some(check) = s.lib.export_check.take() else {
+        return false;
+    };
+    let nothing_else_was_asked_for = s.lib.confirm.is_none() && s.lib.batch.is_none();
+    if !nothing_else_was_asked_for || !check.asked_with.still_stands(&s.lib) {
+        return false;
+    }
+    match check.missing_tools {
+        0 => start_batch(s, BatchKind::Export),
+        missing_tools => s.lib.confirm = Some(LibraryConfirm::Export { missing_tools }),
+    }
+    true
 }
 
 pub(super) fn batch_choice(s: &State) -> (crate::export::ExportChoice, bool) {
@@ -277,6 +307,14 @@ pub(crate) fn start_batch(s: &mut State, kind: BatchKind) {
     }
     let selected = s.lib.selection.len();
     stop_selecting(s);
+    if kind == BatchKind::Paste {
+        ids.sort_by_key(|&id| {
+            s.lib
+                .library
+                .get(id)
+                .is_some_and(library_batch::may_need_a_decode_to_be_pasted_onto)
+        });
+    }
     if ids.is_empty() {
         let msg = if missing == selected {
             "The selected originals are missing"
@@ -371,7 +409,7 @@ pub(super) fn start_the_next_job_if_there_is_room(s: &mut State) -> bool {
         .lib
         .batch
         .as_ref()
-        .is_some_and(|b| b.has_room_for_a_job(&s.lib.export_line))
+        .is_some_and(|b| b.has_room_for_a_job(&s.lib.export_line, s.lib.photos_at_once))
     {
         match start_or_count_the_next_photo(s) {
             NextPhoto::Stays => break,
@@ -389,7 +427,8 @@ fn start_or_count_the_next_photo(s: &mut State) -> NextPhoto {
         .filter(|eng| !eng.is_gpu_lost())
         .map(|eng| library_batch::Ctx {
             eng,
-            raw_tools: s.raw_tools(),
+            developed_with: s.what_a_photo_opened_now_would_be_developed_with(),
+            earlier_releases: s.released.everything_given_so_far(),
             platform: Some(s.lib.media.clone()),
         });
     let (choice, location) = (batch_choice(s).0, s.settings.export_location.clone());
@@ -462,6 +501,63 @@ fn start_or_count_the_next_photo(s: &mut State) -> NextPhoto {
 pub(crate) fn start_the_waiting_batch(s: &mut State) {
     start_the_next_job_if_there_is_room(s);
     finish_batch_if_done(s);
+    refresh_the_next_pasted_thumb_if_free(s);
+}
+
+fn refresh_the_next_pasted_thumb_if_free(s: &mut State) -> bool {
+    let something_else_comes_first = s.lib.batch.is_some()
+        || s.lib.batch_jobs.busy()
+        || s.lib.pending_open.is_some()
+        || s.lib.screen() == Screen::Editor
+        || s.export_running()
+        || s.finishing_export();
+    if something_else_comes_first {
+        return false;
+    }
+    let Some(eng) = s.engine.cloned().filter(|eng| !eng.is_gpu_lost()) else {
+        return false;
+    };
+    let mut reloads_a_tile = false;
+    let developed_with = s.what_a_photo_opened_now_would_be_developed_with();
+    let opens_wait_for_it = (s.lib.photos_at_once == 1).then(|| Arc::clone(&s.open_turns));
+    while let Some(id) = s.lib.pasted_thumbs_to_refresh.pop_front() {
+        let lib = &s.lib;
+        let writer = lib.library.thumb_writer(id);
+        let Some(p) = lib.library.get(id).filter(|p| p.edited) else {
+            continue;
+        };
+        if !writer.files_are_outdated() {
+            s.lib.thumbs.load_again_once_wanted(&ThumbKey::Library(id));
+            reloads_a_tile = true;
+            continue;
+        }
+        let handle = FileHandle::from_provider(
+            p.name.clone(),
+            Original {
+                media: lib.media.clone(),
+                originals: lib.library.originals_dir(),
+                uri: p.uri.clone(),
+            },
+        );
+        let ctx = library_batch::Ctx {
+            eng,
+            developed_with,
+            earlier_releases: s.released.everything_given_so_far(),
+            platform: Some(lib.media.clone()),
+        };
+        let store = lib.library.store_for(id);
+        let job = library_batch::refresh_pasted_thumb_job(
+            ctx,
+            id,
+            handle,
+            store,
+            writer,
+            opens_wait_for_it,
+        );
+        s.lib.batch_jobs.push_back(id, job);
+        break;
+    }
+    reloads_a_tile
 }
 
 pub(super) fn stop_batch(s: &mut State) {
@@ -545,6 +641,7 @@ pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
     let landed = land_batch(s);
     let moved_on = start_the_next_job_if_there_is_room(s);
     finish_batch_if_done(s);
+    let reloads_a_tile = refresh_the_next_pasted_thumb_if_free(s);
     if let Some(next_poll) = s
         .lib
         .batch
@@ -554,13 +651,33 @@ pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
     {
         tx.wake_after(next_poll);
     }
-    landed || moved_on
+    landed || moved_on || reloads_a_tile
 }
 
 pub(super) fn land_batch(s: &mut State) -> bool {
     let done = s.lib.batch_jobs.take_done();
     let landed = !done.is_empty();
+    let developed_with = s.what_a_photo_opened_now_would_be_developed_with();
+    let eng = s.engine.cloned().filter(|eng| !eng.is_gpu_lost());
     for (id, r) in done {
+        let r = match r {
+            Ok(Done::PastedThumbRefreshed {
+                id,
+                writer,
+                developed_with,
+                thumb,
+                decoded_by,
+            }) => {
+                show_the_refreshed_thumb(s, id, writer, developed_with, thumb);
+                if decoded_by == library_batch::DecodedBy::ThePaste
+                    && let Some(b) = s.lib.batch.as_mut()
+                {
+                    b.in_flight -= 1;
+                }
+                continue;
+            }
+            r => r,
+        };
         let its_engine = match r {
             Ok(Done::TheEngineWasLost) => ItsEngine::WasLost,
             _ => ItsEngine::Held,
@@ -606,15 +723,34 @@ pub(super) fn land_batch(s: &mut State) -> bool {
                 id,
                 key,
                 rec,
-                thumb,
+                decoded,
             }) => {
                 b.done += 1;
                 s.lib.library.note_opened(id, &key, true);
+                let rec = Arc::new(*rec);
                 s.lib
                     .library
-                    .save_record(id, &Arc::new(*rec), ContentVersion::default());
-                show_thumb(s, id, thumb);
+                    .save_record(id, &rec, ContentVersion::default());
+                let owed = &mut s.lib.pasted_thumbs_to_refresh;
+                owed.retain(|&queued| queued != id);
+                match decoded.zip(eng.clone()) {
+                    Some((decoded, eng)) => {
+                        let writer = s.lib.library.thumb_writer(id);
+                        let job = library_batch::thumb_of_the_pasted_decode_job(
+                            eng,
+                            id,
+                            decoded,
+                            rec,
+                            writer,
+                            developed_with,
+                        );
+                        s.lib.batch_jobs.push_back(id, job);
+                        b.in_flight += 1;
+                    }
+                    None => owed.push_back(id),
+                }
             }
+            Ok(Done::PastedThumbRefreshed { .. }) => unreachable!("shown before the batch is read"),
             Err(e) => {
                 let name = s
                     .lib
@@ -630,15 +766,31 @@ pub(super) fn land_batch(s: &mut State) -> bool {
     landed
 }
 
-pub(super) fn show_thumb(s: &mut State, id: PhotoId, thumb: Thumb) {
-    let writer = s.lib.library.renew_thumbs(id);
+fn show_the_refreshed_thumb(
+    s: &mut State,
+    id: PhotoId,
+    writer: ThumbWriter,
+    developed_with: DevelopedWith,
+    thumb: Result<Thumb, String>,
+) {
+    if !writer.its_photo_is_unchanged_since() {
+        return;
+    }
     let key = ThumbKey::Library(id);
+    let thumb = match thumb {
+        Ok(thumb) => thumb,
+        Err(why) => {
+            eprintln!("prism: can't refresh the thumbnail of {key}: {why}");
+            s.lib.thumbs.load_again_once_wanted(&key);
+            return;
+        }
+    };
     let kept = library::thumb_bucket(thumb.width.max(thumb.height) as f32);
     s.lib.thumbs.push_front(
         key,
         kept,
         Box::new(move || {
-            writer.replace(&thumb, kept)?;
+            writer.replace(&thumb, kept, developed_with)?;
             Ok(thumb)
         }),
     );

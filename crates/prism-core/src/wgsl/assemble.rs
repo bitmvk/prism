@@ -20,30 +20,35 @@ pub enum Bind {
     StorageRead,
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
-struct ShaderContent {
-    src: String,
-    g1: Vec<Bind>,
-    g2: Vec<Bind>,
-    entry: String,
+#[derive(Hash)]
+struct ShaderContent<'a> {
+    src: &'a str,
+    g1: &'a [Bind],
+    g2: &'a [Bind],
+    entry: &'a str,
     budget: Option<u32>,
 }
 
-#[derive(Clone, Debug)]
+const DIGEST_WORDS: usize = 2;
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ShaderUnitId {
-    content: crate::shared::Shared<ShaderContent>,
     content_hash: u64,
+    digest_under_secret_keys: [u64; DIGEST_WORDS],
 }
 
 impl ShaderUnitId {
     fn of(content: ShaderContent) -> Self {
-        use std::hash::{BuildHasher, BuildHasherDefault};
-        let content_hash =
-            BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
-                .hash_one(&content);
+        use std::hash::{BuildHasher, BuildHasherDefault, RandomState};
+        static KEYS_NO_SHADER_AUTHOR_KNOWS: std::sync::LazyLock<RandomState> =
+            std::sync::LazyLock::new(RandomState::new);
         ShaderUnitId {
-            content: crate::shared::Shared::new(content),
-            content_hash,
+            content_hash: BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default(
+            )
+            .hash_one(&content),
+            digest_under_secret_keys: std::array::from_fn(|word| {
+                KEYS_NO_SHADER_AUTHOR_KNOWS.hash_one((word, &content))
+            }),
         }
     }
 
@@ -53,18 +58,12 @@ impl ShaderUnitId {
 
     fn of_unit(src: &str, g1: &[Bind], g2: &[Bind], entry: &str, budget: Option<u32>) -> Self {
         Self::of(ShaderContent {
-            src: src.to_string(),
-            g1: g1.to_vec(),
-            g2: g2.to_vec(),
-            entry: entry.to_string(),
+            src,
+            g1,
+            g2,
+            entry,
             budget,
         })
-    }
-}
-
-impl PartialEq for ShaderUnitId {
-    fn eq(&self, other: &Self) -> bool {
-        self.content_hash == other.content_hash && self.content == other.content
     }
 }
 
@@ -910,6 +909,19 @@ mod tests {
              @compute @workgroup_size(1)\nfn main() {{ out = gain * 2.0; }}"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn a_unit_key_tells_apart_sources_and_budgets_by_more_than_the_lookup_hash() {
+        let key = |src, budget| ShaderUnitId::of_unit(src, &[], &[], "main", budget);
+        assert_eq!(key("a", None), key("a", None));
+        assert_ne!(key("a", None), key("b", None));
+        assert_ne!(key("a", None), key("a", Some(1)));
+        let with_a_colliding_lookup_hash = ShaderUnitId {
+            content_hash: key("a", None).content_hash,
+            ..key("b", None)
+        };
+        assert_ne!(key("a", None), with_a_colliding_lookup_hash);
     }
 
     #[test]

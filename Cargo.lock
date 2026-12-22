@@ -1809,6 +1809,7 @@ version = "0.10.180+60fps"
 dependencies = [
  "bytemuck",
  "image",
+ "jpeg-decoder",
  "prism-core",
  "prism-lint",
  "prism-ml",

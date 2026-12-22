@@ -162,6 +162,140 @@ fn a_record_removal_that_failed_on_disk_is_held_reported_and_lands_on_a_retry() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+struct ResetWithALibraryThatCannotBeSaved {
+    dir: std::path::PathBuf,
+    s: State,
+    other: PhotoId,
+    other_edit: Arc<EditRecord>,
+    reset_record: std::path::PathBuf,
+}
+
+impl ResetWithALibraryThatCannotBeSaved {
+    fn new(name: &str) -> Self {
+        let dir = app_dir(name);
+        let mut s = State::with_data_in(&dir);
+        let ids = s.lib.library.import(
+            &[
+                ("fake:a".to_string(), "a.png".to_string()),
+                ("fake:b".to_string(), "b.png".to_string()),
+            ],
+            now_secs(),
+            OncePlaced::Nothing,
+        );
+        let edits: Vec<Arc<EditRecord>> = ["photo-a", "photo-b"]
+            .map(|source| {
+                Arc::new(EditRecord::new(prism_core::edit::SourceRef {
+                    id: SourceId(source.into()),
+                    content_hash: 0,
+                }))
+            })
+            .into();
+        for (&id, rec) in ids.iter().zip(&edits) {
+            s.lib.library.note_opened(id, &rec.source().id, true);
+            s.lib.library.save_record(id, rec, ContentVersion::next());
+        }
+        s.lib.library.flush();
+        let records = prism_core::io::CatalogStore {
+            dir: dir.join("library/edits"),
+        };
+        let reset_record = records.path_for(&edits[0].source().id);
+        let catalog = dir.join("library/library.json");
+        std::fs::remove_file(&catalog).unwrap();
+        std::fs::create_dir_all(catalog.join("in the way")).unwrap();
+        assert_eq!(s.lib.library.reset_edits(ids[0]), [ids[0]]);
+        let mut reset = Self {
+            dir,
+            s,
+            other: ids[1],
+            other_edit: edits[1].clone(),
+            reset_record,
+        };
+        reset.land(0.0);
+        assert!(
+            toast_text(&reset.s).contains("can't save the library"),
+            "{}",
+            toast_text(&reset.s)
+        );
+        assert!(reset.reset_record.exists());
+        reset
+    }
+
+    fn land(&mut self, clock: f64) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        assert!(self.s.lib.library.wait_until_written(deadline));
+        let _ = land_writes(&mut self.s, clock);
+    }
+
+    fn let_the_library_be_saved(&self) {
+        std::fs::remove_dir_all(self.dir.join("library/library.json")).unwrap();
+    }
+}
+
+#[test]
+fn a_library_a_removal_waits_for_is_saved_again_by_the_timed_retry_and_on_pause() {
+    for on_pause in [false, true] {
+        let mut reset = ResetWithALibraryThatCannotBeSaved::new("retried-library");
+        reset.let_the_library_be_saved();
+        let retry_at = crate::library::RETRY_A_FAILED_SAVE_AFTER_SECS;
+        if on_pause {
+            reset.s.lib.library.write_the_held_records_now();
+        } else {
+            assert_eq!(
+                reset.s.lib.library.retry_records_not_on_disk(retry_at),
+                None
+            );
+        }
+        reset.land(retry_at);
+        assert!(!reset.reset_record.exists(), "on pause: {on_pause}");
+        assert_eq!(reset.s.lib.library.records_not_on_disk_yet(), 0);
+        let _ = std::fs::remove_dir_all(&reset.dir);
+    }
+}
+
+#[test]
+fn a_saved_edit_does_not_repeat_the_report_of_what_still_fails() {
+    let mut reset = ResetWithALibraryThatCannotBeSaved::new("not-repeated");
+    reset.s.toasts.dismiss_all();
+    reset
+        .s
+        .lib
+        .library
+        .save_record(reset.other, &reset.other_edit, ContentVersion::next());
+    reset.land(0.0);
+    reset.s.lib.library.write_the_held_records_now();
+    reset.land(0.0);
+    assert_eq!(toast_text(&reset.s), "");
+    let _ = std::fs::remove_dir_all(&reset.dir);
+}
+
+#[test]
+fn a_record_written_while_a_removal_waits_forgets_the_failures_already_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut reset = ResetWithALibraryThatCannotBeSaved::new("forgotten-failures");
+    let edits = reset.dir.join("library/edits");
+    let set_mode =
+        |mode| std::fs::set_permissions(&edits, std::fs::Permissions::from_mode(mode)).unwrap();
+    let save_the_other_edit = |reset: &mut ResetWithALibraryThatCannotBeSaved, mode: u32| {
+        set_mode(mode);
+        reset.s.toasts.dismiss_all();
+        reset
+            .s
+            .lib
+            .library
+            .save_record(reset.other, &reset.other_edit, ContentVersion::next());
+        reset.land(0.0);
+        toast_text(&reset.s).to_owned()
+    };
+    assert!(save_the_other_edit(&mut reset, 0o555).contains("Edits not saved"));
+    assert_eq!(save_the_other_edit(&mut reset, 0o755), "");
+    assert!(
+        save_the_other_edit(&mut reset, 0o555).contains("Edits not saved"),
+        "the same failure after a landed write is told again"
+    );
+    set_mode(0o755);
+    let _ = std::fs::remove_dir_all(&reset.dir);
+}
+
 #[test]
 fn a_stand_in_whose_orientation_contradicts_the_known_aspect_is_rejected() {
     let landscape = Thumb {
@@ -241,6 +375,34 @@ fn timing_removing_500_of_10_000_photos() {
     println!(
         "removing {PHOTOS_REMOVED_AT_ONCE} of {PHOTOS_IN_A_LARGE_LIBRARY} photos: best of {TIMED_RUNS} {best:?}, {saves} library saves queued"
     );
+}
+
+#[test]
+fn a_picker_thumbnail_kept_too_small_for_what_is_asked_is_made_again() {
+    let dir = app_dir("picks-too-small");
+    let photo = dir.join("a.png");
+    image::RgbImage::new(600, 400).save(&photo).unwrap();
+    let uri = photo.to_string_lossy().into_owned();
+    let library = Library::load(Some(&dir), &AppWake::default());
+    let [bucket, ..] = crate::library::THUMB_BUCKETS;
+    let kept = library.pick_thumb_path(&uri, 0, bucket).unwrap();
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    image::RgbImage::new(8, 8).save(kept).unwrap();
+    let need = 300;
+    let job = picker::pick_thumb_job(
+        Arc::new(crate::media::FolderMedia { root: dir.clone() }),
+        uri.clone(),
+        MediaKind::Png,
+        true,
+        library.pick_thumb(&uri, 0, bucket),
+        bucket,
+        need,
+    );
+    let Ok(Loaded::Done(made)) = job() else {
+        panic!("the thumbnail is made again");
+    };
+    assert!(made.width.max(made.height) >= need, "{}", made.width);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(not(target_os = "android"))]

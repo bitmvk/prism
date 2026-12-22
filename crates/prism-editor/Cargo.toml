@@ -26,6 +26,7 @@ wgpu.workspace = true
 bytemuck.workspace = true
 resvg = { version = "0.50", default-features = false, features = ["raster-images"] }
 image.workspace = true
+jpeg-decoder = { version = "0.3", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }

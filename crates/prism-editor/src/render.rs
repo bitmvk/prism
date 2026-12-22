@@ -2060,7 +2060,6 @@ pub(crate) enum InFlight {
     CropSettle,
     Engine,
     Open,
-    PhotoClose,
     Tiles,
     FitRefreshACommitAskedFor,
     StaleZoomTiles,
@@ -2237,11 +2236,7 @@ const POLLED: &[Polled] = &[
     },
     Polled {
         poll: |s, p| crate::photo_loader::poll(s, p.clock, p.tx),
-        owes: |s| {
-            s.photo_loader
-                .closing_in_flight()
-                .then_some(InFlight::PhotoClose)
-        },
+        owes: ONLY_REACTS_WITHIN_THE_POLL,
     },
     Polled {
         poll: |s, _| land_tiles(s),
