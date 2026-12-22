@@ -5933,3 +5933,194 @@ fn on_the_desktop_a_settings_choice_drops_down_under_its_row_and_a_typed_one_sta
         "a choice that can take a typed size stays a dialog"
     );
 }
+
+const CLEARLY_BRIGHTER: f32 = 15.0;
+const SCALE_WHOSE_TILES_ARE_SERVED_BY_THE_SMALLEST_BUCKET: f32 = 1.0;
+
+fn app_with_small_tiles(media: Arc<FakeMedia>, dir: &std::path::Path) -> Rt {
+    app_at(
+        media,
+        Some(dir),
+        SCALE_WHOSE_TILES_ARE_SERVED_BY_THE_SMALLEST_BUCKET,
+    )
+}
+
+fn thumb_brightness(rt: &Rt, id: PhotoId) -> f32 {
+    let rgba = rt
+        .state
+        .lib_thumb_key(&ThumbKey::Library(id))
+        .and_then(|pixels| pixels.with_rgba(|_, _, rgba| rgba.to_vec()))
+        .expect("the tile shows a picture");
+    let sum: u64 = rgba
+        .chunks_exact(4)
+        .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
+        .sum();
+    sum as f32 / (rgba.len() / 4 * 3) as f32
+}
+
+struct PasteOverDarkEdit {
+    dir: std::path::PathBuf,
+    media: Arc<FakeMedia>,
+    rt: Rt,
+    target: PhotoId,
+    other_target: PhotoId,
+    unedited_brightness: f32,
+}
+
+impl PasteOverDarkEdit {
+    fn selected(tag: &str) -> Self {
+        let dir = temp_dir(tag);
+        let media = phone();
+        let mut rt = app_with_small_tiles(media.clone(), &dir);
+        let [source, target, other_target] = edited_library_on(&mut rt);
+        let unedited_brightness = thumb_brightness(&rt, target);
+        open_from_library(&mut rt, "fake:c");
+        edit_exposure(&mut rt, -2.0);
+        settle(&mut rt, "darkened", idle);
+        leave_editor(&mut rt);
+        settle(&mut rt, "left", idle);
+        copy_and_select(&mut rt, source, &[target, other_target]);
+        let paste = Self {
+            dir,
+            media,
+            rt,
+            target,
+            other_target,
+            unedited_brightness,
+        };
+        assert!(paste.shows_the_dark_edit(), "before the paste");
+        paste
+    }
+
+    fn select_only_the_target(&mut self) {
+        let other = ThumbKey::Library(self.other_target).cell_key();
+        tap(&mut self.rt, &other);
+    }
+
+    fn start(&mut self) {
+        self.rt.update(|s, _| {
+            crate::library_ui::batch::start_batch(s, crate::library_ui::batch::BatchKind::Paste)
+        });
+    }
+
+    fn wait_until_the_edits_are_saved(&mut self) {
+        wait_for(&mut self.rt, "edits saved", |rt| {
+            rt.state.lib.batch.is_none() && !rt.state.lib.library.writing()
+        });
+    }
+
+    fn shows_the_dark_edit(&self) -> bool {
+        thumb_brightness(&self.rt, self.target) < self.unedited_brightness - CLEARLY_BRIGHTER
+    }
+
+    fn assert_shows_the_pasted_edit(&self, rt: &Rt) {
+        let brightness = thumb_brightness(rt, self.target);
+        assert!(
+            brightness > self.unedited_brightness + CLEARLY_BRIGHTER,
+            "{brightness} against {} unedited",
+            self.unedited_brightness
+        );
+    }
+
+    fn is_current(&self, id: PhotoId) -> bool {
+        let with = self
+            .rt
+            .state
+            .what_a_photo_opened_now_would_be_developed_with();
+        self.rt.state.lib.library.has_thumb_of_the_develop(id, with)
+    }
+}
+
+fn hold_at(
+    at: crate::test_seam::At,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (reached, was_reached) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (reached, held) = (Mutex::new(reached), Mutex::new(held));
+    crate::test_seam::on(at, move || {
+        let _ = reached.lock().unwrap().send(());
+        let _ = held.lock().unwrap().recv();
+    });
+    (was_reached, release)
+}
+
+const LONG_ENOUGH_FOR_A_HELD_JOB: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[test]
+fn a_paste_saves_every_edit_first_and_shows_the_old_thumbnail_until_the_new_one_is_ready() {
+    let mut paste = PasteOverDarkEdit::selected("paste-saved-first");
+    let (_, release) = hold_at(crate::test_seam::At::PastedThumbRefreshStarted);
+    paste.start();
+    paste.wait_until_the_edits_are_saved();
+    for id in [paste.target, paste.other_target] {
+        assert!(record_on_disk(&paste.dir, id));
+        assert!(!paste.is_current(id));
+    }
+    assert!(toast_text(&paste.rt.state).starts_with("Pasted edits onto 2 photos"));
+    assert!(paste.shows_the_dark_edit());
+    drop(release);
+    settle(&mut paste.rt, "refreshed", idle);
+    paste.assert_shows_the_pasted_edit(&paste.rt);
+    assert!(paste.is_current(paste.target));
+    assert!(paste.is_current(paste.other_target));
+    let _ = std::fs::remove_dir_all(&paste.dir);
+}
+
+#[test]
+fn a_paste_closed_before_its_thumbnails_were_refreshed_is_refreshed_by_the_next_run() {
+    let mut paste = PasteOverDarkEdit::selected("paste-closed-early");
+    let (_, release) = hold_at(crate::test_seam::At::PastedThumbRefreshStarted);
+    paste.start();
+    paste.wait_until_the_edits_are_saved();
+    paste.rt.window_focus(false);
+    let mut next_run = app_with_small_tiles(paste.media.clone(), &paste.dir);
+    let target = ThumbKey::Library(paste.target);
+    wait_for(&mut next_run, "the library shows the photo", |rt| {
+        thumb_size(rt, &target).is_some() && idle(&rt.state)
+    });
+    assert!(next_run.state.lib.library.get(paste.target).unwrap().edited);
+    paste.assert_shows_the_pasted_edit(&next_run);
+    drop(release);
+    let _ = std::fs::remove_dir_all(&paste.dir);
+}
+
+#[test]
+fn a_pasted_thumbnail_that_could_not_be_refreshed_stays_old_until_the_library_develops_it() {
+    let mut paste = PasteOverDarkEdit::selected("paste-refresh-fails");
+    crate::test_seam::on(crate::test_seam::At::PastedThumbRefreshStarted, || {
+        panic!("the refresh fails")
+    });
+    let (developing, release) = hold_at(crate::test_seam::At::ThumbnailDevelopStarted);
+    paste.select_only_the_target();
+    paste.start();
+    wait_for(&mut paste.rt, "developed by the library", |_| {
+        developing.try_recv().is_ok()
+    });
+    assert!(paste.shows_the_dark_edit(), "no stand-in over the old one");
+    drop(release);
+    settle(&mut paste.rt, "developed", idle);
+    paste.assert_shows_the_pasted_edit(&paste.rt);
+    let _ = std::fs::remove_dir_all(&paste.dir);
+}
+
+#[test]
+fn a_pasted_thumbnail_that_arrives_after_its_photo_was_reset_is_dropped() {
+    let mut paste = PasteOverDarkEdit::selected("paste-then-reset");
+    let (started, release) = hold_at(crate::test_seam::At::PastedThumbRefreshStarted);
+    paste.select_only_the_target();
+    paste.start();
+    paste.wait_until_the_edits_are_saved();
+    started
+        .recv_timeout(LONG_ENOUGH_FOR_A_HELD_JOB)
+        .expect("the first refresh starts");
+    let target = paste.target;
+    long_press(&mut paste.rt, &ThumbKey::Library(target).cell_key());
+    paste.rt.update(|s, _| {
+        crate::library_ui::batch::start_batch(s, crate::library_ui::batch::BatchKind::Reset);
+    });
+    drop(release);
+    settle(&mut paste.rt, "reset", idle);
+    let off = (thumb_brightness(&paste.rt, target) - paste.unedited_brightness).abs();
+    assert!(off < CLEARLY_BRIGHTER, "{off} from unedited");
+    let _ = std::fs::remove_dir_all(&paste.dir);
+}

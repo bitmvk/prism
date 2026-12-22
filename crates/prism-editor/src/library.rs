@@ -770,8 +770,12 @@ impl ThumbWriter {
         Ok(())
     }
 
-    fn files_are_outdated(&self) -> bool {
+    pub(crate) fn files_are_outdated(&self) -> bool {
         self.live.files_are_outdated(self.id)
+    }
+
+    pub(crate) fn its_photo_is_unchanged_since(&self) -> bool {
+        self.while_current().is_some()
     }
 
     pub(crate) fn read_at_least(&self, bucket: u32) -> Option<crate::media::Thumb> {

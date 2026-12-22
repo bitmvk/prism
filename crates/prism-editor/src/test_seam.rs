@@ -62,6 +62,7 @@ pub(crate) enum At {
     ThumbnailDevelopStarted,
     ExportCheckStarted,
     PhotoReleaseStarted,
+    PastedThumbRefreshStarted,
     DecodeWaitsForEarlierReleases,
     PreviewRendered,
     TileBatchStarted,
