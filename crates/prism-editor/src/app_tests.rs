@@ -272,6 +272,10 @@ pub(super) fn idle(s: &State) -> bool {
     !s.anything_in_flight()
 }
 
+pub(super) fn settle_idle_and(rt: &mut Runtime<State>, what: &str, also: impl Fn(&State) -> bool) {
+    settle(rt, what, |s| idle(s) && also(s));
+}
+
 pub(super) fn idle_but(held: InFlight) -> impl Fn(&State) -> bool {
     move |s| s.in_flight().all(|owner| owner == held)
 }

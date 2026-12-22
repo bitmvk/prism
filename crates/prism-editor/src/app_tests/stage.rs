@@ -2774,8 +2774,8 @@ fn two_gesture_ends_render_tiles_on_the_tile_worker_that_is_already_running() {
         rt.pointer_up(px, py);
         rt.frame(1.0 / 60.0);
     }
-    settle(&mut rt, "100% edited tiles", |s| {
-        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    settle_idle_and(&mut rt, "100% edited tiles", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     rt.frame(1.0);
     let tile_workers = || {
@@ -2798,8 +2798,8 @@ fn two_gesture_ends_render_tiles_on_the_tile_worker_that_is_already_running() {
         }
         let travelled = way * PAST_THE_MARGIN_TILES_PT;
         rt.pointer_up(px - travelled, py - travelled);
-        settle(&mut rt, "sharp tiles after pan", |s| {
-            idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+        settle_idle_and(&mut rt, "sharp tiles after pan", |s| {
+            s.visible_tiles_fresh(tiles::TileNamespace::Edited)
         });
         assert!(
             crate::test_seam::tile_batches_submitted() > batches_before,

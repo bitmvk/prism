@@ -2565,8 +2565,8 @@ fn zoomed_original_renders_once_the_press_has_stayed_still_and_is_ready_by_hold_
         rt.pointer_up(px, py);
         rt.frame(1.0 / 60.0);
     }
-    settle(&mut rt, "100% edited tiles", |s| {
-        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    settle_idle_and(&mut rt, "100% edited tiles", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
     let jobs_before = crate::test_seam::tile_batches_submitted();
@@ -2693,8 +2693,8 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         rt.pointer_up(px, py);
         rt.frame(1.0 / 60.0);
     }
-    settle(&mut rt, "100% tiles", |s| {
-        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    settle_idle_and(&mut rt, "100% tiles", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
     let jobs_before_pan = crate::test_seam::tile_batches_submitted();
@@ -2716,8 +2716,8 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         assert!(rt.find(crate::stage::keys::ORIGINAL_BADGE).is_none());
     }
     rt.pointer_up(px + 50.0, py + 20.0);
-    settle(&mut rt, "pan settled", |s| {
-        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    settle_idle_and(&mut rt, "pan settled", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert!((rt.state.zoom().pan.x - pan_before.x).abs() > 10.0);
     assert!(
@@ -2752,8 +2752,8 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     }
     rt.touch(11, TouchPhase::Ended, px + 60.0, py, 10.5);
     rt.touch(10, TouchPhase::Ended, px - 60.0, py, 10.52);
-    settle(&mut rt, "pinch settled", |s| {
-        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    settle_idle_and(&mut rt, "pinch settled", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert!(
         rt.state.zoom().zoom > zoom_before_pinch,
@@ -6480,8 +6480,8 @@ fn pressed_on_a_zoomed_photo_with_fresh_tiles() -> (Runtime<State>, (f32, f32)) 
         rt.pointer_up(px, py);
         rt.frame(1.0 / 60.0);
     }
-    settle(&mut rt, "100% edited tiles", |s| {
-        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    settle_idle_and(&mut rt, "100% edited tiles", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     rt.frame(1.0);
     rt.pointer_down(px, py);
