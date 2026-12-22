@@ -3486,6 +3486,8 @@ fn the_early_picture_of_a_failed_open_leaves_the_stage_with_it() {
     );
 }
 
+const PAST_THE_FADE_OF_A_PHOTO_THAT_LANDS_AS_THE_LOADER_STEPS: f64 = 1.0;
+
 #[test]
 fn a_failed_open_never_puts_its_picture_over_the_open_photo() {
     let (preview_finished, finished) = std::sync::mpsc::channel::<()>();
@@ -3520,6 +3522,7 @@ fn a_failed_open_never_puts_its_picture_over_the_open_photo() {
     settle(&mut rt, "the kept photo is back", |s| {
         s.has_preview && idle(s)
     });
+    rt.frame(PAST_THE_FADE_OF_A_PHOTO_THAT_LANDS_AS_THE_LOADER_STEPS);
     assert_photo_visible_this_frame(&rt, "the kept photo");
     assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
 }
