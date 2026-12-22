@@ -126,6 +126,10 @@ impl EmbeddedSender {
     }
 }
 
+const PIXELS_PER_MEGAPIXEL: u64 = 1_000_000;
+const MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS: &[u8] = b"Konica Minolta Photo Imaging, Inc.";
+const LONGEST_LEADING_EXIF_SEGMENT: usize = (64 << 10) + 4;
+
 #[derive(Default)]
 pub(crate) struct OpenTurns {
     reading: Turn,
@@ -678,6 +682,47 @@ impl SourceIo for BytesHandedToTheDecoder {
     }
 }
 
+fn most_pixels_decoded(max_megapixels: u32) -> u64 {
+    match max_megapixels {
+        0 => u64::MAX,
+        m => u64::from(m) * PIXELS_PER_MEGAPIXEL,
+    }
+}
+
+pub(crate) fn within_the_decode_limit(
+    (width, height): (u32, u32),
+    max_megapixels: u32,
+) -> Result<(), String> {
+    if u64::from(width) * u64::from(height) <= most_pixels_decoded(max_megapixels) {
+        return Ok(());
+    }
+    Err(IoError::TooLarge {
+        width,
+        height,
+        max_megapixels,
+    }
+    .to_string())
+}
+
+pub(crate) fn size_in_the_header_of_a_picture_that_is_never_a_raw(
+    bytes: &[u8],
+) -> Option<Result<(u32, u32), String>> {
+    use image::ImageFormat;
+    let format = image::guess_format(bytes).ok()?;
+    let never_a_raw = match format {
+        ImageFormat::Png | ImageFormat::WebP | ImageFormat::OpenExr => true,
+        ImageFormat::Jpeg => !bytes[..bytes.len().min(LONGEST_LEADING_EXIF_SEGMENT)]
+            .windows(MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS.len())
+            .any(|w| w == MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS),
+        _ => false,
+    };
+    never_a_raw.then(|| {
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+            .into_dimensions()
+            .map_err(|e| IoError::Decode(e.to_string()).to_string())
+    })
+}
+
 pub(crate) fn open_bytes(
     eng: &Engine,
     bytes: Arc<Vec<u8>>,
@@ -696,6 +741,7 @@ pub(crate) fn open_bytes(
     ),
     String,
 > {
+    crate::test_seam::reached(crate::test_seam::At::FileDecodeStarting);
     let heif_bytes = media::is_heif(&bytes).then(|| bytes.clone());
     let src = BytesHandedToTheDecoder::new(key.clone(), bytes);
     let img = match prism_core::io::SourceImage::decode_with_limit(&src, eng.max_megapixels()) {
@@ -705,20 +751,9 @@ pub(crate) fn open_bytes(
                 return Err(e.to_string());
             };
             let max = eng.max_megapixels();
-            let max_pixels = match max {
-                0 => u64::MAX,
-                m => m as u64 * 1_000_000,
-            };
-            if let Some((width, height)) = media::heif_size(&bytes)
-                && width as u64 * height as u64 > max_pixels
-            {
-                let max_megapixels = max;
-                return Err(IoError::TooLarge {
-                    width,
-                    height,
-                    max_megapixels,
-                }
-                .to_string());
+            let max_pixels = most_pixels_decoded(max);
+            if let Some(size) = media::heif_size(&bytes) {
+                within_the_decode_limit(size, max)?;
             }
             let decoded = platform.map(|m| platform_source(m, &src.id, &bytes, max_pixels));
             let Some(img) = decoded.transpose()?.flatten() else {

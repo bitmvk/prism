@@ -1,15 +1,17 @@
 use crate::export::{ExportChoice, ExportLocation};
 use crate::jobs::Job;
-use crate::library::{DevelopedWith, PRERENDERED_THUMB_LONG_EDGE_PX, ThumbWriter};
+use crate::library::{DevelopedWith, PRERENDERED_THUMB_LONG_EDGE_PX, PhotoId, ThumbWriter};
 use crate::media::Media;
 use crate::media::Thumb;
-use crate::open::OpenTurns;
+use crate::open::{
+    OpenTurns, size_in_the_header_of_a_picture_that_is_never_a_raw, within_the_decode_limit,
+};
 use crate::release::EarlierReleases;
 use crate::{PREVIEW_LONG_EDGE, SavedEdits, content_key, export, guard, open_bytes};
 use prism_core::Engine;
 use prism_core::Registry;
 use prism_core::RenderScale;
-use prism_core::edit::{Blobs, EditRecord, Instance, RecordEdit, SourceId, StackEntry};
+use prism_core::edit::{Blobs, EditRecord, Instance, RecordEdit, SourceId, SourceRef, StackEntry};
 use prism_core::engine::RenderRequest;
 use prism_core::io::EditStore;
 use prism_core::params::BlobBinding;
@@ -122,12 +124,12 @@ pub(crate) enum Done {
         warning: bool,
     },
     Pasted {
-        id: crate::library::PhotoId,
+        id: PhotoId,
         key: SourceId,
         rec: Box<EditRecord>,
     },
     PastedThumbRefreshed {
-        id: crate::library::PhotoId,
+        id: PhotoId,
         writer: ThumbWriter,
         developed_with: DevelopedWith,
         thumb: Result<Thumb, String>,
@@ -149,7 +151,13 @@ struct Open {
     source_exif: Option<Vec<u8>>,
 }
 
-fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, String> {
+struct FileRead {
+    bytes: Arc<Vec<u8>>,
+    key: SourceId,
+    saved: SavedEdits,
+}
+
+fn read(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<FileRead, String> {
     let bytes = Arc::new(
         handle
             .read_bytes()
@@ -159,9 +167,13 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
         return Err("the file is empty".into());
     }
     let key = content_key(&bytes);
-    let platform = ctx.platform.as_deref();
-    let source_exif = crate::exif::extract(&bytes);
     let saved = SavedEdits::read(&ctx.eng, store, &key).map_err(|e| e.to_string())?;
+    Ok(FileRead { bytes, key, saved })
+}
+
+fn decode(ctx: &Ctx, file: FileRead) -> Result<Open, String> {
+    let FileRead { bytes, key, saved } = file;
+    let source_exif = crate::exif::extract(&bytes);
     let released = ctx.earlier_releases.wait();
     let (_, source, rec, _contexts_not_followed_show_in_the_editor_not_in_a_batch) = open_bytes(
         &ctx.eng,
@@ -169,7 +181,7 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
         saved,
         &key,
         &ctx.developed_with.raw_defaults.tools(),
-        platform,
+        ctx.platform.as_deref(),
         Caller::Plan,
         released,
     )?;
@@ -181,16 +193,45 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
     })
 }
 
-fn with_photo<T>(
-    ctx: &Ctx,
-    handle: FileHandle,
-    store: &dyn EditStore,
-    work: impl FnOnce(&Engine, Open) -> Result<T, String>,
-) -> Result<T, String> {
-    guard(
-        || open(ctx, handle, store).and_then(|o| work(&ctx.eng, o)),
-        |p| format!("it crashed ({p})"),
-    )
+fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, String> {
+    read(ctx, handle, store).and_then(|file| decode(ctx, file))
+}
+
+enum PasteOnto {
+    ARecordKnownWithoutDecoding { key: SourceId, rec: EditRecord },
+    AFileThatHasToBeDecoded(FileRead),
+}
+
+fn paste_onto(eng: &Engine, file: FileRead) -> Result<PasteOnto, String> {
+    let FileRead { bytes, key, saved } = file;
+    let rec = match saved {
+        SavedEdits::Admitted(rec) if rec.source().id == key => rec,
+        SavedEdits::Refused(why) => return Err(why),
+        SavedEdits::Nothing => match size_in_the_header_of_a_picture_that_is_never_a_raw(&bytes) {
+            Some(size) => {
+                within_the_decode_limit(size?, eng.max_megapixels())?;
+                EditRecord::new(SourceRef {
+                    id: key.clone(),
+                    content_hash: prism_core::util::hash_bytes(&bytes),
+                })
+            }
+            None => {
+                return Ok(PasteOnto::AFileThatHasToBeDecoded(FileRead {
+                    bytes,
+                    key,
+                    saved: SavedEdits::Nothing,
+                }));
+            }
+        },
+        saved_for_other_bytes @ SavedEdits::Admitted(_) => {
+            return Ok(PasteOnto::AFileThatHasToBeDecoded(FileRead {
+                bytes,
+                key,
+                saved: saved_for_other_bytes,
+            }));
+        }
+    };
+    Ok(PasteOnto::ARecordKnownWithoutDecoding { key, rec })
 }
 
 pub(crate) fn export_job(
@@ -255,7 +296,7 @@ fn export_in_turn(
 
 pub(crate) fn paste_job(
     ctx: Ctx,
-    id: crate::library::PhotoId,
+    id: PhotoId,
     handle: FileHandle,
     store: Arc<dyn EditStore>,
     copied: Arc<Copied>,
@@ -264,32 +305,51 @@ pub(crate) fn paste_job(
         ctx.eng.clone(),
         Box::new(move || {
             crate::test_seam::reached(crate::test_seam::At::PasteJobStarted);
-            with_photo(&ctx, handle, store.as_ref(), |eng, mut o| {
-                copied.paste_into(eng.registry(), &mut o.rec);
-                let errors: Vec<String> = eng
-                    .validate(&o.rec)
-                    .into_iter()
-                    .filter_map(|i| match i {
-                        prism_core::Issue::Error { problem, .. } => Some(problem.to_string()),
-                        prism_core::Issue::Advisory { .. } => None,
-                    })
-                    .collect();
-                if !errors.is_empty() {
-                    return Err(errors.join("; "));
-                }
-                Ok(Done::Pasted {
-                    id,
-                    key: o.key,
-                    rec: Box::new(o.rec),
-                })
-            })
+            guard(
+                || paste(&ctx, id, handle, store.as_ref(), &copied),
+                |p| format!("it crashed ({p})"),
+            )
         }),
     )
 }
 
+fn paste(
+    ctx: &Ctx,
+    id: PhotoId,
+    handle: FileHandle,
+    store: &dyn EditStore,
+    copied: &Copied,
+) -> Result<Done, String> {
+    let (key, mut rec) = match paste_onto(&ctx.eng, read(ctx, handle, store)?)? {
+        PasteOnto::ARecordKnownWithoutDecoding { key, rec } => (key, rec),
+        PasteOnto::AFileThatHasToBeDecoded(file) => {
+            let o = decode(ctx, file)?;
+            (o.key, o.rec)
+        }
+    };
+    copied.paste_into(ctx.eng.registry(), &mut rec);
+    let errors: Vec<String> = ctx
+        .eng
+        .validate(&rec)
+        .into_iter()
+        .filter_map(|i| match i {
+            prism_core::Issue::Error { problem, .. } => Some(problem.to_string()),
+            prism_core::Issue::Advisory { .. } => None,
+        })
+        .collect();
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    Ok(Done::Pasted {
+        id,
+        key,
+        rec: Box::new(rec),
+    })
+}
+
 pub(crate) fn refresh_pasted_thumb_job(
     ctx: Ctx,
-    id: crate::library::PhotoId,
+    id: PhotoId,
     handle: FileHandle,
     store: Arc<dyn EditStore>,
     writer: ThumbWriter,
@@ -299,10 +359,13 @@ pub(crate) fn refresh_pasted_thumb_job(
         let _no_open_decodes_beside_it = opens_wait_for_it
             .as_deref()
             .map(OpenTurns::hold_back_the_decodes);
-        let thumb = with_photo(&ctx, handle, store.as_ref(), |eng, o| {
-            crate::test_seam::reached(crate::test_seam::At::PastedThumbRefreshStarted);
-            render_thumb(eng, &o.rec, PRERENDERED_THUMB_LONG_EDGE_PX)
-        });
+        let thumb = guard(
+            || {
+                let o = open(&ctx, handle, store.as_ref())?;
+                pasted_thumb(&ctx.eng, &o.rec)
+            },
+            |p| format!("it crashed ({p})"),
+        );
         Ok(Done::PastedThumbRefreshed {
             id,
             writer,
@@ -310,6 +373,11 @@ pub(crate) fn refresh_pasted_thumb_job(
             thumb,
         })
     })
+}
+
+fn pasted_thumb(eng: &Engine, rec: &EditRecord) -> Result<Thumb, String> {
+    crate::test_seam::reached(crate::test_seam::At::PastedThumbRefreshStarted);
+    render_thumb(eng, rec, PRERENDERED_THUMB_LONG_EDGE_PX)
 }
 
 pub(crate) fn develop_thumb(
@@ -404,6 +472,97 @@ mod tests {
             panic!("one pasted tool, got {:?}", to.stack());
         };
         assert_eq!(pasted.tool_version(), 2);
+    }
+
+    fn paste_ctx() -> Ctx {
+        Ctx {
+            eng: Arc::new(crate::app_tests::engine_with(vec![])),
+            developed_with: DevelopedWith::default(),
+            earlier_releases: EarlierReleases::default(),
+            platform: None,
+        }
+    }
+
+    fn picture(format: image::ImageFormat, width: u32, height: u32) -> Vec<u8> {
+        let pixels = image::RgbImage::from_pixel(width, height, image::Rgb([40, 90, 140]));
+        let mut file = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut file, format).expect("encodes");
+        file.into_inner()
+    }
+
+    fn file_of(bytes: Vec<u8>, saved: SavedEdits) -> FileRead {
+        FileRead {
+            key: content_key(&bytes),
+            bytes: Arc::new(bytes),
+            saved,
+        }
+    }
+
+    fn known_without_decoding(ctx: &Ctx, file: FileRead) -> Option<EditRecord> {
+        match paste_onto(&ctx.eng, file).expect("can be pasted onto") {
+            PasteOnto::ARecordKnownWithoutDecoding { rec, .. } => Some(rec),
+            PasteOnto::AFileThatHasToBeDecoded(_) => None,
+        }
+    }
+
+    fn as_saved(rec: &EditRecord) -> serde_json::Value {
+        serde_json::to_value(rec).expect("a record saves")
+    }
+
+    #[test]
+    fn the_record_made_from_a_pictures_header_is_the_one_its_decode_gives() {
+        let ctx = paste_ctx();
+        for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+            let bytes = picture(format, 40, 30);
+            let from_the_header =
+                known_without_decoding(&ctx, file_of(bytes.clone(), SavedEdits::Nothing))
+                    .expect("a picture needs no decode");
+            let decoded = decode(&ctx, file_of(bytes, SavedEdits::Nothing)).expect("decodes");
+            assert_eq!(
+                as_saved(&from_the_header),
+                as_saved(&decoded.rec),
+                "{format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_record_saved_for_the_same_bytes_spares_a_decode() {
+        let ctx = paste_ctx();
+        let raw = crate::app_tests::synthetic_dng(64, 48);
+        let saved_for = |bytes: &[u8]| {
+            SavedEdits::Admitted(EditRecord::new(SourceRef {
+                id: content_key(bytes),
+                content_hash: 0,
+            }))
+        };
+        let unsaved = file_of(raw.clone(), SavedEdits::Nothing);
+        assert!(known_without_decoding(&ctx, unsaved).is_none());
+        let saved = file_of(raw.clone(), saved_for(&raw));
+        assert!(known_without_decoding(&ctx, saved).is_some());
+        let changed = file_of(raw, saved_for(b"what the file held before"));
+        assert!(known_without_decoding(&ctx, changed).is_none());
+    }
+
+    #[test]
+    fn a_picture_whose_header_is_broken_or_too_large_is_refused() {
+        let ctx = paste_ctx();
+        ctx.eng.set_max_megapixels(1);
+        let refusal = |bytes: Vec<u8>| {
+            paste_onto(&ctx.eng, file_of(bytes, SavedEdits::Nothing))
+                .err()
+                .expect("refused")
+        };
+        let mut broken = picture(image::ImageFormat::Png, 40, 30);
+        broken.truncate(12);
+        assert!(refusal(broken).starts_with("decode: "));
+        let large = picture(image::ImageFormat::Png, 1001, 1000);
+        assert_eq!(
+            refusal(large.clone()),
+            decode(&ctx, file_of(large, SavedEdits::Nothing))
+                .err()
+                .expect("a decode refuses it too")
+        );
     }
 
     fn record() -> EditRecord {

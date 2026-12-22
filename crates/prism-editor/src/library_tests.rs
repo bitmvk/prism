@@ -6397,6 +6397,21 @@ fn no_pasted_thumbnail_is_started_ahead_of_a_photo_waiting_to_open() {
 }
 
 #[test]
+fn a_paste_onto_pictures_saves_every_edit_without_decoding_one() {
+    let mut paste = PasteOverDarkEdit::selected("paste-no-decode");
+    let (_, release) = hold_at(crate::test_seam::At::FileDecodeStarting);
+    paste.start();
+    paste.wait_until_the_edits_are_saved();
+    for id in [paste.target, paste.other_target] {
+        assert!(record_on_disk(&paste.dir, id));
+    }
+    drop(release);
+    settle(&mut paste.rt, "refreshed", idle);
+    paste.assert_shows_the_pasted_edit(&paste.rt);
+    let _ = std::fs::remove_dir_all(&paste.dir);
+}
+
+#[test]
 fn a_pasted_thumbnail_that_could_not_be_refreshed_stays_old_until_the_library_develops_it() {
     let mut paste = PasteOverDarkEdit::selected("paste-refresh-fails");
     crate::test_seam::on(crate::test_seam::At::PastedThumbRefreshStarted, || {
