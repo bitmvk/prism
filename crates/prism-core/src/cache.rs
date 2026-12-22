@@ -1393,7 +1393,8 @@ mod tests {
         const DRAGGED: InstanceId = InstanceId(1);
         let at_full_size = crate::scale::ReadScale::SOURCE.bits();
         let reaching = |px| ReachPx { x: px, y: px };
-        let endings: [(&str, fn(&Caches)); 4] = [
+        type Ending = (&'static str, fn(&Caches));
+        let endings: [Ending; 4] = [
             ("the gesture ended", Caches::end_the_drag),
             ("the photo closed", |caches| caches.forget_source("photo")),
             ("the app went idle", Caches::release_idle),

@@ -516,7 +516,8 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
 
 #[test]
 fn an_undo_a_pause_or_a_tool_reload_in_mid_drag_leaves_nothing_live() {
-    let endings: [(&str, fn(&mut Rt)); 3] = [
+    type Ending = (&'static str, fn(&mut Rt));
+    let endings: [Ending; 3] = [
         ("an undo", undo),
         ("a pause", |rt| {
             rt.frame(UNENDED_GESTURE_QUIET_SECS + 0.1);
