@@ -472,7 +472,7 @@ impl State {
         );
         let engine_epoch = self.engine.epoch();
         let uses_binned_stage = self.session.shown.uses_binned_stage;
-        let live = self.live_edit.filter(|_| quality == Quality::Interactive);
+        let live = (self.session.doc.live_edit()).filter(|_| quality == Quality::Interactive);
         let a_drag_redevelops_the_raw = live.is_some_and(|id| develops_the_raw(&rec, id));
         let life = self.session.life();
         let fit = self.fit_room();
@@ -702,7 +702,7 @@ impl State {
         };
         let wanted = self.preview_asks.wanted();
         let generation = ticket.0;
-        let live = self.live_edit.filter(|_| quality == Quality::Interactive);
+        let live = (self.session.doc.live_edit()).filter(|_| quality == Quality::Interactive);
         let detail = self.preview_detail();
         self.session.shown.render_in_flight = Some(generation);
         self.session.jobs.reads_of_the_fit = Some(crate::session::FitReads {

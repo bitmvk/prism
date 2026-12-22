@@ -135,7 +135,7 @@ pub(super) fn copy_edits(s: &mut State) {
             .map_err(|e| e.to_string())
             .and_then(|saved| {
                 saved
-                    .map(|saved| eng.admit(saved).map_err(|e| e.to_string()))
+                    .map(|saved| saved.admit(&eng).map_err(|e| e.to_string()))
                     .transpose()
             }),
         None => Ok(None),
@@ -192,7 +192,7 @@ pub(super) fn ask_paste(s: &mut State) {
     }
 }
 
-type StoredRecord = (Arc<dyn EditStore>, SourceId);
+type StoredRecord = (Arc<dyn SavedEditStore>, SourceId);
 
 pub(crate) struct ExportCheck {
     asked_with: SelectionMade,
@@ -233,7 +233,10 @@ fn records_of_the_edited_targets(s: &State) -> Vec<StoredRecord> {
 fn missing_tools(eng: &prism_core::Engine, records: &[StoredRecord]) -> usize {
     records
         .iter()
-        .filter_map(|(store, key)| eng.admit(store.load(key).ok().flatten()?).ok())
+        .filter_map(|(store, key)| {
+            eng.admit(store.load_without_masks(key).ok().flatten()?)
+                .ok()
+        })
         .map(|rec| eng.skipped(&rec).len())
         .sum()
 }

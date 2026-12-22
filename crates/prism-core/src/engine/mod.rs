@@ -159,6 +159,7 @@ pub struct RenderStats {
 pub struct DebugStats {
     pub cache_entries: usize,
     pub cache_bytes: u64,
+    pub mask_layer_bytes: u64,
     pub upload_entries: usize,
     pub upload_bytes: u64,
     pub upload_share: u64,
@@ -367,6 +368,7 @@ impl Engine {
         for def in self.registry().tools() {
             def.callbacks.stalled().end_gesture();
         }
+        self.caches.end_the_drag();
     }
 
     pub fn registry(&self) -> &Registry {
@@ -496,6 +498,17 @@ mod tests {
             .with_registry(Registry::new(crate::registry::DeviceLimits::DESKTOP));
         copy.engine.set_ml(None, &copy.host_data);
         copy.engine.set_ml(None, &one.host_data);
+    }
+
+    #[test]
+    fn ending_a_gesture_takes_back_the_budget_its_drag_borrowed() {
+        let reg = Registry::new(crate::registry::DeviceLimits::MOBILE);
+        let eng = KeyedEngine::new(crate::testing::gpu(), reg).engine;
+        let settled = eng.caches.frames_budget();
+        eng.caches.follow_the_drag(Some(InstanceId(1)));
+        assert!(eng.caches.frames_budget() > settled);
+        eng.end_gesture();
+        assert_eq!(eng.caches.frames_budget(), settled);
     }
 
     #[test]

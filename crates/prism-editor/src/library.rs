@@ -3,8 +3,10 @@ use crate::jobs::Jobs;
 use crate::open::RawDefaults;
 use crate::state::EngineEpoch;
 use cleanup::{Cleanup, Plan};
+use edit_files::EditFiles;
+pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
-use prism_core::io::{CatalogStore, EditStore, IoError};
+use prism_core::io::IoError;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -14,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 mod cleanup;
+mod edit_files;
 
 pub(crate) const LIBRARY_VERSION: u32 = 1;
 const LIBRARY_DIR: &str = "library";
@@ -556,13 +559,13 @@ impl<S: std::borrow::Borrow<LibraryStore>> HeldSave<S> {
 }
 
 pub(crate) struct LibraryStore {
-    disk: Option<CatalogStore>,
+    disk: Option<EditFiles>,
     not_on_disk_yet: Mutex<HashMap<String, Queued>>,
     seq: AtomicU64,
 }
 
 impl LibraryStore {
-    fn new(disk: Option<CatalogStore>) -> Self {
+    fn new(disk: Option<EditFiles>) -> Self {
         Self {
             disk,
             not_on_disk_yet: Mutex::new(HashMap::new()),
@@ -631,31 +634,41 @@ impl LibraryStore {
         let Some(disk) = &self.disk else {
             return Ok(());
         };
-        let bytes = serde_json::to_vec(rec).map_err(|e| e.to_string())?;
-        write_atomic(&disk.path_for(key), &bytes).map_err(|e| e.to_string())
+        disk.write(key, rec).map_err(|e| e.to_string())
     }
-}
 
-impl EditStore for LibraryStore {
-    fn load(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
+    fn queued_or_read<T>(
+        &self,
+        id: &SourceId,
+        whole: impl FnOnce(SavedRecord) -> T,
+        read: impl FnOnce(&EditFiles) -> Result<Option<T>, IoError>,
+    ) -> Result<Option<T>, IoError> {
         match lock(&self.not_on_disk_yet).get(&id.0).map(|q| &q.change) {
             Some(QueuedChange::Save { rec, .. }) => {
-                return Ok(Some(SavedRecord::current(EditRecord::clone(rec))));
+                return Ok(Some(whole(SavedRecord::current(EditRecord::clone(rec)))));
             }
             Some(QueuedChange::Removal) => return Ok(None),
             None => {}
         }
-        match &self.disk {
-            Some(disk) => disk.load(id),
-            None => Ok(None),
-        }
+        self.disk.as_ref().map_or(Ok(None), read)
     }
 
-    fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
+    #[cfg(test)]
+    fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), String> {
         let held = HeldSave::of(self, id, &Arc::new(rec.clone()), None);
-        self.write(id, rec).map_err(std::io::Error::other)?;
+        self.write(id, rec)?;
         held.release_once_written_or_its_photo_removed();
         Ok(())
+    }
+}
+
+impl SavedEditStore for LibraryStore {
+    fn load(&self, id: &SourceId) -> Result<Option<SavedEdit>, IoError> {
+        self.queued_or_read(id, SavedEdit::whole, |disk| disk.read(id))
+    }
+
+    fn load_without_masks(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
+        self.queued_or_read(id, |rec| rec, |disk| disk.read_without_masks(id))
     }
 }
 
@@ -664,13 +677,13 @@ struct EntryStore {
     key: SourceId,
 }
 
-impl EditStore for EntryStore {
-    fn load(&self, _id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
+impl SavedEditStore for EntryStore {
+    fn load(&self, _id: &SourceId) -> Result<Option<SavedEdit>, IoError> {
         self.store.load(&self.key)
     }
 
-    fn save(&self, _id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
-        self.store.save(&self.key, rec)
+    fn load_without_masks(&self, _id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
+        self.store.load_without_masks(&self.key)
     }
 }
 
@@ -1206,9 +1219,7 @@ impl Library {
                 .max()
                 .unwrap_or(PhotoId(1)),
         );
-        let disk = dir.as_ref().map(|d| CatalogStore {
-            dir: d.join(EDITS_DIR),
-        });
+        let disk = dir.as_ref().map(|d| EditFiles::in_dir(d.join(EDITS_DIR)));
         let mut lib = Self {
             dir,
             next_id,
@@ -1353,7 +1364,7 @@ impl Library {
     }
 
     #[cfg(test)]
-    pub(crate) fn store(&self) -> Arc<dyn EditStore> {
+    pub(crate) fn store(&self) -> Arc<dyn SavedEditStore> {
         self.store.clone()
     }
 
@@ -1642,9 +1653,9 @@ impl Library {
 
     fn remove_the_record_after_the_last_queued_save(&self, key: SourceId) {
         let seq = self.store.hold_the_removal(&key);
-        let Some(path) = self.store.disk.as_ref().map(|d| d.path_for(&key)) else {
+        if self.store.disk.is_none() {
             return;
-        };
+        }
         let store = self.store.clone();
         let needed_save = self.saves_queued.load(Ordering::SeqCst);
         let last_save_on_disk = self.last_save_on_disk.clone();
@@ -1656,7 +1667,9 @@ impl Library {
                 if last_save_on_disk.load(Ordering::SeqCst) < needed_save {
                     return Ok(Written::RecordKeptUntilTheLibraryIsSaved);
                 }
-                if let Err(e) = remove_unless_gone(&path) {
+                if let Some(disk) = &store.disk
+                    && let Err(e) = disk.remove(&key)
+                {
                     return Ok(Written::RecordRemovalFailed { why: e.to_string() });
                 }
                 store.release(&key.0, seq);
@@ -1745,7 +1758,7 @@ impl Library {
         other_bytes_than_last_time
     }
 
-    pub(crate) fn store_for(&self, id: PhotoId) -> Arc<dyn EditStore> {
+    pub(crate) fn store_for(&self, id: PhotoId) -> Arc<dyn SavedEditStore> {
         match self.get(id).and_then(|p| p.source.clone()) {
             Some(key) => Arc::new(EntryStore {
                 store: self.store.clone(),
@@ -2045,6 +2058,14 @@ impl Library {
                 remove_file(&e.path());
             }
         });
+        let store = self.store.clone();
+        plan.then_for_each_entry_of(dir.join(EDITS_DIR), move |e| {
+            if let Some(disk) = &store.disk
+                && let Err(e) = disk.delete_masks_left_without_a_record(&e.path())
+            {
+                eprintln!("prism: can't delete the masks of no edit: {e}");
+            }
+        });
         plan.then_trim_thumbs(
             dir.join(THUMBS_DIR),
             THUMB_DISK_CAP_BYTES,
@@ -2110,6 +2131,20 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     StagedWrite::beside(path, bytes, Durability::SyncedToDisk)?.put_in_place()
 }
 
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    match std::fs::File::open(dir)?.sync_all() {
+        Err(e) if this_storage_syncs_no_folders(&e) => Ok(()),
+        synced => synced,
+    }
+}
+
+fn this_storage_syncs_no_folders(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Durability {
     SyncedToDisk,
@@ -2159,9 +2194,8 @@ impl StagedWrite {
         }
         if self.durability == Durability::SyncedToDisk
             && let Some(dir) = self.path.parent()
-            && let Ok(d) = std::fs::File::open(dir)
         {
-            let _ = d.sync_all();
+            let _ = sync_dir(dir);
         }
         Ok(())
     }
@@ -2258,6 +2292,7 @@ pub(crate) fn read_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
 mod tests {
     use super::*;
     use prism_core::edit::SourceRef;
+    use prism_core::io::CatalogStore;
 
     pub(crate) fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -2301,7 +2336,7 @@ mod tests {
         let dir = temp_dir("compact-edits");
         let id = SourceId("photo-a".into());
         let rec = record("photo-a");
-        let store = LibraryStore::new(Some(CatalogStore { dir: dir.clone() }));
+        let store = LibraryStore::new(Some(EditFiles::in_dir(dir.clone())));
         let file = CatalogStore { dir }.path_for(&id);
         store.save(&id, &rec).unwrap();
         let compact = std::fs::read(&file).unwrap();
@@ -3536,7 +3571,7 @@ mod tests {
             queued.push(version);
             lib.save_record(PhotoId(1), &Arc::new(rec.clone()), version);
             let saved = lib.store().load(&rec.source().id).unwrap().unwrap();
-            assert_eq!(eng.admit(saved).unwrap().source().content_hash, rev);
+            assert_eq!(saved.admit(&eng).unwrap().source().content_hash, rev);
         }
         let done = lib.flush();
         let revs: Vec<ContentVersion> = done
@@ -3557,7 +3592,7 @@ mod tests {
             dir: dir.join("library/edits"),
         };
         let saved = disk.load(&rec.source().id).unwrap().unwrap();
-        assert_eq!(eng.admit(saved).unwrap().source().content_hash, 20);
+        assert_eq!(saved.admit(&eng).unwrap().source().content_hash, 20);
         assert!(lib.store.not_on_disk_yet.lock().unwrap().is_empty());
         let leftovers: Vec<_> = std::fs::read_dir(dir.join("library/edits"))
             .unwrap()

@@ -524,7 +524,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
                 .load(&source)
                 .ok()
                 .flatten()
-                .and_then(|saved| s.engine.get()?.admit(saved).ok())
+                .and_then(|saved| saved.admit(s.engine.get()?).ok())
                 .is_some_and(|r| !r.stack().is_empty())
     });
 
@@ -1009,7 +1009,7 @@ fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
     let source = rt.state.session.doc.rec().unwrap().source().id.clone();
     let saved = |s: &State| {
         let saved = s.lib.library.store().load(&source).ok().flatten();
-        saved.and_then(|saved| s.engine.get()?.admit(saved).ok()) == s.session.doc.rec().cloned()
+        saved.and_then(|saved| saved.admit(s.engine.get()?).ok()) == s.session.doc.rec().cloned()
     };
     tap(&mut rt, "tool-bitmvk.tone");
     let tool = rt.state.session.doc.pending().unwrap().id();
@@ -1037,7 +1037,7 @@ fn a_drag_back_to_the_saved_edit_is_saved_again_over_a_rest_save_still_on_its_wa
     let source = rt.state.session.doc.rec().unwrap().source().id.clone();
     let on_disk = |s: &State| {
         let saved = s.lib.library.store().load(&source).ok().flatten();
-        saved.and_then(|saved| s.engine.get()?.admit(saved).ok())
+        saved.and_then(|saved| saved.admit(s.engine.get()?).ok())
     };
     tap(&mut rt, "tool-bitmvk.tone");
     let tool = rt.state.session.doc.pending().unwrap().id();
@@ -2087,7 +2087,7 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
             .load(&SourceId(p.source.clone().unwrap()))
             .unwrap()
             .unwrap();
-        let rec = rt.state.engine.get().unwrap().admit(rec).unwrap();
+        let rec = rec.admit(rt.state.engine.get().unwrap()).unwrap();
         assert_eq!(tools(rec.stack()), tools(&stack), "{}", p.name);
     }
     assert!(thumb_size(&rt, &ThumbKey::Library(c)).is_some() && before.is_some());
@@ -3043,8 +3043,8 @@ fn saved(rt: &Rt, id: PhotoId) -> Option<prism_core::edit::EditRecord> {
     let key = crate::library::Library::record_of(p)?.to_string();
     let saved = rt.state.lib.library.store().load(&SourceId(key)).unwrap()?;
     Some(
-        crate::app_tests::engine_with(Vec::new())
-            .admit(saved)
+        saved
+            .admit(&crate::app_tests::engine_with(Vec::new()))
             .unwrap(),
     )
 }
@@ -5759,7 +5759,7 @@ fn an_edit_made_while_another_photo_opens_is_on_disk_once_that_photo_lands() {
         .load(&a_source)
         .unwrap()
         .expect("a's record");
-    let rec = rt.state.engine.get().unwrap().admit(on_disk).unwrap();
+    let rec = on_disk.admit(rt.state.engine.get().unwrap()).unwrap();
     assert_eq!(
         rec.find(tool)
             .unwrap()
@@ -5844,7 +5844,7 @@ fn closing_puts_an_edit_inside_the_autosave_delay_a_failed_record_and_a_failed_s
             .load(source)
             .unwrap()
             .expect("a record on disk");
-        eng.admit(saved).ok()
+        saved.admit(&eng).ok()
     };
     assert_eq!(
         saved(a, &a_source),
@@ -5902,7 +5902,7 @@ fn pausing_or_stopping_the_app_puts_a_drag_step_younger_than_the_autosave_delay_
             disk.store_for(a)
                 .load(&source)
                 .unwrap()
-                .and_then(|saved| eng.admit(saved).ok())
+                .and_then(|saved| saved.admit(&eng).ok())
         };
         assert_ne!(
             on_disk(),
@@ -6513,4 +6513,104 @@ fn a_pasted_thumbnail_that_arrives_after_its_photo_was_reset_is_dropped() {
     let off = (thumb_brightness(&paste.rt, target) - paste.unedited_brightness).abs();
     assert!(off < CLEARLY_BRIGHTER, "{off} from unedited");
     let _ = std::fs::remove_dir_all(&paste.dir);
+}
+
+fn an_ai_mask() -> prism_core::tool::Blob {
+    prism_core::tool::Blob {
+        width: 32,
+        height: 32,
+        channels: 1,
+        data: prism_core::tool::BlobData::U8((0..32 * 32).map(|i| i as u8).collect()),
+    }
+}
+
+fn mask_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir.join("library/edits"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|path| path.is_dir())
+        .flat_map(|masks| std::fs::read_dir(masks).unwrap())
+        .map(|e| e.unwrap().path())
+        .collect()
+}
+
+fn add_a_tool_holding_an_ai_mask(rt: &mut Rt) {
+    rt.state.apply(Change::COMPLETED, |rec| {
+        let name = rec.put_blob(an_ai_mask());
+        let holder = prism_core::edit::Instance::for_test(
+            rec.alloc_id(),
+            prism_core::ToolId("not.installed".into()),
+        )
+        .with_saved_params(|p| p.set("mask", prism_core::ParamValue::Blob(Some(name))));
+        rec.push(
+            prism_core::Place::Stack,
+            prism_core::edit::StackEntry::Tool(holder),
+        );
+    });
+    save_what_was_changed(rt);
+}
+
+fn save_what_was_changed(rt: &mut Rt) {
+    rt.frame(1.0 / 60.0);
+    settle(rt, "saved", idle);
+}
+
+#[test]
+fn a_mask_undone_out_of_the_saved_edit_is_on_disk_again_after_a_redo_and_a_restart() {
+    let dir = temp_dir("mask-undo");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && idle(s));
+    let id = photo_id(&rt.state, "fake:a");
+    add_a_tool_holding_an_ai_mask(&mut rt);
+    assert_eq!(mask_files(&dir).len(), 1);
+
+    rt.update(|s, tx| crate::history::step(s, crate::history::Dir::Undo, tx));
+    save_what_was_changed(&mut rt);
+    assert_eq!(mask_files(&dir), Vec::<std::path::PathBuf>::new());
+
+    rt.update(|s, tx| crate::history::step(s, crate::history::Dir::Redo, tx));
+    save_what_was_changed(&mut rt);
+    let shown = rt.state.session.doc.rec().cloned();
+    let source = shown.as_ref().unwrap().source().id.clone();
+    let after_a_restart = on_disk(&dir).store_for(id).load(&source).unwrap().unwrap();
+    assert_eq!(
+        after_a_restart.admit(rt.state.engine.get().unwrap()).ok(),
+        shown
+    );
+    assert_eq!(shown.unwrap().blobs().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_photo_whose_mask_file_is_damaged_does_not_open_and_says_so_until_its_edits_are_reset() {
+    let dir = temp_dir("mask-damaged");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && idle(s));
+    add_a_tool_holding_an_ai_mask(&mut rt);
+    leave_editor(&mut rt);
+    settle(&mut rt, "left", idle);
+    let [mask] = &mask_files(&dir)[..] else {
+        panic!("one mask file");
+    };
+    std::fs::write(mask, b"damaged").unwrap();
+    let id = photo_id(&rt.state, "fake:a");
+    rt.update(|s, _| crate::library_ui::open_photo(s, id));
+    settle(&mut rt, "the open fails", |s| {
+        toast_text(s).contains("Could not open") && idle(s)
+    });
+    let why = toast_text(&rt.state);
+    assert!(
+        why.contains("the mask file") && why.contains("is damaged"),
+        "{why}"
+    );
+    assert!(mask.exists(), "nothing is thrown away");
+
+    rt.state.lib.library.reset_edits(id);
+    settle(&mut rt, "reset", idle);
+    assert_eq!(mask_files(&dir), Vec::<std::path::PathBuf>::new());
+    open_from_library(&mut rt, "fake:a");
+    assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
 }

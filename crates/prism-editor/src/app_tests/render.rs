@@ -63,9 +63,21 @@ fn stale_render_answers_never_reach_the_preview() {
     );
 }
 
+fn add_a_tone_to_drag(rt: &mut Runtime<State>) -> InstanceId {
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
+    settle(rt, "a tone to drag", idle);
+    rt.state.open_committed_tool().expect("the added tone")
+}
+
+fn drag_the_exposure(s: &mut State, tone: InstanceId, to: f32) {
+    let exposure = param_path!("tone.exposure");
+    set_param(s, tone, exposure, to, Progress::GestureStep);
+}
+
 #[test]
 fn interactive_frames_are_smaller_and_reuse_the_proxy() {
     let mut rt = big_opened();
+    let tone = add_a_tone_to_drag(&mut rt);
     let eng = rt.state.engine.cloned().unwrap();
     let before = eng.debug_stats();
     assert!(before.proxy_builds >= 1, "the first preview built a proxy");
@@ -74,7 +86,7 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
     for i in 0..3 {
         rt.update(|s, _| {
             make_drags_coarse(s);
-            s.apply(Change::GESTURE_STEP, |_| {});
+            drag_the_exposure(s, tone, 0.1 * (i + 1) as f32);
         });
         settle(&mut rt, "interactive frame", is_drag_frame);
         assert!(
@@ -101,9 +113,10 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
 #[test]
 fn a_late_interactive_frame_never_replaces_the_final() {
     let mut rt = big_opened();
+    let tone = add_a_tone_to_drag(&mut rt);
     rt.update(|s, _| {
         make_drags_coarse(s);
-        s.apply(Change::GESTURE_STEP, |_| {});
+        drag_the_exposure(s, tone, 0.1);
     });
     settle(&mut rt, "interactive frame", is_drag_frame);
     let interactive_gen = rt.state.preview_asks.current().0;
@@ -6270,6 +6283,7 @@ fn a_slow_interactive_render() -> u64 {
 #[test]
 fn a_desktop_drag_renders_the_fit_at_its_full_on_screen_size() {
     let mut rt = big_desk();
+    let tone = add_a_tone_to_drag(&mut rt);
     let on_screen = on_screen_fit_long_edge(&rt.state);
     assert!(
         on_screen > PREVIEW_LONG_EDGE * DRAG_SCREEN_SHARE && on_screen < PREVIEW_LONG_EDGE,
@@ -6277,7 +6291,7 @@ fn a_desktop_drag_renders_the_fit_at_its_full_on_screen_size() {
     );
     assert_eq!(rt.state.drag_long_edge(), on_screen);
     rt.update(|s, _| {
-        s.apply(Change::GESTURE_STEP, |_| {});
+        drag_the_exposure(s, tone, 0.1);
     });
     settle(&mut rt, "a full-size interactive frame", |s| {
         (preview_long_edge(s) as f32 - on_screen).abs() <= 1.0

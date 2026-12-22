@@ -15,6 +15,26 @@ impl Reqs {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiveReach {
+    AsFarAsTheToolReads,
+    RoundedUpToStayTheSameWhileItIsDragged,
+}
+
+const LIVE_REACH_STEP_PX: u32 = 64;
+
+fn rounded_up_to_a_live_step(reach: ReachPx) -> ReachPx {
+    ReachPx {
+        x: reach.x.next_multiple_of(LIVE_REACH_STEP_PX),
+        y: reach.y.next_multiple_of(LIVE_REACH_STEP_PX),
+    }
+}
+
+struct WalkBack {
+    live_reach: LiveReach,
+    longest_side_read: i32,
+}
+
 pub(super) fn mapped_bounds(
     inverse_each: impl Fn(&[Pt]) -> std::result::Result<Vec<Pt>, crate::tool::HookError>,
     r: Region,
@@ -89,6 +109,17 @@ impl<'a> Exec<'a> {
         self.pass.plan.layout.planned().reach(inst.id(), at)
     }
 
+    fn reach_of_a_step(&self, inst: &Instance, live_reach: LiveReach) -> ReachPx {
+        let reach = self.reach(inst, ReachAt::LayoutScale);
+        let is_live = self.pass.switches.live == Some(inst.id());
+        match live_reach {
+            LiveReach::RoundedUpToStayTheSameWhileItIsDragged if is_live => {
+                rounded_up_to_a_live_step(reach)
+            }
+            _ => reach,
+        }
+    }
+
     fn geometry_back(&self, inst: &Instance, r: Region) -> Result<Region> {
         if self.res.noop(inst) {
             return Ok(r);
@@ -143,16 +174,16 @@ impl<'a> Exec<'a> {
             .on_other_read(self.pass.src.size, canon.size)
     }
 
-    fn mask_back(&self, mask: &Mask, r: Region) -> Result<Region> {
+    fn mask_back(&self, mask: &Mask, r: Region, live_reach: LiveReach) -> Region {
         let mut need = r;
         for l in mask.layers.iter().filter(|l| self.res.runs(&l.source)) {
-            need = need.union(r.reaching(self.reach(&l.source, ReachAt::LayoutScale)));
+            need = need.union(r.reaching(self.reach_of_a_step(&l.source, live_reach)));
         }
         let mut m = need;
         for md in mask.modifiers.iter().filter(|m| self.res.runs(m)) {
-            m = m.reaching(self.reach(md, ReachAt::LayoutScale));
+            m = m.reaching(self.reach_of_a_step(md, live_reach));
         }
-        Ok(need.union(m))
+        need.union(m)
     }
 
     fn plate_read_from(&self, ms: &MaskStack, under_the_mask: Region) -> Result<Option<Region>> {
@@ -160,7 +191,13 @@ impl<'a> Exec<'a> {
         Ok((self.decontaminates(ms)?).then(|| under_the_mask.reaching(reach)))
     }
 
-    fn back_entry(&self, e: &StackEntry, r: Region, whole: bool, max: &mut i32) -> Result<Region> {
+    fn back_entry(
+        &self,
+        e: &StackEntry,
+        r: Region,
+        whole: bool,
+        walk: &mut WalkBack,
+    ) -> Result<Region> {
         let (id, enabled) = match e {
             StackEntry::Tool(i) => (i.id(), self.res.runs(i)),
             StackEntry::Masked(m) => (m.id, m.enabled),
@@ -185,49 +222,64 @@ impl<'a> Exec<'a> {
                     match &def.kind {
                         ToolKind::Geometry(_) if whole_fits_one_tile => bound,
                         ToolKind::Geometry(_) => self.geometry_back(inst, r)?,
-                        ToolKind::Filter(_) => r.reaching(self.reach(inst, ReachAt::LayoutScale)),
+                        ToolKind::Filter(_) => {
+                            r.reaching(self.reach_of_a_step(inst, walk.live_reach))
+                        }
                         _ => r,
                     }
                 }
                 StackEntry::Masked(ms) => {
-                    let read = r.union(self.back_entries(ms.entries(), r, max)?);
+                    let read = r.union(self.back_entries(ms.entries(), r, walk)?);
                     let masked = match self.entries_read_coverage(ms.entries())? {
                         true => read,
                         false => r,
                     };
                     match self.plate_read_from(ms, read)? {
-                        Some(plated) => {
-                            plated.union(self.mask_back(&ms.mask, masked.union(plated))?)
-                        }
-                        None => read.union(self.mask_back(&ms.mask, masked)?),
+                        Some(plated) => plated.union(self.mask_back(
+                            &ms.mask,
+                            masked.union(plated),
+                            walk.live_reach,
+                        )),
+                        None => read.union(self.mask_back(&ms.mask, masked, walk.live_reach)),
                     }
                 }
             }
         };
         let out = need.fit(bound);
-        *max = (*max).max(out.w).max(out.h);
+        walk.longest_side_read = walk.longest_side_read.max(out.w).max(out.h);
         Ok(out)
     }
 
-    fn back_entries(&self, entries: &[StackEntry], mut r: Region, max: &mut i32) -> Result<Region> {
+    fn back_entries(
+        &self,
+        entries: &[StackEntry],
+        mut r: Region,
+        walk: &mut WalkBack,
+    ) -> Result<Region> {
         for e in entries.iter().rev() {
-            r = self.back_entry(e, r, false, max)?;
+            r = self.back_entry(e, r, false, walk)?;
         }
         Ok(r)
     }
 
-    fn back_into(&self, e: &StackEntry, reach: Reach, r: Region, max: &mut i32) -> Result<Region> {
+    fn back_into(
+        &self,
+        e: &StackEntry,
+        reach: Reach,
+        r: Region,
+        walk: &mut WalkBack,
+    ) -> Result<Region> {
         match reach {
             Reach::Excluded => Ok(r),
-            Reach::Through => self.back_entry(e, r, false, max),
+            Reach::Through => self.back_entry(e, r, false, walk),
             Reach::Inside(ms) => {
                 let (at, reach) = self.stop_within(ms.entries());
-                let mut r = self.back_into(&ms.entries()[at], reach, r, max)?;
-                r = self.back_entries(&ms.entries()[..at], r, max)?;
+                let mut r = self.back_into(&ms.entries()[at], reach, r, walk)?;
+                r = self.back_entries(&ms.entries()[..at], r, walk)?;
                 if let Some(plated) = self.plate_read_from(ms, r)? {
-                    r = plated.union(self.mask_back(&ms.mask, plated)?);
+                    r = plated.union(self.mask_back(&ms.mask, plated, walk.live_reach));
                 } else if self.entries_read_coverage(ms.entries())? {
-                    r = r.union(self.mask_back(&ms.mask, r)?);
+                    r = r.union(self.mask_back(&ms.mask, r, walk.live_reach));
                 }
                 let bound = self.padded_px(self.pass.plan.layout.frame_of(ms.id), self.pass.scale);
                 Ok(r.fit(bound))
@@ -247,12 +299,43 @@ impl<'a> Exec<'a> {
             .expect("a stopped render's stop is in the entries it walks back through")
     }
 
-    pub fn requirements(&self, out: Region) -> Result<Reqs> {
+    pub(crate) fn requirements(&self, out: Region) -> Result<Reqs> {
+        self.requirements_with(out, LiveReach::AsFarAsTheToolReads)
+    }
+
+    pub(super) fn the_drag_changes_a_reach(&self) -> bool {
+        let Some(dragged) = (self.pass.switches.live).and_then(|id| self.rec().find(id)) else {
+            return false;
+        };
+        let reach = self.reach(dragged, ReachAt::LayoutScale);
+        (self.eng.caches).the_drag_changed_the_reach(dragged.id(), self.pass.scale.bits(), reach)
+    }
+
+    pub(super) fn requirements_the_next_drag_frame_shares(
+        &self,
+        out: Region,
+        exact: Reqs,
+        longest_side_a_tile_may_read: i32,
+    ) -> Result<Reqs> {
+        let shared =
+            self.requirements_with(out, LiveReach::RoundedUpToStayTheSameWhileItIsDragged)?;
+        Ok(
+            match shared.longest_side_read <= longest_side_a_tile_may_read {
+                true => shared,
+                false => exact,
+            },
+        )
+    }
+
+    fn requirements_with(&self, out: Region, live_reach: LiveReach) -> Result<Reqs> {
         let stop = self.pass.stop;
         let final_bound = self.padded_px(self.pass.out_frame(), self.pass.scale);
         let mut r = out.fit(final_bound);
         let whole = self.pass.switches.caching && self.proxy_mode() && r == final_bound;
-        let mut max = r.w.max(r.h);
+        let mut walk = WalkBack {
+            live_reach,
+            longest_side_read: r.w.max(r.h),
+        };
         let entries = self.rec().stack();
         let mut need_out = vec![r; entries.len()];
         let walked = match stop {
@@ -260,19 +343,19 @@ impl<'a> Exec<'a> {
             Some(Stop::BeforeStack { .. }) => 0,
             _ => {
                 let (at, reach) = self.stop_within(entries);
-                r = self.back_into(&entries[at], reach, r, &mut max)?;
+                r = self.back_into(&entries[at], reach, r, &mut walk)?;
                 at
             }
         };
         for i in (0..walked).rev() {
             need_out[i] = r;
-            r = self.back_entry(&entries[i], r, whole, &mut max)?;
+            r = self.back_entry(&entries[i], r, whole, &mut walk)?;
         }
         let base = r;
         Ok(Reqs {
             need_out,
             base,
-            longest_side_read: max,
+            longest_side_read: walk.longest_side_read,
         })
     }
 

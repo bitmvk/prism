@@ -74,6 +74,7 @@ pub(crate) enum At {
     EmbeddedPreviewStarted,
     EmbeddedPreviewFinished,
     FullOpenDecodeStarting,
+    AnEditFileChanged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

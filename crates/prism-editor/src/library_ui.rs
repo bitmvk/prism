@@ -5,7 +5,7 @@ use crate::document::ContentVersion;
 use crate::jobs::{AppWake, Background, Job, Jobs};
 use crate::library::{
     self, FailureCause, Library, LibraryRevision, LibraryWrite, OncePlaced, Photo, PhotoId,
-    PlacedImport, THUMB_BUCKETS, ThumbPicture, WriterJob, Written,
+    PlacedImport, SavedEditStore, THUMB_BUCKETS, ThumbPicture, WriterJob, Written,
 };
 #[cfg(test)]
 use crate::library_batch::line::Stage;
@@ -843,7 +843,7 @@ impl Develop {
     fn develop(
         &self,
         file: FileHandle,
-        store: &dyn EditStore,
+        store: &dyn SavedEditStore,
         long_edge: u32,
     ) -> Result<Option<Thumb>, String> {
         library_batch::develop_thumb(&self.ctx, file, store, long_edge, || {
