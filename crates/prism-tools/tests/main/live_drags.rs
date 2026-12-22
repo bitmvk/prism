@@ -669,7 +669,12 @@ struct DragView {
     preferred_tile: u32,
     photo: Size,
     request: RenderRequest,
+    overlay_request: RenderRequest,
 }
+
+const THE_ZOOMED_PHOTO_AT_FIT: RenderRequest = RenderRequest::full(RenderScale::new(
+    FIT_ON_A_PHONE.w as f32 / ZOOMED_IN_ON.w as f32,
+));
 
 const DRAG_VIEWS: [DragView; 3] = [
     DragView {
@@ -678,6 +683,7 @@ const DRAG_VIEWS: [DragView; 3] = [
         preferred_tile: 2048,
         photo: FIT_ON_A_PHONE,
         request: FULL,
+        overlay_request: FULL,
     },
     DragView {
         name: "low-RAM phone",
@@ -685,6 +691,7 @@ const DRAG_VIEWS: [DragView; 3] = [
         preferred_tile: 1024,
         photo: FIT_ON_A_PHONE,
         request: FULL,
+        overlay_request: FULL,
     },
     DragView {
         name: "6 GB phone zoomed in",
@@ -695,6 +702,7 @@ const DRAG_VIEWS: [DragView; 3] = [
             region: Some(ON_SCREEN_WHEN_ZOOMED_IN),
             ..FULL
         },
+        overlay_request: THE_ZOOMED_PHOTO_AT_FIT,
     },
 ];
 const FRAMES_UNTIL_A_DRAG_IS_STEADY: usize = 3;
@@ -771,7 +779,42 @@ fn paint_strokes(params: &mut Params, share: f32) {
     params.set("strokes", strokes);
 }
 
-const MEASURED_DRAGS: [MeasuredDrag; 19] = [
+fn a_radial_over_a_subject(eng: &Engine, rec: &mut EditRecord) -> InstanceId {
+    let [bitmap, _] = half_covered_bitmaps();
+    let bitmap = rec.edit(eng.registry(), |rec| rec.put_blob(bitmap));
+    let subject = inst(eng, rec, "bitmvk.mask.subject", |p| {
+        p.set("bitmap", ParamValue::Blob(Some(bitmap)))
+    });
+    let radial = radial(eng, rec);
+    let dragged = radial.source.id();
+    let entries = vec![tone(eng, rec, 0.5)];
+    let layers = vec![layer(subject, Combine::Add), radial];
+    push_group(eng, rec, layers, Vec::new(), entries);
+    dragged
+}
+
+const MEASURED_DRAGS: [MeasuredDrag; 22] = [
+    MeasuredDrag {
+        what: "Radial Center over a Subject",
+        build: a_radial_over_a_subject,
+        step: Step::Param(|p, at| p.set("center", Pt::new(0.3 + 0.2 * at, 0.3))),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [16, 64, 16],
+    },
+    MeasuredDrag {
+        what: "Radial Center over a Subject with the overlay",
+        build: a_radial_over_a_subject,
+        step: Step::Param(|p, at| p.set("center", Pt::new(0.3 + 0.2 * at, 0.3))),
+        shows: Shows::TheOverlayThenThePhoto,
+        steady_dispatches_in_each_view: [19, 80, 36],
+    },
+    MeasuredDrag {
+        what: "Subject Shift Edge from 0",
+        build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
+        step: Step::Param(|p, at| p.set("shift", 6.0 * at - 2.0)),
+        shows: Shows::ThePhoto,
+        steady_dispatches_in_each_view: [34, 136, 34],
+    },
     MeasuredDrag {
         what: "Tone Exposure under a Subject and a Brush",
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[0],
@@ -882,21 +925,21 @@ const MEASURED_DRAGS: [MeasuredDrag; 19] = [
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
         step: Step::LayerDensity,
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [30, 120, 63],
+        steady_dispatches_in_each_view: [30, 120, 43],
     },
     MeasuredDrag {
         what: "Subject Edge Contrast with the overlay",
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
         step: Step::Param(|p, at| p.set("contrast", 60.0 * at)),
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [31, 138, 121],
+        steady_dispatches_in_each_view: [31, 138, 53],
     },
     MeasuredDrag {
         what: "Subject Shift Edge with the overlay",
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
         step: Step::Param(|p, at| p.set("shift", 5.0 * at)),
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [32, 146, 134],
+        steady_dispatches_in_each_view: [32, 146, 58],
     },
     MeasuredDrag {
         what: "Subject Shift Edge",
@@ -917,21 +960,21 @@ const MEASURED_DRAGS: [MeasuredDrag; 19] = [
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[1],
         step: Step::Param(paint_strokes),
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [24, 108, 121],
+        steady_dispatches_in_each_view: [24, 108, 55],
     },
     MeasuredDrag {
         what: "Radial density over [Noise Reduction, Tone] with the overlay",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[2],
         step: Step::LayerDensity,
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [14, 56, 56],
+        steady_dispatches_in_each_view: [14, 56, 60],
     },
     MeasuredDrag {
         what: "Feather radius over [Noise Reduction, Tone] with the overlay",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
         step: Step::Param(|p, at| p.set("radius", 10.0 + 15.0 * at)),
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [12, 48, 48],
+        steady_dispatches_in_each_view: [12, 48, 52],
     },
     MeasuredDrag {
         what: "Blur Radius",
@@ -993,7 +1036,7 @@ fn dispatches_of_frames_at<const FRAMES: usize>(
             Shows::ThePhoto => 0,
             Shows::TheOverlayThenThePhoto => {
                 let group = group_masked_by(&rec, id).expect(A_LAYER_MASKS_A_GROUP);
-                let live = Render::live_preview(view.request, id, NEVER_STALE);
+                let live = Render::live_preview(view.overlay_request, id, NEVER_STALE);
                 overlay(&eng, &rec, group, &live).1.dispatches
             }
         };
@@ -1141,4 +1184,29 @@ fn a_dragged_reach_splits_a_render_into_the_same_tiles_as_a_settled_one() {
         tile_counts.len() > 1,
         "the reach changes the tiles: {tile_counts:?}"
     );
+}
+
+#[test]
+fn dragging_a_mask_layer_keeps_only_its_newest_mask() {
+    const FRAMES: usize = 8;
+    let eng = engine();
+    eng.set_preferred_tile(TILE_SMALLER_THAN_THE_PHOTO);
+    let source = rgb_source("newest-mask-of-a-drag", LARGER_THAN_A_TILE, scene);
+    let mut rec = add_photo(&eng, source);
+    let dragged = a_radial_over_a_subject(&eng, &mut rec);
+    let move_center = Step::Param(|p, at| p.set("center", Pt::new(0.3 + 0.2 * at, 0.3)));
+    let held_after_each_frame: [u64; FRAMES] = std::array::from_fn(|frame| {
+        apply_step(
+            &eng,
+            &mut rec,
+            dragged,
+            &move_center,
+            frame as f32 / FRAMES as f32,
+        );
+        dragged_frame(&eng, &rec, FULL, dragged);
+        eng.debug_stats().mask_layer_bytes
+    });
+    println!("HELD {held_after_each_frame:?}");
+    assert!(held_after_each_frame[0] > 0);
+    assert_eq!(held_after_each_frame, [held_after_each_frame[0]; FRAMES]);
 }

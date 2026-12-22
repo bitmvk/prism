@@ -629,11 +629,13 @@ impl Drop for Hold<'_> {
 const IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS: u64 = 4;
 
 type ScaleBits = u32;
+type InputDigest = u64;
 type DraggedTile = (Region, ScaleBits);
 
 struct Drag {
     of: InstanceId,
     passes: HashMap<DraggedTile, PassesSeen>,
+    masks_of_the_layer: HashMap<InputDigest, Key<MaskLayerKey>>,
     first_reach_at: HashMap<ScaleBits, ReachPx>,
     changed_the_reach: bool,
 }
@@ -778,6 +780,7 @@ impl Caches {
             *drag = live.map(|of| Drag {
                 of,
                 passes: HashMap::new(),
+                masks_of_the_layer: HashMap::new(),
                 first_reach_at: HashMap::new(),
                 changed_the_reach: false,
             });
@@ -791,6 +794,21 @@ impl Caches {
                     self.store(s).lock().set_budget(share);
                 }
             }
+        }
+    }
+
+    pub(crate) fn forget_the_mask_replaced_by_the_drag(
+        &self,
+        of: InstanceId,
+        input: InputDigest,
+        now: &Key<MaskLayerKey>,
+    ) {
+        let replaced = (self.drag.lock().as_mut())
+            .filter(|drag| drag.of == of)
+            .and_then(|drag| drag.masks_of_the_layer.insert(input, now.clone()))
+            .filter(|before| before != now);
+        if let Some(replaced) = replaced {
+            self.mask_layers.lock().forget(&replaced);
         }
     }
 

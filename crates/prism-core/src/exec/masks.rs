@@ -78,7 +78,12 @@ impl<'a> Exec<'a> {
             }
             _ => self.run_graph(inst, input, None, self.pass.scale, input_key)?,
         };
-        if let Some(k) = key {
+        if let (Some(k), Some(input_key)) = (key, input_key) {
+            (self.eng.caches).forget_the_mask_replaced_by_the_drag(
+                inst.id(),
+                input_key.digest(),
+                &k,
+            );
             self.layer_put(k, &img, Arc::new([]));
         }
         Ok(img)
