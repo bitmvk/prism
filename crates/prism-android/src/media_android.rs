@@ -24,6 +24,8 @@ static BRIDGE: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 
 static ACTIVITY_RESUMES: AtomicU64 = AtomicU64::new(0);
 
+static IMAGE_CHANGES: AtomicU64 = AtomicU64::new(0);
+
 static MEMORY_WARNINGS: MemoryWarnings = MemoryWarnings::new();
 
 const ANDROID_UIDS_PER_USER: u32 = 100_000;
@@ -102,6 +104,14 @@ pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeResumed<'local>(
 ) {
     invalidate_access_cache();
     ACTIVITY_RESUMES.fetch_add(1, Ordering::SeqCst);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeImagesChanged<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    IMAGE_CHANGES.fetch_add(1, Ordering::SeqCst);
 }
 
 #[unsafe(no_mangle)]
@@ -313,6 +323,11 @@ impl Media for MediaStore {
 
     fn resumes(&self) -> u64 {
         ACTIVITY_RESUMES.load(Ordering::SeqCst)
+    }
+
+    fn items_revision(&self) -> Option<u64> {
+        let changes = IMAGE_CHANGES.load(Ordering::SeqCst);
+        Some(changes + ACTIVITY_RESUMES.load(Ordering::SeqCst))
     }
 
     fn memory_warnings(&self) -> Option<&MemoryWarnings> {

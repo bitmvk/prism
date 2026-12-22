@@ -2,6 +2,7 @@ use super::*;
 use crate::document::DrawnVersion;
 use crate::geometry::ImageSize;
 use crate::gpu_image::GpuImage;
+use crate::release::{EarlierReleases, Released};
 use crate::session::SessionLife;
 use crate::turns::{Turn, TurnTaken};
 use prism_core::io::{ReadSeek, SourceIo};
@@ -286,11 +287,10 @@ impl State {
         self.open_photo(handle, Persistence::unsaved());
     }
 
-    pub(crate) fn raw_tools(&self) -> Vec<&'static str> {
-        DEFAULT_RAW_TOOLS
-            .into_iter()
-            .filter(|&t| t != VIGNETTE_CORRECTION || self.settings.raw_vignette_correction)
-            .collect()
+    pub(crate) fn raw_defaults(&self) -> RawDefaults {
+        RawDefaults {
+            vignette_correction: self.settings.raw_vignette_correction,
+        }
     }
 
     pub(crate) fn open_photo(&mut self, handle: FileHandle, persistence: Persistence) {
@@ -300,15 +300,19 @@ impl State {
         };
         library_ui::save_now(self);
         self.lib.show(library_ui::Screen::Editor);
-        let raw_tools = self.raw_tools();
+        let raw_defaults = self.raw_defaults();
+        let raw_tools = raw_defaults.tools();
         self.stop_rendering_the_photo_being_replaced();
         self.trim_what_can_be_rebuilt_off_the_ui_thread();
+        let earlier_releases = self.released.everything_given_so_far();
         self.photo_loader.begin_opening(self.clock);
         let opening = self.opening.insert(crate::session::Opening::new(
             &self.wake,
             persistence.library_photo,
         ));
+        opening.raw_defaults = raw_defaults;
         self.open_turns.let_the_superseded_leave();
+        self.released.let_the_unwanted_leave();
         let run = OpenRun::new(
             opening.life(),
             &self.open_turns,
@@ -328,6 +332,7 @@ impl State {
                         store.as_ref(),
                         &raw_tools,
                         Some(platform.as_ref()),
+                        earlier_releases,
                         h,
                     )
                 },
@@ -406,6 +411,7 @@ impl State {
         self.replace_session(crate::session::Session::none(&self.wake));
         self.opening = None;
         self.open_turns.let_the_superseded_leave();
+        self.released.let_the_unwanted_leave();
         self.clear_render_busy();
         self.session.original.rendering_stopped();
         self.lib.editing = None;
@@ -413,12 +419,13 @@ impl State {
         self.stop_showing_the_preview();
         let left = std::mem::take(&mut self.preview);
         if had_photo {
-            let done = self.photo_loader.begin_closing(self.clock);
-            let wake = self.wake.clone();
+            let engine = self.engine.cloned();
             self.released.release_later(Box::new(move || {
+                crate::test_seam::reached(crate::test_seam::At::PhotoReleaseStarted);
                 drop(left);
-                done.store(true, std::sync::atomic::Ordering::Release);
-                wake.wake();
+                if let Some(engine) = engine {
+                    engine.trim_caches();
+                }
             }));
         } else {
             self.released.drop_later(left);
@@ -454,7 +461,15 @@ pub(crate) fn open_photo_here(
         &EmbeddedSlot::default(),
         &crate::jobs::AppWake::default(),
     );
-    open_photo_with(eng, &run, &Unsaved, &DEFAULT_RAW_TOOLS, None, handle)
+    open_photo_with(
+        eng,
+        &run,
+        &Unsaved,
+        &DEFAULT_RAW_TOOLS,
+        None,
+        EarlierReleases::default(),
+        handle,
+    )
 }
 
 const EMBEDDED_PREVIEW_THREAD: &str = "embedded preview";
@@ -521,9 +536,18 @@ pub(crate) fn open_photo_with(
     store: &dyn EditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
+    earlier_releases: EarlierReleases,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
-    let result = open_photo_with_inner(eng, run, store, raw_tools, platform, handle);
+    let result = open_photo_with_inner(
+        eng,
+        run,
+        store,
+        raw_tools,
+        platform,
+        earlier_releases,
+        handle,
+    );
     if let Err(e) = &result {
         crate::diag::log(format!("open_photo error={}", e.msg));
     }
@@ -536,6 +560,7 @@ fn open_photo_with_inner(
     store: &dyn EditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
+    earlier_releases: EarlierReleases,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
     let session_id = run.life.id();
@@ -575,6 +600,9 @@ fn open_photo_with_inner(
             run.clone(),
         );
     }
+    let released = earlier_releases
+        .wait_while(|| !run.life.ended())
+        .ok_or_else(|| run.superseded())?;
     let decoding = run.take(&run.turns.decoding)?;
     crate::test_seam::reached(crate::test_seam::At::FullOpenDecodeStarting);
     let saved = match read_to_decide_on_the_preview {
@@ -582,9 +610,17 @@ fn open_photo_with_inner(
         None => SavedEdits::read(eng, store, &key)
             .map_err(|e| OpenErr::in_the_engine(e.to_string(), session_id))?,
     };
-    let (size, source, rec, contexts_not_followed) =
-        open_bytes(eng, bytes, saved, &key, raw_tools, platform, Caller::Plan)
-            .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
+    let (size, source, rec, contexts_not_followed) = open_bytes(
+        eng,
+        bytes,
+        saved,
+        &key,
+        raw_tools,
+        platform,
+        Caller::Plan,
+        released,
+    )
+    .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
     let kind = match &source.image().pixels {
         SourcePixels::Rgb8(pixels) => format!("rgb8(ch={})", pixels.channels),
         SourcePixels::Rgb(_) => "rgb32f".to_string(),
@@ -644,6 +680,7 @@ pub(crate) fn open_bytes(
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
     caller: Caller,
+    _nothing_released_earlier_is_still_held: Released,
 ) -> Result<
     (
         prism_core::Size,
@@ -785,6 +822,20 @@ pub(crate) fn platform_source(
 
 pub(crate) const DEFAULT_RAW_TOOLS: [&str; 2] = [RAW_NOISE_REDUCTION, VIGNETTE_CORRECTION];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RawDefaults {
+    pub(crate) vignette_correction: bool,
+}
+
+impl RawDefaults {
+    pub(crate) fn tools(self) -> Vec<&'static str> {
+        DEFAULT_RAW_TOOLS
+            .into_iter()
+            .filter(|&t| t != VIGNETTE_CORRECTION || self.vignette_correction)
+            .collect()
+    }
+}
+
 pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut RecordEdit<'_>, tools: &[&str]) {
     for &tool in tools {
         let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
@@ -887,7 +938,15 @@ mod tests {
             &crate::jobs::AppWake::default(),
         );
         let handle = FileHandle::from_bytes("saved", file);
-        open_photo_with(eng, &run, store, &[], None, handle)
+        open_photo_with(
+            eng,
+            &run,
+            store,
+            &[],
+            None,
+            EarlierReleases::default(),
+            handle,
+        )
     }
 
     fn a_raw_and_a_png() -> [(&'static str, Vec<u8>); 2] {

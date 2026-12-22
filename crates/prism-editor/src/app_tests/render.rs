@@ -3302,6 +3302,7 @@ fn open_a_raw_with_a_preview_into(slot: &crate::open::EmbeddedSlot) {
         &NothingSaved,
         &crate::open::DEFAULT_RAW_TOOLS,
         None,
+        crate::release::EarlierReleases::default(),
         rune::FileHandle::from_bytes("a.dng", synthetic_dng_with_preview(640, 480, 1, true)),
     )
     .expect("open");

@@ -45,6 +45,7 @@ pub(crate) enum Seen {
     DeskRowsLaidOut,
     LibraryMediaUseComputed,
     LibrarySaveQueued,
+    ThumbFolderScanned,
     SettingsFileWritten {
         file: crate::settings_writer::SettingsFile,
         on_the_writer_thread: bool,
@@ -60,6 +61,10 @@ pub(crate) enum Seen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum At {
     ThumbnailDevelopStarted,
+    ExportCheckStarted,
+    PhotoReleaseStarted,
+    PastedThumbRefreshStarted,
+    DecodeWaitsForEarlierReleases,
     PreviewRendered,
     TileBatchStarted,
     TileBatchAbandoned,

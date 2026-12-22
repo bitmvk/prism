@@ -1,8 +1,9 @@
 use crate::export::{ExportChoice, ExportLocation};
 use crate::jobs::Job;
-use crate::library::PRERENDERED_THUMB_LONG_EDGE_PX;
+use crate::library::{DevelopedWith, PRERENDERED_THUMB_LONG_EDGE_PX, ThumbWriter};
 use crate::media::Media;
 use crate::media::Thumb;
+use crate::release::EarlierReleases;
 use crate::{PREVIEW_LONG_EDGE, SavedEdits, content_key, export, guard, open_bytes};
 use prism_core::Engine;
 use prism_core::Registry;
@@ -23,7 +24,8 @@ use line::{Stage, Turn};
 #[derive(Clone)]
 pub(crate) struct Ctx {
     pub(crate) eng: Arc<Engine>,
-    pub(crate) raw_tools: Vec<&'static str>,
+    pub(crate) developed_with: DevelopedWith,
+    pub(crate) earlier_releases: EarlierReleases,
     pub(crate) platform: Option<Arc<dyn crate::media::Media>>,
 }
 
@@ -122,7 +124,12 @@ pub(crate) enum Done {
         id: crate::library::PhotoId,
         key: SourceId,
         rec: Box<EditRecord>,
-        thumb: Thumb,
+    },
+    PastedThumbRefreshed {
+        id: crate::library::PhotoId,
+        writer: ThumbWriter,
+        developed_with: DevelopedWith,
+        thumb: Result<Thumb, String>,
     },
     TheEngineWasLost,
 }
@@ -154,14 +161,16 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
     let platform = ctx.platform.as_deref();
     let source_exif = crate::exif::extract(&bytes);
     let saved = SavedEdits::read(&ctx.eng, store, &key).map_err(|e| e.to_string())?;
+    let released = ctx.earlier_releases.wait();
     let (_, source, rec, _contexts_not_followed_show_in_the_editor_not_in_a_batch) = open_bytes(
         &ctx.eng,
         bytes,
         saved,
         &key,
-        &ctx.raw_tools,
+        &ctx.developed_with.raw_defaults.tools(),
         platform,
         Caller::Plan,
+        released,
     )?;
     Ok(Open {
         _kept_open: source,
@@ -266,16 +275,35 @@ pub(crate) fn paste_job(
                 if !errors.is_empty() {
                     return Err(errors.join("; "));
                 }
-                let thumb = render_thumb(eng, &o.rec, PRERENDERED_THUMB_LONG_EDGE_PX)?;
                 Ok(Done::Pasted {
                     id,
                     key: o.key,
                     rec: Box::new(o.rec),
-                    thumb,
                 })
             })
         }),
     )
+}
+
+pub(crate) fn refresh_pasted_thumb_job(
+    ctx: Ctx,
+    id: crate::library::PhotoId,
+    handle: FileHandle,
+    store: Arc<dyn EditStore>,
+    writer: ThumbWriter,
+) -> Job<Done> {
+    Box::new(move || {
+        let thumb = with_photo(&ctx, handle, store.as_ref(), |eng, o| {
+            crate::test_seam::reached(crate::test_seam::At::PastedThumbRefreshStarted);
+            render_thumb(eng, &o.rec, PRERENDERED_THUMB_LONG_EDGE_PX)
+        });
+        Ok(Done::PastedThumbRefreshed {
+            id,
+            writer,
+            developed_with: ctx.developed_with,
+            thumb,
+        })
+    })
 }
 
 pub(crate) fn develop_thumb(

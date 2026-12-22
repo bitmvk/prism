@@ -19,6 +19,7 @@ pub(crate) const THUMB_RETRY_FIRST_DELAY: Duration = Duration::from_secs(1);
 const THUMB_RETRY_MAX: Duration = Duration::from_secs(60);
 const MAX_THUMB_RETRIES: u32 = 5;
 const BELOW_EVERY_BUCKET: u32 = 0;
+const AN_OLDER_EDIT_BELOW_EVERY_BUCKET: u32 = 1;
 #[cfg(test)]
 const THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN: usize = 32 << 20;
 
@@ -843,6 +844,10 @@ impl Thumbs {
                 Ok(Loaded::DoneAtBucket(t, bucket)) => (t, bucket),
                 Ok(Loaded::Interim(t)) => (t, BELOW_EVERY_BUCKET),
                 Ok(Loaded::Develop(shown, develop)) => {
+                    let holds_more_than_a_stand_in = entry
+                        .held
+                        .is_some_and(|held| held.bucket > BELOW_EVERY_BUCKET);
+                    let shown = shown.filter(|_| !holds_more_than_a_stand_in);
                     if let Some(t) = &shown {
                         self.set_pixels(slot, &key, t.clone(), BELOW_EVERY_BUCKET);
                     }
@@ -1045,6 +1050,17 @@ impl Thumbs {
         }
         if entry.queued.is_some() || self.to_develop.iter().any(|(k, ..)| k.key == *key) {
             self.drop_queued_jobs_of(key, Cancel::Everything);
+        }
+    }
+
+    pub(crate) fn load_again_once_wanted(&mut self, key: &ThumbKey) {
+        let held = self
+            .entries
+            .get_mut()
+            .get_mut(key)
+            .and_then(|entry| entry.held.as_mut());
+        if let Some(held) = held {
+            held.bucket = AN_OLDER_EDIT_BELOW_EVERY_BUCKET;
         }
     }
 

@@ -13,6 +13,7 @@ class PrismActivity : RuneActivity() {
     private fun loadLibraryAndAttachMediaBridge() {
         System.loadLibrary(nativeLibraryName())
         PrismMedia.attach(this)
+        PrismMedia.watchImages(applicationContext)
     }
 
     override fun onResume() {
