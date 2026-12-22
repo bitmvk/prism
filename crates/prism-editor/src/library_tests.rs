@@ -6181,6 +6181,15 @@ impl PasteOverDarkEdit {
         );
     }
 
+    fn assert_both_show_the_pasted_edit(&self, other_before: f32) {
+        self.assert_shows_the_pasted_edit(&self.rt);
+        let other = thumb_brightness(&self.rt, self.other_target);
+        assert!(
+            other > other_before + CLEARLY_BRIGHTER,
+            "{other} against {other_before} before the paste"
+        );
+    }
+
     fn is_current(&self, id: PhotoId) -> bool {
         let with = self
             .rt
@@ -6240,6 +6249,65 @@ fn a_paste_closed_before_its_thumbnails_were_refreshed_is_refreshed_by_the_next_
     assert!(next_run.state.lib.library.get(paste.target).unwrap().edited);
     paste.assert_shows_the_pasted_edit(&next_run);
     drop(release);
+    let _ = std::fs::remove_dir_all(&paste.dir);
+}
+
+#[test]
+fn a_tile_whose_pasted_thumbnail_the_quick_look_made_first_loads_it_again() {
+    let mut paste = PasteOverDarkEdit::selected("paste-quick-looked");
+    paste
+        .rt
+        .update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
+    paste.rt.set_viewport((1400.0, 900.0), 1.0);
+    settle(&mut paste.rt, "laid out", idle);
+    assert!(paste.shows_the_dark_edit(), "before the paste");
+    let other_before = thumb_brightness(&paste.rt, paste.other_target);
+    let (_, release) = hold_at(crate::test_seam::At::PastedThumbRefreshStarted);
+    paste.start();
+    paste.wait_until_the_edits_are_saved();
+    for id in [paste.target, paste.other_target] {
+        quick_look_until_the_file_is_current(&mut paste, id);
+    }
+    drop(release);
+    settle(&mut paste.rt, "refreshed", idle);
+    paste.assert_both_show_the_pasted_edit(other_before);
+    let _ = std::fs::remove_dir_all(&paste.dir);
+}
+
+fn quick_look_until_the_file_is_current(paste: &mut PasteOverDarkEdit, id: PhotoId) {
+    let space = || KeyEvent::from(Key::Text(" ".into()));
+    tap(&mut paste.rt, &ThumbKey::Library(id).cell_key());
+    paste.rt.key(space());
+    wait_for(&mut paste.rt, "the quick look wrote the thumbnail", |rt| {
+        !rt.state.lib.library.thumb_writer(id).files_are_outdated()
+    });
+    paste.rt.key(space());
+}
+
+#[test]
+fn a_tile_whose_pasted_thumbnail_the_editor_made_first_loads_it_again() {
+    let mut paste = PasteOverDarkEdit::selected("paste-opened");
+    let other_before = thumb_brightness(&paste.rt, paste.other_target);
+    let (_, release) = hold_at(crate::test_seam::At::PastedThumbRefreshStarted);
+    paste.start();
+    paste.wait_until_the_edits_are_saved();
+    for id in [paste.target, paste.other_target] {
+        tap(&mut paste.rt, &ThumbKey::Library(id).cell_key());
+        wait_for(&mut paste.rt, "open", |rt| rt.state.has_preview);
+        paste.rt.window_focus(false);
+        paste.rt.window_focus(true);
+        let with = paste
+            .rt
+            .state
+            .what_a_photo_opened_now_would_be_developed_with();
+        wait_for(&mut paste.rt, "written when the app was left", |rt| {
+            rt.state.lib.library.has_thumb_of_the_develop(id, with)
+        });
+        leave_editor(&mut paste.rt);
+    }
+    drop(release);
+    settle(&mut paste.rt, "refreshed", idle);
+    paste.assert_both_show_the_pasted_edit(other_before);
     let _ = std::fs::remove_dir_all(&paste.dir);
 }
 

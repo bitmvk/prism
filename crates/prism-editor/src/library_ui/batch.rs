@@ -498,29 +498,31 @@ pub(crate) fn start_the_waiting_batch(s: &mut State) {
     refresh_the_next_pasted_thumb_if_free(s);
 }
 
-fn refresh_the_next_pasted_thumb_if_free(s: &mut State) {
+fn refresh_the_next_pasted_thumb_if_free(s: &mut State) -> bool {
     let something_else_comes_first = s.lib.batch.is_some()
         || s.lib.batch_jobs.busy()
         || s.lib.screen() == Screen::Editor
         || s.export_running()
         || s.finishing_export();
     if something_else_comes_first {
-        return;
+        return false;
     }
     let Some(eng) = s.engine.cloned().filter(|eng| !eng.is_gpu_lost()) else {
-        return;
+        return false;
     };
+    let mut reloads_a_tile = false;
     let developed_with = s.what_a_photo_opened_now_would_be_developed_with();
     while let Some(id) = s.lib.pasted_thumbs_to_refresh.pop_front() {
         let lib = &s.lib;
         let writer = lib.library.thumb_writer(id);
-        let still_owed = lib
-            .library
-            .get(id)
-            .filter(|p| p.edited && writer.files_are_outdated());
-        let Some(p) = still_owed else {
+        let Some(p) = lib.library.get(id).filter(|p| p.edited) else {
             continue;
         };
+        if !writer.files_are_outdated() {
+            s.lib.thumbs.load_again_once_wanted(&ThumbKey::Library(id));
+            reloads_a_tile = true;
+            continue;
+        }
         let handle = FileHandle::from_provider(
             p.name.clone(),
             Original {
@@ -538,8 +540,9 @@ fn refresh_the_next_pasted_thumb_if_free(s: &mut State) {
         let store = lib.library.store_for(id);
         let job = library_batch::refresh_pasted_thumb_job(ctx, id, handle, store, writer);
         s.lib.batch_jobs.push_back(id, job);
-        return;
+        break;
     }
+    reloads_a_tile
 }
 
 pub(super) fn stop_batch(s: &mut State) {
@@ -623,7 +626,7 @@ pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
     let landed = land_batch(s);
     let moved_on = start_the_next_job_if_there_is_room(s);
     finish_batch_if_done(s);
-    refresh_the_next_pasted_thumb_if_free(s);
+    let reloads_a_tile = refresh_the_next_pasted_thumb_if_free(s);
     if let Some(next_poll) = s
         .lib
         .batch
@@ -633,7 +636,7 @@ pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
     {
         tx.wake_after(next_poll);
     }
-    landed || moved_on
+    landed || moved_on || reloads_a_tile
 }
 
 pub(super) fn land_batch(s: &mut State) -> bool {

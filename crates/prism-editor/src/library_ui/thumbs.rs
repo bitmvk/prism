@@ -1054,13 +1054,17 @@ impl Thumbs {
     }
 
     pub(crate) fn load_again_once_wanted(&mut self, key: &ThumbKey) {
-        let held = self
-            .entries
+        let in_the_grid = self.entries.get_mut().get_mut(key);
+        let in_the_preview = self
+            .preview
             .get_mut()
-            .get_mut(key)
-            .and_then(|entry| entry.held.as_mut());
-        if let Some(held) = held {
-            held.bucket = AN_OLDER_EDIT_BELOW_EVERY_BUCKET;
+            .as_mut()
+            .filter(|p| p.key == *key)
+            .map(|p| &mut p.entry);
+        for entry in in_the_grid.into_iter().chain(in_the_preview) {
+            if let Some(held) = entry.held.as_mut() {
+                held.bucket = AN_OLDER_EDIT_BELOW_EVERY_BUCKET;
+            }
         }
     }
 
