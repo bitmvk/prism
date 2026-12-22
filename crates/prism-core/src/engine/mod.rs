@@ -9,6 +9,7 @@ mod records;
 mod sample_every;
 mod settings;
 mod sources;
+mod units;
 mod uploads;
 mod warm;
 
@@ -17,6 +18,7 @@ pub use encode::display_texture;
 pub(crate) use encode::{EncodeTarget, Spaces};
 use encode::{Encoder, Encoding};
 pub(crate) use probes::{ProbeSite, probe_scale_for, probe_sites};
+pub(crate) use units::EngineUnit;
 use uploads::engine_constants;
 pub use uploads::{EngineId, HostDataKey, KeyedEngine};
 pub use warm::{KeepWarming, PipelinesWarmed};
@@ -238,7 +240,7 @@ pub struct Engine {
     registry: Registry,
     pub(crate) pipelines: crate::gpu::ServedPipelines,
     pub(crate) turn: Arc<crate::lock::RenderTurn>,
-    units: Leaf<HashMap<ShaderUnitKey, Arc<ShaderUnit>>>,
+    units: Leaf<HashMap<ShaderUnitKey, Arc<EngineUnit>>>,
     sources: Arc<SourceTable>,
     pub(crate) caches: Arc<Caches>,
     pub(crate) proxy_builds: AtomicU64,

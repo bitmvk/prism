@@ -153,5 +153,6 @@ impl Engine {
     #[cfg(feature = "test-util")]
     pub fn set_loop_budget(&self, on: bool) {
         self.pipelines.set_loop_budget(on);
+        self.units.lock().clear();
     }
 }
