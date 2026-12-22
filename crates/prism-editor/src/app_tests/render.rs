@@ -6595,3 +6595,52 @@ fn a_first_render_that_lands_as_the_loader_steps_shows_whole_at_once() {
     assert!(rt.state.has_preview);
     assert_photo_visible_this_frame(&rt, "the frame the first render lands");
 }
+
+fn holding_the_original_while_zoomed() -> (Runtime<State>, (f32, f32)) {
+    let mut rt = zoomed_to_200_and_settled();
+    rt.frame(1.0);
+    let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
+    rt.pointer_down(px, py);
+    settle_idle_and(&mut rt, "the held original", |s| {
+        s.session.original.holding() && s.visible_tiles_fresh(tiles::TileNamespace::Original)
+    });
+    (rt, (px, py))
+}
+
+#[test]
+fn edited_tiles_that_land_while_the_original_is_held_do_not_evict_it() {
+    let (mut rt, _) = holding_the_original_while_zoomed();
+    let on_screen: HashSet<tiles::TileRef> =
+        [tiles::TileNamespace::Edited, tiles::TileNamespace::Original]
+            .into_iter()
+            .flat_map(|ns| current_visible_tiles(&rt.state, ns))
+            .collect();
+    let margin_tile = rt.state.margin_ring_slots()[0];
+    rt.update(|s, _| {
+        let room_for_what_is_on_screen = on_screen
+            .iter()
+            .map(|slot| {
+                let tile = s.session.rendered.tiles.get(slot);
+                tile.expect("a held view keeps both sets").bytes
+            })
+            .sum();
+        drop(s.session.rendered.tiles.take_the_unprotected(&on_screen));
+        s.session
+            .rendered
+            .tiles
+            .set_budget(room_for_what_is_on_screen);
+        stage_a_final_tile(s, margin_tile);
+        let grid = tiles::TileGrid {
+            namespace: margin_tile.namespace,
+            crop: margin_tile.crop,
+            frame_px: margin_tile.frame_px,
+            level: margin_tile.level,
+        };
+        let drawn = s.session.doc.drawn_version();
+        s.commit_a_settled_level(grid, drawn, crate::render::CommitBy::TilesStagedEarlier);
+    });
+    assert!(
+        rt.state.visible_tiles_fresh(tiles::TileNamespace::Original),
+        "the original on screen outlives a margin tile that does not fit"
+    );
+}

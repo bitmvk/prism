@@ -364,7 +364,12 @@ impl State {
         {
             return;
         }
-        let on_screen = self.on_screen_tiles(grid.namespace);
+        let original = &self.session.original;
+        let spared_by_eviction = match original.armed() || original.holding() {
+            true => tiles::TileNamespace::Original,
+            false => grid.namespace,
+        };
+        let on_screen = self.on_screen_tiles(spared_by_eviction);
         let committed = self
             .session
             .rendered
