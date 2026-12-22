@@ -974,7 +974,7 @@ enum Slot {
     Empty,
     Loading,
     Idle {
-        thread: ThreadId,
+        last_used_by: Option<ThreadId>,
         vm: Box<Vm>,
         returned: u64,
     },
@@ -995,7 +995,21 @@ impl PoolState {
     }
 
     fn idle_of(&self, thread: ThreadId) -> Option<VmNumber> {
-        self.numbers_where(|slot| matches!(slot, Slot::Idle { thread: t, .. } if *t == thread))
+        self.numbers_where(
+            |slot| matches!(slot, Slot::Idle { last_used_by: Some(t), .. } if *t == thread),
+        )
+    }
+
+    fn loaded_and_never_leased(&self) -> Option<VmNumber> {
+        self.numbers_where(|slot| {
+            matches!(
+                slot,
+                Slot::Idle {
+                    last_used_by: None,
+                    ..
+                }
+            )
+        })
     }
 
     fn most_recently_returned(&self) -> Option<VmNumber> {
@@ -1012,7 +1026,7 @@ impl PoolState {
     fn give_back(&mut self, number: VmNumber, vm: Vm) {
         self.returns += 1;
         self.slots[number.0] = Slot::Idle {
-            thread: std::thread::current().id(),
+            last_used_by: Some(std::thread::current().id()),
             vm: Box::new(vm),
             returned: self.returns,
         };
@@ -1045,7 +1059,8 @@ struct AnyVm;
 
 impl WhichVm for AnyVm {
     fn pick(&self, st: &PoolState) -> Pick {
-        let mine = st.idle_of(std::thread::current().id());
+        let mine =
+            (st.idle_of(std::thread::current().id())).or_else(|| st.loaded_and_never_leased());
         match (mine, st.empty(), st.most_recently_returned()) {
             (Some(n), _, _) => Pick::Lease(n),
             (None, Some(n), _) => Pick::Load(n),
@@ -1078,13 +1093,14 @@ struct Pool {
 
 impl Pool {
     fn new(vm: Vm) -> Self {
-        let mut state = PoolState {
-            slots: std::array::from_fn(|_| Slot::Empty),
-            returns: 0,
+        let mut slots = std::array::from_fn(|_| Slot::Empty);
+        slots[0] = Slot::Idle {
+            last_used_by: None,
+            vm: Box::new(vm),
+            returned: 0,
         };
-        state.give_back(VmNumber(0), vm);
         Self {
-            state: Mutex::new(state),
+            state: Mutex::new(PoolState { slots, returns: 0 }),
             freed: Condvar::new(),
         }
     }
