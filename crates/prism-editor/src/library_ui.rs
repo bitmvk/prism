@@ -279,6 +279,7 @@ pub(crate) struct LibraryUi {
     pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) batch: Option<Batch>,
     batch_jobs: Jobs<PhotoId, Done>,
+    export_check: Background<ExportCheck>,
     aspect_todo: VecDeque<PhotoId>,
     aspect_jobs: Jobs<String, Vec<(PhotoId, Option<f32>)>>,
     aspect_reading: Vec<PhotoId>,
@@ -332,6 +333,7 @@ impl LibraryUi {
             copied: None,
             batch: None,
             batch_jobs: wake.pool("prism-batch", BATCH_JOBS_AT_ONCE),
+            export_check: wake.background(),
             aspect_todo: VecDeque::new(),
             aspect_jobs: wake.pool("prism-aspects", 1),
             aspect_found: Vec::new(),
@@ -619,6 +621,7 @@ impl LibraryUi {
             || self.originals.in_flight()
             || self.copying.busy()
             || self.batch_jobs.busy()
+            || self.export_check.in_flight()
             || self.aspect_jobs.busy()
             || !self.aspect_todo.is_empty()
             || self.library.holds_any()
@@ -1526,6 +1529,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         changed = true;
     }
     changed |= land_checks(s, clock, tx);
+    changed |= batch::land_the_export_check(s);
     changed |= land_writes(s, clock);
     if let Some(wait) = s.lib.library.retry_records_not_on_disk(clock) {
         tx.wake_after(wait);

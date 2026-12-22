@@ -60,6 +60,7 @@ pub(crate) enum Seen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum At {
     ThumbnailDevelopStarted,
+    ExportCheckStarted,
     PreviewRendered,
     TileBatchStarted,
     TileBatchAbandoned,

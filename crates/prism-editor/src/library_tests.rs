@@ -2077,7 +2077,9 @@ fn a_batch_export_with_missing_tools_asks_first() {
     long_press(&mut rt, &ThumbKey::Library(a).cell_key());
     tap(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-export");
-    assert!(has(&rt, "export-missing-dialog"));
+    wait_for(&mut rt, "the missing tools found", |rt| {
+        has(rt, "export-missing-dialog")
+    });
     assert!(
         crate::app_tests::texts(&rt)
             .iter()
@@ -2085,6 +2087,37 @@ fn a_batch_export_with_missing_tools_asks_first() {
     );
     assert!(rt.state.lib.batch.is_none(), "nothing exported yet");
     tap(&mut rt, "export-missing-ok");
+    settle(&mut rt, "exported", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 2 photos");
+}
+
+#[test]
+fn an_export_check_answered_after_the_selection_changed_starts_nothing() {
+    use crate::test_seam::{At, on};
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 1.0);
+    settle(&mut rt, "edited", idle);
+    leave_editor(&mut rt);
+    settle(&mut rt, "saved", idle);
+    let (let_the_check_answer, answer_allowed) = std::sync::mpsc::channel::<()>();
+    let answer_allowed = Mutex::new(answer_allowed);
+    on(At::ExportCheckStarted, move || {
+        let _ = answer_allowed.lock().unwrap().recv();
+    });
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
+    tap(&mut rt, "library-export");
+    assert!(rt.state.lib.batch.is_none(), "the records are still read");
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
+    let_the_check_answer.send(()).unwrap();
+    settle(&mut rt, "answered", idle);
+    assert!(rt.state.lib.batch.is_none() && rt.state.lib.confirm.is_none());
+    tap(&mut rt, "library-export");
+    let_the_check_answer.send(()).unwrap();
     settle(&mut rt, "exported", |s| s.lib.batch.is_none() && idle(s));
     assert_eq!(toast_text(&rt.state), "Exported 2 photos");
 }

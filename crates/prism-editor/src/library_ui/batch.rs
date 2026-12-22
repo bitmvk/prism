@@ -179,34 +179,65 @@ pub(super) fn ask_paste(s: &mut State) {
     }
 }
 
+type StoredRecord = (Arc<dyn EditStore>, SourceId);
+
+pub(crate) struct ExportCheck {
+    asked_with: SelectionMade,
+    missing_tools: usize,
+}
+
 pub(super) fn ask_export(s: &mut State) {
     if s.lib.selection.is_empty() {
         return;
     }
-    let missing = missing_tools(s);
-    if missing > 0 {
-        s.lib.confirm = Some(LibraryConfirm::Export {
-            missing_tools: missing,
-        });
-    } else {
-        start_batch(s, BatchKind::Export);
+    let records = records_of_the_edited_targets(s);
+    match s.engine.cloned() {
+        Some(eng) if !records.is_empty() => {
+            let asked_with = SelectionMade::now(&s.lib);
+            s.lib.export_check.request(move || {
+                crate::test_seam::reached(crate::test_seam::At::ExportCheckStarted);
+                ExportCheck {
+                    asked_with,
+                    missing_tools: missing_tools(&eng, &records),
+                }
+            });
+        }
+        _ => start_batch(s, BatchKind::Export),
     }
 }
 
-pub(super) fn missing_tools(s: &State) -> usize {
-    let Some(eng) = s.engine.get() else {
-        return 0;
-    };
+fn records_of_the_edited_targets(s: &State) -> Vec<StoredRecord> {
     batch_targets(s)
         .into_iter()
         .filter_map(|id| {
             let p = s.lib.library.get(id).filter(|p| p.edited)?;
-            let key = prism_core::edit::SourceId(Library::record_of(p)?.to_string());
-            let saved = s.lib.library.store_for(id).load(&key).ok().flatten()?;
-            eng.admit(saved).ok()
+            let key = SourceId(Library::record_of(p)?.to_string());
+            Some((s.lib.library.store_for(id), key))
         })
+        .collect()
+}
+
+fn missing_tools(eng: &prism_core::Engine, records: &[StoredRecord]) -> usize {
+    records
+        .iter()
+        .filter_map(|(store, key)| eng.admit(store.load(key).ok().flatten()?).ok())
         .map(|rec| eng.skipped(&rec).len())
         .sum()
+}
+
+pub(super) fn land_the_export_check(s: &mut State) -> bool {
+    let Some(check) = s.lib.export_check.take() else {
+        return false;
+    };
+    let nothing_else_was_asked_for = s.lib.confirm.is_none() && s.lib.batch.is_none();
+    if !nothing_else_was_asked_for || !check.asked_with.still_stands(&s.lib) {
+        return false;
+    }
+    match check.missing_tools {
+        0 => start_batch(s, BatchKind::Export),
+        missing_tools => s.lib.confirm = Some(LibraryConfirm::Export { missing_tools }),
+    }
+    true
 }
 
 pub(super) fn batch_choice(s: &State) -> (crate::export::ExportChoice, bool) {
