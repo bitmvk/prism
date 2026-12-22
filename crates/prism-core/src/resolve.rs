@@ -94,6 +94,7 @@ pub struct Resolved<'r> {
     rendered_before: HashMap<InstanceId, u64>,
     raw_key: u64,
     stack_key: u64,
+    layout_stack_key: u64,
 }
 
 impl<'r> Resolved<'r> {
@@ -141,12 +142,14 @@ impl<'r> Resolved<'r> {
             rendered_before: HashMap::new(),
             raw_key: 0,
             stack_key: 0,
+            layout_stack_key: 0,
         };
         resolved.raw_key = rec.raw().map_or(0, |raw| {
             let demosaic = resolved.add_instance(&raw.demosaic);
             (raw.tools.iter()).fold(demosaic, |h, t| mix(h, resolved.add_instance(t)))
         });
         resolved.stack_key = resolved.add_entries(rec.stack());
+        resolved.layout_stack_key = resolved.layout_key_of(rec.stack());
         resolved.chain_prefixes(rec.stack(), NOTHING_RENDERED);
         resolved
     }
@@ -266,6 +269,10 @@ impl<'r> Resolved<'r> {
         self.stack_key
     }
 
+    pub(crate) fn layout_stack_key(&self) -> u64 {
+        self.layout_stack_key
+    }
+
     pub(crate) fn working_key(&self) -> u64 {
         self.rec.working().content_hash()
     }
@@ -299,6 +306,29 @@ impl<'r> Resolved<'r> {
             };
             mix(h, entry_kind_key(e, own))
         })
+    }
+
+    fn layout_key_of(&self, entries: &[StackEntry]) -> u64 {
+        entries.iter().fold(entries.len() as u64, |h, e| {
+            let own = match e {
+                StackEntry::Tool(i) => self.layout_key_of_instance(i),
+                StackEntry::Masked(ms) => {
+                    let sources = ms.mask.layers.iter().map(|l| &l.source);
+                    let the_mask = (sources.chain(&ms.mask.modifiers))
+                        .fold((ms.id(), ms.mask.layers.len()).content_hash(), |h, i| {
+                            mix(h, self.layout_key_of_instance(i))
+                        });
+                    mix(the_mask, self.layout_key_of(ms.entries()))
+                }
+            };
+            mix(h, entry_kind_key(e, own))
+        })
+    }
+
+    fn layout_key_of_instance(&self, i: &Instance) -> u64 {
+        let read = (self.resolved(i.id()).def.as_ref())
+            .map(|def| def.key_of_what_the_layout_reads(i.params()));
+        (i.id(), i.tool(), i.tool_version(), read).content_hash()
     }
 
     fn add_instance(&mut self, i: &Instance) -> u64 {

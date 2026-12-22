@@ -9,11 +9,12 @@ use crate::plan::{Layout, Uniforms};
 use crate::resolve::RunView;
 use crate::tool::{CpuImage, ParamReads, ProbeValue, Recorded};
 use crate::util::{ContentHash, Lru, mix};
+use crate::wgsl::Resources;
 use std::any::Any;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 pub(crate) struct Key<K> {
     source: Arc<str>,
@@ -662,6 +663,7 @@ pub(crate) struct Caches {
     probe_stats: Leaf<Lru<Key<ProbeSiteKey>, ProbeOutcomes>>,
     layouts: Leaf<Lru<Key<LayoutKey>, Layout>>,
     uniforms: Leaf<Lru<Key<UniformsKey>, Uniforms>>,
+    newest_uniform_resources: Leaf<Weak<Resources>>,
     uploads: Leaf<Lru<Key<UploadKey>, Img>>,
     blob_textures: Leaf<Lru<BlobContent, Img>>,
     proxies: Leaf<Lru<ProxySlot, ProxyEntry>>,
@@ -690,6 +692,7 @@ impl Caches {
             probe_stats: lru(Store::ProbeStats, total),
             layouts: lru(Store::Layouts, total),
             uniforms: lru(Store::Uniforms, total),
+            newest_uniform_resources: Leaf::default(),
             uploads: lru(Store::Uploads, total),
             blob_textures: lru(Store::BlobTextures, total),
             proxies: lru(Store::Proxies, total),
@@ -755,6 +758,14 @@ impl Caches {
         let for_both = Store::Frames.share_of(total) + Store::MaskLayers.share_of(total) + idle;
         let for_frames = for_both.saturating_sub(mask_layers_hold);
         self.frames.lock().set_budget(for_frames);
+    }
+
+    pub(crate) fn newest_uniform_resources(&self) -> Option<Arc<Resources>> {
+        self.newest_uniform_resources.lock().upgrade()
+    }
+
+    pub(crate) fn note_uniform_resources(&self, resources: &Arc<Resources>) {
+        *self.newest_uniform_resources.lock() = Arc::downgrade(resources);
     }
 
     pub(crate) fn frames_budget(&self) -> u64 {

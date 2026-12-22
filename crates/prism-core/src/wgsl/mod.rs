@@ -1,9 +1,10 @@
 use crate::color::WorkingSpace;
 use crate::oklab::oklab_tint_of_wheel;
 use crate::params::{ParamKind, ParamSpec, ParamUnit, ParamValue, Params, StraightCurve, Stroke};
+use crate::shared::Shared;
 use crate::util::ContentHash;
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 pub mod assemble;
@@ -511,6 +512,8 @@ pub struct Resources {
     luts: Vec<Lazy<LutFn>>,
     pub(crate) data: Vec<f32>,
     data_content: std::sync::OnceLock<Option<u64>>,
+    dabs_by_stroke: HashMap<u64, std::ops::Range<usize>>,
+    dabs_to_reuse: Option<Arc<Resources>>,
 }
 
 pub const ATLAS_WIDTH: usize = 4096;
@@ -518,6 +521,29 @@ pub const LUT_SIZE: usize = 33;
 pub(crate) const LUT_TEXELS: usize = LUT_SIZE * LUT_SIZE * LUT_SIZE;
 
 impl Resources {
+    pub(crate) fn reusing_dabs_of(earlier: Option<Arc<Resources>>) -> Self {
+        Self {
+            dabs_to_reuse: earlier,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn finished(mut self) -> Arc<Self> {
+        self.dabs_to_reuse = None;
+        Arc::new(self)
+    }
+
+    fn push_dabs_of(&mut self, stroke: &Shared<Stroke>) {
+        let content = stroke.memoized_content_hash();
+        let from = self.data.len();
+        let earlier = self.dabs_to_reuse.as_deref();
+        match earlier.and_then(|r| Some(&r.data[r.dabs_by_stroke.get(&content)?.clone()])) {
+            Some(dabs) => self.data.extend_from_slice(dabs),
+            None => self.data.extend(stroke_dabs([&**stroke])),
+        }
+        self.dabs_by_stroke.insert(content, from..self.data.len());
+    }
+
     pub(crate) fn push_row(
         &mut self,
         content: impl ContentHash,
@@ -789,13 +815,11 @@ fn write_value(
         (_, V::Point(p)) => put_f32s(buf, off, &[p.x, p.y]),
         (_, V::Rect(r)) => put_f32s(buf, off, &[r.min.x, r.min.y, r.max.x, r.max.y]),
         (_, V::Strokes(s)) => {
-            let dabs = stroke_dabs(s.iter().map(|stroke| &**stroke));
-            let offset = cx.res.data.len() as u32;
-            let count = (dabs.len() / DAB_LEN) as u32;
-            cx.res.data.extend(dabs);
+            let from = cx.res.data.len();
+            s.iter().for_each(|stroke| cx.res.push_dabs_of(stroke));
             let dabs = CoreDataRef {
-                offset,
-                count,
+                offset: from as u32,
+                count: ((cx.res.data.len() - from) / DAB_LEN) as u32,
                 stride: DAB_LEN as u32,
             };
             put_block(buf, off, &dabs);
@@ -1469,6 +1493,59 @@ mod tests {
         fn texels(&self, _: &crate::params::BlobRef) -> BlobTexels {
             BlobTexels::Absent
         }
+    }
+
+    fn straight_stroke(to: f32) -> Shared<Stroke> {
+        let points = [0.0, to].map(|x| crate::params::StrokePoint {
+            at: crate::geom::Pt::new(x, 0.5),
+            pressure: 1.0,
+        });
+        Shared::new(Stroke {
+            points: points.to_vec(),
+            radius: 0.05,
+            hardness: 0.5,
+            flow: 1.0,
+            erase: false,
+        })
+    }
+
+    fn painted_with(strokes: &[Shared<Stroke>], earlier: Option<Arc<Resources>>) -> Arc<Resources> {
+        let mut res = Resources::reusing_dabs_of(earlier);
+        let mut cx = SerializeCtx {
+            scale: 1.0,
+            working: &WorkingSpace {
+                primaries: crate::color::Primaries::REC709,
+            },
+            res: &mut res,
+            blobs: &NoBlobs,
+        };
+        let mut params = Params::default();
+        params.set("strokes", strokes.to_vec());
+        let specs = [spec("strokes", K::Strokes)];
+        serialize_params(&specs, &params, 1.0, 0, [1.0; 2], &mut cx);
+        res.finished()
+    }
+
+    #[test]
+    fn dabs_reused_from_earlier_resources_equal_the_ones_laid_afresh() {
+        let [a, b, c] = [0.3, 0.6, 0.9].map(straight_stroke);
+        let earlier = painted_with(&[a.clone(), b.clone()], None);
+        let now = [b.clone(), c, a, b];
+        let reused = painted_with(&now, Some(earlier));
+        assert_eq!(reused.data, painted_with(&now, None).data);
+        assert!(reused.dabs_to_reuse.is_none());
+    }
+
+    #[test]
+    fn only_a_stroke_the_earlier_resources_lack_is_laid_again() {
+        const MARK: f32 = 123.0;
+        let [kept, new] = [0.3, 0.6].map(straight_stroke);
+        let mut earlier = Arc::into_inner(painted_with(std::slice::from_ref(&kept), None)).unwrap();
+        earlier.data.fill(MARK);
+        let dabs_kept = earlier.data.len();
+        let res = painted_with(&[kept, new], Some(Arc::new(earlier)));
+        assert!(res.data[..dabs_kept].iter().all(|&v| v == MARK));
+        assert!(res.data[dabs_kept..].iter().all(|&v| v != MARK));
     }
 
     fn baked_row_of_a_ramp(

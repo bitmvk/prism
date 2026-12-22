@@ -201,6 +201,18 @@ pub struct Reach {
     pub along: Along,
 }
 
+impl Reach {
+    fn key_of_its_reads(&self, params: &Params) -> u64 {
+        match &self.length {
+            ReachLength::Terms(terms) => {
+                let read = terms.param.as_ref().and_then(|p| params.at(&p.path));
+                read.content_hash()
+            }
+            ReachLength::Hook => params.content_hash(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReachLength {
     Terms(ReachTerms),
@@ -1631,6 +1643,27 @@ impl Tool {
     pub(crate) fn brush_reads_image(&self, params: &Params) -> bool {
         self.brush()
             .is_some_and(|b| self.any_changed(&b.image_when, params))
+    }
+
+    pub(crate) fn key_of_what_the_layout_reads(&self, params: &Params) -> u64 {
+        const NOTHING: u64 = 0;
+        match (&self.kind, self.kind.graph()) {
+            (ToolKind::Geometry(_), _) => params.content_hash(),
+            (ToolKind::Brush(_), _) if self.brush_reads_image(params) => {
+                self.widest_stroke_radius_pt(params).content_hash()
+            }
+            (_, Some(graph)) => (graph.passes.iter())
+                .map(|pass| {
+                    self.pass_enabled(pass, params).then(|| {
+                        pass.reach
+                            .as_ref()
+                            .map(|reach| reach.key_of_its_reads(params))
+                    })
+                })
+                .collect::<Vec<Option<Option<u64>>>>()
+                .content_hash(),
+            _ => NOTHING,
+        }
     }
 
     fn widest_stroke_radius_pt(&self, params: &Params) -> f32 {

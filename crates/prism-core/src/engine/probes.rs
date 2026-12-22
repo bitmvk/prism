@@ -187,12 +187,12 @@ impl RenderCtx<'_> {
         src: &SourceImage,
         at: LayoutAt,
     ) -> Result<Arc<Layout>> {
+        self.eng.check_valid_src(res, Some(src))?;
         let key = Layout::key_for(res, src, at, &self.host_data);
         if let Some(layout) = self.eng.caches.get(&key, &self.hold) {
             layout.mark_failures(res);
             return Ok(layout);
         }
-        self.eng.check_valid_src(res, Some(src))?;
         let layout = Layout::build(caller, res, src, at, self.host_data.clone())?;
         match layout.failures_explained_by_their_inputs() {
             true => {
@@ -207,7 +207,9 @@ impl RenderCtx<'_> {
         self.eng
             .caches
             .get_or_build(layout.uniforms_key(res), &self.hold, || {
-                let uniforms = Uniforms::build(res, layout)?;
+                let earlier = self.eng.caches.newest_uniform_resources();
+                let uniforms = Uniforms::build(res, layout, earlier)?;
+                self.eng.caches.note_uniform_resources(&uniforms.res);
                 let bytes = uniforms.bytes();
                 Ok((uniforms, bytes))
             })

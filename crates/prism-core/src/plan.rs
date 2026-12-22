@@ -92,7 +92,7 @@ impl Layout {
         host_data: &HostData,
     ) -> Key<LayoutKey> {
         DevelopInputs::of(src, res.run_view(), host_data.generation()).key((
-            res.stack_key(),
+            res.layout_stack_key(),
             res.left_out(),
             at.scale.bits(),
             at.raw_tools,
@@ -322,7 +322,7 @@ impl Layout {
     }
 
     pub(crate) fn uniforms_key(&self, res: &Resolved) -> Key<UniformsKey> {
-        self.key.derive(res.left_out())
+        self.key.derive((res.stack_key(), res.left_out()))
     }
 }
 
@@ -349,7 +349,7 @@ fn lens_warp_of(
 
 pub(crate) struct Uniforms {
     by_instance: HashMap<InstanceId, Vec<u8>>,
-    pub res: Resources,
+    pub res: Arc<Resources>,
     on_gpu: OnceLock<UniformsOnGpu>,
 }
 
@@ -359,14 +359,17 @@ struct UniformsOnGpu {
 }
 
 impl Uniforms {
-    pub(crate) fn build(res: &Resolved, layout: &Layout) -> Result<Self> {
+    pub(crate) fn build(
+        res: &Resolved,
+        layout: &Layout,
+        earlier: Option<Arc<Resources>>,
+    ) -> Result<Self> {
         let rec = res.record();
-        let lookup = Lookup(rec);
-        let mut out = Uniforms {
+        let mut out = SerializedInstances {
             by_instance: HashMap::new(),
-            res: Resources::default(),
-            on_gpu: OnceLock::new(),
+            shared: Resources::reusing_dabs_of(earlier),
         };
+        let lookup = Lookup(rec);
         const RAW_TOOLS_RUN_AT_SOURCE_SCALE: ReadScale = ReadScale::SOURCE;
         if let Some(raw) = &rec.raw() {
             for t in raw.tools.iter().chain([&raw.demosaic]) {
@@ -380,38 +383,14 @@ impl Uniforms {
             },
             Node::Mask(_) => ControlFlow::Continue(()),
         });
-        failed.map_or(Ok(out), Err)
-    }
-
-    fn add(
-        &mut self,
-        res: &Resolved,
-        layout: &Layout,
-        lookup: &Lookup,
-        inst: &Instance,
-        scale: ReadScale,
-    ) -> Result<()> {
-        if res.noop(inst) {
-            return Ok(());
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(Uniforms {
+                by_instance: out.by_instance,
+                res: out.shared.finished(),
+                on_gpu: OnceLock::new(),
+            }),
         }
-        let def = res.def(inst)?;
-        let working = res.record().working();
-        let mut cx = SerializeCtx {
-            working: &working,
-            scale: scale.per_full_res_source_px(layout.source.bin_factor),
-            res: &mut self.res,
-            blobs: lookup,
-        };
-        let bytes = serialize_params(
-            &def.params,
-            inst.params(),
-            inst.opacity(),
-            inst.blend().code(),
-            layout.frame_of(inst.id()).pt,
-            &mut cx,
-        );
-        self.by_instance.insert(inst.id(), bytes);
-        Ok(())
     }
 
     pub(crate) fn bound(&self, gpu: &GpuContext, inst: &Instance) -> (wgpu::Buffer, BufferRange) {
@@ -441,6 +420,44 @@ impl Uniforms {
     pub(crate) fn bytes(&self) -> u64 {
         let blocks = self.by_instance.values().map(Vec::len).sum::<usize>();
         (blocks + std::mem::size_of_val(self.res.data.as_slice())) as u64
+    }
+}
+
+struct SerializedInstances {
+    by_instance: HashMap<InstanceId, Vec<u8>>,
+    shared: Resources,
+}
+
+impl SerializedInstances {
+    fn add(
+        &mut self,
+        res: &Resolved,
+        layout: &Layout,
+        lookup: &Lookup,
+        inst: &Instance,
+        scale: ReadScale,
+    ) -> Result<()> {
+        if res.noop(inst) {
+            return Ok(());
+        }
+        let def = res.def(inst)?;
+        let working = res.record().working();
+        let mut cx = SerializeCtx {
+            working: &working,
+            scale: scale.per_full_res_source_px(layout.source.bin_factor),
+            res: &mut self.shared,
+            blobs: lookup,
+        };
+        let bytes = serialize_params(
+            &def.params,
+            inst.params(),
+            inst.opacity(),
+            inst.blend().code(),
+            layout.frame_of(inst.id()).pt,
+            &mut cx,
+        );
+        self.by_instance.insert(inst.id(), bytes);
+        Ok(())
     }
 }
 
