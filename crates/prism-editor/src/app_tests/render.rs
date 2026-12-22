@@ -3501,6 +3501,8 @@ fn the_early_picture_of_a_failed_open_leaves_the_stage_with_it() {
 }
 
 const PAST_THE_FADE_OF_A_PHOTO_THAT_LANDS_AS_THE_LOADER_STEPS: f64 = 1.0;
+const ONE_FRAME: f64 = 1.0 / 60.0;
+const HALF_OF_JUST_SHORT_OF_A_LOADER_STEP: f64 = (0.3 - ONE_FRAME * 1.5) / 2.0;
 
 #[test]
 fn a_failed_open_never_puts_its_picture_over_the_open_photo() {
@@ -6500,4 +6502,82 @@ fn a_press_that_starts_a_pan_before_the_delay_never_renders_or_shows_the_origina
     settle(&mut rt, "the panned view", idle);
     assert!(!rt.state.visible_tiles_fresh(tiles::TileNamespace::Original));
     rt.pointer_up(px, py);
+}
+
+fn hold_at(at: crate::test_seam::At) -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    crate::test_seam::on(at, move || {
+        let _ = held.lock().unwrap().recv_timeout(PREVIEW_THREAD_PATIENCE);
+    });
+    release
+}
+
+fn wait_just_short_of_the_first_loader_step(rt: &mut Runtime<State>) {
+    rt.frame(HALF_OF_JUST_SHORT_OF_A_LOADER_STEP);
+    rt.frame(HALF_OF_JUST_SHORT_OF_A_LOADER_STEP);
+    assert!(rt.find(crate::photo_loader::keys::DIALOG).is_some());
+}
+
+#[test]
+fn an_early_picture_that_lands_as_the_loader_steps_shows_whole_at_once() {
+    let release_preview = hold_at(crate::test_seam::At::EmbeddedPreviewStarted);
+    let _release_decode = hold_at(crate::test_seam::At::FullOpenDecodeStarting);
+    let preview_finished = signal_when_reached(crate::test_seam::At::EmbeddedPreviewFinished);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(
+        &mut rt,
+        "portrait.dng",
+        synthetic_dng_with_preview(3600, 2400, 6, true),
+    );
+    rt.frame(ONE_FRAME);
+    wait_just_short_of_the_first_loader_step(&mut rt);
+    assert_eq!(picture_on_stage_size(&rt.state), None);
+
+    drop(release_preview);
+    wait_for(&preview_finished, "the early picture is decoded");
+    rt.frame(ONE_FRAME);
+
+    assert!(picture_on_stage_size(&rt.state).is_some() && !rt.state.has_preview);
+    let faded: Vec<(Option<String>, f32)> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            let key = e.key.as_deref().unwrap_or_default();
+            key.starts_with(crate::stage::keys::PREVIEW) && !e.exiting && e.opacity < 0.99
+        })
+        .map(|e| (e.key, e.opacity))
+        .collect();
+    assert_eq!(faded, [], "the early picture appears at once");
+}
+
+#[test]
+fn a_first_render_that_lands_as_the_loader_steps_shows_whole_at_once() {
+    let release_render = hold_at(crate::test_seam::At::PreviewRendered);
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    open_via(&mut rt, "kept.png", photo_png());
+    rt.frame(ONE_FRAME);
+    wait_just_short_of_the_first_loader_step(&mut rt);
+    let patience = std::time::Instant::now();
+    while !rt.state.session.jobs.rendered.is_pending() {
+        assert!(patience.elapsed() < PREVIEW_THREAD_PATIENCE);
+        std::thread::sleep(Duration::from_millis(1));
+        rt.frame(0.0);
+    }
+    assert!(!rt.state.has_preview);
+
+    drop(release_render);
+    let patience = std::time::Instant::now();
+    while rt.state.session.jobs.rendered.is_pending() {
+        assert!(patience.elapsed() < PREVIEW_THREAD_PATIENCE);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    rt.frame(ONE_FRAME);
+
+    assert!(rt.state.has_preview);
+    assert_photo_visible_this_frame(&rt, "the frame the first render lands");
 }

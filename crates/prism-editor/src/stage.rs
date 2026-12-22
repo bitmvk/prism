@@ -2198,16 +2198,13 @@ pub(crate) fn photo_stage(
             .child(pill);
         preview = preview.child(reset_btn);
     }
-    if picture_on_stage.is_some() {
-        preview = col()
-            .key(crate::stage::keys::PREVIEW_STAGE)
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .frame_motion(stage_motion)
-            .child(preview);
-    }
-    preview
+    col()
+        .key(crate::stage::keys::PREVIEW_STAGE)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .frame_motion(stage_motion)
+        .child(preview)
 }
 
 pub(crate) fn poll_panel_fling(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
