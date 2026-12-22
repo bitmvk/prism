@@ -747,6 +747,35 @@ kind = { list = { item = { float = { default = 0.0, min = 0.0, max = 1.0, unit =
     assert!(!follows_others("core_data_at(p.levels.offset)", LEVELS));
     assert!(follows_others("core_data_at(0u)", ""));
     assert!(follows_others("core_data[p.levels.offset]", LEVELS));
+    let stored = |key: &str, kind: &str| {
+        format!("[[params]]\nkey = \"{key}\"\nlabel = \"Stored\"\nkind = {kind}\n")
+    };
+    let readers = [
+        (
+            "core_curve(CoreCurve(), 0.5)",
+            stored("levels", r#"{ curve = {} }"#),
+        ),
+        (
+            "core_gradient(CoreGradient(), 0.5).r",
+            stored("levels", r#"{ gradient = {} }"#),
+        ),
+        (
+            "core_lut3d(CoreLut3d(), px.rgb).r",
+            stored("levels", r#""lut3d""#),
+        ),
+        (
+            "core_dab(CoreDataRef(), 0u).flow",
+            stored("levels", r#""strokes""#),
+        ),
+    ];
+    for (reads, own) in &readers {
+        assert!(follows_others(reads, ""), "{reads}");
+        assert!(follows_others(reads, LEVELS), "{reads} beside a list");
+        assert!(
+            !follows_others(reads, own),
+            "{reads} beside a param it reads"
+        );
+    }
     assert!(follows_others("textureLoad(core_atlas, vec2i(0), 0).r", ""));
     assert!(follows_others("textureLoad(core_luts, vec3i(0), 0).r", ""));
 }

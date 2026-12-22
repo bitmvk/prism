@@ -1010,7 +1010,27 @@ const FRAME_PLACEMENT_FUNCTIONS: [&str; 7] = [
 ];
 
 const CONTENT_SHARED_BY_ALL_TOOLS: [&str; 3] = ["core_atlas", "core_luts", "core_data"];
-const READS_DATA_AT_ANY_INDEX: &str = "core_data_at";
+
+type IsStoredForItsReader = fn(&ParamKind) -> bool;
+
+const READERS_OF_STORED_PARAMS: [(&str, IsStoredForItsReader); 5] = [
+    ("core_curve", |kind| matches!(kind, ParamKind::Curve { .. })),
+    ("core_gradient", |kind| {
+        matches!(kind, ParamKind::Gradient { .. })
+    }),
+    ("core_lut3d", |kind| matches!(kind, ParamKind::Lut3d)),
+    ("core_dab", |kind| matches!(kind, ParamKind::Strokes)),
+    ("core_data_at", |kind| {
+        matches!(kind, ParamKind::List { .. } | ParamKind::Strokes)
+    }),
+];
+
+fn is_or_contains(kind: &ParamKind, wanted: IsStoredForItsReader) -> bool {
+    match kind {
+        ParamKind::Struct { fields } => (fields.iter()).any(|f| is_or_contains(&f.kind, wanted)),
+        kind => wanted(kind),
+    }
+}
 
 const PIXEL_CTX: &str = "PixelCtx";
 const FRAME_PLACEMENT_CTX_FIELDS: [&str; 2] = ["pos", "frame"];
@@ -1082,9 +1102,11 @@ impl<'m> ToolFunctions<'m> {
         }
     }
 
-    pub(crate) fn may_read_what_other_tools_share(&self, stores_data_of_its_own: bool) -> bool {
+    pub(crate) fn may_read_what_other_tools_share(&self, params: &[ParamSpec]) -> bool {
+        let stores_none = |wanted| !(params.iter()).any(|p| is_or_contains(&p.kind, wanted));
         (CONTENT_SHARED_BY_ALL_TOOLS.iter()).any(|global| self.read_global(global))
-            || (!stores_data_of_its_own && self.call(READS_DATA_AT_ANY_INDEX))
+            || (READERS_OF_STORED_PARAMS.iter())
+                .any(|(reader, stored_for_it)| stores_none(*stored_for_it) && self.call(reader))
     }
 
     pub(crate) fn read_global(&self, global: &str) -> bool {
