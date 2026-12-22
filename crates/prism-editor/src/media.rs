@@ -494,23 +494,28 @@ fn scaled_jpeg(
     dec.set_max_decoding_buffer_size(MAX_JPEG_DECODING_BUFFER_BYTES);
     dec.read_info().ok()?;
     let info = dec.info()?;
+    if !matches!(
+        info.pixel_format,
+        jpeg_decoder::PixelFormat::RGB24 | jpeg_decoder::PixelFormat::L8
+    ) {
+        return None;
+    }
     let (width, height) = (u32::from(info.width), u32::from(info.height));
     let long = width.max(height);
     if long / 2 < long_edge {
         return None;
     }
-    let fit =
-        |side: u32| (u64::from(side) * u64::from(long_edge)).div_ceil(u64::from(long)) as u16;
+    let fit = |side: u32| (u64::from(side) * u64::from(long_edge)).div_ceil(u64::from(long)) as u16;
     let (width, height) = dec.scale(fit(width), fit(height)).ok()?;
     let pixels = dec.decode().ok()?;
     let (width, height) = (u32::from(width), u32::from(height));
     let img = match info.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => image::DynamicImage::ImageRgb8(
-            image::RgbImage::from_raw(width, height, pixels)?,
-        ),
-        jpeg_decoder::PixelFormat::L8 => image::DynamicImage::ImageLuma8(
-            image::GrayImage::from_raw(width, height, pixels)?,
-        ),
+        jpeg_decoder::PixelFormat::RGB24 => {
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(width, height, pixels)?)
+        }
+        jpeg_decoder::PixelFormat::L8 => {
+            image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(width, height, pixels)?)
+        }
         _ => return None,
     };
     let orientation = dec
@@ -910,6 +915,10 @@ pub(crate) mod test_files {
     }
 
     pub(crate) fn jpeg(o: u16) -> Vec<u8> {
+        with_orientation(&jpeg_bytes(), o)
+    }
+
+    pub(crate) fn with_orientation(jpeg: &[u8], o: u16) -> Vec<u8> {
         let mut tiff = b"II*\0\x08\0\0\0".to_vec();
         tiff.extend_from_slice(&1u16.to_le_bytes());
         tiff.extend_from_slice(&0x0112u16.to_le_bytes());
@@ -919,7 +928,6 @@ pub(crate) mod test_files {
         tiff.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
         let mut app1 = b"Exif\0\0".to_vec();
         app1.extend_from_slice(&tiff);
-        let jpeg = jpeg_bytes();
         let mut out = jpeg[..2].to_vec();
         out.extend_from_slice(&[0xFF, 0xE1]);
         out.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
@@ -1215,9 +1223,8 @@ mod tests {
     #[test]
     fn a_large_jpeg_is_decoded_only_as_large_as_the_thumbnail_needs() {
         let colour = gradient_jpeg(2000, 1200, smooth_colour);
-        let decoded = |long_edge| {
-            scaled_jpeg(&colour, long_edge).map(|(img, _)| (img.width(), img.height()))
-        };
+        let decoded =
+            |long_edge| scaled_jpeg(&colour, long_edge).map(|(img, _)| (img.width(), img.height()));
         assert_eq!(decoded(200), Some((250, 150)), "an eighth");
         assert_eq!(decoded(512), Some((1000, 600)), "a half");
         assert_eq!(decoded(1001), None, "decoded whole");
@@ -1244,6 +1251,34 @@ mod tests {
             .sum();
         let mean_apart = apart as f64 / whole.rgba.len() as f64;
         assert!(mean_apart < 2.0, "mean difference {mean_apart}");
+    }
+
+    #[test]
+    fn a_scaled_decode_puts_every_pixel_where_its_orientation_says() {
+        let upright = gradient_jpeg(2000, 1200, smooth_colour);
+        for o in 1..=8 {
+            let turned = test_files::with_orientation(&upright, u16::from(o));
+            assert!(scaled_jpeg(&turned, 256).is_some(), "{o}: decoded reduced");
+            let mut whole = image::load_from_memory(&upright).unwrap();
+            whole.apply_orientation(image::metadata::Orientation::from_exif(o).unwrap());
+            let whole = fit_thumb(whole, 256);
+            let scaled = thumbnail_of(turned, 256).unwrap();
+            assert_eq!(
+                (scaled.width, scaled.height),
+                (whole.width, whole.height),
+                "orientation {o}"
+            );
+            let furthest_apart = scaled
+                .rgba
+                .iter()
+                .zip(&whole.rgba)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max();
+            assert!(
+                furthest_apart <= Some(8),
+                "orientation {o}: {furthest_apart:?}"
+            );
+        }
     }
 
     #[test]

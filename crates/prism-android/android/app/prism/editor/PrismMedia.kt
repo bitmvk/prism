@@ -87,10 +87,14 @@ object PrismMedia {
                 nativeImagesChanged()
             }
         }
-        context.contentResolver.registerContentObserver(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer,
-        )
-        imagesObserver = observer
+        try {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer,
+            )
+            imagesObserver = observer
+        } catch (e: RuntimeException) {
+            appendDiag("[android] can't watch the photos for changes: $e")
+        }
     }
 
     private fun installCrashHandler() {
