@@ -1501,7 +1501,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         open_photo(s, id);
         changed = true;
     }
-    if let Some(r) = s.lib.picker.loading.take() {
+    if let Some((listing, r)) = s.lib.picker.loading.take() {
         let p = &mut s.lib.picker;
         match r {
             Ok(items) => {
@@ -1518,6 +1518,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
                     .map(|(i, it)| (it.uri.clone(), i))
                     .collect();
                 p.items = Some(items);
+                p.listed = listing;
             }
             Err(e) => p.error = Some(e),
         }
@@ -1562,9 +1563,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
                     .by_uri
                     .get(uri)
                     .and_then(|&i| picker.items.as_ref()?.get(i));
-                let date = item.map_or(0, |it| it.date);
                 let kind = item.map_or(MediaKind::Other, |it| it.kind);
-                let cache = lib.pick_thumb_path(uri, date, now.bucket);
+                let cache = item.and_then(|it| lib.pick_thumb(uri, it.modified, now.bucket));
                 Some(pick_thumb_job(
                     media.clone(),
                     uri.clone(),
@@ -1685,6 +1685,9 @@ fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     s.lib.check_the_originals_placed();
+    if s.lib.screen() != Screen::Library {
+        return changed;
+    }
     let now = (s.lib.media.access(), s.lib.media.resumes());
     if now != s.lib.checked {
         s.lib.checked = now;

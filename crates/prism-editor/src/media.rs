@@ -79,6 +79,7 @@ pub struct MediaItem {
     pub album: String,
     pub kind: MediaKind,
     pub date: i64,
+    pub modified: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +140,7 @@ pub fn parse_media_store(text: &str) -> Vec<MediaItem> {
                     album.to_string()
                 },
                 date: date.parse().unwrap_or(0),
+                modified: f.next().and_then(|m| m.parse().ok()).unwrap_or(0),
             })
         })
         .collect()
@@ -203,6 +205,9 @@ pub trait Media: Send + Sync {
         0
     }
     fn memory_warnings(&self) -> Option<&MemoryWarnings> {
+        None
+    }
+    fn items_revision(&self) -> Option<u64> {
         None
     }
     fn items(&self) -> Result<Vec<MediaItem>, String>;
@@ -766,6 +771,7 @@ impl FolderMedia {
                 album,
                 kind,
                 date,
+                modified: date,
             });
         }
     }
@@ -1306,6 +1312,7 @@ mod tests {
             album: album.into(),
             kind: MediaKind::Jpeg,
             date: 0,
+            modified: 0,
         };
         let items = [item("1", "b"), item("2", "a"), item("3", "b")];
         let a = albums(&items);

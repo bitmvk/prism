@@ -22,6 +22,9 @@ struct FakeMedia {
     asked_whether_they_exist: AtomicU64,
     files: Option<std::path::PathBuf>,
     system_thumbs: AtomicBool,
+    thumbnails_asked: AtomicU64,
+    items_revision: Mutex<Option<u64>>,
+    listings: AtomicU64,
     system_cap: std::sync::atomic::AtomicU32,
     system_only: Mutex<HashMap<String, Vec<u8>>>,
     platform_opens: AtomicU64,
@@ -113,6 +116,7 @@ impl Media for FakeMedia {
         self.files.clone()
     }
     fn thumbnail(&self, uri: &str, long_edge: u32) -> Result<Option<Thumb>, String> {
+        self.thumbnails_asked.fetch_add(1, Ordering::SeqCst);
         let left = self.thumb_failures.load(Ordering::SeqCst);
         if left > 0 {
             self.thumb_failures.store(left - 1, Ordering::SeqCst);
@@ -166,7 +170,11 @@ impl Media for FakeMedia {
         self.settings_opened.fetch_add(1, Ordering::SeqCst);
         true
     }
+    fn items_revision(&self) -> Option<u64> {
+        *self.items_revision.lock().unwrap()
+    }
     fn items(&self) -> Result<Vec<MediaItem>, String> {
+        self.listings.fetch_add(1, Ordering::SeqCst);
         Ok(self
             .items
             .lock()
@@ -241,6 +249,7 @@ fn item(uri: &str, name: &str, album: &str, date: i64) -> MediaItem {
         album: album.into(),
         kind: MediaKind::of("", name),
         date,
+        modified: date,
     }
 }
 
@@ -682,6 +691,98 @@ fn leaving_the_editor_while_another_photo_opens_still_notes_the_one_left() {
         "its tile shows the edit"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn show_the_picker_with_its_thumbnails(media: &Arc<FakeMedia>, rt: &mut Rt) {
+    open_picker(rt);
+    let uris: Vec<String> = media
+        .items
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(i, _)| i.uri.clone())
+        .collect();
+    wait_for(rt, "picker thumbnails", |rt| {
+        uris.iter()
+            .all(|u| thumb_size(rt, &ThumbKey::Media(u.clone())).is_some())
+    });
+}
+
+#[test]
+fn a_picker_thumbnail_is_asked_of_the_system_once_until_its_file_changes() {
+    let dir = temp_dir("picks-kept");
+    let media = phone();
+    media.system_thumbs.store(true, Ordering::SeqCst);
+    let asked_by_a_new_run = || {
+        let before = media.thumbnails_asked.load(Ordering::SeqCst);
+        let mut rt = app_on(media.clone(), Some(&dir));
+        show_the_picker_with_its_thumbnails(&media, &mut rt);
+        media.thumbnails_asked.load(Ordering::SeqCst) - before
+    };
+    assert_eq!(asked_by_a_new_run(), 3);
+    assert_eq!(asked_by_a_new_run(), 0);
+    media.items.lock().unwrap()[0].0.modified += 1;
+    assert_eq!(asked_by_a_new_run(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_photos_are_listed_again_only_once_they_may_have_changed() {
+    let media = phone();
+    *media.items_revision.lock().unwrap() = Some(1);
+    let mut rt = app_on(media.clone(), None);
+    let listings = || media.listings.load(Ordering::SeqCst);
+    open_picker(&mut rt);
+    let shown = visible_uris(&rt.state);
+    escape(&mut rt);
+    open_picker(&mut rt);
+    assert_eq!((listings(), visible_uris(&rt.state)), (1, shown.clone()));
+    escape(&mut rt);
+    media
+        .items
+        .lock()
+        .unwrap()
+        .push((item("fake:new", "new.png", "Camera", 1), png(10, 10, 0)));
+    *media.items_revision.lock().unwrap() = Some(2);
+    open_picker(&mut rt);
+    settle(&mut rt, "listed again", |s| {
+        visible_uris(s).len() == shown.len() + 1
+    });
+    assert_eq!(listings(), 2);
+    escape(&mut rt);
+    media.set_access(Access::Partial);
+    open_picker(&mut rt);
+    settle(&mut rt, "listed for the new access", |s| {
+        media.listings.load(Ordering::SeqCst) == 3 && idle(s)
+    });
+    assert_eq!(listings(), 3);
+}
+
+#[test]
+fn removed_originals_are_looked_for_only_while_the_library_shows() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    open_picker(&mut rt);
+    settle(&mut rt, "quiet", idle);
+    let asked = media.exists_calls.load(Ordering::SeqCst);
+    media.remove("fake:a");
+    media.resumes.fetch_add(1, Ordering::SeqCst);
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "nothing left running", idle);
+    assert_eq!(media.exists_calls.load(Ordering::SeqCst), asked);
+    assert!(rt.state.lib.missing.is_empty());
+    escape(&mut rt);
+    settle(&mut rt, "found missing", |s| !s.lib.missing.is_empty());
+    assert!(
+        rt.state
+            .lib
+            .missing
+            .contains(&photo_id(&rt.state, "fake:a"))
+    );
 }
 
 #[test]
@@ -1224,6 +1325,7 @@ fn originals_hidden_by_missing_access_are_not_checked_again_until_access_changes
         let mut rt = app_on(media.clone(), None);
         import(&mut rt, &["fake:a"]);
         settle(&mut rt, "imported", idle);
+        escape(&mut rt);
         media.set_access(access);
         settle(&mut rt, "checked without full access", |s| {
             idle(s) && s.lib.unknown().len() == 1

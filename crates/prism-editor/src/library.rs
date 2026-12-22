@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -27,6 +27,7 @@ const THUMB_DISK_CAP_BYTES: u64 = 500 << 20;
 const ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED: usize = 1;
 const THUMB_WRITES_PER_DISK_CHECK: usize = 64;
 const MAX_PICKER_THUMBS_CACHED: usize = 4000;
+const PICKS_WRITTEN_PER_COUNT_CHECK: usize = 256;
 const COPY_SCHEME: &str = "copy:";
 pub(crate) const THUMB_BUCKETS: [u32; 3] = [512, 1024, 2048];
 pub(crate) const THUMB_MIN_FRACTION_OF_TILE_PX: f32 = 0.85;
@@ -968,6 +969,63 @@ fn mark(path: &Path, what: &str) {
     }
 }
 
+pub(crate) struct PickThumb {
+    path: PathBuf,
+    written: Arc<AtomicUsize>,
+}
+
+impl PickThumb {
+    pub(crate) fn read(&self) -> Option<crate::media::Thumb> {
+        let (width, height, rgba) = read_used(&self.path)?;
+        Some(crate::media::Thumb {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    pub(crate) fn keep(&self, t: &crate::media::Thumb) {
+        let a_jpeg_would_lose_its_transparency =
+            t.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != u8::MAX);
+        if a_jpeg_would_lose_its_transparency {
+            return;
+        }
+        if let Err(e) = write_thumb(&self.path, t.width, t.height, &t.rgba) {
+            eprintln!("prism: can't keep a picker thumbnail: {e}");
+            return;
+        }
+        let written = self.written.fetch_add(1, Ordering::Relaxed) + 1;
+        if written.is_multiple_of(PICKS_WRITTEN_PER_COUNT_CHECK)
+            && let Some(dir) = self.path.parent()
+        {
+            for path in picks_beyond(dir, MAX_PICKER_THUMBS_CACHED) {
+                remove_file(&path);
+            }
+        }
+    }
+}
+
+fn picks_beyond(dir: &Path, limit: usize) -> Vec<PathBuf> {
+    let picks = cleanup::entries(dir);
+    let surplus = picks.len().saturating_sub(limit);
+    if surplus == 0 {
+        return Vec::new();
+    }
+    let mut by_last_use: Vec<(std::time::SystemTime, PathBuf)> = picks
+        .iter()
+        .map(|e| {
+            let used = e.metadata().and_then(|m| m.modified());
+            (used.unwrap_or(std::time::UNIX_EPOCH), e.path())
+        })
+        .collect();
+    by_last_use.sort();
+    by_last_use
+        .into_iter()
+        .take(surplus)
+        .map(|(_, path)| path)
+        .collect()
+}
+
 fn thumb_files(dir: &Path, id: PhotoId) -> Vec<PathBuf> {
     THUMB_BUCKETS
         .into_iter()
@@ -1000,6 +1058,7 @@ pub(crate) struct Library {
     store: Arc<LibraryStore>,
     live: LiveThumbs,
     thumb_disk_use: Arc<Mutex<ThumbDiskUse>>,
+    picks_written: Arc<AtomicUsize>,
     writer: Jobs<WriterJob, Written>,
     failed_write: Option<FailedWrite>,
     upright: Arc<AtomicBool>,
@@ -1106,6 +1165,7 @@ impl Library {
             store: Arc::new(LibraryStore::new(disk)),
             live: LiveThumbs::default(),
             thumb_disk_use: Arc::default(),
+            picks_written: Arc::default(),
             writer: wake.pool(
                 "prism-library-writer",
                 ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED,
@@ -1314,8 +1374,15 @@ impl Library {
         );
     }
 
-    pub(crate) fn pick_thumb_path(&self, uri: &str, date: i64, bucket: u32) -> Option<PathBuf> {
-        let key = prism_core::util::hash_bytes(format!("{date}:{bucket}:{uri}").as_bytes());
+    pub(crate) fn pick_thumb(&self, uri: &str, modified: i64, bucket: u32) -> Option<PickThumb> {
+        Some(PickThumb {
+            path: self.pick_thumb_path(uri, modified, bucket)?,
+            written: self.picks_written.clone(),
+        })
+    }
+
+    pub(crate) fn pick_thumb_path(&self, uri: &str, modified: i64, bucket: u32) -> Option<PathBuf> {
+        let key = prism_core::util::hash_bytes(format!("{modified}:{bucket}:{uri}").as_bytes());
         self.dir.as_ref().map(|d| {
             d.join(PICKER_DECODED_THUMBS_DIR)
                 .join(format!("{key:016x}.jpg"))
@@ -1868,10 +1935,8 @@ impl Library {
             }
         });
         plan.then(move |plan| {
-            let picks = cleanup::entries(&picks_to_count);
-            if picks.len() > MAX_PICKER_THUMBS_CACHED {
-                plan.then_remove_each(picks.iter().map(std::fs::DirEntry::path));
-            }
+            let surplus = picks_beyond(&picks_to_count, MAX_PICKER_THUMBS_CACHED);
+            plan.then_remove_each(surplus);
         });
         self.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan, Written::Cleanup));
     }
@@ -2620,6 +2685,26 @@ mod tests {
         assert_eq!(scans(), 1);
         write(3 * THUMB_WRITES_PER_DISK_CHECK);
         assert_eq!(scans(), 1, "under the cap, the folder is left unread");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn picker_thumbnails_over_the_limit_lose_the_least_recently_used() {
+        let dir = temp_dir("picks-limit");
+        let now = std::time::SystemTime::now();
+        for (name, age) in [("a.jpg", 50), ("b.jpg", 400), ("c.jpg", 10), ("d.jpg", 300)] {
+            let p = dir.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(now - std::time::Duration::from_secs(age))
+                .unwrap();
+        }
+        assert_eq!(picks_beyond(&dir, 4), Vec::<PathBuf>::new());
+        assert_eq!(picks_beyond(&dir, 2), [dir.join("b.jpg"), dir.join("d.jpg")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
