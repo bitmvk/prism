@@ -142,7 +142,7 @@ pub(crate) struct ShownPreview {
     pub(crate) fit: crate::session::view::FitBase,
     pub(crate) open_stage: crate::open::OpenStage,
     pub(crate) uses_binned_stage: bool,
-    pub(crate) awaited_preview: EmbeddedSlot,
+    pub(crate) awaited_preview: Option<EmbeddedSlot>,
     pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
 }

@@ -3366,6 +3366,11 @@ fn an_embedded_preview_never_replaces_a_render_of_the_photo() {
         crate::test_seam::open_stages(),
         [OpenStage::Binned, OpenStage::Full]
     );
+    assert_eq!(
+        crate::test_seam::count(crate::test_seam::Seen::EmbeddedPreviewDecoded),
+        0,
+        "nobody waits for it once the photo's own render landed"
+    );
 }
 
 #[test]

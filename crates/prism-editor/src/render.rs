@@ -2428,13 +2428,8 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                     w.max(h)
                 };
                 if shown {
-                    if p.frame_px.width > 0 && p.frame_px.height > 0 {
-                        s.session.shown.frame_px = p.frame_px;
-                        s.session.shown.base_frame_px = p.frame_px;
-                    }
-                    s.set_preview(p.image);
+                    s.show_a_render(p.image, p.frame_px);
                     s.publish_readbacks(p.readbacks);
-                    s.has_preview = true;
                     s.restart_the_slow_render_clock();
                     crate::test_seam::note(crate::test_seam::Seen::FitApplied {
                         generation: p.generation,
@@ -2547,13 +2542,8 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                     && p.image.size() != (0, 0)
                 {
                     if !s.fit_is_behind_sharper_tiles(&p) {
-                        if p.frame_px.width > 0 && p.frame_px.height > 0 {
-                            s.session.shown.frame_px = p.frame_px;
-                            s.session.shown.base_frame_px = p.frame_px;
-                        }
-                        s.set_preview(p.image);
+                        s.show_a_render(p.image, p.frame_px);
                         s.publish_readbacks(p.readbacks);
-                        s.has_preview = true;
                         s.session.shown.fit_long_edge = p.fit_long_edge;
                         s.session.shown.fit.drew_at_least(p.edit_rev);
                         s.session.shown.fit.landed(p.crop_view, p.rec);

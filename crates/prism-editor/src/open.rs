@@ -236,10 +236,11 @@ impl State {
 
     pub(crate) fn poll_the_embedded_preview(&mut self) -> crate::needs::Needs {
         let slot = match &self.opening {
-            Some(opening) => &opening.embedded,
-            None => &self.session.shown.awaited_preview,
+            Some(opening) => Some(&opening.embedded),
+            None => self.session.shown.awaited_preview.as_ref(),
         };
-        let (Some(out), Some(eng)) = (slot.take(), self.engine.get()) else {
+        let out = slot.and_then(EmbeddedSlot::take);
+        let (Some(out), Some(eng)) = (out, self.engine.get()) else {
             return crate::needs::Needs::NOTHING;
         };
         let early = GpuImage::upload(eng, out.w, out.h, &out.rgba);
@@ -248,8 +249,7 @@ impl State {
         }
         match &mut self.opening {
             Some(opening) => opening.early_picture = Some(early),
-            None if !self.has_preview => self.show_until_the_first_render(early),
-            None => return crate::needs::Needs::NOTHING,
+            None => self.show_until_the_first_render(early),
         }
         crate::needs::Needs::REBUILD
     }
@@ -260,6 +260,16 @@ impl State {
         self.set_preview(early);
         self.has_preview = true;
         self.set_open_stage(OpenStage::Embedded);
+    }
+
+    pub(crate) fn show_a_render(&mut self, picture: GpuImage, frame_px: ImageSize) {
+        if !frame_px.is_empty() {
+            self.session.shown.frame_px = frame_px;
+            self.session.shown.base_frame_px = frame_px;
+        }
+        self.set_preview(picture);
+        self.has_preview = true;
+        self.session.shown.awaited_preview = None;
     }
 
     pub(crate) fn set_open_stage(&mut self, stage: OpenStage) {
@@ -382,7 +392,7 @@ impl State {
         self.stop_showing_the_preview();
         match early_picture {
             Some(early) => self.show_until_the_first_render(early),
-            None => self.session.shown.awaited_preview = awaited_preview,
+            None => self.session.shown.awaited_preview = Some(awaited_preview),
         }
         self.session.shown.uses_binned_stage = use_binned_stage;
         self.render(Quality::Final);
