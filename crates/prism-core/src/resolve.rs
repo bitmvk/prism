@@ -479,8 +479,17 @@ impl<'r> RunView<'r> {
         layout: &crate::plan::Layout,
         stop: Option<crate::exec::Stop>,
         analysis_develop: crate::cache::AnalysisDevelop,
+        shared_content_tools_may_read: Option<u64>,
     ) -> crate::error::Result<Vec<crate::engine::ProbeSite<'r>>> {
-        crate::engine::probe_sites(self.0, src, layout, stop, None, analysis_develop)
+        crate::engine::probe_sites(
+            self.0,
+            src,
+            layout,
+            stop,
+            None,
+            analysis_develop,
+            shared_content_tools_may_read,
+        )
     }
 }
 

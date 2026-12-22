@@ -68,9 +68,14 @@ pub(crate) struct SourceInputs {
 }
 
 impl SourceInputs {
-    pub(crate) fn proxy_content(&self, res: RunView) -> &Key<ProxyContentKey> {
+    pub(crate) fn proxy_content(
+        &self,
+        res: RunView,
+        shared_content_raw_tools_may_read: Option<u64>,
+    ) -> Key<ProxyContentKey> {
         self.proxy_content
             .get_or_init(|| proxy_content_key(&self.working, res))
+            .then(shared_content_raw_tools_may_read)
     }
 }
 

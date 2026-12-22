@@ -24,14 +24,19 @@ kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 "#;
 
 fn tool(id: &str, head: &str, kind_and_params: &str, wgsl: &str) -> ToolDef {
+    tool_of_files(id, head, kind_and_params, &[("main.wgsl", wgsl)])
+}
+
+fn tool_of_files(id: &str, head: &str, kind_and_params: &str, shaders: &[(&str, &str)]) -> ToolDef {
     let manifest = crate::package::in_this_package_format(&format!(
         "id = \"{id}\"\nversion = 1\nname = \"{id}\"\nicon = \"icon.svg\"\n{head}\n{kind_and_params}"
     ));
     ToolDef::from_files(&|name| match name {
         "tool.toml" => Some(manifest.as_bytes().to_vec()),
         "icon.svg" => Some(b"<svg/>".to_vec()),
-        "main.wgsl" => Some(wgsl.as_bytes().to_vec()),
-        _ => None,
+        shader => (shaders.iter())
+            .find(|(file, _)| *file == shader)
+            .map(|(_, wgsl)| wgsl.as_bytes().to_vec()),
     })
     .expect("a tool this test wrote")
 }
@@ -148,12 +153,16 @@ impl Edited {
     }
 
     fn of_a_photo(size: Size, defs: &[ToolDef]) -> Self {
+        let source = crate::testing::flat_source("kept-between-edits", size, [0.2; 3]);
+        Self::of(source, defs)
+    }
+
+    fn of(source: SourceImage, defs: &[ToolDef]) -> Self {
         let mut registry = Registry::new(crate::registry::DeviceLimits::DESKTOP);
         for def in defs {
             registry.add_tool(def.clone()).unwrap();
         }
         let eng = KeyedEngine::new(crate::testing::gpu(), registry).engine;
-        let source = crate::testing::flat_source("kept-between-edits", size, [0.2; 3]);
         let rec = crate::testing::add_photo(&eng, source);
         Self { eng, rec }
     }
@@ -477,10 +486,149 @@ fn mask_reading(id: &str, wgsl_value: &str, params: &str) -> ToolDef {
     )
 }
 
+const FLOW_OF_THE_FIRST_DAB: &str = "core_data_at(4u)";
+const FLOWS: [f32; 2] = [0.2, 0.9];
+
+fn one_stroke_flowing(flow: f32) -> impl FnOnce(&mut Params) {
+    let stroke = Stroke {
+        flow,
+        ..stroke(0, 0.05)
+    };
+    |params| params.set("strokes", vec![stroke])
+}
+
+fn storing_the_brightness_it_sees(mut def: ToolDef) -> ToolDef {
+    def.callbacks.set_frame_probe(FrameProbe {
+        needed: None,
+        compute: Arc::new(|_, probed| {
+            let reds = probed.input.data.iter().map(|px| px[0]);
+            let brightness = reds.sum::<f32>() / probed.input.data.len() as f32;
+            Recorded::reading_everything(Ok(ProbeValue {
+                stat: [brightness, 0.0, 0.0, 0.0],
+                data: vec![],
+            }))
+        }),
+    });
+    def
+}
+
+#[test]
+fn a_probe_after_a_tool_that_reads_what_another_tool_stores_follows_edits_of_that_tool() {
+    let peeking = mask_reading("test.peeking", FLOW_OF_THE_FIRST_DAB, "");
+    let probing = storing_the_brightness_it_sees(image_filter("test.probing", ""));
+    let (brush, inside) = (brush(), halving());
+    let tools = [&peeking, &probing, &brush, &inside].map(ToolDef::clone);
+    let mut edited = Edited::with_tools(&tools);
+    let [peeking, probing, painted] =
+        [&peeking, &probing, &brush].map(|def| edited.rec.instance(def));
+    let (probing_id, brush_id) = (probing.id(), painted.id());
+    edited.under_a_mask(peeking, vec![], &inside);
+    edited.push(StackEntry::Tool(probing));
+    edited.under_a_mask(painted, vec![], &inside);
+    let half = RenderRequest::full(RenderScale::new(0.5));
+    let [first, second] = FLOWS.map(|flow| {
+        edited.set(brush_id, one_stroke_flowing(flow));
+        let live = Render::live_preview(half, brush_id, NEVER_STALE);
+        edited.eng.render(&edited.rec, &live, Working).unwrap();
+        let probed = edited.eng.frame_probe_value(&edited.rec, probing_id);
+        probed.unwrap().expect("the render probed").stat[0]
+    });
+    assert!(first > second, "{first} then {second}");
+}
+
+#[test]
+fn a_demosaic_that_reads_what_another_tool_stores_follows_edits_of_that_tool() {
+    let peeking = tool(
+        "test.demosaic",
+        "input = \"mosaic\"",
+        "[kind]\ntype = \"demosaic\"\npatterns = [[2, 2]]\noutput = \"out\"\n[[kind.passes]]\nname = \"p\"\nwgsl = \"main.wgsl\"\nwrites = { name = \"out\", format = \"rgba32f\" }",
+        &format!(
+            "fn run(ctx: PassCtx, p: Params) -> vec4f {{ return vec4f(vec3f({FLOW_OF_THE_FIRST_DAB}), 1.0); }}"
+        ),
+    );
+    let (brush, inside) = (brush(), halving());
+    let raw = crate::testing::mosaic_source("raw", PHOTO, Cfa::bayer("RGGB"), |_, _| 0.2);
+    let mut edited = Edited::of(raw, &[peeking, brush.clone(), inside.clone()]);
+    let painted = edited.rec.instance(&brush);
+    let brush_id = painted.id();
+    edited.under_a_mask(painted, vec![], &inside);
+    for scale in [RenderScale::SOURCE, RenderScale::new(0.5)] {
+        let [first, second] = FLOWS.map(|flow| {
+            edited.set(brush_id, one_stroke_flowing(flow));
+            let live = Render::live_preview(RenderRequest::full(scale), brush_id, NEVER_STALE);
+            let shown = edited.eng.render(&edited.rec, &live, Working).unwrap().0;
+            shown.data[0][0]
+        });
+        assert!(first < second, "{first} then {second} at {scale:?}");
+    }
+}
+
+#[test]
+fn a_dragged_demosaic_after_a_raw_tool_that_reads_what_another_tool_stores_follows_edits_of_it() {
+    const COPY_THEN_SCALE: &str = r#"[kind]
+type = "demosaic"
+patterns = [[2, 2]]
+output = "out"
+[[kind.passes]]
+name = "copied"
+wgsl = "copy.wgsl"
+writes = { name = "copied", format = "rgba32f" }
+[[kind.passes]]
+name = "scaled"
+wgsl = "scale.wgsl"
+reads = ["copied"]
+writes = { name = "out", format = "rgba32f" }"#;
+    let scaling = tool_of_files(
+        "test.scaling",
+        "input = \"mosaic\"",
+        &format!("{COPY_THEN_SCALE}\n{FLOATS}"),
+        &[
+            (
+                "copy.wgsl",
+                "fn run(ctx: PassCtx, p: Params) -> vec4f { return vec4f(textureLoad(core_input, ctx.px, 0).rrr, 1.0); }",
+            ),
+            (
+                "scale.wgsl",
+                "fn run(ctx: PassCtx, p: Params, copied: texture_2d<f32>) -> vec4f { return textureLoad(copied, ctx.px, 0) * (1.0 + p.strength); }",
+            ),
+        ],
+    );
+    let peeking = tool(
+        "test.peeking",
+        "input = \"mosaic\"",
+        "[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"",
+        &format!(
+            "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {{ return vec4f({FLOW_OF_THE_FIRST_DAB}); }}"
+        ),
+    );
+    let (brush, inside) = (brush(), halving());
+    let raw = crate::testing::mosaic_source("raw", PHOTO, Cfa::bayer("RGGB"), |_, _| 0.2);
+    let tools = [&scaling, &peeking, &brush, &inside].map(ToolDef::clone);
+    let mut edited = Edited::of(raw, &tools);
+    let [peeking, painted] = [&peeking, &brush].map(|def| edited.rec.instance(def));
+    let brush_id = painted.id();
+    let mut developed = edited.rec.raw().cloned().expect("a mosaic is developed");
+    let demosaic_id = developed.demosaic.id();
+    developed.tools = vec![peeking];
+    (edited.rec).edit(edited.eng.registry(), |rec| rec.set_raw(Some(developed)));
+    edited.under_a_mask(painted, vec![], &inside);
+    let [first, second] = FLOWS.map(|flow| {
+        edited.set(brush_id, one_stroke_flowing(flow));
+        let shown = [0.1, 0.2, 0.3].map(|strength| {
+            edited.set(demosaic_id, set_to("strength", strength));
+            let whole = RenderRequest::full(RenderScale::SOURCE);
+            let live = Render::live_preview(whole, demosaic_id, NEVER_STALE);
+            let shown = edited.eng.render(&edited.rec, &live, Working).unwrap().0;
+            shown.data[0][0]
+        });
+        shown[0]
+    });
+    assert!(first < second, "{first} then {second}");
+}
+
 #[test]
 fn a_tool_reading_what_another_tool_stores_follows_edits_of_that_tool() {
-    let flow_of_the_first_dab = "core_data_at(4u)";
-    let peeking = mask_reading("test.peeking", flow_of_the_first_dab, "");
+    let peeking = mask_reading("test.peeking", FLOW_OF_THE_FIRST_DAB, "");
     let (brush, inside) = (brush(), halving());
     let mut edited = Edited::with_tools(&[peeking.clone(), brush.clone(), inside.clone()]);
     let [peeking, painted] = [&peeking, &brush].map(|def| edited.rec.instance(def));
@@ -488,12 +636,8 @@ fn a_tool_reading_what_another_tool_stores_follows_edits_of_that_tool() {
     edited.under_a_mask(peeking, vec![], &inside);
     edited.under_a_mask(painted, vec![], &inside);
     let mut shown = Vec::new();
-    for flow in [0.2, 0.9] {
-        let stroke = Stroke {
-            flow,
-            ..stroke(0, 0.05)
-        };
-        edited.set(brush_id, |params| params.set("strokes", vec![stroke]));
+    for flow in FLOWS {
+        edited.set(brush_id, one_stroke_flowing(flow));
         let view = RenderRequest::full(RenderScale::SOURCE);
         let live = Render::live_preview(view, brush_id, NEVER_STALE);
         let render = || (edited.eng.render(&edited.rec, &live, Working).unwrap().0).data;

@@ -295,6 +295,7 @@ pub(crate) struct Pass {
     tiles_in_this_render: u64,
     globals_of_the_photo: CoreGlobals,
     shared_content_tools_may_read: Option<u64>,
+    shared_content_raw_tools_may_read: Option<u64>,
 }
 
 const RENDER_CALLER: Caller = Caller::Plan;
@@ -413,10 +414,14 @@ impl Pass {
         let scale = view.scale.get();
         let mut proxy_scale = view.develop.get();
         let core = eng.core_resources(&plan.uniforms.res, &ctx.hold);
-        let some_tool_may_read_what_others_share = (res.record().instances().iter())
-            .any(|tool| eng.registry().may_read_what_other_tools_share(tool.tool()));
-        let shared_content_tools_may_read =
-            some_tool_may_read_what_others_share.then(|| plan.uniforms.res.content());
+        let shared_content_read_by = |tools: Vec<&Instance>| {
+            (eng.any_may_read_what_other_tools_share(tools)).then(|| plan.uniforms.res.content())
+        };
+        let raw_tools_and_demosaic = (res.record().raw().iter())
+            .flat_map(|raw| raw.tools.iter().chain([&raw.demosaic]))
+            .collect();
+        let shared_content_tools_may_read = shared_content_read_by(res.record().instances());
+        let shared_content_raw_tools_may_read = shared_content_read_by(raw_tools_and_demosaic);
         let is_binned = matches!(src.original, Some(Original::QuickBinned { .. }));
         let data_gen = plan.layout.host_data.generation();
         assert_eq!(
@@ -435,11 +440,12 @@ impl Pass {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.caches.share(Store::Proxies);
             let slot = (inputs.working.source().id(), is_binned);
-            let proxy_content = inputs.proxy_content(res.run_view());
+            let proxy_content =
+                inputs.proxy_content(res.run_view(), shared_content_raw_tools_may_read);
             let cached = eng
                 .caches
                 .proxy(&slot, &ctx.hold)
-                .filter(|e| e.content_key == *proxy_content)
+                .filter(|e| e.content_key == proxy_content)
                 .map(|e| e.scale.get())
                 .filter(|&c| proxy_reusable(c, scale, proxy_scale));
             let stepped_scale =
@@ -480,6 +486,7 @@ impl Pass {
             tiles_in_this_render: 1,
             globals_of_the_photo,
             shared_content_tools_may_read,
+            shared_content_raw_tools_may_read,
         })
     }
 

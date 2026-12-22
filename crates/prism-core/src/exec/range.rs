@@ -39,12 +39,9 @@ impl<'a> Exec<'a> {
             self.res.key_rendered_before(ms.id),
             self.ctx.analysis_develop,
             self.pass.plan.layout.host_data.generation(),
-        )
-        .derive((
-            scale.bits(),
-            canon.size,
             self.pass.shared_content_tools_may_read,
-        ));
+        )
+        .derive((scale.bits(), canon.size));
         (key, frame, scale)
     }
 

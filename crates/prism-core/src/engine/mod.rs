@@ -665,7 +665,8 @@ mod tests {
                 res.raw_key(),
                 NOTHING_RENDERED,
                 AnalysisDevelop::DirectOrFromACachedProxy,
-                g1
+                g1,
+                None
             ),
             Engine::probe_input_key_for_entries(
                 &src,
@@ -673,7 +674,8 @@ mod tests {
                 res.raw_key(),
                 NOTHING_RENDERED,
                 AnalysisDevelop::DirectOrFromACachedProxy,
-                g2
+                g2,
+                None
             ),
             "probe_input_key must include host_data generation"
         );
