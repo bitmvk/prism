@@ -127,6 +127,7 @@ fn files_in(dir: &Path) -> BTreeSet<PathBuf> {
             true => files_in(&path),
             false => BTreeSet::from([path]),
         })
+        .filter(|path| !path.ends_with(LOCK_FILE))
         .collect()
 }
 
@@ -184,7 +185,7 @@ fn a_mask_is_written_once_and_a_later_save_writes_only_the_small_record() {
 #[test]
 fn a_record_whose_masks_are_in_files_keeps_every_field_the_record_saves() {
     let rec = record_with(PHOTO, 0.5, &[ai_mask(3), lut()]);
-    let names: Vec<&BlobRef> = rec.blobs().iter().map(|(name, _)| name).collect();
+    let names: Vec<BlobRef> = rec.blobs().iter().map(|(name, _)| name.clone()).collect();
     let mut in_files: Value = serde_json::from_slice(&record_bytes(&rec, &names).unwrap()).unwrap();
     let mut whole: Value = serde_json::from_slice(&serde_json::to_vec(&rec).unwrap()).unwrap();
     assert_eq!(
@@ -591,7 +592,12 @@ fn removals_resets_and_pastes_made_while_saves_are_queued_leave_each_record_its_
 #[test]
 fn a_missing_or_damaged_mask_file_is_reported_and_the_edit_still_in_memory_writes_it_again() {
     type Damage = fn(&Path);
-    let damages: [(&str, Damage); 5] = [
+    let damages: [(&str, Damage); 6] = [
+        ("damaged", |f| {
+            let mut bytes = std::fs::read(f).unwrap();
+            bytes.push(0);
+            std::fs::write(f, bytes).unwrap()
+        }),
         ("missing", |f| std::fs::remove_file(f).unwrap()),
         ("damaged", |f| std::fs::write(f, b"").unwrap()),
         ("damaged", |f| {
@@ -628,23 +634,258 @@ fn a_missing_or_damaged_mask_file_is_reported_and_the_edit_still_in_memory_write
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn a_record_that_does_not_say_which_masks_it_needs_is_refused() {
-    let (eng, dir) = (engine(), temp_dir("no-list"));
-    let (lib, ids) = library_of(&dir, &[PHOTO]);
-    save(&lib, ids[0], &record_with(PHOTO, 0.5, &[ai_mask(3)]));
-    let file = record_file(&dir, PHOTO);
+fn rewrite_record(app_dir: &Path, change: impl FnOnce(&mut Value)) {
+    let file = record_file(app_dir, PHOTO);
     let mut json: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    json.as_object_mut().unwrap().remove("masks_in_files");
+    change(&mut json);
     std::fs::write(&file, json.to_string()).unwrap();
-    assert!(reopened(&eng, &dir, PHOTO).is_err());
+}
+
+#[test]
+fn a_record_that_names_no_mask_or_something_else_than_a_mask_is_refused_and_keeps_its_masks() {
+    let (eng, dir) = (engine(), temp_dir("bad-names"));
+    let (lib, ids) = library_of(&dir, &[PHOTO]);
+    let hash = ai_mask(3).content_ref().0;
+    for bad in [
+        Value::Null,
+        serde_json::json!([]),
+        serde_json::json!([hash, ""]),
+        serde_json::json!([format!("../{hash}")]),
+        serde_json::json!([format!("{hash}0")]),
+        serde_json::json!([hash
+            .to_uppercase()
+            .replace(|c: char| c.is_ascii_digit(), "A")]),
+    ] {
+        save(&lib, ids[0], &record_with(PHOTO, 0.5, &[ai_mask(3)]));
+        rewrite_record(&dir, |json| json["masks_in_files"] = bad.clone());
+        let files = EditFiles::in_dir(edits_dir(&dir));
+        assert!(reopened(&eng, &dir, PHOTO).is_err(), "{bad}");
+        assert!(files.read_without_masks(&key(PHOTO)).is_err(), "{bad}");
+        let record = record_file(&dir, PHOTO);
+        files.delete_masks_no_longer_needed(&record, &[]).unwrap();
+        assert!(mask_file_of(&dir, PHOTO, &ai_mask(3)).exists(), "{bad}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_record_of_an_older_format_is_migrated_with_the_masks_in_its_files_put_back_inside() {
+    let (eng, dir) = (engine(), temp_dir("older-format"));
+    let (lib, ids) = library_of(&dir, &[PHOTO]);
+    let rec = record_with(PHOTO, 0.5, &[ai_mask(3), lut()]);
+    save(&lib, ids[0], &rec);
+    let files = EditFiles::in_dir(edits_dir(&dir));
+    let current = files.read(&key(PHOTO)).unwrap().unwrap();
+    assert_eq!(current.masks.len(), 2, "the current format hands them over");
+    let format_whose_migration_reads_the_masks = 5;
+    for older in [format_whose_migration_reads_the_masks, FORMAT_VERSION - 1] {
+        rewrite_record(&dir, |json| {
+            json["format_version"] =
+                (older + ADDED_TO_THE_FORMAT_VERSION_OF_A_RECORD_WITH_MASKS_IN_FILES).into()
+        });
+        let mut with_masks_inside = serde_json::to_value(&rec).unwrap();
+        with_masks_inside["format_version"] = older.into();
+        let migrated = eng
+            .admit(SavedRecord::from_value(with_masks_inside))
+            .unwrap();
+        assert_eq!(migrated.blobs().len(), 2);
+        let whole = files.read(&key(PHOTO)).unwrap().unwrap();
+        assert!(whole.masks.is_empty(), "format {older}: they are inside");
+        assert_eq!(whole.admit(&eng).unwrap(), migrated, "format {older}");
+        let for_a_check = files.read_without_masks(&key(PHOTO)).unwrap().unwrap();
+        assert_eq!(eng.admit(for_a_check).unwrap(), migrated, "format {older}");
+    }
+    std::fs::remove_file(mask_file_of(&dir, PHOTO, &lut())).unwrap();
+    assert!(files.read_without_masks(&key(PHOTO)).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn masks_put_back_inside_have_the_layout_records_have_held_them_in() {
+    let mask = |data| Blob {
+        width: 2,
+        height: 1,
+        channels: 1,
+        data,
+    };
+    let (ints, floats) = (
+        mask(BlobData::U8(vec![0, 255])),
+        mask(BlobData::F32(vec![0.5, 2.0])),
+    );
+    let expected = serde_json::json!({
+        ints.content_ref().0: { "width": 2, "height": 1, "channels": 1, "data": "AP8=" },
+        floats.content_ref().0: { "width": 2, "height": 1, "channels": 1, "data": [0.5, 2.0] },
+    });
+    assert_eq!(inside_a_record(vec![ints, floats]).unwrap(), expected);
+}
+
+const LONG_ENOUGH_FOR_A_RACE_TO_SHOW: Duration = Duration::from_millis(150);
+
+fn once_a_mask_is_written(meanwhile: impl Fn() + Send + Sync + 'static) {
+    let first = std::sync::Once::new();
+    on(At::AnEditFileChanged, move || first.call_once(&meanwhile));
+}
+
+fn run_beside(started: impl Fn() -> bool, work: impl FnOnce() + Send + 'static) {
+    let other_window = std::thread::spawn(work);
+    while !started() && !other_window.is_finished() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let enough = std::time::Instant::now() + LONG_ENOUGH_FOR_A_RACE_TO_SHOW;
+    while !other_window.is_finished() && std::time::Instant::now() < enough {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn until_only_this_mask_is_left(app_dir: &Path, mask: &Blob) {
+    let masks_dir = masks_dir_of(&record_file(app_dir, PHOTO));
+    let only = BTreeSet::from([mask_file_of(app_dir, PHOTO, mask)]);
+    let deadline = std::time::Instant::now() + 2 * THE_WRITER_WAITS_FOR_ANOTHER_WINDOW_AT_MOST;
+    while files_in(&masks_dir) != only {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            files_in(&masks_dir)
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_window_saving_the_same_photo_never_deletes_a_mask_another_window_is_about_to_name() {
+    let (eng, dir) = (engine(), temp_dir("two-windows-save"));
+    let [one, two] = [(); 2].map(|()| EditFiles::in_dir(edits_dir(&dir)));
+    one.write(&key(PHOTO), &record_with(PHOTO, 0.0, &[]))
+        .unwrap();
+    let two = Arc::new(two);
+    let of_one = record_with(PHOTO, 0.1, &[ai_mask(3)]);
+    once_a_mask_is_written({
+        let (dir, two) = (dir.clone(), two.clone());
+        move || {
+            let two = two.clone();
+            let its_mask = mask_file_of(&dir, PHOTO, &ai_mask(5));
+            run_beside(
+                || its_mask.exists(),
+                move || {
+                    let of_two = record_with(PHOTO, 0.2, &[ai_mask(5)]);
+                    two.write(&key(PHOTO), &of_two).unwrap()
+                },
+            )
+        }
+    });
+    one.write(&key(PHOTO), &of_one).unwrap();
+    until_only_this_mask_is_left(&dir, &ai_mask(3));
+    assert_eq!(reopened(&eng, &dir, PHOTO), Ok(Some(of_one)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_window_starting_or_removing_the_photo_deletes_no_mask_of_a_save_under_way_in_another() {
+    type InTheOtherWindow = fn(&EditFiles, &Path);
+    let happenings: [InTheOtherWindow; 2] = [
+        |files, masks_dir| files.delete_masks_left_without_a_record(masks_dir).unwrap(),
+        |files, _| files.remove(&key(PHOTO)).unwrap(),
+    ];
+    let eng = engine();
+    for happens in happenings {
+        let dir = temp_dir("two-windows-start");
+        let [one, two] = [(); 2].map(|()| Arc::new(EditFiles::in_dir(edits_dir(&dir))));
+        once_a_mask_is_written({
+            let masks_dir = masks_dir_of(&record_file(&dir, PHOTO));
+            move || {
+                let (two, masks_dir) = (two.clone(), masks_dir.clone());
+                run_beside(|| false, move || happens(&two, &masks_dir))
+            }
+        });
+        let rec = record_with(PHOTO, 0.1, &[ai_mask(3)]);
+        one.write(&key(PHOTO), &rec).unwrap();
+        std::thread::sleep(LONG_ENOUGH_FOR_A_RACE_TO_SHOW);
+        assert_eq!(reopened(&eng, &dir, PHOTO), Ok(Some(rec)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_photo_opens_at_once_while_another_window_is_slow_to_save_it() {
+    let (eng, dir) = (engine(), temp_dir("slow-other-window"));
+    let [one, two] = [(); 2].map(|()| EditFiles::in_dir(edits_dir(&dir)));
+    let before = record_with(PHOTO, 0.1, &[ai_mask(3)]);
+    one.write(&key(PHOTO), &before).unwrap();
+    let opened: Arc<Mutex<Option<(SavedEdit, Duration)>>> = Arc::default();
+    once_a_mask_is_written({
+        let opened = opened.clone();
+        move || {
+            let asked = std::time::Instant::now();
+            let saved = two.read(&key(PHOTO)).unwrap().unwrap();
+            *opened.lock().unwrap() = Some((saved, asked.elapsed()));
+        }
+    });
+    one.write(&key(PHOTO), &record_with(PHOTO, 0.2, &[ai_mask(5)]))
+        .unwrap();
+    let (saved, waited) = opened.lock().unwrap().take().unwrap();
+    assert_eq!(saved.admit(&eng).unwrap(), before);
+    assert!(
+        waited < A_LOAD_WAITS_FOR_ANOTHER_WINDOW_AT_MOST,
+        "{waited:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_window_that_never_lets_go_of_the_masks_stops_no_open_and_only_delays_a_save() {
+    let (eng, dir) = (engine(), temp_dir("stuck-window"));
+    let (mut lib, ids) = library_of(&dir, &[PHOTO]);
+    let before = record_with(PHOTO, 0.1, &[ai_mask(3)]);
+    save(&lib, ids[0], &before);
+    let stuck = std::fs::File::open(edits_dir(&dir).join(LOCK_FILE)).unwrap();
+    stuck.lock().unwrap();
+    assert_eq!(reopened(&eng, &dir, PHOTO), Ok(Some(before.clone())));
+    let after = record_with(PHOTO, 0.2, &[ai_mask(5)]);
+    lib.save_record(ids[0], &Arc::new(after.clone()), ContentVersion::next());
+    let deadline = std::time::Instant::now() + 3 * THE_WRITER_WAITS_FOR_ANOTHER_WINDOW_AT_MOST;
+    assert!(lib.wait_until_written(deadline));
+    assert!(failed(&lib.take_written()));
+    assert_eq!(reopened(&eng, &dir, PHOTO), Ok(Some(before)));
+    drop(stuck);
+    retry(&mut lib);
+    assert_eq!(reopened(&eng, &dir, PHOTO), Ok(Some(after)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn edits_are_saved_opened_and_removed_where_no_lock_can_be_had() {
+    let (eng, dir) = (engine(), temp_dir("no-lock"));
+    std::fs::create_dir_all(edits_dir(&dir).join(LOCK_FILE)).unwrap();
+    let files = EditFiles::in_dir(edits_dir(&dir));
+    for mask in [ai_mask(3), ai_mask(5)] {
+        let rec = record_with(PHOTO, 0.1, std::slice::from_ref(&mask));
+        files.write(&key(PHOTO), &rec).unwrap();
+        assert_eq!(reopened(&eng, &dir, PHOTO), Ok(Some(rec)));
+        until_only_this_mask_is_left(&dir, &mask);
+    }
+    files.remove(&key(PHOTO)).unwrap();
+    assert_eq!(files_in(&edits_dir(&dir)), BTreeSet::new());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_storage_that_syncs_no_folders_fails_no_save() {
+    let refuses_to_sync_a_folder = Path::new("/proc");
+    assert!(
+        std::fs::File::open(refuses_to_sync_a_folder)
+            .unwrap()
+            .sync_all()
+            .is_err()
+    );
+    sync_dir(refuses_to_sync_a_folder).unwrap();
 }
 
 #[test]
 fn opening_a_photo_while_its_masks_are_replaced_always_finds_a_whole_edit() {
     let (eng, dir) = (engine(), temp_dir("open-while-saving"));
     let files = EditFiles::in_dir(edits_dir(&dir));
+    let another_window = EditFiles::in_dir(edits_dir(&dir));
     let versions = [3, 5].map(|seed| record_with(PHOTO, 0.1, &[ai_mask(seed)]));
     files.write(&key(PHOTO), &versions[0]).unwrap();
     std::thread::scope(|scope| {
@@ -653,8 +894,9 @@ fn opening_a_photo_while_its_masks_are_replaced_always_finds_a_whole_edit() {
                 files.write(&key(PHOTO), &versions[save % 2]).unwrap();
             }
         });
-        for _ in 0..200 {
-            let saved = files.read(&key(PHOTO)).unwrap().unwrap();
+        for turn in 0..200 {
+            let window = [&files, &another_window][turn % 2];
+            let saved = window.read(&key(PHOTO)).unwrap().unwrap();
             assert!(versions.contains(&saved.admit(&eng).unwrap()));
         }
     });

@@ -2060,8 +2060,7 @@ impl Library {
         });
         let store = self.store.clone();
         plan.then_for_each_entry_of(dir.join(EDITS_DIR), move |e| {
-            if older_than(started, &e)
-                && let Some(disk) = &store.disk
+            if let Some(disk) = &store.disk
                 && let Err(e) = disk.delete_masks_left_without_a_record(&e.path())
             {
                 eprintln!("prism: can't delete the masks of no edit: {e}");
@@ -2075,7 +2074,11 @@ impl Library {
         );
         plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            if older_than(started, &e) && !copies.contains(&name) {
+            let older_than_this_launch = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t < started);
+            if older_than_this_launch && !copies.contains(&name) {
                 remove_file(&e.path());
             }
         });
@@ -2111,12 +2114,6 @@ impl Library {
     }
 }
 
-fn older_than(launch: std::time::SystemTime, e: &std::fs::DirEntry) -> bool {
-    e.metadata()
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| t < launch)
-}
-
 fn remove_unless_gone(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -2135,7 +2132,17 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::File::open(dir)?.sync_all()
+    match std::fs::File::open(dir)?.sync_all() {
+        Err(e) if this_storage_syncs_no_folders(&e) => Ok(()),
+        synced => synced,
+    }
+}
+
+fn this_storage_syncs_no_folders(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
