@@ -804,9 +804,8 @@ impl SourceImage {
         };
         let hashing = ContentHashing::beside_the_decode(bytes.clone());
         if let Some(raw) = crate::raw::read(bytes.clone(), max_megapixels)? {
-            let content_hash = hashing.finish();
             drop(bytes);
-            return raw.develop(id, content_hash);
+            return raw.develop(id, || hashing.finish());
         }
         let reader = image::ImageReader::new(Cursor::new(bytes.as_slice()))
             .with_guessed_format()

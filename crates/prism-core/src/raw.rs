@@ -573,7 +573,7 @@ pub fn decode_with_limit(
     max_megapixels: u32,
 ) -> Result<Option<SourceImage>, IoError> {
     read(bytes, max_megapixels)?
-        .map(|raw| raw.develop(id, content_hash))
+        .map(|raw| raw.develop(id, || content_hash))
         .transpose()
 }
 
@@ -617,7 +617,7 @@ impl ReadRaw {
     pub(crate) fn develop(
         mut self,
         id: SourceId,
-        content_hash: u64,
+        wait_for_the_content_hash: impl FnOnce() -> u64,
     ) -> Result<SourceImage, IoError> {
         self.dev.find_highlights((&self.data).into());
         let full_size = self.dev.size();
@@ -643,6 +643,7 @@ impl ReadRaw {
                 (pixels, primaries, size, original)
             }
         };
+        let content_hash = wait_for_the_content_hash();
         let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
         self.metadata.attach(&mut img);
         img.original = Some(original);
@@ -658,7 +659,7 @@ pub(crate) fn decode_full(
     const NO_CAP: u32 = 0;
     read(bytes.clone(), NO_CAP)?
         .ok_or_else(|| IoError::Decode("not a raw file".into()))?
-        .develop(id, content_hash)
+        .develop(id, || content_hash)
 }
 
 #[derive(Default)]
