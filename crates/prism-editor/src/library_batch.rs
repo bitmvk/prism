@@ -1,6 +1,6 @@
 use crate::export::{ExportChoice, ExportLocation};
 use crate::jobs::Job;
-use crate::library::{DevelopedWith, PRERENDERED_THUMB_LONG_EDGE_PX, PhotoId, ThumbWriter};
+use crate::library::{DevelopedWith, PRERENDERED_THUMB_LONG_EDGE_PX, Photo, PhotoId, ThumbWriter};
 use crate::media::Media;
 use crate::media::Thumb;
 use crate::open::{
@@ -119,6 +119,12 @@ fn holds_pixel_derived_blob(registry: &Registry, i: &Instance) -> bool {
     holds
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DecodedBy {
+    ThePaste,
+    TheRefresh,
+}
+
 pub(crate) enum Done {
     Exported {
         warning: bool,
@@ -127,12 +133,14 @@ pub(crate) enum Done {
         id: PhotoId,
         key: SourceId,
         rec: Box<EditRecord>,
+        decoded: Option<prism_core::Source>,
     },
     PastedThumbRefreshed {
         id: PhotoId,
         writer: ThumbWriter,
         developed_with: DevelopedWith,
         thumb: Result<Thumb, String>,
+        decoded_by: DecodedBy,
     },
     TheEngineWasLost,
 }
@@ -145,7 +153,7 @@ fn unless_its_engine_is_lost(eng: Arc<Engine>, job: Job<Done>) -> Job<Done> {
 }
 
 struct Open {
-    _kept_open: prism_core::Source,
+    source: prism_core::Source,
     key: SourceId,
     rec: EditRecord,
     source_exif: Option<Vec<u8>>,
@@ -186,7 +194,7 @@ fn decode(ctx: &Ctx, file: FileRead) -> Result<Open, String> {
         released,
     )?;
     Ok(Open {
-        _kept_open: source,
+        source,
         key,
         rec,
         source_exif,
@@ -233,6 +241,17 @@ fn paste_onto(eng: &Engine, file: FileRead) -> Result<PasteOnto, String> {
     };
     Ok(PasteOnto::ARecordKnownWithoutDecoding { key, rec })
 }
+
+pub(crate) fn may_need_a_decode_to_be_pasted_onto(photo: &Photo) -> bool {
+    let extension = std::path::Path::new(&photo.name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    let named_like_a_picture =
+        extension.is_some_and(|e| EXTENSIONS_OF_PICTURES_THAT_ARE_NEVER_RAWS.contains(&e.as_str()));
+    !photo.edited && !named_like_a_picture
+}
+
+const EXTENSIONS_OF_PICTURES_THAT_ARE_NEVER_RAWS: &[&str] = &["png", "jpg", "jpeg", "webp", "exr"];
 
 pub(crate) fn export_job(
     ctx: Ctx,
@@ -320,11 +339,11 @@ fn paste(
     store: &dyn EditStore,
     copied: &Copied,
 ) -> Result<Done, String> {
-    let (key, mut rec) = match paste_onto(&ctx.eng, read(ctx, handle, store)?)? {
-        PasteOnto::ARecordKnownWithoutDecoding { key, rec } => (key, rec),
+    let (key, mut rec, decoded) = match paste_onto(&ctx.eng, read(ctx, handle, store)?)? {
+        PasteOnto::ARecordKnownWithoutDecoding { key, rec } => (key, rec, None),
         PasteOnto::AFileThatHasToBeDecoded(file) => {
             let o = decode(ctx, file)?;
-            (o.key, o.rec)
+            (o.key, o.rec, Some(o.source))
         }
     };
     copied.paste_into(ctx.eng.registry(), &mut rec);
@@ -344,6 +363,7 @@ fn paste(
         id,
         key,
         rec: Box::new(rec),
+        decoded,
     })
 }
 
@@ -371,6 +391,28 @@ pub(crate) fn refresh_pasted_thumb_job(
             writer,
             developed_with: ctx.developed_with,
             thumb,
+            decoded_by: DecodedBy::TheRefresh,
+        })
+    })
+}
+
+pub(crate) fn thumb_of_the_pasted_decode_job(
+    eng: Arc<Engine>,
+    id: PhotoId,
+    decoded: prism_core::Source,
+    rec: Arc<EditRecord>,
+    writer: ThumbWriter,
+    developed_with: DevelopedWith,
+) -> Job<Done> {
+    Box::new(move || {
+        let thumb = guard(|| pasted_thumb(&eng, &rec), |p| format!("it crashed ({p})"));
+        drop(decoded);
+        Ok(Done::PastedThumbRefreshed {
+            id,
+            writer,
+            developed_with,
+            thumb,
+            decoded_by: DecodedBy::ThePaste,
         })
     })
 }

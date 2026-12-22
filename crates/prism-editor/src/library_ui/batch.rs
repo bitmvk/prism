@@ -307,6 +307,14 @@ pub(crate) fn start_batch(s: &mut State, kind: BatchKind) {
     }
     let selected = s.lib.selection.len();
     stop_selecting(s);
+    if kind == BatchKind::Paste {
+        ids.sort_by_key(|&id| {
+            s.lib
+                .library
+                .get(id)
+                .is_some_and(library_batch::may_need_a_decode_to_be_pasted_onto)
+        });
+    }
     if ids.is_empty() {
         let msg = if missing == selected {
             "The selected originals are missing"
@@ -649,6 +657,8 @@ pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
 pub(super) fn land_batch(s: &mut State) -> bool {
     let done = s.lib.batch_jobs.take_done();
     let landed = !done.is_empty();
+    let developed_with = s.what_a_photo_opened_now_would_be_developed_with();
+    let eng = s.engine.cloned().filter(|eng| !eng.is_gpu_lost());
     for (id, r) in done {
         let r = match r {
             Ok(Done::PastedThumbRefreshed {
@@ -656,8 +666,14 @@ pub(super) fn land_batch(s: &mut State) -> bool {
                 writer,
                 developed_with,
                 thumb,
+                decoded_by,
             }) => {
                 show_the_refreshed_thumb(s, id, writer, developed_with, thumb);
+                if decoded_by == library_batch::DecodedBy::ThePaste
+                    && let Some(b) = s.lib.batch.as_mut()
+                {
+                    b.in_flight -= 1;
+                }
                 continue;
             }
             r => r,
@@ -703,15 +719,36 @@ pub(super) fn land_batch(s: &mut State) -> bool {
             Ok(Done::Pasted { id, .. }) if s.lib.library.get(id).is_none() => {
                 b.failed.push("a photo was removed".into());
             }
-            Ok(Done::Pasted { id, key, rec }) => {
+            Ok(Done::Pasted {
+                id,
+                key,
+                rec,
+                decoded,
+            }) => {
                 b.done += 1;
                 s.lib.library.note_opened(id, &key, true);
+                let rec = Arc::new(*rec);
                 s.lib
                     .library
-                    .save_record(id, &Arc::new(*rec), ContentVersion::default());
+                    .save_record(id, &rec, ContentVersion::default());
                 let owed = &mut s.lib.pasted_thumbs_to_refresh;
                 owed.retain(|&queued| queued != id);
-                owed.push_back(id);
+                match decoded.zip(eng.clone()) {
+                    Some((decoded, eng)) => {
+                        let writer = s.lib.library.thumb_writer(id);
+                        let job = library_batch::thumb_of_the_pasted_decode_job(
+                            eng,
+                            id,
+                            decoded,
+                            rec,
+                            writer,
+                            developed_with,
+                        );
+                        s.lib.batch_jobs.push_back(id, job);
+                        b.in_flight += 1;
+                    }
+                    None => owed.push_back(id),
+                }
             }
             Ok(Done::PastedThumbRefreshed { .. }) => unreachable!("shown before the batch is read"),
             Err(e) => {

@@ -6412,6 +6412,67 @@ fn a_paste_onto_pictures_saves_every_edit_without_decoding_one() {
 }
 
 #[test]
+fn each_raw_without_a_record_is_decoded_once_and_saved_before_its_thumbnail() {
+    let dir = temp_dir("paste-raws");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let media = FakeMedia::with(vec![
+        (item("fake:a", "a.png", "Camera", now), png(160, 100, 40)),
+        (
+            item("fake:x", "x.dng", "Raw", now - 10),
+            crate::app_tests::synthetic_dng(64, 48),
+        ),
+        (
+            item("fake:y", "y.dng", "Raw", now - 20),
+            crate::app_tests::synthetic_dng(80, 48),
+        ),
+        (
+            item("fake:c", "c.png", "Camera", now - 30),
+            png(100, 160, 140),
+        ),
+    ]);
+    let mut rt = app_with_small_tiles(media, &dir);
+    let uris = ["fake:a", "fake:x", "fake:y", "fake:c"];
+    import(&mut rt, &uris);
+    settle(&mut rt, "imported", idle);
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 0.8);
+    settle(&mut rt, "edited", idle);
+    leave_editor(&mut rt);
+    settle(&mut rt, "left", idle);
+    let [source, x, y, picture] = uris.map(|u| photo_id(&rt.state, u));
+    copy_and_select(&mut rt, source, &[x, y, picture]);
+    let decodes = told_when_reached(crate::test_seam::At::FileDecodeStarting);
+    let (rendering, release) = hold_at(crate::test_seam::At::PastedThumbRefreshStarted);
+    rt.update(|s, _| {
+        crate::library_ui::batch::start_batch(s, crate::library_ui::batch::BatchKind::Paste)
+    });
+    wait_for(&mut rt, "the first thumbnail of a decode", |_| {
+        rendering.try_recv().is_ok()
+    });
+    wait_for(&mut rt, "written", |rt| !rt.state.lib.library.writing());
+    assert!(record_on_disk(&dir, picture), "it needed no decode");
+    let raws_saved = [x, y].into_iter().filter(|&id| record_on_disk(&dir, id));
+    assert_eq!(raws_saved.count(), 1);
+    assert_eq!(decodes.try_iter().count(), 1, "one raw at a time");
+    drop(release);
+    settle(&mut rt, "pasted and refreshed", idle);
+    assert_eq!(
+        decodes.try_iter().count(),
+        2,
+        "the other raw, and the picture's thumbnail"
+    );
+    let with = rt.state.what_a_photo_opened_now_would_be_developed_with();
+    for id in [x, y, picture] {
+        assert!(rt.state.lib.library.has_thumb_of_the_develop(id, with));
+    }
+    assert!(toast_text(&rt.state).starts_with("Pasted edits onto 3 photos"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_pasted_thumbnail_that_could_not_be_refreshed_stays_old_until_the_library_develops_it() {
     let mut paste = PasteOverDarkEdit::selected("paste-refresh-fails");
     crate::test_seam::on(crate::test_seam::At::PastedThumbRefreshStarted, || {
