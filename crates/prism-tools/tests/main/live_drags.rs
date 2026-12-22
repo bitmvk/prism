@@ -813,7 +813,7 @@ const MEASURED_DRAGS: [MeasuredDrag; 22] = [
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
         step: Step::Param(|p, at| p.set("shift", 6.0 * at - 2.0)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [34, 136, 34],
+        steady_dispatches_in_each_view: [29, 136, 29],
     },
     MeasuredDrag {
         what: "Tone Exposure under a Subject and a Brush",

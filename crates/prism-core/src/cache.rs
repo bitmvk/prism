@@ -860,7 +860,7 @@ impl Caches {
         };
         let now_and_before = outputs.iter().zip(&seen.outputs);
         for (changed, (now, before)) in seen.changed.iter_mut().zip(now_and_before) {
-            *changed |= now.is_some() && before.is_some() && now != before;
+            *changed |= now != before;
         }
         seen.outputs = outputs;
         Some(seen.changed.clone())
