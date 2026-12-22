@@ -5147,6 +5147,7 @@ fn off_screen(job: tiles::TileBatchJob) -> tiles::TileBatchJob {
 }
 
 fn namespaces_rendered_after_asking_for_both(
+    edited_batches_on_screen_waiting: usize,
     original_view_of: impl Fn(tiles::TilesInView) -> tiles::TilesInView,
 ) -> Vec<(tiles::TileNamespace, bool)> {
     let rt = opened();
@@ -5167,7 +5168,10 @@ fn namespaces_rendered_after_asking_for_both(
         ty1: 0,
         ..off_screen(a_whole_level_batch(&rt, &photo))
     };
-    worker.set_jobs(edited_view, vec![edited, prefetch]);
+    let mut edited_jobs = vec![edited, prefetch];
+    edited_jobs
+        .extend((0..edited_batches_on_screen_waiting).map(|_| a_whole_level_batch(&rt, &photo)));
+    worker.set_jobs(edited_view, edited_jobs);
     wait_for(&started, "the visible batch starts");
     let original = of_the_original(a_whole_level_batch(&rt, &photo));
     let original_view = original_view_of(the_view_of(&rt, &original));
@@ -5189,7 +5193,7 @@ fn asking_for_the_original_of_the_same_view_keeps_the_edited_work_and_renders_it
 {
     use tiles::TileNamespace::{Edited, Original};
     assert_eq!(
-        namespaces_rendered_after_asking_for_both(|view| view),
+        namespaces_rendered_after_asking_for_both(0, |view| view),
         [(Edited, true), (Original, true), (Edited, false)]
     );
 }
@@ -5202,7 +5206,7 @@ fn asking_for_the_original_of_another_view_drops_the_edited_work() {
         ..view
     };
     assert_eq!(
-        namespaces_rendered_after_asking_for_both(panned),
+        namespaces_rendered_after_asking_for_both(0, panned),
         [(Original, true)]
     );
 }
@@ -5215,8 +5219,22 @@ fn asking_for_the_original_of_a_newer_version_drops_the_edited_work() {
         ..view
     };
     assert_eq!(
-        namespaces_rendered_after_asking_for_both(newer),
+        namespaces_rendered_after_asking_for_both(0, newer),
         [(Original, true)]
+    );
+}
+
+#[test]
+fn what_was_asked_for_last_goes_ahead_of_other_waiting_work_on_screen() {
+    use tiles::TileNamespace::{Edited, Original};
+    assert_eq!(
+        namespaces_rendered_after_asking_for_both(1, |view| view),
+        [
+            (Edited, true),
+            (Original, true),
+            (Edited, true),
+            (Edited, false)
+        ]
     );
 }
 

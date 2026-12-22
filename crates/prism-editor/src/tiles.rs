@@ -1169,10 +1169,13 @@ impl TileQueue {
         self.asked_for[Self::ns_idx(ns)] = Some(view);
     }
 
-    fn put_the_visible_work_first(&mut self) {
-        self.pending
-            .make_contiguous()
-            .sort_by_key(|queued| !queued.job.is_visible);
+    fn put_the_visible_work_first(&mut self, asked_now: TileNamespace) {
+        self.pending.make_contiguous().sort_by_key(|queued| {
+            (
+                !queued.job.is_visible,
+                queued.job.grid.namespace != asked_now,
+            )
+        });
     }
 
     fn cancellation_for(&self, ns: TileNamespace) -> Epoch {
@@ -1350,7 +1353,7 @@ impl TileWorker {
             let epoch = g.epoch_for(j.grid.namespace);
             g.pending.push_back(Queued { epoch, job: j });
         }
-        g.put_the_visible_work_first();
+        g.put_the_visible_work_first(view.grid.namespace);
         drop(g);
         self.shared.work.notify_one();
     }
