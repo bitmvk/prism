@@ -295,52 +295,37 @@ fn a_record_that_names_a_mask_by_hand_keeps_it_inside() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-enum Change {
-    Saves(EditRecord),
-    RemovesThePhoto,
-}
-
 #[test]
 fn a_crash_between_any_two_steps_leaves_the_edit_as_it_was_before_or_after() {
     let eng = engine();
     let (one, other) = (ai_mask(3), ai_mask(5));
     let masked = |amount, masks: &[&Blob]| {
-        let masks: Vec<Blob> = masks.iter().map(|m| Blob::clone(m)).collect();
+        let masks: Vec<Blob> = masks.iter().copied().cloned().collect();
         record_with(PHOTO, amount, &masks)
     };
     let cases = [
-        (
-            "first save",
-            None,
-            Change::Saves(masked(0.2, &[&one, &other])),
-            3,
-        ),
+        ("first save", None, Some(masked(0.2, &[&one, &other])), 3),
         (
             "slider",
             Some(masked(0.1, &[&one])),
-            Change::Saves(masked(0.2, &[&one])),
+            Some(masked(0.2, &[&one])),
             1,
         ),
         (
             "rebake",
             Some(masked(0.1, &[&one])),
-            Change::Saves(masked(0.1, &[&other])),
+            Some(masked(0.1, &[&other])),
             3,
         ),
         (
             "drop",
             Some(masked(0.1, &[&one, &other])),
-            Change::Saves(masked(0.1, &[])),
+            Some(masked(0.1, &[])),
             3,
         ),
-        (
-            "remove",
-            Some(masked(0.1, &[&one, &other])),
-            Change::RemovesThePhoto,
-            3,
-        ),
+        ("remove", Some(masked(0.1, &[&one, &other])), None, 3),
     ];
-    for (what, before, change, steps) in cases {
+    for (what, before, after, steps) in cases {
         for before_was_saved_by_an_earlier_version in [false, true] {
             let dir = temp_dir("crash");
             let (mut lib, ids) = library_of(&dir, &[PHOTO]);
@@ -363,17 +348,13 @@ fn a_crash_between_any_two_steps_leaves_the_edit_as_it_was_before_or_after() {
                     left_behind.push(to);
                 }
             });
-            let after = match &change {
-                Change::Saves(rec) => {
-                    save(&lib, ids[0], rec);
-                    Some(rec.clone())
-                }
-                Change::RemovesThePhoto => {
+            match &after {
+                Some(rec) => drop(save(&lib, ids[0], rec)),
+                None => {
                     lib.remove(ids[0]);
                     lib.flush();
-                    None
                 }
-            };
+            }
             on(At::AnEditFileChanged, || ());
             let left_behind = std::mem::take(&mut *left_behind.lock().unwrap());
             if !before_was_saved_by_an_earlier_version {
@@ -392,7 +373,7 @@ fn a_crash_between_any_two_steps_leaves_the_edit_as_it_was_before_or_after() {
                     );
                 }
             }
-            assert_eq!(reopened(&eng, &dir, PHOTO), Ok(after), "{what}");
+            assert_eq!(reopened(&eng, &dir, PHOTO), Ok(after.clone()), "{what}");
             for dir in [dir, crashed] {
                 let _ = std::fs::remove_dir_all(&dir);
             }
