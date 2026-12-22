@@ -1229,7 +1229,7 @@ fn words(code_without_comments: &str) -> Vec<Word<'_>> {
     static TOKEN: OnceLock<Regex> = OnceLock::new();
     let token = TOKEN.get_or_init(|| {
         Regex::new(
-            r"(?<word>[\p{XID_Start}_]\p{XID_Continue}*)|(?<number>[0-9][0-9A-Za-z_.]*)|[{}]",
+            r"(?<attribute_that_takes_names_of_wgsl>@\s*(?:builtin|interpolate|diagnostic)\s*\([^)]*\))|(?<word>[\p{XID_Start}_]\p{XID_Continue}*)|(?<number>[0-9][0-9A-Za-z_.]*)|[{}]",
         )
         .unwrap()
     });
@@ -1267,10 +1267,10 @@ fn words(code_without_comments: &str) -> Vec<Word<'_>> {
     words
 }
 
-fn module_constants<'s>(words: &[Word<'s>]) -> HashSet<&'s str> {
+fn module_constants_and_aliases<'s>(words: &[Word<'s>]) -> HashSet<&'s str> {
     (words.windows(2))
         .filter(|pair| {
-            pair[0].text == "const"
+            matches!(pair[0].text, "const" | "alias")
                 && pair[0].scope == Scope::Module
                 && !pair[0].names_an_attribute()
         })
@@ -1289,12 +1289,12 @@ pub(crate) fn mangle_names(
         .collect();
     let code = without_comments(block);
     let words = words(&code);
-    let constants_naga_drops_when_untyped = module_constants(&words);
+    let names_naga_drops_from_some = module_constants_and_aliases(&words);
     let mut out = String::with_capacity(block.len() + 64);
     let mut last = 0;
     for word in &words {
         let is_the_tools =
-            names.contains(word.text) || constants_naga_drops_when_untyped.contains(word.text);
+            names.contains(word.text) || names_naga_drops_from_some.contains(word.text);
         if is_the_tools && !word.names_a_struct_member() && !word.names_an_attribute() {
             out.push_str(&block[last..word.range.start]);
             out.push_str(prefix);
@@ -1614,5 +1614,65 @@ mod tests {
              fn t0_g(s: t0_S) -> f32 { return s.radius * t0_radius + s.f.x * t0_f + 1.0f + 0x0f + t0_größe + t0_gr; }"
         );
         parse(&mangled).unwrap();
+    }
+
+    #[test]
+    fn mangling_prefixes_aliases_of_builtin_types_of_structs_and_of_other_aliases() {
+        let block = "struct S { a: f32 }\nalias Weight = f32;\nalias Pixel = PixelCtx;\nalias Same = S;\nalias Again = Weight;\n\
+                     fn f(at: Pixel, s: Same) -> Again { return s.a; }";
+        let mangled = mangle(block, "t0_").unwrap();
+        assert_eq!(
+            mangled,
+            "struct t0_S { a: f32 }\nalias t0_Weight = f32;\nalias t0_Pixel = PixelCtx;\nalias t0_Same = t0_S;\nalias t0_Again = t0_Weight;\n\
+             fn t0_f(at: t0_Pixel, s: t0_Same) -> t0_Again { return s.a; }"
+        );
+    }
+
+    #[test]
+    fn mangling_leaves_the_names_attributes_take_from_wgsl_to_wgsl() {
+        let block = "const local_invocation_id = 2.0;\nconst linear = 3.0;\nconst center = 4.0;\nconst size = 8;\n\
+                     struct I { @location(0) @interpolate(linear, center) x: f32 }\n\
+                     @fragment fn shown(i: I) -> @location(0) vec4f { return vec4f(i.x * linear * center); }\n\
+                     @compute @workgroup_size(size) fn run(@ builtin( local_invocation_id ) id: vec3u) { let x = f32(id.x) * local_invocation_id; }";
+        let mangled = mangle(block, "t0_").unwrap();
+        assert_eq!(
+            mangled,
+            "const t0_local_invocation_id = 2.0;\nconst t0_linear = 3.0;\nconst t0_center = 4.0;\nconst t0_size = 8;\n\
+             struct t0_I { @location(0) @interpolate(linear, center) x: f32 }\n\
+             @fragment fn shown(i: t0_I) -> @location(0) vec4f { return vec4f(i.x * t0_linear * t0_center); }\n\
+             @compute @workgroup_size(t0_size) fn run(@ builtin( local_invocation_id ) id: vec3u) { let x = f32(id.x) * t0_local_invocation_id; }"
+        );
+        parse(&mangled).unwrap();
+    }
+
+    #[test]
+    fn wgsl_itself_refuses_a_constant_named_like_an_address_space_an_access_mode_or_a_format() {
+        for (name, use_of_the_name) in [
+            ("uniform", "@group(1) @binding(0) var<uniform> u: vec4f;"),
+            ("private", "var<private> u: vec4f;"),
+            (
+                "read",
+                "@group(1) @binding(0) var<storage, read> u: array<f32>;",
+            ),
+            (
+                "write",
+                "@group(1) @binding(0) var u: texture_storage_2d<rgba32float, write>;",
+            ),
+            (
+                "rgba32float",
+                "@group(1) @binding(0) var u: texture_storage_2d<rgba32float, write>;",
+            ),
+            (
+                "function",
+                "fn g(p: ptr<function, f32>) -> f32 { return *p; }",
+            ),
+        ] {
+            let block = format!("{use_of_the_name}\nconst {name} = 1.0;");
+            let refused = mangle(&block, "t0_").expect_err(name).message;
+            assert!(
+                refused.contains(&format!("`{name}` resolves to a declaration")),
+                "{refused}"
+            );
+        }
     }
 }

@@ -9,7 +9,8 @@ const PATCH_TOOL: &str = "test.patch";
 const PATCH_WGSL: &str = "
 const LIGHT_OF_MIDDLE_GREY = 0.5;
 const radius = 0.25;
-fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
+alias Place = PixelCtx;
+fn apply(px: vec4f, ctx: Place, p: Params) -> vec4f {
     const HALF = 0.5;
     return vec4f(px.rgb * (LIGHT_OF_MIDDLE_GREY + radius + p.radius * HALF), px.a);
 }
