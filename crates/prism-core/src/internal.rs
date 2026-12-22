@@ -251,10 +251,10 @@ fn unit<P: InternalParams>(file: &str, outputs: &[(&str, Bind)]) -> ShaderUnit {
         output_decls(outputs),
         expanded_internal_wgsl(file)
     );
-    let module =
-        crate::wgsl::validate(&src).unwrap_or_else(|e| panic!("internal shader invalid:\n{e}"));
+    let validated = crate::wgsl::ValidatedModule::of_source(&src)
+        .unwrap_or_else(|e| panic!("internal shader invalid:\n{e}"));
     let g2 = outputs.iter().map(|(_, b)| b.clone()).collect();
-    ShaderUnit::core(src, module, vec![Bind::RingUniform], g2)
+    ShaderUnit::core(src, validated, vec![Bind::RingUniform], g2)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -1,11 +1,15 @@
 use crate::autosave::{Autosave, SaveDue};
 use crate::bento::{self, Band, Layout};
+use crate::device_memory::export_photos_at_once;
 use crate::document::ContentVersion;
 use crate::jobs::{AppWake, Background, Job, Jobs};
 use crate::library::{
     self, FailureCause, Library, LibraryRevision, OncePlaced, Photo, PhotoId, PlacedImport,
     THUMB_BUCKETS, Written,
 };
+#[cfg(test)]
+use crate::library_batch::line::Stage;
+use crate::library_batch::line::{ExportLine, ItsEngine};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::{
@@ -277,6 +281,7 @@ pub(crate) struct LibraryUi {
     pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) batch: Option<Batch>,
     batch_jobs: Jobs<PhotoId, Done>,
+    export_line: Arc<ExportLine>,
     aspect_todo: VecDeque<PhotoId>,
     aspect_jobs: Jobs<String, Vec<(PhotoId, Option<f32>)>>,
     aspect_reading: Vec<PhotoId>,
@@ -329,7 +334,8 @@ impl LibraryUi {
             confirm: None,
             copied: None,
             batch: None,
-            batch_jobs: wake.pool("prism-batch", BATCH_JOBS_AT_ONCE),
+            batch_jobs: wake.pool("prism-batch", export_photos_at_once()),
+            export_line: ExportLine::new(wake.clone()),
             aspect_todo: VecDeque::new(),
             aspect_jobs: wake.pool("prism-aspects", 1),
             aspect_found: Vec::new(),
@@ -602,6 +608,16 @@ impl LibraryUi {
     #[cfg(test)]
     pub(crate) fn unknown(&self) -> &HashSet<PhotoId> {
         &self.unknown
+    }
+
+    #[cfg(test)]
+    pub(crate) fn export_stage_of(&self, id: PhotoId) -> Option<Stage> {
+        self.export_line.stage_of(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn export_line(&self) -> Arc<ExportLine> {
+        Arc::clone(&self.export_line)
     }
 
     #[cfg(test)]
@@ -1033,7 +1049,7 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
     let id = photo_on_stage(s)?;
     let flight = s.lib.flight.as_ref().filter(|f| f.id == id);
     let aspect = match flight {
-        _ if s.has_preview => lay.aspect,
+        _ if s.picture_on_stage().is_some() => lay.aspect,
         Some(f) => crate::geometry::Aspect::of_ratio(f.aspect),
         None => crate::geometry::Aspect::of_ratio(s.lib.library.get(id)?.aspect_or_assumed()),
     };
@@ -1087,7 +1103,7 @@ fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let ours = photo_on_stage(s) == Some(f.id);
-    if s.has_preview || !ours || s.lib.screen() != Screen::Editor {
+    if s.picture_on_stage().is_some() || !ours || s.lib.screen() != Screen::Editor {
         s.lib.flight = None;
         return true;
     }

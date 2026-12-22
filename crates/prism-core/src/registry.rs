@@ -357,11 +357,14 @@ fn assemble_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
         msg: e.message,
         unresolved_name: e.unresolved_name,
     };
+    let checked = |unit: Result<ShaderUnit, crate::wgsl::ShaderError>| {
+        unit.map(ShaderUnit::without_its_validated_module)
+    };
     match &def.kind {
         ToolKind::Brush(_) => {
-            let mut units = vec![dab_unit(def).map_err(|e| shader(None, e))?];
+            let mut units = vec![checked(dab_unit(def)).map_err(|e| shader(None, e))?];
             if looks_under_its_dabs(&units[0]) {
-                units.push(image_under_dabs_unit(def).map_err(|e| shader(None, e))?);
+                units.push(checked(image_under_dabs_unit(def)).map_err(|e| shader(None, e))?);
             }
             Ok(units)
         }
@@ -372,10 +375,12 @@ fn assemble_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
                 _ => (crate::wgsl::WORKING, false),
             };
             Ok(vec![
-                pixel_unit(&[def], fmt, mask).map_err(|e| shader(None, e))?,
+                checked(pixel_unit(&[def], fmt, mask)).map_err(|e| shader(None, e))?,
             ])
         }
-        ToolKind::Geometry(_) => Ok(vec![geometry_unit(&[def]).map_err(|e| shader(None, e))?]),
+        ToolKind::Geometry(_) => Ok(vec![
+            checked(geometry_unit(&[def])).map_err(|e| shader(None, e))?,
+        ]),
         ToolKind::Filter(_) | ToolKind::Demosaic(_) => {
             let g = def.kind.graph().unwrap();
             let mut units = Vec::with_capacity(g.passes.len() + 1);
@@ -386,12 +391,12 @@ fn assemble_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
                     crate::wgsl::WORKING
                 };
                 units.push(
-                    pixel_unit(&[def], fmt, def.output == ToolOutput::Mask)
+                    checked(pixel_unit(&[def], fmt, def.output == ToolOutput::Mask))
                         .map_err(|e| shader(Some("pixel"), e))?,
                 );
             }
             for p in &g.passes {
-                units.push(pass_unit(def, g, p).map_err(|e| shader(Some(&p.name), e))?);
+                units.push(checked(pass_unit(def, g, p)).map_err(|e| shader(Some(&p.name), e))?);
             }
             Ok(units)
         }

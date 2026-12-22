@@ -1,6 +1,7 @@
 use super::*;
 use crate::app_tests::{idle, settle, settle_still, tap, toast_text};
 use crate::library::{PhotoId, THUMB_BUCKETS};
+use crate::library_batch::line::Stage;
 use crate::library_ui::desk::screen::folder_row_key;
 use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
@@ -474,7 +475,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
 }
 
 fn element_pixels(rt: &Rt, key: &str) -> (u32, u32) {
-    let id = PhotoId::numbered(key.rsplit('-').next().unwrap().parse().unwrap());
+    let id = PhotoId::for_test(key.rsplit('-').next().unwrap().parse().unwrap());
     let px = rt.state.lib_thumb(id).expect("thumbnail requested");
     px.with_rgba(|w, h, _| (w, h)).unwrap_or((0, 0))
 }
@@ -858,6 +859,7 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
         "leaving the editor lets go of the photo"
     );
     assert_eq!(rt.state.lib.editing, None);
+    settle(&mut rt, "a is closed and taps are let through", idle);
 
     media.remove("fake:c");
     tap(&mut rt, &ThumbKey::Library(c).cell_key());
@@ -1484,6 +1486,39 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
 }
 
 #[test]
+fn an_export_encodes_holding_only_the_photo_the_editor_still_has_open() {
+    let media = phone();
+    media.exports.heic.store(true, Ordering::SeqCst);
+    let mut rt = app_on(media.clone(), None);
+    rt.update(|s, _| s.settings.export_format = crate::export::FileFormat::Heic);
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && idle(s));
+    let eng = rt.state.engine.cloned().unwrap();
+    let sources_while_encoding = Arc::new(Mutex::new(Vec::new()));
+    let counted = sources_while_encoding.clone();
+    let counting = eng.clone();
+    *media.exports.when_a_heic_is_encoded.lock().unwrap() = Some(Box::new(move || {
+        counted.lock().unwrap().push(counting.source_count());
+    }));
+
+    crate::app_tests::export_now(&mut rt);
+    settle(&mut rt, "written with the photo open", |s| {
+        toast_text(s).starts_with("Exported") && idle(s)
+    });
+    let held = eng.hold_renders();
+    crate::app_tests::export_now(&mut rt);
+    rt.frame(1.0 / 60.0);
+    escape(&mut rt);
+    assert!(rt.state.session.doc.rec().is_none());
+    drop(held);
+    wait_for(&mut rt, "written after leaving", |_| {
+        media.exports.files.lock().unwrap().len() == 2
+    });
+
+    assert_eq!(*sources_while_encoding.lock().unwrap(), [1, 0]);
+}
+
+#[test]
 fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c"]);
@@ -1943,8 +1978,8 @@ fn settings_choose_the_export_folder_and_go_back_to_the_album() {
         !has(&rt, "settings-dialog"),
         "the dialog gives way to the picker"
     );
-    settle(&mut rt, "the picked folder", |s| {
-        s.settings.export_location == folder
+    settle(&mut rt, "the picked folder is on disk", |s| {
+        s.settings.export_location == folder && idle(s)
     });
     rt.frame(0.0);
     assert_eq!(text_of(&rt, "setting-export-where-detail"), "Exports");
@@ -2886,6 +2921,29 @@ fn a_batch_waiting_for_the_engine_says_so_and_starts_as_the_engine_is_set() {
 }
 
 #[test]
+fn one_pass_queues_one_export_job_even_if_that_photo_has_already_opened() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    export_three_and_wait_for_a_lost_engine(&mut rt, &media);
+    let line = rt.state.lib.export_line();
+    crate::test_seam::on(crate::test_seam::At::BatchJobQueued, move || {
+        let gives_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while line.someone_is_opening() {
+            assert!(
+                std::time::Instant::now() < gives_up,
+                "the queued job never opened its photo"
+            );
+            std::thread::yield_now();
+        }
+    });
+    let keyed = crate::render::make_engine(crate::render::own_gpu().unwrap()).unwrap();
+    rt.state.set_engine(keyed);
+    assert_eq!(rt.state.lib.batch.as_ref().map(|b| b.jobs_built()), Some(1));
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 3 photos");
+}
+
+#[test]
 fn a_batch_waiting_for_an_engine_that_cannot_start_ends_with_the_photos_not_started_skipped() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);
@@ -3042,6 +3100,108 @@ fn a_stopped_batch_whose_running_job_loses_the_engine_finishes_with_it_skipped_a
         media.exports.files.lock().unwrap().is_empty(),
         "nothing is exported once the engine returns"
     );
+}
+
+fn hold_the_first_encode(media: &FakeMedia) -> std::sync::mpsc::Sender<()> {
+    media.exports.heic.store(true, Ordering::SeqCst);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let first_is_still_to_come = AtomicBool::new(true);
+    *media.exports.when_a_heic_is_encoded.lock().unwrap() = Some(Box::new(move || {
+        if first_is_still_to_come.swap(false, Ordering::SeqCst) {
+            let _ = held.recv();
+        }
+    }));
+    release
+}
+
+fn export_three_as_heic_with_the_first_held_while_it_encodes(
+    rt: &mut Rt,
+    media: &FakeMedia,
+) -> std::sync::mpsc::Sender<()> {
+    let release = hold_the_first_encode(media);
+    rt.update(|s, _| s.settings.export_format = crate::export::FileFormat::Heic);
+    import(rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(rt, "imported", idle);
+    let ids = ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u));
+    long_press(rt, &ThumbKey::Library(ids[0]).cell_key());
+    for id in &ids[1..] {
+        tap(rt, &ThumbKey::Library(*id).cell_key());
+    }
+    tap(rt, "library-export");
+    let eng = rt.state.engine.get().unwrap().clone();
+    settle(rt, "the photo behind rendered and let go of", |s| {
+        s.lib.export_stage_of(ids[1]) == Some(Stage::Rendering) && eng.source_count() == 0
+    });
+    release
+}
+
+fn exported_names(media: &FakeMedia) -> Vec<String> {
+    let files = media.exports.files.lock().unwrap();
+    files.iter().map(|file| file.name.clone()).collect()
+}
+
+#[test]
+fn the_photo_behind_an_encoding_one_is_rendered_and_files_are_written_in_order() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    let release = export_three_as_heic_with_the_first_held_while_it_encodes(&mut rt, &media);
+    assert!(
+        exported_names(&media).is_empty(),
+        "nothing is written ahead of the first photo"
+    );
+    drop(release);
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 3 photos");
+    assert_eq!(exported_names(&media), ["a.heic", "c.heic", "d.heic"]);
+}
+
+#[test]
+fn stopping_a_batch_finishes_the_photo_under_way_and_skips_the_one_rendered_ahead() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    let release = export_three_as_heic_with_the_first_held_while_it_encodes(&mut rt, &media);
+    tap(&mut rt, "library-batch-stop");
+    drop(release);
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 1 photo, 2 skipped");
+    assert_eq!(exported_names(&media), ["a.heic"]);
+}
+
+#[test]
+fn a_photo_opened_ahead_of_one_that_loses_the_engine_goes_back_behind_it() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    on_an_engine_of_its_own(&mut rt);
+    import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(&mut rt, "imported", idle);
+    let ids = ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u));
+    long_press(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
+    for id in &ids[1..] {
+        tap(&mut rt, &ThumbKey::Library(*id).cell_key());
+    }
+    media.hold(&["fake:a", "fake:c"]);
+    tap(&mut rt, "library-export");
+    settle(&mut rt, "the first photo under way", |_| {
+        !media.held.lock().unwrap().is_empty()
+    });
+    rt.state.engine.get().unwrap().gpu().mark_lost();
+    let another = prism_core::GpuContext::headless().expect("another GPU of its own");
+    rt.update(|s, _| {
+        s.engine.lose();
+        s.start_engine(another);
+    });
+    settle(&mut rt, "the other engine", |s| s.engine.get().is_some());
+    media.release_one("fake:a");
+    settle(&mut rt, "the next photo opening", |_| {
+        media.held.lock().unwrap().contains(&"fake:c".to_string())
+    });
+    settle(&mut rt, "the first photo back in the batch", |s| {
+        s.lib.batch.as_ref().is_some_and(|b| b.jobs_built() == 2)
+    });
+    media.release();
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 3 photos");
+    assert_eq!(exported_names(&media), ["a.jpg", "c.jpg", "d.jpg"]);
 }
 
 #[test]

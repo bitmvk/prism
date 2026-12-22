@@ -116,6 +116,16 @@ impl LightRows<'_> {
             *light = gain * self.frame.balance[colour];
         }
     }
+
+    fn repeated_down_an_unshaded_frame(&self, colour_rows: &[Vec<usize>]) -> Option<Vec<Vec<f32>>> {
+        self.gains.is_empty().then(|| {
+            let mut rows = vec![vec![0.0; self.frame.samples_per_row()]; colour_rows.len()];
+            for (y, (row, colours)) in rows.iter_mut().zip(colour_rows).enumerate() {
+                self.fill(y, colours, &mut [], row);
+            }
+            rows
+        })
+    }
 }
 
 type ReadRow<'a> = &'a (dyn Fn(usize, &mut [f32]) + Sync);
@@ -416,6 +426,36 @@ enum Saturation {
     NeverReached,
 }
 
+struct SensorRow<'r> {
+    levels: &'r [f32],
+    light_per_level: &'r [f32],
+    colours: &'r [usize],
+}
+
+impl SensorRow<'_> {
+    #[inline(never)]
+    fn add_to(
+        &self,
+        cells: &mut [LocalLight],
+        counts: &mut [[u32; COLOURS]],
+        samples_per_cell: usize,
+        clipped_from: [f32; COLOURS],
+    ) {
+        let levels = self.levels.chunks(samples_per_cell);
+        let light = self.light_per_level.chunks(samples_per_cell);
+        for ((seen, counts), (levels, light)) in cells.iter_mut().zip(counts).zip(levels.zip(light))
+        {
+            for ((level, light_per_level), &colour) in
+                levels.iter().zip(light).zip(self.colours.iter().cycle())
+            {
+                seen.light[colour] += level * light_per_level;
+                seen.clipped[colour] |= *level >= clipped_from[colour];
+                counts[colour] += 1;
+            }
+        }
+    }
+}
+
 struct Cells {
     side: usize,
     across: usize,
@@ -456,30 +496,29 @@ impl Cells {
             "a cell of {side} px holds whole periods of colours"
         );
         let light_rows = frame.light_rows();
+        let repeated = light_rows.repeated_down_an_unshaded_frame(&colour_rows);
         let mut seen = vec![LocalLight::default(); across * down];
         fill_rows_in_parallel(&mut seen, across, |cell_y, cells| {
             let mut levels = vec![0.0; samples_per_row];
             let mut counts = vec![[0u32; COLOURS]; across];
-            let mut light_per_level = vec![0.0; samples_per_row];
+            let mut shaded_light = vec![0.0; samples_per_row];
             let mut gains = light_rows.scratch();
             for y in cell_y * side..((cell_y + 1) * side).min(h) {
                 read_row(y, &mut levels);
                 let colours = &colour_rows[y % colour_rows.len()];
-                light_rows.fill(y, colours, &mut gains, &mut light_per_level);
-                let row_of_cells = cells.iter_mut().zip(&mut counts);
-                for ((seen, counts), (samples, light)) in row_of_cells.zip(
-                    levels
-                        .chunks(samples_per_cell)
-                        .zip(light_per_level.chunks(samples_per_cell)),
-                ) {
-                    for ((level, &light_per_level), &colour) in
-                        samples.iter().zip(light).zip(colours.iter().cycle())
-                    {
-                        seen.light[colour] += level * light_per_level;
-                        seen.clipped[colour] |= *level >= clipped_from[colour];
-                        counts[colour] += 1;
+                let light_per_level = match &repeated {
+                    Some(rows) => &rows[y % colour_rows.len()],
+                    None => {
+                        light_rows.fill(y, colours, &mut gains, &mut shaded_light);
+                        &shaded_light
                     }
+                };
+                SensorRow {
+                    levels: &levels,
+                    light_per_level,
+                    colours,
                 }
+                .add_to(cells, &mut counts, samples_per_cell, clipped_from);
             }
             for (cell, counts) in cells.iter_mut().zip(counts) {
                 for (light, count) in cell.light.iter_mut().zip(counts) {
@@ -727,6 +766,7 @@ impl ColourShares {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io::GainGrid;
 
     const BALANCE: [f32; 3] = [2.0, 1.0, 1.5];
     const SIDE: usize = 96;
@@ -770,6 +810,37 @@ mod tests {
                 (c, v * BALANCE[c], light(tint, x, y)[c])
             })
             .collect()
+    }
+
+    #[test]
+    fn cells_under_a_map_of_unit_gains_are_the_cells_of_an_unshaded_frame() {
+        let read_row = |y: usize, out: &mut [f32]| {
+            out.iter_mut()
+                .enumerate()
+                .for_each(|(x, v)| *v = glow(x, y))
+        };
+        let unit_gain = GainGrid::new([1, 1], [0.5; 2], [1.0; 2], vec![1.0]).unwrap();
+        let unit_gains = Arc::new(GainMap::new([1, 1], vec![unit_gain]).unwrap());
+        for layout in [SiteLayout::Mosaic(xtrans()), SiteLayout::ThreePlanes] {
+            let unshaded = SensorFrame {
+                size: Size::new(SIDE as u32, SIDE as u32),
+                layout,
+                balance: BALANCE,
+                shading: [None, None, None],
+            };
+            let mut shaded = unshaded.clone();
+            shaded.shading = std::array::from_fn(|_| Some(unit_gains.clone()));
+            let repeats = |frame: &SensorFrame| {
+                let colours = vec![frame.layout.colours_of_one_period_along_row(0)];
+                (frame.light_rows().repeated_down_an_unshaded_frame(&colours)).is_some()
+            };
+            assert!(repeats(&unshaded), "its light is worked out once");
+            assert!(!repeats(&shaded));
+            let cells = |frame| Cells::measured(frame, &read_row, [0.9; COLOURS]).seen;
+            for (a, b) in cells(&unshaded).iter().zip(cells(&shaded)) {
+                assert_eq!((a.light, a.clipped), (b.light, b.clipped));
+            }
+        }
     }
 
     fn xtrans() -> Cfa {
