@@ -652,6 +652,11 @@ impl Drop for Hold<'_> {
 
 const IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS: u64 = 4;
 
+struct LoanToADrag {
+    for_both: u64,
+    for_mask_layers: u64,
+}
+
 type ScaleBits = u32;
 type InputDigest = u64;
 type DraggedTile = (Region, ScaleBits);
@@ -848,13 +853,19 @@ impl Caches {
     }
 
     fn lend_idle_shares_to_the_drag(&self) {
+        if let Some(loan) = self.loan_to_the_drag() {
+            self.lend(loan);
+        }
+    }
+
+    fn loan_to_the_drag(&self) -> Option<LoanToADrag> {
         let may_keep = self.bytes_the_drag_may_keep();
         let kept_by_the_drag = match &mut *self.drag.lock() {
             Some(drag) => {
                 drag.give_up_what_exceeds(may_keep);
                 drag.kept_bytes()
             }
-            None => return,
+            None => return None,
         };
         let total = self.total();
         let idle = self.idle_shares();
@@ -863,6 +874,17 @@ impl Caches {
         let lent = for_both.saturating_sub(shares);
         let for_mask_layers =
             Store::MaskLayers.share_of(total) + lent / IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS;
+        Some(LoanToADrag {
+            for_both,
+            for_mask_layers,
+        })
+    }
+
+    fn lend(&self, loan: LoanToADrag) {
+        let LoanToADrag {
+            for_both,
+            for_mask_layers,
+        } = loan;
         let mask_layers_hold = {
             let mut mask_layers = self.mask_layers.lock();
             mask_layers.set_budget(for_mask_layers);
@@ -870,6 +892,17 @@ impl Caches {
         };
         let for_frames = for_both.saturating_sub(mask_layers_hold);
         self.frames.lock().set_budget(for_frames);
+        let the_drag_ended_meanwhile = self.drag.lock().is_none();
+        if the_drag_ended_meanwhile {
+            self.take_the_loan_back();
+        }
+    }
+
+    fn take_the_loan_back(&self) {
+        for s in [Store::Frames, Store::MaskLayers] {
+            let share = self.share(s);
+            self.store(s).lock().set_budget(share);
+        }
     }
 
     pub(crate) fn newest_uniform_resources(&self) -> Option<Arc<Resources>> {
@@ -983,10 +1016,7 @@ impl Caches {
 
     pub(crate) fn end_the_drag(&self) {
         *self.drag.lock() = None;
-        for s in [Store::Frames, Store::MaskLayers] {
-            let share = self.share(s);
-            self.store(s).lock().set_budget(share);
-        }
+        self.take_the_loan_back();
     }
 
     fn stores_after_ending_the_drag(&self) -> impl Iterator<Item = &Leaf<dyn Budgeted>> {
@@ -1861,6 +1891,19 @@ mod tests {
             !keep(&with_too_little_to_lend, DRAGGED),
             "a drag that ran out of room once would only take the loan of the frames in turns"
         );
+    }
+
+    #[test]
+    fn a_render_that_lends_to_a_drag_another_thread_just_ended_takes_the_loan_back() {
+        let caches = Caches::new(PHONE_CACHE_TOTAL);
+        caches.follow_the_drag(Some(DRAGGED));
+        let loan = caches.loan_to_the_drag().expect("a drag is on");
+        assert!(loan.for_mask_layers > caches.share(Store::MaskLayers));
+        caches.end_the_drag();
+        caches.lend(loan);
+        assert_eq!(caches.frames_budget(), caches.share(Store::Frames));
+        let mask_layers = caches.mask_layers.lock().budget();
+        assert_eq!(mask_layers, caches.share(Store::MaskLayers));
     }
 
     #[test]
