@@ -7,7 +7,7 @@ use crate::lock::Leaf;
 use crate::params::Params;
 use crate::plan::{Layout, Uniforms};
 use crate::resolve::RunView;
-use crate::tool::{CpuImage, ParamReads, ProbeValue, Recorded};
+use crate::tool::{CpuImage, ParamReads, ProbeValue, ReachPx, Recorded};
 use crate::util::{ContentHash, Lru, mix};
 use std::any::Any;
 use std::collections::HashMap;
@@ -628,11 +628,14 @@ impl Drop for Hold<'_> {
 
 const IDLE_SHARES_PER_LOAN_TO_MASK_LAYERS: u64 = 4;
 
-type DraggedTile = (Region, u32);
+type ScaleBits = u32;
+type DraggedTile = (Region, ScaleBits);
 
 struct Drag {
     of: InstanceId,
     passes: HashMap<DraggedTile, PassesSeen>,
+    first_reach_at: HashMap<ScaleBits, ReachPx>,
+    changed_the_reach: bool,
 }
 
 struct PassesSeen {
@@ -775,6 +778,8 @@ impl Caches {
             *drag = live.map(|of| Drag {
                 of,
                 passes: HashMap::new(),
+                first_reach_at: HashMap::new(),
+                changed_the_reach: false,
             });
         }
         drop(drag);
@@ -787,6 +792,20 @@ impl Caches {
                 }
             }
         }
+    }
+
+    pub(crate) fn the_drag_changed_the_reach(
+        &self,
+        of: InstanceId,
+        scale: ScaleBits,
+        reach: ReachPx,
+    ) -> bool {
+        let mut drag = self.drag.lock();
+        let Some(drag) = drag.as_mut().filter(|drag| drag.of == of) else {
+            return false;
+        };
+        drag.changed_the_reach |= *drag.first_reach_at.entry(scale).or_insert(reach) != reach;
+        drag.changed_the_reach
     }
 
     pub(crate) fn passes_changed_by_the_drag(

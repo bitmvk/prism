@@ -17,6 +17,7 @@ const PHOTO: Size = Size::new(96, 64);
 const FULL: RenderRequest = RenderRequest::full(RenderScale::SOURCE);
 const CACHE_THAT_HOLDS_A_FEW_FRAMES: u64 = 6 << 20;
 const TILE_SMALLER_THAN_THE_PHOTO: u32 = 64;
+const LARGER_THAN_A_TILE: Size = Size::new(200, 160);
 
 fn scene(x: u32, y: u32) -> [f32; 3] {
     let (u, v) = (x as f32 / PHOTO.w as f32, y as f32 / PHOTO.h as f32);
@@ -795,9 +796,9 @@ const MEASURED_DRAGS: [MeasuredDrag; 19] = [
     MeasuredDrag {
         what: "Feather radius over [Noise Reduction, Tone]",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
-        step: Step::Param(|p, at| p.set("radius", 10.0 + 30.0 * at)),
+        step: Step::Param(|p, at| p.set("radius", 10.0 + 15.0 * at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [6, 96, 288],
+        steady_dispatches_in_each_view: [6, 24, 24],
     },
     MeasuredDrag {
         what: "Brush Size with 30 strokes",
@@ -907,9 +908,9 @@ const MEASURED_DRAGS: [MeasuredDrag; 19] = [
     MeasuredDrag {
         what: "Subject Feather",
         build: |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
-        step: Step::Param(|p, at| p.set("feather", 5.0 * at)),
+        step: Step::Param(|p, at| p.set("feather", 10.0 + 10.0 * at)),
         shows: Shows::ThePhoto,
-        steady_dispatches_in_each_view: [29, 126, 52],
+        steady_dispatches_in_each_view: [29, 136, 34],
     },
     MeasuredDrag {
         what: "Painting a Brush over a Subject with the overlay",
@@ -928,9 +929,9 @@ const MEASURED_DRAGS: [MeasuredDrag; 19] = [
     MeasuredDrag {
         what: "Feather radius over [Noise Reduction, Tone] with the overlay",
         build: |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
-        step: Step::Param(|p, at| p.set("radius", 10.0 + 30.0 * at)),
+        step: Step::Param(|p, at| p.set("radius", 10.0 + 15.0 * at)),
         shows: Shows::TheOverlayThenThePhoto,
-        steady_dispatches_in_each_view: [12, 120, 360],
+        steady_dispatches_in_each_view: [12, 48, 48],
     },
     MeasuredDrag {
         what: "Blur Radius",
@@ -968,6 +969,16 @@ fn dispatches_of_each_frame(
     drag: &MeasuredDrag,
     view: &DragView,
 ) -> [u32; FRAMES_UNTIL_A_DRAG_IS_STEADY] {
+    let steps =
+        std::array::from_fn(|frame| (frame + 1) as f32 / FRAMES_UNTIL_A_DRAG_IS_STEADY as f32);
+    dispatches_of_frames_at(drag, view, steps)
+}
+
+fn dispatches_of_frames_at<const FRAMES: usize>(
+    drag: &MeasuredDrag,
+    view: &DragView,
+    steps: [f32; FRAMES],
+) -> [u32; FRAMES] {
     let eng = engine();
     eng.set_cache_budget(view.cache_total);
     eng.set_preferred_tile(view.preferred_tile);
@@ -976,8 +987,7 @@ fn dispatches_of_each_frame(
     });
     let mut rec = add_photo(&eng, source);
     let id = (drag.build)(&eng, &mut rec);
-    std::array::from_fn(|frame| {
-        let at = (frame + 1) as f32 / FRAMES_UNTIL_A_DRAG_IS_STEADY as f32;
+    steps.map(|at| {
         apply_step(&eng, &mut rec, id, &drag.step, at);
         let of_the_overlay = match drag.shows {
             Shows::ThePhoto => 0,
@@ -991,18 +1001,144 @@ fn dispatches_of_each_frame(
     })
 }
 
+fn in_every_view_at_once(measure: impl Fn(usize, &DragView) -> Vec<String> + Sync) -> Vec<String> {
+    std::thread::scope(|threads| {
+        let measuring: Vec<_> = (DRAG_VIEWS.iter().enumerate())
+            .map(|(at, view)| {
+                threads.spawn({
+                    let measure = &measure;
+                    move || measure(at, view)
+                })
+            })
+            .collect();
+        (measuring.into_iter())
+            .flat_map(|thread| thread.join().expect("a measured drag renders"))
+            .collect()
+    })
+}
+
 #[test]
 fn a_steady_drag_reruns_only_the_dispatches_its_param_reaches() {
-    let mut slower_than_expected = Vec::new();
-    for drag in &MEASURED_DRAGS {
-        for (view, expected) in DRAG_VIEWS.iter().zip(drag.steady_dispatches_in_each_view) {
+    let slower_than_expected = in_every_view_at_once(|at, view| {
+        let mut slower = Vec::new();
+        for drag in &MEASURED_DRAGS {
             let frames = dispatches_of_each_frame(drag, view);
+            let expected = drag.steady_dispatches_in_each_view[at];
             let measured = format!("{}, {}: {frames:?}", drag.what, view.name);
             println!("{measured}");
             if frames[FRAMES_UNTIL_A_DRAG_IS_STEADY - 1] > expected {
-                slower_than_expected.push(format!("{measured}, expected {expected}"));
+                slower.push(format!("{measured}, expected {expected}"));
             }
         }
-    }
+        slower
+    });
     assert!(slower_than_expected.is_empty(), "{slower_than_expected:#?}");
+}
+
+const FRAMES_OF_A_SWEEP: usize = 20;
+
+struct Sweep {
+    of: MeasuredDrag,
+    dispatches_of_the_whole_sweep_in_each_view: [u32; DRAG_VIEWS.len()],
+}
+
+fn sweeps_that_change_a_reach() -> [Sweep; 3] {
+    let sweep = |what, build, step, dispatches| Sweep {
+        of: MeasuredDrag {
+            what,
+            build,
+            step: Step::Param(step),
+            shows: Shows::ThePhoto,
+            steady_dispatches_in_each_view: [0; DRAG_VIEWS.len()],
+        },
+        dispatches_of_the_whole_sweep_in_each_view: dispatches,
+    };
+    [
+        sweep(
+            "Feather radius from 0 to 60",
+            |eng, rec| noise_reduction_and_tone_under_a_feathered_layer(eng, rec)[1],
+            |p, at| p.set("radius", 60.0 * at),
+            [138, 696, 1280],
+        ),
+        sweep(
+            "Subject Feather from 0 to 50",
+            |eng, rec| tones_under_a_subject_and_a_brush(eng, rec)[2],
+            |p, at| p.set("feather", 50.0 * at),
+            [593, 1610, 734],
+        ),
+        sweep(
+            "Blur Radius from 0 to 60",
+            |eng, rec| {
+                let under = noise_reduction(eng, rec);
+                on_the_stack(eng, rec, under);
+                let blur = inst(eng, rec, "bitmvk.blur", |p| p.set("radius", 5.0f32));
+                on_the_stack(eng, rec, StackEntry::Tool(blur))
+            },
+            |p, at| p.set("radius", 60.0 * at),
+            [255, 1260, 1950],
+        ),
+    ]
+}
+
+#[test]
+fn a_drag_that_changes_a_reach_keeps_what_the_reach_does_not_change() {
+    let steps: [f32; FRAMES_OF_A_SWEEP] =
+        std::array::from_fn(|frame| (frame + 1) as f32 / FRAMES_OF_A_SWEEP as f32);
+    let slower_than_expected = in_every_view_at_once(|at, view| {
+        let mut slower = Vec::new();
+        for sweep in sweeps_that_change_a_reach() {
+            let frames = dispatches_of_frames_at(&sweep.of, view, steps);
+            let of_the_whole_sweep: u32 = frames.iter().sum();
+            let expected = sweep.dispatches_of_the_whole_sweep_in_each_view[at];
+            let measured = format!(
+                "{}, {}: {of_the_whole_sweep} {frames:?}",
+                sweep.of.what, view.name
+            );
+            println!("SWEEP {measured}");
+            if of_the_whole_sweep > expected {
+                slower.push(format!("{measured}, expected {expected}"));
+            }
+        }
+        slower
+    });
+    assert!(slower_than_expected.is_empty(), "{slower_than_expected:#?}");
+}
+
+#[test]
+fn a_dragged_reach_splits_a_render_into_the_same_tiles_as_a_settled_one() {
+    const LARGEST_TILE: u32 = 128;
+    let eng = engine();
+    eng.set_preferred_tile(TILE_SMALLER_THAN_THE_PHOTO);
+    eng.set_max_tile(LARGEST_TILE);
+    let mut rec = add_photo(
+        &eng,
+        rgb_source("tiles-of-a-drag", LARGER_THAN_A_TILE, scene),
+    );
+    let blur = inst(&eng, &mut rec, "bitmvk.blur", |_| {});
+    let dragged = on_the_stack(&eng, &mut rec, StackEntry::Tool(blur));
+    let tiles_run_by = |render: &mut dyn FnMut()| {
+        let before = eng.debug_stats().tiles_run;
+        render();
+        eng.debug_stats().tiles_run - before
+    };
+    let mut tile_counts = std::collections::BTreeSet::new();
+    for radius in 0..12 {
+        apply_step(
+            &eng,
+            &mut rec,
+            dragged,
+            &Step::Param(|p, at| p.set("radius", at)),
+            radius as f32,
+        );
+        let (mut settled, mut live) = (Vec::new(), Vec::new());
+        let tiles = tiles_run_by(&mut || settled = settled_frame(&eng, &rec, FULL));
+        let live_tiles = tiles_run_by(&mut || live = dragged_frame(&eng, &rec, FULL, dragged).0);
+        assert_eq!(live_tiles, tiles, "radius {radius}");
+        assert!(live == settled, "radius {radius}: a dragged frame differs");
+        tile_counts.insert(tiles);
+    }
+    assert!(
+        tile_counts.len() > 1,
+        "the reach changes the tiles: {tile_counts:?}"
+    );
 }
