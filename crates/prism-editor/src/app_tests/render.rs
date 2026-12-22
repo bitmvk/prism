@@ -2973,6 +2973,27 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
 }
 
 #[test]
+fn a_final_that_finished_but_has_not_landed_yet_is_not_rendered_again() {
+    let mut rt = big_opened();
+    rt.update(|s, _| {
+        s.preview_asks.forget_the_ask();
+        s.render(Quality::Final);
+        let asked = s.preview_asks.current();
+        let asked_at = std::time::Instant::now();
+        while s.session.jobs.rendered.is_pending() {
+            assert!(asked_at.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            s.session.jobs.rendered.in_flight(),
+            "its answer waits for the next poll"
+        );
+        s.render(Quality::Final);
+        assert_eq!(s.preview_asks.current(), asked);
+    });
+}
+
+#[test]
 fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));

@@ -653,7 +653,7 @@ impl State {
         };
         let busy = Busy {
             zoomed: true,
-            fit_rendering: self.session.jobs.rendered.is_pending(),
+            fit_rendering: self.session.jobs.rendered.in_flight(),
             live_tiles_rendering: self.tile_worker.running_live_edit(),
         };
         match self.preview_asks.ask(ask, false, busy, || route) {
@@ -1161,7 +1161,7 @@ impl State {
         }
         let busy = Busy {
             zoomed,
-            fit_rendering: self.session.jobs.rendered.is_pending(),
+            fit_rendering: self.session.jobs.rendered.in_flight(),
             live_tiles_rendering: self.tile_worker.running_live_edit(),
         };
         let may_use_tiles = allow_zoom
