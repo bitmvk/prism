@@ -2,6 +2,7 @@ use super::*;
 use crate::document::DrawnVersion;
 use crate::geometry::ImageSize;
 use crate::gpu_image::GpuImage;
+use crate::library::SavedEditStore;
 use crate::release::{EarlierReleases, Released};
 use crate::session::SessionLife;
 use crate::turns::{Turn, TurnTaken};
@@ -34,7 +35,7 @@ impl EditStore for Unsaved {
 }
 
 pub(crate) struct Persistence {
-    store: Arc<dyn EditStore>,
+    store: Arc<dyn SavedEditStore>,
     library_photo: Option<crate::library::PhotoId>,
 }
 
@@ -58,7 +59,7 @@ impl Persistence {
     }
 
     #[cfg(test)]
-    pub(crate) fn kept_by(store: Arc<dyn EditStore>) -> Self {
+    pub(crate) fn kept_by(store: Arc<dyn SavedEditStore>) -> Self {
         Self {
             store,
             library_photo: None,
@@ -523,13 +524,13 @@ pub(crate) enum SavedEdits {
 impl SavedEdits {
     pub(crate) fn read(
         eng: &Engine,
-        store: &dyn EditStore,
+        store: &dyn SavedEditStore,
         id: &SourceId,
     ) -> Result<Self, IoError> {
         let Some(saved) = store.load(id)? else {
             return Ok(Self::Nothing);
         };
-        Ok(match eng.admit(saved) {
+        Ok(match saved.admit(eng) {
             Ok(rec) => Self::Admitted(rec),
             Err(why) => Self::Refused(why.to_string()),
         })
@@ -543,7 +544,7 @@ impl SavedEdits {
 pub(crate) fn open_photo_with(
     eng: &Engine,
     run: &OpenRun,
-    store: &dyn EditStore,
+    store: &dyn SavedEditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
     earlier_releases: EarlierReleases,
@@ -567,7 +568,7 @@ pub(crate) fn open_photo_with(
 fn open_photo_with_inner(
     eng: &Engine,
     run: &OpenRun,
-    store: &dyn EditStore,
+    store: &dyn SavedEditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
     earlier_releases: EarlierReleases,

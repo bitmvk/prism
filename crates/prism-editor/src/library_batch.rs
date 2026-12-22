@@ -1,6 +1,8 @@
 use crate::export::{ExportChoice, ExportLocation};
 use crate::jobs::Job;
-use crate::library::{DevelopedWith, PRERENDERED_THUMB_LONG_EDGE_PX, Photo, PhotoId, ThumbWriter};
+use crate::library::{
+    DevelopedWith, PRERENDERED_THUMB_LONG_EDGE_PX, Photo, PhotoId, SavedEditStore, ThumbWriter,
+};
 use crate::media::Media;
 use crate::media::Thumb;
 use crate::open::{
@@ -13,7 +15,6 @@ use prism_core::Registry;
 use prism_core::RenderScale;
 use prism_core::edit::{Blobs, EditRecord, Instance, RecordEdit, SourceId, SourceRef, StackEntry};
 use prism_core::engine::RenderRequest;
-use prism_core::io::EditStore;
 use prism_core::params::BlobBinding;
 use prism_core::render::{Render, Rgb8};
 use prism_core::tool::Caller;
@@ -165,7 +166,7 @@ struct FileRead {
     saved: SavedEdits,
 }
 
-fn read(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<FileRead, String> {
+fn read(ctx: &Ctx, handle: FileHandle, store: &dyn SavedEditStore) -> Result<FileRead, String> {
     let bytes = Arc::new(
         handle
             .read_bytes()
@@ -201,7 +202,7 @@ fn decode(ctx: &Ctx, file: FileRead) -> Result<Open, String> {
     })
 }
 
-fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, String> {
+fn open(ctx: &Ctx, handle: FileHandle, store: &dyn SavedEditStore) -> Result<Open, String> {
     read(ctx, handle, store).and_then(|file| decode(ctx, file))
 }
 
@@ -256,7 +257,7 @@ const EXTENSIONS_OF_PICTURES_THAT_ARE_NEVER_RAWS: &[&str] = &["png", "jpg", "jpe
 pub(crate) fn export_job(
     ctx: Ctx,
     handle: FileHandle,
-    store: Arc<dyn EditStore>,
+    store: Arc<dyn SavedEditStore>,
     choice: ExportChoice,
     media: Arc<dyn Media>,
     location: ExportLocation,
@@ -289,7 +290,7 @@ pub(crate) fn export_job(
 fn export_in_turn(
     ctx: &Ctx,
     handle: FileHandle,
-    store: &dyn EditStore,
+    store: &dyn SavedEditStore,
     choice: &ExportChoice,
     media: &dyn Media,
     location: &ExportLocation,
@@ -317,7 +318,7 @@ pub(crate) fn paste_job(
     ctx: Ctx,
     id: PhotoId,
     handle: FileHandle,
-    store: Arc<dyn EditStore>,
+    store: Arc<dyn SavedEditStore>,
     copied: Arc<Copied>,
 ) -> Job<Done> {
     unless_its_engine_is_lost(
@@ -336,7 +337,7 @@ fn paste(
     ctx: &Ctx,
     id: PhotoId,
     handle: FileHandle,
-    store: &dyn EditStore,
+    store: &dyn SavedEditStore,
     copied: &Copied,
 ) -> Result<Done, String> {
     let (key, mut rec, decoded) = match paste_onto(&ctx.eng, read(ctx, handle, store)?)? {
@@ -371,7 +372,7 @@ pub(crate) fn refresh_pasted_thumb_job(
     ctx: Ctx,
     id: PhotoId,
     handle: FileHandle,
-    store: Arc<dyn EditStore>,
+    store: Arc<dyn SavedEditStore>,
     writer: ThumbWriter,
     opens_wait_for_it: Option<Arc<OpenTurns>>,
 ) -> Job<Done> {
@@ -425,7 +426,7 @@ fn pasted_thumb(eng: &Engine, rec: &EditRecord) -> Result<Thumb, String> {
 pub(crate) fn develop_thumb(
     ctx: &Ctx,
     handle: FileHandle,
-    store: &dyn EditStore,
+    store: &dyn SavedEditStore,
     long_edge: u32,
     free: impl FnOnce() -> bool,
 ) -> Result<Option<Thumb>, String> {
