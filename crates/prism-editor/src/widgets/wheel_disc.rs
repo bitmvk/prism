@@ -341,6 +341,7 @@ pub(crate) fn wheel_face(ctl: &Ctl, frame: WheelFrame) -> El {
     let px = (disc_d * ctl.scale.clamp(0.5, 6.0)).round().max(16.0) as u32;
     el().absolute(frame.room_around_disc, frame.room_around_disc)
         .size(disc_d, disc_d)
+        .key("wheel-face")
         .radius(disc_d * 0.5)
         .pixels(&wheel_pixels(&ctl.state.ramps, px))
         .a11y_hidden()
@@ -446,20 +447,25 @@ fn lines_under_the_points(disc: &Disc) -> El {
         })
         .map(|(_, p)| p.value.hue)
         .collect();
-    el().absolute(0.0, 0.0)
-        .size(frame.size, frame.size)
-        .a11y_hidden()
-        .shape_with(move |_, _| {
-            let c = frame.center();
-            let mut shape = Shape::new();
-            for hue in &held_hues {
-                shape = shape.stroke(vec![c, frame.rim(*hue)], HELD_ANGLE_W_PT, HELD_ANGLE_COLOR);
-            }
-            match knob_hue {
-                Some(hue) => turning_dial(shape, frame, hue),
-                None => shape,
-            }
-        })
+    el().key(if knob_hue.is_some() {
+        "dial-and-lines"
+    } else {
+        "lines"
+    })
+    .absolute(0.0, 0.0)
+    .size(frame.size, frame.size)
+    .a11y_hidden()
+    .shape_with(move |_, _| {
+        let c = frame.center();
+        let mut shape = Shape::new();
+        for hue in &held_hues {
+            shape = shape.stroke(vec![c, frame.rim(*hue)], HELD_ANGLE_W_PT, HELD_ANGLE_COLOR);
+        }
+        match knob_hue {
+            Some(hue) => turning_dial(shape, frame, hue),
+            None => shape,
+        }
+    })
 }
 
 fn points_with_the_picked_one_on_top(disc: &Disc) -> Vec<usize> {

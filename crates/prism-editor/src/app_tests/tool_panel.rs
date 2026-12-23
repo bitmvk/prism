@@ -3757,6 +3757,63 @@ fn on_a_phone_picking_a_tone_of_a_harmony_scrolls_to_its_sliders_under_the_whole
 }
 
 #[test]
+fn choosing_a_harmony_moves_the_wheel_the_tones_and_the_sliders_from_where_they_were() {
+    const FARTHEST_IN_A_FRAME_PT: f32 = 12.0;
+    for [from, to] in [["free", "triadic"], ["triadic", "free"]] {
+        for with_open_ranges in [false, true] {
+            let mut grading = Grading::opened(from);
+            let id = grading.id;
+            let sliders = match with_open_ranges {
+                true => {
+                    grading.open_the_tone_ranges();
+                    BALANCES.map(|key| param_key(id, &ParamPath::key(key)))
+                }
+                false => [1, 2].map(|part| {
+                    let picked = Field::param(ParamPath::key(TONE_KEYS[grading.picked()]));
+                    param_key(id, &picked.comp(part))
+                }),
+            };
+            let moving = [
+                widgets::wheel_group_disc_key(id, None),
+                widgets::keys::tone_strip(id),
+            ];
+            let moving: Vec<String> = moving.into_iter().chain(sliders).collect();
+            let places = |g: &Grading| -> Vec<[f32; 4]> {
+                moving.iter().map(|key| element_rect(&g.rt, key)).collect()
+            };
+            let harmony = param_path!("harmony");
+            tap(
+                &mut grading.rt,
+                &crate::option_dropdown::keys::button(id, harmony),
+            );
+            settle_frames(&mut grading.rt);
+            let before = places(&grading);
+            tap(
+                &mut grading.rt,
+                &crate::option_dropdown::keys::option(id, harmony, to),
+            );
+            let started = places(&grading);
+            let leaving = (grading.rt.elements().into_iter())
+                .filter(|e| e.exiting)
+                .filter_map(|e| e.key.map(|key| key.to_string()))
+                .filter(|key| moving.contains(key))
+                .collect::<Vec<_>>();
+            assert_eq!(leaving, Vec::<String>::new(), "{from} to {to}");
+            settle_frames(&mut grading.rt);
+            let ended = places(&grading);
+            for (i, key) in moving.iter().enumerate() {
+                let far = |a: [f32; 4], b: [f32; 4]| (a[0] - b[0]).hypot(a[1] - b[1]);
+                let jumped = far(before[i], started[i]);
+                assert!(
+                    jumped < FARTHEST_IN_A_FRAME_PT && jumped < far(before[i], ended[i]),
+                    "{from} to {to}, open ranges {with_open_ranges}: {key} jumped {jumped} pt"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn global_keeps_its_own_hue_beside_an_untinted_harmony() {
     let mut grading = Grading::opened("triadic");
     grading.set("highlights", 40.0, 0.0);

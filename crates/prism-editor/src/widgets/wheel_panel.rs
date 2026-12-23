@@ -28,6 +28,11 @@ const PACKED_SLIDER_ROW_H: f32 = CONTROL_LABEL_H + SLIDER_TRACK_MIN;
 pub(crate) const WHEEL_PANEL_ROWS_H: f32 =
     PILL_ROW_H + PICKER_H + SLIDERS_OF_THE_TONE_RANGES as f32 * SLIDER_ROW_H;
 
+const WHEEL_ROW_IN_EVERY_LAYOUT: &str = "wheel-row";
+const PICKER_IN_EVERY_LAYOUT: &str = "wheel-picker";
+const SLIDERS_UNDER_THE_WHEEL: &str = "sliders-under-the-wheel";
+const ABOVE_A_WHEEL_IT_PASSES: i16 = 1;
+
 const LUMINANCE_RANGE: (f32, f32) = (-1.0, 1.0);
 pub(crate) const HUE_IDLE_OPACITY: f32 = 0.5;
 
@@ -329,23 +334,19 @@ impl<'a> WheelPanel<'a> {
 
     fn a_harmony_beside_its_wheel(&self, leader: &WheelEntry) -> Vec<El> {
         let ctl = self.ctl;
-        let for_the_wheel_and_sliders =
-            crate::panel_room(ctl.state) - self.picker_h() - UNDER_THE_WHEEL_GAP;
-        let slider_h = (for_the_wheel_and_sliders - SLIDERS_SHRINK_BELOW_A_WHEEL_OF_PT)
-            .clamp(PACKED_SLIDER_ROW_H, SLIDER_ROW_H);
+        let slider_h = self.slider_h_under_a_harmony();
         let fit = SliderFit::Touch {
             track_h: slider_h - CONTROL_LABEL_H,
         };
-        let size = (for_the_wheel_and_sliders - slider_h)
-            .min(ctl.width - SIDE_COLUMN_MIN_W - SIDE_GAP)
-            .max(SMALLEST_WHEEL_PT);
-        let side = ctl.sized(ctl.width - size - SIDE_GAP, fit);
+        let size = self.harmony_wheel_size();
+        let side = ctl.sized(self.sliders_beside_a_wheel_w(), fit);
         let (beside, below) = match self.open_ranges() {
             Some(ranges) => {
                 let half = ctl.sized(column_w(ctl.width, 2), fit);
-                let blending = ranges.borders().map(|border| side.value(border.blending));
+                let blending = (ranges.borders())
+                    .map(|border| self.range_slider_that_flies(&side, border.blending));
                 let balance = (ranges.borders())
-                    .map(|border| el().w(half.width).child(half.value(border.balance)));
+                    .map(|border| self.range_slider_that_flies(&half, border.balance));
                 (blending.to_vec(), balance.to_vec())
             }
             None => {
@@ -354,14 +355,14 @@ impl<'a> WheelPanel<'a> {
             }
         };
         vec![
-            row()
-                .w_full()
-                .gap(SIDE_GAP)
-                .center_y()
-                .child(self.wheel(size))
-                .child(col().w(side.width).children(beside)),
+            self.wheel_row(size, side.width, beside),
             self.picker().mt(UNDER_THE_WHEEL_GAP),
-            row().w_full().gap(COLUMN_GAP).children(below),
+            row()
+                .key(SLIDERS_UNDER_THE_WHEEL)
+                .transition(rune::Transition::none())
+                .w_full()
+                .gap(COLUMN_GAP)
+                .children(below),
         ]
     }
 
@@ -377,35 +378,29 @@ impl<'a> WheelPanel<'a> {
 
     fn loose_wheels_beside_their_sliders(&self) -> Vec<El> {
         let ctl = self.ctl;
-        let above = self.picker_h() + self.harmony.as_ref().map_or(0.0, |_| PILL_ROW_H);
-        let room = crate::panel_room(ctl.state) - above;
+        let room = self.room_for_loose_wheels();
         let (heading_h, sliders) = match self.open_ranges() {
             Some(_) => (0.0, SLIDERS_OF_THE_TONE_RANGES),
             None => (HEADING_H, SLIDERS_OF_A_WHEEL),
         };
         let track_h = ((room - heading_h) / f32::from(sliders) - CONTROL_LABEL_H)
             .clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
-        let size = room
-            .min(ctl.width - SIDE_COLUMN_MIN_W - SIDE_GAP)
-            .max(SMALLEST_WHEEL_PT);
-        let side = ctl.sized(ctl.width - size - SIDE_GAP, SliderFit::Touch { track_h });
+        let size = self.loose_wheel_size();
+        let side = ctl.sized(
+            self.sliders_beside_a_wheel_w(),
+            SliderFit::Touch { track_h },
+        );
         let beside: Vec<El> = match self.open_ranges() {
-            Some(ranges) => ranges.items().map(|item| side.value(item)).collect(),
+            Some(ranges) => (ranges.items())
+                .map(|item| self.range_slider_that_flies(&side, item))
+                .collect(),
             None => {
                 let sliders = self.sliders_of_the_picked(&side, |row| row.name().to_string());
                 let heading = heading(self.picked().label);
                 std::iter::once(heading).chain(sliders).collect()
             }
         };
-        vec![
-            self.picker(),
-            row()
-                .w_full()
-                .gap(SIDE_GAP)
-                .center_y()
-                .child(self.wheel(size))
-                .child(col().w(side.width).children(beside)),
-        ]
+        vec![self.picker(), self.wheel_row(size, side.width, beside)]
     }
 
     fn loose_wheels_over_their_sliders(&self) -> Vec<El> {
@@ -420,9 +415,63 @@ impl<'a> WheelPanel<'a> {
         self.ctl.sized(self.ctl.width, self.ctl.fit.unpacked())
     }
 
+    fn room_for_a_harmony(&self) -> f32 {
+        crate::panel_room(self.ctl.state) - self.picker_h() - UNDER_THE_WHEEL_GAP
+    }
+
+    fn slider_h_under_a_harmony(&self) -> f32 {
+        (self.room_for_a_harmony() - SLIDERS_SHRINK_BELOW_A_WHEEL_OF_PT)
+            .clamp(PACKED_SLIDER_ROW_H, SLIDER_ROW_H)
+    }
+
+    fn harmony_wheel_size(&self) -> f32 {
+        self.wheel_that_fits(self.room_for_a_harmony() - self.slider_h_under_a_harmony())
+    }
+
+    fn room_for_loose_wheels(&self) -> f32 {
+        let choice = self.harmony.as_ref().map_or(0.0, |_| PILL_ROW_H);
+        crate::panel_room(self.ctl.state) - self.picker_h() - choice
+    }
+
+    fn loose_wheel_size(&self) -> f32 {
+        self.wheel_that_fits(self.room_for_loose_wheels())
+    }
+
+    fn wheel_that_fits(&self, h: f32) -> f32 {
+        h.min(self.ctl.width - SIDE_COLUMN_MIN_W - SIDE_GAP)
+            .max(SMALLEST_WHEEL_PT)
+    }
+
+    fn widest_wheel_of_any_layout(&self) -> f32 {
+        match self.harmony {
+            Some(_) => self.loose_wheel_size().max(self.harmony_wheel_size()),
+            None => self.loose_wheel_size(),
+        }
+    }
+
+    fn sliders_beside_a_wheel_w(&self) -> f32 {
+        self.ctl.width - self.widest_wheel_of_any_layout() - SIDE_GAP
+    }
+
+    fn wheel_row(&self, wheel: f32, sliders_w: f32, sliders: Vec<El>) -> El {
+        row()
+            .key(WHEEL_ROW_IN_EVERY_LAYOUT)
+            .w_full()
+            .gap(SIDE_GAP)
+            .center_y()
+            .child(
+                row()
+                    .w(self.widest_wheel_of_any_layout())
+                    .justify_center()
+                    .child(self.wheel(wheel)),
+            )
+            .child(col().w(sliders_w).children(sliders))
+    }
+
     fn wheel_in_the_middle(&self) -> El {
         let size = self.ctl.width.min(POINTER_WHEEL_MAX_PT);
         row()
+            .key(WHEEL_ROW_IN_EVERY_LAYOUT)
             .w_full()
             .py(4.0)
             .justify_center()
@@ -437,10 +486,27 @@ impl<'a> WheelPanel<'a> {
     }
 
     fn picker(&self) -> El {
-        match &self.ranges {
+        let picker = match &self.ranges {
             Some(ranges) => self.tone_picker(ranges),
             None => self.tabs(),
-        }
+        };
+        picker
+            .key(PICKER_IN_EVERY_LAYOUT)
+            .paint_order(ABOVE_A_WHEEL_IT_PASSES)
+    }
+
+    fn flies_between_layouts(&self, row: WheelRow, w: f32, slider: El) -> El {
+        let part = match row {
+            WheelRow::Angle if self.picked_turns_with_others() => WheelRow::Hue,
+            row => row,
+        };
+        let id = format!("wheel-{}-{}", self.ctl.id.number(), part.name());
+        flies_as(id, w, slider)
+    }
+
+    fn range_slider_that_flies(&self, ctl: &Ctl, item: &ParamItem) -> El {
+        let id = format!("range-{}", param_key(self.ctl.id, &item.path));
+        flies_as(id, ctl.width, ctl.value(item))
     }
 
     fn open_ranges(&self) -> Option<&ToneRanges<'a>> {
@@ -452,7 +518,11 @@ impl<'a> WheelPanel<'a> {
         let row = WheelRow::Angle;
         let angle = wheel_slider(ctl, leader, row, row.name(), None);
         vec![
-            dim_unless(self.on_one_wheel.iter().any(tinted), angle),
+            self.flies_between_layouts(
+                row,
+                ctl.width,
+                dim_unless(self.on_one_wheel.iter().any(tinted), angle),
+            ),
             self.saturation_of_every_tone(ctl),
         ]
     }
@@ -476,7 +546,8 @@ impl<'a> WheelPanel<'a> {
                     false => row.short_name().to_string(),
                 };
                 let slider = wheel_slider(&ctl, wheel, *row, &label, None);
-                el().w(ctl.width).child(self.dim_an_idle_hue(*row, slider))
+                let slider = self.dim_an_idle_hue(*row, slider);
+                self.flies_between_layouts(*row, ctl.width, slider)
             })
             .collect()
     }
@@ -497,7 +568,7 @@ impl<'a> WheelPanel<'a> {
                     WheelRow::Angle | WheelRow::Luminance => None,
                 };
                 let slider = wheel_slider(ctl, wheel, *row, &name(*row), lock);
-                self.dim_an_idle_hue(*row, slider)
+                self.flies_between_layouts(*row, ctl.width, self.dim_an_idle_hue(*row, slider))
             })
             .collect()
     }
@@ -716,6 +787,15 @@ impl<'a> WheelPanel<'a> {
 pub(super) fn scroll_to_the_picked_tone(s: &State, tx: &mut Tx) {
     let end = s.panel_scroll.get().max;
     tx.scroll_to(crate::chrome::keys::PANEL, 0.0, end);
+}
+
+fn flies_as(id: String, w: f32, slider: El) -> El {
+    el().key(id.clone())
+        .w(w)
+        .child(slider)
+        .matched(id)
+        .matched_in_place()
+        .matched_crop()
 }
 
 fn column_w(width: f32, columns: usize) -> f32 {
