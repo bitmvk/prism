@@ -2,7 +2,6 @@ use super::*;
 use crate::UiIcon;
 use crate::document::DrawnVersion;
 use crate::frame_metrics::{FrameMetrics, Measured, Part};
-use crate::geometry::ImageSize;
 use crate::geometry::UvRect;
 use crate::geometry::{StageChrome, StageInsets, StagePt, StageRect, StageSize};
 use crate::needs::Needs;
@@ -1987,12 +1986,9 @@ pub(crate) fn photo_stage(
                     .original
                     .fit()
                     .is_some_and(|o| o.without.is_none());
-            let fit_aspect = match fit_pixels.size() {
-                (w, h) if unplaced && w > 0 && h > 0 => {
-                    crate::geometry::Aspect::of_frame(ImageSize::new(w, h))
-                }
-                _ => aspect,
-            };
+            let fit_aspect = (fit_pixels.aspect_of_its_frame())
+                .filter(|_| unplaced)
+                .unwrap_or(aspect);
             let [x, y, w, h] = baked_zoom.image_rect(stage_size, fit_aspect).to_xywh();
             let (r, b) = (stage_size.width - x - w, stage_size.height - y - h);
             let fit = el().pin(Some(x), Some(y), Some(r), Some(b));

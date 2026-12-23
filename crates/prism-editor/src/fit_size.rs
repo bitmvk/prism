@@ -193,7 +193,7 @@ pub(crate) fn resize_the_fit_once_the_stage_settled(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::geometry::{StageInsets, StageSize};
     use crate::session::view::ViewTransform;
@@ -201,7 +201,7 @@ mod tests {
 
     const DISPLAY_SCALE: f32 = 2.0;
 
-    fn room_showing_px(width: f32, height: f32) -> FitRoom {
+    pub(crate) fn room_showing_px(width: f32, height: f32) -> FitRoom {
         let with_margins = |px: f32| px / DISPLAY_SCALE + 2.0 * FIT_MARGIN;
         let mut geometry = StageGeometry::default();
         geometry.sync_layout(

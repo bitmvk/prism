@@ -20,9 +20,7 @@ pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
         .filter_map(|slot| {
             let image = crate::gpu_image::shown_image(&rt.state, &frame, slot.mark)?;
             let rect = if slot.data[1] > 0.5 {
-                let (w, h) = image.size();
-                crate::geometry::Aspect::of_frame(ImageSize::new(w, h))
-                    .fitted_in_device_px(slot.rect)
+                image.aspect_of_its_place().fitted_in_device_px(slot.rect)
             } else {
                 slot.rect
             };

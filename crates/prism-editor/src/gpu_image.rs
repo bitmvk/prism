@@ -1,5 +1,4 @@
-use crate::geometry::ImageSize;
-use crate::geometry::UvRect;
+use crate::geometry::{Aspect, CoveredShare, ImageSize, UnroundedSize, UvRect};
 use prism_core::tool::Caller;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -26,6 +25,7 @@ struct Shown {
     tex: wgpu::Texture,
     gpu: GpuContext,
     placed: Option<Arc<EditRecord>>,
+    covers: CoveredShare,
 }
 
 const RUNE_NO_MARK: u32 = 0;
@@ -88,13 +88,36 @@ impl GpuImage {
         gpu: &GpuContext,
         tex: wgpu::Texture,
         placed: Option<Arc<EditRecord>>,
+        covers: CoveredShare,
     ) -> Self {
         Self(Some(Arc::new(Shown {
             mark: NEXT_MARK.fetch_add(1, Ordering::Relaxed),
             tex,
             gpu: gpu.clone(),
             placed,
+            covers,
         })))
+    }
+
+    pub(crate) fn of_a_whole_frame(
+        gpu: &GpuContext,
+        tex: wgpu::Texture,
+        placed: Option<Arc<EditRecord>>,
+        frame: UnroundedSize,
+    ) -> Self {
+        let pixels = ImageSize::new(tex.width(), tex.height());
+        Self::of(
+            gpu,
+            tex,
+            placed,
+            CoveredShare::by_whole_pixels(pixels, frame),
+        )
+    }
+
+    pub(crate) fn aspect_of_its_frame(&self) -> Option<Aspect> {
+        let shown = self.0.as_ref()?;
+        let pixels = ImageSize::new(shown.tex.width(), shown.tex.height());
+        Some(shown.covers.aspect_of_the_place_covered_by(pixels))
     }
 
     pub(crate) fn placed(&self) -> Option<Arc<EditRecord>> {
@@ -122,7 +145,7 @@ impl GpuImage {
             tex.size(),
         );
         eng.fill_display_mips(&tex);
-        Self::of(gpu, tex, None)
+        Self::of(gpu, tex, None, CoveredShare::ALL)
     }
 
     pub(crate) fn crop(
@@ -131,7 +154,7 @@ impl GpuImage {
         rect: [u32; 4],
         placed: Option<Arc<EditRecord>>,
     ) -> Self {
-        self.crop_all(eng, &[rect], placed)
+        self.crop_all(eng, &[(rect, CoveredShare::ALL)], placed)
             .pop()
             .unwrap_or_default()
     }
@@ -139,16 +162,16 @@ impl GpuImage {
     pub(crate) fn crop_all(
         &self,
         eng: &prism_core::Engine,
-        rects: &[[u32; 4]],
+        crops: &[([u32; 4], CoveredShare)],
         placed: Option<Arc<EditRecord>>,
     ) -> Vec<Self> {
         let Some(s) = &self.0 else {
-            return rects.iter().map(|_| Self::new()).collect();
+            return crops.iter().map(|_| Self::new()).collect();
         };
         let mut enc = s.gpu.device.create_command_encoder(&Default::default());
-        let crops: Vec<Option<(wgpu::Texture, bool)>> = rects
+        let textures: Vec<Option<(wgpu::Texture, bool)>> = crops
             .iter()
-            .map(|&rect| {
+            .map(|&(rect, _)| {
                 let [x0, y0, x1, y1] = rect;
                 let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
                 if w == 0 || h == 0 || x1 > s.tex.width() || y1 > s.tex.height() {
@@ -167,14 +190,15 @@ impl GpuImage {
             .collect();
         crate::test_seam::note(crate::test_seam::Seen::CropsSubmitted);
         s.gpu.queue.submit([enc.finish()]);
-        crops
+        textures
             .into_iter()
-            .map(|crop| match crop {
+            .zip(crops)
+            .map(|(texture, &(_, covers))| match texture {
                 Some((tex, mips_are_copied)) => {
                     if !mips_are_copied {
                         eng.fill_display_mips(&tex);
                     }
-                    Self::of(&s.gpu, tex, placed.clone())
+                    Self::of(&s.gpu, tex, placed.clone(), covers)
                 }
                 None => Self::new(),
             })
@@ -203,6 +227,7 @@ impl GpuImage {
             &s.gpu,
             eng.display_sampled_every(&s.tex, stride),
             None,
+            s.covers,
         ))
     }
 
@@ -269,6 +294,7 @@ enum Drawn {
 
 pub(crate) struct ShownImage<'s> {
     tex: wgpu::Texture,
+    covers: CoveredShare,
     uv: crate::geometry::UvRect,
     warp: Option<Arc<Warp>>,
     arrival: Option<&'s crate::tiles::Arrival>,
@@ -282,6 +308,11 @@ impl ShownImage<'_> {
     #[cfg(test)]
     pub(crate) fn size(&self) -> (u32, u32) {
         (self.tex.width(), self.tex.height())
+    }
+
+    pub(crate) fn aspect_of_its_place(&self) -> Aspect {
+        let pixels = ImageSize::new(self.tex.width(), self.tex.height());
+        self.covers.aspect_of_the_place_covered_by(pixels)
     }
 }
 
@@ -313,6 +344,7 @@ pub(crate) fn shown_image<'s>(
         let sh = img.0.as_ref().filter(|sh| sh.mark == mark)?;
         Some(ShownImage {
             tex: sh.tex.clone(),
+            covers: sh.covers,
             uv,
             warp: sh
                 .placed
@@ -547,9 +579,10 @@ struct U {
     srgb_blend: f32,
     nearest: f32,
     fade_in_opacity: f32,
-    paint_white_outside_part: f32,
-    part_xywh_of_image_frame: vec4f,
-    clip_marks: vec4f,
+    paint_white_outside_its_place: f32,
+    place_xywh_in_image_frame: vec4f,
+    clip_marks: vec2f,
+    share_of_its_place_the_image_covers: vec2f,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var img: texture_2d<f32>;
@@ -567,22 +600,26 @@ fn clip_pos(p: vec2f) -> vec4f {
 }
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> V {
     let c = vec2f(f32(vi & 1u), f32(vi >> 1u));
-    let part = u.part_xywh_of_image_frame;
-    return V(clip_pos(u.rect.xy + c * u.rect.zw), part.xy + c * part.zw);
+    let place = u.place_xywh_in_image_frame;
+    return V(clip_pos(u.rect.xy + c * u.rect.zw), place.xy + c * place.zw);
 }
 @vertex fn vs_mesh(@location(0) p: vec2f, @location(1) q: vec2f) -> V {
     return V(clip_pos(u.rect.xy + p * u.rect.zw), q);
+}
+fn in_its_place(v: V) -> vec2f {
+    let place = u.place_xywh_in_image_frame;
+    return (v.q - place.xy) / place.zw;
 }
 fn srgb_decode(x: vec3f) -> vec3f {
     return select(pow((x + 0.055) / 1.055, vec3f(2.4)), x / 12.92, x <= vec3f(0.04045));
 }
 @fragment fn fs(v: V) -> @location(0) vec4f {
-    let part = u.part_xywh_of_image_frame;
-    let uv = (v.q - part.xy) / part.zw;
+    let at = in_its_place(v);
+    let uv = at / u.share_of_its_place_the_image_covers;
     let pixel_in_uv = fwidth(uv);
     let a = clip_alpha(v.pos.xy + u.frame.xy, u.clip, u.fade);
-    if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
-        if (u.paint_white_outside_part < 0.5) {
+    if (any(at < vec2f(0.0)) || any(at > vec2f(1.0))) {
+        if (u.paint_white_outside_its_place < 0.5) {
             discard;
         }
         let o = a * u.fade_in_opacity;
@@ -608,8 +645,7 @@ fn sampled(t: texture_2d<f32>, uv: vec2f, pixel_in_uv: vec2f) -> vec3f {
     return textureSampleLevel(t, linear_sampler, uv, mip_level_that_covers(pixel_in_uv)).rgb;
 }
 @fragment fn fs_clip_marks(v: V) -> @location(0) vec4f {
-    let part = u.part_xywh_of_image_frame;
-    let uv = (v.q - part.xy) / part.zw;
+    let uv = in_its_place(v) / u.share_of_its_place_the_image_covers;
     let size = vec2i(textureDimensions(img));
     let p = clamp(vec2i(floor(uv * vec2f(size))), vec2i(0), size - 1);
     let code = round(textureLoad(img, p, 0).rgb * 255.0);
@@ -631,8 +667,7 @@ fn straight_in_blend_space(uv: vec2f, level: f32) -> vec4f {
     return textureSampleLevel(img_decoded, linear_sampler, uv, level);
 }
 @fragment fn fs_over(v: V) -> @location(0) vec4f {
-    let part = u.part_xywh_of_image_frame;
-    let uv = (v.q - part.xy) / part.zw;
+    let uv = in_its_place(v) / u.share_of_its_place_the_image_covers;
     let c = straight_in_blend_space(uv, mip_level_that_covers(fwidth(uv)));
     let o = clip_alpha(v.pos.xy + u.frame.xy, u.clip, u.fade) * u.fade_in_opacity;
     return vec4f(c.rgb * c.a, c.a) * o;
@@ -649,9 +684,10 @@ struct Uniforms {
     srgb_blend: f32,
     nearest: f32,
     fade_in_opacity: f32,
-    paint_white_outside_part: f32,
-    part_xywh_of_image_frame: [f32; 4],
-    clip_marks: [f32; 4],
+    paint_white_outside_its_place: f32,
+    place_xywh_in_image_frame: [f32; 4],
+    clip_marks: [f32; 2],
+    share_of_its_place_the_image_covers: [f32; 2],
 }
 
 const UNIFORM_BYTES: u64 = std::mem::size_of::<Uniforms>() as u64;
@@ -1045,14 +1081,13 @@ impl Gpu {
             (m.vertices.clone(), m.count, frame)
         });
         let slot = &self.slots[&drawn_at];
-        let (rect, part) = match &mesh {
+        let (rect, place) = match &mesh {
             Some((_, _, frame)) => {
                 let UvRect { u0, v0, u1, v1 } = image.uv;
                 (*frame, [u0, v0, u1 - u0, v1 - v0])
             }
             None if fit => (
-                crate::geometry::Aspect::of_frame(ImageSize::of_pair((tex.width(), tex.height())))
-                    .fitted_in_device_px(i.rect),
+                image.aspect_of_its_place().fitted_in_device_px(i.rect),
                 [0.0, 0.0, 1.0, 1.0],
             ),
             None => (i.rect, [0.0, 0.0, 1.0, 1.0]),
@@ -1070,14 +1105,13 @@ impl Gpu {
             srgb_blend: flag(site.srgb_blend),
             nearest: site.data[SITE_DATA_NEAREST],
             fade_in_opacity: opacity,
-            paint_white_outside_part: flag(white_beyond_the_frame),
-            part_xywh_of_image_frame: part,
+            paint_white_outside_its_place: flag(white_beyond_the_frame),
+            place_xywh_in_image_frame: place,
             clip_marks: [
                 site.data[SITE_DATA_MARK_SHADOWS],
                 site.data[SITE_DATA_MARK_HIGHLIGHTS],
-                0.0,
-                0.0,
             ],
+            share_of_its_place_the_image_covers: [image.covers.of_width, image.covers.of_height],
         };
         if !slot.holds(&uniforms) {
             crate::test_seam::note(crate::test_seam::Seen::PhotoUniformsWritten);
@@ -1299,6 +1333,7 @@ mod tests {
     struct Target {
         gpu: GpuContext,
         tex: wgpu::Texture,
+        size: (u32, u32),
         photo: Gpu,
         site_data: [f32; 4],
         srgb_blend: bool,
@@ -1306,12 +1341,16 @@ mod tests {
 
     impl Target {
         fn new() -> Self {
+            Self::of_size(TARGET)
+        }
+
+        fn of_size(size: (u32, u32)) -> Self {
             let gpu = prism_core::testing::gpu();
             let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("compositor test target"),
                 size: wgpu::Extent3d {
-                    width: TARGET.0,
-                    height: TARGET.1,
+                    width: size.0,
+                    height: size.1,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -1325,6 +1364,7 @@ mod tests {
             Self {
                 gpu,
                 tex,
+                size,
                 photo,
                 site_data: [0.0; 4],
                 srgb_blend: false,
@@ -1337,7 +1377,7 @@ mod tests {
                 .map(|&rect| {
                     let mut i: rune::render::Instance = bytemuck::Zeroable::zeroed();
                     i.rect = rect;
-                    i.clip = [0.0, 0.0, TARGET.0 as f32, TARGET.1 as f32];
+                    i.clip = [0.0, 0.0, self.size.0 as f32, self.size.1 as f32];
                     i
                 })
                 .collect();
@@ -1369,8 +1409,8 @@ mod tests {
                         slant: 0.0,
                         format: wgpu::TextureFormat::Rgba8Unorm,
                         origin: [0.0, 0.0],
-                        size: [TARGET.0, TARGET.1],
-                        scissor: [0, 0, TARGET.0, TARGET.1],
+                        size: [self.size.0, self.size.1],
+                        scissor: [0, 0, self.size.0, self.size.1],
                         in_layer: false,
                         srgb_blend: self.srgb_blend,
                         backdrop: None,
@@ -1395,22 +1435,162 @@ mod tests {
         }
 
         fn rgba_at(&self, x: u32, y: u32) -> [u8; 4] {
-            let rgba = prism_core::gpu::read_texture_raw(&self.gpu, &self.tex)
-                .expect("the target reads back");
-            let at = ((y * TARGET.0 + x) * 4) as usize;
-            rgba[at..at + 4].try_into().expect("four channels")
+            let at = ((y * self.size.0 + x) * 4) as usize;
+            self.rgba()[at..at + 4].try_into().expect("four channels")
+        }
+
+        fn rgba(&self) -> Vec<u8> {
+            prism_core::gpu::read_texture_raw(&self.gpu, &self.tex).expect("the target reads back")
         }
     }
 
     fn shown(image: &GpuImage, warp: Option<Arc<Warp>>) -> ShownImage<'static> {
         ShownImage {
             tex: image.0.as_ref().expect("an uploaded image").tex.clone(),
+            covers: image.0.as_ref().expect("an uploaded image").covers,
             uv: UvRect::WHOLE,
             warp,
             arrival: None,
             fills: false,
             drawn: Drawn::Opaque,
         }
+    }
+
+    const PHOTO: Size = Size::new(1500, 1001);
+    const SCREEN: (u32, u32) = (500, 340);
+    const MARKS_AT: [f32; 2] = [0.08, 0.92];
+
+    fn a_photo_with_marks_near_every_edge(x: u32, y: u32) -> f32 {
+        const MARK_SIGMA_PX: f32 = 14.0;
+        let marks = |px: u32, edge: u32| -> f32 {
+            (MARKS_AT.iter())
+                .map(|at| (px as f32 + 0.5 - at * edge as f32) / MARK_SIGMA_PX)
+                .map(|sigmas| (-0.5 * sigmas * sigmas).exp())
+                .sum()
+        };
+        0.45 * (marks(x, PHOTO.w) + marks(y, PHOTO.h))
+    }
+
+    fn marks_on_screen(image: &GpuImage) -> [f32; 4] {
+        let mut screen = Target::of_size(SCREEN);
+        screen.site_data[SITE_DATA_FIT] = 1.0;
+        let (w, h) = SCREEN;
+        screen.frame(&shown(image, None), 1, &[[0.0, 0.0, w as f32, h as f32]]);
+        let rgba = screen.rgba();
+        let green = |x: u32, y: u32| rgba[((y * w + x) * 4 + 1) as usize] as f32;
+        let centre_of_light = |from: u32, to: u32, light: &dyn Fn(u32) -> f32| {
+            let (moment, total) = (from..to)
+                .map(|px| (px, light(px)))
+                .fold((0.0, 0.0), |(m, t), (px, l)| {
+                    (m + (px as f32 + 0.5) * l, t + l)
+                });
+            moment / total
+        };
+        let across = |x: u32| green(x, h / 2);
+        let down = |y: u32| green(w / 2, y);
+        [
+            centre_of_light(0, w / 2, &across),
+            centre_of_light(w / 2, w, &across),
+            centre_of_light(0, h / 2, &down),
+            centre_of_light(h / 2, h, &down),
+        ]
+    }
+
+    struct OpenedPhoto {
+        eng: prism_core::engine::KeyedEngine,
+        _source: prism_core::Source,
+        rec: Arc<EditRecord>,
+    }
+
+    impl OpenedPhoto {
+        fn of(img: prism_core::io::SourceImage) -> Self {
+            let eng = crate::render::make_engine(prism_core::testing::gpu()).expect("an engine");
+            let (source, mut rec) = eng.engine.add_source(img).expect("the photo opens");
+            if rec.raw().is_some() {
+                rec.edit(eng.engine.registry(), |rec| {
+                    crate::open::add_default_raw_tools(
+                        &eng.engine,
+                        rec,
+                        &crate::open::DEFAULT_RAW_TOOLS,
+                    )
+                });
+            }
+            Self {
+                eng,
+                _source: source,
+                rec: Arc::new(rec),
+            }
+        }
+
+        fn marks_at(
+            &self,
+            quality: crate::Quality,
+            detail: crate::drag_detail::DragDetail,
+            dragged: Option<prism_core::edit::InstanceId>,
+        ) -> [f32; 4] {
+            let on_screen_px = SCREEN.0 as f32;
+            let preview = crate::render::render_preview_with(
+                &self.eng.engine,
+                &self.rec,
+                crate::render::Shown::Edit,
+                0,
+                quality,
+                None,
+                crate::document::DrawnVersion::default(),
+                false,
+                &|| false,
+                dragged,
+                crate::fit_size::PreviewDetail {
+                    fit: crate::fit_size::tests::room_showing_px(on_screen_px, on_screen_px),
+                    interactive_long_edge: on_screen_px * detail.screen_share,
+                },
+                crate::render::Priority::Visible,
+            )
+            .expect("the preview renders");
+            marks_on_screen(&preview.image)
+        }
+
+        fn every_drag_shows_the_photo_where_its_release_does(
+            &self,
+            dragged: Option<prism_core::edit::InstanceId>,
+        ) {
+            const TOO_LITTLE_TO_SEE_PX: f32 = 0.1;
+            let released = self.marks_at(
+                crate::Quality::Final,
+                crate::drag_detail::DragDetail::FULL,
+                None,
+            );
+            for detail in crate::drag_detail::DETAILS_SHARPEST_FIRST {
+                let dragging = self.marks_at(crate::Quality::Interactive, detail, dragged);
+                for (while_dragging, once_released) in dragging.iter().zip(released) {
+                    assert!(
+                        (while_dragging - once_released).abs() < TOO_LITTLE_TO_SEE_PX,
+                        "{detail:?} jumps on release: {dragging:?} becomes {released:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_at_any_detail_shows_the_photo_exactly_where_its_release_does() {
+        let img = prism_core::testing::rgb_source("marks", PHOTO, |x, y| {
+            [a_photo_with_marks_near_every_edge(x, y); 3]
+        });
+        OpenedPhoto::of(img).every_drag_shows_the_photo_where_its_release_does(None);
+    }
+
+    #[test]
+    fn a_drag_of_a_raw_tool_shows_the_photo_exactly_where_its_release_does() {
+        let img = prism_core::testing::mosaic_source(
+            "raw marks",
+            PHOTO,
+            prism_core::io::Cfa::bayer("RGGB"),
+            a_photo_with_marks_near_every_edge,
+        );
+        let photo = OpenedPhoto::of(img);
+        let denoise = photo.rec.raw().expect("a raw block").tools[0].id();
+        photo.every_drag_shows_the_photo_where_its_release_does(Some(denoise));
     }
 
     fn an_unmoving_warp() -> Arc<Warp> {
@@ -1685,7 +1865,11 @@ mod tests {
             ((257, 163), aligned),
         ] {
             let whole = GpuImage::upload(eng, w, h, &noisy_codes(w, h));
-            for (rect, crop) in rects.iter().zip(whole.crop_all(eng, &rects, None)) {
+            for (rect, crop) in
+                rects
+                    .iter()
+                    .zip(whole.crop_all(eng, &rects.map(|r| (r, CoveredShare::ALL)), None))
+            {
                 let alone = uploaded_part(&whole, *rect);
                 let levels = alone.0.as_ref().unwrap().tex.mip_level_count();
                 assert_eq!(crop.0.as_ref().unwrap().tex.mip_level_count(), levels);
@@ -1720,7 +1904,14 @@ mod tests {
         let whole = GpuImage::upload(&eng, 1024, 512, &noisy_codes(1024, 512));
         let mips_built_for = |rects: &[[u32; 4]]| {
             let before = eng.debug_stats().gpu;
-            whole.crop_all(&eng, rects, None);
+            whole.crop_all(
+                &eng,
+                &rects
+                    .iter()
+                    .map(|&r| (r, CoveredShare::ALL))
+                    .collect::<Vec<_>>(),
+                None,
+            );
             (eng.debug_stats().gpu - before).bind_groups_created
         };
         assert_eq!(mips_built_for(&[[0, 0, 512, 512], [512, 0, 1024, 512]]), 0);

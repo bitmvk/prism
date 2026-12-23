@@ -291,12 +291,56 @@ impl ImageSize {
         Self { width, height }
     }
 
+    #[cfg(test)]
     pub(crate) fn of_pair((width, height): (u32, u32)) -> Self {
         Self { width, height }
     }
 
     pub(crate) fn is_empty(self) -> bool {
         self.width == 0 || self.height == 0
+    }
+
+    pub(crate) fn at_scale(self, scale: f32) -> UnroundedSize {
+        UnroundedSize {
+            width: self.width as f32 * scale,
+            height: self.height as f32 * scale,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct UnroundedSize {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CoveredShare {
+    pub(crate) of_width: f32,
+    pub(crate) of_height: f32,
+}
+
+impl CoveredShare {
+    pub(crate) const ALL: Self = Self {
+        of_width: 1.0,
+        of_height: 1.0,
+    };
+
+    pub(crate) fn by_whole_pixels(pixels: ImageSize, place: UnroundedSize) -> Self {
+        if pixels.is_empty() || !(place.width > 0.0 && place.height > 0.0) {
+            return Self::ALL;
+        }
+        Self {
+            of_width: pixels.width as f32 / place.width,
+            of_height: pixels.height as f32 / place.height,
+        }
+    }
+
+    pub(crate) fn aspect_of_the_place_covered_by(self, pixels: ImageSize) -> Aspect {
+        Aspect::width_per_height(
+            pixels.width as f32 / self.of_width,
+            pixels.height.max(1) as f32 / self.of_height,
+        )
     }
 }
 

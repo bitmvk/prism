@@ -1,7 +1,6 @@
 use crate::document::DrawnVersion;
 use crate::fit_size::FitRoom;
-use crate::geometry::ImageSize;
-use crate::geometry::UvRect;
+use crate::geometry::{CoveredShare, ImageSize, UnroundedSize, UvRect};
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
 use prism_core::engine::RenderRequest;
@@ -206,6 +205,10 @@ impl Pyramid {
         )
     }
 
+    fn unrounded_level_dims(&self, level: u8) -> UnroundedSize {
+        self.frame_px.at_scale(self.level_scale(level))
+    }
+
     pub(crate) fn grid_dims(&self, level: u8) -> (u32, u32) {
         let crate::geometry::ImageSize {
             width: lw,
@@ -230,16 +233,36 @@ impl Pyramid {
     }
 
     pub(crate) fn tile_uv(&self, level: u8, tx: u32, ty: u32) -> Option<crate::geometry::UvRect> {
-        let crate::geometry::ImageSize {
-            width: lw,
-            height: lh,
-        } = self.level_dims(level);
+        let dims = self.level_dims(level);
+        let level_px = self.unrounded_level_dims(level);
         let [x0, y0, w, h] = self.tile_px_rect(level, tx, ty)?;
+        let ends_at = |edge: u32, last_edge: u32, level_px: f32| match edge == last_edge {
+            true => 1.0,
+            false => edge as f32 / level_px,
+        };
         Some(UvRect::new(
-            x0 as f32 / lw as f32,
-            y0 as f32 / lh as f32,
-            (x0 + w) as f32 / lw as f32,
-            (y0 + h) as f32 / lh as f32,
+            x0 as f32 / level_px.width,
+            y0 as f32 / level_px.height,
+            ends_at(x0 + w, dims.width, level_px.width),
+            ends_at(y0 + h, dims.height, level_px.height),
+        ))
+    }
+
+    pub(crate) fn tile_covers(&self, level: u8, tx: u32, ty: u32) -> Option<CoveredShare> {
+        let [x0, y0, width, height] = self.tile_px_rect(level, tx, ty)?;
+        let dims = self.level_dims(level);
+        let level_px = self.unrounded_level_dims(level);
+        let place =
+            |start: u32, px: u32, last_edge: u32, level_px: f32| match start + px == last_edge {
+                true => level_px - start as f32,
+                false => px as f32,
+            };
+        Some(CoveredShare::by_whole_pixels(
+            ImageSize::new(width, height),
+            UnroundedSize {
+                width: place(x0, width, dims.width, level_px.width),
+                height: place(y0, height, dims.height, level_px.height),
+            },
         ))
     }
 
@@ -252,13 +275,14 @@ impl Pyramid {
             width: lw,
             height: lh,
         } = self.level_dims(level);
+        let level_px = self.unrounded_level_dims(level);
         let (gx, gy) = self.grid_dims(level);
-        let px0 = ((visible_uv.u0.clamp(0.0, 1.0) * lw as f32).floor() as u32).min(lw - 1);
-        let py0 = ((visible_uv.v0.clamp(0.0, 1.0) * lh as f32).floor() as u32).min(lh - 1);
-        let px1 = ((visible_uv.u1.clamp(0.0, 1.0) * lw as f32).ceil() as u32)
+        let px0 = ((visible_uv.u0.clamp(0.0, 1.0) * level_px.width).floor() as u32).min(lw - 1);
+        let py0 = ((visible_uv.v0.clamp(0.0, 1.0) * level_px.height).floor() as u32).min(lh - 1);
+        let px1 = ((visible_uv.u1.clamp(0.0, 1.0) * level_px.width).ceil() as u32)
             .max(px0 + 1)
             .min(lw);
-        let py1 = ((visible_uv.v1.clamp(0.0, 1.0) * lh as f32).ceil() as u32)
+        let py1 = ((visible_uv.v1.clamp(0.0, 1.0) * level_px.height).ceil() as u32)
             .max(py0 + 1)
             .min(lh);
         let tx0 = (px0 / TILE_PX).min(gx - 1);
@@ -1594,37 +1618,39 @@ pub(crate) fn render_tile_batch_unless(
     };
     let elapsed_ms = t0.elapsed().as_millis() as u64;
     let placed = (job.grid.namespace == TileNamespace::Edited).then(|| job.rec.clone());
-    let batch = GpuImage::of(eng.gpu(), tex, placed.clone());
-
     let mut placements = Vec::new();
     for ty in job.ty0..=job.ty1 {
         for tx in job.tx0..=job.tx1 {
-            if let (Some(px_rect), Some(uv)) = (
+            if let (Some(px_rect), Some(uv), Some(covers)) = (
                 pyramid.tile_px_rect(level, tx, ty),
                 pyramid.tile_uv(level, tx, ty),
+                pyramid.tile_covers(level, tx, ty),
             ) {
-                placements.push((tx, ty, px_rect, uv));
+                placements.push((tx, ty, px_rect, uv, covers));
             }
         }
     }
     let images = match placements.as_slice() {
-        [_] if job.tx0 == job.tx1 && job.ty0 == job.ty1 => vec![batch],
+        &[(.., covers)] if job.tx0 == job.tx1 && job.ty0 == job.ty1 => {
+            vec![GpuImage::of(eng.gpu(), tex, placed, covers)]
+        }
         _ => {
             let in_batch = |[px_x, px_y, tw, th]: [u32; 4]| {
                 let (ox, oy) = (px_x - ux0, px_y - uy0);
                 [ox, oy, ox + tw, oy + th]
             };
-            let rects: Vec<[u32; 4]> = placements
+            let crops: Vec<([u32; 4], CoveredShare)> = placements
                 .iter()
-                .map(|&(_, _, px_rect, _)| in_batch(px_rect))
+                .map(|&(_, _, px_rect, _, covers)| (in_batch(px_rect), covers))
                 .collect();
-            batch.crop_all(eng, &rects, placed)
+            GpuImage::of(eng.gpu(), tex, placed.clone(), CoveredShare::ALL)
+                .crop_all(eng, &crops, placed)
         }
     };
     let tiles = placements
         .into_iter()
         .zip(images)
-        .map(|((tx, ty, _, uv), image)| TileResult {
+        .map(|((tx, ty, _, uv, _), image)| TileResult {
             at: VersionedTile {
                 tile: job.grid.tile(tx, ty),
                 version: job.version,
@@ -1663,6 +1689,9 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
             eng.gpu(),
             tex,
             (job.at.tile.namespace == TileNamespace::Edited).then(|| job.rec.clone()),
+            Pyramid::new(job.at.tile.frame_px)
+                .tile_covers(job.at.tile.level, job.at.tile.tx, job.at.tile.ty)
+                .unwrap_or(CoveredShare::ALL),
         ),
     })
 }

@@ -1821,7 +1821,12 @@ pub(crate) fn render_preview_with(
         fit_long_edge: detail.fit.long_edge_of(frame_px),
         elapsed_ms,
         stack_ms,
-        image: GpuImage::of(eng.gpu(), tex, Some(Arc::clone(rec))),
+        image: GpuImage::of_a_whole_frame(
+            eng.gpu(),
+            tex,
+            Some(Arc::clone(rec)),
+            frame_px.at_scale(req.scale.get()),
+        ),
         readbacks: crate::readback::Readbacks::default(),
     })
 }

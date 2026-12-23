@@ -1096,6 +1096,42 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
 }
 
 #[test]
+fn every_tile_shows_its_pixels_at_the_same_place_of_the_photo_on_every_level() {
+    const F32_ROUNDING: f32 = 1e-5;
+    for frame in [(1801, 907), (4496, 3003), (3000, 4001), (8704, 5801)] {
+        let photo = ImageSize::of_pair(frame);
+        let p = tiles::Pyramid::new(photo);
+        for lvl in 0..=p.max_level {
+            let level_px = photo.at_scale(p.level_scale(lvl));
+            let (gx, gy) = p.grid_dims(lvl);
+            for (tx, ty) in (0..gy).flat_map(|ty| (0..gx).map(move |tx| (tx, ty))) {
+                let [x0, y0, w, h] = p.tile_px_rect(lvl, tx, ty).unwrap();
+                let uv = p.tile_uv(lvl, tx, ty).unwrap();
+                let covers = p.tile_covers(lvl, tx, ty).unwrap();
+                let shown_at = [
+                    uv.u0,
+                    uv.v0,
+                    uv.u0 + (uv.u1 - uv.u0) * covers.of_width,
+                    uv.v0 + (uv.v1 - uv.v0) * covers.of_height,
+                ];
+                let rendered_from = [
+                    x0 as f32 / level_px.width,
+                    y0 as f32 / level_px.height,
+                    (x0 + w) as f32 / level_px.width,
+                    (y0 + h) as f32 / level_px.height,
+                ];
+                for (shown, rendered) in shown_at.iter().zip(rendered_from) {
+                    assert!(
+                        (shown - rendered).abs() < F32_ROUNDING,
+                        "{frame:?} level {lvl} tile ({tx},{ty}): {shown_at:?} vs {rendered_from:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
     for frame in [
         (320, 200),

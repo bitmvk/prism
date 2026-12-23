@@ -101,9 +101,7 @@ impl<'a> Exec<'a> {
     }
 
     fn src_px_per_render_px(&self, scale: ReadScale) -> [f32; 2] {
-        let src = self.pass.src.size;
-        let fpx = source_frame(src).px(self.pass.long_edge, scale);
-        [src.w as f32 / fpx.w as f32, src.h as f32 / fpx.h as f32]
+        [ReadScale::SOURCE.per(scale); 2]
     }
 
     fn resampling_at(&self, scale: ReadScale) -> Resampling {

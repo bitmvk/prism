@@ -3,7 +3,7 @@ use crate::document::ContentVersion;
 use crate::document::{Change, Progress};
 use crate::document::{DrawnVersion, OverlayDrawnVersion};
 use crate::fit_size::FitRoom;
-use crate::geometry::{StagePt, StageRect, StageSize, UvPt};
+use crate::geometry::{ImageSize, StagePt, StageRect, StageSize, UvPt};
 use crate::gpu_image::GpuImage;
 use crate::jobs::{AppWake, Background};
 use crate::kept::{Kept, Versioned};
@@ -1325,7 +1325,7 @@ fn render_overlay(
     eng: &Engine,
     rec: &EditRecord,
     mask: InstanceId,
-    req: RenderRequest,
+    MaskRequest { req, frame }: MaskRequest,
     dragged: Option<InstanceId>,
     stale: Cancel,
 ) -> Result<GpuImage, String> {
@@ -1341,7 +1341,17 @@ fn render_overlay(
             overlay,
         )
         .map_err(render_failure)?;
-    Ok(GpuImage::of(eng.gpu(), tex, None))
+    Ok(GpuImage::of_a_whole_frame(
+        eng.gpu(),
+        tex,
+        None,
+        frame.at_scale(req.scale.get()),
+    ))
+}
+
+struct MaskRequest {
+    req: RenderRequest,
+    frame: ImageSize,
 }
 
 enum DevelopAt {
@@ -1355,7 +1365,7 @@ fn mask_request(
     long_edge: f32,
     develop: DevelopAt,
     binned: bool,
-) -> Result<RenderRequest, String> {
+) -> Result<MaskRequest, String> {
     let frame = eng
         .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
@@ -1364,7 +1374,10 @@ fn mask_request(
         DevelopAt::TheFit(fit) => fit.develop_scale_of(frame),
         DevelopAt::ItsOwnScale => scale,
     });
-    Ok(if binned { req.binned() } else { req })
+    Ok(MaskRequest {
+        req: if binned { req.binned() } else { req },
+        frame: ImageSize::new(frame.w, frame.h),
+    })
 }
 
 fn coverage_centroid(
@@ -1376,7 +1389,8 @@ fn coverage_centroid(
     _: &crate::readback::OffTheUiThread,
 ) -> Result<Option<UvPt>, String> {
     first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |long_edge| {
-        let req = mask_request(eng, rec, long_edge, DevelopAt::ItsOwnScale, binned)?;
+        let MaskRequest { req, .. } =
+            mask_request(eng, rec, long_edge, DevelopAt::ItsOwnScale, binned)?;
         let ((size, coverage), _) = eng
             .render(rec, &Render::preview(req, stale), Coverage(mask))
             .map_err(render_failure)?;
