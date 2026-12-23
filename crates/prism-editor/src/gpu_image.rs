@@ -244,8 +244,8 @@ impl GpuImage {
         Some((s.tex.width(), s.tex.height(), rgba))
     }
 
-    pub(crate) fn paint(&self, e: El, filter: ImageFilter) -> El {
-        self.slot(e, matches!(filter, ImageFilter::Nearest), false)
+    pub(crate) fn paint_its_part_of(&self, whole_photo: El, filter: ImageFilter) -> El {
+        self.slot(whole_photo, matches!(filter, ImageFilter::Nearest), false)
     }
 
     pub(crate) fn paint_fit(&self, e: El) -> El {
@@ -313,6 +313,14 @@ impl ShownImage<'_> {
     pub(crate) fn aspect_of_its_place(&self) -> Aspect {
         let pixels = ImageSize::new(self.tex.width(), self.tex.height());
         self.covers.aspect_of_the_place_covered_by(pixels)
+    }
+
+    pub(crate) fn place_in_device_px(&self, site: [f32; 4], fit: bool) -> [f32; 4] {
+        if fit {
+            self.aspect_of_its_place().fitted_in_device_px(site)
+        } else {
+            self.uv.part_of_device_px(site)
+        }
     }
 }
 
@@ -1033,13 +1041,11 @@ impl Gpu {
             .as_ref()
             .filter(|_| !marks_clipping)
             .and_then(|w| {
-                let [x, y, sw, sh] = i.rect;
                 let UvRect { u0, v0, u1, v1 } = image.uv;
                 let frame = if fit {
                     w.aspect.fitted_in_device_px(i.rect)
                 } else if u1 > u0 && v1 > v0 {
-                    let (fw, fh) = (sw / (u1 - u0), sh / (v1 - v0));
-                    [x - u0 * fw, y - v0 * fh, fw, fh]
+                    i.rect
                 } else {
                     return None;
                 };
@@ -1086,11 +1092,7 @@ impl Gpu {
                 let UvRect { u0, v0, u1, v1 } = image.uv;
                 (*frame, [u0, v0, u1 - u0, v1 - v0])
             }
-            None if fit => (
-                image.aspect_of_its_place().fitted_in_device_px(i.rect),
-                [0.0, 0.0, 1.0, 1.0],
-            ),
-            None => (i.rect, [0.0, 0.0, 1.0, 1.0]),
+            None => (image.place_in_device_px(i.rect, fit), [0.0, 0.0, 1.0, 1.0]),
         };
         let uniforms = Uniforms {
             rect,
@@ -1323,7 +1325,7 @@ pub(crate) fn an_engine_for_test_images() -> &'static prism_core::Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const TARGET: (u32, u32) = (64, 32);
@@ -1337,6 +1339,47 @@ mod tests {
         photo: Gpu,
         site_data: [f32; 4],
         srgb_blend: bool,
+    }
+
+    struct Draw<'a> {
+        instance: &'a rune::render::Instance,
+        mark: u32,
+        data: [f32; 4],
+        image: &'a ShownImage<'a>,
+    }
+
+    pub(crate) struct ScreenOfPhotos {
+        size: (u32, u32),
+        rgba: Vec<u8>,
+    }
+
+    impl ScreenOfPhotos {
+        pub(crate) fn drawn_by(rt: &rune::Runtime<State>, size: (u32, u32)) -> Self {
+            let frame = FrameFacts::of(&rt.state);
+            let photos: Vec<_> = rt
+                .effect_slots()
+                .filter_map(|slot| Some((shown_image(&rt.state, &frame, slot.mark)?, slot)))
+                .collect();
+            let draws: Vec<Draw> = (photos.iter())
+                .map(|(image, slot)| Draw {
+                    instance: slot.instance,
+                    mark: slot.mark,
+                    data: slot.data,
+                    image,
+                })
+                .collect();
+            let mut screen = Target::of_size(size);
+            screen.srgb_blend = true;
+            screen.draw(&draws);
+            Self {
+                size,
+                rgba: screen.rgba(),
+            }
+        }
+
+        pub(crate) fn green_at(&self, x: u32, y: u32) -> f32 {
+            self.rgba[((y * self.size.0 + x) * 4 + 1) as usize] as f32
+        }
     }
 
     impl Target {
@@ -1381,6 +1424,19 @@ mod tests {
                     i
                 })
                 .collect();
+            let data = self.site_data;
+            let draws: Vec<Draw> = (instances.iter())
+                .map(|instance| Draw {
+                    instance,
+                    mark,
+                    data,
+                    image,
+                })
+                .collect();
+            self.draw(&draws);
+        }
+
+        fn draw(&mut self, draws: &[Draw]) {
             let view = self.tex.create_view(&Default::default());
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             self.photo.begin_frame();
@@ -1398,12 +1454,12 @@ mod tests {
                     })],
                     ..Default::default()
                 });
-                for (index, instance) in instances.iter().enumerate() {
+                for (index, draw) in draws.iter().enumerate() {
                     let site = EffectSite {
                         index: index as u32,
-                        instance,
-                        mark,
-                        data: self.site_data,
+                        instance: draw.instance,
+                        mark: draw.mark,
+                        data: draw.data,
                         scale: 1.0,
                         opacity: 1.0,
                         slant: 0.0,
@@ -1421,7 +1477,7 @@ mod tests {
                         &self.gpu.queue,
                         &mut pass,
                         &site,
-                        image,
+                        draw.image,
                         1.0,
                     );
                 }
@@ -1618,6 +1674,36 @@ mod tests {
         assert_eq!(target.alpha_at(8, 8), 255, "the first site shows the image");
         assert_eq!(target.alpha_at(48, 16), 255, "the second site shows it too");
         assert_eq!(target.alpha_at(28, 16), 0, "nothing between the sites");
+    }
+
+    #[test]
+    fn neighbouring_tiles_meet_without_a_gap_wherever_their_edge_falls_in_a_screen_pixel() {
+        let white = GpuImage::upload(an_engine_for_test_images(), 4, 4, &[255u8; 4 * 4 * 4]);
+        let tile = |warp: Option<Arc<Warp>>, uv: UvRect| ShownImage {
+            uv,
+            ..shown(&white, warp)
+        };
+        let (w, h) = TARGET;
+        let whole_photo = [0.0, 0.0, w as f32, h as f32];
+        let mut target = Target::new();
+        for sixty_fourths in 0..64 {
+            let edge = (20.0 + sixty_fourths as f32 / 64.0) / w as f32;
+            for warp in [None, Some(an_unmoving_warp())] {
+                let left = tile(warp.clone(), UvRect::new(0.0, 0.0, edge, 1.0));
+                let right = tile(warp.clone(), UvRect::new(edge, 0.0, 1.0, 1.0));
+                let mut instance: rune::render::Instance = bytemuck::Zeroable::zeroed();
+                instance.rect = whole_photo;
+                instance.clip = whole_photo;
+                target.draw(&[&left, &right].map(|image| Draw {
+                    instance: &instance,
+                    mark: 1,
+                    data: [0.0; 4],
+                    image,
+                }));
+                let gaps = (0..w).filter(|&x| target.alpha_at(x, h / 2) < 255).count();
+                assert_eq!(gaps, 0, "an edge at {edge}, warped: {}", warp.is_some());
+            }
+        }
     }
 
     #[test]

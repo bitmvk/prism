@@ -1847,7 +1847,7 @@ pub(crate) fn photo_stage(
             let [ix, iy, iw, ih] = baked_zoom.image_rect(stage_size, aspect).to_xywh();
             scale_layer = scale_layer.child(
                 picture
-                    .paint(el(), ImageFilter::Linear)
+                    .paint_its_part_of(el(), ImageFilter::Linear)
                     .key(crate::stage::keys::PREVIEW_FIT)
                     .absolute(ix, iy)
                     .size(iw, ih)
@@ -1930,16 +1930,12 @@ pub(crate) fn photo_stage(
                             if tile.edit_rev != only_rev || tile.pixels.size() == (0, 0) {
                                 continue;
                             }
-                            let x0 = ix + tile.uv.u0 * iw;
-                            let y0 = iy + tile.uv.v0 * ih;
-                            let x1 = ix + tile.uv.u1 * iw;
-                            let y1 = iy + tile.uv.v1 * ih;
                             p = p.child(
                                 tile.pixels
-                                    .paint(el(), filter)
+                                    .paint_its_part_of(el(), filter)
                                     .key(keys::tile(&slot))
-                                    .absolute(x0, y0)
-                                    .size((x1 - x0).max(0.0), (y1 - y0).max(0.0))
+                                    .absolute(ix, iy)
+                                    .size(iw, ih)
                                     .transition(Transition::none())
                                     .a11y_hidden(),
                             );

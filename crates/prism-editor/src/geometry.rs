@@ -372,6 +372,15 @@ impl UvRect {
         v1: 1.0,
     };
 
+    pub(crate) fn part_of_device_px(self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        [
+            x + self.u0 * w,
+            y + self.v0 * h,
+            (self.u1 - self.u0) * w,
+            (self.v1 - self.v0) * h,
+        ]
+    }
+
     pub(crate) const fn new(u0: f32, v0: f32, u1: f32, v1: f32) -> Self {
         Self { u0, v0, u1, v1 }
     }

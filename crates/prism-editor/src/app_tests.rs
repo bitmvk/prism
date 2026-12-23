@@ -19,11 +19,7 @@ pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
     rt.effect_slots()
         .filter_map(|slot| {
             let image = crate::gpu_image::shown_image(&rt.state, &frame, slot.mark)?;
-            let rect = if slot.data[1] > 0.5 {
-                image.aspect_of_its_place().fitted_in_device_px(slot.rect)
-            } else {
-                slot.rect
-            };
+            let rect = image.place_in_device_px(slot.rect, slot.data[1] > 0.5);
             Some((rect, slot.instance.clip))
         })
         .collect()
@@ -873,7 +869,7 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         let Some(tex) = crate::gpu_image::shown_image(&rt.state, &frame, slot.mark) else {
             continue;
         };
-        let r = slot.rect;
+        let r = tex.place_in_device_px(slot.rect, slot.data[1] > 0.5);
         let overlaps_preview = r[0] < pr[0] + pr[2]
             && r[0] + r[2] > pr[0]
             && r[1] < pr[1] + pr[3]
@@ -1169,6 +1165,7 @@ mod stack_panel;
 mod stage;
 mod tool_panel;
 mod zoom_develop;
+mod zoomed_drag;
 
 pub(crate) fn builtin_variant(id: &str) -> prism_core::tool::ToolDef {
     let mut def = (prism_tools::catalogue::PACKAGES.iter())

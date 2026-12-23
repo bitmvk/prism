@@ -1539,10 +1539,11 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         let frame = crate::gpu_image::FrameFacts::of(&rt.state);
         rt.effect_slots()
             .filter(|slot| {
-                if crate::gpu_image::shown_image(&rt.state, &frame, slot.mark).is_none() {
+                let Some(image) = crate::gpu_image::shown_image(&rt.state, &frame, slot.mark)
+                else {
                     return false;
-                }
-                let r = slot.rect;
+                };
+                let r = image.place_in_device_px(slot.rect, slot.data[1] > 0.5);
                 let is_fit = (r[0] - fr[0]).abs() < 2.0
                     && (r[1] - fr[1]).abs() < 2.0
                     && (r[2] - fr[2]).abs() < 2.0
