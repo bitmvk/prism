@@ -105,6 +105,11 @@ const EDITOR_LAYERS_BOTTOM_TO_TOP: &[Layer] = &[
         shells: Shells::Both,
     },
     Layer {
+        view: |s, avoid| els(save_menu::view(s, avoid)),
+        close: |s, _| save_menu::close(s),
+        shells: Shells::Both,
+    },
+    Layer {
         view: |s, avoid| els(snapshots_ui::menu(s, avoid)),
         close: |s, _| snapshots::close_menu(s),
         shells: Shells::Both,

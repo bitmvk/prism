@@ -326,6 +326,11 @@ fn top_bar(s: &State) -> El {
             .on_press(|s: &mut State| s.open_export_panel()),
         has_photo,
     );
+    let save = dimmed(
+        bar_button(s, save_menu::keys::BUTTON, UiIcon::More, save_menu::TITLE)
+            .on_press(save_menu::open),
+        save_menu::is_offered(s),
+    );
     row()
         .key("desk-bar")
         .w_full()
@@ -364,12 +369,9 @@ fn top_bar(s: &State) -> El {
             Dir::Redo,
         ))
         .child(el().w(8.0))
-        .children(crate::chrome::keeps_of_the_edit(s).into_iter().map(|keep| {
-            let button = bar_button(s, keep.key, keep.icon, keep.label);
-            dimmed(button.on_press(keep.press), has_photo)
-        }))
         .child(dimmed(before_after, has_photo))
         .child(export)
+        .child(save)
         .child(
             bar_button(
                 s,

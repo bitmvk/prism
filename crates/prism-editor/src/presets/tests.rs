@@ -64,9 +64,14 @@ fn clear_the_edit(rt: &mut Runtime<State>) {
     at_rest(rt);
 }
 
+fn open_the_save_dialog(rt: &mut Runtime<State>) {
+    tap(rt, crate::save_menu::keys::BUTTON);
+    tap(rt, presets_ui::keys::SAVE_AS_PRESET);
+}
+
 fn save_as(rt: &mut Runtime<State>, name: &str) -> ShelfId {
     at_rest(rt);
-    tap(rt, presets_ui::keys::SAVE_BUTTON);
+    open_the_save_dialog(rt);
     assert!(
         rt.state.presets.saving.is_some(),
         "the dialog opened: {}",
@@ -111,7 +116,7 @@ fn a_saved_preset_keeps_the_adjustments_and_leaves_geometry_with_the_photo() {
     add(&mut rt, "bitmvk.geometry");
     at_rest(&mut rt);
     let before = stack(&rt).to_vec();
-    tap(&mut rt, presets_ui::keys::SAVE_BUTTON);
+    open_the_save_dialog(&mut rt);
     let shown = texts(&rt);
     assert!(
         shown
@@ -145,7 +150,7 @@ fn an_edit_with_nothing_to_keep_opens_no_dialog() {
     let (mut rt, _) = app("nothing", Layout::Phone);
     add(&mut rt, "bitmvk.geometry");
     at_rest(&mut rt);
-    tap(&mut rt, presets_ui::keys::SAVE_BUTTON);
+    open_the_save_dialog(&mut rt);
     assert!(rt.state.lib.settings.dialog.is_none());
     assert_eq!(toast_text(&rt.state), "There is no adjustment to save yet");
 }
@@ -155,7 +160,7 @@ fn a_category_typed_while_saving_is_where_the_preset_goes_and_the_name_is_kept()
     let (mut rt, _) = app("category", Layout::Phone);
     add(&mut rt, TONE);
     at_rest(&mut rt);
-    tap(&mut rt, presets_ui::keys::SAVE_BUTTON);
+    open_the_save_dialog(&mut rt);
     rt.update(|s, _| s.lib.settings.field = rune::TextEdit::new("Dusk"));
     tap(&mut rt, presets_ui::keys::SAVING_CATEGORY);
     rt.update(|s, _| s.lib.settings.field = rune::TextEdit::new("Film"));

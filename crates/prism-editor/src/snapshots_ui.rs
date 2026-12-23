@@ -15,7 +15,7 @@ use rune::{Color, El, SurfaceFit, Tx, col, el, row, text};
 
 pub(crate) const TITLE: &str = "Snapshots";
 pub(crate) const SAVE: &str = "Save current edit as snapshot";
-const NONE_YET: &str = "No snapshots yet. Save one with the camera button in the top bar.";
+const NONE_YET: &str = "No snapshots yet. Save one from the menu in the top bar.";
 
 struct Metrics {
     picture: [f32; 2],
@@ -243,7 +243,7 @@ pub(crate) mod keys {
     use crate::snapshots::StackTab;
     use prism_core::edit::SnapshotId;
 
-    pub(crate) const SAVE_BUTTON: &str = "save-snapshot";
+    pub(crate) const SAVE: &str = "save-snapshot";
     pub(crate) const LIST: &str = "snapshots-list";
     pub(crate) const NONE_YET: &str = "snapshots-none-yet";
     pub(crate) const MENU: &str = "snapshot-menu";

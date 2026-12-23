@@ -258,6 +258,9 @@ pub fn scene_photo(s: &mut State) {
         }
         s.open_export_panel();
     }
+    if std::env::var("PRISM_SNAP_SAVE_MENU").is_ok() {
+        crate::save_menu::open(s);
+    }
     if std::env::var("PRISM_SNAP_LUT_PAGE").is_ok() {
         crate::luts::scene_of_a_lut_page(s);
     }

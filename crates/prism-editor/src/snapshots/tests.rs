@@ -55,7 +55,8 @@ fn names(rt: &Runtime<State>) -> Vec<&str> {
 }
 
 fn save(rt: &mut Runtime<State>) -> SnapshotId {
-    tap(rt, keys::SAVE_BUTTON);
+    tap(rt, crate::save_menu::keys::BUTTON);
+    tap(rt, keys::SAVE);
     rec(rt).snapshots().last().expect("it was saved").id()
 }
 
@@ -189,19 +190,25 @@ fn opening_the_stack_starts_on_the_stack_tab() {
 }
 
 #[test]
-fn neither_save_button_shows_while_masks_are_open() {
+fn both_saves_are_in_one_menu_that_is_not_offered_while_masks_are_open() {
     for layout in [Layout::Phone, Layout::Desktop] {
         let mut rt = app(layout);
-        let buttons = [keys::SAVE_BUTTON, presets_ui::keys::SAVE_BUTTON];
+        let saves = [keys::SAVE, presets_ui::keys::SAVE_AS_PRESET];
         let shown = |rt: &Runtime<State>| {
-            buttons.map(|key| {
+            saves.map(|key| {
                 let shown = rt.elements();
                 (shown.iter()).any(|e| e.key.as_deref() == Some(key) && !e.exiting)
             })
         };
+        assert_eq!(shown(&rt), [false, false], "{layout:?}");
+        tap(&mut rt, crate::save_menu::keys::BUTTON);
+        at_rest(&mut rt);
         assert_eq!(shown(&rt), [true, true], "{layout:?}");
-        rt.update(|s, _| crate::masks::enter(s, None));
+        rt.key(rune::KeyEvent::from(rune::Key::Escape));
         at_rest(&mut rt);
         assert_eq!(shown(&rt), [false, false], "{layout:?}");
+        rt.update(|s, _| crate::masks::enter(s, None));
+        at_rest(&mut rt);
+        assert!(!crate::save_menu::is_offered(&rt.state), "{layout:?}");
     }
 }

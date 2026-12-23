@@ -5,8 +5,9 @@ use crate::{
     Anim, Color, Drag, Easing, El, InstanceId, Kit, MotionCurve, Phase, Pixels, Place, ScrollSpec,
     Shadow, StageAnim, StageTarget, State, Transition, Tx, chrome_target, close_open_panel, col,
     crop_view, el, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history,
-    library_ui, masks, panel_rows, pending_guides, place, raw_panel, row, shown_kinds, stack_panel,
-    tabbed, tap_tool, text, tok, tool_panel, tool_row, type_, visible_specs, wheel_group,
+    library_ui, masks, panel_rows, pending_guides, place, raw_panel, row, save_menu, shown_kinds,
+    stack_panel, tabbed, tap_tool, text, tok, tool_panel, tool_row, type_, visible_specs,
+    wheel_group,
 };
 use crate::{Button, ButtonStyle, IconId};
 
@@ -381,6 +382,16 @@ pub(crate) fn header(s: &State) -> El {
     let export = header_button(s, "export", UiIcon::Export, "Export", false)
         .shown_unavailable(!has_photo)
         .on_press(|s: &mut State| s.open_export_panel());
+    let save = save_menu::is_offered(s).then(|| {
+        header_button(
+            s,
+            save_menu::keys::BUTTON,
+            UiIcon::More,
+            save_menu::TITLE,
+            s.save_menu,
+        )
+        .on_press(save_menu::open)
+    });
     takes_presses(row())
         .key(crate::chrome::keys::HEADER)
         .w_full()
@@ -390,39 +401,8 @@ pub(crate) fn header(s: &State) -> El {
         .child(open)
         .child(el().grow(1.0))
         .children(history::buttons(s))
-        .children(
-            (keeps_of_the_edit(s).into_iter().filter(|_| has_photo)).map(|keep| {
-                header_button(s, keep.key, keep.icon, keep.label, false).on_press(keep.press)
-            }),
-        )
         .child(export)
-}
-
-pub(crate) struct KeepTheEdit {
-    pub(crate) key: &'static str,
-    pub(crate) icon: UiIcon,
-    pub(crate) label: &'static str,
-    pub(crate) press: fn(&mut State),
-}
-
-pub(crate) fn keeps_of_the_edit(s: &State) -> Vec<KeepTheEdit> {
-    if s.masks.open() {
-        return Vec::new();
-    }
-    vec![
-        KeepTheEdit {
-            key: crate::snapshots_ui::keys::SAVE_BUTTON,
-            icon: UiIcon::Snapshot,
-            label: crate::snapshots_ui::SAVE,
-            press: crate::snapshots::take,
-        },
-        KeepTheEdit {
-            key: crate::presets_ui::keys::SAVE_BUTTON,
-            icon: UiIcon::SaveAsPreset,
-            label: crate::presets_ui::SAVE_AS_PRESET,
-            press: crate::presets::start_saving,
-        },
-    ]
+        .children(save)
 }
 
 pub(crate) fn stack_cell(s: &State) -> El {

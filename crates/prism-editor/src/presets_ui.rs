@@ -25,8 +25,9 @@ const KIND: ShelfKind = ShelfKind::Presets;
 const TITLE: &str = "Presets";
 pub(crate) const SAVE_AS_PRESET: &str = "Save as preset";
 const HEADER_ICON: f32 = 24.0;
-const NOTHING_PICKED: &str = "Pick a preset, or save one from the top bar.";
-const ABOUT_SAVING: &str = "Save the edit of an open photo as a preset from the editor's top bar.";
+const NOTHING_PICKED: &str = "Pick a preset, or save one from the menu in the top bar.";
+const ABOUT_SAVING: &str =
+    "Save the edit of an open photo as a preset from the menu in the editor's top bar.";
 const TOOLS_OPEN: &str = "When a preset is on, tools open";
 const ABOUT_TOOLS_OPEN: &str =
     "A tool you already added yourself always opens first, whichever you choose.";
@@ -306,7 +307,7 @@ pub(crate) mod keys {
     pub(crate) const TOOLS_OPEN: &str = "settings-presets-tools-open";
     pub(crate) const HOLDS: &str = "settings-preset-holds";
     pub(crate) const SAVE: &str = "preset-save";
-    pub(crate) const SAVE_BUTTON: &str = "save-as-preset";
+    pub(crate) const SAVE_AS_PRESET: &str = "save-as-preset";
     pub(crate) const SAVING_CATEGORY: &str = "preset-saving-category";
     pub(crate) const BODY: &str = "presets-body";
     pub(crate) const HEADER: &str = "presets-header";

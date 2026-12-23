@@ -328,6 +328,7 @@ mod presets_ui;
 mod ramp_bakes;
 mod release;
 mod rename;
+mod save_menu;
 mod settings;
 mod settings_ui;
 mod settings_writer;

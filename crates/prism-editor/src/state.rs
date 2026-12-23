@@ -104,6 +104,7 @@ pub struct State {
     pub(crate) memory_warning_answers: crate::lifecycle::MemoryWarningAnswers,
     pub(crate) instance_menu: bool,
     pub(crate) framing_menu: Option<InstanceId>,
+    pub(crate) save_menu: bool,
     pub(crate) vignette_source: RefCell<
         Option<(
             prism_core::edit::SourceRef,
@@ -253,6 +254,7 @@ impl State {
             memory_warning_answers: Default::default(),
             instance_menu: false,
             framing_menu: None,
+            save_menu: false,
             vignette_source: RefCell::new(None),
             hook_failures: RefCell::default(),
             lens_warp_available: RefCell::new(None),
@@ -442,6 +444,7 @@ impl State {
         eyedropper::drop_answers(self);
         self.instance_menu = false;
         self.framing_menu = None;
+        self.save_menu = false;
         self.snapshots = Default::default();
         self.close_the_tool();
         self.close_the_panels_beside_the_tool();

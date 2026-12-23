@@ -71,7 +71,7 @@ ui_icons! {
     Lut => "swatch-book.svg",
     Preset => "bookmark.svg",
     SaveAsPreset => "bookmark-plus.svg",
-    Snapshot => "camera.svg",
+    Snapshot => "flag.svg",
 }
 
 pub(crate) const A_TOOL_WITHOUT_ITS_ICON: UiIcon = UiIcon::Adjust;
