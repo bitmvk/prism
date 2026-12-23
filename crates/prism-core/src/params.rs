@@ -386,6 +386,8 @@ impl std::fmt::Display for OptionKey {
 pub struct EnumOption {
     pub key: OptionKey,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub one_wheel: Vec<String>,
 }
 
 impl EnumOption {
@@ -393,6 +395,7 @@ impl EnumOption {
         Self {
             key: OptionKey::new(key),
             label: label.to_string(),
+            one_wheel: Vec::new(),
         }
     }
 }

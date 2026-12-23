@@ -12,7 +12,7 @@ use std::time::Duration;
 
 const LABEL_H: f32 = 18.0;
 const TRACK_H: f32 = 18.0;
-pub(crate) const ROW_H: f32 = LABEL_H + TRACK_H;
+const ROW_H: f32 = LABEL_H + TRACK_H;
 const VALUE_MIN_W: f32 = 36.0;
 const PICK_W: f32 = 26.0;
 const GAP: f32 = 8.0;

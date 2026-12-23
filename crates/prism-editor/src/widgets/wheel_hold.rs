@@ -8,9 +8,9 @@ use rune::{El, el, tok};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-const TOUCH_AREA_PT: f32 = 48.0;
-const TOUCH_AREA_OVER_THE_ROW_PT: f32 = -14.0;
-const POINTER_AREA_PT: f32 = 22.0;
+const TOUCH_AREA_PT: [f32; 2] = [48.0, 34.0];
+const POINTER_AREA_PT: [f32; 2] = [22.0, 22.0];
+const TOUCH_ROOM_IN_THE_ROW_PT: f32 = 20.0;
 const ICON_PT: f32 = 15.0;
 const UNLOCKED_OPACITY: f32 = 0.55;
 const QUARTER_TURN: f32 = 90.0;
@@ -139,9 +139,9 @@ pub(crate) fn lock_button(
     hold: Hold,
 ) -> El {
     let t = tok::theme(true);
-    let (area, over_the_row) = match Look::of(s) {
-        Look::Touch => (TOUCH_AREA_PT, TOUCH_AREA_OVER_THE_ROW_PT),
-        Look::Pointer => (POINTER_AREA_PT, 0.0),
+    let ([w, h], room) = match Look::of(s) {
+        Look::Touch => (TOUCH_AREA_PT, [TOUCH_ROOM_IN_THE_ROW_PT; 2]),
+        Look::Pointer => (POINTER_AREA_PT, POINTER_AREA_PT),
     };
     let face = icon(
         s,
@@ -159,9 +159,9 @@ pub(crate) fn lock_button(
     });
     let button = el()
         .key(keys::lock(id, path, part))
-        .size(area, area)
-        .my(over_the_row)
-        .mx(over_the_row)
+        .size(w, h)
+        .mx((room[0] - w) * 0.5)
+        .my((room[1] - h) * 0.5)
         .radius(12.0)
         .center()
         .role("switch")

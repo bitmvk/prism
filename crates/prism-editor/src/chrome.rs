@@ -47,7 +47,8 @@ pub(crate) const LAYER_PANEL_H: f32 = 320.0;
 
 pub(crate) const RAW_PANEL_H: f32 = 250.0 + crate::widgets::SLIDER_ROW_H;
 
-pub(crate) const WHEEL_PANEL_H: f32 = 412.0;
+pub(crate) const WHEEL_PANEL_H: f32 =
+    PANEL_HEADER_H + crate::widgets::WHEEL_PANEL_ROWS_H + PANEL_PAD_B;
 
 pub(crate) const CURVE_PANEL_H: f32 = 320.0;
 

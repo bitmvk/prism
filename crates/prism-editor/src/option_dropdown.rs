@@ -5,13 +5,16 @@ use crate::{
 };
 use prism_core::edit::InstanceId;
 use prism_core::params::{EnumOption, OptionKey, ParamKind, ParamPath, ParamValue};
-use rune::{El, col, row, text, tok};
+use rune::{El, TextStyle, col, row, text, tok};
 
 const ROW_H: f32 = 48.0;
 const BUTTON_H: f32 = 36.0;
 const BUTTON_MIN_W: f32 = 120.0;
 const CHEVRON: f32 = 15.0;
 const TOUCH_OPTION_H: f32 = 44.0;
+pub(crate) const PILL_H: f32 = 34.0;
+const PILL_CHEVRON: f32 = 14.0;
+const PILL_FONT: TextStyle = TextStyle::new(13.0, 500.0);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct OpenOptions {
@@ -72,6 +75,53 @@ pub(crate) fn control(
                 .a11y_hidden(),
         )
         .child(button.key(keys::button(id, path)).a11y_hidden())
+        .on_press(move |s: &mut State| open(s, id, &opened_path, &opened_label))
+}
+
+pub(crate) fn pill(
+    s: &State,
+    id: InstanceId,
+    path: &ParamPath,
+    label: &str,
+    options: &[EnumOption],
+    chosen: &OptionKey,
+    glyph: El,
+) -> El {
+    let t = tok::theme(true);
+    let shown = options.iter().find(|o| o.key == *chosen);
+    let shown = shown.map_or("", |o| o.label.as_str());
+    let (opened_path, opened_label) = (path.clone(), label.to_string());
+    let button = row()
+        .key(keys::button(id, path))
+        .w_full()
+        .h(PILL_H)
+        .px(9.0)
+        .gap(7.0)
+        .center_y()
+        .radius(10.0)
+        .fill(t.control_off)
+        .border(1.0, t.card_border)
+        .hover(t.hover)
+        .press(t.press)
+        .a11y_hidden()
+        .child(glyph)
+        .child(
+            text(shown.to_string())
+                .font(PILL_FONT)
+                .color(t.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(icon(s, UiIcon::Chevron, PILL_CHEVRON));
+    row()
+        .into_button(
+            param_key(id, path),
+            format!("{label}, {shown}"),
+            ButtonFeel::Plain,
+        )
+        .el()
+        .child(button)
         .on_press(move |s: &mut State| open(s, id, &opened_path, &opened_label))
 }
 

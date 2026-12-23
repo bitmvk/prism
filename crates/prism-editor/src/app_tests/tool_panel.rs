@@ -2,6 +2,7 @@ use super::*;
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
 use crate::value_format::ValueFormat;
+use crate::widgets::wheel_disc::WheelFrame;
 use crate::widgets::wheel_hold::{self, WheelPart};
 use prism_core::RenderScale;
 use prism_core::param_path;
@@ -842,10 +843,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     };
 
     let h = element_rect(&rt, &param_key(id, &hue));
-    let disc = element_rect(
-        &rt,
-        &crate::widgets::keys::disc(&crate::param_key(id, param_path!("shadows"))),
-    );
+    let disc = element_rect(&rt, &widgets::wheel_group_disc_key(id, None));
     assert!(h[0] > disc[0] + disc[2], "beside the wheel: {h:?} {disc:?}");
 
     rt.update(|s, _| {
@@ -931,11 +929,8 @@ fn wheel_double_tap_resets_to_default() {
         .expect("color grading selected");
     rt.frame(0.0);
     let (cx, cy) = rt
-        .find(&crate::widgets::keys::disc(&crate::param_key(
-            id,
-            param_path!("shadows"),
-        )))
-        .expect("shadows disc");
+        .find(&widgets::wheel_group_disc_key(id, None))
+        .expect("the wheel");
     let path = param_path!("shadows").clone();
     let (tx, ty) = (cx + 50.0, cy - 30.0);
     rt.pointer_down(tx, ty);
@@ -1129,22 +1124,10 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     let global_path = param_path!("global").clone();
     let sat_path = Field::from(param_path!("global")).comp(1);
     let lum_path = Field::from(param_path!("global")).comp(2);
-    assert!(
-        rt.find(&crate::widgets::keys::disc(&crate::param_key(
-            id,
-            param_path!("global")
-        )))
-        .is_some()
-    );
     assert!(rt.find(&param_key(id, &sat_path)).is_some());
     assert!(rt.find(&param_key(id, &lum_path)).is_some());
 
-    let (cx, cy) = rt
-        .find(&crate::widgets::keys::disc(&crate::param_key(
-            id,
-            param_path!("global"),
-        )))
-        .unwrap();
+    let (cx, cy) = rt.find(&widgets::wheel_group_disc_key(id, None)).unwrap();
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_move(cx + 35.0, cy - 20.0);
@@ -2822,12 +2805,9 @@ fn check_slider_heads(rt: &Runtime<State>) -> usize {
                 && (text_rect[3] - name_rect[3]).abs() < 0.5,
             "{key}: value {text_rect:?} shares the name's line {name_rect:?}"
         );
+        let track_h = (centre(track) - centre(name_rect)) * 2.0 - widgets::CONTROL_LABEL_H;
         assert!(
-            (centre(track)
-                - centre(name_rect)
-                - (widgets::CONTROL_LABEL_H + widgets::SLIDER_TRACK_H) * 0.5)
-                .abs()
-                < 0.5,
+            (widgets::SLIDER_TRACK_MIN - 0.5..=widgets::SLIDER_TRACK_H + 0.5).contains(&track_h),
             "{key}: track {track:?} under {name_rect:?}"
         );
         checked += 1;
@@ -2855,11 +2835,11 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
     settle(&mut rt, "color grading", idle);
     rt.frame(0.5);
-    assert_eq!(
-        check_slider_heads(&rt),
-        5,
-        "hue, Saturation, Luminance, Balance, Blending"
-    );
+    assert_eq!(check_slider_heads(&rt), 3, "Hue, Saturation, Luminance");
+    let grading = rt.state.open_committed_tool().unwrap();
+    tap(&mut rt, &widgets::keys::tone_ranges(grading));
+    rt.frame(0.5);
+    assert_eq!(check_slider_heads(&rt), 2, "Balance, Blending");
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.hsl")));
     settle(&mut rt, "hsl", idle);
     rt.frame(0.5);
@@ -3299,7 +3279,13 @@ fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
 
 #[test]
 fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
-    for size in [(390.0, 844.0), (360.0, 640.0), (320.0, 700.0)] {
+    const TALL_ENOUGH_FOR_EVERY_WHEEL_ROW: f32 = 780.0;
+    for size in [
+        (390.0, 844.0),
+        (360.0, 780.0),
+        (360.0, 640.0),
+        (320.0, 700.0),
+    ] {
         let mut rt = opened_at(size);
         let cap = (size.1 / 3.0).floor() + 0.5;
         let inside = |rt: &Runtime<State>, what: &str, top: f32, bottom: f32| {
@@ -3328,10 +3314,13 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
             inside(&rt, "a swatch", r[1], r[1] + r[3]);
         }
         let shadows = param_path!("shadows").clone();
-        let disc = element_rect(&rt, &crate::widgets::keys::disc(&param_key(id, &shadows)));
+        let disc = element_rect(&rt, &widgets::wheel_group_disc_key(id, None));
         inside(&rt, "the disc", disc[1], disc[1] + disc[3]);
         for c in 0..3 {
             let key = param_key(id, &Field::param(shadows.clone()).comp(c));
+            if size.1 < TALL_ENOUGH_FOR_EVERY_WHEEL_ROW {
+                scroll_into_every_scroller_around(&mut rt, &key);
+            }
             let r = target(&rt, &key);
             let mid = r[1] + r[3] * 0.5;
             let knob = widgets::SLIDER_KNOB_D * 0.5;
@@ -3360,6 +3349,8 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
         close_panel(&mut rt);
     }
 }
+
+const TONE_KEYS: [&str; 3] = ["shadows", "midtones", "highlights"];
 
 struct Grading {
     rt: Runtime<State>,
@@ -3398,21 +3389,58 @@ impl Grading {
         }
     }
 
-    fn drag_the_disc(&mut self, key: &str, by: [f32; 2]) {
-        let path = prism_core::ParamPath::key(key);
-        let disc = element_rect(
-            &self.rt,
-            &crate::widgets::keys::disc(&param_key(self.id, &path)),
-        );
-        let (x, y) = (disc[0] + disc[2] * 0.5, disc[1] + disc[3] * 0.5);
+    fn wheel_rect(&self) -> [f32; 4] {
+        element_rect(&self.rt, &widgets::wheel_group_disc_key(self.id, None))
+    }
+
+    fn on_the_wheel(&self, place: impl Fn(WheelFrame) -> [f32; 2]) -> [f32; 2] {
+        let wheel = self.wheel_rect();
+        let [x, y] = place(WheelFrame::with_a_dial(wheel[2]));
+        [wheel[0] + x, wheel[1] + y]
+    }
+
+    fn drag(&mut self, [x, y]: [f32; 2], [dx, dy]: [f32; 2]) {
+        self.rt.frame(1.0);
         self.rt.pointer_down(x, y);
         for step in 1..=8 {
             let t = step as f32 / 8.0;
-            self.rt.pointer_move(x + by[0] * t, y + by[1] * t);
+            self.rt.pointer_move(x + dx * t, y + dy * t);
             self.rt.frame(1.0 / 60.0);
         }
-        self.rt.pointer_up(x + by[0], y + by[1]);
+        self.rt.pointer_up(x + dx, y + dy);
         settle_frames(&mut self.rt);
+    }
+
+    fn pick(&mut self, key: &str) {
+        let wheel = TONE_KEYS.iter().position(|k| *k == key).expect("a tone");
+        tap(
+            &mut self.rt,
+            &widgets::wheel_swatch_key(self.id, None, wheel),
+        );
+        settle_frames(&mut self.rt);
+    }
+
+    fn picked(&self) -> usize {
+        self.rt.state.session.picks.wheel_pick(self.id, "", 4)
+    }
+
+    fn drag_the_point_of(&mut self, key: &str, by: [f32; 2]) {
+        self.pick(key);
+        let value = self.wheel(key);
+        let at = self.on_the_wheel(|frame| frame.point(value));
+        self.drag(at, by);
+    }
+
+    fn balance(&self) -> f32 {
+        current_scalar(&self.rt.state, self.id, param_path!("balance")).expect("a balance")
+    }
+
+    fn drag_the_strip(&mut self, dx: f32) {
+        let strip = element_rect(&self.rt, &widgets::keys::tone_strip(self.id));
+        self.drag(
+            [strip[0] + strip[2] * 0.5, strip[1] + strip[3] * 0.5],
+            [dx, 0.0],
+        );
     }
 
     fn lock(&mut self, key: &str, part: WheelPart) {
@@ -3425,11 +3453,11 @@ impl Grading {
 fn in_a_harmony_dragging_shadows_slides_it_along_its_own_line() {
     let mut grading = Grading::opened("complementary");
     assert_eq!(grading.wheel("shadows").hue, 220.0);
-    grading.drag_the_disc("shadows", [-30.0, 0.0]);
+    grading.drag_the_point_of("shadows", [-30.0, 0.0]);
     let shadows = grading.wheel("shadows");
     assert_eq!(shadows.hue, 220.0);
     assert!(shadows.sat > 0.2, "{shadows:?}");
-    grading.drag_the_disc("shadows", [60.0, 0.0]);
+    grading.drag_the_point_of("shadows", [60.0, 0.0]);
     assert_eq!(
         grading.wheel("shadows"),
         WheelVal {
@@ -3445,17 +3473,113 @@ fn a_locked_saturation_or_angle_stays_while_the_wheel_is_dragged() {
     let mut grading = Grading::opened("free");
     grading.set("shadows", 180.0, 0.4);
     grading.lock("shadows", WheelPart::Saturation);
-    grading.drag_the_disc("shadows", [0.0, -40.0]);
+    grading.drag_the_point_of("shadows", [0.0, -40.0]);
     let turned = grading.wheel("shadows");
     assert_eq!(turned.sat, 0.4);
     assert!((60.0..179.0).contains(&turned.hue), "{turned:?}");
 
     grading.lock("shadows", WheelPart::Saturation);
     grading.lock("shadows", WheelPart::Hue);
-    grading.drag_the_disc("shadows", [0.0, 40.0]);
+    grading.drag_the_point_of("shadows", [0.0, 40.0]);
     let slid = grading.wheel("shadows");
     assert_eq!(slid.hue, turned.hue);
     assert_ne!(slid.sat, turned.sat);
+}
+
+#[test]
+fn the_handle_on_the_rim_turns_every_tone_of_a_harmony() {
+    let mut grading = Grading::opened("triadic");
+    grading.set("shadows", 0.0, 0.3);
+    let before = TONE_KEYS.map(|k| grading.wheel(k));
+    let knob = grading.on_the_wheel(|frame| frame.knob(before[2].hue));
+    let to = grading.on_the_wheel(|frame| frame.knob(before[2].hue + 60.0));
+    grading.drag(knob, [to[0] - knob[0], to[1] - knob[1]]);
+    for (key, was) in TONE_KEYS.iter().zip(before) {
+        let now = grading.wheel(key);
+        let turned = (now.hue - was.hue).rem_euclid(360.0);
+        assert!((turned - 60.0).abs() < 1.0, "{key}: {was:?} -> {now:?}");
+        assert_eq!((now.sat, now.lum), (was.sat, was.lum), "{key}");
+    }
+}
+
+#[test]
+fn a_free_wheel_has_no_handle_on_the_rim() {
+    let mut grading = Grading::opened("free");
+    grading.pick("shadows");
+    let highlights = grading.wheel("highlights");
+    let knob = grading.on_the_wheel(|frame| frame.knob(highlights.hue));
+    grading.drag(knob, [0.0, 30.0]);
+    assert_eq!(grading.wheel("highlights"), highlights);
+}
+
+#[test]
+fn grabbing_a_point_picks_its_tone_and_moves_it() {
+    let mut grading = Grading::opened("free");
+    grading.pick("shadows");
+    let highlights = grading.wheel("highlights");
+    let at = grading.on_the_wheel(|frame| frame.point(highlights));
+    grading.drag(at, [20.0, -10.0]);
+    assert_eq!(grading.picked(), 2);
+    assert!(grading.wheel("highlights").sat > highlights.sat);
+    assert_eq!(grading.wheel("shadows").sat, 0.0);
+}
+
+#[test]
+fn the_first_drag_in_an_untinted_harmony_brings_every_tone_out() {
+    let mut grading = Grading::opened("complementary");
+    grading.set("highlights", 40.0, 0.0);
+    let untinted = TONE_KEYS.map(|k| grading.wheel(k));
+    grading.drag_the_point_of("shadows", [0.0, -40.0]);
+    let [shadows, midtones, highlights] = TONE_KEYS.map(|k| grading.wheel(k));
+    assert!(shadows.sat > 0.3, "{shadows:?}");
+    assert_eq!([midtones.sat, highlights.sat], [shadows.sat; 2]);
+    assert!(
+        (shadows.hue - 90.0).abs() < 1.0,
+        "under the finger: {shadows:?}"
+    );
+    assert!((highlights.hue - 270.0).abs() < 1.0, "{highlights:?}");
+
+    grading.drag_the_point_of("shadows", [0.0, -20.0]);
+    assert!(grading.wheel("shadows").sat > shadows.sat);
+    assert_eq!(
+        grading.wheel("highlights"),
+        highlights,
+        "alone from then on"
+    );
+
+    for _ in 0..2 {
+        tap(&mut grading.rt, "undo");
+        settle_frames(&mut grading.rt);
+    }
+    let undone = TONE_KEYS.map(|k| grading.wheel(k));
+    assert_eq!(undone, untinted, "each drag is one step to undo");
+}
+
+#[test]
+fn on_a_phone_the_strip_moves_the_tones_only_while_the_tone_ranges_are_open() {
+    let mut grading = Grading::opened("free");
+    grading.drag_the_strip(40.0);
+    assert_eq!(grading.balance(), 0.0);
+
+    let ranges = widgets::keys::tone_ranges(grading.id);
+    let balance = param_key(grading.id, param_path!("balance"));
+    assert!(grading.rt.find(&balance).is_none());
+    tap(&mut grading.rt, &ranges);
+    settle_frames(&mut grading.rt);
+    assert!(grading.rt.find(&balance).is_some());
+
+    grading.drag_the_strip(40.0);
+    assert!(grading.balance() < -20.0, "{}", grading.balance());
+    assert!(
+        grading.rt.find(&balance).is_some(),
+        "a drag is not a tap that picks a tone"
+    );
+    grading.pick("highlights");
+    assert_eq!(grading.picked(), 2);
+    assert!(
+        grading.rt.find(&balance).is_none(),
+        "picking a tone closes them"
+    );
 }
 
 #[test]
@@ -3463,7 +3587,7 @@ fn a_harmony_is_picked_from_a_dropdown_under_its_button() {
     let mut grading = Grading::opened("free");
     let (id, path) = (grading.id, prism_core::ParamPath::key("harmony"));
     let rt = &mut grading.rt;
-    rt.update(|s, _| crate::option_dropdown::open(s, id, &path, "Harmony"));
+    tap(rt, &param_key(id, &path));
     settle_frames(rt);
     let menu = element_rect(rt, crate::option_dropdown::keys::MENU);
     let (w, h) = (390.0, 844.0);

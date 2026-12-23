@@ -87,17 +87,17 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
 
     rt.frame(0.0);
     assert!(
-        rt.find(&crate::widgets::keys::disc(&crate::param_key(
+        rt.find(&crate::param_key(
             first,
-            param_path!("shadows")
-        )))
+            &crate::Field::from(param_path!("shadows")).comp(1)
+        ))
         .is_some()
     );
     assert!(
-        rt.find(&crate::widgets::keys::disc(&crate::param_key(
+        rt.find(&crate::param_key(
             first,
-            param_path!("midtones")
-        )))
+            &crate::Field::from(param_path!("midtones")).comp(1)
+        ))
         .is_none()
     );
 
@@ -105,18 +105,18 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     assert_eq!(rt.state.session.picks.wheel_pick(first, "", 3), 1);
     rt.frame(0.0);
     assert!(
-        rt.find(&crate::widgets::keys::disc(&crate::param_key(
+        rt.find(&crate::param_key(
             first,
-            param_path!("shadows")
-        )))
+            &crate::Field::from(param_path!("shadows")).comp(1)
+        ))
         .is_none(),
         "the previously shown wheel is replaced, not stacked"
     );
     assert!(
-        rt.find(&crate::widgets::keys::disc(&crate::param_key(
+        rt.find(&crate::param_key(
             first,
-            param_path!("midtones")
-        )))
+            &crate::Field::from(param_path!("midtones")).comp(1)
+        ))
         .is_some()
     );
 

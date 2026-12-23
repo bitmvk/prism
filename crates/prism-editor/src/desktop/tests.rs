@@ -402,6 +402,39 @@ fn a_slider_shows_its_label_and_number_above_the_track() {
 }
 
 #[test]
+fn the_tone_strip_picks_a_tone_on_a_click_and_sets_the_balance_on_a_drag() {
+    let mut rt = desk();
+    tap(&mut rt, "desk-add-bitmvk.color_grading");
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    rt.frame(1.0);
+    let crate::PanelView::Tool(id) = crate::panel_view(&rt.state) else {
+        panic!("Color Grading opens")
+    };
+    let picked = |rt: &Rt| rt.state.session.picks.wheel_pick(id, "", 4);
+    let balance =
+        |rt: &Rt| crate::current_scalar(&rt.state, id, param_path!("balance")).expect("a balance");
+    let highlights = crate::widgets::wheel_swatch_key(id, None, 2);
+    tap(&mut rt, &highlights);
+    assert_eq!((picked(&rt), balance(&rt)), (2, 0.0));
+
+    rt.frame(1.0);
+    let (x, y) = rt
+        .find(&crate::widgets::wheel_swatch_key(id, None, 0))
+        .unwrap();
+    rt.pointer_down(x, y);
+    for step in 1..=10 {
+        rt.pointer_move(x + step as f32 * 3.0, y);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(x + 30.0, y);
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    assert!(balance(&rt) < -20.0, "{}", balance(&rt));
+    assert_eq!(picked(&rt), 2, "a drag picks nothing");
+    let ranges = crate::param_key(id, param_path!("blending"));
+    assert!(shown(&rt, &ranges), "always listed beside the strip");
+}
+
+#[test]
 fn every_curve_chip_shows_without_sideways_scrolling_at_any_panel_width() {
     let mut rt = desk();
     let id = open_curves(&mut rt);

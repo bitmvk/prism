@@ -87,7 +87,7 @@ pub struct State {
     pub(crate) tools_tab: Option<Category>,
     pub(crate) pins: tool_row::Pins,
     pub(crate) eyedropper: eyedropper::Eyedropper,
-    pub(crate) wheel_drag: Option<WheelVal>,
+    pub(crate) wheel_drag: Option<crate::widgets::wheel_disc::WheelGrab>,
     pub(crate) curve_drag: Option<widgets::CurveDrag>,
     pub(crate) canvas_drag: Option<CanvasDrag>,
     pub(crate) drag_moved: HashSet<String>,

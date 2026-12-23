@@ -46,6 +46,7 @@ pub(crate) struct ToolPicks {
     bands: PickedIn,
     tabs: HashMap<InstanceId, usize>,
     wheel_locks: HashSet<(InstanceId, ParamPath, WheelPart)>,
+    tone_ranges: HashSet<InstanceId>,
 }
 
 fn picked(picks: &PickedIn, id: InstanceId, group: &str, count: usize) -> usize {
@@ -63,6 +64,17 @@ impl ToolPicks {
 
     pub(crate) fn select_wheel(&mut self, id: InstanceId, group: &str, index: usize) {
         self.wheels.insert((id, group.to_string()), index);
+        self.tone_ranges.remove(&id);
+    }
+
+    pub(crate) fn tone_ranges_are_open(&self, id: InstanceId) -> bool {
+        self.tone_ranges.contains(&id)
+    }
+
+    pub(crate) fn toggle_tone_ranges(&mut self, id: InstanceId) {
+        if !self.tone_ranges.remove(&id) {
+            self.tone_ranges.insert(id);
+        }
     }
 
     pub(crate) fn wheel_is_locked(
@@ -111,6 +123,7 @@ impl ToolPicks {
         }
         self.tabs.remove(&id);
         self.wheel_locks.retain(|(instance, _, _)| *instance != id);
+        self.tone_ranges.remove(&id);
     }
 
     #[cfg(test)]
@@ -120,6 +133,7 @@ impl ToolPicks {
             && self.bands.is_empty()
             && self.tabs.is_empty()
             && self.wheel_locks.is_empty()
+            && self.tone_ranges.is_empty()
     }
 }
 
@@ -193,6 +207,14 @@ pub(crate) struct ParamSlider<'a> {
 }
 
 impl Ctl<'_> {
+    pub(crate) fn sized(&self, width: f32, fit: widgets::SliderFit) -> Self {
+        Self {
+            width,
+            fit,
+            ..*self
+        }
+    }
+
     pub(crate) fn slider(&self, p: ParamSlider) -> El {
         widgets::slider(widgets::Slider {
             id: self.id,
@@ -373,11 +395,10 @@ impl Ctl<'_> {
             })
             .collect();
         let mut out = Vec::new();
-        let grouped_wheels = wheels.len() >= 2;
+        let wheel_panel =
+            (wheels.len() >= 2).then(|| widgets::WheelPanel::of(self, parent, &wheels, &items));
         let grouped_curves = curves.len() >= 2;
-        if grouped_wheels {
-            out.push(widgets::wheel_group(self, parent, &wheels));
-        }
+        out.extend(wheel_panel.as_ref().map(widgets::WheelPanel::view));
         if grouped_curves {
             out.push(widgets::curve_group(self, parent, &curves));
         }
@@ -389,7 +410,7 @@ impl Ctl<'_> {
             known_options_at(&items, &c.aspect).zip(known_options_at(&items, &c.orientation))
         });
         for item in &items {
-            if grouped_wheels && matches!(item.kind, ParamKind::Wheel { .. }) {
+            if wheel_panel.as_ref().is_some_and(|p| p.shows(&item.path)) {
                 continue;
             }
             if grouped_curves && matches!(item.kind, ParamKind::Curve { .. }) {

@@ -18,6 +18,7 @@ fn top_of_its_bucket(px: u32) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Ramp {
     WheelHueTrack,
+    LightTrack,
     Wheel,
     HueStrip,
     HslTrack {

@@ -1,6 +1,6 @@
 use crate::io::Cfa;
 use crate::package::PackageError;
-use crate::params::{ParamKind, ParamPath, PathSeg};
+use crate::params::{ParamKind, ParamPath, ParamSpec, PathSeg};
 use crate::tool::{
     FrameEffect, Hook, HookOutcome, InputKind, Pass, PassForm, PassWrites, TexDecl, TexFormat,
     TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
@@ -465,6 +465,29 @@ fn check_schema(def: &ToolDef) -> Result<(), String> {
             }
         }
         nested(&p.kind, &p.key, true)?;
+    }
+    check_one_wheel_options(&def.params)
+}
+
+fn check_one_wheel_options(siblings: &[ParamSpec]) -> Result<(), String> {
+    let is_a_wheel = |key: &String| {
+        (siblings.iter()).any(|p| p.key == *key && matches!(p.kind, ParamKind::Wheel { .. }))
+    };
+    for p in siblings {
+        match &p.kind {
+            ParamKind::Struct { fields } => check_one_wheel_options(fields)?,
+            ParamKind::Enum { options, .. } => {
+                for o in options {
+                    if let Some(other) = o.one_wheel.iter().find(|key| !is_a_wheel(key)) {
+                        return Err(format!(
+                            "enum `{}`: option `{}` puts `{other}` on one wheel, but no wheel beside the enum has that key",
+                            p.key, o.key
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -1125,7 +1148,7 @@ mod tests {
 
     #[test]
     fn enum_option_keys_must_be_snake_case_and_unique() {
-        use crate::params::{EnumOption, ParamSpec};
+        use crate::params::EnumOption;
         let with = |options: Vec<EnumOption>| {
             let mut def = pixel("test.enum", ToolOutput::Mask, false);
             def.params = vec![ParamSpec {
@@ -1158,6 +1181,57 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("two options"), "{err}");
         assert!(with(vec![EnumOption::new("Shot", "Shot")]).is_err());
+    }
+
+    #[test]
+    fn an_option_puts_only_wheels_beside_its_enum_on_one_wheel() {
+        use crate::params::EnumOption;
+        let spec = |key: &str, kind: ParamKind| ParamSpec {
+            key: key.into(),
+            label: key.into(),
+            kind,
+            hidden: false,
+            gesture: true,
+        };
+        let with = |one_wheel: &[&str]| {
+            let tied = EnumOption {
+                one_wheel: one_wheel.iter().map(|k| k.to_string()).collect(),
+                ..EnumOption::new("tied", "Tied")
+            };
+            let mut def = pixel("test.one_wheel", ToolOutput::Mask, false);
+            let wheel = |key| {
+                spec(
+                    key,
+                    ParamKind::Wheel {
+                        default: Default::default(),
+                    },
+                )
+            };
+            let harmony = ParamKind::Enum {
+                default: "tied".into(),
+                options: vec![tied],
+                icons: vec![],
+            };
+            def.params = vec![
+                wheel("low"),
+                wheel("high"),
+                spec("on", ParamKind::Bool { default: false }),
+                spec("harmony", harmony),
+            ]
+            .into();
+            Registry::new(DeviceLimits::MOBILE)
+                .add_tool(def)
+                .map_err(|e| e.to_string())
+        };
+        with(&[]).unwrap();
+        with(&["low", "high"]).unwrap();
+        for not_a_wheel in ["on", "missing"] {
+            let err = with(&["low", not_a_wheel]).unwrap_err();
+            assert!(
+                err.contains(&format!("puts `{not_a_wheel}` on one wheel")),
+                "{err}"
+            );
+        }
     }
 
     #[test]
