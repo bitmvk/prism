@@ -154,6 +154,7 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
             "bitmvk.white_balance",
             "bitmvk.hsl",
             "bitmvk.color_grading",
+            "bitmvk.color_harmony",
             "bitmvk.channel_mixer",
             "bitmvk.monochrome",
             "bitmvk.lut",

@@ -2,6 +2,7 @@ mod ai_mask;
 mod blur;
 mod channel_mixer;
 mod color_grading;
+mod color_harmony;
 mod common;
 mod demosaic_quality;
 mod display_transform;

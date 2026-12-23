@@ -1948,20 +1948,20 @@ pub(crate) fn render_curve_histogram(
     Ok(widgets::compute_curve_histogram(&px, weights.as_deref()))
 }
 
-pub(crate) fn tool_has_curves(def: &ToolDef) -> bool {
-    fn kind_has_curve(kind: &ParamKind) -> bool {
+pub(crate) fn tool_is_set_over_a_histogram(def: &ToolDef) -> bool {
+    fn kind_is_set_over_a_histogram(kind: &ParamKind) -> bool {
         match kind {
-            ParamKind::Curve { .. } => true,
-            ParamKind::Struct { fields } => {
-                fields.iter().any(|f| !f.hidden && kind_has_curve(&f.kind))
-            }
-            ParamKind::List { item, .. } => kind_has_curve(item),
+            ParamKind::Curve { .. } | ParamKind::HueZones { .. } => true,
+            ParamKind::Struct { fields } => fields
+                .iter()
+                .any(|f| !f.hidden && kind_is_set_over_a_histogram(&f.kind)),
+            ParamKind::List { item, .. } => kind_is_set_over_a_histogram(item),
             _ => false,
         }
     }
     def.params
         .iter()
-        .any(|p| !p.hidden && kind_has_curve(&p.kind))
+        .any(|p| !p.hidden && kind_is_set_over_a_histogram(&p.kind))
 }
 
 pub(crate) fn lcm_u32(a: u32, b: u32) -> u32 {

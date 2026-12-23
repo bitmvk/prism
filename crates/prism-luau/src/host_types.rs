@@ -164,6 +164,13 @@ pub(crate) const GRADIENT_STOP: Record<2> = Record {
     fields: [field("pos", "number"), field("color", "vector")],
 };
 
+const HUE_ZONES_SHAPE: &str = "\"monochromatic\" | \"analogous\" | \"right_angle\" | \"complementary\" | \"half\" | \"split\" | \"double_split\"";
+
+pub(crate) const HUE_ZONES: Record<2> = Record {
+    name: "HueZones",
+    fields: [field("shape", HUE_ZONES_SHAPE), field("angle", "number")],
+};
+
 pub(crate) const STROKE_POINT: Record<2> = Record {
     name: "StrokePoint",
     fields: [field("at", "vector"), field("pressure", "number")],
@@ -298,6 +305,7 @@ fn declared() -> String {
         LENS_WARP.declaration(),
         LENS_WARP_PARTS.declaration(),
         GRADIENT_STOP.declaration(),
+        HUE_ZONES.declaration(),
         STROKE_POINT.declaration(),
         STROKE.declaration(),
         STROKE_EVENT.declaration(),

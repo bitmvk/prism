@@ -57,6 +57,100 @@ pub struct WheelVal {
     pub lum: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HueZonesShape {
+    Monochromatic,
+    Analogous,
+    RightAngle,
+    #[default]
+    Complementary,
+    Half,
+    Split,
+    DoubleSplit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HueZone {
+    pub center_degrees: f32,
+    pub width_degrees: f32,
+}
+
+impl HueZone {
+    const fn of(center_degrees: f32, width_degrees: f32) -> Self {
+        Self {
+            center_degrees,
+            width_degrees,
+        }
+    }
+}
+
+impl HueZonesShape {
+    pub const MOST_ZONES: usize = 2;
+    pub const ALL: [Self; 7] = [
+        Self::Monochromatic,
+        Self::Analogous,
+        Self::RightAngle,
+        Self::Complementary,
+        Self::Half,
+        Self::Split,
+        Self::DoubleSplit,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Monochromatic => "monochromatic",
+            Self::Analogous => "analogous",
+            Self::RightAngle => "right_angle",
+            Self::Complementary => "complementary",
+            Self::Half => "half",
+            Self::Split => "split",
+            Self::DoubleSplit => "double_split",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|shape| shape.key() == key)
+    }
+
+    fn matsuda_zones_at_angle_zero(self) -> &'static [HueZone] {
+        const NARROW: f32 = 18.0;
+        const QUARTER: f32 = 93.6;
+        const SIDE: f32 = 79.2;
+        const HALF: f32 = 180.0;
+        match self {
+            Self::Monochromatic => const { &[HueZone::of(0.0, NARROW)] },
+            Self::Analogous => const { &[HueZone::of(0.0, QUARTER)] },
+            Self::RightAngle => const { &[HueZone::of(0.0, NARROW), HueZone::of(90.0, SIDE)] },
+            Self::Complementary => {
+                const { &[HueZone::of(0.0, NARROW), HueZone::of(180.0, NARROW)] }
+            }
+            Self::Half => const { &[HueZone::of(0.0, HALF)] },
+            Self::Split => const { &[HueZone::of(0.0, QUARTER), HueZone::of(180.0, NARROW)] },
+            Self::DoubleSplit => {
+                const { &[HueZone::of(0.0, QUARTER), HueZone::of(180.0, QUARTER)] }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HueZones {
+    pub shape: HueZonesShape,
+    pub angle: f32,
+}
+
+impl HueZones {
+    pub fn zones(self) -> impl Iterator<Item = HueZone> {
+        let at_angle_zero = self.shape.matsuda_zones_at_angle_zero();
+        at_angle_zero.iter().map(move |zone| HueZone {
+            center_degrees: (zone.center_degrees + self.angle).rem_euclid(360.0),
+            ..*zone
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Curve {
     pub points: Vec<Pt>,
@@ -479,6 +573,10 @@ pub enum ParamKind {
         #[serde(default)]
         default: WheelVal,
     },
+    HueZones {
+        #[serde(default)]
+        default: HueZones,
+    },
     Curve {
         #[serde(default)]
         default: Curve,
@@ -533,6 +631,7 @@ pub enum ParamValue {
     Range(RangeVal),
     Color([f32; 3]),
     Wheel(WheelVal),
+    HueZones(HueZones),
     Curve(Curve),
     Gradient(ColorRamp),
     Matrix3(Mat3),
@@ -559,6 +658,7 @@ impl Clone for ParamValue {
             V::Range(x) => V::Range(*x),
             V::Color(x) => V::Color(*x),
             V::Wheel(x) => V::Wheel(*x),
+            V::HueZones(x) => V::HueZones(*x),
             V::Curve(x) => V::Curve(x.clone()),
             V::Gradient(x) => V::Gradient(x.clone()),
             V::Matrix3(x) => V::Matrix3(*x),
@@ -586,6 +686,7 @@ impl ParamKind {
             K::Range { default, .. } => V::Range(*default),
             K::Color { default, .. } => V::Color(*default),
             K::Wheel { default } => V::Wheel(*default),
+            K::HueZones { default } => V::HueZones(*default),
             K::Curve { default, .. } => V::Curve(default.clone()),
             K::Gradient { default, .. } => V::Gradient(default.clone()),
             K::Matrix3 { default } => V::Matrix3(*default),
@@ -617,6 +718,7 @@ impl ParamKind {
             | (K::Range { .. }, V::Range(_))
             | (K::Color { .. }, V::Color(_))
             | (K::Wheel { .. }, V::Wheel(_))
+            | (K::HueZones { .. }, V::HueZones(_))
             | (K::Curve { .. }, V::Curve(_))
             | (K::Gradient { .. }, V::Gradient(_))
             | (K::Matrix3 { .. }, V::Matrix3(_))
@@ -1124,6 +1226,7 @@ param_conv!(OptionKey, Enum => Enum);
 param_conv!(RangeVal, Range => Range);
 param_conv!([f32; 3], Color => Color);
 param_conv!(WheelVal, Wheel => Wheel);
+param_conv!(HueZones, HueZones => HueZones);
 param_conv!(Curve, Curve => Curve);
 param_conv!(ColorRamp, Gradient => Gradient);
 param_conv!(Mat3, Matrix3 => Matrix3);
@@ -1324,6 +1427,7 @@ fn floats_are_finite(v: &ParamValue) -> bool {
         V::Range(r) => r.lo.is_finite() && r.hi.is_finite() && r.feather.is_finite(),
         V::Color(c) => c.iter().all(|x| x.is_finite()),
         V::Wheel(w) => w.hue.is_finite() && w.sat.is_finite() && w.lum.is_finite(),
+        V::HueZones(z) => z.angle.is_finite(),
         V::Curve(c) => c.points.iter().all(|p| p.x.is_finite() && p.y.is_finite()),
         V::Gradient(g) => g
             .stops
@@ -1554,6 +1658,29 @@ mod tests {
             hardness: 1.0,
             flow: 1.0,
             erase: false,
+        }
+    }
+
+    #[test]
+    fn hue_zones_turn_together_and_never_overlap() {
+        for shape in HueZonesShape::ALL {
+            let zones: Vec<HueZone> = HueZones {
+                shape,
+                angle: 300.0,
+            }
+            .zones()
+            .collect();
+            assert!((1..=HueZonesShape::MOST_ZONES).contains(&zones.len()));
+            assert_eq!(zones[0].center_degrees, 300.0, "{shape:?}");
+            assert_eq!(HueZonesShape::from_key(shape.key()), Some(shape));
+            if let [a, b] = zones[..] {
+                let apart = (b.center_degrees - a.center_degrees).rem_euclid(360.0);
+                let apart = apart.min(360.0 - apart);
+                assert!(
+                    apart > (a.width_degrees + b.width_degrees) * 0.5,
+                    "{shape:?}"
+                );
+            }
         }
     }
 

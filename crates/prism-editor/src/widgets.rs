@@ -27,6 +27,7 @@ use std::sync::OnceLock;
 
 mod canvas;
 mod curve_histogram;
+mod hue_zones;
 pub(crate) mod pointer_slider;
 mod tone_strip;
 pub(crate) mod wheel_disc;
@@ -35,6 +36,7 @@ mod wheel_panel;
 
 pub(crate) use canvas::*;
 pub(crate) use curve_histogram::*;
+pub(crate) use hue_zones::*;
 pub(crate) use wheel_panel::*;
 
 pub(crate) const HANDLE_R: f32 = 9.0;
@@ -3324,6 +3326,10 @@ pub(crate) mod keys {
 
     pub(crate) fn tone_ranges(id: InstanceId) -> String {
         format!("tone-ranges-{}", id.number())
+    }
+
+    pub(crate) fn best_fit(key: &str) -> String {
+        format!("{key}-best-fit")
     }
 
     pub(crate) fn bar(key: &str) -> String {

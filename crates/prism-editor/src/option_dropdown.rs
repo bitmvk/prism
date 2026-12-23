@@ -4,7 +4,9 @@ use crate::{
     set_param_value, type_,
 };
 use prism_core::edit::InstanceId;
-use prism_core::params::{EnumOption, OptionKey, ParamKind, ParamPath, ParamValue};
+use prism_core::params::{
+    EnumOption, HueZones, HueZonesShape, OptionKey, ParamKind, ParamPath, ParamValue,
+};
 use rune::{El, TextStyle, col, row, text, tok};
 
 const ROW_H: f32 = 48.0;
@@ -83,13 +85,10 @@ pub(crate) fn pill(
     id: InstanceId,
     path: &ParamPath,
     label: &str,
-    options: &[EnumOption],
-    chosen: &OptionKey,
+    shown: &str,
     glyph: El,
 ) -> El {
     let t = tok::theme(true);
-    let shown = options.iter().find(|o| o.key == *chosen);
-    let shown = shown.map_or("", |o| o.label.as_str());
     let (opened_path, opened_label) = (path.clone(), label.to_string());
     let button = row()
         .key(keys::button(id, path))
@@ -125,6 +124,39 @@ pub(crate) fn pill(
         .on_press(move |s: &mut State| open(s, id, &opened_path, &opened_label))
 }
 
+struct Choice<'a> {
+    key: &'a str,
+    label: &'a str,
+    is_chosen: bool,
+    value: ParamValue,
+}
+
+fn choices_of<'a>(kind: &'a ParamKind, now: &ParamValue) -> Option<Vec<Choice<'a>>> {
+    match (kind, now) {
+        (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) => Some(
+            (options.iter())
+                .map(|o| Choice {
+                    key: o.key.as_str(),
+                    label: &o.label,
+                    is_chosen: o.key == *chosen,
+                    value: ParamValue::Enum(o.key.clone()),
+                })
+                .collect(),
+        ),
+        (ParamKind::HueZones { .. }, ParamValue::HueZones(zones)) => Some(
+            (HueZonesShape::ALL.into_iter())
+                .map(|shape| Choice {
+                    key: shape.key(),
+                    label: crate::widgets::shape_name(shape),
+                    is_chosen: shape == zones.shape,
+                    value: ParamValue::HueZones(HueZones { shape, ..*zones }),
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
 pub(crate) fn open(s: &mut State, id: InstanceId, path: &ParamPath, label: &str) {
     s.open_options = Some(OpenOptions {
         id,
@@ -142,29 +174,24 @@ pub(crate) fn view(s: &State) -> Option<[El; 2]> {
     let id = *id;
     let inst = s.find_instance(id)?;
     let def = s.engine.get()?.registry().tool(inst.tool())?;
-    let ParamKind::Enum { options, .. } = def.params.kind_at(path)? else {
-        return None;
-    };
-    let ParamValue::Enum(chosen) = current_value(s, id, path)? else {
-        return None;
-    };
+    let choices = choices_of(def.params.kind_at(path)?, current_value(s, id, path)?)?;
     let row_h = match Look::of(s) {
         Look::Touch => TOUCH_OPTION_H,
         Look::Pointer => dropdown::ROW_H,
     };
-    let rows = options.iter().map(|o| {
-        let (path, option) = (path.clone(), ParamValue::Enum(o.key.clone()));
+    let rows = choices.into_iter().map(|choice| {
+        let path = path.clone();
         dropdown::option(
             s,
-            keys::option(id, &path, &o.key),
-            &o.label,
+            keys::option(id, &path, choice.key),
+            choice.label,
             None,
-            o.key == *chosen,
+            choice.is_chosen,
         )
         .min_h(row_h)
         .on_press(move |s: &mut State| {
             close(s);
-            set_param_value(s, id, &path, option.clone(), Progress::Completed);
+            set_param_value(s, id, &path, choice.value.clone(), Progress::Completed);
         })
     });
     let card = dropdown::card(
@@ -188,7 +215,11 @@ pub(crate) mod keys {
         format!("{}-dropdown", param_key(id, path))
     }
 
-    pub(crate) fn option(id: InstanceId, path: &ParamPath, option: &OptionKey) -> String {
+    pub(crate) fn option(
+        id: InstanceId,
+        path: &ParamPath,
+        option: impl std::fmt::Display,
+    ) -> String {
         format!("{}-option-{option}", param_key(id, path))
     }
 }

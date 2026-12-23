@@ -6,6 +6,7 @@ use crate::widgets::wheel_disc::WheelFrame;
 use crate::widgets::wheel_hold::{self, WheelPart};
 use prism_core::RenderScale;
 use prism_core::param_path;
+use prism_core::params::{HueZones, HueZonesShape};
 use prism_core::render::{Encoded, Render};
 use prism_core::tool::Caller;
 
@@ -3593,15 +3594,127 @@ fn a_harmony_is_picked_from_a_dropdown_under_its_button() {
     let (w, h) = (390.0, 844.0);
     assert!(menu[0] >= 0.0 && menu[0] + menu[2] <= w, "{menu:?}");
     assert!(menu[1] >= 0.0 && menu[1] + menu[3] <= h, "{menu:?}");
-    let triadic = prism_core::params::OptionKey::new("triadic");
     tap(
         rt,
-        &crate::option_dropdown::keys::option(id, &path, &triadic),
+        &crate::option_dropdown::keys::option(id, &path, "triadic"),
     );
     settle_frames(rt);
     assert!(rt.state.open_options.is_none());
     assert_eq!(grading.wheel("shadows").hue, 280.0);
     assert_eq!(grading.wheel("midtones").hue, 160.0);
+}
+
+struct Harmonizing {
+    rt: Runtime<State>,
+    id: InstanceId,
+}
+
+impl Harmonizing {
+    fn opened() -> Self {
+        let mut rt = opened();
+        rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_harmony")));
+        settle_frames(&mut rt);
+        let id = rt.state.open_tool_id().expect("color harmony is open");
+        Self { rt, id }
+    }
+
+    fn zones(&self) -> HueZones {
+        match current_value(&self.rt.state, self.id, param_path!("zones")) {
+            Some(ParamValue::HueZones(zones)) => *zones,
+            v => panic!("{v:?}"),
+        }
+    }
+
+    fn amount(&self) -> f32 {
+        current_scalar(&self.rt.state, self.id, param_path!("amount")).expect("an amount")
+    }
+
+    fn zones_key(&self) -> String {
+        param_key(self.id, param_path!("zones"))
+    }
+
+    fn rendered(&mut self) {
+        settle(&mut self.rt, "a render of the harmony", idle);
+    }
+
+    fn wheel_rect(&self) -> [f32; 4] {
+        element_rect(&self.rt, &widgets::keys::disc(&self.zones_key()))
+    }
+}
+
+#[test]
+fn dragging_the_rim_handle_a_quarter_round_turns_the_zones_and_starts_the_amount() {
+    let mut harmony = Harmonizing::opened();
+    assert_eq!((harmony.zones().angle, harmony.amount()), (0.0, 0.0));
+    let wheel = harmony.wheel_rect();
+    let frame = WheelFrame::with_a_dial(wheel[2]);
+    let ([x0, y0], [x1, y1]) = (frame.knob(0.0), frame.knob(90.0));
+    let rt = &mut harmony.rt;
+    rt.pointer_down(wheel[0] + x0, wheel[1] + y0);
+    for step in 1..=8 {
+        let t = step as f32 / 8.0;
+        rt.pointer_move(wheel[0] + x0 + (x1 - x0) * t, wheel[1] + y0 + (y1 - y0) * t);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(wheel[0] + x1, wheel[1] + y1);
+    settle_frames(rt);
+    assert_eq!(harmony.zones().angle, 90.0);
+    assert_eq!(harmony.amount(), 50.0);
+    tap(&mut harmony.rt, "undo");
+    harmony.rendered();
+    assert_eq!((harmony.zones().angle, harmony.amount()), (0.0, 0.0));
+}
+
+#[test]
+fn a_shape_of_hue_zones_is_picked_from_a_dropdown_and_keeps_the_angle() {
+    let mut harmony = Harmonizing::opened();
+    let (id, key) = (harmony.id, harmony.zones_key());
+    let turned = HueZones {
+        angle: 70.0,
+        ..harmony.zones()
+    };
+    let rt = &mut harmony.rt;
+    rt.update(|s, _| {
+        let turned = ParamValue::HueZones(turned);
+        crate::set_param_value(s, id, param_path!("zones"), turned, Progress::Completed)
+    });
+    settle_frames(rt);
+    tap(rt, &key);
+    settle_frames(rt);
+    let shape = HueZonesShape::Split;
+    let option = crate::option_dropdown::keys::option(id, param_path!("zones"), shape.key());
+    tap(rt, &option);
+    harmony.rendered();
+    assert_eq!(harmony.zones(), HueZones { shape, ..turned });
+}
+
+#[test]
+fn best_fit_turns_the_zones_only_when_it_is_tapped() {
+    let mut harmony = Harmonizing::opened();
+    let id = harmony.id;
+    settle(&mut harmony.rt, "the photo's hues", |s| {
+        s.curve_histogram_for(id).is_some() && idle(s)
+    });
+    let histogram = harmony.rt.state.curve_histogram_for(id).unwrap().clone();
+    let hues = widgets::PhotoHues::of(&histogram).expect("the photo has color");
+    assert_eq!(harmony.zones().angle, 0.0);
+    let best = hues.best_angle_for(harmony.zones().shape);
+    assert_ne!(best, 0.0, "a best fit that needs no turn shows nothing");
+    let button = widgets::keys::best_fit(&harmony.zones_key());
+    tap(&mut harmony.rt, &button);
+    harmony.rendered();
+    assert_eq!(harmony.zones().angle, best);
+}
+
+#[test]
+fn on_a_phone_the_whole_harmony_panel_shows_without_scrolling() {
+    let mut harmony = Harmonizing::opened();
+    harmony.rendered();
+    let wheel = harmony.wheel_rect();
+    let skin = param_key(harmony.id, param_path!("protect_skin"));
+    let skin = element_rect(&harmony.rt, &skin);
+    assert!(skin[0] > wheel[0] + wheel[2], "{skin:?} beside {wheel:?}");
+    assert_eq!(harmony.rt.state.panel_scroll.get().max, 0.0);
 }
 
 fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {

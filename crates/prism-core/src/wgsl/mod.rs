@@ -2,8 +2,11 @@ use crate::color::WorkingSpace;
 use crate::edit::BlobContent;
 use crate::geom::Mat3;
 use crate::lut::{LogCurve, Lut3d, LutCurve, size_of_lut};
-use crate::oklab::oklab_tint_of_wheel;
-use crate::params::{ParamKind, ParamSpec, ParamUnit, ParamValue, Params, StraightCurve, Stroke};
+use crate::oklab::{oklab_radians_of_wheel_hue, oklab_tint_of_wheel};
+use crate::params::{
+    HueZones, HueZonesShape, ParamKind, ParamSpec, ParamUnit, ParamValue, Params, StraightCurve,
+    Stroke,
+};
 use crate::shared::Shared;
 use crate::tool::Blob;
 use crate::util::ContentHash;
@@ -227,6 +230,35 @@ block::gpu_block! {
 }
 
 block::gpu_block! {
+    struct CoreHueZones as "CoreHueZones" {
+        count: u32,
+        centers: [f32; 2],
+        half_widths: [f32; 2],
+    }
+}
+
+impl CoreHueZones {
+    fn in_oklab(zones: HueZones) -> Self {
+        let mut centers = [0.0; HueZonesShape::MOST_ZONES];
+        let mut half_widths = [0.0; HueZonesShape::MOST_ZONES];
+        let mut count = 0;
+        for (i, zone) in zones.zones().enumerate() {
+            let half_width = zone.width_degrees * 0.5;
+            let from = oklab_radians_of_wheel_hue(zone.center_degrees - half_width);
+            let to = oklab_radians_of_wheel_hue(zone.center_degrees + half_width);
+            half_widths[i] = (to - from).rem_euclid(std::f32::consts::TAU) * 0.5;
+            centers[i] = (from + half_widths[i]).rem_euclid(std::f32::consts::TAU);
+            count += 1;
+        }
+        Self {
+            count,
+            centers,
+            half_widths,
+        }
+    }
+}
+
+block::gpu_block! {
     struct CoreRange as "CoreRange" {
         lo: f32,
         hi: f32,
@@ -407,10 +439,11 @@ fn core_block<B: block::GpuBlock>() -> WTy {
     B::ty()
 }
 
-pub(crate) fn core_param_structs() -> [WTy; 7] {
+pub(crate) fn core_param_structs() -> [WTy; 8] {
     [
         core_block::<CoreRange>(),
         core_block::<CoreWheel>(),
+        core_block::<CoreHueZones>(),
         core_block::<CoreCurve>(),
         core_block::<CoreGradient>(),
         core_block::<CoreLutCurve>(),
@@ -427,6 +460,7 @@ fn kind_ty(kind: &ParamKind, struct_name: &str) -> WTy {
         K::Bool { .. } | K::Enum { .. } | K::Blob | K::Text { .. } => WTy::U32,
         K::Range { .. } => core_block::<CoreRange>(),
         K::Wheel { .. } => core_block::<CoreWheel>(),
+        K::HueZones { .. } => core_block::<CoreHueZones>(),
         K::Color { .. } => WTy::Vec3,
         K::Curve { .. } => core_block::<CoreCurve>(),
         K::Gradient { .. } => core_block::<CoreGradient>(),
@@ -942,6 +976,7 @@ fn write_value(
             };
             put_block(buf, off, &wheel);
         }
+        (_, V::HueZones(zones)) => put_block(buf, off, &CoreHueZones::in_oklab(*zones)),
         (_, V::Color(c)) => put_f32s(buf, off, c),
         (K::Curve { periodic, .. }, V::Curve(c)) => {
             let p = *periodic;
@@ -1648,6 +1683,13 @@ mod tests {
                 },
             ),
             spec("after_wheel", float()),
+            spec(
+                "zones",
+                K::HueZones {
+                    default: Default::default(),
+                },
+            ),
+            spec("after_zones", float()),
             spec(
                 "curve",
                 K::Curve {

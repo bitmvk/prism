@@ -4,8 +4,8 @@ use prism_core::edit::{EditRecord, InstanceId, MaskLayer, Place, RawBlock, Stack
 use prism_core::engine::PHONE_CACHE_TOTAL;
 use prism_core::geom::Mat3;
 use prism_core::params::{
-    ColorRamp, Curve, ParamKind, ParamPath, ParamSpec, RampStop, RangeVal, Stroke, StrokePoint,
-    WheelVal,
+    ColorRamp, Curve, HueZones, HueZonesShape, ParamKind, ParamPath, ParamSpec, RampStop, RangeVal,
+    Stroke, StrokePoint, WheelVal,
 };
 use prism_core::render::{Coverage, LinearIn, NEVER_STALE, Pixels, Render, Target, Working};
 use prism_core::tool::{Blob, BlobData, InputKind, ToolDef, ToolKind, ToolOutput};
@@ -115,6 +115,12 @@ fn values_across(kind: &ParamKind) -> Vec<ParamValue> {
         ParamKind::Wheel { .. } => [(30.0, 0.5, 0.0), (200.0, 0.3, 0.1)]
             .map(|(hue, sat, lum)| V::Wheel(WheelVal { hue, sat, lum }))
             .to_vec(),
+        ParamKind::HueZones { .. } => [
+            (HueZonesShape::Split, 40.0),
+            (HueZonesShape::Analogous, 200.0),
+        ]
+        .map(|(shape, angle)| V::HueZones(HueZones { shape, angle }))
+        .to_vec(),
         ParamKind::Curve { .. } => [0.7, 0.4]
             .map(|middle| {
                 V::Curve(Curve {

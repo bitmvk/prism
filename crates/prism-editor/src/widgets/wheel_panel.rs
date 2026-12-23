@@ -207,9 +207,12 @@ impl<'a> Harmony<'a> {
         })
     }
 
+    fn chosen_option(&self) -> Option<&'a EnumOption> {
+        self.options.iter().find(|o| o.key == *self.chosen)
+    }
+
     fn one_wheel(&self) -> &'a [String] {
-        let chosen = self.options.iter().find(|o| o.key == *self.chosen);
-        chosen.map_or(&[], |o| &o.one_wheel)
+        self.chosen_option().map_or(&[], |o| &o.one_wheel)
     }
 }
 
@@ -501,8 +504,7 @@ impl<'a> WheelPanel<'a> {
             self.ctl.id,
             &harmony.item.path,
             &harmony.item.label,
-            harmony.options,
-            harmony.chosen,
+            harmony.chosen_option().map_or("", |o| &o.label),
             glyph,
         )
         .w(width)

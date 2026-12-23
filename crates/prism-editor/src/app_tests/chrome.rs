@@ -63,6 +63,7 @@ fn the_tool_row_follows_its_list() {
         "tone_curve",
         "hsl",
         "color_grading",
+        "color_harmony",
         "channel_mixer",
         "monochrome",
         "lut",

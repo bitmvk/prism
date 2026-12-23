@@ -36,7 +36,7 @@ const WIGGLE_MIRRORED: &[Beat] = &[
     Beat::new(0.26).rotate(0.035),
 ];
 
-pub(crate) const DEFAULT_PINS: [&str; 19] = [
+pub(crate) const DEFAULT_PINS: [&str; 20] = [
     PRESETS_CELL,
     "bitmvk.geometry",
     "bitmvk.white_balance",
@@ -45,6 +45,7 @@ pub(crate) const DEFAULT_PINS: [&str; 19] = [
     "bitmvk.tone_curve",
     "bitmvk.hsl",
     "bitmvk.color_grading",
+    "bitmvk.color_harmony",
     "bitmvk.channel_mixer",
     "bitmvk.monochrome",
     "bitmvk.lut",
@@ -103,6 +104,7 @@ pub(crate) fn tool_label(def: &ToolDef) -> &str {
         "bitmvk.white_balance" => "Balance",
         "bitmvk.tone_curve" => "Curves",
         "bitmvk.color_grading" => "Grading",
+        "bitmvk.color_harmony" => "Harmony",
         "bitmvk.channel_mixer" => "Mixer",
         "bitmvk.monochrome" => "B&W",
         "bitmvk.noise_reduction" => "Denoise",

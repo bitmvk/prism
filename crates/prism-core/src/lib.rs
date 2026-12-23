@@ -65,6 +65,7 @@ pub use export::{
 pub use geom::{Pt, Rect, Size};
 pub use gpu::{GpuContext, GpuSuspect};
 pub use noise::NoiseModel;
+pub use oklab::oklab_radians_of_wheel_hue;
 pub use params::{
     ParamError, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, PathSeg,
 };

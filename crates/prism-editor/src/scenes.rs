@@ -1,6 +1,7 @@
 use super::*;
 use crate::geometry::StagePt;
 use crate::geometry::StageSize;
+use prism_core::params::{HueZones, HueZonesShape};
 
 pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
@@ -63,6 +64,12 @@ pub fn scene_photo(s: &mut State) {
             let id = s.open_committed_tool().expect("color grading selected");
             crate::option_dropdown::open(s, id, param_path!("harmony"), "Harmony");
         }
+    }
+    if let Ok(shape) = std::env::var("PRISM_SNAP_COLOR_HARMONY") {
+        add_tool(s, &ToolId::new("bitmvk.color_harmony"));
+        let shape = HueZonesShape::from_key(&shape).expect("a shape of hue zones");
+        let zones = HueZones { shape, angle: 35.0 };
+        set(s, param_path!("zones"), ParamValue::HueZones(zones));
     }
     if let Ok(curve_pick) = std::env::var("PRISM_SNAP_CURVES") {
         add_tool(s, &ToolId::new("bitmvk.tone_curve"));

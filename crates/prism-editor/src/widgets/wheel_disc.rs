@@ -78,12 +78,15 @@ impl WheelFrame {
         wheel_point(hue, 1.0, self.center(), self.size * 0.5 - KNOB_FROM_EDGE_PT)
     }
 
-    fn rim(self, hue: f32) -> [f32; 2] {
-        let disc_r = self.size * 0.5 - self.room_around_disc;
-        wheel_point(hue, 1.0, self.center(), disc_r)
+    pub(crate) fn rim_radius(self) -> f32 {
+        self.size * 0.5 - self.room_around_disc
     }
 
-    fn hue_and_sat_at(self, [x, y]: [f32; 2]) -> (f32, f32) {
+    pub(crate) fn rim(self, hue: f32) -> [f32; 2] {
+        wheel_point(hue, 1.0, self.center(), self.rim_radius())
+    }
+
+    pub(crate) fn hue_and_sat_at(self, [x, y]: [f32; 2]) -> (f32, f32) {
         wheel_from_point(x, y, self.center(), self.reach())
     }
 }
@@ -295,7 +298,7 @@ fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-fn whole_hue(hue: f32) -> f32 {
+pub(crate) fn whole_hue(hue: f32) -> f32 {
     ValueFormat::of(ParamUnit::Degrees, HUE_RANGE, 0.0).as_a_drag_sets_it(hue, HUE_RANGE)
 }
 
@@ -338,23 +341,40 @@ fn choose_wheels(
     crate::choose(s, id, choices, progress);
 }
 
-pub(crate) fn disc(ctl: &Ctl, disc: Disc) -> El {
-    let (ramps, id, frame) = (&ctl.state.ramps, ctl.id, disc.frame);
-    let size = frame.size;
-    let disc_d = size - 2.0 * frame.room_around_disc;
+pub(crate) fn wheel_face(ctl: &Ctl, frame: WheelFrame) -> El {
+    let disc_d = 2.0 * frame.rim_radius();
     let px = (disc_d * ctl.scale.clamp(0.5, 6.0)).round().max(16.0) as u32;
+    el().absolute(frame.room_around_disc, frame.room_around_disc)
+        .size(disc_d, disc_d)
+        .radius(disc_d * 0.5)
+        .pixels(&wheel_pixels(&ctl.state.ramps, px))
+        .a11y_hidden()
+}
+
+pub(crate) fn turning_dial(shape: Shape, frame: WheelFrame, hue: f32) -> Shape {
+    let mut dial = circle(frame.center(), frame.size * 0.5 - DIAL_FROM_EDGE_PT);
+    dial.push(dial[0]);
+    let knob = frame.knob(hue);
+    shape
+        .stroke(dial, DIAL_W_PT, DIAL_COLOR)
+        .stroke(
+            vec![frame.rim(hue), knob],
+            HELD_ANGLE_W_PT,
+            HELD_ANGLE_COLOR,
+        )
+        .fill(circle(knob, KNOB_OUTER_R_PT), Color::WHITE)
+        .fill(circle(knob, KNOB_FACE_R_PT), wheel_color(hue, 1.0))
+}
+
+pub(crate) fn disc(ctl: &Ctl, disc: Disc) -> El {
+    let (id, frame) = (ctl.id, disc.frame);
+    let size = frame.size;
     let mut out = el()
         .key(disc.key.clone())
         .size(size, size)
         .role("slider")
         .label(disc.label.clone())
-        .child(
-            el().absolute(frame.room_around_disc, frame.room_around_disc)
-                .size(disc_d, disc_d)
-                .radius(disc_d * 0.5)
-                .pixels(&wheel_pixels(ramps, px))
-                .a11y_hidden(),
-        )
+        .child(wheel_face(ctl, frame))
         .child(lines_under_the_points(&disc))
         .touch_drags_at_once();
     for (i, place) in points_with_the_picked_one_on_top(&disc) {
@@ -432,26 +452,13 @@ fn lines_under_the_points(disc: &Disc) -> El {
         .shape_with(move |_, _| {
             let c = frame.center();
             let mut shape = Shape::new();
-            if knob_hue.is_some() {
-                let mut dial = circle(c, frame.size * 0.5 - DIAL_FROM_EDGE_PT);
-                dial.push(dial[0]);
-                shape = shape.stroke(dial, DIAL_W_PT, DIAL_COLOR);
-            }
             for hue in &held_hues {
                 shape = shape.stroke(vec![c, frame.rim(*hue)], HELD_ANGLE_W_PT, HELD_ANGLE_COLOR);
             }
-            if let Some(hue) = knob_hue {
-                let knob = frame.knob(hue);
-                shape = shape
-                    .stroke(
-                        vec![frame.rim(hue), knob],
-                        HELD_ANGLE_W_PT,
-                        HELD_ANGLE_COLOR,
-                    )
-                    .fill(circle(knob, KNOB_OUTER_R_PT), Color::WHITE)
-                    .fill(circle(knob, KNOB_FACE_R_PT), wheel_color(hue, 1.0));
+            match knob_hue {
+                Some(hue) => turning_dial(shape, frame, hue),
+                None => shape,
             }
-            shape
         })
 }
 

@@ -1,4 +1,4 @@
-use crate::render::{render_curve_histogram, tool_has_curves};
+use crate::render::{render_curve_histogram, tool_is_set_over_a_histogram};
 use crate::session::{SessionId, SessionLife};
 use crate::state::ToolInputKey;
 use crate::widgets::CurveHistogram;
@@ -147,7 +147,7 @@ fn wanted(s: &State, id: InstanceId) -> Option<Wanted> {
     if !eng
         .registry()
         .tool(inst.tool())
-        .is_some_and(tool_has_curves)
+        .is_some_and(tool_is_set_over_a_histogram)
     {
         return None;
     }

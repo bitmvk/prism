@@ -70,6 +70,11 @@ fn saturated_srgb_at_wheel_hue(hue_degrees: f64) -> [f64; 3] {
     })
 }
 
+pub fn oklab_radians_of_wheel_hue(hue_degrees: f32) -> f32 {
+    let [a, b] = oklab_tint_of_wheel(hue_degrees, 1.0);
+    b.atan2(a).rem_euclid(std::f32::consts::TAU)
+}
+
 pub(crate) fn oklab_tint_of_wheel(hue_degrees: f32, saturation: f32) -> [f32; 2] {
     if saturation == 0.0 {
         return [0.0; 2];

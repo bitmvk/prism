@@ -5,7 +5,7 @@ use prism_core::host::{
     MlSettingValue, MlSettings,
 };
 use prism_core::param_path;
-use prism_core::params::{ParamValue, ParamWrites, Stroke, StrokePoint};
+use prism_core::params::{HueZones, HueZonesShape, ParamValue, ParamWrites, Stroke, StrokePoint};
 use prism_core::tool::{
     Ctx, HandleShape, Hook, HookOutcome, HostCapability, Phase, Picked, StrokeEvent,
 };
@@ -60,6 +60,11 @@ kind = { range = { default = { lo = 0.2, hi = 0.8, feather = 0.1 } } }
 key = "wheel"
 label = "Wheel"
 kind = { wheel = {} }
+
+[[params]]
+key = "zones"
+label = "Zones"
+kind = { hue_zones = { default = { shape = "split", angle = 30.0 } } }
 
 [[params]]
 key = "ramp"
@@ -253,6 +258,7 @@ fn hooks_see_and_write_plain_values() {
             assert(p.box.max == vector.create(1, 0.5) and #p.curve == 2 and p.curve[2].y == 1)
             assert(p.range.y > 0.79 and p.matrix[2][2] == 1 and p.model == "a")
             assert(#p.stops == 2 and p.band.on == true)
+            assert(p.zones.shape == "split" and p.zones.angle == 30)
             assert(ctx.source_size_px == vector.create(4000, 3000) and ctx.frame_pt.max.y == 0.75)
             assert(ctx.as_shot == nil)
             return {
@@ -266,6 +272,7 @@ fn hooks_see_and_write_plain_values() {
               ["band.hue"] = 90,
               stops = { p.stops[1], p.stops[2], 0.25 },
               ramp = prism.default,
+              zones = { shape = "right_angle", angle = 75 },
               curve = { p.curve[1], vector.create(0.5, 0.6), p.curve[2] },
             }
           end,
@@ -294,6 +301,13 @@ fn hooks_see_and_write_plain_values() {
     assert_eq!(p.at_as::<i32>(param_path!("count")), Some(0));
     assert_eq!(p.at_as::<f32>(param_path!("band.hue")), Some(90.0));
     assert_eq!(p.at_as::<f32>(param_path!("stops.2")), Some(0.25));
+    assert_eq!(
+        p.at_as::<HueZones>(param_path!("zones")),
+        Some(HueZones {
+            shape: HueZonesShape::RightAngle,
+            angle: 75.0
+        })
+    );
     assert_eq!(
         p.at_as::<prism_core::params::Curve>(param_path!("curve"))
             .unwrap()
@@ -327,6 +341,10 @@ fn a_bad_write_leaves_the_params_and_reports() {
         ("{ count = -3 }", "`count`: -3 is outside 0..=10"),
         ("{ count = 1.5 }", "count: expected an integer"),
         ("{ mode = 'other' }", "not one of as_shot, custom"),
+        (
+            "{ zones = { shape = 'round', angle = 0 } }",
+            "zones.shape: `round` is not a shape of hue zones",
+        ),
         (
             "{ center = { x = 1, y = 1 } }",
             "center: expected a vector, got table",
@@ -2735,4 +2753,15 @@ fn a_failed_load_leaves_its_number_empty_while_a_concurrent_load_keeps_its_own()
         );
     });
     drop(first);
+}
+
+#[test]
+fn the_type_of_hue_zones_names_every_shape() {
+    let declared = crate::host_types::declarations();
+    for shape in HueZonesShape::ALL {
+        assert!(
+            declared.contains(&format!("\"{}\"", shape.key())),
+            "no {shape:?} in the declared types"
+        );
+    }
 }

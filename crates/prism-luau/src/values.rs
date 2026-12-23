@@ -1,6 +1,6 @@
 use crate::LensProfileFor;
 use crate::host_types::{
-    AS_SHOT, CTX, CtxOnDemand, FRAMING, GAIN_GRID, GRADIENT_STOP, HANDLE, LENGTH, LENS,
+    AS_SHOT, CTX, CtxOnDemand, FRAMING, GAIN_GRID, GRADIENT_STOP, HANDLE, HUE_ZONES, LENGTH, LENS,
     LENS_PROFILE, LENS_WARP, LENS_WARP_PARTS, RECT, SHADING, SHAPE, SHAPE_POINT, STROKE,
     STROKE_EVENT, STROKE_POINT,
 };
@@ -11,8 +11,9 @@ use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::host::LensProfile;
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::params::{
-    BlobRef, ColorRamp, Curve, OptionKey, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue,
-    ParamWrites, Params, PathSeg, RampStop, RangeVal, Stroke, StrokePoint, WheelVal,
+    BlobRef, ColorRamp, Curve, HueZones, HueZonesShape, OptionKey, ParamKind, ParamPath,
+    ParamSchema, ParamSpec, ParamValue, ParamWrites, Params, PathSeg, RampStop, RangeVal, Stroke,
+    StrokePoint, WheelVal,
 };
 use prism_core::tool::{
     Ctx, Framing, Handle, HandleShape, Length, LensWarpParts, Phase, Picked, ProbeValue,
@@ -272,6 +273,13 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
         V::Range(r) => vec3(r.lo, r.hi, r.feather),
         V::Color(c) => vec3(c[0], c[1], c[2]),
         V::Wheel(w) => vec3(w.hue, w.sat, w.lum),
+        V::HueZones(z) => HUE_ZONES.build(
+            lua,
+            [
+                Value::String(lua.create_string(z.shape.key())?),
+                num(z.angle),
+            ],
+        )?,
         V::Curve(c) => array(lua, c.points.iter().map(|p| Ok(pt_to_lua(*p))))?,
         V::Gradient(g) => array(
             lua,
@@ -891,6 +899,14 @@ fn value_from_lua(
         K::Wheel { .. } => {
             let [hue, sat, lum] = vec3_from_lua(&v, path)?;
             V::Wheel(WheelVal { hue, sat, lum })
+        }
+        K::HueZones { .. } => {
+            let [shape, angle] = fields(&v, HUE_ZONES.keys(), path)?;
+            let key = string(&shape, &format!("{path}.shape"))?;
+            let shape = HueZonesShape::from_key(&key)
+                .ok_or_else(|| format!("{path}.shape: `{key}` is not a shape of hue zones"))?;
+            let angle = float(&angle, &format!("{path}.angle"))?;
+            V::HueZones(HueZones { shape, angle })
         }
         K::Curve { .. } => V::Curve(Curve {
             points: items(&v, path)?

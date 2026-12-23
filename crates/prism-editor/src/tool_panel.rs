@@ -354,6 +354,13 @@ impl Ctl<'_> {
         parent: Option<&ParamPath>,
         items: Vec<ParamItem<'_>>,
     ) -> Vec<El> {
+        match widgets::HueZonesWheel::of(self, &items) {
+            Some(wheel) => wheel.with_rows(|ctl| ctl.rows_of(parent, &items)),
+            None => self.rows_of(parent, &items),
+        }
+    }
+
+    fn rows_of(&self, parent: Option<&ParamPath>, items: &[ParamItem<'_>]) -> Vec<El> {
         let t = tok::theme(true);
         let mut wheels: Vec<widgets::WheelEntry> = items
             .iter()
@@ -396,7 +403,7 @@ impl Ctl<'_> {
             .collect();
         let mut out = Vec::new();
         let wheel_panel =
-            (wheels.len() >= 2).then(|| widgets::WheelPanel::of(self, parent, &wheels, &items));
+            (wheels.len() >= 2).then(|| widgets::WheelPanel::of(self, parent, &wheels, items));
         let grouped_curves = curves.len() >= 2;
         out.extend(wheel_panel.as_ref().map(widgets::WheelPanel::view));
         if grouped_curves {
@@ -407,9 +414,9 @@ impl Ctl<'_> {
             .cropping_tool(self.id)
             .and_then(|def| def.crop_controls());
         let crop_aspect_pair = crop_controls.and_then(|c| {
-            known_options_at(&items, &c.aspect).zip(known_options_at(&items, &c.orientation))
+            known_options_at(items, &c.aspect).zip(known_options_at(items, &c.orientation))
         });
-        for item in &items {
+        for item in items {
             if wheel_panel.as_ref().is_some_and(|p| p.shows(&item.path)) {
                 continue;
             }
@@ -565,6 +572,15 @@ impl Ctl<'_> {
                     path,
                     label,
                     value: *w,
+                    default: *default,
+                },
+            ),
+            (K::HueZones { default }, V::HueZones(zones)) => widgets::hue_zones_rows(
+                self,
+                widgets::Param {
+                    path,
+                    label,
+                    value: *zones,
                     default: *default,
                 },
             ),
@@ -1274,6 +1290,7 @@ pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
         K::Matrix3 { .. } => Some(Rows::fixed(widgets::MATRIX_H)),
         K::Color { .. } => Some(Rows::fixed(widgets::color_height(width))),
         K::Range { .. } => Some(Rows::fixed(widgets::RANGE_H)),
+        K::HueZones { .. } => Some(widgets::hue_zones_rows_height()),
         _ => None,
     }
 }
