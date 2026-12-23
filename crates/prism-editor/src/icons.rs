@@ -72,6 +72,8 @@ ui_icons! {
     Preset => "bookmark.svg",
     SaveAsPreset => "bookmark-plus.svg",
     Snapshot => "flag.svg",
+    Lock => "lock.svg",
+    LockOpen => "lock-open.svg",
 }
 
 pub(crate) const A_TOOL_WITHOUT_ITS_ICON: UiIcon = UiIcon::Adjust;

@@ -17,6 +17,8 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod built_in;
+
 pub(crate) const LUT_TOOL: &str = "bitmvk.lut";
 const LUTS_DIR: &str = "luts";
 const CUBE_EXTENSION: &str = ".cube";
@@ -136,7 +138,7 @@ impl Luts {
         };
         Self {
             dir,
-            shelf,
+            shelf: shelf.with_built_in(built_in::on_the_shelf()),
             imports: wake.background(),
             adding: None,
             picked: wake.background(),
@@ -156,17 +158,24 @@ impl Luts {
     }
 
     pub(crate) fn on_the_shelf(&self, lut: &Lut3d) -> Option<ShelfId> {
-        let items = self.shelf.items();
+        let mut items = self.shelf.items();
         items
-            .iter()
             .find(|i| i.content.as_a_photo_holds_it() == *lut)
-            .or_else(|| items.iter().find(|i| i.content.has_the_colors_of(lut)))
-            .map(|i| i.id())
+            .or_else(|| (self.shelf.items()).find(|i| i.content.has_the_colors_of(lut)))
+            .map(|i| i.id)
+    }
+}
+
+pub(crate) fn samples(dir: Option<&Path>, samples: &BlobRef) -> Result<Blob, String> {
+    match (built_in::samples_of(samples), dir) {
+        (Some(built_in), _) => Ok(built_in),
+        (None, Some(dir)) => LUT_FILE.read(dir, samples),
+        (None, None) => Err("there is no app storage to read it from".into()),
     }
 }
 
 fn delete_the_samples_no_lut_uses(dir: &Path, shelf: &Shelf<StoredLut>) {
-    let used: HashSet<PathBuf> = (shelf.items().iter())
+    let used: HashSet<PathBuf> = (shelf.added().iter())
         .map(|i| LUT_FILE.file(dir, &i.content.samples))
         .collect();
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
@@ -283,7 +292,7 @@ pub(crate) fn add_to_the_shelf(s: &mut State) {
 }
 
 pub(crate) fn change(s: &mut State, id: ShelfId, change: impl FnOnce(&mut StoredLut)) {
-    if let Some(lut) = s.luts.shelf.get_mut(id) {
+    if let Some(lut) = s.luts.shelf.added_mut(id) {
         change(&mut lut.content);
         save_index(s);
     }
@@ -304,13 +313,14 @@ pub(crate) fn chosen(s: &State, instance: InstanceId, path: &ParamPath) -> Optio
 }
 
 pub(crate) fn pick(s: &mut State, instance: InstanceId, path: ParamPath, id: ShelfId) {
-    let (Some(dir), Some(lut)) = (s.luts.dir.clone(), s.luts.shelf.get(id)) else {
+    let Some(lut) = s.luts.shelf.get(id) else {
         return;
     };
+    let dir = s.luts.dir.clone();
     let lut = lut.content.as_a_photo_holds_it();
     let session = s.session.id();
     s.luts.picked.request(move || Picked {
-        samples: LUT_FILE.read(&dir, &lut.samples),
+        samples: samples(dir.as_deref(), &lut.samples),
         session,
         instance,
         path,
@@ -418,7 +428,7 @@ pub(crate) fn scene_of_a_lut_page(s: &mut State) {
     let first = s
         .luts
         .shelf
-        .items()
+        .added()
         .first()
         .expect("a scene with LUTs")
         .id();

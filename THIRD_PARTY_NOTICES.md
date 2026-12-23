@@ -15,6 +15,33 @@ from crates.io; its license text ships with the crate.
 
 This product includes DNG technology under license by Adobe.
 
+## Built-in LUTs (CC BY-SA 4.0)
+
+The files in `crates/prism-editor/assets/luts` are made from the
+[RawTherapee Film Simulation Collection](https://rawpedia.rawtherapee.com/Film_Simulation)
+(version 2015-09-20) by Pat David, Pavlov Dmitry and Michael Ezra, licensed under
+[Creative Commons Attribution-ShareAlike 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+Prism resampled them to 33 points a side, stored them in its own file format and gave them new
+names. They stay under CC BY-SA 4.0; Prism's MIT license does not cover them.
+
+| File | Made from |
+|---|---|
+| `soft_portrait.lut` | Kodak Portra 400 2 |
+| `clean_negative.lut` | Kodak Ektar 100 |
+| `everyday_negative.lut` | Fuji Superia 400 2 |
+| `classic_slide.lut` | Kodak Kodachrome 64 |
+| `saturated_slide.lut` | Fuji Velvia 50 |
+| `neutral_slide.lut` | Fuji Provia 100F |
+| `grainy_reportage.lut` | Kodak TRI-X 400 2 |
+| `soft_gray.lut` | Ilford HP5 2 |
+| `fine_gray.lut` | Fuji Neopan Acros 100 |
+| `teal_orange.lut` | TealOrange |
+| `bleach_bypass.lut` | BleachBypass2 |
+| `late_sunset.lut` | LateSunset |
+
+The film names are trademarks of their owners and only say which stock each file was made to
+resemble. Their owners have no part in Prism and do not endorse it.
+
 ## Export encoders
 
 - [libjxl](https://github.com/libjxl/libjxl) 0.12 (BSD-3-Clause, with its patent grant in

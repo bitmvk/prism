@@ -10,6 +10,8 @@ use crate::shelf::ShelfKind;
 use crate::strip::keys as strip_keys;
 use crate::{Layout, PanelView, panel_view, presets_ui, shelf_ui};
 use prism_core::ParamPath;
+use prism_core::params::Params;
+use prism_core::tool::ToolDef;
 use rune::Runtime;
 
 const TONE: &str = "bitmvk.tone";
@@ -85,7 +87,7 @@ fn save_as(rt: &mut Runtime<State>, name: &str) -> ShelfId {
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(toast_text(&rt.state), format!("{name} saved"));
-    rt.state.presets.shelf.items().last().unwrap().id()
+    rt.state.presets.shelf.added().last().unwrap().id()
 }
 
 fn pick_and_wait(rt: &mut Runtime<State>, id: ShelfId) {
@@ -132,13 +134,13 @@ fn a_saved_preset_keeps_the_adjustments_and_leaves_geometry_with_the_photo() {
     let failed = rt.state.app_data.writer.flush(0.0);
     assert!(failed.is_empty(), "{failed:?}");
     let next_start = Presets::new(Some(&dir), &AppWake::default());
-    let [item] = next_start.shelf.items() else {
+    let [item] = next_start.shelf.added() else {
         panic!("one preset");
     };
     assert_eq!(item.name, "Golden hour");
     assert_eq!(item.content.tools(), "Tone");
     let eng = rt.state.engine.cloned().unwrap();
-    let kept = read(&eng, next_start.dir().unwrap(), &item.content.id).unwrap();
+    let kept = read(&eng, next_start.dir(), &item.content.id).unwrap();
     let [StackEntry::Tool(only)] = kept.stack() else {
         panic!("{:?}", kept.stack());
     };
@@ -168,7 +170,7 @@ fn a_category_typed_while_saving_is_where_the_preset_goes_and_the_name_is_kept()
     assert_eq!(rt.state.lib.settings.field.text, "Dusk");
     tap(&mut rt, shelf_ui::keys::OK);
     at_rest(&mut rt);
-    let [item] = rt.state.presets.shelf.items() else {
+    let [item] = rt.state.presets.shelf.added() else {
         panic!("one preset");
     };
     assert_eq!(item.name, "Dusk");
@@ -194,11 +196,11 @@ fn a_deleted_presets_file_goes_on_the_next_start_and_the_others_stay() {
     };
     assert_eq!(records().len(), 3, "two presets and the index");
     let next_start = Presets::new(Some(&dir), &AppWake::default());
-    assert_eq!(next_start.shelf.items().len(), 1);
+    assert_eq!(next_start.shelf.added().len(), 1);
     assert_eq!(records().len(), 2);
     let eng = rt.state.engine.cloned().unwrap();
-    let left = &next_start.shelf.items()[0].content.id;
-    assert!(read(&eng, next_start.dir().unwrap(), left).is_ok());
+    let left = &next_start.shelf.added()[0].content.id;
+    assert!(read(&eng, next_start.dir(), left).is_ok());
 }
 
 fn picking_adds_one_group_another_takes_its_place_and_none_takes_it_off(layout: Layout) {
@@ -380,4 +382,64 @@ fn a_mask_inside_a_preset_is_edited_like_any_other() {
     assert_eq!(masks, [mask], "the preset itself is no mask");
     rt.update(|s, _| crate::stack::open_entry(s, mask));
     assert_eq!(rt.state.masks.open_mask(), Some(mask));
+}
+
+fn chosen_by_hand(rt: &Runtime<State>, def: &ToolDef, settings: built_in::Settings) -> Params {
+    let eng = rt.state.engine.cloned().unwrap();
+    let mut photo = rt.state.session.doc.rec().unwrap().clone();
+    photo.edit(eng.registry(), |photo| {
+        let inst = photo.instance(def);
+        let id = inst.id();
+        photo.push(Place::Stack, StackEntry::Tool(inst));
+        for (path, setting) in settings {
+            let path = ParamPath::parse(path).unwrap();
+            crate::choose_in_record(&eng, photo, id, &path, setting.value()).unwrap();
+        }
+        photo.find(id).unwrap().params().clone()
+    })
+}
+
+#[test]
+fn every_built_in_preset_holds_the_values_of_its_recipe_in_tools_of_those_names() {
+    let (rt, _) = app("recipes", Layout::Phone);
+    let eng = rt.state.engine.cloned().unwrap();
+    assert_eq!(built_in::RECIPES.len(), 10);
+    for recipe in built_in::RECIPES {
+        let made = recipe
+            .record(&eng)
+            .unwrap_or_else(|e| panic!("{}: {e}", recipe.key));
+        assert_eq!(made.stack().len(), recipe.tools.len());
+        for (entry, (tool, settings)) in made.stack().iter().zip(recipe.tools) {
+            let StackEntry::Tool(inst) = entry else {
+                panic!("{}: {entry:?}", recipe.key);
+            };
+            let def = eng.registry().tool(inst.tool()).unwrap();
+            assert_eq!((def.id.0.as_str(), def.name.as_str()), (tool.id, tool.name));
+            assert!(
+                !inst.is_identity(def).unwrap(),
+                "{} {}",
+                recipe.key,
+                tool.name
+            );
+            assert_eq!(
+                *inst.params(),
+                chosen_by_hand(&rt, def, settings),
+                "{}: {} moves what the recipe holds when it is set by hand",
+                recipe.key,
+                tool.name
+            );
+        }
+    }
+}
+
+#[test]
+fn a_built_in_preset_goes_on_the_photo_and_shows_as_picked() {
+    let (mut rt, _) = app("built-in", Layout::Phone);
+    let id = ShelfId::BuiltIn("teal_and_orange");
+    pick_and_wait(&mut rt, id);
+    let on = of_the_photo(&rt.state).expect("the preset is on");
+    assert_eq!(on.name.as_deref(), Some("Teal and orange"));
+    assert_eq!(tools_in(on), [TONE, "bitmvk.color_grading"]);
+    let preset = on.preset().unwrap().clone();
+    assert_eq!(rt.state.presets.on_the_shelf(&preset), Some(id));
 }

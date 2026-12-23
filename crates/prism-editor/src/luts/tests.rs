@@ -85,9 +85,9 @@ fn several_files_are_added_with_the_one_answer_and_read_back_on_the_next_start()
     tap(&mut rt, luts_ui::keys::ADD_OK);
 
     let check = |shelf: &Shelf<StoredLut>| {
-        let names: Vec<&str> = shelf.items().iter().map(|i| i.name.as_str()).collect();
+        let names: Vec<&str> = shelf.added().iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, ["Swap", "Plain"]);
-        for item in shelf.items() {
+        for item in shelf.added() {
             assert_eq!(item.category.as_deref(), Some("Film"));
             assert_eq!(item.content.input, LutSpace::SonySLog3Cine);
             assert_eq!(
@@ -101,7 +101,7 @@ fn several_files_are_added_with_the_one_answer_and_read_back_on_the_next_start()
     assert!(failed.is_empty(), "{failed:?}");
     let next_start = Luts::new(Some(&dir), &AppWake::default());
     check(&next_start.shelf);
-    for item in next_start.shelf.items() {
+    for item in next_start.shelf.added() {
         assert!(
             LUT_FILE
                 .read(&dir.join(LUTS_DIR), &item.content.samples)
@@ -118,11 +118,11 @@ fn the_samples_of_a_deleted_lut_go_on_the_next_start() {
         &[("a.cube", SWAPS_RED_AND_BLUE), ("b.cube", IDENTITY)],
     );
     tap(&mut rt, luts_ui::keys::ADD_OK);
-    let [a, b] = [0, 1].map(|i| rt.state.luts.shelf.items()[i].clone());
+    let [a, b] = [0, 1].map(|i| rt.state.luts.shelf.added()[i].clone());
     tap(&mut rt, &shelf_ui::keys::item(ShelfKind::Luts, a.id()));
     tap(&mut rt, shelf_ui::keys::DELETE);
     tap(&mut rt, shelf_ui::keys::OK);
-    assert_eq!(rt.state.luts.shelf.items().len(), 1);
+    assert_eq!(rt.state.luts.shelf.added().len(), 1);
     rt.state.app_data.writer.flush(0.0);
     let _next_start = Luts::new(Some(&dir), &AppWake::default());
     let file = |lut: &StoredLut| LUT_FILE.file(&dir.join(LUTS_DIR), &lut.samples);
@@ -134,7 +134,7 @@ fn a_picked_lut_changes_the_photo_and_none_takes_it_off(layout: Layout, name: &s
     let (mut rt, _) = app(name, layout);
     drop_in(&mut rt, &[("swap.cube", SWAPS_RED_AND_BLUE)]);
     tap(&mut rt, luts_ui::keys::ADD_OK);
-    let swap = rt.state.luts.shelf.items()[0].id();
+    let swap = rt.state.luts.shelf.added()[0].id();
     rt.update(|s, _| crate::settings_ui::close(s));
     app_at_rest(&mut rt);
     let tool = open_the_lut_tool(&mut rt);
@@ -185,7 +185,7 @@ fn each_tile_shows_the_photo_with_its_own_lut() {
     rt.update(|s, _| crate::settings_ui::close(s));
     let instance = open_the_lut_tool(&mut rt);
     app_at_rest(&mut rt);
-    let swap = rt.state.luts.shelf.items()[0].content.as_a_photo_holds_it();
+    let swap = rt.state.luts.shelf.added()[0].content.as_a_photo_holds_it();
     let mean = |lut: Option<Lut3d>| {
         let picture = rt.state.picture_of(crate::variations::Variation::Lut {
             instance,
@@ -227,7 +227,7 @@ fn changing_a_luts_spaces_leaves_a_photo_that_uses_it_until_it_is_picked_again()
     let (mut rt, _) = app("spaces", Layout::Phone);
     drop_in(&mut rt, &[("swap.cube", SWAPS_RED_AND_BLUE)]);
     tap(&mut rt, luts_ui::keys::ADD_OK);
-    let swap = rt.state.luts.shelf.items()[0].id();
+    let swap = rt.state.luts.shelf.added()[0].id();
     rt.update(|s, _| crate::settings_ui::close(s));
     let tool = open_the_lut_tool(&mut rt);
     let tile = strip_keys::item(ShelfKind::Luts, swap);
@@ -254,4 +254,77 @@ fn a_file_is_named_without_its_folder_and_extension() {
     ] {
         assert_eq!(name_of(file), name);
     }
+}
+
+fn built_in(key: &'static str) -> ShelfId {
+    ShelfId::BuiltIn(key)
+}
+
+#[test]
+fn a_built_in_lut_is_offered_and_changes_the_photo_before_any_is_added() {
+    let (mut rt, _) = app("built-in", Layout::Phone);
+    let tool = open_the_lut_tool(&mut rt);
+    let look = built_in("soft_portrait");
+    tap(&mut rt, &strip_keys::item(ShelfKind::Luts, look));
+    app_at_rest(&mut rt);
+    let picked = its_lut(&rt, tool).expect("the LUT is on");
+    assert_eq!(rt.state.luts.on_the_shelf(&picked), Some(look));
+    let rec = rt.state.session.doc.rec().unwrap();
+    assert!(rec.blobs().get(&picked.samples).is_some());
+}
+
+#[test]
+fn every_built_in_lut_keeps_black_dark_and_white_light_and_middle_grey_between() {
+    let looks = built_in::on_the_shelf();
+    assert_eq!(looks.len(), 12);
+    for look in &looks {
+        let samples = built_in::samples_of(&look.content.samples).expect("it ships with the app");
+        let size = samples.width as usize;
+        assert_eq!(samples.data.len(), size.pow(3) * 3, "{}", look.name);
+        let grey_step = |i: usize| {
+            let texel = i * (1 + size + size * size) * 3;
+            (0..3).map(|c| samples.data.get(texel + c)).sum::<f32>() / 3.0
+        };
+        let [black, middle, white] = [0, size / 2, size - 1].map(grey_step);
+        assert!(black < 0.1, "{} black {black}", look.name);
+        assert!((0.2..0.7).contains(&middle), "{} grey {middle}", look.name);
+        assert!(white > 0.9, "{} white {white}", look.name);
+    }
+}
+
+#[test]
+fn hidden_built_in_luts_leave_the_strip_and_a_photo_keeps_the_one_it_has() {
+    let (mut rt, _) = app("hidden", Layout::Phone);
+    let tool = open_the_lut_tool(&mut rt);
+    let key = strip_keys::item(ShelfKind::Luts, built_in("soft_portrait"));
+    tap(&mut rt, &key);
+    app_at_rest(&mut rt);
+    rt.update(|s, _| crate::settings_ui::open_at(s, luts_ui::SETTINGS_PAGE));
+    tap(&mut rt, &shelf_ui::keys::show_built_in(ShelfKind::Luts));
+    rt.update(|s, _| crate::settings_ui::close(s));
+    app_at_rest(&mut rt);
+    assert!(rt.find(&key).is_none());
+    assert!(
+        rt.find(&strip_keys::not_on_the_shelf(ShelfKind::Luts))
+            .is_some()
+    );
+    assert!(its_lut(&rt, tool).is_some());
+}
+
+#[test]
+fn the_page_of_a_built_in_lut_offers_no_change() {
+    let (mut rt, _) = app("page", Layout::Phone);
+    rt.update(|s, _| {
+        crate::settings_ui::open_at(s, luts_ui::SETTINGS_PAGE);
+        let page = SubPage::Shelved(ShelfKind::Luts, built_in("teal_orange"));
+        s.lib.settings.open_sub_page(page);
+    });
+    app_at_rest(&mut rt);
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t == "Teal and orange"), "{shown:?}");
+    assert!(
+        shown.iter().any(|t| t.contains("CC BY-SA 4.0")),
+        "{shown:?}"
+    );
+    assert!(rt.find(shelf_ui::keys::DELETE).is_none());
 }

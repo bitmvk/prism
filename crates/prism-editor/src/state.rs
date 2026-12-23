@@ -105,6 +105,7 @@ pub struct State {
     pub(crate) instance_menu: bool,
     pub(crate) framing_menu: Option<InstanceId>,
     pub(crate) save_menu: bool,
+    pub(crate) open_options: Option<crate::option_dropdown::OpenOptions>,
     pub(crate) vignette_source: RefCell<
         Option<(
             prism_core::edit::SourceRef,
@@ -255,6 +256,7 @@ impl State {
             instance_menu: false,
             framing_menu: None,
             save_menu: false,
+            open_options: None,
             vignette_source: RefCell::new(None),
             hook_failures: RefCell::default(),
             lens_warp_available: RefCell::new(None),
@@ -445,6 +447,7 @@ impl State {
         self.instance_menu = false;
         self.framing_menu = None;
         self.save_menu = false;
+        self.open_options = None;
         self.snapshots = Default::default();
         self.close_the_tool();
         self.close_the_panels_beside_the_tool();

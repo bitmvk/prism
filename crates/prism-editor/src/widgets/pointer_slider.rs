@@ -92,6 +92,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         format,
         width,
         track,
+        lock,
         pick,
         fit,
     } = sl;
@@ -112,13 +113,14 @@ pub(crate) fn slider(sl: Slider) -> El {
     let label_el = text(label.to_string())
         .font(FONT)
         .color(if modified { t.text } else { t.text_secondary })
-        .truncate()
         .a11y_hidden();
+    let label_el = match lock {
+        Some(_) => label_el.nowrap(),
+        None => label_el.truncate(),
+    };
     let reset_path = path.clone();
     let label_cell = row()
         .key(crate::widgets::keys::label(&key))
-        .grow(1.0)
-        .min_w(0.0)
         .h(LABEL_H)
         .center_y()
         .help(format!("Double-click to reset {label}"))
@@ -285,12 +287,22 @@ pub(crate) fn slider(sl: Slider) -> El {
             value_entry::open_inline(s, field.clone(), scale, now);
         });
 
+    let name_cell = match lock {
+        Some(lock) => row()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(GAP)
+            .center_y()
+            .child(label_cell)
+            .child(lock),
+        None => label_cell.grow(1.0).min_w(0.0),
+    };
     let top = row()
         .w_full()
         .h(LABEL_H)
         .gap(GAP)
         .center_y()
-        .child(label_cell)
+        .child(name_cell)
         .child(value_cell)
         .children(pick.map(|p| row().w(PICK_W).justify_center().child(p)));
     col()

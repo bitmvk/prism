@@ -2,6 +2,7 @@ use super::*;
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
 use crate::value_format::ValueFormat;
+use crate::widgets::wheel_hold::{self, WheelPart};
 use prism_core::RenderScale;
 use prism_core::param_path;
 use prism_core::render::{Encoded, Render};
@@ -3358,6 +3359,125 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
         inside(&rt, "the graph", graph[1], graph[1] + graph[3]);
         close_panel(&mut rt);
     }
+}
+
+struct Grading {
+    rt: Runtime<State>,
+    id: InstanceId,
+}
+
+impl Grading {
+    fn opened(harmony: &str) -> Self {
+        let mut rt = opened();
+        rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
+        settle_frames(&mut rt);
+        let id = rt.state.open_tool_id().expect("color grading is open");
+        let mut grading = Self { rt, id };
+        grading.set("highlights", 40.0, 0.5);
+        let harmony = ParamValue::Enum(prism_core::params::OptionKey::new(harmony));
+        grading.choose("harmony", harmony);
+        grading
+    }
+
+    fn choose(&mut self, key: &str, value: ParamValue) {
+        let (id, path) = (self.id, prism_core::ParamPath::key(key));
+        self.rt
+            .update(|s, _| crate::set_param_value(s, id, &path, value, Progress::Completed));
+        settle_frames(&mut self.rt);
+    }
+
+    fn set(&mut self, key: &str, hue: f32, sat: f32) {
+        self.choose(key, ParamValue::Wheel(WheelVal { hue, sat, lum: 0.0 }));
+    }
+
+    fn wheel(&self, key: &str) -> WheelVal {
+        let path = prism_core::ParamPath::key(key);
+        match current_value(&self.rt.state, self.id, &path) {
+            Some(ParamValue::Wheel(w)) => *w,
+            v => panic!("{key}: {v:?}"),
+        }
+    }
+
+    fn drag_the_disc(&mut self, key: &str, by: [f32; 2]) {
+        let path = prism_core::ParamPath::key(key);
+        let disc = element_rect(
+            &self.rt,
+            &crate::widgets::keys::disc(&param_key(self.id, &path)),
+        );
+        let (x, y) = (disc[0] + disc[2] * 0.5, disc[1] + disc[3] * 0.5);
+        self.rt.pointer_down(x, y);
+        for step in 1..=8 {
+            let t = step as f32 / 8.0;
+            self.rt.pointer_move(x + by[0] * t, y + by[1] * t);
+            self.rt.frame(1.0 / 60.0);
+        }
+        self.rt.pointer_up(x + by[0], y + by[1]);
+        settle_frames(&mut self.rt);
+    }
+
+    fn lock(&mut self, key: &str, part: WheelPart) {
+        let path = prism_core::ParamPath::key(key);
+        tap(&mut self.rt, &wheel_hold::keys::lock(self.id, &path, part));
+    }
+}
+
+#[test]
+fn in_a_harmony_dragging_shadows_slides_it_along_its_own_line() {
+    let mut grading = Grading::opened("complementary");
+    assert_eq!(grading.wheel("shadows").hue, 220.0);
+    grading.drag_the_disc("shadows", [-30.0, 0.0]);
+    let shadows = grading.wheel("shadows");
+    assert_eq!(shadows.hue, 220.0);
+    assert!(shadows.sat > 0.2, "{shadows:?}");
+    grading.drag_the_disc("shadows", [60.0, 0.0]);
+    assert_eq!(
+        grading.wheel("shadows"),
+        WheelVal {
+            hue: 220.0,
+            sat: 0.0,
+            lum: 0.0
+        }
+    );
+}
+
+#[test]
+fn a_locked_saturation_or_angle_stays_while_the_wheel_is_dragged() {
+    let mut grading = Grading::opened("free");
+    grading.set("shadows", 180.0, 0.4);
+    grading.lock("shadows", WheelPart::Saturation);
+    grading.drag_the_disc("shadows", [0.0, -40.0]);
+    let turned = grading.wheel("shadows");
+    assert_eq!(turned.sat, 0.4);
+    assert!((60.0..179.0).contains(&turned.hue), "{turned:?}");
+
+    grading.lock("shadows", WheelPart::Saturation);
+    grading.lock("shadows", WheelPart::Hue);
+    grading.drag_the_disc("shadows", [0.0, 40.0]);
+    let slid = grading.wheel("shadows");
+    assert_eq!(slid.hue, turned.hue);
+    assert_ne!(slid.sat, turned.sat);
+}
+
+#[test]
+fn a_harmony_is_picked_from_a_dropdown_under_its_button() {
+    let mut grading = Grading::opened("free");
+    let (id, path) = (grading.id, prism_core::ParamPath::key("harmony"));
+    let rt = &mut grading.rt;
+    rt.update(|s, _| crate::option_dropdown::open(s, id, &path, "Harmony"));
+    settle_frames(rt);
+    let menu = element_rect(rt, crate::option_dropdown::keys::MENU);
+    let (w, h) = (390.0, 844.0);
+    assert!(menu[0] >= 0.0 && menu[0] + menu[2] <= w, "{menu:?}");
+    assert!(menu[1] >= 0.0 && menu[1] + menu[3] <= h, "{menu:?}");
+    let triadic = prism_core::params::OptionKey::new("triadic");
+    tap(
+        rt,
+        &crate::option_dropdown::keys::option(id, &path, &triadic),
+    );
+    settle_frames(rt);
+    assert!(rt.state.open_options.is_none());
+    assert_eq!(grading.wheel("shadows").hue, 280.0);
+    assert_eq!(grading.wheel("midtones").hue, 160.0);
 }
 
 fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {

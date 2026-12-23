@@ -157,10 +157,10 @@ impl Variation {
                 put_lut(eng, &mut varied, luts_dir, on_top, Some(lut))?;
             }
             Self::Preset(preset) => {
-                let picked = match (preset, dirs.presets.as_deref()) {
-                    (Some(id), Some(dir)) => Some((crate::presets::read(eng, dir, &id)?, id)),
-                    (Some(_), None) => return Err("there is no app storage".into()),
-                    (None, _) => None,
+                let presets_dir = dirs.presets.as_deref();
+                let picked = match preset {
+                    Some(id) => Some((crate::presets::read(eng, presets_dir, &id)?, id)),
+                    None => None,
                 };
                 varied.edit(eng.registry(), |rec| {
                     let group =
@@ -188,10 +188,9 @@ fn put_lut(
         .as_ref()
         .map(|l| &l.samples)
         .filter(|samples| rec.blobs().iter().all(|(held, _)| held != *samples));
-    let samples = match (missing, luts_dir) {
-        (Some(samples), Some(dir)) => Some(crate::luts::LUT_FILE.read(dir, samples)?),
-        _ => None,
-    };
+    let samples = missing
+        .map(|samples| crate::luts::samples(luts_dir, samples))
+        .transpose()?;
     rec.edit(eng.registry(), |rec| {
         if let Some(samples) = samples {
             rec.put_blob(samples);

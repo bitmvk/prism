@@ -258,6 +258,7 @@ mod gpu_loss;
 mod guided;
 mod layers;
 mod open;
+mod option_dropdown;
 mod params;
 mod preview;
 mod raw_panel;

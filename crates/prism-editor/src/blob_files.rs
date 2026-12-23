@@ -1,7 +1,6 @@
 use crate::library::write_atomic;
 use prism_core::params::BlobRef;
 use prism_core::tool::{Blob, BlobData};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const F32_SAMPLES: u8 = 0;
@@ -31,35 +30,35 @@ impl BlobFileKind {
             std::io::ErrorKind::NotFound => {
                 format!("the {called} file {} is missing", path.display())
             }
-            std::io::ErrorKind::UnexpectedEof => damaged(),
             _ => format!("can't read the {called} file {}: {e}", path.display()),
         };
-        let mut file = std::fs::File::open(&path).map_err(failed)?;
-        let mut header = [0; HEADER_BYTES];
-        file.read_exact(&mut header).map_err(failed)?;
-        let mut data = Vec::new();
-        file.read_to_end(&mut data).map_err(failed)?;
-        let [w0, w1, w2, w3, h0, h1, h2, h3, channels, samples] = header;
-        let blob = Blob {
-            width: u32::from_le_bytes([w0, w1, w2, w3]),
-            height: u32::from_le_bytes([h0, h1, h2, h3]),
-            channels,
-            data: match samples {
-                U8_SAMPLES => BlobData::U8(data),
-                F32_SAMPLES => {
-                    let (values, []) = data.as_chunks() else {
-                        return Err(damaged());
-                    };
-                    BlobData::F32(values.iter().map(|v| f32::from_le_bytes(*v)).collect())
-                }
-                _ => return Err(damaged()),
-            },
-        };
+        let bytes = std::fs::read(&path).map_err(failed)?;
+        let blob = blob_in(&bytes).ok_or_else(damaged)?;
         match blob.content_ref() == *name {
             true => Ok(blob),
             false => Err(damaged()),
         }
     }
+}
+
+pub(crate) fn blob_in(file: &[u8]) -> Option<Blob> {
+    let (header, data) = file.split_first_chunk::<HEADER_BYTES>()?;
+    let [w0, w1, w2, w3, h0, h1, h2, h3, channels, samples] = *header;
+    Some(Blob {
+        width: u32::from_le_bytes([w0, w1, w2, w3]),
+        height: u32::from_le_bytes([h0, h1, h2, h3]),
+        channels,
+        data: match samples {
+            U8_SAMPLES => BlobData::U8(data.to_vec()),
+            F32_SAMPLES => {
+                let (values, []) = data.as_chunks() else {
+                    return None;
+                };
+                BlobData::F32(values.iter().map(|v| f32::from_le_bytes(*v)).collect())
+            }
+            _ => return None,
+        },
+    })
 }
 
 fn bytes_of(blob: &Blob) -> Vec<u8> {

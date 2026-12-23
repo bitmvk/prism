@@ -65,6 +65,9 @@ fn list_page(s: &State) -> Vec<El> {
         (s.presets.shelf.get(id)).map_or_else(String::new, |preset| preset.content.tools())
     }));
     out.push(note(s, ABOUT_SAVING));
+    out.extend(shelf_ui::built_in_section(s, KIND, |id| {
+        (s.presets.shelf.get(id)).map_or_else(String::new, |preset| preset.content.tools())
+    }));
     out
 }
 
@@ -93,13 +96,20 @@ fn preset_page(s: &State, id: ShelfId) -> Vec<El> {
     let Some(preset) = s.presets.shelf.get(id) else {
         return Vec::new();
     };
-    let preset = &preset.content;
+    let preset = preset.content;
     let preview = s.session.doc.rec().map(|_| {
         let with_it = Variation::Preset(Some(preset.id.clone()));
         shelf_ui::preview(s, with_it, "The open photo with this preset")
     });
+    let holds = info_row(s, keys::HOLDS, "Tools", preset.tools());
+    if id.is_built_in() {
+        let mut rows = shelf_ui::built_in_name_and_category(s, KIND, id);
+        rows.push(holds);
+        let about = [section(s, "Built-in preset"), group(s, rows)];
+        return preview.into_iter().chain(about).collect();
+    }
     let mut rows = shelf_ui::name_and_category_rows(s, KIND, id);
-    rows.push(info_row(s, keys::HOLDS, "Tools", preset.tools()));
+    rows.push(holds);
     let sections = vec![
         section(s, "Preset"),
         group(s, rows),
@@ -200,7 +210,8 @@ fn preset_strip(s: &State) -> El {
     let on = presets::of_the_photo(s);
     let on_the_shelf = on
         .and_then(MaskStack::preset)
-        .and_then(|id| s.presets.on_the_shelf(id));
+        .and_then(|id| s.presets.on_the_shelf(id))
+        .filter(|id| s.offered_on_the_shelf(KIND).find(*id).is_some());
     let none = Tile {
         key: strip::keys::none(KIND),
         name: "None".into(),
@@ -215,8 +226,8 @@ fn preset_strip(s: &State) -> El {
         selected: true,
         pick: Rc::new(|_| {}),
     });
-    let presets: Vec<(ShelfId, PresetId)> = (s.presets.shelf.items().iter())
-        .map(|i| (i.id(), i.content.id.clone()))
+    let presets: Vec<(ShelfId, PresetId)> = (s.presets.shelf.items())
+        .map(|i| (i.id, i.content.id.clone()))
         .collect();
     let of_an_item = move |id: ShelfId, name: &str| Tile {
         key: strip::keys::item(KIND, id),

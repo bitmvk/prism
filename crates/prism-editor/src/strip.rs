@@ -80,7 +80,7 @@ fn open_category(s: &State, kind: ShelfKind, categories: &[String]) -> Option<St
 }
 
 pub(crate) fn has_tabs(s: &State, kind: ShelfKind) -> bool {
-    !s.shelf(kind).categories().is_empty()
+    !s.offered_on_the_shelf(kind).categories().is_empty()
 }
 
 pub(crate) fn height(s: &State, kind: ShelfKind) -> f32 {
@@ -92,14 +92,14 @@ pub(crate) fn height(s: &State, kind: ShelfKind) -> f32 {
 pub(crate) fn strip(s: &State, tiles: Tiles) -> El {
     let m = Metrics::of(s);
     let kind = tiles.kind;
-    let categories = s.shelf(kind).categories();
+    let offered = s.offered_on_the_shelf(kind);
+    let categories = offered.categories();
     let open = open_category(s, kind, &categories);
-    let shelf = s.shelf(kind);
     let listed = match &open {
-        Some(category) => shelf.in_category(Some(category)),
-        None => shelf.listed(),
+        Some(category) => offered.in_category(Some(category)),
+        None => offered.all().to_vec(),
     };
-    let nothing_kept = shelf.listed().is_empty();
+    let nothing_added = offered.added().all().is_empty();
     let mut all: Vec<Tile> = vec![tiles.none];
     all.extend(tiles.not_on_the_shelf);
     all.extend(
@@ -107,7 +107,7 @@ pub(crate) fn strip(s: &State, tiles: Tiles) -> El {
             .into_iter()
             .map(|item| (tiles.of_an_item)(item.id, item.name)),
     );
-    if nothing_kept {
+    if nothing_added {
         all.push(add_tile(kind));
     }
     let all = Rc::new(all);

@@ -4,6 +4,7 @@ use crate::export::{
     SharpenChoice, SizeChoice,
 };
 use crate::framing::FramingLine;
+use crate::shelf::ShelfKind;
 use prism_core::DynamicRange;
 use prism_core::host::ModelId;
 use prism_core::tool::ToolId;
@@ -71,6 +72,7 @@ const EXPORT_SHARPENING: &str = "settings.export_sharpening";
 const EXPORT_LOCATION: &str = "settings.export_location";
 const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
 const PRESET_TOOLS: &str = "settings.preset_tools";
+const BUILT_IN_HIDDEN: &str = "settings.built_in_hidden";
 const FRAMING_LINES_SHOWN: &str = "settings.framing_lines_shown";
 const FRAMING_LINES: &str = "settings.framing_lines";
 const DEFAULT_MODEL: &str = "settings.subject_model";
@@ -140,6 +142,7 @@ pub(crate) struct Settings {
     pub(crate) keep_location: bool,
     pub(crate) unapplied_guides: UnappliedGuides,
     pub(crate) preset_tools: PresetTools,
+    pub(crate) built_in_hidden: BTreeSet<ShelfKind>,
     pub(crate) framing_lines_shown: bool,
     pub(crate) framing_lines: BTreeSet<FramingLine>,
     pub(crate) default_model: Option<ModelId>,
@@ -166,6 +169,7 @@ impl Default for Settings {
             keep_location: false,
             unapplied_guides: UnappliedGuides::default(),
             preset_tools: PresetTools::default(),
+            built_in_hidden: BTreeSet::new(),
             framing_lines_shown: false,
             framing_lines: BTreeSet::from([FramingLine::Thirds]),
             default_model: None,
@@ -197,6 +201,7 @@ impl Settings {
             keep_location: stored(p, KEEP_LOCATION).unwrap_or(d.keep_location),
             unapplied_guides: stored(p, UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
             preset_tools: stored(p, PRESET_TOOLS).unwrap_or(d.preset_tools),
+            built_in_hidden: stored(p, BUILT_IN_HIDDEN).unwrap_or(d.built_in_hidden),
             framing_lines_shown: stored(p, FRAMING_LINES_SHOWN).unwrap_or(d.framing_lines_shown),
             framing_lines: stored(p, FRAMING_LINES).unwrap_or(d.framing_lines),
             default_model: stored(p, DEFAULT_MODEL),
@@ -257,6 +262,9 @@ impl Settings {
         }
         if self.preset_tools != stored.preset_tools {
             w.set(PRESET_TOOLS, &self.preset_tools);
+        }
+        if self.built_in_hidden != stored.built_in_hidden {
+            w.set(BUILT_IN_HIDDEN, &self.built_in_hidden);
         }
         if self.framing_lines_shown != stored.framing_lines_shown {
             w.set(FRAMING_LINES_SHOWN, &self.framing_lines_shown);
@@ -495,6 +503,7 @@ mod tests {
                 EXPORT_LOCATION,
                 UNAPPLIED_GUIDES,
                 PRESET_TOOLS,
+                BUILT_IN_HIDDEN,
                 FRAMING_LINES_SHOWN,
                 FRAMING_LINES,
                 DEFAULT_MODEL,
@@ -518,6 +527,7 @@ mod tests {
                 "settings.export_location",
                 "settings.unapplied_guides",
                 "settings.preset_tools",
+                "settings.built_in_hidden",
                 "settings.framing_lines_shown",
                 "settings.framing_lines",
                 "settings.subject_model",

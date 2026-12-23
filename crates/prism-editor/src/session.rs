@@ -134,6 +134,7 @@ pub(crate) struct Session {
     pub(crate) tool_ctx: std::cell::RefCell<
         std::collections::HashMap<prism_core::edit::InstanceId, crate::tool_panel::CachedToolCtx>,
     >,
+    pub(crate) hues_the_tool_holds: crate::widgets::wheel_hold::HuesTheToolHolds,
     pub(crate) stage: crate::stage::OnStage,
     pub(crate) drags: Drags,
     pub(crate) taps: crate::photo_taps::Taps,
@@ -242,6 +243,7 @@ impl Session {
             guides: Default::default(),
             rendered: Default::default(),
             tool_ctx: Default::default(),
+            hues_the_tool_holds: Default::default(),
             stage: Default::default(),
             drags: Default::default(),
             taps: Default::default(),
@@ -434,6 +436,7 @@ impl Session {
         self.picks.forget(dropped.id());
         self.jobs.curve_histograms.forget_pending(dropped.id());
         self.tool_ctx.borrow_mut().remove(&dropped.id());
+        self.hues_the_tool_holds.forget(dropped.id());
         Some(dropped)
     }
 

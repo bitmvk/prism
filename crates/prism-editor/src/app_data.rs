@@ -388,6 +388,7 @@ mod tests {
             |k| k.settings.keep_location = !k.settings.keep_location,
             |k| k.settings.unapplied_guides = UnappliedGuides::Discard,
             |k| k.settings.preset_tools = PresetTools::ANewOneOnTop,
+            |k| k.settings.built_in_hidden = [crate::shelf::ShelfKind::Luts].into(),
             |k| k.settings.framing_lines_shown = true,
             |k| k.settings.framing_lines = [crate::framing::FramingLine::Grid].into(),
             |k| k.settings.default_model = Some("isnet".into()),
@@ -435,6 +436,7 @@ mod tests {
                     keep_location,
                     unapplied_guides,
                     preset_tools,
+                    built_in_hidden,
                     framing_lines_shown,
                     framing_lines,
                     default_model,
@@ -462,6 +464,7 @@ mod tests {
         assert_ne!(keep_location, s.keep_location);
         assert_ne!(unapplied_guides, s.unapplied_guides);
         assert_ne!(preset_tools, s.preset_tools);
+        assert_ne!(built_in_hidden, s.built_in_hidden);
         assert_ne!(framing_lines_shown, s.framing_lines_shown);
         assert_ne!(framing_lines, s.framing_lines);
         assert_ne!(default_model, s.default_model);

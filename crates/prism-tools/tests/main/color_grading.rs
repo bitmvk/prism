@@ -2,10 +2,11 @@ use crate::common;
 
 use common::*;
 use prism_core::param_path;
-use prism_core::params::WheelVal;
+use prism_core::params::{OptionKey, WheelVal};
+use prism_core::tool::Caller;
 use prism_core::{
-    BitDepth, EditRecord, Engine, InstanceId, OutputTarget, Params, RenderScale, Size, StackEntry,
-    ToolId,
+    BitDepth, EditRecord, Engine, InstanceId, OutputTarget, ParamValue, Params, RenderScale, Size,
+    StackEntry, ToolId,
 };
 
 const TOOL: &str = "bitmvk.color_grading";
@@ -169,6 +170,10 @@ fn the_global_wheel_tints_every_tone_the_same_way_at_any_balance() {
     }
 }
 
+fn current_version(eng: &Engine) -> u32 {
+    eng.registry().tool(&ToolId::new(TOOL)).unwrap().version
+}
+
 #[test]
 fn v1_edits_keep_their_tint_direction() {
     let mut grey = Grey::new("grading-v1");
@@ -189,7 +194,7 @@ fn v1_edits_keep_their_tint_direction() {
         let StackEntry::Tool(inst) = &grey.rec.stack()[0] else {
             panic!("the graded instance");
         };
-        assert_eq!(inst.tool_version(), 3);
+        assert_eq!(inst.tool_version(), current_version(&grey.eng));
         assert_eq!(
             inst.params().at_as::<WheelVal>(param_path!("global")),
             Some(WheelVal::default())
@@ -208,14 +213,14 @@ fn v1_edits_keep_their_tint_direction() {
         let off = hue_difference(direction, old);
         assert!(
             off.abs() < 0.1,
-            "v1 {old}° → v3 {}° tints toward {direction:.2}°, {off:.2}° off",
+            "v1 {old}° became {}°, tints toward {direction:.2}°, {off:.2}° off",
             new.hue
         );
     }
 }
 
 #[test]
-fn v2_edits_upgrade_to_v3_with_default_global() {
+fn v2_edits_upgrade_with_default_global_and_free_wheels() {
     let mut grey = Grey::new("grading-v2");
     let def = grey
         .eng
@@ -241,7 +246,7 @@ fn v2_edits_upgrade_to_v3_with_default_global() {
     let StackEntry::Tool(inst) = &grey.rec.stack()[0] else {
         panic!("the graded instance");
     };
-    assert_eq!(inst.tool_version(), 3);
+    assert_eq!(inst.tool_version(), current_version(&grey.eng));
     assert_eq!(
         inst.params().at_as::<WheelVal>(param_path!("midtones")),
         Some(v2_wheel),
@@ -250,6 +255,10 @@ fn v2_edits_upgrade_to_v3_with_default_global() {
     assert_eq!(
         inst.params().at_as::<WheelVal>(param_path!("global")),
         Some(WheelVal::default())
+    );
+    assert_eq!(
+        inst.params().at(param_path!("harmony")),
+        Some(&harmony("free"))
     );
     assert!(grey.eng.validate(&grey.rec).is_empty());
 
@@ -263,7 +272,7 @@ fn v2_edits_upgrade_to_v3_with_default_global() {
     let StackEntry::Tool(inst) = &grey.rec.stack()[0] else {
         panic!("the graded instance");
     };
-    assert_eq!(inst.tool_version(), 3);
+    assert_eq!(inst.tool_version(), current_version(&grey.eng));
     assert!(inst.is_identity(&def).unwrap());
 }
 
@@ -290,7 +299,7 @@ fn upgrading_leaves_wheels_without_a_tint_alone() {
     let StackEntry::Tool(inst) = &rec.stack()[0] else {
         panic!("the graded instance");
     };
-    assert_eq!(inst.tool_version(), 3);
+    assert_eq!(inst.tool_version(), current_version(&eng));
     assert_eq!(
         inst.params().at_as::<WheelVal>(param_path!("midtones")),
         Some(luminance_only)
@@ -541,4 +550,108 @@ fn graded_tiles_match_the_whole() {
         });
         rec
     });
+}
+
+fn harmony(key: &str) -> ParamValue {
+    ParamValue::Enum(OptionKey::new(key))
+}
+
+struct Wheels {
+    def: std::sync::Arc<prism_core::ToolDef>,
+    params: Params,
+}
+
+impl Wheels {
+    fn set_to(hues: [f32; 3]) -> Self {
+        let def = builtin_variant(TOOL);
+        let mut params = def.default_params();
+        for (zone, hue) in ZONES.into_iter().zip(hues) {
+            params.set(zone, tint(hue, 0.5));
+        }
+        params.set("global", tint(77.0, 0.3));
+        let def = std::sync::Arc::new(def);
+        Self { def, params }
+    }
+
+    fn choose(&mut self, key: &str, value: ParamValue) {
+        let path = prism_core::ParamPath::key(key);
+        self.def
+            .apply_param(
+                Caller::Gesture,
+                &mut self.params,
+                &hook_ctx(1.0),
+                &path,
+                value,
+            )
+            .unwrap();
+    }
+
+    fn hues(&self) -> [f32; 3] {
+        ZONES.map(|zone| self.wheel(zone).hue)
+    }
+
+    fn wheel(&self, key: &str) -> WheelVal {
+        let path = prism_core::ParamPath::key(key);
+        self.params.at_as(&path).unwrap()
+    }
+}
+
+fn tint(hue: f32, sat: f32) -> WheelVal {
+    WheelVal { hue, sat, lum: 0.1 }
+}
+
+#[test]
+fn a_harmony_sets_shadows_and_midtones_from_highlights_and_turns_them_with_it() {
+    for (key, shadows, midtones) in [
+        ("monochromatic", 0.0, 0.0),
+        ("analogous", -60.0, -30.0),
+        ("complementary", 180.0, 0.0),
+        ("split_complementary", 210.0, 150.0),
+        ("triadic", 240.0, 120.0),
+    ] {
+        let mut wheels = Wheels::set_to([10.0, 100.0, 40.0]);
+        let from = |highlights: f32| {
+            [highlights + shadows, highlights + midtones, highlights].map(|h| h.rem_euclid(360.0))
+        };
+        wheels.choose("harmony", harmony(key));
+        assert_eq!(wheels.hues(), from(40.0), "{key}");
+        wheels.choose("highlights", ParamValue::Wheel(tint(350.0, 0.9)));
+        assert_eq!(wheels.hues(), from(350.0), "{key}");
+        for zone in ["shadows", "midtones"] {
+            let wheel = wheels.wheel(zone);
+            assert_eq!((wheel.sat, wheel.lum), (0.5, 0.1), "{key}: {zone}");
+        }
+        assert_eq!(wheels.wheel("global"), tint(77.0, 0.3), "{key}");
+    }
+}
+
+#[test]
+fn keeping_my_angles_moves_nothing_until_highlights_turns_and_then_turns_all_alike() {
+    let mut wheels = Wheels::set_to([10.0, 100.0, 340.0]);
+    wheels.choose("harmony", harmony("keep_angles"));
+    assert_eq!(wheels.hues(), [10.0, 100.0, 340.0]);
+    wheels.choose("highlights", ParamValue::Wheel(tint(5.0, 0.5)));
+    assert_eq!(wheels.hues(), [35.0, 125.0, 5.0]);
+}
+
+#[test]
+fn in_a_harmony_shadows_and_midtones_change_in_saturation_and_never_in_angle() {
+    for key in ["keep_angles", "triadic"] {
+        let mut wheels = Wheels::set_to([10.0, 100.0, 40.0]);
+        wheels.choose("harmony", harmony(key));
+        let before = wheels.hues();
+        for zone in ["shadows", "midtones"] {
+            wheels.choose(zone, ParamValue::Wheel(tint(222.0, 0.8)));
+            assert_eq!(wheels.wheel(zone).sat, 0.8);
+        }
+        assert_eq!(wheels.hues(), before, "{key}");
+    }
+}
+
+#[test]
+fn free_wheels_move_alone() {
+    let mut wheels = Wheels::set_to([10.0, 100.0, 40.0]);
+    wheels.choose("highlights", ParamValue::Wheel(tint(200.0, 0.5)));
+    wheels.choose("shadows", ParamValue::Wheel(tint(222.0, 0.5)));
+    assert_eq!(wheels.hues(), [222.0, 100.0, 200.0]);
 }

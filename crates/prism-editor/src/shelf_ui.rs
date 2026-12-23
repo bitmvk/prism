@@ -1,6 +1,6 @@
 use crate::settings_ui::{
     Choice, Choices, Metrics, Press, SubPage, Tone, action_row, choice_row, disclosure, group,
-    interactive, row_base, row_button, section, section_with, title_text,
+    info_row, interactive, row_base, row_button, section, section_with, switch_row, title_text,
 };
 use crate::shelf::{Listed, ShelfId, ShelfKind};
 use crate::value_entry::{dialog_button, dialog_field, dialog_field_text};
@@ -18,10 +18,14 @@ const PREVIEW_GAP: f32 = 12.0;
 const LONGEST_NAME_CHARS: usize = crate::rename::MAX_NAME_CHARS;
 
 pub(crate) fn count_summary(s: &State, kind: ShelfKind) -> String {
-    match s.shelf(kind).listed().len() {
-        0 => format!("No {} yet", kind.several()),
-        1 => format!("1 {}", kind.one()),
-        n => format!("{n} {}", kind.several()),
+    let built_in = match s.offered_on_the_shelf(kind).built_in().all().len() {
+        0 => String::new(),
+        n => format!(", {n} built in"),
+    };
+    match s.shelf(kind).listed().added().all().len() {
+        0 => format!("None added{built_in}"),
+        1 => format!("1 {}{built_in}", kind.one()),
+        n => format!("{n} {}{built_in}", kind.several()),
     }
 }
 
@@ -30,7 +34,7 @@ pub(crate) fn sections(
     kind: ShelfKind,
     detail_of: impl Fn(ShelfId) -> String,
 ) -> Vec<El> {
-    let shelf = s.shelf(kind);
+    let added = s.shelf(kind).listed().added();
     let mut out = Vec::new();
     let rows = |items: Vec<Listed>| {
         let rows = items.into_iter();
@@ -40,8 +44,8 @@ pub(crate) fn sections(
                 .collect(),
         )
     };
-    let categories = shelf.categories();
-    let uncategorized = shelf.in_category(None);
+    let categories = added.categories();
+    let uncategorized = added.in_category(None);
     if !uncategorized.is_empty() {
         let title = match categories.is_empty() {
             true => kind.several(),
@@ -62,9 +66,59 @@ pub(crate) fn sections(
                 },
             ),
         ));
-        out.push(rows(shelf.in_category(Some(category))));
+        out.push(rows(added.in_category(Some(category))));
     }
     out
+}
+
+fn show_built_in(s: &mut State, kind: ShelfKind, shown: bool) {
+    settings_ui::set(s, |settings| {
+        if shown {
+            settings.built_in_hidden.remove(&kind);
+        } else {
+            settings.built_in_hidden.insert(kind);
+        }
+    });
+}
+
+pub(crate) fn built_in_section(
+    s: &State,
+    kind: ShelfKind,
+    detail_of: impl Fn(ShelfId) -> String,
+) -> [El; 2] {
+    let shown = !s.settings.built_in_hidden.contains(&kind);
+    let switch = switch_row(
+        s,
+        &keys::show_built_in(kind),
+        &format!("Show built-in {}", kind.several()),
+        &format!("The {} that come with Prism.", kind.several()),
+        shown,
+        match kind {
+            ShelfKind::Luts => |s, on| show_built_in(s, ShelfKind::Luts, on),
+            ShelfKind::Presets => |s, on| show_built_in(s, ShelfKind::Presets, on),
+        },
+    );
+    let listed = s.offered_on_the_shelf(kind).built_in();
+    let items = (listed.all().iter()).map(|i| item_row(s, kind, i, detail_of(i.id)));
+    [
+        section(s, "Built in"),
+        group(s, std::iter::once(switch).chain(items).collect()),
+    ]
+}
+
+pub(crate) fn built_in_name_and_category(s: &State, kind: ShelfKind, id: ShelfId) -> Vec<El> {
+    let Some(item) = s.shelf(kind).listed().find(id) else {
+        return Vec::new();
+    };
+    vec![
+        info_row(s, keys::NAME, "Name", item.name),
+        info_row(
+            s,
+            keys::CATEGORY,
+            "Category",
+            item.category.unwrap_or(NO_CATEGORY),
+        ),
+    ]
 }
 
 fn item_row(s: &State, kind: ShelfKind, item: &Listed, detail: String) -> El {
@@ -98,13 +152,13 @@ fn item_row(s: &State, kind: ShelfKind, item: &Listed, detail: String) -> El {
 
 pub(crate) fn page_title(s: &State, kind: ShelfKind) -> Option<String> {
     let id = open_item(s, kind)?;
-    Some(s.shelf(kind).find(id)?.name.to_string())
+    Some(s.shelf(kind).listed().find(id)?.name.to_string())
 }
 
 pub(crate) fn open_item(s: &State, kind: ShelfKind) -> Option<ShelfId> {
     match s.lib.settings.sub_page()? {
         SubPage::Shelved(of, id) if *of == kind => {
-            s.shelf(kind).find(*id)?;
+            s.shelf(kind).listed().find(*id)?;
             Some(*id)
         }
         _ => None,
@@ -114,7 +168,7 @@ pub(crate) fn open_item(s: &State, kind: ShelfKind) -> Option<ShelfId> {
 fn open_item_of_any_kind(s: &State) -> Option<(ShelfKind, ShelfId)> {
     match s.lib.settings.sub_page()? {
         SubPage::Shelved(kind, id) => {
-            s.shelf(*kind).find(*id)?;
+            s.shelf(*kind).listed().find(*id)?;
             Some((*kind, *id))
         }
         SubPage::Source(_) => None,
@@ -122,8 +176,7 @@ fn open_item_of_any_kind(s: &State) -> Option<(ShelfKind, ShelfId)> {
 }
 
 pub(crate) fn name_and_category_rows(s: &State, kind: ShelfKind, id: ShelfId) -> Vec<El> {
-    let shelf = s.shelf(kind);
-    let Some(item) = shelf.find(id) else {
+    let Some(item) = s.shelf(kind).listed().find(id) else {
         return Vec::new();
     };
     let name = item.name.to_string();
@@ -285,7 +338,7 @@ pub(crate) fn category_picker(
         choose,
         back,
     } = picker;
-    let mut categories = s.shelf(kind).categories();
+    let mut categories = s.shelf(kind).listed().categories();
     if let Some(new) = chosen.as_ref().filter(|c| !categories.contains(c)) {
         categories.push(new.clone());
     }
@@ -318,13 +371,19 @@ pub(crate) fn category_picker(
 
 pub(crate) fn typed_category(s: &State, kind: ShelfKind) -> Option<String> {
     let typed = typed_name(s)?;
-    Some(s.shelf(kind).category_spelled_like(&typed).unwrap_or(typed))
+    Some(
+        s.shelf(kind)
+            .listed()
+            .category_spelled_like(&typed)
+            .unwrap_or(typed),
+    )
 }
 
 fn category_choices(s: &State) -> Choices {
-    let (kind, id) = open_item_of_any_kind(s).unwrap_or((ShelfKind::Luts, ShelfId::default()));
-    let shelf = s.shelf(kind);
-    let chosen = shelf.find(id).and_then(|i| i.category.map(str::to_string));
+    let open = open_item_of_any_kind(s);
+    let kind = open.map_or(ShelfKind::Luts, |(kind, _)| kind);
+    let item = open.and_then(|(kind, id)| s.shelf(kind).listed().find(id));
+    let chosen = item.and_then(|i| i.category.map(str::to_string));
     category_picker(
         s,
         CategoryPicker {
@@ -359,6 +418,10 @@ pub(crate) mod keys {
 
     pub(crate) fn item(kind: ShelfKind, id: ShelfId) -> String {
         format!("settings-{}-item-{id}", kind.settings_page())
+    }
+
+    pub(crate) fn show_built_in(kind: ShelfKind) -> String {
+        format!("settings-{}-show-built-in", kind.settings_page())
     }
 
     pub(crate) fn rename_category(kind: ShelfKind, category: &str) -> String {

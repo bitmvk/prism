@@ -16,6 +16,8 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod built_in;
+
 const PRESETS_DIR: &str = "presets";
 const SOURCE_OF_A_PRESET: &str = "preset";
 pub(crate) const FULL_AMOUNT: f32 = 1.0;
@@ -73,7 +75,7 @@ impl Presets {
         };
         Self {
             dir,
-            shelf,
+            shelf: shelf.with_built_in(built_in::on_the_shelf()),
             saving: None,
             saved: wake.background(),
             picked: wake.background(),
@@ -89,8 +91,8 @@ impl Presets {
     }
 
     pub(crate) fn on_the_shelf(&self, preset: &PresetId) -> Option<ShelfId> {
-        let mut items = self.shelf.items().iter();
-        items.find(|i| i.content.id == *preset).map(|i| i.id())
+        let mut items = self.shelf.items();
+        items.find(|i| i.content.id == *preset).map(|i| i.id)
     }
 }
 
@@ -99,7 +101,7 @@ fn file_key(preset: &PresetId) -> SourceId {
 }
 
 fn delete_the_presets_off_the_shelf(dir: &Path, shelf: &Shelf<StoredPreset>) {
-    let kept: Vec<SourceId> = (shelf.items().iter())
+    let kept: Vec<SourceId> = (shelf.added().iter())
         .map(|i| file_key(&i.content.id))
         .collect();
     if let Err(e) = EditFiles::in_dir(dir.to_path_buf()).remove_all_but(&kept) {
@@ -107,7 +109,22 @@ fn delete_the_presets_off_the_shelf(dir: &Path, shelf: &Shelf<StoredPreset>) {
     }
 }
 
-pub(crate) fn read(eng: &Engine, dir: &Path, preset: &PresetId) -> Result<EditRecord, String> {
+fn empty_record() -> EditRecord {
+    EditRecord::new(SourceRef {
+        id: SourceId(SOURCE_OF_A_PRESET.into()),
+        content_hash: 0,
+    })
+}
+
+pub(crate) fn read(
+    eng: &Engine,
+    dir: Option<&Path>,
+    preset: &PresetId,
+) -> Result<EditRecord, String> {
+    if let Some(recipe) = built_in::recipe_of(preset) {
+        return recipe.record(eng);
+    }
+    let dir = dir.ok_or("there is no app storage to read it from")?;
     EditFiles::in_dir(dir.to_path_buf())
         .read(&file_key(preset))
         .map_err(|e| e.to_string())?
@@ -129,10 +146,7 @@ pub(crate) fn save_index(s: &mut State) {
 
 fn what_a_preset_keeps(registry: &Registry, rec: &EditRecord) -> (EditRecord, LeftOut) {
     let mut left_out = LeftOut::default();
-    let mut kept = EditRecord::new(SourceRef {
-        id: SourceId(SOURCE_OF_A_PRESET.into()),
-        content_hash: 0,
-    });
+    let mut kept = empty_record();
     kept.edit(registry, |kept| {
         kept.paste_stack(rec.stack(), rec.blobs());
         kept.retain(|e| match e {
@@ -266,20 +280,17 @@ pub(crate) fn replace_in(rec: &mut RecordEdit<'_>, preset: Option<StackEntry>) {
 }
 
 pub(crate) fn pick(s: &mut State, id: ShelfId) {
-    let (Some(eng), Some(dir), Some(item)) = (
-        s.engine.cloned(),
-        s.presets.dir.clone(),
-        s.presets.shelf.get(id),
-    ) else {
+    let (Some(eng), Some(item)) = (s.engine.cloned(), s.presets.shelf.get(id)) else {
         return;
     };
-    let (preset, name) = (item.content.id.clone(), item.name.clone());
+    let dir = s.presets.dir.clone();
+    let (preset, name) = (item.content.id.clone(), item.name.to_string());
     if of_the_photo(s).and_then(MaskStack::preset) == Some(&preset) {
         return;
     }
     let session = s.session.id();
     s.presets.picked.request(move || Picked {
-        preset: read(&eng, &dir, &preset),
+        preset: read(&eng, dir.as_deref(), &preset),
         session,
         id: preset,
         name,
@@ -426,16 +437,29 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
         let stored = StoredPreset { id, tools };
         s.presets.shelf.add(name.into(), category, stored);
     }
-    let first = s.presets.shelf.items()[0].clone();
+    let first = s.presets.shelf.added()[0].clone();
     let put_on = |s: &mut State| {
         let picked = Picked {
             session: s.session.id(),
             id: first.content.id.clone(),
             name: first.name.clone(),
-            preset: read(&eng, &dir, &first.content.id),
+            preset: read(&eng, Some(&dir), &first.content.id),
         };
         put_in_the_photo(s, picked);
     };
+    if let Some(key) = mode.strip_prefix("built-in-") {
+        let recipe = built_in::RECIPES.iter().find(|r| r.key == key);
+        let recipe = recipe.unwrap_or_else(|| panic!("no built-in preset is called {key}"));
+        let picked = Picked {
+            session: s.session.id(),
+            id: recipe.id(),
+            name: key.to_string(),
+            preset: recipe.record(&eng),
+        };
+        s.apply(Change::COMPLETED, |rec| rec.retain(|_| false));
+        put_in_the_photo(s, picked);
+        return show(s);
+    }
     match mode {
         "none" => show(s),
         "on" => {

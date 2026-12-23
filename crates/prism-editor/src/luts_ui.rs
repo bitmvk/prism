@@ -44,6 +44,7 @@ fn list_page(s: &State) -> Vec<El> {
             .get(id)
             .map_or_else(String::new, |lut| lut.content.spaces())
     });
+    let added_nothing = out.is_empty();
     out.push(section(s, "Add"));
     out.push(group(
         s,
@@ -56,7 +57,14 @@ fn list_page(s: &State) -> Vec<El> {
             add,
         )],
     ));
-    out.push(note(s, ABOUT_LUTS));
+    if added_nothing {
+        out.push(note(s, ABOUT_LUTS));
+    }
+    out.extend(shelf_ui::built_in_section(s, KIND, |id| {
+        let lut = s.shelf(KIND).listed().find(id);
+        lut.and_then(|lut| lut.category).unwrap_or_default().into()
+    }));
+    out.push(note(s, luts::built_in::CREDIT));
     out
 }
 
@@ -64,11 +72,23 @@ fn lut_page(s: &State, id: ShelfId) -> Vec<El> {
     let Some(lut) = s.luts.shelf.get(id) else {
         return Vec::new();
     };
-    let lut = &lut.content;
+    let lut = lut.content;
     let preview = s.session.doc.rec().map(|_| {
         let with_it = Variation::WithALutOnTop(lut.as_a_photo_holds_it());
         shelf_ui::preview(s, with_it, "The open photo with this LUT")
     });
+    let size = info_row(s, keys::SIZE, "Size", format!("{} points", lut.points));
+    if id.is_built_in() {
+        let mut rows = shelf_ui::built_in_name_and_category(s, KIND, id);
+        rows.push(info_row(s, keys::INPUT, "Color space", lut.input.label()));
+        rows.push(size);
+        let about = [
+            section(s, "Built-in LUT"),
+            group(s, rows),
+            note(s, luts::built_in::CREDIT),
+        ];
+        return preview.into_iter().chain(about).collect();
+    }
     let sections = vec![
         section(s, "Color spaces"),
         group(
@@ -88,12 +108,7 @@ fn lut_page(s: &State, id: ShelfId) -> Vec<El> {
             s,
             shelf_ui::name_and_category_rows(s, KIND, id)
                 .into_iter()
-                .chain([info_row(
-                    s,
-                    keys::SIZE,
-                    "Size",
-                    format!("{} points", lut.points),
-                )])
+                .chain([size])
                 .collect(),
         ),
         section(s, "Remove"),
@@ -104,7 +119,7 @@ fn lut_page(s: &State, id: ShelfId) -> Vec<El> {
 
 fn open_lut(s: &State) -> Option<&StoredLut> {
     let id = shelf_ui::open_item(s, KIND)?;
-    Some(&s.luts.shelf.get(id)?.content)
+    Some(s.luts.shelf.get(id)?.content)
 }
 
 fn change_input(s: &mut State, input: LutSpace) {
@@ -334,7 +349,10 @@ fn adding_category(s: &State) -> Choices {
 
 pub(crate) fn lut_strip(s: &State, instance: InstanceId, path: &ParamPath) -> El {
     let chosen = luts::chosen(s, instance, path);
-    let on_the_shelf = chosen.as_ref().and_then(|lut| s.luts.on_the_shelf(lut));
+    let offered = s.offered_on_the_shelf(KIND);
+    let on_the_shelf = (chosen.as_ref())
+        .and_then(|lut| s.luts.on_the_shelf(lut))
+        .filter(|id| offered.find(*id).is_some());
     let picture = |lut| Variation::Lut {
         instance,
         path: path.clone(),
@@ -355,8 +373,8 @@ pub(crate) fn lut_strip(s: &State, instance: InstanceId, path: &ParamPath) -> El
         selected: true,
         pick: Rc::new(|_| {}),
     });
-    let luts: Vec<_> = (s.luts.shelf.items().iter())
-        .map(|i| (i.id(), i.content.as_a_photo_holds_it()))
+    let luts: Vec<_> = (s.luts.shelf.items())
+        .map(|i| (i.id, i.content.as_a_photo_holds_it()))
         .collect();
     let at = path.clone();
     let of_an_item = move |id: ShelfId, name: &str| {

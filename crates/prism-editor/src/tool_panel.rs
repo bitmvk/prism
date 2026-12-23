@@ -1,6 +1,7 @@
 use crate::document::DrawnVersion;
 use crate::shelf::ShelfKind;
 use crate::value_format::ValueFormat;
+use crate::widgets::wheel_hold::WheelPart;
 use crate::{ButtonFeel, IntoButton};
 use crate::{
     Ctx, EditRecord, El, Engine, Field, HasPopup, HashMap, InputKind, Instance, InstanceId, Kit,
@@ -10,14 +11,14 @@ use crate::{
     entry_button, entry_name, entry_row, eyedropper, guided_panel, guides_tab_open, icon,
     icon_segment_button, instance_guides, instance_name, leave_guided, mask_path, masks,
     modal_layers, open_guided, panel_button, panel_room, panel_view, panel_width, param_key,
-    pending_guides, pill_button, place, reset_entry, row, segment_button, segmented_control,
-    set_param_value, siblings, stack_at, switch_instance, text, toggle_entry, tok, type_,
-    white_balance, widgets,
+    pending_guides, place, reset_entry, row, segment_button, segmented_control, set_param_value,
+    siblings, stack_at, switch_instance, text, toggle_entry, tok, type_, white_balance, widgets,
 };
 use crate::{IconId, UiIcon};
 use prism_core::tool::Caller;
 use prism_core::util::ContentHash;
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
 
@@ -44,6 +45,7 @@ pub(crate) struct ToolPicks {
     curves: PickedIn,
     bands: PickedIn,
     tabs: HashMap<InstanceId, usize>,
+    wheel_locks: HashSet<(InstanceId, ParamPath, WheelPart)>,
 }
 
 fn picked(picks: &PickedIn, id: InstanceId, group: &str, count: usize) -> usize {
@@ -61,6 +63,22 @@ impl ToolPicks {
 
     pub(crate) fn select_wheel(&mut self, id: InstanceId, group: &str, index: usize) {
         self.wheels.insert((id, group.to_string()), index);
+    }
+
+    pub(crate) fn wheel_is_locked(
+        &self,
+        id: InstanceId,
+        path: &ParamPath,
+        part: WheelPart,
+    ) -> bool {
+        self.wheel_locks.contains(&(id, path.clone(), part))
+    }
+
+    pub(crate) fn toggle_wheel_lock(&mut self, id: InstanceId, path: &ParamPath, part: WheelPart) {
+        let lock = (id, path.clone(), part);
+        if !self.wheel_locks.remove(&lock) {
+            self.wheel_locks.insert(lock);
+        }
     }
 
     pub(crate) fn curve_pick(&self, id: InstanceId, group: &str, count: usize) -> usize {
@@ -92,6 +110,7 @@ impl ToolPicks {
             picks.retain(|(instance, _), _| *instance != id);
         }
         self.tabs.remove(&id);
+        self.wheel_locks.retain(|(instance, _, _)| *instance != id);
     }
 
     #[cfg(test)]
@@ -100,6 +119,7 @@ impl ToolPicks {
             && self.curves.is_empty()
             && self.bands.is_empty()
             && self.tabs.is_empty()
+            && self.wheel_locks.is_empty()
     }
 }
 
@@ -185,6 +205,7 @@ impl Ctl<'_> {
             format: p.format,
             width: self.width,
             track: widgets::SliderTrack::Standard,
+            lock: None,
             pick: p.pick,
             fit: self.fit,
         })
@@ -480,38 +501,28 @@ impl Ctl<'_> {
                 segmented_control(buttons)
             }
             (K::Enum { options, .. }, V::Enum(chosen)) => {
-                let compact_bar = options.len() <= 4 && options.iter().all(|o| o.label.len() <= 12);
-                let control = if compact_bar {
-                    let buttons = options
-                        .iter()
-                        .enumerate()
-                        .map(|(n, o)| {
-                            let (id, p) = (self.id, path.clone());
-                            let key = format!("{}-{n}", param_key(self.id, path));
-                            let option = ParamValue::Enum(o.key.clone());
-                            segment_button(key, &o.label, o.key == *chosen).on_press(
-                                move |s: &mut State| {
-                                    set_param_value(s, id, &p, option.clone(), Progress::Completed)
-                                },
-                            )
-                        })
-                        .collect();
-                    segmented_control(buttons)
-                } else {
-                    let mut r = row().gap(8.0);
-                    for (n, o) in options.iter().enumerate() {
-                        let (id, p) = (self.id, path.clone());
-                        let key = format!("{}-{n}", param_key(self.id, path));
+                let fits_one_bar =
+                    options.len() <= 4 && options.iter().all(|o| o.label.len() <= 12);
+                if !fits_one_bar {
+                    return crate::option_dropdown::control(
+                        self.state, id, path, label, options, chosen,
+                    );
+                }
+                let buttons = options
+                    .iter()
+                    .enumerate()
+                    .map(|(n, o)| {
+                        let p = path.clone();
+                        let key = format!("{}-{n}", param_key(id, path));
                         let option = ParamValue::Enum(o.key.clone());
-                        r = r.child(pill_button(key, &o.label, o.key == *chosen).on_press(
+                        segment_button(key, &o.label, o.key == *chosen).on_press(
                             move |s: &mut State| {
                                 set_param_value(s, id, &p, option.clone(), Progress::Completed)
                             },
-                        ));
-                    }
-                    r.scroll_x()
-                };
-                self.group(label, vec![control])
+                        )
+                    })
+                    .collect();
+                self.group(label, vec![segmented_control(buttons)])
             }
             (K::Range { default, max, .. }, V::Range(r)) => {
                 let pick = self.eyedropper(label, kind, path, eyedropper::Size::Label);

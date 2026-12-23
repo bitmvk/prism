@@ -28,8 +28,11 @@ use std::sync::OnceLock;
 mod canvas;
 mod curve_histogram;
 pub(crate) mod pointer_slider;
+pub(crate) mod wheel_hold;
+
 pub(crate) use canvas::*;
 pub(crate) use curve_histogram::*;
+use wheel_hold::{Hold, WheelHold, WheelPart, lock_button};
 
 pub(crate) const HANDLE_R: f32 = 9.0;
 pub(crate) const PHOTO_HANDLE_R: f32 = 5.0;
@@ -509,6 +512,7 @@ pub(crate) struct Slider<'a> {
     pub(crate) format: ValueFormat,
     pub(crate) width: f32,
     pub(crate) track: SliderTrack,
+    pub(crate) lock: Option<El>,
     pub(crate) pick: Option<El>,
     pub(crate) fit: SliderFit,
 }
@@ -529,6 +533,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         format,
         width,
         track: track_style,
+        lock,
         pick,
         fit: sl_fit,
     } = sl;
@@ -754,7 +759,16 @@ pub(crate) fn slider(sl: Slider) -> El {
         .w_full()
         .child(
             control_head(
-                text(label.to_string()).font(type_::BODY).color(t.text),
+                row()
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        text(label.to_string())
+                            .font(type_::BODY)
+                            .color(t.text)
+                            .nowrap(),
+                    )
+                    .children(lock),
                 beside_value(
                     value_label(
                         ValueField {
@@ -1012,6 +1026,13 @@ pub(crate) fn wheel(ctl: &Ctl, p: Param<WheelVal>) -> El {
     } = p;
     let t = tok::theme(true);
     let size = wheel_size(width);
+    let entry = WheelEntry {
+        label,
+        value,
+        default,
+        path,
+    };
+    let hold = WheelHold::of(ctl.state, ctl.id, path, value);
     col()
         .w_full()
         .child(control_head(
@@ -1022,14 +1043,14 @@ pub(crate) fn wheel(ctl: &Ctl, p: Param<WheelVal>) -> El {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         ))
-        .child(
-            row()
-                .w_full()
-                .py(4.0)
-                .justify_center()
-                .child(wheel_disc(ctl, path, label, value, default, size)),
-        )
-        .children(wheel_sliders(ctl, path, value, default, width, fit))
+        .child(row().w_full().py(4.0).justify_center().child(wheel_disc(
+            ctl,
+            &entry,
+            hold,
+            Vec::new(),
+            size,
+        )))
+        .children(wheel_sliders(ctl, &entry, hold, width, fit))
 }
 
 pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[WheelEntry]) -> El {
@@ -1096,19 +1117,15 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
         selector = selector.child(tab);
     }
     let entry = &wheels[pick];
-    let sliders = |width: f32, fit: SliderFit| {
-        wheel_sliders(ctl, entry.path, entry.value, entry.default, width, fit)
-    };
-    let disc = |size: f32| {
-        wheel_disc(
-            ctl,
-            entry.path,
-            entry.label,
-            entry.value,
-            entry.default,
-            size,
-        )
-    };
+    let hold = WheelHold::of(state, id, entry.path, entry.value);
+    let other_tints: Vec<WheelVal> = wheels
+        .iter()
+        .enumerate()
+        .filter(|(i, w)| *i != pick && !w.is_global() && w.value.sat > 0.0)
+        .map(|(_, w)| w.value)
+        .collect();
+    let sliders = |width: f32, fit: SliderFit| wheel_sliders(ctl, entry, hold, width, fit);
+    let disc = |size: f32| wheel_disc(ctl, entry, hold, other_tints.clone(), size);
     let group = col().w_full().child(selector);
     let fit = ctl.fit.unpacked();
     let stacked = WHEEL_TABS_H + 8.0 + wheel_size(width) + 3.0 * fit.row_h();
@@ -1149,14 +1166,20 @@ const LUMINANCE_RANGE: (f32, f32) = (-1.0, 1.0);
 
 fn wheel_sliders(
     ctl: &Ctl,
-    path: &ParamPath,
-    value: WheelVal,
-    default: WheelVal,
+    wheel: &WheelEntry,
+    hold: WheelHold,
     width: f32,
     fit: SliderFit,
 ) -> [El; 3] {
     let (ramps, id, scale) = (&ctl.state.ramps, ctl.id, ctl.scale);
-    let hue_dim = if value.sat == 0.0 {
+    let WheelEntry {
+        label,
+        value,
+        default,
+        path,
+    } = *wheel;
+    let lock = |part, hold| Some(lock_button(ctl.state, id, path, label, part, hold));
+    let hue_dim = if value.sat == 0.0 || hold.hue == Hold::SetByTheTool {
         HUE_IDLE_OPACITY
     } else {
         1.0
@@ -1173,6 +1196,7 @@ fn wheel_sliders(
             format: ValueFormat::of(ParamUnit::Degrees, HUE_RANGE, 0.0),
             width,
             track: SliderTrack::Gradient(wheel_hue_track(ramps, width, scale)),
+            lock: lock(WheelPart::Hue, hold.hue),
             pick: None,
             fit,
         })
@@ -1188,6 +1212,7 @@ fn wheel_sliders(
             format: ValueFormat::WHOLE_PERCENT_OF_ONE,
             width,
             track: SliderTrack::Standard,
+            lock: lock(WheelPart::Saturation, hold.saturation),
             pick: None,
             fit,
         }),
@@ -1202,6 +1227,7 @@ fn wheel_sliders(
             format: ValueFormat::of(ParamUnit::Plain, LUMINANCE_RANGE, 0.0),
             width,
             track: SliderTrack::Standard,
+            lock: None,
             pick: None,
             fit,
         }),
@@ -1240,12 +1266,17 @@ fn wheel_size(width: f32) -> f32 {
 
 fn wheel_disc(
     ctl: &Ctl,
-    path: &ParamPath,
-    label: &str,
-    value: WheelVal,
-    default: WheelVal,
+    wheel: &WheelEntry,
+    hold: WheelHold,
+    other_tints: Vec<WheelVal>,
     size: f32,
 ) -> El {
+    let WheelEntry {
+        label,
+        value,
+        default,
+        path,
+    } = *wheel;
     let (ramps, id, scale) = (&ctl.state.ramps, ctl.id, ctl.scale);
     let key = param_key(id, path);
     let disc_path = path.clone();
@@ -1254,7 +1285,7 @@ fn wheel_disc(
         .absolute(0.0, 0.0)
         .size(size, size)
         .a11y_hidden()
-        .shape_with(move |[w, h], _| wheel_puck(value, [w, h]));
+        .shape_with(move |[w, h], _| wheel_marks(value, hold, &other_tints, [w, h]));
     el().key(keys::disc(&key))
         .size(size, size)
         .radius(size * 0.5)
@@ -1305,10 +1336,8 @@ fn wheel_disc(
                     let c = [d.w * 0.5, d.h * 0.5];
                     let r = wheel_radius(d.w.min(d.h));
                     let p0 = wheel_point(start.hue, start.sat, c, r);
-                    let (hue, sat) = wheel_dragged_to(p0[0] + d.dx, p0[1] + d.dy, c, r);
-                    let mut next = live_wheel(s).unwrap_or(start);
-                    next.hue = hue;
-                    next.sat = sat;
+                    let to = [p0[0] + d.dx, p0[1] + d.dy];
+                    let next = wheel_dragged_to(live_wheel(s).unwrap_or(start), hold, to, c, r);
                     tx.instant();
                     set_param_value(
                         s,
@@ -1346,10 +1375,8 @@ fn wheel_disc(
                     let c = [d.w * 0.5, d.h * 0.5];
                     let r = wheel_radius(d.w.min(d.h));
                     let p0 = wheel_point(start.hue, start.sat, c, r);
-                    let (hue, sat) = wheel_dragged_to(p0[0] + d.dx, p0[1] + d.dy, c, r);
-                    let mut next = live_wheel(s).unwrap_or(start);
-                    next.hue = hue;
-                    next.sat = sat;
+                    let to = [p0[0] + d.dx, p0[1] + d.dy];
+                    let next = wheel_dragged_to(live_wheel(s).unwrap_or(start), hold, to, c, r);
                     set_param_value(
                         s,
                         id,
@@ -1362,13 +1389,33 @@ fn wheel_disc(
         })
 }
 
-fn wheel_dragged_to(x: f32, y: f32, center: [f32; 2], radius: f32) -> (f32, f32) {
-    let (hue, sat) = wheel_from_point(x, y, center, radius);
+pub(crate) fn wheel_dragged_to(
+    from: WheelVal,
+    hold: WheelHold,
+    [x, y]: [f32; 2],
+    center: [f32; 2],
+    radius: f32,
+) -> WheelVal {
+    let (mut hue, mut sat) = wheel_from_point(x, y, center, radius);
+    if hold.hue.holds() {
+        let turned_away = (hue - from.hue).to_radians();
+        (hue, sat) = (from.hue, (sat * turned_away.cos()).max(0.0));
+    }
+    if hold.saturation.holds() {
+        sat = from.sat;
+    }
     let degrees = ValueFormat::of(ParamUnit::Degrees, HUE_RANGE, 0.0);
-    (
-        degrees.as_a_drag_sets_it(hue, HUE_RANGE),
-        ValueFormat::WHOLE_PERCENT_OF_ONE.as_a_drag_sets_it(sat, (0.0, 1.0)),
-    )
+    WheelVal {
+        hue: match hold.hue {
+            Hold::Loose => degrees.as_a_drag_sets_it(hue, HUE_RANGE),
+            Hold::LockedByHand | Hold::SetByTheTool => hue,
+        },
+        sat: match hold.saturation {
+            Hold::Loose => ValueFormat::WHOLE_PERCENT_OF_ONE.as_a_drag_sets_it(sat, (0.0, 1.0)),
+            Hold::LockedByHand | Hold::SetByTheTool => sat,
+        },
+        lum: from.lum,
+    }
 }
 
 pub(crate) fn wheel_from_point(x: f32, y: f32, center: [f32; 2], radius: f32) -> (f32, f32) {
@@ -1411,11 +1458,41 @@ const PUCK_OUTER_R_PT: f32 = 11.9;
 const PUCK_FACE_R_PT: f32 = 9.2;
 const PUCK_DOT_R_PT: f32 = 2.65;
 
-fn wheel_puck(w: WheelVal, [width, height]: [f32; 2]) -> Shape {
+const OTHER_TINT_OUTER_R_PT: f32 = 5.6;
+const OTHER_TINT_FACE_R_PT: f32 = 4.2;
+const HELD_ANGLE_W_PT: f32 = 1.5;
+const HELD_ANGLE_COLOR: Color = Color {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 0.75,
+};
+
+fn wheel_marks(
+    w: WheelVal,
+    hold: WheelHold,
+    other_tints: &[WheelVal],
+    [width, height]: [f32; 2],
+) -> Shape {
     let c = [width * 0.5, height * 0.5];
-    let at = wheel_point(w.hue, w.sat, c, wheel_radius(width.min(height)));
+    let radius = wheel_radius(width.min(height));
+    let mut marks = Shape::new();
+    if hold.hue.holds() {
+        let rim = wheel_point(w.hue, 1.0, c, radius);
+        marks = marks.stroke(vec![c, rim], HELD_ANGLE_W_PT, HELD_ANGLE_COLOR);
+    }
+    for other in other_tints {
+        let at = wheel_point(other.hue, other.sat, c, radius);
+        marks = marks
+            .fill(circle(at, OTHER_TINT_OUTER_R_PT), PUCK_RING)
+            .fill(circle(at, OTHER_TINT_FACE_R_PT), Color::WHITE);
+    }
+    wheel_puck(marks, wheel_point(w.hue, w.sat, c, radius))
+}
+
+fn wheel_puck(under: Shape, at: [f32; 2]) -> Shape {
     let shadow = [at[0] + 0.6, at[1] + 1.8];
-    Shape::new()
+    under
         .fill(
             circle(shadow, PUCK_OUTER_R_PT + 0.8),
             Color::BLACK.alpha(0.05),
@@ -1917,6 +1994,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
                 format: ValueFormat::of(*unit, (*min, *max), 0.0),
                 width,
                 track,
+                lock: None,
                 pick: None,
                 fit,
             }));
@@ -3009,6 +3087,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, top: f32, pick: Option<El>) -
             format: ValueFormat::of(ParamUnit::Plain, FEATHER_RANGE, 0.0),
             width,
             track: SliderTrack::Standard,
+            lock: None,
             pick: None,
             fit,
         }))

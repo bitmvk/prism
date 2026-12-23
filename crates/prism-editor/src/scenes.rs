@@ -55,6 +55,14 @@ pub fn scene_photo(s: &mut State) {
         let wheel = |hue, sat, lum| ParamValue::Wheel(WheelVal { hue, sat, lum });
         set(s, param_path!("shadows"), wheel(215.0, 0.45, -0.15));
         set(s, param_path!("highlights"), wheel(38.0, 0.35, 0.1));
+        if let Ok(harmony) = std::env::var("PRISM_SNAP_HARMONY") {
+            let harmony = ParamValue::Enum(prism_core::params::OptionKey::new(&harmony));
+            set(s, param_path!("harmony"), harmony);
+        }
+        if std::env::var("PRISM_SNAP_OPTIONS").is_ok() {
+            let id = s.open_committed_tool().expect("color grading selected");
+            crate::option_dropdown::open(s, id, param_path!("harmony"), "Harmony");
+        }
     }
     if let Ok(curve_pick) = std::env::var("PRISM_SNAP_CURVES") {
         add_tool(s, &ToolId::new("bitmvk.tone_curve"));
