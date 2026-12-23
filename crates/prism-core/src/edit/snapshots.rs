@@ -1,0 +1,115 @@
+use super::{EditRecord, IdError, RawBlock, RecordEdit, StackEntry};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SnapshotId(u64);
+
+impl SnapshotId {
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnixSeconds(pub i64);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    id: SnapshotId,
+    name: String,
+    taken_at: UnixSeconds,
+    raw: Option<RawBlock>,
+    stack: Vec<StackEntry>,
+}
+
+impl Snapshot {
+    pub fn id(&self) -> SnapshotId {
+        self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn taken_at(&self) -> UnixSeconds {
+        self.taken_at
+    }
+
+    pub fn raw(&self) -> Option<&RawBlock> {
+        self.raw.as_ref()
+    }
+
+    pub fn stack(&self) -> &[StackEntry] {
+        &self.stack
+    }
+
+    pub fn is_what_the_photo_shows(&self, rec: &EditRecord) -> bool {
+        self.raw == rec.raw && self.stack == rec.stack
+    }
+}
+
+impl EditRecord {
+    pub fn snapshots(&self) -> &[Snapshot] {
+        &self.snapshots
+    }
+
+    pub fn snapshot(&self, id: SnapshotId) -> Option<&Snapshot> {
+        self.snapshots.iter().find(|s| s.id == id)
+    }
+
+    pub fn draws_the_same_as(&self, other: &EditRecord) -> bool {
+        self.source == other.source
+            && self.working == other.working
+            && self.output == other.output
+            && self.dynamic_range == other.dynamic_range
+            && self.raw == other.raw
+            && self.stack == other.stack
+    }
+
+    pub(super) fn at_the_time_of(&self, snapshot: &Snapshot) -> EditRecord {
+        EditRecord {
+            raw: snapshot.raw.clone(),
+            stack: snapshot.stack.clone(),
+            snapshots: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn check_snapshot_ids(&self) -> Result<(), IdError> {
+        (self.snapshots.iter()).try_for_each(|s| self.at_the_time_of(s).check_ids())
+    }
+}
+
+impl RecordEdit<'_> {
+    pub fn take_snapshot(&mut self, name: String, taken_at: UnixSeconds) -> SnapshotId {
+        let id = SnapshotId(self.rec.alloc_id().number());
+        let snapshot = Snapshot {
+            id,
+            name,
+            taken_at,
+            raw: self.rec.raw.clone(),
+            stack: self.rec.stack.clone(),
+        };
+        self.rec.snapshots.push(snapshot);
+        id
+    }
+
+    pub fn rename_snapshot(&mut self, id: SnapshotId, name: String) {
+        if let Some(snapshot) = self.rec.snapshots.iter_mut().find(|s| s.id == id) {
+            snapshot.name = name;
+        }
+    }
+
+    pub fn delete_snapshot(&mut self, id: SnapshotId) {
+        self.rec.snapshots.retain(|s| s.id != id);
+    }
+
+    pub fn go_back_to_snapshot(&mut self, id: SnapshotId) -> bool {
+        let Some(snapshot) = self.rec.snapshot(id).cloned() else {
+            return false;
+        };
+        self.rec.raw = snapshot.raw;
+        self.rec.stack = snapshot.stack;
+        true
+    }
+}

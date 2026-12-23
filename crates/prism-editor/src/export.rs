@@ -1,7 +1,7 @@
 use crate::media::Media;
 use prism_core::edit::EditRecord;
 use prism_core::{
-    Engine, ExportDepth, ExportEncoder, ExportFormat, ExportImage, ExportSize, ExportSpace,
+    DynamicRange, Engine, ExportEncoder, ExportFormat, ExportImage, ExportSize, ExportSpace,
     SharpenAmount, SharpenMedium, Sharpening,
 };
 use serde::{Deserialize, Serialize};
@@ -75,8 +75,20 @@ impl FileFormat {
         }
     }
 
+    pub(crate) fn holds(self, range: DynamicRange) -> bool {
+        match range {
+            DynamicRange::Sdr => true,
+            DynamicRange::Hdr => matches!(self, Self::Jxl | Self::Avif),
+        }
+    }
+
     pub(crate) fn supports(self, space: ColorSpaceChoice) -> bool {
-        self != Self::Heic || space == ColorSpaceChoice::Srgb
+        let has_a_name_for_it = match self {
+            Self::Heic => space == ColorSpaceChoice::Srgb,
+            Self::Avif => space != ColorSpaceChoice::Rec709Gamma24,
+            _ => true,
+        };
+        has_a_name_for_it && self.holds(space.dynamic_range())
     }
 
     pub(crate) fn note(self) -> Option<&'static str> {
@@ -174,26 +186,50 @@ impl SizeChoice {
 pub(crate) enum ColorSpaceChoice {
     #[default]
     Srgb,
+    Rec709Gamma22,
+    Rec709Gamma24,
     DisplayP3,
     Rec2020,
+    Rec2100Pq,
+    Rec2100Hlg,
 }
 
 impl ColorSpaceChoice {
-    pub(crate) const ALL: [ColorSpaceChoice; 3] = [Self::Srgb, Self::DisplayP3, Self::Rec2020];
+    pub(crate) const ALL: [ColorSpaceChoice; 7] = [
+        Self::Srgb,
+        Self::Rec709Gamma22,
+        Self::Rec709Gamma24,
+        Self::DisplayP3,
+        Self::Rec2020,
+        Self::Rec2100Pq,
+        Self::Rec2100Hlg,
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Srgb => "sRGB",
+            Self::Rec709Gamma22 => "Rec. 709 (2.2)",
+            Self::Rec709Gamma24 => "Rec. 709 (2.4)",
             Self::DisplayP3 => "Display P3",
             Self::Rec2020 => "Rec. 2020",
+            Self::Rec2100Pq => "Rec. 2100 PQ",
+            Self::Rec2100Hlg => "Rec. 2100 HLG",
         }
+    }
+
+    pub(crate) fn dynamic_range(self) -> DynamicRange {
+        self.core().dynamic_range()
     }
 
     pub(crate) fn core(self) -> ExportSpace {
         match self {
             Self::Srgb => ExportSpace::Srgb,
+            Self::Rec709Gamma22 => ExportSpace::Rec709Gamma22,
+            Self::Rec709Gamma24 => ExportSpace::Rec709Gamma24,
             Self::DisplayP3 => ExportSpace::DisplayP3,
             Self::Rec2020 => ExportSpace::Rec2020,
+            Self::Rec2100Pq => ExportSpace::Rec2100Pq,
+            Self::Rec2100Hlg => ExportSpace::Rec2100Hlg,
         }
     }
 }
@@ -298,9 +334,13 @@ pub(crate) struct ExportChoice {
 }
 
 impl ExportChoice {
+    pub(crate) fn dynamic_range(&self) -> DynamicRange {
+        self.space.dynamic_range()
+    }
+
     pub(crate) fn core_format(&self) -> Option<ExportFormat> {
         let q = self.quality.for_format(self.format);
-        let high = self.depth == BitDepthChoice::High;
+        let high = self.depth == BitDepthChoice::High || self.dynamic_range() == DynamicRange::Hdr;
         Some(match self.format {
             FileFormat::Jpeg => ExportFormat::Jpeg {
                 quality: q.unwrap_or(100),
@@ -360,11 +400,7 @@ pub(crate) fn render_photo(
         .core_format()
         .map_or(ExportEncoder::Platform8Bit, ExportEncoder::Format);
     let mut out = rec.clone();
-    let output = prism_core::OutputTarget {
-        space: choice.effective_space().core().color_space(),
-        dither: encoder.depth() == ExportDepth::Eight,
-        ..out.output().clone()
-    };
+    let output = choice.effective_space().core().output(encoder.depth());
     out.edit(eng.registry(), |out| out.set_output(output));
     let mut img = eng
         .export_image(&out, encoder, choice.size.core(), choice.sharpen.core())
@@ -588,6 +624,58 @@ mod tests {
         assert_eq!(c.core_format(), None);
         assert_eq!(c.effective_space(), ColorSpaceChoice::Srgb);
         assert_eq!(c.mime(), "image/heic");
+    }
+
+    #[test]
+    fn hdr_is_written_only_by_formats_that_can_say_so_and_never_at_8_bits() {
+        for space in [ColorSpaceChoice::Rec2100Pq, ColorSpaceChoice::Rec2100Hlg] {
+            for format in FileFormat::ALL {
+                let choice = ExportChoice {
+                    format,
+                    space,
+                    depth: BitDepthChoice::Eight,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    format.supports(space),
+                    choice
+                        .core_format()
+                        .is_some_and(ExportFormat::says_its_pixels_are_hdr),
+                    "{format:?}"
+                );
+                if format.supports(space) {
+                    let depth = choice.core_format().unwrap().depth();
+                    assert_eq!(depth, prism_core::ExportDepth::Sixteen, "{format:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_space_a_format_supports_can_be_written_in_it() {
+        let eng = crate::app_tests::engine_with(vec![]);
+        let flat =
+            prism_core::testing::flat_source("flat", prism_core::Size::new(16, 16), [0.4; 3]);
+        let photo = prism_core::testing::add_photo(&eng, flat);
+        for format in FileFormat::ALL {
+            if format == FileFormat::Heic {
+                continue;
+            }
+            for space in ColorSpaceChoice::ALL {
+                let choice = ExportChoice {
+                    format,
+                    space,
+                    ..Default::default()
+                };
+                if !format.supports(space) {
+                    assert_eq!(choice.effective_space(), ColorSpaceChoice::Srgb);
+                    continue;
+                }
+                let rendered = render_photo(&eng, &photo.rec, None, &choice).unwrap();
+                let written = encode_file(rendered, &choice, &crate::media::NoMedia);
+                assert!(written.is_ok(), "{format:?} {space:?}: {:?}", written.err());
+            }
+        }
     }
 
     const GREY_BETWEEN_TWO_8_BIT_CODES: f32 = 0.2;

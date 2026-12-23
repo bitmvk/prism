@@ -1,4 +1,5 @@
 use crate::document::DrawnVersion;
+use crate::shelf::ShelfKind;
 use crate::value_format::ValueFormat;
 use crate::{ButtonFeel, IntoButton};
 use crate::{
@@ -20,7 +21,15 @@ use std::borrow::Cow;
 
 pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
 
-pub(crate) type RowsKey = (PanelView, u32, DrawnVersion, u64, crate::state::EngineEpoch);
+pub(crate) type RowsKey = (
+    PanelView,
+    u32,
+    DrawnVersion,
+    u64,
+    crate::state::EngineEpoch,
+    StripsWithTabs,
+);
+type StripsWithTabs = [bool; ShelfKind::ALL.len()];
 
 pub(crate) type CachedPrefixSig = (
     (crate::session::SessionId, DrawnVersion, InstanceId, ToolId),
@@ -614,6 +623,7 @@ impl Ctl<'_> {
                     self.group(label, self.children(Some(path), items))
                 }
             }
+            (K::Lut3d, V::Lut3d(_)) => crate::luts_ui::lut_strip(self.state, self.id, path),
             _ => text(format!("{label}: not editable on mobile yet"))
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -639,18 +649,15 @@ pub(crate) fn list_item_names(label: &str, n: usize) -> Vec<String> {
 pub(crate) fn editable(kind: &ParamKind) -> bool {
     use ParamKind as K;
     match kind {
-        K::Gradient { .. } | K::Strokes | K::Lut3d | K::Blob | K::Text { .. } => false,
+        K::Gradient { .. } | K::Strokes | K::Blob | K::Text { .. } => false,
         K::Struct { fields } => fields.iter().any(|f| !f.hidden && editable(&f.kind)),
         K::List { item, .. } => editable(item),
         _ => true,
     }
 }
 
-const TOOLS_HELD_BACK_FROM_THE_APP: [&str; 1] = ["bitmvk.lut"];
-
 pub(crate) fn addable(def: &ToolDef) -> bool {
-    !TOOLS_HELD_BACK_FROM_THE_APP.contains(&def.id.0.as_str())
-        && def.input == InputKind::Rgb
+    def.input == InputKind::Rgb
         && def.output == ToolOutput::Image
         && matches!(
             def.kind,
@@ -862,6 +869,20 @@ fn instance_dropdown(
     ))
 }
 
+pub(crate) fn shelf_of(def: &ToolDef) -> Option<ShelfKind> {
+    crate::luts::lut_param(def).map(|_| ShelfKind::Luts)
+}
+
+pub(crate) fn manage_button(s: &State, kind: ShelfKind) -> El {
+    panel_button(
+        s,
+        crate::strip::keys::manage(kind),
+        UiIcon::Settings,
+        &format!("Manage {}", kind.several()),
+    )
+    .on_press(move |s: &mut State| crate::settings_ui::open_at(s, kind.settings_page()))
+}
+
 pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
     let t = tok::theme(true);
     let id = inst.id();
@@ -918,6 +939,23 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
     } else {
         title.pl(6.0)
     };
+    let add_another = panel_button(
+        s,
+        keys::add_instance(id),
+        UiIcon::Add,
+        &format!("Add another {}", def.name),
+    )
+    .on_press(move |s: &mut State| {
+        s.instance_menu = false;
+        if is_layer {
+            masks::add_layer(s, &tool_id, prism_core::edit::Combine::Add);
+        } else {
+            add_tool(s, &tool_id);
+        }
+    });
+    let reset = panel_button(s, keys::reset(id), UiIcon::Reset, "Reset")
+        .opacity(if is_pending { 0.38 } else { 1.0 })
+        .on_press(move |s: &mut State| reset_entry(s, id));
     row()
         .key(keys::tool_header(id))
         .w_full()
@@ -930,27 +968,10 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
                 .transition(Transition::none()),
         )
         .child(row().grow(1.0).min_w(0.0).center_y().child(title))
-        .child(
-            panel_button(
-                s,
-                keys::add_instance(id),
-                UiIcon::Add,
-                &format!("Add another {}", def.name),
-            )
-            .on_press(move |s: &mut State| {
-                s.instance_menu = false;
-                if is_layer {
-                    masks::add_layer(s, &tool_id, prism_core::edit::Combine::Add);
-                } else {
-                    add_tool(s, &tool_id);
-                }
-            }),
-        )
-        .child(
-            panel_button(s, keys::reset(id), UiIcon::Reset, "Reset")
-                .opacity(if is_pending { 0.38 } else { 1.0 })
-                .on_press(move |s: &mut State| reset_entry(s, id)),
-        )
+        .children(match shelf_of(def) {
+            Some(kind) => vec![manage_button(s, kind)],
+            None => vec![add_another, reset],
+        })
         .child(
             panel_button(
                 s,
@@ -1232,6 +1253,7 @@ pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
         s.session.doc.drawn_version(),
         s.bakes.rev,
         s.engine.epoch(),
+        ShelfKind::ALL.map(|kind| crate::strip::has_tabs(s, kind)),
     );
     if let Some((k, rows)) = s.rows_cache.get()
         && k == key
@@ -1246,6 +1268,7 @@ pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
 pub(crate) fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows> {
     let id = match view {
         PanelView::Layer(id) => return masks::layer_rows(s, id, width),
+        PanelView::Presets => return Some(crate::presets_ui::rows(s)),
         PanelView::Tool(id) | PanelView::MaskFeather(id) => id,
         _ => return None,
     };
@@ -1261,7 +1284,12 @@ pub(crate) fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows>
         0.0
     } + crate::bakes::status_h(s, def, id);
     kinds.iter().try_fold(Rows::fixed(wb), |rows, k| {
-        Some(rows + control_rows(k, width)?)
+        Some(
+            rows + match k {
+                ParamKind::Lut3d => Rows::fixed(crate::strip::height(s, ShelfKind::Luts)),
+                k => control_rows(k, width)?,
+            },
+        )
     })
 }
 
@@ -1313,7 +1341,7 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance) -> u64 {
     (
         &rec.source().id,
         &rec.raw(),
-        entries_rendered_before(rec, inst),
+        entries_rendered_before(rec, inst.id()),
         enclosing_masks,
     )
         .content_hash()

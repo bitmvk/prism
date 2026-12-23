@@ -1,6 +1,6 @@
 use super::*;
 use crate::geometry::ImageSize;
-use crate::tool_row::{DEFAULT_PINS, MASKS_CELL, tool_order};
+use crate::tool_row::{DEFAULT_PINS, MASKS_CELL, PRESETS_CELL, tool_order};
 use prism_core::Params;
 use prism_core::edit::SourceRef;
 use prism_core::geom::{Mat3, Pt, Rect};
@@ -434,6 +434,7 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
         PanelView::Stack => "stack".into(),
         PanelView::Raw => crate::tool_row::keys::RAW_TOOL.into(),
         PanelView::Tools => crate::tool_row::keys::ALL_TOOLS.into(),
+        PanelView::Presets => crate::tool_row::keys::PRESETS_TOOL.into(),
         PanelView::Layer(_) | PanelView::MaskFeather(_) | PanelView::MaskLayers(_) => {
             while masks::covers_tools(&rt.state) && rt.find(masks::CURRENT).is_some() {
                 tap(rt, masks::CURRENT);

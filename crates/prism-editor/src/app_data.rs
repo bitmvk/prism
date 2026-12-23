@@ -366,7 +366,7 @@ mod tests {
 
     fn a_change_to_each_kept_field() -> Vec<fn(&mut KeptSettings)> {
         use crate::export::{Amount, Medium};
-        use crate::settings::{PhotoDrag, Refine, UnappliedGuides};
+        use crate::settings::{PhotoDrag, PresetTools, Refine, UnappliedGuides};
         vec![
             |k| k.settings.photo_drag = PhotoDrag::AdjustWhenNotZoomed,
             |k| k.settings.pinned_tools = Some(vec!["masks".into()]),
@@ -375,6 +375,8 @@ mod tests {
             |k| k.settings.export_bit_depth = BitDepthChoice::High,
             |k| k.settings.export_size = SizeChoice::LongEdge(2048),
             |k| k.settings.export_color_space = ColorSpaceChoice::DisplayP3,
+            |k| k.settings.export_hdr_format = FileFormat::Jxl,
+            |k| k.settings.export_hdr_space = ColorSpaceChoice::Rec2100Hlg,
             |k| k.settings.export_sharpening = SharpenChoice::On(Medium::Screen, Amount::High),
             |k| {
                 k.settings.export_location = ExportLocation::Folder {
@@ -385,6 +387,7 @@ mod tests {
             |k| k.settings.raw_vignette_correction = !k.settings.raw_vignette_correction,
             |k| k.settings.keep_location = !k.settings.keep_location,
             |k| k.settings.unapplied_guides = UnappliedGuides::Discard,
+            |k| k.settings.preset_tools = PresetTools::ANewOneOnTop,
             |k| k.settings.framing_lines_shown = true,
             |k| k.settings.framing_lines = [crate::framing::FramingLine::Grid].into(),
             |k| k.settings.default_model = Some("isnet".into()),
@@ -424,11 +427,14 @@ mod tests {
                     export_bit_depth,
                     export_size,
                     export_color_space,
+                    export_hdr_format,
+                    export_hdr_space,
                     export_sharpening,
                     export_location,
                     raw_vignette_correction,
                     keep_location,
                     unapplied_guides,
+                    preset_tools,
                     framing_lines_shown,
                     framing_lines,
                     default_model,
@@ -448,11 +454,14 @@ mod tests {
         assert_ne!(export_bit_depth, s.export_bit_depth);
         assert_ne!(export_size, s.export_size);
         assert_ne!(export_color_space, s.export_color_space);
+        assert_ne!(export_hdr_format, s.export_hdr_format);
+        assert_ne!(export_hdr_space, s.export_hdr_space);
         assert_ne!(export_sharpening, s.export_sharpening);
         assert_ne!(export_location, s.export_location);
         assert_ne!(raw_vignette_correction, s.raw_vignette_correction);
         assert_ne!(keep_location, s.keep_location);
         assert_ne!(unapplied_guides, s.unapplied_guides);
+        assert_ne!(preset_tools, s.preset_tools);
         assert_ne!(framing_lines_shown, s.framing_lines_shown);
         assert_ne!(framing_lines, s.framing_lines);
         assert_ne!(default_model, s.default_model);

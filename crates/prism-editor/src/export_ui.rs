@@ -8,6 +8,7 @@ use crate::export::{
 use crate::value_entry::{dialog_button, dialog_field};
 use crate::{ButtonFeel, IntoButton};
 use crate::{State, icon, segment_button, segmented_control, takes_presses};
+use prism_core::DynamicRange;
 use rune::tok::{self, TextStyle, type_};
 use rune::{El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
 
@@ -125,10 +126,16 @@ impl Exporting {
     }
 }
 
-pub(crate) fn open(s: &mut State, mut choice: ExportChoice, stem: &str) {
+pub(crate) fn choice_for(s: &State, range: DynamicRange) -> ExportChoice {
+    let mut choice = s.settings.export_choice(range);
     if choice.format == FileFormat::Heic && !s.lib.media.heic_supported() {
         choice.format = FileFormat::Jpeg;
     }
+    choice
+}
+
+pub(crate) fn open(s: &mut State, stem: &str) {
+    let choice = choice_for(s, crate::dynamic_range::of_the_photo(s));
     let mut name = TextEdit::new(stem.to_string());
     name.anchor = 0;
     name.focus = name.text.len();
@@ -163,6 +170,15 @@ fn apply_panel(s: &mut State, f: &dyn Fn(&mut ExportChoice)) {
     if let Some(p) = s.export_form.panel.as_mut() {
         f(&mut p.choice);
     }
+}
+
+fn export_the_photo_as(s: &mut State, range: DynamicRange) {
+    crate::dynamic_range::set(s, range);
+    let default = choice_for(s, range);
+    apply_panel(s, &|c| {
+        c.format = default.format;
+        c.space = default.space;
+    });
 }
 
 fn blocked(s: &State) -> Option<&'static str> {
@@ -245,6 +261,8 @@ fn group(key: String, title: &str, hint: Option<String>, control: Result<El, Str
 }
 
 const SHARPENING_MEDIUMS_PER_ROW: usize = 2;
+const COLOUR_SPACES_PER_ROW: usize = 3;
+
 fn segments(buttons: Vec<El>, per_row: usize) -> El {
     let mut rows = Vec::new();
     let mut it = buttons.into_iter().peekable();
@@ -259,11 +277,16 @@ pub(crate) struct Qualities {
     pub(crate) shown: ExportQuality,
 }
 
+pub(crate) struct Spaces {
+    pub(crate) offered: Vec<ColorSpaceChoice>,
+    pub(crate) shown: ColorSpaceChoice,
+}
+
 pub(crate) struct ExportRules {
     pub(crate) formats: Vec<FileFormat>,
     pub(crate) quality: Result<Qualities, String>,
     pub(crate) high_depth: Result<&'static str, String>,
-    pub(crate) space: Result<(), &'static str>,
+    pub(crate) space: Result<Spaces, &'static str>,
     pub(crate) sharpening: Option<(Medium, Amount)>,
 }
 
@@ -273,6 +296,10 @@ pub(crate) const SHARPENING_IS_OFF: &str = "Output sharpening is off.";
 impl ExportRules {
     pub(crate) fn of(c: &ExportChoice, heic_supported: bool) -> Self {
         let fmt = c.format;
+        let range = c.dynamic_range();
+        let high_depth = fmt
+            .high_depth()
+            .ok_or_else(|| format!("{} is 8-bit only.", fmt.label()));
         let quality = match fmt.lossy() {
             true => Ok(Qualities {
                 offered: ExportQuality::ALL
@@ -293,14 +320,22 @@ impl ExportRules {
             formats: FileFormat::ALL
                 .into_iter()
                 .filter(|&f| f != FileFormat::Heic || heic_supported)
+                .filter(|f| f.holds(range))
                 .collect(),
             quality,
-            high_depth: fmt
-                .high_depth()
-                .ok_or_else(|| format!("{} is 8-bit only.", fmt.label())),
+            high_depth: high_depth.and_then(|high| match range {
+                DynamicRange::Sdr => Ok(high),
+                DynamicRange::Hdr => Err(format!("HDR is exported at {high}.")),
+            }),
             space: match fmt {
                 FileFormat::Heic => Err(HEIC_IS_SRGB),
-                _ => Ok(()),
+                _ => Ok(Spaces {
+                    offered: ColorSpaceChoice::ALL
+                        .into_iter()
+                        .filter(|sp| sp.dynamic_range() == range && fmt.supports(*sp))
+                        .collect(),
+                    shown: c.effective_space(),
+                }),
             },
             sharpening: match c.sharpen {
                 SharpenChoice::Off => None,
@@ -370,19 +405,21 @@ pub(crate) fn options(
         Ok(size_control(s, c, prefix, apply)),
     );
 
-    let space = rules.space.map_err(String::from).map(|()| {
-        segmented_control(
-            ColorSpaceChoice::ALL
-                .into_iter()
-                .map(|sp| {
+    let space = rules.space.map_err(String::from).map(|spaces| {
+        segments(
+            spaces
+                .offered
+                .iter()
+                .map(|&sp| {
                     segment_button(
                         k(&format!("space-{}", space_key(sp))),
                         sp.label(),
-                        c.space == sp,
+                        spaces.shown == sp,
                     )
                     .on_press(move |s: &mut State| apply(s, &|c| c.space = sp))
                 })
                 .collect(),
+            COLOUR_SPACES_PER_ROW,
         )
     });
     let space = group(k("space"), "Colour space", None, space);
@@ -544,8 +581,12 @@ pub(crate) fn quality_key(q: ExportQuality) -> &'static str {
 pub(crate) fn space_key(s: ColorSpaceChoice) -> &'static str {
     match s {
         ColorSpaceChoice::Srgb => "srgb",
+        ColorSpaceChoice::Rec709Gamma22 => "rec709-22",
+        ColorSpaceChoice::Rec709Gamma24 => "rec709-24",
         ColorSpaceChoice::DisplayP3 => "p3",
         ColorSpaceChoice::Rec2020 => "rec2020",
+        ColorSpaceChoice::Rec2100Pq => "pq",
+        ColorSpaceChoice::Rec2100Hlg => "hlg",
     }
 }
 
@@ -639,6 +680,27 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     Some([scrim, layer])
 }
 
+fn dynamic_range_group(s: &State, shown: DynamicRange) -> El {
+    let button = |range, key: &str, label| {
+        segment_button(format!("export-range-{key}"), label, shown == range)
+            .on_press(move |s: &mut State| export_the_photo_as(s, range))
+    };
+    let previewed_in_sdr =
+        shown == DynamicRange::Hdr && !crate::dynamic_range::the_screen_shows_hdr(s);
+    group(
+        "export-range".into(),
+        "Dynamic range",
+        previewed_in_sdr.then(|| HDR_IS_ONLY_IN_THE_FILE.into()),
+        Ok(segmented_control(vec![
+            button(DynamicRange::Sdr, "sdr", "SDR"),
+            button(DynamicRange::Hdr, "hdr", "HDR"),
+        ])),
+    )
+}
+
+pub(crate) const HDR_IS_ONLY_IN_THE_FILE: &str =
+    "This screen shows the photo in SDR. The exported file is HDR.";
+
 struct Form {
     options: Vec<El>,
     name: El,
@@ -716,8 +778,10 @@ fn form(s: &State, p: &Panel) -> Form {
         }))
         .child(el().grow(1.0))
         .child(go);
+    let mut choices = vec![dynamic_range_group(s, p.choice.dynamic_range())];
+    choices.extend(options(s, &p.choice, heic, "export", apply_panel));
     Form {
-        options: options(s, &p.choice, heic, "export", apply_panel),
+        options: choices,
         name,
         footer,
     }

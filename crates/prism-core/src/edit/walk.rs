@@ -362,6 +362,7 @@ mod tests {
     fn masked(id: u64, source: u64, modifier: u64, entries: Vec<StackEntry>) -> StackEntry {
         StackEntry::Masked(MaskStack {
             id: InstanceId(id),
+            kind: Default::default(),
             name: None,
             enabled: true,
             mask: Mask {

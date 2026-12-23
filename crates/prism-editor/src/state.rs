@@ -43,6 +43,7 @@ pub(crate) struct ToolInputKey {
 pub struct State {
     pub(crate) engine: EngineSlot,
     pub(crate) session: crate::session::Session,
+    pub(crate) screen: crate::dynamic_range::Screen,
     pub(crate) exporting: export_ui::Exporting,
     pub(crate) export_form: export_ui::ExportForm,
     pub(crate) startup: crate::jobs::Background<Result<prism_core::engine::KeyedEngine, String>>,
@@ -75,6 +76,11 @@ pub struct State {
     pub(crate) ai: crate::ai_masks::AiMasks,
     pub(crate) bakes: crate::bakes::Bakes,
     pub(crate) sources: crate::tool_sources::ToolSources,
+    pub(crate) luts: crate::luts::Luts,
+    pub(crate) presets: crate::presets::Presets,
+    pub(crate) snapshots: crate::snapshots::Snapshots,
+    pub(crate) strips: crate::strip::Strips,
+    pub(crate) variations: crate::variations::Variations,
     pub(crate) gpu_loss: crate::gpu_loss::GpuLoss,
     pub(crate) ai_bench: crate::ai_bench::Bench,
     pub(crate) lib: library_ui::LibraryUi,
@@ -189,11 +195,17 @@ impl State {
             ai: crate::ai_masks::AiMasks::new(app_data.dir(), &wake),
             bakes: crate::bakes::Bakes::new(&wake),
             sources: crate::tool_sources::ToolSources::new(app_data.dir(), &wake),
+            luts: crate::luts::Luts::new(app_data.dir(), &wake),
+            presets: crate::presets::Presets::new(app_data.dir(), &wake),
+            snapshots: Default::default(),
+            strips: Default::default(),
+            variations: crate::variations::Variations::new(&wake),
             gpu_loss: Default::default(),
             ai_bench: crate::ai_bench::Bench::new(app_data.dir(), &wake),
             lib: library_ui::LibraryUi::new(app_data.dir(), media, &wake),
             engine: EngineSlot::default(),
             session: crate::session::Session::none(&wake),
+            screen: Default::default(),
             exporting: crate::export_ui::Exporting::new(&wake),
             export_form: Default::default(),
             startup: wake.background(),
@@ -430,6 +442,7 @@ impl State {
         eyedropper::drop_answers(self);
         self.instance_menu = false;
         self.framing_menu = None;
+        self.snapshots = Default::default();
         self.close_the_tool();
         self.close_the_panels_beside_the_tool();
         self.end_drags();
@@ -539,13 +552,14 @@ impl State {
         &mut self,
         id: InstanceId,
         change: Change,
+        blobs: Vec<prism_core::tool::Blob>,
         set: impl FnOnce(&mut Instance) -> Result<(), T>,
     ) -> Option<Result<(), T>> {
         let eng = self.engine.cloned()?;
         self.matrix_taps.forget();
         let out = self
             .session
-            .commit_pending(ByAStateApplier(()), id, &eng, change, set)?;
+            .commit_pending(ByAStateApplier(()), id, &eng, change, blobs, set)?;
         if out.is_ok() {
             self.session.jobs.curve_histograms.promote_pending(id);
             self.after_document_change();
@@ -614,7 +628,7 @@ impl State {
             return;
         }
         let stem = export::stem(&self.session.photo.name).to_string();
-        export_ui::open(self, self.settings.export_choice(), &stem);
+        export_ui::open(self, &stem);
     }
 
     pub(crate) fn export(&mut self, choice: export::ExportChoice, stem: &str) {

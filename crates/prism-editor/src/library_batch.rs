@@ -10,6 +10,7 @@ use crate::open::{
 };
 use crate::release::EarlierReleases;
 use crate::{PREVIEW_LONG_EDGE, SavedEdits, content_key, export, guard, open_bytes};
+use prism_core::DynamicRange;
 use prism_core::Engine;
 use prism_core::Registry;
 use prism_core::RenderScale;
@@ -48,6 +49,11 @@ pub(crate) struct LeftOut {
 
 impl LeftOut {
     pub(crate) fn message(self) -> Option<String> {
+        self.needing_their_photo()
+            .map(|what| format!("{what} and weren't pasted"))
+    }
+
+    pub(crate) fn needing_their_photo(self) -> Option<String> {
         let n = |k: usize, what: &str| format!("{k} {what}{}", if k == 1 { "" } else { "s" });
         let what = match (self.masks, self.tools) {
             (0, 0) => return None,
@@ -60,7 +66,7 @@ impl LeftOut {
         } else {
             "need their"
         };
-        Some(format!("{what} {verb} own photo and weren't pasted"))
+        Some(format!("{what} {verb} own photo"))
     }
 }
 
@@ -86,7 +92,7 @@ impl Copied {
     }
 }
 
-fn keep_only_photo_independent_entries(
+pub(crate) fn keep_only_photo_independent_entries(
     registry: &Registry,
     rec: &mut RecordEdit<'_>,
     left_out: &mut LeftOut,
@@ -129,6 +135,7 @@ pub(crate) enum DecodedBy {
 pub(crate) enum Done {
     Exported {
         warning: bool,
+        jpeg_for_want_of_heic: bool,
     },
     Pasted {
         id: PhotoId,
@@ -254,11 +261,26 @@ pub(crate) fn may_need_a_decode_to_be_pasted_onto(photo: &Photo) -> bool {
 
 const EXTENSIONS_OF_PICTURES_THAT_ARE_NEVER_RAWS: &[&str] = &["png", "jpg", "jpeg", "webp", "exr"];
 
+pub(crate) struct ChoicePerRange {
+    pub(crate) sdr: ExportChoice,
+    pub(crate) hdr: ExportChoice,
+    pub(crate) sdr_is_jpeg_for_want_of_heic: bool,
+}
+
+impl ChoicePerRange {
+    fn of(&self, range: DynamicRange) -> &ExportChoice {
+        match range {
+            DynamicRange::Sdr => &self.sdr,
+            DynamicRange::Hdr => &self.hdr,
+        }
+    }
+}
+
 pub(crate) fn export_job(
     ctx: Ctx,
     handle: FileHandle,
     store: Arc<dyn SavedEditStore>,
-    choice: ExportChoice,
+    choices: ChoicePerRange,
     media: Arc<dyn Media>,
     location: ExportLocation,
     turn: Turn,
@@ -273,7 +295,7 @@ pub(crate) fn export_job(
                         &ctx,
                         handle,
                         store,
-                        &choice,
+                        &choices,
                         media.as_ref(),
                         &location,
                         &turn,
@@ -291,26 +313,31 @@ fn export_in_turn(
     ctx: &Ctx,
     handle: FileHandle,
     store: &dyn SavedEditStore,
-    choice: &ExportChoice,
+    choices: &ChoicePerRange,
     media: &dyn Media,
     location: &ExportLocation,
     turn: &Turn,
 ) -> Result<Done, String> {
-    let name = export::file_name(export::stem(handle.name()), choice.format.extension());
-    let rendered = {
+    let stem = export::stem(handle.name()).to_string();
+    let (range, choice, rendered) = {
         let photo_and_its_decoded_source = open(ctx, handle, store)?;
         let Open {
             rec, source_exif, ..
         } = &photo_and_its_decoded_source;
         turn.reach(Stage::Rendering)?;
-        export::render_photo(&ctx.eng, rec, source_exif.as_deref(), choice)?
+        let range = rec.dynamic_range();
+        let choice = choices.of(range);
+        let rendered = export::render_photo(&ctx.eng, rec, source_exif.as_deref(), choice)?;
+        (range, choice, rendered)
     };
     turn.reach(Stage::Encoding)?;
     let file = export::encode_file(rendered, choice, media)?;
     turn.reach(Stage::Writing)?;
+    let name = export::file_name(&stem, choice.format.extension());
     media.write_export(location, &name, choice.mime(), &file.bytes)?;
     Ok(Done::Exported {
         warning: file.warning.is_some(),
+        jpeg_for_want_of_heic: choices.sdr_is_jpeg_for_want_of_heic && range == DynamicRange::Sdr,
     })
 }
 
@@ -420,7 +447,11 @@ pub(crate) fn thumb_of_the_pasted_decode_job(
 
 fn pasted_thumb(eng: &Engine, rec: &EditRecord) -> Result<Thumb, String> {
     crate::test_seam::reached(crate::test_seam::At::PastedThumbRefreshStarted);
-    render_thumb(eng, rec, PRERENDERED_THUMB_LONG_EDGE_PX)
+    render_prerendered_thumb(eng, rec)
+}
+
+pub(crate) fn render_prerendered_thumb(eng: &Engine, rec: &EditRecord) -> Result<Thumb, String> {
+    render_small(eng, rec, PRERENDERED_THUMB_LONG_EDGE_PX)
 }
 
 pub(crate) fn develop_thumb(
@@ -434,13 +465,17 @@ pub(crate) fn develop_thumb(
         return Ok(None);
     }
     let r = guard(
-        || open(ctx, handle, store).and_then(|o| render_thumb(&ctx.eng, &o.rec, long_edge)),
+        || open(ctx, handle, store).and_then(|o| render_small(&ctx.eng, &o.rec, long_edge)),
         |p| format!("it crashed ({p})"),
     );
     r.map(Some)
 }
 
-fn render_thumb(eng: &Engine, rec: &EditRecord, long_edge: u32) -> Result<Thumb, String> {
+pub(crate) fn render_small(
+    eng: &Engine,
+    rec: &EditRecord,
+    long_edge: u32,
+) -> Result<Thumb, String> {
     let frame = eng
         .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
@@ -687,10 +722,16 @@ mod tests {
             data: vec![v].into(),
         };
         let referring_to = |v: f32| ParamValue::Blob(Some(blob(v).content_ref()));
-        let (frozen_bitmap, stamp, lut_data) =
-            (referring_to(1.0), referring_to(2.0), referring_to(3.0));
+        let (frozen_bitmap, stamp) = (referring_to(1.0), referring_to(2.0));
+        let lut_ref = blob(3.0).content_ref();
+        let lut_data = ParamValue::Lut3d(Some(prism_core::lut::Lut3d {
+            samples: lut_ref.clone(),
+            domain: Default::default(),
+            input: prism_core::lut::LutSpace::Srgb,
+            output: prism_core::lut::LutSpace::Srgb,
+        }));
         let frozen = instance(3, "bitmap").with_saved_params(|p| p.set("bitmap", frozen_bitmap));
-        let lut = instance(6, "lut").with_saved_params(|p| p.set("lut", lut_data.clone()));
+        let lut = instance(6, "lut").with_saved_params(|p| p.set("lut", lut_data));
         let baked = instance(7, "heal").with_saved_params(|p| p.set("stamp", stamp));
         let masked = |id: u64, source: Instance| {
             StackEntry::Masked(MaskStack::for_test(
@@ -724,9 +765,6 @@ mod tests {
         let c = Copied::of(&registry(), &from).unwrap();
         assert_eq!(c.left_out, LeftOut { masks: 1, tools: 1 });
         assert_eq!(c.stack.len(), 3, "exposure, the gradient mask and the LUT");
-        let ParamValue::Blob(Some(lut_ref)) = lut_data else {
-            unreachable!()
-        };
         assert_eq!(
             c.blobs.iter().map(|(r, _)| r).collect::<Vec<_>>(),
             [&lut_ref],

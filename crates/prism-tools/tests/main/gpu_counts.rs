@@ -17,15 +17,7 @@ fn gradient_source(eng: &Engine, name: &str) -> Photo {
 }
 
 fn identity_cube() -> prism_core::tool::Blob {
-    let mut s = String::from("LUT_3D_SIZE 2\n");
-    for b in 0..2 {
-        for g in 0..2 {
-            for r in 0..2 {
-                s += &format!("{r} {g} {b}\n");
-            }
-        }
-    }
-    prism_core::engine::parse_cube(&s).unwrap()
+    cube_blob(2, |rgb| rgb)
 }
 
 fn stroke() -> Stroke {
@@ -55,7 +47,7 @@ fn studio_record(eng: &Engine, name: &str) -> (Photo, InstanceId) {
     });
     let lut = identity_cube();
     push(eng, &mut rec, "bitmvk.lut", |p| {
-        p.set("lut", ParamValue::Blob(Some(lut.content_ref())))
+        p.set("lut", srgb_lut(&lut))
     });
     rec.edit(eng.registry(), |rec| rec.put_blob(lut));
     let brush = inst(eng, &mut rec, "bitmvk.mask.brush", |p| {
@@ -137,7 +129,7 @@ fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
         buffers_created: 1,
         bind_groups_created: 11,
         submits: 6,
-        uploaded_payload_bytes: 8624,
+        uploaded_payload_bytes: 8880,
     };
     assert_eq!(counts(&eng) - before, want);
 }

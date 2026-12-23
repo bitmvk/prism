@@ -181,5 +181,6 @@ pub fn export(s: &mut State) {
         return;
     }
     let stem = crate::export::stem(&s.session.photo.name).to_string();
-    s.export(s.settings.export_choice(), &stem);
+    let choice = crate::export_ui::choice_for(s, crate::dynamic_range::of_the_photo(s));
+    s.export(choice, &stem);
 }

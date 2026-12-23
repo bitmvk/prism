@@ -208,7 +208,7 @@ pub(crate) fn context_inputs_may_differ(
         id: InstanceId,
     ) -> Option<Vec<&'r Instance>> {
         let inst = rec.find(id)?;
-        let tools = crate::stack::entries_rendered_before(rec, inst)
+        let tools = crate::stack::entries_rendered_before(rec, inst.id())
             .into_iter()
             .filter_map(|e| match e {
                 StackEntry::Tool(i) => Some(i),

@@ -6,7 +6,7 @@ use crate::history::{Dir, History};
 use crate::session::open_tools::OpenTools;
 use crate::stack::add_in_the_usual_order;
 use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit};
-use prism_core::tool::Caller;
+use prism_core::tool::{Blob, Caller};
 use prism_core::{Engine, Instance, Registry};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -380,7 +380,9 @@ impl Document {
         }
         if *before != **rec {
             self.content = ContentVersion::next();
-            self.drawn.advance();
+            if !before.draws_the_same_as(rec) {
+                self.drawn.advance();
+            }
         }
         Applied {
             out: Some(out),
@@ -628,6 +630,7 @@ impl Document {
         id: InstanceId,
         eng: &Engine,
         change: Change,
+        blobs: Vec<Blob>,
         set: impl FnOnce(&mut Instance) -> Result<(), T>,
     ) -> Option<Result<(), T>> {
         let before = self.find_pending(id)?.clone();
@@ -637,6 +640,9 @@ impl Document {
         }
         self.tools.replace(id, OpenTool::Committed(id));
         let Applied { out, pending } = self.apply(eng, change, |rec| {
+            for blob in blobs {
+                rec.put_blob(blob);
+            }
             assert!(
                 add_in_the_usual_order(rec, eng.registry(), place, instance),
                 "a pending tool's place is in the record"

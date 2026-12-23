@@ -199,7 +199,11 @@ fn source_row(s: &State, i: usize, src: &Source) -> El {
     .description(detail)
     .child(lines)
     .child(disclosure(s, &open_key))
-    .on_press(move |s: &mut State| s.lib.settings.open_source(address.clone()));
+    .on_press(move |s: &mut State| {
+        s.lib
+            .settings
+            .open_sub_page(crate::settings_ui::SubPage::Source(address.clone()))
+    });
     let (address, on) = (src.address.clone(), src.on);
     let switch = interactive(
         el().key(format!("{key}-switch"))

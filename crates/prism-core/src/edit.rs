@@ -1,4 +1,4 @@
-use crate::color::{OutputTarget, WorkingSpace};
+use crate::color::{DynamicRange, OutputTarget, WorkingSpace};
 use crate::params::{BlobBinding, BlobRef, ParamError, ParamPath, ParamValue, Params};
 use crate::registry::Registry;
 use crate::shared::Shared;
@@ -9,9 +9,11 @@ use std::ops::ControlFlow;
 
 mod blobs;
 mod format;
+mod snapshots;
 mod walk;
 pub use blobs::{BlobContent, Blobs};
 pub use format::{FIRST_FORMAT_VERSION, FORMAT_VERSION, RecordError, SavedRecord};
+pub use snapshots::{Snapshot, SnapshotId, UnixSeconds};
 pub use walk::{Node, Role, Slot, index_holding, index_holding_mask, index_of_entry, walk_entries};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -436,9 +438,41 @@ pub struct Mask {
     pub invert: bool,
 }
 
+impl Mask {
+    pub fn covering_everything() -> Self {
+        Self {
+            invert: true,
+            ..Self::default()
+        }
+    }
+
+    fn covers_everything(&self) -> bool {
+        self.layers.is_empty() && self.modifiers.is_empty() && self.invert
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PresetId(pub String);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GroupKind {
+    #[default]
+    Masked,
+    Preset(PresetId),
+}
+
+impl GroupKind {
+    fn is_masked(&self) -> bool {
+        *self == Self::Masked
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MaskStack {
     pub(crate) id: InstanceId,
+    #[serde(default, skip_serializing_if = "GroupKind::is_masked")]
+    pub(crate) kind: GroupKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub enabled: bool,
@@ -462,6 +496,17 @@ impl MaskStack {
         &self.entries
     }
 
+    pub fn preset(&self) -> Option<&PresetId> {
+        match &self.kind {
+            GroupKind::Preset(id) => Some(id),
+            GroupKind::Masked => None,
+        }
+    }
+
+    pub(crate) fn changes_the_whole_frame_fully(&self) -> bool {
+        self.mask.covers_everything() && self.opacity == 1.0
+    }
+
     #[cfg(feature = "test-util")]
     pub fn with_entries(self, entries: Vec<StackEntry>) -> Self {
         Self { entries, ..self }
@@ -471,6 +516,7 @@ impl MaskStack {
     pub fn for_test(id: InstanceId, mask: Mask, entries: Vec<StackEntry>) -> Self {
         Self {
             id,
+            kind: GroupKind::Masked,
             name: None,
             enabled: true,
             mask,
@@ -496,7 +542,9 @@ pub struct EditRecord {
     raw: Option<RawBlock>,
     stack: Vec<StackEntry>,
     output: OutputTarget,
+    dynamic_range: DynamicRange,
     blobs: Blobs,
+    snapshots: Vec<Snapshot>,
     pub(crate) next_id: u64,
 }
 
@@ -511,7 +559,10 @@ impl Serialize for EditRecord {
             raw: &'a Option<RawBlock>,
             stack: &'a [StackEntry],
             output: &'a OutputTarget,
+            dynamic_range: DynamicRange,
             blobs: BTreeMap<&'a BlobRef, SavedBlob<'a>>,
+            #[serde(skip_serializing_if = "<[Snapshot]>::is_empty")]
+            snapshots: &'a [Snapshot],
             next_id: u64,
         }
         let EditRecord {
@@ -520,7 +571,9 @@ impl Serialize for EditRecord {
             raw,
             stack,
             output,
+            dynamic_range,
             blobs,
+            snapshots,
             next_id,
         } = self;
         let referenced = self.referenced_blobs();
@@ -535,7 +588,9 @@ impl Serialize for EditRecord {
             raw,
             stack,
             output,
+            dynamic_range: *dynamic_range,
             blobs: blobs.iter().map(|(r, blob)| (r, SavedBlob(blob))).collect(),
+            snapshots,
             next_id: *next_id,
         }
         .serialize(serializer)
@@ -555,6 +610,10 @@ impl EditRecord {
         &self.output
     }
 
+    pub fn dynamic_range(&self) -> DynamicRange {
+        self.dynamic_range
+    }
+
     fn from_current_format(json: serde_json::Value) -> Result<Self, serde_json::Error> {
         #[derive(Deserialize)]
         struct Current {
@@ -563,7 +622,11 @@ impl EditRecord {
             raw: Option<RawBlock>,
             stack: Vec<StackEntry>,
             output: OutputTarget,
+            #[serde(default)]
+            dynamic_range: DynamicRange,
             blobs: BTreeMap<BlobRef, LoadedBlob>,
+            #[serde(default)]
+            snapshots: Vec<Snapshot>,
             next_id: u64,
         }
         let Current {
@@ -572,7 +635,9 @@ impl EditRecord {
             raw,
             stack,
             output,
+            dynamic_range,
             blobs,
+            snapshots,
             next_id,
         } = serde_json::from_value(json)?;
         Ok(Self {
@@ -581,12 +646,14 @@ impl EditRecord {
             raw,
             stack,
             output,
+            dynamic_range,
             blobs: Blobs::from_saved(
                 blobs
                     .into_iter()
                     .map(|(r, LoadedBlob(blob))| (r, blob))
                     .collect(),
             ),
+            snapshots,
             next_id,
         })
     }
@@ -605,7 +672,9 @@ impl EditRecord {
             raw: None,
             stack: Vec::new(),
             output: OutputTarget::default(),
+            dynamic_range: DynamicRange::default(),
             blobs: Blobs::default(),
+            snapshots: Vec::new(),
             next_id: 1,
         }
     }
@@ -735,6 +804,7 @@ impl EditRecord {
     pub fn mask_stack(&mut self, name: &str, mask: Mask) -> MaskStack {
         MaskStack {
             id: self.alloc_id(),
+            kind: GroupKind::Masked,
             name: (!name.is_empty()).then(|| name.to_string()),
             enabled: true,
             mask,
@@ -755,7 +825,8 @@ impl EditRecord {
     }
 
     fn admit_loaded(&mut self) -> Result<(), IdError> {
-        self.check_ids()
+        self.check_ids()?;
+        self.check_snapshot_ids()
     }
 
     fn referenced_blobs(&self) -> BTreeSet<&BlobRef> {
@@ -764,6 +835,12 @@ impl EditRecord {
             collect_blob_refs(n, &mut used);
             ControlFlow::<()>::Continue(())
         });
+        for snapshot in &self.snapshots {
+            walk_entries(snapshot.stack(), |n, _| {
+                collect_blob_refs(n, &mut used);
+                ControlFlow::<()>::Continue(())
+            });
+        }
         used
     }
 
@@ -871,6 +948,10 @@ impl RecordEdit<'_> {
         self.rec.output = output;
     }
 
+    pub fn set_dynamic_range(&mut self, range: DynamicRange) {
+        self.rec.dynamic_range = range;
+    }
+
     pub fn alloc_id(&mut self) -> InstanceId {
         self.rec.alloc_id()
     }
@@ -881,6 +962,22 @@ impl RecordEdit<'_> {
 
     pub fn mask_stack(&mut self, name: &str, mask: Mask) -> MaskStack {
         self.rec.mask_stack(name, mask)
+    }
+
+    pub fn preset(
+        &mut self,
+        id: PresetId,
+        name: &str,
+        entries: &[StackEntry],
+        blobs: &Blobs,
+    ) -> StackEntry {
+        let group = MaskStack {
+            kind: GroupKind::Preset(id),
+            entries: entries.iter().map(|e| self.adopt(e.clone())).collect(),
+            ..self.rec.mask_stack(name, Mask::covering_everything())
+        };
+        self.rec.blobs.merge(blobs);
+        StackEntry::Masked(group)
     }
 
     pub fn adopt(&mut self, mut entry: StackEntry) -> StackEntry {
@@ -1106,6 +1203,55 @@ wgsl = "main.wgsl"
         rec.stack
             .push(StackEntry::Tool(Instance::for_test(id, ToolId::new("t"))));
         (rec, id)
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_edit_and_its_blobs_until_it_is_deleted() {
+        let (mut rec, id) = record_with_a_tool();
+        let baked = Recorded::new(
+            vec![("bitmap".into(), mask(0.5))],
+            ParamReads::Everything,
+            HostValuesRead::default(),
+        );
+        let def = baking_tool();
+        rec.write_baked(&def, id, Vec::new(), baked).unwrap();
+        let before = rec.clone();
+        let then = rec.edit(&no_tools(), |rec| {
+            rec.take_snapshot("Snapshot 1".into(), UnixSeconds(1_700_000_000))
+        });
+        assert!(rec.draws_the_same_as(&before));
+        assert_ne!(rec, before, "the photo has something new to save");
+
+        rec.edit(&no_tools(), |rec| rec.retain(|_| false));
+        assert!(rec.stack().is_empty());
+        assert_eq!(rec.blobs(), before.blobs(), "the snapshot still needs them");
+        let mut rec = reopened(&rec);
+        let kept = rec.snapshot(then).expect("it is saved with the photo");
+        assert_eq!(kept.name(), "Snapshot 1");
+        assert_eq!(kept.taken_at(), UnixSeconds(1_700_000_000));
+        assert!(!kept.is_what_the_photo_shows(&rec));
+
+        assert!(rec.edit(&no_tools(), |rec| rec.go_back_to_snapshot(then)));
+        assert!(rec.draws_the_same_as(&before));
+        assert!(rec.snapshot(then).unwrap().is_what_the_photo_shows(&rec));
+
+        rec.edit(&no_tools(), |rec| {
+            rec.retain(|_| false);
+            rec.delete_snapshot(then);
+        });
+        assert!(rec.blobs().is_empty());
+    }
+
+    #[test]
+    fn a_saved_snapshot_with_an_id_the_record_never_gave_is_refused() {
+        let (mut rec, _) = record_with_a_tool();
+        rec.edit(&no_tools(), |rec| {
+            rec.take_snapshot("Snapshot 1".into(), UnixSeconds(0))
+        });
+        let mut json = serde_json::to_value(&rec).unwrap();
+        json["snapshots"][0]["stack"][0]["Tool"]["id"] = 900.into();
+        let opened = SavedRecord::from_value(json).into_current(&no_tools());
+        assert!(opened.is_err());
     }
 
     #[test]

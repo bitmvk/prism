@@ -197,6 +197,15 @@ pub fn scene_photo(s: &mut State) {
             s.framing_menu = s.open_committed_tool();
         }
     }
+    if let Ok(folder) = std::env::var("PRISM_SNAP_LUTS") {
+        crate::luts::scene(s, std::path::Path::new(&folder));
+    }
+    if let Ok(mode) = std::env::var("PRISM_SNAP_PRESETS") {
+        crate::presets::scene(s, &mode);
+    }
+    if std::env::var("PRISM_SNAP_SNAPSHOTS").is_ok() {
+        crate::snapshots::scene(s);
+    }
     if let Ok(tool) = std::env::var("PRISM_SNAP_TOOL") {
         add_tool(s, &ToolId::new(&tool));
     }
@@ -236,6 +245,24 @@ pub fn scene_photo(s: &mut State) {
         set(s, param_path!("tone.contrast"), ParamValue::Float(18.0));
         add_tool(s, &ToolId::new("bitmvk.tone"));
         set(s, param_path!("tone.exposure"), ParamValue::Float(0.3));
+    }
+    if let Some(page) = std::env::var("PRISM_SNAP_SETTINGS")
+        .ok()
+        .and_then(|id| crate::settings_ui::page_called(&id))
+    {
+        crate::settings_ui::open_at(s, page);
+    }
+    if let Ok(range) = std::env::var("PRISM_SNAP_EXPORT") {
+        if range == "hdr" {
+            crate::dynamic_range::set(s, prism_core::DynamicRange::Hdr);
+        }
+        s.open_export_panel();
+    }
+    if std::env::var("PRISM_SNAP_LUT_PAGE").is_ok() {
+        crate::luts::scene_of_a_lut_page(s);
+    }
+    if let Ok(folder) = std::env::var("PRISM_SNAP_LUT_IMPORT") {
+        crate::luts::scene_of_an_import(s, std::path::Path::new(&folder));
     }
     if std::env::var("PRISM_SNAP_STACK").is_ok() {
         if std::env::var("PRISM_SNAP_COLOR_GRADING").is_err() {

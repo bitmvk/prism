@@ -53,22 +53,25 @@ impl StackDrag {
 pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelParts {
     let t = tok::theme(true);
     let place = place(s);
-    let (title, empty) = match place {
-        Place::Stack => ("Stack", "No tools yet. Tap a tool icon below."),
-        Place::Mask(_) => ("Adjustments", "No adjustments yet. Tap a tool icon below."),
+    let empty = match place {
+        Place::Stack => "No tools yet. Tap a tool icon below.",
+        Place::Mask(_) => "No adjustments yet. Tap a tool icon below.",
     };
-    let header = row()
-        .key(crate::stack_panel::keys::STACK_HEADER)
-        .w_full()
-        .h(PANEL_HEADER_H)
-        .center_y()
-        .child(
-            text(format!("{title} · runs bottom to top"))
-                .key("stack-header-title")
-                .font(type_::SECTION)
-                .color(t.text_secondary)
-                .grow(1.0),
-        );
+    let header = match place {
+        Place::Stack => crate::snapshots_ui::tabs(s),
+        Place::Mask(_) => row()
+            .key(crate::stack_panel::keys::STACK_HEADER)
+            .w_full()
+            .h(PANEL_HEADER_H)
+            .center_y()
+            .child(
+                text("Adjustments · runs bottom to top")
+                    .key("stack-header-title")
+                    .font(type_::SECTION)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+            ),
+    };
     let mut list = col()
         .key("panel-stack")
         .w_full()
@@ -95,10 +98,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
             StackEntry::Tool(_) => Vec::new(),
         })
         .collect();
-    let pitches: Pitches = subs
-        .iter()
-        .map(|sub| (1 + sub.len()) as f32 * STACK_ROW_PITCH)
-        .collect();
+    let pitches = pitches_of(&visible);
     let model = std::rc::Rc::new(stack_move::Model {
         groups: visible
             .iter()
@@ -111,6 +111,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
                     .map(|e| stack_move::Sub {
                         id: e.id(),
                         movable: moves_between_lists(eng, e),
+                        rows: rows_of(e),
                     })
                     .collect(),
                 movable: moves_between_lists(eng, e),
@@ -180,7 +181,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
             Some(cross_fn(id)),
             move |s, d| drop_stack_row(s, place, id, d, n, has_raw),
         );
-        let r = target(stack_row(s, eng, rec, entry, place, handle), id);
+        let r = target(stack_row(s, eng, rec, entry, handle), id);
         let place_top = |r: El| match cross {
             Some((d, _)) if d.is(id) => held(r, d, 0.0),
             Some(_) => glide(r, shift(id)),
@@ -211,7 +212,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
                 DragRow::Entry(sub_id),
                 i,
                 m - 1,
-                uniform_pitches(m),
+                pitches_of(sub),
                 &entry_label(s, eng, rec, e),
                 Some(cross_fn(sub_id)),
                 move |s, d| match d.cross {
@@ -222,12 +223,14 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
                     None => {}
                 },
             );
-            let r = stack_row(s, eng, rec, e, inner, handle);
-            let r = row()
+            let r = look(stack_row(s, eng, rec, e, handle), sub_id, true);
+            let r = col()
                 .key(format!("entry-sub-{}", sub_id.number()))
                 .w_full()
+                .gap(STACK_ROW_GAP)
                 .pl(SUB_STACK_INDENT)
-                .child(look(r, sub_id, true));
+                .child(r)
+                .children(rows_inside(s, eng, rec, e));
             let r = match cross {
                 Some((d, _)) if d.is(sub_id) => held(r, d, base),
                 Some(_) => glide(r, shift(sub_id) - base),
@@ -299,6 +302,37 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
     PanelParts::new(header, list)
 }
 
+fn rows_of(entry: &StackEntry) -> usize {
+    match entry {
+        StackEntry::Tool(_) => 1,
+        StackEntry::Masked(m) => 1 + m.entries().iter().map(rows_of).sum::<usize>(),
+    }
+}
+
+fn pitches_of(entries: &[&StackEntry]) -> Pitches {
+    let heights = entries.iter().map(|e| rows_of(e) as f32 * STACK_ROW_PITCH);
+    heights.collect()
+}
+
+fn rows_inside(s: &State, eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> Vec<El> {
+    let StackEntry::Masked(m) = entry else {
+        return Vec::new();
+    };
+    let nested = m.entries().iter().rev().map(|e| {
+        let no_handle = el().size(HANDLE_W, STACK_ROW_H).a11y_hidden();
+        col()
+            .key(format!("entry-nested-{}", e.id().number()))
+            .w_full()
+            .gap(STACK_ROW_GAP)
+            .pl(SUB_STACK_INDENT)
+            .child(stack_row(s, eng, rec, e, no_handle))
+            .children(rows_inside(s, eng, rec, e))
+    });
+    nested.collect()
+}
+
+const HANDLE_W: f32 = 32.0;
+
 pub(crate) const SUB_STACK_INDENT: f32 = 28.0;
 
 pub(crate) fn entry_label(s: &State, eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> String {
@@ -313,7 +347,6 @@ pub(crate) fn stack_row(
     eng: &Engine,
     rec: &EditRecord,
     entry: &StackEntry,
-    place: Place,
     handle: El,
 ) -> El {
     let id = entry.id();
@@ -335,6 +368,12 @@ pub(crate) fn stack_row(
             UiIcon::Raw,
             "Edit tool",
         ),
+        StackEntry::Masked(m) if m.preset().is_some() => (
+            IconId::Ui(UiIcon::Preset),
+            m.enabled,
+            UiIcon::Preset,
+            "Change preset",
+        ),
         StackEntry::Masked(m) => (
             IconId::Ui(UiIcon::Mask),
             m.enabled,
@@ -342,23 +381,13 @@ pub(crate) fn stack_row(
             "Edit mask",
         ),
     };
-    let is_mask = matches!(entry, StackEntry::Masked(_));
-    let mask = match place {
-        Place::Mask(mask) if s.masks.open_mask() != Some(mask) => Some(mask),
-        _ => None,
-    };
     let row_btn = |key: String, ic: UiIcon, label: &str| entry_button(s, key, ic, label);
     let edit = move |s: &mut State| {
-        s.session.drags.stack = None;
         if missing {
+            s.session.drags.stack = None;
             crate::tool_sources_ui::open_missing(s, id);
-        } else if is_mask {
-            masks::enter(s, Some(id));
-        } else if let Some(mask) = mask {
-            masks::enter(s, Some(mask));
-            s.open_the_committed_tool(id);
         } else {
-            switch_instance(s, id);
+            open_entry(s, id);
         }
     };
     entry_row(
@@ -444,7 +473,7 @@ pub(crate) fn drag_handle(
 ) -> El {
     let t = tok::theme(true);
     let is_dragged = drag.is_some_and(|d| d.row == row);
-    el().size(32.0, 48.0)
+    el().size(HANDLE_W, STACK_ROW_H)
         .center()
         .into_button(row.key(), format!("Reorder {name}"), ButtonFeel::Plain)
         .el()

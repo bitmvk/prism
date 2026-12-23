@@ -1109,13 +1109,9 @@ impl State {
         let binned = self.session.shown.uses_binned_stage;
         if quality == Quality::Final {
             self.session.drags.geometry = None;
-        } else if self
-            .session
-            .drags
-            .geometry
-            .as_ref()
-            .is_some_and(|base| base.engine_epoch == engine_epoch && base.rec == rec)
-        {
+        } else if self.session.drags.geometry.as_ref().is_some_and(|base| {
+            base.engine_epoch == engine_epoch && base.rec.draws_the_same_as(&rec)
+        }) {
             return;
         } else if let Some(base) = self.geometry_drag_base(&eng, &rec).map(Arc::new) {
             let drag_base = crate::session::GeometryDragBase {
@@ -1158,14 +1154,15 @@ impl State {
             && self.has_preview
             && self.session.shown.fit.crop_view() == next_crop_view
             && (next_crop_view.is_some()
-                || (quality == Quality::Final && self.session.shown.fit.rec() == Some(&rec)));
+                || (quality == Quality::Final
+                    && (self.session.shown.fit.rec()).is_some_and(|r| r.draws_the_same_as(&rec))));
         let current = self.preview_asks.current();
         if view_unchanged
             && zoomed
             && self.session.rendered.last_tile_render.as_ref().is_some_and(
                 |(prev_gen, prev_rec, prev_cv, prev_q)| {
                     *prev_gen == current.0
-                        && prev_rec == &rec
+                        && prev_rec.draws_the_same_as(&rec)
                         && *prev_cv == next_crop_view
                         && *prev_q >= quality
                 },
@@ -1274,7 +1271,7 @@ impl State {
         self.has_preview
             && self.session.shown.fit.crop_view() == crop_view
             && self.preview_asks.shows_a_final_of(self.engine.epoch())
-            && (**shown == *rec
+            && (shown.draws_the_same_as(rec)
                 || only_geometry_differs(eng, shown, rec).is_some()
                     && eng
                         .output_map(Caller::Gesture, shown, rec)
@@ -1287,7 +1284,7 @@ impl State {
         let Some(placed) = self.preview.placed() else {
             return false;
         };
-        (placed == *rec || only_geometry_differs(eng, &placed, rec).is_some())
+        (placed.draws_the_same_as(rec) || only_geometry_differs(eng, &placed, rec).is_some())
             && !matches!(
                 self.placement(&placed),
                 crate::gpu_image::Placement::Unknown
@@ -1324,8 +1321,11 @@ impl State {
     pub(crate) fn original_fit_fresh(&self) -> bool {
         let session_id = self.session.id();
         let without = self.hold_without();
+        let output = (self.session.doc.snapshot())
+            .map(|rec| self.drawn_for_this_screen(rec).output().clone());
         self.session.original.fit().is_some_and(|o| {
             o.session_id == session_id
+                && o.pixels.placed().map(|rec| rec.output().clone()) == output
                 && o.without == without
                 && self
                     .session
@@ -1352,7 +1352,7 @@ impl State {
         };
         let (orig_rec, shown) = match without {
             None => (
-                self.session.doc.snapshot().expect("an open photo"),
+                self.drawn_for_this_screen(self.session.doc.snapshot().expect("an open photo")),
                 Shown::Developed,
             ),
             Some((mask, _)) => {
@@ -1521,7 +1521,7 @@ impl State {
                 })
                 .ok()?;
         }
-        Some(rec)
+        Some(self.drawn_for_this_screen(rec))
     }
 
     pub(crate) fn gpu_lost(&self) -> bool {
@@ -1928,12 +1928,12 @@ pub(crate) fn render_curve_histogram(
         .render(rec, &Render::preview(req, stale).in_background(), input)
         .map_err(render_failure)?;
     let mut weights: Option<Vec<f32>> = None;
-    for level in mask_path(rec, inst) {
+    for m in (mask_path(rec, inst).into_iter().map(stack_at)).filter(|m| m.preset().is_none()) {
         let ((size, mask), _) = eng
             .render(
                 rec,
                 &Render::preview(req, stale).in_background(),
-                CoverageInItsFrame(stack_at(level).id()),
+                CoverageInItsFrame(m.id()),
             )
             .map_err(render_failure)?;
         assert_eq!(
@@ -2070,6 +2070,9 @@ pub(crate) enum InFlight {
     AiMasks,
     AiBench,
     ToolSources,
+    Luts,
+    Presets,
+    Variations,
     SettingsWrite,
     ValueEntryTap,
     ChromeToggle,
@@ -2357,6 +2360,18 @@ const POLLED: &[Polled] = &[
     Polled {
         poll: |s, p| masks::poll(s, p.tx),
         owes: |s| s.masks.in_flight().then_some(InFlight::Masks),
+    },
+    Polled {
+        poll: |s, _| crate::luts::poll(s),
+        owes: |s| s.luts.in_flight().then_some(InFlight::Luts),
+    },
+    Polled {
+        poll: |s, _| crate::presets::poll(s),
+        owes: |s| s.presets.in_flight().then_some(InFlight::Presets),
+    },
+    Polled {
+        poll: |s, _| crate::variations::poll(s),
+        owes: |s| s.variations.in_flight().then_some(InFlight::Variations),
     },
     Polled {
         poll: |s, _| s.hide_render_indicator_once_idle(),

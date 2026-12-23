@@ -68,6 +68,10 @@ ui_icons! {
     PanelLeft => "panel-left.svg",
     PanelRight => "panel-right.svg",
     Compare => "square-split-horizontal.svg",
+    Lut => "swatch-book.svg",
+    Preset => "bookmark.svg",
+    SaveAsPreset => "bookmark-plus.svg",
+    Snapshot => "camera.svg",
 }
 
 pub(crate) const A_TOOL_WITHOUT_ITS_ICON: UiIcon = UiIcon::Adjust;

@@ -2021,7 +2021,7 @@ fn a_masked_curves_histogram_reads_what_the_mask_sees() {
         .doc
         .rec_with(id, s.engine.get().unwrap().registry())
         .unwrap();
-    let before = crate::entries_rendered_before(rec, s.find_instance(id).unwrap());
+    let before = crate::entries_rendered_before(rec, id);
     assert!(before.is_empty(), "neither its own mask nor anything above");
 }
 

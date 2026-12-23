@@ -43,7 +43,7 @@ fn tool_row_keys(rt: &Runtime<State>) -> Vec<String> {
         .filter(|e| !e.exiting)
         .filter_map(|e| {
             let key = e.key.as_deref()?.strip_prefix("tool-")?;
-            let cell = key.starts_with("bitmvk.") || key == "masks" || key == "raw";
+            let cell = key.starts_with("bitmvk.") || ["presets", "masks", "raw"].contains(&key);
             cell.then(|| (e.rect[0], key.trim_start_matches("bitmvk.").to_string()))
         })
         .collect();
@@ -55,6 +55,7 @@ fn tool_row_keys(rt: &Runtime<State>) -> Vec<String> {
 fn the_tool_row_follows_its_list() {
     let mut rt = opened();
     let row = [
+        "presets",
         "geometry",
         "white_balance",
         "tone",
@@ -64,6 +65,7 @@ fn the_tool_row_follows_its_list() {
         "color_grading",
         "channel_mixer",
         "monochrome",
+        "lut",
         "masks",
         "sharpen",
         "noise_reduction",
@@ -78,20 +80,15 @@ fn the_tool_row_follows_its_list() {
     let order: Vec<&str> = tool_order(&eng).iter().map(|d| d.id.0.as_str()).collect();
     let tools: Vec<&str> = DEFAULT_PINS
         .into_iter()
-        .filter(|id| *id != MASKS_CELL)
+        .filter(|id| ![PRESETS_CELL, MASKS_CELL].contains(id))
         .collect();
     assert_eq!(order[..tools.len()], tools[..]);
-    assert!(
-        eng.registry().tool(&ToolId::new("bitmvk.lut")).is_some(),
-        "records that hold a LUT still render"
-    );
-    assert!(!order.contains(&"bitmvk.lut"), "the app does not offer it");
 
     crate::masks::tests::add(&mut rt, "bitmvk.mask.radial");
     crate::masks::tests::adjust(&mut rt);
     let inner: Vec<&str> = row
         .into_iter()
-        .filter(|k| !["geometry", "masks"].contains(k))
+        .filter(|k| !["presets", "geometry", "masks"].contains(k))
         .collect();
     assert_eq!(tool_row_keys(&rt), inner);
 }

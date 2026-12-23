@@ -174,7 +174,7 @@ impl Preview {
             .filter(|(t, _)| *t == current)
             .map(|(_, a)| a);
         let same_ask = asked_now.is_some_and(|a| {
-            a.rec == ask.rec
+            a.rec.draws_the_same_as(&ask.rec)
                 && a.engine_epoch == ask.engine_epoch
                 && a.crop_view == ask.crop_view
                 && a.binned == ask.binned

@@ -2030,7 +2030,7 @@ fn the_open_tool_is_one_value_nothing_a_committed_instance_or_the_pending_one() 
         "the pending tool is not a committed one"
     );
     rt.update(|s, _| {
-        s.commit_pending(pending, Change::COMPLETED, |_| Ok::<(), ()>(()));
+        s.commit_pending(pending, Change::COMPLETED, Vec::new(), |_| Ok::<(), ()>(()));
     });
     assert_eq!(
         rt.state.open_committed_tool(),

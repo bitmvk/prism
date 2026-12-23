@@ -87,7 +87,12 @@ mod tests {
 
     #[test]
     fn neutrals_of_every_working_space_have_no_oklab_chroma_and_come_back_neutral() {
-        for primaries in [Primaries::REC2020, Primaries::PROPHOTO, Primaries::ACES_AP1] {
+        for primaries in [
+            Primaries::DAVINCI_WIDE_GAMUT,
+            Primaries::REC2020,
+            Primaries::PROPHOTO,
+            Primaries::ACES_AP1,
+        ] {
             let lms = OklabLms::of(&primaries);
             for grey in [0.001, 0.18, 1.0, 8.0] {
                 let [lightness, a, b] = lms.oklab_of([grey; 3]);

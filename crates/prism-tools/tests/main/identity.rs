@@ -43,7 +43,8 @@ fn changed(kind: &ParamKind) -> Option<ParamValue> {
             ],
         }),
         ParamKind::Matrix3 { .. } => ParamValue::Matrix3(Mat3::diag([1.2, 1.0, 1.0])),
-        ParamKind::Blob | ParamKind::Lut3d => ParamValue::Blob(Some(BlobRef("missing".into()))),
+        ParamKind::Blob => ParamValue::Blob(Some(BlobRef("missing".into()))),
+        ParamKind::Lut3d => srgb_lut(&cube_blob(2, |rgb| rgb)),
         ParamKind::Struct { fields } => ParamValue::Struct(
             (fields.iter())
                 .map(|f| {

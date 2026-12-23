@@ -744,7 +744,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
             .doc
             .rec_with(id, s.engine.get().unwrap().registry())
             .unwrap(),
-        s.find_instance(id).unwrap(),
+        id,
     );
     assert!(before.iter().all(|e| e.id() != mask));
     assert_eq!(before.len(), 2, "tone renders after it: {before:?}");

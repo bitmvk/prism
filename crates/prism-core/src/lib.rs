@@ -18,6 +18,7 @@ pub mod icc;
 mod internal;
 pub mod io;
 mod lock;
+pub mod lut;
 mod makernote;
 mod noise;
 mod oklab;
@@ -42,11 +43,11 @@ pub mod wgsl;
 
 pub use calibration::{CameraCalibration, MeasuredIlluminant};
 pub use color::{
-    BitDepth, ColorError, ColorSpace, OutputTarget, Primaries, TransferFn, TransferTable,
-    WorkingSpace,
+    BitDepth, ColorError, ColorSpace, DynamicRange, OutputTarget, Primaries, TimesSdrWhite,
+    TransferFn, TransferTable, WorkingSpace,
 };
 pub use edit::{
-    Blend, Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Place,
+    Blend, Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Place, PresetId,
     RecordEdit, StackEntry,
 };
 #[cfg(feature = "test-util")]

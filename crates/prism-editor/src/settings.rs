@@ -4,6 +4,7 @@ use crate::export::{
     SharpenChoice, SizeChoice,
 };
 use crate::framing::FramingLine;
+use prism_core::DynamicRange;
 use prism_core::host::ModelId;
 use prism_core::tool::ToolId;
 use prism_ml::{Format, ModelFile, RunsOn};
@@ -64,9 +65,12 @@ const EXPORT_FORMAT: &str = "settings.export_format";
 const EXPORT_BIT_DEPTH: &str = "settings.export_bit_depth";
 const EXPORT_SIZE: &str = "settings.export_size";
 const EXPORT_COLOR_SPACE: &str = "settings.export_color_space";
+const EXPORT_HDR_FORMAT: &str = "settings.export_hdr_format";
+const EXPORT_HDR_SPACE: &str = "settings.export_hdr_space";
 const EXPORT_SHARPENING: &str = "settings.export_sharpening";
 const EXPORT_LOCATION: &str = "settings.export_location";
 const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
+const PRESET_TOOLS: &str = "settings.preset_tools";
 const FRAMING_LINES_SHOWN: &str = "settings.framing_lines_shown";
 const FRAMING_LINES: &str = "settings.framing_lines";
 const DEFAULT_MODEL: &str = "settings.subject_model";
@@ -128,11 +132,14 @@ pub(crate) struct Settings {
     pub(crate) export_bit_depth: BitDepthChoice,
     pub(crate) export_size: SizeChoice,
     pub(crate) export_color_space: ColorSpaceChoice,
+    pub(crate) export_hdr_format: FileFormat,
+    pub(crate) export_hdr_space: ColorSpaceChoice,
     pub(crate) export_sharpening: SharpenChoice,
     pub(crate) export_location: ExportLocation,
     pub(crate) raw_vignette_correction: bool,
     pub(crate) keep_location: bool,
     pub(crate) unapplied_guides: UnappliedGuides,
+    pub(crate) preset_tools: PresetTools,
     pub(crate) framing_lines_shown: bool,
     pub(crate) framing_lines: BTreeSet<FramingLine>,
     pub(crate) default_model: Option<ModelId>,
@@ -151,11 +158,14 @@ impl Default for Settings {
             export_bit_depth: BitDepthChoice::default(),
             export_size: SizeChoice::default(),
             export_color_space: ColorSpaceChoice::default(),
+            export_hdr_format: FileFormat::Avif,
+            export_hdr_space: ColorSpaceChoice::Rec2100Pq,
             export_sharpening: SharpenChoice::default(),
             export_location: ExportLocation::default(),
             raw_vignette_correction: true,
             keep_location: false,
             unapplied_guides: UnappliedGuides::default(),
+            preset_tools: PresetTools::default(),
             framing_lines_shown: false,
             framing_lines: BTreeSet::from([FramingLine::Thirds]),
             default_model: None,
@@ -178,12 +188,15 @@ impl Settings {
             export_bit_depth: stored(p, EXPORT_BIT_DEPTH).unwrap_or(d.export_bit_depth),
             export_size: stored(p, EXPORT_SIZE).unwrap_or(d.export_size),
             export_color_space: stored(p, EXPORT_COLOR_SPACE).unwrap_or(d.export_color_space),
+            export_hdr_format: stored(p, EXPORT_HDR_FORMAT).unwrap_or(d.export_hdr_format),
+            export_hdr_space: stored(p, EXPORT_HDR_SPACE).unwrap_or(d.export_hdr_space),
             export_sharpening: stored(p, EXPORT_SHARPENING).unwrap_or(d.export_sharpening),
             export_location: stored(p, EXPORT_LOCATION).unwrap_or(d.export_location),
             raw_vignette_correction: stored(p, RAW_VIGNETTE_CORRECTION)
                 .unwrap_or(d.raw_vignette_correction),
             keep_location: stored(p, KEEP_LOCATION).unwrap_or(d.keep_location),
             unapplied_guides: stored(p, UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
+            preset_tools: stored(p, PRESET_TOOLS).unwrap_or(d.preset_tools),
             framing_lines_shown: stored(p, FRAMING_LINES_SHOWN).unwrap_or(d.framing_lines_shown),
             framing_lines: stored(p, FRAMING_LINES).unwrap_or(d.framing_lines),
             default_model: stored(p, DEFAULT_MODEL),
@@ -221,6 +234,12 @@ impl Settings {
         if self.export_color_space != stored.export_color_space {
             w.set(EXPORT_COLOR_SPACE, &self.export_color_space);
         }
+        if self.export_hdr_format != stored.export_hdr_format {
+            w.set(EXPORT_HDR_FORMAT, &self.export_hdr_format);
+        }
+        if self.export_hdr_space != stored.export_hdr_space {
+            w.set(EXPORT_HDR_SPACE, &self.export_hdr_space);
+        }
         if self.export_sharpening != stored.export_sharpening {
             w.set(EXPORT_SHARPENING, &self.export_sharpening);
         }
@@ -235,6 +254,9 @@ impl Settings {
         }
         if self.unapplied_guides != stored.unapplied_guides {
             w.set(UNAPPLIED_GUIDES, &self.unapplied_guides);
+        }
+        if self.preset_tools != stored.preset_tools {
+            w.set(PRESET_TOOLS, &self.preset_tools);
         }
         if self.framing_lines_shown != stored.framing_lines_shown {
             w.set(FRAMING_LINES_SHOWN, &self.framing_lines_shown);
@@ -269,24 +291,36 @@ impl Settings {
         w.first_failure()
     }
 
-    pub(crate) fn export_choice(&self) -> ExportChoice {
+    pub(crate) fn export_choice(&self, range: DynamicRange) -> ExportChoice {
+        let (format, space) = match range {
+            DynamicRange::Sdr => (self.export_format, self.export_color_space),
+            DynamicRange::Hdr => (self.export_hdr_format, self.export_hdr_space),
+        };
         ExportChoice {
-            format: self.export_format,
+            format,
             quality: self.export_quality,
             depth: self.export_bit_depth,
             size: self.export_size,
-            space: self.export_color_space,
+            space,
             sharpen: self.export_sharpening,
             keep_location: self.keep_location,
         }
     }
 
     pub(crate) fn set_export_choice(&mut self, c: ExportChoice) {
-        self.export_format = c.format;
+        match c.dynamic_range() {
+            DynamicRange::Sdr => {
+                self.export_format = c.format;
+                self.export_color_space = c.space;
+            }
+            DynamicRange::Hdr => {
+                self.export_hdr_format = c.format;
+                self.export_hdr_space = c.space;
+            }
+        }
         self.export_quality = c.quality;
         self.export_bit_depth = c.depth;
         self.export_size = c.size;
-        self.export_color_space = c.space;
         self.export_sharpening = c.sharpen;
         self.keep_location = c.keep_location;
     }
@@ -328,6 +362,25 @@ impl UnappliedGuides {
             Self::Ask => "Ask",
             Self::Apply => "Apply",
             Self::Discard => "Discard",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PresetTools {
+    #[default]
+    ThePresetsOwn,
+    ANewOneOnTop,
+}
+
+impl PresetTools {
+    pub(crate) const ALL: [PresetTools; 2] = [Self::ThePresetsOwn, Self::ANewOneOnTop];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::ThePresetsOwn => "The preset's own adjustment",
+            Self::ANewOneOnTop => "A new adjustment on top",
         }
     }
 }
@@ -436,9 +489,12 @@ mod tests {
                 EXPORT_BIT_DEPTH,
                 EXPORT_SIZE,
                 EXPORT_COLOR_SPACE,
+                EXPORT_HDR_FORMAT,
+                EXPORT_HDR_SPACE,
                 EXPORT_SHARPENING,
                 EXPORT_LOCATION,
                 UNAPPLIED_GUIDES,
+                PRESET_TOOLS,
                 FRAMING_LINES_SHOWN,
                 FRAMING_LINES,
                 DEFAULT_MODEL,
@@ -456,9 +512,12 @@ mod tests {
                 "settings.export_bit_depth",
                 "settings.export_size",
                 "settings.export_color_space",
+                "settings.export_hdr_format",
+                "settings.export_hdr_space",
                 "settings.export_sharpening",
                 "settings.export_location",
                 "settings.unapplied_guides",
+                "settings.preset_tools",
                 "settings.framing_lines_shown",
                 "settings.framing_lines",
                 "settings.subject_model",
@@ -592,7 +651,7 @@ mod tests {
     fn export_defaults_round_trip_under_their_own_keys() {
         let mut p = Prefs::memory();
         let mut s = Settings::load(&p);
-        assert_eq!(s.export_choice(), ExportChoice::default());
+        assert_eq!(s.export_choice(DynamicRange::Sdr), ExportChoice::default());
         s.export_format = FileFormat::Jxl;
         s.export_quality = ExportQuality::Lossless;
         s.export_bit_depth = BitDepthChoice::High;

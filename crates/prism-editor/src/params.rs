@@ -8,6 +8,7 @@ pub(crate) enum Field {
         comp: Option<usize>,
     },
     Density,
+    Amount,
 }
 
 impl Field {
@@ -28,14 +29,14 @@ impl Field {
     pub(crate) fn path(&self) -> Option<&ParamPath> {
         match self {
             Self::Param { path, .. } => Some(path),
-            Self::Density => None,
+            Self::Density | Self::Amount => None,
         }
     }
 
     pub(crate) fn component(&self) -> Option<usize> {
         match self {
             Self::Param { comp, .. } => *comp,
-            Self::Density => None,
+            Self::Density | Self::Amount => None,
         }
     }
 }
@@ -61,6 +62,7 @@ impl std::fmt::Display for Field {
                 comp: Some(c),
             } => write!(f, "{path}.{c}"),
             Self::Density => f.write_str("#density"),
+            Self::Amount => f.write_str("#amount"),
         }
     }
 }
@@ -106,10 +108,11 @@ pub(crate) fn scalar_at(v: &ParamValue, comp: Option<usize>) -> Option<f32> {
 }
 
 pub(crate) fn current_scalar(s: &State, id: InstanceId, field: impl Into<Field>) -> Option<f32> {
-    let Field::Param { path, comp } = &field.into() else {
-        return masks::layer(s.session.doc.rec()?, id).map(|(_, l)| l.density);
-    };
-    s.shown_value(id, path).and_then(|v| scalar_at(&v, *comp))
+    match &field.into() {
+        Field::Param { path, comp } => s.shown_value(id, path).and_then(|v| scalar_at(&v, *comp)),
+        Field::Density => masks::layer(s.session.doc.rec()?, id).map(|(_, l)| l.density),
+        Field::Amount => crate::presets::amount(s, id),
+    }
 }
 
 pub(crate) fn write_param(
@@ -147,6 +150,16 @@ pub(crate) fn choose(
     choices: Vec<(ParamPath, ParamValue)>,
     progress: Progress,
 ) {
+    choose_with_blobs(s, id, choices, Vec::new(), progress);
+}
+
+pub(crate) fn choose_with_blobs(
+    s: &mut State,
+    id: InstanceId,
+    choices: Vec<(ParamPath, ParamValue)>,
+    blobs: Vec<prism_core::tool::Blob>,
+    progress: Progress,
+) {
     commit_pending_guides(s);
     let (Some(eng), Some(_)) = (s.engine.cloned(), s.session.doc.rec()) else {
         return;
@@ -163,7 +176,7 @@ pub(crate) fn choose(
     };
     crate::desktop::tool_list::follow_an_edit_of(s, id);
     if s.session.doc.is_pending(id) {
-        let committed = s.commit_pending(id, Change::recorded(progress), |pending| {
+        let committed = s.commit_pending(id, Change::recorded(progress), blobs, |pending| {
             pending.change_params(def, |params| {
                 apply_choices(def, params, &choices, ctx.as_ref())
             })
@@ -175,6 +188,9 @@ pub(crate) fn choose(
     }
     let mut chosen = Ok(());
     s.apply_to_instance(id, progress, |rec| {
+        for blob in blobs {
+            rec.put_blob(blob);
+        }
         if let Some(inst) = rec.find_mut(id) {
             chosen = inst.change_params(def, |params| {
                 apply_choices(def, params, &choices, ctx.as_ref())
@@ -311,10 +327,11 @@ pub(crate) fn set_param(
     x: f32,
     progress: Progress,
 ) {
-    let Field::Param { path, comp } = field.into() else {
-        return masks::set_density(s, id, x, progress);
-    };
-    write_param(s, id, &path, progress, |v| set_at(v, comp, x));
+    match field.into() {
+        Field::Param { path, comp } => write_param(s, id, &path, progress, |v| set_at(v, comp, x)),
+        Field::Density => masks::set_density(s, id, x, progress),
+        Field::Amount => crate::presets::set_amount(s, id, x, progress),
+    }
 }
 
 pub(crate) fn set_param_value(

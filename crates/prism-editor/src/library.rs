@@ -3,7 +3,7 @@ use crate::jobs::Jobs;
 use crate::open::RawDefaults;
 use crate::state::EngineEpoch;
 use cleanup::{Cleanup, Plan};
-use edit_files::EditFiles;
+pub(crate) use edit_files::EditFiles;
 pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
 use prism_core::io::IoError;
@@ -2289,7 +2289,7 @@ pub(crate) fn read_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use prism_core::edit::SourceRef;
     use prism_core::io::CatalogStore;

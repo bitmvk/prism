@@ -1468,6 +1468,97 @@ fn closing_a_photo_remakes_a_thumbnail_that_is_no_longer_on_disk() {
     assert_eq!(previews_read_back_to_make_a_thumbnail(&mut rt), 1);
 }
 
+fn make_the_open_photo_hdr(rt: &mut Rt) {
+    rt.update(|s, _| crate::dynamic_range::set(s, prism_core::DynamicRange::Hdr));
+    settle(rt, "drawn as HDR", idle);
+}
+
+#[test]
+fn a_photo_stays_hdr_when_opened_again_and_its_thumbnail_is_its_sdr_picture() {
+    let dir = temp_dir("hdr-thumbnail");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    let a = photo_id(&rt.state, "fake:a");
+    let thumb = |rt: &mut Rt| {
+        leave_editor(rt);
+        settle(rt, "left", idle);
+        thumb_brightness(rt, a)
+    };
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 2.0);
+    settle(&mut rt, "edited", idle);
+    let sdr = thumb(&mut rt);
+
+    open_from_library(&mut rt, "fake:a");
+    rt.update(|s, _| {
+        crate::dynamic_range::follow_the_screen(s, rune::EdrHeadroom::new(4.0, 4.0, None));
+    });
+    make_the_open_photo_hdr(&mut rt);
+    assert!(rt.state.preview.holds_hdr());
+    let hdr = thumb(&mut rt);
+    assert!((hdr - sdr).abs() < 1.5, "{hdr}, not {sdr}");
+
+    open_from_library(&mut rt, "fake:a");
+    assert_eq!(
+        crate::dynamic_range::of_the_photo(&rt.state),
+        prism_core::DynamicRange::Hdr
+    );
+    assert!(rt.state.preview.holds_hdr());
+}
+
+#[test]
+fn a_batch_exports_each_photo_in_its_own_range() {
+    use crate::dynamic_range::tests::{PQ_TRANSFER, nclx_transfer};
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    rt.state.settings.export_format = crate::export::FileFormat::Heic;
+    open_from_library(&mut rt, "fake:c");
+    make_the_open_photo_hdr(&mut rt);
+    leave_editor(&mut rt);
+    settle(&mut rt, "left", idle);
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
+    tap(&mut rt, "library-export");
+    settle(&mut rt, "exported", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(
+        toast_text(&rt.state),
+        "Exported 2 photos (1 as JPEG: this phone can't write HEIC)"
+    );
+    let files = media.exports.files.lock().unwrap().clone();
+    let mut names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a.jpg", "c.avif"]);
+    let hdr = files.iter().find(|f| f.name == "c.avif").unwrap();
+    assert_eq!(nclx_transfer(&hdr.bytes), PQ_TRANSFER);
+}
+
+#[test]
+fn hdr_exports_have_their_own_format_and_space_in_settings() {
+    use crate::export::{ColorSpaceChoice, FileFormat};
+    let mut rt = app_on(phone(), None);
+    tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
+    tap(&mut rt, "settings-cat-export");
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_HDR_FORMAT,
+        "jxl",
+    );
+    choose(
+        &mut rt,
+        crate::settings_ui::keys::SETTING_EXPORT_HDR_SPACE,
+        "hlg",
+    );
+    let s = &rt.state.settings;
+    assert_eq!(s.export_hdr_format, FileFormat::Jxl);
+    assert_eq!(s.export_hdr_space, ColorSpaceChoice::Rec2100Hlg);
+    assert_eq!(s.export_format, FileFormat::Jpeg);
+    assert_eq!(s.export_color_space, ColorSpaceChoice::Srgb);
+}
+
 fn the_engines_data_changes(rt: &mut Rt) {
     rt.update(|s, _| s.the_engines_output_changed(|_| {}));
     settle(rt, "drawn again", idle);

@@ -508,7 +508,9 @@ fn add_source(s: &mut State, address: Address, index: Index) {
     keep(s);
     s.sources.adding = None;
     s.lib.settings.dialog = None;
-    s.lib.settings.open_source(text);
+    s.lib
+        .settings
+        .open_sub_page(crate::settings_ui::SubPage::Source(text));
 }
 
 pub(crate) fn set_on(s: &mut State, address: &str, on: bool) {
@@ -535,7 +537,7 @@ pub(crate) fn remove(s: &mut State, address: &str) {
     }
     s.sources.sources.retain(|src| src.address != address);
     keep(s);
-    s.lib.settings.close_source();
+    s.lib.settings.close_sub_page();
     reload(s);
 }
 

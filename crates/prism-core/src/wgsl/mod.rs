@@ -1,7 +1,11 @@
 use crate::color::WorkingSpace;
+use crate::edit::BlobContent;
+use crate::geom::Mat3;
+use crate::lut::{LogCurve, Lut3d, LutCurve, size_of_lut};
 use crate::oklab::oklab_tint_of_wheel;
 use crate::params::{ParamKind, ParamSpec, ParamUnit, ParamValue, Params, StraightCurve, Stroke};
 use crate::shared::Shared;
+use crate::tool::Blob;
 use crate::util::ContentHash;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
@@ -237,10 +241,146 @@ block::gpu_block! {
 }
 
 block::gpu_block! {
+    struct CoreLutCurve as "CoreLutCurve" {
+        shape: u32,
+        toe_below_light: f32,
+        toe_below_code: f32,
+        gamma: f32,
+        light_gain: f32,
+        light_lift: f32,
+        per_stop: f32,
+        code_lift: f32,
+        toe_slope: f32,
+        toe_lift: f32,
+    }
+}
+
+block::gpu_block! {
     struct CoreLut3d as "CoreLut3d" {
-        slot: u32,
-        size: u32,
         present: u32,
+        size: u32,
+        first_slice: u32,
+        input: CoreLutCurve,
+        output: CoreLutCurve,
+        working_to_input: Mat3,
+        output_to_working: Mat3,
+        domain_min: [f32; 3],
+        domain_max: [f32; 3],
+        light_of_domain_min: [f32; 3],
+        light_of_domain_max: [f32; 3],
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LutCurveShape {
+    Linear,
+    Gamma,
+    Srgb,
+    Log,
+    LogWithCubeRootToe,
+}
+
+impl block::WgslEnum for LutCurveShape {
+    const ALL: &'static [Self] = &[
+        Self::Linear,
+        Self::Gamma,
+        Self::Srgb,
+        Self::Log,
+        Self::LogWithCubeRootToe,
+    ];
+
+    fn wgsl_name(self) -> &'static str {
+        match self {
+            Self::Linear => "core_internal_lut_linear",
+            Self::Gamma => "core_internal_lut_gamma",
+            Self::Srgb => "core_internal_lut_srgb",
+            Self::Log => "core_internal_lut_log",
+            Self::LogWithCubeRootToe => "core_internal_lut_log_with_cube_root_toe",
+        }
+    }
+
+    fn code(self) -> u32 {
+        self as u32
+    }
+}
+
+impl CoreLutCurve {
+    const LINEAR: Self = Self {
+        shape: LutCurveShape::Linear as u32,
+        toe_below_light: 0.0,
+        toe_below_code: 0.0,
+        gamma: 1.0,
+        light_gain: 1.0,
+        light_lift: 0.0,
+        per_stop: 1.0,
+        code_lift: 0.0,
+        toe_slope: 1.0,
+        toe_lift: 0.0,
+    };
+
+    fn of(curve: LutCurve) -> Self {
+        let logarithmic = |shape: LutCurveShape, log: LogCurve| Self {
+            shape: shape as u32,
+            toe_below_light: log.toe_below as f32,
+            toe_below_code: curve.encode(log.toe_below) as f32,
+            gamma: 1.0,
+            light_gain: log.light_gain as f32,
+            light_lift: log.light_lift as f32,
+            per_stop: log.per_stop as f32,
+            code_lift: log.code_lift as f32,
+            toe_slope: log.toe_slope as f32,
+            toe_lift: log.toe_lift as f32,
+        };
+        match curve {
+            LutCurve::Linear => Self::LINEAR,
+            LutCurve::Srgb => Self {
+                shape: LutCurveShape::Srgb as u32,
+                ..Self::LINEAR
+            },
+            LutCurve::Gamma(gamma) => Self {
+                shape: LutCurveShape::Gamma as u32,
+                gamma: gamma as f32,
+                ..Self::LINEAR
+            },
+            LutCurve::Log(log) => logarithmic(LutCurveShape::Log, log),
+            LutCurve::LogWithCubeRootToe { log } => {
+                logarithmic(LutCurveShape::LogWithCubeRootToe, log)
+            }
+        }
+    }
+}
+
+impl CoreLut3d {
+    const ABSENT: Self = Self {
+        present: 0,
+        size: 0,
+        first_slice: 0,
+        input: CoreLutCurve::LINEAR,
+        output: CoreLutCurve::LINEAR,
+        working_to_input: Mat3::IDENTITY,
+        output_to_working: Mat3::IDENTITY,
+        domain_min: [0.0; 3],
+        domain_max: [1.0; 3],
+        light_of_domain_min: [0.0; 3],
+        light_of_domain_max: [1.0; 3],
+    };
+
+    fn of(lut: &Lut3d, size: usize, first_slice: u32, working: &WorkingSpace) -> Self {
+        let matrices = lut.matrices(working);
+        let [light_of_domain_min, light_of_domain_max] = lut.light_of_the_domain();
+        Self {
+            present: 1,
+            size: size as u32,
+            first_slice,
+            input: CoreLutCurve::of(lut.input.curve()),
+            output: CoreLutCurve::of(lut.output.curve()),
+            working_to_input: matrices.working_to_input,
+            output_to_working: matrices.output_to_working,
+            domain_min: lut.domain.min,
+            domain_max: lut.domain.max,
+            light_of_domain_min,
+            light_of_domain_max,
+        }
     }
 }
 
@@ -267,12 +407,13 @@ fn core_block<B: block::GpuBlock>() -> WTy {
     B::ty()
 }
 
-pub(crate) fn core_param_structs() -> [WTy; 6] {
+pub(crate) fn core_param_structs() -> [WTy; 7] {
     [
         core_block::<CoreRange>(),
         core_block::<CoreWheel>(),
         core_block::<CoreCurve>(),
         core_block::<CoreGradient>(),
+        core_block::<CoreLutCurve>(),
         core_block::<CoreLut3d>(),
         core_block::<CoreDataRef>(),
     ]
@@ -494,7 +635,6 @@ pub fn tool_decls(specs: &[ParamSpec], binding: u32, uniform: &str) -> (String, 
 }
 
 pub(crate) type AtlasRowFn = Arc<dyn Fn(f32) -> [f32; 4] + Send + Sync>;
-pub(crate) type LutFn = Arc<dyn Fn() -> Vec<[f32; 3]> + Send + Sync>;
 
 struct Lazy<F> {
     content: u64,
@@ -516,10 +656,17 @@ pub(crate) fn strokes_laid_by_this_thread() -> usize {
     STROKES_LAID.with(|n| n.get())
 }
 
+pub(crate) struct PlacedLut {
+    content: u64,
+    pub(crate) samples: Arc<Blob>,
+    pub(crate) size: usize,
+    pub(crate) first_slice: usize,
+}
+
 #[derive(Default)]
 pub struct Resources {
     atlas_rows: Vec<Lazy<AtlasRowFn>>,
-    luts: Vec<Lazy<LutFn>>,
+    luts: Vec<PlacedLut>,
     pub(crate) data: Vec<f32>,
     data_content: std::sync::OnceLock<Option<u64>>,
     dabs_by_stroke: HashMap<u64, std::ops::Range<usize>>,
@@ -527,8 +674,6 @@ pub struct Resources {
 }
 
 pub const ATLAS_WIDTH: usize = 4096;
-pub const LUT_SIZE: usize = 33;
-pub(crate) const LUT_TEXELS: usize = LUT_SIZE * LUT_SIZE * LUT_SIZE;
 
 impl Resources {
     pub(crate) fn reusing_dabs_of(earlier: Option<Arc<Resources>>) -> Self {
@@ -570,12 +715,15 @@ impl Resources {
         (self.atlas_rows.len() - 1) as u32
     }
 
-    fn push_lut(&mut self, content: impl ContentHash, lut: LutFn) -> u32 {
-        self.luts.push(Lazy {
+    fn push_lut(&mut self, content: &BlobContent, samples: Arc<Blob>, size: usize) -> u32 {
+        let first_slice = self.luts.last().map_or(0, |l| l.first_slice + l.size);
+        self.luts.push(PlacedLut {
             content: content.content_hash(),
-            build: lut,
+            samples,
+            size,
+            first_slice,
         });
-        (self.luts.len() - 1) as u32
+        first_slice as u32
     }
 
     pub(crate) fn atlas_content(&self) -> Option<u64> {
@@ -594,19 +742,12 @@ impl Resources {
     }
 
     pub(crate) fn lut_content(&self) -> Option<u64> {
-        content_of(&self.luts)
+        let contents: Vec<u64> = self.luts.iter().map(|l| l.content).collect();
+        (!contents.is_empty()).then(|| contents.content_hash())
     }
 
-    pub(crate) fn luts(&self) -> usize {
-        self.luts.len()
-    }
-
-    pub(crate) fn lut_texels(&self) -> Vec<[f32; 4]> {
-        const OPAQUE: f32 = 1.0;
-        (self.luts.iter())
-            .flat_map(|lut| (lut.build)())
-            .map(|c| [c[0], c[1], c[2], OPAQUE])
-            .collect()
+    pub(crate) fn luts(&self) -> &[PlacedLut] {
+        &self.luts
     }
 
     pub(crate) fn content(&self) -> u64 {
@@ -627,7 +768,7 @@ impl Resources {
 }
 
 pub trait BlobLookup {
-    fn lut(&self, r: &crate::params::BlobRef) -> Option<(crate::edit::BlobContent, LutFn)>;
+    fn lut(&self, r: &crate::params::BlobRef) -> Option<(BlobContent, Arc<Blob>)>;
     fn texels(&self, r: &crate::params::BlobRef) -> BlobTexels;
 }
 
@@ -861,17 +1002,14 @@ fn write_value(
             };
             put_block(buf, off, &list);
         }
-        (K::Lut3d, V::Blob(r)) => {
-            const NO_SLOT: u32 = 0;
-            let slot = (r.as_ref())
-                .and_then(|r| cx.blobs.lut(r))
-                .map(|(content, l)| cx.res.push_lut(("lut", content, LUT_SIZE), l));
-            let lut = CoreLut3d {
-                slot: slot.unwrap_or(NO_SLOT),
-                size: LUT_SIZE as u32,
-                present: slot.is_some() as u32,
-            };
-            put_block(buf, off, &lut);
+        (_, V::Lut3d(lut)) => {
+            let placed = lut.as_ref().and_then(|lut| {
+                let (content, samples) = cx.blobs.lut(&lut.samples)?;
+                let size = size_of_lut(&samples)?;
+                let first_slice = cx.res.push_lut(&content, samples, size);
+                Some(CoreLut3d::of(lut, size, first_slice, cx.working))
+            });
+            put_block(buf, off, &placed.unwrap_or(CoreLut3d::ABSENT));
         }
         (_, V::Blob(r)) => {
             let texels = r
@@ -1617,7 +1755,7 @@ mod tests {
     struct NoBlobs;
 
     impl BlobLookup for NoBlobs {
-        fn lut(&self, _: &crate::params::BlobRef) -> Option<(crate::edit::BlobContent, LutFn)> {
+        fn lut(&self, _: &crate::params::BlobRef) -> Option<(BlobContent, Arc<Blob>)> {
             None
         }
         fn texels(&self, _: &crate::params::BlobRef) -> BlobTexels {

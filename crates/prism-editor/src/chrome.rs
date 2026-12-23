@@ -1,5 +1,6 @@
 use crate::UiIcon;
 use crate::frame_metrics::{Measured, WindowRect};
+use crate::snapshots::StackTab;
 use crate::{
     Anim, Color, Drag, Easing, El, InstanceId, Kit, MotionCurve, Phase, Pixels, Place, ScrollSpec,
     Shadow, StageAnim, StageTarget, State, Transition, Tx, chrome_target, close_open_panel, col,
@@ -389,7 +390,39 @@ pub(crate) fn header(s: &State) -> El {
         .child(open)
         .child(el().grow(1.0))
         .children(history::buttons(s))
+        .children(
+            (keeps_of_the_edit(s).into_iter().filter(|_| has_photo)).map(|keep| {
+                header_button(s, keep.key, keep.icon, keep.label, false).on_press(keep.press)
+            }),
+        )
         .child(export)
+}
+
+pub(crate) struct KeepTheEdit {
+    pub(crate) key: &'static str,
+    pub(crate) icon: UiIcon,
+    pub(crate) label: &'static str,
+    pub(crate) press: fn(&mut State),
+}
+
+pub(crate) fn keeps_of_the_edit(s: &State) -> Vec<KeepTheEdit> {
+    if s.masks.open() {
+        return Vec::new();
+    }
+    vec![
+        KeepTheEdit {
+            key: crate::snapshots_ui::keys::SAVE_BUTTON,
+            icon: UiIcon::Snapshot,
+            label: crate::snapshots_ui::SAVE,
+            press: crate::snapshots::take,
+        },
+        KeepTheEdit {
+            key: crate::presets_ui::keys::SAVE_BUTTON,
+            icon: UiIcon::SaveAsPreset,
+            label: crate::presets_ui::SAVE_AS_PRESET,
+            press: crate::presets::start_saving,
+        },
+    ]
 }
 
 pub(crate) fn stack_cell(s: &State) -> El {
@@ -409,6 +442,7 @@ pub(crate) fn tap_stack(s: &mut State) {
         s.close_panels();
         return;
     }
+    s.snapshots.tab = StackTab::Stack;
     s.open_panel(EditorPanel::Stack);
 }
 
@@ -539,13 +573,17 @@ pub(crate) fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
         .rec()
         .unwrap_or_else(|| panic!("panel_view shows {view:?} only with a photo open"));
     let built = match view {
-        PanelView::Stack => Some(stack_panel(s, eng, rec)),
+        PanelView::Stack => Some(match (place(s), s.snapshots.tab) {
+            (Place::Stack, StackTab::Snapshots) => crate::snapshots_ui::panel(s, rec),
+            _ => stack_panel(s, eng, rec),
+        }),
         PanelView::Tool(id) => tool_panel(s, eng, id, k, width, scale),
         PanelView::Raw => raw_panel(s, eng, rec, k, width, scale),
         PanelView::Layer(id) => masks::layer_panel(s, id, k, width, scale),
         PanelView::MaskFeather(id) => masks::feather_panel(s, id, k, width, scale),
         PanelView::MaskLayers(id) => masks::layers_panel(s, id),
         PanelView::Tools => Some(tool_row::tools_panel(s, eng)),
+        PanelView::Presets => Some(crate::presets_ui::panel(s, k, width, scale)),
         PanelView::Hidden => None,
     };
     built.unwrap_or_else(|| {
@@ -673,6 +711,7 @@ pub(crate) enum EditorPanel {
     Closed,
     Stack,
     Tools,
+    Presets,
     Raw { lens_profiles: bool },
 }
 
@@ -686,6 +725,7 @@ pub(crate) enum PanelView {
     MaskFeather(InstanceId),
     MaskLayers(InstanceId),
     Tools,
+    Presets,
 }
 
 pub(crate) fn panel_view(s: &State) -> PanelView {
@@ -713,6 +753,7 @@ fn editor_panel_view(s: &State) -> PanelView {
     match (s.panel(), tool) {
         (EditorPanel::Stack, _) => PanelView::Stack,
         (EditorPanel::Tools, _) => PanelView::Tools,
+        (EditorPanel::Presets, _) => PanelView::Presets,
         (EditorPanel::Closed | EditorPanel::Raw { .. }, Some(id)) => PanelView::Tool(id),
         (EditorPanel::Raw { .. }, None) if rec.raw().is_some() => PanelView::Raw,
         (EditorPanel::Closed | EditorPanel::Raw { .. }, None) => PanelView::Hidden,

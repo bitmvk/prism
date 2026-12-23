@@ -92,7 +92,7 @@ fn hazy_sky_over_a_dark_ridge(_: u32, y: u32) -> [f32; 3] {
 }
 
 fn luma([r, g, b, _]: [f32; 4]) -> f32 {
-    0.2627 * r + 0.678 * g + 0.0593 * b
+    wide_luminance([r, g, b])
 }
 
 #[test]

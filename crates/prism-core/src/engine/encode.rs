@@ -1,4 +1,5 @@
 use super::*;
+use crate::color::DynamicRange;
 
 pub(crate) struct EncodeTarget<'t> {
     pub(crate) texture: &'t wgpu::Texture,
@@ -26,8 +27,32 @@ fn writes_codes(format: wgpu::TextureFormat) -> bool {
 }
 
 pub(crate) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const HDR_DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+pub(crate) fn display_format_of(output: &OutputTarget) -> wgpu::TextureFormat {
+    match (&output.space.transfer, output.dynamic_range()) {
+        (TransferFn::Linear, DynamicRange::Hdr) => HDR_DISPLAY_FORMAT,
+        _ => DISPLAY_FORMAT,
+    }
+}
+
+pub(super) fn is_a_display_format(format: wgpu::TextureFormat) -> bool {
+    [DISPLAY_FORMAT, HDR_DISPLAY_FORMAT].contains(&format)
+}
 
 pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
+    display_texture_in(gpu, size, DISPLAY_FORMAT)
+}
+
+pub fn display_texture_in(
+    gpu: &GpuContext,
+    size: Size,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    assert!(
+        is_a_display_format(format),
+        "{format:?} is not a display format"
+    );
     gpu.create_texture(&wgpu::TextureDescriptor {
         label: Some("display"),
         size: wgpu::Extent3d {
@@ -38,12 +63,12 @@ pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
         mip_level_count: super::display_mips::display_mip_levels(size),
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: DISPLAY_FORMAT,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
-        view_formats: crate::gpu::srgb_view_of(DISPLAY_FORMAT),
+        view_formats: crate::gpu::srgb_view_of(format),
     })
     .handed_to_the_caller()
 }

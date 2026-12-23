@@ -31,6 +31,7 @@ resvg = { version = "0.50", default-features = false, features = ["raster-images
 image.workspace = true
 jpeg-decoder = { version = "0.3", default-features = false }
 serde.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_json.workspace = true
 twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
 
@@ -41,6 +42,7 @@ rune = { workspace = true, features = ["native-file-dialog"] }
 prism-core = { path = "../prism-core", features = ["test-util"] }
 prism-ml = { path = "../prism-ml", features = ["test-util"] }
 sha2 = "0.10"
+half.workspace = true
 rune = { workspace = true, features = ["test-support"] }
 
 [build-dependencies]

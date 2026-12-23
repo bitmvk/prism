@@ -3,7 +3,8 @@ use crate::cache::{AnalysisBaseKey, AnalysisDevelop, Key, ProxyContentKey, Worki
 use crate::color::{BitDepth, OutputTarget, WorkingSpace};
 use crate::edit::{EditRecord, InstanceId, index_holding, index_holding_mask};
 use crate::engine::{
-    EncodeTarget, Engine, ReadView, RenderRequest, RenderStats, Spaces, display_texture,
+    EncodeTarget, Engine, ReadView, RenderRequest, RenderStats, Spaces, display_format_of,
+    display_texture, display_texture_in,
 };
 use crate::error::{EngineError, Result};
 use crate::exec::proxy_content_key;
@@ -304,7 +305,8 @@ impl Target for Display {
         if out.size().w == 0 || out.size().h == 0 {
             return Err(EngineError::EmptyRegion);
         }
-        let tex = display_texture(eng.gpu(), out.size());
+        let format = display_format_of(rec.output());
+        let tex = display_texture_in(eng.gpu(), out.size(), format);
         let view = crate::engine::mip_zero_view(&tex);
         let into = EncodeTarget {
             texture: &tex,

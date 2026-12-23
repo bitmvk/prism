@@ -4,16 +4,16 @@ use crate::gpu::GpuContext;
 use crate::lock::Leaf;
 
 const WORKGROUP_SIDE: u32 = 8;
-const STRIDE_UNIFORM_BYTES: usize = 16;
+const HOW_UNIFORM_BYTES: usize = 16;
 
 pub(crate) struct SampleEvery {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
-    latest_stride: Leaf<Option<StrideUniform>>,
+    latest_how: Leaf<Option<HowUniform>>,
 }
 
-struct StrideUniform {
-    stride: u32,
+struct HowUniform {
+    how: [u32; 2],
     buffer: wgpu::Buffer,
 }
 
@@ -74,20 +74,21 @@ impl SampleEvery {
         Self {
             pipeline,
             layout,
-            latest_stride: Leaf::default(),
+            latest_how: Leaf::default(),
         }
     }
 
-    fn stride_buffer(&self, gpu: &GpuContext, stride: u32) -> wgpu::Buffer {
-        let mut latest = self.latest_stride.lock();
-        if let Some(uniform) = latest.as_ref().filter(|u| u.stride == stride) {
+    fn how_buffer(&self, gpu: &GpuContext, stride: u32, holds_light: bool) -> wgpu::Buffer {
+        let mut latest = self.latest_how.lock();
+        let how = [stride, u32::from(holds_light)];
+        if let Some(uniform) = latest.as_ref().filter(|u| u.how == how) {
             return uniform.buffer.clone();
         }
-        let mut block = [0u8; STRIDE_UNIFORM_BYTES];
-        block[..size_of::<u32>()].copy_from_slice(&stride.to_le_bytes());
+        let mut block = [0u8; HOW_UNIFORM_BYTES];
+        block[..size_of_val(&how)].copy_from_slice(bytemuck::bytes_of(&how));
         let buffer = crate::gpu::uniform(gpu, &block);
-        *latest = Some(StrideUniform {
-            stride,
+        *latest = Some(HowUniform {
+            how,
             buffer: buffer.clone(),
         });
         buffer
@@ -101,11 +102,11 @@ fn sampled_size(width: u32, height: u32, stride: u32) -> Size {
 impl Engine {
     pub fn display_sampled_every(&self, display: &wgpu::Texture, stride: u32) -> wgpu::Texture {
         assert!(stride >= 1, "a stride of {stride} samples no texel");
-        assert_eq!(
-            display.format(),
-            wgpu::TextureFormat::Rgba8Unorm,
-            "only a display texture is sampled, so its codes are copied unchanged"
+        assert!(
+            super::encode::is_a_display_format(display.format()),
+            "only a display texture is sampled"
         );
+        let holds_light = display.format() == super::encode::HDR_DISPLAY_FORMAT;
         let size = sampled_size(display.width(), display.height(), stride);
         let gpu = &self.gpu;
         let sampled = gpu
@@ -127,7 +128,7 @@ impl Engine {
             })
             .handed_to_the_caller();
         let pass = self.sample_every.get_or_init(|| SampleEvery::new(gpu));
-        let stride_buffer = pass.stride_buffer(gpu, stride);
+        let how_buffer = pass.how_buffer(gpu, stride, holds_light);
         let group = gpu.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sample every"),
             layout: &pass.layout,
@@ -146,7 +147,7 @@ impl Engine {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: stride_buffer.as_entire_binding(),
+                    resource: how_buffer.as_entire_binding(),
                 },
             ],
         });

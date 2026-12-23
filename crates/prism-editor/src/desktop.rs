@@ -364,6 +364,10 @@ fn top_bar(s: &State) -> El {
             Dir::Redo,
         ))
         .child(el().w(8.0))
+        .children(crate::chrome::keeps_of_the_edit(s).into_iter().map(|keep| {
+            let button = bar_button(s, keep.key, keep.icon, keep.label);
+            dimmed(button.on_press(keep.press), has_photo)
+        }))
         .child(dimmed(before_after, has_photo))
         .child(export)
         .child(
@@ -432,7 +436,9 @@ fn resizer(side: Side) -> El {
 pub(crate) enum SectionId {
     Navigator,
     Stack,
+    Snapshots,
     History,
+    Presets,
     Tool(tool_list::ListedIn, ToolId),
 }
 
@@ -441,15 +447,19 @@ impl SectionId {
         match self {
             SectionId::Navigator => "desk-section-navigator".into(),
             SectionId::Stack => "desk-section-stack".into(),
+            SectionId::Snapshots => "desk-section-snapshots".into(),
             SectionId::History => "desk-section-history".into(),
+            SectionId::Presets => "desk-section-presets".into(),
             SectionId::Tool(_, tool) => format!("desk-tool-{tool}"),
         }
     }
 
     fn open_by_default(&self) -> bool {
         match self {
-            SectionId::Navigator | SectionId::Stack | SectionId::History => true,
-            SectionId::Tool(..) => false,
+            SectionId::Navigator | SectionId::Stack | SectionId::Snapshots | SectionId::History => {
+                true
+            }
+            SectionId::Presets | SectionId::Tool(..) => false,
         }
     }
 
@@ -524,7 +534,7 @@ fn side_column(key: &str, side: Side, w: f32) -> El {
         .min_h(0.0)
         .fill(side_fill())
         .label(match side {
-            Side::Left => "Stack and history",
+            Side::Left => "Stack, snapshots and history",
             Side::Right => "Adjustments",
         })
 }
@@ -546,6 +556,12 @@ fn left_panel(s: &State) -> El {
         .child(section(s, SectionId::Stack, stack_title, || {
             stack_list::list(s, eng, rec)
         }))
+        .child(section(
+            s,
+            SectionId::Snapshots,
+            crate::snapshots_ui::TITLE,
+            || crate::snapshots_ui::list(s, rec),
+        ))
         .child(section(s, SectionId::History, "History", || {
             history_list::list(s)
         }))
@@ -588,7 +604,7 @@ fn right_panel(s: &State, k: &Kit, scale: f32) -> El {
 
 fn shown_above_the_tool_list(s: &State, view: PanelView) -> bool {
     match view {
-        PanelView::Hidden | PanelView::Stack | PanelView::Tools => false,
+        PanelView::Hidden | PanelView::Stack | PanelView::Tools | PanelView::Presets => false,
         PanelView::Tool(id) => !tool_list::opens_in_place(s, id),
         PanelView::Raw
         | PanelView::Layer(_)

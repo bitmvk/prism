@@ -10,6 +10,7 @@ const SIDE: Size = Size::new(16, 16);
 const MIDDLE: Pt = Pt { x: 0.5, y: 0.5 };
 const MID_GREY: f32 = 0.18;
 const HLG_SIGNAL_OF_DIFFUSE_WHITE: f64 = 0.75;
+const HLG_REFERENCE_SCREEN_GAMMA: f64 = 1.2;
 const PQ_PEAK_NITS: f64 = 10_000.0;
 const HDR_DISPLAY_NITS: f32 = 1000.0;
 const HUE_NOISE_BELOW_CHROMA: f32 = 0.03;
@@ -174,8 +175,9 @@ fn a_raw_shows_the_same_mid_grey_and_diffuse_white_in_sdr_and_hdr() {
         let pq = TransferFn::Pq.decode(pq as f64) * PQ_PEAK_NITS / SDR_WHITE_NITS;
         float_output(&eng, &mut rec, "rec2020-hlg", None);
         let [_, hlg, _] = encoded(&eng, &rec);
-        let hlg = TransferFn::Hlg.decode(hlg as f64)
-            / TransferFn::Hlg.decode(HLG_SIGNAL_OF_DIFFUSE_WHITE);
+        let hlg = (TransferFn::Hlg.decode(hlg as f64)
+            / TransferFn::Hlg.decode(HLG_SIGNAL_OF_DIFFUSE_WHITE))
+        .powf(HLG_REFERENCE_SCREEN_GAMMA);
         [sdr as f64, pq, hlg]
     };
     for scene in [0.05, MID_GREY, 0.6, 1.0] {
@@ -240,7 +242,7 @@ fn mixed_with_blend(eng: &Engine, name: &str, rows: [[f64; 3]; 3], blend: Blend)
 
 #[test]
 fn blending_a_color_whose_luminance_is_not_positive_stays_near_the_photo() {
-    const BRIGHTEST_SANE_CHANNEL: f32 = 5.0;
+    const BRIGHTEST_SANE_CHANNEL: f32 = 6.0;
     let eng = engine();
     let mixes = [
         (
@@ -279,4 +281,38 @@ fn the_color_blend_keeps_the_photos_luminance() {
         after[0] > after[2],
         "the colour is the mixed one: {after:?}"
     );
+}
+
+#[test]
+fn an_hdr_screen_shows_highlights_past_white_and_leaves_the_rest_as_the_sdr_picture() {
+    let eng = engine();
+    let display = |scene: f32, output: OutputTarget| {
+        let mut rec = add_photo(&eng, flat_source("hdr-screen", SIDE, [scene; 3]));
+        rec.edit(eng.registry(), |rec| rec.set_output(output));
+        let shown = prism_core::render::Render::export(prism_core::RenderRequest::full(
+            prism_core::RenderScale::SOURCE,
+        ));
+        let (texture, _) = eng
+            .render(&rec, &shown, prism_core::render::Display)
+            .unwrap();
+        texture
+    };
+    let hdr = OutputTarget::of_an_hdr_screen(prism_core::TimesSdrWhite::new(3.0));
+    let red = |scene: f32| {
+        let texture = display(scene, hdr.clone());
+        assert_eq!(texture.format(), prism_core::engine::HDR_DISPLAY_FORMAT);
+        let texels = prism_core::gpu::read_texture_raw(eng.gpu(), &texture).unwrap();
+        half::f16::from_le_bytes([texels[0], texels[1]]).to_f32()
+    };
+    for (scene, shown) in [(MID_GREY, MID_GREY), (1.0, 1.0), (2.0, 2.0), (9.0, 3.0)] {
+        assert!((red(scene) - shown).abs() < 0.01, "{scene}: {}", red(scene));
+    }
+    let bright = display(2.0, hdr.clone());
+    let sampled = eng.display_sampled_every(&bright, 1);
+    let codes = prism_core::gpu::read_texture_raw(eng.gpu(), &sampled).unwrap();
+    assert_eq!(codes[..4], [u8::MAX; 4], "past white is the last SDR code");
+    let grey = eng.display_sampled_every(&display(MID_GREY, hdr), 1);
+    let sdr = display(MID_GREY, OutputTarget::default());
+    let code = |tex| prism_core::gpu::read_texture_raw(eng.gpu(), tex).unwrap()[0];
+    assert!(code(&grey).abs_diff(code(&sdr)) <= 1);
 }

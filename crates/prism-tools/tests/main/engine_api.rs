@@ -1227,24 +1227,13 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "looks"));
 
-    let cube = |f: fn(f32) -> f32| {
-        let mut s = String::from("LUT_3D_SIZE 2\n");
-        for b in 0..2 {
-            for g in 0..2 {
-                for r in 0..2 {
-                    s += &format!("{} {} {}\n", f(r as f32), f(g as f32), f(b as f32));
-                }
-            }
-        }
-        prism_core::engine::parse_cube(&s).unwrap()
-    };
     type Case = (fn(f32) -> f32, bool);
     let cases: [Case; 2] = [(|v| v, false), (|v| 1.0 - v, true)];
     for (f, invert) in cases {
         let mut rec = pattern_record(&eng, "looks");
-        let lut = cube(f);
+        let lut = cube_blob(2, |rgb| rgb.map(f));
         push(&eng, &mut rec, "bitmvk.lut", |p| {
-            p.set("lut", ParamValue::Blob(Some(lut.content_ref())))
+            p.set("lut", srgb_lut(&lut))
         });
         rec.edit(eng.registry(), |rec| rec.put_blob(lut));
         let out = render(&eng, &rec);
@@ -1309,11 +1298,11 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
                 stops: vec![
                     prism_core::params::RampStop {
                         pos: 0.0,
-                        color: [0.0, 0.0, 0.2],
+                        color: srgb_to_wide([0.0, 0.0, 0.2]),
                     },
                     prism_core::params::RampStop {
                         pos: 1.0,
-                        color: [1.0, 0.9, 0.0],
+                        color: srgb_to_wide([1.0, 0.9, 0.0]),
                     },
                 ],
             },

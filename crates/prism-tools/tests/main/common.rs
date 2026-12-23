@@ -2,14 +2,16 @@
 
 use prism_core::RenderScale;
 use prism_core::Size;
+use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
+use prism_core::lut::{Lut3d, LutDomain, LutSpace};
 use prism_core::render::{Encoded, Render};
 #[allow(unused_imports)]
 pub use prism_core::testing::{
     Photo, add_photo, flat_source, gpu, mosaic_of_rgb, mosaic_source, mosaic_texels_source,
     rgb_source, rgba_texels_source, temp_dir, with_camera_white_balance,
 };
-use prism_core::tool::{Caller, PerspectiveCrop};
+use prism_core::tool::{Blob, Caller, PerspectiveCrop};
 use prism_core::{
     BitDepth, ColorSpace, DeviceLimits, Engine, OutputTarget, ParamValue, Params, Pt, Registry,
     RenderRequest, ToolId,
@@ -432,6 +434,17 @@ pub fn working_pixels(
     (px.data, px.size, stats.tiles)
 }
 
+pub fn rec2020_pixels(eng: &Engine, rec: &EditRecord, scale: RenderScale) -> Vec<[f32; 4]> {
+    let (pixels, _, _) = working_pixels(eng, rec, scale);
+    pixels
+        .into_iter()
+        .map(|[r, g, b, a]| {
+            let [r, g, b] = wide_to_rec2020([r, g, b]);
+            [r, g, b, a]
+        })
+        .collect()
+}
+
 pub fn wide_gamut_record(
     eng: &Engine,
     name: &str,
@@ -439,7 +452,7 @@ pub fn wide_gamut_record(
     px: impl Fn(u32, u32) -> [f32; 3],
 ) -> Photo {
     let mut img = rgb_source(name, size, px);
-    img.primaries = prism_core::Primaries::REC2020;
+    img.primaries = WorkingSpace::default().primaries;
     add_photo(eng, img)
 }
 
@@ -466,8 +479,26 @@ pub fn wide_colors_through(
     wide_pixels_through(eng, tool, size, |x, _| colors[x as usize], set)
 }
 
-pub fn wide_luminance([r, g, b]: [f32; 3]) -> f32 {
+pub fn rec2020_colors_through(
+    eng: &Engine,
+    tool: &str,
+    colors: &[[f32; 3]],
+    set: impl FnOnce(&mut Params),
+) -> Vec<[f32; 3]> {
+    let colors: Vec<_> = colors.iter().copied().map(rec2020_to_wide).collect();
+    wide_colors_through(eng, tool, &colors, set)
+        .into_iter()
+        .map(wide_to_rec2020)
+        .collect()
+}
+
+pub fn rec2020_luminance([r, g, b]: [f32; 3]) -> f32 {
     0.262_700_2 * r + 0.677_998_1 * g + 0.059_301_7 * b
+}
+
+pub fn wide_luminance(rgb: [f32; 3]) -> f32 {
+    let weights = WorkingSpace::default().to_xyz().0[1];
+    (0..3).map(|c| weights[c] as f32 * rgb[c]).sum()
 }
 
 pub fn wide_oklab(rgb: [f32; 3]) -> [f32; 3] {
@@ -480,6 +511,32 @@ pub fn wide_oklch(rgb: [f32; 3]) -> [f32; 3] {
 
 pub fn wide_from_oklch(lch: [f32; 3]) -> [f32; 3] {
     srgb_to_wide(from_oklch(lch))
+}
+
+pub fn cube_blob(size: usize, color: impl Fn([f32; 3]) -> [f32; 3]) -> Blob {
+    use std::fmt::Write;
+    let last = (size - 1) as f32;
+    let mut text = format!("LUT_3D_SIZE {size}\n");
+    for at in 0..size.pow(3) {
+        let [r, g, b] = color(
+            [at % size, at / size % size, at / (size * size)].map(|index| index as f32 / last),
+        );
+        writeln!(text, "{r} {g} {b}").unwrap();
+    }
+    prism_core::lut::parse_cube(&text).unwrap().samples
+}
+
+pub fn srgb_lut(samples: &Blob) -> ParamValue {
+    lut_between(samples, LutSpace::Srgb, LutSpace::Srgb)
+}
+
+pub fn lut_between(samples: &Blob, input: LutSpace, output: LutSpace) -> ParamValue {
+    ParamValue::Lut3d(Some(Lut3d {
+        samples: samples.content_ref(),
+        domain: LutDomain::default(),
+        input,
+        output,
+    }))
 }
 
 pub fn hue_difference(a: f32, b: f32) -> f32 {
@@ -507,26 +564,26 @@ pub fn assert_near(got: [f32; 3], wanted: [f32; 3], tolerance: f32, what: &str) 
     }
 }
 
-fn multiplied(rows: [[f32; 3]; 3], [r, g, b]: [f32; 3]) -> [f32; 3] {
-    rows.map(|row| row[0] * r + row[1] * g + row[2] * b)
+fn converted(from: &Primaries, to: &Primaries, rgb: [f32; 3]) -> [f32; 3] {
+    rgb_matrix(from, to)
+        .apply(rgb.map(f64::from))
+        .map(|v| v as f32)
 }
 
 pub fn wide_to_srgb(rgb: [f32; 3]) -> [f32; 3] {
-    const REC2020_TO_REC709: [[f32; 3]; 3] = [
-        [1.660_491, -0.587_641_1, -0.072_849_86],
-        [-0.124_550_47, 1.132_899_9, -0.008_349_422],
-        [-0.018_150_763, -0.100_578_9, 1.118_729_7],
-    ];
-    multiplied(REC2020_TO_REC709, rgb)
+    converted(&WorkingSpace::default().primaries, &Primaries::REC709, rgb)
 }
 
 pub fn srgb_to_wide(rgb: [f32; 3]) -> [f32; 3] {
-    const REC709_TO_REC2020: [[f32; 3]; 3] = [
-        [0.627_403_9, 0.329_283_03, 0.043_313_07],
-        [0.069_097_29, 0.919_540_4, 0.011_362_315],
-        [0.016_391_44, 0.088_013_306, 0.895_595_25],
-    ];
-    multiplied(REC709_TO_REC2020, rgb)
+    converted(&Primaries::REC709, &WorkingSpace::default().primaries, rgb)
+}
+
+pub fn wide_to_rec2020(rgb: [f32; 3]) -> [f32; 3] {
+    converted(&WorkingSpace::default().primaries, &Primaries::REC2020, rgb)
+}
+
+pub fn rec2020_to_wide(rgb: [f32; 3]) -> [f32; 3] {
+    converted(&Primaries::REC2020, &WorkingSpace::default().primaries, rgb)
 }
 
 pub fn assert_tiles_render_like_the_whole(

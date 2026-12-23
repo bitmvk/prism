@@ -94,6 +94,16 @@ pub(crate) fn give_the_photo_to(s: &mut State, id: InstanceId) {
     }
 }
 
+pub(crate) fn toggle_the_presets(s: &mut State) {
+    let open = SectionId::Presets.is_open(s);
+    SectionId::Presets.set_open(s, !open);
+}
+
+pub(crate) fn open_the_presets(s: &mut State) {
+    tabs::Tab::Edit.go(s);
+    SectionId::Presets.set_open(s, true);
+}
+
 fn unfold(s: &mut State, tool: &ToolId) {
     if another_panel_has_the_photo(s) {
         open_the_section_of(s, tool);
@@ -132,9 +142,9 @@ fn still_belongs_in_its_section(s: &State, open: &OpenTool) -> bool {
     let is_in_this_list = match open {
         OpenTool::Pending(p) => p.place() == place(s) && crate::topmost(s, tool).is_none(),
         OpenTool::Committed(id) => s.session.doc.rec().is_some_and(|rec| {
-            tool_instances(rec.entries_at(place(s)), tool)
+            tools_reached_from(s, rec, place(s))
                 .iter()
-                .any(|(_, i)| i.id() == *id)
+                .any(|i| i.id() == *id)
         }),
     };
     is_in_this_list
@@ -201,7 +211,7 @@ pub(super) fn list(s: &State, k: &Kit, width: f32, scale: f32) -> El {
     ) else {
         return col();
     };
-    let place = place(s);
+    let reached = tools_reached_from(s, rec, place(s));
     let cells = offered(s, eng);
     let ordered = CATEGORIES
         .into_iter()
@@ -215,11 +225,14 @@ pub(super) fn list(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         .px(SIDE_PAD)
         .py(6.0)
         .growth(fold::stack());
+    if listed_in == ListedIn::TheEditTab {
+        c = c.child(presets(s, k, width, scale));
+    }
     for cell in ordered {
         let Cell::Tool(def) = cell else {
             continue;
         };
-        let used = !tool_instances(rec.entries_at(place), &def.id).is_empty();
+        let used = reached.iter().any(|i| i.tool() == &def.id);
         let section = SectionId::Tool(listed_in, def.id.clone());
         c = c.child(tool(s, k, eng, cell, &def.id, &section, used, width, scale));
     }
@@ -238,7 +251,6 @@ fn tool(
     width: f32,
     scale: f32,
 ) -> El {
-    let t = tok::theme(true);
     let (icon_id, _, name) = cell.look();
     let open = section.is_open(s);
     let open_id = instance_shown_for(s, id).filter(|_| open);
@@ -246,47 +258,22 @@ fn tool(
         .and_then(|i| title(s, i))
         .unwrap_or_else(|| name.to_string());
     let pressed = id.clone();
-    let head = row()
-        .w_full()
-        .h(ROW_H)
-        .px(4.0)
-        .gap(8.0)
-        .center_y()
-        .radius(5.0)
-        .expanded(open)
-        .into_button(
-            format!("desk-add-{id}"),
-            name.to_string(),
-            ButtonFeel::Action,
-        )
-        .help(if open { "Collapse" } else { "Open" })
-        .el()
-        .child(fold::chevron(s, open).key(format!("desk-chevron-{id}")))
-        .child(icon(s, icon_id, ROW_ICON).key(format!("desk-icon-{id}")))
-        .child(
-            text(title)
-                .key(format!("desk-name-{id}"))
-                .font(ROW_FONT)
-                .color(t.text)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate()
-                .a11y_hidden(),
-        )
-        .children((used && !open).then(|| {
-            el().size(USED_DOT, USED_DOT)
-                .radius(USED_DOT * 0.5)
-                .fill(tok::accent(0, true))
-                .help("In the stack")
-        }))
-        .children(open_id.into_iter().flat_map(|i| actions(s, i)))
-        .on_press(move |s: &mut State| {
-            if open {
-                fold(s, &pressed);
-            } else {
-                unfold(s, &pressed);
-            }
-        });
+    let head = Head {
+        id: &id.0,
+        icon: icon_id,
+        name,
+        title,
+        open,
+        used,
+        actions: open_id.map_or_else(Vec::new, |i| actions(s, i)),
+    };
+    let head = head.el(s).on_press(move |s: &mut State| {
+        if open {
+            fold(s, &pressed);
+        } else {
+            unfold(s, &pressed);
+        }
+    });
     let mut c = fold::row(col())
         .key(section.key())
         .w_full()
@@ -308,6 +295,111 @@ fn tool(
     c
 }
 
+struct Head<'a> {
+    id: &'a str,
+    icon: crate::IconId<'a>,
+    name: &'a str,
+    title: String,
+    open: bool,
+    used: bool,
+    actions: Vec<El>,
+}
+
+impl Head<'_> {
+    fn el(self, s: &State) -> El {
+        let Self { id, open, .. } = self;
+        row()
+            .w_full()
+            .h(ROW_H)
+            .px(4.0)
+            .gap(8.0)
+            .center_y()
+            .radius(5.0)
+            .expanded(open)
+            .into_button(
+                format!("desk-add-{id}"),
+                self.name.to_string(),
+                ButtonFeel::Action,
+            )
+            .help(if open { "Collapse" } else { "Open" })
+            .el()
+            .child(fold::chevron(s, open).key(format!("desk-chevron-{id}")))
+            .child(icon(s, self.icon, ROW_ICON).key(format!("desk-icon-{id}")))
+            .child(
+                text(self.title)
+                    .key(format!("desk-name-{id}"))
+                    .font(ROW_FONT)
+                    .color(tok::theme(true).text)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .a11y_hidden(),
+            )
+            .children((self.used && !open).then(|| {
+                el().size(USED_DOT, USED_DOT)
+                    .radius(USED_DOT * 0.5)
+                    .fill(tok::accent(0, true))
+                    .help("In the stack")
+            }))
+            .children(self.actions)
+    }
+}
+
+fn action(s: &State, key: String, icon_id: UiIcon, help: &str) -> El {
+    el().size(ACTION, ACTION)
+        .radius(5.0)
+        .center()
+        .into_button(key, help.to_string(), ButtonFeel::Action)
+        .help(help.to_string())
+        .el()
+        .child(icon(s, icon_id, ACTION_ICON))
+}
+
+fn manage(s: &State, kind: crate::shelf::ShelfKind) -> El {
+    let help = format!("Manage {}", kind.several());
+    action(s, crate::strip::keys::manage(kind), UiIcon::Settings, &help)
+        .on_press(move |s: &mut State| crate::settings_ui::open_at(s, kind.settings_page()))
+}
+
+fn presets(s: &State, k: &Kit, width: f32, scale: f32) -> El {
+    let open = SectionId::Presets.is_open(s);
+    let cell = Cell::Presets;
+    let (icon_id, _, name) = cell.look();
+    let on = crate::presets::of_the_photo(s);
+    let mut actions = Vec::new();
+    if open {
+        actions.push(manage(s, crate::shelf::ShelfKind::Presets));
+        actions.extend(on.map(|m| {
+            let id = m.id();
+            let (glyph, help) = crate::presets_ui::eye(m);
+            action(s, crate::presets_ui::keys::TOGGLE.into(), glyph, help)
+                .on_press(move |s: &mut State| toggle_entry(s, id))
+        }));
+    }
+    let head = Head {
+        id: cell.id(),
+        icon: icon_id,
+        name,
+        title: name.to_string(),
+        open,
+        used: on.is_some(),
+        actions,
+    };
+    fold::row(col())
+        .key(SectionId::Presets.key())
+        .w_full()
+        .clip_rounded(0.0)
+        .child(head.el(s).on_press(toggle_the_presets))
+        .children(open.then(|| {
+            fold::body(col())
+                .key("desk-open-presets")
+                .w_full()
+                .pt(4.0)
+                .pb(10.0)
+                .child(crate::presets_ui::body(s, k, width, scale))
+        }))
+}
+
 fn title(s: &State, id: InstanceId) -> Option<String> {
     let (eng, rec, inst) = (s.engine.get()?, s.session.doc.rec()?, s.find_instance(id)?);
     let pending = s.session.doc.is_pending(id);
@@ -326,15 +418,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     let pending = s.session.doc.is_pending(id);
     let committed = siblings(rec, place(s), inst).len();
     let tool_id = inst.tool().clone();
-    let action = |key: String, icon_id: UiIcon, help: String| {
-        el().size(ACTION, ACTION)
-            .radius(5.0)
-            .center()
-            .into_button(key, help.clone(), ButtonFeel::Action)
-            .help(help)
-            .el()
-            .child(icon(s, icon_id, ACTION_ICON))
-    };
+    let action = |key: String, icon_id: UiIcon, help: String| action(s, key, icon_id, &help);
     let live = |e: El| {
         if pending { e.unavailable() } else { e }
     };
@@ -353,7 +437,11 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
             }),
         );
     }
-    out.push(
+    let shelf = crate::tool_panel::shelf_of(def);
+    if let Some(kind) = shelf {
+        out.push(manage(s, kind));
+    }
+    let add_another = || {
         action(
             crate::tool_panel::keys::add_instance(id),
             UiIcon::Add,
@@ -362,16 +450,19 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
         .on_press(move |s: &mut State| {
             s.instance_menu = false;
             add_tool(s, &tool_id);
-        }),
-    );
-    out.push(live(
-        action(
+        })
+    };
+    let reset = || {
+        let reset = action(
             crate::tool_panel::keys::reset(id),
             UiIcon::Reset,
             "Reset".into(),
-        )
-        .on_press(move |s: &mut State| reset_entry(s, id)),
-    ));
+        );
+        live(reset.on_press(move |s: &mut State| reset_entry(s, id)))
+    };
+    if shelf.is_none() {
+        out.extend([add_another(), reset()]);
+    }
     out.push(live(
         action(
             crate::tool_panel::keys::toggle_tool(id),

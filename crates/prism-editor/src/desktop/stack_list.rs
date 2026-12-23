@@ -13,9 +13,8 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
         .key(crate::desktop::keys::DESK_STACK_LIST)
         .w_full()
         .gap(1.0);
-    let top_first: Vec<&StackEntry> = rec.entries_at(place).iter().rev().collect();
     let raw = rec.raw().filter(|_| place == Place::Stack);
-    if top_first.is_empty() && raw.is_none() {
+    if rec.entries_at(place).is_empty() && raw.is_none() {
         return c.child(
             text("No tools yet. Add one from the panel on the right.")
                 .key("desk-stack-empty")
@@ -25,16 +24,7 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 .py(4.0),
         );
     }
-    for e in top_first {
-        c = c.child(entry_row(s, eng, rec, e, place, 0));
-        if let StackEntry::Masked(m) = e
-            && place == Place::Stack
-        {
-            for sub in m.entries().iter().rev() {
-                c = c.child(entry_row(s, eng, rec, sub, Place::Mask(m.id()), 1));
-            }
-        }
-    }
+    c = c.children(entry_rows(s, eng, rec, place, 0));
     if let Some(raw) = raw {
         let demosaic = eng
             .registry()
@@ -78,6 +68,21 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     c
 }
 
+fn entry_rows(s: &State, eng: &Engine, rec: &EditRecord, place: Place, depth: u8) -> Vec<El> {
+    let top_first = rec.entries_at(place).iter().rev();
+    top_first
+        .flat_map(|e| {
+            let inside = match e {
+                StackEntry::Masked(m) => {
+                    entry_rows(s, eng, rec, Place::Mask(m.id()), depth.saturating_add(1))
+                }
+                StackEntry::Tool(_) => Vec::new(),
+            };
+            std::iter::once(entry_row(s, eng, rec, e, place, depth)).chain(inside)
+        })
+        .collect()
+}
+
 fn entry_row(
     s: &State,
     eng: &Engine,
@@ -100,11 +105,13 @@ fn entry_row(
         .unwrap_or_else(|| entry_label(s, eng, rec, entry));
     let (icon_id, enabled) = match entry {
         StackEntry::Tool(inst) => (IconId::Tool(inst.tool()), inst.enabled()),
-        StackEntry::Masked(m) => (IconId::Ui(UiIcon::Mask), m.enabled),
+        StackEntry::Masked(m) => match m.preset() {
+            Some(_) => (IconId::Ui(UiIcon::Preset), m.enabled),
+            None => (IconId::Ui(UiIcon::Mask), m.enabled),
+        },
     };
-    let is_mask = matches!(entry, StackEntry::Masked(_));
     let selected = s.open_committed_tool() == Some(id) || s.masks.open_mask() == Some(id);
-    let open = move |s: &mut State| open_entry(s, id, place, is_mask, missing);
+    let press = move |s: &mut State| open(s, id, missing);
     let toggle = row()
         .key(format!("desk-entry-toggle-{}", id.number()))
         .w(TOGGLE_W)
@@ -179,10 +186,10 @@ fn entry_row(
                 ),
         )
         .child(delete)
-        .on_press(open)
+        .on_press(press)
         .on_double_press(move |s: &mut State, tx: &mut Tx| rename_in_place(s, id, tx))
         .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
-            open_entry_menu(s, id, place, is_mask, missing, &menu_name, at, tx);
+            open_entry_menu(s, id, place, missing, &menu_name, at, tx);
         })
 }
 
@@ -200,19 +207,12 @@ fn rename_in_place(s: &mut State, id: InstanceId, tx: &mut Tx) {
     }
 }
 
-fn open_entry(s: &mut State, id: InstanceId, place: Place, is_mask: bool, missing: bool) {
-    s.session.drags.stack = None;
+fn open(s: &mut State, id: InstanceId, missing: bool) {
     if missing {
+        s.session.drags.stack = None;
         crate::tool_sources_ui::open_missing(s, id);
-    } else if is_mask {
-        masks::enter(s, Some(id));
-    } else if let Place::Mask(mask) = place
-        && s.masks.open_mask() != Some(mask)
-    {
-        masks::enter(s, Some(mask));
-        s.open_the_committed_tool(id);
     } else {
-        switch_instance(s, id);
+        open_entry(s, id);
     }
 }
 
@@ -236,7 +236,6 @@ fn open_entry_menu(
     s: &mut State,
     id: InstanceId,
     place: Place,
-    is_mask: bool,
     missing: bool,
     name: &str,
     at: PointerPress,
@@ -271,7 +270,7 @@ fn open_entry_menu(
         menu,
         at,
         move |s: &mut State, picked: Option<&str>, tx: &mut Tx| match picked {
-            Some("open") => open_entry(s, id, place, is_mask, missing),
+            Some("open") => open(s, id, missing),
             Some("rename") => rename_in_place(s, id, tx),
             Some("toggle") => toggle_entry(s, id),
             Some("up") => {

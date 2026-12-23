@@ -19,7 +19,7 @@ use crate::{
 use prism_core::RenderScale;
 use prism_core::edit::{
     Combine, EditRecord, HeldParams, InstanceId, Mask, MaskLayer, MaskStack, Node, RecordEdit,
-    StackEntry, index_of_entry, walk_entries,
+    StackEntry, walk_entries,
 };
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
@@ -492,7 +492,9 @@ pub(crate) fn set_density(s: &mut State, id: InstanceId, x: f32, progress: Progr
 fn all_masks(rec: &EditRecord) -> Vec<&MaskStack> {
     let mut out = Vec::new();
     walk_entries(rec.stack(), |n, _| {
-        if let Node::Mask(m) = n {
+        if let Node::Mask(m) = n
+            && m.preset().is_none()
+        {
             out.push(m);
         }
         ControlFlow::<()>::Continue(())
@@ -522,6 +524,19 @@ impl MaskNames {
                 .map(str::to_string)
         };
         let masks = all_masks(rec);
+        let mut presets = Vec::new();
+        walk_entries(rec.stack(), |n, _| {
+            if let Node::Mask(m) = n
+                && m.preset().is_some()
+            {
+                let name = match plain == Some(m.id()) {
+                    true => crate::presets_ui::UNNAMED,
+                    false => crate::presets_ui::preset_name(m),
+                };
+                presets.push((m.id(), name.to_string()));
+            }
+            ControlFlow::<()>::Continue(())
+        });
         let mut taken: std::collections::HashSet<String> =
             masks.iter().filter_map(|m| own(m)).collect();
         Self(
@@ -539,6 +554,7 @@ impl MaskNames {
                     });
                     (m.id(), name)
                 })
+                .chain(presets)
                 .collect(),
         )
     }
@@ -765,10 +781,11 @@ fn delete_mask(s: &mut State, id: InstanceId) {
 fn duplicate_mask(s: &mut State, id: InstanceId) {
     let mut copied = None;
     s.apply(Change::COMPLETED, |rec| {
-        let Some(at) = index_of_entry(rec.stack(), id) else {
+        let Some((place, at)) = crate::stack::place_of(rec, id) else {
             return;
         };
-        let StackEntry::Masked(mut m) = rec.adopt(rec.stack()[at].clone()) else {
+        let original = rec.entries_at(place)[at].clone();
+        let StackEntry::Masked(mut m) = rec.adopt(original) else {
             return;
         };
         if let Some(name) = m.name.as_deref().filter(|n| !n.trim().is_empty()) {
@@ -776,7 +793,7 @@ fn duplicate_mask(s: &mut State, id: InstanceId) {
             m.name = Some(MaskNames::of(rec).first_free(&format!("{base} copy")));
         }
         copied = Some(m.id());
-        rec.insert(Place::Stack, at + 1, StackEntry::Masked(m));
+        rec.insert(place, at + 1, StackEntry::Masked(m));
     });
     if copied.is_some() {
         select_mask(s, copied);
@@ -1675,12 +1692,8 @@ fn mask_content(eng: &Engine, rec: &EditRecord, m: &MaskStack) -> u64 {
             _ => None,
         })
         .collect();
-    let pixels_before = reads_pixels(eng, m).then(|| {
-        rec.stack()
-            .iter()
-            .take_while(|e| e.id() != m.id())
-            .collect::<Vec<_>>()
-    });
+    let pixels_before =
+        reads_pixels(eng, m).then(|| crate::stack::entries_rendered_before(rec, m.id()));
     (
         &m.mask,
         mask_path(rec.stack(), m.id()),
@@ -1704,10 +1717,18 @@ fn mask_path(entries: &[StackEntry], id: InstanceId) -> Vec<usize> {
 }
 
 pub(crate) fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &MaskStack> {
-    rec.stack().iter().filter_map(|e| match e {
-        StackEntry::Masked(m) => Some(m),
-        StackEntry::Tool(_) => None,
-    })
+    fn collect<'a>(entries: &'a [StackEntry], masks: &mut Vec<&'a MaskStack>) {
+        for entry in entries {
+            match entry {
+                StackEntry::Masked(m) if m.preset().is_some() => collect(m.entries(), masks),
+                StackEntry::Masked(m) => masks.push(m),
+                StackEntry::Tool(_) => {}
+            }
+        }
+    }
+    let mut masks = Vec::new();
+    collect(rec.stack(), &mut masks);
+    masks.into_iter()
 }
 
 fn pin_keys(s: &mut State) -> &[PinKey] {

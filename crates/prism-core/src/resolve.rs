@@ -364,6 +364,7 @@ impl<'r> Resolved<'r> {
     fn add_mask_stack(&mut self, ms: &MaskStack) -> u64 {
         let MaskStack {
             id: _,
+            kind: _,
             name: _,
             enabled,
             mask,

@@ -13,6 +13,15 @@ fn encode_pq(x: vec3f) -> vec3f {
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3f(78.84375));
 }
 
+const rec2020_luminance: vec3f = vec3f(0.2627, 0.6780, 0.0593);
+const hlg_reference_screen_gamma: f32 = 1.2;
+
+fn hlg_scene_light(shown_on_the_reference_screen: vec3f) -> vec3f {
+    let shown = shown_on_the_reference_screen;
+    let luminance = max(dot(shown, rec2020_luminance), smallest_divisor);
+    return shown * pow(luminance, 1.0 / hlg_reference_screen_gamma - 1.0);
+}
+
 fn hlg(x: f32) -> f32 {
     if (x <= 1.0 / 12.0) { return sqrt(3.0 * x); }
     return 0.17883277 * log(12.0 * x - 0.28466892) + 0.55991073;
@@ -110,7 +119,10 @@ fn encoded(pos: vec4f) -> vec4f {
         case TF_GAMMA: { v = pow(signal, vec3f(1.0 / e.gamma)); }
         case TF_SRGB: { v = core_encode_srgb(signal); }
         case TF_PQ: { v = encode_pq(signal); }
-        case TF_HLG: { v = vec3f(hlg(signal.r), hlg(signal.g), hlg(signal.b)); }
+        case TF_HLG: {
+            let scene = hlg_scene_light(signal);
+            v = min(vec3f(hlg(scene.r), hlg(scene.g), hlg(scene.b)), vec3f(1.0));
+        }
         case TF_ATLAS_TABLE, default: {
             v = vec3f(core_internal_atlas_row(e.row, signal.r).r, core_internal_atlas_row(e.row, signal.g).r, core_internal_atlas_row(e.row, signal.b).r);
         }

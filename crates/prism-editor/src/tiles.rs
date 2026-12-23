@@ -669,7 +669,7 @@ impl TileCache {
         if w == 0 || h == 0 {
             return;
         }
-        let bytes = w as usize * h as usize * 4;
+        let bytes = w as usize * h as usize * image.texel_bytes() as usize;
         self.clock = self.clock.wrapping_add(1);
         let now = self.clock;
         let arrival = match self.entries.get(&slot) {

@@ -44,6 +44,15 @@ impl GpuField for Mat3 {
     }
 }
 
+impl<B: GpuBlock> GpuField for B {
+    fn ty() -> WTy {
+        <B as GpuBlock>::ty()
+    }
+    fn put(&self, buf: &mut [u8], off: usize) {
+        self.write(&mut buf[off..off + B::size()], B::offsets());
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct UniformArray<T, const N: usize>(pub(crate) [T; N]);
 

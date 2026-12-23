@@ -405,9 +405,11 @@ fn curved_row(
     row: impl Fn(u32) -> [f32; 3],
     width: u32,
 ) -> Vec<[f32; 4]> {
-    let mut rec = wide_gamut_record(eng, "curved-row", Size::new(width, 8), |x, _| row(x));
+    let mut rec = wide_gamut_record(eng, "curved-row", Size::new(width, 8), |x, _| {
+        rec2020_to_wide(row(x))
+    });
     push_curves(eng, &mut rec, mode, curves);
-    let mut px = working_pixels(eng, &rec, RenderScale::SOURCE).0;
+    let mut px = rec2020_pixels(eng, &rec, RenderScale::SOURCE);
     px.truncate(width as usize);
     px
 }
@@ -521,8 +523,8 @@ fn light_above_white_is_kept_where_a_curve_leaves_white_alone() {
     }
 }
 
-fn wide_hue([r, g, b, _]: [f32; 4]) -> f32 {
-    oklch(wide_to_srgb([r, g, b]))[2]
+fn hue_of_rec2020([r, g, b, _]: [f32; 4]) -> f32 {
+    oklch(wide_to_srgb(rec2020_to_wide([r, g, b])))[2]
 }
 
 const PHOTOGRAPHED_COLOURS_SRGB: [(&str, [u8; 3]); 8] = [
@@ -545,7 +547,7 @@ fn a_contrast_curve_shifts_hue_less_film_like_than_per_channel() {
     )];
     let colour = |x: u32| {
         let (_, code) = PHOTOGRAPHED_COLOURS_SRGB[x as usize];
-        srgb_to_wide(code.map(|v| srgb_decode(v as f32 / 255.0)))
+        wide_to_rec2020(srgb_to_wide(code.map(|v| srgb_decode(v as f32 / 255.0))))
     };
     let hue_shifts = |mode: &str| -> Vec<f32> {
         let colours = PHOTOGRAPHED_COLOURS_SRGB.len() as u32;
@@ -553,7 +555,7 @@ fn a_contrast_curve_shifts_hue_less_film_like_than_per_channel() {
         (out.iter().zip(0..))
             .map(|(px, x)| {
                 let [r, g, b] = colour(x);
-                let turned = wide_hue(*px) - wide_hue([r, g, b, 1.0]);
+                let turned = hue_of_rec2020(*px) - hue_of_rec2020([r, g, b, 1.0]);
                 ((turned + 180.0).rem_euclid(360.0) - 180.0).abs()
             })
             .collect()

@@ -15,13 +15,13 @@ fn grained(
     scene: impl Fn(u32, u32) -> [f32; 3],
 ) -> Vec<[f32; 4]> {
     eng.set_proxy_enabled(false);
-    let mut rec = wide_gamut_record(eng, "grain", size, scene);
+    let mut rec = wide_gamut_record(eng, "grain", size, |x, y| rec2020_to_wide(scene(x, y)));
     push(eng, &mut rec, GRAIN, |p| {
         for &(key, value) in params {
             p.set(key, value);
         }
     });
-    working_pixels(eng, &rec, scale).0
+    rec2020_pixels(eng, &rec, scale)
 }
 
 fn grained_grey(eng: &Engine, params: &[(&str, f32)], light: f32) -> Vec<[f32; 4]> {
@@ -256,8 +256,10 @@ fn no_amount_is_the_photo_whatever_the_other_sliders_say() {
     let eng = engine();
     let scene = detailed_scene(FIELD);
     let plain = {
-        let rec = wide_gamut_record(&eng, "grain-none", FIELD, &scene);
-        working_pixels(&eng, &rec, RenderScale::SOURCE).0
+        let rec = wide_gamut_record(&eng, "grain-none", FIELD, |x, y| {
+            rec2020_to_wide(scene(x, y))
+        });
+        rec2020_pixels(&eng, &rec, RenderScale::SOURCE)
     };
     let idle = [("size", 6.0), ("color", 70.0)];
     assert!(grained(&eng, &idle, FIELD, RenderScale::SOURCE, &scene) == plain);

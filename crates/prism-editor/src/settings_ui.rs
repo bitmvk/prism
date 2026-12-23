@@ -11,13 +11,15 @@ use crate::export::{
 use crate::export_ui::{self, EdgeEntry, amount_key, medium_key, quality_key, space_key};
 use crate::library_ui::{self, Screen};
 use crate::settings::{PhotoDrag, Settings, UnappliedGuides};
+use crate::shelf::{ShelfId, ShelfKind};
 use crate::value_entry::{dialog_button, dialog_card, dialog_shadow};
 use crate::{ButtonFeel, IntoButton};
 use crate::{Look, State, ToastKind, header_button, icon, modal_layers, takes_presses};
+use prism_core::DynamicRange;
 pub(crate) use rows::{
     Metrics, Tone, action_row, badge_fill, base as row_base, choice_row, disclosure, framed_icon,
     group, hairline, info_row, interactive, lede, note, row_button, section, section_with,
-    switch_row, switch_row_with, title_text, unavailable_row,
+    switch_row, switch_row_with, title_text, unavailable_row, value_row,
 };
 use rune::tok::{self, TextStyle, type_};
 use rune::{
@@ -68,6 +70,22 @@ const CATEGORIES: &[Category] = &[
         summary: raw_summary,
         page: raw_page,
         sub_page_title: no_sub_page,
+    },
+    Category {
+        id: crate::luts_ui::SETTINGS_PAGE,
+        title: "LUTs",
+        icon: UiIcon::Lut,
+        summary: crate::luts_ui::settings_summary,
+        page: crate::luts_ui::settings_page,
+        sub_page_title: crate::luts_ui::page_title,
+    },
+    Category {
+        id: crate::presets_ui::SETTINGS_PAGE,
+        title: "Presets",
+        icon: UiIcon::Preset,
+        summary: crate::presets_ui::settings_summary,
+        page: crate::presets_ui::settings_page,
+        sub_page_title: crate::presets_ui::page_title,
     },
     Category {
         id: "ai",
@@ -142,19 +160,45 @@ const ROUTE_GLIDE: Spring = Spring::new(0.32, 0.0);
 const ROUTE_SLIDE: SpringPair = SpringPair::new(ROUTE_GLIDE, ROUTE_GLIDE);
 const ROUTE_FADES_ONLY_OFF_SCREEN: f32 = 0.01;
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SubPage {
+    Source(String),
+    Shelved(ShelfKind, ShelfId),
+}
+
+impl SubPage {
+    fn key(&self) -> String {
+        match self {
+            Self::Source(address) => address.clone(),
+            Self::Shelved(_, id) => id.to_string(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Nav {
     page: Option<&'static str>,
     pub(crate) dialog: Option<fn(&State) -> Choices>,
     pub(crate) size_edge: Option<rune::TextEdit>,
-    source: Option<String>,
+    pub(crate) field: rune::TextEdit,
+    pub(crate) category: Option<(ShelfKind, String)>,
+    sub_page: Option<SubPage>,
     direction: NavDirection,
     over_the_screen: bool,
+    opened_from_the_editor: bool,
+    opened_at: Option<&'static str>,
 }
 
 impl Nav {
+    pub(crate) fn sub_page(&self) -> Option<&SubPage> {
+        self.sub_page.as_ref()
+    }
+
     pub(crate) fn source(&self) -> Option<&str> {
-        self.source.as_deref()
+        match self.sub_page.as_ref()? {
+            SubPage::Source(address) => Some(address),
+            SubPage::Shelved(..) => None,
+        }
     }
 
     pub(crate) fn direction(&self) -> NavDirection {
@@ -163,23 +207,23 @@ impl Nav {
 
     pub(crate) fn open_page(&mut self, id: &'static str) {
         self.page = Some(id);
-        self.source = None;
+        self.sub_page = None;
         self.direction = NavDirection::Forward;
     }
 
-    pub(crate) fn open_source(&mut self, address: String) {
-        self.source = Some(address);
+    pub(crate) fn open_sub_page(&mut self, sub_page: SubPage) {
+        self.sub_page = Some(sub_page);
         self.direction = NavDirection::Forward;
     }
 
-    pub(crate) fn close_source(&mut self) {
-        self.source = None;
+    pub(crate) fn close_sub_page(&mut self) {
+        self.sub_page = None;
         self.direction = NavDirection::Back;
     }
 
     fn close_page(&mut self) {
         self.page = None;
-        self.source = None;
+        self.sub_page = None;
         self.direction = NavDirection::Back;
     }
 }
@@ -195,6 +239,18 @@ pub(crate) struct Choices {
 }
 
 impl Choices {
+    pub(crate) fn empty(title: &'static str) -> Self {
+        Self {
+            title,
+            message: None,
+            key: title,
+            options: Vec::new(),
+            extra: Vec::new(),
+            ok: None,
+            back: None,
+        }
+    }
+
     pub(crate) fn picks_one_from_a_list(&self) -> bool {
         !self.options.is_empty()
             && self.options.iter().all(|o| !o.stays)
@@ -211,6 +267,7 @@ impl Choices {
 pub(crate) type Press = Rc<dyn Fn(&mut State, &mut Tx)>;
 
 pub(crate) struct Choice {
+    pub(crate) heading: Option<&'static str>,
     pub(crate) key: String,
     pub(crate) label: String,
     pub(crate) detail: Option<String>,
@@ -227,6 +284,7 @@ impl Choice {
         pick: impl Fn(&mut State) + 'static,
     ) -> Self {
         Self {
+            heading: None,
             key,
             label: label.into(),
             detail: None,
@@ -242,8 +300,27 @@ impl Choice {
     }
 }
 
+pub(crate) fn page_called(id: &str) -> Option<&'static str> {
+    CATEGORIES.iter().map(|c| c.id).find(|page| *page == id)
+}
+
+pub(crate) fn open_at(s: &mut State, page: &'static str) {
+    if s.lib.screen() == Screen::Editor
+        && crate::pending_guides::defer_until_settled(s, move |s| open_at(s, page))
+    {
+        return;
+    }
+    open(s);
+    s.lib.settings.open_page(page);
+    s.lib.settings.opened_at = Some(page);
+    s.lib.settings.direction = NavDirection::Opened;
+}
+
 pub(crate) fn open(s: &mut State) {
-    s.lib.settings = Nav::default();
+    s.lib.settings = Nav {
+        opened_from_the_editor: s.lib.screen() == Screen::Editor,
+        ..Nav::default()
+    };
     if s.phone() {
         s.lib.show(Screen::Settings);
     } else {
@@ -262,9 +339,12 @@ pub(crate) fn open(s: &mut State) {
 pub(crate) fn back(s: &mut State) {
     if s.lib.settings.dialog.is_some() {
         close_dialog(s);
-    } else if s.lib.settings.source.is_some() {
+    } else if s.lib.settings.sub_page.is_some() {
         close_sub_page(s);
-    } else if s.phone() && s.lib.settings.page.is_some() {
+    } else if s.phone()
+        && s.lib.settings.page.is_some()
+        && s.lib.settings.page != s.lib.settings.opened_at
+    {
         go_to_the_category_list(s);
     } else {
         close(s);
@@ -275,9 +355,12 @@ pub(crate) fn close(s: &mut State) {
     if s.lib.settings.dialog.is_some() {
         close_dialog(s);
     }
-    s.lib.settings = Nav::default();
+    let nav = std::mem::take(&mut s.lib.settings);
     if s.lib.screen() == Screen::Settings {
-        library_ui::show_library(s);
+        match nav.opened_from_the_editor {
+            true => s.lib.show(Screen::Editor),
+            false => library_ui::show_library(s),
+        }
     }
 }
 
@@ -306,21 +389,42 @@ fn open_page(s: &mut State, id: &'static str) {
 }
 
 fn close_sub_page(s: &mut State) {
-    s.lib.settings.close_source();
+    s.lib.settings.close_sub_page();
 }
 
 fn go_to_the_category_list(s: &mut State) {
     s.lib.settings.close_page();
 }
 
-fn open_dialog(s: &mut State, build: fn(&State) -> Choices) {
+pub(crate) fn open_dialog(s: &mut State, build: fn(&State) -> Choices) {
     s.lib.settings.dialog = Some(build);
+    s.lib.settings.field = Default::default();
 }
 
-fn close_dialog(s: &mut State) {
+pub(crate) fn close_dialog(s: &mut State) {
     s.lib.settings.dialog = None;
     s.lib.settings.size_edge = None;
+    s.lib.settings.field = Default::default();
+    s.lib.settings.category = None;
     s.sources.adding = None;
+    s.luts.adding = None;
+    s.presets.saving = None;
+    s.snapshots.asked_about = None;
+}
+
+pub(crate) fn dialog_over_the_editor(s: &State, avoid: crate::layers::Avoid) -> Vec<El> {
+    match is_open(s) {
+        true => Vec::new(),
+        false => open_dialog_layers(s, avoid),
+    }
+}
+
+pub(crate) fn close_the_dialog_over_the_editor(s: &mut State) -> bool {
+    let shown = !is_open(s) && s.lib.settings.dialog.is_some();
+    if shown {
+        close_dialog(s);
+    }
+    shown
 }
 
 const SETTINGS_TITLE: &str = "Settings";
@@ -385,7 +489,10 @@ impl Place {
         match self {
             Place::Root => keys::SETTINGS_ROUTE_ROOT.to_string(),
             Place::Category(c) => keys::settings_route_category(c.id),
-            Place::SubPage(c, _) => keys::settings_route_sub_page(c.id, nav.source().unwrap_or("")),
+            Place::SubPage(c, _) => {
+                let sub_page = nav.sub_page.as_ref().map(SubPage::key);
+                keys::settings_route_sub_page(c.id, &sub_page.unwrap_or_default())
+            }
         }
     }
 
@@ -829,16 +936,17 @@ fn dialog(s: &State, c: Choices, avoid: [f32; 2]) -> [El; 2] {
         body.push(text(m).font(type_::LABEL).color(t.text_secondary).wrap());
     }
     if !c.options.is_empty() {
-        let rows = c.options.into_iter().map(|o| {
+        let rows = c.options.into_iter().flat_map(|o| {
             let (pick, stays) = (o.pick, o.stays);
-            radio_row(look, o.key, &o.label, o.detail.as_deref(), o.on).on_press(
+            let radio = radio_row(look, o.key, &o.label, o.detail.as_deref(), o.on).on_press(
                 move |s: &mut State, tx: &mut Tx| {
                     if !stays {
                         close_dialog(s);
                     }
                     pick(s, tx);
                 },
-            )
+            );
+            (o.heading.map(crate::dropdown::heading).into_iter()).chain([radio])
         });
         body.push(
             col()
@@ -885,14 +993,14 @@ fn dialog(s: &State, c: Choices, avoid: [f32; 2]) -> [El; 2] {
 }
 
 fn dropdown(s: &State, c: Choices) -> El {
-    let rows = c.options.into_iter().map(|o| {
+    let rows = c.options.into_iter().flat_map(|o| {
         let pick = o.pick;
-        crate::dropdown::option(s, o.key, &o.label, o.detail.as_deref(), o.on).on_press(
-            move |s: &mut State, tx: &mut Tx| {
+        let option = crate::dropdown::option(s, o.key, &o.label, o.detail.as_deref(), o.on)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 close_dialog(s);
                 pick(s, tx);
-            },
-        )
+            });
+        (o.heading.map(crate::dropdown::heading).into_iter()).chain([option])
     });
     let body = col()
         .w_full()
@@ -1020,7 +1128,7 @@ pub(crate) fn radio_row(
     out
 }
 
-fn set(s: &mut State, f: impl FnOnce(&mut Settings)) {
+pub(crate) fn set(s: &mut State, f: impl FnOnce(&mut Settings)) {
     f(&mut s.settings);
     crate::settings::save(s);
 }
@@ -1134,7 +1242,7 @@ fn raw_page(s: &State) -> Vec<El> {
 }
 
 fn export_summary(s: &State) -> String {
-    let c = s.settings.export_choice();
+    let c = s.settings.export_choice(DynamicRange::Sdr);
     let mut parts = vec![c.format.label().to_string()];
     if let Ok(q) = export_rules(s).quality {
         parts.push(q.shown.label().to_string());
@@ -1158,7 +1266,8 @@ fn sharpen_label(c: SharpenChoice) -> &'static str {
 }
 
 fn export_page(s: &State) -> Vec<El> {
-    let c = s.settings.export_choice();
+    let c = s.settings.export_choice(DynamicRange::Sdr);
+    let hdr = s.settings.export_choice(DynamicRange::Hdr);
     let fmt = c.format;
     let location = match &s.settings.export_location {
         ExportLocation::PrismAlbum => "Prism album (Pictures/Prism)".to_string(),
@@ -1203,11 +1312,11 @@ fn export_page(s: &State) -> Vec<El> {
         ),
     };
     let space = match rules.space {
-        Ok(()) => choice_row(
+        Ok(spaces) => choice_row(
             s,
             crate::settings_ui::keys::SETTING_EXPORT_SPACE,
             "Colour space",
-            c.space.label(),
+            spaces.shown.label(),
             space_choices,
         ),
         Err(why) => unavailable_row(
@@ -1264,6 +1373,26 @@ fn export_page(s: &State) -> Vec<El> {
                 space,
             ],
         ),
+        section(s, "HDR photos"),
+        group(
+            s,
+            vec![
+                choice_row(
+                    s,
+                    crate::settings_ui::keys::SETTING_EXPORT_HDR_FORMAT,
+                    "Format",
+                    hdr.format.label(),
+                    hdr_format_choices,
+                ),
+                choice_row(
+                    s,
+                    crate::settings_ui::keys::SETTING_EXPORT_HDR_SPACE,
+                    "Colour space",
+                    hdr.space.label(),
+                    hdr_space_choices,
+                ),
+            ],
+        ),
         section(s, "Size and sharpening"),
         group(
             s,
@@ -1301,12 +1430,27 @@ fn export_page(s: &State) -> Vec<El> {
 }
 
 fn apply_export(s: &mut State, f: &dyn Fn(&mut ExportChoice)) {
-    let mut c = s.settings.export_choice();
+    apply_export_of(s, DynamicRange::Sdr, f);
+}
+
+fn apply_export_of(s: &mut State, range: DynamicRange, f: &dyn Fn(&mut ExportChoice)) {
+    let mut c = s.settings.export_choice(range);
     f(&mut c);
     set(s, |st| st.set_export_choice(c));
 }
 
 fn export_choices<T: Copy + PartialEq + 'static>(
+    title: &'static str,
+    key: &'static str,
+    items: impl IntoIterator<Item = (T, String, &'static str)>,
+    current: T,
+    f: fn(&mut ExportChoice, T),
+) -> Choices {
+    export_choices_of(DynamicRange::Sdr, title, key, items, current, f)
+}
+
+fn export_choices_of<T: Copy + PartialEq + 'static>(
+    range: DynamicRange,
     title: &'static str,
     key: &'static str,
     items: impl IntoIterator<Item = (T, String, &'static str)>,
@@ -1321,7 +1465,7 @@ fn export_choices<T: Copy + PartialEq + 'static>(
             .into_iter()
             .map(|(v, k, label)| {
                 Choice::new(format!("{key}-{k}"), label, v == current, move |s| {
-                    apply_export(s, &|c| f(c, v))
+                    apply_export_of(s, range, &|c| f(c, v))
                 })
             })
             .collect(),
@@ -1332,18 +1476,42 @@ fn export_choices<T: Copy + PartialEq + 'static>(
 }
 
 fn export_rules(s: &State) -> export_ui::ExportRules {
-    export_ui::ExportRules::of(&s.settings.export_choice(), s.lib.media.heic_supported())
+    export_rules_of(s, DynamicRange::Sdr)
+}
+
+fn export_rules_of(s: &State, range: DynamicRange) -> export_ui::ExportRules {
+    export_ui::ExportRules::of(
+        &s.settings.export_choice(range),
+        s.lib.media.heic_supported(),
+    )
 }
 
 fn format_choices(s: &State) -> Choices {
-    let formats = export_rules(s).formats;
-    let mut c = export_choices(
-        "Format",
+    format_choices_of(
+        s,
+        DynamicRange::Sdr,
         crate::settings_ui::keys::SETTING_EXPORT_FORMAT,
+    )
+}
+
+fn hdr_format_choices(s: &State) -> Choices {
+    format_choices_of(
+        s,
+        DynamicRange::Hdr,
+        crate::settings_ui::keys::SETTING_EXPORT_HDR_FORMAT,
+    )
+}
+
+fn format_choices_of(s: &State, range: DynamicRange, key: &'static str) -> Choices {
+    let formats = export_rules_of(s, range).formats;
+    let mut c = export_choices_of(
+        range,
+        "Format",
+        key,
         formats
             .iter()
             .map(|&f| (f, f.extension().to_string(), f.label())),
-        s.settings.export_format,
+        s.settings.export_choice(range).format,
         |c, f| c.format = f,
     );
     for (o, f) in c.options.iter_mut().zip(formats) {
@@ -1357,7 +1525,7 @@ fn quality_choices(s: &State) -> Choices {
         .quality
         .unwrap_or_else(|_| export_ui::Qualities {
             offered: Vec::new(),
-            shown: s.settings.export_choice().quality,
+            shown: s.settings.export_choice(DynamicRange::Sdr).quality,
         });
     export_choices(
         "Quality",
@@ -1386,11 +1554,34 @@ fn depth_choices(s: &State) -> Choices {
 }
 
 fn space_choices(s: &State) -> Choices {
-    export_choices(
-        "Colour space",
+    space_choices_of(
+        s,
+        DynamicRange::Sdr,
         crate::settings_ui::keys::SETTING_EXPORT_SPACE,
-        (ColorSpaceChoice::ALL.into_iter()).map(|sp| (sp, space_key(sp).to_string(), sp.label())),
-        s.settings.export_color_space,
+    )
+}
+
+fn hdr_space_choices(s: &State) -> Choices {
+    space_choices_of(
+        s,
+        DynamicRange::Hdr,
+        crate::settings_ui::keys::SETTING_EXPORT_HDR_SPACE,
+    )
+}
+
+fn space_choices_of(s: &State, range: DynamicRange, key: &'static str) -> Choices {
+    let spaces = export_rules_of(s, range)
+        .space
+        .unwrap_or_else(|_| export_ui::Spaces {
+            offered: Vec::new(),
+            shown: ColorSpaceChoice::Srgb,
+        });
+    export_choices_of(
+        range,
+        "Colour space",
+        key,
+        (spaces.offered.into_iter()).map(|sp| (sp, space_key(sp).to_string(), sp.label())),
+        spaces.shown,
         |c, sp| c.space = sp,
     )
 }
@@ -1702,6 +1893,8 @@ pub(crate) mod keys {
     pub(crate) const SETTING_EXPORT_AMOUNT: &str = "setting-export-amount";
     pub(crate) const SETTING_EXPORT_DEPTH: &str = "setting-export-depth";
     pub(crate) const SETTING_EXPORT_FORMAT: &str = "setting-export-format";
+    pub(crate) const SETTING_EXPORT_HDR_FORMAT: &str = "setting-export-hdr-format";
+    pub(crate) const SETTING_EXPORT_HDR_SPACE: &str = "setting-export-hdr-space";
     pub(crate) const SETTING_EXPORT_LOCATION: &str = "setting-export-location";
     pub(crate) const SETTING_EXPORT_QUALITY: &str = "setting-export-quality";
     pub(crate) const SETTING_EXPORT_SHARPEN: &str = "setting-export-sharpen";

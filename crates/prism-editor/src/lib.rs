@@ -54,6 +54,7 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     library_ui::a_view_build_begins(s);
+    s.variations.a_view_build_begins();
     test_seam::note(test_seam::Seen::ViewBuilt);
     let safe_area = cx.safe_area();
     let avoid = layers::avoiding_the_keyboard(cx);
@@ -203,7 +204,16 @@ const LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE: std::time::Duration =
     std::time::Duration::from_secs(30);
 
 pub fn app<S: Shell>() -> rune::App<State> {
-    app_hooks(app_spec::<S>()).compositor(PhotoCompositor::default())
+    in_a_window_that_holds_hdr(app_hooks(app_spec::<S>())).compositor(PhotoCompositor::default())
+}
+
+fn in_a_window_that_holds_hdr(app: rune::App<State>) -> rune::App<State> {
+    if !dynamic_range::THE_WINDOW_HOLDS_HDR {
+        return app;
+    }
+    app.wide_color(true)
+        .wide_color_blend(rune::WideColorBlend::Srgb)
+        .on_edr_headroom(|s, headroom, _| dynamic_range::follow_the_screen(s, headroom))
 }
 
 pub(crate) fn app_hooks(spec: AppSpec<State>) -> rune::App<State> {
@@ -240,6 +250,7 @@ mod device_memory;
 pub(crate) mod diag;
 mod drag_detail;
 mod dropdown;
+mod dynamic_range;
 mod fit_size;
 mod geometry;
 mod gpu_image;
@@ -280,6 +291,7 @@ mod ai_masks;
 mod app_data;
 mod bakes;
 mod bento;
+mod blob_files;
 mod button;
 mod spinner;
 use button::{Button, ButtonFeel, ButtonStyle, DialogTone, IntoButton};
@@ -300,6 +312,8 @@ mod kept;
 mod library;
 mod library_batch;
 mod library_ui;
+mod luts;
+mod luts_ui;
 mod masks;
 mod media;
 mod needs;
@@ -309,13 +323,20 @@ mod photo_gesture;
 mod photo_loader;
 mod photo_taps;
 mod pipeline_warm_up;
+mod presets;
+mod presets_ui;
 mod ramp_bakes;
 mod release;
 mod rename;
 mod settings;
 mod settings_ui;
 mod settings_writer;
+mod shelf;
+mod shelf_ui;
+mod snapshots;
+mod snapshots_ui;
 mod stack_move;
+mod strip;
 mod test_seam;
 mod tiles;
 mod tool_row;
@@ -324,6 +345,7 @@ mod tool_sources_ui;
 mod turns;
 mod value_entry;
 mod value_format;
+mod variations;
 mod white_balance;
 mod widgets;
 

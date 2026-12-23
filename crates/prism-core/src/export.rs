@@ -1,4 +1,7 @@
-use crate::color::{ColorSpace, IccParametric, Primaries, TransferFn};
+use crate::color::{
+    BitDepth, ColorSpace, DynamicRange, HDR_PEAK_NITS, IccParametric, OutputTarget, Primaries,
+    TransferFn,
+};
 use crate::error::{EngineError, Result};
 use crate::geom::Size;
 use std::borrow::Cow;
@@ -37,6 +40,10 @@ impl ExportFormat {
             Self::Avif { ten_bit, .. } if ten_bit => ExportDepth::Sixteen,
             _ => ExportDepth::Eight,
         }
+    }
+
+    pub fn says_its_pixels_are_hdr(self) -> bool {
+        matches!(self, Self::Jxl { .. } | Self::Avif { .. })
     }
 
     pub fn extension(self) -> &'static str {
@@ -92,14 +99,43 @@ pub enum ExportSize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportSpace {
     Srgb,
+    Rec709Gamma22,
+    Rec709Gamma24,
     DisplayP3,
     Rec2020,
+    Rec2100Pq,
+    Rec2100Hlg,
 }
 
 impl ExportSpace {
+    pub fn dynamic_range(self) -> DynamicRange {
+        match self {
+            Self::Rec2100Pq | Self::Rec2100Hlg => DynamicRange::Hdr,
+            _ => DynamicRange::Sdr,
+        }
+    }
+
+    pub fn output(self, depth: ExportDepth) -> OutputTarget {
+        OutputTarget {
+            space: self.color_space(),
+            bit_depth: BitDepth::U8,
+            dither: depth == ExportDepth::Eight,
+            peak_nits: match self.dynamic_range() {
+                DynamicRange::Sdr => None,
+                DynamicRange::Hdr => Some(HDR_PEAK_NITS as f32),
+            },
+        }
+    }
+
     pub fn color_space(self) -> ColorSpace {
+        let rec709 =
+            |name, gamma| ColorSpace::new(name, Primaries::REC709, TransferFn::Gamma(gamma));
         match self {
             Self::Srgb => ColorSpace::builtin("srgb").expect("built in"),
+            Self::Rec709Gamma22 => rec709("Rec. 709 gamma 2.2", 2.2),
+            Self::Rec709Gamma24 => rec709("Rec. 709 gamma 2.4", 2.4),
+            Self::Rec2100Pq => ColorSpace::builtin("rec2020-pq").expect("built in"),
+            Self::Rec2100Hlg => ColorSpace::builtin("rec2020-hlg").expect("built in"),
             Self::DisplayP3 => ColorSpace::builtin("display-p3").expect("built in"),
             Self::Rec2020 => ColorSpace::new(
                 "Rec. 2020",
@@ -244,6 +280,8 @@ pub enum ExportError {
         format: ExportFormat,
         given: ExportDepth,
     },
+    #[error("export: {format:?} has no way to say its pixels are HDR")]
+    NotAnHdrFormat { format: ExportFormat },
     #[error("export ({codec}): images are at most {max_side} pixels a side")]
     TooLarge { codec: Codec, max_side: u32 },
     #[error("export ({codec}): the colour space has no CICP {missing}")]
@@ -343,6 +381,9 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
         return Err(ExportError::Empty.into());
     }
     let has_matrix_trc_profile = !matches!(img.space.transfer, TransferFn::Pq | TransferFn::Hlg);
+    if !has_matrix_trc_profile && !fmt.says_its_pixels_are_hdr() {
+        return Err(ExportError::NotAnHdrFormat { format: fmt }.into());
+    }
     let icc = has_matrix_trc_profile.then(|| crate::icc::write(&img.space));
     match fmt {
         ExportFormat::Jpeg { quality } => {
@@ -417,6 +458,12 @@ fn jxl_enum(space: &ColorSpace) -> Option<(prism_jxl::Primaries, prism_jxl::Tran
         TransferFn::Parametric(c) if *c == BT709_CURVE => T::Bt709,
         TransferFn::Gamma(g) => T::Gamma {
             decode_exponent: *g,
+        },
+        TransferFn::Pq => T::Pq {
+            brightest_nits: HDR_PEAK_NITS as f32,
+        },
+        TransferFn::Hlg => T::Hlg {
+            brightest_nits: HDR_PEAK_NITS as f32,
         },
         _ => return None,
     };
@@ -762,6 +809,10 @@ fn ravif_quality_to_quantizer_0_255(quality: u8) -> usize {
 const LIBJXL_DEFAULT_LOSSY_EFFORT: u8 = 7;
 const LIBJXL_LOSSLESS_EFFORT: u8 = 5;
 
+#[allow(deprecated)]
+const AVIF_GAMMA_2_2: avif_serialize::constants::TransferCharacteristics =
+    avif_serialize::constants::TransferCharacteristics::Bt470M;
+
 fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> Result<Vec<u8>> {
     use avif_serialize::constants as c;
     use rav1e::prelude::*;
@@ -779,9 +830,18 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
             TransferCharacteristics::BT709,
             c::TransferCharacteristics::Bt709,
         ),
+        TransferFn::Gamma(2.2) => (TransferCharacteristics::BT470M, AVIF_GAMMA_2_2),
         TransferFn::Linear => (
             TransferCharacteristics::Linear,
             c::TransferCharacteristics::Linear,
+        ),
+        TransferFn::Pq => (
+            TransferCharacteristics::SMPTE2084,
+            c::TransferCharacteristics::Smpte2084,
+        ),
+        TransferFn::Hlg => (
+            TransferCharacteristics::HLG,
+            c::TransferCharacteristics::Hlg,
         ),
         _ => {
             return Err(ExportError::NoCicp {
@@ -1103,6 +1163,78 @@ mod tests {
                 file.windows(6).any(|w| w == b"Prism\0"),
                 "{fmt:?} carries the EXIF"
             );
+        }
+    }
+
+    const TEN_BIT_AVIF: ExportFormat = ExportFormat::Avif {
+        quality: 80,
+        ten_bit: true,
+    };
+    const SIXTEEN_BIT_JXL: ExportFormat = ExportFormat::Jxl {
+        quality: None,
+        sixteen_bit: true,
+    };
+
+    #[test]
+    fn a_rec_709_avif_says_its_gamma_is_2_2_and_refuses_a_gamma_it_cannot_name() {
+        const BT709_PRIMARIES: u8 = 1;
+        const BT709_MATRIX: u8 = 1;
+        const GAMMA_2_2: u8 = 4;
+        let mut img = gradient(24, 16, ExportDepth::Sixteen);
+        img.space = ExportSpace::Rec709Gamma22.color_space();
+        let avif = encode(&img, TEN_BIT_AVIF, None).unwrap();
+        let at = avif.windows(8).position(|w| w == b"colrnclx");
+        let at = at.expect("a colour box") + 8 + 1;
+        assert_eq!(
+            avif[at..at + 5],
+            [BT709_PRIMARIES, 0, GAMMA_2_2, 0, BT709_MATRIX]
+        );
+        img.space = ExportSpace::Rec709Gamma24.color_space();
+        assert!(encode(&img, TEN_BIT_AVIF, None).is_err());
+    }
+
+    #[test]
+    fn hdr_files_say_which_curve_their_pixels_use() {
+        const BT2020_PRIMARIES: u8 = 9;
+        const BT2020_MATRIX: u8 = 9;
+        for (space, transfer) in [(ExportSpace::Rec2100Pq, 16), (ExportSpace::Rec2100Hlg, 18)] {
+            let mut img = gradient(24, 16, ExportDepth::Sixteen);
+            img.space = space.color_space();
+            let avif = encode(&img, TEN_BIT_AVIF, None).unwrap();
+            let nclx = [BT2020_PRIMARIES, 0, transfer, 0, BT2020_MATRIX];
+            let at = avif.windows(8).position(|w| w == b"colrnclx");
+            let at = at.expect("a colour box") + 8 + 1;
+            assert_eq!(avif[at..at + 5], nclx, "{space:?}");
+            let (primaries, curve) = jxl_enum(&img.space).expect("libjxl names it");
+            assert_eq!(primaries, prism_jxl::Primaries::Rec2020);
+            let brightest_nits = HDR_PEAK_NITS as f32;
+            assert_eq!(
+                curve,
+                match space {
+                    ExportSpace::Rec2100Pq => prism_jxl::Transfer::Pq { brightest_nits },
+                    _ => prism_jxl::Transfer::Hlg { brightest_nits },
+                }
+            );
+            encode(&img, SIXTEEN_BIT_JXL, None).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_format_that_cannot_say_its_pixels_are_hdr_refuses_them() {
+        for fmt in [
+            ExportFormat::Png16,
+            ExportFormat::Tiff16,
+            ExportFormat::Jpeg { quality: 90 },
+            ExportFormat::WebP { quality: None },
+        ] {
+            let mut img = gradient(8, 8, fmt.depth());
+            img.space = ExportSpace::Rec2100Pq.color_space();
+            let err = encode(&img, fmt, None).unwrap_err();
+            let refused = matches!(
+                err,
+                EngineError::Export(ExportError::NotAnHdrFormat { format }) if format == fmt
+            );
+            assert!(refused, "{fmt:?}: {err}");
         }
     }
 

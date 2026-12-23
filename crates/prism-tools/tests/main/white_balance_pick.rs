@@ -10,13 +10,17 @@ use prism_core::params::{ParamValue, Params};
 use prism_core::tool::Caller;
 use prism_core::tool::{Ctx, Picked};
 
+const THRESHOLD_SPACE: WorkingSpace = WorkingSpace {
+    primaries: Primaries::REC2020,
+};
+
 fn white_balance() -> ToolDef {
     common::builtin_variant("bitmvk.white_balance")
 }
 
 fn pick_without_as_shot_white(def: &ToolDef, rgb: [f32; 3], raw: bool) -> Picked {
     let ctx = Ctx::new(1.0, Size::new(600, 400), Rect::from_size(1.0, 2.0 / 3.0));
-    let xyz = WorkingSpace::default()
+    let xyz = THRESHOLD_SPACE
         .to_xyz_d65()
         .apply(rgb.map(f64::from))
         .map(|v| v as f32);
@@ -40,7 +44,7 @@ fn light(def: &ToolDef, rgb: [f32; 3]) -> (f32, f32) {
 #[test]
 fn the_light_is_found_again_wherever_it_lies() {
     let def = white_balance();
-    let working = WorkingSpace::default();
+    let working = THRESHOLD_SPACE;
     let neutral = Cct::NEUTRAL.xy();
     for (kelvin, tint) in [
         (3200.0, 0.0),
@@ -84,7 +88,7 @@ fn too_dark_too_bright_and_clipped_colours_are_refused() {
         Some("Too bright to pick")
     );
     let lin = |v: f32| ((v / 255.0 + 0.055) / 1.055).powf(2.4);
-    let rgb = rgb_matrix(&Primaries::REC709, &WorkingSpace::default().primaries)
+    let rgb = rgb_matrix(&Primaries::REC709, &THRESHOLD_SPACE.primaries)
         .apply([255.0, 200.0, 150.0].map(|v| f64::from(lin(v))))
         .map(|v| v as f32);
     assert!(rgb[0] < 0.95);
@@ -111,13 +115,13 @@ fn too_dark_too_bright_and_clipped_colours_are_refused() {
 
 #[test]
 fn a_pick_finds_the_light_the_core_colour_reference_finds_within_a_thousandth_mired() {
-    use prism_core::color::{Cct, Primaries, WorkingSpace, rgb_matrix};
+    use prism_core::color::{Cct, Primaries, rgb_matrix};
     let def = white_balance();
     let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| {
         value(def.pick(Caller::Plan, p, c, xyz, raw))
     };
     assert_eq!(def.pick, Some(param_path!("temperature").clone()));
-    let working = WorkingSpace::default();
+    let working = THRESHOLD_SPACE;
     let to_xyz = working.to_xyz_d65();
     let to_709 = rgb_matrix(&working.primaries, &Primaries::REC709);
     let mut rng = Rng(12);

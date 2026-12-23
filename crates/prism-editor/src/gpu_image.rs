@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use std::time::Instant;
 
-use prism_core::engine::display_texture;
+use prism_core::engine::{HDR_DISPLAY_FORMAT, display_texture, display_texture_in};
 use prism_core::{EditRecord, GpuContext, OutputMap, Size};
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{CLIP_WGSL, EffectSite};
@@ -177,7 +177,7 @@ impl GpuImage {
                 if w == 0 || h == 0 || x1 > s.tex.width() || y1 > s.tex.height() {
                     return None;
                 }
-                let tex = display_texture(&s.gpu, Size::new(w, h));
+                let tex = display_texture_in(&s.gpu, Size::new(w, h), s.tex.format());
                 let levels = tex.mip_level_count();
                 let mips_are_copied =
                     every_level_of_a_crop_is_a_crop_of_that_level(&s.tex, rect, levels);
@@ -211,6 +211,14 @@ impl GpuImage {
             .map_or((0, 0), |s| (s.tex.width(), s.tex.height()))
     }
 
+    pub(crate) fn texel_bytes(&self) -> u32 {
+        (self.0.as_ref()).map_or(0, |s| prism_core::gpu::texel_bytes(s.tex.format()))
+    }
+
+    pub(crate) fn holds_hdr(&self) -> bool {
+        (self.0.as_ref()).is_some_and(|s| s.tex.format() == HDR_DISPLAY_FORMAT)
+    }
+
     pub(crate) fn mark(&self) -> Option<u32> {
         self.0.as_ref().map(|s| s.mark)
     }
@@ -219,6 +227,16 @@ impl GpuImage {
     pub(crate) fn with_rgba<R>(&self, f: impl FnOnce(u32, u32, &[u8]) -> R) -> Option<R> {
         let (w, h, rgba) = self.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test())?;
         Some(f(w, h, &rgba))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn brightest_light(&self) -> f32 {
+        assert!(self.holds_hdr(), "codes hold no light past white");
+        let s = self.0.as_ref().expect("a picture");
+        let texels = prism_core::gpu::read_texture_raw(&s.gpu, &s.tex).expect("it reads back");
+        (texels.as_chunks::<2>().0.iter())
+            .map(|&bits| half::f16::from_le_bytes(bits).to_f32())
+            .fold(0.0, f32::max)
     }
 
     pub(crate) fn sampled_every(&self, eng: &prism_core::Engine, stride: u32) -> Option<Self> {
@@ -235,6 +253,10 @@ impl GpuImage {
         &self,
         _: &crate::readback::OffTheUiThread,
     ) -> Option<(u32, u32, Vec<u8>)> {
+        assert!(
+            !self.holds_hdr(),
+            "HDR light is sampled into codes before it is read back"
+        );
         let s = self.0.as_ref()?;
         crate::test_seam::note(crate::test_seam::Seen::ReadBack {
             width: s.tex.width(),
@@ -286,6 +308,22 @@ fn site_marks_clipping(data: &[f32; 4]) -> bool {
     data[SITE_DATA_MARK_SHADOWS] > 0.5 || data[SITE_DATA_MARK_HIGHLIGHTS] > 0.5
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Texels {
+    SrgbCodes,
+    LightUpTo(prism_core::TimesSdrWhite),
+}
+
+impl Shown {
+    fn texels(&self) -> Texels {
+        if self.tex.format() != HDR_DISPLAY_FORMAT {
+            return Texels::SrgbCodes;
+        }
+        let drawn_for = self.placed.as_ref().and_then(|rec| rec.output().hdr_peak());
+        Texels::LightUpTo(drawn_for.expect("an HDR picture knows the peak it was drawn for"))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Drawn {
     Opaque,
@@ -294,6 +332,7 @@ enum Drawn {
 
 pub(crate) struct ShownImage<'s> {
     tex: wgpu::Texture,
+    texels: Texels,
     covers: CoveredShare,
     uv: crate::geometry::UvRect,
     warp: Option<Arc<Warp>>,
@@ -352,6 +391,7 @@ pub(crate) fn shown_image<'s>(
         let sh = img.0.as_ref().filter(|sh| sh.mark == mark)?;
         Some(ShownImage {
             tex: sh.tex.clone(),
+            texels: sh.texels(),
             covers: sh.covers,
             uv,
             warp: sh
@@ -591,6 +631,7 @@ struct U {
     place_xywh_in_image_frame: vec4f,
     clip_marks: vec2f,
     share_of_its_place_the_image_covers: vec2f,
+    brightest_light_or_zero_for_srgb_codes: f32,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var img: texture_2d<f32>;
@@ -621,6 +662,13 @@ fn in_its_place(v: V) -> vec2f {
 fn srgb_decode(x: vec3f) -> vec3f {
     return select(pow((x + 0.055) / 1.055, vec3f(2.4)), x / 12.92, x <= vec3f(0.04045));
 }
+fn srgb_code(light: vec3f) -> vec3f {
+    let lit = max(light, vec3f(0.0));
+    return select(1.055 * pow(lit, vec3f(1.0 / 2.4)) - 0.055, lit * 12.92, lit <= vec3f(0.0031308));
+}
+fn texels_hold_light() -> bool {
+    return u.brightest_light_or_zero_for_srgb_codes > 0.0;
+}
 @fragment fn fs(v: V) -> @location(0) vec4f {
     let at = in_its_place(v);
     let uv = at / u.share_of_its_place_the_image_covers;
@@ -634,7 +682,10 @@ fn srgb_decode(x: vec3f) -> vec3f {
         return vec4f(o, o, o, o);
     }
     var rgb: vec3f;
-    if (u.srgb_blend > 0.5) {
+    if (texels_hold_light()) {
+        let light = sampled(img, uv, pixel_in_uv);
+        rgb = select(light, srgb_code(light), u.srgb_blend > 0.5);
+    } else if (u.srgb_blend > 0.5) {
         rgb = sampled(img, uv, pixel_in_uv);
     } else {
         rgb = sampled(img_decoded, uv, pixel_in_uv);
@@ -656,11 +707,16 @@ fn sampled(t: texture_2d<f32>, uv: vec2f, pixel_in_uv: vec2f) -> vec3f {
     let uv = in_its_place(v) / u.share_of_its_place_the_image_covers;
     let size = vec2i(textureDimensions(img));
     let p = clamp(vec2i(floor(uv * vec2f(size))), vec2i(0), size - 1);
-    let code = round(textureLoad(img, p, 0).rgb * 255.0);
+    var shadow_code = textureLoad(img, p, 0).rgb;
+    var highlight_code = shadow_code;
+    if (texels_hold_light()) {
+        highlight_code = srgb_code(shadow_code / u.brightest_light_or_zero_for_srgb_codes);
+        shadow_code = srgb_code(shadow_code);
+    }
     var mark: vec4f;
-    if (u.clip_marks.y > 0.5 && any(code >= vec3f(255.0))) {
+    if (u.clip_marks.y > 0.5 && any(round(highlight_code * 255.0) >= vec3f(255.0))) {
         mark = HIGHLIGHT_MARK;
-    } else if (u.clip_marks.x > 0.5 && any(code <= vec3f(0.0))) {
+    } else if (u.clip_marks.x > 0.5 && any(round(shadow_code * 255.0) <= vec3f(0.0))) {
         mark = SHADOW_MARK;
     } else {
         discard;
@@ -696,6 +752,8 @@ struct Uniforms {
     place_xywh_in_image_frame: [f32; 4],
     clip_marks: [f32; 2],
     share_of_its_place_the_image_covers: [f32; 2],
+    brightest_light_or_zero_for_srgb_codes: f32,
+    padding_to_the_uniform_alignment: [f32; 3],
 }
 
 const UNIFORM_BYTES: u64 = std::mem::size_of::<Uniforms>() as u64;
@@ -1114,6 +1172,11 @@ impl Gpu {
                 site.data[SITE_DATA_MARK_HIGHLIGHTS],
             ],
             share_of_its_place_the_image_covers: [image.covers.of_width, image.covers.of_height],
+            brightest_light_or_zero_for_srgb_codes: match image.texels {
+                Texels::SrgbCodes => 0.0,
+                Texels::LightUpTo(peak) => peak.get(),
+            },
+            padding_to_the_uniform_alignment: [0.0; 3],
         };
         if !slot.holds(&uniforms) {
             crate::test_seam::note(crate::test_seam::Seen::PhotoUniformsWritten);
@@ -1195,6 +1258,10 @@ impl Compositor<State> for PhotoCompositor {
             gpu.draw(device, queue, pass, site, &image, opacity);
         });
         gpu.end_frame();
+        if crate::dynamic_range::THE_WINDOW_HOLDS_HDR {
+            let headroom = f.edr_headroom();
+            crate::dynamic_range::follow_the_screen(&mut f.rt.state, headroom);
+        }
         if gpu.take_whether_pipelines_compiled_are_not_yet_on_disk() {
             f.note_pipeline_compiled();
         }
@@ -1388,6 +1455,10 @@ pub(crate) mod tests {
         }
 
         fn of_size(size: (u32, u32)) -> Self {
+            Self::with_texels(size, wgpu::TextureFormat::Rgba8Unorm)
+        }
+
+        fn with_texels(size: (u32, u32), format: wgpu::TextureFormat) -> Self {
             let gpu = prism_core::testing::gpu();
             let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("compositor test target"),
@@ -1399,7 +1470,7 @@ pub(crate) mod tests {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
+                format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
@@ -1463,7 +1534,7 @@ pub(crate) mod tests {
                         scale: 1.0,
                         opacity: 1.0,
                         slant: 0.0,
-                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        format: self.tex.format(),
                         origin: [0.0, 0.0],
                         size: [self.size.0, self.size.1],
                         scissor: [0, 0, self.size.0, self.size.1],
@@ -1495,6 +1566,13 @@ pub(crate) mod tests {
             self.rgba()[at..at + 4].try_into().expect("four channels")
         }
 
+        fn light_at(&self, x: u32, y: u32) -> [f32; 4] {
+            let texels = self.rgba();
+            let channels = texels.as_chunks::<2>().0;
+            let at = ((y * self.size.0 + x) * 4) as usize;
+            std::array::from_fn(|c| half::f16::from_le_bytes(channels[at + c]).to_f32())
+        }
+
         fn rgba(&self) -> Vec<u8> {
             prism_core::gpu::read_texture_raw(&self.gpu, &self.tex).expect("the target reads back")
         }
@@ -1503,6 +1581,7 @@ pub(crate) mod tests {
     fn shown(image: &GpuImage, warp: Option<Arc<Warp>>) -> ShownImage<'static> {
         ShownImage {
             tex: image.0.as_ref().expect("an uploaded image").tex.clone(),
+            texels: image.0.as_ref().expect("an uploaded image").texels(),
             covers: image.0.as_ref().expect("an uploaded image").covers,
             uv: UvRect::WHOLE,
             warp,
@@ -1816,6 +1895,91 @@ pub(crate) mod tests {
         target.frame(&image, mark, &[THREE_TEXELS_WIDE]);
         assert_eq!(target.alpha_at(8, 8), 220, "highlights still marked");
         assert_eq!(target.alpha_at(24, 8), 0, "shadows stay unmarked");
+    }
+
+    const HDR_PEAK: f32 = 3.0;
+
+    fn an_hdr_image_of(lights: &[f32]) -> GpuImage {
+        let eng = an_engine_for_test_images();
+        let size = Size::new(lights.len() as u32, 1);
+        let tex = display_texture_in(eng.gpu(), size, HDR_DISPLAY_FORMAT);
+        let texels: Vec<u8> = lights
+            .iter()
+            .flat_map(|&light| [light, light, light, 1.0])
+            .flat_map(|channel| half::f16::from_f32(channel).to_le_bytes())
+            .collect();
+        eng.gpu().queue.write_texture(
+            tex.as_image_copy(),
+            &texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.w * prism_core::gpu::texel_bytes(HDR_DISPLAY_FORMAT)),
+                rows_per_image: None,
+            },
+            tex.size(),
+        );
+        eng.fill_display_mips(&tex);
+        let mut drawn_for = EditRecord::new(prism_core::edit::SourceRef {
+            id: prism_core::edit::SourceId("hdr".into()),
+            content_hash: 0,
+        });
+        drawn_for.edit(eng.registry(), |rec| {
+            rec.set_output(prism_core::OutputTarget::of_an_hdr_screen(
+                prism_core::TimesSdrWhite::new(HDR_PEAK),
+            ));
+        });
+        GpuImage::of(eng.gpu(), tex, Some(Arc::new(drawn_for)), CoveredShare::ALL)
+    }
+
+    #[test]
+    fn hdr_light_past_white_reaches_a_window_that_blends_in_either_space() {
+        const LIGHTS: [f32; 3] = [0.18, 1.0, 2.5];
+        let image = an_hdr_image_of(&LIGHTS);
+        let mark = image.mark().unwrap();
+        let mut target = Target::with_texels(TARGET, wgpu::TextureFormat::Rgba16Float);
+        target.site_data = marking(false, false);
+        for srgb_blend in [false, true] {
+            target.srgb_blend = srgb_blend;
+            target.frame(&shown(&image, None), mark, &[THREE_TEXELS_WIDE]);
+            for (x, light) in [8, 24, 40].into_iter().zip(LIGHTS) {
+                let wanted = match srgb_blend {
+                    false => light,
+                    true => 1.055 * light.powf(1.0 / 2.4) - 0.055,
+                };
+                let [red, ..] = target.light_at(x, 8);
+                assert!(
+                    (red - wanted).abs() < 0.01,
+                    "srgb {srgb_blend} light {light}: {red}, not {wanted}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_crop_of_an_hdr_picture_keeps_its_light() {
+        let whole = an_hdr_image_of(&[0.2, 2.5]);
+        let crop = whole.crop(an_engine_for_test_images(), [1, 0, 2, 1], whole.placed());
+        assert_eq!(crop.brightest_light(), 2.5);
+        assert_eq!(whole.texel_bytes(), 8);
+    }
+
+    #[test]
+    fn hdr_highlights_are_marked_at_the_screens_peak_and_not_at_white() {
+        let image = an_hdr_image_of(&[1.5, HDR_PEAK, 0.0]);
+        let mark = image.mark().unwrap();
+        let mut target = Target::new();
+        target.srgb_blend = true;
+        target.site_data = marking(true, true);
+        target.frame(&shown(&image, None), mark, &[THREE_TEXELS_WIDE]);
+        assert_eq!(
+            target.alpha_at(8, 8),
+            0,
+            "brighter than white is not clipped"
+        );
+        let [r, _, b, a] = target.rgba_at(24, 8);
+        assert!(a == 220 && r > b, "the peak is: {r} {b} {a}");
+        let [r, _, b, a] = target.rgba_at(40, 8);
+        assert!(a == 220 && b > r, "black is a shadow: {r} {b} {a}");
     }
 
     #[test]

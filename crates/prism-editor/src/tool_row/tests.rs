@@ -1,4 +1,4 @@
-use super::{DEFAULT_PINS, MASKS_CELL, Over, Source, move_pin, pins, toggle_pin};
+use super::{DEFAULT_PINS, MASKS_CELL, Over, PRESETS_CELL, Source, move_pin, pins, toggle_pin};
 use crate::app_data::AppData;
 use crate::app_tests::{
     close_panel, element_rect, idle, open_via, opened, photo_png2, pull_up, settle, tap,
@@ -24,6 +24,7 @@ fn row_keys(rt: &Runtime<State>) -> Vec<String> {
             let key = e.key.as_deref()?;
             let cell = key.starts_with("tool-bitmvk.")
                 || [
+                    crate::tool_row::keys::PRESETS_TOOL,
                     crate::tool_row::keys::MASKS_TOOL,
                     crate::tool_row::keys::RAW_TOOL,
                 ]
@@ -43,6 +44,11 @@ fn default_row() -> Vec<String> {
         .map(|p| crate::tool_row::keys::tool(&p))
         .chain([crate::tool_row::keys::ALL_TOOLS.to_string()])
         .collect()
+}
+
+fn slot_of(tool: &str) -> usize {
+    let at = DEFAULT_PINS.iter().position(|p| *p == tool);
+    at.expect("a tool pinned at first")
 }
 
 fn grid_keys(rt: &Rt) -> Vec<String> {
@@ -150,6 +156,7 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
             "bitmvk.color_grading",
             "bitmvk.channel_mixer",
             "bitmvk.monochrome",
+            "bitmvk.lut",
             "bitmvk.gradient_map",
         ]
     );
@@ -418,7 +425,7 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
         (g.rect[0] + g.rect[2] * 0.5 - (x + pitch * 2.0)).abs() < 4.0,
         "{g:?}"
     );
-    assert_eq!(over(&rt), Some(Over::Row(2)));
+    assert_eq!(over(&rt), Some(Over::Row(slot_of("bitmvk.geometry") + 2)));
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -430,8 +437,9 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     rt.pointer_up(x + pitch * 2.0, y);
     rt.frame(1.0);
     let mut row = default_row();
-    let geometry = row.remove(0);
-    row.insert(2, geometry);
+    let from = slot_of("bitmvk.geometry");
+    let geometry = row.remove(from);
+    row.insert(from + 2, geometry);
     assert_eq!(row_keys(&rt), row);
     assert!(rt.state.pins.drag.is_none());
     assert!(ghost(&rt).is_none());
@@ -533,24 +541,27 @@ fn a_listed_tool_dragged_onto_the_row_is_pinned_where_it_lands() {
         rt.state.pins.drag.as_ref().map(|p| p.from),
         Some(Source::List)
     );
-    let hsl = element_rect(&rt, "tool-bitmvk.tone");
+    let target = element_rect(&rt, "tool-bitmvk.white_balance");
     let at = (
-        hsl[0] + 4.0 + super::TOOL_CELL_W * 0.5,
-        hsl[1] + hsl[3] * 0.5,
+        target[0] + 4.0 + super::TOOL_CELL_W * 0.5,
+        target[1] + target[3] * 0.5,
     );
     glide(&mut rt, (x, y), at, 12);
-    assert_eq!(over(&rt), Some(Over::Row(2)));
+    assert_eq!(over(&rt), Some(Over::Row(slot_of("bitmvk.white_balance"))));
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let parted = element_rect(&rt, "tool-bitmvk.tone");
+    let parted = element_rect(&rt, "tool-bitmvk.white_balance");
     assert!(
-        parted[0] > hsl[0] + super::CELL_PITCH * 0.9,
-        "{parted:?} from {hsl:?}"
+        parted[0] > target[0] + super::CELL_PITCH * 0.9,
+        "{parted:?} from {target:?}"
     );
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0);
-    assert_eq!(row_keys(&rt)[2], "tool-bitmvk.grain");
+    assert_eq!(
+        row_keys(&rt)[slot_of("bitmvk.white_balance")],
+        "tool-bitmvk.grain"
+    );
     assert!(grid_keys(&rt).is_empty());
 
     rt.update(|s, _| toggle_pin(s, "bitmvk.grain"));
@@ -668,7 +679,7 @@ fn closing_the_browser_mid_drag_drops_the_lifted_cell_where_it_was() {
     edit_pins(&mut rt);
     let (x, y) = lift(&mut rt, "tool-bitmvk.geometry");
     glide(&mut rt, (x, y), (x + super::CELL_PITCH * 2.0, y), 8);
-    assert_eq!(over(&rt), Some(Over::Row(2)));
+    assert_eq!(over(&rt), Some(Over::Row(slot_of("bitmvk.geometry") + 2)));
     rt.update(|s, _| s.close_panels());
     rt.frame(1.0 / 60.0);
     assert!(rt.state.pins.drag.is_none() && !rt.state.pins.editing);
@@ -687,7 +698,7 @@ fn a_pin_change_under_a_lifted_cell_cancels_its_move() {
     edit_pins(&mut rt);
     let (x, y) = lift(&mut rt, "tool-bitmvk.geometry");
     glide(&mut rt, (x, y), (x + super::CELL_PITCH * 2.0, y), 8);
-    assert_eq!(over(&rt), Some(Over::Row(2)));
+    assert_eq!(over(&rt), Some(Over::Row(slot_of("bitmvk.geometry") + 2)));
     rt.update(|s, _| toggle_pin(s, "bitmvk.grain"));
     rt.frame(1.0 / 60.0);
     rt.pointer_up(x + super::CELL_PITCH * 2.0, y);
@@ -705,7 +716,14 @@ fn a_mask_adjustments_row_and_browser_leave_out_masks_and_geometry_and_have_no_e
     crate::masks::tests::adjust(&mut rt);
     let row: Vec<String> = default_row()
         .into_iter()
-        .filter(|k| k != crate::tool_row::keys::MASKS_TOOL && k != "tool-bitmvk.geometry")
+        .filter(|k| {
+            let only_in_the_stack = [
+                crate::tool_row::keys::PRESETS_TOOL,
+                crate::tool_row::keys::MASKS_TOOL,
+                "tool-bitmvk.geometry",
+            ];
+            !only_in_the_stack.contains(&k.as_str())
+        })
         .collect();
     assert_eq!(row_keys(&rt), row);
     tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
@@ -714,7 +732,7 @@ fn a_mask_adjustments_row_and_browser_leave_out_masks_and_geometry_and_have_no_e
     assert!(
         !grid
             .iter()
-            .any(|k| k == MASKS_CELL || k == "bitmvk.geometry")
+            .any(|k| [PRESETS_CELL, MASKS_CELL, "bitmvk.geometry"].contains(&k.as_str()))
     );
     assert!(!has(&rt, "tools-tab-Masking") && !has(&rt, "tools-tab-Geometry"));
     assert!(

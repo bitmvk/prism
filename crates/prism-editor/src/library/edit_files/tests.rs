@@ -6,6 +6,7 @@ use crate::test_seam::on;
 use prism_core::ToolId;
 use prism_core::edit::Instance;
 use prism_core::params::ParamValue;
+use prism_core::tool::BlobData;
 use std::collections::BTreeSet;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::{Arc, Mutex};
@@ -72,7 +73,7 @@ fn record_file(app_dir: &Path, photo: &str) -> PathBuf {
 }
 
 fn mask_file_of(app_dir: &Path, photo: &str, mask: &Blob) -> PathBuf {
-    mask_file(
+    MASK_FILE.file(
         &masks_dir_of(&record_file(app_dir, photo)),
         &mask.content_ref(),
     )
@@ -184,7 +185,11 @@ fn a_mask_is_written_once_and_a_later_save_writes_only_the_small_record() {
 
 #[test]
 fn a_record_whose_masks_are_in_files_keeps_every_field_the_record_saves() {
-    let rec = record_with(PHOTO, 0.5, &[ai_mask(3), lut()]);
+    let mut rec = record_with(PHOTO, 0.5, &[ai_mask(3), lut()]);
+    let no_tools = prism_core::Registry::new(prism_core::DeviceLimits::DESKTOP);
+    rec.edit(&no_tools, |rec| {
+        rec.take_snapshot("Before".into(), prism_core::edit::UnixSeconds(1))
+    });
     let names: Vec<BlobRef> = rec.blobs().iter().map(|(name, _)| name.clone()).collect();
     let mut in_files: Value = serde_json::from_slice(&record_bytes(&rec, &names).unwrap()).unwrap();
     let mut whole: Value = serde_json::from_slice(&serde_json::to_vec(&rec).unwrap()).unwrap();
@@ -611,7 +616,7 @@ fn a_missing_or_damaged_mask_file_is_reported_and_the_edit_still_in_memory_write
         }),
         ("damaged", |f| {
             let mut bytes = std::fs::read(f).unwrap();
-            bytes[MASK_HEADER_BYTES - 1] = u8::MAX;
+            bytes[crate::blob_files::HEADER_BYTES - 1] = u8::MAX;
             std::fs::write(f, bytes).unwrap()
         }),
     ];

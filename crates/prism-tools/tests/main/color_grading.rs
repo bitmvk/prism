@@ -495,7 +495,7 @@ fn a_tint_takes_no_color_below_zero_and_no_wide_color_further_out() {
     colors.extend([[-0.05, 0.3, 0.2], [0.4, -0.02, 0.1], [0.1, 0.12, -0.03]]);
     for hue in (0..360).step_by(45) {
         let tint = (hue as f32, 1.0);
-        let graded = wide_colors_through(&eng, TOOL, &colors, |p| {
+        let graded = rec2020_colors_through(&eng, TOOL, &colors, |p| {
             set_zones(p, [tint; 3], [0.0; 3]);
             p.set(
                 "global",
@@ -519,7 +519,7 @@ fn a_tint_takes_no_color_below_zero_and_no_wide_color_further_out() {
 #[test]
 fn a_slight_tint_moves_an_out_of_gamut_color_only_slightly() {
     let eng = engine();
-    let wide = [-0.05, 0.3, 0.2];
+    let wide = rec2020_to_wide([-0.05, 0.3, 0.2]);
     let graded = wide_colors_through(&eng, TOOL, &[wide], |p| {
         set_zones(p, [(60.0, 0.001); 3], [0.0; 3]);
     });

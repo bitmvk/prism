@@ -1,5 +1,6 @@
 use super::*;
 use crate::library::{DevelopedWith, ThumbWriter};
+use prism_core::DynamicRange;
 
 pub(super) const BATCH_FAILURES_NAMED: usize = 3;
 const PASTES_AT_ONCE: usize = 1;
@@ -77,7 +78,7 @@ pub(crate) struct Batch {
     pub(super) in_flight: usize,
     pub(super) copied: Option<Arc<Copied>>,
     pub(super) also_reset: usize,
-    pub(super) heic_as_jpeg: bool,
+    pub(super) jpegs_for_want_of_heic: usize,
     pub(super) gpu_wait: Option<GpuWait>,
     pub(super) run: Run,
     pub(super) put_back_once_the_gpu_reset: HashSet<PhotoId>,
@@ -256,13 +257,13 @@ pub(super) fn land_the_export_check(s: &mut State) -> bool {
     true
 }
 
-pub(super) fn batch_choice(s: &State) -> (crate::export::ExportChoice, bool) {
-    let mut c = s.settings.export_choice();
-    let fallback = c.format == crate::export::FileFormat::Heic && !s.lib.media.heic_supported();
-    if fallback {
-        c.format = crate::export::FileFormat::Jpeg;
+fn choice_per_range(s: &State) -> library_batch::ChoicePerRange {
+    let sdr = crate::export_ui::choice_for(s, DynamicRange::Sdr);
+    library_batch::ChoicePerRange {
+        sdr_is_jpeg_for_want_of_heic: sdr.format != s.settings.export_format,
+        sdr,
+        hdr: crate::export_ui::choice_for(s, DynamicRange::Hdr),
     }
-    (c, fallback)
 }
 
 pub(crate) fn exporting(s: &State) -> bool {
@@ -348,7 +349,7 @@ pub(crate) fn start_batch(s: &mut State, kind: BatchKind) {
         in_flight: 0,
         copied,
         also_reset: 0,
-        heic_as_jpeg: kind == BatchKind::Export && batch_choice(s).1,
+        jpegs_for_want_of_heic: 0,
         gpu_wait: None,
         run: Run::Going,
         put_back_once_the_gpu_reset: HashSet::new(),
@@ -434,7 +435,7 @@ fn start_or_count_the_next_photo(s: &mut State) -> NextPhoto {
             earlier_releases: s.released.everything_given_so_far(),
             platform: Some(s.lib.media.clone()),
         });
-    let (choice, location) = (batch_choice(s).0, s.settings.export_location.clone());
+    let (choices, location) = (choice_per_range(s), s.settings.export_location.clone());
     let (clock, engine_cannot_start) = (
         s.clock,
         s.engine.is() == crate::state::EngineIs::CannotStart,
@@ -470,7 +471,7 @@ fn start_or_count_the_next_photo(s: &mut State) -> NextPhoto {
                 ctx,
                 handle,
                 store,
-                choice,
+                choices,
                 lib.media.clone(),
                 location,
                 lib.export_line.join(id),
@@ -610,8 +611,12 @@ fn finish_message(b: &Batch, left_out: Option<LeftOut>) -> (String, ToastKind) {
             if n + k == 2 { "the same" } else { "their" }
         );
     }
-    if b.heic_as_jpeg && n > 0 {
-        what_was_done += " as JPEG (this phone can't write HEIC)";
+    match b.jpegs_for_want_of_heic {
+        0 => {}
+        jpegs if jpegs == n => what_was_done += " as JPEG (this phone can't write HEIC)",
+        jpegs => {
+            what_was_done += &format!(" ({jpegs} as JPEG: this phone can't write HEIC)");
+        }
     }
     let mut outcomes = vec![what_was_done];
     for why in [
@@ -717,8 +722,12 @@ pub(super) fn land_batch(s: &mut State) -> bool {
                 }
                 Run::StopPressed => b.skipped.push(NotStarted::StoppedBeforeItsTurn),
             },
-            Ok(Done::Exported { warning }) => {
+            Ok(Done::Exported {
+                warning,
+                jpeg_for_want_of_heic,
+            }) => {
                 b.done += 1;
+                b.jpegs_for_want_of_heic += usize::from(jpeg_for_want_of_heic);
                 b.warnings += usize::from(warning);
             }
             Ok(Done::Pasted { id, .. }) if s.lib.library.get(id).is_none() => {
@@ -873,7 +882,7 @@ mod tests {
             in_flight: 0,
             copied: None,
             also_reset: 0,
-            heic_as_jpeg: false,
+            jpegs_for_want_of_heic: 0,
             gpu_wait: None,
             run: Run::Going,
             put_back_once_the_gpu_reset: HashSet::new(),
@@ -912,7 +921,7 @@ mod tests {
     #[test]
     fn a_finished_batch_names_every_outcome_in_one_list() {
         let mut export = finished(BatchKind::Export, 3);
-        export.heic_as_jpeg = true;
+        export.jpegs_for_want_of_heic = 3;
         export.skipped = vec![
             NotStarted::StoppedBeforeItsTurn,
             NotStarted::TheGpuCannotStart,

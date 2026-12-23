@@ -10,6 +10,8 @@ pub(crate) const SETTINGS_WRITER_THREAD: &str = "prism-settings-writer";
 pub(crate) enum SettingsFile {
     Settings,
     ToolSources,
+    Luts,
+    Presets,
     #[cfg(test)]
     HeldByATest,
 }
@@ -19,6 +21,8 @@ impl SettingsFile {
         match self {
             Self::Settings => format!("Couldn't save settings: {why}"),
             Self::ToolSources => format!("Couldn't save the tool sources: {why}"),
+            Self::Luts => format!("Couldn't save the LUT list: {why}"),
+            Self::Presets => format!("Couldn't save the preset list: {why}"),
             #[cfg(test)]
             Self::HeldByATest => format!("The test's held write failed: {why}"),
         }

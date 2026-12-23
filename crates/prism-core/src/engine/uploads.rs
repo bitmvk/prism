@@ -1,4 +1,5 @@
 use super::*;
+use crate::wgsl::PlacedLut;
 
 fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, std::borrow::Cow<'_, [u8]>) {
     use std::borrow::Cow;
@@ -33,7 +34,7 @@ fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, std::borrow::Cow<'_, [u8]>) {
     }
 }
 
-const RGBA32F_TEXEL_BYTES: usize = 16;
+const RGBA16F_TEXEL_BYTES: usize = 8;
 
 fn upload_atlas(gpu: &GpuContext, rows: usize, texels: &[[f32; 4]]) -> Img {
     Img::upload_pod(
@@ -45,46 +46,60 @@ fn upload_atlas(gpu: &GpuContext, rows: usize, texels: &[[f32; 4]]) -> Img {
     )
 }
 
-fn lut_volume(gpu: &GpuContext, luts: usize, texels: Option<&[[f32; 4]]>) -> LutVolume {
-    let extent = wgpu::Extent3d {
-        width: LUT_SIZE as u32,
-        height: LUT_SIZE as u32,
-        depth_or_array_layers: (LUT_SIZE * luts.max(1)) as u32,
+fn lut_volume(gpu: &GpuContext, luts: &[PlacedLut]) -> (LutVolume, u64) {
+    let side = luts.iter().map(|l| l.size).max().unwrap_or(1);
+    let slices = luts.iter().map(|l| l.size).sum::<usize>().max(1);
+    let extent = |side: usize, slices: usize| wgpu::Extent3d {
+        width: side as u32,
+        height: side as u32,
+        depth_or_array_layers: slices as u32,
     };
     let texture = gpu.create_texture(&wgpu::TextureDescriptor {
         label: Some("luts"),
-        size: extent,
+        size: extent(side, slices),
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D3,
-        format: wgpu::TextureFormat::Rgba32Float,
+        format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    if let Some(texels) = texels {
+    for lut in luts {
+        let mut into = texture.as_image_copy();
+        into.origin.z = lut.first_slice as u32;
         gpu.write_texture(
-            texture.as_image_copy(),
-            bytemuck::cast_slice(texels),
+            into,
+            bytemuck::cast_slice(&half_float_texels(&lut.samples)),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some((LUT_SIZE * RGBA32F_TEXEL_BYTES) as u32),
-                rows_per_image: Some(LUT_SIZE as u32),
+                bytes_per_row: Some((lut.size * RGBA16F_TEXEL_BYTES) as u32),
+                rows_per_image: Some(lut.size as u32),
             },
-            extent,
+            extent(lut.size, lut.size),
         );
     }
-    LutVolume::new(texture)
+    let bytes = (side * side * slices * RGBA16F_TEXEL_BYTES) as u64;
+    (LutVolume::new(texture), bytes)
+}
+
+fn half_float_texels(samples: &Blob) -> Vec<[half::f16; 4]> {
+    const RGB: usize = 3;
+    (0..samples.data.len() / RGB)
+        .map(|texel| {
+            let channel = |c| half::f16::from_f32(samples.data.get(texel * RGB + c));
+            [channel(0), channel(1), channel(2), half::f16::ONE]
+        })
+        .collect()
 }
 
 pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
     const NOTHING: f32 = 0.0;
     const FULL_COVERAGE: f32 = 1.0;
     const ONE_TEXEL: Size = Size::new(1, 1);
-    const NO_LUTS: usize = 0;
     EngineConstants {
         no_globals: uniform(gpu, &vec![0u8; CoreGlobals::size()]),
         no_rows: Arc::new(upload_atlas(gpu, 1, &vec![[NOTHING; 4]; ATLAS_WIDTH])),
-        no_luts: Arc::new(lut_volume(gpu, NO_LUTS, None)),
+        no_luts: Arc::new(lut_volume(gpu, &[]).0),
         no_data: Arc::new(storage(gpu, bytemuck::cast_slice(&[NOTHING]))),
         no_probe_data: Img::upload_pod(
             gpu,
@@ -201,9 +216,7 @@ impl Engine {
             Some(content) => {
                 self.caches
                     .get_or_make(Key::<LutKey>::of_content(content), hold, || {
-                        let volume = lut_volume(&self.gpu, res.luts(), Some(&res.lut_texels()));
-                        let bytes = (res.luts() * LUT_TEXELS * RGBA32F_TEXEL_BYTES) as u64;
-                        (volume, bytes)
+                        lut_volume(&self.gpu, res.luts())
                     })
             }
         };

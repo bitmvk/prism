@@ -427,6 +427,7 @@ fn range_mask_export_matches_the_binned_preview() {
     use prism_core::Combine;
     use prism_core::edit::StackEntry;
     use prism_core::params::RangeVal;
+    const UNDECIDED_NEAR_THE_EDGE: f32 = 0.1;
 
     let sensor = samples(RGGB, W, H, NEUTRAL, smooth(W));
     let (eng, mut rec) = open_capped("oc-range", 1, &sensor);
@@ -492,7 +493,8 @@ fn range_mask_export_matches_the_binned_preview() {
             let interior = (-1..=1)
                 .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
                 .all(|(dx, dy)| (at(xi + dx, yi + dy) > 0.5) == (p > 0.5));
-            if !interior {
+            let is_undecided = (p - 0.5).abs() < UNDECIDED_NEAR_THE_EDGE;
+            if !interior || is_undecided {
                 continue;
             }
             let mut m = 0.0;

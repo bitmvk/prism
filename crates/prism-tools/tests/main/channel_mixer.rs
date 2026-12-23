@@ -28,7 +28,7 @@ const SWAP_RED_AND_BLUE: Mat3 = Mat3([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.
 const SATURATING: Mat3 = Mat3([[1.4, -0.2, -0.2], [-0.2, 1.4, -0.2], [-0.2, -0.2, 1.4]]);
 
 fn mixed(eng: &Engine, colors: &[[f32; 3]], matrix: Mat3, options: Options) -> Vec<[f32; 3]> {
-    wide_colors_through(eng, TOOL, colors, |p| {
+    rec2020_colors_through(eng, TOOL, colors, |p| {
         p.set("matrix", ParamValue::Matrix3(matrix));
         p.set("keep_neutrals", options.keep_neutrals);
         p.set("preserve_luminance", options.preserve_luminance);
@@ -103,7 +103,7 @@ fn preserving_luminance_leaves_luminance_unchanged_for_any_matrix() {
             };
             let out = mixed(&eng, &colors, matrix, options);
             for (before, after) in colors.iter().zip(out) {
-                let (wanted, got) = (wide_luminance(*before), wide_luminance(after));
+                let (wanted, got) = (rec2020_luminance(*before), rec2020_luminance(after));
                 assert!(
                     (got - wanted).abs() <= 1e-3 * wanted.max(1e-2),
                     "{before:?} became {after:?}: {got}, not {wanted}"

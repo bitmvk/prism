@@ -105,6 +105,16 @@ const EDITOR_LAYERS_BOTTOM_TO_TOP: &[Layer] = &[
         shells: Shells::Both,
     },
     Layer {
+        view: |s, avoid| els(snapshots_ui::menu(s, avoid)),
+        close: |s, _| snapshots::close_menu(s),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: settings_ui::dialog_over_the_editor,
+        close: |s, _| settings_ui::close_the_dialog_over_the_editor(s),
+        shells: Shells::Both,
+    },
+    Layer {
         view: |s, _| desktop::popup_menu(s),
         close: desktop::dismiss_popup_menu,
         shells: Shells::PointerOnly,

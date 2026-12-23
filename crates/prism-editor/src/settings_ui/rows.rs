@@ -265,6 +265,22 @@ pub(crate) fn choice_row(
         .on_press(move |s: &mut State| open_dialog(s, build))
 }
 
+pub(crate) fn value_row(
+    s: &State,
+    key: &str,
+    title: &str,
+    value: impl Into<String>,
+    press: Press,
+) -> El {
+    let value = value.into();
+    interactive(base(s, key).into_button(key, title, ButtonFeel::Plain).el())
+        .description(value.clone())
+        .child(leading_title(s, title))
+        .child(trailing_value(s, key, value))
+        .child(disclosure(s, key))
+        .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
+}
+
 pub(crate) fn unavailable_row(s: &State, key: &str, title: &str, why: impl Into<String>) -> El {
     let t = tok::theme(true);
     let why = why.into();

@@ -24,7 +24,12 @@ fn the_panel_hangs_from_the_top_with_the_defaults_and_the_photos_name() {
     rt.state.settings.export_format = FileFormat::Png;
     tap(&mut rt, "export");
     let p = rt.state.export_form.panel.as_ref().expect("open");
-    assert_eq!(p.choice, rt.state.settings.export_choice());
+    assert_eq!(
+        p.choice,
+        rt.state
+            .settings
+            .export_choice(prism_core::DynamicRange::Sdr)
+    );
     assert_eq!(rt.state.export_form.name.text, "test");
     let panel = element_rect(&rt, crate::export_ui::keys::EXPORT_PANEL);
     let header = element_rect(&rt, crate::chrome::keys::HEADER);
@@ -43,7 +48,10 @@ fn the_panel_hangs_from_the_top_with_the_defaults_and_the_photos_name() {
 #[test]
 fn the_panels_choices_change_only_its_export() {
     let mut rt = opened();
-    let defaults = rt.state.settings.export_choice();
+    let defaults = rt
+        .state
+        .settings
+        .export_choice(prism_core::DynamicRange::Sdr);
     tap(&mut rt, "export");
     tap(&mut rt, "export-format-png");
     tap(&mut rt, "export-depth-high");
@@ -55,7 +63,9 @@ fn the_panels_choices_change_only_its_export() {
     let img = image::load_from_memory(&f.bytes).unwrap();
     assert_eq!(img.color(), image::ColorType::Rgb16);
     assert_eq!(
-        rt.state.settings.export_choice(),
+        rt.state
+            .settings
+            .export_choice(prism_core::DynamicRange::Sdr),
         defaults,
         "Settings unchanged"
     );

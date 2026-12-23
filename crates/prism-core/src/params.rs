@@ -1,6 +1,7 @@
 use crate::color::WorkingSpace;
 use crate::cost::{Cost, pay};
 use crate::geom::{Mat3, Pt, Rect};
+use crate::lut::Lut3d;
 use crate::perceptual_ramp::PerceptualRamp;
 use crate::shared::Shared;
 use serde::{Deserialize, Serialize};
@@ -536,6 +537,7 @@ pub enum ParamValue {
     Rect(Rect),
     Strokes(Vec<Shared<Stroke>>),
     Blob(Option<BlobRef>),
+    Lut3d(Option<Lut3d>),
     Text(String),
     Struct(BTreeMap<String, ParamValue>),
     List(Vec<ParamValue>),
@@ -561,6 +563,7 @@ impl Clone for ParamValue {
             V::Rect(x) => V::Rect(*x),
             V::Strokes(x) => V::Strokes(x.clone()),
             V::Blob(x) => V::Blob(x.clone()),
+            V::Lut3d(x) => V::Lut3d(x.clone()),
             V::Text(x) => V::Text(x.clone()),
             V::Struct(x) => V::Struct(x.clone()),
             V::List(x) => V::List(x.clone()),
@@ -586,7 +589,7 @@ impl ParamKind {
             K::Point { default, .. } => V::Point(*default),
             K::Rect { default, .. } => V::Rect(*default),
             K::Strokes => V::Strokes(Vec::new()),
-            K::Lut3d => V::Blob(None),
+            K::Lut3d => V::Lut3d(None),
             K::Blob => V::Blob(None),
             K::Text { default } => V::Text(default.clone()),
             K::Struct { fields } => V::Struct(
@@ -617,7 +620,8 @@ impl ParamKind {
             | (K::Point { .. }, V::Point(_))
             | (K::Rect { .. }, V::Rect(_))
             | (K::Strokes, V::Strokes(_))
-            | (K::Blob | K::Lut3d, V::Blob(_))
+            | (K::Blob, V::Blob(_))
+            | (K::Lut3d, V::Lut3d(_))
             | (K::Text { .. }, V::Text(_)) => true,
             (K::Enum { options, .. }, V::Enum(key)) => option_index(options, key).is_some(),
             (K::Struct { fields }, V::Struct(m)) => fields
@@ -933,13 +937,10 @@ impl ParamSchema {
         f: &mut impl FnMut(&'a BlobRef, BlobBinding),
     ) {
         for spec in &self.specs {
-            let binding = match spec.kind {
-                ParamKind::Blob => BlobBinding::Data,
-                ParamKind::Lut3d => BlobBinding::Lut3d,
-                _ => continue,
-            };
-            if let Some(ParamValue::Blob(Some(r))) = params.at(&ParamPath::key(&spec.key)) {
-                f(r, binding);
+            match params.at(&ParamPath::key(&spec.key)) {
+                Some(ParamValue::Blob(Some(r))) => f(r, BlobBinding::Data),
+                Some(ParamValue::Lut3d(Some(lut))) => f(&lut.samples, BlobBinding::Lut3d),
+                _ => {}
             }
         }
     }
@@ -1074,6 +1075,7 @@ impl ParamValue {
     pub fn for_each_blob_ref<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef)) {
         match self {
             ParamValue::Blob(Some(r)) => f(r),
+            ParamValue::Lut3d(Some(lut)) => f(&lut.samples),
             ParamValue::Struct(fields) => fields.values().for_each(|v| v.for_each_blob_ref(f)),
             ParamValue::List(items) => items.iter().for_each(|v| v.for_each_blob_ref(f)),
             _ => {}
@@ -1132,6 +1134,7 @@ impl From<Vec<Stroke>> for ParamValue {
     }
 }
 param_conv!(Option<BlobRef>, Blob => Blob);
+param_conv!(Option<Lut3d>, Lut3d => Lut3d);
 param_conv!(Vec<ParamValue>, List => List);
 param_conv!(BTreeMap<String, ParamValue>, Struct => Struct);
 
@@ -1329,6 +1332,7 @@ fn floats_are_finite(v: &ParamValue) -> bool {
             r.min.x.is_finite() && r.min.y.is_finite() && r.max.x.is_finite() && r.max.y.is_finite()
         }
         V::Strokes(strokes) => strokes.iter().all(|s| stroke_is_finite(s)),
+        V::Lut3d(lut) => (lut.as_ref()).is_none_or(|l| l.domain.is_finite_and_ascending()),
         V::Float(_)
         | V::Int(_)
         | V::UnresolvedEnumIndex(_)

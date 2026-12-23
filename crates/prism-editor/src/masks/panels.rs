@@ -1166,7 +1166,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let close = |s: &mut State| {
         close_menu(s);
     };
-    let top = rec.stack().iter().any(|e| e.id() == id);
+    let listed = top_masks(rec).any(|m| m.id() == id);
     let mut items = vec![
         menu_item(s, "mask-rename", UiIcon::Edit, "Rename").on_press(
             move |s: &mut State, tx: &mut Tx| {
@@ -1176,7 +1176,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
             },
         ),
     ];
-    if top {
+    if listed {
         items.push(
             menu_item(s, "mask-duplicate", UiIcon::Add, "Duplicate").on_press(
                 move |s: &mut State| {

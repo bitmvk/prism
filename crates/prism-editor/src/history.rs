@@ -1,11 +1,15 @@
 use crate::UiIcon;
 use crate::Unavailable;
-use crate::follow_context::ContextsAt;
+use crate::document::Change;
+use crate::follow_context::{ContextsAt, ContextsSeen};
 use crate::kept::{Kept, Versioned};
 use crate::needs::Needs;
 use crate::{State, eyedropper, header_button, masks, open_tool, value_entry};
-use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, StackEntry, walk_entries};
+use prism_core::edit::{
+    EditRecord, InstanceId, MaskStack, Node, SnapshotId, StackEntry, walk_entries,
+};
 use prism_core::params::{ParamKind, ParamSpec, ParamValue};
+use prism_core::tool::Caller;
 use prism_core::{Engine, Instance};
 use rune::{El, Tx};
 use std::ops::ControlFlow;
@@ -302,6 +306,36 @@ fn poll_quiet(s: &mut State, tx: &mut Tx) -> Needs {
     Needs::REBUILD
 }
 
+pub(crate) fn go_back_to_snapshot(s: &mut State, id: SnapshotId) {
+    gesture_settled(s);
+    let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.rec()) else {
+        return;
+    };
+    let Some(snapshot) = rec.snapshot(id) else {
+        return;
+    };
+    if snapshot.is_what_the_photo_shows(rec) {
+        return;
+    }
+    let label = format!("Restore {}", snapshot.name());
+    let mut then = rec.clone();
+    then.edit(eng.registry(), |then| then.go_back_to_snapshot(id));
+    let its_contexts = ContextsAt::computed_now(&eng, Caller::Gesture, &then);
+    let seen = ContextsSeen::Computed(its_contexts);
+    restore(s, |session, applier, eng| {
+        let change = Change::COMPLETED;
+        let restored = session.apply_since(applier, eng, change, &seen, |rec| {
+            rec.go_back_to_snapshot(id)
+        });
+        restored.is_some()
+    });
+    let history = s.session.doc.history_mut();
+    if let Some(step) = history.undo.last_mut() {
+        step.label = Some(label);
+        history.steps_version = StepsVersion::next();
+    }
+}
+
 fn take_steps(s: &mut State, dir: Dir, steps: usize) {
     restore(s, |session, applier, eng| {
         session.take_history_steps(applier, dir, steps, eng)
@@ -481,6 +515,11 @@ fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
         (_, Some(m)) => masks::MaskNames::of(rec).title(m.id()).to_string(),
         _ => String::new(),
     };
+    if let Some(preset) = crate::presets::in_the_stack(after.stack())
+        && find(&old, preset.id()).is_none()
+    {
+        return format!("Preset {}", crate::presets_ui::preset_name(preset));
+    }
     for (id, b) in &old {
         if let Some(i) = find(&new, *id)
             && new[i].1.parent != b.parent

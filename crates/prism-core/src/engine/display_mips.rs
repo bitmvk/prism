@@ -3,7 +3,6 @@ use crate::geom::Size;
 use crate::gpu::GpuContext;
 
 pub(super) const DISPLAY_MIP_LEVELS_AT_MOST: u32 = 6;
-const LEVELS_AVERAGE_LIGHT_NOT_CODES: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const FULL_SCREEN_TRIANGLE_VERTICES: u32 = 3;
 
 pub(super) fn display_mip_levels(size: Size) -> u32 {
@@ -19,14 +18,19 @@ pub(crate) fn mip_zero_view(tex: &wgpu::Texture) -> wgpu::TextureView {
     })
 }
 
+fn format_whose_average_is_of_light(display: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    display.add_srgb_suffix()
+}
+
 pub(crate) struct DisplayMips {
+    averaged_as: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
 }
 
 impl DisplayMips {
-    fn new(gpu: &GpuContext) -> Self {
+    fn new(gpu: &GpuContext, averaged_as: wgpu::TextureFormat) -> Self {
         let device = &gpu.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("display mips"),
@@ -73,7 +77,7 @@ impl DisplayMips {
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: LEVELS_AVERAGE_LIGHT_NOT_CODES,
+                    format: averaged_as,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -89,15 +93,16 @@ impl DisplayMips {
             ..Default::default()
         });
         Self {
+            averaged_as,
             pipeline,
             layout,
             sampler,
         }
     }
 
-    fn level_view(tex: &wgpu::Texture, level: u32) -> wgpu::TextureView {
+    fn level_view(&self, tex: &wgpu::Texture, level: u32) -> wgpu::TextureView {
         tex.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(LEVELS_AVERAGE_LIGHT_NOT_CODES),
+            format: Some(self.averaged_as),
             base_mip_level: level,
             mip_level_count: Some(1),
             ..Default::default()
@@ -106,8 +111,8 @@ impl DisplayMips {
 
     fn record(&self, gpu: &GpuContext, commands: &mut wgpu::CommandEncoder, tex: &wgpu::Texture) {
         for level in 1..tex.mip_level_count() {
-            let finer = Self::level_view(tex, level - 1);
-            let coarser = Self::level_view(tex, level);
+            let finer = self.level_view(tex, level - 1);
+            let coarser = self.level_view(tex, level);
             let group = gpu.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("display mips"),
                 layout: &self.layout,
@@ -147,16 +152,20 @@ impl DisplayMips {
 
 impl Engine {
     pub fn fill_display_mips(&self, display: &wgpu::Texture) {
-        assert_eq!(
-            display.format(),
-            super::encode::DISPLAY_FORMAT,
+        let format = display.format();
+        assert!(
+            super::encode::is_a_display_format(format),
             "only a display texture has mips that average its light"
         );
         if display.mip_level_count() < 2 {
             return;
         }
         let gpu = &self.gpu;
-        let mips = self.display_mips.get_or_init(|| DisplayMips::new(gpu));
+        let mips = match format {
+            super::encode::HDR_DISPLAY_FORMAT => &self.hdr_display_mips,
+            _ => &self.display_mips,
+        }
+        .get_or_init(|| DisplayMips::new(gpu, format_whose_average_is_of_light(format)));
         let mut commands = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {

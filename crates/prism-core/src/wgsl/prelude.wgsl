@@ -219,27 +219,80 @@ fn core_curve(c: CoreCurve, x: f32) -> f32 {
 
 fn core_gradient(g: CoreGradient, t: f32) -> vec3f { return core_internal_atlas_row(g.row, t).rgb; }
 
-fn core_internal_lut_corner(l: CoreLut3d, i: vec3i, corner: vec3i) -> vec3f {
-    let q = min(i + corner, vec3i(i32(l.size) - 1));
-    return textureLoad(core_luts, vec3i(q.x, q.y, i32(l.slot * l.size) + q.z), 0).rgb;
+fn core_internal_lut_encode(c: CoreLutCurve, light: vec3f) -> vec3f {
+    let above_black = max(light, vec3f(0.0));
+    switch c.shape {
+        case core_internal_lut_gamma: { return pow(above_black, vec3f(1.0 / c.gamma)); }
+        case core_internal_lut_srgb: {
+            return select(1.055 * pow(above_black, vec3f(1.0 / 2.4)) - 0.055, light * 12.92, light <= vec3f(0.0031308));
+        }
+        case core_internal_lut_log, core_internal_lut_log_with_cube_root_toe: {
+            let is_toe = light < vec3f(c.toe_below_light);
+            let above_toe = c.per_stop * log2(c.light_gain * max(light, vec3f(c.toe_below_light)) + c.light_lift) + c.code_lift;
+            if (c.shape == core_internal_lut_log) { return select(above_toe, c.toe_slope * light + c.toe_lift, is_toe); }
+            return select(above_toe, c.toe_slope * pow(max(light + c.toe_lift, vec3f(0.0)), vec3f(1.0 / 3.0)), is_toe);
+        }
+        default: { return light; }
+    }
+}
+
+fn core_internal_lut_decode(c: CoreLutCurve, code: vec3f) -> vec3f {
+    let above_black = max(code, vec3f(0.0));
+    switch c.shape {
+        case core_internal_lut_gamma: { return pow(above_black, vec3f(c.gamma)); }
+        case core_internal_lut_srgb: {
+            return select(pow((above_black + 0.055) / 1.055, vec3f(2.4)), code / 12.92, code <= vec3f(0.04045));
+        }
+        case core_internal_lut_log, core_internal_lut_log_with_cube_root_toe: {
+            let is_toe = code < vec3f(c.toe_below_code);
+            let above_toe = (exp2((code - c.code_lift) / c.per_stop) - c.light_lift) / c.light_gain;
+            if (c.shape == core_internal_lut_log) { return select(above_toe, (code - c.toe_lift) / c.toe_slope, is_toe); }
+            let root = code / c.toe_slope;
+            return select(above_toe, root * root * root - c.toe_lift, is_toe);
+        }
+        default: { return code; }
+    }
+}
+
+fn core_internal_lut_texel(l: CoreLut3d, at: vec3i) -> vec3f {
+    let q = min(at, vec3i(i32(l.size) - 1));
+    return textureLoad(core_luts, vec3i(q.xy, i32(l.first_slice) + q.z), 0).rgb;
+}
+
+fn core_internal_lut_between_texels(l: CoreLut3d, share_of_domain: vec3f) -> vec3f {
+    let p = clamp(share_of_domain, vec3f(0.0), vec3f(1.0)) * f32(l.size - 1u);
+    let near = vec3i(floor(p));
+    let f = p - floor(p);
+    let red_is_largest = f.r >= f.g && f.r >= f.b;
+    let green_is_largest = !red_is_largest && f.g >= f.b;
+    let largest_axis = select(select(vec3i(0, 0, 1), vec3i(0, 1, 0), green_is_largest), vec3i(1, 0, 0), red_is_largest);
+    let blue_is_smallest = f.b <= f.r && f.b <= f.g && largest_axis.z == 0;
+    let green_is_smallest = !blue_is_smallest && f.g <= f.r && largest_axis.y == 0;
+    let smallest_axis = select(select(vec3i(1, 0, 0), vec3i(0, 1, 0), green_is_smallest), vec3i(0, 0, 1), blue_is_smallest);
+    let largest = dot(f, vec3f(largest_axis));
+    let smallest = dot(f, vec3f(smallest_axis));
+    let middle = f.r + f.g + f.b - largest - smallest;
+    return core_internal_lut_texel(l, near) * (1.0 - largest)
+        + core_internal_lut_texel(l, near + largest_axis) * (largest - middle)
+        + core_internal_lut_texel(l, near + vec3i(1) - smallest_axis) * (middle - smallest)
+        + core_internal_lut_texel(l, near + vec3i(1)) * smallest;
+}
+
+fn core_internal_no_darker_than(darkest: vec3f, light: vec3f, grey: f32) -> vec3f {
+    let color_kept = select(vec3f(1.0), (grey - darkest) / (grey - light), (light < darkest) & (vec3f(grey) > darkest));
+    let desaturated = mix(vec3f(grey), light, min(color_kept.r, min(color_kept.g, color_kept.b)));
+    return max(desaturated, darkest);
 }
 
 fn core_lut3d(l: CoreLut3d, rgb: vec3f) -> vec3f {
     if (l.present == 0u) { return rgb; }
-    let n = f32(l.size - 1u);
-    let p = clamp(rgb, vec3f(0.0), vec3f(1.0)) * n;
-    let i = vec3i(floor(p));
-    let f = p - floor(p);
-    let g = 1.0 - f;
-    var acc = core_internal_lut_corner(l, i, vec3i(0, 0, 0)) * (g.x * g.y * g.z);
-    acc += core_internal_lut_corner(l, i, vec3i(1, 0, 0)) * (f.x * g.y * g.z);
-    acc += core_internal_lut_corner(l, i, vec3i(0, 1, 0)) * (g.x * f.y * g.z);
-    acc += core_internal_lut_corner(l, i, vec3i(1, 1, 0)) * (f.x * f.y * g.z);
-    acc += core_internal_lut_corner(l, i, vec3i(0, 0, 1)) * (g.x * g.y * f.z);
-    acc += core_internal_lut_corner(l, i, vec3i(1, 0, 1)) * (f.x * g.y * f.z);
-    acc += core_internal_lut_corner(l, i, vec3i(0, 1, 1)) * (g.x * f.y * f.z);
-    acc += core_internal_lut_corner(l, i, vec3i(1, 1, 1)) * (f.x * f.y * f.z);
-    return acc;
+    let light = l.working_to_input * rgb;
+    let share_of_brightest = light / l.light_of_domain_max;
+    let past_the_domain = max(1.0, max(share_of_brightest.r, max(share_of_brightest.g, share_of_brightest.b)));
+    let within = core_internal_no_darker_than(l.light_of_domain_min, light / past_the_domain, core_luminance(rgb) / past_the_domain);
+    let code = core_internal_lut_encode(l.input, within);
+    let mapped = core_internal_lut_between_texels(l, (code - l.domain_min) / (l.domain_max - l.domain_min));
+    return l.output_to_working * core_internal_lut_decode(l.output, mapped) * past_the_domain;
 }
 
 fn core_data_at(i: u32) -> f32 { return core_data[i]; }

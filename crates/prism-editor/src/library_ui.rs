@@ -1172,13 +1172,12 @@ fn leave_editor(s: &mut State) {
                     },
                 );
             }
-            let preview = s.preview.clone();
-            let picture = picture_in_the_preview(s);
+            let (picture, make) = the_open_photos_thumb(s);
             s.lib.thumbs.push_front(
                 key,
                 bucket,
                 Box::new(move || {
-                    let full = thumb_of_the_preview(&preview)?;
+                    let full = make()?;
                     writer.replace_at_its_own_size(&full, picture)?;
                     Ok(media::shrink_thumb(&full, bucket))
                 }),
@@ -1186,6 +1185,28 @@ fn leave_editor(s: &mut State) {
         }
     }
     s.end_session();
+}
+
+type MakeThumb = Box<dyn FnOnce() -> Result<Thumb, String> + Send>;
+
+fn the_open_photos_thumb(s: &State) -> (ThumbPicture, MakeThumb) {
+    let preview = s.preview.clone();
+    if preview.holds_hdr()
+        && let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.snapshot())
+    {
+        let decoded = s.session.photo.source.clone();
+        return (
+            ThumbPicture::WholeDevelop(s.what_the_open_photo_is_developed_with()),
+            Box::new(move || {
+                let _until_it_is_rendered = decoded;
+                library_batch::render_prerendered_thumb(&eng, &rec)
+            }),
+        );
+    }
+    (
+        picture_in_the_preview(s),
+        Box::new(move || thumb_of_the_preview(&preview)),
+    )
 }
 
 fn thumb_of_the_preview(preview: &crate::gpu_image::GpuImage) -> Result<Thumb, String> {
@@ -1233,12 +1254,8 @@ pub(crate) fn keep_the_open_photos_preview_as_its_thumb(s: &State) {
     if let Some(id) = s.lib.editing
         && preview_shows_the_whole_edit(s)
     {
-        let preview = s.preview.clone();
-        s.lib
-            .library
-            .write_the_thumb_if_outdated(id, picture_in_the_preview(s), move || {
-                thumb_of_the_preview(&preview)
-            });
+        let (picture, make) = the_open_photos_thumb(s);
+        s.lib.library.write_the_thumb_if_outdated(id, picture, make);
     }
 }
 

@@ -1,5 +1,5 @@
 use crate::color::{
-    HLG_SDR_WHITE_SCENE_LIGHT, OutputTarget, PQ_SIGNAL_ONE_NITS, Primaries, SDR_WHITE_NITS,
+    HLG_REFERENCE_SCREEN_NITS, OutputTarget, PQ_SIGNAL_ONE_NITS, Primaries, SDR_WHITE_NITS,
     TransferFn, WorkingSpace, rgb_matrix,
 };
 use crate::geom::Mat3;
@@ -84,8 +84,14 @@ impl DisplayRange {
                 }
             }
             TransferFn::Hlg => Self {
-                signal_per_working_one: HLG_SDR_WHITE_SCENE_LIGHT,
-                peak_in_working: 1.0 / HLG_SDR_WHITE_SCENE_LIGHT,
+                signal_per_working_one: SDR_WHITE_NITS / HLG_REFERENCE_SCREEN_NITS,
+                peak_in_working: HLG_REFERENCE_SCREEN_NITS / SDR_WHITE_NITS,
+            },
+            TransferFn::Linear => Self {
+                signal_per_working_one: 1.0,
+                peak_in_working: output
+                    .peak_nits
+                    .map_or(1.0, |nits| f64::from(nits) / SDR_WHITE_NITS),
             },
             _ => Self {
                 signal_per_working_one: 1.0,
@@ -101,7 +107,12 @@ mod tests {
 
     #[test]
     fn neutrals_of_every_working_space_stay_neutral_through_the_scene_rendering() {
-        for primaries in [Primaries::REC2020, Primaries::PROPHOTO, Primaries::ACES_AP1] {
+        for primaries in [
+            Primaries::DAVINCI_WIDE_GAMUT,
+            Primaries::REC2020,
+            Primaries::PROPHOTO,
+            Primaries::ACES_AP1,
+        ] {
             let scene = SceneRendering::between(&WorkingSpace { primaries }, &Primaries::REC709);
             for matrix in [scene.working_to_inset, scene.inset_to_output] {
                 for v in matrix.apply([MID_GREY; 3]) {

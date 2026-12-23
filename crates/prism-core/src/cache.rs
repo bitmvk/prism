@@ -1318,7 +1318,7 @@ mod tests {
     const RGBA32F_BYTES: u64 = 16;
     const RGBA16F_BYTES: u64 = 8;
     const R32F_BYTES: u64 = 4;
-    const LUTS_IN_ONE_PLAN: u64 = 8;
+    const LARGEST_LUTS_IN_ONE_PLAN: u64 = 2;
     const CURVE_ROWS_IN_ONE_PLAN: u64 = 64;
     const LAYOUT_OF_A_LONG_STACK: u64 = 64 << 10;
     const STROKE_DABS_OF_A_LONG_PAINTING: u64 = 100_000;
@@ -1352,7 +1352,10 @@ mod tests {
             Store::Atlases => {
                 CURVE_ROWS_IN_ONE_PLAN * crate::wgsl::ATLAS_WIDTH as u64 * RGBA32F_BYTES
             }
-            Store::Luts => LUTS_IN_ONE_PLAN * crate::wgsl::LUT_TEXELS as u64 * RGBA32F_BYTES,
+            Store::Luts => {
+                let side = crate::lut::LARGEST_LUT_SIZE as u64;
+                LARGEST_LUTS_IN_ONE_PLAN * side.pow(3) * RGBA16F_BYTES
+            }
             Store::DataBuffers => {
                 STROKE_DABS_OF_A_LONG_PAINTING * crate::wgsl::DAB_LEN as u64 * R32F_BYTES
             }

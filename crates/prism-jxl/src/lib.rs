@@ -29,6 +29,8 @@ pub enum Transfer {
     Bt709,
     Linear,
     Gamma { decode_exponent: f64 },
+    Pq { brightest_nits: f32 },
+    Hlg { brightest_nits: f32 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,6 +65,7 @@ struct PrismJxlParams {
     primaries: i32,
     transfer: i32,
     encoding_gamma: f64,
+    brightest_nits_or_0_for_sdr: f32,
     icc: *const u8,
     icc_len: usize,
     exif_box: *const u8,
@@ -141,24 +144,27 @@ pub fn encode(img: &Image, opts: &Options) -> Result<Vec<u8>, String> {
             img.width, img.height
         ));
     }
-    let (primaries, transfer, gamma, icc) = match opts.colour {
+    const SDR: f32 = 0.0;
+    let (primaries, transfer, gamma, brightest_nits, icc) = match opts.colour {
         Colour::Enum(p, t) => {
             let p = match p {
                 Primaries::Srgb => jxl_enum::PRIMARIES_SRGB,
                 Primaries::Rec2020 => jxl_enum::PRIMARIES_2100,
                 Primaries::DisplayP3 => jxl_enum::PRIMARIES_P3,
             };
-            let (t, g) = match t {
-                Transfer::Bt709 => (jxl_enum::TRANSFER_709, 0.0),
-                Transfer::Linear => (jxl_enum::TRANSFER_LINEAR, 0.0),
-                Transfer::Srgb => (jxl_enum::TRANSFER_SRGB, 0.0),
+            let (t, g, nits) = match t {
+                Transfer::Bt709 => (jxl_enum::TRANSFER_709, 0.0, SDR),
+                Transfer::Linear => (jxl_enum::TRANSFER_LINEAR, 0.0, SDR),
+                Transfer::Srgb => (jxl_enum::TRANSFER_SRGB, 0.0, SDR),
                 Transfer::Gamma { decode_exponent } => {
-                    (jxl_enum::TRANSFER_GAMMA, 1.0 / decode_exponent)
+                    (jxl_enum::TRANSFER_GAMMA, 1.0 / decode_exponent, SDR)
                 }
+                Transfer::Pq { brightest_nits } => (jxl_enum::TRANSFER_PQ, 0.0, brightest_nits),
+                Transfer::Hlg { brightest_nits } => (jxl_enum::TRANSFER_HLG, 0.0, brightest_nits),
             };
-            (p, t, g, &[][..])
+            (p, t, g, nits, &[][..])
         }
-        Colour::Icc(icc) => (0, 0, 0.0, icc),
+        Colour::Icc(icc) => (0, 0, 0.0, SDR, icc),
     };
     let exif_box = opts.exif_tiff.map(exif_box_contents);
     let p = PrismJxlParams {
@@ -175,6 +181,7 @@ pub fn encode(img: &Image, opts: &Options) -> Result<Vec<u8>, String> {
         primaries,
         transfer,
         encoding_gamma: gamma,
+        brightest_nits_or_0_for_sdr: brightest_nits,
         icc: icc.as_ptr(),
         icc_len: icc.len(),
         exif_box: exif_box.as_ref().map_or(std::ptr::null(), |b| b.as_ptr()),
@@ -215,6 +222,8 @@ mod jxl_enum {
     pub const TRANSFER_709: i32 = 1;
     pub const TRANSFER_LINEAR: i32 = 8;
     pub const TRANSFER_SRGB: i32 = 13;
+    pub const TRANSFER_PQ: i32 = 16;
+    pub const TRANSFER_HLG: i32 = 18;
     pub const TRANSFER_GAMMA: i32 = 65535;
 }
 

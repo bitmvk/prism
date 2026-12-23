@@ -3,7 +3,7 @@ use crate::{IconId, UiIcon};
 use crate::{
     PANEL_HEADER_H, PanelParts, PanelView, Place, STACK_ROW_GAP, State, TOOL_CELL_H, TOOL_CELL_W,
     TOOL_ICON, TOOL_ROW_H, addable, panel_button, panel_view, place, pulls_up, stack_cell,
-    tap_masks, tap_raw, tap_tool, tool_cell, tool_instances,
+    tap_masks, tap_raw, tap_tool, tool_cell, tools_reached_from,
 };
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
@@ -36,7 +36,8 @@ const WIGGLE_MIRRORED: &[Beat] = &[
     Beat::new(0.26).rotate(0.035),
 ];
 
-pub(crate) const DEFAULT_PINS: [&str; 17] = [
+pub(crate) const DEFAULT_PINS: [&str; 19] = [
+    PRESETS_CELL,
     "bitmvk.geometry",
     "bitmvk.white_balance",
     "bitmvk.tone",
@@ -46,6 +47,7 @@ pub(crate) const DEFAULT_PINS: [&str; 17] = [
     "bitmvk.color_grading",
     "bitmvk.channel_mixer",
     "bitmvk.monochrome",
+    "bitmvk.lut",
     MASKS_CELL,
     "bitmvk.sharpen",
     "bitmvk.noise_reduction",
@@ -55,6 +57,7 @@ pub(crate) const DEFAULT_PINS: [&str; 17] = [
     "bitmvk.lens_blur",
     "bitmvk.gradient_map",
 ];
+pub(crate) const PRESETS_CELL: &str = "presets";
 pub(crate) const MASKS_CELL: &str = "masks";
 
 pub(crate) const CATEGORIES: [Category; 7] = [
@@ -114,6 +117,7 @@ pub(crate) fn tool_label(def: &ToolDef) -> &str {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Cell<'a> {
+    Presets,
     Masks,
     Tool(&'a ToolDef),
 }
@@ -121,6 +125,7 @@ pub(crate) enum Cell<'a> {
 impl Cell<'_> {
     pub(crate) fn id(&self) -> &str {
         match self {
+            Cell::Presets => PRESETS_CELL,
             Cell::Masks => MASKS_CELL,
             Cell::Tool(def) => &def.id.0,
         }
@@ -128,6 +133,7 @@ impl Cell<'_> {
 
     pub(crate) fn category(&self) -> Option<Category> {
         match self {
+            Cell::Presets => None,
             Cell::Masks => Some(Category::Masking),
             Cell::Tool(def) => def.category,
         }
@@ -135,6 +141,7 @@ impl Cell<'_> {
 
     pub(crate) fn look(&self) -> (IconId<'_>, &str, &str) {
         match self {
+            Cell::Presets => (IconId::Ui(UiIcon::Preset), "Presets", "Presets"),
             Cell::Masks => (IconId::Ui(UiIcon::Mask), "Masks", "Masks"),
             Cell::Tool(def) => (IconId::Tool(&def.id), tool_label(def), &def.name),
         }
@@ -148,12 +155,13 @@ pub(crate) fn offered<'a>(s: &State, eng: &'a Engine) -> Vec<Cell<'a>> {
         .filter(|d| in_stack || !d.changes_frame())
         .map(Cell::Tool)
         .collect();
-    if in_stack {
+    let only_in_the_stack = [Cell::Presets, Cell::Masks];
+    for cell in only_in_the_stack.into_iter().filter(|_| in_stack) {
         let at = cells
             .iter()
-            .position(|c| default_rank(c.id()) > default_rank(MASKS_CELL))
+            .position(|c| default_rank(c.id()) > default_rank(cell.id()))
             .unwrap_or(cells.len());
-        cells.insert(at, Cell::Masks);
+        cells.insert(at, cell);
     }
     cells
 }
@@ -636,15 +644,15 @@ fn tap_all(s: &mut State) {
 }
 
 pub(crate) fn open_cell(s: &mut State, id: &str) {
-    if id == MASKS_CELL {
-        tap_masks(s);
-    } else {
-        tap_tool(s, &ToolId::new(id));
+    match id {
+        PRESETS_CELL => crate::presets::tap(s),
+        MASKS_CELL => tap_masks(s),
+        tool => tap_tool(s, &ToolId::new(tool)),
     }
 }
 
 pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -> El {
-    let place = place(s);
+    let reached = tools_reached_from(s, rec, place(s));
     let open = panel_view(s);
     let selected_tool = match open {
         PanelView::Tool(id) => s.find_instance(id).map(|i| i.tool()),
@@ -686,31 +694,23 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         };
         let (icon_id, label, name) = cell.look();
         let key = match cell {
+            Cell::Presets => keys::PRESETS_TOOL.to_string(),
             Cell::Masks => keys::MASKS_TOOL.to_string(),
             Cell::Tool(def) => keys::tool(&def.id),
         };
-        let b = match *cell {
-            Cell::Masks => {
-                let b = tool_cell(s, key, icon_id, label, name, false);
-                let masked = (rec.entries_at(place).iter())
-                    .any(|e| matches!(e, prism_core::edit::StackEntry::Masked(_)));
-                if masked {
-                    b.child(in_use_dot("masks"))
-                } else {
-                    b
-                }
-            }
-            Cell::Tool(def) => {
-                let active = selected_tool == Some(&def.id);
-                let in_place = !tool_instances(rec.entries_at(place), &def.id).is_empty();
-                let b = tool_cell(s, key, icon_id, label, name, active);
-                if in_place && !active {
-                    b.child(in_use_dot(&def.id.0))
-                } else {
-                    b
-                }
-            }
+        let (active, in_use) = match cell {
+            Cell::Presets => (
+                open == PanelView::Presets,
+                crate::presets::of_the_photo(s).is_some(),
+            ),
+            Cell::Masks => (false, crate::masks::top_masks(rec).next().is_some()),
+            Cell::Tool(def) => (
+                selected_tool == Some(&def.id),
+                reached.iter().any(|i| i.tool() == &def.id),
+            ),
         };
+        let b = tool_cell(s, key, icon_id, label, name, active)
+            .children((in_use && !active).then(|| in_use_dot(cell.id())));
         bar = bar.child(if editing {
             editable_pin(s, b, name, id, i, n)
         } else {
@@ -1004,6 +1004,7 @@ pub(crate) mod keys {
 
     pub(crate) const TOOL_ROW: &str = "tool-row";
     pub(crate) const ALL_TOOLS: &str = "tool-all";
+    pub(crate) const PRESETS_TOOL: &str = "tool-presets";
     pub(crate) const MASKS_TOOL: &str = "tool-masks";
     pub(crate) const RAW_TOOL: &str = "tool-raw";
 

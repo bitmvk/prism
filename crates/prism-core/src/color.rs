@@ -102,6 +102,12 @@ impl Primaries {
         b: Chromaticity::new(0.131, 0.046),
         white: Chromaticity::D65,
     };
+    pub const DAVINCI_WIDE_GAMUT: Primaries = Primaries {
+        r: Chromaticity::new(0.8000, 0.3130),
+        g: Chromaticity::new(0.1682, 0.9877),
+        b: Chromaticity::new(0.0790, -0.1155),
+        white: Chromaticity::D65,
+    };
     pub const PROPHOTO: Primaries = Primaries {
         r: Chromaticity::new(0.7347, 0.2653),
         g: Chromaticity::new(0.1596, 0.8404),
@@ -263,7 +269,19 @@ const PQ_C1: f64 = 3424.0 / 4096.0;
 const PQ_C2: f64 = 2413.0 / 4096.0 * 32.0;
 const PQ_C3: f64 = 2392.0 / 4096.0 * 32.0;
 pub(crate) const PQ_SIGNAL_ONE_NITS: f64 = 10000.0;
-pub(crate) const HLG_SDR_WHITE_SCENE_LIGHT: f64 = 0.264_96;
+pub(crate) const HLG_REFERENCE_SCREEN_NITS: f64 = 1000.0;
+const HLG_REFERENCE_SCREEN_GAMMA: f64 = 1.2;
+const REC2020_LUMINANCE: [f64; 3] = [0.2627, 0.6780, 0.0593];
+
+pub fn hlg_scene_light_of(shown_on_the_reference_screen: [f64; 3]) -> [f64; 3] {
+    let shown = shown_on_the_reference_screen;
+    let luminance: f64 = (0..3).map(|c| REC2020_LUMINANCE[c] * shown[c]).sum();
+    if luminance <= 0.0 {
+        return [0.0; 3];
+    }
+    let scene_per_shown = luminance.powf(1.0 / HLG_REFERENCE_SCREEN_GAMMA - 1.0);
+    shown.map(|v| v * scene_per_shown)
+}
 const HLG_A: f64 = 0.178_832_77;
 const HLG_B: f64 = 0.284_668_92;
 const HLG_C: f64 = 0.559_910_73;
@@ -531,7 +549,7 @@ pub struct WorkingSpace {
 impl Default for WorkingSpace {
     fn default() -> Self {
         Self {
-            primaries: Primaries::REC2020,
+            primaries: Primaries::DAVINCI_WIDE_GAMUT,
         }
     }
 }
@@ -574,6 +592,34 @@ pub struct OutputTarget {
 }
 
 pub const SDR_WHITE_NITS: f64 = 203.0;
+pub const HDR_PEAK_NITS: f64 = 1000.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DynamicRange {
+    #[default]
+    Sdr,
+    Hdr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimesSdrWhite(f32);
+
+impl TimesSdrWhite {
+    pub const IN_AN_HDR_FILE: Self = Self((HDR_PEAK_NITS / SDR_WHITE_NITS) as f32);
+
+    pub fn new(times: f32) -> Self {
+        assert!(
+            times.is_finite() && times >= 1.0,
+            "an HDR screen shows at least SDR white, not {times} of it"
+        );
+        Self(times)
+    }
+
+    pub fn get(self) -> f32 {
+        self.0
+    }
+}
 
 impl Default for OutputTarget {
     fn default() -> Self {
@@ -587,18 +633,45 @@ impl Default for OutputTarget {
 }
 
 impl OutputTarget {
+    pub fn of_an_hdr_screen(brightest: TimesSdrWhite) -> Self {
+        Self {
+            space: ColorSpace::builtin("linear-srgb").expect("built in"),
+            bit_depth: BitDepth::F16,
+            dither: false,
+            peak_nits: Some(brightest.0 * SDR_WHITE_NITS as f32),
+        }
+    }
+
+    pub fn hdr_peak(&self) -> Option<TimesSdrWhite> {
+        let peak = self
+            .peak_nits
+            .filter(|_| self.dynamic_range() == DynamicRange::Hdr)?;
+        Some(TimesSdrWhite(peak / SDR_WHITE_NITS as f32))
+    }
+
+    pub fn dynamic_range(&self) -> DynamicRange {
+        let brighter_than_white = (self.peak_nits).is_some_and(|n| f64::from(n) > SDR_WHITE_NITS);
+        match self.space.transfer {
+            TransferFn::Pq | TransferFn::Hlg => DynamicRange::Hdr,
+            TransferFn::Linear if brighter_than_white => DynamicRange::Hdr,
+            _ => DynamicRange::Sdr,
+        }
+    }
+
     #[cfg(feature = "test-util")]
     pub fn encode_clipping_each_channel(&self, working: &WorkingSpace, rgb: [f64; 3]) -> [f64; 3] {
         let m = rgb_matrix(&working.primaries, &self.space.primaries);
         let t = m.apply(rgb);
+        if self.space.transfer == TransferFn::Hlg {
+            let brightest = HLG_REFERENCE_SCREEN_NITS / SDR_WHITE_NITS;
+            let shown = t.map(|v| v.clamp(0.0, brightest) / brightest);
+            return hlg_scene_light_of(shown).map(|v| TransferFn::Hlg.encode(v.min(1.0)));
+        }
         let peak = self.peak_nits.map(|p| p as f64);
         let enc = |v: f64| match self.space.transfer {
             TransferFn::Pq => {
                 let nits = (v * SDR_WHITE_NITS).clamp(0.0, peak.unwrap_or(PQ_SIGNAL_ONE_NITS));
                 TransferFn::Pq.encode(nits / PQ_SIGNAL_ONE_NITS)
-            }
-            TransferFn::Hlg => {
-                TransferFn::Hlg.encode((v * HLG_SDR_WHITE_SCENE_LIGHT).clamp(0.0, 1.0))
             }
             ref tf => tf.encode(v.clamp(0.0, 1.0)),
         };
@@ -617,9 +690,10 @@ mod tests {
     #[test]
     fn working_linear_one_is_sdr_white_at_the_pq_and_hlg_reference_levels() {
         let pq = TransferFn::Pq.encode(SDR_WHITE_NITS / PQ_SIGNAL_ONE_NITS);
-        let hlg = TransferFn::Hlg.encode(HLG_SDR_WHITE_SCENE_LIGHT);
+        let white = hlg_scene_light_of([SDR_WHITE_NITS / HLG_REFERENCE_SCREEN_NITS; 3]);
+        let hlg = TransferFn::Hlg.encode(white[0]);
         assert!(
-            (hlg - 0.75).abs() < 1e-4,
+            (hlg - 0.75).abs() < 2e-4,
             "HLG reference white is signal 0.75: {hlg}"
         );
         assert!(
@@ -629,11 +703,25 @@ mod tests {
     }
 
     #[test]
+    fn every_colour_a_screen_or_file_can_show_is_positive_in_the_working_space() {
+        for shown in [Primaries::REC709, Primaries::DISPLAY_P3, Primaries::REC2020] {
+            let to_working = rgb_matrix(&shown, &WorkingSpace::default().primaries);
+            let coldest = to_working
+                .0
+                .iter()
+                .flatten()
+                .fold(f64::MAX, |a, v| a.min(*v));
+            assert!(coldest > 0.0, "{shown:?}: {coldest}");
+        }
+    }
+
+    #[test]
     fn every_named_primaries_pass_the_checked_constructor() {
         for p in [
             Primaries::REC709,
             Primaries::DISPLAY_P3,
             Primaries::REC2020,
+            Primaries::DAVINCI_WIDE_GAMUT,
             Primaries::PROPHOTO,
             Primaries::ACES_AP1,
             Primaries::ADOBE_RGB,

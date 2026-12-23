@@ -665,6 +665,12 @@ impl<'a> Exec<'a> {
         if self.res.entries_noop(ms.entries()) && !asked {
             return Ok(Flow::Done(input.clone()));
         }
+        if ms.changes_the_whole_frame_fully() && !asked {
+            return Ok(match self.masked_entries(ms, None, input, input_key)? {
+                Flow::Done(f) if stop == Some(Stop::After(ms.id)) => Flow::Stopped(f),
+                flow => flow,
+            });
+        }
         let evaluated = self.eval_mask(ms, input, input_key)?;
         if asked {
             return Ok(Flow::Stopped(FramePixels {

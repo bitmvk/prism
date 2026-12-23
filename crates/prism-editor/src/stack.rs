@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::PresetTools;
 use prism_core::tool::Advisory;
 
 pub(crate) fn place(s: &State) -> Place {
@@ -32,16 +33,26 @@ pub(crate) fn add_in_the_usual_order(
 
 pub(crate) fn entries_rendered_before<'a>(
     rec: &'a EditRecord,
-    inst: &Instance,
+    id: InstanceId,
 ) -> Vec<&'a StackEntry> {
     let before = walk_entries(rec.stack(), |n, slot| {
-        if n.id() == inst.id() {
+        if n.id() == id {
             ControlFlow::Break(slot.entries_rendered_before())
         } else {
             ControlFlow::Continue(())
         }
     });
     before.unwrap_or_else(|| rec.stack().iter().collect())
+}
+
+pub(crate) fn place_of(rec: &EditRecord, id: InstanceId) -> Option<(Place, usize)> {
+    walk_entries(rec.stack(), |n, slot| match n {
+        Node::Mask(_) | Node::Instance(_, Role::Tool) if n.id() == id => {
+            let place = slot.group().map_or(Place::Stack, |m| Place::Mask(m.id()));
+            ControlFlow::Break((place, slot.index()))
+        }
+        _ => ControlFlow::Continue(()),
+    })
 }
 
 pub(crate) fn mask_path<'a>(
@@ -70,12 +81,41 @@ pub(crate) fn stack_at(level: (&[StackEntry], usize)) -> &MaskStack {
     }
 }
 
-pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
-    let entries = s.session.doc.rec()?.entries_at(place(s));
+pub(crate) fn topmost_of(entries: &[StackEntry], tool: &ToolId) -> Option<InstanceId> {
     entries.iter().rev().find_map(|e| match e {
         StackEntry::Tool(i) if i.tool() == tool => Some(i.id()),
         _ => None,
     })
+}
+
+pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
+    let entries = s.session.doc.rec()?.entries_at(place(s));
+    topmost_of(entries, tool).or_else(|| match s.settings.preset_tools {
+        PresetTools::ThePresetsOwn => presets::topmost_inside(entries, tool),
+        PresetTools::ANewOneOnTop => None,
+    })
+}
+
+pub(crate) fn tools_reached_from<'a>(
+    s: &State,
+    rec: &'a EditRecord,
+    place: Place,
+) -> Vec<&'a Instance> {
+    fn reach<'a>(entries: &'a [StackEntry], into_presets: bool, reached: &mut Vec<&'a Instance>) {
+        for entry in entries {
+            match entry {
+                StackEntry::Tool(i) => reached.push(i),
+                StackEntry::Masked(m) if into_presets && m.preset().is_some() => {
+                    reach(m.entries(), into_presets, reached)
+                }
+                StackEntry::Masked(_) => {}
+            }
+        }
+    }
+    let mut reached = Vec::new();
+    let into_presets = s.settings.preset_tools == PresetTools::ThePresetsOwn;
+    reach(rec.entries_at(place), into_presets, &mut reached);
+    reached
 }
 
 pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
@@ -293,6 +333,32 @@ pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
     }
     s.open_the_committed_tool(id);
     s.close_the_panels_beside_the_tool();
+}
+
+pub(crate) fn open_entry(s: &mut State, id: InstanceId) {
+    s.session.drags.stack = None;
+    let Some(rec) = s.session.doc.rec() else {
+        return;
+    };
+    if let Some(m) = rec.find_mask_stack(id) {
+        return match m.preset() {
+            Some(_) => presets::show(s),
+            None => masks::enter(s, Some(id)),
+        };
+    }
+    let mask_around_it = match place_of(rec, id) {
+        Some((Place::Mask(m), _)) => (rec.find_mask_stack(m))
+            .filter(|m| m.preset().is_none())
+            .map(MaskStack::id),
+        _ => None,
+    };
+    match mask_around_it.filter(|_| s.masks.open_mask() != mask_around_it) {
+        Some(mask) => {
+            masks::enter(s, Some(mask));
+            s.open_the_committed_tool(id);
+        }
+        None => switch_instance(s, id),
+    }
 }
 
 pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {

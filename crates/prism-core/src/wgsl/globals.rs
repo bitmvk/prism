@@ -215,11 +215,12 @@ pub fn prelude() -> &'static str {
             .map(|t| struct_decl(t) + "\n")
             .collect();
         format!(
-            "{}{bindings}{param_structs}{}{}{}{}",
+            "{}{bindings}{param_structs}{}{}{}{}{}",
             CoreGlobals::decl(),
             shared_constants(),
             wgsl_consts::<Blend>(),
             wgsl_consts::<super::BlobTexels>(),
+            wgsl_consts::<super::LutCurveShape>(),
             include_str!("prelude.wgsl")
         )
     })
@@ -246,7 +247,12 @@ mod tests {
 
     #[test]
     fn neutrals_of_every_working_space_are_neutral_in_linear_srgb() {
-        for primaries in [Primaries::REC2020, Primaries::PROPHOTO, Primaries::ACES_AP1] {
+        for primaries in [
+            Primaries::DAVINCI_WIDE_GAMUT,
+            Primaries::REC2020,
+            Primaries::PROPHOTO,
+            Primaries::ACES_AP1,
+        ] {
             let m = WorkingMatrices::of(&WorkingSpace { primaries });
             for grey in [0.001, 0.18, 1.0, 8.0] {
                 for v in m.to_srgb_linear.apply([grey; 3]) {

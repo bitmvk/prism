@@ -377,9 +377,10 @@ impl Session {
         id: prism_core::edit::InstanceId,
         eng: &prism_core::Engine,
         change: document::Change,
+        blobs: Vec<prism_core::tool::Blob>,
         set: impl FnOnce(&mut prism_core::edit::Instance) -> Result<(), T>,
     ) -> Option<Result<(), T>> {
-        self.doc.commit_pending(id, eng, change, set)
+        self.doc.commit_pending(id, eng, change, blobs, set)
     }
 
     fn follow_the_pending_tool(

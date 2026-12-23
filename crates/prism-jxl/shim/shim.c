@@ -16,6 +16,7 @@ typedef struct {
   int32_t primaries;
   int32_t transfer;
   double encoding_gamma;
+  float brightest_nits_or_0_for_sdr;
   const uint8_t *icc;
   size_t icc_len;
   const uint8_t *exif_box;
@@ -65,6 +66,7 @@ int prism_jxl_encode(const PrismJxlParams *p, void *runner, const void *pixels, 
   info.num_extra_channels = p->channels == 4 ? 1 : 0;
   info.alpha_bits = p->channels == 4 ? p->bits : 0;
   info.uses_original_profile = p->lossless ? JXL_TRUE : JXL_FALSE;
+  info.intensity_target = p->brightest_nits_or_0_for_sdr;
   if (JxlEncoderSetBasicInfo(enc, &info) != JXL_ENC_SUCCESS) {
     ok = fail(err, err_len, "basic info", enc);
     goto done;

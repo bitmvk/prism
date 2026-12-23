@@ -2298,10 +2298,8 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
 }
 
 fn hue_turned_by_the_hsl_tool(eng: &Engine, color: rune::Color, band: usize, slider: f32) -> f32 {
-    let wide = rune::color::linear_srgb_to_bt2020([color.r, color.g, color.b]);
     let size = prism_core::Size::new(32, 32);
-    let mut flat = prism_core::testing::flat_source("band", size, wide);
-    flat.primaries = prism_core::Primaries::REC2020;
+    let flat = prism_core::testing::flat_source("band", size, [color.r, color.g, color.b]);
     let mut photo = prism_core::testing::add_photo(eng, flat);
     let def = eng.registry().tool(&ToolId::new("bitmvk.hsl")).unwrap();
     let mut tool = photo.rec.instance(def);
@@ -2327,7 +2325,11 @@ fn hue_turned_by_the_hsl_tool(eng: &Engine, color: rune::Color, band: usize, sli
     let at = prism_core::render::WorkingAt(prism_core::render::Stage::After(id));
     let (out, _) = eng.render(&photo.rec, &whole, at).unwrap();
     let [r, g, b, _] = out.data[out.data.len() / 2 + 16];
-    let [r, g, b] = rune::color::linear_bt2020_to_srgb([r, g, b]);
+    let to_srgb = prism_core::color::rgb_matrix(
+        &photo.rec.working().primaries,
+        &prism_core::Primaries::REC709,
+    );
+    let [r, g, b] = to_srgb.apply([r, g, b].map(f64::from)).map(|v| v as f32);
     let [_, a, b, _] = rune::Color { r, g, b, a: 1.0 }.to_oklab();
     b.atan2(a).to_degrees()
 }

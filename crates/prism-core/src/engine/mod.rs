@@ -16,9 +16,10 @@ mod uploads;
 mod warm;
 
 pub(crate) use display_mips::mip_zero_view;
-pub use encode::display_texture;
+pub(crate) use encode::display_format_of;
 pub(crate) use encode::{EncodeTarget, Spaces};
 use encode::{Encoder, Encoding};
+pub use encode::{HDR_DISPLAY_FORMAT, display_texture, display_texture_in};
 pub(crate) use probes::{ProbeSite, probe_scale_for, probe_sites};
 pub(crate) use units::EngineUnit;
 use uploads::engine_constants;
@@ -71,7 +72,7 @@ use crate::util::ContentHash;
 use crate::wgsl::assemble::ShaderUnit;
 use crate::wgsl::block::{GpuBlock, WgslEnum};
 use crate::wgsl::globals::CoreGlobals;
-use crate::wgsl::{ATLAS_WIDTH, BlobTexels, LUT_SIZE, LUT_TEXELS, Resources, ShaderError};
+use crate::wgsl::{ATLAS_WIDTH, BlobTexels, Resources, ShaderError};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -264,6 +265,7 @@ pub struct Engine {
     encoders: Leaf<HashMap<(Encoding, wgpu::TextureFormat), Arc<Encoder>>>,
     sample_every: std::sync::OnceLock<sample_every::SampleEvery>,
     display_mips: std::sync::OnceLock<display_mips::DisplayMips>,
+    hdr_display_mips: std::sync::OnceLock<display_mips::DisplayMips>,
     zero_tex: Img,
     pub(crate) constants: EngineConstants,
     pub(crate) host_data: Leaf<crate::host::HostData>,
@@ -274,44 +276,6 @@ pub struct Engine {
     inject_gpu_error: AtomicBool,
     #[cfg(feature = "test-util")]
     every_texel_output_marker: std::sync::Mutex<Option<f32>>,
-}
-
-#[cfg(feature = "test-util")]
-pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
-    let mut size = 0usize;
-    let mut data = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(s) = line.strip_prefix("LUT_3D_SIZE") {
-            size = s.trim().parse().map_err(|_| "bad LUT_3D_SIZE")?;
-        } else if line
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_digit() || c == '-' || c == '.')
-        {
-            let v: Vec<f32> = line
-                .split_whitespace()
-                .filter_map(|t| t.parse().ok())
-                .collect();
-            if v.len() == 3 {
-                data.extend(v);
-            }
-        }
-    }
-    if size < 2 || data.len() != size * size * size * 3 {
-        return Err(format!(
-            "cube: expected {size}³ entries, got {}",
-            data.len() / 3
-        ));
-    }
-    Ok(Blob {
-        width: size as u32,
-        height: (size * size) as u32,
-        channels: 3,
-        data: data.into(),
-    })
 }
 
 impl Engine {
@@ -354,6 +318,7 @@ impl Engine {
             encoders: Leaf::default(),
             sample_every: std::sync::OnceLock::new(),
             display_mips: std::sync::OnceLock::new(),
+            hdr_display_mips: std::sync::OnceLock::new(),
             max_tile: AtomicU32::new(max_tile),
             preferred_tile: AtomicU32::new(max_tile),
             max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),

@@ -20,6 +20,7 @@ pub(crate) struct Group {
 pub(crate) struct Sub {
     pub(crate) id: InstanceId,
     pub(crate) movable: bool,
+    pub(crate) rows: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -33,9 +34,15 @@ struct At {
     sub: Option<usize>,
 }
 
+impl Group {
+    fn rows(&self) -> usize {
+        1 + self.subs.iter().map(|s| s.rows).sum::<usize>()
+    }
+}
+
 impl Model {
     fn head(&self, g: usize) -> usize {
-        self.groups[..g].iter().map(|x| 1 + x.subs.len()).sum()
+        self.groups[..g].iter().map(Group::rows).sum()
     }
 
     fn find(&self, id: InstanceId) -> Option<At> {
@@ -54,24 +61,33 @@ impl Model {
         })
     }
 
+    fn first_row(&self, at: At) -> usize {
+        let subs = &self.groups[at.group].subs;
+        let above = |i: usize| 1 + subs[..i].iter().map(|s| s.rows).sum::<usize>();
+        self.head(at.group) + at.sub.map_or(0, above)
+    }
+
+    fn rows(&self, at: At) -> usize {
+        let group = &self.groups[at.group];
+        at.sub.map_or_else(|| group.rows(), |i| group.subs[i].rows)
+    }
+
     fn movable(&self, at: At) -> bool {
         let g = &self.groups[at.group];
         at.sub.map_or(g.movable, |i| g.subs[i].movable)
     }
 
     fn region(&self, g: usize) -> [f32; 2] {
-        let head = self.head(g) as f32;
-        let n = self.groups[g].subs.len() as f32;
+        let head = self.head(g);
         [
-            (head + 0.5) * STACK_ROW_PITCH,
-            (head + 1.0 + n) * STACK_ROW_PITCH,
+            (head as f32 + 0.5) * STACK_ROW_PITCH,
+            (head + self.groups[g].rows()) as f32 * STACK_ROW_PITCH,
         ]
     }
 
     pub(crate) fn cross(&self, id: InstanceId, dy: f32) -> Option<Cross> {
         let at = self.find(id)?;
-        let row = self.head(at.group) + at.sub.map_or(0, |i| i + 1);
-        let c = (row as f32 + 0.5) * STACK_ROW_PITCH + dy;
+        let c = (self.first_row(at) as f32 + 0.5) * STACK_ROW_PITCH + dy;
         let inside = |g: usize| {
             let [top, bottom] = self.region(g);
             self.groups[g].mask && c >= top && c <= bottom
@@ -87,9 +103,15 @@ impl Model {
             if !self.movable(at) {
                 return Some(Cross::Refused { mask });
             }
-            let head = self.head(g);
+            let middle = |k: usize| {
+                let sub = At {
+                    group: g,
+                    sub: Some(k),
+                };
+                self.first_row(sub) as f32 + self.rows(sub) as f32 * 0.5
+            };
             let at = (0..self.groups[g].subs.len())
-                .filter(|k| (head as f32 + 1.5 + *k as f32) * STACK_ROW_PITCH < c)
+                .filter(|&k| middle(k) * STACK_ROW_PITCH < c)
                 .count();
             return Some(Cross::Into { mask, at });
         }
@@ -100,31 +122,36 @@ impl Model {
         Some(Cross::Out { at })
     }
 
+    fn without(&self, dragged: At) -> Self {
+        let mut left = self.clone();
+        match dragged.sub {
+            Some(i) => drop(left.groups[dragged.group].subs.remove(i)),
+            None => drop(left.groups.remove(dragged.group)),
+        }
+        left
+    }
+
+    fn landing_row(&self, cross: Cross) -> Option<usize> {
+        let (group, sub) = match cross {
+            Cross::Refused { .. } => return None,
+            Cross::Out { at } => return Some(self.head(at.min(self.groups.len()))),
+            Cross::Into { mask, at } => (self.find(mask)?.group, at),
+        };
+        let above = &self.groups[group].subs[..sub.min(self.groups[group].subs.len())];
+        Some(self.head(group) + 1 + above.iter().map(|s| s.rows).sum::<usize>())
+    }
+
     pub(crate) fn shift(&self, id: InstanceId, dragged: InstanceId, cross: Cross) -> f32 {
         let (Some(at), Some(from)) = (self.find(id), self.find(dragged)) else {
             return 0.0;
         };
-        let flat = |a: At| self.head(a.group) + a.sub.map_or(0, |i| i + 1);
-        let (k, f) = (flat(at), flat(from));
-        let reduced = |k: usize| k - usize::from(k > f);
-        let to = match cross {
-            Cross::Refused { .. } => return 0.0,
-            Cross::Into { mask, at } => match self.find(mask) {
-                Some(m) => reduced(self.head(m.group)) + 1 + at,
-                None => return 0.0,
-            },
-            Cross::Out { at } => match self.groups.get(at) {
-                Some(_) => reduced(self.head(at)),
-                None => {
-                    reduced(self.head(self.groups.len() - 1))
-                        + 1
-                        + self.groups.last().map_or(0, |g| g.subs.len())
-                }
-            },
+        let left = self.without(from);
+        let (Some(among_the_rest), Some(to)) = (left.find(id), left.landing_row(cross)) else {
+            return 0.0;
         };
-        let k2 = reduced(k);
-        let new = k2 + usize::from(k2 >= to);
-        (new as f32 - k as f32) * STACK_ROW_PITCH
+        let row = left.first_row(among_the_rest);
+        let new = row + if row >= to { self.rows(from) } else { 0 };
+        (new as f32 - self.first_row(at) as f32) * STACK_ROW_PITCH
     }
 }
 
@@ -145,6 +172,7 @@ mod tests {
                 .map(|n| Sub {
                     id: id(n),
                     movable: true,
+                    rows: 1,
                 })
                 .collect(),
             movable,
@@ -265,5 +293,30 @@ mod tests {
         assert_eq!(m.shift(id(4), id(3), out_at_bottom), -P);
         assert_eq!(m.shift(id(6), id(3), out_at_bottom), -P);
         assert_eq!(m.shift(id(1), id(3), Cross::Refused { mask: id(2) }), 0.0);
+    }
+
+    #[test]
+    fn a_mask_inside_a_preset_counts_all_its_rows() {
+        let mut m = tool1_mask2_holding_3_4_geometry5_empty_mask6();
+        m.groups[1].subs[0].rows = 3;
+        assert_eq!(
+            m.cross(id(1), P * 3.7),
+            Some(Cross::Into { mask: id(2), at: 1 }),
+            "past the middle of 3's three rows it lands below them"
+        );
+        assert_eq!(
+            m.cross(id(1), P * 3.0),
+            Some(Cross::Into { mask: id(2), at: 0 }),
+            "above their middle it lands on top"
+        );
+        let out = Cross::Out { at: 1 };
+        assert_eq!(
+            m.shift(id(2), id(3), out),
+            P * 3.0,
+            "3 takes its rows along"
+        );
+        assert_eq!(m.shift(id(4), id(3), out), 0.0);
+        assert_eq!(m.shift(id(5), id(4), Cross::Out { at: 0 }), 0.0);
+        assert_eq!(m.shift(id(1), id(4), Cross::Out { at: 0 }), P);
     }
 }

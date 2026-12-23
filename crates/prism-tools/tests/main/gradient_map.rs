@@ -42,9 +42,9 @@ fn the_default_ramp_turns_a_color_into_the_grey_of_its_luminance() {
     let colors = random_wide_colors(6, 100);
     for (color, out) in colors
         .iter()
-        .zip(wide_colors_through(&eng, TOOL, &colors, |_| {}))
+        .zip(rec2020_colors_through(&eng, TOOL, &colors, |_| {}))
     {
-        assert_near(out, [wide_luminance(*color); 3], 2e-3, "a colour");
+        assert_near(out, [rec2020_luminance(*color); 3], 2e-3, "a colour");
     }
 }
 

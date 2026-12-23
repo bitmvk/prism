@@ -142,7 +142,7 @@ fn values_across(kind: &ParamKind) -> Vec<ParamValue> {
         ParamKind::Strokes => [2, 3]
             .map(|n| V::from((0..n).map(|i| wavy_stroke(i, n)).collect::<Vec<_>>()))
             .to_vec(),
-        ParamKind::Lut3d => cubes().map(|b| V::Blob(Some(b.content_ref()))).to_vec(),
+        ParamKind::Lut3d => cubes().map(|b| srgb_lut(&b)).to_vec(),
         ParamKind::Blob => half_covered_bitmaps()
             .map(|b| V::Blob(Some(b.content_ref())))
             .to_vec(),

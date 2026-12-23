@@ -253,11 +253,11 @@ fn boosted_colors_gain_no_negative_channel_and_wide_ones_are_not_pulled_in() {
         lum: 0.0,
     }; 8];
     for color in random_wide_colors(3, 40) {
-        let out = flat_patch(&eng, color, boosted);
-        let rounding = 1e-4 * wide_luminance(out).max(0.1);
+        let out = wide_to_rec2020(flat_patch(&eng, rec2020_to_wide(color), boosted));
+        let rounding = 1e-4 * rec2020_luminance(out).max(0.1);
         assert!(lowest(out) >= -rounding, "{color:?} became {out:?}");
     }
-    let wide_green = [-0.05, 0.3, 0.02];
+    let wide_green = rec2020_to_wide([-0.05, 0.3, 0.02]);
     let slight = [Band {
         sat: 0.5,
         ..Band::default()

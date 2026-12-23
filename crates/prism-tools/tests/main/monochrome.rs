@@ -14,7 +14,7 @@ const PURE_HUES: [(&str, [f32; 3]); 6] = [
 ];
 
 fn monochrome(eng: &Engine, colors: &[[f32; 3]], weights: &[(&str, f32)]) -> Vec<[f32; 3]> {
-    wide_colors_through(eng, TOOL, colors, |p| {
+    rec2020_colors_through(eng, TOOL, colors, |p| {
         for &(hue, weight) in weights {
             p.set(hue, weight);
         }
@@ -26,7 +26,7 @@ fn unweighted_colors_become_greys_of_their_own_luminance() {
     let eng = engine();
     let colors = random_wide_colors(2, 200);
     for (color, grey) in colors.iter().zip(monochrome(&eng, &colors, &[])) {
-        assert_near(grey, [wide_luminance(*color); 3], 1e-4, "unweighted");
+        assert_near(grey, [rec2020_luminance(*color); 3], 1e-4, "unweighted");
     }
 }
 
@@ -61,7 +61,7 @@ fn a_weight_exposes_its_own_hue_by_equal_stops_both_ways_and_no_other() {
         for weight in [100.0f32, 50.0, -100.0] {
             let out = monochrome(&eng, &colors, &[(weighted, weight)]);
             for ((hue, color), grey) in PURE_HUES.iter().zip(out) {
-                let stops = (grey[0] / wide_luminance(*color)).log2();
+                let stops = (grey[0] / rec2020_luminance(*color)).log2();
                 let wanted = if *hue == weighted {
                     STOPS_OF_A_FULL_WEIGHT * weight / 100.0
                 } else {
@@ -84,7 +84,7 @@ fn a_muted_color_is_weighted_less_and_the_same_at_any_exposure() {
     let stops: Vec<f32> = monochrome(&eng, &colors, &[("blue", -100.0)])
         .iter()
         .zip(&colors)
-        .map(|(grey, color)| (grey[0] / wide_luminance(*color)).log2())
+        .map(|(grey, color)| (grey[0] / rec2020_luminance(*color)).log2())
         .collect();
     assert!(
         stops[0] < -0.5 && stops[0] > -STOPS_OF_A_FULL_WEIGHT,
