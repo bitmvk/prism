@@ -1,10 +1,10 @@
-use crate::document::Progress;
-use crate::{State, set_param_value};
+use crate::State;
+use crate::option_dropdown::{self, PILL_ROW_H};
 use prism_core::edit::InstanceId;
-use prism_core::params::{EnumOption, OptionKey, ParamKind, ParamPath, ParamValue, Params};
+use prism_core::params::{OptionKey, ParamKind, ParamPath, Params};
 use prism_core::tool::{Ctx, ToolDef, ToolId};
 use rune::tok::{self, type_};
-use rune::{El, col, el, text};
+use rune::{El, col, text};
 
 const WHITE_BALANCE: &str = "bitmvk.white_balance";
 
@@ -20,23 +20,15 @@ fn values(p: &Params) -> (f32, f32) {
     )
 }
 
-fn modes(def: &ToolDef) -> (&[EnumOption], Option<&OptionKey>) {
-    def.params
-        .iter()
-        .find_map(|p| match (&p.key[..], &p.kind) {
-            (
-                "mode",
-                ParamKind::Enum {
-                    options, default, ..
-                },
-            ) => Some((&options[..], Some(default))),
-            _ => None,
-        })
-        .unwrap_or_default()
+fn default_mode(def: &ToolDef) -> Option<&OptionKey> {
+    match def.params.kind_at(param_path!("mode"))? {
+        ParamKind::Enum { default, .. } => Some(default),
+        _ => None,
+    }
 }
 
 fn in_as_shot(def: &ToolDef, p: &Params) -> bool {
-    p.at_as::<OptionKey>(param_path!("mode")).as_ref() == modes(def).1
+    p.at_as::<OptionKey>(param_path!("mode")).as_ref() == default_mode(def)
 }
 
 pub(crate) fn as_shot(def: &ToolDef, ctx: &Ctx) -> (f32, f32) {
@@ -53,32 +45,8 @@ pub(crate) fn shown_as_shot(def: &ToolDef, p: &Params, ctx: &Ctx, path: &ParamPa
 }
 
 pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
-    let (options, _) = modes(def);
-    let mode = s
-        .find_instance(id)
-        .and_then(|i| i.params().at_as::<OptionKey>(param_path!("mode")));
-    let buttons = options.iter().enumerate().map(|(n, o)| {
-        let chosen = mode.as_ref() == Some(&o.key);
-        let mut b = crate::segment_button(
-            crate::white_balance::keys::wb_mode_option(id, n),
-            &o.label,
-            chosen,
-        );
-        if !chosen {
-            let key = o.key.clone();
-            b = b.on_press(move |s: &mut State| {
-                let mode = ParamValue::Enum(key.clone());
-                set_param_value(s, id, param_path!("mode"), mode, Progress::Completed)
-            });
-        }
-        b
-    });
-    let mut rows = col().w_full().child(
-        el().key(crate::white_balance::keys::wb_mode(id))
-            .w(width)
-            .h(MODE_ROW_H)
-            .child(crate::segmented_control(buttons.collect())),
-    );
+    let mode = option_dropdown::pill(s, id, param_path!("mode"), "White balance").w(width);
+    let mut rows = col().w_full().child(mode);
     if !has_as_shot(s, id) {
         let (temperature, tint) = values(&def.default_params());
         rows = rows.child(
@@ -96,11 +64,10 @@ pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
     rows
 }
 
-const MODE_ROW_H: f32 = 48.0;
 const NOTE_H: f32 = 36.0;
 
 pub(crate) fn rows_height(s: &State, id: InstanceId) -> f32 {
-    MODE_ROW_H + if has_as_shot(s, id) { 0.0 } else { NOTE_H }
+    PILL_ROW_H + if has_as_shot(s, id) { 0.0 } else { NOTE_H }
 }
 
 fn has_as_shot(s: &State, id: InstanceId) -> bool {
@@ -118,14 +85,6 @@ pub(crate) fn slider_default(def: &ToolDef, ctx: &Ctx, key: &str) -> Option<f32>
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
-
-    pub(crate) fn wb_mode(id: InstanceId) -> String {
-        format!("wb-mode-{}", id.number())
-    }
-
-    pub(crate) fn wb_mode_option(id: InstanceId, option: usize) -> String {
-        format!("{}-{option}", wb_mode(id))
-    }
 
     pub(crate) fn wb_relative(id: InstanceId) -> String {
         format!("wb-relative-{}", id.number())

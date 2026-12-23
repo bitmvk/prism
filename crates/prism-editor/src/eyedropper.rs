@@ -6,16 +6,17 @@ use crate::geometry::StagePt;
 use crate::gpu_image::GpuImage;
 use crate::jobs::{AppWake, Background};
 use crate::masks::{self, Mapping, full};
+use crate::picked_color::PickedColorView;
 use crate::{
     Ctl, PREVIEW_LONG_EDGE, PanelView, StageLayout, State, ToastKind, current_value, guard,
     history, panel_view, set_param_value, widgets,
 };
 use prism_core::Engine;
 use prism_core::RenderScale;
-use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
+use prism_core::color::WorkingSpace;
 use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::RenderRequest;
-use prism_core::geom::{Mat3, Pt, Rect};
+use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamValue, RangeVal};
 use prism_core::render::{Cancel, InputInItsFrame, LinearIn, NEVER_STALE, Pixels, Render, Target};
 use prism_core::tool::Caller;
@@ -109,6 +110,16 @@ fn is_armed(s: &State, id: InstanceId, pick: &Pick) -> bool {
 
 pub(crate) fn any_armed(s: &State) -> bool {
     armed(s).is_some()
+}
+
+pub(crate) fn color_under_the_finger(s: &State, id: InstanceId) -> Option<[f32; 3]> {
+    let a = armed(s).filter(|a| a.id == id)?;
+    let sample = a.sample.as_ref()?;
+    sample.rgb.filter(|_| sample.frame_pos.is_some())
+}
+
+pub(crate) fn is_sampling(s: &State) -> bool {
+    armed(s).is_some_and(|a| a.sample.is_some())
 }
 
 pub(crate) fn arm(s: &mut State, id: InstanceId, pick: Pick) {
@@ -516,6 +527,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
                 return;
             };
             set_param_value(s, id, path, value, Progress::Completed);
+            (s.session.picks).show_of_the_picked_color(id, PickedColorView::Area);
         }
         Pick::Hook => apply_hook(
             s,
@@ -691,18 +703,7 @@ pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
 }
 
 fn loupe(sample: &Sample, working: &WorkingSpace) -> El {
-    let fill = sample.rgb.map(|rgb| {
-        let m: Mat3 = rgb_matrix(&working.primaries, &Primaries::REC709);
-        let c = m
-            .apply(rgb.map(f64::from))
-            .map(|v| v.clamp(0.0, 1.0) as f32);
-        Color {
-            r: c[0],
-            g: c[1],
-            b: c[2],
-            a: 1.0,
-        }
-    });
+    let fill = sample.rgb.map(|rgb| widgets::on_screen(working, rgb));
     let StagePt { x, y } = sample.at_stage_pt;
     let up = y > LOUPE_OFFSET_FROM_FINGER_PT + LOUPE_RADIUS_PT;
     full(el().key(keys::LOUPE))

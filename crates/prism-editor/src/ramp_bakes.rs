@@ -21,6 +21,9 @@ pub(crate) enum Ramp {
     LightTrack,
     Wheel,
     HueStrip,
+    HueTurn {
+        middle: i32,
+    },
     HslTrack {
         kind: u8,
         prev_hue: i32,

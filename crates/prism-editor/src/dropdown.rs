@@ -93,7 +93,14 @@ pub(crate) fn layer(card: El) -> [El; 2] {
     [card, el().a11y_hidden()]
 }
 
-pub(crate) fn option(s: &State, key: String, label: &str, detail: Option<&str>, on: bool) -> El {
+pub(crate) fn option(
+    s: &State,
+    key: String,
+    label: &str,
+    glyph: Option<El>,
+    detail: Option<&str>,
+    on: bool,
+) -> El {
     let t = tok::theme(true);
     let mut out = row()
         .key(key)
@@ -110,6 +117,7 @@ pub(crate) fn option(s: &State, key: String, label: &str, detail: Option<&str>, 
         .checked(on)
         .label(label)
         .child(mark(s, on))
+        .children(glyph)
         .child(
             col()
                 .grow(1.0)

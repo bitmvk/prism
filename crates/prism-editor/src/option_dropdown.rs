@@ -1,12 +1,13 @@
 use crate::dropdown::{self, Anchor};
 use crate::{
-    ButtonFeel, IntoButton, Look, Progress, State, UiIcon, current_value, icon, param_key,
+    ButtonFeel, IconId, IntoButton, Look, Progress, State, UiIcon, current_value, icon, param_key,
     set_param_value, type_,
 };
 use prism_core::edit::InstanceId;
 use prism_core::params::{
     EnumOption, HueZones, HueZonesShape, OptionKey, ParamKind, ParamPath, ParamValue,
 };
+use prism_core::tool::ToolId;
 use rune::{El, TextStyle, col, row, text, tok};
 
 const ROW_H: f32 = 48.0;
@@ -14,7 +15,9 @@ const BUTTON_H: f32 = 36.0;
 const BUTTON_MIN_W: f32 = 120.0;
 const CHEVRON: f32 = 15.0;
 const TOUCH_OPTION_H: f32 = 44.0;
-pub(crate) const PILL_H: f32 = 34.0;
+const PILL_H: f32 = 34.0;
+pub(crate) const PILL_ROW_H: f32 = PILL_H + 4.0;
+const GLYPH: f32 = 20.0;
 const PILL_CHEVRON: f32 = 14.0;
 const PILL_FONT: TextStyle = TextStyle::new(13.0, 500.0);
 
@@ -80,16 +83,19 @@ pub(crate) fn control(
         .on_press(move |s: &mut State| open(s, id, &opened_path, &opened_label))
 }
 
-pub(crate) fn pill(
-    s: &State,
-    id: InstanceId,
-    path: &ParamPath,
-    label: &str,
-    shown: &str,
-    glyph: El,
-) -> El {
+pub(crate) fn pill(s: &State, id: InstanceId, path: &ParamPath, label: &str) -> El {
     let t = tok::theme(true);
     let (opened_path, opened_label) = (path.clone(), label.to_string());
+    let chosen = choices_at(s, id, path)
+        .and_then(|choices| choices.into_iter().find(|choice| choice.is_chosen));
+    let shown = chosen.as_ref().map_or("", |choice| choice.label);
+    let glyph = chosen.as_ref().and_then(|choice| choice.glyph(s, id, path));
+    let name_without_a_glyph = || {
+        text(label.to_string())
+            .font(type_::LABEL)
+            .color(t.text_secondary)
+            .nowrap()
+    };
     let button = row()
         .key(keys::button(id, path))
         .w_full()
@@ -103,7 +109,7 @@ pub(crate) fn pill(
         .hover(t.hover)
         .press(t.press)
         .a11y_hidden()
-        .child(glyph)
+        .child(glyph.unwrap_or_else(name_without_a_glyph))
         .child(
             text(shown.to_string())
                 .font(PILL_FONT)
@@ -120,6 +126,7 @@ pub(crate) fn pill(
             ButtonFeel::Plain,
         )
         .el()
+        .h(PILL_ROW_H)
         .child(button)
         .on_press(move |s: &mut State| open(s, id, &opened_path, &opened_label))
 }
@@ -129,27 +136,56 @@ struct Choice<'a> {
     label: &'a str,
     is_chosen: bool,
     value: ParamValue,
+    drawn_as: DrawnAs<'a>,
 }
 
-fn choices_of<'a>(kind: &'a ParamKind, now: &ParamValue) -> Option<Vec<Choice<'a>>> {
-    match (kind, now) {
-        (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) => Some(
-            (options.iter())
-                .map(|o| Choice {
+enum DrawnAs<'a> {
+    IconOfTheTool(&'a ToolId, &'a str),
+    Option(&'a EnumOption),
+    Zones(HueZones),
+}
+
+impl Choice<'_> {
+    fn glyph(&self, s: &State, id: InstanceId, path: &ParamPath) -> Option<El> {
+        match self.drawn_as {
+            DrawnAs::IconOfTheTool(tool, file) => {
+                Some(icon(s, IconId::ToolOption(tool, file), GLYPH))
+            }
+            DrawnAs::Option(option) => crate::widgets::harmony_glyph(s, id, path, option),
+            DrawnAs::Zones(zones) => Some(crate::widgets::zones_glyph(zones)),
+        }
+    }
+}
+
+fn choices_at<'a>(s: &'a State, id: InstanceId, path: &ParamPath) -> Option<Vec<Choice<'a>>> {
+    let tool = s.find_instance(id)?.tool();
+    let def = s.engine.get()?.registry().tool(tool)?;
+    match (def.params.kind_at(path)?, current_value(s, id, path)?) {
+        (ParamKind::Enum { options, icons, .. }, ParamValue::Enum(chosen)) => Some(
+            (options.iter().enumerate())
+                .map(|(n, o)| Choice {
                     key: o.key.as_str(),
                     label: &o.label,
                     is_chosen: o.key == *chosen,
                     value: ParamValue::Enum(o.key.clone()),
+                    drawn_as: match icons.get(n) {
+                        Some(file) => DrawnAs::IconOfTheTool(tool, file),
+                        None => DrawnAs::Option(o),
+                    },
                 })
                 .collect(),
         ),
         (ParamKind::HueZones { .. }, ParamValue::HueZones(zones)) => Some(
             (HueZonesShape::ALL.into_iter())
-                .map(|shape| Choice {
-                    key: shape.key(),
-                    label: crate::widgets::shape_name(shape),
-                    is_chosen: shape == zones.shape,
-                    value: ParamValue::HueZones(HueZones { shape, ..*zones }),
+                .map(|shape| {
+                    let reshaped = HueZones { shape, ..*zones };
+                    Choice {
+                        key: shape.key(),
+                        label: crate::widgets::shape_name(shape),
+                        is_chosen: shape == zones.shape,
+                        value: ParamValue::HueZones(reshaped),
+                        drawn_as: DrawnAs::Zones(reshaped),
+                    }
                 })
                 .collect(),
         ),
@@ -172,9 +208,7 @@ pub(crate) fn close(s: &mut State) -> bool {
 pub(crate) fn view(s: &State) -> Option<[El; 2]> {
     let OpenOptions { id, path, label } = s.open_options.as_ref()?;
     let id = *id;
-    let inst = s.find_instance(id)?;
-    let def = s.engine.get()?.registry().tool(inst.tool())?;
-    let choices = choices_of(def.params.kind_at(path)?, current_value(s, id, path)?)?;
+    let choices = choices_at(s, id, path)?;
     let row_h = match Look::of(s) {
         Look::Touch => TOUCH_OPTION_H,
         Look::Pointer => dropdown::ROW_H,
@@ -185,6 +219,7 @@ pub(crate) fn view(s: &State) -> Option<[El; 2]> {
             s,
             keys::option(id, &path, choice.key),
             choice.label,
+            choice.glyph(s, id, &path),
             None,
             choice.is_chosen,
         )

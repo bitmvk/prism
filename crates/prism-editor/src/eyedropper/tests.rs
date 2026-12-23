@@ -11,7 +11,7 @@ use crate::masks::tests::{
 use crate::{Change, Progress};
 use crate::{entries_rendered_before, set_param, write_param};
 use prism_core::RenderRequest;
-use prism_core::color::Cct;
+use prism_core::color::{Cct, Primaries};
 
 const LUMINANCE_SLIDER_TOP: f32 = 2.218_784;
 use prism_core::params::ParamPath;
@@ -909,12 +909,12 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
             Progress::Completed,
         )
     });
-    tap(&mut rt, &crate::white_balance::keys::wb_mode_option(id, 0));
+    choose_mode(&mut rt, id, "as_shot");
     settled(&mut rt);
     assert_eq!(wb_params(&rt, id), defaults, "As Shot stores nothing");
     assert_eq!(shown(&rt, "temperature"), Some(5210.0));
 
-    tap(&mut rt, &crate::white_balance::keys::wb_mode_option(id, 1));
+    choose_mode(&mut rt, id, "custom");
     settled(&mut rt);
     let p = wb_params(&rt, id);
     assert_eq!(
@@ -924,12 +924,19 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(5210.0));
     assert_eq!(p.at_as::<f32>(param_path!("tint")), Some(12.0));
     rt.update(|s, _| set_param(s, id, param_path!("tint"), 30.0, Progress::Completed));
-    tap(&mut rt, &crate::white_balance::keys::wb_mode_option(id, 1));
+    choose_mode(&mut rt, id, "custom");
     settled(&mut rt);
     assert_eq!(
         wb_params(&rt, id).at_as::<f32>(param_path!("tint")),
         Some(30.0)
     );
+}
+
+fn choose_mode(rt: &mut Rt, id: InstanceId, mode: &str) {
+    let path = param_path!("mode");
+    tap(rt, &crate::param_key(id, path));
+    settled(rt);
+    tap(rt, &crate::option_dropdown::keys::option(id, path, mode));
 }
 
 #[test]
@@ -941,7 +948,7 @@ fn white_balance_notes_a_file_without_an_as_shot_white() {
     assert!(has_key(&rt, &crate::white_balance::keys::wb_relative(id)));
     let temp = param_path!("temperature").clone();
     assert_eq!(crate::current_scalar(&rt.state, id, &temp), Some(6500.0));
-    tap(&mut rt, &crate::white_balance::keys::wb_mode_option(id, 1));
+    choose_mode(&mut rt, id, "custom");
     settled(&mut rt);
     let p = wb_params(&rt, id);
     assert_eq!(

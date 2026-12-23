@@ -995,7 +995,7 @@ fn dialog(s: &State, c: Choices, avoid: [f32; 2]) -> [El; 2] {
 fn dropdown(s: &State, c: Choices) -> El {
     let rows = c.options.into_iter().flat_map(|o| {
         let pick = o.pick;
-        let option = crate::dropdown::option(s, o.key, &o.label, o.detail.as_deref(), o.on)
+        let option = crate::dropdown::option(s, o.key, &o.label, None, o.detail.as_deref(), o.on)
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 close_dialog(s);
                 pick(s, tx);

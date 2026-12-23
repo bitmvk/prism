@@ -1,3 +1,4 @@
+use super::tone_saturation::ideal_share_of;
 use super::wheel_hold::{Hold, WheelHold};
 use super::*;
 
@@ -16,8 +17,7 @@ const KNOB_OUTER_R_PT: f32 = 9.0;
 const KNOB_FACE_R_PT: f32 = 6.0;
 const POINT_D_PT: f32 = 18.0;
 const PICKED_POINT_D_PT: f32 = 25.0;
-const POINTS_COVER_EACH_OTHER_WITHIN_PT: f32 = 15.0;
-const COVERED_POINT_STEPS_ASIDE_PT: f32 = 21.0;
+const POINTS_COVER_EACH_OTHER_WITHIN_PT: f32 = 12.0;
 const HELD_ANGLE_W_PT: f32 = 1.5;
 const HELD_ANGLE_COLOR: Color = Color {
     r: 1.0,
@@ -137,34 +137,8 @@ impl Disc {
         self.points.iter().find(|p| p.path == *leader)
     }
 
-    fn places(&self) -> Vec<[f32; 2]> {
-        let true_places: Vec<[f32; 2]> = (self.points.iter())
-            .map(|p| self.frame.point(p.value))
-            .collect();
-        (0..self.points.len())
-            .map(|i| self.beside_the_points_it_covers(i, &true_places))
-            .collect()
-    }
-
-    fn beside_the_points_it_covers(&self, i: usize, places: &[[f32; 2]]) -> [f32; 2] {
-        let here = places[i];
-        let covered: Vec<usize> = (0..places.len())
-            .filter(|j| distance(places[*j], here) < POINTS_COVER_EACH_OTHER_WITHIN_PT)
-            .collect();
-        let stays = (self.picked)
-            .filter(|p| covered.contains(p))
-            .unwrap_or(covered[0]);
-        let moved_aside = covered.iter().filter(|j| **j != stays);
-        let Some(place) = moved_aside.into_iter().position(|j| *j == i) else {
-            return here;
-        };
-        let steps = (place / 2 + 1) as f32 * if place % 2 == 0 { 1.0 } else { -1.0 };
-        let across_the_line = (self.points[stays].value.hue - 90.0).to_radians();
-        let aside = steps * COVERED_POINT_STEPS_ASIDE_PT;
-        [
-            here[0] + across_the_line.cos() * aside,
-            here[1] - across_the_line.sin() * aside,
-        ]
+    fn is_picked(&self, i: usize) -> bool {
+        self.picked == Some(i)
     }
 
     fn grab_at(
@@ -172,10 +146,17 @@ impl Disc {
         at: [f32; 2],
         live: impl Fn(&ParamPath) -> Option<WheelVal>,
     ) -> Option<Grabbed> {
-        let nearest = (self.places().into_iter())
-            .map(|place| distance(place, at))
-            .enumerate()
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+        let place_of = |p: &DiscPoint| self.frame.point(p.value);
+        let nearest = (self.points.iter().enumerate())
+            .min_by(|a, b| distance(place_of(a.1), at).total_cmp(&distance(place_of(b.1), at)))
+            .map(|(i, nearest)| {
+                let covers = |picked: &usize| {
+                    let picked = place_of(&self.points[*picked]);
+                    distance(picked, place_of(nearest)) < POINTS_COVER_EACH_OTHER_WITHIN_PT
+                };
+                self.picked.filter(covers).unwrap_or(i)
+            })
+            .map(|i| (i, distance(place_of(&self.points[i]), at)))
             .filter(|(_, away)| *away <= PUCK_HIT_R);
         if let Some(leader) = self.turning() {
             let away = distance(self.frame.knob(leader.value.hue), at);
@@ -271,19 +252,20 @@ impl WheelGrab {
                 )]
             }
             Held::EveryPointAtOnce { under_the_finger } => {
-                let held = self.from[under_the_finger].1;
+                let (held_path, held) = &self.from[under_the_finger];
                 let at = wheel_dragged_to(
-                    held,
+                    *held,
                     WheelHold::default(),
                     moved_from(frame.center()),
                     frame,
                 );
                 let turned = at.hue - held.hue;
+                let per_share = at.sat / ideal_share_of(held_path);
                 (self.from.iter())
                     .map(|(path, start)| {
                         let turned_and_tinted = WheelVal {
                             hue: (start.hue + turned).rem_euclid(360.0),
-                            sat: at.sat,
+                            sat: (per_share * ideal_share_of(path)).min(1.0),
                             lum: start.lum,
                         };
                         (path.clone(), turned_and_tinted)
@@ -377,8 +359,8 @@ pub(crate) fn disc(ctl: &Ctl, disc: Disc) -> El {
         .child(wheel_face(ctl, frame))
         .child(lines_under_the_points(&disc))
         .touch_drags_at_once();
-    for (i, place) in points_with_the_picked_one_on_top(&disc) {
-        out = out.child(point_el(&disc, i, place));
+    for i in points_with_the_picked_one_on_top(&disc) {
+        out = out.child(point_el(&disc, i));
     }
     out.on_drag(move |s: &mut State, d: &mut Drag, tx| {
         let live = |s: &State, path: &ParamPath| match current_value(s, id, path) {
@@ -397,6 +379,7 @@ pub(crate) fn disc(ctl: &Ctl, disc: Disc) -> El {
                     under_the_press: true,
                 }) = point
                 {
+                    tx.instant();
                     let point = &disc.points[index];
                     s.session.picks.select_wheel(id, &disc.group, point.wheel);
                     if d.clicks >= 2 {
@@ -462,15 +445,17 @@ fn lines_under_the_points(disc: &Disc) -> El {
         })
 }
 
-fn points_with_the_picked_one_on_top(disc: &Disc) -> Vec<(usize, [f32; 2])> {
-    let mut points: Vec<(usize, [f32; 2])> = disc.places().into_iter().enumerate().collect();
-    points.sort_by_key(|(i, _)| disc.picked == Some(*i));
+fn points_with_the_picked_one_on_top(disc: &Disc) -> Vec<usize> {
+    let mut points: Vec<usize> = (0..disc.points.len()).collect();
+    points.sort_by_key(|i| disc.is_picked(*i));
     points
 }
 
-fn point_el(disc: &Disc, i: usize, [x, y]: [f32; 2]) -> El {
-    let picked = disc.picked == Some(i);
-    match disc.points[i].face {
+fn point_el(disc: &Disc, i: usize) -> El {
+    let picked = disc.is_picked(i);
+    let point = &disc.points[i];
+    let [x, y] = disc.frame.point(point.value);
+    let shown = match point.face {
         PointFace::Puck => el()
             .absolute(0.0, 0.0)
             .size(disc.frame.size, disc.frame.size)
@@ -484,7 +469,8 @@ fn point_el(disc: &Disc, i: usize, [x, y]: [f32; 2]) -> El {
             };
             lettered_point(letter, fill, d, picked).absolute(x - d * 0.5, y - d * 0.5)
         }
-    }
+    };
+    shown.key(super::keys::disc_point(&disc.key, &point.path))
 }
 
 pub(crate) fn lettered_point(letter: char, fill: Color, d: f32, picked: bool) -> El {

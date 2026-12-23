@@ -1,5 +1,6 @@
 use super::wheel_disc::{WheelFrame, turning_dial, wheel_face, whole_hue};
 use super::*;
+use crate::option_dropdown::PILL_ROW_H;
 use crate::tool_panel::ParamItem;
 use prism_core::params::{HueZones, HueZonesShape};
 
@@ -8,7 +9,8 @@ const BESIDE_WHEEL_MIN_PT: f32 = 120.0;
 const BESIDE_WHEEL_MAX_PT: f32 = 200.0;
 const BESIDE_GAP: f32 = 12.0;
 const COLUMN_MIN_W: f32 = 162.0;
-const PILL_ROW_H: f32 = crate::option_dropdown::PILL_H + 4.0;
+const BEST_FIT_H: f32 = 36.0;
+const BEST_FIT_ROW_H: f32 = BEST_FIT_H + 8.0;
 const OUTSIDE_THE_ZONES: Color = Color {
     r: 0.0,
     g: 0.0,
@@ -253,7 +255,8 @@ fn photo_hues_on_the_wheel(shape: Shape, frame: WheelFrame, hues: &PhotoHues) ->
 }
 
 pub(crate) fn hue_zones_rows_height() -> crate::tool_panel::Rows {
-    crate::tool_panel::Rows::fixed(PILL_ROW_H) + crate::tool_panel::Rows::sliders(1)
+    crate::tool_panel::Rows::fixed(PILL_ROW_H + BEST_FIT_ROW_H)
+        + crate::tool_panel::Rows::sliders(1)
 }
 
 pub(crate) fn hue_zones_rows(ctl: &Ctl, p: Param<HueZones>) -> El {
@@ -263,16 +266,7 @@ pub(crate) fn hue_zones_rows(ctl: &Ctl, p: Param<HueZones>) -> El {
         value,
         default,
     } = p;
-    let pill = crate::option_dropdown::pill(
-        ctl.state,
-        ctl.id,
-        path,
-        label,
-        shape_name(value.shape),
-        zones_glyph(value),
-    )
-    .w(ctl.width)
-    .h(PILL_ROW_H);
+    let pill = crate::option_dropdown::pill(ctl.state, ctl.id, path, label).w(ctl.width);
     let angle = slider(Slider {
         id: ctl.id,
         path: &Field::param(path.clone()).comp(0),
@@ -284,27 +278,24 @@ pub(crate) fn hue_zones_rows(ctl: &Ctl, p: Param<HueZones>) -> El {
         format: ValueFormat::of(ParamUnit::Degrees, HUE_RANGE, 0.0),
         width: ctl.width,
         track: SliderTrack::Gradient(wheel_hue_track(&ctl.state.ramps, ctl.width, ctl.scale)),
-        lock: Some(best_fit_button(ctl, path, value)),
+        lock: None,
         pick: None,
         fit: ctl.fit,
     });
-    col().w_full().child(pill).child(angle)
+    (col().w_full())
+        .child(pill)
+        .child(best_fit_button(ctl, path, value))
+        .child(angle)
 }
 
 fn best_fit_button(ctl: &Ctl, path: &ParamPath, zones: HueZones) -> El {
-    const SHOWN_H: f32 = 18.0;
-    const TOUCH_H: f32 = 34.0;
     const WHY: &str = "Turn the zones to where the photo has most of its color";
     let t = tok::theme(true);
     let hues = photo_hues(ctl);
-    let touch_h = match ctl.fit {
-        SliderFit::Touch { .. } => TOUCH_H,
-        SliderFit::Pointer => SHOWN_H,
-    };
     let (id, path) = (ctl.id, path.clone());
     row()
-        .h(touch_h)
-        .my((SHOWN_H - touch_h) * 0.5)
+        .w(ctl.width)
+        .h(BEST_FIT_ROW_H)
         .center_y()
         .into_button(
             keys::best_fit(&param_key(id, &path)),
@@ -315,19 +306,16 @@ fn best_fit_button(ctl: &Ctl, path: &ParamPath, zones: HueZones) -> El {
         .el()
         .child(
             row()
-                .h(SHOWN_H)
-                .px(7.0)
-                .center_y()
-                .radius(SHOWN_H * 0.5)
+                .w_full()
+                .h(BEST_FIT_H)
+                .center()
+                .radius(10.0)
                 .fill(t.control_off)
                 .border(1.0, t.card_border)
+                .hover(t.hover)
+                .press(t.press)
                 .a11y_hidden()
-                .child(
-                    text("Best fit")
-                        .font(TextStyle::new(11.0, 600.0))
-                        .color(t.text)
-                        .nowrap(),
-                ),
+                .child(text("Best fit").font(type_::LABEL).color(t.text).nowrap()),
         )
         .disabled(hues.is_none())
         .on_press(move |s: &mut State| {
@@ -338,7 +326,7 @@ fn best_fit_button(ctl: &Ctl, path: &ParamPath, zones: HueZones) -> El {
         })
 }
 
-fn zones_glyph(zones: HueZones) -> El {
+pub(crate) fn zones_glyph(zones: HueZones) -> El {
     const SIZE: f32 = 20.0;
     const LINE_W: f32 = 1.2;
     el().size(SIZE, SIZE).a11y_hidden().shape_with(move |_, _| {

@@ -5,6 +5,7 @@ use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportQuality, FileFormat, Medium,
     SharpenChoice, SizeChoice,
 };
+use crate::haptics::Feel;
 use crate::value_entry::{dialog_button, dialog_field};
 use crate::{ButtonFeel, IntoButton};
 use crate::{State, icon, segment_button, segmented_control, takes_presses};
@@ -816,7 +817,10 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
             let saved = format!("Exported {} to {}", out.name, out.location);
             match out.warning {
                 Some(w) => s.toast_what_happened(format!("{saved}. {w}"), crate::ToastKind::Error),
-                None => s.toast_what_happened(saved, crate::ToastKind::Info),
+                None => {
+                    s.feel(Feel::Done);
+                    s.toast_what_happened(saved, crate::ToastKind::Info);
+                }
             }
         }
         Err(e) => {

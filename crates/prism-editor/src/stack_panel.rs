@@ -1,6 +1,7 @@
 use super::*;
 use crate::IconId;
 use crate::UiIcon;
+use crate::edge_scroll::{EdgeScroll, ScrolledView};
 use crate::{Button, ButtonStyle};
 use crate::{ButtonFeel, IntoButton};
 
@@ -35,6 +36,54 @@ pub(crate) struct StackDrag {
     pub(crate) dy: f32,
     pub(crate) pitch: f32,
     pub(crate) cross: Option<stack_move::Cross>,
+    pub(crate) finger: FingerOnTheList,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct FingerOnTheList {
+    pressed_at_y: f32,
+    y: f32,
+    scroll_at_press: f32,
+    edge_scroll: EdgeScroll,
+}
+
+impl FingerOnTheList {
+    fn pressed(s: &State, y: f32) -> Self {
+        let scroll = s.panel_scroll.get().offset;
+        Self {
+            pressed_at_y: y,
+            y,
+            scroll_at_press: scroll,
+            edge_scroll: EdgeScroll::from(scroll),
+        }
+    }
+
+    fn moved(mut self, s: &State, row: DragRow, y: f32, tx: &mut Tx) -> Self {
+        if !tx.drag_repeat() {
+            self.y = y;
+        }
+        if let Some(view) = the_list_in_the_window(s, row)
+            && let Some(scroll) = self.edge_scroll.follow(self.y, view, tx)
+        {
+            tx.scroll_to_y(crate::chrome::keys::PANEL, scroll);
+        }
+        self
+    }
+
+    fn travel_over_the_list(self) -> f32 {
+        self.y - self.pressed_at_y + self.edge_scroll.scroll - self.scroll_at_press
+    }
+}
+
+fn the_list_in_the_window(s: &State, row: DragRow) -> Option<ScrolledView> {
+    let the_panel_scrolls_it = s.phone() && matches!(row, DragRow::Entry(_));
+    let panel_top = s.pins.row.panel_top.filter(|_| the_panel_scrolls_it)?;
+    Some(ScrolledView {
+        from: panel_top + PANEL_HEADER_H,
+        to: panel_top + crate::desired_panel_height(s),
+        edge_zone: STACK_ROW_PITCH * 0.75,
+        max_scroll: s.panel_scroll.get().max,
+    })
 }
 
 impl StackDrag {
@@ -497,17 +546,24 @@ pub(crate) fn drag_handle(
                     dy: 0.0,
                     pitch: pitches.get(index).copied().unwrap_or(STACK_ROW_PITCH),
                     cross: None,
+                    finger: FingerOnTheList::pressed(s, d.window_point()[1]),
                 });
             }
             Phase::Move => {
+                let Some(held) = s.session.drags.stack.filter(|held| held.row == row) else {
+                    return;
+                };
                 tx.animated();
+                let finger = held.finger.moved(s, row, d.window_point()[1], tx);
+                let dy = finger.travel_over_the_list();
                 s.session.drags.stack = Some(StackDrag {
                     row,
                     from_display: index,
-                    to_display: drop_slot(&pitches, index, d.dy, max),
-                    dy: d.dy,
+                    to_display: drop_slot(&pitches, index, dy, max),
+                    dy,
                     pitch: pitches.get(index).copied().unwrap_or(STACK_ROW_PITCH),
-                    cross: cross.as_ref().and_then(|f| f(d.dy)),
+                    cross: cross.as_ref().and_then(|f| f(dy)),
+                    finger,
                 });
             }
             Phase::Up => {

@@ -1,7 +1,10 @@
 use crate::common;
 use common::*;
+use prism_core::render::{Coverage, NEVER_STALE, Render};
 use prism_core::testing::Gaussian;
-use prism_core::{Engine, ParamValue, Params, RenderScale, Size};
+use prism_core::{
+    Combine, Engine, ParamValue, Params, RenderRequest, RenderScale, Size, StackEntry,
+};
 
 const TOOL: &str = "bitmvk.hsl";
 const BAND_HUES: [f32; 8] = [25.0, 55.0, 100.0, 140.0, 195.0, 255.0, 295.0, 340.0];
@@ -316,4 +319,118 @@ fn adjusted_tiles_match_the_whole() {
             rec
         });
     }
+}
+
+const TEAL_HUE: f32 = 195.0;
+const TEAL: [f32; 3] = [0.6, 0.09, TEAL_HUE];
+
+fn set_picked(p: &mut Params, color: [f32; 3], adjusted: &[(&str, f32)]) {
+    let Some(ParamValue::Struct(picked)) = p.value_mut("picked") else {
+        panic!("HSL has a picked color");
+    };
+    picked.insert("color".into(), ParamValue::Color(color));
+    for (field, v) in adjusted {
+        picked.insert((*field).into(), ParamValue::Float(*v));
+    }
+}
+
+fn teal_picked(p: &mut Params, adjusted: &[(&str, f32)]) {
+    set_picked(p, wide_from_oklch(TEAL), adjusted);
+}
+
+fn with_teal_picked(eng: &Engine, color: [f32; 3], adjusted: &[(&str, f32)]) -> [f32; 3] {
+    let edit = |p: &mut Params| teal_picked(p, adjusted);
+    let pixels = wide_pixels_through(eng, TOOL, PATCH, |_, _| color, edit);
+    pixels[(PATCH.w * PATCH.h / 2 + PATCH.w / 2) as usize]
+}
+
+#[test]
+fn the_picked_color_changes_at_any_exposure_and_other_colors_stay_exactly() {
+    let eng = engine();
+    let teal = wide_from_oklch(TEAL);
+    let turned = [("hue", 60.0), ("sat", -50.0), ("lum", -50.0)];
+    for exposure in [0.05f32, 1.0, 4.0] {
+        let lit = teal.map(|v| v * exposure);
+        let out = with_teal_picked(&eng, lit, &turned).map(|v| v / exposure);
+        let stops = (wide_luminance(out) / wide_luminance(teal)).log2();
+        let [_, chroma, hue] = wide_oklch(out);
+        assert!(stops < -0.8, "at {exposure}: only {stops} stops darker");
+        assert!(chroma < 0.6 * TEAL[1], "at {exposure}: chroma is {chroma}");
+        let moved = hue_difference(hue, TEAL_HUE);
+        assert!((50.0..70.0).contains(&moved), "at {exposure}: {moved}");
+    }
+    for other in [[0.6, 0.09, 25.0], [0.6, 0.0, 0.0], [0.6, 0.09, 260.0]] {
+        let color = wide_from_oklch(other);
+        assert_eq!(with_teal_picked(&eng, color, &turned), color, "{other:?}");
+    }
+}
+
+#[test]
+fn a_picked_grey_can_be_darkened_without_touching_colors() {
+    let eng = engine();
+    let grey = [0.18; 3];
+    let edit = |p: &mut Params| set_picked(p, grey, &[("lum", -50.0)]);
+    let middle = (PATCH.w * PATCH.h / 2 + PATCH.w / 2) as usize;
+    let out = wide_pixels_through(&eng, TOOL, PATCH, |_, _| grey, edit)[middle];
+    assert_near(out, [0.09; 3], 1e-3, "one stop darker");
+    let teal = wide_from_oklch(TEAL);
+    let out = wide_pixels_through(&eng, TOOL, PATCH, |_, _| teal, edit)[middle];
+    assert_eq!(out, teal);
+}
+
+#[test]
+fn tolerance_widens_the_picked_color_and_feather_softens_its_border() {
+    let eng = engine();
+    let darkened_by = |hue: f32, tolerance: f32, feather: f32| {
+        let color = wide_from_oklch([0.6, 0.09, hue]);
+        let adjusted = [
+            ("lum", -50.0),
+            ("tolerance", tolerance),
+            ("feather", feather),
+        ];
+        let out = with_teal_picked(&eng, color, &adjusted);
+        -(wide_luminance(out) / wide_luminance(color)).log2()
+    };
+    let near = TEAL_HUE + 50.0;
+    assert!(darkened_by(near, 15.0, 50.0) < 1e-3);
+    assert!(darkened_by(near, 100.0, 50.0) > 0.99);
+    let hard = darkened_by(near, 30.0, 0.0);
+    let soft = darkened_by(near, 30.0, 100.0);
+    assert!(hard > 0.99, "a hard border holds it whole: {hard}");
+    assert!((0.05..0.9).contains(&soft), "a soft one in part: {soft}");
+}
+
+#[test]
+fn the_color_range_mask_covers_what_the_picked_color_changes() {
+    const SWEEP: Size = Size { w: 180, h: 8 };
+    let eng = engine();
+    let scene = |x: u32, _| wide_from_oklch([0.6, 0.09, x as f32 * 2.0]);
+    let adjusted = [("lum", -50.0), ("tolerance", 40.0), ("feather", 70.0)];
+    let out = wide_pixels_through(&eng, TOOL, SWEEP, scene, |p| teal_picked(p, &adjusted));
+    let mut rec = wide_gamut_record(&eng, "sweep", SWEEP, scene);
+    let color_range = inst(&eng, &mut rec, "bitmvk.mask.color", |p| {
+        p.set("color", wide_from_oklch(TEAL));
+        p.set("tolerance", 40.0f32);
+        p.set("feather", 70.0f32);
+    });
+    let mask = masked(&mut rec, "", vec![layer(color_range, Combine::Add)], vec![]);
+    let id = mask.id();
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(mask))
+    });
+    let request = Render::preview(RenderRequest::full(RenderScale::SOURCE), NEVER_STALE);
+    let ((_, covered), _) = eng.render(&rec, &request, Coverage(id)).unwrap();
+    let mut whole = 0;
+    for x in 0..SWEEP.w as usize {
+        let lit = wide_luminance(scene(x as u32, 0));
+        let changed = -(wide_luminance(out[x]) / lit).log2();
+        whole += usize::from(changed > 0.99);
+        assert!(
+            (changed - covered[x]).abs() < 0.05,
+            "at {} degrees: changed {changed}, covered {}",
+            x * 2,
+            covered[x]
+        );
+    }
+    assert!(whole > 5, "only {whole} columns change whole");
 }

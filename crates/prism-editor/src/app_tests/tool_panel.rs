@@ -2840,7 +2840,7 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
     let grading = rt.state.open_committed_tool().unwrap();
     tap(&mut rt, &widgets::keys::tone_ranges(grading));
     rt.frame(0.5);
-    assert_eq!(check_slider_heads(&rt), 2, "Balance, Blending");
+    assert_eq!(check_slider_heads(&rt), 4, "two borders, two blendings");
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.hsl")));
     settle(&mut rt, "hsl", idle);
     rt.frame(0.5);
@@ -3279,7 +3279,7 @@ fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
 }
 
 #[test]
-fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
+fn wheel_and_curve_groups_fit_their_share_of_phone_windows() {
     const TALL_ENOUGH_FOR_EVERY_WHEEL_ROW: f32 = 780.0;
     for size in [
         (390.0, 844.0),
@@ -3288,9 +3288,9 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
         (320.0, 700.0),
     ] {
         let mut rt = opened_at(size);
-        let cap = (size.1 / 3.0).floor() + 0.5;
         let inside = |rt: &Runtime<State>, what: &str, top: f32, bottom: f32| {
             let shell = element_rect(rt, crate::chrome::keys::PANEL_SHELL);
+            let cap = (size.1 * crate::chrome::MOST_OF_THE_WINDOW_WITH_A_WHEEL).floor() + 0.5;
             assert!(shell[3] <= cap, "{size:?}: panel {} tall", shell[3]);
             assert!(
                 top >= shell[1] - 0.5 && bottom <= shell[1] + shell[3] + 0.5,
@@ -3353,6 +3353,8 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
 
 const TONE_KEYS: [&str; 3] = ["shadows", "midtones", "highlights"];
 
+const BALANCES: [&str; 2] = ["shadow_balance", "highlight_balance"];
+
 struct Grading {
     rt: Runtime<State>,
     id: InstanceId,
@@ -3360,7 +3362,11 @@ struct Grading {
 
 impl Grading {
     fn opened(harmony: &str) -> Self {
-        let mut rt = opened();
+        Self::opened_at((390.0, 844.0), harmony)
+    }
+
+    fn opened_at(size: (f32, f32), harmony: &str) -> Self {
+        let mut rt = opened_at(size);
         rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.color_grading")));
         settle_frames(&mut rt);
         let id = rt.state.open_tool_id().expect("color grading is open");
@@ -3380,6 +3386,10 @@ impl Grading {
 
     fn set(&mut self, key: &str, hue: f32, sat: f32) {
         self.choose(key, ParamValue::Wheel(WheelVal { hue, sat, lum: 0.0 }));
+    }
+
+    fn rendered(&mut self) {
+        settle(&mut self.rt, "a render of the grading", idle);
     }
 
     fn wheel(&self, key: &str) -> WheelVal {
@@ -3432,16 +3442,31 @@ impl Grading {
         self.drag(at, by);
     }
 
-    fn balance(&self) -> f32 {
-        current_scalar(&self.rt.state, self.id, param_path!("balance")).expect("a balance")
+    fn balances(&self) -> [f32; 2] {
+        BALANCES.map(|key| {
+            current_scalar(&self.rt.state, self.id, &ParamPath::key(key)).expect("a balance")
+        })
     }
 
-    fn drag_the_strip(&mut self, dx: f32) {
-        let strip = element_rect(&self.rt, &widgets::keys::tone_strip(self.id));
+    fn border(&self, balance: &str) -> String {
+        widgets::keys::tone_border(self.id, balance)
+    }
+
+    fn drag_the_border(&mut self, balance: &str, dx: f32) {
+        let border = element_rect(&self.rt, &self.border(balance));
         self.drag(
-            [strip[0] + strip[2] * 0.5, strip[1] + strip[3] * 0.5],
+            [border[0] + border[2] * 0.5, border[1] + border[3] * 0.5],
             [dx, 0.0],
         );
+    }
+
+    fn open_the_tone_ranges(&mut self) {
+        tap(&mut self.rt, &widgets::keys::tone_ranges(self.id));
+        settle_frames(&mut self.rt);
+    }
+
+    fn sats(&self) -> [f32; 3] {
+        TONE_KEYS.map(|key| self.wheel(key).sat)
     }
 
     fn lock(&mut self, key: &str, part: WheelPart) {
@@ -3533,7 +3558,10 @@ fn the_first_drag_in_an_untinted_harmony_brings_every_tone_out() {
     grading.drag_the_point_of("shadows", [0.0, -40.0]);
     let [shadows, midtones, highlights] = TONE_KEYS.map(|k| grading.wheel(k));
     assert!(shadows.sat > 0.3, "{shadows:?}");
-    assert_eq!([midtones.sat, highlights.sat], [shadows.sat; 2]);
+    assert!(
+        midtones.sat < highlights.sat && highlights.sat < shadows.sat,
+        "each tone gets its own share: {midtones:?} {highlights:?}"
+    );
     assert!(
         (shadows.hue - 90.0).abs() < 1.0,
         "under the finger: {shadows:?}"
@@ -3557,29 +3585,145 @@ fn the_first_drag_in_an_untinted_harmony_brings_every_tone_out() {
 }
 
 #[test]
-fn on_a_phone_the_strip_moves_the_tones_only_while_the_tone_ranges_are_open() {
+fn on_a_phone_the_strip_has_borders_to_drag_only_while_the_tone_ranges_are_open() {
     let mut grading = Grading::opened("free");
-    grading.drag_the_strip(40.0);
-    assert_eq!(grading.balance(), 0.0);
-
-    let ranges = widgets::keys::tone_ranges(grading.id);
-    let balance = param_key(grading.id, param_path!("balance"));
-    assert!(grading.rt.find(&balance).is_none());
-    tap(&mut grading.rt, &ranges);
-    settle_frames(&mut grading.rt);
-    assert!(grading.rt.find(&balance).is_some());
-
-    grading.drag_the_strip(40.0);
-    assert!(grading.balance() < -20.0, "{}", grading.balance());
-    assert!(
-        grading.rt.find(&balance).is_some(),
-        "a drag is not a tap that picks a tone"
-    );
+    let handles = BALANCES.map(|key| grading.border(key));
+    let shown = |g: &Grading| handles.each_ref().map(|key| g.rt.find(key).is_some());
+    assert_eq!(shown(&grading), [false; 2]);
+    grading.open_the_tone_ranges();
+    assert_eq!(shown(&grading), [true; 2]);
     grading.pick("highlights");
     assert_eq!(grading.picked(), 2);
+    assert_eq!(shown(&grading), [false; 2], "picking a tone closes them");
+}
+
+#[test]
+fn each_border_of_the_strip_moves_alone_and_goes_back_on_a_double_tap() {
+    let mut grading = Grading::opened("free");
+    grading.pick("midtones");
+    grading.open_the_tone_ranges();
+    grading.drag_the_border("shadow_balance", -20.0);
+    let [dark, light] = grading.balances();
+    assert!(dark < -20.0 && light == 0.0, "{dark} {light}");
+    grading.drag_the_border("highlight_balance", 20.0);
+    let [still_dark, light] = grading.balances();
+    assert!(still_dark == dark && light > 20.0, "{still_dark} {light}");
+
+    let border = grading.border("shadow_balance");
+    grading.rt.frame(1.0);
+    tap(&mut grading.rt, &border);
+    settle_frames(&mut grading.rt);
+    assert_eq!(grading.balances(), [dark, light], "a tap moves nothing");
+    grading.rt.frame(1.0);
+    let (x, y) = grading.rt.find(&border).unwrap();
+    for _ in 0..2 {
+        grading.rt.pointer_down(x, y);
+        grading.rt.pointer_up(x, y);
+    }
+    settle_frames(&mut grading.rt);
+    assert_eq!(grading.balances(), [0.0, light]);
+    assert_eq!(grading.picked(), 1, "a border picks no tone");
+    assert!(grading.rt.find(&border).is_some(), "the ranges stay open");
+}
+
+#[test]
+fn untinted_points_lie_on_each_other_and_the_picked_one_is_grabbed() {
+    let mut grading = Grading::opened("free");
+    grading.set("highlights", 40.0, 0.0);
+    let disc = widgets::wheel_group_disc_key(grading.id, None);
+    let center_of = |g: &Grading, tone: &str| {
+        let point = widgets::keys::disc_point(&disc, &ParamPath::key(tone));
+        let [x, y, w, h] = element_rect(&g.rt, &point);
+        [(x + w * 0.5).round(), (y + h * 0.5).round()]
+    };
+    for tone in TONE_KEYS {
+        grading.pick(tone);
+        let [shadows, midtones, highlights] = TONE_KEYS.map(|tone| center_of(&grading, tone));
+        assert_eq!([shadows, midtones], [highlights; 2]);
+    }
+    grading.drag_the_point_of("midtones", [30.0, 0.0]);
+    let [shadows, midtones, highlights] = grading.sats();
+    assert!(midtones > 0.2);
+    assert_eq!([shadows, highlights], [0.0; 2]);
+}
+
+#[test]
+fn one_slider_scales_the_saturation_of_every_tone_of_a_harmony() {
+    let mut grading = Grading::opened("complementary");
+    grading.set("shadows", 220.0, 0.25);
+    let all = param_key(grading.id, &every_tones_saturation());
+    let set = |g: &mut Grading, sat: f32, progress| {
+        let id = g.id;
+        g.rt.update(|s, _| set_param(s, id, every_tones_saturation(), sat, progress));
+        settle_frames(&mut g.rt);
+    };
+    assert!(grading.rt.find(&all).is_some());
+    let hues = TONE_KEYS.map(|key| grading.wheel(key).hue);
+    set(&mut grading, 0.8, Progress::Completed);
+    assert_eq!(grading.sats(), [0.4, 0.0, 0.8]);
+
+    let id = grading.id;
+    grading.rt.update(|s, _| {
+        for sat in [0.0, 0.6] {
+            set_param(s, id, every_tones_saturation(), sat, Progress::GestureStep);
+        }
+    });
+    let [shadows, midtones, highlights] = grading.sats();
+    assert_eq!((shadows, midtones, highlights), (0.3, 0.0, 0.6));
+    set(&mut grading, 0.0, Progress::Completed);
+    grading.rendered();
+
+    set(&mut grading, 0.5, Progress::Completed);
+    let [shadows, midtones, highlights] = grading.sats();
+    assert_eq!(shadows, 0.5);
     assert!(
-        grading.rt.find(&balance).is_none(),
-        "picking a tone closes them"
+        midtones < highlights && highlights < shadows,
+        "ideal shares"
+    );
+    assert_eq!(TONE_KEYS.map(|key| grading.wheel(key).hue), hues);
+}
+
+fn every_tones_saturation() -> crate::Field {
+    crate::Field::SaturationOfEveryTone(TONE_KEYS.map(ParamPath::key).to_vec())
+}
+
+#[test]
+fn on_a_phone_every_row_of_the_grading_panel_shows_without_scrolling() {
+    let phones = [(360.0, 780.0), (390.0, 844.0), (412.0, 915.0)];
+    let harmonies = ["free", "triadic"];
+    for (size, harmony) in phones.into_iter().flat_map(|p| harmonies.map(|h| (p, h))) {
+        let mut grading = Grading::opened_at(size, harmony);
+        assert_eq!(
+            grading.rt.state.panel_scroll.get().max,
+            0.0,
+            "{size:?} {harmony}"
+        );
+        grading.open_the_tone_ranges();
+        assert_eq!(
+            grading.rt.state.panel_scroll.get().max,
+            0.0,
+            "{size:?} {harmony} ranges"
+        );
+    }
+}
+
+#[test]
+fn on_a_phone_the_color_mode_of_the_curves_shows_without_scrolling() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone_curve")));
+    settle_frames(&mut rt);
+    let id = rt.state.open_tool_id().expect("curves are open");
+    let mode = param_path!("color_mode");
+    assert_eq!(rt.state.panel_scroll.get().max, 0.0);
+    tap(&mut rt, &param_key(id, mode));
+    settle_frames(&mut rt);
+    let option = crate::option_dropdown::keys::option(id, mode, "per_channel");
+    tap(&mut rt, &option);
+    settle_frames(&mut rt);
+    let chosen = prism_core::params::OptionKey::new("per_channel");
+    assert_eq!(
+        current_value(&rt.state, id, mode),
+        Some(&ParamValue::Enum(chosen))
     );
 }
 

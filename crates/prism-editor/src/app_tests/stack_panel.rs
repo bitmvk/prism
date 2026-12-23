@@ -218,7 +218,15 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     settle(&mut rt, "vignette promoted", idle);
     rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.color_grading")));
     let cg_id = rt.state.session.doc.pending().unwrap().id();
-    rt.update(|s, _| set_param(s, cg_id, param_path!("balance"), 25.0, Progress::Completed));
+    rt.update(|s, _| {
+        set_param(
+            s,
+            cg_id,
+            param_path!("shadow_balance"),
+            25.0,
+            Progress::Completed,
+        )
+    });
     settle(&mut rt, "color grading promoted", idle);
     let order: Vec<String> = instances(&rt.state).into_iter().map(|(t, _)| t).collect();
     assert_eq!(
@@ -459,4 +467,50 @@ fn stack_drag_animates_siblings_and_glides_on_drop() {
         (vig_y_final - cg_y0).abs() < 1.5,
         "dropped row glides cleanly to its final slot: {vig_y_final} vs {cg_y0}"
     );
+}
+
+#[test]
+fn a_row_held_at_an_edge_of_the_stack_scrolls_the_list_and_goes_with_it() {
+    let mut rt = opened();
+    for _ in 0..10 {
+        rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.vignette")));
+    }
+    rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.tone")));
+    settle(&mut rt, "eleven tools", idle);
+    toggle_stack(&mut rt);
+    settle(&mut rt, "the stack", idle);
+    let stack = |rt: &Runtime<State>| -> Vec<_> {
+        let rec = rt.state.session.doc.rec().unwrap();
+        rec.stack().iter().map(StackEntry::id).collect()
+    };
+    let top = *stack(&rt).last().unwrap();
+    let list = element_rect(&rt, crate::chrome::keys::PANEL);
+    let scroll = |rt: &Runtime<State>| rt.state.panel_scroll.get();
+    assert!(scroll(&rt).max > 0.0 && scroll(&rt).offset == 0.0);
+
+    let drag_to = |rt: &mut Runtime<State>, edge: f32| {
+        let (x, y) = rt.find(&crate::stack_panel::keys::drag(top)).unwrap();
+        rt.pointer_down(x, y);
+        for step in 1..=8 {
+            rt.pointer_move(x, y + (edge - y) * step as f32 / 8.0);
+            rt.frame(1.0 / 60.0);
+        }
+        for _ in 0..200 {
+            rt.frame(1.0 / 60.0);
+        }
+        let row = element_rect(rt, &crate::stack_panel::keys::drag(top));
+        assert!(
+            (row[1] + row[3] * 0.5 - edge).abs() < 2.0,
+            "the row stays under the finger at {edge}: {row:?}"
+        );
+        rt.pointer_up(x, edge);
+        settle(rt, "the drop", idle);
+        rt.frame(1.0);
+    };
+    drag_to(&mut rt, list[1] + list[3] - 10.0);
+    assert_eq!(scroll(&rt).offset, scroll(&rt).max, "down to the end");
+    assert_eq!(stack(&rt)[0], top, "dropped at the bottom of the stack");
+    drag_to(&mut rt, list[1] + 10.0);
+    assert_eq!(scroll(&rt).offset, 0.0, "back up to the start");
+    assert_eq!(*stack(&rt).last().unwrap(), top);
 }

@@ -1,5 +1,6 @@
 use crate::UiIcon;
 use crate::frame_metrics::{Measured, WindowRect};
+use crate::haptics::Feel;
 use crate::snapshots::StackTab;
 use crate::{
     Anim, Color, Drag, Easing, El, InstanceId, Kit, MotionCurve, Phase, Pixels, Place, ScrollSpec,
@@ -10,6 +11,7 @@ use crate::{
     wheel_group,
 };
 use crate::{Button, ButtonStyle, IconId};
+use prism_core::tool::ToolDef;
 
 pub(crate) const PANEL_ANIM_SECS: f64 = 0.22;
 
@@ -50,7 +52,11 @@ pub(crate) const RAW_PANEL_H: f32 = 250.0 + crate::widgets::SLIDER_ROW_H;
 pub(crate) const WHEEL_PANEL_H: f32 =
     PANEL_HEADER_H + crate::widgets::WHEEL_PANEL_ROWS_H + PANEL_PAD_B;
 
-pub(crate) const CURVE_PANEL_H: f32 = 320.0;
+pub(crate) const CURVE_PANEL_H: f32 =
+    PANEL_HEADER_H + crate::widgets::CURVE_PANEL_ROWS_H + PANEL_PAD_B;
+
+const MOST_OF_THE_WINDOW: f32 = 1.0 / 3.0;
+pub(crate) const MOST_OF_THE_WINDOW_WITH_A_WHEEL: f32 = 1.1 * MOST_OF_THE_WINDOW;
 
 pub(crate) const BAND_PANEL_H: f32 = 272.0;
 
@@ -220,6 +226,9 @@ pub(crate) struct PanelScroll {
 
 impl State {
     pub(crate) fn toast_what_happened(&mut self, msg: impl Into<String>, kind: ToastKind) {
+        if kind == ToastKind::Error {
+            self.feel(Feel::Failed);
+        }
         self.toasts.raise(Toast::what_happened(msg.into(), kind));
     }
 
@@ -611,15 +620,29 @@ pub(crate) fn panel_height(s: &State, view: PanelView) -> f32 {
         PanelView::MaskLayers(_) | PanelView::MaskFeather(_) | PanelView::Layer(_)
     );
     let h = match s.metrics.window_height() {
-        Measured::Measured(wh) if wh > 0.0 && s.phone() => {
-            h.min((wh / 3.0).floor() + if covers { TOOL_ROW_H } else { 0.0 })
-        }
+        Measured::Measured(wh) if wh > 0.0 && s.phone() => h.min(
+            (wh * most_of_the_window(s, view)).floor() + if covers { TOOL_ROW_H } else { 0.0 },
+        ),
         _ => h,
     };
     match view {
         PanelView::Tool(id) => h + pending_guides::footer_height(s, id),
         _ => h,
     }
+}
+
+fn most_of_the_window(s: &State, view: PanelView) -> f32 {
+    match tool_in(s, view).is_some_and(|def| wheel_group(&shown_kinds(def))) {
+        true => MOST_OF_THE_WINDOW_WITH_A_WHEEL,
+        false => MOST_OF_THE_WINDOW,
+    }
+}
+
+fn tool_in(s: &State, view: PanelView) -> Option<&ToolDef> {
+    let (PanelView::Tool(id) | PanelView::MaskFeather(id)) = view else {
+        return None;
+    };
+    s.engine.get()?.registry().tool(s.find_instance(id)?.tool())
 }
 
 pub(crate) fn tool_row_shown(s: &State) -> bool {
@@ -658,10 +681,7 @@ pub(crate) fn content_height(s: &State, view: PanelView) -> f32 {
         (None, PanelView::Layer(_)) => return LAYER_PANEL_H,
         _ => {}
     }
-    if let PanelView::Tool(id) | PanelView::MaskFeather(id) = view
-        && let Some(inst) = s.find_instance(id)
-        && let Some(def) = s.engine.get().and_then(|e| e.registry().tool(inst.tool()))
-    {
+    if let Some(def) = tool_in(s, view) {
         let kinds = shown_kinds(def);
         if wheel_group(&kinds) {
             return WHEEL_PANEL_H;

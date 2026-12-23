@@ -3,8 +3,25 @@ use super::*;
 use crate::tool_panel::ParamItem;
 
 const COLOR_GRADING: &str = "bitmvk.color_grading";
-const BALANCE: &str = "balance";
-const BLENDING: &str = "blending";
+const BORDERS: usize = 2;
+const BORDER_KEYS: [BorderKeys; BORDERS] = [
+    BorderKeys {
+        name: "Shadows to midtones",
+        balance: "shadow_balance",
+        blending: "shadow_blending",
+    },
+    BorderKeys {
+        name: "Midtones to highlights",
+        balance: "highlight_balance",
+        blending: "highlight_blending",
+    },
+];
+
+struct BorderKeys {
+    name: &'static str,
+    balance: &'static str,
+    blending: &'static str,
+}
 
 pub(super) const TONES: usize = 3;
 pub(super) const TONE_FILLS: [Color; TONES] = [
@@ -26,7 +43,7 @@ pub(super) const TONE_FILLS: [Color; TONES] = [
 const STOPS_FROM_BLACK_TO_WHITE: f32 = 9.0;
 const ZONE_EDGE_STOPS_FROM_MIDDLE_GREY: f32 = 1.5;
 const ZONE_SOFTNESS_STOPS_AT_HALF_BLENDING: f32 = 0.8;
-const BALANCE_STOPS_PER_UNIT: f32 = 0.02;
+const BALANCE_STOPS_PER_UNIT: f32 = 0.01;
 const BALANCE_RANGE: (f32, f32) = (-100.0, 100.0);
 
 pub(super) const STRIP_H: f32 = 34.0;
@@ -40,11 +57,14 @@ const BORDER_LINE_INSET: f32 = 9.0;
 const BAND_INSET: f32 = 5.0;
 const BAND_SOFTNESSES_WIDE: f32 = 1.45;
 const GRIP_D: f32 = 20.0;
+const BORDER_HANDLE_W: f32 = 40.0;
 
-pub(super) struct ToneRanges<'a> {
+pub(super) struct BorderRange<'a> {
     pub(super) balance: &'a ParamItem<'a>,
     pub(super) blending: &'a ParamItem<'a>,
 }
+
+pub(super) struct ToneRanges<'a>(pub(super) [BorderRange<'a>; BORDERS]);
 
 impl<'a> ToneRanges<'a> {
     pub(super) fn of(ctl: &Ctl, items: &'a [ParamItem<'a>]) -> Option<Self> {
@@ -52,10 +72,18 @@ impl<'a> ToneRanges<'a> {
             return None;
         }
         let named = |key: &str| items.iter().find(|i| i.path == ParamPath::key(key));
-        Some(Self {
-            balance: named(BALANCE)?,
-            blending: named(BLENDING)?,
-        })
+        let range = |keys: &BorderKeys| {
+            Some(BorderRange {
+                balance: named(keys.balance)?,
+                blending: named(keys.blending)?,
+            })
+        };
+        let [dark, light] = &BORDER_KEYS;
+        Some(Self([range(dark)?, range(light)?]))
+    }
+
+    pub(super) fn items(&self) -> impl Iterator<Item = &'a ParamItem<'a>> {
+        self.0.iter().flat_map(|r| [r.balance, r.blending])
     }
 
     fn zones(&self) -> Zones {
@@ -63,26 +91,26 @@ impl<'a> ToneRanges<'a> {
             ParamValue::Float(x) => *x,
             other => panic!("{} of Color Grading is a number, not {other:?}", item.path),
         };
-        Zones {
-            balance: value(self.balance),
-            blending: value(self.blending),
-        }
+        Zones([0, 1].map(|i| Border {
+            side: [-1.0, 1.0][i],
+            balance: value(self.0[i].balance),
+            blending: value(self.0[i].blending),
+        }))
     }
 }
 
 #[derive(Clone, Copy)]
-struct Zones {
+struct Border {
+    side: f32,
     balance: f32,
     blending: f32,
 }
 
-impl Zones {
-    fn borders(self) -> [f32; 2] {
-        [-1.0, 1.0].map(|side| {
-            let stops =
-                side * ZONE_EDGE_STOPS_FROM_MIDDLE_GREY - self.balance * BALANCE_STOPS_PER_UNIT;
-            0.5 + stops / STOPS_FROM_BLACK_TO_WHITE
-        })
+impl Border {
+    fn place(self) -> f32 {
+        let stops =
+            self.side * ZONE_EDGE_STOPS_FROM_MIDDLE_GREY + self.balance * BALANCE_STOPS_PER_UNIT;
+        0.5 + stops / STOPS_FROM_BLACK_TO_WHITE
     }
 
     fn softness(self) -> f32 {
@@ -90,15 +118,23 @@ impl Zones {
         stops / STOPS_FROM_BLACK_TO_WHITE
     }
 
+    fn share_above(self, x: f32) -> f32 {
+        1.0 / (1.0 + ((self.place() - x) / self.softness()).exp())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Zones([Border; BORDERS]);
+
+impl Zones {
     fn spans(self) -> [[f32; 2]; TONES] {
-        let [dark, light] = self.borders();
+        let [dark, light] = self.0.map(Border::place);
         [[0.0, dark], [dark, light], [light, 1.0]]
     }
 
     fn shares(self, x: f32) -> [f32; TONES] {
-        let [dark, light] = self.borders();
-        let above = |border: f32| 1.0 / (1.0 + ((border - x) / self.softness()).exp());
-        let (not_shadows, highlights) = (above(dark), above(light));
+        let [not_shadows, above_light] = self.0.map(|border| border.share_above(x));
+        let highlights = above_light.min(not_shadows);
         [1.0 - not_shadows, not_shadows - highlights, highlights]
     }
 }
@@ -106,7 +142,7 @@ impl Zones {
 fn balance_dragged_by(start: f32, dx: f32, strip_w: f32) -> f32 {
     let stops = dx / strip_w * STOPS_FROM_BLACK_TO_WHITE;
     let (lo, hi) = BALANCE_RANGE;
-    let balance = (start - stops / BALANCE_STOPS_PER_UNIT).clamp(lo, hi);
+    let balance = (start + stops / BALANCE_STOPS_PER_UNIT).clamp(lo, hi);
     ValueFormat::of(ParamUnit::Strength, BALANCE_RANGE, 0.0)
         .as_a_drag_sets_it(balance, BALANCE_RANGE)
 }
@@ -174,30 +210,6 @@ pub(super) fn tone_strip(ctl: &Ctl, strip: ToneStrip, width: f32) -> El {
                 )
                 .a11y_hidden(),
         );
-    for border in zones.borders() {
-        let x = border * width;
-        let line = el()
-            .absolute(x - 0.75, STRIP_TOP_IN_TOUCH_AREA + BORDER_LINE_INSET)
-            .size(1.5, STRIP_H - 2.0 * BORDER_LINE_INSET)
-            .fill(Color::WHITE.alpha(0.55))
-            .a11y_hidden();
-        let band_w = zones.softness() * BAND_SOFTNESSES_WIDE * width;
-        let grip_in_its_band = el()
-            .absolute(x - band_w * 0.5, STRIP_TOP_IN_TOUCH_AREA + BAND_INSET)
-            .size(band_w, STRIP_H - 2.0 * BAND_INSET)
-            .radius(7.0)
-            .center()
-            .fill(Color::WHITE.alpha(0.26))
-            .a11y_hidden()
-            .child(grip());
-        out = match strip.borders {
-            BordersOnTheStrip::Still => out.child(line),
-            BordersOnTheStrip::Movable => out.child(grip_in_its_band),
-            BordersOnTheStrip::MovableWithGripsUnderThePointer => out
-                .child(line.group_opacity(1.0, 0.0))
-                .child(grip_in_its_band.group_opacity(0.0, 1.0)),
-        };
-    }
     let spans = zones.spans();
     for (i, ([from, to], key)) in spans.into_iter().zip(strip.keys).enumerate() {
         let wheel = strip.tones[i];
@@ -205,7 +217,7 @@ pub(super) fn tone_strip(ctl: &Ctl, strip: ToneStrip, width: f32) -> El {
         let d = if picked { PICKED_POINT_D } else { POINT_D };
         let letter = wheel.letter();
         let (id, group) = (ctl.id, strip.group.clone());
-        let mut span = el()
+        let span = el()
             .absolute(from * width, 0.0)
             .size((to - from) * width, TOUCH_H)
             .center()
@@ -216,28 +228,86 @@ pub(super) fn tone_strip(ctl: &Ctl, strip: ToneStrip, width: f32) -> El {
             )
             .el()
             .click_slop(DRAG_SLOP)
-            .on_press(move |s: &mut State| s.session.picks.select_wheel(id, &group, i))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                s.session.picks.select_wheel(id, &group, i);
+            })
             .child(lettered_point(letter, TONE_FILLS[i], d, picked));
-        if strip.borders != BordersOnTheStrip::Still {
-            span = moves_the_borders(span, id, strip.ranges.balance.path.clone(), width);
-        }
         out = out.child(span);
     }
-    out
+    let handles = (zones.0.into_iter())
+        .zip(&strip.ranges.0)
+        .zip(&BORDER_KEYS)
+        .map(|((border, range), keys)| {
+            border_handle(ctl.id, border, range, keys, strip.borders, width)
+        });
+    out.children(handles)
 }
 
-fn moves_the_borders(span: El, id: InstanceId, balance: ParamPath, strip_w: f32) -> El {
-    let drag_key = super::keys::tone_strip(id);
-    let balance = Field::param(balance);
-    span.touch_drags_at_once()
+fn border_handle(
+    id: InstanceId,
+    border: Border,
+    range: &BorderRange,
+    keys: &BorderKeys,
+    shown: BordersOnTheStrip,
+    strip_w: f32,
+) -> El {
+    let handle = el()
+        .absolute(border.place() * strip_w - BORDER_HANDLE_W * 0.5, 0.0)
+        .size(BORDER_HANDLE_W, TOUCH_H);
+    let line = el()
+        .absolute(
+            BORDER_HANDLE_W * 0.5 - 0.75,
+            STRIP_TOP_IN_TOUCH_AREA + BORDER_LINE_INSET,
+        )
+        .size(1.5, STRIP_H - 2.0 * BORDER_LINE_INSET)
+        .fill(Color::WHITE.alpha(0.55))
+        .a11y_hidden();
+    let band_w = border.softness() * BAND_SOFTNESSES_WIDE * strip_w;
+    let grip_in_its_band = el()
+        .absolute(
+            (BORDER_HANDLE_W - band_w) * 0.5,
+            STRIP_TOP_IN_TOUCH_AREA + BAND_INSET,
+        )
+        .size(band_w, STRIP_H - 2.0 * BAND_INSET)
+        .radius(7.0)
+        .center()
+        .fill(Color::WHITE.alpha(0.26))
+        .a11y_hidden()
+        .child(grip());
+    let handle = match shown {
+        BordersOnTheStrip::Still => return handle.child(line),
+        BordersOnTheStrip::Movable => handle.child(grip_in_its_band),
+        BordersOnTheStrip::MovableWithGripsUnderThePointer => handle
+            .child(line.group_opacity(1.0, 0.0))
+            .child(grip_in_its_band.group_opacity(0.0, 1.0)),
+    };
+    let handle = handle
+        .key(super::keys::tone_border(id, keys.balance))
+        .role("slider")
+        .label(format!("{} border", keys.name));
+    moves_the_border(handle, id, range.balance, strip_w)
+}
+
+fn moves_the_border(handle: El, id: InstanceId, balance: &ParamItem, strip_w: f32) -> El {
+    let drag_key = param_key(id, &balance.path);
+    let ParamKind::Float { default, .. } = *balance.kind else {
+        panic!("{} of Color Grading is a number", balance.path);
+    };
+    let balance = Field::param(balance.path.clone());
+    handle
+        .touch_drags_at_once()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| match d.phase {
             Phase::Down => {
-                d.data = current_scalar(s, id, &balance).unwrap_or(0.0);
                 s.drag_moved.remove(&drag_key);
+                if d.clicks >= 2 {
+                    set_param(s, id, &balance, default, Progress::Completed);
+                }
+                d.data = current_scalar(s, id, &balance).unwrap_or(default);
             }
             Phase::Move => {
                 if d.dx.abs() >= DRAG_SLOP {
-                    s.drag_moved.insert(drag_key.clone());
+                    note_the_drag_moved(s, &drag_key);
                 }
                 if s.drag_moved.contains(&drag_key) {
                     tx.instant();
@@ -245,15 +315,12 @@ fn moves_the_borders(span: El, id: InstanceId, balance: ParamPath, strip_w: f32)
                     set_param(s, id, &balance, next, Progress::GestureStep);
                 }
             }
+            Phase::Up if d.cancelled() => take_back_a_drag(s, &drag_key),
             Phase::Up => {
-                if !s.drag_moved.remove(&drag_key) && d.dx.abs() < DRAG_SLOP {
-                    return;
+                if s.drag_moved.remove(&drag_key) {
+                    let to = balance_dragged_by(d.data, d.dx, strip_w);
+                    set_param(s, id, &balance, to, Progress::Completed);
                 }
-                let to = match d.cancelled() {
-                    true => d.data,
-                    false => balance_dragged_by(d.data, d.dx, strip_w),
-                };
-                set_param(s, id, &balance, to, Progress::Completed);
             }
         })
 }
@@ -312,13 +379,22 @@ mod tests {
         }
     }
 
+    fn zones(balances: [f32; BORDERS], blendings: [f32; BORDERS]) -> Zones {
+        Zones([0, 1].map(|i| Border {
+            side: [-1.0, 1.0][i],
+            balance: balances[i],
+            blending: blendings[i],
+        }))
+    }
+
     #[test]
     fn every_tone_keeps_a_place_on_the_strip_and_the_shares_add_up() {
-        for balance in [-100.0, 0.0, 100.0] {
-            for blending in [0.0, 50.0, 100.0] {
-                let zones = Zones { balance, blending };
+        const ENDS: [f32; 3] = [-100.0, 0.0, 100.0];
+        for balances in ENDS.into_iter().flat_map(|a| ENDS.map(|b| [a, b])) {
+            for blendings in [[0.0, 0.0], [50.0, 50.0], [0.0, 100.0], [100.0, 0.0]] {
+                let zones = zones(balances, blendings);
                 for [from, to] in zones.spans() {
-                    assert!(to - from > 0.1, "{balance}: {from}..{to}");
+                    assert!(to - from > 0.1, "{balances:?}: {from}..{to}");
                 }
                 for x in [0.0, 0.3, 0.6, 1.0] {
                     let shares = zones.shares(x);
@@ -332,17 +408,13 @@ mod tests {
     #[test]
     fn a_border_follows_the_finger_that_drags_it() {
         let (width, dx) = (300.0, 24.0);
-        let border = |balance: f32| {
-            let zones = Zones {
-                balance,
-                blending: 50.0,
-            };
-            zones.borders()[0] * width
-        };
-        let dragged = balance_dragged_by(10.0, dx, width);
-        assert!(
-            (border(dragged) - border(10.0) - dx).abs() < 0.5,
-            "{dragged}"
-        );
+        for i in 0..BORDERS {
+            let place = |balance: f32| zones([balance; 2], [50.0; 2]).0[i].place() * width;
+            let dragged = balance_dragged_by(-10.0, dx, width);
+            assert!(
+                (place(dragged) - place(-10.0) - dx).abs() < 0.5,
+                "{dragged}"
+            );
+        }
     }
 }

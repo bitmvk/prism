@@ -240,6 +240,72 @@ fn upgraded(
     (rec, id)
 }
 
+fn chosen_white(eng: &Engine, rec: &EditRecord, id: InstanceId) -> (ParamValue, f32, f32) {
+    let p = rec.find(id).unwrap().params();
+    assert!(eng.validate(rec).is_empty());
+    (
+        p.at(param_path!("mode")).unwrap().clone(),
+        p.at_as(param_path!("temperature")).unwrap(),
+        p.at_as(param_path!("tint")).unwrap(),
+    )
+}
+
+#[test]
+fn a_light_sets_its_own_white_and_moving_a_slider_makes_it_custom() {
+    let eng = engine();
+    let mut rec = scene(&eng, "wb-lights", Some(DAYLIGHT));
+    let id = push(&eng, &mut rec, WB, |_| {});
+    for (light, temperature, tint) in [
+        ("daylight", 5500.0, 10.0),
+        ("cloudy", 6500.0, 10.0),
+        ("shade", 7500.0, 10.0),
+        ("tungsten", 2850.0, 0.0),
+        ("fluorescent", 3800.0, 21.0),
+        ("led", 4000.0, 10.0),
+        ("flash", 5500.0, 0.0),
+    ] {
+        set(&eng, &mut rec, id, "mode", mode(light));
+        assert_eq!(
+            chosen_white(&eng, &rec, id),
+            (mode(light), temperature, tint)
+        );
+    }
+    set(&eng, &mut rec, id, "tint", ParamValue::Float(4.0));
+    let custom = (mode(CUSTOM), 5500.0, 4.0);
+    assert_eq!(chosen_white(&eng, &rec, id), custom);
+    set(&eng, &mut rec, id, "mode", mode("shade"));
+    set(&eng, &mut rec, id, "mode", mode(CUSTOM));
+    assert_eq!(
+        chosen_white(&eng, &rec, id),
+        (mode(CUSTOM), 7500.0, 10.0),
+        "Custom goes on from the light"
+    );
+}
+
+#[test]
+fn without_an_as_shot_white_a_light_warms_or_cools_as_far_as_it_is_from_daylight() {
+    let eng = engine();
+    let grey = [0.3; 3];
+    let warmth = |light: &str| {
+        let mut rec = flat(&eng, "wb-lights-relative", grey, None);
+        let id = push(&eng, &mut rec, WB, |_| {});
+        set(&eng, &mut rec, id, "mode", mode(light));
+        let [r, _, b] = after(&eng, &rec, id);
+        r / b
+    };
+    assert!((warmth("daylight") - 1.0).abs() < 2e-3);
+    let coldest_first = [
+        "tungsten",
+        "fluorescent",
+        "led",
+        "daylight",
+        "cloudy",
+        "shade",
+    ];
+    let warmths = coldest_first.map(warmth);
+    assert!(warmths.is_sorted(), "{warmths:?}");
+}
+
 #[test]
 fn v1_records_upgrade_to_custom_with_the_same_render() {
     let eng = engine();

@@ -1998,7 +1998,9 @@ pub(crate) fn photo_stage(
         let mut canvas_input = None;
         let showing_original = s.session.original.holding() && original_pixels_ready;
         if !showing_original {
-            scale_layer = scale_layer.children(crate::framing::overlay(s, lay));
+            scale_layer = scale_layer
+                .children(crate::picked_color::overlay(s, lay))
+                .children(crate::framing::overlay(s, lay));
         }
         if let Some((visuals, input)) = canvas(showing_original) {
             scale_layer = scale_layer.child(visuals);

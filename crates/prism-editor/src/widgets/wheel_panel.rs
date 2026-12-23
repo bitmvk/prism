@@ -2,6 +2,7 @@ use super::tone_strip::{BordersOnTheStrip, STRIP_H, TONE_FILLS, TONES, ToneRange
 use super::wheel_disc::{Disc, DiscPoint, PointFace, WheelFrame, disc, lettered_point};
 use super::wheel_hold::{Hold, WheelHold, WheelPart, lock_button};
 use super::*;
+use crate::option_dropdown::PILL_ROW_H;
 use crate::tool_panel::ParamItem;
 
 const LONE_DISC_MAX_PT: f32 = 156.0;
@@ -9,21 +10,21 @@ const LONE_DISC_MIN_PT: f32 = 120.0;
 const POINTER_WHEEL_MAX_PT: f32 = 224.0;
 const SIDE_WHEEL_MIN_PT: f32 = 120.0;
 const TABS_H: f32 = 50.0;
-const PICKER_H: f32 = 42.0;
+const PICKER_H: f32 = 40.0;
 const PICKER_GAP: f32 = 8.0;
 const TOUCH_TARGET: f32 = 48.0;
 const CHIP_W: f32 = 40.0;
 const CHIP_RADIUS: f32 = 10.0;
 const SIDE_GAP: f32 = 12.0;
 const SIDE_COLUMN_MIN_W: f32 = 162.0;
-const PILL_ROW_H: f32 = crate::option_dropdown::PILL_H + 4.0;
-const HEADING_H: f32 = 22.0;
+const HEADING_H: f32 = 16.0;
 const HEADING_FONT: TextStyle = TextStyle::new(12.5, 600.0);
-const HINT_FONT: TextStyle = TextStyle::new(11.0, 400.0);
-const ROWS_PER_WHEEL: f32 = 3.0;
-const UNPACKED_BODY_H: f32 = PILL_ROW_H + HEADING_H + ROWS_PER_WHEEL * SLIDER_ROW_H;
-const PACKED_BODY_H: f32 =
-    PILL_ROW_H + HEADING_H + ROWS_PER_WHEEL * (CONTROL_LABEL_H + SLIDER_TRACK_MIN);
+const SLIDERS_OF_A_LOOSE_WHEEL: u8 = 3;
+const SLIDERS_OF_A_TIED_WHEEL: u8 = 4;
+const SLIDERS_OF_THE_TONE_RANGES: u8 = 4;
+const MOST_SLIDERS: u8 = 4;
+const PACKED_SLIDER_ROW_H: f32 = CONTROL_LABEL_H + SLIDER_TRACK_MIN;
+const UNPACKED_BODY_H: f32 = PILL_ROW_H + HEADING_H + MOST_SLIDERS as f32 * SLIDER_ROW_H;
 pub(crate) const WHEEL_PANEL_ROWS_H: f32 = PICKER_H + UNPACKED_BODY_H;
 
 const LUMINANCE_RANGE: (f32, f32) = (-1.0, 1.0);
@@ -256,11 +257,9 @@ impl<'a> WheelPanel<'a> {
 
     pub(crate) fn shows(&self, path: &ParamPath) -> bool {
         let harmony = self.harmony.as_ref().map(|h| h.item);
-        let ranges = self.ranges.as_ref().map(|r| [r.balance, r.blending]);
+        let ranges = self.ranges.iter().flat_map(ToneRanges::items);
         self.wheels.iter().any(|w| w.path == path)
-            || (harmony.into_iter())
-                .chain(ranges.into_iter().flatten())
-                .any(|item| item.path == *path)
+            || (harmony.into_iter().chain(ranges)).any(|item| item.path == *path)
     }
 
     fn picked(&self) -> &WheelEntry<'a> {
@@ -293,6 +292,16 @@ impl<'a> WheelPanel<'a> {
                 .tone_ranges_are_open(self.ctl.id)
     }
 
+    fn sliders(&self) -> u8 {
+        if self.ranges_are_open() {
+            SLIDERS_OF_THE_TONE_RANGES
+        } else if self.picked_turns_with_others() {
+            SLIDERS_OF_A_TIED_WHEEL
+        } else {
+            SLIDERS_OF_A_LOOSE_WHEEL
+        }
+    }
+
     pub(crate) fn view(&self) -> El {
         let width = self.ctl.width;
         let (picker, picker_h) = match &self.ranges {
@@ -314,12 +323,14 @@ impl<'a> WheelPanel<'a> {
                 .children(rows);
         }
         let room = crate::panel_room(self.ctl.state) - picker_h;
-        let body_h = room.clamp(PACKED_BODY_H, UNPACKED_BODY_H);
-        let above_the_rows = match self.harmony {
+        let above_the_sliders = match self.harmony {
             Some(_) => PILL_ROW_H + HEADING_H,
             None => HEADING_H,
         };
-        let track_h = ((body_h - above_the_rows) / ROWS_PER_WHEEL - CONTROL_LABEL_H)
+        let sliders = f32::from(self.sliders());
+        let packed_h = above_the_sliders + sliders * PACKED_SLIDER_ROW_H;
+        let body_h = room.clamp(packed_h, UNPACKED_BODY_H);
+        let track_h = ((body_h - above_the_sliders) / sliders - CONTROL_LABEL_H)
             .clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
         let size = (body_h.min(room))
             .min(width - SIDE_COLUMN_MIN_W - SIDE_GAP)
@@ -343,7 +354,6 @@ impl<'a> WheelPanel<'a> {
         );
         if let Some(ranges) = self.ranges.as_ref().filter(|_| self.ranges_are_open()) {
             out.extend(range_rows(ctl, ranges));
-            out.push(ranges_hint());
             return out;
         }
         let wheel = self.picked();
@@ -356,6 +366,7 @@ impl<'a> WheelPanel<'a> {
                 let tinted = |i: &usize| self.wheels[*i].value.sat > 0.0;
                 let angle = wheel_slider(ctl, leader, WheelRow::Angle, None);
                 out.push(dim_unless(self.on_one_wheel.iter().any(tinted), angle));
+                out.push(self.saturation_of_every_tone(ctl));
                 out.push(heading);
                 out.push(wheel_slider(ctl, wheel, WheelRow::Saturation, None));
             }
@@ -380,6 +391,26 @@ impl<'a> WheelPanel<'a> {
             out.extend(range_rows(ctl, ranges));
         }
         out
+    }
+
+    fn saturation_of_every_tone(&self, ctl: &Ctl) -> El {
+        let on_the_wheel = || self.on_one_wheel.iter().map(|i| &self.wheels[*i]);
+        let tones = on_the_wheel().map(|w| w.path.clone()).collect();
+        slider(Slider {
+            id: ctl.id,
+            path: &Field::SaturationOfEveryTone(tones),
+            label: "Saturation",
+            value: on_the_wheel().map(|w| w.value.sat).fold(0.0, f32::max),
+            default: 0.0,
+            range: (0.0, 1.0),
+            step: 0.0,
+            format: ValueFormat::WHOLE_PERCENT_OF_ONE,
+            width: ctl.width,
+            track: SliderTrack::Standard,
+            lock: None,
+            pick: None,
+            fit: ctl.fit,
+        })
     }
 
     fn face_of(&self, i: usize) -> (char, Color) {
@@ -494,61 +525,15 @@ impl<'a> WheelPanel<'a> {
             on,
             face,
         )
-        .on_press(move |s: &mut State| s.session.picks.select_wheel(id, &group, TONES))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            tx.instant();
+            s.session.picks.select_wheel(id, &group, TONES);
+        })
     }
 
     fn harmony_pill(&self, harmony: &Harmony, width: f32) -> El {
-        let glyph = self.harmony_glyph();
-        crate::option_dropdown::pill(
-            self.ctl.state,
-            self.ctl.id,
-            &harmony.item.path,
-            &harmony.item.label,
-            harmony.chosen_option().map_or("", |o| &o.label),
-            glyph,
-        )
-        .w(width)
-        .h(PILL_ROW_H)
-    }
-
-    fn harmony_glyph(&self) -> El {
-        const SIZE: f32 = 20.0;
-        const LINE_W: f32 = 1.2;
-        const DOT_R: f32 = 2.0;
-        const TIED_REACH: f32 = 0.72;
-        const LOOSE_DOTS: [(f32, f32); 3] = [(205.0, 0.55), (330.0, 0.45), (75.0, 0.7)];
-        let held = self.holds.iter().any(|h| h.hue == Hold::SetByTheTool);
-        let hues: Vec<f32> = match (self.on_one_wheel.is_empty(), held) {
-            (false, _) => self
-                .on_one_wheel
-                .iter()
-                .map(|i| self.wheels[*i].value.hue)
-                .collect(),
-            (true, true) => (self.wheels.iter().filter(|w| !w.is_global()))
-                .map(|w| w.value.hue)
-                .collect(),
-            (true, false) => Vec::new(),
-        };
-        el().size(SIZE, SIZE).a11y_hidden().shape_with(move |_, _| {
-            let c = [SIZE * 0.5; 2];
-            let r = SIZE * 0.5 - 1.0;
-            let mut ring = circle(c, r);
-            ring.push(ring[0]);
-            let mut shape = Shape::new().stroke(ring, LINE_W, Color::WHITE.alpha(0.5));
-            for hue in &hues {
-                let at = wheel_point(*hue, TIED_REACH, c, r);
-                shape = shape
-                    .stroke(vec![c, at], LINE_W, Color::WHITE)
-                    .fill(circle(at, DOT_R), Color::WHITE);
-            }
-            if hues.is_empty() {
-                for (hue, reach) in LOOSE_DOTS {
-                    let at = wheel_point(hue, reach, c, r);
-                    shape = shape.fill(circle(at, DOT_R), Color::WHITE);
-                }
-            }
-            shape
-        })
+        let ParamItem { path, label, .. } = harmony.item;
+        crate::option_dropdown::pill(self.ctl.state, self.ctl.id, path, label).w(width)
     }
 
     fn tabs(&self) -> El {
@@ -589,7 +574,10 @@ impl<'a> WheelPanel<'a> {
                     ButtonFeel::Plain,
                 )
                 .el()
-                .on_press(move |s: &mut State| s.session.picks.select_wheel(id, &group, i))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    tx.instant();
+                    s.session.picks.select_wheel(id, &group, i);
+                })
                 .child(swatch)
                 .child(
                     text(entry.label)
@@ -615,6 +603,7 @@ fn overhang(shown_h: f32) -> f32 {
 fn heading(name: &str, mark: Option<El>) -> El {
     let t = tok::theme(true);
     row()
+        .key(format!("wheel-heading-{name}"))
         .w_full()
         .h(HEADING_H)
         .gap(6.0)
@@ -629,27 +618,10 @@ fn heading(name: &str, mark: Option<El>) -> El {
         .child(el().grow(1.0).h(1.0).fill(t.separator).a11y_hidden())
 }
 
-fn range_rows(ctl: &Ctl, ranges: &ToneRanges) -> [El; 3] {
-    [
-        heading("Tone ranges", None),
-        ctl.value(ranges.balance),
-        ctl.value(ranges.blending),
-    ]
-}
-
-fn ranges_hint() -> El {
-    let t = tok::theme(true);
-    let line = |words: &str| {
-        text(words.to_string())
-            .font(HINT_FONT)
-            .color(t.text_secondary)
-            .nowrap()
-    };
-    col()
-        .w_full()
-        .py(6.0)
-        .child(line("Drag the strip to set Balance."))
-        .child(line("The bands show the Blending."))
+fn range_rows(ctl: &Ctl, ranges: &ToneRanges) -> Vec<El> {
+    std::iter::once(heading("Tone ranges", None))
+        .chain(ranges.items().map(|item| ctl.value(item)))
+        .collect()
 }
 
 fn ranges_chip(id: InstanceId, on: bool) -> El {
@@ -668,8 +640,12 @@ fn ranges_chip(id: InstanceId, on: bool) -> El {
             .stroke(bell(0.3), 1.6, Color::WHITE.alpha(0.9))
             .stroke(bell(0.7), 1.6, Color::WHITE.alpha(0.9))
     });
-    chip(super::keys::tone_ranges(id), "Tone ranges", on, face)
-        .on_press(move |s: &mut State| s.session.picks.toggle_tone_ranges(id))
+    chip(super::keys::tone_ranges(id), "Tone ranges", on, face).on_press(
+        move |s: &mut State, tx: &mut Tx| {
+            tx.instant();
+            s.session.picks.toggle_tone_ranges(id);
+        },
+    )
 }
 
 fn chip(key: String, label: &str, on: bool, face: El) -> El {

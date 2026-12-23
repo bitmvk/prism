@@ -1,4 +1,5 @@
 use crate::document::Progress;
+use crate::picked_color::PickedColor;
 use crate::ramp_bakes::{Ramp, RampBakes};
 use crate::value_entry::{self, ValueField};
 use crate::value_format::{TrackSpacing, ValueFormat, is_whole_step};
@@ -8,6 +9,7 @@ use crate::{
     current_value, param_key, set_param, set_param_value,
 };
 use prism_core::Params;
+use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::geom::{Mat3, Pt, Rect, Size};
 use prism_core::params::{
@@ -27,8 +29,10 @@ use std::sync::OnceLock;
 
 mod canvas;
 mod curve_histogram;
+mod harmony_glyph;
 mod hue_zones;
 pub(crate) mod pointer_slider;
+mod tone_saturation;
 mod tone_strip;
 pub(crate) mod wheel_disc;
 pub(crate) mod wheel_hold;
@@ -36,7 +40,9 @@ mod wheel_panel;
 
 pub(crate) use canvas::*;
 pub(crate) use curve_histogram::*;
+pub(crate) use harmony_glyph::harmony_glyph;
 pub(crate) use hue_zones::*;
+pub(crate) use tone_saturation::{saturation_of_every_tone, set_saturation_of_every_tone};
 pub(crate) use wheel_panel::*;
 
 pub(crate) const HANDLE_R: f32 = 9.0;
@@ -583,6 +589,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         .a11y_hidden();
 
     let key = param_key(id, path);
+    let row_key = keys::slider_row(&key);
     let drag_path = path.clone();
     let step_path = path.clone();
     let limit_path = path.clone();
@@ -753,6 +760,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         });
 
     col()
+        .key(row_key)
         .w_full()
         .child(
             control_head(
@@ -1238,7 +1246,7 @@ pub(crate) fn hue_delta(a: f32, b: f32) -> f32 {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum HslTrackKind {
+pub(crate) enum HslTrackKind {
     Hue,
     Sat,
     Lum,
@@ -1322,7 +1330,7 @@ pub(crate) fn band_swatch_key(id: InstanceId, parent: &ParamPath, index: usize) 
     format!("band-{}-{group}-{index}", id.number())
 }
 
-fn hsl_field_kind(key: &str, label: &str) -> Option<HslTrackKind> {
+pub(crate) fn hsl_field_kind(key: &str, label: &str) -> Option<HslTrackKind> {
     let k = key.to_ascii_lowercase();
     let l = label.to_ascii_lowercase();
     if k == "hue" || l == "hue" {
@@ -1341,35 +1349,139 @@ pub(crate) struct Bands<'a> {
     pub(crate) names: &'a [String],
     pub(crate) fields: &'a [ParamSpec],
     pub(crate) items: &'a [ParamValue],
+    pub(crate) picked_color: Option<&'a PickedColor<'a>>,
+}
+
+pub(crate) const BAND_DISC_D: f32 = 28.0;
+const BANDS_IN_A_ROW: usize = 8;
+
+pub(crate) fn band_disc(fill: Color, selected: bool) -> El {
+    let (width, color) = match selected {
+        true => (2.5, tok::accent(0, true)),
+        false => (1.5, Color::WHITE.alpha(0.18)),
+    };
+    el().size(BAND_DISC_D, BAND_DISC_D)
+        .radius(BAND_DISC_D * 0.5)
+        .center()
+        .fill(fill)
+        .border(width, color)
+        .a11y_hidden()
+}
+
+pub(crate) fn band_cell(key: String, label: String, disc: El, marked: bool) -> El {
+    let t = tok::theme(true);
+    let mark = el().size(4.0, 4.0).radius(2.0).fill(tok::accent(0, true));
+    col()
+        .h(48.0)
+        .radius(12.0)
+        .gap(3.0)
+        .items_center()
+        .justify_center()
+        .hover(t.hover)
+        .press(t.press)
+        .press_scale(0.94)
+        .into_button(key, label, ButtonFeel::Plain)
+        .el()
+        .child(disc)
+        .children(marked.then(|| mark.a11y_hidden()))
+}
+
+pub(crate) enum HueReach {
+    Between([f32; 3]),
+    Around(f32),
+}
+
+pub(crate) fn hsl_track(ctl: &Ctl, kind: Option<HslTrackKind>, reach: HueReach) -> SliderTrack {
+    let Some(kind) = kind else {
+        return SliderTrack::Standard;
+    };
+    let scale = ctl.scale.clamp(0.5, 4.0);
+    let [w, h] = [ctl.width, GRADIENT_BAR_H].map(|pt| (pt * scale).round() as u32);
+    let ramps = &ctl.state.ramps;
+    SliderTrack::Gradient(match (kind, reach) {
+        (HslTrackKind::Hue, HueReach::Around(hue)) => hue_turn_pixels(ramps, hue, w, h),
+        (_, HueReach::Around(hue)) => hsl_track_pixels(ramps, kind, [hue; 3], w, h),
+        (_, HueReach::Between(hues)) => hsl_track_pixels(ramps, kind, hues, w, h),
+    })
+}
+
+fn hue_turn_pixels(ramps: &RampBakes, hue: f32, w: u32, h: u32) -> Pixels {
+    let middle = hue.round() as i32;
+    let size = [w.clamp(32, 2048), h.clamp(4, 48)];
+    ramps.get(Ramp::HueTurn { middle }, size, |w, h| {
+        bake_horizontal_gradient(w, h, |t| {
+            oklch_vivid((middle as f32 + (t - 0.5) * 360.0).rem_euclid(360.0))
+        })
+    })
+}
+
+pub(crate) fn float_slider(
+    ctl: &Ctl,
+    spec: &ParamSpec,
+    value: &ParamValue,
+    path: ParamPath,
+    track: SliderTrack,
+) -> Option<El> {
+    let (
+        ParamKind::Float {
+            default,
+            min,
+            max,
+            unit,
+            ..
+        },
+        ParamValue::Float(x),
+    ) = (&spec.kind, value)
+    else {
+        return None;
+    };
+    Some(slider(Slider {
+        id: ctl.id,
+        path: &Field::param(path),
+        label: &spec.label,
+        value: *x,
+        default: *default,
+        range: (*min, *max),
+        step: 0.0,
+        format: ValueFormat::of(*unit, (*min, *max), 0.0),
+        width: ctl.width,
+        track,
+        lock: None,
+        pick: None,
+        fit: ctl.fit.unpacked(),
+    }))
+}
+
+pub(crate) fn on_screen(working: &WorkingSpace, rgb: [f32; 3]) -> Color {
+    let to_the_screen: Mat3 = rgb_matrix(&working.primaries, &Primaries::REC709);
+    let [r, g, b] = (to_the_screen.apply(rgb.map(f64::from))).map(|v| v.clamp(0.0, 1.0) as f32);
+    Color { r, g, b, a: 1.0 }
 }
 
 pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
-    let (state, id, width, scale) = (ctl.state, ctl.id, ctl.width, ctl.scale);
+    let (state, id) = (ctl.state, ctl.id);
     let Bands {
         path: parent,
         names,
         fields,
         items,
+        picked_color,
     } = bands;
     assert_eq!(
         names.len(),
         items.len(),
         "band_group names every band it shows"
     );
-    let fit = ctl.fit.unpacked();
     let t = tok::theme(true);
-    let accent = tok::accent(0, true);
     let n = items.len();
     if n == 0 {
         return col();
     }
     let group = parent.to_string();
+    let picked_color = picked_color.map(|picked| (picked, state.session.picks.picked_color(id)));
     let pick = state.session.picks.band_pick(id, &group, n);
     let hues: Vec<f32> = (0..n)
-        .map(|i| {
-            let name = names[i].as_str();
-            band_hue_deg(name, i, n)
-        })
+        .map(|i| band_hue_deg(names[i].as_str(), i, n))
         .collect();
 
     let def = state
@@ -1382,13 +1494,13 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         Some(ParamValue::Struct(defaults)) => defaults.get(key),
         _ => None,
     };
+    let scrolls = n > BANDS_IN_A_ROW;
     let mut selector = row().w_full().center_y();
-    if n > 8 {
+    if scrolls {
         selector = selector.gap(4.0);
     }
     for (i, item) in items.iter().enumerate() {
-        let selected = i == pick;
-        let name = &names[i];
+        let selected = i == pick && !matches!(picked_color, Some((_, Some(_))));
         let swatch = oklch_vivid(hues[i]);
         let modified = match item {
             ParamValue::Struct(map) => (fields.iter().filter(|f| !f.hidden)).any(|f| {
@@ -1398,142 +1510,87 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             }),
             _ => false,
         };
-        let mut disc_el = el()
-            .size(28.0, 28.0)
-            .radius(14.0)
-            .center()
-            .fill(swatch)
-            .border(
-                if selected { 2.5 } else { 1.5 },
-                if selected {
-                    accent
-                } else {
-                    Color::WHITE.alpha(0.18)
-                },
-            )
-            .a11y_hidden();
-        if selected {
-            let dot = if swatch.luminance() > 0.45 {
+        let dot = selected.then(|| {
+            let ink = if swatch.luminance() > 0.45 {
                 Color::BLACK.alpha(0.75)
             } else {
                 Color::WHITE.alpha(0.92)
             };
-            disc_el = disc_el.child(el().size(7.0, 7.0).radius(3.5).fill(dot));
-        }
+            el().size(7.0, 7.0).radius(3.5).fill(ink)
+        });
         let group_key = group.clone();
-        let mut cell = col()
-            .h(48.0)
-            .radius(12.0)
-            .gap(3.0)
-            .items_center()
-            .justify_center()
-            .hover(t.hover)
-            .press(t.press)
-            .press_scale(0.94)
-            .into_button(
-                band_swatch_key(id, parent, i),
-                format!("Select {name} band"),
-                ButtonFeel::Plain,
-            )
-            .el()
-            .on_press(move |s: &mut State| s.session.picks.select_band(id, &group_key, i))
-            .child(disc_el);
-        cell = if n <= 8 {
-            cell.grow(1.0).min_w(0.0)
-        } else {
-            cell.w(48.0)
-        };
-        if modified && !selected {
-            cell = cell.child(el().size(4.0, 4.0).radius(2.0).fill(accent).a11y_hidden());
-        }
-        selector = selector.child(cell);
+        let cell = band_cell(
+            band_swatch_key(id, parent, i),
+            format!("Select {} band", names[i]),
+            band_disc(swatch, selected).children(dot),
+            modified && !selected,
+        )
+        .on_press(move |s: &mut State| {
+            crate::eyedropper::disarm(s);
+            s.session.picks.select_band(id, &group_key, i);
+        });
+        selector = selector.child(match scrolls {
+            true => cell.w(48.0),
+            false => cell.grow(1.0).min_w(0.0),
+        });
     }
-    let selector = if n > 8 { selector.scroll_x() } else { selector };
+    let selector = selector.children(picked_color.map(|(picked, _)| picked.swatch(ctl)));
+    let selector = if scrolls {
+        selector.scroll_x()
+    } else {
+        selector
+    };
+    if let Some((picked, Some(view))) = picked_color {
+        return col().w_full().child(selector).child(picked.rows(ctl, view));
+    }
 
-    let cur_name = names[pick].as_str();
-    let cur_hue = hues[pick];
-    let prev_hue = hues[(pick + n - 1) % n];
-    let next_hue = hues[(pick + 1) % n];
-    let band_swatch = oklch_vivid(cur_hue);
-    let track_w_px = (width * scale.clamp(0.5, 4.0)).round() as u32;
-    let track_h_px = (GRADIENT_BAR_H * scale.clamp(0.5, 4.0)).round() as u32;
-
-    let mut body = col().w_full().child(selector).child(
-        row()
-            .w_full()
-            .h(CONTROL_LABEL_H)
-            .gap(8.0)
-            .center_y()
-            .child(
-                el().size(10.0, 10.0)
-                    .radius(5.0)
-                    .fill(band_swatch)
-                    .a11y_hidden(),
-            )
-            .child(
-                text(cur_name)
-                    .key(format!("band-name-{}-{group}", id.number()))
-                    .font(type_::TITLE)
-                    .color(t.text),
-            ),
-    );
-
+    let around = [hues[(pick + n - 1) % n], hues[pick], hues[(pick + 1) % n]];
+    let heading = row()
+        .w_full()
+        .h(CONTROL_LABEL_H)
+        .gap(8.0)
+        .center_y()
+        .child(
+            el().size(10.0, 10.0)
+                .radius(5.0)
+                .fill(oklch_vivid(hues[pick]))
+                .a11y_hidden(),
+        )
+        .child(
+            text(names[pick].as_str())
+                .key(format!("band-name-{}-{group}", id.number()))
+                .font(type_::TITLE)
+                .color(t.text),
+        );
     let map = match items.get(pick) {
         Some(ParamValue::Struct(m)) => Some(m),
         _ => None,
     };
-    for f in fields.iter().filter(|f| !f.hidden) {
-        let field_path = Field::param(parent.clone().index(pick).field(&f.key));
-        let Some(fv) = map
+    let sliders = fields.iter().filter(|f| !f.hidden).filter_map(|f| {
+        let value = map
             .and_then(|m| m.get(&f.key))
-            .or_else(|| field_default(&f.key))
-        else {
-            continue;
-        };
-        if let (
-            ParamKind::Float {
-                default,
-                min,
-                max,
-                unit,
-                ..
-            },
-            ParamValue::Float(x),
-        ) = (&f.kind, fv)
-        {
-            let track = match hsl_field_kind(&f.key, &f.label) {
-                Some(kind) => SliderTrack::Gradient(hsl_track_pixels(
-                    &state.ramps,
-                    kind,
-                    [prev_hue, cur_hue, next_hue],
-                    track_w_px,
-                    track_h_px,
-                )),
-                None => SliderTrack::Standard,
-            };
-            body = body.child(slider(Slider {
-                id,
-                path: &field_path,
-                label: &f.label,
-                value: *x,
-                default: *default,
-                range: (*min, *max),
-                step: 0.0,
-                format: ValueFormat::of(*unit, (*min, *max), 0.0),
-                width,
-                track,
-                lock: None,
-                pick: None,
-                fit,
-            }));
-        }
-    }
-    body
+            .or_else(|| field_default(&f.key))?;
+        let kind = hsl_field_kind(&f.key, &f.label);
+        let track = hsl_track(ctl, kind, HueReach::Between(around));
+        float_slider(
+            ctl,
+            f,
+            value,
+            parent.clone().index(pick).field(&f.key),
+            track,
+        )
+    });
+    col()
+        .w_full()
+        .child(selector)
+        .child(heading)
+        .children(sliders)
 }
 
 const CURVE_GRAPH_MAX_H: f32 = 180.0;
 const CURVE_GRAPH_MIN_H: f32 = 80.0;
-const CURVE_GROUP_CHROME: f32 = 48.0 + 4.0 + 4.0 + CURVE_HUE_STRIP_H + 4.0;
+const CURVE_GROUP_GAP: f32 = 4.0;
+const CURVE_GROUP_CHROME: f32 = 48.0 + 3.0 * CURVE_GROUP_GAP + CURVE_HUE_STRIP_H;
 const CURVE_HUE_STRIP_H: f32 = 12.0;
 const POINTER_CURVE_CHIP_H: f32 = 26.0;
 const POINTER_CURVE_CHIP_MIN_W: f32 = 56.0;
@@ -1659,7 +1716,15 @@ pub(crate) fn curve_modified_key(
     format!("curve-modified-{}-{group}-{index}", id.number())
 }
 
-pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[CurveEntry]) -> El {
+pub(crate) const CURVE_PANEL_ROWS_H: f32 =
+    CURVE_GROUP_CHROME + CURVE_GRAPH_MAX_H + CURVE_GROUP_GAP + crate::option_dropdown::PILL_ROW_H;
+
+pub(crate) fn curve_group(
+    ctl: &Ctl,
+    parent: Option<&ParamPath>,
+    curves: &[CurveEntry],
+    dropdowns: Vec<El>,
+) -> El {
     let (state, id, width) = (ctl.state, ctl.id, ctl.width);
     let room = crate::panel_room(state);
     let t = tok::theme(true);
@@ -1770,12 +1835,14 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
     };
     let hist_kind = curve_hist_kind(entry.key, entry.label, entry.periodic);
     let hist = state.curve_histogram_for(id);
+    let dropdowns_h =
+        dropdowns.len() as f32 * (CURVE_GROUP_GAP + crate::option_dropdown::PILL_ROW_H);
     let graph_h = curve_graph_h(width)
-        .min(room - CURVE_GROUP_CHROME)
+        .min(room - CURVE_GROUP_CHROME - dropdowns_h)
         .max(CURVE_GRAPH_MIN_H);
     col()
         .w_full()
-        .gap(4.0)
+        .gap(CURVE_GROUP_GAP)
         .child(selector)
         .child(curve_with_style(
             ctl,
@@ -1796,6 +1863,7 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
                 },
             },
         ))
+        .children(dropdowns)
 }
 
 struct CurveFrame {
@@ -3322,6 +3390,18 @@ pub(crate) mod keys {
 
     pub(crate) fn tone_strip(id: InstanceId) -> String {
         format!("tone-strip-{}", id.number())
+    }
+
+    pub(crate) fn slider_row(slider: &str) -> String {
+        format!("{slider}-row")
+    }
+
+    pub(crate) fn disc_point(disc: &str, wheel: &impl std::fmt::Display) -> String {
+        format!("{disc}-point-{wheel}")
+    }
+
+    pub(crate) fn tone_border(id: InstanceId, balance: &str) -> String {
+        format!("tone-border-{}-{balance}", id.number())
     }
 
     pub(crate) fn tone_ranges(id: InstanceId) -> String {

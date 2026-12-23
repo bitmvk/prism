@@ -2095,6 +2095,7 @@ pub(crate) enum InFlight {
     PreviewSettle,
     Export,
     Eyedropper,
+    PickedColorArea,
     Masks,
 }
 
@@ -2358,6 +2359,10 @@ const POLLED: &[Polled] = &[
         owes: |s| s.eyedropper.in_flight().then_some(InFlight::Eyedropper),
     },
     Polled {
+        poll: |s, _| crate::picked_color::poll(s),
+        owes: |s| (s.picked_area.in_flight()).then_some(InFlight::PickedColorArea),
+    },
+    Polled {
         poll: |s, p| masks::poll(s, p.tx),
         owes: |s| s.masks.in_flight().then_some(InFlight::Masks),
     },
@@ -2375,6 +2380,13 @@ const POLLED: &[Polled] = &[
     },
     Polled {
         poll: |s, _| s.hide_render_indicator_once_idle(),
+        owes: ONLY_REACTS_WITHIN_THE_POLL,
+    },
+    Polled {
+        poll: |s, p| {
+            crate::haptics::poll(s, p.tx);
+            Needs::NOTHING
+        },
         owes: ONLY_REACTS_WITHIN_THE_POLL,
     },
 ];

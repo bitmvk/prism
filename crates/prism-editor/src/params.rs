@@ -1,4 +1,5 @@
 use super::*;
+use crate::haptics::{Feel, drag_passes_a_landmark, share_passes_a_landmark};
 use prism_core::tool::Caller;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -9,6 +10,7 @@ pub(crate) enum Field {
     },
     Density,
     Amount,
+    SaturationOfEveryTone(Vec<ParamPath>),
 }
 
 impl Field {
@@ -29,14 +31,14 @@ impl Field {
     pub(crate) fn path(&self) -> Option<&ParamPath> {
         match self {
             Self::Param { path, .. } => Some(path),
-            Self::Density | Self::Amount => None,
+            Self::Density | Self::Amount | Self::SaturationOfEveryTone(_) => None,
         }
     }
 
     pub(crate) fn component(&self) -> Option<usize> {
         match self {
             Self::Param { comp, .. } => *comp,
-            Self::Density | Self::Amount => None,
+            Self::Density | Self::Amount | Self::SaturationOfEveryTone(_) => None,
         }
     }
 }
@@ -63,6 +65,7 @@ impl std::fmt::Display for Field {
             } => write!(f, "{path}.{c}"),
             Self::Density => f.write_str("#density"),
             Self::Amount => f.write_str("#amount"),
+            Self::SaturationOfEveryTone(_) => f.write_str("#saturation"),
         }
     }
 }
@@ -114,6 +117,7 @@ pub(crate) fn current_scalar(s: &State, id: InstanceId, field: impl Into<Field>)
         Field::Param { path, comp } => s.shown_value(id, path).and_then(|v| scalar_at(&v, *comp)),
         Field::Density => masks::layer(s.session.doc.rec()?, id).map(|(_, l)| l.density),
         Field::Amount => crate::presets::amount(s, id),
+        Field::SaturationOfEveryTone(tones) => widgets::saturation_of_every_tone(s, id, tones),
     }
 }
 
@@ -176,6 +180,14 @@ pub(crate) fn choose_with_blobs(
         true => s.tool_ctx_cached(inst),
         false => None,
     };
+    let passes_a_landmark = progress != Progress::Completed
+        && choices.iter().any(|(path, after)| {
+            (def.params.kind_at(path).zip(inst.params().at(path)))
+                .is_some_and(|(kind, before)| drag_passes_a_landmark(kind, before, after))
+        });
+    if passes_a_landmark {
+        s.feel(Feel::Landmark);
+    }
     crate::desktop::tool_list::follow_an_edit_of(s, id);
     if s.session.doc.is_pending(id) {
         let committed = s.commit_pending(id, Change::recorded(progress), blobs, |pending| {
@@ -329,10 +341,20 @@ pub(crate) fn set_param(
     x: f32,
     progress: Progress,
 ) {
-    match field.into() {
+    let field = field.into();
+    if matches!(field, Field::Density | Field::Amount)
+        && progress != Progress::Completed
+        && current_scalar(s, id, field.clone()).is_some_and(|now| share_passes_a_landmark(now, x))
+    {
+        s.feel(Feel::Landmark);
+    }
+    match field {
         Field::Param { path, comp } => write_param(s, id, &path, progress, |v| set_at(v, comp, x)),
         Field::Density => masks::set_density(s, id, x, progress),
         Field::Amount => crate::presets::set_amount(s, id, x, progress),
+        Field::SaturationOfEveryTone(tones) => {
+            widgets::set_saturation_of_every_tone(s, id, &tones, x, progress)
+        }
     }
 }
 

@@ -923,7 +923,7 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
     check(
         &mut rt,
         "switch to Color Grading",
-        WHEEL_PANEL_H.min((844.0f32 / 3.0).floor()),
+        WHEEL_PANEL_H.min((844.0 * crate::chrome::MOST_OF_THE_WINDOW_WITH_A_WHEEL).floor()),
     );
     close_panel(&mut rt);
     check(&mut rt, "close", 0.0);

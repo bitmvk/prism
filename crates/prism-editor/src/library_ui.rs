@@ -1470,6 +1470,7 @@ fn long_press_photo(s: &mut State, id: PhotoId) {
         s.lib.selection.clear();
     }
     s.lib.selection.insert(id);
+    s.feel(crate::haptics::Feel::PickedUp);
 }
 
 fn toggle_selected(s: &mut State, id: PhotoId) {

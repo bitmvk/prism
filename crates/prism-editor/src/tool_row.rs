@@ -1,3 +1,4 @@
+use crate::edge_scroll::{EdgeScroll, ScrolledView};
 use crate::{ButtonFeel, IntoButton};
 use crate::{IconId, UiIcon};
 use crate::{
@@ -21,8 +22,6 @@ const ROW_PAD: f32 = 4.0;
 const LIFT_AFTER: Duration = Duration::from_millis(350);
 const LIFT_SLOP_PT: f32 = 8.0;
 const EDGE_ZONE: f32 = TOOL_CELL_W * 0.75;
-const EDGE_SCROLL_STEP_PT: f32 = 6.0;
-const EDGE_TICK: Duration = Duration::from_millis(16);
 const LIFT_SCALE: f32 = 1.06;
 
 const WIGGLE: &[Beat] = &[
@@ -341,6 +340,10 @@ impl LeadCells {
 }
 
 impl Pins {
+    pub(crate) fn carried_over(&self) -> Option<Over> {
+        self.drag.as_ref().filter(|d| d.lifted).map(|d| d.over)
+    }
+
     #[cfg(test)]
     pub(crate) fn is_editing(&self) -> bool {
         self.editing
@@ -358,8 +361,7 @@ struct PinDrag {
     finger_window_pt: [f32; 2],
     grab_in_cell_pt: [f32; 2],
     scroll_at_press: f32,
-    scroll: f32,
-    edge_tick_due: bool,
+    edge_scroll: EdgeScroll,
     pins_at_press: usize,
 }
 
@@ -421,8 +423,7 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
                     d.start_y.clamp(0.0, TOOL_CELL_H),
                 ],
                 scroll_at_press: scroll,
-                scroll,
-                edge_tick_due: false,
+                edge_scroll: EdgeScroll::from(scroll),
                 pins_at_press: n,
             });
             tx.drag_repeat_after(LIFT_AFTER);
@@ -451,8 +452,8 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
                             )
                         }
                     };
-                    if scroll != p.scroll {
-                        p.scroll = scroll;
+                    if scroll != p.edge_scroll.scroll {
+                        p.edge_scroll = EdgeScroll::from(scroll);
                         match from {
                             Source::Row(_) => tx.scroll_to_x(view, scroll),
                             Source::List => tx.scroll_to_y(view, scroll),
@@ -462,7 +463,7 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
                     p.lifted = true;
                     if from == Source::List {
                         p.scroll_at_press = geom.scroll;
-                        p.scroll = geom.scroll;
+                        p.edge_scroll = EdgeScroll::from(geom.scroll);
                     }
                     tx.animated();
                 }
@@ -474,27 +475,20 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
                 Source::Row(_) => n.saturating_sub(1),
                 Source::List => n,
             };
-            p.over = geom.over(left, p.finger_window_pt[1], p.scroll, slots);
-            let step = match p.over {
-                Over::Row(_) if p.finger_window_pt[0] < geom.x + EDGE_ZONE => -EDGE_SCROLL_STEP_PT,
-                Over::Row(_) if p.finger_window_pt[0] > geom.x + geom.w - EDGE_ZONE => {
-                    EDGE_SCROLL_STEP_PT
-                }
-                _ => 0.0,
-            };
-            let next = |from: f32| (from + step).clamp(0.0, geom.max_scroll());
-            if tx.drag_repeat() {
-                p.edge_tick_due = false;
-                let scroll = next(p.scroll);
-                if scroll != p.scroll {
-                    p.scroll = scroll;
+            let [finger_x, finger_y] = p.finger_window_pt;
+            let over = |scroll| geom.over(left, finger_y, scroll, slots);
+            p.over = over(p.edge_scroll.scroll);
+            if matches!(p.over, Over::Row(_)) {
+                let view = ScrolledView {
+                    from: geom.x,
+                    to: geom.x + geom.w,
+                    edge_zone: EDGE_ZONE,
+                    max_scroll: geom.max_scroll(),
+                };
+                if let Some(scroll) = p.edge_scroll.follow(finger_x, view, tx) {
                     tx.scroll_to_x(crate::tool_row::keys::TOOLS, scroll);
-                    p.over = geom.over(left, p.finger_window_pt[1], scroll, slots);
+                    p.over = over(scroll);
                 }
-            }
-            if !p.edge_tick_due && next(p.scroll) != p.scroll {
-                p.edge_tick_due = true;
-                tx.drag_repeat_after(EDGE_TICK);
             }
             s.pins.drag = Some(p);
             tx.animated();

@@ -619,7 +619,7 @@ impl EdgeChoice {
         let key = self.card_key;
         let rows = self.options.into_iter().map(|o| {
             let pick = o.pick;
-            crate::dropdown::option(s, format!("{key}-{}", o.key), &o.label, None, o.on)
+            crate::dropdown::option(s, format!("{key}-{}", o.key), &o.label, None, None, o.on)
                 .on_press(move |s: &mut State| pick.apply(s))
         });
         [

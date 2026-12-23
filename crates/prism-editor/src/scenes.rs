@@ -1,6 +1,7 @@
 use super::*;
 use crate::geometry::StagePt;
 use crate::geometry::StageSize;
+use crate::picked_color::PickedColorView;
 use prism_core::params::{HueZones, HueZonesShape};
 
 pub fn scene_photo(s: &mut State) {
@@ -112,26 +113,32 @@ pub fn scene_photo(s: &mut State) {
             }
         }
     }
-    if let Ok(band_pick) = std::env::var("PRISM_SNAP_HSL") {
+    if let Ok(shown) = std::env::var("PRISM_SNAP_HSL") {
         add_tool(s, &ToolId::new("bitmvk.hsl"));
         let id = s.open_committed_tool().expect("hsl selected");
-        let idx = band_pick.parse::<usize>().unwrap_or(1);
-        s.session.picks.select_band(id, "bands", idx);
-        set(
-            s,
-            &ParamPath::parse(&format!("bands.{idx}.hue")).unwrap(),
-            ParamValue::Float(18.0),
-        );
-        set(
-            s,
-            &ParamPath::parse(&format!("bands.{idx}.sat")).unwrap(),
-            ParamValue::Float(32.0),
-        );
-        set(
-            s,
-            &ParamPath::parse(&format!("bands.{idx}.lum")).unwrap(),
-            ParamValue::Float(-12.0),
-        );
+        let picked = match shown.as_str() {
+            "picked" => Some(PickedColorView::Changes),
+            "area" => Some(PickedColorView::Area),
+            _ => None,
+        };
+        let edited = match picked {
+            Some(view) => {
+                s.session.picks.open_picked_color(id);
+                s.session.picks.show_of_the_picked_color(id, view);
+                let sky = ParamValue::Color([0.42, 0.5, 0.85]);
+                set(s, param_path!("picked.color"), sky);
+                "picked".to_string()
+            }
+            None => {
+                let band = shown.parse::<usize>().unwrap_or(1);
+                s.session.picks.select_band(id, "bands", band);
+                format!("bands.{band}")
+            }
+        };
+        for (field, v) in [("hue", 18.0), ("sat", 32.0), ("lum", -12.0)] {
+            let path = ParamPath::parse(&format!("{edited}.{field}")).unwrap();
+            set(s, &path, ParamValue::Float(v));
+        }
     }
     if let Ok(mode) = std::env::var("PRISM_SNAP_GEOMETRY") {
         add_tool(s, &ToolId::new("bitmvk.geometry"));
@@ -298,6 +305,7 @@ pub fn scene_photo(s: &mut State) {
                 dy: STACK_ROW_PITCH * 0.55,
                 pitch: STACK_ROW_PITCH,
                 cross: None,
+                finger: Default::default(),
             });
         }
     }

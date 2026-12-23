@@ -655,21 +655,21 @@ fn the_edge_scroll_keeps_its_pace_however_often_the_finger_reports() {
         let edge = tools[0] + tools[2] - 10.0;
         rt.pointer_move(edge, y);
         rt.frame(1.0 / 60.0);
-        let start = rt.state.pins.drag.as_ref().unwrap().scroll;
+        let start = rt.state.pins.drag.as_ref().unwrap().edge_scroll.scroll;
         for _ in 0..20 {
             for j in 0..jitter {
                 rt.pointer_move(edge - (j % 2) as f32, y);
             }
             rt.frame(1.0 / 60.0);
         }
-        let end = rt.state.pins.drag.as_ref().unwrap().scroll;
+        let end = rt.state.pins.drag.as_ref().unwrap().edge_scroll.scroll;
         rt.pointer_up(x, y);
         end - start
     };
     let (still, shaky) = (scrolled(0), scrolled(6));
     assert!(still > 0.0, "it scrolls");
     assert!(
-        (shaky - still).abs() <= super::EDGE_SCROLL_STEP_PT * 2.0,
+        (shaky - still).abs() <= crate::edge_scroll::STEP_PT * 2.0,
         "the same pace: {still} still, {shaky} with jitter"
     );
 }
@@ -743,21 +743,25 @@ fn a_mask_adjustments_row_and_browser_leave_out_masks_and_geometry_and_have_no_e
 }
 
 #[test]
-fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() {
+fn tool_row_panels_have_no_close_button_and_stay_within_their_share_of_the_window() {
     let mut rt = opened();
     let last_layout_window_h = 844.0;
-    for key in [
-        "tool-bitmvk.color_grading",
-        "tool-bitmvk.tone_curve",
-        "tool-bitmvk.tone",
-        crate::tool_row::keys::ALL_TOOLS,
+    const A_THIRD: f32 = 1.0 / 3.0;
+    for (key, share) in [
+        (
+            "tool-bitmvk.color_grading",
+            crate::chrome::MOST_OF_THE_WINDOW_WITH_A_WHEEL,
+        ),
+        ("tool-bitmvk.tone_curve", A_THIRD),
+        ("tool-bitmvk.tone", A_THIRD),
+        (crate::tool_row::keys::ALL_TOOLS, A_THIRD),
     ] {
         tap(&mut rt, key);
         settled(&mut rt);
         assert_ne!(panel_view(&rt.state), PanelView::Hidden, "{key} opened");
         let shell = element_rect(&rt, crate::chrome::keys::PANEL_SHELL);
         assert!(
-            shell[3] <= (last_layout_window_h / 3.0_f32).floor() + 0.5,
+            shell[3] <= (last_layout_window_h * share).floor() + 0.5,
             "{key}: panel {} tall",
             shell[3]
         );

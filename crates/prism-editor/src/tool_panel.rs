@@ -1,4 +1,5 @@
 use crate::document::DrawnVersion;
+use crate::picked_color::{PickedColor, PickedColorView};
 use crate::shelf::ShelfKind;
 use crate::value_format::ValueFormat;
 use crate::widgets::wheel_hold::WheelPart;
@@ -39,7 +40,7 @@ pub(crate) type CachedPrefixSig = (
 
 type PickedIn = HashMap<(InstanceId, String), usize>;
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct ToolPicks {
     wheels: PickedIn,
     curves: PickedIn,
@@ -47,6 +48,7 @@ pub(crate) struct ToolPicks {
     tabs: HashMap<InstanceId, usize>,
     wheel_locks: HashSet<(InstanceId, ParamPath, WheelPart)>,
     tone_ranges: HashSet<InstanceId>,
+    picked_colors: HashMap<InstanceId, PickedColorView>,
 }
 
 fn picked(picks: &PickedIn, id: InstanceId, group: &str, count: usize) -> usize {
@@ -107,6 +109,21 @@ impl ToolPicks {
 
     pub(crate) fn select_band(&mut self, id: InstanceId, group: &str, index: usize) {
         self.bands.insert((id, group.to_string()), index);
+        self.picked_colors.remove(&id);
+    }
+
+    pub(crate) fn picked_color(&self, id: InstanceId) -> Option<PickedColorView> {
+        self.picked_colors.get(&id).copied()
+    }
+
+    pub(crate) fn open_picked_color(&mut self, id: InstanceId) {
+        self.picked_colors.entry(id).or_default();
+    }
+
+    pub(crate) fn show_of_the_picked_color(&mut self, id: InstanceId, view: PickedColorView) {
+        if let Some(shown) = self.picked_colors.get_mut(&id) {
+            *shown = view;
+        }
     }
 
     pub(crate) fn tab(&self, id: InstanceId) -> Option<usize> {
@@ -124,6 +141,7 @@ impl ToolPicks {
         self.tabs.remove(&id);
         self.wheel_locks.retain(|(instance, _, _)| *instance != id);
         self.tone_ranges.remove(&id);
+        self.picked_colors.remove(&id);
     }
 
     #[cfg(test)]
@@ -134,6 +152,7 @@ impl ToolPicks {
             && self.tabs.is_empty()
             && self.wheel_locks.is_empty()
             && self.tone_ranges.is_empty()
+            && self.picked_colors.is_empty()
     }
 }
 
@@ -405,9 +424,21 @@ impl Ctl<'_> {
         let wheel_panel =
             (wheels.len() >= 2).then(|| widgets::WheelPanel::of(self, parent, &wheels, items));
         let grouped_curves = curves.len() >= 2;
+        let under_the_curves = |item: &ParamItem| {
+            grouped_curves
+                && crate::panel_room(self.state).is_finite()
+                && matches!(item.kind, ParamKind::Enum { .. })
+        };
         out.extend(wheel_panel.as_ref().map(widgets::WheelPanel::view));
         if grouped_curves {
-            out.push(widgets::curve_group(self, parent, &curves));
+            let dropdowns = (items.iter())
+                .filter(|item| under_the_curves(item))
+                .map(|item| {
+                    crate::option_dropdown::pill(self.state, self.id, &item.path, &item.label)
+                        .w(self.width)
+                })
+                .collect();
+            out.push(widgets::curve_group(self, parent, &curves, dropdowns));
         }
         let crop_controls = self
             .state
@@ -416,11 +447,26 @@ impl Ctl<'_> {
         let crop_aspect_pair = crop_controls.and_then(|c| {
             known_options_at(items, &c.aspect).zip(known_options_at(items, &c.orientation))
         });
+        let picked_color = (items.iter())
+            .find_map(PickedColor::of)
+            .filter(|_| items.iter().any(|item| is_a_band_list(item.kind)));
         for item in items {
+            if let Some(picked) = &picked_color {
+                if picked.is_at(&item.path) {
+                    continue;
+                }
+                if is_a_band_list(item.kind) {
+                    out.push(self.list(item, Some(picked)));
+                    continue;
+                }
+            }
             if wheel_panel.as_ref().is_some_and(|p| p.shows(&item.path)) {
                 continue;
             }
             if grouped_curves && matches!(item.kind, ParamKind::Curve { .. }) {
+                continue;
+            }
+            if under_the_curves(item) {
                 continue;
             }
             if let Some((aspects, orientations)) = &crop_aspect_pair {
@@ -640,43 +686,57 @@ impl Ctl<'_> {
                     .collect();
                 self.group(label, self.children(Some(path), items))
             }
-            (K::List { item, .. }, V::List(items)) => {
-                let names = list_item_names(label, items.len());
-                if items.len() >= 2
-                    && let K::Struct { fields } = item.as_ref()
-                    && all_shown_fields_are_floats(fields)
-                {
-                    widgets::band_group(
-                        self,
-                        widgets::Bands {
-                            path,
-                            names: &names,
-                            fields,
-                            items,
-                        },
-                    )
-                } else {
-                    let items = names
-                        .into_iter()
-                        .zip(items)
-                        .enumerate()
-                        .map(|(i, (name, iv))| ParamItem {
-                            label: Cow::Owned(name),
-                            kind: item,
-                            value: Cow::Borrowed(iv),
-                            path: path.clone().index(i),
-                            shown_default: None,
-                        })
-                        .collect();
-                    self.group(label, self.children(Some(path), items))
-                }
-            }
+            (K::List { .. }, V::List(_)) => self.list(item, None),
             (K::Lut3d, V::Lut3d(_)) => crate::luts_ui::lut_strip(self.state, self.id, path),
             _ => text(format!("{label}: not editable on mobile yet"))
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         }
     }
+}
+
+impl Ctl<'_> {
+    fn list(&self, list: &ParamItem<'_>, picked_color: Option<&PickedColor>) -> El {
+        let (label, path) = (list.label.as_ref(), &list.path);
+        let (ParamKind::List { item, .. }, ParamValue::List(items)) =
+            (list.kind, list.value.as_ref())
+        else {
+            unreachable!("only a list is drawn as one");
+        };
+        let names = list_item_names(label, items.len());
+        if items.len() >= 2
+            && let ParamKind::Struct { fields } = item.as_ref()
+            && all_shown_fields_are_floats(fields)
+        {
+            return widgets::band_group(
+                self,
+                widgets::Bands {
+                    path,
+                    names: &names,
+                    fields,
+                    items,
+                    picked_color,
+                },
+            );
+        }
+        let items = names
+            .into_iter()
+            .zip(items)
+            .enumerate()
+            .map(|(i, (name, iv))| ParamItem {
+                label: Cow::Owned(name),
+                kind: item,
+                value: Cow::Borrowed(iv),
+                path: path.clone().index(i),
+                shown_default: None,
+            })
+            .collect();
+        self.group(label, self.children(Some(path), items))
+    }
+}
+
+fn is_a_band_list(kind: &ParamKind) -> bool {
+    matches!(kind, ParamKind::List { .. }) && kind_has_band_group(kind)
 }
 
 pub(crate) fn list_item_names(label: &str, n: usize) -> Vec<String> {

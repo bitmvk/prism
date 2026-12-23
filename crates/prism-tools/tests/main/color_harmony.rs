@@ -160,7 +160,7 @@ fn choosing_zones_while_the_amount_is_zero_starts_it() {
     let def = registry.tool(&prism_core::ToolId::new(TOOL)).unwrap();
     let mut p = def.default_params();
     let amount = |p: &prism_core::Params| p.at_as::<f32>(param_path!("amount")).unwrap();
-    let mut choose = |angle: f32, p: &mut prism_core::Params| {
+    let choose = |angle: f32, p: &mut prism_core::Params| {
         let zones = at(HueZonesShape::Split, angle).into();
         def.apply_param(
             Caller::Gesture,

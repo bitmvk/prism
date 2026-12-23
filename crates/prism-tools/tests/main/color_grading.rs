@@ -12,6 +12,13 @@ use prism_core::{
 const TOOL: &str = "bitmvk.color_grading";
 const WHEELS: [&str; 4] = ["shadows", "midtones", "highlights", "global"];
 const ZONES: [&str; 3] = ["shadows", "midtones", "highlights"];
+const BORDERS: [&str; 2] = ["shadow", "highlight"];
+
+fn set_both_borders(p: &mut Params, setting: &str, value: f32) {
+    for border in BORDERS {
+        p.set(&format!("{border}_{setting}"), value);
+    }
+}
 
 fn hsv_ramp(hue: f32) -> [f32; 3] {
     let sector = hue.rem_euclid(360.0) / 60.0;
@@ -151,7 +158,7 @@ fn the_global_wheel_tints_every_tone_the_same_way_at_any_balance() {
                         lum: 0.0,
                     },
                 );
-                p.set("balance", balance);
+                set_both_borders(p, "balance", balance);
             });
             let after = Grey::lab(&eng, &rec);
             let (da, db) = (after[1] - base[1], after[2] - base[2]);
@@ -387,15 +394,24 @@ fn assert_brighter_stays_brighter(ramps: &[[f32; 3]], what: &str) {
 #[test]
 fn no_full_strength_zone_luminances_make_a_brighter_tone_darker_than_a_darker_one() {
     let eng = engine();
-    for blending in [0.0f32, 50.0, 100.0] {
-        for balance in [-100.0f32, 0.0, 100.0] {
+    let blendings = [
+        [0.0f32; 2],
+        [50.0; 2],
+        [100.0; 2],
+        [0.0, 100.0],
+        [100.0, 0.0],
+    ];
+    for blending in blendings {
+        for balance in [[0.0f32; 2], [-100.0, 100.0], [100.0, -100.0]] {
             for luminances in full_strength_luminances() {
                 let ramps = graded_ramps(&eng, |p| {
                     set_zones(p, [(0.0, 0.0); 3], luminances);
-                    p.set("blending", blending);
-                    p.set("balance", balance);
+                    for (i, border) in BORDERS.into_iter().enumerate() {
+                        p.set(&format!("{border}_blending"), blending[i]);
+                        p.set(&format!("{border}_balance"), balance[i]);
+                    }
                 });
-                let what = format!("{luminances:?} blending {blending} balance {balance}");
+                let what = format!("{luminances:?} blending {blending:?} balance {balance:?}");
                 assert_brighter_stays_brighter(&ramps, &what);
             }
         }
@@ -485,7 +501,7 @@ fn blending_spreads_a_zone_over_its_neighbours() {
     let middle_grey_brightened_by_shadows = [0.0f32, 50.0, 100.0].map(|blending| {
         let grey = wide_colors_through(&eng, TOOL, &[[MIDDLE_GREY; 3]], |p| {
             set_zones(p, [(0.0, 0.0); 3], [1.0, 0.0, 0.0]);
-            p.set("blending", blending);
+            set_both_borders(p, "blending", blending);
         });
         grey[0][0] / MIDDLE_GREY
     });
@@ -494,6 +510,62 @@ fn blending_spreads_a_zone_over_its_neighbours() {
         narrow < default && default < wide,
         "{middle_grey_brightened_by_shadows:?}"
     );
+}
+
+#[test]
+fn moving_one_border_leaves_the_tones_around_the_other_alone() {
+    let eng = engine();
+    let brightened = |zone: usize, balances: [f32; 2]| {
+        let mut luminances = [0.0; 3];
+        luminances[zone] = 1.0;
+        graded_ramps(&eng, |p| {
+            set_zones(p, [(0.0, 0.0); 3], luminances);
+            for (border, balance) in BORDERS.into_iter().zip(balances) {
+                p.set(&format!("{border}_balance"), balance);
+            }
+        })
+    };
+    const SHADOWS: usize = 0;
+    const HIGHLIGHTS: usize = 2;
+    let light = |ramps: &[[f32; 3]]| -> f32 {
+        ramps[..RAMP_STEPS as usize]
+            .iter()
+            .map(|&rgb| wide_luminance(rgb).log2())
+            .sum()
+    };
+    for (zone, own, other) in [
+        (SHADOWS, [100.0, 0.0], [0.0, -100.0]),
+        (HIGHLIGHTS, [0.0, -100.0], [100.0, 0.0]),
+    ] {
+        let still = light(&brightened(zone, [0.0; 2]));
+        let reached_further = light(&brightened(zone, own)) - still;
+        let disturbed = light(&brightened(zone, other)) - still;
+        assert!(reached_further > 1.0, "{}: {reached_further}", ZONES[zone]);
+        assert!(
+            disturbed.abs() < reached_further * 0.05,
+            "{}: {disturbed}",
+            ZONES[zone]
+        );
+    }
+}
+
+#[test]
+fn v4_edits_give_both_borders_the_balance_and_blending_they_shared() {
+    let grey = Grey::new("grading-v4");
+    let old = Params::default()
+        .with("harmony", harmony("free"))
+        .with("balance", 30.0f32)
+        .with("blending", 80.0f32);
+    let def = (grey.eng.registry().tool(&ToolId::new(TOOL)).unwrap()).clone();
+    let new = value(def.callbacks.migrate(4, old));
+    for border in BORDERS {
+        let setting = |key: &str| {
+            let path = prism_core::ParamPath::key(&format!("{border}_{key}"));
+            new.at_as::<f32>(&path)
+        };
+        assert_eq!(setting("balance"), Some(-60.0), "{border}");
+        assert_eq!(setting("blending"), Some(80.0), "{border}");
+    }
 }
 
 #[test]
@@ -546,7 +618,7 @@ fn graded_tiles_match_the_whole() {
                 [(240.0, 1.0), (30.0, 0.5), (60.0, 1.0)],
                 [1.0, -0.5, -1.0],
             );
-            p.set("blending", 80.0f32);
+            set_both_borders(p, "blending", 80.0);
         });
         rec
     });

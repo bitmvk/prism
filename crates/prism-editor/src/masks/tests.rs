@@ -3466,7 +3466,7 @@ fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
         .unwrap();
     def.params
         .iter()
-        .filter(|p| matches!(p.kind, ParamKind::Float { .. }))
+        .filter(|p| !p.hidden && matches!(p.kind, ParamKind::Float { .. }))
         .map(|p| crate::param_key(id, &ParamPath::key(&p.key)))
         .chain([crate::param_key(id, &Field::Density)])
         .collect()

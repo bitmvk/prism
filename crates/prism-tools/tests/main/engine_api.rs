@@ -1615,7 +1615,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
     assert_eq!(key(geometry, "crop.rotate90"), Some("0".into()));
     assert_eq!(
         key(opened.instances()[1].params(), "mode"),
-        Some("custom".into())
+        Some("daylight".into())
     );
     assert_eq!(
         opened
@@ -1629,7 +1629,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
     let saved = serde_json::to_value(&opened).unwrap();
     assert_eq!(
         saved["stack"][1]["Tool"]["params"]["mode"],
-        serde_json::json!({ "enum": "custom" })
+        serde_json::json!({ "enum": "daylight" })
     );
     assert_eq!(
         saved["stack"][2]["Tool"]["params"]["mode"],
@@ -1650,7 +1650,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
         .unwrap();
     assert_eq!(
         key(reopened.find(missing).unwrap().params(), "mode"),
-        Some("custom".into())
+        Some("daylight".into())
     );
 }
 
@@ -1704,7 +1704,7 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
         migrated
             .params()
             .at_as::<prism_core::params::OptionKey>(param_path!("mode")),
-        Some("custom".into()),
+        Some("daylight".into()),
         "the index resolved against the migrated schema"
     );
 }

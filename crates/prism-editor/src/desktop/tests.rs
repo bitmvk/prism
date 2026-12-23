@@ -402,7 +402,7 @@ fn a_slider_shows_its_label_and_number_above_the_track() {
 }
 
 #[test]
-fn the_tone_strip_picks_a_tone_on_a_click_and_sets_the_balance_on_a_drag() {
+fn the_tone_strip_picks_a_tone_on_a_click_and_moves_a_border_on_a_drag() {
     let mut rt = desk();
     tap(&mut rt, "desk-add-bitmvk.color_grading");
     settle(&mut rt, "idle", crate::app_tests::idle);
@@ -411,27 +411,29 @@ fn the_tone_strip_picks_a_tone_on_a_click_and_sets_the_balance_on_a_drag() {
         panic!("Color Grading opens")
     };
     let picked = |rt: &Rt| rt.state.session.picks.wheel_pick(id, "", 4);
-    let balance =
-        |rt: &Rt| crate::current_scalar(&rt.state, id, param_path!("balance")).expect("a balance");
+    let balance = |rt: &Rt| {
+        crate::current_scalar(&rt.state, id, param_path!("shadow_balance")).expect("a balance")
+    };
     let highlights = crate::widgets::wheel_swatch_key(id, None, 2);
     tap(&mut rt, &highlights);
     assert_eq!((picked(&rt), balance(&rt)), (2, 0.0));
 
     rt.frame(1.0);
-    let (x, y) = rt
-        .find(&crate::widgets::wheel_swatch_key(id, None, 0))
-        .unwrap();
+    let border = crate::widgets::keys::tone_border(id, "shadow_balance");
+    let (x, y) = rt.find(&border).unwrap();
     rt.pointer_down(x, y);
     for step in 1..=10 {
-        rt.pointer_move(x + step as f32 * 3.0, y);
+        rt.pointer_move(x + step as f32 * 2.0, y);
         rt.frame(1.0 / 60.0);
     }
-    rt.pointer_up(x + 30.0, y);
+    rt.pointer_up(x + 20.0, y);
     settle(&mut rt, "idle", crate::app_tests::idle);
-    assert!(balance(&rt) < -20.0, "{}", balance(&rt));
+    assert!(balance(&rt) > 20.0, "{}", balance(&rt));
     assert_eq!(picked(&rt), 2, "a drag picks nothing");
-    let ranges = crate::param_key(id, param_path!("blending"));
-    assert!(shown(&rt, &ranges), "always listed beside the strip");
+    for blending in ["shadow_blending", "highlight_blending"] {
+        let slider = crate::param_key(id, &prism_core::ParamPath::key(blending));
+        assert!(shown(&rt, &slider), "always listed beside the strip");
+    }
 }
 
 #[test]

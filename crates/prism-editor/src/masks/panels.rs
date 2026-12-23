@@ -1155,6 +1155,7 @@ pub(crate) fn feather_panel(
 pub(super) fn open_menu(s: &mut State, mask: InstanceId) {
     if let Some(v) = &mut s.masks.view {
         v.modal = Modal::Menu(mask);
+        s.feel(crate::haptics::Feel::PickedUp);
     }
 }
 

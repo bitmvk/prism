@@ -1016,7 +1016,7 @@ fn render_tone_presence_visual_crops() {
 }
 
 #[test]
-fn tone_and_presence_schemas_match_lightroom_section_order() {
+fn tone_keeps_lightroom_order_and_presence_starts_with_its_color_sliders() {
     use prism_core::params::ParamKind;
     use prism_core::tool::ToolId;
     let eng = engine();
@@ -1061,7 +1061,7 @@ fn tone_and_presence_schemas_match_lightroom_section_order() {
         sections("bitmvk.presence"),
         own(&[(
             "presence",
-            &["texture", "clarity", "dehaze", "vibrance", "saturation"]
+            &["saturation", "vibrance", "clarity", "texture", "dehaze"]
         )])
     );
 }

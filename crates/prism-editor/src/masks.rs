@@ -1250,6 +1250,25 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Choices {
+    open: bool,
+    mask: Option<InstanceId>,
+    layer: Option<InstanceId>,
+    overlay: bool,
+}
+
+impl Choices {
+    pub(crate) fn of(s: &State) -> Self {
+        Self {
+            open: s.masks.open(),
+            mask: s.masks.open_mask(),
+            layer: s.masks.open_layer(),
+            overlay: overlay_pinned(s),
+        }
+    }
+}
+
 pub(crate) fn overlay_pinned(s: &State) -> bool {
     s.masks.view.as_ref().is_some_and(View::overlay_pinned)
 }
@@ -1518,8 +1537,27 @@ pub(crate) fn render_preview(
     binned: bool,
     stale: Cancel,
 ) -> Result<GpuImage, String> {
-    let develop = DevelopAt::TheFit(fit);
-    let req = mask_request(eng, rec, PICK_PREVIEW_LONG_EDGE_PX, develop, binned)?;
+    render_at(
+        eng,
+        rec,
+        mask,
+        PICK_PREVIEW_LONG_EDGE_PX,
+        fit,
+        binned,
+        stale,
+    )
+}
+
+pub(crate) fn render_at(
+    eng: &Engine,
+    rec: &EditRecord,
+    mask: InstanceId,
+    long_edge: f32,
+    fit: FitRoom,
+    binned: bool,
+    stale: Cancel,
+) -> Result<GpuImage, String> {
+    let req = mask_request(eng, rec, long_edge, DevelopAt::TheFit(fit), binned)?;
     render_overlay(eng, rec, mask, req, None, stale)
 }
 

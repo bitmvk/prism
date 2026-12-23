@@ -52,7 +52,7 @@ pub(crate) enum Dir {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct StepsVersion(u64);
+pub(crate) struct StepsVersion(u64);
 
 impl StepsVersion {
     fn next() -> Self {
@@ -94,8 +94,17 @@ impl Default for History {
 }
 
 impl History {
+    pub(crate) fn steps_version(&self) -> StepsVersion {
+        self.steps_version
+    }
+
     pub(crate) fn in_gesture(&self) -> bool {
         self.in_gesture
+    }
+
+    pub(crate) fn before_the_gesture(&self) -> Option<&EditRecord> {
+        let step = self.undo.last().filter(|_| self.in_gesture)?;
+        Some(&step.before)
     }
 
     pub(crate) fn waits_for_a_cancelled_gesture(&self) -> bool {
