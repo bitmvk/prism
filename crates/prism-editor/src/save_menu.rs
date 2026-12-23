@@ -1,9 +1,5 @@
 use crate::masks::menu_item;
-use crate::value_entry::popup_card;
-use crate::{
-    Look, Scrim, State, UiIcon, dropdown, modal_layers, presets, presets_ui, snapshots,
-    snapshots_ui,
-};
+use crate::{State, UiIcon, dropdown, presets, presets_ui, snapshots, snapshots_ui};
 use rune::{El, Tx, col};
 
 pub(crate) const TITLE: &str = "Save this edit";
@@ -20,7 +16,7 @@ pub(crate) fn close(s: &mut State) -> bool {
     std::mem::take(&mut s.save_menu)
 }
 
-pub(crate) fn view(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
+pub(crate) fn view(s: &State) -> Option<[El; 2]> {
     if !s.save_menu || !is_offered(s) {
         return None;
     }
@@ -48,19 +44,9 @@ pub(crate) fn view(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
             presets_ui::SAVE_AS_PRESET,
             presets::start_saving,
         ));
-    if dropdown::opens_anchored(s) {
-        let below = dropdown::Anchor::below_end(keys::BUTTON);
-        let card = dropdown::card(keys::MENU, TITLE.into(), below, close_it, items);
-        return Some(dropdown::layer(card));
-    }
-    let card = popup_card(s, keys::MENU, TITLE.into(), TITLE.into(), close_it, items);
-    Some(modal_layers(
-        Look::of(s),
-        keys::MENU,
-        Scrim::Sheet,
-        card.max_w(crate::masks::MENU_W),
-        avoid,
-    ))
+    let below = dropdown::Anchor::below_end(keys::BUTTON);
+    let card = dropdown::card(keys::MENU, TITLE.into(), below, close_it, items);
+    Some(dropdown::layer(card))
 }
 
 pub(crate) mod keys {

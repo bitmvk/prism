@@ -1,5 +1,7 @@
 use super::*;
-use crate::app_tests::{idle, opened_then_switched_to, settle, tap, texts, toast_text};
+use crate::app_tests::{
+    element_rect, idle, opened_then_switched_to, settle, tap, texts, toast_text,
+};
 use crate::history::Dir;
 use crate::params::Field;
 use crate::snapshots_ui::keys;
@@ -204,6 +206,13 @@ fn both_saves_are_in_one_menu_that_is_not_offered_while_masks_are_open() {
         tap(&mut rt, crate::save_menu::keys::BUTTON);
         at_rest(&mut rt);
         assert_eq!(shown(&rt), [true, true], "{layout:?}");
+        let button = element_rect(&rt, crate::save_menu::keys::BUTTON);
+        let menu = element_rect(&rt, crate::save_menu::keys::MENU);
+        let gap = menu[1] - (button[1] + button[3]);
+        assert!(
+            (0.0..=8.0).contains(&gap),
+            "{layout:?}: it hangs {gap} below"
+        );
         rt.key(rune::KeyEvent::from(rune::Key::Escape));
         at_rest(&mut rt);
         assert_eq!(shown(&rt), [false, false], "{layout:?}");

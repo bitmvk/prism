@@ -105,7 +105,7 @@ const EDITOR_LAYERS_BOTTOM_TO_TOP: &[Layer] = &[
         shells: Shells::Both,
     },
     Layer {
-        view: |s, avoid| els(save_menu::view(s, avoid)),
+        view: |s, _| els(save_menu::view(s)),
         close: |s, _| save_menu::close(s),
         shells: Shells::Both,
     },
