@@ -1,7 +1,6 @@
 use super::*;
 use crate::geometry::StagePt;
 use crate::geometry::StageSize;
-use crate::picked_color::PickedColorView;
 use prism_core::params::{HueZones, HueZonesShape};
 
 pub fn scene_photo(s: &mut State) {
@@ -61,6 +60,13 @@ pub fn scene_photo(s: &mut State) {
             let harmony = ParamValue::Enum(prism_core::params::OptionKey::new(&harmony));
             set(s, param_path!("harmony"), harmony);
         }
+        if let Ok(picked) = std::env::var("PRISM_SNAP_WHEEL") {
+            let id = s.open_committed_tool().expect("color grading selected");
+            match picked.parse::<usize>() {
+                Ok(wheel) => s.session.picks.select_wheel(id, "", wheel),
+                Err(_) => s.session.picks.toggle_tone_ranges(id),
+            }
+        }
         if std::env::var("PRISM_SNAP_OPTIONS").is_ok() {
             let id = s.open_committed_tool().expect("color grading selected");
             crate::option_dropdown::open(s, id, param_path!("harmony"), "Harmony");
@@ -116,28 +122,24 @@ pub fn scene_photo(s: &mut State) {
     if let Ok(shown) = std::env::var("PRISM_SNAP_HSL") {
         add_tool(s, &ToolId::new("bitmvk.hsl"));
         let id = s.open_committed_tool().expect("hsl selected");
-        let picked = match shown.as_str() {
-            "picked" => Some(PickedColorView::Changes),
-            "area" => Some(PickedColorView::Area),
-            _ => None,
-        };
-        let edited = match picked {
-            Some(view) => {
-                s.session.picks.open_picked_color(id);
-                s.session.picks.show_of_the_picked_color(id, view);
-                let sky = ParamValue::Color([0.42, 0.5, 0.85]);
-                set(s, param_path!("picked.color"), sky);
-                "picked".to_string()
-            }
+        let hue_dragged_on_the_photo = (shown.strip_prefix("drag")).map(str::parse::<f32>);
+        let bands = match hue_dragged_on_the_photo {
+            Some(hue) => crate::color_drag::scene(s, id, hue.ok()),
             None => {
                 let band = shown.parse::<usize>().unwrap_or(1);
                 s.session.picks.select_band(id, "bands", band);
-                format!("bands.{band}")
+                vec![band]
             }
         };
-        for (field, v) in [("hue", 18.0), ("sat", 32.0), ("lum", -12.0)] {
-            let path = ParamPath::parse(&format!("{edited}.{field}")).unwrap();
-            set(s, &path, ParamValue::Float(v));
+        for (i, band) in bands.into_iter().enumerate() {
+            for (field, v) in [
+                ("hue", 18.0 + 12.0 * i as f32),
+                ("sat", 32.0),
+                ("lum", -12.0),
+            ] {
+                let path = ParamPath::parse(&format!("bands.{band}.{field}")).unwrap();
+                set(s, &path, ParamValue::Float(v));
+            }
         }
     }
     if let Ok(mode) = std::env::var("PRISM_SNAP_GEOMETRY") {

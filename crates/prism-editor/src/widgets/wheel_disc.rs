@@ -107,6 +107,12 @@ pub(crate) struct DiscPoint {
     pub(crate) face: PointFace,
 }
 
+impl DiscPoint {
+    fn is_tied(&self) -> bool {
+        self.hold.hue == Hold::SetByTheTool
+    }
+}
+
 pub(crate) struct Disc {
     pub(crate) key: String,
     pub(crate) label: String,
@@ -115,12 +121,14 @@ pub(crate) struct Disc {
     pub(crate) picked: Option<usize>,
     pub(crate) turned_together_by: Option<ParamPath>,
     pub(crate) group: String,
+    pub(crate) a_tap_scrolls_to_the_picked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WheelGrab {
     held: Held,
     from: Vec<(ParamPath, WheelVal)>,
+    on_a_point: bool,
     moved: bool,
 }
 
@@ -166,6 +174,7 @@ impl Disc {
                     grab: WheelGrab {
                         held: Held::Rim,
                         from: vec![(leader.path.clone(), live(&leader.path)?)],
+                        on_a_point: false,
                         moved: false,
                     },
                 });
@@ -173,10 +182,12 @@ impl Disc {
         }
         let i = nearest.map(|(i, _)| i).or(self.picked)?;
         let point = &self.points[i];
-        let everything_is_untinted = self.points.iter().all(|p| p.value.sat == 0.0);
+        let on_a_point = nearest.is_some();
+        let tied = || self.points.iter().filter(|p| p.is_tied());
+        let everything_is_untinted = tied().all(|p| p.value.sat == 0.0);
         let grab = match self.turning() {
-            Some(leader) if everything_is_untinted => {
-                let others = self.points.iter().filter(|p| p.path != leader.path);
+            Some(leader) if point.is_tied() && everything_is_untinted => {
+                let others = tied().filter(|p| p.path != leader.path);
                 let from: Option<Vec<_>> = std::iter::once(leader)
                     .chain(others)
                     .map(|p| Some((p.path.clone(), live(&p.path)?)))
@@ -186,32 +197,34 @@ impl Disc {
                 WheelGrab {
                     held: Held::EveryPointAtOnce { under_the_finger },
                     from,
+                    on_a_point,
                     moved: false,
                 }
             }
             _ => WheelGrab {
                 held: Held::Point(point.hold),
                 from: vec![(point.path.clone(), live(&point.path)?)],
+                on_a_point,
                 moved: false,
             },
         };
         Some(Grabbed {
             point: Some(GrabbedPoint {
                 index: i,
-                under_the_press: nearest.is_some(),
+                under_the_press: on_a_point,
             }),
             grab,
         })
     }
 
     fn reset_of(&self, i: usize, live: WheelVal) -> WheelVal {
-        let default = self.points[i].default;
-        match self.turned_together_by {
-            Some(_) => WheelVal {
+        let point = &self.points[i];
+        match point.is_tied() {
+            true => WheelVal {
                 hue: live.hue,
-                ..default
+                ..point.default
             },
-            None => default,
+            false => point.default,
         }
     }
 }
@@ -416,6 +429,8 @@ pub(crate) fn disc(ctl: &Ctl, disc: Disc) -> El {
                 if grab.moved {
                     let next = grab.dragged_by([d.dx, d.dy], frame, |path| live(s, path));
                     choose_wheels(s, id, next, Progress::Completed);
+                } else if grab.on_a_point && disc.a_tap_scrolls_to_the_picked {
+                    wheel_panel::scroll_to_the_picked_tone(s, tx);
                 }
             }
         }
@@ -426,7 +441,9 @@ fn lines_under_the_points(disc: &Disc) -> El {
     let frame = disc.frame;
     let knob_hue = disc.turning().map(|leader| leader.value.hue);
     let held_hues: Vec<f32> = (disc.points.iter().enumerate())
-        .filter(|(i, p)| knob_hue.is_some() || (disc.picked == Some(*i) && p.hold.hue.holds()))
+        .filter(|(i, p)| {
+            (knob_hue.is_some() && p.is_tied()) || (disc.picked == Some(*i) && p.hold.hue.holds())
+        })
         .map(|(_, p)| p.value.hue)
         .collect();
     el().absolute(0.0, 0.0)

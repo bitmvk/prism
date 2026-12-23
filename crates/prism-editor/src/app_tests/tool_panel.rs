@@ -2358,14 +2358,10 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
             "HSL swatch {i} visible"
         );
     }
-    let band_name_key = format!("band-name-{}-bands", id.number());
-    let name_text = |rt: &Runtime<State>| {
-        rt.elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(band_name_key.as_str()))
-            .and_then(|e| e.text)
+    let shows = |rt: &Runtime<State>, label: &str| {
+        (rt.elements().iter()).any(|e| e.text.as_deref() == Some(label) && !e.exiting)
     };
-    assert_eq!(name_text(&rt).as_deref(), Some("Red"));
+    assert!(shows(&rt, "Red hue"));
     for f in ["hue", "sat", "lum"] {
         let p = param_path!("bands").clone().index(0).field(f);
         assert!(
@@ -2381,7 +2377,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
 
     tap(&mut rt, &widgets::band_swatch_key(id, &parent, 3));
     rt.frame(0.0);
-    assert_eq!(name_text(&rt).as_deref(), Some("Green"));
+    assert!(shows(&rt, "Green hue"));
     assert!(rt.find(&param_key(id, &green_hue)).is_some());
     rt.update(|s, _| set_param(s, id, &green_hue, 12.0, Progress::Completed));
     settle(&mut rt, "hsl green hue edit", idle);
@@ -2391,9 +2387,8 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     rt.frame(0.0);
     tap(&mut rt, "tool-bitmvk.hsl");
     rt.frame(0.0);
-    assert_eq!(
-        name_text(&rt).as_deref(),
-        Some("Green"),
+    assert!(
+        shows(&rt, "Green hue"),
         "HSL band selection remembered per instance"
     );
 
@@ -3687,24 +3682,96 @@ fn every_tones_saturation() -> crate::Field {
     crate::Field::SaturationOfEveryTone(TONE_KEYS.map(ParamPath::key).to_vec())
 }
 
+const PHONES: [(f32, f32); 3] = [(360.0, 780.0), (390.0, 844.0), (412.0, 915.0)];
+
 #[test]
-fn on_a_phone_every_row_of_the_grading_panel_shows_without_scrolling() {
-    let phones = [(360.0, 780.0), (390.0, 844.0), (412.0, 915.0)];
-    let harmonies = ["free", "triadic"];
-    for (size, harmony) in phones.into_iter().flat_map(|p| harmonies.map(|h| (p, h))) {
-        let mut grading = Grading::opened_at(size, harmony);
-        assert_eq!(
-            grading.rt.state.panel_scroll.get().max,
-            0.0,
-            "{size:?} {harmony}"
-        );
+fn on_a_phone_every_row_of_free_wheels_shows_without_scrolling() {
+    for size in PHONES {
+        let mut grading = Grading::opened_at(size, "free");
+        let scrolls = |g: &Grading| g.rt.state.panel_scroll.get().max > 0.0;
+        assert!(!scrolls(&grading), "{size:?}");
         grading.open_the_tone_ranges();
-        assert_eq!(
-            grading.rt.state.panel_scroll.get().max,
-            0.0,
-            "{size:?} {harmony} ranges"
-        );
+        assert!(!scrolls(&grading), "{size:?} ranges");
     }
+}
+
+#[test]
+fn on_a_phone_picking_a_tone_of_a_harmony_scrolls_to_its_sliders_under_the_whole_wheel() {
+    for size in PHONES {
+        let mut grading = Grading::opened_at(size, "triadic");
+        let id = grading.id;
+        let is_whole = |g: &Grading, key: &str| {
+            let [_, top, _, h] = element_rect(&g.rt, crate::chrome::keys::PANEL);
+            let [_, y, _, its_h] = element_rect(&g.rt, key);
+            y >= top - 0.5 && y + its_h <= top + h + 0.5
+        };
+        let fits_its_column = |g: &Grading, slider: &str| {
+            const VALUE_PADDING: f32 = 6.0;
+            let [panel_x, _, panel_w, _] = element_rect(&g.rt, crate::chrome::keys::PANEL);
+            let [x, _, w, _] = element_rect(&g.rt, slider);
+            let [value_x, _, value_w, _] = element_rect(&g.rt, &widgets::keys::value(slider));
+            x >= panel_x
+                && x + w <= panel_x + panel_w
+                && value_x + value_w <= x + w + VALUE_PADDING + 0.5
+        };
+        let wheel = widgets::wheel_group_disc_key(id, None);
+        let kind = param_key(id, param_path!("harmony"));
+        let widest_values = WheelVal {
+            hue: 205.5,
+            sat: 1.0,
+            lum: -0.15,
+        };
+        for tone in ["midtones", "highlights", "global"] {
+            grading.choose(tone, ParamValue::Wheel(widest_values));
+        }
+        assert!(is_whole(&grading, &kind) && is_whole(&grading, &wheel));
+
+        for (tone, i) in [("midtones", 1), ("highlights", 2), ("global", 3)] {
+            grading.rt.update(|_, tx| {
+                tx.scroll_to_y(crate::chrome::keys::PANEL, 0.0);
+            });
+            settle_frames(&mut grading.rt);
+            let (x, y) = (grading.rt)
+                .find(&widgets::wheel_swatch_key(id, None, i))
+                .expect("the tone is in the picker");
+            grading.rt.pointer_down(x, y);
+            grading.rt.pointer_up(x, y);
+            settle_frames(&mut grading.rt);
+            assert_eq!(grading.picked(), i);
+            let tone = Field::param(ParamPath::key(tone));
+            for part in [1, 2] {
+                let slider = param_key(id, &tone.clone().comp(part));
+                assert!(is_whole(&grading, &slider), "{size:?}: {slider}");
+                assert!(fits_its_column(&grading, &slider), "{size:?}: {slider}");
+            }
+            assert!(is_whole(&grading, &wheel), "{size:?}: the wheel");
+        }
+        grading.open_the_tone_ranges();
+        assert!(is_whole(&grading, &wheel), "{size:?}: ranges");
+        for balance in BALANCES {
+            let slider = param_key(id, &ParamPath::key(balance));
+            assert!(is_whole(&grading, &slider), "{size:?}: {slider}");
+            assert!(fits_its_column(&grading, &slider), "{size:?}: {slider}");
+        }
+    }
+}
+
+#[test]
+fn global_keeps_its_own_hue_beside_an_untinted_harmony() {
+    let mut grading = Grading::opened("triadic");
+    grading.set("highlights", 40.0, 0.0);
+    let untinted = TONE_KEYS.map(|key| grading.wheel(key));
+    grading.set("global", 0.0, 0.3);
+    tap(
+        &mut grading.rt,
+        &widgets::wheel_swatch_key(grading.id, None, 3),
+    );
+    settle_frames(&mut grading.rt);
+    let global = grading.wheel("global");
+    let at = grading.on_the_wheel(|frame| frame.point(global));
+    grading.drag(at, [0.0, 25.0]);
+    assert_ne!(grading.wheel("global").hue, global.hue);
+    assert_eq!(TONE_KEYS.map(|key| grading.wheel(key)), untinted);
 }
 
 #[test]

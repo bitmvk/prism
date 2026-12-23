@@ -8,7 +8,7 @@ use crate::tool_panel::ParamItem;
 const LONE_DISC_MAX_PT: f32 = 156.0;
 const LONE_DISC_MIN_PT: f32 = 120.0;
 const POINTER_WHEEL_MAX_PT: f32 = 224.0;
-const SIDE_WHEEL_MIN_PT: f32 = 120.0;
+const SLIDERS_SHRINK_BELOW_A_WHEEL_OF_PT: f32 = 120.0;
 const TABS_H: f32 = 50.0;
 const PICKER_H: f32 = 40.0;
 const PICKER_GAP: f32 = 8.0;
@@ -19,13 +19,14 @@ const SIDE_GAP: f32 = 12.0;
 const SIDE_COLUMN_MIN_W: f32 = 162.0;
 const HEADING_H: f32 = 16.0;
 const HEADING_FONT: TextStyle = TextStyle::new(12.5, 600.0);
-const SLIDERS_OF_A_LOOSE_WHEEL: u8 = 3;
-const SLIDERS_OF_A_TIED_WHEEL: u8 = 4;
+const UNDER_THE_WHEEL_GAP: f32 = 4.0;
+const SMALLEST_WHEEL_PT: f32 = 96.0;
+const COLUMN_GAP: f32 = 12.0;
+const SLIDERS_OF_A_WHEEL: u8 = 3;
 const SLIDERS_OF_THE_TONE_RANGES: u8 = 4;
-const MOST_SLIDERS: u8 = 4;
 const PACKED_SLIDER_ROW_H: f32 = CONTROL_LABEL_H + SLIDER_TRACK_MIN;
-const UNPACKED_BODY_H: f32 = PILL_ROW_H + HEADING_H + MOST_SLIDERS as f32 * SLIDER_ROW_H;
-pub(crate) const WHEEL_PANEL_ROWS_H: f32 = PICKER_H + UNPACKED_BODY_H;
+pub(crate) const WHEEL_PANEL_ROWS_H: f32 =
+    PILL_ROW_H + PICKER_H + SLIDERS_OF_THE_TONE_RANGES as f32 * SLIDER_ROW_H;
 
 const LUMINANCE_RANGE: (f32, f32) = (-1.0, 1.0);
 pub(crate) const HUE_IDLE_OPACITY: f32 = 0.5;
@@ -111,9 +112,10 @@ pub(crate) fn wheel(ctl: &Ctl, p: Param<WheelVal>) -> El {
                 picked: Some(0),
                 turned_together_by: None,
                 group: path.to_string(),
+                a_tap_scrolls_to_the_picked: false,
             },
         )))
-        .children(rows.map(|(row, lock)| wheel_slider(ctl, &entry, row, lock)))
+        .children(rows.map(|(row, lock)| wheel_slider(ctl, &entry, row, row.name(), lock)))
 }
 
 pub(super) fn wheel_readout(value: &WheelVal) -> String {
@@ -132,18 +134,36 @@ enum WheelRow {
     Luminance,
 }
 
+impl WheelRow {
+    fn name(self) -> &'static str {
+        match self {
+            WheelRow::Angle => "Angle",
+            WheelRow::Hue => "Hue",
+            WheelRow::Saturation => "Saturation",
+            WheelRow::Luminance => "Luminance",
+        }
+    }
+
+    fn short_name(self) -> &'static str {
+        match self {
+            WheelRow::Angle | WheelRow::Hue => self.name(),
+            WheelRow::Saturation => "Sat",
+            WheelRow::Luminance => "Lum",
+        }
+    }
+}
+
 fn lock(ctl: &Ctl, wheel: &WheelEntry, part: WheelPart, hold: Hold) -> El {
     lock_button(ctl.state, ctl.id, wheel.path, wheel.label, part, hold)
 }
 
-fn wheel_slider(ctl: &Ctl, wheel: &WheelEntry, row: WheelRow, lock: Option<El>) -> El {
+fn wheel_slider(ctl: &Ctl, wheel: &WheelEntry, row: WheelRow, label: &str, lock: Option<El>) -> El {
     let (ramps, width, scale) = (&ctl.state.ramps, ctl.width, ctl.scale);
     let (value, default) = (wheel.value, wheel.default);
-    let (label, comp) = match row {
-        WheelRow::Angle => ("Angle", 0),
-        WheelRow::Hue => ("Hue", 0),
-        WheelRow::Saturation => ("Saturation", 1),
-        WheelRow::Luminance => ("Luminance", 2),
+    let comp = match row {
+        WheelRow::Angle | WheelRow::Hue => 0,
+        WheelRow::Saturation => 1,
+        WheelRow::Luminance => 2,
     };
     let (value, default, range, format, track) = match row {
         WheelRow::Angle | WheelRow::Hue => (
@@ -292,105 +312,200 @@ impl<'a> WheelPanel<'a> {
                 .tone_ranges_are_open(self.ctl.id)
     }
 
-    fn sliders(&self) -> u8 {
-        if self.ranges_are_open() {
-            SLIDERS_OF_THE_TONE_RANGES
-        } else if self.picked_turns_with_others() {
-            SLIDERS_OF_A_TIED_WHEEL
-        } else {
-            SLIDERS_OF_A_LOOSE_WHEEL
-        }
+    fn scrolls_to_the_picked_tone(&self) -> bool {
+        self.beside_the_wheel() && !self.on_one_wheel.is_empty()
     }
 
     pub(crate) fn view(&self) -> El {
-        let width = self.ctl.width;
-        let (picker, picker_h) = match &self.ranges {
-            Some(ranges) => (self.tone_picker(ranges), PICKER_H),
-            None => (self.tabs(), TABS_H),
+        let choice = (self.harmony.as_ref()).map(|h| self.harmony_pill(h, self.ctl.width));
+        let rows = match (self.turns_the_others(), self.beside_the_wheel()) {
+            (Some(leader), true) => self.a_harmony_beside_its_wheel(leader),
+            (Some(leader), false) => self.a_harmony_under_its_wheel(leader),
+            (None, true) => self.loose_wheels_beside_their_sliders(),
+            (None, false) => self.loose_wheels_over_their_sliders(),
         };
-        let panel = col().w_full().child(picker);
-        if !self.beside_the_wheel() {
-            let size = width.min(POINTER_WHEEL_MAX_PT);
-            let rows = self.rows(&self.ctl.sized(width, self.ctl.fit.unpacked()));
-            return panel
-                .child(
-                    row()
-                        .w_full()
-                        .py(4.0)
-                        .justify_center()
-                        .child(self.wheel(size)),
-                )
-                .children(rows);
-        }
-        let room = crate::panel_room(self.ctl.state) - picker_h;
-        let above_the_sliders = match self.harmony {
-            Some(_) => PILL_ROW_H + HEADING_H,
-            None => HEADING_H,
+        col().w_full().children(choice).children(rows)
+    }
+
+    fn a_harmony_beside_its_wheel(&self, leader: &WheelEntry) -> Vec<El> {
+        let ctl = self.ctl;
+        let for_the_wheel_and_sliders =
+            crate::panel_room(ctl.state) - self.picker_h() - UNDER_THE_WHEEL_GAP;
+        let slider_h = (for_the_wheel_and_sliders - SLIDERS_SHRINK_BELOW_A_WHEEL_OF_PT)
+            .clamp(PACKED_SLIDER_ROW_H, SLIDER_ROW_H);
+        let fit = SliderFit::Touch {
+            track_h: slider_h - CONTROL_LABEL_H,
         };
-        let sliders = f32::from(self.sliders());
-        let packed_h = above_the_sliders + sliders * PACKED_SLIDER_ROW_H;
-        let body_h = room.clamp(packed_h, UNPACKED_BODY_H);
-        let track_h = ((body_h - above_the_sliders) / sliders - CONTROL_LABEL_H)
-            .clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
-        let size = (body_h.min(room))
-            .min(width - SIDE_COLUMN_MIN_W - SIDE_GAP)
-            .max(SIDE_WHEEL_MIN_PT);
-        let column = (self.ctl).sized(width - size - SIDE_GAP, SliderFit::Touch { track_h });
-        panel.child(
+        let size = (for_the_wheel_and_sliders - slider_h)
+            .min(ctl.width - SIDE_COLUMN_MIN_W - SIDE_GAP)
+            .max(SMALLEST_WHEEL_PT);
+        let side = ctl.sized(ctl.width - size - SIDE_GAP, fit);
+        let (beside, below) = match self.open_ranges() {
+            Some(ranges) => {
+                let half = ctl.sized(column_w(ctl.width, 2), fit);
+                let blending = ranges.borders().map(|border| side.value(border.blending));
+                let balance = (ranges.borders())
+                    .map(|border| el().w(half.width).child(half.value(border.balance)));
+                (blending.to_vec(), balance.to_vec())
+            }
+            None => {
+                let whole = self.sliders_of_the_harmony(&side, leader);
+                (whole, self.sliders_side_by_side(fit))
+            }
+        };
+        vec![
             row()
                 .w_full()
                 .gap(SIDE_GAP)
+                .center_y()
                 .child(self.wheel(size))
-                .child(col().w(column.width).children(self.rows(&column))),
-        )
+                .child(col().w(side.width).children(beside)),
+            self.picker().mt(UNDER_THE_WHEEL_GAP),
+            row().w_full().gap(COLUMN_GAP).children(below),
+        ]
     }
 
-    fn rows(&self, ctl: &Ctl) -> Vec<El> {
-        let mut out = Vec::new();
-        out.extend(
-            self.harmony
-                .as_ref()
-                .map(|h| self.harmony_pill(h, ctl.width)),
-        );
-        if let Some(ranges) = self.ranges.as_ref().filter(|_| self.ranges_are_open()) {
-            out.extend(range_rows(ctl, ranges));
-            return out;
-        }
-        let wheel = self.picked();
-        let heading = heading(wheel.label, Some(self.point_of(self.pick, 17.0, false)));
-        match self
-            .turns_the_others()
-            .filter(|_| self.picked_turns_with_others())
-        {
-            Some(leader) => {
-                let tinted = |i: &usize| self.wheels[*i].value.sat > 0.0;
-                let angle = wheel_slider(ctl, leader, WheelRow::Angle, None);
-                out.push(dim_unless(self.on_one_wheel.iter().any(tinted), angle));
-                out.push(self.saturation_of_every_tone(ctl));
-                out.push(heading);
-                out.push(wheel_slider(ctl, wheel, WheelRow::Saturation, None));
-            }
+    fn a_harmony_under_its_wheel(&self, leader: &WheelEntry) -> Vec<El> {
+        let ctl = self.unpacked_ctl();
+        let mut rows = vec![self.wheel_in_the_middle()];
+        rows.extend(self.sliders_of_the_harmony(&ctl, leader));
+        rows.push(self.picker());
+        rows.extend(self.sliders_of_the_picked(&ctl, |row| self.full_name(row)));
+        rows.extend(self.ranges.iter().flat_map(|r| range_rows(&ctl, r)));
+        rows
+    }
+
+    fn loose_wheels_beside_their_sliders(&self) -> Vec<El> {
+        let ctl = self.ctl;
+        let above = self.picker_h() + self.harmony.as_ref().map_or(0.0, |_| PILL_ROW_H);
+        let room = crate::panel_room(ctl.state) - above;
+        let (heading_h, sliders) = match self.open_ranges() {
+            Some(_) => (0.0, SLIDERS_OF_THE_TONE_RANGES),
+            None => (HEADING_H, SLIDERS_OF_A_WHEEL),
+        };
+        let track_h = ((room - heading_h) / f32::from(sliders) - CONTROL_LABEL_H)
+            .clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
+        let size = room
+            .min(ctl.width - SIDE_COLUMN_MIN_W - SIDE_GAP)
+            .max(SMALLEST_WHEEL_PT);
+        let side = ctl.sized(ctl.width - size - SIDE_GAP, SliderFit::Touch { track_h });
+        let beside: Vec<El> = match self.open_ranges() {
+            Some(ranges) => ranges.items().map(|item| side.value(item)).collect(),
             None => {
-                let hold = self.holds[self.pick];
-                let loose = wheel.value.sat > 0.0 && hold.hue != Hold::SetByTheTool;
-                let locked = |row, part, hold| {
-                    wheel_slider(ctl, wheel, row, Some(lock(ctl, wheel, part, hold)))
-                };
-                let hue = locked(WheelRow::Hue, WheelPart::Hue, hold.hue);
-                out.push(heading);
-                out.push(dim_unless(loose, hue));
-                out.push(locked(
-                    WheelRow::Saturation,
-                    WheelPart::Saturation,
-                    hold.saturation,
-                ));
+                let sliders = self.sliders_of_the_picked(&side, |row| row.name().to_string());
+                let heading = heading(self.picked().label);
+                std::iter::once(heading).chain(sliders).collect()
             }
+        };
+        vec![
+            self.picker(),
+            row()
+                .w_full()
+                .gap(SIDE_GAP)
+                .center_y()
+                .child(self.wheel(size))
+                .child(col().w(side.width).children(beside)),
+        ]
+    }
+
+    fn loose_wheels_over_their_sliders(&self) -> Vec<El> {
+        let ctl = self.unpacked_ctl();
+        let mut rows = vec![self.picker(), self.wheel_in_the_middle()];
+        rows.extend(self.sliders_of_the_picked(&ctl, |row| self.full_name(row)));
+        rows.extend(self.ranges.iter().flat_map(|r| range_rows(&ctl, r)));
+        rows
+    }
+
+    fn unpacked_ctl(&self) -> Ctl<'a> {
+        self.ctl.sized(self.ctl.width, self.ctl.fit.unpacked())
+    }
+
+    fn wheel_in_the_middle(&self) -> El {
+        let size = self.ctl.width.min(POINTER_WHEEL_MAX_PT);
+        row()
+            .w_full()
+            .py(4.0)
+            .justify_center()
+            .child(self.wheel(size))
+    }
+
+    fn picker_h(&self) -> f32 {
+        match self.ranges {
+            Some(_) => PICKER_H,
+            None => TABS_H,
         }
-        out.push(wheel_slider(ctl, wheel, WheelRow::Luminance, None));
-        if let Some(ranges) = self.ranges.as_ref().filter(|_| !self.beside_the_wheel()) {
-            out.extend(range_rows(ctl, ranges));
+    }
+
+    fn picker(&self) -> El {
+        match &self.ranges {
+            Some(ranges) => self.tone_picker(ranges),
+            None => self.tabs(),
         }
-        out
+    }
+
+    fn open_ranges(&self) -> Option<&ToneRanges<'a>> {
+        self.ranges.as_ref().filter(|_| self.ranges_are_open())
+    }
+
+    fn sliders_of_the_harmony(&self, ctl: &Ctl, leader: &WheelEntry) -> Vec<El> {
+        let tinted = |i: &usize| self.wheels[*i].value.sat > 0.0;
+        let row = WheelRow::Angle;
+        let angle = wheel_slider(ctl, leader, row, row.name(), None);
+        vec![
+            dim_unless(self.on_one_wheel.iter().any(tinted), angle),
+            self.saturation_of_every_tone(ctl),
+        ]
+    }
+
+    fn rows_of_the_picked(&self) -> &'static [WheelRow] {
+        match self.picked_turns_with_others() {
+            true => &[WheelRow::Saturation, WheelRow::Luminance],
+            false => &[WheelRow::Hue, WheelRow::Saturation, WheelRow::Luminance],
+        }
+    }
+
+    fn sliders_side_by_side(&self, fit: SliderFit) -> Vec<El> {
+        let wheel = self.picked();
+        let rows = self.rows_of_the_picked();
+        let ctl = (self.ctl).sized(column_w(self.ctl.width, rows.len()), fit);
+        let full_names_fit = rows.len() <= 2;
+        (rows.iter())
+            .map(|row| {
+                let label = match full_names_fit {
+                    true => self.full_name(*row),
+                    false => row.short_name().to_string(),
+                };
+                let slider = wheel_slider(&ctl, wheel, *row, &label, None);
+                el().w(ctl.width).child(self.dim_an_idle_hue(*row, slider))
+            })
+            .collect()
+    }
+
+    fn full_name(&self, row: WheelRow) -> String {
+        named_after(self.picked().label, row.name())
+    }
+
+    fn sliders_of_the_picked(&self, ctl: &Ctl, name: impl Fn(WheelRow) -> String) -> Vec<El> {
+        let (wheel, hold) = (self.picked(), self.holds[self.pick]);
+        (self.rows_of_the_picked().iter())
+            .map(|row| {
+                let locked = |part, hold| Some(lock(ctl, wheel, part, hold));
+                let lock = match row {
+                    _ if self.picked_turns_with_others() => None,
+                    WheelRow::Hue => locked(WheelPart::Hue, hold.hue),
+                    WheelRow::Saturation => locked(WheelPart::Saturation, hold.saturation),
+                    WheelRow::Angle | WheelRow::Luminance => None,
+                };
+                let slider = wheel_slider(ctl, wheel, *row, &name(*row), lock);
+                self.dim_an_idle_hue(*row, slider)
+            })
+            .collect()
+    }
+
+    fn dim_an_idle_hue(&self, row: WheelRow, slider: El) -> El {
+        let tints = self.picked().value.sat > 0.0;
+        let is_loose = self.holds[self.pick].hue != Hold::SetByTheTool;
+        dim_unless(row != WheelRow::Hue || (tints && is_loose), slider)
     }
 
     fn saturation_of_every_tone(&self, ctl: &Ctl) -> El {
@@ -399,7 +514,7 @@ impl<'a> WheelPanel<'a> {
         slider(Slider {
             id: ctl.id,
             path: &Field::SaturationOfEveryTone(tones),
-            label: "Saturation",
+            label: "All saturation",
             value: on_the_wheel().map(|w| w.value.sat).fold(0.0, f32::max),
             default: 0.0,
             range: (0.0, 1.0),
@@ -428,9 +543,10 @@ impl<'a> WheelPanel<'a> {
 
     fn wheel(&self, size: f32) -> El {
         let picked = self.picked();
-        let tied = self.picked_turns_with_others();
         let points: Vec<DiscPoint> = (0..self.wheels.len())
-            .filter(|i| self.wheels[*i].is_global() == picked.is_global())
+            .filter(|i| {
+                self.wheels[*i].is_global() == picked.is_global() || self.on_one_wheel.contains(i)
+            })
             .map(|i| {
                 let (letter, fill) = self.face_of(i);
                 let wheel = &self.wheels[i];
@@ -459,10 +575,9 @@ impl<'a> WheelPanel<'a> {
                 frame: WheelFrame::with_a_dial(size),
                 points,
                 picked: picked_point.filter(|_| !self.ranges_are_open()),
-                turned_together_by: (self.turns_the_others())
-                    .filter(|_| tied)
-                    .map(|leader| leader.path.clone()),
+                turned_together_by: (self.turns_the_others()).map(|leader| leader.path.clone()),
                 group: group_key(self.parent),
+                a_tap_scrolls_to_the_picked: self.scrolls_to_the_picked_tone(),
             },
         )
     }
@@ -478,6 +593,7 @@ impl<'a> WheelPanel<'a> {
             tones: [0, 1, 2].map(|i| &self.wheels[i]),
             keys: [0, 1, 2].map(|i| wheel_swatch_key(ctl.id, self.parent, i)),
             group: group_key(self.parent),
+            a_tap_scrolls_to_the_picked: self.scrolls_to_the_picked_tone(),
             picked,
             borders: match (open, self.beside_the_wheel()) {
                 (true, _) => BordersOnTheStrip::Movable,
@@ -486,7 +602,8 @@ impl<'a> WheelPanel<'a> {
             },
         };
         let strip_w = ctl.width - chips * (CHIP_W + PICKER_GAP);
-        let ranges_chip = self.beside_the_wheel().then(|| ranges_chip(ctl.id, open));
+        let scrolls = self.scrolls_to_the_picked_tone();
+        let ranges_chip = (self.beside_the_wheel()).then(|| ranges_chip(ctl.id, open, scrolls));
         row()
             .w_full()
             .h(PICKER_H)
@@ -519,6 +636,7 @@ impl<'a> WheelPanel<'a> {
             .fill(tint)
             .child(self.point_of(TONES, 20.0, false));
         let (id, group) = (self.ctl.id, group_key(self.parent));
+        let scrolls = self.scrolls_to_the_picked_tone();
         chip(
             wheel_swatch_key(id, self.parent, TONES),
             &format!("Select the {} wheel", global.label),
@@ -528,6 +646,9 @@ impl<'a> WheelPanel<'a> {
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.instant();
             s.session.picks.select_wheel(id, &group, TONES);
+            if scrolls {
+                scroll_to_the_picked_tone(s, tx);
+            }
         })
     }
 
@@ -592,6 +713,16 @@ impl<'a> WheelPanel<'a> {
     }
 }
 
+pub(super) fn scroll_to_the_picked_tone(s: &State, tx: &mut Tx) {
+    let end = s.panel_scroll.get().max;
+    tx.scroll_to(crate::chrome::keys::PANEL, 0.0, end);
+}
+
+fn column_w(width: f32, columns: usize) -> f32 {
+    let columns = columns as f32;
+    (width - COLUMN_GAP * (columns - 1.0)) / columns
+}
+
 fn dim_unless(lit: bool, slider: El) -> El {
     slider.opacity(if lit { 1.0 } else { HUE_IDLE_OPACITY })
 }
@@ -600,7 +731,7 @@ fn overhang(shown_h: f32) -> f32 {
     (shown_h - TOUCH_TARGET) * 0.5
 }
 
-fn heading(name: &str, mark: Option<El>) -> El {
+fn heading(name: &str) -> El {
     let t = tok::theme(true);
     row()
         .key(format!("wheel-heading-{name}"))
@@ -608,7 +739,6 @@ fn heading(name: &str, mark: Option<El>) -> El {
         .h(HEADING_H)
         .gap(6.0)
         .center_y()
-        .children(mark)
         .child(
             text(name.to_string())
                 .font(HEADING_FONT)
@@ -619,12 +749,12 @@ fn heading(name: &str, mark: Option<El>) -> El {
 }
 
 fn range_rows(ctl: &Ctl, ranges: &ToneRanges) -> Vec<El> {
-    std::iter::once(heading("Tone ranges", None))
+    std::iter::once(heading("Tone ranges"))
         .chain(ranges.items().map(|item| ctl.value(item)))
         .collect()
 }
 
-fn ranges_chip(id: InstanceId, on: bool) -> El {
+fn ranges_chip(id: InstanceId, on: bool, scrolls: bool) -> El {
     const BELL_WIDTH: f32 = 0.035;
     let face = el().size(22.0, 16.0).shape_with(|[w, h], _| {
         let bell = |center: f32| -> Vec<[f32; 2]> {
@@ -644,6 +774,9 @@ fn ranges_chip(id: InstanceId, on: bool) -> El {
         move |s: &mut State, tx: &mut Tx| {
             tx.instant();
             s.session.picks.toggle_tone_ranges(id);
+            if scrolls {
+                scroll_to_the_picked_tone(s, tx);
+            }
         },
     )
 }

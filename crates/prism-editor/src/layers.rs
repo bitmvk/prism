@@ -150,6 +150,10 @@ const EDITOR_ESCAPES_UNDER_THE_LAYERS_IN_ORDER: &[EscapeUnderTheLayers] = &[
         shells: Shells::Both,
     },
     EscapeUnderTheLayers {
+        end: color_drag::turn_off,
+        shells: Shells::Both,
+    },
+    EscapeUnderTheLayers {
         end: |s| s.session.guides.disarm(),
         shells: Shells::Both,
     },

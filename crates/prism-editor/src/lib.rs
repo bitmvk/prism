@@ -238,6 +238,7 @@ pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
 pub mod editor;
 
 mod chrome;
+mod color_drag;
 mod icons;
 mod lifecycle;
 use icons::{IconId, Icons, UiIcon};
@@ -325,7 +326,6 @@ mod photo_adjust;
 mod photo_gesture;
 mod photo_loader;
 mod photo_taps;
-mod picked_color;
 mod pipeline_warm_up;
 mod presets;
 mod presets_ui;

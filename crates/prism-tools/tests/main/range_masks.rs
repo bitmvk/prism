@@ -1040,3 +1040,27 @@ fn a_picked_color_stays_selected_two_stops_either_side_and_leaves_other_hues() {
         "blue sky stays out: {at:?}"
     );
 }
+
+#[test]
+fn the_feather_of_a_color_range_softens_its_border_from_hard_to_wide() {
+    let eng = engine();
+    let w = 180;
+    let sweep = move |x: u32, _| wide_from_oklch([0.6, 0.09, x as f32 * 2.0]);
+    let partly_covered = |feather: f32| {
+        let mut rec = wide_gamut_record(&eng, "sweep", Size::new(w, 8), sweep);
+        let color_range = inst(&eng, &mut rec, "bitmvk.mask.color", |p| {
+            p.set("color", sweep(90, 0));
+            p.set("feather", feather);
+        });
+        let id = push_range(&eng, &mut rec, vec![layer(color_range, Combine::Add)]);
+        let (_, _, covered) = mask(&eng, &rec, id, FULL);
+        let row = &covered[..w as usize];
+        assert!(row[90] > 0.99, "the color itself is covered");
+        row.iter().filter(|c| (0.01..0.99).contains(*c)).count()
+    };
+    let [hard, half, whole] = [0.0, 50.0, 100.0].map(partly_covered);
+    assert!(
+        hard <= 2 && hard < half && half < whole,
+        "{hard} {half} {whole}"
+    );
+}

@@ -5,10 +5,9 @@ use crate::snapshots::StackTab;
 use crate::{
     Anim, Color, Drag, Easing, El, InstanceId, Kit, MotionCurve, Phase, Pixels, Place, ScrollSpec,
     Shadow, StageAnim, StageTarget, State, Transition, Tx, chrome_target, close_open_panel, col,
-    crop_view, el, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history,
-    library_ui, masks, panel_rows, pending_guides, place, raw_panel, row, save_menu, shown_kinds,
-    stack_panel, tabbed, tap_tool, text, tok, tool_panel, tool_row, type_, visible_specs,
-    wheel_group,
+    crop_view, el, has_band_group, has_canvas_targets, has_curve_group, history, library_ui, masks,
+    panel_rows, pending_guides, place, raw_panel, row, save_menu, shown_kinds, stack_panel, tabbed,
+    tap_tool, text, tok, tool_panel, tool_row, type_, visible_specs, wheel_group,
 };
 use crate::{Button, ButtonStyle, IconId};
 use prism_core::tool::ToolDef;
@@ -41,6 +40,8 @@ pub(crate) const PANEL_PAD_X: f32 = 10.0;
 
 pub(crate) const PANEL_PAD_B: f32 = 8.0;
 
+const PANEL_EDGE_FADE: f32 = 14.0;
+
 pub(crate) const SECTION_H: f32 = 16.0;
 
 pub(crate) const PANEL_H: f32 = 260.0;
@@ -58,7 +59,8 @@ pub(crate) const CURVE_PANEL_H: f32 =
 const MOST_OF_THE_WINDOW: f32 = 1.0 / 3.0;
 pub(crate) const MOST_OF_THE_WINDOW_WITH_A_WHEEL: f32 = 1.1 * MOST_OF_THE_WINDOW;
 
-pub(crate) const BAND_PANEL_H: f32 = 272.0;
+pub(crate) const BAND_PANEL_H: f32 =
+    PANEL_HEADER_H + crate::widgets::BAND_CELL_H + 3.0 * crate::widgets::SLIDER_ROW_H + PANEL_PAD_B;
 
 pub(crate) const TABBED_PANEL_H: f32 = 300.0;
 
@@ -768,7 +770,7 @@ pub(crate) fn can_toggle_chrome(s: &State) -> bool {
     if s.masks.layer_selected() {
         return false;
     }
-    if eyedropper::any_armed(s) {
+    if crate::stage::a_tool_reads_the_touches_on_the_photo(s) {
         return false;
     }
     if crop_view(s).is_some() {
@@ -1053,6 +1055,7 @@ pub(crate) fn panel_shell(s: &State, content: Option<PanelParts>, shell_h: f32) 
                         .scroll(ScrollSpec {
                             stick_bottom: s.snap_panel_bottom,
                         })
+                        .scroll_edge_fade(PANEL_EDGE_FADE)
                         .on_scroll_offset(move |at: rune::ScrollPos| {
                             scroll.set(PanelScroll {
                                 offset: at.offset[1],

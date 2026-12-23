@@ -82,6 +82,10 @@ impl<'a> ToneRanges<'a> {
         Some(Self([range(dark)?, range(light)?]))
     }
 
+    pub(super) fn borders(&self) -> [&BorderRange<'a>; BORDERS] {
+        self.0.each_ref()
+    }
+
     pub(super) fn items(&self) -> impl Iterator<Item = &'a ParamItem<'a>> {
         self.0.iter().flat_map(|r| [r.balance, r.blending])
     }
@@ -172,6 +176,7 @@ pub(super) struct ToneStrip<'a> {
     pub(super) tones: [&'a WheelEntry<'a>; TONES],
     pub(super) keys: [String; TONES],
     pub(super) group: String,
+    pub(super) a_tap_scrolls_to_the_picked: bool,
     pub(super) picked: Option<usize>,
     pub(super) borders: BordersOnTheStrip,
 }
@@ -216,6 +221,7 @@ pub(super) fn tone_strip(ctl: &Ctl, strip: ToneStrip, width: f32) -> El {
         let picked = strip.picked == Some(i);
         let d = if picked { PICKED_POINT_D } else { POINT_D };
         let letter = wheel.letter();
+        let scrolls = strip.a_tap_scrolls_to_the_picked;
         let (id, group) = (ctl.id, strip.group.clone());
         let span = el()
             .absolute(from * width, 0.0)
@@ -231,6 +237,9 @@ pub(super) fn tone_strip(ctl: &Ctl, strip: ToneStrip, width: f32) -> El {
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 tx.instant();
                 s.session.picks.select_wheel(id, &group, i);
+                if scrolls {
+                    wheel_panel::scroll_to_the_picked_tone(s, tx);
+                }
             })
             .child(lettered_point(letter, TONE_FILLS[i], d, picked));
         out = out.child(span);

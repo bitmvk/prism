@@ -5,8 +5,8 @@ use crate::settings::PhotoDrag;
 use crate::value_format::ValueFormat;
 use crate::widgets::SliderScale;
 use crate::{
-    Field, PanelView, State, child, crop_view, current_scalar, eyedropper, guides_tab_open,
-    has_canvas_targets, panel_view, set_param, visible_specs,
+    Field, PanelView, State, child, crop_view, current_scalar, guides_tab_open, has_canvas_targets,
+    panel_view, set_param, visible_specs,
 };
 use prism_core::edit::InstanceId;
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamUnit};
@@ -110,7 +110,7 @@ fn collect(specs: &[ParamSpec], base: Option<&ParamPath>, out: &mut Vec<Slider>)
 fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
     if s.session.stage.chrome_hidden
         || s.masks.layer_selected()
-        || eyedropper::any_armed(s)
+        || crate::stage::a_tool_reads_the_touches_on_the_photo(s)
         || crop_view(s).is_some()
         || (s.settings.photo_drag == PhotoDrag::AdjustWhenNotZoomed && s.zoom().is_zoomed())
     {

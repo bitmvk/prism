@@ -1,5 +1,5 @@
+use crate::color_drag::{self, ColorBands};
 use crate::document::Progress;
-use crate::picked_color::PickedColor;
 use crate::ramp_bakes::{Ramp, RampBakes};
 use crate::value_entry::{self, ValueField};
 use crate::value_format::{TrackSpacing, ValueFormat, is_whole_step};
@@ -115,13 +115,13 @@ pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -
     AxisMove::LeavesTheValue
 }
 
-fn note_the_drag_moved(s: &mut State, key: &str) {
+pub(crate) fn note_the_drag_moved(s: &mut State, key: &str) {
     if !s.drag_moved.contains(key) {
         s.drag_moved.insert(key.to_string());
     }
 }
 
-fn take_back_a_drag(s: &mut State, key: &str) {
+pub(crate) fn take_back_a_drag(s: &mut State, key: &str) {
     if s.drag_moved.remove(key) {
         s.take_back_the_gesture();
     }
@@ -806,7 +806,7 @@ fn control_head(name: El, value: El) -> El {
     row()
         .w_full()
         .h(CONTROL_LABEL_H)
-        .gap(8.0)
+        .gap(2.0)
         .justify_between()
         .center_y()
         .child(name.nowrap())
@@ -820,7 +820,7 @@ fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
         .h(VALUE_HIT_H)
         .mt((CONTROL_LABEL_H - VALUE_HIT_H) * 0.5)
         .mb((CONTROL_LABEL_H - VALUE_HIT_H) * 0.5)
-        .mr(-6.0)
+        .mx(-6.0)
         .px(6.0)
         .justify_end()
         .center_y()
@@ -1219,6 +1219,18 @@ fn color_to_srgb_bytes(c: Color, x: u32, y: u32) -> [u8; 4] {
     [enc(c.r), enc(c.g), enc(c.b), 255]
 }
 
+pub(crate) fn bake_area(w: u32, h: u32, sample: impl Fn(f32, f32) -> Color) -> Pixels {
+    let (w, h) = (w.max(2), h.max(2));
+    let share = |at: u32, of: u32| at as f32 / (of - 1) as f32;
+    let rgba = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .flat_map(|(x, y)| color_to_srgb_bytes(sample(share(x, w), share(y, h)), x, y))
+        .collect();
+    let px = Pixels::new();
+    px.set(w, h, rgba);
+    px
+}
+
 fn bake_horizontal_gradient(w: u32, h: u32, sample: impl Fn(f32) -> Color) -> Pixels {
     let w = w.max(2);
     let h = h.max(2);
@@ -1245,11 +1257,23 @@ pub(crate) fn hue_delta(a: f32, b: f32) -> f32 {
     (b - a + 180.0).rem_euclid(360.0) - 180.0
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum HslTrackKind {
     Hue,
     Sat,
     Lum,
+}
+
+impl HslTrackKind {
+    pub(crate) const ALL: [Self; 3] = [Self::Hue, Self::Sat, Self::Lum];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Hue => "Hue",
+            Self::Sat => "Saturation",
+            Self::Lum => "Luminance",
+        }
+    }
 }
 
 fn hsl_track_pixels(
@@ -1293,21 +1317,24 @@ fn bake_hsl_track(
             })
         }
         HslTrackKind::Sat => {
-            let [l, _, _, _] = band.to_oklab();
-            let grey = rune::color::oklch(l.clamp(0.45, 0.65), 0.0, 0.0);
+            let grey = grey_of(band);
             bake_horizontal_gradient(w, h, |t| grey.mix(band, t))
         }
-        HslTrackKind::Lum => {
-            let dark = rune::color::oklch(0.16, 0.03, cur_hue);
-            let light = rune::color::oklch(0.95, 0.03, cur_hue);
-            bake_horizontal_gradient(w, h, |t| {
-                if t < 0.5 {
-                    dark.mix(band, t * 2.0)
-                } else {
-                    band.mix(light, (t - 0.5) * 2.0)
-                }
-            })
-        }
+        HslTrackKind::Lum => bake_horizontal_gradient(w, h, |t| darker_or_lighter(cur_hue, t)),
+    }
+}
+
+pub(crate) fn grey_of(color: Color) -> Color {
+    let [lightness, _, _, _] = color.to_oklab();
+    rune::color::oklch(lightness.clamp(0.45, 0.65), 0.0, 0.0)
+}
+
+pub(crate) fn darker_or_lighter(hue: f32, share: f32) -> Color {
+    let vivid = oklch_vivid(hue);
+    if share < 0.5 {
+        rune::color::oklch(0.16, 0.03, hue).mix(vivid, share * 2.0)
+    } else {
+        vivid.mix(rune::color::oklch(0.95, 0.03, hue), (share - 0.5) * 2.0)
     }
 }
 
@@ -1349,13 +1376,15 @@ pub(crate) struct Bands<'a> {
     pub(crate) names: &'a [String],
     pub(crate) fields: &'a [ParamSpec],
     pub(crate) items: &'a [ParamValue],
-    pub(crate) picked_color: Option<&'a PickedColor<'a>>,
+    pub(crate) dragged: Option<ColorBands>,
 }
 
 pub(crate) const BAND_DISC_D: f32 = 28.0;
+pub(crate) const BAND_CELL_H: f32 = 48.0;
 const BANDS_IN_A_ROW: usize = 8;
+const LEFT_ALONE_OPACITY: f32 = 0.5;
 
-pub(crate) fn band_disc(fill: Color, selected: bool) -> El {
+fn band_disc(fill: Color, selected: bool) -> El {
     let (width, color) = match selected {
         true => (2.5, tok::accent(0, true)),
         false => (1.5, Color::WHITE.alpha(0.18)),
@@ -1368,11 +1397,11 @@ pub(crate) fn band_disc(fill: Color, selected: bool) -> El {
         .a11y_hidden()
 }
 
-pub(crate) fn band_cell(key: String, label: String, disc: El, marked: bool) -> El {
+fn band_cell(key: String, label: String, disc: El, marked: bool) -> El {
     let t = tok::theme(true);
     let mark = el().size(4.0, 4.0).radius(2.0).fill(tok::accent(0, true));
     col()
-        .h(48.0)
+        .h(BAND_CELL_H)
         .radius(12.0)
         .gap(3.0)
         .items_center()
@@ -1386,38 +1415,19 @@ pub(crate) fn band_cell(key: String, label: String, disc: El, marked: bool) -> E
         .children(marked.then(|| mark.a11y_hidden()))
 }
 
-pub(crate) enum HueReach {
-    Between([f32; 3]),
-    Around(f32),
-}
-
-pub(crate) fn hsl_track(ctl: &Ctl, kind: Option<HslTrackKind>, reach: HueReach) -> SliderTrack {
+fn hsl_track(ctl: &Ctl, kind: Option<HslTrackKind>, around: [f32; 3]) -> SliderTrack {
     let Some(kind) = kind else {
         return SliderTrack::Standard;
     };
     let scale = ctl.scale.clamp(0.5, 4.0);
     let [w, h] = [ctl.width, GRADIENT_BAR_H].map(|pt| (pt * scale).round() as u32);
-    let ramps = &ctl.state.ramps;
-    SliderTrack::Gradient(match (kind, reach) {
-        (HslTrackKind::Hue, HueReach::Around(hue)) => hue_turn_pixels(ramps, hue, w, h),
-        (_, HueReach::Around(hue)) => hsl_track_pixels(ramps, kind, [hue; 3], w, h),
-        (_, HueReach::Between(hues)) => hsl_track_pixels(ramps, kind, hues, w, h),
-    })
+    SliderTrack::Gradient(hsl_track_pixels(&ctl.state.ramps, kind, around, w, h))
 }
 
-fn hue_turn_pixels(ramps: &RampBakes, hue: f32, w: u32, h: u32) -> Pixels {
-    let middle = hue.round() as i32;
-    let size = [w.clamp(32, 2048), h.clamp(4, 48)];
-    ramps.get(Ramp::HueTurn { middle }, size, |w, h| {
-        bake_horizontal_gradient(w, h, |t| {
-            oklch_vivid((middle as f32 + (t - 0.5) * 360.0).rem_euclid(360.0))
-        })
-    })
-}
-
-pub(crate) fn float_slider(
+fn float_slider(
     ctl: &Ctl,
     spec: &ParamSpec,
+    label: &str,
     value: &ParamValue,
     path: ParamPath,
     track: SliderTrack,
@@ -1438,7 +1448,7 @@ pub(crate) fn float_slider(
     Some(slider(Slider {
         id: ctl.id,
         path: &Field::param(path),
-        label: &spec.label,
+        label,
         value: *x,
         default: *default,
         range: (*min, *max),
@@ -1452,10 +1462,21 @@ pub(crate) fn float_slider(
     }))
 }
 
-pub(crate) fn on_screen(working: &WorkingSpace, rgb: [f32; 3]) -> Color {
-    let to_the_screen: Mat3 = rgb_matrix(&working.primaries, &Primaries::REC709);
-    let [r, g, b] = (to_the_screen.apply(rgb.map(f64::from))).map(|v| v.clamp(0.0, 1.0) as f32);
+pub(crate) fn linear_srgb(working: &WorkingSpace, rgb: [f32; 3]) -> Color {
+    let to_srgb: Mat3 = rgb_matrix(&working.primaries, &Primaries::REC709);
+    let [r, g, b] = to_srgb.apply(rgb.map(f64::from)).map(|v| v as f32);
     Color { r, g, b, a: 1.0 }
+}
+
+pub(crate) fn on_screen(working: &WorkingSpace, rgb: [f32; 3]) -> Color {
+    let Color { r, g, b, .. } = linear_srgb(working, rgb);
+    let [r, g, b] = [r, g, b].map(|v| v.clamp(0.0, 1.0));
+    Color { r, g, b, a: 1.0 }
+}
+
+pub(crate) fn named_after(whole: &str, part: &str) -> String {
+    let one = whole.strip_suffix('s').unwrap_or(whole);
+    format!("{one} {}", part.to_lowercase())
 }
 
 pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
@@ -1465,20 +1486,19 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         names,
         fields,
         items,
-        picked_color,
+        dragged,
     } = bands;
     assert_eq!(
         names.len(),
         items.len(),
         "band_group names every band it shows"
     );
-    let t = tok::theme(true);
     let n = items.len();
     if n == 0 {
         return col();
     }
     let group = parent.to_string();
-    let picked_color = picked_color.map(|picked| (picked, state.session.picks.picked_color(id)));
+    let dragging = state.session.picks.color_dragging(id);
     let pick = state.session.picks.band_pick(id, &group, n);
     let hues: Vec<f32> = (0..n)
         .map(|i| band_hue_deg(names[i].as_str(), i, n))
@@ -1500,7 +1520,8 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         selector = selector.gap(4.0);
     }
     for (i, item) in items.iter().enumerate() {
-        let selected = i == pick && !matches!(picked_color, Some((_, Some(_))));
+        let selected = i == pick && dragging.is_none();
+        let left_alone = dragging.is_some_and(|d| d.leaves_alone(i));
         let swatch = oklch_vivid(hues[i]);
         let modified = match item {
             ParamValue::Struct(map) => (fields.iter().filter(|f| !f.hidden)).any(|f| {
@@ -1526,42 +1547,30 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             modified && !selected,
         )
         .on_press(move |s: &mut State| {
-            crate::eyedropper::disarm(s);
+            color_drag::turn_off(s);
             s.session.picks.select_band(id, &group_key, i);
-        });
+        })
+        .opacity(if left_alone { LEFT_ALONE_OPACITY } else { 1.0 });
         selector = selector.child(match scrolls {
             true => cell.w(48.0),
             false => cell.grow(1.0).min_w(0.0),
         });
     }
-    let selector = selector.children(picked_color.map(|(picked, _)| picked.swatch(ctl)));
+    let selector = selector.children(dragged.as_ref().map(|_| {
+        let button = color_drag::button(ctl);
+        button.grow(1.0).min_w(0.0)
+    }));
     let selector = if scrolls {
         selector.scroll_x()
     } else {
         selector
     };
-    if let Some((picked, Some(view))) = picked_color {
-        return col().w_full().child(selector).child(picked.rows(ctl, view));
+    if let Some((bands, dragging)) = dragged.as_ref().zip(dragging) {
+        let rows = color_drag::rows(ctl, bands, dragging);
+        return col().w_full().child(selector).child(rows);
     }
 
     let around = [hues[(pick + n - 1) % n], hues[pick], hues[(pick + 1) % n]];
-    let heading = row()
-        .w_full()
-        .h(CONTROL_LABEL_H)
-        .gap(8.0)
-        .center_y()
-        .child(
-            el().size(10.0, 10.0)
-                .radius(5.0)
-                .fill(oklch_vivid(hues[pick]))
-                .a11y_hidden(),
-        )
-        .child(
-            text(names[pick].as_str())
-                .key(format!("band-name-{}-{group}", id.number()))
-                .font(type_::TITLE)
-                .color(t.text),
-        );
     let map = match items.get(pick) {
         Some(ParamValue::Struct(m)) => Some(m),
         _ => None,
@@ -1571,20 +1580,17 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             .and_then(|m| m.get(&f.key))
             .or_else(|| field_default(&f.key))?;
         let kind = hsl_field_kind(&f.key, &f.label);
-        let track = hsl_track(ctl, kind, HueReach::Between(around));
+        let track = hsl_track(ctl, kind, around);
         float_slider(
             ctl,
             f,
+            &named_after(&names[pick], &f.label),
             value,
             parent.clone().index(pick).field(&f.key),
             track,
         )
     });
-    col()
-        .w_full()
-        .child(selector)
-        .child(heading)
-        .children(sliders)
+    col().w_full().child(selector).children(sliders)
 }
 
 const CURVE_GRAPH_MAX_H: f32 = 180.0;

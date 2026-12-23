@@ -1529,10 +1529,14 @@ fn answer_a_view_step(s: &mut State, tx: &mut Tx, step: impl FnOnce(&mut State, 
     }
 }
 
+pub(crate) fn a_tool_reads_the_touches_on_the_photo(s: &State) -> bool {
+    eyedropper::any_armed(s) || color_drag::takes_the_photo(s)
+}
+
 pub(crate) fn tap_closes_panel(s: &State) -> bool {
     s.phone()
         && !s.session.stage.chrome_hidden
-        && !eyedropper::any_armed(s)
+        && !a_tool_reads_the_touches_on_the_photo(s)
         && s.session.guides.open_instance().is_none()
         && panel_view(s) != PanelView::Hidden
 }
@@ -1998,15 +2002,15 @@ pub(crate) fn photo_stage(
         let mut canvas_input = None;
         let showing_original = s.session.original.holding() && original_pixels_ready;
         if !showing_original {
-            scale_layer = scale_layer
-                .children(crate::picked_color::overlay(s, lay))
-                .children(crate::framing::overlay(s, lay));
+            scale_layer = scale_layer.children(crate::framing::overlay(s, lay));
         }
         if let Some((visuals, input)) = canvas(showing_original) {
             scale_layer = scale_layer.child(visuals);
             canvas_input = Some(input);
         }
-        canvas_input = eyedropper::input(s, lay).or(canvas_input);
+        canvas_input = eyedropper::input(s, lay)
+            .or_else(|| color_drag::input(s, lay))
+            .or(canvas_input);
         let pan_layer = el()
             .key("preview-pan")
             .absolute(0.0, 0.0)
@@ -2116,7 +2120,9 @@ pub(crate) fn photo_stage(
         };
         preview = preview.child(badge);
     }
-    preview = preview.children(photo_adjust::overlay(s));
+    preview = preview
+        .children(photo_adjust::overlay(s))
+        .children(color_drag::what_the_drag_changed(s));
     if picture_on_stage.is_some()
         && !s.session.stage.chrome_hidden
         && (s.session.shown.show_render_indicator || s.waiting_on_open_or_export())

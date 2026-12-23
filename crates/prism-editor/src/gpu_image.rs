@@ -365,17 +365,14 @@ impl ShownImage<'_> {
 
 pub(crate) struct FrameFacts<'s> {
     fit_fills_the_crop_view: bool,
-    overlays: [Option<&'s GpuImage>; 2],
+    mask_overlay: Option<&'s GpuImage>,
 }
 
 impl<'s> FrameFacts<'s> {
     pub(crate) fn of(s: &'s State) -> Self {
         Self {
             fit_fills_the_crop_view: s.session.shown.fit.crop_view() == crop_view(s),
-            overlays: [
-                crate::masks::overlay_shown(s),
-                crate::picked_color::shown_area(s),
-            ],
+            mask_overlay: crate::masks::overlay_shown(s),
         }
     }
 }
@@ -409,8 +406,9 @@ pub(crate) fn shown_image<'s>(
     };
     let whole = UvRect::WHOLE;
     let overlay = || {
-        (frame.overlays.iter().flatten())
-            .find_map(|o| shown(o, whole, None, false, Drawn::OverWhatIsBelow))
+        frame
+            .mask_overlay
+            .and_then(|o| shown(o, whole, None, false, Drawn::OverWhatIsBelow))
     };
     let preview = || shown(&s.preview, whole, None, true, Drawn::Opaque);
     let original = || {

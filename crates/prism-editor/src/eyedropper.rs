@@ -6,7 +6,6 @@ use crate::geometry::StagePt;
 use crate::gpu_image::GpuImage;
 use crate::jobs::{AppWake, Background};
 use crate::masks::{self, Mapping, full};
-use crate::picked_color::PickedColorView;
 use crate::{
     Ctl, PREVIEW_LONG_EDGE, PanelView, StageLayout, State, ToastKind, current_value, guard,
     history, panel_view, set_param_value, widgets,
@@ -112,16 +111,6 @@ pub(crate) fn any_armed(s: &State) -> bool {
     armed(s).is_some()
 }
 
-pub(crate) fn color_under_the_finger(s: &State, id: InstanceId) -> Option<[f32; 3]> {
-    let a = armed(s).filter(|a| a.id == id)?;
-    let sample = a.sample.as_ref()?;
-    sample.rgb.filter(|_| sample.frame_pos.is_some())
-}
-
-pub(crate) fn is_sampling(s: &State) -> bool {
-    armed(s).is_some_and(|a| a.sample.is_some())
-}
-
 pub(crate) fn arm(s: &mut State, id: InstanceId, pick: Pick) {
     let Some(tool) = s.find_instance(id).map(|i| i.tool().clone()) else {
         return;
@@ -213,7 +202,7 @@ fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut T
     }
 }
 
-fn mapping(s: &State, id: InstanceId) -> Option<Mapping> {
+pub(crate) fn mapping(s: &State, id: InstanceId) -> Option<Mapping> {
     let eng = s.engine.get()?;
     Mapping::new(eng, s.session.doc.snapshot_with(id, eng.registry())?, id)
 }
@@ -260,7 +249,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     });
 }
 
-fn sample_color<T>(
+pub(crate) fn sample_color<T>(
     eng: &Engine,
     rec: &EditRecord,
     input: T,
@@ -527,7 +516,6 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
                 return;
             };
             set_param_value(s, id, path, value, Progress::Completed);
-            (s.session.picks).show_of_the_picked_color(id, PickedColorView::Area);
         }
         Pick::Hook => apply_hook(
             s,
