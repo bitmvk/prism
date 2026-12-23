@@ -192,6 +192,41 @@ fn opening_the_stack_starts_on_the_stack_tab() {
 }
 
 #[test]
+fn resetting_the_stack_from_the_menu_is_one_undo_step_that_keeps_the_snapshots() {
+    use crate::save_menu::keys::{BUTTON, RESET_STACK};
+    for layout in [Layout::Phone, Layout::Desktop] {
+        let mut rt = app(layout);
+        let tapped = |rt: &mut Runtime<State>| {
+            tap(rt, BUTTON);
+            at_rest(rt);
+            tap(rt, RESET_STACK);
+            at_rest(rt);
+        };
+        let untouched = undo_steps(&rt);
+        tapped(&mut rt);
+        assert_eq!(undo_steps(&rt), untouched, "{layout:?}: nothing to reset");
+        rt.key(rune::KeyEvent::from(rune::Key::Escape));
+
+        let id = add_tone(&mut rt, 1.0);
+        save(&mut rt);
+        rt.update(|s, _| crate::add_tool(s, &ToolId::new("bitmvk.vignette")));
+        at_rest(&mut rt);
+        let steps = undo_steps(&rt);
+        tapped(&mut rt);
+        assert!(rec(&rt).stack().is_empty(), "{layout:?}");
+        assert_eq!(names(&rt), ["Snapshot 1"]);
+        assert_eq!(undo_steps(&rt), steps + 1);
+        let labels = crate::history::labels(&rt.state).done.clone();
+        assert_eq!(labels.last().map(String::as_str), Some("Reset stack"));
+
+        rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
+        at_rest(&mut rt);
+        assert_eq!(rec(&rt).stack().len(), 2, "{layout:?}");
+        assert_eq!(exposure_of(&rt, id), Some(1.0));
+    }
+}
+
+#[test]
 fn both_saves_are_in_one_menu_that_is_not_offered_while_masks_are_open() {
     for layout in [Layout::Phone, Layout::Desktop] {
         let mut rt = app(layout);

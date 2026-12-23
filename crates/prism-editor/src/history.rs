@@ -6,7 +6,7 @@ use crate::kept::{Kept, Versioned};
 use crate::needs::Needs;
 use crate::{State, eyedropper, header_button, masks, open_tool, value_entry};
 use prism_core::edit::{
-    EditRecord, InstanceId, MaskStack, Node, SnapshotId, StackEntry, walk_entries,
+    EditRecord, InstanceId, MaskStack, Node, RecordEdit, SnapshotId, StackEntry, walk_entries,
 };
 use prism_core::params::{ParamKind, ParamSpec, ParamValue};
 use prism_core::tool::Caller;
@@ -317,7 +317,7 @@ fn poll_quiet(s: &mut State, tx: &mut Tx) -> Needs {
 
 pub(crate) fn go_back_to_snapshot(s: &mut State, id: SnapshotId) {
     gesture_settled(s);
-    let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.rec()) else {
+    let Some(rec) = s.session.doc.rec() else {
         return;
     };
     let Some(snapshot) = rec.snapshot(id) else {
@@ -327,16 +327,29 @@ pub(crate) fn go_back_to_snapshot(s: &mut State, id: SnapshotId) {
         return;
     }
     let label = format!("Restore {}", snapshot.name());
+    replace_the_edit(s, label, |rec| {
+        rec.go_back_to_snapshot(id);
+    });
+}
+
+pub(crate) fn reset_the_stack(s: &mut State) {
+    gesture_settled(s);
+    replace_the_edit(s, crate::save_menu::RESET_STACK.into(), |rec| {
+        rec.set_stack(Vec::new())
+    });
+}
+
+fn replace_the_edit(s: &mut State, label: String, change: impl Fn(&mut RecordEdit)) {
+    let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.rec()) else {
+        return;
+    };
     let mut then = rec.clone();
-    then.edit(eng.registry(), |then| then.go_back_to_snapshot(id));
+    then.edit(eng.registry(), &change);
     let its_contexts = ContextsAt::computed_now(&eng, Caller::Gesture, &then);
     let seen = ContextsSeen::Computed(its_contexts);
     restore(s, |session, applier, eng| {
-        let change = Change::COMPLETED;
-        let restored = session.apply_since(applier, eng, change, &seen, |rec| {
-            rec.go_back_to_snapshot(id)
-        });
-        restored.is_some()
+        let replaced = session.apply_since(applier, eng, Change::COMPLETED, &seen, &change);
+        replaced.is_some()
     });
     let history = s.session.doc.history_mut();
     if let Some(step) = history.undo.last_mut() {

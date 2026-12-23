@@ -263,6 +263,18 @@ pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
     });
 }
 
+pub(crate) fn is_empty(s: &State) -> bool {
+    s.session.doc.rec().is_none_or(|rec| rec.stack().is_empty())
+}
+
+pub(crate) fn reset(s: &mut State) {
+    if s.masks.open() || is_empty(s) || crate::pending_guides::defer_until_settled(s, reset) {
+        return;
+    }
+    crate::history::reset_the_stack(s);
+    s.toast_what_happened("Stack reset", ToastKind::Info);
+}
+
 pub(crate) fn entries_with(rec: &EditRecord, place: Place, id: InstanceId) -> &[StackEntry] {
     let found = walk_entries(rec.stack(), |n, slot| match n {
         Node::Mask(_) | Node::Instance(_, Role::Tool) if n.id() == id => {
