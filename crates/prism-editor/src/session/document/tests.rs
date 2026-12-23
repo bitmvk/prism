@@ -295,7 +295,7 @@ fn a_reload_says_whether_the_pending_tool_lost_its_definition() {
         doc.follow_a_tool_reload(&without_it),
         PendingAfterChange::ItsToolIsGone
     );
-    doc.drop_pending();
+    doc.close_the_open_tool();
     let tone = with_it
         .registry()
         .tool(&ToolId::new("bitmvk.tone"))

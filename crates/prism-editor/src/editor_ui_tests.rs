@@ -1315,7 +1315,10 @@ fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
         panic!("{:?}", panel_view(&rt.state))
     };
     assert_ne!(id, main_tone, "the main stack's Tone stays shut");
-    assert_eq!(rt.state.pending_place(id), Some(Place::Mask(mask)));
+    assert_eq!(
+        rt.state.session.doc.find_pending(id).map(|p| p.place()),
+        Some(Place::Mask(mask))
+    );
     assert_eq!(rt.state.masks.open_mask(), Some(mask));
     assert!(!rt.state.masks.layer_selected());
 }
@@ -2010,12 +2013,8 @@ fn a_toast_waits_its_turn_so_an_error_is_not_replaced_by_the_toast_after_it() {
 
 #[test]
 fn the_open_tool_is_one_value_nothing_a_committed_instance_or_the_pending_one() {
-    use crate::document::OpenTool;
     let mut rt = opened();
-    assert!(matches!(
-        rt.state.session.doc.open_tool(),
-        OpenTool::Nothing
-    ));
+    assert!(rt.state.session.doc.open_tool().is_none());
     tap(&mut rt, "tool-bitmvk.tone");
     let pending = rt
         .state
@@ -2031,7 +2030,7 @@ fn the_open_tool_is_one_value_nothing_a_committed_instance_or_the_pending_one() 
         "the pending tool is not a committed one"
     );
     rt.update(|s, _| {
-        s.commit_pending(Change::COMPLETED, |_| Ok::<(), ()>(()));
+        s.commit_pending(pending, Change::COMPLETED, |_| Ok::<(), ()>(()));
     });
     assert_eq!(
         rt.state.open_committed_tool(),
@@ -2041,7 +2040,7 @@ fn the_open_tool_is_one_value_nothing_a_committed_instance_or_the_pending_one() 
     assert!(rt.state.session.doc.pending().is_none());
     tap(&mut rt, "tool-bitmvk.tone");
     assert!(
-        matches!(rt.state.session.doc.open_tool(), OpenTool::Nothing),
+        rt.state.session.doc.open_tool().is_none(),
         "the tool's cell closes it"
     );
 }

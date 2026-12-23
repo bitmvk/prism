@@ -243,7 +243,7 @@ fn bake_job_key(id: InstanceId) -> String {
 
 fn bake_now(s: &mut State, id: InstanceId) {
     if s.session.doc.is_pending(id) {
-        s.commit_pending(Change::COMPLETED, |_| Ok::<(), ()>(()));
+        s.commit_pending(id, Change::COMPLETED, |_| Ok::<(), ()>(()));
     }
     let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return;

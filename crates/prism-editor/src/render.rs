@@ -2163,6 +2163,10 @@ const POLLED: &[Polled] = &[
         },
     },
     Polled {
+        poll: |s, _| crate::desktop::tool_list::keep_a_tool_open_in_each_open_section(s),
+        owes: ONLY_REACTS_WITHIN_THE_POLL,
+    },
+    Polled {
         poll: |s, _| pending_guides::poll(s),
         owes: WAITS_ONLY_FOR_THE_USER,
     },

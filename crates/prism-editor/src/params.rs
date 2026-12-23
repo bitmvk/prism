@@ -131,7 +131,7 @@ pub(crate) fn write_param(
     };
     let mut value = current.clone();
     edit(&mut value);
-    let is_pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
+    let is_pending = s.session.doc.is_pending(id);
     let unchanged = *current == value;
     if def.check_param(schema, &value).is_err()
         || (unchanged && (is_pending || progress == Progress::GestureStep))
@@ -157,13 +157,13 @@ pub(crate) fn choose(
     let Some(def) = eng.registry().tool(inst.tool()) else {
         return;
     };
-    let place = s.pending_place(id);
     let ctx = match def.callbacks.defines(Hook::OnChange) {
         true => s.tool_ctx_cached(inst),
         false => None,
     };
-    if place.is_some() {
-        let committed = s.commit_pending(Change::recorded(progress), |pending| {
+    crate::desktop::tool_list::follow_an_edit_of(s, id);
+    if s.session.doc.is_pending(id) {
+        let committed = s.commit_pending(id, Change::recorded(progress), |pending| {
             pending.change_params(def, |params| {
                 apply_choices(def, params, &choices, ctx.as_ref())
             })

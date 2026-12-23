@@ -1,4 +1,5 @@
 pub(crate) mod document;
+pub(crate) mod open_tools;
 pub(crate) mod original;
 pub(crate) mod view;
 
@@ -130,7 +131,9 @@ pub(crate) struct Session {
     pub(crate) original: original::Original,
     pub(crate) guides: crate::guided::Guides,
     pub(crate) rendered: RenderedSoFar,
-    pub(crate) tool_ctx: std::cell::RefCell<Option<crate::tool_panel::CachedToolCtx>>,
+    pub(crate) tool_ctx: std::cell::RefCell<
+        std::collections::HashMap<prism_core::edit::InstanceId, crate::tool_panel::CachedToolCtx>,
+    >,
     pub(crate) stage: crate::stage::OnStage,
     pub(crate) drags: Drags,
     pub(crate) taps: crate::photo_taps::Taps,
@@ -285,6 +288,10 @@ impl Session {
     ) -> Option<PendingDropped> {
         self.jobs.curve_histograms.forget_failures();
         let after = self.doc.follow_a_tool_reload(reloaded);
+        self.close_tools_beside(|_, tool| {
+            tool.pending()
+                .is_some_and(|p| reloaded.registry().tool(p.instance().tool()).is_none())
+        });
         self.follow_the_pending_tool(after)
     }
 
@@ -367,11 +374,12 @@ impl Session {
     pub(crate) fn commit_pending<T>(
         &mut self,
         _: crate::state::ByAStateApplier,
+        id: prism_core::edit::InstanceId,
         eng: &prism_core::Engine,
         change: document::Change,
         set: impl FnOnce(&mut prism_core::edit::Instance) -> Result<(), T>,
     ) -> Option<Result<(), T>> {
-        self.doc.commit_pending(eng, change, set)
+        self.doc.commit_pending(id, eng, change, set)
     }
 
     fn follow_the_pending_tool(
@@ -381,6 +389,10 @@ impl Session {
         if let Some(rec) = self.doc.rec() {
             self.name_rects.keep_only_the_rows_of(rec);
         }
+        self.close_tools_beside(|doc, tool| {
+            let place_left = tool.pending().map(document::PendingTool::place);
+            place_left.is_some_and(|place| !doc.rec().is_some_and(|rec| rec.has_place(place)))
+        });
         match after {
             document::PendingAfterChange::Kept => None,
             document::PendingAfterChange::ItsPlaceIsGone => {
@@ -393,9 +405,34 @@ impl Session {
     }
 
     pub(crate) fn drop_pending(&mut self) -> Option<prism_core::Instance> {
-        let dropped = self.doc.drop_pending()?;
+        self.doc.pending()?;
+        self.close_the_open_tool()
+    }
+
+    pub(crate) fn close_the_open_tool(&mut self) -> Option<prism_core::Instance> {
+        let closed = self.doc.close_the_open_tool()?;
+        self.forget_if_it_was_pending(&closed)
+    }
+
+    pub(crate) fn close_tools_beside(
+        &mut self,
+        closes: impl Fn(&Document, &document::OpenTool) -> bool,
+    ) -> bool {
+        let closed = self.doc.close_tools_beside(closes);
+        for tool in &closed {
+            self.forget_if_it_was_pending(tool);
+        }
+        !closed.is_empty()
+    }
+
+    fn forget_if_it_was_pending(
+        &mut self,
+        closed: &document::OpenTool,
+    ) -> Option<prism_core::Instance> {
+        let dropped = closed.pending()?.instance().clone();
         self.picks.forget(dropped.id());
         self.jobs.curve_histograms.forget_pending(dropped.id());
+        self.tool_ctx.borrow_mut().remove(&dropped.id());
         Some(dropped)
     }
 

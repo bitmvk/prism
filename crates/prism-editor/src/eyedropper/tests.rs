@@ -742,7 +742,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let before = entries_rendered_before(
         s.session
             .doc
-            .rec_with_pending(s.engine.get().unwrap().registry())
+            .rec_with(id, s.engine.get().unwrap().registry())
             .unwrap(),
         s.find_instance(id).unwrap(),
     );

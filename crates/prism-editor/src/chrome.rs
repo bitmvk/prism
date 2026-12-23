@@ -709,11 +709,7 @@ fn editor_panel_view(s: &State) -> PanelView {
     let Some(rec) = s.session.doc.rec() else {
         return PanelView::Hidden;
     };
-    let tool = match s.session.doc.open_tool() {
-        crate::document::OpenTool::Pending(_) => s.open_tool_id(),
-        crate::document::OpenTool::Committed(id) => s.session.doc.find_committed(*id).map(|_| *id),
-        crate::document::OpenTool::Nothing => None,
-    };
+    let tool = s.open_tool_id().filter(|id| s.find_instance(*id).is_some());
     match (s.panel(), tool) {
         (EditorPanel::Stack, _) => PanelView::Stack,
         (EditorPanel::Tools, _) => PanelView::Tools,

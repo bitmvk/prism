@@ -3,15 +3,17 @@ use crate::follow_context::{
     follow_a_changed_context, follow_and_say_what_was_written,
 };
 use crate::history::{Dir, History};
+use crate::session::open_tools::OpenTools;
 use crate::stack::add_in_the_usual_order;
 use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit};
 use prism_core::tool::Caller;
 use prism_core::{Engine, Instance, Registry};
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(crate) use crate::session::open_tools::{OpenTool, PendingTool};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
@@ -159,54 +161,6 @@ impl GestureStart {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct PendingTool {
-    instance: Instance,
-    place: Place,
-}
-
-impl PendingTool {
-    pub(crate) fn instance(&self) -> &Instance {
-        &self.instance
-    }
-
-    pub(crate) fn place(&self) -> Place {
-        self.place
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) enum OpenTool {
-    #[default]
-    Nothing,
-    Committed(InstanceId),
-    Pending(PendingTool),
-}
-
-impl OpenTool {
-    pub(crate) fn id(&self) -> Option<InstanceId> {
-        match self {
-            OpenTool::Nothing => None,
-            OpenTool::Committed(id) => Some(*id),
-            OpenTool::Pending(p) => Some(p.instance.id()),
-        }
-    }
-
-    pub(crate) fn committed(&self) -> Option<InstanceId> {
-        match self {
-            OpenTool::Committed(id) => Some(*id),
-            OpenTool::Nothing | OpenTool::Pending(_) => None,
-        }
-    }
-
-    fn pending(&self) -> Option<&PendingTool> {
-        match self {
-            OpenTool::Pending(p) => Some(p),
-            OpenTool::Nothing | OpenTool::Committed(_) => None,
-        }
-    }
-}
-
 struct RunningGesture {
     dragged: Option<InstanceId>,
 }
@@ -214,14 +168,13 @@ struct RunningGesture {
 #[derive(Default)]
 pub(crate) struct Document {
     rec: Option<Arc<EditRecord>>,
-    open: OpenTool,
+    tools: OpenTools,
     history: History,
     content: ContentVersion,
     drawn: DrawnVersionWatch,
     overlay_drawn: OverlayDrawnVersion,
     running_gesture: Option<RunningGesture>,
     gesture_start: Option<GestureStart>,
-    with_pending: OnceCell<Arc<EditRecord>>,
     contexts_not_followed: Vec<ContextNotFollowed>,
     baked_outside_undo: HashMap<InstanceId, BakeThatLandedOutsideUndo>,
 }
@@ -242,7 +195,7 @@ impl Document {
 
     #[cfg(test)]
     pub(crate) fn record_behind_the_apps_back(&mut self) -> &mut EditRecord {
-        self.with_pending = OnceCell::new();
+        self.tools.the_record_changed();
         EditRecord::copy_on_write(self.rec.as_mut().expect("an open photo"))
     }
 
@@ -367,7 +320,7 @@ impl Document {
                 self.baked_outside_undo.remove(&id);
             }
         }
-        self.with_pending = OnceCell::new();
+        self.tools.the_record_changed();
         self.running_gesture = match change.progress {
             Progress::GestureStep | Progress::GestureStepDrawnByAnOverlay => Some(RunningGesture {
                 dragged: change.dragged,
@@ -418,7 +371,7 @@ impl Document {
             )
         });
         self.contexts_not_followed.extend(not_followed);
-        self.with_pending = OnceCell::new();
+        self.tools.the_record_changed();
         for id in rebaked_instances(&before, rec) {
             if let Some(inst) = rec.find(id) {
                 self.baked_outside_undo
@@ -507,8 +460,9 @@ impl Document {
         let (Some(()), Some(pending)) = (taken_back.out, was_pending) else {
             return taken_back;
         };
-        self.open = OpenTool::Pending(pending);
-        self.with_pending = OnceCell::new();
+        self.tools
+            .replace(pending.instance().id(), OpenTool::Pending(pending));
+        self.tools.the_record_changed();
         Applied {
             out: Some(()),
             pending: self.pending_after_the_record_changed(),
@@ -539,7 +493,7 @@ impl Document {
             )
         });
         self.contexts_not_followed.extend(not_followed);
-        self.with_pending = OnceCell::new();
+        self.tools.the_record_changed();
         self.running_gesture = None;
         self.gesture_start = None;
         self.content = ContentVersion::next();
@@ -559,61 +513,87 @@ impl Document {
         {
             return PendingAfterChange::ItsPlaceIsGone;
         }
-        let OpenTool::Pending(pending) = &mut self.open else {
-            return PendingAfterChange::Kept;
-        };
-        if reloaded.registry().tool(pending.instance.tool()).is_none() {
-            return PendingAfterChange::ItsToolIsGone;
+        let is_defined = |inst: &Instance| reloaded.registry().tool(inst.tool()).is_some();
+        for pending in self.tools.all_pending_mut() {
+            if is_defined(pending.instance()) {
+                reloaded.registry().upgrade_instance(pending.instance_mut());
+            }
         }
-        reloaded.registry().upgrade_instance(&mut pending.instance);
-        self.with_pending = OnceCell::new();
-        PendingAfterChange::Kept
+        match self.pending() {
+            Some(pending) if !is_defined(pending) => PendingAfterChange::ItsToolIsGone,
+            _ => PendingAfterChange::Kept,
+        }
     }
 
     fn pending_after_the_record_changed(&self) -> PendingAfterChange {
-        match (self.open.pending(), self.rec.as_deref()) {
-            (Some(pending), Some(rec)) if !rec.has_place(pending.place) => {
+        match (self.active_pending(), self.rec.as_deref()) {
+            (Some(pending), Some(rec)) if !rec.has_place(pending.place()) => {
                 PendingAfterChange::ItsPlaceIsGone
             }
             _ => PendingAfterChange::Kept,
         }
     }
 
-    pub(crate) fn open_tool(&self) -> &OpenTool {
-        &self.open
+    pub(crate) fn open_tool(&self) -> Option<&OpenTool> {
+        self.tools.active()
+    }
+
+    pub(crate) fn tools_beside_the_open_one(&self) -> &[OpenTool] {
+        self.tools.beside_the_active()
     }
 
     pub(crate) fn find_committed(&self, id: InstanceId) -> Option<&Instance> {
         self.rec()?.find(id)
     }
 
-    pub(crate) fn open_the_committed(&mut self, id: InstanceId) {
-        assert!(
-            self.open.pending().is_none(),
-            "a pending tool is dropped through Session::drop_pending before another tool opens"
-        );
-        self.open = OpenTool::Committed(id);
+    pub(crate) fn find_pending(&self, id: InstanceId) -> Option<&PendingTool> {
+        self.tools.pending(id)
     }
 
-    pub(crate) fn close_the_committed(&mut self) {
-        if self.open.committed().is_some() {
-            self.open = OpenTool::Nothing;
-        }
+    pub(crate) fn open_the_committed(&mut self, id: InstanceId) {
+        self.tools.activate(OpenTool::Committed(id));
+    }
+
+    pub(crate) fn open_the_committed_beside(&mut self, id: InstanceId) {
+        self.tools.open_beside_the_active(OpenTool::Committed(id));
+    }
+
+    pub(crate) fn set_the_open_tool_aside(&mut self) {
+        self.tools.set_the_active_aside();
+    }
+
+    pub(crate) fn bring_forward(&mut self, id: InstanceId) -> bool {
+        self.tools.bring_forward(id)
+    }
+
+    pub(in crate::session) fn close_the_open_tool(&mut self) -> Option<OpenTool> {
+        self.tools.close_the_active()
+    }
+
+    pub(in crate::session) fn close_tools_beside(
+        &mut self,
+        closes: impl Fn(&Self, &OpenTool) -> bool,
+    ) -> Vec<OpenTool> {
+        let closed: Vec<InstanceId> = self
+            .tools_beside_the_open_one()
+            .iter()
+            .filter(|tool| closes(self, tool))
+            .map(OpenTool::id)
+            .collect();
+        self.tools
+            .close_beside_the_active(|tool| closed.contains(&tool.id()))
+    }
+
+    fn active_pending(&self) -> Option<&PendingTool> {
+        self.tools.active()?.pending()
     }
 
     pub(crate) fn pending(&self) -> Option<&Instance> {
-        self.open.pending().map(PendingTool::instance)
-    }
-
-    pub(crate) fn pending_place(&self, id: InstanceId) -> Option<Place> {
-        self.open
-            .pending()
-            .filter(|p| p.instance.id() == id)
-            .map(PendingTool::place)
+        self.active_pending().map(PendingTool::instance)
     }
 
     pub(crate) fn is_pending(&self, id: InstanceId) -> bool {
-        self.pending_place(id).is_some()
+        self.find_pending(id).is_some()
     }
 
     pub(crate) fn mint_pending(
@@ -621,42 +601,41 @@ impl Document {
         def: &prism_core::tool::ToolDef,
         place: Place,
     ) -> Option<&Instance> {
-        let instance = EditRecord::copy_on_write(self.rec.as_mut()?).instance(def);
-        self.with_pending = OnceCell::new();
-        self.open = OpenTool::Pending(PendingTool { instance, place });
+        let pending = self.a_new_pending(def, place)?;
+        self.tools.activate(OpenTool::Pending(pending));
         self.pending()
     }
 
-    pub(in crate::session) fn drop_pending(&mut self) -> Option<Instance> {
-        let pending = self.take_pending()?;
-        self.with_pending = OnceCell::new();
-        Some(pending.instance)
+    pub(crate) fn mint_pending_beside(&mut self, def: &prism_core::tool::ToolDef, place: Place) {
+        if let Some(pending) = self.a_new_pending(def, place) {
+            self.tools
+                .open_beside_the_active(OpenTool::Pending(pending));
+        }
     }
 
-    fn take_pending(&mut self) -> Option<PendingTool> {
-        match std::mem::take(&mut self.open) {
-            OpenTool::Pending(pending) => Some(pending),
-            other => {
-                self.open = other;
-                None
-            }
-        }
+    fn a_new_pending(
+        &mut self,
+        def: &prism_core::tool::ToolDef,
+        place: Place,
+    ) -> Option<PendingTool> {
+        let instance = EditRecord::copy_on_write(self.rec.as_mut()?).instance(def);
+        self.tools.the_record_changed();
+        Some(PendingTool::new(instance, place))
     }
 
     pub(in crate::session) fn commit_pending<T>(
         &mut self,
+        id: InstanceId,
         eng: &Engine,
         change: Change,
         set: impl FnOnce(&mut Instance) -> Result<(), T>,
     ) -> Option<Result<(), T>> {
-        let mut pending = self.take_pending()?;
-        let before = pending.clone();
-        if let Err(refused) = set(&mut pending.instance) {
-            self.open = OpenTool::Pending(pending);
+        let before = self.find_pending(id)?.clone();
+        let (mut instance, place) = (before.instance().clone(), before.place());
+        if let Err(refused) = set(&mut instance) {
             return Some(Err(refused));
         }
-        let PendingTool { instance, place } = pending;
-        let id = instance.id();
+        self.tools.replace(id, OpenTool::Committed(id));
         let Applied { out, pending } = self.apply(eng, change, |rec| {
             assert!(
                 add_in_the_usual_order(rec, eng.registry(), place, instance),
@@ -666,40 +645,34 @@ impl Document {
         assert_eq!(
             pending,
             PendingAfterChange::Kept,
-            "a committed pending tool leaves no pending tool behind"
+            "committing a pending tool takes no place away from another"
         );
-        if out.is_some() {
-            self.open = OpenTool::Committed(id);
-            if let Some(start) = &mut self.gesture_start {
-                start.committed_the_pending_tool = Some(before);
-            }
+        if out.is_some()
+            && let Some(start) = &mut self.gesture_start
+        {
+            start.committed_the_pending_tool = Some(before);
         }
         out.map(Ok)
     }
 
-    pub(crate) fn rec_with_pending(&self, registry: &Registry) -> Option<&EditRecord> {
-        self.snapshot_with_pending_ref(registry).map(|rec| &**rec)
+    pub(crate) fn rec_with(&self, id: InstanceId, registry: &Registry) -> Option<&EditRecord> {
+        self.snapshot_with_ref(id, registry).map(|rec| &**rec)
     }
 
-    pub(crate) fn snapshot_with_pending(&self, registry: &Registry) -> Option<Arc<EditRecord>> {
-        self.snapshot_with_pending_ref(registry).cloned()
+    pub(crate) fn snapshot_with(
+        &self,
+        id: InstanceId,
+        registry: &Registry,
+    ) -> Option<Arc<EditRecord>> {
+        self.snapshot_with_ref(id, registry).cloned()
     }
 
-    fn snapshot_with_pending_ref(&self, registry: &Registry) -> Option<&Arc<EditRecord>> {
+    fn snapshot_with_ref(&self, id: InstanceId, registry: &Registry) -> Option<&Arc<EditRecord>> {
         let rec = self.rec.as_ref()?;
-        let Some(PendingTool { instance, place }) = self.open.pending() else {
-            return Some(rec);
-        };
-        Some(self.with_pending.get_or_init(|| {
-            let mut with = EditRecord::clone(rec);
-            with.edit(registry, |with| {
-                assert!(
-                    add_in_the_usual_order(with, registry, *place, instance.clone()),
-                    "a pending tool's place is in the record"
-                )
-            });
-            Arc::new(with)
-        }))
+        Some(match self.find_pending(id) {
+            Some(pending) => pending.record_with_it(rec, registry),
+            None => rec,
+        })
     }
 }
 

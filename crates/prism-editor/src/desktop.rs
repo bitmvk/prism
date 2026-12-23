@@ -16,7 +16,7 @@ mod navigator;
 pub(crate) mod scopes;
 mod stack_list;
 mod tabs;
-mod tool_list;
+pub(crate) mod tool_list;
 
 pub(crate) const BAR_H: f32 = 40.0;
 const BAR_BUTTON: f32 = 32.0;
@@ -428,34 +428,41 @@ fn resizer(side: Side) -> El {
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SectionId {
     Navigator,
     Stack,
     History,
+    Tool(tool_list::ListedIn, ToolId),
 }
 
 impl SectionId {
-    fn key(self) -> &'static str {
+    fn key(&self) -> String {
         match self {
-            SectionId::Navigator => "desk-section-navigator",
-            SectionId::Stack => "desk-section-stack",
-            SectionId::History => "desk-section-history",
+            SectionId::Navigator => "desk-section-navigator".into(),
+            SectionId::Stack => "desk-section-stack".into(),
+            SectionId::History => "desk-section-history".into(),
+            SectionId::Tool(_, tool) => format!("desk-tool-{tool}"),
         }
     }
 
-    fn open_by_default(self) -> bool {
+    fn open_by_default(&self) -> bool {
         match self {
             SectionId::Navigator | SectionId::Stack | SectionId::History => true,
+            SectionId::Tool(..) => false,
         }
     }
 
-    fn is_open(self, s: &State) -> bool {
+    fn is_open(&self, s: &State) -> bool {
         s.desk
             .sections_open
-            .get(&self)
+            .get(self)
             .copied()
             .unwrap_or(self.open_by_default())
+    }
+
+    fn set_open(&self, s: &mut State, open: bool) {
+        s.desk.sections_open.insert(self.clone(), open);
     }
 }
 
@@ -493,7 +500,7 @@ pub(crate) fn section(s: &State, id: SectionId, title: &str, body: impl FnOnce()
         )
         .on_press(move |s: &mut State| {
             let open = !id.is_open(s);
-            s.desk.sections_open.insert(id, open);
+            id.set_open(s, open);
         });
     col()
         .key(key.to_string())

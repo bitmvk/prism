@@ -116,6 +116,7 @@ pub(crate) fn arm(s: &mut State, id: InstanceId, pick: Pick) {
         return;
     };
     s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
+    crate::desktop::tool_list::give_the_photo_to(s, id);
     s.eyedropper.armed = Some(Armed {
         id,
         tool,
@@ -203,18 +204,14 @@ fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut T
 
 fn mapping(s: &State, id: InstanceId) -> Option<Mapping> {
     let eng = s.engine.get()?;
-    Mapping::new(
-        eng,
-        s.session.doc.snapshot_with_pending(eng.registry())?,
-        id,
-    )
+    Mapping::new(eng, s.session.doc.snapshot_with(id, eng.registry())?, id)
 }
 
 fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     let Some(eng) = s.engine.cloned() else {
         return;
     };
-    let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else {
+    let Some(rec) = s.session.doc.rec_with(id, eng.registry()) else {
         return;
     };
     let Some(inst) = s.find_instance(id).filter(|_| !s.open_in_flight()) else {
@@ -743,7 +740,7 @@ pub(crate) fn scene(s: &mut State) {
     let (Some(eng), Some(map)) = (s.engine.cloned(), mapping(s, id)) else {
         return;
     };
-    let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else {
+    let Some(rec) = s.session.doc.rec_with(id, eng.registry()) else {
         return;
     };
     let pos = Pt::new(0.5, 0.5);

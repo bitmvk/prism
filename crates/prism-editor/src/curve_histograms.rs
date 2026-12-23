@@ -22,7 +22,7 @@ struct Rendered {
 pub(crate) struct CurveHistograms {
     job: crate::jobs::Background<Result<Rendered, String>>,
     in_flight: Option<ToolInputKey>,
-    failed: Option<ToolInputKey>,
+    failed: HashMap<InstanceId, ToolInputKey>,
     cached: HashMap<(InstanceId, bool), Cached>,
 }
 
@@ -31,7 +31,7 @@ impl CurveHistograms {
         Self {
             job: wake.background(),
             in_flight: None,
-            failed: None,
+            failed: HashMap::new(),
             cached: HashMap::new(),
         }
     }
@@ -73,7 +73,7 @@ impl CurveHistograms {
     }
 
     pub(crate) fn forget_failures(&mut self) {
-        self.failed = None;
+        self.failed.clear();
     }
 
     fn fresh(&self, key: &ToolInputKey, is_pending: bool) -> bool {
@@ -97,7 +97,7 @@ impl State {
 
 pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     let changed = land(s);
-    request_for_the_open_tool(s);
+    request_for_the_open_tools(s);
     crate::needs::Needs::rebuild_if(changed)
 }
 
@@ -123,54 +123,83 @@ fn land(s: &mut State) -> bool {
             true
         }
         Err(_) => {
-            if key.is_some() {
-                s.session.jobs.curve_histograms.failed = key;
+            if let Some(key) = key {
+                let failed = &mut s.session.jobs.curve_histograms.failed;
+                failed.insert(key.id, key);
             }
             false
         }
     }
 }
 
-fn request_for_the_open_tool(s: &mut State) {
-    let PanelView::Tool(id) = panel_view(s) else {
-        return;
-    };
-    if s.open_in_flight() {
-        return;
-    }
-    let Some(crate::state::EngineAtEpoch {
+struct Wanted {
+    key: ToolInputKey,
+    is_pending: bool,
+}
+
+fn wanted(s: &State, id: InstanceId) -> Option<Wanted> {
+    let crate::state::EngineAtEpoch {
         eng,
         epoch: engine_epoch,
-    }) = s.engine.with_epoch()
-    else {
-        return;
-    };
-    let eng = eng.clone();
-    let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else {
-        return;
-    };
-    let Some(inst) = s.find_instance(id).cloned() else {
-        return;
-    };
+    } = s.engine.with_epoch()?;
+    let rec = s.session.doc.rec_with(id, eng.registry())?;
+    let inst = s.find_instance(id)?;
     if !eng
         .registry()
         .tool(inst.tool())
         .is_some_and(tool_has_curves)
     {
+        return None;
+    }
+    Some(Wanted {
+        key: ToolInputKey {
+            session_id: s.session.id(),
+            id,
+            prefix_sig: s.open_record_prefix_sig(rec, inst),
+            engine_epoch,
+        },
+        is_pending: s.session.doc.is_pending(id),
+    })
+}
+
+fn request_for_the_open_tools(s: &mut State) {
+    if s.open_in_flight() {
         return;
     }
-    let is_pending = s.session.doc.is_pending(id);
-    let key = ToolInputKey {
-        session_id: s.session.id(),
-        id,
-        prefix_sig: s.open_record_prefix_sig(rec, &inst),
-        engine_epoch,
+    let active = match panel_view(s) {
+        PanelView::Tool(id) => Some(id),
+        _ => None,
+    };
+    let beside = match s.session.doc.history().in_gesture() {
+        true => &[],
+        false => s.session.doc.tools_beside_the_open_one(),
     };
     let hists = &s.session.jobs.curve_histograms;
-    if hists.fresh(&key, is_pending) || hists.in_flight == Some(key) || hists.failed == Some(key) {
+    let lacking = active
+        .into_iter()
+        .chain(beside.iter().map(|tool| tool.id()))
+        .filter_map(|id| wanted(s, id))
+        .filter(|w| !hists.fresh(&w.key, w.is_pending))
+        .filter(|w| hists.failed.get(&w.key.id) != Some(&w.key))
+        .collect::<Vec<_>>();
+    if lacking.iter().any(|w| hists.in_flight == Some(w.key)) {
         return;
     }
-    let rec = rec.clone();
+    if let Some(next) = lacking.into_iter().next() {
+        request(s, next);
+    }
+}
+
+fn request(s: &mut State, Wanted { key, is_pending }: Wanted) {
+    let Some(eng) = s.engine.cloned() else {
+        return;
+    };
+    let (Some(rec), Some(inst)) = (
+        s.session.doc.rec_with(key.id, eng.registry()).cloned(),
+        s.find_instance(key.id).cloned(),
+    ) else {
+        return;
+    };
     let life: SessionLife = s.session.life();
     let binned = s.session.shown.uses_binned_stage;
     let fit = s.fit_room();
@@ -215,10 +244,10 @@ mod tests {
             prefix_sig: 0,
             engine_epoch: Default::default(),
         };
-        session.jobs.curve_histograms.failed = Some(key);
+        session.jobs.curve_histograms.failed.insert(key.id, key);
         session.follow_a_tool_reload_rendering_nothing(&eng);
-        assert_eq!(
-            session.jobs.curve_histograms.failed, None,
+        assert!(
+            session.jobs.curve_histograms.failed.is_empty(),
             "the reload may have fixed what failed"
         );
     }

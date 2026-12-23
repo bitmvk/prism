@@ -865,7 +865,7 @@ fn instance_dropdown(
 pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
     let t = tok::theme(true);
     let id = inst.id();
-    let is_pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
+    let is_pending = s.session.doc.is_pending(id);
     let is_layer = panel_view(s) == PanelView::Layer(id);
     let tool_id = inst.tool().clone();
     let committed = s
@@ -1327,32 +1327,37 @@ impl State {
             inst.id(),
             inst.tool().clone(),
         );
-        if let Some((k, sig)) = &*self.prefix_sig_cache.borrow()
+        if let Some((k, sig)) = self.prefix_sig_cache.borrow().get(&inst.id())
             && *k == key
         {
             return *sig;
         }
         let sig = tool_prefix_sig(rec, inst);
-        *self.prefix_sig_cache.borrow_mut() = Some((key, sig));
+        self.prefix_sig_cache
+            .borrow_mut()
+            .insert(inst.id(), (key, sig));
         sig
     }
 
     pub(crate) fn tool_ctx_cached(&self, inst: &Instance) -> Option<Ctx> {
         let crate::state::EngineAtEpoch { eng, epoch } = self.engine.with_epoch()?;
-        let rec = self.session.doc.rec_with_pending(eng.registry())?;
+        let rec = self.session.doc.rec_with(inst.id(), eng.registry())?;
         let key = crate::state::ToolInputKey {
             session_id: self.session.id(),
             id: inst.id(),
             prefix_sig: self.open_record_prefix_sig(rec, inst),
             engine_epoch: epoch,
         };
-        if let Some((cached, ctx)) = &*self.session.tool_ctx.borrow()
+        if let Some((cached, ctx)) = self.session.tool_ctx.borrow().get(&inst.id())
             && *cached == key
         {
             return Some(ctx.clone());
         }
         let ctx = tool_ctx_for(eng, rec, inst)?;
-        self.session.tool_ctx.replace(Some((key, ctx.clone())));
+        self.session
+            .tool_ctx
+            .borrow_mut()
+            .insert(inst.id(), (key, ctx.clone()));
         Some(ctx)
     }
 }

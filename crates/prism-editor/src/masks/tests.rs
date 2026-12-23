@@ -2019,7 +2019,7 @@ fn a_masked_curves_histogram_reads_what_the_mask_sees() {
     let rec = s
         .session
         .doc
-        .rec_with_pending(s.engine.get().unwrap().registry())
+        .rec_with(id, s.engine.get().unwrap().registry())
         .unwrap();
     let before = crate::entries_rendered_before(rec, s.find_instance(id).unwrap());
     assert!(before.is_empty(), "neither its own mask nor anything above");
@@ -2055,7 +2055,7 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
     let reference = |rt: &Rt| {
         let s = &rt.state;
         let eng = s.engine.get().unwrap();
-        let rec = s.session.doc.rec_with_pending(eng.registry()).unwrap();
+        let rec = s.session.doc.rec_with(id, eng.registry()).unwrap();
         let input = prism_core::render::InputInItsFrame(id);
         let long = eng
             .render_size_of(

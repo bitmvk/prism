@@ -119,7 +119,7 @@ pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
     let Some(def) = eng.registry().tool(tool).cloned() else {
         return;
     };
-    s.clear_pending();
+    s.leave_the_pending_tool();
     let mut new_id = None;
     let place = place(s);
     s.apply(Change::COMPLETED, |rec| {
@@ -174,7 +174,7 @@ pub(crate) fn reorder_entry(
 }
 
 pub(crate) fn toggle_entry(s: &mut State, id: InstanceId) {
-    if s.session.doc.pending().is_some_and(|p| p.id() == id) {
+    if s.session.doc.is_pending(id) {
         return;
     }
     if s.session
@@ -197,8 +197,10 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
     if s.open_committed_tool() == Some(id) {
         s.close_the_tool();
     }
-    if s.session.doc.pending().is_some_and(|p| p.id() == id) {
-        s.clear_pending();
+    if s.session.doc.is_pending(id) {
+        if s.open_tool_id() == Some(id) {
+            s.leave_the_pending_tool();
+        }
         return;
     }
     s.session.picks.forget(id);
@@ -207,7 +209,7 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
-    if s.session.doc.pending().is_some_and(|p| p.id() == id) {
+    if s.session.doc.is_pending(id) {
         return;
     }
     let Some(eng) = s.engine.cloned() else { return };

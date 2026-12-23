@@ -1034,7 +1034,11 @@ fn open_a_pending_tool_in_a_new_mask(rt: &mut Rt) -> crate::InstanceId {
         .expect("the tool opens pending")
         .id();
     assert_eq!(
-        rt.state.pending_place(pending),
+        rt.state
+            .session
+            .doc
+            .find_pending(pending)
+            .map(|p| p.place()),
         Some(crate::Place::Mask(mask))
     );
     mask
@@ -1068,6 +1072,7 @@ fn deleting_the_open_mask_from_the_desktop_menu_drops_its_pending_tool_with_its_
 fn the_pending_tools_record_follows_undo() {
     let mut rt = desk();
     open_a_pending_tool_in_a_new_mask(&mut rt);
+    let pending = rt.state.open_tool_id().expect("the pending tool is open");
     press(&mut rt, Key::Command('z'), ctrl(false));
     settle(&mut rt, "idle", crate::app_tests::idle);
     assert!(masks_of(&rt).is_empty(), "undo takes back the mask");
@@ -1077,7 +1082,7 @@ fn the_pending_tools_record_follows_undo() {
     );
     let eng = rt.state.engine.cloned().unwrap();
     assert_eq!(
-        rt.state.session.doc.rec_with_pending(eng.registry()),
+        rt.state.session.doc.rec_with(pending, eng.registry()),
         rt.state.session.doc.rec()
     );
 }
@@ -1425,4 +1430,199 @@ fn the_desktop_instance_switcher_drops_down_under_its_button_and_switches() {
         rt.state.find_instance(second).is_some(),
         "and does nothing else"
     );
+}
+
+const TONE: &str = "bitmvk.tone";
+const PRESENCE: &str = "bitmvk.presence";
+const CURVES: &str = "bitmvk.tone_curve";
+
+fn press_head(rt: &mut Rt, tool: &str) {
+    tap(rt, &format!("desk-add-{tool}"));
+    settle(rt, "idle", crate::app_tests::idle);
+    rt.frame(1.0);
+}
+
+fn unfolded(rt: &Rt, tool: &str) -> bool {
+    shown(rt, &format!("desk-open-{tool}"))
+}
+
+fn instance_in(rt: &Rt, tool: &str) -> crate::InstanceId {
+    tool_list::instance_shown_for(&rt.state, &crate::ToolId::new(tool))
+        .unwrap_or_else(|| panic!("{tool} shows an instance"))
+}
+
+fn set_contrast(rt: &mut Rt, id: crate::InstanceId, to: f32) {
+    let contrast = param_path!("tone.contrast");
+    rt.update(|s, _| crate::set_param(s, id, contrast, to, crate::Progress::Completed));
+    settle(rt, "idle", crate::app_tests::idle);
+    rt.frame(1.0);
+}
+
+fn contrast_of(rt: &Rt, id: crate::InstanceId) -> Option<f32> {
+    crate::params::current_scalar(&rt.state, id, param_path!("tone.contrast"))
+}
+
+#[test]
+fn each_tool_section_opens_and_folds_without_touching_the_others() {
+    let mut rt = desk();
+    for tool in [TONE, PRESENCE, CURVES] {
+        press_head(&mut rt, tool);
+    }
+    assert!(unfolded(&rt, TONE) && unfolded(&rt, PRESENCE) && unfolded(&rt, CURVES));
+    press_head(&mut rt, PRESENCE);
+    assert!(unfolded(&rt, TONE) && !unfolded(&rt, PRESENCE) && unfolded(&rt, CURVES));
+    press_head(&mut rt, CURVES);
+    assert!(unfolded(&rt, TONE) && !unfolded(&rt, CURVES));
+    assert_eq!(stack_len(&rt), 0, "opening and folding adds no tool");
+}
+
+#[test]
+fn dragging_a_slider_in_an_unused_section_beside_the_active_one_adds_that_tool() {
+    let mut rt = desk();
+    press_head(&mut rt, TONE);
+    press_head(&mut rt, PRESENCE);
+    let (tone, presence) = (instance_in(&rt, TONE), instance_in(&rt, PRESENCE));
+    assert_eq!(rt.state.open_tool_id(), Some(presence));
+    let key = crate::param_key(tone, param_path!("tone.contrast"));
+    let track = crate::app_tests::element_rect(&rt, &key);
+    let (x, y) = (track[0] + track[2] * 0.5, track[1] + track[3] * 0.5);
+    rt.pointer_down(x, y);
+    for i in 1..=6 {
+        rt.pointer_move(x + 8.0 * i as f32, y);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(x + 48.0, y);
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    rt.frame(1.0);
+    assert!(contrast_of(&rt, tone).expect("tone keeps its instance") > 0.0);
+    assert_eq!(stack_len(&rt), 1, "only the tool that was edited is added");
+    assert_eq!(
+        rt.state.open_committed_tool(),
+        Some(tone),
+        "the tool last edited is the one shortcuts act on"
+    );
+    assert!(unfolded(&rt, TONE) && unfolded(&rt, PRESENCE));
+    assert_eq!(instance_in(&rt, PRESENCE), presence);
+}
+
+#[test]
+fn undo_and_redo_of_a_section_beside_the_active_one_leave_every_section_open() {
+    let mut rt = desk();
+    press_head(&mut rt, TONE);
+    let tone = instance_in(&rt, TONE);
+    set_contrast(&mut rt, tone, 0.5);
+    press_head(&mut rt, PRESENCE);
+    press(&mut rt, Key::Command('z'), ctrl(false));
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    assert_eq!(stack_len(&rt), 0);
+    assert!(unfolded(&rt, TONE) && unfolded(&rt, PRESENCE));
+    assert_eq!(contrast_of(&rt, instance_in(&rt, TONE)), Some(0.0));
+    press(&mut rt, Key::Command('z'), ctrl(true));
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    assert_eq!(
+        instance_in(&rt, TONE),
+        tone,
+        "redo shows the tool it restored"
+    );
+    assert_eq!(contrast_of(&rt, tone), Some(0.5));
+    assert!(unfolded(&rt, TONE) && unfolded(&rt, PRESENCE));
+}
+
+#[test]
+fn escape_folds_only_the_active_section() {
+    let mut rt = desk();
+    press_head(&mut rt, TONE);
+    press_head(&mut rt, PRESENCE);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(unfolded(&rt, TONE) && !unfolded(&rt, PRESENCE));
+    assert_eq!(rt.state.lib.screen(), crate::library_ui::Screen::Editor);
+}
+
+#[test]
+fn the_edit_tab_and_mask_adjustments_each_remember_their_own_sections() {
+    let mut rt = desk();
+    press_head(&mut rt, TONE);
+    step(&mut rt, "desk-tab-masks");
+    step(&mut rt, "desk-mask-new");
+    assert!(!unfolded(&rt, TONE), "the mask's Tone was never opened");
+    press_head(&mut rt, PRESENCE);
+    step(&mut rt, "desk-mask-new");
+    assert!(
+        unfolded(&rt, PRESENCE),
+        "another mask keeps the section open"
+    );
+    let presence = instance_in(&rt, PRESENCE);
+    let open_mask = rt.state.masks.open_mask().expect("the new mask is open");
+    let pending = rt.state.session.doc.find_pending(presence);
+    assert_eq!(
+        pending.map(|p| p.place()),
+        Some(crate::Place::Mask(open_mask)),
+        "and edits the mask that is open"
+    );
+    step(&mut rt, "desk-tab-edit");
+    assert!(unfolded(&rt, TONE) && !unfolded(&rt, PRESENCE));
+}
+
+#[test]
+fn a_mask_part_stays_open_while_tool_sections_open_and_are_edited() {
+    let mut rt = desk();
+    step(&mut rt, "desk-tab-masks");
+    step(&mut rt, "desk-mask-new");
+    let mask = masks_of(&rt)[0];
+    click_held(&mut rt, &crate::desktop::keys::desk_mask_add(mask));
+    click_held(&mut rt, "desk-popup-item-bitmvk.mask.radial");
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    let part = rt.state.masks.open_layer().expect("the new part is open");
+    press_head(&mut rt, TONE);
+    assert!(unfolded(&rt, TONE));
+    assert_eq!(rt.state.masks.open_layer(), Some(part));
+    let tone = instance_in(&rt, TONE);
+    set_contrast(&mut rt, tone, 0.5);
+    assert_eq!(contrast_of(&rt, tone), Some(0.5));
+    assert_eq!(rt.state.masks.open_layer(), Some(part));
+}
+
+#[test]
+fn the_instance_switcher_of_a_section_beside_the_active_one_switches_that_section() {
+    let mut rt = desk();
+    let (first, second) = add_second_tone(&mut rt);
+    press_head(&mut rt, PRESENCE);
+    assert_eq!(instance_in(&rt, TONE), second);
+    step(&mut rt, &crate::tool_panel::keys::instance_dropdown(&TONE));
+    step(&mut rt, &crate::tool_panel::keys::instance_option(first));
+    assert_eq!(instance_in(&rt, TONE), first);
+    press_head(&mut rt, CURVES);
+    assert_eq!(instance_in(&rt, TONE), first, "it keeps the one picked");
+    assert!(unfolded(&rt, TONE) && unfolded(&rt, PRESENCE));
+}
+
+#[test]
+fn a_curve_section_beside_the_active_one_gets_its_histogram() {
+    let mut rt = desk();
+    press_head(&mut rt, CURVES);
+    press_head(&mut rt, TONE);
+    let (curves, tone) = (instance_in(&rt, CURVES), instance_in(&rt, TONE));
+    let drawn = |rt: &Rt| rt.state.curve_histogram_for(curves).cloned();
+    let before = drawn(&rt).expect("the open curves have a histogram");
+    set_contrast(&mut rt, tone, 0.8);
+    let after = drawn(&rt).expect("it is still there");
+    assert!(
+        !std::sync::Arc::ptr_eq(&before, &after),
+        "it follows an edit made below it"
+    );
+}
+
+#[test]
+fn deleting_the_tool_of_an_open_section_leaves_the_section_open_and_unused() {
+    let mut rt = desk();
+    press_head(&mut rt, TONE);
+    let tone = instance_in(&rt, TONE);
+    set_contrast(&mut rt, tone, 0.5);
+    press_head(&mut rt, PRESENCE);
+    rt.update(|s, _| crate::remove_entry(s, tone));
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    rt.frame(1.0);
+    assert!(unfolded(&rt, TONE) && unfolded(&rt, PRESENCE));
+    assert_eq!(contrast_of(&rt, instance_in(&rt, TONE)), Some(0.0));
+    assert_eq!(stack_len(&rt), 0);
 }

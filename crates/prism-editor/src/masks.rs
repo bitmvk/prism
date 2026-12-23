@@ -1071,7 +1071,7 @@ pub(crate) fn back(s: &mut State) -> bool {
         return true;
     }
     if crate::panel_view(s) != PanelView::Hidden {
-        s.close_panels();
+        s.fold_the_open_tool_and_close_the_panels();
         return true;
     }
     leave(s)

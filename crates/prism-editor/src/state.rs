@@ -109,7 +109,7 @@ pub struct State {
     pub(crate) hook_failures: RefCell<crate::hook_failures::HookFailures>,
     pub(crate) lens_warp_available:
         RefCell<Option<(prism_core::edit::SourceRef, EngineEpoch, [bool; 2])>>,
-    pub(crate) prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
+    pub(crate) prefix_sig_cache: RefCell<HashMap<InstanceId, CachedPrefixSig>>,
     pub(crate) preview_asks: crate::preview::Preview,
     pub(crate) photo_loader: crate::photo_loader::PhotoLoader,
     pub(crate) icons: crate::Icons,
@@ -244,7 +244,7 @@ impl State {
             vignette_source: RefCell::new(None),
             hook_failures: RefCell::default(),
             lens_warp_available: RefCell::new(None),
-            prefix_sig_cache: RefCell::new(None),
+            prefix_sig_cache: RefCell::default(),
             preview_asks: crate::preview::Preview::default(),
             photo_loader: crate::photo_loader::PhotoLoader::default(),
             icons,
@@ -281,42 +281,67 @@ impl State {
     }
 
     pub(crate) fn open_tool_id(&self) -> Option<InstanceId> {
-        self.session.doc.open_tool().id()
+        self.session.doc.open_tool().map(|tool| tool.id())
     }
 
     pub(crate) fn open_committed_tool(&self) -> Option<InstanceId> {
-        self.session.doc.open_tool().committed()
+        self.session.doc.open_tool()?.committed()
     }
 
     pub(crate) fn open_the_committed_tool(&mut self, id: InstanceId) {
-        self.clear_pending();
         if self.open_committed_tool() != Some(id) {
             self.end_drags();
             self.end_original_hold();
+            self.set_the_open_tool_aside_if_its_section_stays_open();
         }
         self.session.doc.open_the_committed(id);
-        if let Some(inst) = self.find_instance(id) {
-            self.last_tool = Some(inst.tool().clone());
-        }
+        self.note_the_tool_opened(id);
     }
 
     pub(crate) fn close_the_tool(&mut self) {
-        self.clear_pending();
+        self.leave_the_pending_tool();
         if self.open_committed_tool().is_some() {
             self.end_drags();
             self.end_original_hold();
+            self.set_the_open_tool_aside_if_its_section_stays_open();
         }
-        self.session.doc.close_the_committed();
     }
 
     pub(crate) fn open_pending(&mut self, def: &ToolDef) {
         self.close_the_tool();
         let place = place(self);
-        let Some(inst) = self.session.doc.mint_pending(def, place) else {
+        let Some(id) = self.session.doc.mint_pending(def, place).map(|i| i.id()) else {
             return;
         };
-        self.last_tool = Some(inst.tool().clone());
+        self.note_the_tool_opened(id);
         self.end_drags();
+    }
+
+    pub(crate) fn bring_the_tool_forward(&mut self, id: InstanceId) {
+        if self.session.doc.bring_forward(id) {
+            eyedropper::disarm(self);
+            self.instance_menu = false;
+            self.note_the_tool_opened(id);
+        }
+    }
+
+    fn note_the_tool_opened(&mut self, id: InstanceId) {
+        if let Some(tool) = self.find_instance(id).map(|i| i.tool().clone()) {
+            desktop::tool_list::open_the_section_of(self, &tool);
+            self.last_tool = Some(tool);
+        }
+    }
+
+    fn set_the_open_tool_aside_if_its_section_stays_open(&mut self) {
+        let stays = self
+            .open_tool_id()
+            .and_then(|id| self.find_instance(id))
+            .is_some_and(|inst| desktop::tool_list::its_section_is_open(self, inst.tool()));
+        if stays {
+            self.session.doc.set_the_open_tool_aside();
+        } else {
+            self.session.close_the_open_tool();
+        }
     }
 
     pub(crate) fn open_the_tool_a_stand_in_stood_for(&mut self, id: InstanceId) {
@@ -344,6 +369,14 @@ impl State {
         }
     }
 
+    pub(crate) fn fold_the_open_tool_and_close_the_panels(&mut self) {
+        let open = self.open_tool_id().and_then(|id| self.find_instance(id));
+        if let Some(tool) = open.map(|inst| inst.tool().clone()) {
+            desktop::tool_list::close_the_section_of(self, &tool);
+        }
+        self.close_panels();
+    }
+
     pub(crate) fn close_panels(&mut self) {
         self.close_the_tool();
         self.close_the_panels_beside_the_tool();
@@ -359,7 +392,7 @@ impl State {
         if !self.a_tool_or_panel_is_open() {
             return false;
         }
-        self.close_panels();
+        self.fold_the_open_tool_and_close_the_panels();
         true
     }
 
@@ -373,12 +406,9 @@ impl State {
         tool_row::end_pins_editing(self);
     }
 
-    pub(crate) fn pending_place(&self, id: InstanceId) -> Option<Place> {
-        self.session.doc.pending_place(id)
-    }
-
-    pub(crate) fn clear_pending(&mut self) {
-        if self.session.drop_pending().is_some() {
+    pub(crate) fn leave_the_pending_tool(&mut self) {
+        if self.session.doc.pending().is_some() {
+            self.set_the_open_tool_aside_if_its_section_stays_open();
             self.end_drags();
         }
     }
@@ -406,12 +436,10 @@ impl State {
     }
 
     pub(crate) fn find_instance(&self, id: InstanceId) -> Option<&Instance> {
-        if let Some(p) = self.session.doc.pending()
-            && p.id() == id
-        {
-            return Some(p);
+        match self.session.doc.find_pending(id) {
+            Some(pending) => Some(pending.instance()),
+            None => self.session.doc.find_committed(id),
         }
-        self.session.doc.find_committed(id)
     }
 
     pub(crate) fn instance_ctx(&self, id: InstanceId) -> Option<Ctx> {
@@ -509,15 +537,15 @@ impl State {
 
     pub(crate) fn commit_pending<T>(
         &mut self,
+        id: InstanceId,
         change: Change,
         set: impl FnOnce(&mut Instance) -> Result<(), T>,
     ) -> Option<Result<(), T>> {
         let eng = self.engine.cloned()?;
-        let id = self.session.doc.pending()?.id();
         self.matrix_taps.forget();
         let out = self
             .session
-            .commit_pending(ByAStateApplier(()), &eng, change, set)?;
+            .commit_pending(ByAStateApplier(()), id, &eng, change, set)?;
         if out.is_ok() {
             self.session.jobs.curve_histograms.promote_pending(id);
             self.after_document_change();
