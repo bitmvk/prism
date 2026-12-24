@@ -1530,7 +1530,7 @@ fn answer_a_view_step(s: &mut State, tx: &mut Tx, step: impl FnOnce(&mut State, 
 }
 
 pub(crate) fn a_tool_reads_the_touches_on_the_photo(s: &State) -> bool {
-    eyedropper::any_armed(s) || color_pick::takes_the_photo(s)
+    eyedropper::any_armed(s)
 }
 
 pub(crate) fn tap_closes_panel(s: &State) -> bool {
@@ -2002,15 +2002,15 @@ pub(crate) fn photo_stage(
         let mut canvas_input = None;
         let showing_original = s.session.original.holding() && original_pixels_ready;
         if !showing_original {
-            scale_layer = scale_layer.children(crate::framing::overlay(s, lay));
+            scale_layer = scale_layer
+                .children(color_pick::area(s, lay))
+                .children(crate::framing::overlay(s, lay));
         }
         if let Some((visuals, input)) = canvas(showing_original) {
             scale_layer = scale_layer.child(visuals);
             canvas_input = Some(input);
         }
-        canvas_input = eyedropper::input(s, lay)
-            .or_else(|| color_pick::input(s, lay))
-            .or(canvas_input);
+        canvas_input = eyedropper::input(s, lay).or(canvas_input);
         let pan_layer = el()
             .key("preview-pan")
             .absolute(0.0, 0.0)

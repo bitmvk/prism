@@ -22,7 +22,9 @@ pub(crate) enum Ramp {
     Wheel,
     HueStrip,
     HueAndSaturation {
-        hues: [i32; 3],
+        lightness_percent: i32,
+        chroma_percent: i32,
+        hue: i32,
     },
     LuminanceStrip {
         hue: i32,

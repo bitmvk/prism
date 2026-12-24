@@ -1,7 +1,10 @@
 use crate::common;
 use common::*;
+use prism_core::render::{Coverage, NEVER_STALE, Render};
 use prism_core::testing::Gaussian;
-use prism_core::{Engine, ParamValue, Params, RenderScale, Size};
+use prism_core::{
+    Combine, Engine, ParamValue, Params, RenderRequest, RenderScale, Size, StackEntry,
+};
 
 const TOOL: &str = "bitmvk.hsl";
 const BAND_HUES: [f32; 8] = [25.0, 55.0, 100.0, 140.0, 195.0, 255.0, 295.0, 340.0];
@@ -316,4 +319,163 @@ fn adjusted_tiles_match_the_whole() {
             rec
         });
     }
+}
+
+const TEAL_HUE: f32 = 195.0;
+const TEAL: [f32; 3] = [0.6, 0.09, TEAL_HUE];
+
+#[derive(Clone, Copy)]
+struct Picked {
+    color: [f32; 3],
+    tolerance: f32,
+    change: Band,
+}
+
+const DARKER: Band = Band {
+    hue: 0.0,
+    sat: 0.0,
+    lum: -50.0,
+};
+
+fn picked_teal(tolerance: f32, change: Band) -> Picked {
+    Picked {
+        color: wide_from_oklch(TEAL),
+        tolerance,
+        change,
+    }
+}
+
+fn set_picked(p: &mut Params, picked: &[Picked]) {
+    let items = picked.iter().map(|picked| {
+        let Band { hue, sat, lum } = picked.change;
+        let floats = [
+            ("tolerance", picked.tolerance),
+            ("hue", hue),
+            ("sat", sat),
+            ("lum", lum),
+        ];
+        ParamValue::Struct(
+            floats
+                .map(|(key, v)| (key.to_string(), ParamValue::Float(v)))
+                .into_iter()
+                .chain([("color".to_string(), ParamValue::Color(picked.color))])
+                .collect(),
+        )
+    });
+    p.set("picked", ParamValue::List(items.collect()));
+}
+
+fn with_picked(eng: &Engine, color: [f32; 3], picked: &[Picked]) -> [f32; 3] {
+    let pixels = wide_pixels_through(eng, TOOL, PATCH, |_, _| color, |p| set_picked(p, picked));
+    pixels[(PATCH.w * PATCH.h / 2 + PATCH.w / 2) as usize]
+}
+
+#[test]
+fn a_picked_color_changes_at_any_exposure_and_other_colors_stay_exactly() {
+    let eng = engine();
+    let teal = wide_from_oklch(TEAL);
+    let change = Band {
+        hue: 100.0,
+        sat: -50.0,
+        lum: -50.0,
+    };
+    let picked = [picked_teal(25.0, change)];
+    for exposure in [0.05f32, 1.0, 4.0] {
+        let lit = teal.map(|v| v * exposure);
+        let out = with_picked(&eng, lit, &picked).map(|v| v / exposure);
+        let stops = (wide_luminance(out) / wide_luminance(teal)).log2();
+        let [_, chroma, hue] = wide_oklch(out);
+        assert!(stops < -0.8, "at {exposure}: only {stops} stops darker");
+        assert!(chroma < 0.6 * TEAL[1], "at {exposure}: chroma is {chroma}");
+        let moved = hue_difference(hue, TEAL_HUE);
+        assert!((40.0..46.0).contains(&moved), "at {exposure}: {moved}");
+    }
+    for other in [[0.6, 0.09, 25.0], [0.6, 0.0, 0.0], [0.6, 0.09, 260.0]] {
+        let color = wide_from_oklch(other);
+        assert_eq!(with_picked(&eng, color, &picked), color, "{other:?}");
+    }
+}
+
+#[test]
+fn every_picked_color_keeps_its_own_change() {
+    let eng = engine();
+    let orange = wide_from_oklch([0.6, 0.09, 55.0]);
+    let brighter = Band {
+        lum: 50.0,
+        ..Band::default()
+    };
+    let picked = [
+        picked_teal(25.0, DARKER),
+        Picked {
+            color: orange,
+            tolerance: 25.0,
+            change: brighter,
+        },
+    ];
+    let teal = wide_from_oklch(TEAL);
+    assert_near(
+        with_picked(&eng, teal, &picked),
+        teal.map(|v| v * 0.5),
+        1e-3,
+        "teal, a stop darker",
+    );
+    assert_near(
+        with_picked(&eng, orange, &picked),
+        orange.map(|v| v * 2.0),
+        1e-3,
+        "orange, a stop brighter",
+    );
+}
+
+#[test]
+fn tolerance_takes_in_more_hues_but_never_a_grey() {
+    let eng = engine();
+    let darkened_by = |lch: [f32; 3], tolerance: f32| {
+        let color = wide_from_oklch(lch);
+        let out = with_picked(&eng, color, &[picked_teal(tolerance, DARKER)]);
+        -(wide_luminance(out) / wide_luminance(color)).log2()
+    };
+    let near = [0.6, 0.09, TEAL_HUE + 20.0];
+    assert!(darkened_by(near, 15.0) < 1e-3);
+    assert!((0.05..0.95).contains(&darkened_by(near, 30.0)));
+    assert!(darkened_by(near, 60.0) > 0.99);
+    assert!(darkened_by([0.6, 0.005, TEAL_HUE], 100.0) < 1e-3, "a grey");
+    assert!(
+        darkened_by([0.6, 0.05, TEAL_HUE], 25.0) > 0.99,
+        "a pale teal"
+    );
+}
+
+#[test]
+fn the_picked_color_mask_covers_exactly_what_a_picked_color_changes() {
+    const SWEEP: Size = Size { w: 180, h: 8 };
+    let eng = engine();
+    let scene = |x: u32, _| wide_from_oklch([0.6, 0.09, x as f32 * 2.0]);
+    let picked = picked_teal(40.0, DARKER);
+    let out = wide_pixels_through(&eng, TOOL, SWEEP, scene, |p| set_picked(p, &[picked]));
+    let mut rec = wide_gamut_record(&eng, "sweep", SWEEP, scene);
+    let area = inst(&eng, &mut rec, "bitmvk.mask.picked_color", |p| {
+        p.set("color", picked.color);
+        p.set("tolerance", picked.tolerance);
+    });
+    let mask = masked(&mut rec, "", vec![layer(area, Combine::Add)], vec![]);
+    let id = mask.id();
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(mask))
+    });
+    let request = Render::preview(RenderRequest::full(RenderScale::SOURCE), NEVER_STALE);
+    let ((_, covered), _) = eng.render(&rec, &request, Coverage(id)).unwrap();
+    let mut whole = 0;
+    for x in 0..SWEEP.w as usize {
+        let lit = wide_luminance(scene(x as u32, 0));
+        let changed = -(wide_luminance(out[x]) / lit).log2();
+        whole += usize::from(changed > 0.99);
+        assert!(
+            (changed - covered[x]).abs() < 0.01,
+            "at {} degrees: changed {changed}, covered {}",
+            x * 2,
+            covered[x]
+        );
+    }
+    assert!((10..40).contains(&whole), "{whole} columns change whole");
 }

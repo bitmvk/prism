@@ -1,4 +1,5 @@
 use crate::UiIcon;
+use crate::color_pick;
 use crate::document::DrawnVersion;
 use crate::document::Progress;
 use crate::fit_size::FitRoom;
@@ -6,6 +7,7 @@ use crate::geometry::StagePt;
 use crate::gpu_image::GpuImage;
 use crate::jobs::{AppWake, Background};
 use crate::masks::{self, Mapping, full};
+use crate::widgets::BeforeAndAfter;
 use crate::{
     Ctl, PREVIEW_LONG_EDGE, PanelView, StageLayout, State, ToastKind, current_value, guard,
     history, panel_view, set_param_value, widgets,
@@ -28,12 +30,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const PICK_SQUARE_SIDE_PREVIEW_PX: f32 = 3.0;
 const LOUPE_RADIUS_PT: f32 = 24.0;
 const LOUPE_OFFSET_FROM_FINGER_PT: f32 = 64.0;
-const MIN_SECS_BETWEEN_PREVIEW_STARTS: f64 = 0.1;
+pub(crate) const MIN_SECS_BETWEEN_PREVIEW_STARTS: f64 = 0.1;
 const BUTTON_TOUCH_AREA_PT: f32 = 48.0;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Pick {
     Param(ParamPath),
     Hook,
+    OneMorePickedColor,
+}
+
+impl Pick {
+    fn stays_armed_after_a_pick(&self) -> bool {
+        *self == Pick::OneMorePickedColor
+    }
 }
 
 pub(crate) struct Eyedropper {
@@ -58,6 +67,7 @@ struct Sample {
     rgb: Option<[f32; 3]>,
     dirty: bool,
     previewed: Option<[i32; 3]>,
+    is_lifted: bool,
 }
 
 struct Job {
@@ -109,6 +119,16 @@ fn is_armed(s: &State, id: InstanceId, pick: &Pick) -> bool {
 
 pub(crate) fn any_armed(s: &State) -> bool {
     armed(s).is_some()
+}
+
+pub(crate) fn instance_armed_with(s: &State, pick: &Pick) -> Option<InstanceId> {
+    Some(armed(s).filter(|a| a.pick == *pick)?.id)
+}
+
+pub(crate) fn color_under_the_finger(s: &State, id: InstanceId) -> Option<[f32; 3]> {
+    let a = armed(s).filter(|a| a.id == id)?;
+    let sample = a.sample.as_ref()?;
+    sample.rgb.filter(|_| sample.frame_pos.is_some())
 }
 
 pub(crate) fn arm(s: &mut State, id: InstanceId, pick: Pick) {
@@ -166,6 +186,7 @@ fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut T
                 rgb: None,
                 dirty: false,
                 previewed: None,
+                is_lifted: false,
             });
         }
     }
@@ -188,21 +209,26 @@ fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut T
         return;
     }
     let pos = sample.frame_pos.filter(|_| !d.cancelled());
-    a.sample = None;
+    let (id, pick) = (a.id, a.pick.clone());
+    let shows_the_sample_until_it_is_applied = pick.stays_armed_after_a_pick() && pos.is_some();
+    match shows_the_sample_until_it_is_applied {
+        true => (sample.is_lifted, sample.dirty) = (true, false),
+        false => a.sample = None,
+    }
     s.eyedropper.preview_req.cancel();
-    if let Some(pos) = pos
-        && let Some(a) = s.eyedropper.armed.take()
-    {
-        if !masks::overlay_follows(s) {
-            masks::clear_preview(s);
-        }
-        request(s, a.id, pos, Some(a.pick));
-    } else {
+    let Some(pos) = pos else {
+        return masks::clear_preview(s);
+    };
+    if !pick.stays_armed_after_a_pick() {
+        s.eyedropper.armed = None;
+    }
+    if !masks::overlay_follows(s) {
         masks::clear_preview(s);
     }
+    request(s, id, pos, Some(pick));
 }
 
-pub(crate) fn mapping(s: &State, id: InstanceId) -> Option<Mapping> {
+fn mapping(s: &State, id: InstanceId) -> Option<Mapping> {
     let eng = s.engine.get()?;
     Mapping::new(eng, s.session.doc.snapshot_with(id, eng.registry())?, id)
 }
@@ -249,7 +275,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     });
 }
 
-pub(crate) fn sample_color<T>(
+fn sample_color<T>(
     eng: &Engine,
     rec: &EditRecord,
     input: T,
@@ -330,6 +356,13 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
         }
     }
     changed |= poll_preview(s, tx);
+    if !s.eyedropper.req.is_pending()
+        && let Some(a) = &mut s.eyedropper.armed
+        && a.sample.as_ref().is_some_and(|sample| sample.is_lifted)
+    {
+        a.sample = None;
+        changed = true;
+    }
     if !s.eyedropper.req.is_pending()
         && let Some(a) = &mut s.eyedropper.armed
         && let Some(sample) = &mut a.sample
@@ -525,6 +558,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
             working.to_xyz_d65().apply(rgb.map(f64::from)),
             is_raw,
         ),
+        Pick::OneMorePickedColor => color_pick::pick(s, id, rgb),
     }
 }
 
@@ -684,15 +718,26 @@ pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
         .on_drag(move |s: &mut State, d: &mut Drag, tx| drag(s, d, aspect, tx));
     if let (Some(sample), Some(rec)) = (&a.sample, s.session.doc.rec())
         && sample.frame_pos.is_some()
+        && !sample.is_lifted
     {
         let working = rec.working();
-        let fill = (sample.rgb).map(|rgb| widgets::on_screen(&working, rgb));
+        let fill = (sample.rgb).map(|rgb| {
+            let before = widgets::on_screen(&working, rgb);
+            let after = match a.pick {
+                Pick::OneMorePickedColor => color_pick::changed(s, a.id, rgb),
+                Pick::Param(_) | Pick::Hook => None,
+            };
+            BeforeAndAfter {
+                before,
+                after: after.unwrap_or(before),
+            }
+        });
         input = input.child(loupe(sample.at_stage_pt, fill));
     }
     Some(input)
 }
 
-pub(crate) fn loupe(StagePt { x, y }: StagePt, fill: Option<Color>) -> El {
+fn loupe(StagePt { x, y }: StagePt, fill: Option<BeforeAndAfter>) -> El {
     let up = y > LOUPE_OFFSET_FROM_FINGER_PT + LOUPE_RADIUS_PT;
     full(el().key(keys::LOUPE))
         .shape_with(move |_, _| {
@@ -711,8 +756,8 @@ pub(crate) fn loupe(StagePt { x, y }: StagePt, fill: Option<Color>) -> El {
                     .stroke(pts, 2.0, Color::WHITE)
             };
             let mut s = Shape::new();
-            if let Some(c) = fill {
-                s = s.fill(widgets::circle(disc, LOUPE_RADIUS_PT), c);
+            if let Some(colors) = fill {
+                s = colors.fill_a_disc(s, disc, LOUPE_RADIUS_PT);
             }
             let s = ring(s, disc, LOUPE_RADIUS_PT);
             ring(s, [x, y], 5.0)
@@ -751,6 +796,7 @@ pub(crate) fn scene(s: &mut State) {
             rgb,
             dirty: false,
             previewed: None,
+            is_lifted: false,
         });
     }
 }

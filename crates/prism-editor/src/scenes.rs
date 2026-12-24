@@ -122,23 +122,18 @@ pub fn scene_photo(s: &mut State) {
     if let Ok(shown) = std::env::var("PRISM_SNAP_HSL") {
         add_tool(s, &ToolId::new("bitmvk.hsl"));
         let id = s.open_committed_tool().expect("hsl selected");
-        let picked_hue = (shown.strip_prefix("pick")).map(str::parse::<f32>);
-        let bands = match picked_hue {
-            Some(hue) => crate::color_pick::scene(s, id, hue.ok()),
+        match shown.strip_prefix("pick") {
+            Some(hues) => {
+                let hues: Vec<f32> = hues.split(',').filter_map(|h| h.parse().ok()).collect();
+                crate::color_pick::scene(s, id, &hues);
+            }
             None => {
                 let band = shown.parse::<usize>().unwrap_or(1);
                 s.session.picks.select_band(id, "bands", band);
-                vec![band]
-            }
-        };
-        for (i, band) in bands.into_iter().enumerate() {
-            for (field, v) in [
-                ("hue", 18.0 + 12.0 * i as f32),
-                ("sat", 32.0),
-                ("lum", -12.0),
-            ] {
-                let path = ParamPath::parse(&format!("bands.{band}.{field}")).unwrap();
-                set(s, &path, ParamValue::Float(v));
+                for (field, v) in [("hue", 18.0), ("sat", 32.0), ("lum", -12.0)] {
+                    let path = ParamPath::parse(&format!("bands.{band}.{field}")).unwrap();
+                    set(s, &path, ParamValue::Float(v));
+                }
             }
         }
     }

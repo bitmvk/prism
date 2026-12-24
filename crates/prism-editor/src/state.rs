@@ -297,7 +297,6 @@ impl State {
         self.slider_taps.forget();
         self.matrix_taps.forget();
         crate::photo_adjust::clear(self);
-        self.color_pick.forget_the_press();
         crate::history::gesture_settled(self);
     }
 
@@ -445,7 +444,6 @@ impl State {
     pub(crate) fn close_what_belongs_to_the_photo_being_left(&mut self) {
         value_entry::close(self);
         crate::photo_adjust::reset(self);
-        self.color_pick.forget_the_press();
         rename::close(self);
         self.masks.reset();
         eyedropper::disarm(self);

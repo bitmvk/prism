@@ -1,37 +1,65 @@
 use super::{
-    ColorBands, HslTrackKind, Picked, PickedColor, Shift, keys, shift_the_picked_color, turn_off,
-    turn_on,
+    AreaIs, Change, Oklch, Part, PickedColor, PickedList, Shown, add_the_next_touch,
+    change_the_selected, colors_in, is_picking, keys, put_back_the_selected, remove_the_selected,
+    select, turn_on,
 };
 use crate::document::Progress;
+use crate::haptics::Feel;
 use crate::ramp_bakes::Ramp;
-use crate::tool_panel::Ctl;
-use crate::widgets::{self, BAND_CELL_H, BAND_DISC_D, DRAG_SLOP};
-use crate::{ButtonFeel, IntoButton, State, UiIcon, icon, type_};
-use prism_core::Params;
+use crate::tool_panel::{Ctl, ParamSlider};
+use crate::value_format::ValueFormat;
+use crate::widgets::{self, BAND_CELL_H, BAND_DISC_D, BANDS_IN_A_ROW, CONTROL_LABEL_H, DRAG_SLOP};
+use crate::{
+    ButtonFeel, Field, IntoButton, State, UNAVAILABLE_OPACITY, UiIcon, eyedropper, icon, type_,
+};
 use prism_core::edit::InstanceId;
+use prism_core::params::{ParamKind, ParamUnit};
 use rune::{Color, Drag, El, Phase, Pixels, Shape, TextStyle, Tx, col, el, row, text, tok};
+use std::f32::consts::TAU;
 
 const GAP: f32 = 12.0;
 const ABOVE: f32 = 6.0;
 const FIELD_MAX_W: f32 = 174.0;
-const FIELD_MIN_W: f32 = 110.0;
-const FIELD_MAX_H: f32 = 146.0;
-const FIELD_MIN_H: f32 = 96.0;
+const FIELD_MIN_W: f32 = 130.0;
+const FIELD_H: f32 = 146.0;
 const STRIP_W: f32 = 26.0;
-const VALUES_MIN_W: f32 = 140.0;
+const BESIDE_MIN_W: f32 = 140.0;
 const RADIUS: f32 = 12.0;
 const HANDLE_R: f32 = 11.0;
 const HANDLE_FROM_THE_EDGE: f32 = 13.0;
-const VALUE_W: f32 = 38.0;
 const VALUE_ROW_H: f32 = 21.0;
+const TOLERANCE_TRACK_H: f32 = 22.0;
+const ACTION_H: f32 = 30.0;
+const ACTION_TOUCH_H: f32 = 44.0;
+const REMOVE_W: f32 = 34.0;
 const SMALL: TextStyle = TextStyle::new(12.0, 500.0);
+const FIELD_BAKE_PX: [u32; 2] = [32, 32];
+const STRIP_BAKE_PX: [u32; 2] = [32, 64];
+const DASHES_AROUND_A_FREE_PLACE: usize = 10;
 
-pub(crate) fn button(ctl: &Ctl) -> El {
+pub(crate) fn button(ctl: &Ctl, a_fixed_band_is_changed: bool) -> Option<El> {
     const LABEL: &str = "Pick a color from the photo";
     let (s, id) = (ctl.state, ctl.id);
+    PickedList::of_the_tool(s, id)?;
     let t = tok::theme(true);
-    let on = s.session.picks.picked_color(id).is_some();
+    let on = is_picking(s, id);
     let accent = tok::accent(0, true);
+    let the_other_side_changes_the_photo = match on {
+        true => a_fixed_band_is_changed,
+        false => (s.find_instance(id)).is_some_and(|i| {
+            colors_in(i.params())
+                .iter()
+                .any(PickedColor::changes_the_photo)
+        }),
+    };
+    let mark = the_other_side_changes_the_photo.then(|| {
+        el().size(8.0, 8.0)
+            .absolute(BAND_DISC_D + 4.0 - 5.0, -3.0)
+            .radius(4.0)
+            .fill(accent)
+            .border(1.5, t.bg)
+            .a11y_hidden()
+    });
     let face = el()
         .size(BAND_DISC_D + 4.0, BAND_DISC_D)
         .radius(8.0)
@@ -39,8 +67,9 @@ pub(crate) fn button(ctl: &Ctl) -> El {
         .fill(if on { accent } else { t.control_off })
         .border(1.0, if on { accent } else { t.card_border })
         .a11y_hidden()
-        .child(icon(s, UiIcon::Pipette, 18.0));
-    row()
+        .child(icon(s, UiIcon::Pipette, 18.0))
+        .children(mark);
+    let button = row()
         .h(BAND_CELL_H)
         .center()
         .radius(12.0)
@@ -54,120 +83,189 @@ pub(crate) fn button(ctl: &Ctl) -> El {
         .child(face)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.instant();
-            if !turn_off(s) {
+            if is_picking(s, id) {
+                eyedropper::disarm(s);
+            } else {
                 turn_on(s, id);
             }
-        })
-}
-
-struct Shown<'a> {
-    bands: &'a ColorBands,
-    params: &'a Params,
-    color: &'a PickedColor,
-}
-
-impl Shown<'_> {
-    fn share_of_the_range(&self, part: HslTrackKind) -> f32 {
-        let (_, most) = self.bands.part(part).range;
-        self.bands.value_of_the_color(self.params, self.color, part) / most
-    }
-}
-
-pub(crate) fn rows(ctl: &Ctl, bands: &ColorBands, picked: &Picked) -> El {
-    let (s, id) = (ctl.state, ctl.id);
-    let shown = (picked.color())
-        .zip(s.find_instance(id))
-        .map(|(color, inst)| Shown {
-            bands,
-            params: inst.params(),
-            color,
         });
-    let field_h = (crate::panel_room(s) - BAND_CELL_H - ABOVE).clamp(FIELD_MIN_H, FIELD_MAX_H);
-    let beside_the_field = STRIP_W + VALUES_MIN_W + 2.0 * GAP;
-    let is_wide = ctl.width >= FIELD_MIN_W + beside_the_field;
+    Some(button.grow(1.0).min_w(0.0))
+}
+
+pub(crate) fn panel(ctl: &Ctl, a_fixed_band_is_changed: bool) -> Option<El> {
+    let (s, id) = (ctl.state, ctl.id);
+    if !is_picking(s, id) {
+        return None;
+    }
+    let shown = Shown::now(s, id)?;
+    let selected = shown.picks.selected();
+    let is_wide = ctl.width >= FIELD_MIN_W + STRIP_W + BESIDE_MIN_W + 2.0 * GAP;
     let field_w = match is_wide {
-        true => (ctl.width - beside_the_field).min(FIELD_MAX_W),
+        true => (ctl.width - STRIP_W - BESIDE_MIN_W - 2.0 * GAP).min(FIELD_MAX_W),
         false => ctl.width - STRIP_W - GAP,
     };
-    let field = match &shown {
-        Some(shown) => field(ctl, shown, [field_w, field_h]),
-        None => no_color(picked, [field_w, field_h]),
+    let field = match selected {
+        Some(color) => field(ctl, &shown, color, field_w),
+        None => nothing_picked(field_w),
     };
     let color = row()
         .gap(GAP)
         .child(field)
-        .child(luminance_strip(ctl, shown.as_ref(), field_h));
-    let values = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .children(values(bands, shown.as_ref()));
+        .child(luminance_strip(ctl, selected));
+    let beside_w = match is_wide {
+        true => ctl.width - field_w - STRIP_W - 2.0 * GAP,
+        false => ctl.width,
+    };
+    let values = Part::ALL.map(|part| value(part, selected.map(|c| c.change.of(part)), is_wide));
+    let values = match is_wide {
+        true => col().w_full().children(values),
+        false => row().w_full().justify_between().children(values),
+    };
+    let settings = col()
+        .w(beside_w)
+        .gap(4.0)
+        .child(values)
+        .child(tolerance(ctl, &shown, beside_w))
+        .child(actions(ctl, selected.is_some()));
     let both = match is_wide {
-        true => row().gap(GAP).center_y(),
+        true => row().gap(GAP),
         false => col().gap(ABOVE),
     };
-    both.w_full().pt(ABOVE).child(color).child(values)
+    let swatches = swatches(ctl, &shown).children(button(ctl, a_fixed_band_is_changed));
+    let rows = both.w_full().pt(ABOVE).child(color).child(settings);
+    Some(col().w_full().child(swatches).child(rows))
 }
 
-fn no_color(picked: &Picked, [w, h]: [f32; 2]) -> El {
+fn swatches(ctl: &Ctl, shown: &Shown) -> El {
+    let id = ctl.id;
+    let accent = tok::accent(0, true);
+    let disc = |ring: f32, color: Color| {
+        el().size(BAND_DISC_D, BAND_DISC_D)
+            .radius(BAND_DISC_D * 0.5)
+            .center()
+            .border(ring, color)
+            .a11y_hidden()
+    };
+    const SELECTED_RING: f32 = 2.5;
+    let center = [BAND_DISC_D * 0.5; 2];
+    let selected = shown.picks.selected_index();
+    let picked = shown.picks.colors.iter().enumerate().map(|(i, color)| {
+        let colors = shown.before_and_after(color);
+        let (ring, ring_color) = match Some(i) == selected {
+            true => (SELECTED_RING, accent),
+            false => (1.0, Color::WHITE.alpha(0.18)),
+        };
+        let fill = move |_, _| colors.fill_a_disc(Shape::new(), center, center[0] - ring);
+        let label = format!("Select picked color {}", i + 1);
+        let disc = disc(ring, ring_color).shape_with(fill);
+        widgets::band_cell(keys::swatch(id, i), label, disc, false)
+            .on_press(move |s: &mut State| select(s, i))
+    });
+    let one_more = shown.picks.offers_a_new_color(&shown.list).then(|| {
+        let disc = match selected {
+            None => disc(SELECTED_RING, accent),
+            Some(_) => disc(0.0, accent).shape_with(move |_, _| dashed_circle(center)),
+        };
+        let disc = disc.child(icon(ctl.state, UiIcon::Add, 14.0));
+        let label = "Pick one more color".to_string();
+        widgets::band_cell(keys::one_more(id), label, disc, false).on_press(add_the_next_touch)
+    });
+    let cells: Vec<El> = picked.chain(one_more).collect();
+    let free = BANDS_IN_A_ROW.saturating_sub(cells.len());
+    let free = (0..free).map(|_| el().h(BAND_CELL_H).a11y_hidden());
+    row().w_full().center_y().children(
+        cells
+            .into_iter()
+            .chain(free)
+            .map(|c| c.grow(1.0).min_w(0.0)),
+    )
+}
+
+fn dashed_circle([x, y]: [f32; 2]) -> Shape {
     let t = tok::theme(true);
-    let message = match picked {
-        Picked::Grey => ["No color here", "Touch another spot"],
-        Picked::NothingYet | Picked::Color(_) => ["Touch a color", "in the photo"],
-    };
-    let line = |line: &'static str| text(line).font(type_::LABEL).color(t.text).nowrap();
-    el().size(w, h)
-        .radius(RADIUS)
-        .center()
-        .fill(t.control_off)
-        .child(col().items_center().children(message.map(line)))
-}
-
-fn hue_ends(shown: &Shown) -> [f32; 3] {
-    [-1.0, 0.0, 1.0].map(|share| shown.bands.hue_moved_by(shown.color, share))
-}
-
-fn field_pixels(ctl: &Ctl, shown: &Shown, size: [f32; 2]) -> Pixels {
-    let [low, middle, high] = hue_ends(shown).map(f32::round);
-    let ramp = Ramp::HueAndSaturation {
-        hues: [low, middle, high].map(|hue| hue as i32),
-    };
-    ctl.state.ramps.get(ramp, px(ctl, size), |w, h| {
-        widgets::bake_area(w, h, |x, y| {
-            let end = if x < 0.5 { low } else { high };
-            let turned = (x * 2.0 - 1.0).abs() * widgets::hue_delta(middle, end);
-            let vivid = widgets::oklch_vivid(middle + turned);
-            widgets::grey_of(vivid).mix(vivid, 1.0 - y)
-        })
+    let r = BAND_DISC_D * 0.5 - 1.0;
+    let step = TAU / DASHES_AROUND_A_FREE_PLACE as f32;
+    let on_the_circle = |angle: f32| [x + r * angle.cos(), y + r * angle.sin()];
+    (0..DASHES_AROUND_A_FREE_PLACE).fold(Shape::new(), |shape, i| {
+        let from = i as f32 * step;
+        let dash = [0.0, 0.3, 0.6].map(|share| on_the_circle(from + share * step));
+        shape.stroke(dash.to_vec(), 1.5, t.text_secondary)
     })
 }
 
-fn strip_pixels(ctl: &Ctl, shown: &Shown, size: [f32; 2]) -> Pixels {
-    let hue = shown.color.hue.round();
+fn nothing_picked(w: f32) -> El {
+    let t = tok::theme(true);
+    let line = |line: &'static str| text(line).font(type_::LABEL).color(t.text).nowrap();
+    el().size(w, FIELD_H)
+        .radius(RADIUS)
+        .center()
+        .fill(t.control_off)
+        .child(
+            col()
+                .items_center()
+                .children(["Touch a color", "in the photo"].map(line)),
+        )
+}
+
+struct HuesAround {
+    lightness_percent: i32,
+    chroma_percent: i32,
+    hue: i32,
+}
+
+impl HuesAround {
+    fn of(shown: &Shown, color: &PickedColor) -> Self {
+        let color = Oklch::of(&shown.working, color.color);
+        let percent = |v: f32| (v * 100.0).round() as i32;
+        Self {
+            lightness_percent: percent(color.lightness.clamp(0.5, 0.75)),
+            chroma_percent: percent(color.chroma.clamp(0.1, 0.2)),
+            hue: color.hue.round() as i32,
+        }
+    }
+
+    fn color(&self, turn: f32, saturation: f32) -> Color {
+        rune::color::oklch(
+            self.lightness_percent as f32 / 100.0,
+            self.chroma_percent as f32 / 100.0 * (1.0 + saturation),
+            self.hue as f32 + turn * super::FURTHEST_TURN_DEGREES,
+        )
+    }
+}
+
+fn field_pixels(ctl: &Ctl, around: &HuesAround) -> Pixels {
+    let ramp = Ramp::HueAndSaturation {
+        lightness_percent: around.lightness_percent,
+        chroma_percent: around.chroma_percent,
+        hue: around.hue,
+    };
+    ctl.state.ramps.get(ramp, FIELD_BAKE_PX, |w, h| {
+        widgets::bake_area(w, h, |x, y| around.color(x * 2.0 - 1.0, 1.0 - y * 2.0))
+    })
+}
+
+fn strip_pixels(ctl: &Ctl, hue: f32) -> Pixels {
+    let hue = hue.round();
     let ramp = Ramp::LuminanceStrip { hue: hue as i32 };
-    ctl.state.ramps.get(ramp, px(ctl, size), |w, h| {
+    ctl.state.ramps.get(ramp, STRIP_BAKE_PX, |w, h| {
         widgets::bake_area(w, h, |_, y| widgets::darker_or_lighter(hue, 1.0 - y))
     })
 }
 
-fn px(ctl: &Ctl, size: [f32; 2]) -> [u32; 2] {
-    size.map(|pt| (pt * ctl.scale.clamp(0.5, 4.0)).round() as u32)
-}
-
-fn field(ctl: &Ctl, shown: &Shown, size: [f32; 2]) -> El {
-    let [w, h] = size;
-    let id = ctl.id;
+fn field(ctl: &Ctl, shown: &Shown, color: &PickedColor, w: f32) -> El {
+    let (id, h) = (ctl.id, FIELD_H);
     let from = [w * 0.5, h * 0.5];
     let reach = from.map(|half| half - HANDLE_FROM_THE_EDGE);
-    let hue = shown.share_of_the_range(HslTrackKind::Hue);
-    let saturation = shown.share_of_the_range(HslTrackKind::Sat);
-    let at = [from[0] + hue * reach[0], from[1] - saturation * reach[1]];
-    let moved_hue = shown.bands.hue_moved_by(shown.color, hue);
-    let fill = widgets::oklch_vivid(moved_hue);
-    let face = widgets::grey_of(fill).mix(fill, (saturation + 1.0) * 0.5);
+    let at = [
+        from[0] + color.change.share(Part::Hue) * reach[0],
+        from[1] - color.change.share(Part::Saturation) * reach[1],
+    ];
+    let after = shown.before_and_after(color).after;
+    let around = HuesAround::of(shown, color);
     let face_of_the_field = el()
         .size(w, h)
         .radius(RADIUS)
-        .pixels(&field_pixels(ctl, shown, size))
+        .pixels(&field_pixels(ctl, &around))
         .border(1.0, Color::WHITE.alpha(0.14))
         .a11y_hidden();
     let handle = el()
@@ -182,7 +280,7 @@ fn field(ctl: &Ctl, shown: &Shown, size: [f32; 2]) -> El {
                 .stroke(ring, 1.5, Color::WHITE)
                 .fill(widgets::circle(at, HANDLE_R + 1.0), Color::BLACK.alpha(0.3))
                 .fill(widgets::circle(at, HANDLE_R), Color::WHITE)
-                .fill(widgets::circle(at, HANDLE_R - 3.0), face)
+                .fill(widgets::circle(at, HANDLE_R - 3.0), after)
         });
     let field = el()
         .key(keys::field(id))
@@ -191,26 +289,24 @@ fn field(ctl: &Ctl, shown: &Shown, size: [f32; 2]) -> El {
         .label("Hue and saturation of the picked color")
         .child(face_of_the_field)
         .child(handle);
-    let parts = &[HslTrackKind::Hue, HslTrackKind::Sat];
-    dragged(field, id, keys::field(id), parts, move |[dx, dy]| Shift {
-        hue: dx / reach[0] * 100.0,
-        saturation: -dy / reach[1] * 100.0,
-        luminance: 0.0,
+    let parts = &[Part::Hue, Part::Saturation];
+    dragged(field, id, keys::field(id), parts, move |[dx, dy]| {
+        Change([dx / reach[0], -dy / reach[1], 0.0].map(|share| share * super::FULL_CHANGE))
     })
 }
 
-fn luminance_strip(ctl: &Ctl, shown: Option<&Shown>, h: f32) -> El {
+fn luminance_strip(ctl: &Ctl, color: Option<&PickedColor>) -> El {
     let t = tok::theme(true);
-    let id = ctl.id;
-    let size = [STRIP_W, h];
+    let (id, h) = (ctl.id, FIELD_H);
     let strip = el().size(STRIP_W, h).radius(STRIP_W * 0.5);
-    let Some(shown) = shown else {
+    let working = ctl.state.session.doc.rec().map(|rec| rec.working());
+    let Some((color, working)) = color.zip(working) else {
         return strip.fill(t.control_off).a11y_hidden();
     };
     let reach = h * 0.5 - HANDLE_FROM_THE_EDGE;
-    let at = h * 0.5 - shown.share_of_the_range(HslTrackKind::Lum) * reach;
+    let at = h * 0.5 - color.change.share(Part::Luminance) * reach;
     let face = strip
-        .pixels(&strip_pixels(ctl, shown, size))
+        .pixels(&strip_pixels(ctl, Oklch::of(&working, color.color).hue))
         .border(1.0, Color::WHITE.alpha(0.14))
         .a11y_hidden();
     let handle = el()
@@ -232,10 +328,9 @@ fn luminance_strip(ctl: &Ctl, shown: Option<&Shown>, h: f32) -> El {
         .label("Luminance of the picked color")
         .child(face)
         .child(handle);
-    let parts = &[HslTrackKind::Lum];
-    dragged(strip, id, keys::strip(id), parts, move |[_, dy]| Shift {
-        luminance: -dy / reach * 100.0,
-        ..Shift::default()
+    let parts = &[Part::Luminance];
+    dragged(strip, id, keys::strip(id), parts, move |[_, dy]| {
+        Change([0.0, 0.0, -dy / reach * super::FULL_CHANGE])
     })
 }
 
@@ -243,8 +338,8 @@ fn dragged(
     control: El,
     id: InstanceId,
     key: String,
-    parts: &'static [HslTrackKind],
-    shift_by: impl Fn([f32; 2]) -> Shift + 'static,
+    parts: &'static [Part],
+    change_by: impl Fn([f32; 2]) -> Change + 'static,
 ) -> El {
     control
         .touch_drags_at_once()
@@ -253,7 +348,7 @@ fn dragged(
                 s.drag_moved.remove(&key);
                 crate::history::gesture_settled(s);
                 if d.clicks >= 2 {
-                    put_back(s, id, parts);
+                    put_back_the_selected(s, id, parts);
                 }
             }
             Phase::Move => {
@@ -262,79 +357,152 @@ fn dragged(
                 }
                 if s.drag_moved.contains(&key) {
                     tx.instant();
-                    let by = shift_by([d.dx, d.dy]);
-                    shift_the_picked_color(s, id, by, Progress::GestureStep);
+                    let by = change_by([d.dx, d.dy]);
+                    change_the_selected(s, id, parts, by, Progress::GestureStep);
                 }
             }
             Phase::Up if d.cancelled() => widgets::take_back_a_drag(s, &key),
             Phase::Up => {
                 if s.drag_moved.remove(&key) {
-                    let by = shift_by([d.dx, d.dy]);
-                    shift_the_picked_color(s, id, by, Progress::Completed);
+                    let by = change_by([d.dx, d.dy]);
+                    change_the_selected(s, id, parts, by, Progress::Completed);
                 }
             }
         })
 }
 
-fn put_back(s: &mut State, id: InstanceId, parts: &[HslTrackKind]) {
-    let picked = s.session.picks.picked_color(id);
-    let (Some(bands), Some(color)) = (
-        ColorBands::of_the_tool(s, id),
-        picked.and_then(Picked::color),
-    ) else {
-        return;
+fn value(part: Part, value: Option<f32>, is_wide: bool) -> El {
+    let t = tok::theme(true);
+    let range = (-super::FULL_CHANGE, super::FULL_CHANGE);
+    let format = ValueFormat::of(ParamUnit::Strength, range, 0.0);
+    let shown = value.map_or("–".to_string(), |v| format.label(v));
+    let color = match value {
+        Some(v) if v != 0.0 => tok::accent(0, true),
+        _ => t.text_secondary,
     };
-    let choices = (color.belongs_to.iter())
-        .flat_map(|b| parts.iter().map(|part| bands.path_of(b.band, *part)))
-        .map(|path| (path, prism_core::params::ParamValue::Float(0.0)))
-        .collect();
-    crate::choose(s, id, choices, Progress::Completed);
+    let name = text(part.name()).font(SMALL).color(t.text).nowrap();
+    let line = row().h(VALUE_ROW_H).gap(6.0).center_y();
+    let line = match is_wide {
+        true => line.w_full().child(name.grow(1.0)),
+        false => line.child(name),
+    };
+    line.child(text(shown).font(SMALL).color(color).nowrap())
 }
 
-fn values(bands: &ColorBands, shown: Option<&Shown>) -> Vec<El> {
-    let t = tok::theme(true);
-    let columns: &[_] = shown.map_or(&[], |shown| &shown.color.belongs_to);
-    let dots = columns.iter().map(|b| {
-        let dot = el()
-            .size(9.0, 9.0)
-            .radius(4.5)
-            .fill(widgets::oklch_vivid(bands.hues[b.band]));
-        row().w(VALUE_W).justify_end().child(dot)
-    });
-    let heads = row()
-        .w_full()
-        .h(17.0)
-        .center_y()
-        .justify_end()
-        .a11y_hidden()
-        .children(dots);
-    let value_row = |part: HslTrackKind| {
-        let value = |label: String| {
-            let value = text(label).font(SMALL).color(tok::accent(0, true)).nowrap();
-            row().w(VALUE_W).justify_end().child(value)
-        };
-        let format = bands.part(part).format;
-        let values: Vec<El> = match shown {
-            Some(shown) => (columns.iter())
-                .map(|b| bands.value(Some(shown.params), b.band, part))
-                .map(|v| value(format.label(v)))
-                .collect(),
-            None => vec![value("–".to_string())],
-        };
-        row()
-            .w_full()
-            .h(VALUE_ROW_H)
-            .center_y()
-            .child(
-                text(part.name())
-                    .font(SMALL)
-                    .color(t.text)
-                    .grow(1.0)
-                    .nowrap(),
-            )
-            .children(values)
+fn tolerance(ctl: &Ctl, shown: &Shown, w: f32) -> El {
+    const LABEL: &str = "Tolerance";
+    let path = |index: usize| PickedList::path_of(index, super::TOLERANCE);
+    let def = (ctl.state.engine.get().zip(ctl.state.find_instance(ctl.id)))
+        .and_then(|(eng, i)| eng.registry().tool(i.tool()));
+    let kind = def.and_then(|def| def.params.kind_at(&path(0)));
+    let selected = shown.picks.selected_index().zip(shown.picks.selected());
+    let fit = match ctl.fit {
+        widgets::SliderFit::Touch { .. } => widgets::SliderFit::Touch {
+            track_h: TOLERANCE_TRACK_H,
+        },
+        widgets::SliderFit::Pointer => widgets::SliderFit::Pointer,
     };
-    std::iter::once(heads)
-        .chain(HslTrackKind::ALL.map(value_row))
-        .collect()
+    match (selected, kind) {
+        (
+            Some((index, color)),
+            Some(ParamKind::Float {
+                default,
+                min,
+                max,
+                unit,
+                ..
+            }),
+        ) => ctl.sized(w, fit).slider(ParamSlider {
+            path: &Field::param(path(index)),
+            label: LABEL,
+            value: color.tolerance,
+            default: *default,
+            range: (*min, *max),
+            step: 0.0,
+            format: ValueFormat::of(*unit, (*min, *max), 0.0),
+            pick: None,
+        }),
+        _ => no_tolerance_yet(LABEL),
+    }
+}
+
+fn no_tolerance_yet(label: &'static str) -> El {
+    let t = tok::theme(true);
+    let line = |line: &'static str| text(line).font(type_::BODY).color(t.text).nowrap();
+    let track = el().w_full().h(4.5).radius(2.25).fill(t.control_off);
+    col()
+        .w_full()
+        .a11y_hidden()
+        .opacity(UNAVAILABLE_OPACITY)
+        .child(
+            row()
+                .w_full()
+                .h(CONTROL_LABEL_H)
+                .center_y()
+                .child(line(label).grow(1.0))
+                .child(line("–")),
+        )
+        .child(row().w_full().h(TOLERANCE_TRACK_H).center_y().child(track))
+}
+
+fn actions(ctl: &Ctl, any_selected: bool) -> El {
+    let (s, id) = (ctl.state, ctl.id);
+    let t = tok::theme(true);
+    let accent = tok::accent(0, true);
+    let area_is = match any_selected {
+        true => s.color_pick.area_is,
+        false => AreaIs::Hidden,
+    };
+    let face = || {
+        row()
+            .h(ACTION_H)
+            .radius(9.0)
+            .gap(6.0)
+            .center()
+            .fill(t.control_off)
+            .border(1.0, t.card_border)
+            .a11y_hidden()
+    };
+    let area = face()
+        .w_full()
+        .child(icon(s, UiIcon::MaskOverlay, 16.0))
+        .child(text("Show area").font(SMALL).color(t.text).nowrap());
+    let area = match area_is {
+        AreaIs::Hidden => area,
+        AreaIs::ShownUntilTheColorChanges => area.border(1.5, accent),
+        AreaIs::KeptOn => area.fill(accent).border(1.0, accent),
+    };
+    let bin = face().w(REMOVE_W).child(icon(s, UiIcon::Remove, 16.0));
+    let button = |face: El, key: String, label: &'static str, selected: bool| {
+        let overhang = (ACTION_H - ACTION_TOUCH_H) * 0.5;
+        row()
+            .h(ACTION_TOUCH_H)
+            .my(overhang)
+            .center_y()
+            .press_scale(0.96)
+            .into_button(key, label, ButtonFeel::Plain)
+            .help(label)
+            .selected(selected)
+            .el()
+            .disabled(!any_selected)
+            .child(face)
+    };
+    let is_shown = area_is != AreaIs::Hidden;
+    let mut area = button(area, keys::show_area(id), "Show area", is_shown)
+        .grow(1.0)
+        .min_w(0.0);
+    let mut bin = button(bin, keys::remove(id), "Remove this color", false);
+    if any_selected {
+        area = area.on_press(|s: &mut State| {
+            s.feel(Feel::Choice);
+            s.color_pick.area_is = s.color_pick.area_is.after_its_button();
+        });
+        bin = bin.on_press(move |s: &mut State| remove_the_selected(s, id));
+    }
+    let both = row().w_full().gap(GAP).child(area).child(bin);
+    both.opacity(if any_selected {
+        1.0
+    } else {
+        UNAVAILABLE_OPACITY
+    })
 }

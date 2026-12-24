@@ -60,6 +60,7 @@ pub(crate) fn layer_tools(eng: &Engine) -> Vec<&ToolDef> {
                 && d.input != InputKind::Mask
                 && d.category == Some(Category::Masking)
                 && !AI_LAYER_TYPES.iter().any(|t| t.tool == d.id.0)
+                && d.id.0 != crate::color_pick::AREA_TOOL
         })
         .collect();
     let rank = |d: &ToolDef| {
@@ -1357,19 +1358,22 @@ fn wanted_overlay(s: &State) -> Option<OverlayKey> {
     })
 }
 
+pub(crate) fn overlay_of(mask: InstanceId, color: [u8; 3]) -> MaskOverlay {
+    MaskOverlay {
+        mask,
+        color,
+        opacity: OVERLAY_ALPHA,
+    }
+}
+
 fn render_overlay(
     eng: &Engine,
     rec: &EditRecord,
-    mask: InstanceId,
+    overlay: MaskOverlay,
     MaskRequest { req, frame }: MaskRequest,
     dragged: Option<InstanceId>,
     stale: Cancel,
 ) -> Result<GpuImage, String> {
-    let overlay = MaskOverlay {
-        mask,
-        color: OVERLAY_RGB,
-        opacity: OVERLAY_ALPHA,
-    };
     let (tex, _) = eng
         .render(
             rec,
@@ -1497,7 +1501,8 @@ fn request_overlay(s: &mut State) {
                 let stale = || epochs.load(Ordering::SeqCst) != key.epoch || life.ended();
                 let long_edge = key.long_edge as f32;
                 let req = mask_request(&eng, &rec, long_edge, DevelopAt::TheFit(fit), binned)?;
-                let img = render_overlay(&eng, &rec, key.mask, req, dragged, &stale)?;
+                let overlay = overlay_of(key.mask, OVERLAY_RGB);
+                let img = render_overlay(&eng, &rec, overlay, req, dragged, &stale)?;
                 Ok(OverlayOut { key, edit_rev, img })
             },
             |e| e,
@@ -1518,7 +1523,7 @@ fn apply_overlay(s: &mut State, out: OverlayOut) -> bool {
     true
 }
 
-const PICK_PREVIEW_LONG_EDGE_PX: f32 = QUICK_LONG_EDGE;
+pub(crate) const PICK_PREVIEW_LONG_EDGE_PX: f32 = QUICK_LONG_EDGE;
 
 pub(crate) fn preview_mask(s: &State, id: InstanceId) -> Option<InstanceId> {
     let (m, l) = layer(s.session.doc.rec()?, id)?;
@@ -1540,7 +1545,7 @@ pub(crate) fn render_preview(
     render_at(
         eng,
         rec,
-        mask,
+        overlay_of(mask, OVERLAY_RGB),
         PICK_PREVIEW_LONG_EDGE_PX,
         fit,
         binned,
@@ -1551,14 +1556,14 @@ pub(crate) fn render_preview(
 pub(crate) fn render_at(
     eng: &Engine,
     rec: &EditRecord,
-    mask: InstanceId,
+    overlay: MaskOverlay,
     long_edge: f32,
     fit: FitRoom,
     binned: bool,
     stale: Cancel,
 ) -> Result<GpuImage, String> {
     let req = mask_request(eng, rec, long_edge, DevelopAt::TheFit(fit), binned)?;
-    render_overlay(eng, rec, mask, req, None, stale)
+    render_overlay(eng, rec, overlay, req, None, stale)
 }
 
 pub(crate) fn show_preview(s: &mut State, mask: InstanceId, img: GpuImage) {

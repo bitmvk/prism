@@ -1,279 +1,498 @@
 use crate::document::Progress;
-use crate::eyedropper;
-use crate::geometry::{Aspect, StagePt, StageSize};
-use crate::jobs::{AppWake, Background};
-use crate::masks::{Mapping, full};
-use crate::needs::Needs;
-use crate::photo_gesture::PhotoGestureEnd;
-use crate::session::SessionId;
-use crate::stage::StageLayout;
-use crate::tool_panel::names_the_colors;
-use crate::value_format::ValueFormat;
-use crate::widgets::{self, HslTrackKind};
-use crate::{PanelView, State, ToastKind, guard, panel_view};
+use crate::eyedropper::{self, Pick};
+use crate::widgets::{self, BeforeAndAfter};
+use crate::{State, ToastKind, haptics::Feel};
 use prism_core::Params;
-use prism_core::color::WorkingSpace;
+use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::edit::InstanceId;
-use prism_core::geom::Pt;
-use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue};
-use prism_core::render::InputInItsFrame;
-use rune::{Color, Drag, El, Phase, Tx, el};
-use std::time::Duration;
+use prism_core::params::{ParamKind, ParamPath, ParamUnit, ParamValue};
+use rune::Color;
+use std::collections::BTreeMap;
 
+mod area;
 mod panel;
 
-pub(crate) use panel::{button, rows};
+pub(crate) use area::{AREA_TOOL, area, area_shown, poll};
+pub(crate) use panel::{button, panel};
 
-const LEAST_SHARE_OF_A_BAND: f32 = 0.12;
-const FAINTEST_CHROMA_PER_LIGHTNESS: f32 = 0.03;
-const DARKEST_LIGHTNESS: f32 = 0.001;
+const LIST: &str = "picked";
+const COLOR: &str = "color";
+const TOLERANCE: &str = "tolerance";
+const FULL_CHANGE: f32 = 100.0;
+const FURTHEST_TURN_DEGREES: f32 = 45.0;
+const STOPS_OF_FULL_LUMINANCE: f32 = 2.0;
+const OKLAB_OCTAVES_PER_STOP: f32 = 1.0 / 3.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Shift {
-    hue: f32,
-    saturation: f32,
-    luminance: f32,
+const DARKEST_LIGHTNESS_WITH_A_HUE: f32 = 0.001;
+const HUE_DEGREES_AT_FULL_TOLERANCE: f32 = 90.0;
+const HUE_SHARE_OF_A_CHROMATICITY_APART: f32 = 0.3;
+const WHOLE_SHARE_OF_THE_TOLERANCE: f32 = 0.5;
+const GREYEST_CHROMATICITY_PICKED: f32 = 0.02;
+const CHROMATICITY_PICKED_WHOLE: f32 = 0.06;
+const SHARE_THAT_SELECTS_A_PICKED_COLOR: f32 = 0.5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Hue,
+    Saturation,
+    Luminance,
 }
 
-impl Shift {
-    fn of(self, part: HslTrackKind) -> f32 {
-        match part {
-            HslTrackKind::Hue => self.hue,
-            HslTrackKind::Sat => self.saturation,
-            HslTrackKind::Lum => self.luminance,
+impl Part {
+    const ALL: [Part; 3] = [Part::Hue, Part::Saturation, Part::Luminance];
+
+    fn key(self) -> &'static str {
+        match self {
+            Part::Hue => "hue",
+            Part::Saturation => "sat",
+            Part::Luminance => "lum",
         }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Part::Hue => "Hue",
+            Part::Saturation => "Saturation",
+            Part::Luminance => "Luminance",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Change([f32; Part::ALL.len()]);
+
+impl Change {
+    const NONE: Change = Change([0.0; Part::ALL.len()]);
+
+    fn of(self, part: Part) -> f32 {
+        self.0[part as usize]
+    }
+
+    fn share(self, part: Part) -> f32 {
+        self.of(part) / FULL_CHANGE
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct ShareOfABand {
-    band: usize,
-    share: f32,
+struct PickedColor {
+    color: [f32; 3],
+    tolerance: f32,
+    change: Change,
+}
+
+fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[derive(Clone, Copy)]
+struct Oklch {
+    lightness: f32,
+    chroma: f32,
+    hue: f32,
+}
+
+impl Oklch {
+    fn of(working: &WorkingSpace, rgb: [f32; 3]) -> Self {
+        let [lightness, a, b, _] = widgets::linear_srgb(working, rgb).to_oklab();
+        Self {
+            lightness,
+            chroma: a.hypot(b),
+            hue: b.atan2(a).to_degrees().rem_euclid(360.0),
+        }
+    }
+
+    fn chromaticity(self) -> f32 {
+        self.chroma / self.lightness.max(DARKEST_LIGHTNESS_WITH_A_HUE)
+    }
+
+    fn is_grey(self) -> bool {
+        self.chromaticity() < GREYEST_CHROMATICITY_PICKED
+    }
+}
+
+impl PickedColor {
+    fn read(value: &ParamValue) -> Option<Self> {
+        let ParamValue::Struct(fields) = value else {
+            return None;
+        };
+        let float = |key: &str| match fields.get(key) {
+            Some(ParamValue::Float(x)) => Some(*x),
+            _ => None,
+        };
+        let Some(ParamValue::Color(color)) = fields.get(COLOR) else {
+            return None;
+        };
+        let [hue, saturation, luminance] = Part::ALL.map(|part| float(part.key()));
+        Some(Self {
+            color: *color,
+            tolerance: float(TOLERANCE)?,
+            change: Change([hue?, saturation?, luminance?]),
+        })
+    }
+
+    fn stored(self) -> ParamValue {
+        let changes = Part::ALL.map(|part| (part.key(), ParamValue::Float(self.change.of(part))));
+        let area = [
+            (COLOR, ParamValue::Color(self.color)),
+            (TOLERANCE, ParamValue::Float(self.tolerance)),
+        ];
+        let fields = area.into_iter().chain(changes);
+        ParamValue::Struct(BTreeMap::from_iter(
+            fields.map(|(key, value)| (key.to_string(), value)),
+        ))
+    }
+
+    fn changes_the_photo(&self) -> bool {
+        self.change != Change::NONE
+    }
+
+    fn share_of(&self, working: &WorkingSpace, rgb: [f32; 3]) -> f32 {
+        let [touched, picked] = [rgb, self.color].map(|rgb| Oklch::of(working, rgb));
+        let hue_apart =
+            widgets::hue_delta(picked.hue, touched.hue).abs() / HUE_DEGREES_AT_FULL_TOLERANCE;
+        let strength = touched.chromaticity();
+        let strength_apart = (strength - picked.chromaticity()) * HUE_SHARE_OF_A_CHROMATICITY_APART;
+        let furthest = self.tolerance / 100.0;
+        let apart = hue_apart.hypot(strength_apart);
+        let within = 1.0 - smoothstep(furthest * WHOLE_SHARE_OF_THE_TOLERANCE, furthest, apart);
+        within
+            * smoothstep(
+                GREYEST_CHROMATICITY_PICKED,
+                CHROMATICITY_PICKED_WHOLE,
+                strength,
+            )
+    }
+}
+
+fn after_every_change(colors: &[PickedColor], working: &WorkingSpace, rgb: [f32; 3]) -> Color {
+    let (mut turn_degrees, mut gain, mut stops) = (0.0, 1.0, 0.0);
+    for color in colors.iter().filter(|color| color.changes_the_photo()) {
+        let share = color.share_of(working, rgb);
+        turn_degrees += share * color.change.share(Part::Hue) * FURTHEST_TURN_DEGREES;
+        gain *= (1.0 + share * color.change.share(Part::Saturation)).max(0.0);
+        stops += share * color.change.share(Part::Luminance) * STOPS_OF_FULL_LUMINANCE;
+    }
+    if (turn_degrees, gain, stops) == (0.0, 1.0, 0.0) {
+        return widgets::on_screen(working, rgb);
+    }
+    let [lightness, a, b, _] = widgets::linear_srgb(working, rgb).to_oklab();
+    let (sin, cos) = f32::to_radians(turn_degrees).sin_cos();
+    let turned = [a * cos - b * sin, a * sin + b * cos];
+    let light = (stops * OKLAB_OCTAVES_PER_STOP).exp2();
+    let [a, b] = turned.map(|v| v * gain * light);
+    Color::from_oklab_mapped([lightness * light, a, b, 1.0])
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PickedColor {
-    hue: f32,
-    belongs_to: Vec<ShareOfABand>,
+struct PickedList {
+    fresh: PickedColor,
+    max_len: usize,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) enum Picked {
-    #[default]
-    NothingYet,
-    Grey,
-    Color(PickedColor),
-}
-
-impl Picked {
-    fn color(&self) -> Option<&PickedColor> {
-        match self {
-            Picked::Color(color) => Some(color),
-            Picked::NothingYet | Picked::Grey => None,
-        }
+impl PickedList {
+    fn path() -> ParamPath {
+        ParamPath::key(LIST)
     }
 
-    pub(crate) fn leaves_alone(&self, band: usize) -> bool {
-        (self.color()).is_some_and(|color| color.belongs_to.iter().all(|b| b.band != band))
-    }
-}
-
-struct BandPart {
-    key: String,
-    range: (f32, f32),
-    format: ValueFormat,
-}
-
-pub(crate) struct ColorBands {
-    path: ParamPath,
-    hues: Vec<f32>,
-    parts: [BandPart; HslTrackKind::ALL.len()],
-}
-
-impl ColorBands {
-    pub(crate) fn in_the_list(path: &ParamPath, label: &str, kind: &ParamKind) -> Option<Self> {
-        let ParamKind::List {
-            item, default_len, ..
-        } = kind
-        else {
-            return None;
-        };
-        let ParamKind::Struct { fields } = item.as_ref() else {
-            return None;
-        };
-        let count = *default_len;
-        if !names_the_colors(label, count) {
-            return None;
-        }
-        let part = |part: HslTrackKind| {
-            fields.iter().filter(|f| !f.hidden).find_map(|f| {
-                let ParamKind::Float { min, max, unit, .. } = f.kind else {
-                    return None;
-                };
-                let range = (min, max);
-                (widgets::hsl_field_kind(&f.key, &f.label) == Some(part)).then(|| BandPart {
-                    key: f.key.clone(),
-                    range,
-                    format: ValueFormat::of(unit, range, 0.0),
-                })
-            })
-        };
-        let [hue, saturation, luminance] = HslTrackKind::ALL.map(part);
-        let names = crate::tool_panel::list_item_names(label, count);
-        Some(Self {
-            path: path.clone(),
-            hues: (names.iter().enumerate())
-                .map(|(i, name)| widgets::band_hue_deg(name, i, count))
-                .collect(),
-            parts: [hue?, saturation?, luminance?],
-        })
+    fn path_of(index: usize, field: &str) -> ParamPath {
+        Self::path().index(index).field(field)
     }
 
     fn of_the_tool(s: &State, id: InstanceId) -> Option<Self> {
         let tool = s.find_instance(id)?.tool();
         let def = s.engine.get()?.registry().tool(tool)?;
-        let in_the_spec = |spec: &ParamSpec| {
-            Self::in_the_list(&ParamPath::key(&spec.key), &spec.label, &spec.kind)
+        let ParamKind::List { item, max_len, .. } = def.params.kind_at(&Self::path())? else {
+            return None;
         };
-        (def.params.iter())
-            .filter(|spec| !spec.hidden)
-            .find_map(in_the_spec)
+        Some(Self {
+            fresh: PickedColor::read(&item.default_value())?,
+            max_len: (*max_len)?,
+        })
     }
+}
 
-    fn part(&self, part: HslTrackKind) -> &BandPart {
-        &self.parts[part as usize]
+fn colors_in(params: &Params) -> Vec<PickedColor> {
+    match params.at(&PickedList::path()) {
+        Some(ParamValue::List(items)) => items.iter().filter_map(PickedColor::read).collect(),
+        _ => Vec::new(),
     }
+}
 
-    fn path_of(&self, band: usize, part: HslTrackKind) -> ParamPath {
-        let key = &self.part(part).key;
-        self.path.clone().index(band).field(key)
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum AreaIs {
+    #[default]
+    Hidden,
+    ShownUntilTheColorChanges,
+    KeptOn,
+}
 
-    fn value(&self, params: Option<&Params>, band: usize, part: HslTrackKind) -> f32 {
-        params
-            .and_then(|p| p.at_as::<f32>(&self.path_of(band, part)))
-            .unwrap_or(0.0)
-    }
-
-    fn value_of_the_color(&self, params: &Params, color: &PickedColor, part: HslTrackKind) -> f32 {
-        (color.belongs_to.iter())
-            .map(|b| b.share * self.value(Some(params), b.band, part))
-            .sum()
-    }
-
-    fn around(&self, band: usize) -> [f32; 3] {
-        let n = self.hues.len();
-        [n - 1, 0, 1].map(|away| self.hues[(band + away) % n])
-    }
-
-    fn hue_moved_by(&self, color: &PickedColor, share_of_the_reach: f32) -> f32 {
-        let turned: f32 = (color.belongs_to.iter())
-            .map(|b| {
-                let moved = widgets::band_hue_moved_to(self.around(b.band), share_of_the_reach);
-                b.share * widgets::hue_delta(self.hues[b.band], moved)
-            })
-            .sum();
-        (color.hue + turned).rem_euclid(360.0)
-    }
-
-    fn color_at_hue(&self, hue: f32) -> PickedColor {
-        let n = self.hues.len();
-        let past = |band: usize| (hue - self.hues[band]).rem_euclid(360.0);
-        let below = (0..n)
-            .min_by(|a, b| past(*a).total_cmp(&past(*b)))
-            .expect("the colors have bands");
-        let above = (below + 1) % n;
-        let gap = (self.hues[above] - self.hues[below]).rem_euclid(360.0);
-        let t = past(below) / gap;
-        let share_above = t * t * (3.0 - 2.0 * t);
-        let mut belongs_to = vec![
-            ShareOfABand {
-                band: below,
-                share: 1.0 - share_above,
-            },
-            ShareOfABand {
-                band: above,
-                share: share_above,
-            },
-        ];
-        belongs_to.retain(|b| b.share >= LEAST_SHARE_OF_A_BAND);
-        let kept: f32 = belongs_to.iter().map(|b| b.share).sum();
-        belongs_to.iter_mut().for_each(|b| b.share /= kept);
-        PickedColor { hue, belongs_to }
-    }
-
-    fn picked(&self, working: &WorkingSpace, rgb: [f32; 3]) -> Picked {
-        let [lightness, a, b, _] = widgets::linear_srgb(working, rgb).to_oklab();
-        if a.hypot(b) < FAINTEST_CHROMA_PER_LIGHTNESS * lightness.max(DARKEST_LIGHTNESS) {
-            return Picked::Grey;
+impl AreaIs {
+    fn shown_for_now(self) -> Self {
+        match self {
+            Self::Hidden => Self::ShownUntilTheColorChanges,
+            shown => shown,
         }
-        let hue = b.atan2(a).to_degrees().rem_euclid(360.0);
-        Picked::Color(self.color_at_hue(hue))
+    }
+
+    fn after_the_color_changed(self) -> Self {
+        match self {
+            Self::ShownUntilTheColorChanges => Self::Hidden,
+            other => other,
+        }
+    }
+
+    fn after_its_button(self) -> Self {
+        match self {
+            Self::KeptOn => Self::Hidden,
+            Self::Hidden | Self::ShownUntilTheColorChanges => Self::KeptOn,
+        }
     }
 }
 
-struct Press {
-    id: InstanceId,
-    map: Mapping,
-    at: StagePt,
-    on_the_photo: Option<Pt>,
-    is_unread: bool,
-    is_lifted: bool,
-    picked_before: Picked,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Selection {
+    index: Option<usize>,
+    adds_the_next_touch: bool,
 }
 
-type ColorRead = (SessionId, InstanceId, Result<[f32; 3], String>);
+#[derive(Clone, Debug, PartialEq)]
+struct Picks {
+    colors: Vec<PickedColor>,
+    selection: Selection,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Touched {
+    Picks(Picks),
+    Grey,
+    NoRoom,
+}
+
+impl Picks {
+    fn selected_index(&self) -> Option<usize> {
+        let last = self.colors.len().checked_sub(1)?;
+        Some(self.selection.index?.min(last))
+    }
+
+    fn selected(&self) -> Option<&PickedColor> {
+        self.colors.get(self.selected_index()?)
+    }
+
+    fn offers_a_new_color(&self, list: &PickedList) -> bool {
+        self.colors.len() < list.max_len
+            && self.selected().is_none_or(PickedColor::changes_the_photo)
+    }
+
+    fn touched(mut self, list: &PickedList, working: &WorkingSpace, rgb: [f32; 3]) -> Touched {
+        if Oklch::of(working, rgb).is_grey() {
+            return Touched::Grey;
+        }
+        let selected = self.selected_index();
+        let is_untouched = |color: &PickedColor| {
+            !color.changes_the_photo() && color.tolerance == list.fresh.tolerance
+        };
+        let already_picked = (self.colors.iter().enumerate())
+            .filter(|(_, color)| !self.selection.adds_the_next_touch && !is_untouched(color))
+            .map(|(i, color)| (i, color.share_of(working, rgb)))
+            .filter(|(_, share)| *share > SHARE_THAT_SELECTS_A_PICKED_COLOR)
+            .max_by(|(_, a), (_, b)| a.total_cmp(b));
+        let index = match (already_picked, selected) {
+            (Some((touched, _)), Some(left)) if is_untouched(&self.colors[left]) => {
+                self.colors.remove(left);
+                touched - usize::from(left < touched)
+            }
+            (Some((touched, _)), _) => touched,
+            (None, Some(moved)) if !self.colors[moved].changes_the_photo() => {
+                self.colors[moved].color = rgb;
+                moved
+            }
+            (None, _) if self.colors.len() < list.max_len => {
+                self.colors.push(PickedColor {
+                    color: rgb,
+                    ..list.fresh
+                });
+                self.colors.len() - 1
+            }
+            (None, _) => return Touched::NoRoom,
+        };
+        self.selection.index = Some(index);
+        Touched::Picks(self)
+    }
+}
 
 pub(crate) struct ColorPick {
-    press: Option<Press>,
-    read: Background<ColorRead>,
-    under_the_finger: Option<Color>,
+    selection: Selection,
+    area_is: AreaIs,
+    watched: Option<(InstanceId, usize, PickedColor)>,
+    area: area::AreaOverlay,
 }
 
 impl ColorPick {
-    pub(crate) fn new(wake: &AppWake) -> Self {
+    pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
         Self {
-            press: None,
-            read: wake.background(),
-            under_the_finger: None,
+            selection: Selection::default(),
+            area_is: AreaIs::default(),
+            watched: None,
+            area: area::AreaOverlay::new(wake),
         }
     }
 
     pub(crate) fn in_flight(&self) -> bool {
-        self.read.in_flight()
+        self.area.in_flight()
+    }
+}
+
+struct Shown {
+    list: PickedList,
+    working: WorkingSpace,
+    picks: Picks,
+    follows_the_finger: bool,
+}
+
+impl Shown {
+    fn in_the_edit(s: &State, id: InstanceId) -> Option<Self> {
+        Some(Self {
+            list: PickedList::of_the_tool(s, id)?,
+            working: s.session.doc.rec()?.working(),
+            picks: Picks {
+                colors: colors_in(s.find_instance(id)?.params()),
+                selection: s.color_pick.selection,
+            },
+            follows_the_finger: false,
+        })
     }
 
-    pub(crate) fn forget_the_press(&mut self) {
-        self.press = None;
-        self.under_the_finger = None;
-        self.read.cancel();
+    fn now(s: &State, id: InstanceId) -> Option<Self> {
+        let shown = Self::in_the_edit(s, id)?;
+        let Some(rgb) = eyedropper::color_under_the_finger(s, id) else {
+            return Some(shown);
+        };
+        let touched = (shown.picks.clone()).touched(&shown.list, &shown.working, rgb);
+        Some(match touched {
+            Touched::Picks(picks) => Self {
+                picks,
+                follows_the_finger: true,
+                ..shown
+            },
+            Touched::Grey | Touched::NoRoom => shown,
+        })
+    }
+
+    fn before_and_after(&self, color: &PickedColor) -> BeforeAndAfter {
+        BeforeAndAfter {
+            before: widgets::on_screen(&self.working, color.color),
+            after: after_every_change(&self.picks.colors, &self.working, color.color),
+        }
     }
 }
 
 fn tool_that_picks(s: &State) -> Option<InstanceId> {
-    let PanelView::Tool(id) = panel_view(s) else {
-        return None;
-    };
-    s.session.picks.picked_color(id).map(|_| id)
+    eyedropper::instance_armed_with(s, &Pick::OneMorePickedColor)
 }
 
-pub(crate) fn takes_the_photo(s: &State) -> bool {
-    tool_that_picks(s).is_some()
-}
-
-pub(crate) fn turn_off(s: &mut State) -> bool {
-    let Some(id) = tool_that_picks(s) else {
-        return false;
-    };
-    s.color_pick.forget_the_press();
-    s.session.picks.stop_picking_colors(id);
-    true
+fn is_picking(s: &State, id: InstanceId) -> bool {
+    tool_that_picks(s) == Some(id)
 }
 
 fn turn_on(s: &mut State, id: InstanceId) {
-    s.end_photo_gesture(PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
-    crate::desktop::tool_list::give_the_photo_to(s, id);
-    s.session.picks.pick_a_color(id, Picked::NothingYet);
+    let picked = s
+        .find_instance(id)
+        .map_or(0, |i| colors_in(i.params()).len());
+    s.color_pick.selection = Selection {
+        index: picked.checked_sub(1),
+        adds_the_next_touch: false,
+    };
+    s.color_pick.area_is = AreaIs::Hidden;
+    s.color_pick.watched = None;
+    eyedropper::arm(s, id, Pick::OneMorePickedColor);
+}
+
+pub(crate) fn changed(s: &State, id: InstanceId, rgb: [f32; 3]) -> Option<Color> {
+    let shown = Shown::in_the_edit(s, id)?;
+    Some(after_every_change(&shown.picks.colors, &shown.working, rgb))
+}
+
+pub(crate) fn pick(s: &mut State, id: InstanceId, rgb: [f32; 3]) {
+    let Some(shown) = Shown::in_the_edit(s, id) else {
+        return;
+    };
+    let before = shown.picks.colors.clone();
+    match shown.picks.touched(&shown.list, &shown.working, rgb) {
+        Touched::Grey => s.toast_what_happened("No color here", ToastKind::Info),
+        Touched::NoRoom => {
+            let most = shown.list.max_len;
+            let message = format!("{most} colors at most. Remove one first.");
+            s.toast_what_happened(message, ToastKind::Info);
+        }
+        Touched::Picks(picks) => {
+            if picks.colors != before {
+                store(s, id, &picks.colors);
+            }
+            s.color_pick.selection = picks.selection;
+            s.color_pick.area_is = s.color_pick.area_is.shown_for_now();
+        }
+    }
+}
+
+fn store(s: &mut State, id: InstanceId, colors: &[PickedColor]) {
+    let list = ParamValue::List(colors.iter().map(|color| color.stored()).collect());
+    crate::set_param_value(s, id, &PickedList::path(), list, Progress::Completed);
+}
+
+fn select(s: &mut State, index: usize) {
+    s.feel(Feel::Choice);
+    s.color_pick.selection = Selection {
+        index: Some(index),
+        adds_the_next_touch: false,
+    };
+    s.color_pick.area_is = s.color_pick.area_is.shown_for_now();
+}
+
+fn add_the_next_touch(s: &mut State) {
+    s.feel(Feel::Choice);
+    s.color_pick.selection = Selection {
+        index: None,
+        adds_the_next_touch: true,
+    };
+    s.color_pick.area_is = AreaIs::Hidden;
+}
+
+fn remove_the_selected(s: &mut State, id: InstanceId) {
+    let Some(shown) = Shown::in_the_edit(s, id) else {
+        return;
+    };
+    let Some(index) = shown.picks.selected_index() else {
+        return;
+    };
+    let mut colors = shown.picks.colors;
+    colors.remove(index);
+    store(s, id, &colors);
+    s.color_pick.selection = Selection {
+        index: colors.len().checked_sub(1).map(|last| index.min(last)),
+        adds_the_next_touch: false,
+    };
+    s.color_pick.area_is = AreaIs::Hidden;
+}
+
+fn react_to_a_change_of_the_selected(s: &mut State, id: InstanceId) -> bool {
+    let now = Shown::in_the_edit(s, id)
+        .and_then(|shown| Some((id, shown.picks.selected_index()?, *shown.picks.selected()?)));
+    let before = std::mem::replace(&mut s.color_pick.watched, now);
+    let (Some((id_before, index_before, before)), Some((_, index, now))) = (before, now) else {
+        return false;
+    };
+    if (id_before, index_before, before.color) != (id, index, now.color) || before == now {
+        return false;
+    }
+    let pick = &mut s.color_pick;
+    if before.change != now.change {
+        pick.area_is = pick.area_is.after_the_color_changed();
+        pick.selection.adds_the_next_touch = false;
+    } else {
+        pick.area_is = pick.area_is.shown_for_now();
+    }
+    true
 }
 
 fn params_before_the_gesture(s: &State, id: InstanceId) -> Option<&Params> {
@@ -284,24 +503,27 @@ fn params_before_the_gesture(s: &State, id: InstanceId) -> Option<&Params> {
     Some(before.params())
 }
 
-fn shift_the_picked_color(s: &mut State, id: InstanceId, by: Shift, progress: Progress) {
-    let picked = s.session.picks.picked_color(id);
-    let (Some(bands), Some(color)) = (
-        ColorBands::of_the_tool(s, id),
-        picked.and_then(Picked::color),
-    ) else {
-        return;
-    };
-    let before = params_before_the_gesture(s, id);
-    let shifted = |band: usize, part: HslTrackKind| {
-        let BandPart { range, format, .. } = bands.part(part);
-        let to = bands.value(before, band, part) + by.of(part);
-        let to = format.as_a_drag_sets_it(to, *range);
-        (bands.path_of(band, part), ParamValue::Float(to))
-    };
+fn change_the_selected(
+    s: &mut State,
+    id: InstanceId,
+    parts: &[Part],
+    by: Change,
+    progress: Progress,
+) {
+    let selected = Shown::in_the_edit(s, id).and_then(|shown| shown.picks.selected_index());
+    let Some(index) = selected else { return };
+    let before = params_before_the_gesture(s, id)
+        .and_then(|params| colors_in(params).get(index).copied())
+        .map_or(Change::NONE, |color| color.change);
+    let range = (-FULL_CHANGE, FULL_CHANGE);
+    let format = crate::value_format::ValueFormat::of(ParamUnit::Strength, range, 0.0);
     let now = s.find_instance(id).map(|i| i.params());
-    let choices: Vec<_> = (color.belongs_to.iter())
-        .flat_map(|b| HslTrackKind::ALL.map(|part| shifted(b.band, part)))
+    let choices: Vec<_> = (parts.iter())
+        .map(|part| {
+            let to = format.as_a_drag_sets_it(before.of(*part) + by.of(*part), range);
+            let path = PickedList::path_of(index, part.key());
+            (path, ParamValue::Float(to))
+        })
         .filter(|(path, to)| now.and_then(|p| p.at(path)) != Some(to))
         .collect();
     let ends_a_gesture = progress == Progress::Completed && s.session.doc.history().in_gesture();
@@ -311,164 +533,80 @@ fn shift_the_picked_color(s: &mut State, id: InstanceId, by: Shift, progress: Pr
     crate::choose(s, id, choices, progress);
 }
 
-fn drag(s: &mut State, d: &mut Drag, aspect: Aspect, tx: &mut Tx) {
-    tx.instant();
-    if d.phase == Phase::Down {
-        press(s);
-    }
-    if d.cancelled() {
-        return take_back_the_pick(s);
-    }
-    let at = StagePt::at_drag(d);
-    let photo = s.zoom().image_rect(StageSize::of_dragged(d), aspect);
-    let (Some(eng), Some(press)) = (s.engine.cloned(), &mut s.color_pick.press) else {
-        return;
-    };
-    press.at = at;
-    press.on_the_photo = (press.map.to_tool(&eng, at, photo)).filter(|_| photo.contains(at));
-    press.is_unread = press.on_the_photo.is_some();
-    press.is_lifted = d.phase == Phase::Up;
-    tx.wake_after(Duration::ZERO);
-}
-
-fn press(s: &mut State) {
-    s.end_photo_gesture(PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
-    s.color_pick.forget_the_press();
-    let Some(id) = tool_that_picks(s) else { return };
-    let (Some(map), Some(picked)) = (eyedropper::mapping(s, id), s.session.picks.picked_color(id))
-    else {
-        return;
-    };
-    s.color_pick.press = Some(Press {
-        id,
-        map,
-        at: StagePt::new(0.0, 0.0),
-        on_the_photo: None,
-        is_unread: false,
-        is_lifted: false,
-        picked_before: picked.clone(),
-    });
-}
-
-fn take_back_the_pick(s: &mut State) {
-    if let Some(press) = s.color_pick.press.take() {
-        (s.session.picks).pick_a_color(press.id, press.picked_before);
-    }
-    s.color_pick.forget_the_press();
-}
-
-fn read_the_color(s: &State, id: InstanceId, at: Pt) {
-    let Some(eng) = s.engine.cloned() else { return };
-    let Some(rec) = s.session.doc.rec_with(id, eng.registry()).cloned() else {
-        return;
-    };
-    let (life, fit) = (s.session.life(), s.fit_room());
-    let binned = s.session.shown.uses_binned_stage;
-    s.color_pick.read.request(move || {
-        let session = life.id();
-        let ended = move || life.ended();
-        let rgb = guard(
-            move || {
-                let input = InputInItsFrame(id);
-                eyedropper::sample_color(&eng, &rec, input, at, fit, binned, &ended)
-            },
-            |e| e,
-        );
-        (session, id, rgb)
-    });
-}
-
-pub(crate) fn poll(s: &mut State) -> Needs {
-    let answered = match s.color_pick.read.take() {
-        Some(read) => take_the_answer(s, read),
-        None => Needs::NOTHING,
-    };
-    if s.color_pick.read.is_pending() {
-        return answered;
-    }
-    let Some(press) = &mut s.color_pick.press else {
-        return answered;
-    };
-    let id = press.id;
-    match press.on_the_photo.filter(|_| press.is_unread) {
-        Some(at) => {
-            press.is_unread = false;
-            read_the_color(s, id, at);
-        }
-        None if press.is_lifted => s.color_pick.forget_the_press(),
-        None => {}
-    }
-    answered
-}
-
-fn take_the_answer(s: &mut State, (session, id, rgb): ColorRead) -> Needs {
-    let is_pressed = s.color_pick.press.as_ref().is_some_and(|p| p.id == id);
-    if session != s.session.id() || !is_pressed {
-        return Needs::NOTHING;
-    }
-    let rgb = match rgb {
-        Ok(rgb) => rgb,
-        Err(_) if s.gpu_lost() => {
-            s.engine_lost();
-            return Needs::REBUILD;
-        }
-        Err(e) => {
-            take_back_the_pick(s);
-            s.toast_what_happened(format!("Could not pick: {e}"), ToastKind::Error);
-            return Needs::REBUILD;
-        }
-    };
-    let working = s.session.doc.rec().map(|rec| rec.working());
-    let (Some(bands), Some(working)) = (ColorBands::of_the_tool(s, id), working) else {
-        return Needs::NOTHING;
-    };
-    s.color_pick.under_the_finger = Some(widgets::on_screen(&working, rgb));
-    (s.session.picks).pick_a_color(id, bands.picked(&working, rgb));
-    Needs::REBUILD
-}
-
-pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
-    tool_that_picks(s)?;
-    if s.session.shown.fit.crop_view() != crate::crop_view(s) {
-        return None;
-    }
-    let aspect = lay.aspect;
-    let input = full(el().key(keys::INPUT))
-        .a11y_hidden()
-        .touch_drags_at_once()
-        .on_drag(move |s: &mut State, d: &mut Drag, tx| drag(s, d, aspect, tx));
-    let held = (s.color_pick.press.as_ref()).filter(|p| !p.is_lifted && p.on_the_photo.is_some());
-    Some(input.children(held.map(|p| eyedropper::loupe(p.at, s.color_pick.under_the_finger))))
-}
-
-pub(crate) fn scene(s: &mut State, id: InstanceId, picked_hue: Option<f32>) -> Vec<usize> {
-    let bands = ColorBands::of_the_tool(s, id).expect("a tool with color bands");
-    turn_on(s, id);
-    let Some(hue) = picked_hue else {
-        return Vec::new();
-    };
-    let color = bands.color_at_hue(hue);
-    let belongs_to = color.belongs_to.iter().map(|b| b.band).collect();
-    s.session.picks.pick_a_color(id, Picked::Color(color));
-    belongs_to
+fn put_back_the_selected(s: &mut State, id: InstanceId, parts: &[Part]) {
+    let selected = Shown::in_the_edit(s, id).and_then(|shown| shown.picks.selected_index());
+    let Some(index) = selected else { return };
+    let choices = (parts.iter())
+        .map(|part| {
+            let path = PickedList::path_of(index, part.key());
+            (path, ParamValue::Float(0.0))
+        })
+        .collect();
+    crate::choose(s, id, choices, Progress::Completed);
 }
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
 
-    pub(crate) const INPUT: &str = "color-pick-input";
+    pub(crate) const AREA: &str = "color-pick-area";
+
+    fn of(id: InstanceId, part: &str) -> String {
+        format!("color-pick-{part}-{}", id.number())
+    }
 
     pub(crate) fn button(id: InstanceId) -> String {
-        format!("color-pick-{}", id.number())
+        of(id, "button")
     }
 
     pub(crate) fn field(id: InstanceId) -> String {
-        format!("color-pick-field-{}", id.number())
+        of(id, "field")
     }
 
     pub(crate) fn strip(id: InstanceId) -> String {
-        format!("color-pick-strip-{}", id.number())
+        of(id, "strip")
     }
+
+    pub(crate) fn swatch(id: InstanceId, index: usize) -> String {
+        of(id, &format!("swatch-{index}"))
+    }
+
+    pub(crate) fn one_more(id: InstanceId) -> String {
+        of(id, "one-more")
+    }
+
+    pub(crate) fn show_area(id: InstanceId) -> String {
+        of(id, "show-area")
+    }
+
+    pub(crate) fn remove(id: InstanceId) -> String {
+        of(id, "remove")
+    }
+}
+
+pub(crate) fn scene(s: &mut State, id: InstanceId, hues: &[f32]) {
+    let working = s.session.doc.rec().expect("a photo is open").working();
+    let list = PickedList::of_the_tool(s, id).expect("a tool that picks colors");
+    let to_working = rgb_matrix(&Primaries::REC709, &working.primaries);
+    let colors: Vec<_> = (hues.iter().enumerate())
+        .map(|(i, hue)| {
+            let color = rune::color::oklch(0.6, 0.12, *hue);
+            let srgb = [color.r, color.g, color.b].map(f64::from);
+            let is_the_last = i + 1 == hues.len();
+            PickedColor {
+                color: to_working.apply(srgb).map(|v| v as f32),
+                change: match is_the_last {
+                    true => Change::NONE,
+                    false => Change([60.0, 25.0, 0.0]),
+                },
+                ..list.fresh
+            }
+        })
+        .collect();
+    if !colors.is_empty() {
+        store(s, id, &colors);
+    }
+    turn_on(s, id);
+    s.color_pick.area_is = AreaIs::ShownUntilTheColorChanges;
 }
 
 #[cfg(test)]

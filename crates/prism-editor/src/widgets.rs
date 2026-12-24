@@ -1,4 +1,4 @@
-use crate::color_pick::{self, ColorBands};
+use crate::color_pick;
 use crate::document::Progress;
 use crate::ramp_bakes::{Ramp, RampBakes};
 use crate::value_entry::{self, ValueField};
@@ -1264,18 +1264,6 @@ pub(crate) enum HslTrackKind {
     Lum,
 }
 
-impl HslTrackKind {
-    pub(crate) const ALL: [Self; 3] = [Self::Hue, Self::Sat, Self::Lum];
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Hue => "Hue",
-            Self::Sat => "Saturation",
-            Self::Lum => "Luminance",
-        }
-    }
-}
-
 fn hsl_track_pixels(
     ramps: &RampBakes,
     kind: HslTrackKind,
@@ -1376,13 +1364,11 @@ pub(crate) struct Bands<'a> {
     pub(crate) names: &'a [String],
     pub(crate) fields: &'a [ParamSpec],
     pub(crate) items: &'a [ParamValue],
-    pub(crate) pickable: Option<ColorBands>,
 }
 
 pub(crate) const BAND_DISC_D: f32 = 28.0;
 pub(crate) const BAND_CELL_H: f32 = 48.0;
-const BANDS_IN_A_ROW: usize = 8;
-const LEFT_ALONE_OPACITY: f32 = 0.5;
+pub(crate) const BANDS_IN_A_ROW: usize = 8;
 
 fn band_disc(fill: Color, selected: bool) -> El {
     let (width, color) = match selected {
@@ -1397,7 +1383,7 @@ fn band_disc(fill: Color, selected: bool) -> El {
         .a11y_hidden()
 }
 
-fn band_cell(key: String, label: String, disc: El, marked: bool) -> El {
+pub(crate) fn band_cell(key: String, label: String, disc: El, marked: bool) -> El {
     let t = tok::theme(true);
     let mark = el().size(4.0, 4.0).radius(2.0).fill(tok::accent(0, true));
     col()
@@ -1462,6 +1448,26 @@ fn float_slider(
     }))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BeforeAndAfter {
+    pub(crate) before: Color,
+    pub(crate) after: Color,
+}
+
+impl BeforeAndAfter {
+    pub(crate) fn fill_a_disc(self, shape: Shape, center: [f32; 2], radius: f32) -> Shape {
+        let shape = shape.fill(circle(center, radius), self.before);
+        if self.after == self.before {
+            return shape;
+        }
+        let right_half = circle(center, radius)
+            .into_iter()
+            .map(|[x, y]| [x.max(center[0]), y])
+            .collect::<Vec<_>>();
+        shape.fill(right_half, self.after)
+    }
+}
+
 pub(crate) fn linear_srgb(working: &WorkingSpace, rgb: [f32; 3]) -> Color {
     let to_srgb: Mat3 = rgb_matrix(&working.primaries, &Primaries::REC709);
     let [r, g, b] = to_srgb.apply(rgb.map(f64::from)).map(|v| v as f32);
@@ -1486,7 +1492,6 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         names,
         fields,
         items,
-        pickable,
     } = bands;
     assert_eq!(
         names.len(),
@@ -1498,7 +1503,6 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         return col();
     }
     let group = parent.to_string();
-    let picked = state.session.picks.picked_color(id);
     let pick = state.session.picks.band_pick(id, &group, n);
     let hues: Vec<f32> = (0..n)
         .map(|i| band_hue_deg(names[i].as_str(), i, n))
@@ -1514,23 +1518,27 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         Some(ParamValue::Struct(defaults)) => defaults.get(key),
         _ => None,
     };
+    let is_changed = |item: &ParamValue| match item {
+        ParamValue::Struct(map) => (fields.iter().filter(|f| !f.hidden)).any(|f| {
+            map.get(&f.key)
+                .zip(field_default(&f.key))
+                .is_some_and(|(v, default)| !v.matches_default(default))
+        }),
+        _ => false,
+    };
+    let any_band_is_changed = items.iter().any(is_changed);
+    if let Some(picking) = color_pick::panel(ctl, any_band_is_changed) {
+        return picking;
+    }
     let scrolls = n > BANDS_IN_A_ROW;
     let mut selector = row().w_full().center_y();
     if scrolls {
         selector = selector.gap(4.0);
     }
     for (i, item) in items.iter().enumerate() {
-        let selected = i == pick && picked.is_none();
-        let left_alone = picked.is_some_and(|d| d.leaves_alone(i));
+        let selected = i == pick;
         let swatch = oklch_vivid(hues[i]);
-        let modified = match item {
-            ParamValue::Struct(map) => (fields.iter().filter(|f| !f.hidden)).any(|f| {
-                map.get(&f.key)
-                    .zip(field_default(&f.key))
-                    .is_some_and(|(v, default)| !v.matches_default(default))
-            }),
-            _ => false,
-        };
+        let modified = is_changed(item);
         let dot = selected.then(|| {
             let ink = if swatch.luminance() > 0.45 {
                 Color::BLACK.alpha(0.75)
@@ -1547,29 +1555,19 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             modified && !selected,
         )
         .on_press(move |s: &mut State| {
-            color_pick::turn_off(s);
             s.session.picks.select_band(id, &group_key, i);
-        })
-        .opacity(if left_alone { LEFT_ALONE_OPACITY } else { 1.0 });
+        });
         selector = selector.child(match scrolls {
             true => cell.w(48.0),
             false => cell.grow(1.0).min_w(0.0),
         });
     }
-    let selector = selector.children(pickable.as_ref().map(|_| {
-        let button = color_pick::button(ctl);
-        button.grow(1.0).min_w(0.0)
-    }));
+    let selector = selector.children(color_pick::button(ctl, any_band_is_changed));
     let selector = if scrolls {
         selector.scroll_x()
     } else {
         selector
     };
-    if let Some((bands, picked)) = pickable.as_ref().zip(picked) {
-        let rows = color_pick::rows(ctl, bands, picked);
-        return col().w_full().child(selector).child(rows);
-    }
-
     let around = [hues[(pick + n - 1) % n], hues[pick], hues[(pick + 1) % n]];
     let map = match items.get(pick) {
         Some(ParamValue::Struct(m)) => Some(m),
