@@ -1044,16 +1044,19 @@ impl<'a> From<&'a RawImageData> for DevData<'a> {
 }
 
 trait RawSample: Copy + Sync {
+    const CODES_ARE_INTEGERS: bool;
     fn value(self) -> f32;
 }
 
 impl RawSample for u16 {
+    const CODES_ARE_INTEGERS: bool = true;
     fn value(self) -> f32 {
         self as f32
     }
 }
 
 impl RawSample for f32 {
+    const CODES_ARE_INTEGERS: bool = false;
     fn value(self) -> f32 {
         self
     }
@@ -1322,8 +1325,14 @@ impl Develop {
     }
 
     fn highlights_in<S: RawSample>(&self, data: &[S]) -> Option<Highlights> {
-        let balance = self.wb;
-        let size = self.size();
+        let frame = self.sensor_frame::<S>()?;
+        let levels = self.level_table();
+        Highlights::found_in(frame, &|y, row| {
+            self.sensor_row(data, &levels, 0, y, row);
+        })
+    }
+
+    fn sensor_frame<S: RawSample>(&self) -> Option<SensorFrame> {
         let (layout, shading) = match self.kind {
             DevKind::Mono => return None,
             DevKind::Cfa => (
@@ -1332,16 +1341,20 @@ impl Develop {
             ),
             DevKind::LinearRgb => (SiteLayout::ThreePlanes, self.plane_gains.clone()),
         };
-        let frame = SensorFrame {
-            size,
+        Some(SensorFrame {
+            size: self.size(),
             layout,
-            balance,
+            balance: self.wb,
             shading,
-        };
-        let levels = self.level_table();
-        Highlights::found_in(frame, &|y, row| {
-            self.sensor_row(data, &levels, 0, y, row);
+            converter_ceiling: S::CODES_ARE_INTEGERS.then(|| self.converter_ceiling()),
         })
+    }
+
+    fn converter_ceiling(&self) -> f32 {
+        let white = self.whitelevel.iter().copied().fold(0.0, f32::max);
+        let largest_code = (white as u32 + 1).next_power_of_two() - 1;
+        let highest_black = self.blacklevel.iter().copied().fold(0.0, f32::max);
+        SampleLevels::between(highest_black, white).normalized(largest_code as f32)
     }
 
     fn size(&self) -> Size {
@@ -1390,14 +1403,6 @@ impl Develop {
         self.plane_gains[plane]
             .as_ref()
             .map_or(1.0, |map| map.gain_at(x as u32, y as u32, self.size()))
-    }
-
-    fn site_level<S: RawSample>(&self, data: &[S], x: usize, y: usize) -> f32 {
-        let (sx, sy) = self.map(x, y);
-        let (ax, ay) = (self.x0 + sx, self.y0 + sy);
-        let white = self.whitelevel[self.color(sx, sy) as usize];
-        SampleLevels::between(self.black(ax, ay, 0), white)
-            .normalized(data[ay * self.fw + ax].value())
     }
 
     fn mono_light<S: RawSample>(&self, data: &[S], x: usize, y: usize) -> f32 {
@@ -1560,18 +1565,21 @@ impl Develop {
         texels: &mut [f32],
     ) {
         self.sensor_row(data, levels, first_x, y, texels);
-        self.rebuild_highlights_of_row(data, first_x, y, texels);
+        self.rebuild_highlights_of_row(data, levels, first_x, y, texels);
     }
 
     fn rebuild_highlights_of_row<S: RawSample>(
         &self,
         data: &[S],
+        levels: &LevelTable,
         first_x: usize,
         y: usize,
         texels: &mut [f32],
     ) {
         if let Some(highlights) = &self.highlights {
-            highlights.rebuild_mosaic_row(first_x, y, texels, |x, y| self.site_level(data, x, y));
+            highlights.rebuild_mosaic_row(first_x, y, texels, |first_x, y, row| {
+                self.sensor_row(data, levels, first_x, y, row)
+            });
         }
     }
 
@@ -2154,7 +2162,11 @@ mod tests {
     }
 
     fn mosaic_sample(dev: &Develop, data: &[u16], x: usize, y: usize) -> f32 {
-        dev.site_level(data, x, y)
+        let (sx, sy) = dev.map(x, y);
+        let (ax, ay) = (dev.x0 + sx, dev.y0 + sy);
+        let white = dev.whitelevel[dev.color(sx, sy) as usize];
+        SampleLevels::between(dev.black(ax, ay, 0), white)
+            .normalized(data[ay * dev.fw + ax].value())
     }
 
     fn site_averaged_sample_by_sample(

@@ -1,7 +1,17 @@
 use crate::geom::Size;
 use crate::io::{Cfa, GainMap, GainRows};
-use crate::util::{fill_rows_in_parallel, for_each_row_in_parallel};
+use crate::util::fill_rows_in_parallel;
+use clip_limits::ClipLimits;
+use colour_lines::ColourLines;
+use inward_fill::{Anchor, Anchors, Field};
+use std::ops::Range;
 use std::sync::Arc;
+
+mod clip_limits;
+mod colour_lines;
+mod inward_fill;
+#[cfg(test)]
+mod real_raws;
 
 const COLOURS: usize = 3;
 const SAMPLES_SKIPPED_TOGETHER: usize = 64;
@@ -59,21 +69,15 @@ pub(super) struct SensorFrame {
     pub layout: SiteLayout,
     pub balance: [f32; COLOURS],
     pub shading: [Option<Arc<GainMap>>; COLOURS],
+    pub converter_ceiling: Option<f32>,
 }
 
 impl SensorFrame {
-    fn light_per_level(&self, x: usize, y: usize, colour: usize) -> f32 {
-        let gain = self.shading[colour]
-            .as_ref()
-            .map_or(1.0, |map| map.gain_at(x as u32, y as u32, self.size));
-        gain * self.balance[colour]
-    }
-
     fn samples_per_row(&self) -> usize {
         self.size.w as usize * self.layout.samples_per_pixel()
     }
 
-    fn light_rows(&self) -> LightRows<'_> {
+    fn light_rows(self) -> LightRows {
         let mut maps: Vec<&Arc<GainMap>> = Vec::new();
         let map_of_colour = std::array::from_fn(|c| {
             let map = self.shading[c].as_ref()?;
@@ -84,35 +88,47 @@ impl SensorFrame {
             }))
         });
         let rows_of = |map: &&Arc<GainMap>| GainRows::of(Arc::clone(map), self.size);
+        let gains = maps.iter().map(rows_of).collect();
         LightRows {
             frame: self,
-            gains: maps.iter().map(rows_of).collect(),
+            gains,
             map_of_colour,
         }
     }
 }
 
-struct LightRows<'a> {
-    frame: &'a SensorFrame,
+#[derive(Clone, Debug)]
+struct LightRows {
+    frame: SensorFrame,
     gains: Vec<GainRows>,
     map_of_colour: [Option<usize>; COLOURS],
 }
 
-impl LightRows<'_> {
-    fn scratch(&self) -> Vec<f32> {
-        vec![0.0; self.gains.len() * self.frame.size.w as usize]
+impl LightRows {
+    fn scratch(&self, pixels: usize) -> Vec<f32> {
+        vec![0.0; self.gains.len() * pixels]
     }
 
-    fn fill(&self, y: usize, colours: &[usize], scratch: &mut [f32], light_per_level: &mut [f32]) {
-        let width = self.frame.size.w as usize;
-        for (map, gains) in self.gains.iter().zip(scratch.chunks_mut(width)) {
-            map.fill(0, y, gains);
-        }
+    fn fill(
+        &self,
+        first_x: usize,
+        y: usize,
+        colours: &[usize],
+        scratch: &mut [f32],
+        light_per_level: &mut [f32],
+    ) {
         let per_pixel = self.frame.layout.samples_per_pixel();
-        let samples = light_per_level.iter_mut().zip(colours.iter().cycle());
-        for (i, (light, &colour)) in samples.enumerate() {
+        let pixels = light_per_level.len() / per_pixel;
+        for (map, gains) in self.gains.iter().zip(scratch.chunks_mut(pixels)) {
+            map.fill(first_x, y, gains);
+        }
+        let colours = colours
+            .iter()
+            .cycle()
+            .skip(first_x * per_pixel % colours.len());
+        for (i, (light, &colour)) in light_per_level.iter_mut().zip(colours).enumerate() {
             let gain =
-                self.map_of_colour[colour].map_or(1.0, |map| scratch[map * width + i / per_pixel]);
+                self.map_of_colour[colour].map_or(1.0, |map| scratch[map * pixels + i / per_pixel]);
             *light = gain * self.frame.balance[colour];
         }
     }
@@ -121,7 +137,7 @@ impl LightRows<'_> {
         self.gains.is_empty().then(|| {
             let mut rows = vec![vec![0.0; self.frame.samples_per_row()]; colour_rows.len()];
             for (y, (row, colours)) in rows.iter_mut().zip(colour_rows).enumerate() {
-                self.fill(y, colours, &mut [], row);
+                self.fill(0, y, colours, &mut [], row);
             }
             rows
         })
@@ -132,9 +148,9 @@ type ReadRow<'a> = &'a (dyn Fn(usize, &mut [f32]) + Sync);
 
 #[derive(Clone, Debug)]
 pub(super) struct Highlights {
-    frame: SensorFrame,
+    light_rows: LightRows,
     clipped_from: [f32; COLOURS],
-    opposed_ratio: [f32; COLOURS],
+    lines: ColourLines,
     shares: Option<ColourShares>,
 }
 
@@ -154,21 +170,75 @@ impl LocalLight {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SeenSample {
+    light: f32,
+    colour: usize,
+    clipped: bool,
+}
+
+struct SamplesAround {
+    reach: usize,
+    xs: Range<usize>,
+    ys: Range<usize>,
+    samples: Vec<SeenSample>,
+}
+
+impl SamplesAround {
+    fn row(&self, xs: Range<usize>, y: usize) -> &[SeenSample] {
+        let first = (y - self.ys.start) * self.xs.len();
+        &self.samples[first + xs.start - self.xs.start..first + xs.end - self.xs.start]
+    }
+
+    fn at(&self, x: usize, y: usize) -> SeenSample {
+        self.row(x..x + 1, y)[0]
+    }
+
+    fn light_at(&self, x: usize, y: usize) -> LocalLight {
+        let mut seen = LocalLight::default();
+        let mut counts = [0u32; COLOURS];
+        let xs =
+            x.saturating_sub(self.reach).max(self.xs.start)..(x + self.reach + 1).min(self.xs.end);
+        for y in self.ys.clone() {
+            for sample in self.row(xs.clone(), y) {
+                seen.light[sample.colour] += sample.light;
+                seen.clipped[sample.colour] |= sample.clipped;
+                counts[sample.colour] += 1;
+            }
+        }
+        for (light, count) in seen.light.iter_mut().zip(counts) {
+            *light /= count.max(1) as f32;
+        }
+        let own = self.at(x, y);
+        seen.light[own.colour] = own.light;
+        seen.clipped[own.colour] = own.clipped;
+        seen
+    }
+}
+
 impl Highlights {
     pub(super) fn found_in(frame: SensorFrame, read_row: ReadRow) -> Option<Self> {
-        let clipped_from = LevelHistogram::of(&frame, read_row).clipped_from()?;
-        let cells = Cells::measured(&frame, read_row, clipped_from);
-        let opposed_ratio = cells.opposed_ratios();
-        let two_colours_may_clip_at_one_sample = match frame.layout {
+        let limits = ClipLimits::found_in(&frame, read_row);
+        if !limits.any() {
+            return None;
+        }
+        let light_rows = frame.light_rows();
+        let (limits, cells) = Cells::measured_with_proven_limits(&light_rows, read_row, limits);
+        if !limits.any() {
+            return None;
+        }
+        let clipped_from = limits.clipped_from();
+        let lines = ColourLines::fitted_around_the_clipped(&cells);
+        let two_colours_may_clip_at_one_sample = match light_rows.frame.layout {
             SiteLayout::Mosaic(_) => cells.two_colours_clip_in_neighbouring_cells(),
             SiteLayout::ThreePlanes => true,
         };
-        let shares = two_colours_may_clip_at_one_sample
-            .then(|| ColourShares::filled_inward(&cells, opposed_ratio));
+        let shares =
+            two_colours_may_clip_at_one_sample.then(|| ColourShares::filled_inward(&cells, &lines));
         Some(Self {
-            frame,
+            light_rows,
             clipped_from,
-            opposed_ratio,
+            lines,
             shares,
         })
     }
@@ -178,7 +248,7 @@ impl Highlights {
         first_x: usize,
         y: usize,
         levels: &mut [f32],
-        level_at: impl Fn(usize, usize) -> f32,
+        read_from: impl Fn(usize, usize, &mut [f32]),
     ) {
         let lowest_clip = self
             .clipped_from
@@ -193,15 +263,51 @@ impl Highlights {
                 continue;
             }
             let block_x = first_x + block * SAMPLES_SKIPPED_TOGETHER;
+            let around = self.samples_around(block_x..block_x + samples.len(), y, &read_from);
             for (i, level) in samples.iter_mut().enumerate() {
                 let x = block_x + i;
-                let colour = self.frame.layout.colour(x, y, 0);
-                if *level >= self.clipped_from[colour] {
-                    let seen = self.light_around(x, y, colour, *level, &level_at);
-                    *level = self.rebuilt(x, y, colour, &seen)
-                        / self.frame.light_per_level(x, y, colour);
+                let own = around.at(x, y);
+                if own.clipped {
+                    let seen = around.light_at(x, y);
+                    *level *= self.rebuilt(x, y, own.colour, &seen) / own.light;
                 }
             }
+        }
+    }
+
+    fn samples_around(
+        &self,
+        xs: Range<usize>,
+        y: usize,
+        read_from: impl Fn(usize, usize, &mut [f32]),
+    ) -> SamplesAround {
+        let SensorFrame { size, layout, .. } = &self.light_rows.frame;
+        let reach = layout.radius_reaching_every_colour();
+        let widened = |span: Range<usize>, len: u32| {
+            span.start.saturating_sub(reach)..(span.end + reach).min(len as usize)
+        };
+        let (xs, ys) = (widened(xs, size.w), widened(y..y + 1, size.h));
+        let mut samples = Vec::with_capacity(xs.len() * ys.len());
+        let mut levels = vec![0.0; xs.len()];
+        let mut light_per_level = vec![0.0; xs.len()];
+        let mut gains = self.light_rows.scratch(xs.len());
+        for y in ys.clone() {
+            read_from(xs.start, y, &mut levels);
+            let colours = layout.colours_of_one_period_along_row(y);
+            (self.light_rows).fill(xs.start, y, &colours, &mut gains, &mut light_per_level);
+            let colours = colours.iter().cycle().skip(xs.start % colours.len());
+            let row = levels.iter().zip(&light_per_level).zip(colours);
+            samples.extend(row.map(|((level, light_per_level), &colour)| SeenSample {
+                light: level * light_per_level,
+                colour,
+                clipped: *level >= self.clipped_from[colour],
+            }));
+        }
+        SamplesAround {
+            reach,
+            xs,
+            ys,
+            samples,
         }
     }
 
@@ -224,44 +330,11 @@ impl Highlights {
         })
     }
 
-    fn light_around(
-        &self,
-        x: usize,
-        y: usize,
-        own_colour: usize,
-        own_level: f32,
-        level_at: &impl Fn(usize, usize) -> f32,
-    ) -> LocalLight {
-        let reach = self.frame.layout.radius_reaching_every_colour();
-        let span =
-            |at: usize, len: u32| at.saturating_sub(reach)..(at + reach + 1).min(len as usize);
-        let mut seen = LocalLight::default();
-        let mut counts = [0u32; COLOURS];
-        for ny in span(y, self.frame.size.h) {
-            for nx in span(x, self.frame.size.w) {
-                let colour = self.frame.layout.colour(nx, ny, 0);
-                if colour == own_colour {
-                    continue;
-                }
-                let level = level_at(nx, ny);
-                seen.light[colour] += level * self.frame.light_per_level(nx, ny, colour);
-                seen.clipped[colour] |= level >= self.clipped_from[colour];
-                counts[colour] += 1;
-            }
-        }
-        for (light, count) in seen.light.iter_mut().zip(counts) {
-            *light /= count.max(1) as f32;
-        }
-        seen.light[own_colour] = own_level * self.frame.light_per_level(x, y, own_colour);
-        seen.clipped[own_colour] = true;
-        seen
-    }
-
     fn rebuilt(&self, x: usize, y: usize, colour: usize, seen: &LocalLight) -> f32 {
         const LARGEST_RECOVERY: f32 = 4.0;
         let at_least = seen.light[colour];
         let estimate = match seen.clipped_colours() {
-            1 => seen.opposed_mean(colour) * self.opposed_ratio[colour],
+            1 => self.lines.light(centre_of_sample(x, y), colour, seen),
             _ => {
                 let shares = (self.shares.as_ref())
                     .expect("two clipped colours meet only where the shares were filled")
@@ -299,131 +372,6 @@ fn brightest_consistent_light(shares: [f32; COLOURS], at_least: [f32; COLOURS]) 
         .fold(0.0, f32::max)
         .min(largest_total);
     kept.map(|share| share * total)
-}
-
-#[derive(Clone)]
-struct LevelHistogram {
-    samples: u64,
-    counts: Vec<[u32; COLOURS]>,
-}
-
-impl LevelHistogram {
-    const LOWEST: f32 = 0.9;
-    const HIGHEST: f32 = 2.0;
-    const BINS_PER_UNIT: f32 = 512.0;
-    const BINS: usize = ((Self::HIGHEST - Self::LOWEST) * Self::BINS_PER_UNIT) as usize + 1;
-
-    const EVERY_ROW_UP_TO_SAMPLES: usize = 8_000_000;
-    const ONE_ROW_BAND_IN: usize = 4;
-
-    fn reads_row(frame: &SensorFrame, y: usize) -> bool {
-        let samples = frame.samples_per_row() * frame.size.h as usize;
-        samples <= Self::EVERY_ROW_UP_TO_SAMPLES
-            || (y / frame.layout.period()).is_multiple_of(Self::ONE_ROW_BAND_IN)
-    }
-
-    fn of(frame: &SensorFrame, read_row: ReadRow) -> Self {
-        const ROWS_PER_BAND: usize = 64;
-        let empty = Self {
-            samples: 0,
-            counts: vec![[0; COLOURS]; Self::BINS],
-        };
-        let rows = frame.size.h as usize;
-        let mut bands = vec![empty.clone(); rows.div_ceil(ROWS_PER_BAND)];
-        let per_pixel = frame.layout.samples_per_pixel();
-        let samples_per_row = frame.samples_per_row();
-        for_each_row_in_parallel(
-            bands.iter_mut().collect(),
-            samples_per_row * ROWS_PER_BAND,
-            |band, histogram: &mut Self| {
-                let mut levels = vec![0.0; samples_per_row];
-                let first = band * ROWS_PER_BAND;
-                let band_rows = first..(first + ROWS_PER_BAND).min(rows);
-                for y in band_rows.filter(|y| Self::reads_row(frame, *y)) {
-                    read_row(y, &mut levels);
-                    histogram.samples += samples_per_row as u64;
-                    for (i, level) in levels.iter().enumerate() {
-                        if *level >= Self::LOWEST {
-                            let (x, plane) = (i / per_pixel, i % per_pixel);
-                            histogram.count(*level, frame.layout.colour(x, y, plane));
-                        }
-                    }
-                }
-            },
-        );
-        bands.into_iter().fold(empty, |mut total, band| {
-            total.samples += band.samples;
-            for (sum, part) in total.counts.iter_mut().zip(band.counts) {
-                sum.iter_mut().zip(part).for_each(|(s, n)| *s += n);
-            }
-            total
-        })
-    }
-
-    fn count(&mut self, level: f32, colour: usize) {
-        let bin = ((level - Self::LOWEST) * Self::BINS_PER_UNIT) as usize;
-        self.counts[bin.min(Self::BINS - 1)][colour] += 1;
-    }
-
-    fn level_of(bin: usize) -> f32 {
-        Self::LOWEST + bin as f32 / Self::BINS_PER_UNIT
-    }
-
-    fn clipped_from(&self) -> Option<[f32; COLOURS]> {
-        const CLIPPED_SHARE_OF_WHITE: f32 = 0.985;
-        let white: [Saturation; COLOURS] = std::array::from_fn(|c| self.saturation(c));
-        white
-            .iter()
-            .any(|w| matches!(w, Saturation::ReachedAt(_)))
-            .then(|| {
-                white.map(|w| match w {
-                    Saturation::ReachedAt(level) => level * CLIPPED_SHARE_OF_WHITE,
-                    Saturation::NeverReached => f32::INFINITY,
-                })
-            })
-    }
-
-    fn saturation(&self, colour: usize) -> Saturation {
-        const NOMINAL_WHITE: f32 = 1.0;
-        const STILL_NOMINAL_UP_TO: f32 = 1.02;
-        const NEARLY_WHITE: f32 = 0.985;
-        const HOT_PIXEL_SHARE: u64 = 1_000_000;
-        const PLATEAU_BINS: usize = 3;
-        const BINS_COMPARED_BELOW: usize = 16;
-        const PLATEAU_OVER_BELOW: u64 = 4;
-        let count = |bin: usize| u64::from(self.counts[bin][colour]);
-        let hot_pixels = self.samples / HOT_PIXEL_SHARE;
-        let mut above = 0;
-        let top = (0..Self::BINS).rev().find(|bin| {
-            above += count(*bin);
-            above > hot_pixels
-        });
-        let Some(top) = top else {
-            return Saturation::NeverReached;
-        };
-        let plateau_from = (top + 1).saturating_sub(PLATEAU_BINS);
-        let plateau: u64 = (plateau_from..=top).map(count).sum();
-        let below = plateau_from.saturating_sub(BINS_COMPARED_BELOW)..plateau_from;
-        let mean_plateau_below =
-            below.clone().map(count).sum::<u64>() * PLATEAU_BINS as u64 / below.len().max(1) as u64;
-        let is_plateau = plateau > mean_plateau_below * PLATEAU_OVER_BELOW;
-        let level = Self::level_of(top);
-        match (is_plateau, level) {
-            (_, level) if top == Self::BINS - 1 && level > STILL_NOMINAL_UP_TO => {
-                Saturation::NeverReached
-            }
-            (true, level) => Saturation::ReachedAt(level.min(Self::HIGHEST)),
-            (false, level) if level > STILL_NOMINAL_UP_TO => Saturation::NeverReached,
-            (false, level) if level >= NEARLY_WHITE => Saturation::ReachedAt(NOMINAL_WHITE),
-            (false, _) => Saturation::NeverReached,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Saturation {
-    ReachedAt(f32),
-    NeverReached,
 }
 
 struct SensorRow<'r> {
@@ -479,7 +427,8 @@ impl Cells {
         side
     }
 
-    fn measured(frame: &SensorFrame, read_row: ReadRow, clipped_from: [f32; COLOURS]) -> Self {
+    fn measured(light_rows: &LightRows, read_row: ReadRow, clipped_from: [f32; COLOURS]) -> Self {
+        let frame = &light_rows.frame;
         let side = Self::side_for(frame);
         let (w, h) = (frame.size.w as usize, frame.size.h as usize);
         let (across, down) = (w.div_ceil(side), h.div_ceil(side));
@@ -495,21 +444,20 @@ impl Cells {
                 .all(|colours| samples_per_cell.is_multiple_of(colours.len())),
             "a cell of {side} px holds whole periods of colours"
         );
-        let light_rows = frame.light_rows();
         let repeated = light_rows.repeated_down_an_unshaded_frame(&colour_rows);
         let mut seen = vec![LocalLight::default(); across * down];
         fill_rows_in_parallel(&mut seen, across, |cell_y, cells| {
             let mut levels = vec![0.0; samples_per_row];
             let mut counts = vec![[0u32; COLOURS]; across];
             let mut shaded_light = vec![0.0; samples_per_row];
-            let mut gains = light_rows.scratch();
+            let mut gains = light_rows.scratch(w);
             for y in cell_y * side..((cell_y + 1) * side).min(h) {
                 read_row(y, &mut levels);
                 let colours = &colour_rows[y % colour_rows.len()];
                 let light_per_level = match &repeated {
                     Some(rows) => &rows[y % colour_rows.len()],
                     None => {
-                        light_rows.fill(y, colours, &mut gains, &mut shaded_light);
+                        light_rows.fill(0, y, colours, &mut gains, &mut shaded_light);
                         &shaded_light
                     }
                 };
@@ -543,6 +491,40 @@ impl Cells {
         }
     }
 
+    fn measured_with_proven_limits(
+        light_rows: &LightRows,
+        read_row: ReadRow,
+        found: ClipLimits,
+    ) -> (ClipLimits, Self) {
+        let cells = Self::measured(light_rows, read_row, found.clipped_from());
+        let proven = (0..COLOURS)
+            .filter(|c| found.needs_proof_from_other_colours(*c))
+            .filter(|c| !cells.others_keep_changing_where_one_is_stuck(*c))
+            .fold(found, ClipLimits::without);
+        if proven == found {
+            return (found, cells);
+        }
+        let cells = Self::measured(light_rows, read_row, proven.clipped_from());
+        (proven, cells)
+    }
+
+    fn others_keep_changing_where_one_is_stuck(&self, colour: usize) -> bool {
+        const FEWEST_CELLS: usize = 16;
+        const LEAST_CHANGE: f32 = 1.1;
+        let mut others: Vec<f32> = self
+            .seen
+            .iter()
+            .filter(|seen| seen.clipped[colour] && seen.clipped_colours() == 1)
+            .map(|seen| seen.opposed_mean(colour))
+            .collect();
+        if others.len() < FEWEST_CELLS {
+            return false;
+        }
+        others.sort_unstable_by(f32::total_cmp);
+        let at = |tenths: usize| others[(others.len() - 1) * tenths / 10];
+        at(9) > at(1) * LEAST_CHANGE
+    }
+
     fn two_colours_clip_in_neighbouring_cells(&self) -> bool {
         let clipped_near = |x: usize, y: usize| {
             let mut near = [false; COLOURS];
@@ -558,208 +540,70 @@ impl Cells {
             .filter(|(_, seen)| seen.clipped_colours() > 0)
             .any(|(i, _)| clipped_near(i % self.across, i / self.across) > 1)
     }
+}
 
-    fn opposed_ratios(&self) -> [f32; COLOURS] {
-        std::array::from_fn(|c| {
-            let near_the_clipped = self.unclipped_near(c);
-            self.median_opposed_ratio(c, |i| near_the_clipped[i])
-                .or_else(|| self.median_opposed_ratio(c, |_| true))
-                .unwrap_or(1.0)
-        })
-    }
+fn centre_of_sample(x: usize, y: usize) -> [f32; 2] {
+    [x as f32 + 0.5, y as f32 + 0.5]
+}
 
-    fn unclipped_near(&self, colour: usize) -> Vec<bool> {
-        const RING_CELLS: usize = 3;
-        let mut near = vec![false; self.seen.len()];
-        let clipped = |i: usize| self.seen[i].clipped[colour];
-        for y in 0..self.down {
-            for x in (0..self.across).filter(|x| clipped(y * self.across + x)) {
-                for ny in y.saturating_sub(RING_CELLS)..(y + RING_CELLS + 1).min(self.down) {
-                    let row = ny * self.across;
-                    let xs = x.saturating_sub(RING_CELLS)..(x + RING_CELLS + 1).min(self.across);
-                    near[row + xs.start..row + xs.end].fill(true);
-                }
-            }
-        }
-        near
-    }
-
-    fn median_opposed_ratio(&self, colour: usize, wanted: impl Fn(usize) -> bool) -> Option<f32> {
-        const BRIGHT_SHARE_OF_CLIPPED: f32 = 0.2;
-        const FEWEST_CELLS: usize = 8;
-        const LARGEST_RATIO: f32 = 4.0;
-        let bright = self.largest_light[colour] * BRIGHT_SHARE_OF_CLIPPED;
-        let mut logs: Vec<f32> = self
-            .seen
-            .iter()
-            .enumerate()
-            .filter(|(i, seen)| wanted(*i) && seen.clipped_colours() == 0)
-            .filter(|(_, seen)| seen.light[colour] > bright && seen.opposed_mean(colour) > 0.0)
-            .map(|(_, seen)| (seen.light[colour] / seen.opposed_mean(colour)).ln())
-            .collect();
-        if logs.len() < FEWEST_CELLS {
-            return None;
-        }
-        let middle = logs.len() / 2;
-        let (_, median, _) = logs.select_nth_unstable_by(middle, f32::total_cmp);
-        Some(median.exp().clamp(1.0 / LARGEST_RATIO, LARGEST_RATIO))
-    }
+fn share_of_clipped_light(light: [f32; COLOURS], largest_light: &[f32; COLOURS]) -> f32 {
+    (light.iter().sum::<f32>() / largest_light.iter().sum::<f32>()).clamp(0.0, 1.0)
 }
 
 #[derive(Clone, Debug)]
 struct ColourShares {
     cell_side: usize,
-    across: usize,
-    down: usize,
-    shares: Vec<[f32; COLOURS]>,
-}
-
-#[derive(Clone, Copy, Default)]
-struct WeightedShares {
-    shares: [f32; COLOURS],
-    weight: f32,
-}
-
-struct SharesLevel {
-    across: usize,
-    down: usize,
-    cells: Vec<WeightedShares>,
-}
-
-impl SharesLevel {
-    fn halved(&self) -> Self {
-        let (across, down) = (self.across.div_ceil(2), self.down.div_ceil(2));
-        let mut cells = vec![WeightedShares::default(); across * down];
-        fill_rows_in_parallel(&mut cells, across, |y, sums| {
-            let finer_rows = (2 * y..(2 * y + 2).min(self.down))
-                .map(|fine_y| &self.cells[fine_y * self.across..][..self.across]);
-            for finer_row in finer_rows {
-                for (sum, pair) in sums.iter_mut().zip(finer_row.chunks(2)) {
-                    for cell in pair {
-                        sum.weight += cell.weight;
-                        for (s, share) in sum.shares.iter_mut().zip(cell.shares) {
-                            *s += share * cell.weight;
-                        }
-                    }
-                }
-            }
-            for cell in sums.iter_mut().filter(|cell| cell.weight > 0.0) {
-                cell.shares = cell.shares.map(|s| s / cell.weight);
-                cell.weight = cell.weight.min(1.0);
-            }
-        });
-        Self {
-            across,
-            down,
-            cells,
-        }
-    }
-
-    fn filled_from(&mut self, coarser: &SharesLevel) {
-        let at = |v: usize| (v as f32 + 0.5) * 0.5 - 0.5;
-        fill_rows_in_parallel(&mut self.cells, self.across, |y, row| {
-            for (x, cell) in row.iter_mut().enumerate() {
-                if cell.weight >= 1.0 {
-                    continue;
-                }
-                let coarse = bilinear([at(x), at(y)], [coarser.across, coarser.down], |j| {
-                    coarser.cells[j].shares
-                });
-                for (share, filled) in cell.shares.iter_mut().zip(coarse) {
-                    *share = filled + (*share - filled) * cell.weight;
-                }
-            }
-        });
-    }
-}
-
-fn bilinear(
-    at: [f32; 2],
-    [across, down]: [usize; 2],
-    value: impl Fn(usize) -> [f32; COLOURS],
-) -> [f32; COLOURS] {
-    let axis = |v: f32, len: usize| {
-        let v = v.clamp(0.0, (len - 1) as f32);
-        let low = v as usize;
-        (low, (low + 1).min(len - 1), v - low as f32)
-    };
-    let (x0, x1, fx) = axis(at[0], across);
-    let (y0, y1, fy) = axis(at[1], down);
-    let mixed = |a: [f32; COLOURS], b: [f32; COLOURS], t: f32| -> [f32; COLOURS] {
-        std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
-    };
-    let row = |y: usize| mixed(value(y * across + x0), value(y * across + x1), fx);
-    mixed(row(y0), row(y1), fy)
+    shares: Field<COLOURS>,
 }
 
 impl ColourShares {
-    fn filled_inward(cells: &Cells, opposed_ratio: [f32; COLOURS]) -> Self {
-        let anchors = cells
-            .seen
-            .iter()
-            .map(|seen| Self::anchor(seen, &cells.largest_light, opposed_ratio))
-            .collect();
-        let mut levels = vec![SharesLevel {
+    fn filled_inward(cells: &Cells, lines: &ColourLines) -> Self {
+        let centre = |cell: usize| (cell as f32 + 0.5) * cells.side as f32;
+        let anchor = |(i, seen): (usize, &LocalLight)| {
+            let at = [centre(i % cells.across), centre(i / cells.across)];
+            Self::anchor(seen, &cells.largest_light, |c| lines.light(at, c, seen))
+        };
+        let anchors = Anchors {
             across: cells.across,
             down: cells.down,
-            cells: anchors,
-        }];
-        while levels.last().is_some_and(|l| l.cells.len() > 1) {
-            let halved = levels[levels.len() - 1].halved();
-            levels.push(halved);
-        }
-        let mut coarser = levels.pop().expect("the finest level is always there");
-        for cell in &mut coarser.cells {
-            if cell.weight <= 0.0 {
-                cell.shares = NEUTRAL_SHARES;
-            }
-        }
-        while let Some(mut level) = levels.pop() {
-            level.filled_from(&coarser);
-            coarser = level;
-        }
+            cells: cells.seen.iter().enumerate().map(anchor).collect(),
+        };
         Self {
             cell_side: cells.side,
-            across: cells.across,
-            down: cells.down,
-            shares: coarser.cells.into_iter().map(|c| c.shares).collect(),
+            shares: anchors.filled_inward(NEUTRAL_SHARES),
         }
     }
 
     fn anchor(
         seen: &LocalLight,
         largest_light: &[f32; COLOURS],
-        opposed_ratio: [f32; COLOURS],
-    ) -> WeightedShares {
-        const FULL_WEIGHT_FROM_SHARE_OF_CLIPPED: f32 = 0.5;
+        rebuilt: impl Fn(usize) -> f32,
+    ) -> Anchor<COLOURS> {
+        const FAVOUR_LIGHT_AS_BRIGHT_AS_THE_CLIPPED: i32 = 12;
         if seen.clipped_colours() > 1 {
-            return WeightedShares::default();
+            return Anchor::NONE;
         }
         let light: [f32; COLOURS] = std::array::from_fn(|c| {
-            let rebuilt = match seen.clipped[c] {
-                true => seen.light[c].max(seen.opposed_mean(c) * opposed_ratio[c]),
+            let light = match seen.clipped[c] {
+                true => rebuilt(c).max(seen.light[c]),
                 false => seen.light[c],
             };
-            rebuilt.max(0.0)
+            light.max(0.0)
         });
         let total: f32 = light.iter().sum();
         if !(total.is_finite() && total > 0.0) {
-            return WeightedShares::default();
+            return Anchor::NONE;
         }
-        let of_clipped = total / largest_light.iter().sum::<f32>();
-        WeightedShares {
-            shares: light.map(|l| l / total),
-            weight: (of_clipped / FULL_WEIGHT_FROM_SHARE_OF_CLIPPED)
-                .min(1.0)
-                .powi(2),
+        Anchor {
+            values: light.map(|l| l / total),
+            weight: share_of_clipped_light(light, largest_light)
+                .powi(FAVOUR_LIGHT_AS_BRIGHT_AS_THE_CLIPPED),
         }
     }
 
     fn at(&self, x: usize, y: usize) -> [f32; COLOURS] {
-        let cell = |v: usize| (v as f32 + 0.5) / self.cell_side as f32 - 0.5;
-        bilinear([cell(x), cell(y)], [self.across, self.down], |i| {
-            self.shares[i]
-        })
+        let cell = centre_of_sample(x, y).map(|v| v / self.cell_side as f32 - 0.5);
+        self.shares.at(cell)
     }
 }
 
@@ -774,6 +618,14 @@ mod tests {
     fn glow(x: usize, y: usize) -> f32 {
         let d = |v: usize| (v as f32 - SIDE as f32 / 2.0) / (SIDE as f32 / 4.0);
         1.8 * (-(d(x).powi(2) + d(y).powi(2))).exp() + 0.05
+    }
+
+    fn read_from(level: impl Fn(usize, usize) -> f32) -> impl Fn(usize, usize, &mut [f32]) {
+        move |first_x, y, out| {
+            for (x, v) in (first_x..).zip(out) {
+                *v = level(x, y);
+            }
+        }
     }
 
     fn light(tint: [f32; 3], x: usize, y: usize) -> [f32; 3] {
@@ -791,6 +643,7 @@ mod tests {
             layout: SiteLayout::Mosaic(cfa.clone()),
             balance: BALANCE,
             shading: [None, None, None],
+            converter_ceiling: None,
         };
         let read_row = |y: usize, out: &mut [f32]| {
             out.iter_mut()
@@ -802,7 +655,7 @@ mod tests {
             .flat_map(|y| {
                 let mut row = vec![0.0; SIDE];
                 read_row(y, &mut row);
-                found.rebuild_mosaic_row(0, y, &mut row, level);
+                found.rebuild_mosaic_row(0, y, &mut row, read_from(level));
                 row.into_iter().enumerate().map(move |(x, v)| (x, y, v))
             })
             .map(|(x, y, v)| {
@@ -827,16 +680,23 @@ mod tests {
                 layout,
                 balance: BALANCE,
                 shading: [None, None, None],
+                converter_ceiling: None,
             };
             let mut shaded = unshaded.clone();
             shaded.shading = std::array::from_fn(|_| Some(unit_gains.clone()));
             let repeats = |frame: &SensorFrame| {
                 let colours = vec![frame.layout.colours_of_one_period_along_row(0)];
-                (frame.light_rows().repeated_down_an_unshaded_frame(&colours)).is_some()
+                (frame
+                    .clone()
+                    .light_rows()
+                    .repeated_down_an_unshaded_frame(&colours))
+                .is_some()
             };
             assert!(repeats(&unshaded), "its light is worked out once");
             assert!(!repeats(&shaded));
-            let cells = |frame| Cells::measured(frame, &read_row, [0.9; COLOURS]).seen;
+            let cells = |frame: &SensorFrame| {
+                Cells::measured(&frame.clone().light_rows(), &read_row, [0.9; COLOURS]).seen
+            };
             for (a, b) in cells(&unshaded).iter().zip(cells(&shaded)) {
                 assert_eq!((a.light, a.clipped), (b.light, b.clipped));
             }
@@ -884,7 +744,8 @@ mod tests {
             block.iter().copied().fold(f32::INFINITY, f32::min),
             block.iter().copied().fold(0.0, f32::max),
         );
-        assert!(least >= 1.95, "{block:?}");
+        let brightest_clip = BALANCE.into_iter().fold(0.0, f32::max);
+        assert!(least >= brightest_clip * 0.95, "{block:?}");
         assert!(most / least < 1.1, "no magenta core: {block:?}");
     }
 
@@ -899,6 +760,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_dim_object_in_front_of_a_blown_sky_does_not_tint_it() {
+        let (sky, green_post) = ([0.9, 0.95, 1.0], [0.1, 0.5, 0.1]);
+        let anchor = |light: [f32; COLOURS]| {
+            let seen = LocalLight {
+                light,
+                clipped: [false; COLOURS],
+            };
+            ColourShares::anchor(&seen, &[1.0; COLOURS], |_| unreachable!("nothing clips"))
+        };
+        assert!(anchor(green_post).weight < anchor(sky).weight * 0.001);
     }
 
     #[test]
@@ -923,6 +797,7 @@ mod tests {
             layout: SiteLayout::ThreePlanes,
             balance: BALANCE,
             shading: [None, None, None],
+            converter_ceiling: None,
         };
         assert!(Highlights::found_in(frame, &|_, row| row.fill(0.5)).is_none());
     }
@@ -934,6 +809,7 @@ mod tests {
             layout: SiteLayout::ThreePlanes,
             balance: BALANCE,
             shading: [None, None, None],
+            converter_ceiling: None,
         };
         let ramp = |_: usize, row: &mut [f32]| {
             let last = row.len() as f32;
@@ -953,6 +829,7 @@ mod tests {
             layout: SiteLayout::Mosaic(Cfa::bayer("RGGB")),
             balance: BALANCE,
             shading: [None, None, None],
+            converter_ceiling: None,
         }
     }
 
@@ -1006,11 +883,11 @@ mod tests {
             for y in 0..4 {
                 let row: Vec<f32> = (first_x..WIDE).map(|x| level(x, y)).collect();
                 let mut together = row.clone();
-                found.rebuild_mosaic_row(first_x, y, &mut together, level);
+                found.rebuild_mosaic_row(first_x, y, &mut together, read_from(level));
                 let mut one_by_one = row;
                 for (i, sample) in one_by_one.iter_mut().enumerate() {
                     let alone = std::slice::from_mut(sample);
-                    found.rebuild_mosaic_row(first_x + i, y, alone, level);
+                    found.rebuild_mosaic_row(first_x + i, y, alone, read_from(level));
                 }
                 assert_eq!(together, one_by_one, "row {y} from {first_x}");
             }
