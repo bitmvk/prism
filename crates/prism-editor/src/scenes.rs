@@ -122,9 +122,9 @@ pub fn scene_photo(s: &mut State) {
     if let Ok(shown) = std::env::var("PRISM_SNAP_HSL") {
         add_tool(s, &ToolId::new("bitmvk.hsl"));
         let id = s.open_committed_tool().expect("hsl selected");
-        let hue_dragged_on_the_photo = (shown.strip_prefix("drag")).map(str::parse::<f32>);
-        let bands = match hue_dragged_on_the_photo {
-            Some(hue) => crate::color_drag::scene(s, id, hue.ok()),
+        let picked_hue = (shown.strip_prefix("pick")).map(str::parse::<f32>);
+        let bands = match picked_hue {
+            Some(hue) => crate::color_pick::scene(s, id, hue.ok()),
             None => {
                 let band = shown.parse::<usize>().unwrap_or(1);
                 s.session.picks.select_band(id, "bands", band);

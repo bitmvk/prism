@@ -88,7 +88,7 @@ pub struct State {
     pub(crate) pins: tool_row::Pins,
     pub(crate) eyedropper: eyedropper::Eyedropper,
     pub(crate) haptics: crate::haptics::Haptics,
-    pub(crate) color_drag: crate::color_drag::ColorDrag,
+    pub(crate) color_pick: crate::color_pick::ColorPick,
     pub(crate) wheel_drag: Option<crate::widgets::wheel_disc::WheelGrab>,
     pub(crate) curve_drag: Option<widgets::CurveDrag>,
     pub(crate) canvas_drag: Option<CanvasDrag>,
@@ -241,7 +241,7 @@ impl State {
             pins: tool_row::Pins::default(),
             eyedropper: eyedropper::Eyedropper::new(&wake),
             haptics: Default::default(),
-            color_drag: crate::color_drag::ColorDrag::new(&wake),
+            color_pick: crate::color_pick::ColorPick::new(&wake),
             wheel_drag: None,
             curve_drag: None,
             canvas_drag: None,
@@ -297,7 +297,7 @@ impl State {
         self.slider_taps.forget();
         self.matrix_taps.forget();
         crate::photo_adjust::clear(self);
-        self.color_drag.forget_the_press();
+        self.color_pick.forget_the_press();
         crate::history::gesture_settled(self);
     }
 
@@ -445,7 +445,7 @@ impl State {
     pub(crate) fn close_what_belongs_to_the_photo_being_left(&mut self) {
         value_entry::close(self);
         crate::photo_adjust::reset(self);
-        self.color_drag.forget_the_press();
+        self.color_pick.forget_the_press();
         rename::close(self);
         self.masks.reset();
         eyedropper::disarm(self);

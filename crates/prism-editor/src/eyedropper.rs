@@ -685,14 +685,14 @@ pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
     if let (Some(sample), Some(rec)) = (&a.sample, s.session.doc.rec())
         && sample.frame_pos.is_some()
     {
-        input = input.child(loupe(sample, &rec.working()));
+        let working = rec.working();
+        let fill = (sample.rgb).map(|rgb| widgets::on_screen(&working, rgb));
+        input = input.child(loupe(sample.at_stage_pt, fill));
     }
     Some(input)
 }
 
-fn loupe(sample: &Sample, working: &WorkingSpace) -> El {
-    let fill = sample.rgb.map(|rgb| widgets::on_screen(working, rgb));
-    let StagePt { x, y } = sample.at_stage_pt;
+pub(crate) fn loupe(StagePt { x, y }: StagePt, fill: Option<Color>) -> El {
     let up = y > LOUPE_OFFSET_FROM_FINGER_PT + LOUPE_RADIUS_PT;
     full(el().key(keys::LOUPE))
         .shape_with(move |_, _| {

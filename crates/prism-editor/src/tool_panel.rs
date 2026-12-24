@@ -1,4 +1,4 @@
-use crate::color_drag::{Changes, ColorBands, ColorDragging, Touched};
+use crate::color_pick::{ColorBands, Picked};
 use crate::document::DrawnVersion;
 use crate::shelf::ShelfKind;
 use crate::value_format::ValueFormat;
@@ -48,7 +48,7 @@ pub(crate) struct ToolPicks {
     tabs: HashMap<InstanceId, usize>,
     wheel_locks: HashSet<(InstanceId, ParamPath, WheelPart)>,
     tone_ranges: HashSet<InstanceId>,
-    color_drags: HashMap<InstanceId, ColorDragging>,
+    color_picks: HashMap<InstanceId, Picked>,
 }
 
 fn picked(picks: &PickedIn, id: InstanceId, group: &str, count: usize) -> usize {
@@ -109,31 +109,19 @@ impl ToolPicks {
 
     pub(crate) fn select_band(&mut self, id: InstanceId, group: &str, index: usize) {
         self.bands.insert((id, group.to_string()), index);
-        self.color_drags.remove(&id);
+        self.color_picks.remove(&id);
     }
 
-    pub(crate) fn color_dragging(&self, id: InstanceId) -> Option<&ColorDragging> {
-        self.color_drags.get(&id)
+    pub(crate) fn picked_color(&self, id: InstanceId) -> Option<&Picked> {
+        self.color_picks.get(&id)
     }
 
-    pub(crate) fn start_dragging_colors(&mut self, id: InstanceId) {
-        self.color_drags.entry(id).or_default();
+    pub(crate) fn pick_a_color(&mut self, id: InstanceId, picked: Picked) {
+        self.color_picks.insert(id, picked);
     }
 
-    pub(crate) fn stop_dragging_colors(&mut self, id: InstanceId) {
-        self.color_drags.remove(&id);
-    }
-
-    pub(crate) fn touch_a_color(&mut self, id: InstanceId, touched: Touched) {
-        if let Some(dragging) = self.color_drags.get_mut(&id) {
-            dragging.touch(touched);
-        }
-    }
-
-    pub(crate) fn drag_colors_to_change(&mut self, id: InstanceId, changes: Changes) {
-        if let Some(dragging) = self.color_drags.get_mut(&id) {
-            dragging.change(changes);
-        }
+    pub(crate) fn stop_picking_colors(&mut self, id: InstanceId) {
+        self.color_picks.remove(&id);
     }
 
     pub(crate) fn tab(&self, id: InstanceId) -> Option<usize> {
@@ -151,7 +139,7 @@ impl ToolPicks {
         self.tabs.remove(&id);
         self.wheel_locks.retain(|(instance, _, _)| *instance != id);
         self.tone_ranges.remove(&id);
-        self.color_drags.remove(&id);
+        self.color_picks.remove(&id);
     }
 
     #[cfg(test)]
@@ -162,7 +150,7 @@ impl ToolPicks {
             && self.tabs.is_empty()
             && self.wheel_locks.is_empty()
             && self.tone_ranges.is_empty()
-            && self.color_drags.is_empty()
+            && self.color_picks.is_empty()
     }
 }
 
@@ -713,7 +701,7 @@ impl Ctl<'_> {
                     names: &names,
                     fields,
                     items,
-                    dragged: ColorBands::in_the_list(path, label, list.kind),
+                    pickable: ColorBands::in_the_list(path, label, list.kind),
                 },
             );
         }

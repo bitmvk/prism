@@ -1,4 +1,4 @@
-use crate::color_drag::{self, ColorBands};
+use crate::color_pick::{self, ColorBands};
 use crate::document::Progress;
 use crate::ramp_bakes::{Ramp, RampBakes};
 use crate::value_entry::{self, ValueField};
@@ -1376,7 +1376,7 @@ pub(crate) struct Bands<'a> {
     pub(crate) names: &'a [String],
     pub(crate) fields: &'a [ParamSpec],
     pub(crate) items: &'a [ParamValue],
-    pub(crate) dragged: Option<ColorBands>,
+    pub(crate) pickable: Option<ColorBands>,
 }
 
 pub(crate) const BAND_DISC_D: f32 = 28.0;
@@ -1486,7 +1486,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         names,
         fields,
         items,
-        dragged,
+        pickable,
     } = bands;
     assert_eq!(
         names.len(),
@@ -1498,7 +1498,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         return col();
     }
     let group = parent.to_string();
-    let dragging = state.session.picks.color_dragging(id);
+    let picked = state.session.picks.picked_color(id);
     let pick = state.session.picks.band_pick(id, &group, n);
     let hues: Vec<f32> = (0..n)
         .map(|i| band_hue_deg(names[i].as_str(), i, n))
@@ -1520,8 +1520,8 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         selector = selector.gap(4.0);
     }
     for (i, item) in items.iter().enumerate() {
-        let selected = i == pick && dragging.is_none();
-        let left_alone = dragging.is_some_and(|d| d.leaves_alone(i));
+        let selected = i == pick && picked.is_none();
+        let left_alone = picked.is_some_and(|d| d.leaves_alone(i));
         let swatch = oklch_vivid(hues[i]);
         let modified = match item {
             ParamValue::Struct(map) => (fields.iter().filter(|f| !f.hidden)).any(|f| {
@@ -1547,7 +1547,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             modified && !selected,
         )
         .on_press(move |s: &mut State| {
-            color_drag::turn_off(s);
+            color_pick::turn_off(s);
             s.session.picks.select_band(id, &group_key, i);
         })
         .opacity(if left_alone { LEFT_ALONE_OPACITY } else { 1.0 });
@@ -1556,8 +1556,8 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             false => cell.grow(1.0).min_w(0.0),
         });
     }
-    let selector = selector.children(dragged.as_ref().map(|_| {
-        let button = color_drag::button(ctl);
+    let selector = selector.children(pickable.as_ref().map(|_| {
+        let button = color_pick::button(ctl);
         button.grow(1.0).min_w(0.0)
     }));
     let selector = if scrolls {
@@ -1565,8 +1565,8 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
     } else {
         selector
     };
-    if let Some((bands, dragging)) = dragged.as_ref().zip(dragging) {
-        let rows = color_drag::rows(ctl, bands, dragging);
+    if let Some((bands, picked)) = pickable.as_ref().zip(picked) {
+        let rows = color_pick::rows(ctl, bands, picked);
         return col().w_full().child(selector).child(rows);
     }
 

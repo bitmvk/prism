@@ -1,6 +1,6 @@
 use super::{
-    Changes, ColorBands, ColorDragging, HslTrackKind, Shift, Touched, TouchedColor, keys,
-    shift_the_touched_color, turn_off, turn_on,
+    ColorBands, HslTrackKind, Picked, PickedColor, Shift, keys, shift_the_picked_color, turn_off,
+    turn_on,
 };
 use crate::document::Progress;
 use crate::ramp_bakes::Ramp;
@@ -27,10 +27,10 @@ const VALUE_ROW_H: f32 = 21.0;
 const SMALL: TextStyle = TextStyle::new(12.0, 500.0);
 
 pub(crate) fn button(ctl: &Ctl) -> El {
-    const LABEL: &str = "Change colors by dragging on the photo";
+    const LABEL: &str = "Pick a color from the photo";
     let (s, id) = (ctl.state, ctl.id);
     let t = tok::theme(true);
-    let on = s.session.picks.color_dragging(id).is_some();
+    let on = s.session.picks.picked_color(id).is_some();
     let accent = tok::accent(0, true);
     let face = el()
         .size(BAND_DISC_D + 4.0, BAND_DISC_D)
@@ -39,7 +39,7 @@ pub(crate) fn button(ctl: &Ctl) -> El {
         .fill(if on { accent } else { t.control_off })
         .border(1.0, if on { accent } else { t.card_border })
         .a11y_hidden()
-        .child(icon(s, UiIcon::DragColor, 18.0));
+        .child(icon(s, UiIcon::Pipette, 18.0));
     row()
         .h(BAND_CELL_H)
         .center()
@@ -63,7 +63,7 @@ pub(crate) fn button(ctl: &Ctl) -> El {
 struct Shown<'a> {
     bands: &'a ColorBands,
     params: &'a Params,
-    color: &'a TouchedColor,
+    color: &'a PickedColor,
 }
 
 impl Shown<'_> {
@@ -73,9 +73,9 @@ impl Shown<'_> {
     }
 }
 
-pub(crate) fn rows(ctl: &Ctl, bands: &ColorBands, dragging: &ColorDragging) -> El {
+pub(crate) fn rows(ctl: &Ctl, bands: &ColorBands, picked: &Picked) -> El {
     let (s, id) = (ctl.state, ctl.id);
-    let shown = (dragging.color())
+    let shown = (picked.color())
         .zip(s.find_instance(id))
         .map(|(color, inst)| Shown {
             bands,
@@ -91,7 +91,7 @@ pub(crate) fn rows(ctl: &Ctl, bands: &ColorBands, dragging: &ColorDragging) -> E
     };
     let field = match &shown {
         Some(shown) => field(ctl, shown, [field_w, field_h]),
-        None => nothing_touched_yet(dragging, [field_w, field_h]),
+        None => no_color(picked, [field_w, field_h]),
     };
     let color = row()
         .gap(GAP)
@@ -100,20 +100,19 @@ pub(crate) fn rows(ctl: &Ctl, bands: &ColorBands, dragging: &ColorDragging) -> E
     let values = col()
         .grow(1.0)
         .min_w(0.0)
-        .child(what_dragging_changes(id, dragging.changes))
         .children(values(bands, shown.as_ref()));
     let both = match is_wide {
-        true => row().gap(GAP),
+        true => row().gap(GAP).center_y(),
         false => col().gap(ABOVE),
     };
     both.w_full().pt(ABOVE).child(color).child(values)
 }
 
-fn nothing_touched_yet(dragging: &ColorDragging, [w, h]: [f32; 2]) -> El {
+fn no_color(picked: &Picked, [w, h]: [f32; 2]) -> El {
     let t = tok::theme(true);
-    let message = match dragging.touched {
-        Some(Touched::Grey) => ["No color here", "Drag on another spot"],
-        _ => ["Drag on a color", "in the photo"],
+    let message = match picked {
+        Picked::Grey => ["No color here", "Touch another spot"],
+        Picked::NothingYet | Picked::Color(_) => ["Touch a color", "in the photo"],
     };
     let line = |line: &'static str| text(line).font(type_::LABEL).color(t.text).nowrap();
     el().size(w, h)
@@ -189,7 +188,7 @@ fn field(ctl: &Ctl, shown: &Shown, size: [f32; 2]) -> El {
         .key(keys::field(id))
         .size(w, h)
         .role("slider")
-        .label("Hue and saturation of the touched color")
+        .label("Hue and saturation of the picked color")
         .child(face_of_the_field)
         .child(handle);
     let parts = &[HslTrackKind::Hue, HslTrackKind::Sat];
@@ -230,7 +229,7 @@ fn luminance_strip(ctl: &Ctl, shown: Option<&Shown>, h: f32) -> El {
         .key(keys::strip(id))
         .size(STRIP_W, h)
         .role("slider")
-        .label("Luminance of the touched color")
+        .label("Luminance of the picked color")
         .child(face)
         .child(handle);
     let parts = &[HslTrackKind::Lum];
@@ -264,24 +263,24 @@ fn dragged(
                 if s.drag_moved.contains(&key) {
                     tx.instant();
                     let by = shift_by([d.dx, d.dy]);
-                    shift_the_touched_color(s, id, by, Progress::GestureStep);
+                    shift_the_picked_color(s, id, by, Progress::GestureStep);
                 }
             }
             Phase::Up if d.cancelled() => widgets::take_back_a_drag(s, &key),
             Phase::Up => {
                 if s.drag_moved.remove(&key) {
                     let by = shift_by([d.dx, d.dy]);
-                    shift_the_touched_color(s, id, by, Progress::Completed);
+                    shift_the_picked_color(s, id, by, Progress::Completed);
                 }
             }
         })
 }
 
 fn put_back(s: &mut State, id: InstanceId, parts: &[HslTrackKind]) {
-    let dragging = s.session.picks.color_dragging(id);
+    let picked = s.session.picks.picked_color(id);
     let (Some(bands), Some(color)) = (
         ColorBands::of_the_tool(s, id),
-        dragging.and_then(ColorDragging::color),
+        picked.and_then(Picked::color),
     ) else {
         return;
     };
@@ -290,72 +289,6 @@ fn put_back(s: &mut State, id: InstanceId, parts: &[HslTrackKind]) {
         .map(|path| (path, prism_core::params::ParamValue::Float(0.0)))
         .collect();
     crate::choose(s, id, choices, Progress::Completed);
-}
-
-fn what_dragging_changes(id: InstanceId, chosen: Changes) -> El {
-    const H: f32 = 32.0;
-    const HIT_H: f32 = 48.0;
-    let t = tok::theme(true);
-    let side = |changes: Changes, label: &'static str| {
-        let on = changes == chosen;
-        let face = el()
-            .w_full()
-            .h(H - 6.0)
-            .radius(7.0)
-            .center()
-            .fill(if on {
-                t.control_off
-            } else {
-                Color::TRANSPARENT
-            })
-            .child(
-                text(label)
-                    .font(SMALL)
-                    .color(if on { t.text } else { t.text_secondary })
-                    .nowrap(),
-            );
-        row()
-            .grow(1.0)
-            .h(HIT_H)
-            .center_y()
-            .into_button(keys::changes(id, changes), label, ButtonFeel::Plain)
-            .selected(on)
-            .el()
-            .child(face)
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                tx.instant();
-                s.session.picks.drag_colors_to_change(id, changes);
-            })
-    };
-    let trough = el()
-        .absolute(0.0, (HIT_H - H) * 0.5)
-        .w_full()
-        .h(H)
-        .radius(9.0)
-        .fill(t.bg)
-        .border(1.0, t.card_border)
-        .a11y_hidden();
-    let caption = text("Dragging changes")
-        .font(SMALL)
-        .color(t.text_secondary)
-        .nowrap();
-    col()
-        .w_full()
-        .child(row().h(18.0).center_y().child(caption))
-        .child(
-            el().w_full()
-                .h(HIT_H)
-                .my((H - HIT_H) * 0.5)
-                .child(trough)
-                .child(
-                    row()
-                        .w_full()
-                        .h(HIT_H)
-                        .px(3.0)
-                        .child(side(Changes::Color, "Color"))
-                        .child(side(Changes::Luminance, "Luminance")),
-                ),
-        )
 }
 
 fn values(bands: &ColorBands, shown: Option<&Shown>) -> Vec<El> {

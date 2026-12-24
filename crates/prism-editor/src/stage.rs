@@ -1530,7 +1530,7 @@ fn answer_a_view_step(s: &mut State, tx: &mut Tx, step: impl FnOnce(&mut State, 
 }
 
 pub(crate) fn a_tool_reads_the_touches_on_the_photo(s: &State) -> bool {
-    eyedropper::any_armed(s) || color_drag::takes_the_photo(s)
+    eyedropper::any_armed(s) || color_pick::takes_the_photo(s)
 }
 
 pub(crate) fn tap_closes_panel(s: &State) -> bool {
@@ -2009,7 +2009,7 @@ pub(crate) fn photo_stage(
             canvas_input = Some(input);
         }
         canvas_input = eyedropper::input(s, lay)
-            .or_else(|| color_drag::input(s, lay))
+            .or_else(|| color_pick::input(s, lay))
             .or(canvas_input);
         let pan_layer = el()
             .key("preview-pan")
@@ -2120,9 +2120,7 @@ pub(crate) fn photo_stage(
         };
         preview = preview.child(badge);
     }
-    preview = preview
-        .children(photo_adjust::overlay(s))
-        .children(color_drag::what_the_drag_changed(s));
+    preview = preview.children(photo_adjust::overlay(s));
     if picture_on_stage.is_some()
         && !s.session.stage.chrome_hidden
         && (s.session.shown.show_render_indicator || s.waiting_on_open_or_export())

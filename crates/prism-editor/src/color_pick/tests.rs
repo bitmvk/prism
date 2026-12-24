@@ -34,7 +34,7 @@ impl Hsl {
         Self { rt, id }
     }
 
-    fn dragging() -> Self {
+    fn picking() -> Self {
         let mut hsl = Self::on_a_photo_of_three_colors();
         tap(&mut hsl.rt, &keys::button(hsl.id));
         settled(&mut hsl.rt);
@@ -67,17 +67,30 @@ impl Hsl {
         self.rt.frame(1.0);
         self.rt.pointer_down(at.0, at.1);
         self.rt.frame(1.0 / 60.0);
-        settle(&mut self.rt, "the touched color", |s| {
-            !s.color_drag.in_flight()
+        settle(&mut self.rt, "the color under the finger", |s| {
+            !s.color_pick.in_flight()
         });
         self.move_by(at, by);
         self.rt.pointer_up(at.0 + by[0], at.1 + by[1]);
         settled(&mut self.rt);
     }
 
-    fn drag_on_the_photo(&mut self, uv: [f32; 2], by: [f32; 2]) {
-        let at = on_photo(&self.rt, uv);
-        self.drag_from(at, by);
+    fn drag_on_the_photo(&mut self, from: [f32; 2], to: [f32; 2]) {
+        let (at, end) = (on_photo(&self.rt, from), on_photo(&self.rt, to));
+        self.drag_from(at, [end.0 - at.0, end.1 - at.1]);
+    }
+
+    fn tap_the_photo(&mut self, at: [f32; 2]) {
+        self.drag_on_the_photo(at, at);
+    }
+
+    fn picked(&self) -> &Picked {
+        (self.rt.state.session.picks.picked_color(self.id)).expect("a color can be picked")
+    }
+
+    fn picked_bands(&self) -> Vec<usize> {
+        let color = self.picked().color().expect("a color is picked");
+        color.belongs_to.iter().map(|b| b.band).collect()
     }
 
     fn drag_the(&mut self, key: &str, by: [f32; 2]) {
@@ -93,110 +106,110 @@ impl Hsl {
 const RED: usize = 0;
 const ORANGE: usize = 1;
 const BLUE_BAND: usize = 5;
+const RED_AND_ORANGE: [usize; 2] = [RED, ORANGE];
+const BLUE_AND_PURPLE: [usize; 2] = [BLUE_BAND, BLUE_BAND + 1];
 const UNTOUCHED: [f32; 3] = [0.0; 3];
 
 #[test]
-fn a_drag_on_the_photo_changes_the_bands_of_the_touched_color_together_in_one_step() {
-    let mut hsl = Hsl::dragging();
+fn a_touch_on_the_photo_picks_the_color_under_the_finger_and_never_changes_the_edit() {
+    let mut hsl = Hsl::picking();
     let steps = hsl.steps();
-    hsl.drag_on_the_photo(ON_RED_ORANGE, [60.0, -60.0]);
-    let bands = hsl.bands();
-    let [hue, saturation, luminance] = bands[RED];
-    assert!(hue > 15.0 && saturation > 15.0, "{bands:?}");
-    assert_eq!(luminance, 0.0);
-    assert_eq!(bands[ORANGE], bands[RED]);
-    assert!(
-        bands[2..].iter().all(|band| *band == UNTOUCHED),
-        "{bands:?}"
+    hsl.tap_the_photo(ON_RED_ORANGE);
+    assert_eq!(hsl.picked_bands(), RED_AND_ORANGE);
+    hsl.drag_on_the_photo(ON_RED_ORANGE, ON_BLUE);
+    assert_eq!(
+        hsl.picked_bands(),
+        BLUE_AND_PURPLE,
+        "the color it lifted over"
     );
-    assert_eq!(hsl.steps(), steps + 1);
+    assert_eq!(hsl.bands(), [UNTOUCHED; 8]);
+    assert_eq!(hsl.steps(), steps);
+}
 
-    hsl.drag_on_the_photo(ON_RED_ORANGE, [-60.0, 60.0]);
-    assert_eq!(hsl.band(RED), UNTOUCHED, "a second drag adds to the first");
-    tap(&mut hsl.rt, "undo");
+#[test]
+fn the_picked_color_follows_the_finger_before_it_lifts() {
+    let mut hsl = Hsl::picking();
+    let (from, to) = (on_photo(&hsl.rt, ON_RED_ORANGE), on_photo(&hsl.rt, ON_BLUE));
+    hsl.rt.pointer_down(from.0, from.1);
+    settle(&mut hsl.rt, "the first color", |s| {
+        !s.color_pick.in_flight()
+    });
+    assert_eq!(hsl.picked_bands(), RED_AND_ORANGE);
+    assert!(hsl.shows(eyedropper::keys::LOUPE));
+    hsl.move_by(from, [to.0 - from.0, to.1 - from.1]);
+    settle(&mut hsl.rt, "the second color", |s| {
+        !s.color_pick.in_flight()
+    });
+    assert_eq!(hsl.picked_bands(), BLUE_AND_PURPLE);
+    hsl.rt.pointer_up(to.0, to.1);
     settled(&mut hsl.rt);
-    assert_eq!(hsl.bands(), bands);
+    assert!(!hsl.shows(eyedropper::keys::LOUPE));
 }
 
 #[test]
-fn a_mostly_sideways_drag_changes_only_the_hue_and_a_tap_changes_nothing() {
-    let mut hsl = Hsl::dragging();
-    hsl.drag_on_the_photo(ON_BLUE, [70.0, -20.0]);
-    let [hue, saturation, _] = hsl.band(BLUE_BAND);
-    assert!(hue > 20.0 && saturation == 0.0, "{hue} {saturation}");
-    let (bands, steps) = (hsl.bands(), hsl.steps());
-    hsl.drag_on_the_photo(ON_BLUE, [3.0, 2.0]);
-    assert_eq!((hsl.bands(), hsl.steps()), (bands, steps));
-}
-
-#[test]
-fn a_flick_that_lifts_before_the_color_is_known_still_changes_it() {
-    let mut hsl = Hsl::dragging();
+fn a_tap_that_lifts_before_the_color_is_read_still_picks_it() {
+    let mut hsl = Hsl::picking();
     let (x, y) = on_photo(&hsl.rt, ON_BLUE);
     hsl.rt.pointer_down(x, y);
-    hsl.rt.pointer_move(x + 60.0, y);
-    hsl.rt.pointer_up(x + 60.0, y);
+    hsl.rt.pointer_up(x, y);
     settled(&mut hsl.rt);
-    assert!(hsl.band(BLUE_BAND)[0] > 20.0, "{:?}", hsl.bands());
-    assert!(hsl.rt.state.color_drag.press.is_none());
+    assert_eq!(hsl.picked_bands(), BLUE_AND_PURPLE);
+    assert!(hsl.rt.state.color_pick.press.is_none());
 }
 
 #[test]
-fn a_drag_on_grey_changes_nothing_and_says_so() {
-    let mut hsl = Hsl::dragging();
-    hsl.drag_on_the_photo(ON_GREY, [60.0, -60.0]);
-    assert_eq!(hsl.bands(), [UNTOUCHED; 8]);
-    let dragging = hsl.rt.state.session.picks.color_dragging(hsl.id);
-    assert_eq!(dragging.unwrap().touched, Some(Touched::Grey));
+fn grey_has_no_color_to_change() {
+    let mut hsl = Hsl::picking();
+    hsl.tap_the_photo(ON_GREY);
+    assert_eq!(*hsl.picked(), Picked::Grey);
     assert!(!hsl.shows(&keys::field(hsl.id)));
 }
 
 #[test]
-fn after_lifting_the_field_and_the_strip_change_the_same_bands() {
-    let mut hsl = Hsl::dragging();
+fn the_field_and_the_strip_change_the_bands_of_the_picked_color_together() {
+    let mut hsl = Hsl::picking();
     let (field, strip) = (keys::field(hsl.id), keys::strip(hsl.id));
-    assert!(!hsl.shows(&field), "nothing is touched yet");
-    hsl.drag_on_the_photo(ON_RED_ORANGE, [60.0, 0.0]);
-    let [hue, ..] = hsl.band(RED);
-    hsl.drag_the(&field, [0.0, 20.0]);
-    let [same_hue, saturation, _] = hsl.band(RED);
-    assert!(same_hue == hue && saturation < -10.0, "{:?}", hsl.bands());
+    assert!(!hsl.shows(&field), "nothing is picked yet");
+    hsl.tap_the_photo(ON_RED_ORANGE);
+    let steps = hsl.steps();
+    hsl.drag_the(&field, [30.0, 20.0]);
+    let [hue, saturation, luminance] = hsl.band(RED);
+    assert!(hue > 10.0 && saturation < -10.0, "{:?}", hsl.bands());
+    assert_eq!(luminance, 0.0);
+    assert_eq!(hsl.steps(), steps + 1);
     hsl.drag_the(&strip, [0.0, -20.0]);
     assert!(hsl.band(RED)[2] > 10.0);
     assert_eq!(hsl.band(ORANGE), hsl.band(RED));
     assert!(hsl.bands()[2..].iter().all(|band| *band == UNTOUCHED));
+
+    let bands = hsl.bands();
+    hsl.tap_the_photo(ON_BLUE);
+    hsl.drag_the(&field, [30.0, 0.0]);
+    assert!(hsl.band(BLUE_BAND)[0] > 10.0);
+    assert_eq!(
+        hsl.bands()[..2],
+        bands[..2],
+        "the first color keeps its change"
+    );
 }
 
 #[test]
-fn with_luminance_chosen_a_drag_up_brightens_and_leaves_hue_and_saturation() {
-    let mut hsl = Hsl::dragging();
-    tap(&mut hsl.rt, &keys::changes(hsl.id, Changes::Luminance));
-    settled(&mut hsl.rt);
-    hsl.drag_on_the_photo(ON_BLUE, [30.0, -60.0]);
-    let [hue, saturation, luminance] = hsl.band(BLUE_BAND);
-    assert_eq!([hue, saturation], [0.0; 2]);
-    assert!(luminance > 20.0, "{luminance}");
-}
-
-#[test]
-fn a_cancelled_drag_is_taken_back() {
-    let mut hsl = Hsl::dragging();
+fn a_cancelled_touch_brings_the_earlier_color_back() {
+    let mut hsl = Hsl::picking();
+    hsl.tap_the_photo(ON_RED_ORANGE);
     let at = on_photo(&hsl.rt, ON_BLUE);
     hsl.rt.pointer_down(at.0, at.1);
-    settle(&mut hsl.rt, "the touched color", |s| {
-        !s.color_drag.in_flight()
+    settle(&mut hsl.rt, "the color under the finger", |s| {
+        !s.color_pick.in_flight()
     });
-    hsl.move_by(at, [60.0, 0.0]);
-    assert!(hsl.band(BLUE_BAND)[0] > 0.0);
-    assert!(hsl.shows(keys::PILL));
+    assert_eq!(hsl.picked_bands(), BLUE_AND_PURPLE);
     hsl.rt.cancel_pointer();
     settled(&mut hsl.rt);
-    assert_eq!(hsl.bands(), [UNTOUCHED; 8]);
-    assert!(!hsl.shows(keys::PILL));
+    assert_eq!(hsl.picked_bands(), RED_AND_ORANGE);
 }
 
 #[test]
-fn the_photo_keeps_its_place_and_back_or_a_swatch_turns_the_drag_off() {
+fn the_photo_keeps_its_place_and_back_or_a_swatch_ends_the_picking() {
     let mut hsl = Hsl::on_a_photo_of_three_colors();
     let photo = |hsl: &Hsl| on_photo(&hsl.rt, [0.0, 0.0]);
     let (before, button) = (photo(&hsl), keys::button(hsl.id));
@@ -218,9 +231,9 @@ fn the_photo_keeps_its_place_and_back_or_a_swatch_turns_the_drag_off() {
 }
 
 #[test]
-fn two_fingers_still_zoom_the_photo_and_change_no_color() {
+fn two_fingers_still_zoom_the_photo_and_pick_no_color() {
     use rune::TouchPhase::{Ended, Moved, Started};
-    let mut hsl = Hsl::dragging();
+    let mut hsl = Hsl::picking();
     let (x, y) = on_photo(&hsl.rt, ON_BLUE);
     for (finger, side, phase, apart, at) in [
         (1, -1.0, Started, 30.0, 0.0),
@@ -235,11 +248,11 @@ fn two_fingers_still_zoom_the_photo_and_change_no_color() {
     }
     settled(&mut hsl.rt);
     assert!(hsl.rt.state.zoom().zoom > 1.8);
-    assert_eq!(hsl.bands(), [UNTOUCHED; 8]);
+    assert_eq!(*hsl.picked(), Picked::NothingYet);
 }
 
 #[test]
-fn only_hsl_changes_colors_by_dragging_on_the_photo() {
+fn only_hsl_picks_colors_of_bands_from_the_photo() {
     let eng = crate::app_tests::engine_with(vec![]);
     let with_bands: Vec<_> = (eng.registry().tools())
         .filter(|def| {
@@ -261,7 +274,7 @@ fn a_color_belongs_to_the_band_it_is_on_or_to_the_two_it_lies_between() {
     let bands =
         ColorBands::in_the_list(&ParamPath::key(&list.key), &list.label, &list.kind).unwrap();
     let of = |hue: f32| -> Vec<usize> {
-        let color = bands.touched_at_hue(hue);
+        let color = bands.color_at_hue(hue);
         let shares: f32 = color.belongs_to.iter().map(|b| b.share).sum();
         assert!((shares - 1.0).abs() < 1e-5);
         color.belongs_to.iter().map(|b| b.band).collect()
@@ -269,6 +282,6 @@ fn a_color_belongs_to_the_band_it_is_on_or_to_the_two_it_lies_between() {
     for (band, hue) in bands.hues.iter().enumerate() {
         assert_eq!(of(*hue), [band]);
     }
-    assert_eq!(of(40.0), [RED, ORANGE]);
+    assert_eq!(of(40.0), RED_AND_ORANGE);
     assert_eq!(of(2.0), [7, RED], "around the end of the circle");
 }

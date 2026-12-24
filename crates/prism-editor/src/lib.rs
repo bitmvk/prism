@@ -238,7 +238,7 @@ pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
 pub mod editor;
 
 mod chrome;
-mod color_drag;
+mod color_pick;
 mod icons;
 mod lifecycle;
 use icons::{IconId, Icons, UiIcon};
