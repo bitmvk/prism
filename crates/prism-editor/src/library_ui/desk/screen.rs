@@ -479,7 +479,7 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
         .gap(6.0)
         .center_y()
         .radius(6.0)
-        .fill(t.bg)
+        .fill(crate::desktop::main_background())
         .border(1.0, Color::WHITE.alpha(0.1))
         .child(icon(s, UiIcon::Search, 13.0).opacity(0.6).a11y_hidden())
         .child(
@@ -1294,7 +1294,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::
         .w_full()
         .h_full()
         .pt(area[0])
-        .fill(t.bg)
+        .fill(crate::desktop::main_background())
         .child(main)
         .child(status_bar(s, photos.photos.len()));
     if let Some(layers) = preview(s) {

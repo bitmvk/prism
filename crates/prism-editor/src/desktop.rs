@@ -50,13 +50,9 @@ fn side_fill() -> Color {
     tok::theme(true).card
 }
 
-fn canvas_fill() -> Color {
-    Color {
-        r: 0.075,
-        g: 0.078,
-        b: 0.086,
-        a: 1.0,
-    }
+pub(crate) fn main_background() -> Color {
+    const NEAR_BLACK: u32 = 0x0f0f0f;
+    Color::srgb(NEAR_BLACK)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +159,6 @@ impl Sides {
 }
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = tok::theme(true);
     let k = Kit::neutral(true);
     let scale = cx.env().scale.max(0.5);
     cx.press_cursor(Cursor::Pointer);
@@ -181,7 +176,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .fill(canvas_fill())
+        .fill(main_background())
         .child(photo);
     let mut main = row().key("desk-main").w_full().grow(1.0).min_h(0.0);
     if s.desk.sides.shown(Side::Left) {
@@ -198,7 +193,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .key("app")
         .w_full()
         .h_full()
-        .fill(t.bg)
+        .fill(main_background())
         .child(bar)
         .child(main);
     let avoid = [NO_SAFE_AREA_ON_A_DESKTOP, layers::keyboard_inset(cx)];
@@ -338,7 +333,7 @@ fn top_bar(s: &State) -> El {
         .px(6.0)
         .gap(2.0)
         .center_y()
-        .fill(t.bg)
+        .fill(main_background())
         .child(bar_button(s, "library", UiIcon::Back, "Library").on_press(library_ui::show_library))
         .child(side_button(
             Side::Left,
