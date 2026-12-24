@@ -1358,10 +1358,10 @@ fn wanted_overlay(s: &State) -> Option<OverlayKey> {
     })
 }
 
-pub(crate) fn overlay_of(mask: InstanceId, color: [u8; 3]) -> MaskOverlay {
+pub(crate) fn overlay_of(mask: InstanceId) -> MaskOverlay {
     MaskOverlay {
         mask,
-        color,
+        color: OVERLAY_RGB,
         opacity: OVERLAY_ALPHA,
     }
 }
@@ -1501,7 +1501,7 @@ fn request_overlay(s: &mut State) {
                 let stale = || epochs.load(Ordering::SeqCst) != key.epoch || life.ended();
                 let long_edge = key.long_edge as f32;
                 let req = mask_request(&eng, &rec, long_edge, DevelopAt::TheFit(fit), binned)?;
-                let overlay = overlay_of(key.mask, OVERLAY_RGB);
+                let overlay = overlay_of(key.mask);
                 let img = render_overlay(&eng, &rec, overlay, req, dragged, &stale)?;
                 Ok(OverlayOut { key, edit_rev, img })
             },
@@ -1545,7 +1545,7 @@ pub(crate) fn render_preview(
     render_at(
         eng,
         rec,
-        overlay_of(mask, OVERLAY_RGB),
+        overlay_of(mask),
         PICK_PREVIEW_LONG_EDGE_PX,
         fit,
         binned,

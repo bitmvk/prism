@@ -282,12 +282,12 @@ fn the_area_shows_until_the_color_changes_or_stays_on_by_its_button() {
 }
 
 #[test]
-fn the_area_is_red_and_turns_blue_over_reds() {
+fn the_area_is_the_red_of_the_masks_over_every_color() {
     let mut hsl = Hsl::picking();
-    for (at, strongest) in [(ON_BLUE, 0), (ON_RED_ORANGE, 2)] {
+    for at in [ON_BLUE, ON_RED_ORANGE] {
         hsl.tap_the_photo(at);
-        let px = hsl.area_at(at).expect("the area is shown");
-        assert_eq!((0..3).max_by_key(|c| px[*c]), Some(strongest), "{px:?}");
+        let [r, g, b, _] = hsl.area_at(at).expect("the area is shown");
+        assert_eq!([r, g, b], crate::masks::OVERLAY_RGB);
     }
 }
 

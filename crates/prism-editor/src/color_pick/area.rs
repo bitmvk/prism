@@ -1,4 +1,4 @@
-use super::{AreaIs, PickedColor, Shown, keys, react_to_a_change_of_the_selected, tool_that_picks};
+use super::{AreaIs, Shown, keys, react_to_a_change_of_the_selected, tool_that_picks};
 use crate::document::DrawnVersion;
 use crate::eyedropper::MIN_SECS_BETWEEN_PREVIEW_STARTS;
 use crate::fit_size::FitRoom;
@@ -7,7 +7,7 @@ use crate::jobs::{AppWake, Background};
 use crate::needs::Needs;
 use crate::session::SessionId;
 use crate::stage::StageLayout;
-use crate::{State, ToastKind, guard, masks, widgets};
+use crate::{State, ToastKind, guard, masks};
 use prism_core::Engine;
 use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, StackEntry};
 use prism_core::params::{ParamError, ParamPath};
@@ -17,16 +17,11 @@ use rune::{El, Transition, Tx, el};
 use std::time::Duration;
 
 pub(crate) const AREA_TOOL: &str = "bitmvk.mask.picked_color";
-const BLUE: [u8; 3] = [70, 150, 255];
-const HUE_OF_THE_RED: f32 = 27.0;
-const DEGREES_TOO_CLOSE_TO_THE_RED: f32 = 34.0;
-const DEGREES_TOO_CLOSE_PER_TOLERANCE: f32 = 0.45;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Selected {
     color: [f32; 3],
     tolerance: f32,
-    tint: [u8; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,18 +57,6 @@ impl AreaOverlay {
     }
 }
 
-pub(super) fn tint_that_stands_out(shown: &Shown, color: &PickedColor) -> [u8; 3] {
-    let after = shown.before_and_after(color).after;
-    let [_, a, b, _] = after.to_oklab();
-    let from_the_red = widgets::hue_delta(HUE_OF_THE_RED, b.atan2(a).to_degrees()).abs();
-    let too_close =
-        DEGREES_TOO_CLOSE_TO_THE_RED + DEGREES_TOO_CLOSE_PER_TOLERANCE * color.tolerance;
-    match from_the_red < too_close {
-        true => BLUE,
-        false => masks::OVERLAY_RGB,
-    }
-}
-
 fn wanted(s: &State) -> Option<OverlayKey> {
     if s.open_in_flight() || !s.has_preview || s.session.original.holding() {
         return None;
@@ -96,7 +79,6 @@ fn wanted(s: &State) -> Option<OverlayKey> {
         selected: Selected {
             color: color.color,
             tolerance: color.tolerance,
-            tint: tint_that_stands_out(&shown, color),
         },
         long_edge: if shown.follows_the_finger {
             masks::PICK_PREVIEW_LONG_EDGE_PX
@@ -145,7 +127,7 @@ fn render_area(
         Ok::<_, ParamError>(id)
     });
     let mask = mask.map_err(|e| e.to_string())?;
-    let overlay = masks::overlay_of(mask, key.selected.tint);
+    let overlay = masks::overlay_of(mask);
     masks::render_at(eng, &rec, overlay, key.long_edge, fit, binned, stale)
 }
 
