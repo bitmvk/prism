@@ -42,6 +42,19 @@ impl Hsl {
         hsl
     }
 
+    fn showing(&self) -> Showing {
+        Showing::of(&self.rt.state, self.id)
+    }
+
+    fn press_a_fixed_color(&mut self) {
+        self.press(|id| widgets::band_swatch_key(id, &ParamPath::key("bands"), 0));
+    }
+
+    fn shows_the_sliders(&self) -> bool {
+        (self.rt.elements().iter())
+            .any(|e| !e.exiting && e.label.as_deref().is_some_and(|l| l.starts_with("Red hue")))
+    }
+
     fn press(&mut self, key: impl Fn(InstanceId) -> String) {
         tap(&mut self.rt, &key(self.id));
         settled(&mut self.rt);
@@ -154,7 +167,8 @@ fn a_pick_is_one_step_and_the_next_touch_moves_it_while_it_changes_nothing() {
     assert_eq!(hsl.colors().len(), 1);
     assert!(hsl.is_near(&hsl.colors()[0], BLUE));
     assert_eq!(hsl.colors()[0].change, Change::NONE);
-    assert!(is_picking(&hsl.rt.state, hsl.id), "ready for another touch");
+    let ready_for_another_touch = Showing::PickedColorsWithTheEyedropper;
+    assert_eq!(hsl.showing(), ready_for_another_touch);
 }
 
 #[test]
@@ -359,8 +373,8 @@ fn the_area_is_found_inside_a_mask_too() {
         });
     });
     settled(&mut hsl.rt);
-    if !is_picking(&hsl.rt.state, id) {
-        hsl.rt.update(move |s, _| turn_on(s, id));
+    if hsl.showing() == Showing::FixedColors {
+        hsl.press(keys::button);
     }
     hsl.rt.update(|s, _| s.color_pick.area_is = AreaIs::KeptOn);
     settled(&mut hsl.rt);
@@ -368,21 +382,90 @@ fn the_area_is_found_inside_a_mask_too() {
 }
 
 #[test]
-fn the_photo_keeps_its_place_and_back_or_the_button_ends_the_picking() {
+fn the_picked_colors_show_only_while_the_ninth_button_is_chosen() {
     let mut hsl = Hsl::on_a_photo_of(&[RED_ORANGE, BLUE, GREY]);
-    let photo = |hsl: &Hsl| on_photo(&hsl.rt, [0.0, 0.0]);
-    let red = widgets::band_swatch_key(hsl.id, &ParamPath::key("bands"), 0);
-    let before = photo(&hsl);
+    let a_fixed_color = widgets::band_swatch_key(hsl.id, &ParamPath::key("bands"), 0);
+    let before = on_photo(&hsl.rt, [0.0, 0.0]);
+    assert!(hsl.shows_the_sliders());
     hsl.press(keys::button);
-    assert!(is_picking(&hsl.rt.state, hsl.id) && !hsl.shows(&red));
-    assert_eq!(photo(&hsl), before);
+    let ready_to_pick_the_first = Showing::PickedColorsWithTheEyedropper;
+    assert_eq!(hsl.showing(), ready_to_pick_the_first);
+    assert_eq!(on_photo(&hsl.rt, [0.0, 0.0]), before);
+    hsl.tap_the_photo(ON_BLUE);
+    let id = hsl.id;
+    assert!(hsl.shows(&keys::swatch(id, 0)) && hsl.shows(&keys::field(id)));
+    assert!(hsl.shows(&a_fixed_color) && !hsl.shows_the_sliders());
+    hsl.press_a_fixed_color();
+    assert_eq!(hsl.showing(), Showing::FixedColors);
+    assert!(!hsl.shows(&keys::swatch(id, 0)) && !hsl.shows(&keys::field(id)));
+    assert!(hsl.shows_the_sliders() && !hsl.shows(keys::AREA));
+}
+
+#[test]
+fn once_a_color_is_picked_the_button_opens_the_colors_and_then_switches_the_eyedropper() {
+    let mut hsl = Hsl::picking();
+    hsl.tap_the_photo(ON_BLUE);
+    hsl.press_a_fixed_color();
     hsl.press(keys::button);
-    assert!(!is_picking(&hsl.rt.state, hsl.id) && hsl.shows(&red));
+    assert_eq!(hsl.showing(), Showing::PickedColors);
+    hsl.press(keys::show_area);
+    assert!(hsl.covers(ON_BLUE), "the area needs no eyedropper");
+    let colors = hsl.colors();
+    hsl.drag_on_the_photo(ON_BLUE, ON_RED_ORANGE);
+    assert_eq!(hsl.colors(), colors, "the photo is not read");
     hsl.press(keys::button);
-    hsl.rt.key(rune::KeyEvent::from(rune::Key::Escape));
+    assert_eq!(hsl.showing(), Showing::PickedColorsWithTheEyedropper);
+    hsl.tap_the_photo(ON_RED_ORANGE);
+    assert!(hsl.is_near(&hsl.colors()[0], RED_ORANGE));
+    hsl.press(keys::button);
+    assert_eq!(hsl.showing(), Showing::PickedColors);
+}
+
+#[test]
+fn back_puts_the_eyedropper_down_and_then_closes_the_tool() {
+    let mut hsl = Hsl::picking();
+    hsl.tap_the_photo(ON_BLUE);
+    let back = |hsl: &mut Hsl| {
+        hsl.rt.key(rune::KeyEvent::from(rune::Key::Escape));
+        settled(&mut hsl.rt);
+    };
+    back(&mut hsl);
+    assert_eq!(hsl.showing(), Showing::PickedColors);
+    back(&mut hsl);
+    assert_eq!(hsl.rt.state.open_tool_id(), None);
+    let id = hsl.id;
+    hsl.rt.update(move |s, _| s.open_the_committed_tool(id));
     settled(&mut hsl.rt);
-    assert!(!is_picking(&hsl.rt.state, hsl.id));
-    assert!(hsl.shows(&red), "back leaves the panel open");
+    assert_eq!(hsl.showing(), Showing::FixedColors);
+}
+
+#[test]
+fn asking_for_one_more_color_takes_the_eyedropper() {
+    let mut hsl = Hsl::picking();
+    hsl.tap_the_photo(ON_BLUE);
+    hsl.drag_the(keys::field, [30.0, 0.0]);
+    hsl.press(keys::button);
+    assert_eq!(hsl.showing(), Showing::PickedColors);
+    hsl.press(keys::one_more);
+    hsl.tap_the_photo(ON_RED_ORANGE);
+    assert_eq!((hsl.colors().len(), hsl.selected()), (2, Some(1)));
+}
+
+#[test]
+fn a_faint_color_is_picked_and_covered_whole_but_not_what_is_beside_it() {
+    const PALE_SKY: [u8; 3] = [215, 225, 232];
+    const CREAM: [u8; 3] = [245, 240, 230];
+    let mut hsl = Hsl::on_a_photo_of(&[PALE_SKY, CREAM, GREY]);
+    hsl.press(keys::button);
+    let (on_sky, on_cream) = (ON_RED_ORANGE, ON_BLUE);
+    for (at, color, beside) in [(on_sky, PALE_SKY, on_cream), (on_cream, CREAM, on_sky)] {
+        hsl.tap_the_photo(at);
+        assert!(hsl.is_near(&hsl.colors()[0], color));
+        let whole = (crate::masks::OVERLAY_ALPHA * 255.0) as u8;
+        let covered = hsl.area_at(at).expect("the area is shown")[3];
+        assert!(covered.abs_diff(whole) <= 2, "{color:?}: {covered}");
+        assert!(!hsl.covers(beside) && !hsl.covers(ON_GREY));
+    }
 }
 
 #[test]

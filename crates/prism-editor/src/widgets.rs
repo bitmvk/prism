@@ -1526,17 +1526,14 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
         }),
         _ => false,
     };
-    let any_band_is_changed = items.iter().any(is_changed);
-    if let Some(picking) = color_pick::panel(ctl, any_band_is_changed) {
-        return picking;
-    }
+    let picked_colors = color_pick::panel(ctl);
     let scrolls = n > BANDS_IN_A_ROW;
     let mut selector = row().w_full().center_y();
     if scrolls {
         selector = selector.gap(4.0);
     }
     for (i, item) in items.iter().enumerate() {
-        let selected = i == pick;
+        let selected = i == pick && picked_colors.is_none();
         let swatch = oklch_vivid(hues[i]);
         let modified = is_changed(item);
         let dot = selected.then(|| {
@@ -1555,6 +1552,7 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             modified && !selected,
         )
         .on_press(move |s: &mut State| {
+            color_pick::go_back_to_the_fixed_colors(s, id);
             s.session.picks.select_band(id, &group_key, i);
         });
         selector = selector.child(match scrolls {
@@ -1562,12 +1560,15 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             false => cell.grow(1.0).min_w(0.0),
         });
     }
-    let selector = selector.children(color_pick::button(ctl, any_band_is_changed));
+    let selector = selector.children(color_pick::button(ctl));
     let selector = if scrolls {
         selector.scroll_x()
     } else {
         selector
     };
+    if let Some(picked_colors) = picked_colors {
+        return col().w_full().child(selector).child(picked_colors);
+    }
     let around = [hues[(pick + n - 1) % n], hues[pick], hues[(pick + 1) % n]];
     let map = match items.get(pick) {
         Some(ParamValue::Struct(m)) => Some(m),
@@ -1588,7 +1589,13 @@ pub(crate) fn band_group(ctl: &Ctl, bands: Bands) -> El {
             track,
         )
     });
-    col().w_full().child(selector).children(sliders)
+    let sliders = col().w_full().children(sliders);
+    let room = crate::panel_room(state) - BAND_CELL_H;
+    let sliders = match room.is_finite() {
+        true => sliders.min_h(room).justify_evenly(),
+        false => sliders,
+    };
+    col().w_full().child(selector).child(sliders)
 }
 
 const CURVE_GRAPH_MAX_H: f32 = 180.0;

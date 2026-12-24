@@ -1,11 +1,12 @@
 use crate::document::Progress;
 use crate::eyedropper::{self, Pick};
 use crate::widgets::{self, BeforeAndAfter};
-use crate::{State, ToastKind, haptics::Feel};
+use crate::{PanelView, State, ToastKind, haptics::Feel, panel_view};
 use prism_core::Params;
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::edit::InstanceId;
 use prism_core::params::{ParamKind, ParamPath, ParamUnit, ParamValue};
+use prism_core::tool::ToolDef;
 use rune::Color;
 use std::collections::BTreeMap;
 
@@ -13,7 +14,7 @@ mod area;
 mod panel;
 
 pub(crate) use area::{AREA_TOOL, area, area_shown, poll};
-pub(crate) use panel::{button, panel};
+pub(crate) use panel::{PANEL_ROWS_H, button, panel};
 
 const LIST: &str = "picked";
 const COLOR: &str = "color";
@@ -27,8 +28,10 @@ const DARKEST_LIGHTNESS_WITH_A_HUE: f32 = 0.001;
 const HUE_DEGREES_AT_FULL_TOLERANCE: f32 = 90.0;
 const HUE_SHARE_OF_A_CHROMATICITY_APART: f32 = 0.3;
 const WHOLE_SHARE_OF_THE_TOLERANCE: f32 = 0.5;
-const GREYEST_CHROMATICITY_PICKED: f32 = 0.02;
-const CHROMATICITY_PICKED_WHOLE: f32 = 0.06;
+const FAINTEST_CHROMATICITY_PICKED: f32 = 0.005;
+const CHROMATICITY_ALWAYS_COVERED_WHOLE: f32 = 0.06;
+const SHARE_OF_THE_PICKED_CHROMATICITY_COVERED_WHOLE: f32 = 0.75;
+const SHARE_OF_THE_WHOLE_CHROMATICITY_NOT_COVERED: f32 = 1.0 / 3.0;
 const SHARE_THAT_SELECTS_A_PICKED_COLOR: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +88,14 @@ fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+fn share_of_a_strength_beside_the_picked(strength: f32, picked: f32) -> f32 {
+    let near_the_picked =
+        picked.max(FAINTEST_CHROMATICITY_PICKED) * SHARE_OF_THE_PICKED_CHROMATICITY_COVERED_WHOLE;
+    let whole = near_the_picked.min(CHROMATICITY_ALWAYS_COVERED_WHOLE);
+    let none = whole * SHARE_OF_THE_WHOLE_CHROMATICITY_NOT_COVERED;
+    smoothstep(none, whole, strength)
+}
+
 #[derive(Clone, Copy)]
 struct Oklch {
     lightness: f32,
@@ -107,7 +118,7 @@ impl Oklch {
     }
 
     fn is_grey(self) -> bool {
-        self.chromaticity() < GREYEST_CHROMATICITY_PICKED
+        self.chromaticity() < FAINTEST_CHROMATICITY_PICKED
     }
 }
 
@@ -151,17 +162,12 @@ impl PickedColor {
         let [touched, picked] = [rgb, self.color].map(|rgb| Oklch::of(working, rgb));
         let hue_apart =
             widgets::hue_delta(picked.hue, touched.hue).abs() / HUE_DEGREES_AT_FULL_TOLERANCE;
-        let strength = touched.chromaticity();
-        let strength_apart = (strength - picked.chromaticity()) * HUE_SHARE_OF_A_CHROMATICITY_APART;
+        let [strength, picked_strength] = [touched, picked].map(Oklch::chromaticity);
+        let strength_apart = (strength - picked_strength) * HUE_SHARE_OF_A_CHROMATICITY_APART;
         let furthest = self.tolerance / 100.0;
         let apart = hue_apart.hypot(strength_apart);
         let within = 1.0 - smoothstep(furthest * WHOLE_SHARE_OF_THE_TOLERANCE, furthest, apart);
-        within
-            * smoothstep(
-                GREYEST_CHROMATICITY_PICKED,
-                CHROMATICITY_PICKED_WHOLE,
-                strength,
-            )
+        within * share_of_a_strength_beside_the_picked(strength, picked_strength)
     }
 }
 
@@ -210,6 +216,11 @@ impl PickedList {
             max_len: (*max_len)?,
         })
     }
+}
+
+pub(crate) fn picks_colors(def: &ToolDef) -> bool {
+    let list = def.params.kind_at(&PickedList::path());
+    matches!(list, Some(ParamKind::List { .. }))
 }
 
 fn colors_in(params: &Params) -> Vec<PickedColor> {
@@ -321,7 +332,27 @@ impl Picks {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Showing {
+    FixedColors,
+    PickedColors,
+    PickedColorsWithTheEyedropper,
+}
+
+impl Showing {
+    fn of(s: &State, id: InstanceId) -> Self {
+        if eyedropper::instance_armed_with(s, &Pick::OneMorePickedColor) == Some(id) {
+            Self::PickedColorsWithTheEyedropper
+        } else if s.color_pick.open_on == Some(id) {
+            Self::PickedColors
+        } else {
+            Self::FixedColors
+        }
+    }
+}
+
 pub(crate) struct ColorPick {
+    open_on: Option<InstanceId>,
     selection: Selection,
     area_is: AreaIs,
     watched: Option<(InstanceId, usize, PickedColor)>,
@@ -331,6 +362,7 @@ pub(crate) struct ColorPick {
 impl ColorPick {
     pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
         Self {
+            open_on: None,
             selection: Selection::default(),
             area_is: AreaIs::default(),
             watched: None,
@@ -387,15 +419,56 @@ impl Shown {
     }
 }
 
-fn tool_that_picks(s: &State) -> Option<InstanceId> {
-    eyedropper::instance_armed_with(s, &Pick::OneMorePickedColor)
+fn tool_showing_its_picked_colors(s: &State) -> Option<InstanceId> {
+    let open = s.color_pick.open_on?;
+    (panel_view(s) == PanelView::Tool(open)).then_some(open)
 }
 
-fn is_picking(s: &State, id: InstanceId) -> bool {
-    tool_that_picks(s) == Some(id)
+fn close_with_its_tool(s: &mut State) {
+    let is_open = |id| {
+        let beside = s.session.doc.tools_beside_the_open_one();
+        s.open_tool_id() == Some(id) || beside.iter().any(|tool| tool.id() == id)
+    };
+    if !s.color_pick.open_on.is_some_and(is_open) {
+        s.color_pick.open_on = None;
+    }
 }
 
-fn turn_on(s: &mut State, id: InstanceId) {
+fn press_the_button(s: &mut State, id: InstanceId) {
+    s.feel(Feel::Choice);
+    match Showing::of(s, id) {
+        Showing::FixedColors => {
+            open_the_picked_colors(s, id);
+            let any_is_picked = s.color_pick.selection.index.is_some();
+            if !any_is_picked {
+                take_the_eyedropper(s, id);
+            }
+        }
+        Showing::PickedColors => take_the_eyedropper(s, id),
+        Showing::PickedColorsWithTheEyedropper => {
+            eyedropper::disarm(s);
+        }
+    }
+}
+
+fn shows_the_picked_colors(s: &State, id: InstanceId) -> bool {
+    Showing::of(s, id) != Showing::FixedColors
+}
+
+pub(crate) fn go_back_to_the_fixed_colors(s: &mut State, id: InstanceId) {
+    if shows_the_picked_colors(s, id) {
+        eyedropper::disarm(s);
+        s.color_pick.open_on = None;
+    }
+}
+
+fn take_the_eyedropper(s: &mut State, id: InstanceId) {
+    eyedropper::arm(s, id, Pick::OneMorePickedColor);
+}
+
+fn open_the_picked_colors(s: &mut State, id: InstanceId) {
+    crate::desktop::tool_list::give_the_photo_to(s, id);
+    s.color_pick.open_on = Some(id);
     let picked = s
         .find_instance(id)
         .map_or(0, |i| colors_in(i.params()).len());
@@ -405,7 +478,6 @@ fn turn_on(s: &mut State, id: InstanceId) {
     };
     s.color_pick.area_is = AreaIs::Hidden;
     s.color_pick.watched = None;
-    eyedropper::arm(s, id, Pick::OneMorePickedColor);
 }
 
 pub(crate) fn changed(s: &State, id: InstanceId, rgb: [f32; 3]) -> Option<Color> {
@@ -449,13 +521,14 @@ fn select(s: &mut State, index: usize) {
     s.color_pick.area_is = s.color_pick.area_is.shown_for_now();
 }
 
-fn add_the_next_touch(s: &mut State) {
+fn add_the_next_touch(s: &mut State, id: InstanceId) {
     s.feel(Feel::Choice);
     s.color_pick.selection = Selection {
         index: None,
         adds_the_next_touch: true,
     };
     s.color_pick.area_is = AreaIs::Hidden;
+    take_the_eyedropper(s, id);
 }
 
 fn remove_the_selected(s: &mut State, id: InstanceId) {
@@ -605,7 +678,8 @@ pub(crate) fn scene(s: &mut State, id: InstanceId, hues: &[f32]) {
     if !colors.is_empty() {
         store(s, id, &colors);
     }
-    turn_on(s, id);
+    open_the_picked_colors(s, id);
+    take_the_eyedropper(s, id);
     s.color_pick.area_is = AreaIs::ShownUntilTheColorChanges;
 }
 

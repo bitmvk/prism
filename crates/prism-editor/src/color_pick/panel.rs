@@ -1,7 +1,7 @@
 use super::{
-    AreaIs, Change, Oklch, Part, PickedColor, PickedList, Shown, add_the_next_touch,
-    change_the_selected, colors_in, is_picking, keys, put_back_the_selected, remove_the_selected,
-    select, turn_on,
+    AreaIs, Change, Oklch, Part, PickedColor, PickedList, Showing, Shown, add_the_next_touch,
+    change_the_selected, colors_in, keys, press_the_button, put_back_the_selected,
+    remove_the_selected, select,
 };
 use crate::document::Progress;
 use crate::haptics::Feel;
@@ -9,9 +9,7 @@ use crate::ramp_bakes::Ramp;
 use crate::tool_panel::{Ctl, ParamSlider};
 use crate::value_format::ValueFormat;
 use crate::widgets::{self, BAND_CELL_H, BAND_DISC_D, BANDS_IN_A_ROW, CONTROL_LABEL_H, DRAG_SLOP};
-use crate::{
-    ButtonFeel, Field, IntoButton, State, UNAVAILABLE_OPACITY, UiIcon, eyedropper, icon, type_,
-};
+use crate::{ButtonFeel, Field, IntoButton, State, UNAVAILABLE_OPACITY, UiIcon, icon, type_};
 use prism_core::edit::InstanceId;
 use prism_core::params::{ParamKind, ParamUnit};
 use rune::{Color, Drag, El, Phase, Pixels, Shape, TextStyle, Tx, col, el, row, text, tok};
@@ -22,6 +20,7 @@ const ABOVE: f32 = 6.0;
 const FIELD_MAX_W: f32 = 174.0;
 const FIELD_MIN_W: f32 = 130.0;
 const FIELD_H: f32 = 146.0;
+pub(crate) const PANEL_ROWS_H: f32 = 2.0 * BAND_CELL_H + FIELD_H;
 const STRIP_W: f32 = 26.0;
 const BESIDE_MIN_W: f32 = 140.0;
 const RADIUS: f32 = 12.0;
@@ -35,24 +34,22 @@ const REMOVE_W: f32 = 34.0;
 const SMALL: TextStyle = TextStyle::new(12.0, 500.0);
 const FIELD_BAKE_PX: [u32; 2] = [32, 32];
 const STRIP_BAKE_PX: [u32; 2] = [32, 64];
+const FIXED_COLORS_AND_THE_BUTTON: usize = BANDS_IN_A_ROW + 1;
 const DASHES_AROUND_A_FREE_PLACE: usize = 10;
 
-pub(crate) fn button(ctl: &Ctl, a_fixed_band_is_changed: bool) -> Option<El> {
-    const LABEL: &str = "Pick a color from the photo";
+pub(crate) fn button(ctl: &Ctl) -> Option<El> {
     let (s, id) = (ctl.state, ctl.id);
     PickedList::of_the_tool(s, id)?;
     let t = tok::theme(true);
-    let on = is_picking(s, id);
+    let showing = Showing::of(s, id);
     let accent = tok::accent(0, true);
-    let the_other_side_changes_the_photo = match on {
-        true => a_fixed_band_is_changed,
-        false => (s.find_instance(id)).is_some_and(|i| {
+    let changes_the_photo_unseen = showing == Showing::FixedColors
+        && (s.find_instance(id)).is_some_and(|i| {
             colors_in(i.params())
                 .iter()
                 .any(PickedColor::changes_the_photo)
-        }),
-    };
-    let mark = the_other_side_changes_the_photo.then(|| {
+        });
+    let mark = changes_the_photo_unseen.then(|| {
         el().size(8.0, 8.0)
             .absolute(BAND_DISC_D + 4.0 - 5.0, -3.0)
             .radius(4.0)
@@ -60,12 +57,17 @@ pub(crate) fn button(ctl: &Ctl, a_fixed_band_is_changed: bool) -> Option<El> {
             .border(1.5, t.bg)
             .a11y_hidden()
     });
+    let (label, fill, border) = match showing {
+        Showing::FixedColors => ("Picked colors", t.control_off, (1.0, t.card_border)),
+        Showing::PickedColors => ("Pick a color from the photo", t.control_off, (1.5, accent)),
+        Showing::PickedColorsWithTheEyedropper => ("Stop picking", accent, (1.0, accent)),
+    };
     let face = el()
         .size(BAND_DISC_D + 4.0, BAND_DISC_D)
         .radius(8.0)
         .center()
-        .fill(if on { accent } else { t.control_off })
-        .border(1.0, if on { accent } else { t.card_border })
+        .fill(fill)
+        .border(border.0, border.1)
         .a11y_hidden()
         .child(icon(s, UiIcon::Pipette, 18.0))
         .children(mark);
@@ -76,25 +78,22 @@ pub(crate) fn button(ctl: &Ctl, a_fixed_band_is_changed: bool) -> Option<El> {
         .hover(t.hover)
         .press(t.press)
         .press_scale(0.94)
-        .into_button(keys::button(id), LABEL, ButtonFeel::Plain)
-        .help(LABEL)
-        .selected(on)
+        .into_button(keys::button(id), label, ButtonFeel::Plain)
+        .help(label)
+        .selected(showing == Showing::PickedColorsWithTheEyedropper)
         .el()
         .child(face)
         .on_press(move |s: &mut State, tx: &mut Tx| {
             tx.instant();
-            if is_picking(s, id) {
-                eyedropper::disarm(s);
-            } else {
-                turn_on(s, id);
-            }
+            press_the_button(s, id);
         });
     Some(button.grow(1.0).min_w(0.0))
 }
 
-pub(crate) fn panel(ctl: &Ctl, a_fixed_band_is_changed: bool) -> Option<El> {
+pub(crate) fn panel(ctl: &Ctl) -> Option<El> {
     let (s, id) = (ctl.state, ctl.id);
-    if !is_picking(s, id) {
+    let showing = Showing::of(s, id);
+    if showing == Showing::FixedColors {
         return None;
     }
     let shown = Shown::now(s, id)?;
@@ -106,7 +105,7 @@ pub(crate) fn panel(ctl: &Ctl, a_fixed_band_is_changed: bool) -> Option<El> {
     };
     let field = match selected {
         Some(color) => field(ctl, &shown, color, field_w),
-        None => nothing_picked(field_w),
+        None => nothing_picked(showing, field_w),
     };
     let color = row()
         .gap(GAP)
@@ -129,10 +128,10 @@ pub(crate) fn panel(ctl: &Ctl, a_fixed_band_is_changed: bool) -> Option<El> {
         .child(actions(ctl, selected.is_some()));
     let both = match is_wide {
         true => row().gap(GAP),
-        false => col().gap(ABOVE),
+        false => col().gap(ABOVE).pt(ABOVE),
     };
-    let swatches = swatches(ctl, &shown).children(button(ctl, a_fixed_band_is_changed));
-    let rows = both.w_full().pt(ABOVE).child(color).child(settings);
+    let swatches = swatches(ctl, &shown);
+    let rows = both.w_full().child(color).child(settings);
     Some(col().w_full().child(swatches).child(rows))
 }
 
@@ -168,10 +167,11 @@ fn swatches(ctl: &Ctl, shown: &Shown) -> El {
         };
         let disc = disc.child(icon(ctl.state, UiIcon::Add, 14.0));
         let label = "Pick one more color".to_string();
-        widgets::band_cell(keys::one_more(id), label, disc, false).on_press(add_the_next_touch)
+        widgets::band_cell(keys::one_more(id), label, disc, false)
+            .on_press(move |s: &mut State| add_the_next_touch(s, id))
     });
     let cells: Vec<El> = picked.chain(one_more).collect();
-    let free = BANDS_IN_A_ROW.saturating_sub(cells.len());
+    let free = FIXED_COLORS_AND_THE_BUTTON.saturating_sub(cells.len());
     let free = (0..free).map(|_| el().h(BAND_CELL_H).a11y_hidden());
     row().w_full().center_y().children(
         cells
@@ -193,18 +193,18 @@ fn dashed_circle([x, y]: [f32; 2]) -> Shape {
     })
 }
 
-fn nothing_picked(w: f32) -> El {
+fn nothing_picked(showing: Showing, w: f32) -> El {
     let t = tok::theme(true);
     let line = |line: &'static str| text(line).font(type_::LABEL).color(t.text).nowrap();
+    let lines = match showing {
+        Showing::PickedColorsWithTheEyedropper => ["Touch a color", "in the photo"],
+        Showing::PickedColors | Showing::FixedColors => ["Use the eyedropper", "to pick a color"],
+    };
     el().size(w, FIELD_H)
         .radius(RADIUS)
         .center()
         .fill(t.control_off)
-        .child(
-            col()
-                .items_center()
-                .children(["Touch a color", "in the photo"].map(line)),
-        )
+        .child(col().items_center().children(lines.map(line)))
 }
 
 struct HuesAround {

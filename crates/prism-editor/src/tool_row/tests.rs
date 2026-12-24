@@ -750,7 +750,7 @@ fn tool_row_panels_have_no_close_button_and_stay_within_their_share_of_the_windo
     for (key, share) in [
         (
             "tool-bitmvk.color_grading",
-            crate::chrome::MOST_OF_THE_WINDOW_WITH_A_WHEEL,
+            crate::chrome::MOST_OF_THE_WINDOW_WITH_A_COLOR_FIELD,
         ),
         ("tool-bitmvk.tone_curve", A_THIRD),
         ("tool-bitmvk.tone", A_THIRD),

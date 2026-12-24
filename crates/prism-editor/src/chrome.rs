@@ -57,10 +57,12 @@ pub(crate) const CURVE_PANEL_H: f32 =
     PANEL_HEADER_H + crate::widgets::CURVE_PANEL_ROWS_H + PANEL_PAD_B;
 
 const MOST_OF_THE_WINDOW: f32 = 1.0 / 3.0;
-pub(crate) const MOST_OF_THE_WINDOW_WITH_A_WHEEL: f32 = 1.1 * MOST_OF_THE_WINDOW;
+pub(crate) const MOST_OF_THE_WINDOW_WITH_A_COLOR_FIELD: f32 = 1.1 * MOST_OF_THE_WINDOW;
 
 pub(crate) const BAND_PANEL_H: f32 =
     PANEL_HEADER_H + crate::widgets::BAND_CELL_H + 3.0 * crate::widgets::SLIDER_ROW_H + PANEL_PAD_B;
+
+const PICKED_COLORS_PANEL_H: f32 = PANEL_HEADER_H + crate::color_pick::PANEL_ROWS_H + PANEL_PAD_B;
 
 pub(crate) const TABBED_PANEL_H: f32 = 300.0;
 
@@ -634,8 +636,10 @@ pub(crate) fn panel_height(s: &State, view: PanelView) -> f32 {
 }
 
 fn most_of_the_window(s: &State, view: PanelView) -> f32 {
-    match tool_in(s, view).is_some_and(|def| wheel_group(&shown_kinds(def))) {
-        true => MOST_OF_THE_WINDOW_WITH_A_WHEEL,
+    let has_a_color_field =
+        |def| wheel_group(&shown_kinds(def)) || crate::color_pick::picks_colors(def);
+    match tool_in(s, view).is_some_and(has_a_color_field) {
+        true => MOST_OF_THE_WINDOW_WITH_A_COLOR_FIELD,
         false => MOST_OF_THE_WINDOW,
     }
 }
@@ -690,6 +694,9 @@ pub(crate) fn content_height(s: &State, view: PanelView) -> f32 {
         }
         if has_curve_group(&kinds) {
             return CURVE_PANEL_H;
+        }
+        if crate::color_pick::picks_colors(def) {
+            return PICKED_COLORS_PANEL_H;
         }
         if has_band_group(&kinds) {
             return BAND_PANEL_H;

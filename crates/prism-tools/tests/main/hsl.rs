@@ -447,6 +447,29 @@ fn tolerance_takes_in_more_hues_but_never_a_grey() {
 }
 
 #[test]
+fn a_faint_picked_color_changes_as_much_as_a_strong_one() {
+    let eng = engine();
+    let pale_sky = from_srgb_code([215, 225, 232]);
+    let change = Band {
+        sat: 100.0,
+        lum: -50.0,
+        ..Band::default()
+    };
+    let picked = [Picked {
+        color: pale_sky,
+        tolerance: 25.0,
+        change,
+    }];
+    let out = with_picked(&eng, pale_sky, &picked);
+    let [_, chroma, _] = wide_oklch(pale_sky);
+    let a_stop_darker = 0.5f32.cbrt();
+    let gain = wide_oklch(out)[1] / (chroma * a_stop_darker);
+    assert!((gain - 2.0).abs() < 0.05, "{gain}");
+    let grey = [0.4; 3];
+    assert_near(with_picked(&eng, grey, &picked), grey, 1e-3, "a grey");
+}
+
+#[test]
 fn the_picked_color_mask_covers_exactly_what_a_picked_color_changes() {
     const SWEEP: Size = Size { w: 180, h: 8 };
     let eng = engine();

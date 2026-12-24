@@ -1,4 +1,7 @@
-use super::{AreaIs, Shown, keys, react_to_a_change_of_the_selected, tool_that_picks};
+use super::{
+    AreaIs, Shown, close_with_its_tool, keys, react_to_a_change_of_the_selected,
+    tool_showing_its_picked_colors,
+};
 use crate::document::DrawnVersion;
 use crate::eyedropper::MIN_SECS_BETWEEN_PREVIEW_STARTS;
 use crate::fit_size::FitRoom;
@@ -61,7 +64,7 @@ fn wanted(s: &State) -> Option<OverlayKey> {
     if s.open_in_flight() || !s.has_preview || s.session.original.holding() {
         return None;
     }
-    let tool = tool_that_picks(s)?;
+    let tool = tool_showing_its_picked_colors(s)?;
     s.find_instance(tool).filter(|inst| inst.enabled())?;
     let shown = Shown::now(s, tool)?;
     let changes_the_color = [keys::field(tool), keys::strip(tool)]
@@ -132,7 +135,8 @@ fn render_area(
 }
 
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> Needs {
-    let mut changed = match tool_that_picks(s) {
+    close_with_its_tool(s);
+    let mut changed = match tool_showing_its_picked_colors(s) {
         Some(id) => react_to_a_change_of_the_selected(s, id),
         None => s.color_pick.watched.take().is_some(),
     };

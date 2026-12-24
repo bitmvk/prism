@@ -3285,7 +3285,7 @@ fn wheel_and_curve_groups_fit_their_share_of_phone_windows() {
         let mut rt = opened_at(size);
         let inside = |rt: &Runtime<State>, what: &str, top: f32, bottom: f32| {
             let shell = element_rect(rt, crate::chrome::keys::PANEL_SHELL);
-            let cap = (size.1 * crate::chrome::MOST_OF_THE_WINDOW_WITH_A_WHEEL).floor() + 0.5;
+            let cap = (size.1 * crate::chrome::MOST_OF_THE_WINDOW_WITH_A_COLOR_FIELD).floor() + 0.5;
             assert!(shell[3] <= cap, "{size:?}: panel {} tall", shell[3]);
             assert!(
                 top >= shell[1] - 0.5 && bottom <= shell[1] + shell[3] + 0.5,
