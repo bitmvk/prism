@@ -38,11 +38,6 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 .gap(6.0)
                 .center_y()
                 .radius(5.0)
-                .fill(if matches!(s.panel(), EditorPanel::Raw { .. }) {
-                    selected_fill()
-                } else {
-                    Color::TRANSPARENT
-                })
                 .into_button(
                     "desk-entry-raw",
                     format!("RAW, {demosaic}"),
@@ -58,11 +53,7 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                         .min_w(0.0)
                         .truncate(),
                 )
-                .on_press(|s: &mut State| {
-                    s.open_panel(EditorPanel::Raw {
-                        lens_profiles: false,
-                    });
-                }),
+                .on_press(raw_section::open),
         );
     }
     c

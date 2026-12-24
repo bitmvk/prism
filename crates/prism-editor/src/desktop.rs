@@ -13,6 +13,7 @@ pub(crate) mod histogram;
 mod history_list;
 mod mask_panel;
 mod navigator;
+mod raw_section;
 pub(crate) mod scopes;
 mod stack_list;
 mod tabs;
@@ -435,6 +436,8 @@ pub(crate) enum SectionId {
     Stack,
     Snapshots,
     History,
+    Raw,
+    LensProfiles,
     Presets,
     Tool(tool_list::ListedIn, ToolId),
 }
@@ -446,6 +449,8 @@ impl SectionId {
             SectionId::Stack => "desk-section-stack".into(),
             SectionId::Snapshots => "desk-section-snapshots".into(),
             SectionId::History => "desk-section-history".into(),
+            SectionId::Raw => "desk-section-raw".into(),
+            SectionId::LensProfiles => "desk-section-lens-profiles".into(),
             SectionId::Presets => "desk-section-presets".into(),
             SectionId::Tool(_, tool) => format!("desk-tool-{tool}"),
         }
@@ -456,7 +461,9 @@ impl SectionId {
             SectionId::Navigator | SectionId::Stack | SectionId::Snapshots | SectionId::History => {
                 true
             }
-            SectionId::Presets | SectionId::Tool(..) => false,
+            SectionId::Raw | SectionId::LensProfiles | SectionId::Presets | SectionId::Tool(..) => {
+                false
+            }
         }
     }
 
@@ -601,12 +608,13 @@ fn right_panel(s: &State, k: &Kit, scale: f32) -> El {
 
 fn shown_above_the_tool_list(s: &State, view: PanelView) -> bool {
     match view {
-        PanelView::Hidden | PanelView::Stack | PanelView::Tools | PanelView::Presets => false,
+        PanelView::Hidden
+        | PanelView::Stack
+        | PanelView::Tools
+        | PanelView::Presets
+        | PanelView::Raw => false,
         PanelView::Tool(id) => !tool_list::opens_in_place(s, id),
-        PanelView::Raw
-        | PanelView::Layer(_)
-        | PanelView::MaskFeather(_)
-        | PanelView::MaskLayers(_) => true,
+        PanelView::Layer(_) | PanelView::MaskFeather(_) | PanelView::MaskLayers(_) => true,
     }
 }
 
@@ -764,6 +772,7 @@ pub(crate) mod keys {
     pub(crate) const DESK_NAVIGATOR_FRAME: &str = "desk-navigator-frame";
     pub(crate) const DESK_NAVIGATOR_PHOTO: &str = "desk-navigator-photo";
     pub(crate) const DESK_OPEN_PANEL: &str = "desk-open-panel";
+    pub(crate) const DESK_OPEN_RAW: &str = "desk-open-raw";
     pub(crate) const DESK_SETTINGS: &str = "desk-settings";
     pub(crate) const DESK_STACK_LIST: &str = "desk-stack-list";
     pub(crate) const DESK_TOOL_LIST: &str = "desk-tool-list";

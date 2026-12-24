@@ -76,7 +76,7 @@ pub(crate) fn close_the_section_of(s: &mut State, tool: &ToolId) {
 fn another_panel_has_the_photo(s: &State) -> bool {
     matches!(
         panel_view(s),
-        PanelView::Layer(_) | PanelView::MaskFeather(_) | PanelView::Raw
+        PanelView::Layer(_) | PanelView::MaskFeather(_)
     )
 }
 
@@ -226,6 +226,7 @@ pub(super) fn list(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         .py(6.0)
         .growth(fold::stack());
     if listed_in == ListedIn::TheEditTab {
+        c = c.children(raw_section::view(s, k, eng, rec, width, scale));
         c = c.child(presets(s, k, width, scale));
     }
     for cell in ordered {
@@ -295,18 +296,18 @@ fn tool(
     c
 }
 
-struct Head<'a> {
-    id: &'a str,
-    icon: crate::IconId<'a>,
-    name: &'a str,
-    title: String,
-    open: bool,
-    used: bool,
-    actions: Vec<El>,
+pub(super) struct Head<'a> {
+    pub(super) id: &'a str,
+    pub(super) icon: crate::IconId<'a>,
+    pub(super) name: &'a str,
+    pub(super) title: String,
+    pub(super) open: bool,
+    pub(super) used: bool,
+    pub(super) actions: Vec<El>,
 }
 
 impl Head<'_> {
-    fn el(self, s: &State) -> El {
+    pub(super) fn el(self, s: &State) -> El {
         let Self { id, open, .. } = self;
         row()
             .w_full()
@@ -345,7 +346,7 @@ impl Head<'_> {
     }
 }
 
-fn action(s: &State, key: String, icon_id: UiIcon, help: &str) -> El {
+pub(super) fn action(s: &State, key: String, icon_id: UiIcon, help: &str) -> El {
     el().size(ACTION, ACTION)
         .radius(5.0)
         .center()

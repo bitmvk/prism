@@ -1661,3 +1661,102 @@ fn deleting_the_tool_of_an_open_section_leaves_the_section_open_and_unused() {
     assert_eq!(contrast_of(&rt, instance_in(&rt, TONE)), Some(0.0));
     assert_eq!(stack_len(&rt), 0);
 }
+
+fn desk_with_a_raw() -> Rt {
+    let mut rt = desk();
+    crate::app_tests::open_via(&mut rt, "raw.dng", crate::app_tests::synthetic_dng(96, 64));
+    settle(&mut rt, "raw open", |s| {
+        s.has_preview && crate::app_tests::idle(s)
+    });
+    rt.frame(1.0);
+    rt
+}
+
+const RAW_HEAD: &str = "desk-add-raw";
+
+fn raw_block(rt: &Rt) -> &prism_core::edit::RawBlock {
+    rt.state.session.doc.rec().unwrap().raw().unwrap()
+}
+
+#[test]
+fn raw_is_the_first_tool_of_a_raw_photo_and_no_tool_of_a_picture() {
+    assert!(!shown(&desk(), RAW_HEAD));
+    let rt = desk_with_a_raw();
+    let top = |key: &str| crate::app_tests::element_rect(&rt, key)[1];
+    assert!(top(RAW_HEAD) < top("desk-add-presets"));
+}
+
+#[test]
+fn the_raw_section_opens_from_its_head_and_from_the_stack() {
+    let mut rt = desk_with_a_raw();
+    tap(&mut rt, RAW_HEAD);
+    assert!(shown(&rt, crate::desktop::keys::DESK_OPEN_RAW));
+    tap(&mut rt, RAW_HEAD);
+    rt.frame(1.0);
+    assert!(!SectionId::Raw.is_open(&rt.state));
+    press(&mut rt, Key::Text("r".into()), Mods::default());
+    tap(&mut rt, "desk-entry-raw");
+    assert_eq!(tabs::Tab::of(&rt.state), tabs::Tab::Edit);
+    assert!(shown(&rt, crate::desktop::keys::DESK_OPEN_RAW));
+    assert!(
+        !shown(&rt, crate::desktop::keys::DESK_OPEN_PANEL),
+        "the phone's raw panel is not shown beside it"
+    );
+}
+
+#[test]
+fn the_raw_section_picks_the_demosaic_from_a_dropdown() {
+    let mut rt = desk_with_a_raw();
+    tap(&mut rt, RAW_HEAD);
+    tap(&mut rt, crate::option_dropdown::keys::DEMOSAIC);
+    let bilinear = ToolId::new("bitmvk.demosaic.bilinear");
+    assert_ne!(raw_block(&rt).demosaic.tool(), &bilinear);
+    let option = crate::option_dropdown::keys::option_of(
+        &crate::option_dropdown::OptionsOf::TheDemosaic,
+        &bilinear,
+    );
+    frames(&mut rt, 0.5);
+    let heights = |key: &str| crate::app_tests::element_rect(&rt, key)[3];
+    let options = 3.0 * heights(&option);
+    assert!(
+        heights(crate::option_dropdown::keys::MENU) < options + heights(&option),
+        "the list is as tall as its options"
+    );
+    tap(&mut rt, &option);
+    settle(&mut rt, "developed again", crate::app_tests::idle);
+    assert_eq!(raw_block(&rt).demosaic.tool(), &bilinear);
+    assert!(rt.state.open_options.is_none(), "a pick closes the list");
+}
+
+#[test]
+fn raw_noise_reduction_slides_beside_an_open_tool_and_leaves_both_open() {
+    let mut rt = desk_with_a_raw();
+    tap(&mut rt, RAW_HEAD);
+    let noise_reduction = raw_block(&rt).tools[0].id();
+    let strength = param_path!("strength");
+    let before = crate::current_scalar(&rt.state, noise_reduction, strength).unwrap();
+    open_tone(&mut rt);
+    let key = crate::param_key(noise_reduction, strength);
+    let (x, y) = rt.find(&key).expect("the slider is shown");
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 40.0, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + 40.0, y);
+    settle(&mut rt, "slid", crate::app_tests::idle);
+    let after = crate::current_scalar(&rt.state, noise_reduction, strength).unwrap();
+    assert!(after > before, "{before} became {after}");
+    assert!(unfolded(&rt, "bitmvk.tone"));
+    assert!(SectionId::Raw.is_open(&rt.state));
+}
+
+#[test]
+fn lens_profiles_unfold_inside_the_raw_section() {
+    let mut rt = desk_with_a_raw();
+    tap(&mut rt, RAW_HEAD);
+    frames(&mut rt, 0.5);
+    assert!(shown(&rt, crate::raw_panel::keys::ADD_LENS_PROFILE));
+    tap(&mut rt, crate::raw_panel::keys::RAW_LENS_PROFILES);
+    frames(&mut rt, 0.5);
+    assert!(shown(&rt, crate::raw_panel::keys::LENS_PROFILES_EMPTY));
+    assert!(shown(&rt, crate::raw_panel::keys::RAW_VIGNETTE));
+}

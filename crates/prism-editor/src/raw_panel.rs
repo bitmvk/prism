@@ -123,14 +123,17 @@ pub(crate) fn raw_panel(
     ))
 }
 
-pub(crate) fn lens_profiles_row(s: &State) -> El {
-    let t = tok::theme(true);
-    let n = s.app_data.lens_profiles().len();
-    let detail = match n {
+pub(crate) fn how_many_lens_profiles(s: &State) -> String {
+    match s.app_data.lens_profiles().len() {
         0 => "None imported".to_string(),
         1 => "1 file imported".to_string(),
         n => format!("{n} files imported"),
-    };
+    }
+}
+
+pub(crate) fn lens_profiles_row(s: &State) -> El {
+    let t = tok::theme(true);
+    let detail = how_many_lens_profiles(s);
     row()
         .w_full()
         .h(STACK_ROW_H)
@@ -163,41 +166,59 @@ pub(crate) fn lens_profiles_row(s: &State) -> El {
         .on_press(|s: &mut State| s.show_lens_profiles(true))
 }
 
+pub(crate) const NO_LENS_PROFILES: &str = "Add lensfun XML files to correct lenses the built-in profiles don't know. They take priority over the built-in ones.";
+
+pub(crate) fn what_it_calibrates(file: &app_data::LensProfileFile) -> String {
+    match &file.profiles {
+        Ok(db) => match db.lenses.len() {
+            1 => "1 lens calibration".to_string(),
+            n => format!("{n} lens calibrations"),
+        },
+        Err(e) => format!("Not loaded: {e}"),
+    }
+}
+
+pub(crate) fn pick_a_lens_profile(_: &mut State, tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Add lens profile".into(),
+        ..Default::default()
+    }
+    .filter("Lens profiles (lensfun XML)", &["xml"]);
+    tx.pick_file(options, |s: &mut State, res, _tx: &mut Tx| match res {
+        Ok(Some(handle)) => {
+            let too_large = handle
+                .path()
+                .and_then(|p| std::fs::metadata(p).ok())
+                .is_some_and(|m| m.len() > app_data::MAX_PROFILE_BYTES as u64);
+            if too_large {
+                s.toast_what_happened(
+                    format!(
+                        "{} is not a usable lens profile: the file is too large for a lens profile",
+                        handle.name()
+                    ),
+                    ToastKind::Error,
+                );
+            } else {
+                match handle.reader().and_then(app_data::read_capped) {
+                    Ok(bytes) => s.add_lens_profile(handle.name(), &bytes),
+                    Err(e) => s.toast_what_happened(format!("Read failed: {e}"), ToastKind::Error),
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(e) => s.toast_what_happened(format!("Picker failed: {e}"), ToastKind::Error),
+    });
+}
+
 pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
     let t = tok::theme(true);
-    let add = panel_button(s, "lens-profile-add".into(), UiIcon::Add, "Add lens profile").on_press(
-        |_: &mut State, tx: &mut Tx| {
-            let options = FileDialogOptions {
-                title: "Add lens profile".into(),
-                ..Default::default()
-            }
-            .filter("Lens profiles (lensfun XML)", &["xml"]);
-            tx.pick_file(options, |s: &mut State, res, _tx: &mut Tx| match res {
-                Ok(Some(handle)) => {
-                    let too_large = handle
-                        .path()
-                        .and_then(|p| std::fs::metadata(p).ok())
-                        .is_some_and(|m| m.len() > app_data::MAX_PROFILE_BYTES as u64);
-                    if too_large {
-                        s.toast_what_happened(
-                            format!(
-                                "{} is not a usable lens profile: the file is too large for a lens profile",
-                                handle.name()
-                            ),
-                            ToastKind::Error,
-                        );
-                    } else {
-                        match handle.reader().and_then(app_data::read_capped) {
-                            Ok(bytes) => s.add_lens_profile(handle.name(), &bytes),
-                            Err(e) => s.toast_what_happened(format!("Read failed: {e}"), ToastKind::Error),
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => s.toast_what_happened(format!("Picker failed: {e}"), ToastKind::Error),
-            });
-        },
-    );
+    let add = panel_button(
+        s,
+        crate::raw_panel::keys::ADD_LENS_PROFILE.into(),
+        UiIcon::Add,
+        "Add lens profile",
+    )
+    .on_press(pick_a_lens_profile);
     let header = row()
         .key(crate::raw_panel::keys::LENS_PROFILES_HEADER)
         .w_full()
@@ -232,7 +253,7 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
     let files = s.app_data.lens_profiles();
     if files.is_empty() {
         list = list.child(
-            text("Add lensfun XML files to correct lenses the built-in profiles don't know. They take priority over the built-in ones.")
+            text(NO_LENS_PROFILES)
                 .key(crate::raw_panel::keys::LENS_PROFILES_EMPTY)
                 .font(type_::BODY)
                 .color(t.text_secondary)
@@ -240,13 +261,7 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
         );
     }
     for (i, f) in files.iter().enumerate() {
-        let detail = match &f.profiles {
-            Ok(db) => match db.lenses.len() {
-                1 => "1 lens calibration".to_string(),
-                n => format!("{n} lens calibrations"),
-            },
-            Err(e) => format!("Not loaded: {e}"),
-        };
+        let detail = what_it_calibrates(f);
         let name = f.name.clone();
         list = list.child(
             entry_row(format!("lens-profile-{i}"), false)
@@ -270,7 +285,7 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
                 .child(
                     entry_button(
                         s,
-                        format!("lens-profile-delete-{i}"),
+                        crate::raw_panel::keys::delete_lens_profile(i),
                         UiIcon::Remove,
                         &format!("Delete {}", f.name),
                     )
@@ -575,10 +590,15 @@ pub(crate) fn raw_vignette_row(s: &State, rec: &EditRecord) -> Option<El> {
 }
 
 pub(crate) mod keys {
+    pub(crate) const ADD_LENS_PROFILE: &str = "lens-profile-add";
     pub(crate) const LENS_PROFILES_EMPTY: &str = "lens-profiles-empty";
     pub(crate) const LENS_PROFILES_HEADER: &str = "lens-profiles-header";
     pub(crate) const RAW_HEADER: &str = "raw-header";
     pub(crate) const RAW_LENS_PROFILES: &str = "raw-lens-profiles";
     pub(crate) const RAW_NOISE_REDUCTION: &str = "raw-noise-reduction";
     pub(crate) const RAW_VIGNETTE: &str = "raw-vignette";
+
+    pub(crate) fn delete_lens_profile(at: usize) -> String {
+        format!("lens-profile-delete-{at}")
+    }
 }
