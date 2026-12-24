@@ -1106,9 +1106,9 @@ fn models_dropdown(s: &State, id: InstanceId, on: Surface) -> Option<[El; 2]> {
         let option = dropdown::row_body(keys::ai_model_option(&mid))
             .role("radio")
             .checked(is_current)
-            .child(dropdown::mark(s, is_current))
             .child(dropdown::row_name(name.clone(), runs))
-            .children(is_default.then(|| dropdown::badge("Default")));
+            .children(is_default.then(|| dropdown::badge("Default")))
+            .child(dropdown::mark(s, is_current));
         let option = if runs {
             let chosen = mid.clone();
             option

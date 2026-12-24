@@ -17,6 +17,8 @@ const ROW_RADIUS: f32 = 5.0;
 const ROW_PAD_X: f32 = 8.0;
 const ROW_GAP: f32 = 8.0;
 const MARK: f32 = 14.0;
+const LABEL_ROOM: f32 = MIN_W - 2.0 * (PADDING + ROW_PAD_X) - MARK - ROW_GAP;
+const GLYPH_ROOM: f32 = 20.0 + ROW_GAP;
 const BUTTON: f32 = 22.0;
 const BUTTON_ICON: f32 = 14.0;
 const HEADER_H: f32 = 28.0;
@@ -25,16 +27,31 @@ const DETAIL: TextStyle = TextStyle::new(11.5, 400.0);
 const HEADING: TextStyle = TextStyle::new(11.0, 600.0);
 const TITLE: TextStyle = TextStyle::new(12.5, 600.0);
 
+#[derive(Clone, Copy)]
+enum Width {
+    OfItsRows,
+    AtLeastItsField,
+}
+
 pub(crate) struct Anchor {
-    pub(crate) key: String,
-    pub(crate) align: Align,
+    key: String,
+    align: Align,
+    width: Width,
 }
 
 impl Anchor {
+    pub(crate) fn field(key: impl Into<String>) -> Self {
+        Self {
+            width: Width::AtLeastItsField,
+            ..Self::below_end(key)
+        }
+    }
+
     pub(crate) fn below_start(key: impl Into<String>) -> Self {
         Self {
             key: key.into(),
             align: Align::Start,
+            width: Width::OfItsRows,
         }
     }
 
@@ -42,8 +59,20 @@ impl Anchor {
         Self {
             key: key.into(),
             align: Align::End,
+            width: Width::OfItsRows,
         }
     }
+
+    fn min_w(&self) -> f32 {
+        match self.width {
+            Width::OfItsRows => MIN_W,
+            Width::AtLeastItsField => laid_out_width(&self.key).map_or(MIN_W, |w| w.max(MIN_W)),
+        }
+    }
+}
+
+fn laid_out_width(key: &str) -> Option<f32> {
+    rune::memo::layout_size(key).map(|[w, _]| w)
 }
 
 pub(crate) fn opens_anchored(s: &State) -> bool {
@@ -58,12 +87,13 @@ pub(crate) fn card(
     body: El,
 ) -> El {
     let t = tok::theme(true);
+    let min_w = anchor.min_w();
     takes_presses(col())
         .key(key.to_string())
         .role("dialog")
         .label(label)
-        .min_w(MIN_W)
-        .max_w(MAX_W)
+        .min_w(min_w)
+        .max_w(min_w.max(MAX_W))
         .min_h(0.0)
         .padding(PADDING)
         .radius(RADIUS)
@@ -102,6 +132,10 @@ pub(crate) fn option(
     on: bool,
 ) -> El {
     let t = tok::theme(true);
+    let room_for_the_label = match glyph {
+        Some(_) => LABEL_ROOM - GLYPH_ROOM,
+        None => LABEL_ROOM,
+    };
     let mut out = row()
         .key(key)
         .w_full()
@@ -111,17 +145,17 @@ pub(crate) fn option(
         .gap(ROW_GAP)
         .center_y()
         .radius(ROW_RADIUS)
+        .fill(row_fill(on))
         .hover(t.hover)
         .press(t.press)
         .role("radio")
         .checked(on)
         .label(label)
-        .child(mark(s, on))
         .children(glyph)
         .child(
             col()
                 .grow(1.0)
-                .min_w(0.0)
+                .min_w(room_for_the_label)
                 .child(
                     text(label.to_string())
                         .font(LABEL)
@@ -136,7 +170,8 @@ pub(crate) fn option(
                         .wrap()
                         .a11y_hidden()
                 })),
-        );
+        )
+        .child(mark(s, on));
     if let Some(d) = detail {
         out = out.description(d.to_string());
     }
@@ -150,8 +185,14 @@ pub(crate) fn mark(s: &State, on: bool) -> El {
         .a11y_hidden()
 }
 
+fn row_fill(current: bool) -> rune::Color {
+    match current {
+        true => tok::theme(true).control_off,
+        false => rune::Color::TRANSPARENT,
+    }
+}
+
 pub(crate) fn row_shell(key: String, current: bool) -> El {
-    let t = tok::theme(true);
     row()
         .key(key)
         .w_full()
@@ -160,11 +201,7 @@ pub(crate) fn row_shell(key: String, current: bool) -> El {
         .gap(2.0)
         .center_y()
         .radius(ROW_RADIUS)
-        .fill(if current {
-            t.control_off
-        } else {
-            rune::Color::TRANSPARENT
-        })
+        .fill(row_fill(current))
 }
 
 pub(crate) fn row_body(key: String) -> El {

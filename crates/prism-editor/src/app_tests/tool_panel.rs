@@ -3852,7 +3852,7 @@ fn on_a_phone_the_color_mode_of_the_curves_shows_without_scrolling() {
 }
 
 #[test]
-fn a_harmony_is_picked_from_a_dropdown_under_its_button() {
+fn a_harmony_is_picked_from_a_dropdown_as_wide_as_its_field() {
     let mut grading = Grading::opened("free");
     let (id, path) = (grading.id, prism_core::ParamPath::key("harmony"));
     let rt = &mut grading.rt;
@@ -3862,6 +3862,9 @@ fn a_harmony_is_picked_from_a_dropdown_under_its_button() {
     let (w, h) = (390.0, 844.0);
     assert!(menu[0] >= 0.0 && menu[0] + menu[2] <= w, "{menu:?}");
     assert!(menu[1] >= 0.0 && menu[1] + menu[3] <= h, "{menu:?}");
+    let field = element_rect(rt, &crate::option_dropdown::keys::button(id, &path));
+    let edges = |r: [f32; 4]| [r[0].round(), (r[0] + r[2]).round()];
+    assert_eq!(edges(menu), edges(field), "the menu spans its field");
     tap(
         rt,
         &crate::option_dropdown::keys::option(id, &path, "triadic"),

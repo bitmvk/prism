@@ -232,7 +232,7 @@ pub(crate) fn view(s: &State) -> Option<[El; 2]> {
     let card = dropdown::card(
         keys::MENU,
         label.clone(),
-        Anchor::below_end(keys::button(id, path)),
+        Anchor::field(keys::button(id, path)),
         |s| {
             close(s);
         },

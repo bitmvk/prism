@@ -913,10 +913,10 @@ fn instance_dropdown(
                 "{name}, position {pos} in the {holder}{}",
                 if inst.enabled() { "" } else { ", disabled" }
             ))
-            .child(dropdown::mark(s, is_current))
             .child(icon(s, inst.tool(), 16.0).a11y_hidden())
             .child(dropdown::row_name(name.clone(), inst.enabled()))
             .child(dropdown::badge(&format!("#{pos}")))
+            .child(dropdown::mark(s, is_current))
             .on_press(move |s: &mut State| switch_instance(s, id));
         list = list.child(
             dropdown::row_shell(format!("instance-row-{}", id.number()), is_current)
