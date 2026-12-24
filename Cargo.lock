@@ -1762,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "prism-android"
-version = "0.10.193+looks"
+version = "0.10.194+looks"
 dependencies = [
  "image",
  "jni",
@@ -1774,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "prism-core"
-version = "0.10.193+looks"
+version = "0.10.194+looks"
 dependencies = [
  "avif-serialize",
  "base64 0.22.1",
@@ -1805,7 +1805,7 @@ dependencies = [
 
 [[package]]
 name = "prism-editor"
-version = "0.10.193+looks"
+version = "0.10.194+looks"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -1828,7 +1828,7 @@ dependencies = [
 
 [[package]]
 name = "prism-jxl"
-version = "0.10.193+looks"
+version = "0.10.194+looks"
 dependencies = [
  "prism-lint",
  "toml 0.9.12+spec-1.1.0",
@@ -1836,14 +1836,14 @@ dependencies = [
 
 [[package]]
 name = "prism-lint"
-version = "0.10.193+looks"
+version = "0.10.194+looks"
 dependencies = [
  "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
 name = "prism-luau"
-version = "0.10.193+looks"
+version = "0.10.194+looks"
 dependencies = [
  "bytemuck",
  "mlua",
@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "prism-ml"
-version = "0.10.193+looks"
+version = "0.10.194+looks"
 dependencies = [
  "image",
  "libc",
@@ -1875,7 +1875,7 @@ dependencies = [
 
 [[package]]
 name = "prism-tools"
-version = "0.10.193+looks"
+version = "0.10.194+looks"
 dependencies = [
  "half",
  "image",
