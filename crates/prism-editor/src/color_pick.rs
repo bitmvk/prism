@@ -32,7 +32,6 @@ const FAINTEST_CHROMATICITY_PICKED: f32 = 0.005;
 const CHROMATICITY_ALWAYS_COVERED_WHOLE: f32 = 0.06;
 const SHARE_OF_THE_PICKED_CHROMATICITY_COVERED_WHOLE: f32 = 0.75;
 const SHARE_OF_THE_WHOLE_CHROMATICITY_NOT_COVERED: f32 = 1.0 / 3.0;
-const SHARE_THAT_SELECTS_A_PICKED_COLOR: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
@@ -230,47 +229,42 @@ fn colors_in(params: &Params) -> Vec<PickedColor> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum AreaIs {
     #[default]
     Hidden,
-    ShownUntilTheColorChanges,
+    ShownForAWhileOnceDrawn,
+    ShownUntil(f64),
     KeptOn,
 }
 
 impl AreaIs {
-    fn shown_for_now(self) -> Self {
+    fn shown_for_a_while(self) -> Self {
         match self {
-            Self::Hidden => Self::ShownUntilTheColorChanges,
-            shown => shown,
+            Self::KeptOn => Self::KeptOn,
+            _ => Self::ShownForAWhileOnceDrawn,
         }
     }
 
     fn after_the_color_changed(self) -> Self {
         match self {
-            Self::ShownUntilTheColorChanges => Self::Hidden,
-            other => other,
+            Self::KeptOn => Self::KeptOn,
+            _ => Self::Hidden,
         }
     }
 
     fn after_its_button(self) -> Self {
         match self {
             Self::KeptOn => Self::Hidden,
-            Self::Hidden | Self::ShownUntilTheColorChanges => Self::KeptOn,
+            _ => Self::KeptOn,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Selection {
-    index: Option<usize>,
-    adds_the_next_touch: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Picks {
     colors: Vec<PickedColor>,
-    selection: Selection,
+    selected: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -283,51 +277,32 @@ enum Touched {
 impl Picks {
     fn selected_index(&self) -> Option<usize> {
         let last = self.colors.len().checked_sub(1)?;
-        Some(self.selection.index?.min(last))
+        Some(self.selected?.min(last))
     }
 
     fn selected(&self) -> Option<&PickedColor> {
         self.colors.get(self.selected_index()?)
     }
 
-    fn offers_a_new_color(&self, list: &PickedList) -> bool {
+    fn has_room(&self, list: &PickedList) -> bool {
         self.colors.len() < list.max_len
-            && self.selected().is_none_or(PickedColor::changes_the_photo)
     }
 
     fn touched(mut self, list: &PickedList, working: &WorkingSpace, rgb: [f32; 3]) -> Touched {
         if Oklch::of(working, rgb).is_grey() {
             return Touched::Grey;
         }
-        let selected = self.selected_index();
-        let is_untouched = |color: &PickedColor| {
-            !color.changes_the_photo() && color.tolerance == list.fresh.tolerance
-        };
-        let already_picked = (self.colors.iter().enumerate())
-            .filter(|(_, color)| !self.selection.adds_the_next_touch && !is_untouched(color))
-            .map(|(i, color)| (i, color.share_of(working, rgb)))
-            .filter(|(_, share)| *share > SHARE_THAT_SELECTS_A_PICKED_COLOR)
-            .max_by(|(_, a), (_, b)| a.total_cmp(b));
-        let index = match (already_picked, selected) {
-            (Some((touched, _)), Some(left)) if is_untouched(&self.colors[left]) => {
-                self.colors.remove(left);
-                touched - usize::from(left < touched)
-            }
-            (Some((touched, _)), _) => touched,
-            (None, Some(moved)) if !self.colors[moved].changes_the_photo() => {
-                self.colors[moved].color = rgb;
-                moved
-            }
-            (None, _) if self.colors.len() < list.max_len => {
+        match self.selected_index() {
+            Some(selected) => self.colors[selected].color = rgb,
+            None if self.has_room(list) => {
+                self.selected = Some(self.colors.len());
                 self.colors.push(PickedColor {
                     color: rgb,
                     ..list.fresh
                 });
-                self.colors.len() - 1
             }
-            (None, _) => return Touched::NoRoom,
-        };
-        self.selection.index = Some(index);
+            None => return Touched::NoRoom,
+        }
         Touched::Picks(self)
     }
 }
@@ -341,7 +316,7 @@ enum Showing {
 
 impl Showing {
     fn of(s: &State, id: InstanceId) -> Self {
-        if eyedropper::instance_armed_with(s, &Pick::OneMorePickedColor) == Some(id) {
+        if eyedropper::instance_armed_with(s, &Pick::PickedColor) == Some(id) {
             Self::PickedColorsWithTheEyedropper
         } else if s.color_pick.open_on == Some(id) {
             Self::PickedColors
@@ -353,7 +328,7 @@ impl Showing {
 
 pub(crate) struct ColorPick {
     open_on: Option<InstanceId>,
-    selection: Selection,
+    selected: Option<usize>,
     area_is: AreaIs,
     watched: Option<(InstanceId, usize, PickedColor)>,
     area: area::AreaOverlay,
@@ -363,7 +338,7 @@ impl ColorPick {
     pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
         Self {
             open_on: None,
-            selection: Selection::default(),
+            selected: None,
             area_is: AreaIs::default(),
             watched: None,
             area: area::AreaOverlay::new(wake),
@@ -389,7 +364,7 @@ impl Shown {
             working: s.session.doc.rec()?.working(),
             picks: Picks {
                 colors: colors_in(s.find_instance(id)?.params()),
-                selection: s.color_pick.selection,
+                selected: s.color_pick.selected,
             },
             follows_the_finger: false,
         })
@@ -439,15 +414,12 @@ fn press_the_button(s: &mut State, id: InstanceId) {
     match Showing::of(s, id) {
         Showing::FixedColors => {
             open_the_picked_colors(s, id);
-            let any_is_picked = s.color_pick.selection.index.is_some();
+            let any_is_picked = s.color_pick.selected.is_some();
             if !any_is_picked {
                 take_the_eyedropper(s, id);
             }
         }
-        Showing::PickedColors => take_the_eyedropper(s, id),
-        Showing::PickedColorsWithTheEyedropper => {
-            eyedropper::disarm(s);
-        }
+        Showing::PickedColors | Showing::PickedColorsWithTheEyedropper => {}
     }
 }
 
@@ -463,7 +435,7 @@ pub(crate) fn go_back_to_the_fixed_colors(s: &mut State, id: InstanceId) {
 }
 
 fn take_the_eyedropper(s: &mut State, id: InstanceId) {
-    eyedropper::arm(s, id, Pick::OneMorePickedColor);
+    eyedropper::arm(s, id, Pick::PickedColor);
 }
 
 fn open_the_picked_colors(s: &mut State, id: InstanceId) {
@@ -472,17 +444,23 @@ fn open_the_picked_colors(s: &mut State, id: InstanceId) {
     let picked = s
         .find_instance(id)
         .map_or(0, |i| colors_in(i.params()).len());
-    s.color_pick.selection = Selection {
-        index: picked.checked_sub(1),
-        adds_the_next_touch: false,
-    };
+    s.color_pick.selected = picked.checked_sub(1);
     s.color_pick.area_is = AreaIs::Hidden;
     s.color_pick.watched = None;
 }
 
 pub(crate) fn changed(s: &State, id: InstanceId, rgb: [f32; 3]) -> Option<Color> {
-    let shown = Shown::in_the_edit(s, id)?;
-    Some(after_every_change(&shown.picks.colors, &shown.working, rgb))
+    let Shown {
+        list,
+        working,
+        picks,
+        ..
+    } = Shown::in_the_edit(s, id)?;
+    let colors = match picks.clone().touched(&list, &working, rgb) {
+        Touched::Picks(picks) => picks.colors,
+        Touched::Grey | Touched::NoRoom => picks.colors,
+    };
+    Some(after_every_change(&colors, &working, rgb))
 }
 
 pub(crate) fn pick(s: &mut State, id: InstanceId, rgb: [f32; 3]) {
@@ -491,7 +469,10 @@ pub(crate) fn pick(s: &mut State, id: InstanceId, rgb: [f32; 3]) {
     };
     let before = shown.picks.colors.clone();
     match shown.picks.touched(&shown.list, &shown.working, rgb) {
-        Touched::Grey => s.toast_what_happened("No color here", ToastKind::Info),
+        Touched::Grey => {
+            s.toast_what_happened("No color here", ToastKind::Info);
+            take_the_eyedropper(s, id);
+        }
         Touched::NoRoom => {
             let most = shown.list.max_len;
             let message = format!("{most} colors at most. Remove one first.");
@@ -501,8 +482,8 @@ pub(crate) fn pick(s: &mut State, id: InstanceId, rgb: [f32; 3]) {
             if picks.colors != before {
                 store(s, id, &picks.colors);
             }
-            s.color_pick.selection = picks.selection;
-            s.color_pick.area_is = s.color_pick.area_is.shown_for_now();
+            s.color_pick.selected = picks.selected;
+            s.color_pick.area_is = s.color_pick.area_is.shown_for_a_while();
         }
     }
 }
@@ -512,23 +493,27 @@ fn store(s: &mut State, id: InstanceId, colors: &[PickedColor]) {
     crate::set_param_value(s, id, &PickedList::path(), list, Progress::Completed);
 }
 
-fn select(s: &mut State, index: usize) {
-    s.feel(Feel::Choice);
-    s.color_pick.selection = Selection {
-        index: Some(index),
-        adds_the_next_touch: false,
+fn press_a_place(s: &mut State, id: InstanceId, place: Option<usize>) {
+    let Some(shown) = Shown::in_the_edit(s, id) else {
+        return;
     };
-    s.color_pick.area_is = s.color_pick.area_is.shown_for_now();
-}
-
-fn add_the_next_touch(s: &mut State, id: InstanceId) {
     s.feel(Feel::Choice);
-    s.color_pick.selection = Selection {
-        index: None,
-        adds_the_next_touch: true,
-    };
-    s.color_pick.area_is = AreaIs::Hidden;
-    take_the_eyedropper(s, id);
+    let is_the_selected = shown.picks.selected_index() == place;
+    let has_the_eyedropper = Showing::of(s, id) == Showing::PickedColorsWithTheEyedropper;
+    if !is_the_selected {
+        s.color_pick.selected = place;
+        s.color_pick.area_is = match place {
+            Some(_) => s.color_pick.area_is.shown_for_a_while(),
+            None => AreaIs::Hidden,
+        };
+    }
+    let is_free = place.is_none();
+    match is_the_selected && !has_the_eyedropper || !is_the_selected && is_free {
+        true => take_the_eyedropper(s, id),
+        false => {
+            eyedropper::disarm(s);
+        }
+    }
 }
 
 fn remove_the_selected(s: &mut State, id: InstanceId) {
@@ -541,10 +526,7 @@ fn remove_the_selected(s: &mut State, id: InstanceId) {
     let mut colors = shown.picks.colors;
     colors.remove(index);
     store(s, id, &colors);
-    s.color_pick.selection = Selection {
-        index: colors.len().checked_sub(1).map(|last| index.min(last)),
-        adds_the_next_touch: false,
-    };
+    s.color_pick.selected = colors.len().checked_sub(1).map(|last| index.min(last));
     s.color_pick.area_is = AreaIs::Hidden;
 }
 
@@ -561,9 +543,8 @@ fn react_to_a_change_of_the_selected(s: &mut State, id: InstanceId) -> bool {
     let pick = &mut s.color_pick;
     if before.change != now.change {
         pick.area_is = pick.area_is.after_the_color_changed();
-        pick.selection.adds_the_next_touch = false;
     } else {
-        pick.area_is = pick.area_is.shown_for_now();
+        pick.area_is = pick.area_is.shown_for_a_while();
     }
     true
 }
@@ -656,7 +637,7 @@ pub(crate) mod keys {
     }
 }
 
-pub(crate) fn scene(s: &mut State, id: InstanceId, hues: &[f32]) {
+pub(crate) fn scene(s: &mut State, id: InstanceId, hues: &[f32], picks_again: bool) {
     let working = s.session.doc.rec().expect("a photo is open").working();
     let list = PickedList::of_the_tool(s, id).expect("a tool that picks colors");
     let to_working = rgb_matrix(&Primaries::REC709, &working.primaries);
@@ -678,9 +659,11 @@ pub(crate) fn scene(s: &mut State, id: InstanceId, hues: &[f32]) {
     if !colors.is_empty() {
         store(s, id, &colors);
     }
-    open_the_picked_colors(s, id);
-    take_the_eyedropper(s, id);
-    s.color_pick.area_is = AreaIs::ShownUntilTheColorChanges;
+    press_the_button(s, id);
+    if picks_again {
+        press_a_place(s, id, hues.len().checked_sub(1));
+    }
+    s.color_pick.area_is = AreaIs::ShownForAWhileOnceDrawn;
 }
 
 #[cfg(test)]

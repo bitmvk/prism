@@ -44,6 +44,7 @@ ui_icons! {
     Undo => "undo-2.svg",
     Redo => "redo-2.svg",
     Pipette => "pipette.svg",
+    PickedColors => "palette.svg",
     Invert => "contrast.svg",
     MaskBackground => "mask-background.svg",
     MaskOverlay => "mask-overlay.svg",

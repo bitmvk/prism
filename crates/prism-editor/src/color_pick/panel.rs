@@ -1,12 +1,12 @@
 use super::{
-    AreaIs, Change, Oklch, Part, PickedColor, PickedList, Showing, Shown, add_the_next_touch,
-    change_the_selected, colors_in, keys, press_the_button, put_back_the_selected,
-    remove_the_selected, select,
+    AreaIs, Change, Oklch, Part, PickedColor, PickedList, Showing, Shown, change_the_selected,
+    colors_in, keys, press_a_place, press_the_button, put_back_the_selected, remove_the_selected,
 };
 use crate::document::Progress;
 use crate::haptics::Feel;
 use crate::ramp_bakes::Ramp;
 use crate::tool_panel::{Ctl, ParamSlider};
+use crate::value_entry::ValueField;
 use crate::value_format::ValueFormat;
 use crate::widgets::{self, BAND_CELL_H, BAND_DISC_D, BANDS_IN_A_ROW, CONTROL_LABEL_H, DRAG_SLOP};
 use crate::{ButtonFeel, Field, IntoButton, State, UNAVAILABLE_OPACITY, UiIcon, icon, type_};
@@ -38,6 +38,7 @@ const FIXED_COLORS_AND_THE_BUTTON: usize = BANDS_IN_A_ROW + 1;
 const DASHES_AROUND_A_FREE_PLACE: usize = 10;
 
 pub(crate) fn button(ctl: &Ctl) -> Option<El> {
+    const LABEL: &str = "Picked colors";
     let (s, id) = (ctl.state, ctl.id);
     PickedList::of_the_tool(s, id)?;
     let t = tok::theme(true);
@@ -57,19 +58,15 @@ pub(crate) fn button(ctl: &Ctl) -> Option<El> {
             .border(1.5, t.bg)
             .a11y_hidden()
     });
-    let (label, fill, border) = match showing {
-        Showing::FixedColors => ("Picked colors", t.control_off, (1.0, t.card_border)),
-        Showing::PickedColors => ("Pick a color from the photo", t.control_off, (1.5, accent)),
-        Showing::PickedColorsWithTheEyedropper => ("Stop picking", accent, (1.0, accent)),
-    };
+    let is_open = showing != Showing::FixedColors;
     let face = el()
         .size(BAND_DISC_D + 4.0, BAND_DISC_D)
         .radius(8.0)
         .center()
-        .fill(fill)
-        .border(border.0, border.1)
+        .fill(if is_open { accent } else { t.control_off })
+        .border(1.0, if is_open { accent } else { t.card_border })
         .a11y_hidden()
-        .child(icon(s, UiIcon::Pipette, 18.0))
+        .child(icon(s, UiIcon::PickedColors, 18.0))
         .children(mark);
     let button = row()
         .h(BAND_CELL_H)
@@ -78,9 +75,9 @@ pub(crate) fn button(ctl: &Ctl) -> Option<El> {
         .hover(t.hover)
         .press(t.press)
         .press_scale(0.94)
-        .into_button(keys::button(id), label, ButtonFeel::Plain)
-        .help(label)
-        .selected(showing == Showing::PickedColorsWithTheEyedropper)
+        .into_button(keys::button(id), LABEL, ButtonFeel::Plain)
+        .help(LABEL)
+        .selected(is_open)
         .el()
         .child(face)
         .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -115,7 +112,14 @@ pub(crate) fn panel(ctl: &Ctl) -> Option<El> {
         true => ctl.width - field_w - STRIP_W - 2.0 * GAP,
         false => ctl.width,
     };
-    let values = Part::ALL.map(|part| value(part, selected.map(|c| c.change.of(part)), is_wide));
+    let values = Part::ALL.map(|part| {
+        value(
+            id,
+            part,
+            shown.picks.selected_index().zip(selected),
+            is_wide,
+        )
+    });
     let values = match is_wide {
         true => col().w_full().children(values),
         false => row().w_full().justify_between().children(values),
@@ -130,14 +134,20 @@ pub(crate) fn panel(ctl: &Ctl) -> Option<El> {
         true => row().gap(GAP),
         false => col().gap(ABOVE).pt(ABOVE),
     };
-    let swatches = swatches(ctl, &shown);
+    let swatches = swatches(ctl, &shown, showing);
     let rows = both.w_full().child(color).child(settings);
     Some(col().w_full().child(swatches).child(rows))
 }
 
-fn swatches(ctl: &Ctl, shown: &Shown) -> El {
+fn swatches(ctl: &Ctl, shown: &Shown, showing: Showing) -> El {
+    const SELECTED_RING: f32 = 2.5;
+    const EYEDROPPER_SIZE: f32 = 15.0;
+    const SHADE_UNDER_THE_EYEDROPPER_R: f32 = 11.0;
     let id = ctl.id;
     let accent = tok::accent(0, true);
+    let center = [BAND_DISC_D * 0.5; 2];
+    let selected = shown.picks.selected_index();
+    let has_the_eyedropper = showing == Showing::PickedColorsWithTheEyedropper;
     let disc = |ring: f32, color: Color| {
         el().size(BAND_DISC_D, BAND_DISC_D)
             .radius(BAND_DISC_D * 0.5)
@@ -145,30 +155,57 @@ fn swatches(ctl: &Ctl, shown: &Shown) -> El {
             .border(ring, color)
             .a11y_hidden()
     };
-    const SELECTED_RING: f32 = 2.5;
-    let center = [BAND_DISC_D * 0.5; 2];
-    let selected = shown.picks.selected_index();
+    let pipette = || icon(ctl.state, UiIcon::Pipette, EYEDROPPER_SIZE);
+    let picking = || disc(0.0, accent).fill(accent).child(pipette());
+    let eyedropper_label = match has_the_eyedropper {
+        true => "Stop picking",
+        false => "Pick this color from the photo",
+    };
     let picked = shown.picks.colors.iter().enumerate().map(|(i, color)| {
         let colors = shown.before_and_after(color);
-        let (ring, ring_color) = match Some(i) == selected {
+        let is_selected = Some(i) == selected;
+        let (ring, ring_color) = match is_selected {
             true => (SELECTED_RING, accent),
             false => (1.0, Color::WHITE.alpha(0.18)),
         };
-        let fill = move |_, _| colors.fill_a_disc(Shape::new(), center, center[0] - ring);
-        let label = format!("Select picked color {}", i + 1);
-        let disc = disc(ring, ring_color).shape_with(fill);
-        widgets::band_cell(keys::swatch(id, i), label, disc, false)
-            .on_press(move |s: &mut State| select(s, i))
-    });
-    let one_more = shown.picks.offers_a_new_color(&shown.list).then(|| {
-        let disc = match selected {
-            None => disc(SELECTED_RING, accent),
-            Some(_) => disc(0.0, accent).shape_with(move |_, _| dashed_circle(center)),
+        let fill = move |_, _| {
+            let shape = colors.fill_a_disc(Shape::new(), center, center[0] - ring);
+            let shade = widgets::circle(center, SHADE_UNDER_THE_EYEDROPPER_R);
+            match is_selected {
+                true => shape.fill(shade, Color::BLACK.alpha(0.35)),
+                false => shape,
+            }
         };
-        let disc = disc.child(icon(ctl.state, UiIcon::Add, 14.0));
-        let label = "Pick one more color".to_string();
-        widgets::band_cell(keys::one_more(id), label, disc, false)
-            .on_press(move |s: &mut State| add_the_next_touch(s, id))
+        let (label, disc) = match (is_selected, has_the_eyedropper) {
+            (true, true) => (eyedropper_label.to_string(), picking()),
+            (true, false) => {
+                let disc = disc(ring, ring_color).shape_with(fill).child(pipette());
+                (eyedropper_label.to_string(), disc)
+            }
+            (false, _) => {
+                let label = format!("Select picked color {}", i + 1);
+                (label, disc(ring, ring_color).shape_with(fill))
+            }
+        };
+        widgets::band_cell(keys::swatch(id, i), label, disc, false)
+            .on_press(move |s: &mut State| press_a_place(s, id, Some(i)))
+    });
+    let one_more = shown.picks.has_room(&shown.list).then(|| {
+        let (label, disc) = match (selected, has_the_eyedropper) {
+            (None, true) => (eyedropper_label, picking()),
+            (None, false) => (
+                eyedropper_label,
+                disc(SELECTED_RING, accent).child(pipette()),
+            ),
+            (Some(_), _) => (
+                "Pick one more color",
+                disc(0.0, accent)
+                    .shape_with(move |_, _| dashed_circle(center))
+                    .child(icon(ctl.state, UiIcon::Add, 14.0)),
+            ),
+        };
+        widgets::band_cell(keys::one_more(id), label.to_string(), disc, false)
+            .on_press(move |s: &mut State| press_a_place(s, id, None))
     });
     let cells: Vec<El> = picked.chain(one_more).collect();
     let free = FIXED_COLORS_AND_THE_BUTTON.saturating_sub(cells.len());
@@ -198,7 +235,7 @@ fn nothing_picked(showing: Showing, w: f32) -> El {
     let line = |line: &'static str| text(line).font(type_::LABEL).color(t.text).nowrap();
     let lines = match showing {
         Showing::PickedColorsWithTheEyedropper => ["Touch a color", "in the photo"],
-        Showing::PickedColors | Showing::FixedColors => ["Use the eyedropper", "to pick a color"],
+        Showing::PickedColors | Showing::FixedColors => ["Press the eyedropper", "to pick a color"],
     };
     el().size(w, FIELD_H)
         .radius(RADIUS)
@@ -371,22 +408,33 @@ fn dragged(
         })
 }
 
-fn value(part: Part, value: Option<f32>, is_wide: bool) -> El {
+fn value(id: InstanceId, part: Part, selected: Option<(usize, &PickedColor)>, is_wide: bool) -> El {
     let t = tok::theme(true);
     let range = (-super::FULL_CHANGE, super::FULL_CHANGE);
     let format = ValueFormat::of(ParamUnit::Strength, range, 0.0);
-    let shown = value.map_or("–".to_string(), |v| format.label(v));
-    let color = match value {
-        Some(v) if v != 0.0 => tok::accent(0, true),
-        _ => t.text_secondary,
-    };
     let name = text(part.name()).font(SMALL).color(t.text).nowrap();
     let line = row().h(VALUE_ROW_H).gap(6.0).center_y();
     let line = match is_wide {
         true => line.w_full().child(name.grow(1.0)),
         false => line.child(name),
     };
-    line.child(text(shown).font(SMALL).color(color).nowrap())
+    let Some((index, color)) = selected else {
+        return line.child(text("–").font(SMALL).color(t.text_secondary).nowrap());
+    };
+    let value = color.change.of(part);
+    let color = match value == 0.0 {
+        true => t.text_secondary,
+        false => tok::accent(0, true),
+    };
+    let field = ValueField {
+        id,
+        path: Field::param(PickedList::path_of(index, part.key())),
+        label: part.name().to_string(),
+        range,
+        format,
+        whole: false,
+    };
+    line.child(widgets::value_label(field, &format.label(value), color))
 }
 
 fn tolerance(ctl: &Ctl, shown: &Shown, w: f32) -> El {
@@ -469,7 +517,7 @@ fn actions(ctl: &Ctl, any_selected: bool) -> El {
         .child(text("Show area").font(SMALL).color(t.text).nowrap());
     let area = match area_is {
         AreaIs::Hidden => area,
-        AreaIs::ShownUntilTheColorChanges => area.border(1.5, accent),
+        AreaIs::ShownForAWhileOnceDrawn | AreaIs::ShownUntil(_) => area.border(1.5, accent),
         AreaIs::KeptOn => area.fill(accent).border(1.0, accent),
     };
     let bin = face().w(REMOVE_W).child(icon(s, UiIcon::Remove, 16.0));

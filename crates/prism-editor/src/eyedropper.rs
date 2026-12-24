@@ -36,12 +36,12 @@ const BUTTON_TOUCH_AREA_PT: f32 = 48.0;
 pub(crate) enum Pick {
     Param(ParamPath),
     Hook,
-    OneMorePickedColor,
+    PickedColor,
 }
 
 impl Pick {
-    fn stays_armed_after_a_pick(&self) -> bool {
-        *self == Pick::OneMorePickedColor
+    fn shows_its_sample_until_it_is_applied(&self) -> bool {
+        *self == Pick::PickedColor
     }
 }
 
@@ -210,8 +210,8 @@ fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut T
     }
     let pos = sample.frame_pos.filter(|_| !d.cancelled());
     let (id, pick) = (a.id, a.pick.clone());
-    let shows_the_sample_until_it_is_applied = pick.stays_armed_after_a_pick() && pos.is_some();
-    match shows_the_sample_until_it_is_applied {
+    let keeps_the_sample = pick.shows_its_sample_until_it_is_applied() && pos.is_some();
+    match keeps_the_sample {
         true => (sample.is_lifted, sample.dirty) = (true, false),
         false => a.sample = None,
     }
@@ -219,7 +219,7 @@ fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut T
     let Some(pos) = pos else {
         return masks::clear_preview(s);
     };
-    if !pick.stays_armed_after_a_pick() {
+    if !pick.shows_its_sample_until_it_is_applied() {
         s.eyedropper.armed = None;
     }
     if !masks::overlay_follows(s) {
@@ -357,10 +357,10 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
     }
     changed |= poll_preview(s, tx);
     if !s.eyedropper.req.is_pending()
-        && let Some(a) = &mut s.eyedropper.armed
+        && let Some(a) = &s.eyedropper.armed
         && a.sample.as_ref().is_some_and(|sample| sample.is_lifted)
     {
-        a.sample = None;
+        s.eyedropper.armed = None;
         changed = true;
     }
     if !s.eyedropper.req.is_pending()
@@ -558,7 +558,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
             working.to_xyz_d65().apply(rgb.map(f64::from)),
             is_raw,
         ),
-        Pick::OneMorePickedColor => color_pick::pick(s, id, rgb),
+        Pick::PickedColor => color_pick::pick(s, id, rgb),
     }
 }
 
@@ -724,7 +724,7 @@ pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
         let fill = (sample.rgb).map(|rgb| {
             let before = widgets::on_screen(&working, rgb);
             let after = match a.pick {
-                Pick::OneMorePickedColor => color_pick::changed(s, a.id, rgb),
+                Pick::PickedColor => color_pick::changed(s, a.id, rgb),
                 Pick::Param(_) | Pick::Hook => None,
             };
             BeforeAndAfter {

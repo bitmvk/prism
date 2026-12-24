@@ -21,6 +21,8 @@ use std::time::Duration;
 
 pub(crate) const AREA_TOOL: &str = "bitmvk.mask.picked_color";
 
+const SECS_SHOWN_FOR_A_WHILE: f64 = 3.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Selected {
     color: [f32; 3],
@@ -157,6 +159,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> Needs {
             }
         }
     }
+    changed |= hide_after_a_while(s, tx);
     let Some(key) = wanted(s) else {
         s.color_pick.area.failed = None;
         if s.color_pick.area.shown.take().is_some() {
@@ -173,6 +176,30 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> Needs {
         }
     }
     Needs::rebuild_if(changed)
+}
+
+fn hide_after_a_while(s: &mut State, tx: &mut Tx) -> bool {
+    let clock = s.clock;
+    match s.color_pick.area_is {
+        AreaIs::ShownForAWhileOnceDrawn => {
+            let (drawn, wanted) = (s.color_pick.area.shown, wanted(s));
+            let is_done = drawn.is_some() && drawn == wanted;
+            if is_done && !s.session.doc.history().in_gesture() {
+                s.color_pick.area_is = AreaIs::ShownUntil(clock + SECS_SHOWN_FOR_A_WHILE);
+                tx.wake_after(Duration::from_secs_f64(SECS_SHOWN_FOR_A_WHILE));
+            }
+            false
+        }
+        AreaIs::ShownUntil(end) if clock >= end => {
+            s.color_pick.area_is = AreaIs::Hidden;
+            true
+        }
+        AreaIs::ShownUntil(end) => {
+            tx.wake_after(Duration::from_secs_f64(end - clock));
+            false
+        }
+        AreaIs::Hidden | AreaIs::KeptOn => false,
+    }
 }
 
 fn secs_until_the_finger_may_ask_again(s: &State, key: OverlayKey) -> Option<f64> {

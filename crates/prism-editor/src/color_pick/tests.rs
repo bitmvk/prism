@@ -46,6 +46,26 @@ impl Hsl {
         Showing::of(&self.rt.state, self.id)
     }
 
+    fn press_the_eyedropper_if_it_is_down(&mut self) {
+        if self.showing() == Showing::PickedColors {
+            let selected = self.selected().expect("a color is selected");
+            self.press(|id| keys::swatch(id, selected));
+        }
+    }
+
+    fn touch_again_with_the_eyedropper(&mut self, at: [f32; 2]) {
+        self.press_the_eyedropper_if_it_is_down();
+        assert_eq!(self.showing(), Showing::PickedColorsWithTheEyedropper);
+        self.tap_the_photo(at);
+    }
+
+    fn wait(&mut self, secs: f32) {
+        for _ in 0..(secs * 10.0) as usize {
+            self.rt.frame(0.1);
+        }
+        settled(&mut self.rt);
+    }
+
     fn press_a_fixed_color(&mut self) {
         self.press(|id| widgets::band_swatch_key(id, &ParamPath::key("bands"), 0));
     }
@@ -157,18 +177,24 @@ impl Hsl {
 }
 
 #[test]
-fn a_pick_is_one_step_and_the_next_touch_moves_it_while_it_changes_nothing() {
+fn a_touch_picks_once_and_the_eyedropper_on_the_color_moves_it() {
     let mut hsl = Hsl::picking();
     let steps = hsl.steps();
     hsl.drag_on_the_photo(ON_BLUE, ON_RED_ORANGE);
     assert_eq!(hsl.steps(), steps + 1);
     assert!(hsl.is_near(&hsl.colors()[0], RED_ORANGE), "where it lifted");
-    hsl.tap_the_photo(ON_BLUE);
+    assert_eq!(hsl.showing(), Showing::PickedColors);
+    let colors = hsl.colors();
+    hsl.drag_on_the_photo(ON_BLUE, ON_GREY);
+    assert_eq!(hsl.colors(), colors, "one touch, one pick");
+
+    hsl.drag_the(keys::field, [30.0, 20.0]);
+    let changed = hsl.colors()[0];
+    hsl.touch_again_with_the_eyedropper(ON_BLUE);
     assert_eq!(hsl.colors().len(), 1);
     assert!(hsl.is_near(&hsl.colors()[0], BLUE));
-    assert_eq!(hsl.colors()[0].change, Change::NONE);
-    let ready_for_another_touch = Showing::PickedColorsWithTheEyedropper;
-    assert_eq!(hsl.showing(), ready_for_another_touch);
+    assert_eq!(hsl.colors()[0].change, changed.change, "its change stays");
+    assert_eq!(hsl.showing(), Showing::PickedColors);
 }
 
 #[test]
@@ -203,27 +229,27 @@ fn a_tap_that_lifts_before_the_color_is_read_still_picks_it() {
 }
 
 #[test]
-fn a_cancelled_touch_or_a_grey_changes_nothing() {
+fn a_cancelled_touch_or_a_grey_changes_nothing_and_keeps_the_eyedropper() {
     let mut hsl = Hsl::picking();
     hsl.tap_the_photo(ON_GREY);
     assert_eq!(toast_text(&hsl.rt.state), "No color here");
     assert!(hsl.colors().is_empty() && !hsl.shows(&keys::field(hsl.id)));
-    hsl.tap_the_photo(ON_RED_ORANGE);
-    let (colors, steps) = (hsl.colors(), hsl.steps());
+    let steps = hsl.steps();
     let at = on_photo(&hsl.rt, ON_BLUE);
     hsl.rt.pointer_down(at.0, at.1);
     hsl.read_the_photo();
     hsl.rt.cancel_pointer();
     settled(&mut hsl.rt);
-    hsl.tap_the_photo(ON_GREY);
-    assert_eq!((hsl.colors(), hsl.steps()), (colors, steps));
+    assert!(hsl.colors().is_empty() && hsl.steps() == steps);
+    assert_eq!(hsl.showing(), Showing::PickedColorsWithTheEyedropper);
+    hsl.tap_the_photo(ON_RED_ORANGE);
+    assert!(hsl.is_near(&hsl.colors()[0], RED_ORANGE));
 }
 
 #[test]
-fn a_changed_color_stays_and_the_next_touch_picks_another() {
+fn a_drag_on_the_field_or_the_strip_changes_the_selected_color() {
     let mut hsl = Hsl::picking();
     hsl.tap_the_photo(ON_RED_ORANGE);
-    assert!(!hsl.shows(&keys::one_more(hsl.id)));
     let steps = hsl.steps();
     hsl.drag_the(keys::field, [30.0, 20.0]);
     let Change([hue, saturation, luminance]) = hsl.colors()[0].change;
@@ -231,28 +257,41 @@ fn a_changed_color_stays_and_the_next_touch_picks_another() {
     assert_eq!(hsl.steps(), steps + 1);
     hsl.drag_the(keys::strip, [0.0, -20.0]);
     assert!(hsl.colors()[0].change.of(Part::Luminance) > 10.0);
-    assert!(hsl.shows(&keys::one_more(hsl.id)));
+}
 
-    let first = hsl.colors()[0];
-    hsl.tap_the_photo(ON_BLUE);
-    assert_eq!((hsl.colors().len(), hsl.selected()), (2, Some(1)));
-    assert_eq!(hsl.colors()[0], first);
+#[test]
+fn each_change_is_typed_in_like_the_value_of_a_slider() {
+    let mut hsl = Hsl::picking();
     hsl.tap_the_photo(ON_RED_ORANGE);
-    assert_eq!(hsl.colors(), [first], "an unchanged pick is not kept");
-    assert_eq!(hsl.selected(), Some(0));
+    let id = hsl.id;
+    for (part, typed) in Part::ALL.into_iter().zip([20.0, -35.0, 60.0]) {
+        let path = crate::Field::param(PickedList::path_of(0, part.key()));
+        hsl.press(|_| widgets::keys::value(&crate::param_key(id, &path)));
+        assert!(hsl.rt.state.value_entry.is_open(), "{part:?}");
+        hsl.rt.update(move |s, _| {
+            s.value_entry.type_text(&typed.to_string());
+            crate::value_entry::apply(s);
+        });
+        settled(&mut hsl.rt);
+        assert_eq!(hsl.colors()[0].change.of(part), typed);
+    }
 }
 
 #[test]
 fn one_more_takes_the_next_touch_even_on_a_color_picked_before() {
     let mut hsl = Hsl::picking();
     hsl.tap_the_photo(ON_RED_ORANGE);
-    hsl.drag_the(keys::field, [30.0, 0.0]);
     hsl.press(keys::one_more);
     assert_eq!(hsl.selected(), None);
+    assert_eq!(hsl.showing(), Showing::PickedColorsWithTheEyedropper);
     hsl.tap_the_photo(ON_RED_ORANGE);
     assert_eq!((hsl.colors().len(), hsl.selected()), (2, Some(1)));
+    assert_eq!(hsl.showing(), Showing::PickedColors);
+    hsl.press(keys::one_more);
     hsl.press(|id| keys::swatch(id, 0));
     assert_eq!(hsl.selected(), Some(0));
+    let put_down_by_another_color = Showing::PickedColors;
+    assert_eq!(hsl.showing(), put_down_by_another_color);
     hsl.press(keys::remove);
     assert_eq!((hsl.colors().len(), hsl.selected()), (1, Some(0)));
     hsl.undo();
@@ -273,23 +312,27 @@ fn there_is_room_for_as_many_colors_as_the_tool_holds() {
     settled(&mut hsl.rt);
     assert!(!hsl.shows(&keys::one_more(hsl.id)));
     hsl.press(|id| keys::swatch(id, 0));
-    hsl.tap_the_photo(ON_RED_ORANGE);
+    hsl.touch_again_with_the_eyedropper(ON_RED_ORANGE);
     assert_eq!(hsl.colors().len(), list.max_len);
-    let message = "8 colors at most. Remove one first.";
-    assert_eq!(toast_text(&hsl.rt.state), message);
+    assert!(hsl.is_near(&hsl.colors()[0], RED_ORANGE));
 }
 
 #[test]
-fn the_area_shows_until_the_color_changes_or_stays_on_by_its_button() {
+fn the_area_shows_for_a_while_or_stays_on_by_its_button() {
     let mut hsl = Hsl::picking();
     hsl.tap_the_photo(ON_BLUE);
     assert!(hsl.covers(ON_BLUE) && !hsl.covers(ON_RED_ORANGE) && !hsl.covers(ON_GREY));
-    hsl.drag_the(keys::field, [30.0, 0.0]);
-    assert!(!hsl.shows(keys::AREA));
+    hsl.wait(1.0);
+    assert!(hsl.covers(ON_BLUE), "long enough to see it");
+    hsl.wait(3.0);
+    assert!(!hsl.shows(keys::AREA), "gone by itself");
     hsl.set_the_tolerance(0, 40.0);
     assert!(hsl.covers(ON_BLUE), "a change of the tolerance shows it");
+    hsl.drag_the(keys::field, [30.0, 0.0]);
+    assert!(!hsl.shows(keys::AREA), "a change of the color hides it");
     hsl.press(keys::show_area);
     hsl.drag_the(keys::field, [-10.0, 0.0]);
+    hsl.wait(5.0);
     assert!(hsl.covers(ON_BLUE), "kept on");
     hsl.press(keys::show_area);
     assert!(!hsl.shows(keys::AREA));
@@ -299,6 +342,7 @@ fn the_area_shows_until_the_color_changes_or_stays_on_by_its_button() {
 fn the_area_is_the_red_of_the_masks_over_every_color() {
     let mut hsl = Hsl::picking();
     for at in [ON_BLUE, ON_RED_ORANGE] {
+        hsl.press_the_eyedropper_if_it_is_down();
         hsl.tap_the_photo(at);
         let [r, g, b, _] = hsl.area_at(at).expect("the area is shown");
         assert_eq!([r, g, b], crate::masks::OVERLAY_RGB);
@@ -402,29 +446,28 @@ fn the_picked_colors_show_only_while_the_ninth_button_is_chosen() {
 }
 
 #[test]
-fn once_a_color_is_picked_the_button_opens_the_colors_and_then_switches_the_eyedropper() {
+fn once_a_color_is_picked_the_button_only_opens_the_colors() {
     let mut hsl = Hsl::picking();
     hsl.tap_the_photo(ON_BLUE);
     hsl.press_a_fixed_color();
-    hsl.press(keys::button);
-    assert_eq!(hsl.showing(), Showing::PickedColors);
+    for _ in 0..2 {
+        hsl.press(keys::button);
+        assert_eq!(hsl.showing(), Showing::PickedColors);
+    }
     hsl.press(keys::show_area);
     assert!(hsl.covers(ON_BLUE), "the area needs no eyedropper");
-    let colors = hsl.colors();
-    hsl.drag_on_the_photo(ON_BLUE, ON_RED_ORANGE);
-    assert_eq!(hsl.colors(), colors, "the photo is not read");
-    hsl.press(keys::button);
-    assert_eq!(hsl.showing(), Showing::PickedColorsWithTheEyedropper);
-    hsl.tap_the_photo(ON_RED_ORANGE);
-    assert!(hsl.is_near(&hsl.colors()[0], RED_ORANGE));
-    hsl.press(keys::button);
-    assert_eq!(hsl.showing(), Showing::PickedColors);
+    hsl.press_the_eyedropper_if_it_is_down();
+    let selected = hsl.selected().unwrap();
+    hsl.press(|id| keys::swatch(id, selected));
+    let put_down_by_a_second_press = Showing::PickedColors;
+    assert_eq!(hsl.showing(), put_down_by_a_second_press);
 }
 
 #[test]
 fn back_puts_the_eyedropper_down_and_then_closes_the_tool() {
     let mut hsl = Hsl::picking();
     hsl.tap_the_photo(ON_BLUE);
+    hsl.press_the_eyedropper_if_it_is_down();
     let back = |hsl: &mut Hsl| {
         hsl.rt.key(rune::KeyEvent::from(rune::Key::Escape));
         settled(&mut hsl.rt);
@@ -440,18 +483,6 @@ fn back_puts_the_eyedropper_down_and_then_closes_the_tool() {
 }
 
 #[test]
-fn asking_for_one_more_color_takes_the_eyedropper() {
-    let mut hsl = Hsl::picking();
-    hsl.tap_the_photo(ON_BLUE);
-    hsl.drag_the(keys::field, [30.0, 0.0]);
-    hsl.press(keys::button);
-    assert_eq!(hsl.showing(), Showing::PickedColors);
-    hsl.press(keys::one_more);
-    hsl.tap_the_photo(ON_RED_ORANGE);
-    assert_eq!((hsl.colors().len(), hsl.selected()), (2, Some(1)));
-}
-
-#[test]
 fn a_faint_color_is_picked_and_covered_whole_but_not_what_is_beside_it() {
     const PALE_SKY: [u8; 3] = [215, 225, 232];
     const CREAM: [u8; 3] = [245, 240, 230];
@@ -459,6 +490,7 @@ fn a_faint_color_is_picked_and_covered_whole_but_not_what_is_beside_it() {
     hsl.press(keys::button);
     let (on_sky, on_cream) = (ON_RED_ORANGE, ON_BLUE);
     for (at, color, beside) in [(on_sky, PALE_SKY, on_cream), (on_cream, CREAM, on_sky)] {
+        hsl.press_the_eyedropper_if_it_is_down();
         hsl.tap_the_photo(at);
         assert!(hsl.is_near(&hsl.colors()[0], color));
         let whole = (crate::masks::OVERLAY_ALPHA * 255.0) as u8;

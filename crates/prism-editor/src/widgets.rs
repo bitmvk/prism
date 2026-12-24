@@ -813,7 +813,7 @@ fn control_head(name: El, value: El) -> El {
         .child(value.nowrap())
 }
 
-fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
+pub(crate) fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
     let t = tok::theme(true);
     row()
         .min_w(48.0)
@@ -842,7 +842,11 @@ fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
         )
         .on_press(move |s: &mut State, tx: &mut Tx| {
             let now = tx.clock().max(s.clock);
-            value_entry::open(s, field.clone(), now);
+            let scale = SliderScale::new(field.range, 0.0, field.format);
+            match crate::Look::of(s).pointer() {
+                true => value_entry::open_inline(s, field.clone(), scale, now),
+                false => value_entry::open(s, field.clone(), now),
+            }
         })
 }
 
