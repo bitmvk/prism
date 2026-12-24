@@ -1076,6 +1076,8 @@ enum DevKind {
     Mono,
 }
 
+const STOPS_CAMERAS_BRIGHTEN_THEIR_RAWS_BY: f64 = 1.0;
+
 #[derive(Clone, Debug)]
 struct Develop {
     fw: usize,
@@ -1088,6 +1090,7 @@ struct Develop {
     oh: usize,
     wb: [f32; 3],
     cam: Mat3,
+    starting_gain: f32,
     as_shot: Option<Cct>,
     calibration: Option<Arc<CameraCalibration>>,
     sensor: [usize; 2],
@@ -1164,6 +1167,8 @@ impl Develop {
             || Primaries::REC709.to_xyz(),
             |c| c.balanced_camera_to_xyz_d65(as_shot.unwrap_or(Cct::NEUTRAL).kelvin),
         );
+        let starting_gain = STOPS_CAMERAS_BRIGHTEN_THEIR_RAWS_BY.exp2();
+        let cam = cam.mul(&Mat3::diag([starting_gain; 3]));
 
         let bl = &raw.blacklevel;
         let (black_level_periodic_table_in_source_space, bl_w, bl_h, bl_cpp) =
@@ -1242,6 +1247,7 @@ impl Develop {
             oh,
             wb,
             cam,
+            starting_gain: starting_gain as f32,
             as_shot,
             calibration: calibration.map(Arc::new),
             sensor: [raw.width, raw.height],
@@ -1406,7 +1412,7 @@ impl Develop {
     }
 
     fn mono_light<S: RawSample>(&self, data: &[S], x: usize, y: usize) -> f32 {
-        self.plane_level(data, x, y, 0) * self.plane_gain(x, y, 0)
+        self.plane_level(data, x, y, 0) * self.plane_gain(x, y, 0) * self.starting_gain
     }
 
     fn mosaic(&self, data: Vec<f32>, bin: u32) -> Mosaic {
@@ -1516,7 +1522,7 @@ impl Develop {
         }
         if self.kind == DevKind::Mono {
             for ((t, level), gain) in texels.iter_mut().zip(samples).zip(gains[0]) {
-                let v = *level * gain;
+                let v = *level * gain * self.starting_gain;
                 *t = [v, v, v, 1.0];
             }
             return;
@@ -2142,6 +2148,7 @@ mod tests {
             oh,
             wb: [1.0; 3],
             cam: Primaries::REC709.to_xyz(),
+            starting_gain: 1.0,
             as_shot: None,
             calibration: None,
             sensor: [fw, y0 + h],
@@ -3342,9 +3349,36 @@ mod tests {
         for img in [&by_color_matrix, &by_forward_matrix] {
             let white = matrix(img).apply([1.0; 3]);
             for (got, want) in white.iter().zip(crate::color::Chromaticity::D65.to_xyz()) {
-                assert!((got - want).abs() < 1e-4, "{white:?}");
+                let as_bright_as_a_camera_shows_it =
+                    want * STOPS_CAMERAS_BRIGHTEN_THEIR_RAWS_BY.exp2();
+                assert!(
+                    (got - as_bright_as_a_camera_shows_it).abs() < 2e-4,
+                    "{white:?}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn a_monochrome_raw_starts_as_bright_as_a_colour_one_at_every_size() {
+        let gain = STOPS_CAMERAS_BRIGHTEN_THEIR_RAWS_BY.exp2() as f32;
+        let dev = Develop {
+            starting_gain: gain,
+            ..develop(DevKind::Mono, None, 8, (0, 0, 8, 8), Orient::Normal)
+        };
+        let data = vec![250u16; 64];
+        for bin in [1, 2] {
+            let (pixels, ..) = dev.binned(DevData::U16(&data), bin).unwrap();
+            let SourcePixels::Rgb(texels) = pixels else {
+                panic!("a monochrome raw develops to grey pixels");
+            };
+            for texel in texels {
+                assert!((texel[0] - 0.25 * gain).abs() < 1e-6, "{texel:?}");
+            }
+        }
+        let mut row = vec![[0.0; 4]; 8];
+        dev.texel_block(&data, &dev.row_tables(), 0, 0, &mut row);
+        assert!(row.iter().all(|t| (t[0] - 0.25 * gain).abs() < 1e-6));
     }
 
     #[test]

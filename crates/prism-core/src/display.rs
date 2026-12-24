@@ -6,7 +6,7 @@ use crate::geom::Mat3;
 
 const MID_GREY: f64 = 0.18;
 const CONTRAST_AT_MID_GREY: f64 = 1.2;
-const SIGMOID_CEILING: f64 = 1.8;
+const SIGMOID_CEILING: f64 = 1.4;
 const NEUTRAL_MIXED_INTO_EACH_CHANNEL: f64 = 0.2;
 
 pub(crate) struct SceneCurve {

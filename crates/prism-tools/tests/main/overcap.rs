@@ -191,8 +191,9 @@ fn open_capped(tag: &str, max_megapixels: u32, sensor: &[u16]) -> (Engine, Photo
 
 #[test]
 fn a_binned_source_keeps_the_sensor_color() {
-    const COLOR: [f32; 3] = [0.8, 0.4, 0.1];
-    let encode = |v: f32| 1.055 * v.powf(1.0 / 2.4) - 0.055;
+    const COLOR: [f32; 3] = [0.4, 0.2, 0.05];
+    const RAWS_START_BRIGHTER_BY: f32 = 2.0;
+    let encode = |v: f32| 1.055 * (v * RAWS_START_BRIGHTER_BY).powf(1.0 / 2.4) - 0.055;
     for (name, layout, binned_size) in [
         ("bayer", RGGB, Size::new(600, 500)),
         ("xtrans", XTRANS, Size::new(200, 167)),
