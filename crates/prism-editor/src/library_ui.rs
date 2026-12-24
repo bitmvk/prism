@@ -66,6 +66,7 @@ pub(crate) enum LibraryConfirm {
     Reset,
     Paste { edited: usize },
     Export { missing_tools: usize },
+    DeleteTag(library::TagId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +173,15 @@ impl Selection {
         }
     }
 
+    fn keep_only(&mut self, kept: &HashSet<PhotoId>) {
+        if self.set.is_subset(kept) {
+            return;
+        }
+        self.order.retain(|id| kept.contains(id));
+        self.set.retain(|id| kept.contains(id));
+        self.changed();
+    }
+
     fn clear(&mut self) {
         self.order.clear();
         self.set.clear();
@@ -194,7 +204,7 @@ impl SelectionMade {
     }
 
     fn still_stands(&self, lib: &LibraryUi) -> bool {
-        lib.screen() == Screen::Library && *self == Self::now(lib)
+        lib.screen() == Screen::Library && lib.confirm.is_none() && *self == Self::now(lib)
     }
 }
 
@@ -401,6 +411,15 @@ impl LibraryUi {
 
     fn add_photos(&mut self, found: &[(String, String)], then: OncePlaced) -> Vec<PhotoId> {
         self.library.import(found, now_secs(), then)
+    }
+
+    fn restore(&mut self, which: impl FnOnce(&mut Library) -> Vec<PhotoId>) -> Vec<PhotoId> {
+        let back = which(&mut self.library);
+        if !back.is_empty() {
+            self.aspect_todo.extend(&back);
+            self.originals.waiting.extend(&back);
+        }
+        back
     }
 
     fn read_aspects(&mut self) {
@@ -1440,23 +1459,45 @@ fn delete_selected(s: &mut State) {
     s.lib.confirm = None;
     let n = s.lib.selection.len();
     let ids = s.lib.selection.ids().to_vec();
-    if photo_on_stage(s).is_some_and(|id| ids.contains(&id)) {
-        close_the_removed_photo_unsaved(s);
+    let on_stage = photo_on_stage(s).is_some_and(|id| ids.contains(&id));
+    let can_be_undone = !s.phone();
+    if can_be_undone {
+        if on_stage {
+            save_now(s);
+            close_the_removed_photo(s);
+        }
+        s.lib.library.set_aside(&ids);
+        s.lib
+            .desk
+            .undo_steps
+            .push(desk::undo::UndoStep::Removal(ids.clone()));
+    } else {
+        if on_stage {
+            close_the_removed_photo(s);
+        }
+        s.lib.library.remove_many(&ids);
     }
-    s.lib.library.remove_many(&ids);
     for id in ids {
         s.lib.missing.remove(&id);
         s.lib.unknown.remove(&id);
         s.lib.thumbs.remove(&ThumbKey::Library(id));
     }
     stop_selecting(s);
+    let how_to_undo = if can_be_undone {
+        " · Ctrl+Z undoes"
+    } else {
+        ""
+    };
     s.toast_what_happened(
-        format!("Removed {n} photo{} from the library", plural(n)),
+        format!(
+            "Removed {n} photo{} from the library{how_to_undo}",
+            plural(n)
+        ),
         ToastKind::Info,
     );
 }
 
-fn close_the_removed_photo_unsaved(s: &mut State) {
+fn close_the_removed_photo(s: &mut State) {
     s.end_session();
     s.lib.autosave = Autosave::default();
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::library::Meta;
+use crate::library::{Meta, TagId};
 use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, text_input};
 use std::path::MAIN_SEPARATOR;
 
@@ -7,11 +7,16 @@ mod dates;
 mod meta;
 pub(crate) mod scan;
 pub(crate) mod screen;
+pub(crate) mod tagging;
+mod tags_ui;
+pub(crate) mod undo;
 
 use dates::*;
 use meta::*;
 use scan::*;
 use screen::*;
+use tagging::{TagFilter, TagPicker, TagRename, TaggedAndStillInView};
+use undo::UndoSteps;
 
 const RECENT_HOURS: i64 = 7 * 24;
 const META_QUEUED_AT_MOST: usize = 48;
@@ -101,6 +106,8 @@ pub(crate) struct DeskQuery {
     text: String,
     sort: Sort,
     folders: Vec<String>,
+    tag_filter: TagFilter,
+    shown_whatever_their_tags: Vec<PhotoId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -140,9 +147,17 @@ struct DeskCounts {
     folders: Vec<FolderCount>,
     opened: usize,
     chips_in_collection: [usize; Chip::ALL.len()],
+    untagged: usize,
+    tagged: HashMap<TagId, usize>,
 }
 
-type CountsKey = (LibraryRevision, HourNumber, Vec<String>, Collection);
+type CountsKey = (
+    LibraryRevision,
+    HourNumber,
+    Vec<String>,
+    Collection,
+    TagFilter,
+);
 
 type RowsKey = (crate::kept::Version, u32, Group);
 
@@ -155,6 +170,15 @@ pub(crate) struct Desk {
     pub(crate) focus: Option<PhotoId>,
     anchor: Option<PhotoId>,
     pub(crate) preview: bool,
+    pub(crate) tag_filter: TagFilter,
+    pub(crate) tag_picker: Option<TagPicker>,
+    pub(crate) tag_picker_text: TextEdit,
+    pub(crate) tag_rename: Option<TagRename>,
+    pub(crate) tag_rename_text: TextEdit,
+    last_added_tags: Vec<TagId>,
+    still_in_view: Option<TaggedAndStillInView>,
+    pub(crate) undo_steps: UndoSteps,
+    selection_checked_against: Option<kept::Version>,
     collapsed: HashSet<String>,
     scans: Jobs<String, Vec<(String, String)>>,
     scanned: bool,
@@ -180,6 +204,15 @@ impl Desk {
             focus: None,
             anchor: None,
             preview: false,
+            tag_filter: TagFilter::Off,
+            tag_picker: None,
+            tag_picker_text: TextEdit::default(),
+            tag_rename: None,
+            tag_rename_text: TextEdit::default(),
+            last_added_tags: Vec::new(),
+            still_in_view: None,
+            undo_steps: UndoSteps::default(),
+            selection_checked_against: None,
             collapsed: HashSet::new(),
             scans: wake.pool("prism-scan", 1),
             scanned: false,
@@ -246,7 +279,27 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let reading_settled = !s.lib.library.has_meta_to_read() && !s.lib.desk.meta_jobs.busy();
     changed |= commit_meta_read(s, reading_settled, clock, tx);
     s.lib.library.save_meta_read(reading_settled);
+    changed |= tagging::let_tagged_photos_leave_the_view_once_the_selection_moves_on(s);
+    changed |= keep_only_photos_in_view_selected(s);
     changed
+}
+
+fn keep_only_photos_in_view_selected(s: &mut State) -> bool {
+    let waits_for_an_answer = s.lib.confirm.is_some() || s.desk.popup_request.is_some();
+    if s.lib.screen() != Screen::Library || waits_for_an_answer {
+        return false;
+    }
+    let shown = shown(s);
+    let lib = &mut s.lib;
+    if lib.desk.selection_checked_against.replace(shown.version()) == Some(shown.version()) {
+        return false;
+    }
+    let in_view: HashSet<PhotoId> = shown.photos.iter().map(|p| p.id).collect();
+    let selected = lib.selection.len();
+    lib.selection.keep_only(&in_view);
+    let focused = lib.desk.focus;
+    lib.desk.focus = focused.filter(|id| in_view.contains(id));
+    lib.selection.len() != selected || lib.desk.focus != focused
 }
 
 fn commit_meta_read(s: &mut State, reading_settled: bool, clock: f64, tx: &mut Tx) -> bool {
@@ -315,7 +368,11 @@ fn in_collection(
 }
 
 fn matches_query(lib: &Library, p: &Photo, q: &str) -> bool {
-    if q.is_empty() || p.name.to_lowercase().contains(q) {
+    let a_tag_matches = || {
+        (p.tags.iter().filter_map(|&t| lib.tags().get(t)))
+            .any(|t| t.name.ignoring_case().contains(q))
+    };
+    if q.is_empty() || p.name.to_lowercase().contains(q) || a_tag_matches() {
         return true;
     }
     let Some(m) = lib.meta(p.id) else {
@@ -336,12 +393,18 @@ fn query(s: &State) -> DeskQuery {
         text: desk.query.text.trim().to_lowercase(),
         sort: desk.sort,
         folders: s.app_data.linked_folders().to_vec(),
+        tag_filter: desk.tag_filter.clone(),
+        shown_whatever_their_tags: match (&desk.tag_filter, &desk.still_in_view) {
+            (TagFilter::Off, _) | (_, None) => Vec::new(),
+            (_, Some(tagged)) => tagged.photos.clone(),
+        },
     }
 }
 
 fn matches(lib: &Library, q: &DeskQuery, p: &Photo, this_hour: HourNumber) -> bool {
     in_collection(&q.collection, p, &q.folders, this_hour)
         && q.chip.keeps(p)
+        && (q.tag_filter.keeps(p) || q.shown_whatever_their_tags.binary_search(&p.id).is_ok())
         && matches_query(lib, p, &q.text)
 }
 
@@ -380,6 +443,7 @@ fn count(
     lib: &Library,
     folders: &[String],
     collection: &Collection,
+    tag_filter: &TagFilter,
     this_hour: HourNumber,
 ) -> DeskCounts {
     let mut counts = DeskCounts {
@@ -418,7 +482,11 @@ fn count(
         counts.opened += usize::from(!in_linked_folder(p, folders));
         if in_collection(collection, p, folders, this_hour) {
             for (n, chip) in counts.chips_in_collection.iter_mut().zip(Chip::ALL) {
-                *n += usize::from(chip.keeps(p));
+                *n += usize::from(tag_filter.keeps(p) && chip.keeps(p));
+            }
+            counts.untagged += usize::from(p.tags.is_empty());
+            for &tag in &p.tags {
+                *counts.tagged.entry(tag).or_default() += 1;
             }
         }
     }
@@ -434,18 +502,18 @@ fn count(
 fn counts(s: &State) -> Versioned<DeskCounts> {
     let lib = &s.lib.library;
     let folders = s.app_data.linked_folders();
-    let collection = &s.lib.desk.collection;
+    let (collection, tag_filter) = (&s.lib.desk.collection, &s.lib.desk.tag_filter);
     let this_hour = HourNumber::now();
     let key = (
         lib.revision(),
         this_hour,
         folders.to_vec(),
         collection.clone(),
+        s.lib.desk.tag_filter.clone(),
     );
-    s.lib
-        .desk
-        .counts
-        .get(key, || count(lib, folders, collection, this_hour))
+    s.lib.desk.counts.get(key, || {
+        count(lib, folders, collection, tag_filter, this_hour)
+    })
 }
 
 pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
@@ -492,6 +560,13 @@ fn step_focus(s: &mut State, by: isize) {
 pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
     let plain = !m.cmd && !m.ctrl && !m.alt;
+    if s.desk.popup_request.is_some() {
+        return ev.key == Key::Escape && crate::desktop::dismiss_popup_menu(s, tx);
+    }
+    let a_dialog_takes_the_keys = s.lib.confirm.is_some() || s.lib.desk.tag_rename.is_some();
+    if a_dialog_takes_the_keys {
+        return false;
+    }
     match &ev.key {
         Key::Command(c) if c.eq_ignore_ascii_case(&'o') && m.shift => open_folder(s, tx),
         Key::Command(c) if c.eq_ignore_ascii_case(&'o') => open_files(s, tx),
@@ -500,6 +575,15 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             let ids = shown(s).ids();
             s.lib.selection.set_all(ids);
         }
+        Key::Command(c) if c.eq_ignore_ascii_case(&'c') => copy_edits(s),
+        Key::Command(c) if c.eq_ignore_ascii_case(&'v') => ask_paste(s),
+        Key::Command(c) if c.eq_ignore_ascii_case(&'e') && !s.export_running() => ask_export(s),
+        Key::Command(c) if c.eq_ignore_ascii_case(&'z') && !m.shift => undo::undo(s),
+        Key::Text(t) if plain && m.shift && t.eq_ignore_ascii_case("t") => {
+            tagging::repeat_the_last_tags(s);
+        }
+        Key::Text(t) if plain && t.eq_ignore_ascii_case("t") => tagging::open_picker(s, tx),
+        Key::Escape if s.lib.desk.tag_picker.is_some() => tagging::close_picker(s),
         Key::Escape if s.lib.desk.preview => s.lib.desk.preview = false,
         Key::Escape if !s.lib.selection.is_empty() => s.lib.selection.clear(),
         Key::Enter if plain => match s.lib.desk.focus {
@@ -549,6 +633,7 @@ mod tests {
             key: None,
             aspect: Some(0.1),
             meta: None,
+            tags: Default::default(),
         };
         let (w, h) = info_preview_box(&tall);
         assert_eq!(

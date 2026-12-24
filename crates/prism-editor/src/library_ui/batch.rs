@@ -145,7 +145,9 @@ pub(super) fn copy_edits(s: &mut State) {
         Ok(rec) => match rec.as_ref().and_then(|rec| Copied::of(eng.registry(), rec)) {
             Some(c) => {
                 s.lib.copied = Some(Arc::new(c));
-                s.lib.selection.clear();
+                if s.phone() {
+                    s.lib.selection.clear();
+                }
                 s.toast_what_happened(
                     format!("Copied the edits of {name}: select photos to paste them on"),
                     ToastKind::Info,

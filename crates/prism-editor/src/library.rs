@@ -8,7 +8,7 @@ pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
 use prism_core::io::IoError;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -17,8 +17,12 @@ use std::time::Duration;
 
 mod cleanup;
 mod edit_files;
+mod set_aside;
+mod tags;
 
-pub(crate) const LIBRARY_VERSION: u32 = 1;
+pub(crate) use tags::{MAX_TAG_NAME_CHARS, Tag, TagId, TagName, Tags, TagsBefore};
+
+pub(crate) const LIBRARY_VERSION: u32 = 2;
 const LIBRARY_DIR: &str = "library";
 const LIBRARY_FILE: &str = "library.json";
 const THUMBS_DIR: &str = "thumbs";
@@ -179,6 +183,8 @@ pub(crate) struct Photo {
     pub(crate) aspect: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) meta: Option<Meta>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) tags: BTreeSet<TagId>,
 }
 
 pub(crate) const PHOTOS_PLACED_TOGETHER: usize = 64;
@@ -378,6 +384,30 @@ struct LibraryFile {
     version: u32,
     next_id: PhotoId,
     photos: Arc<Vec<Photo>>,
+    #[serde(default, skip_serializing_if = "Tags::is_empty")]
+    tags: Tags,
+    #[serde(
+        default,
+        rename = "removed",
+        skip_serializing_if = "no_photo_is_set_aside"
+    )]
+    set_aside: Arc<Vec<Photo>>,
+}
+
+impl LibraryFile {
+    fn empty() -> Self {
+        Self {
+            version: LIBRARY_VERSION,
+            next_id: PhotoId(1),
+            photos: Arc::default(),
+            tags: Tags::default(),
+            set_aside: Arc::default(),
+        }
+    }
+}
+
+fn no_photo_is_set_aside(set_aside: &Arc<Vec<Photo>>) -> bool {
+    set_aside.is_empty()
 }
 
 #[derive(Debug, PartialEq)]
@@ -1116,6 +1146,8 @@ pub(crate) struct Library {
     dir: Option<PathBuf>,
     next_id: PhotoId,
     photos: Arc<Vec<Photo>>,
+    set_aside: Arc<Vec<Photo>>,
+    tags: Tags,
     by_id: HashMap<PhotoId, usize>,
     by_uri: HashMap<String, PhotoId>,
     meta_to_read: std::collections::VecDeque<PhotoId>,
@@ -1138,7 +1170,7 @@ pub(crate) struct Library {
 impl Library {
     pub(crate) fn load(app_dir: Option<&Path>, wake: &crate::jobs::AppWake) -> Self {
         let Some(app_dir) = app_dir else {
-            return Self::new(wake, None, PhotoId(1), Vec::new(), None);
+            return Self::new(wake, None, LibraryFile::empty(), None);
         };
         let dir = app_dir.join(LIBRARY_DIR);
         let path = dir.join(LIBRARY_FILE);
@@ -1152,18 +1184,12 @@ impl Library {
         };
         match parsed {
             Ok(None) => {
-                let lib = Self::new(wake, Some(dir), PhotoId(1), Vec::new(), None);
+                let lib = Self::new(wake, Some(dir), LibraryFile::empty(), None);
                 lib.clean_old_thumbs();
                 lib
             }
             Ok(Some(f)) if f.version <= LIBRARY_VERSION => {
-                let lib = Self::new(
-                    wake,
-                    Some(dir),
-                    f.next_id,
-                    Arc::unwrap_or_clone(f.photos),
-                    None,
-                );
+                let lib = Self::new(wake, Some(dir), f, None);
                 lib.clean_old_thumbs();
                 lib.sweep();
                 lib
@@ -1176,8 +1202,7 @@ impl Library {
                 Self::new(
                     wake,
                     None,
-                    PhotoId(1),
-                    Vec::new(),
+                    LibraryFile::empty(),
                     Some(
                         "Your library was saved by a newer Prism. Update the app to see it; until then nothing is kept."
                             .into(),
@@ -1200,7 +1225,7 @@ impl Library {
                     ),
                     Err(_) => "Your library couldn't be read, so a new one was started".into(),
                 };
-                Self::new(wake, Some(dir), PhotoId(1), Vec::new(), Some(warning))
+                Self::new(wake, Some(dir), LibraryFile::empty(), Some(warning))
             }
         }
     }
@@ -1208,13 +1233,13 @@ impl Library {
     fn new(
         wake: &crate::jobs::AppWake,
         dir: Option<PathBuf>,
-        next_id: PhotoId,
-        photos: Vec<Photo>,
+        file: LibraryFile,
         warning: Option<String>,
     ) -> Self {
-        let next_id = next_id.max(
-            photos
+        let next_id = file.next_id.max(
+            file.photos
                 .iter()
+                .chain(file.set_aside.iter())
                 .map(|p| p.id.next())
                 .max()
                 .unwrap_or(PhotoId(1)),
@@ -1223,7 +1248,9 @@ impl Library {
         let mut lib = Self {
             dir,
             next_id,
-            photos: Arc::new(photos),
+            photos: file.photos,
+            set_aside: file.set_aside,
+            tags: file.tags,
             by_id: HashMap::new(),
             by_uri: HashMap::new(),
             meta_to_read: std::collections::VecDeque::new(),
@@ -1262,10 +1289,16 @@ impl Library {
             .map(|(i, p)| (p.id, i))
             .collect();
         self.by_uri = self.photos.iter().map(|p| (p.uri.clone(), p.id)).collect();
+        let known: HashSet<PhotoId> = self
+            .photos
+            .iter()
+            .chain(self.set_aside.iter())
+            .map(|p| p.id)
+            .collect();
         let mut live = self.live.now();
-        live.retain(|id, _| self.by_id.contains_key(id));
-        for id in self.by_id.keys() {
-            live.entry(*id).or_default();
+        live.retain(|id, _| known.contains(id));
+        for id in known {
+            live.entry(id).or_default();
         }
     }
 
@@ -1468,7 +1501,11 @@ impl Library {
         let mut ids = Vec::new();
         let mut added = Vec::new();
         let mut seen = HashSet::new();
+        let set_aside = self.uris_set_aside();
         for (uri, name) in photos {
+            if set_aside.contains(uri) {
+                continue;
+            }
             if self.contains_uri(uri) || !seen.insert(uri.as_str()) {
                 continue;
             }
@@ -1486,6 +1523,7 @@ impl Library {
                 key: None,
                 aspect: None,
                 meta: None,
+                tags: BTreeSet::new(),
             });
         }
         if added.is_empty() {
@@ -1535,7 +1573,8 @@ impl Library {
     fn hold_the_removal_of_records_nothing_uses_any_more(&self, removed: &[Photo]) {
         let mut unused: HashSet<&str> =
             removed.iter().filter_map(|p| p.source.as_deref()).collect();
-        for source in self.photos.iter().filter_map(|p| p.source.as_deref()) {
+        let kept = self.photos.iter().chain(self.set_aside.iter());
+        for source in kept.filter_map(|p| p.source.as_deref()) {
             unused.remove(source);
         }
         for source in unused {
@@ -1623,6 +1662,13 @@ impl Library {
             .collect();
         for &i in &sharing {
             self.photos_mut()[i].edited = false;
+        }
+        let sharing_and_set_aside =
+            |p: &Photo| p.edited && Self::record_of(p).is_some_and(|key| edited.contains(key));
+        if self.set_aside.iter().any(sharing_and_set_aside) {
+            for p in Arc::make_mut(&mut self.set_aside) {
+                p.edited &= !sharing_and_set_aside(p);
+            }
         }
         self.photos_changed();
         for key in edited {
@@ -1970,6 +2016,8 @@ impl Library {
             version: LIBRARY_VERSION,
             next_id: self.next_id,
             photos: Arc::clone(&self.photos),
+            tags: self.tags.clone(),
+            set_aside: Arc::clone(&self.set_aside),
         };
         let path = dir.join(LIBRARY_FILE);
         let this_save = self.saves_queued.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2046,6 +2094,7 @@ impl Library {
         let copies: HashSet<String> = self
             .photos
             .iter()
+            .chain(self.set_aside.iter())
             .filter_map(|p| Self::copy_name(&p.uri).map(str::to_string))
             .collect();
         let live = self.live.clone();
@@ -2307,11 +2356,11 @@ pub(crate) mod tests {
         dir
     }
 
-    fn pair(uri: &str) -> (String, String) {
+    pub(crate) fn pair(uri: &str) -> (String, String) {
         (uri.to_string(), format!("{uri}.jpg"))
     }
 
-    fn record(source: &str) -> EditRecord {
+    pub(crate) fn record(source: &str) -> EditRecord {
         EditRecord::new(SourceRef {
             id: SourceId(source.into()),
             content_hash: 0,
@@ -3875,12 +3924,15 @@ pub(crate) mod tests {
                 key: None,
                 aspect: None,
                 meta: None,
+                tags: BTreeSet::from([TagId::for_test(4)]),
             }]),
+            tags: serde_json::from_value(serde_json::json!([{"id": 4, "name": "Goa"}])).unwrap(),
+            set_aside: Arc::default(),
         };
         assert_eq!(
             serde_json::to_value(&file).unwrap(),
             serde_json::json!({
-                "version": 1,
+                "version": 2,
                 "next_id": 3,
                 "photos": [{
                     "id": 2,
@@ -3888,8 +3940,10 @@ pub(crate) mod tests {
                     "name": "a.jpg",
                     "added": 7,
                     "source": "photo-00000000000000aa-1",
-                    "edited": true
-                }]
+                    "edited": true,
+                    "tags": [4]
+                }],
+                "tags": [{"id": 4, "name": "Goa"}]
             })
         );
         let oldest: LibraryFile = serde_json::from_str(

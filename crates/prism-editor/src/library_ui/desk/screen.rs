@@ -5,6 +5,8 @@ use crate::UiIcon;
 use crate::chrome::Unavailable;
 use crate::desktop::selected_fill;
 use crate::{ButtonFeel, IntoButton};
+use rune::{PopupItem, PopupMenu};
+use tagging::TagSpread;
 
 pub(super) const SIDEBAR_W: f32 = 236.0;
 pub(super) const INFO_W: f32 = 284.0;
@@ -342,6 +344,7 @@ pub(super) fn sidebar(s: &State) -> El {
             }
         }
     }
+    list = list.children(super::tags_ui::sidebar_section(s, &counts));
     if counts.opened > 0 {
         list = list.child(section("OPENED FILES")).child(
             side_row(
@@ -417,7 +420,18 @@ pub(super) fn sidebar(s: &State) -> El {
         )
 }
 
-pub(super) fn collection_title(s: &State) -> String {
+pub(super) fn title(s: &State) -> String {
+    let collection = collection_title(s);
+    match &s.lib.desk.tag_filter {
+        TagFilter::Off => collection,
+        TagFilter::Untagged => format!("{collection} · Untagged"),
+        TagFilter::Every(tags) => (s.lib.library.tags().by_name().iter())
+            .filter(|t| tags.contains(&t.id))
+            .fold(collection, |title, t| format!("{title} · {}", t.name)),
+    }
+}
+
+fn collection_title(s: &State) -> String {
     match &s.lib.desk.collection {
         Collection::All => "All photos".into(),
         Collection::Edited => "Edited".into(),
@@ -473,7 +487,7 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
                 .key("desk-lib-search")
                 .single_line()
                 .label("Search photos")
-                .placeholder("Search name, camera, lens", t.text_secondary)
+                .placeholder("Search name, tag, camera", t.text_secondary)
                 .color(t.text)
                 .grow(1.0)
                 .on_edit(|s: &mut State| &mut s.lib.desk.query),
@@ -519,7 +533,7 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
                 .gap(12.0)
                 .center_y()
                 .child(
-                    text(collection_title(s))
+                    text(title(s))
                         .key("desk-lib-title")
                         .font(TextStyle::new(15.0, 600.0))
                         .color(t.text)
@@ -667,34 +681,109 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32, spo
     c
 }
 
+const TAG_ITEM: &str = "tag-";
+const TAGS_IN_THE_MENU: usize = 8;
+
+fn tags_menu(s: &State, photos: &[PhotoId]) -> PopupMenu {
+    let tags = s.lib.library.tags();
+    let last_used: HashSet<TagId> = (tags.last_used_first().iter())
+        .take(TAGS_IN_THE_MENU)
+        .map(|t| t.id)
+        .collect();
+    let mut menu = PopupMenu::new();
+    for tag in tags.by_name() {
+        if !last_used.contains(&tag.id) {
+            continue;
+        }
+        let spread = TagSpread::over(&s.lib.library, photos, tag.id);
+        let title = match spread {
+            TagSpread::Partial(n) => format!("{} ({n} of {})", tag.name, photos.len()),
+            TagSpread::Absent | TagSpread::Complete => tag.name.to_string(),
+        };
+        menu = menu.item(
+            PopupItem::new(format!("{TAG_ITEM}{}", tag.id), title)
+                .checked(spread == TagSpread::Complete),
+        );
+    }
+    if !tags.is_empty() {
+        menu = menu.separator();
+    }
+    menu.item(with_shortcut("tags", "Edit tags…", "t"))
+}
+
+fn with_shortcut(id: &str, title: &str, shortcut: &str) -> PopupItem {
+    let shortcut = shortcut
+        .parse()
+        .unwrap_or_else(|e| panic!("the menu's own shortcut {shortcut} is valid: {e}"));
+    PopupItem::new(id, title).key_equivalent(shortcut)
+}
+
+fn photo_menu_items(s: &State, photos: &[PhotoId]) -> PopupMenu {
+    let any_edited = photos
+        .iter()
+        .any(|&id| s.lib.library.get(id).is_some_and(|p| p.edited));
+    let paste = with_shortcut("paste", "Paste edits", "ctrl+v").enabled(s.lib.copied.is_some());
+    let reset = PopupItem::new("reset", "Reset edits…").enabled(any_edited);
+    let export = with_shortcut("export", "Export…", "ctrl+e").enabled(!s.export_running());
+    let remove = with_shortcut("remove", "Remove from library…", "delete").destructive(true);
+    let tags = tags_menu(s, photos);
+    if let [_] = photos {
+        return PopupMenu::new()
+            .item(with_shortcut("edit", "Edit", "enter"))
+            .item(with_shortcut("preview", "Preview", "space"))
+            .separator()
+            .submenu("Tags", tags)
+            .separator()
+            .item(with_shortcut("copy", "Copy edits", "ctrl+c").enabled(any_edited))
+            .item(paste)
+            .item(reset)
+            .separator()
+            .item(export)
+            .item(PopupItem::new("show", "Show in folder"))
+            .separator()
+            .item(remove);
+    }
+    PopupMenu::new()
+        .item(PopupItem::new("count", format!("{} photos", photos.len())).enabled(false))
+        .submenu("Tags", tags)
+        .separator()
+        .item(paste)
+        .item(reset)
+        .separator()
+        .item(export)
+        .separator()
+        .item(remove)
+}
+
 pub(super) fn photo_menu(s: &mut State, id: PhotoId, at: rune::PointerPress, tx: &mut Tx) {
     if !s.lib.selection.contains(id) {
         press_photo(s, id, rune::Mods::default());
     }
-    let n = s.lib.selection.len();
-    let menu = crate::desktop::context_menu([
-        ("edit", "Edit".to_string(), true),
-        ("show", "Show in folder".to_string(), true),
-        ("-", String::new(), true),
-        ("copy", "Copy edits".to_string(), n == 1),
-        ("paste", "Paste edits".to_string(), s.lib.copied.is_some()),
-        ("reset", "Reset edits".to_string(), true),
-        ("-", String::new(), true),
-        ("export", "Export…".to_string(), !s.export_running()),
-        ("remove", "Remove from library".to_string(), true),
-    ]);
+    s.lib.desk.focus = Some(id);
+    let photos = s.lib.selection.ids().to_vec();
     tx.popup_menu(
-        menu,
+        photo_menu_items(s, &photos),
         at,
-        move |s: &mut State, picked: Option<&str>, tx: &mut Tx| match picked {
-            Some("edit") => open_photo(s, id),
-            Some("show") => show_in_folder(s, id, tx),
-            Some("copy") => copy_edits(s),
-            Some("paste") => ask_paste(s),
-            Some("reset") => s.lib.confirm = Some(LibraryConfirm::Reset),
-            Some("export") => ask_export(s),
-            Some("remove") => s.lib.confirm = Some(LibraryConfirm::Delete),
-            _ => {}
+        move |s: &mut State, picked: Option<&str>, tx: &mut Tx| {
+            let Some(picked) = picked else {
+                return;
+            };
+            if let Some(tag) = picked.strip_prefix(TAG_ITEM).and_then(|t| t.parse().ok()) {
+                super::tagging::toggle_and_say_so(s, &photos, tag);
+                return;
+            }
+            match picked {
+                "edit" => open_photo(s, id),
+                "preview" => s.lib.desk.preview = true,
+                "tags" => super::tagging::open_picker(s, tx),
+                "show" => show_in_folder(s, id, tx),
+                "copy" => copy_edits(s),
+                "paste" => ask_paste(s),
+                "reset" => s.lib.confirm = Some(LibraryConfirm::Reset),
+                "export" => ask_export(s),
+                "remove" => s.lib.confirm = Some(LibraryConfirm::Delete),
+                unknown => unreachable!("the photo menu has no item {unknown}"),
+            }
         },
     );
 }
@@ -834,6 +923,10 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
                     .px(6.0),
             )
             .child(el().w(1.0).h(20.0).fill(t.separator).a11y_hidden())
+            .child(
+                action(super::tagging::keys::SELECTION_TAG, "Tags…", true)
+                    .on_press(super::tagging::open_picker),
+            )
             .child(
                 action("desk-lib-sel-paste", "Paste edits", s.lib.copied.is_some())
                     .on_press(ask_paste),
@@ -981,6 +1074,7 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
                 }),
         )
         .child(lines)
+        .child(super::tags_ui::info_section(s))
         .child(el().grow(1.0))
         .child(
             button("desk-lib-info-edit", "Edit photo", DialogTone::Primary)
@@ -1025,7 +1119,7 @@ pub(super) fn status_bar(s: &State, shown: usize) -> El {
         .child(text(left).font(SMALL).color(t.text_secondary))
         .child(el().grow(1.0))
         .child(
-            text("Click selects · Shift/Ctrl+click adds · Double-click or Enter edits · Space previews")
+            text("Click selects · Shift/Ctrl+click adds · Double-click or Enter edits · Space previews · T tags")
                 .font(SMALL)
                 .color(t.text_secondary.alpha(0.8))
                 .truncate()
@@ -1181,6 +1275,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::
     } else if let Some(bar) = selection_bar(s) {
         centre = centre.child(bar);
     }
+    centre = centre.children(super::tags_ui::picker(s));
     let main = row()
         .key("desk-lib-main")
         .w_full()
@@ -1201,10 +1296,15 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::
         .pt(area[0])
         .fill(t.bg)
         .child(main)
-        .child(status_bar(s, photos.photos.len()))
-        .children(confirm_layers(s, avoid));
+        .child(status_bar(s, photos.photos.len()));
     if let Some(layers) = preview(s) {
         out = out.children(layers);
     }
-    out
+    out.children(confirm_layers(s, avoid))
+        .children(
+            super::tags_ui::rename_dialog(s, avoid)
+                .into_iter()
+                .flatten(),
+        )
+        .children(crate::desktop::popup_menu(s))
 }

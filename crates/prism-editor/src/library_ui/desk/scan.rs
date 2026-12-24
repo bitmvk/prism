@@ -51,6 +51,7 @@ pub(crate) fn link_folder(s: &mut State, folder: PathBuf) {
         s.app_data.set_linked_folders(&folders);
     }
     s.lib.desk.collection = Collection::Folder(folder.clone());
+    s.lib.desk.tag_filter = TagFilter::Off;
     scan_folder(s, folder);
 }
 
@@ -110,6 +111,8 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
             Some((p.to_string_lossy().into_owned(), name))
         })
         .collect();
+    s.lib
+        .restore(|lib| lib.restore_uris(found.iter().map(|(uri, _)| uri.as_str())));
     if let [(uri, _)] = &found[..] {
         s.lib.add_photos(&found, OncePlaced::Nothing);
         if let Some(id) = s.lib.library.id_of(uri) {
@@ -119,6 +122,7 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
     }
     let uris = found.iter().map(|(uri, _)| uri.clone()).collect();
     s.lib.desk.collection = Collection::Opened;
+    s.lib.desk.tag_filter = TagFilter::Off;
     let unless_changed_since = crate::library_ui::SelectionMade::now(&s.lib);
     s.lib.add_photos(
         &found,

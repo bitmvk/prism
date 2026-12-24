@@ -53,6 +53,7 @@ fn setup(s: &mut State, waker: Waker) {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.no_focus_rescue();
     library_ui::a_view_build_begins(s);
     s.variations.a_view_build_begins();
     test_seam::note(test_seam::Seen::ViewBuilt);

@@ -73,6 +73,7 @@ ui_icons! {
     Preset => "bookmark.svg",
     SaveAsPreset => "bookmark-plus.svg",
     Snapshot => "flag.svg",
+    Tag => "tag.svg",
     Lock => "lock.svg",
     LockOpen => "lock-open.svg",
 }

@@ -294,18 +294,22 @@ fn reading_line(reading: usize) -> El {
 struct Confirmation {
     name: &'static str,
     heading: String,
-    message: &'static str,
+    message: String,
     ok: &'static str,
     ok_tone: DialogTone,
     on_ok: fn(&mut State),
 }
 
-fn confirmation(n: usize, confirm: LibraryConfirm) -> Confirmation {
+fn confirmation(s: &State, confirm: LibraryConfirm) -> Confirmation {
+    let n = s.lib.selection.len();
     match confirm {
         LibraryConfirm::Delete => Confirmation {
             name: "delete",
             heading: format!("Remove {n} photo{} from the library?", plural(n)),
-            message: "Their edits are removed too. The originals stay on your phone.",
+            message: match s.phone() {
+                true => "Their edits are removed too. The originals stay on your phone.".into(),
+                false => "The files stay where they are. Prism keeps their edits and tags, so you can undo this.".into(),
+            },
             ok: "Remove",
             ok_tone: DialogTone::Danger,
             on_ok: delete_selected,
@@ -313,7 +317,7 @@ fn confirmation(n: usize, confirm: LibraryConfirm) -> Confirmation {
         LibraryConfirm::Reset => Confirmation {
             name: "reset",
             heading: format!("Reset the edits of {n} photo{}?", plural(n)),
-            message: "Their edits are removed. The photos stay in the library.",
+            message: "Their edits are removed. The photos stay in the library.".into(),
             ok: "Reset",
             ok_tone: DialogTone::Danger,
             on_ok: reset_selected,
@@ -321,7 +325,7 @@ fn confirmation(n: usize, confirm: LibraryConfirm) -> Confirmation {
         LibraryConfirm::Paste { edited: k } => Confirmation {
             name: "paste",
             heading: format!("Replace edits on {k} photo{}?", plural(k)),
-            message: "Their edits are replaced by the copied ones.",
+            message: "Their edits are replaced by the copied ones.".into(),
             ok: "Replace",
             ok_tone: DialogTone::Danger,
             on_ok: |s| start_batch(s, BatchKind::Paste),
@@ -329,11 +333,28 @@ fn confirmation(n: usize, confirm: LibraryConfirm) -> Confirmation {
         LibraryConfirm::Export { missing_tools: k } => Confirmation {
             name: "export-missing",
             heading: crate::export_ui::missing_text(k),
-            message: "The photos export without them.",
+            message: "The photos export without them.".into(),
             ok: "Export anyway",
             ok_tone: DialogTone::Primary,
             on_ok: |s| start_batch(s, BatchKind::Export),
         },
+        LibraryConfirm::DeleteTag(tag) => {
+            let lib = &s.lib.library;
+            let tagged = |p: &&Photo| p.tags.contains(&tag);
+            let k = lib.photos_placed_or_held().iter().filter(tagged).count();
+            let name = (lib.tags().get(tag)).map_or_else(String::new, |t| t.name.to_string());
+            Confirmation {
+                name: "delete-tag",
+                heading: format!("Delete the tag “{name}”?"),
+                message: format!(
+                    "It is taken off {k} photo{}. The photos stay in the library.",
+                    plural(k)
+                ),
+                ok: "Delete",
+                ok_tone: DialogTone::Danger,
+                on_ok: desk::tagging::delete_the_tag_asked_about,
+            }
+        }
     }
 }
 
@@ -341,7 +362,7 @@ pub(super) fn confirm_layers(s: &State, avoid: crate::layers::Avoid) -> Vec<El> 
     let Some(confirm) = s.lib.confirm else {
         return Vec::new();
     };
-    let c = confirmation(s.lib.selection.len(), confirm);
+    let c = confirmation(s, confirm);
     let look = crate::Look::of(s);
     let t = tok::theme(true);
     let cancel = |s: &mut State| s.lib.confirm = None;
@@ -349,18 +370,21 @@ pub(super) fn confirm_layers(s: &State, avoid: crate::layers::Avoid) -> Vec<El> 
         .font(type_::BODY)
         .color(t.text_secondary)
         .wrap();
-    let buttons = vec![
-        value_entry::dialog_button(
-            look,
-            &format!("{}-cancel", c.name),
-            "Cancel",
-            DialogTone::Secondary,
-        )
-        .on_press(cancel),
-        value_entry::dialog_button(look, &format!("{}-ok", c.name), c.ok, c.ok_tone)
-            .default_button()
-            .on_press(c.on_ok),
-    ];
+    let ok = value_entry::dialog_button(look, &format!("{}-ok", c.name), c.ok, c.ok_tone)
+        .default_button()
+        .on_press(c.on_ok);
+    let dismiss = value_entry::dialog_button(
+        look,
+        &format!("{}-cancel", c.name),
+        "Cancel",
+        DialogTone::Secondary,
+    )
+    .on_press(cancel);
+    let space_presses_the_focused_button = look.pointer();
+    let buttons = match space_presses_the_focused_button {
+        true => vec![dismiss.focusable(true), ok.focusable(true).autofocus()],
+        false => vec![dismiss, ok],
+    };
     let card = value_entry::dialog_card(
         look,
         &format!("{}-dialog", c.name),
