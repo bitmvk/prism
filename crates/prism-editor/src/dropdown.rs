@@ -6,6 +6,7 @@ use rune::{
 
 pub(crate) const GAP: f32 = 4.0;
 pub(crate) const ROW_H: f32 = 30.0;
+const TOUCH_ROW_H: f32 = 44.0;
 const MIN_W: f32 = 220.0;
 const MAX_W: f32 = 340.0;
 const ENTER_SECS: f32 = 0.10;
@@ -136,10 +137,14 @@ pub(crate) fn option(
         Some(_) => LABEL_ROOM - GLYPH_ROOM,
         None => LABEL_ROOM,
     };
+    let row_h = match Look::of(s) {
+        Look::Touch => TOUCH_ROW_H,
+        Look::Pointer => ROW_H,
+    };
     let mut out = row()
         .key(key)
         .w_full()
-        .min_h(ROW_H)
+        .min_h(row_h)
         .px(ROW_PAD_X)
         .py(3.0)
         .gap(ROW_GAP)

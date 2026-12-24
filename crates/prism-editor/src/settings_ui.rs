@@ -251,16 +251,12 @@ impl Choices {
         }
     }
 
-    pub(crate) fn picks_one_from_a_list(&self) -> bool {
+    pub(crate) fn drops_down(&self) -> bool {
         !self.options.is_empty()
             && self.options.iter().all(|o| !o.stays)
             && self.extra.is_empty()
             && self.ok.is_none()
             && self.back.is_none()
-    }
-
-    pub(crate) fn drops_down(&self, s: &State) -> bool {
-        crate::dropdown::opens_anchored(s) && self.picks_one_from_a_list()
     }
 }
 
@@ -926,7 +922,7 @@ fn page_body(s: &State, c: &Category, bottom: f32, head: Option<El>) -> El {
 }
 
 fn dialog(s: &State, c: Choices, avoid: [f32; 2]) -> [El; 2] {
-    if c.drops_down(s) {
+    if c.drops_down() {
         return crate::dropdown::layer(dropdown(s, c));
     }
     let t = tok::theme(true);
@@ -1016,7 +1012,10 @@ fn dropdown(s: &State, c: Choices) -> El {
     crate::dropdown::card(
         "settings-dialog",
         c.title.to_string(),
-        crate::dropdown::Anchor::below_end(c.key),
+        match Look::of(s) {
+            Look::Touch => crate::dropdown::Anchor::field(c.key),
+            Look::Pointer => crate::dropdown::Anchor::below_end(c.key),
+        },
         close_dialog,
         body,
     )

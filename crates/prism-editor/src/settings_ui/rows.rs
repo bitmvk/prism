@@ -252,7 +252,7 @@ pub(crate) fn choice_row(
     build: fn(&State) -> Choices,
 ) -> El {
     let value = value.into();
-    let drops_down = build(s).drops_down(s);
+    let drops_down = build(s).drops_down();
     interactive(base(s, key).into_button(key, title, ButtonFeel::Plain).el())
         .description(value.clone())
         .child(leading_title(s, title))

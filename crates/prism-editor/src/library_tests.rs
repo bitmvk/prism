@@ -2919,7 +2919,7 @@ fn settings_summaries_follow_the_values() {
 }
 
 #[test]
-fn a_choice_dialog_shows_the_value_and_picks_one() {
+fn on_the_phone_a_settings_choice_drops_down_as_wide_as_its_row_and_picks_one() {
     let mut rt = app_on(phone(), None);
     tap(&mut rt, crate::library_ui::keys::LIBRARY_SETTINGS);
     tap(&mut rt, "settings-cat-editing");
@@ -2958,8 +2958,17 @@ fn a_choice_dialog_shows_the_value_and_picks_one() {
             .collect()
     };
     assert_eq!(checked(&rt), [true, false, false]);
-    tap(&mut rt, "settings-dialog-cancel");
-    assert!(!has(&rt, "settings-dialog"));
+    rt.frame(1.0);
+    let row = rect_of(&rt, crate::settings_ui::keys::SETTING_GUIDES);
+    let list = rect_of(&rt, "settings-dialog");
+    let edges = |r: [f32; 4]| [r[0].round(), (r[0] + r[2]).round()];
+    assert_eq!(edges(list), edges(row), "the list spans its row");
+    assert!(!has(&rt, "settings-dialog-scrim"), "nothing dims the page");
+    click_at(&mut rt, row[0] + 20.0, list[1] + list[3] + 100.0);
+    assert!(
+        !has(&rt, "settings-dialog"),
+        "a tap outside closes the list"
+    );
     tap(&mut rt, crate::settings_ui::keys::SETTING_GUIDES);
     escape(&mut rt);
     assert!(!has(&rt, "settings-dialog"));
