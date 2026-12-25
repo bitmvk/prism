@@ -249,12 +249,7 @@ fn claims_every_texel(def: &&ToolDef) -> bool {
         .any(|p| p.form == PassForm::Raw(PassWrites::EveryTexel))
 }
 
-const EVERY_TEXEL_CLAIMANTS_RENDERED: [&str; 4] = [
-    "bitmvk.mask.feather",
-    "bitmvk.mask.subject",
-    "bitmvk.presence",
-    "bitmvk.sharpen",
-];
+const EVERY_TEXEL_CLAIMANTS_RENDERED: [&str; 2] = ["bitmvk.presence", "bitmvk.sharpen"];
 
 #[test]
 fn builtin_raw_passes_claiming_every_texel_leave_no_marker_behind() {

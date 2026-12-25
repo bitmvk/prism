@@ -220,21 +220,15 @@ fn a_tools_output_depends_on_the_frame_when_its_shader_reads_placement_or_it_pro
 }
 
 fn vignette_with(param: &str) -> Result<ToolDef, prism_core::package::PackageError> {
-    let toml = include_str!("../../../../prism-tools/tools/vignette/tool.toml").replacen(
-        "\n[kind]",
-        &format!("\n{param}\n\n[kind]"),
-        1,
-    );
-    ToolDef::from_files(&move |name| match name {
-        "tool.toml" => Some(toml.clone().into_bytes()),
-        "icon.svg" => {
-            Some(include_bytes!("../../../../prism-tools/tools/vignette/icon.svg").to_vec())
-        }
-        "shader.wgsl" => {
-            Some(include_bytes!("../../../../prism-tools/tools/vignette/shader.wgsl").to_vec())
-        }
-        _ => None,
-    })
+    let mut files = (prism_tools::catalogue::PACKAGES.iter())
+        .find(|package| package.id == "bitmvk.vignette")
+        .expect("vignette is a built-in tool")
+        .files();
+    let toml = String::from_utf8(files["tool.toml"].clone())
+        .expect("a manifest is text")
+        .replacen("\n[kind]", &format!("\n{param}\n\n[kind]"), 1);
+    files.insert("tool.toml".into(), toml.into_bytes());
+    ToolDef::from_files(&|name| files.get(name).cloned())
 }
 
 #[test]
