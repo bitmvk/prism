@@ -13,7 +13,7 @@ use rune::{
 };
 
 const HEIGHT_PER_WIDTH: f32 = 0.84;
-const SMOOTH_STOP_SECS: f32 = 0.15;
+pub(crate) const SMOOTH_STOP_SECS: f32 = 0.15;
 const STEPPED_TICK_SECS: f64 = 0.3;
 const MARQUEE_PHASES: usize = 3;
 const MARQUEE_LAUNCH_DOTS_PER_TICK: usize = 3;

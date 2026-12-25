@@ -74,7 +74,13 @@ struct Back {
 
 pub(crate) type Download = Result<(), prism_ml::InstallError>;
 
-const GPU_HANDOFF_WAIT: std::time::Duration = std::time::Duration::from_millis(180);
+const SECS_TO_WAKE_THE_APP_AND_SHOW_ITS_LAST_SMOOTH_FRAME: f32 = 0.03;
+
+fn wait_out_the_spinners_smooth_stop_before_the_gpu_stalls_drawing() {
+    let secs =
+        crate::spinner::SMOOTH_STOP_SECS + SECS_TO_WAKE_THE_APP_AND_SHOW_ITS_LAST_SMOOTH_FRAME;
+    std::thread::sleep(std::time::Duration::from_secs_f32(secs));
+}
 
 pub(crate) struct AiMasks {
     pub(crate) store: Option<Arc<ModelStore>>,
@@ -105,7 +111,7 @@ impl AiMasks {
             store.set_before_gpu_inference(Some(Arc::new(move || {
                 if handoff.swap(false, Ordering::AcqRel) {
                     wake_on_gpu.wake();
-                    std::thread::sleep(GPU_HANDOFF_WAIT);
+                    wait_out_the_spinners_smooth_stop_before_the_gpu_stalls_drawing();
                 }
             })));
             store
