@@ -219,13 +219,14 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
 
     for (display_idx, (entry, sub)) in visible.iter().zip(&subs).enumerate() {
         let id = entry.id();
-        let max_drag = if has_raw { n } else { n.saturating_sub(1) };
         let handle = drag_handle(
             drag,
-            DragRow::Entry(id),
-            display_idx,
-            max_drag,
-            pitches.clone(),
+            RowSlot {
+                row: DragRow::Entry(id),
+                index: display_idx,
+                last_index: if has_raw { n } else { n.saturating_sub(1) },
+                pitches: pitches.clone(),
+            },
             &entry_label(s, eng, rec, entry),
             Some(cross_fn(id)),
             move |s, d| drop_stack_row(s, place, id, d, n, has_raw),
@@ -259,10 +260,12 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
             let sub_id = e.id();
             let handle = drag_handle(
                 drag,
-                DragRow::Entry(sub_id),
-                i,
-                m - 1,
-                sub_pitches.clone(),
+                RowSlot {
+                    row: DragRow::Entry(sub_id),
+                    index: i,
+                    last_index: m - 1,
+                    pitches: sub_pitches.clone(),
+                },
                 &entry_label(s, eng, rec, e),
                 Some(cross_fn(sub_id)),
                 move |s, d| match d.cross {
@@ -482,8 +485,22 @@ pub(crate) fn stack_row(
 
 pub(crate) type Pitches = std::rc::Rc<[f32]>;
 
-pub(crate) fn uniform_pitches(n: usize) -> Pitches {
-    vec![STACK_ROW_PITCH; n].into()
+pub(crate) struct RowSlot {
+    row: DragRow,
+    index: usize,
+    last_index: usize,
+    pitches: Pitches,
+}
+
+impl RowSlot {
+    pub(crate) fn among_single_rows(row: DragRow, index: usize, rows: usize) -> Self {
+        Self {
+            row,
+            index,
+            last_index: rows.saturating_sub(1),
+            pitches: vec![STACK_ROW_PITCH; rows].into(),
+        }
+    }
 }
 
 pub(crate) fn drop_slot(pitches: &[f32], from: usize, dy: f32, max: usize) -> usize {
@@ -505,14 +522,11 @@ pub(crate) fn drop_slot(pitches: &[f32], from: usize, dy: f32, max: usize) -> us
 
 pub(crate) fn reorder_handle(
     drag: Option<StackDrag>,
-    row: DragRow,
-    index: usize,
-    max: usize,
-    pitches: Pitches,
+    slot: RowSlot,
     name: &str,
     drop: impl Fn(&mut State, usize) + 'static,
 ) -> El {
-    drag_handle(drag, row, index, max, pitches, name, None, move |s, d| {
+    drag_handle(drag, slot, name, None, move |s, d| {
         if d.to_display != d.from_display {
             drop(s, d.to_display);
         }
@@ -521,17 +535,19 @@ pub(crate) fn reorder_handle(
 
 pub(crate) type CrossFn = std::rc::Rc<dyn Fn(f32) -> Option<stack_move::Cross>>;
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn drag_handle(
     drag: Option<StackDrag>,
-    row: DragRow,
-    index: usize,
-    max: usize,
-    pitches: Pitches,
+    slot: RowSlot,
     name: &str,
     cross: Option<CrossFn>,
     drop: impl Fn(&mut State, StackDrag) + 'static,
 ) -> El {
+    let RowSlot {
+        row,
+        index,
+        last_index,
+        pitches,
+    } = slot;
     let t = tok::theme(true);
     let is_dragged = drag.is_some_and(|d| d.row == row);
     el().size(HANDLE_W, STACK_ROW_H)
@@ -571,7 +587,7 @@ pub(crate) fn drag_handle(
                 s.session.drags.stack = Some(StackDrag {
                     row,
                     from_display: index,
-                    to_display: drop_slot(&pitches, index, dy, max),
+                    to_display: drop_slot(&pitches, index, dy, last_index),
                     dy,
                     pitch: pitches.get(index).copied().unwrap_or(STACK_ROW_PITCH),
                     cross: cross.as_ref().and_then(|f| f(dy)),

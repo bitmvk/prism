@@ -197,11 +197,10 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         &def.params,
         Ctx::new(1.0, prism_core::Size::new(1, 1), frame),
         crate::geometry::Aspect::of_ratio(1.0),
-        &widgets::LineLayer::at_rest(
+        Some(&widgets::LineLayer::at_rest(
             crate::geometry::StageSize::new(200.0, 200.0),
             StageRect::of_xywh([0.0, 0.0, 200.0, 200.0]),
-        ),
-        false,
+        )),
     )
     .unwrap();
     let mut c = col()
@@ -251,11 +250,10 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
                 Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
             ),
             crate::geometry::Aspect::of_ratio(1.0),
-            &widgets::LineLayer::at_rest(
+            Some(&widgets::LineLayer::at_rest(
                 crate::geometry::StageSize::new(200.0, 200.0),
                 StageRect::of_xywh([0.0, 0.0, 200.0, 200.0]),
-            ),
-            false,
+            )),
         )
     {
         c = c.child(el().size(200.0, 200.0).child(vis).child(input));

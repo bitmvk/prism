@@ -233,67 +233,70 @@ pub(super) fn list(s: &State, k: &Kit, width: f32, scale: f32) -> El {
         let Cell::Tool(def) = cell else {
             continue;
         };
-        let used = reached.iter().any(|i| i.tool() == &def.id);
-        let section = SectionId::Tool(listed_in, def.id.clone());
-        c = c.child(tool(s, k, eng, cell, &def.id, &section, used, width, scale));
+        let listed = ListedTool {
+            def,
+            section: SectionId::Tool(listed_in, def.id.clone()),
+            used: reached.iter().any(|i| i.tool() == &def.id),
+        };
+        c = c.child(listed.el(s, k, eng, width, scale));
     }
     c
 }
 
-#[allow(clippy::too_many_arguments)]
-fn tool(
-    s: &State,
-    k: &Kit,
-    eng: &Engine,
-    cell: &Cell,
-    id: &ToolId,
-    section: &SectionId,
+struct ListedTool<'a> {
+    def: &'a ToolDef,
+    section: SectionId,
     used: bool,
-    width: f32,
-    scale: f32,
-) -> El {
-    let (icon_id, _, name) = cell.look();
-    let open = section.is_open(s);
-    let open_id = instance_shown_for(s, id).filter(|_| open);
-    let title = open_id
-        .and_then(|i| title(s, i))
-        .unwrap_or_else(|| name.to_string());
-    let pressed = id.clone();
-    let head = Head {
-        id: &id.0,
-        icon: icon_id,
-        name,
-        title,
-        open,
-        used,
-        actions: open_id.map_or_else(Vec::new, |i| actions(s, i)),
-    };
-    let head = head.el(s).on_press(move |s: &mut State| {
-        if open {
-            fold(s, &pressed);
-        } else {
-            unfold(s, &pressed);
+}
+
+impl ListedTool<'_> {
+    fn el(self, s: &State, k: &Kit, eng: &Engine, width: f32, scale: f32) -> El {
+        let Self { def, section, used } = self;
+        let id = &def.id;
+        let cell = Cell::Tool(def);
+        let (icon_id, _, name) = cell.look();
+        let open = section.is_open(s);
+        let open_id = instance_shown_for(s, id).filter(|_| open);
+        let title = open_id
+            .and_then(|i| title(s, i))
+            .unwrap_or_else(|| name.to_string());
+        let pressed = id.clone();
+        let head = Head {
+            id: &id.0,
+            icon: icon_id,
+            name,
+            title,
+            open,
+            used,
+            actions: open_id.map_or_else(Vec::new, |i| actions(s, i)),
+        };
+        let head = head.el(s).on_press(move |s: &mut State| {
+            if open {
+                fold(s, &pressed);
+            } else {
+                unfold(s, &pressed);
+            }
+        });
+        let mut c = fold::row(col())
+            .key(section.key())
+            .w_full()
+            .clip_rounded(0.0)
+            .child(head);
+        if let Some(PanelParts { body, footer, .. }) =
+            open_id.and_then(|i| crate::tool_panel(s, eng, i, k, width, scale))
+        {
+            c = c.child(
+                fold::body(col())
+                    .key(format!("desk-open-{id}"))
+                    .w_full()
+                    .pt(4.0)
+                    .pb(10.0)
+                    .child(body.transition(Transition::identity()))
+                    .children(footer.map(|f| f.transition(Transition::identity()))),
+            );
         }
-    });
-    let mut c = fold::row(col())
-        .key(section.key())
-        .w_full()
-        .clip_rounded(0.0)
-        .child(head);
-    if let Some(PanelParts { body, footer, .. }) =
-        open_id.and_then(|i| crate::tool_panel(s, eng, i, k, width, scale))
-    {
-        c = c.child(
-            fold::body(col())
-                .key(format!("desk-open-{id}"))
-                .w_full()
-                .pt(4.0)
-                .pb(10.0)
-                .child(body.transition(Transition::identity()))
-                .children(footer.map(|f| f.transition(Transition::identity()))),
-        );
+        c
     }
-    c
 }
 
 pub(super) struct Head<'a> {

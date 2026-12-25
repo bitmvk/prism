@@ -400,7 +400,6 @@ fn sharp_tiles_leave_the_fit_proxy_alone_and_a_denser_region_builds_one_more() {
         let px_rect = pyramid.tile_px_rect(level, tx, ty).unwrap();
         let uv = pyramid.tile_uv(level, tx, ty).unwrap();
         let job = tiles::TileJob {
-            eng: eng.clone(),
             at: tiles::VersionedTile {
                 tile: tiles::TileGrid {
                     namespace: tiles::TileNamespace::Edited,
@@ -416,9 +415,6 @@ fn sharp_tiles_leave_the_fit_proxy_alone_and_a_denser_region_builds_one_more() {
             px_rect,
             uv,
             rec: rec_arc.clone(),
-            session_id: crate::session::SessionId::default(),
-            is_visible: true,
-            quality: Quality::Final,
         };
         let t = Instant::now();
         let _ = tiles::render_tile(&eng, &job).unwrap();
@@ -1262,7 +1258,6 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let (tx, ty) = (1u32, 1u32);
 
         let make_job = |x: u32, y: u32| tiles::TileJob {
-            eng: eng.clone(),
             at: tiles::VersionedTile {
                 tile: tiles::TileGrid {
                     namespace: tiles::TileNamespace::Edited,
@@ -1278,9 +1273,6 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
             px_rect: pyramid.tile_px_rect(level, x, y).unwrap(),
             uv: pyramid.tile_uv(level, x, y).unwrap(),
             rec: rec_arc.clone(),
-            session_id: crate::session::SessionId::default(),
-            is_visible: true,
-            quality: Quality::Final,
         };
 
         let tile_a = tiles::render_tile(&eng, &make_job(tx, ty)).unwrap();
@@ -1966,7 +1958,6 @@ fn fill_the_screen_with_1_to_1_tiles_of_a_raw_photo(w: u32, h: u32) {
             let px_rect = pyramid.tile_px_rect(level, tx, ty).unwrap();
             let uv = pyramid.tile_uv(level, tx, ty).unwrap();
             let job = tiles::TileJob {
-                eng: eng.clone(),
                 at: tiles::VersionedTile {
                     tile: tiles::TileGrid {
                         namespace: tiles::TileNamespace::Edited,
@@ -1982,9 +1973,6 @@ fn fill_the_screen_with_1_to_1_tiles_of_a_raw_photo(w: u32, h: u32) {
                 px_rect,
                 uv,
                 rec: rec_arc.clone(),
-                session_id: crate::session::SessionId::default(),
-                is_visible: true,
-                quality: Quality::Final,
             };
             let res = tiles::render_tile(&eng, &job).unwrap();
             assert_eq!(res.image.size(), (px_rect[2], px_rect[3]));

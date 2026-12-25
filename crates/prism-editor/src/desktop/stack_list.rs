@@ -201,7 +201,6 @@ pub(crate) fn move_target(s: &State, place: Place, id: InstanceId, to: Move) -> 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn open_entry_menu(
     s: &mut State,
     id: InstanceId,

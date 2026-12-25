@@ -1206,10 +1206,7 @@ fn targets_card(s: &State, layer: InstanceId, model: &ModelId, on: Surface) -> O
         let owned = model.clone();
         let handle = crate::reorder_handle(
             drag,
-            did,
-            i,
-            n.saturating_sub(1),
-            crate::uniform_pitches(n),
+            crate::RowSlot::among_single_rows(did, i, n),
             a.name(),
             move |s, to| edit_targets(s, &owned, |t| move_target(t, i, to)),
         );

@@ -1642,8 +1642,7 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
         specs,
         ctx,
         lay.aspect,
-        &s.line_layer(lay),
-        hide_visuals,
+        (!hide_visuals).then(|| s.line_layer(lay)).as_ref(),
     )
 }
 

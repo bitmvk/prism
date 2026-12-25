@@ -393,10 +393,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> Option<PanelParts> {
         };
         let handle = reorder_handle(
             drag,
-            crate::DragRow::Entry(id),
-            i,
-            n - 1,
-            crate::uniform_pitches(n),
+            crate::RowSlot::among_single_rows(crate::DragRow::Entry(id), i, n),
             &name,
             move |s, to| move_layer(s, i, to),
         );

@@ -674,7 +674,6 @@ pub(super) fn check_mark(s: &State, selected: bool, order: Option<usize>) -> El 
     m
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn message_card(key: &str, heading: &str, body: &str) -> El {
     let t = tok::theme(true);
     col()

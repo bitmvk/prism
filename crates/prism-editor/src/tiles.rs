@@ -896,18 +896,13 @@ impl Victims {
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
 pub(crate) struct TileJob {
-    pub eng: Arc<Engine>,
     pub at: VersionedTile,
     pub scale: RenderScale,
     pub develop: RenderScale,
     pub px_rect: [u32; 4],
     pub uv: crate::geometry::UvRect,
     pub rec: Arc<EditRecord>,
-    pub session_id: crate::session::SessionId,
-    pub is_visible: bool,
-    pub quality: Quality,
 }
 
 pub(crate) struct TileBatchJob {

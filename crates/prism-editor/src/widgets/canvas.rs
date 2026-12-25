@@ -116,7 +116,6 @@ fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &ParamPath, out: &mu
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn on_canvas(
     s: &State,
     inst: &Instance,
@@ -124,8 +123,7 @@ pub(crate) fn on_canvas(
     specs: &[ParamSpec],
     tool_ctx: Ctx,
     aspect: crate::geometry::Aspect,
-    lines: &LineLayer,
-    hide_visuals: bool,
+    visuals_on: Option<&LineLayer>,
 ) -> Option<(El, El)> {
     let id = inst.id();
     let mut targets = Vec::new();
@@ -180,7 +178,7 @@ pub(crate) fn on_canvas(
         .h_full()
         .transition(rune::Transition::none())
         .a11y_hidden();
-    if !hide_visuals {
+    if let Some(lines) = visuals_on {
         let handles = target_handle_points(&draw, lines.img, display_frame);
         visuals = visuals.child(photo_lines(
             crate::widgets::keys::on_canvas_lines(id),

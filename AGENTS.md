@@ -52,7 +52,9 @@ or names so that following it is the natural thing to do.
 While iterating, run only the tests your change touches: one crate,
 `--test <file>`, or a name filter. After a fix, re-run only the target that
 failed. Run the full workspace once, at the end. Pipe test output through
-`tee` to a log file so progress is visible while it runs.
+`tee` to a log file so progress is visible while it runs. Run clippy for
+Android as well as for the workspace: a workspace check builds the tests, so
+code that only tests use looks used there.
 
 ## Report what changed
 

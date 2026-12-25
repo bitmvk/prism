@@ -801,7 +801,7 @@ pub(crate) fn instance_menu(s: &State, avoid: crate::layers::Avoid) -> Option<[E
     let current = (s.session.doc.pending().is_none()).then_some(open);
     if crate::dropdown::opens_anchored(s) {
         return Some(instance_dropdown(
-            s, eng, rec, def, inst, instances, current, holder,
+            s, eng, rec, def, instances, current, holder,
         ));
     }
     let t = tok::theme(true);
@@ -873,13 +873,11 @@ pub(crate) fn instance_menu(s: &State, avoid: crate::layers::Avoid) -> Option<[E
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn instance_dropdown(
     s: &State,
     eng: &Engine,
     rec: &EditRecord,
     def: &ToolDef,
-    open: &Instance,
     instances: Vec<(usize, &Instance)>,
     current: Option<InstanceId>,
     holder: &str,
@@ -923,7 +921,7 @@ fn instance_dropdown(
     dropdown::layer(dropdown::card(
         crate::tool_panel::keys::INSTANCE_MENU,
         format!("{} instances", def.name),
-        dropdown::Anchor::below_end(keys::instance_dropdown(&open.tool().0)),
+        dropdown::Anchor::below_end(keys::instance_dropdown(&def.id.0)),
         |s: &mut State| s.instance_menu = false,
         list,
     ))
