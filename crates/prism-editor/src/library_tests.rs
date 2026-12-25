@@ -41,6 +41,7 @@ struct FakeMedia {
     exists_calls: AtomicU64,
     exists_answers_held: Mutex<Vec<u64>>,
     panics: Mutex<HashSet<String>>,
+    exists_panics: AtomicBool,
 }
 
 impl FakeMedia {
@@ -144,6 +145,10 @@ impl Media for FakeMedia {
         Ok(Some(crate::media::fit_thumb(img, long_edge)))
     }
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
+        assert!(
+            !self.exists_panics.load(Ordering::SeqCst),
+            "the media source broke checking its photos"
+        );
         self.asked_whether_they_exist
             .fetch_add(uris.len() as u64, Ordering::SeqCst);
         let items = self.items.lock().unwrap();
@@ -1345,6 +1350,24 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
         rt.state.lib.missing.contains(&a)
     });
     assert!(!rt.state.lib.missing.contains(&c));
+}
+
+#[test]
+fn originals_whose_check_panicked_are_checked_again() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    media.exists_panics.store(true, Ordering::SeqCst);
+    import(&mut rt, &["fake:a"]);
+    let a = photo_id(&rt.state, "fake:a");
+    media.remove("fake:a");
+    settle(&mut rt, "checked", idle);
+    escape(&mut rt);
+    assert!(rt.state.lib.missing.is_empty());
+
+    media.exists_panics.store(false, Ordering::SeqCst);
+    wait_for(&mut rt, "found missing", |rt| {
+        rt.state.lib.missing.contains(&a)
+    });
 }
 
 #[test]

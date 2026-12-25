@@ -621,6 +621,7 @@ impl LibraryUi {
     ) -> impl FnOnce() -> Vec<(PhotoId, Exists)> + Send + 'static {
         let media = self.media.clone();
         let originals = self.library.originals_dir();
+        let not_checked: Vec<_> = (photos.iter().map(|(id, _)| (*id, Exists::Unknown))).collect();
         move || {
             crate::guard(
                 move || {
@@ -632,7 +633,10 @@ impl LibraryUi {
                 },
                 |p| p,
             )
-            .unwrap_or_default()
+            .unwrap_or_else(|why| {
+                eprintln!("prism: can't check the photos' files: {why}");
+                not_checked
+            })
         }
     }
 
