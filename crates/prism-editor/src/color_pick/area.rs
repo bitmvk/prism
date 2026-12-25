@@ -142,7 +142,9 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> Needs {
         Some(id) => react_to_a_change_of_the_selected(s, id),
         None => s.color_pick.watched.take().is_some(),
     };
-    if let Some((key, area)) = s.color_pick.area.req.take() {
+    if let Some((key, area)) = s.color_pick.area.req.take()
+        && key.session == s.session.id()
+    {
         changed = true;
         match area {
             Ok(image) => {

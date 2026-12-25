@@ -446,6 +446,7 @@ impl State {
         crate::photo_adjust::reset(self);
         rename::close(self);
         self.masks.reset();
+        self.color_pick.reset();
         eyedropper::disarm(self);
         eyedropper::drop_answers(self);
         self.instance_menu = false;

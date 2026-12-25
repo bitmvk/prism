@@ -520,3 +520,30 @@ fn two_fingers_still_zoom_the_photo_and_pick_no_color() {
     assert!(hsl.rt.state.zoom().zoom > 1.8);
     assert!(hsl.colors().is_empty());
 }
+
+#[test]
+fn an_area_still_rendering_when_its_photo_is_left_shows_no_failure() {
+    let mut hsl = Hsl::picking();
+    hsl.tap_the_photo(ON_BLUE);
+    hsl.press(keys::show_area);
+    let selected = hsl.selected().expect("the tap picked a color");
+    let tolerance = PickedList::path_of(selected, TOLERANCE);
+    let id = hsl.id;
+    hsl.rt.update(|s, tx| {
+        crate::set_param_value(
+            s,
+            id,
+            &tolerance,
+            ParamValue::Float(77.0),
+            Progress::Completed,
+        );
+        area::poll(s, tx);
+        assert!(s.color_pick.in_flight(), "the area renders");
+        s.end_session();
+    });
+    settle(&mut hsl.rt, "the photo left", idle);
+    hsl.rt.frame(1.0 / 60.0);
+    assert_eq!(toast_text(&hsl.rt.state), "");
+    let left = &hsl.rt.state.color_pick;
+    assert_eq!((left.open_on, left.selected), (None, None));
+}
