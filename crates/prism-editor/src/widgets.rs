@@ -11,7 +11,7 @@ use crate::{
 use prism_core::Params;
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::edit::{Instance, InstanceId};
-use prism_core::geom::{Mat3, Pt, Rect, Size};
+use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
     Curve, EnumOption, OptionKey, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, PathSeg,
     RangeVal, WheelVal,

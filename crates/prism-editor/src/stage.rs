@@ -1669,7 +1669,7 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
         &*s.drawn_instance(id)?,
         &eng.registry().tool_arc(&def.id)?,
         specs,
-        ctx.frame,
+        ctx,
         lay.aspect,
         &s.line_layer(lay),
         hide_visuals,

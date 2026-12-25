@@ -166,7 +166,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         inst,
         &std::sync::Arc::new(def.clone()),
         &def.params,
-        frame,
+        Ctx::new(1.0, prism_core::Size::new(1, 1), frame),
         crate::geometry::Aspect::of_ratio(1.0),
         &widgets::LineLayer::at_rest(
             crate::geometry::StageSize::new(200.0, 200.0),
@@ -216,7 +216,11 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
             inst,
             &std::sync::Arc::new(def.clone()),
             &def.params,
-            Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
+            Ctx::new(
+                1.0,
+                prism_core::Size::new(1, 1),
+                Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
+            ),
             crate::geometry::Aspect::of_ratio(1.0),
             &widgets::LineLayer::at_rest(
                 crate::geometry::StageSize::new(200.0, 200.0),

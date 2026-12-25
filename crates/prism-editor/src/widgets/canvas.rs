@@ -122,7 +122,7 @@ pub(crate) fn on_canvas(
     inst: &Instance,
     def: &Arc<ToolDef>,
     specs: &[ParamSpec],
-    frame: Rect,
+    tool_ctx: Ctx,
     aspect: crate::geometry::Aspect,
     lines: &LineLayer,
     hide_visuals: bool,
@@ -134,7 +134,7 @@ pub(crate) fn on_canvas(
         return None;
     }
     let aspect = aspect.or_square_unless_usable();
-    let tool_ctx = Ctx::new(1.0, Size::new(1, 1), frame);
+    let frame = tool_ctx.frame;
     let uncropped = match def.crop_controls() {
         Some(_) => s.hook_value(def, def.uncropped(Caller::Gesture, inst.params())),
         None => None,
@@ -465,12 +465,6 @@ fn crop_dragged_to(
     let CanvasValue::Crop(start) = &cd.start_val else {
         return None;
     };
-    let real_ctx = s
-        .engine
-        .get()
-        .zip(s.session.doc.rec())
-        .and_then(|(eng, rec)| eng.tool_ctx(Caller::Gesture, rec, id).ok());
-    let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
     let handle = CORNER_HANDLES.get(cd.comp).unwrap_or(&WHOLE_CROP_HANDLE);
     start
         .dragged(s, id, def, tool_ctx, handle, p)
