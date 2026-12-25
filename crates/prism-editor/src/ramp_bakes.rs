@@ -2,6 +2,8 @@ use rune::Pixels;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+use crate::widgets::HslTrackKind;
+
 pub(crate) const RAMPS_KEPT_AT_MOST: usize = 48;
 pub(crate) const SIZE_BUCKET_PX: u32 = 32;
 const SIZE_BUCKET_GROWTH: f32 = 1.25;
@@ -30,7 +32,7 @@ pub(crate) enum Ramp {
         hue: i32,
     },
     HslTrack {
-        kind: u8,
+        kind: HslTrackKind,
         prev_hue: i32,
         cur_hue: i32,
         next_hue: i32,
@@ -192,7 +194,7 @@ mod tests {
     fn the_least_recently_used_bake_goes_once_more_than_the_cap_are_kept() {
         let bakes = RampBakes::default();
         let track = |i: usize| Ramp::HslTrack {
-            kind: 0,
+            kind: HslTrackKind::Hue,
             prev_hue: 0,
             cur_hue: i as i32,
             next_hue: 0,

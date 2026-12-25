@@ -1187,10 +1187,6 @@ pub(crate) fn panel_view(s: &State, editors: PanelView) -> PanelView {
     }
 }
 
-pub(crate) fn open_layer(s: &mut State, id: InstanceId) {
-    select_layer(s, id);
-}
-
 fn adjusting(s: &State) -> bool {
     s.masks.adjusted().is_some() && s.session.doc.history().in_gesture() && !feather_open(s)
 }

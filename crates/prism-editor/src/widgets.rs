@@ -1276,7 +1276,7 @@ fn hsl_track_pixels(
     h_px: u32,
 ) -> Pixels {
     let ramp = Ramp::HslTrack {
-        kind: kind as u8,
+        kind,
         prev_hue: prev_hue.round() as i32,
         cur_hue: cur_hue.round() as i32,
         next_hue: next_hue.round() as i32,

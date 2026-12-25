@@ -341,7 +341,7 @@ pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
         .rec()
         .is_some_and(|r| masks::layer(r, id).is_some())
     {
-        return masks::open_layer(s, id);
+        return masks::select_layer(s, id);
     }
     s.open_the_committed_tool(id);
     s.close_the_panels_beside_the_tool();
