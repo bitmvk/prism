@@ -7,6 +7,7 @@ use optics::{
     dot, heading_at, layer, lerp, minus, normalized, offset, opposite, reflectance, reflected,
     refracted, refractive_index, slice_edge,
 };
+use prism_core::random::{GOLDEN_RATIO_64, SplitMix64};
 use rune::ShapeGradient as Gradient;
 use rune::{
     Anim, Beat, Color, Curve, Easing, El, LineCap, MotionBlur, Sequence, Shape, Transition, el,
@@ -71,23 +72,11 @@ const SHOWN_OPACITY_GAMMA: f32 = 0.55;
 const PEAK_OPACITY: f32 = 0.95;
 const SEPARATION_SHOWING_HALF_COLOR_IN_SLICE_SHARES: f32 = 1.0;
 
-struct Dice(u64);
+const SPREADS_THE_SHOTS_OF_A_RUN: u64 = 0xD1B5_4A32_D192_ED03;
 
-impl Dice {
-    fn for_shot(run_seed: u64, shot: usize) -> Self {
-        Self(
-            run_seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                ^ (shot as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03),
-        )
-    }
-
-    fn unit(&mut self) -> f32 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut mixed = self.0;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((mixed ^ (mixed >> 31)) >> 40) as f32 / (1u64 << 24) as f32
-    }
+fn dice_for_shot(run_seed: u64, shot: usize) -> SplitMix64 {
+    let shot_seed = (shot as u64 + 1).wrapping_mul(SPREADS_THE_SHOTS_OF_A_RUN);
+    SplitMix64::seeded(run_seed.wrapping_mul(GOLDEN_RATIO_64) ^ shot_seed)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -430,7 +419,7 @@ fn legible_random_shot(
     circumradius: f32,
     prism_angle: f32,
     width: f32,
-    dice: &mut Dice,
+    dice: &mut SplitMix64,
 ) -> Vec<Stretch> {
     (0..MOST_REDRAWS_FOR_A_LEGIBLE_SHOT)
         .map(|_| {
@@ -475,8 +464,8 @@ fn flash_when_reached(travelled_share: f32) -> Sequence {
 }
 
 fn spin_before(run_seed: u64, shot: usize) -> f32 {
-    let mut dice = Dice::for_shot(run_seed ^ SPIN_DICE_SALT, shot);
-    lerp(SPIN_TURNS, dice.unit()) * std::f32::consts::TAU
+    let mut dice = dice_for_shot(run_seed ^ SPIN_DICE_SALT, shot);
+    lerp(SPIN_TURNS, dice.next_unit_f32()) * std::f32::consts::TAU
 }
 
 fn prism_angle_during(run_seed: u64, shot: usize) -> f32 {
@@ -485,13 +474,18 @@ fn prism_angle_during(run_seed: u64, shot: usize) -> f32 {
         .sum()
 }
 
-fn random_incident_ray(center: Point, circumradius: f32, prism_angle: f32, dice: &mut Dice) -> Ray {
+fn random_incident_ray(
+    center: Point,
+    circumradius: f32,
+    prism_angle: f32,
+    dice: &mut SplitMix64,
+) -> Ray {
     let aim = offset(
         center,
-        heading_at(prism_angle + dice.unit() * std::f32::consts::TAU),
-        dice.unit().sqrt() * circumradius * AIM_RADIUS_IN_CIRCUMRADII,
+        heading_at(prism_angle + dice.next_unit_f32() * std::f32::consts::TAU),
+        dice.next_unit_f32().sqrt() * circumradius * AIM_RADIUS_IN_CIRCUMRADII,
     );
-    let heading = heading_at(prism_angle + dice.unit() * std::f32::consts::TAU);
+    let heading = heading_at(prism_angle + dice.next_unit_f32() * std::f32::consts::TAU);
     let far_outside = circumradius * 4.0;
     Ray {
         origin: offset(aim, heading, -far_outside),
@@ -850,7 +844,7 @@ pub(crate) fn prism_spinner_for(
     let beam_width = (width * BEAM_WIDTH_PER_WIDTH).max(1.5);
     let smooth_angle = prism_angle_during(run_seed, smooth_shot);
     let prism = Prism::turned(center, circumradius, smooth_angle);
-    let mut dice = Dice::for_shot(run_seed, smooth_shot % PATHS);
+    let mut dice = dice_for_shot(run_seed, smooth_shot % PATHS);
     let stretches =
         legible_random_shot(&prism, center, circumradius, smooth_angle, width, &mut dice);
     let mut root = el()
@@ -977,7 +971,7 @@ mod tests {
             for shot in 0..PATHS * 3 {
                 let angle = prism_angle_during(run_seed, shot);
                 let prism = Prism::turned(center, circumradius, angle);
-                let mut dice = Dice::for_shot(run_seed, shot % PATHS);
+                let mut dice = dice_for_shot(run_seed, shot % PATHS);
                 for _ in 0..MOST_REDRAWS_FOR_A_LEGIBLE_SHOT {
                     let incident = random_incident_ray(center, circumradius, angle, &mut dice);
                     for inside in trace(&prism, incident, width)

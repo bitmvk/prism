@@ -1,3 +1,4 @@
+use crate::random::{GOLDEN_RATIO_64, splitmix64_finalize};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub(crate) mod content_hash;
@@ -8,14 +9,6 @@ pub fn hash_bytes(b: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();
     b.hash(&mut h);
     h.finish()
-}
-
-const GOLDEN_RATIO_64: u64 = 0x9e37_79b9_7f4a_7c15;
-
-fn splitmix64_finalize(mut z: u64) -> u64 {
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
 }
 
 pub fn mix(a: u64, b: u64) -> u64 {

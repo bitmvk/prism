@@ -30,6 +30,7 @@ pub mod parallel;
 mod perceptual_ramp;
 mod plan;
 pub mod poison;
+pub mod random;
 pub mod raw;
 pub mod registry;
 pub mod render;
