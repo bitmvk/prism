@@ -18,6 +18,15 @@ pub fn gpu() -> GpuContext {
     .clone()
 }
 
+pub fn gpu_whose_driver_never_swaps_a_running_shader() -> GpuContext {
+    static GPU: OnceLock<GpuContext> = OnceLock::new();
+    GPU.get_or_init(|| {
+        GpuContext::headless_on_the_cpu()
+            .map_or_else(gpu, GpuContext::shared_by_every_test_of_the_process)
+    })
+    .clone()
+}
+
 #[derive(Clone, Debug)]
 #[must_use = "the photo's source closes when it drops"]
 pub struct Photo {

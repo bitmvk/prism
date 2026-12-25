@@ -162,6 +162,17 @@ struct PipelinesOnDisk {
     compiled_since_saved: Arc<std::sync::atomic::AtomicBool>,
 }
 
+#[cfg(feature = "test-util")]
+fn headless_instance() -> wgpu::Instance {
+    #[allow(unused_mut)]
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    #[cfg(target_os = "android")]
+    {
+        desc.backends = wgpu::Backends::VULKAN;
+    }
+    wgpu::Instance::new(desc)
+}
+
 impl GpuContext {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -438,19 +449,14 @@ impl GpuContext {
 
     #[cfg(feature = "test-util")]
     pub fn headless() -> Result<Self, GpuError> {
-        #[allow(unused_mut)]
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-        #[cfg(target_os = "android")]
-        {
-            desc.backends = wgpu::Backends::VULKAN;
-        }
-        let instance = wgpu::Instance::new(desc);
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            apply_limit_buckets: false,
-        }))
+        let adapter = pollster::block_on(headless_instance().request_adapter(
+            &wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            },
+        ))
         .map_err(|e| {
             #[cfg(target_os = "android")]
             {
@@ -461,6 +467,19 @@ impl GpuContext {
                 GpuError::Adapter(e.to_string())
             }
         })?;
+        Self::on_the_adapter(&adapter)
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(crate) fn headless_on_the_cpu() -> Option<Self> {
+        let adapters = headless_instance().enumerate_adapters(wgpu::Backends::all());
+        (pollster::block_on(adapters).iter())
+            .find(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu)
+            .and_then(|adapter| Self::on_the_adapter(adapter).ok())
+    }
+
+    #[cfg(feature = "test-util")]
+    fn on_the_adapter(adapter: &wgpu::Adapter) -> Result<Self, GpuError> {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("prism"),
             required_limits: adapter.limits(),

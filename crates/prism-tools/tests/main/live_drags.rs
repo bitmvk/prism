@@ -453,7 +453,7 @@ struct DragsAndColdRenders {
 
 impl DragsAndColdRenders {
     fn new(cache_total: u64, preferred_tile: Option<u32>) -> Self {
-        let warm = engine();
+        let warm = engine_on(gpu_whose_driver_never_swaps_a_running_shader());
         warm.set_cache_budget(cache_total);
         if let Some(side) = preferred_tile {
             warm.set_preferred_tile(side);
