@@ -1018,6 +1018,42 @@ fn a_range_mask_after_a_tool_that_reads_the_coverage_follows_edits_of_the_mask_a
 }
 
 #[test]
+fn a_stopped_render_asks_no_raw_probe_after_its_stop() {
+    let asked = Arc::new(AtomicU64::new(0));
+    let mut probing = tool(
+        "test.probing",
+        "input = \"mosaic\"",
+        "[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"",
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }",
+    );
+    let counted = asked.clone();
+    probing.callbacks.set_frame_probe(FrameProbe {
+        needed: Some(Arc::new(move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Err("no probe".to_string().into())
+        })),
+        compute: Arc::new(|_, _| unreachable!("a probe that failed computes nothing")),
+    });
+    let raw = crate::testing::mosaic_source("raw", PHOTO, Cfa::bayer("RGGB"), |_, _| 0.2);
+    let demosaic = demosaic_showing(LIGHT_OF_THE_PHOTOSITE);
+    let mut edited = Edited::of(raw, &[demosaic, probing.clone()]);
+    let inst = edited.rec.instance(&probing);
+    edited.push_raw(inst);
+    let src = edited.eng.source(&edited.rec).unwrap();
+    let res = edited.eng.resolve(&edited.rec);
+    let failures_when_stopped_after = |raw_tools: usize| {
+        let ctx = RenderCtx::new(&edited.eng, crate::lock::TurnClass::Interactive, None);
+        let view = ReadView::whole(ReadScale::SOURCE);
+        let switches = Switches::of(Purpose::Final);
+        let stop = Some(Stop::BeforeStack { raw_tools });
+        (ctx.run(&res, src.clone(), view, stop, switches, |_| Ok(()))).unwrap();
+        (asked.load(Ordering::SeqCst), res.plan_failures().len())
+    };
+    assert_eq!(failures_when_stopped_after(0), (0, 0));
+    assert_eq!(failures_when_stopped_after(1), (1, 1));
+}
+
+#[test]
 fn a_geometry_step_whose_tool_changed_is_not_shared_by_two_outputs() {
     let shorten = frame_shortening_geometry();
     let mut mirror = shorten.clone();

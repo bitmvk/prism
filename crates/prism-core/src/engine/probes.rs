@@ -25,12 +25,12 @@ struct ProbeWalk<'w, 'r> {
 }
 
 impl<'r> ProbeWalk<'_, 'r> {
-    fn collect_raw(&mut self) -> Result<()> {
+    fn collect_raw(&mut self, raw_tools: usize) -> Result<()> {
         let res = self.res;
         let Some(raw) = &res.record().raw() else {
             return Ok(());
         };
-        for (i, inst) in raw.tools.iter().enumerate() {
+        for (i, inst) in raw.tools.iter().take(raw_tools).enumerate() {
             if res.noop(inst) {
                 continue;
             }
@@ -156,12 +156,11 @@ pub(crate) fn probe_sites<'r>(
         probe_scale: probe_scale_for(src),
         found: Vec::new(),
     };
-    walk.collect_raw()?;
-    if !matches!(stop, Some(Stop::BeforeStack { .. })) {
-        walk.collect(res.record().stack(), stop)?;
-    }
     if let Some(Stop::BeforeStack { raw_tools }) = stop {
-        walk.found.retain(|site| matches!(site.input, Stop::BeforeStack { raw_tools: before } if before < raw_tools));
+        walk.collect_raw(raw_tools)?;
+    } else {
+        walk.collect_raw(Stop::EVERY_RAW_TOOL)?;
+        walk.collect(res.record().stack(), stop)?;
     }
     Ok(walk.found)
 }
