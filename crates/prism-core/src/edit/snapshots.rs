@@ -1,7 +1,8 @@
 use super::walk::walk_instances_mut;
-use super::{EditRecord, IdError, RawBlock, RecordEdit, StackEntry};
+use super::{EditRecord, IdError, RawBlock, RecordEdit, StackEntry, check_instance_ids};
 use crate::registry::Registry;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -76,17 +77,18 @@ impl EditRecord {
             && self.stack == other.stack
     }
 
-    pub(super) fn at_the_time_of(&self, snapshot: &Snapshot) -> EditRecord {
-        EditRecord {
-            raw: snapshot.raw.clone(),
-            stack: snapshot.stack.clone(),
-            snapshots: Vec::new(),
-            ..self.clone()
-        }
-    }
-
     pub(super) fn check_snapshot_ids(&self) -> Result<(), IdError> {
-        (self.snapshots.iter()).try_for_each(|s| self.at_the_time_of(s).check_ids())
+        let next_id = self.next_id;
+        let mut seen = HashSet::new();
+        (self.snapshots.iter()).try_for_each(|s| {
+            if s.id.0 >= next_id {
+                return Err(IdError::SnapshotNotBelowNext { id: s.id, next_id });
+            }
+            if !seen.insert(s.id) {
+                return Err(IdError::DuplicateSnapshot(s.id));
+            }
+            check_instance_ids(s.raw.as_ref(), &s.stack, next_id)
+        })
     }
 }
 
