@@ -171,6 +171,8 @@ fn a_photo_opened_on_the_phone_publishes_its_look_once_the_shell_switches_to_the
     );
 }
 
+const TOO_FAST_FOR_A_COARSE_PASS_MS: u64 = 0;
+
 fn release_an_exposure_drag_while_zoomed(
     before_the_release: impl FnOnce(&Runtime<State>),
 ) -> (Runtime<State>, Vec<(u32, u32)>) {
@@ -186,6 +188,7 @@ fn release_an_exposure_drag_while_zoomed(
     settle(&mut rt, "the held drag", idle);
     the_published_look_is_of_the_drawn_version(&rt);
     before_the_release(&rt);
+    rt.state.session.rendered.last_zoom_final_ms = TOO_FAST_FOR_A_COARSE_PASS_MS;
     let readbacks_before = crate::test_seam::readbacks().len();
     let_the_pointer_go(&mut rt.state);
     rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::Completed));

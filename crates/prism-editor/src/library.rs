@@ -2046,15 +2046,11 @@ impl Library {
 
     #[cfg(test)]
     pub(crate) fn flush(&self) -> Vec<(WriterJob, Result<Written, String>)> {
-        let mut out = Vec::new();
-        for _ in 0..2000 {
-            out.extend(self.take_written());
-            if !self.writing() {
-                return out;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        panic!("library writes never finished");
+        assert!(
+            self.wait_until_cleaned_up(std::time::Instant::now() + Duration::from_secs(60)),
+            "library writes never finished"
+        );
+        self.take_written()
     }
 }
 

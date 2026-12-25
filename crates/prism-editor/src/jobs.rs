@@ -396,23 +396,24 @@ mod tests {
         assert!(done[0].1.as_ref().unwrap_err().contains("boom"));
     }
 
-    fn wait_landed<T: Send + 'static>(b: &Background<T>) {
-        for _ in 0..500 {
-            if !b.is_pending() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        panic!("the background request never landed");
+    fn once_landed<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Background<T> {
+        let (landed, landing) = std::sync::mpsc::channel();
+        let wake = AppWake::default();
+        wake.attach(Arc::new(move || {
+            let _ = landed.send(());
+        }));
+        let b = wake.background();
+        b.request(work);
+        assert!(b.in_flight(), "from the moment it is asked for");
+        landing.recv().expect("the background request landed");
+        b
     }
 
     #[test]
     fn a_background_answer_that_landed_is_in_flight_until_it_is_taken() {
-        let b: Background<u32> = AppWake::default().background();
-        assert!(!b.in_flight());
-        b.request(|| 7);
-        assert!(b.in_flight());
-        wait_landed(&b);
+        assert!(!AppWake::default().background::<u32>().in_flight());
+        let b = once_landed(|| 7);
+        assert!(!b.is_pending());
         assert!(
             b.in_flight(),
             "an answer waiting to be taken is still in flight"
@@ -433,7 +434,9 @@ mod tests {
     fn a_background_request_that_panicked_stops_being_in_flight_once_polled() {
         let b: Background<u32> = AppWake::default().background();
         b.request(|| panic!("boom"));
-        wait_landed(&b);
+        while b.is_pending() {
+            std::thread::yield_now();
+        }
         assert_eq!(b.take(), None);
         assert!(!b.in_flight());
     }

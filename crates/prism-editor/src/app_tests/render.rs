@@ -2616,10 +2616,13 @@ fn zoomed_original_renders_once_the_press_has_stayed_still_and_is_ready_by_hold_
         1,
         "a press that stayed still queues 1 batched speculative Original ROI job"
     );
+    settle_still(&mut rt, "the speculative Original tiles", |s| {
+        s.visible_tiles_fresh(tiles::TileNamespace::Original)
+    });
+    assert!(!rt.state.session.original.holding());
 
     let mut ready_on_threshold_frame = false;
     for step in 1..30 {
-        std::thread::sleep(std::time::Duration::from_millis(16));
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, &format!("zoomed speculative hold step {step}"));
         if rt.state.session.original.holding() {
@@ -3854,8 +3857,8 @@ fn a_failed_upgrade_of_the_binned_preview_is_followed_by_a_full_render() {
         "upgrade_fails.dng",
         synthetic_dng_with_preview(3600, 2400, 1, true),
     );
-    settle(&mut rt, "the binned preview", |s| {
-        s.session.shown.open_stage == OpenStage::Binned && !s.session.jobs.rendered.in_flight()
+    settle(&mut rt, "nothing but the upgrade left to run", |s| {
+        s.session.shown.open_stage == OpenStage::Binned && idle_but(InFlight::ProxyUpgrade)(s)
     });
     let eng = rt.state.engine.cloned().unwrap();
     eng.fail_next_run_with_a_gpu_error();

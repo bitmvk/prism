@@ -1,11 +1,11 @@
 use super::*;
 use crate::document::ContentVersion;
-use crate::library::tests::temp_dir;
 use crate::library::{Library, OncePlaced, PhotoId, WriterJob, Written};
 use crate::test_seam::on;
 use prism_core::ToolId;
 use prism_core::edit::Instance;
 use prism_core::params::ParamValue;
+use prism_core::testing::temp_dir;
 use prism_core::tool::BlobData;
 use std::collections::BTreeSet;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -724,36 +724,47 @@ fn masks_put_back_inside_have_the_layout_records_have_held_them_in() {
     assert_eq!(inside_a_record(vec![ints, floats]).unwrap(), expected);
 }
 
-const LONG_ENOUGH_FOR_A_RACE_TO_SHOW: Duration = Duration::from_millis(150);
-
 fn once_a_mask_is_written(meanwhile: impl Fn() + Send + Sync + 'static) {
     let first = std::sync::Once::new();
     on(At::AnEditFileChanged, move || first.call_once(&meanwhile));
 }
 
-fn run_beside(started: impl Fn() -> bool, work: impl FnOnce() + Send + 'static) {
-    let other_window = std::thread::spawn(work);
-    while !started() && !other_window.is_finished() {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let enough = std::time::Instant::now() + LONG_ENOUGH_FOR_A_RACE_TO_SHOW;
-    while !other_window.is_finished() && std::time::Instant::now() < enough {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+fn save_while_another_window(
+    files: &EditFiles,
+    rec: &EditRecord,
+    works: impl Fn() + Send + Sync + 'static,
+) {
+    let works = Arc::new(works);
+    let (started, other_window) = std::sync::mpsc::channel();
+    once_a_mask_is_written(move || {
+        let works = works.clone();
+        started
+            .send(run_until_it_ends_or_waits_for_this_window(move || works()))
+            .unwrap();
+    });
+    files.write(&key(PHOTO), rec).unwrap();
+    other_window.recv().unwrap().join().unwrap();
 }
 
-fn until_only_this_mask_is_left(app_dir: &Path, mask: &Blob) {
-    let masks_dir = masks_dir_of(&record_file(app_dir, PHOTO));
-    let only = BTreeSet::from([mask_file_of(app_dir, PHOTO, mask)]);
-    let deadline = std::time::Instant::now() + 2 * THE_WRITER_WAITS_FOR_ANOTHER_WINDOW_AT_MOST;
-    while files_in(&masks_dir) != only {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{:?}",
-            files_in(&masks_dir)
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+fn run_until_it_ends_or_waits_for_this_window(
+    work: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let (waits, waiting) = std::sync::mpsc::channel();
+    let other_window = std::thread::spawn(move || {
+        on(At::AnotherWindowUsesTheMasks, move || {
+            let _ = waits.send(());
+        });
+        work();
+    });
+    let _ended_without_waiting = waiting.recv().is_err();
+    other_window
+}
+
+fn the_masks_left_are(app_dir: &Path, mask: &Blob) {
+    assert_eq!(
+        files_in(&masks_dir_of(&record_file(app_dir, PHOTO))),
+        BTreeSet::from([mask_file_of(app_dir, PHOTO, mask)])
+    );
 }
 
 #[test]
@@ -762,24 +773,12 @@ fn a_window_saving_the_same_photo_never_deletes_a_mask_another_window_is_about_t
     let [one, two] = [(); 2].map(|()| EditFiles::in_dir(edits_dir(&dir)));
     one.write(&key(PHOTO), &record_with(PHOTO, 0.0, &[]))
         .unwrap();
-    let two = Arc::new(two);
     let of_one = record_with(PHOTO, 0.1, &[ai_mask(3)]);
-    once_a_mask_is_written({
-        let (dir, two) = (dir.clone(), two.clone());
-        move || {
-            let two = two.clone();
-            let its_mask = mask_file_of(&dir, PHOTO, &ai_mask(5));
-            run_beside(
-                || its_mask.exists(),
-                move || {
-                    let of_two = record_with(PHOTO, 0.2, &[ai_mask(5)]);
-                    two.write(&key(PHOTO), &of_two).unwrap()
-                },
-            )
-        }
+    save_while_another_window(&one, &of_one, move || {
+        let of_two = record_with(PHOTO, 0.2, &[ai_mask(5)]);
+        two.write(&key(PHOTO), &of_two).unwrap()
     });
-    one.write(&key(PHOTO), &of_one).unwrap();
-    until_only_this_mask_is_left(&dir, &ai_mask(3));
+    the_masks_left_are(&dir, &ai_mask(3));
     assert_eq!(reopened(&eng, &dir, PHOTO), Ok(Some(of_one)));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -794,17 +793,10 @@ fn a_window_starting_or_removing_the_photo_deletes_no_mask_of_a_save_under_way_i
     let eng = engine();
     for happens in happenings {
         let dir = temp_dir("two-windows-start");
-        let [one, two] = [(); 2].map(|()| Arc::new(EditFiles::in_dir(edits_dir(&dir))));
-        once_a_mask_is_written({
-            let masks_dir = masks_dir_of(&record_file(&dir, PHOTO));
-            move || {
-                let (two, masks_dir) = (two.clone(), masks_dir.clone());
-                run_beside(|| false, move || happens(&two, &masks_dir))
-            }
-        });
+        let [one, two] = [(); 2].map(|()| EditFiles::in_dir(edits_dir(&dir)));
         let rec = record_with(PHOTO, 0.1, &[ai_mask(3)]);
-        one.write(&key(PHOTO), &rec).unwrap();
-        std::thread::sleep(LONG_ENOUGH_FOR_A_RACE_TO_SHOW);
+        let masks_dir = masks_dir_of(&record_file(&dir, PHOTO));
+        save_while_another_window(&one, &rec, move || happens(&two, &masks_dir));
         assert_eq!(reopened(&eng, &dir, PHOTO), Ok(Some(rec)));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -866,7 +858,7 @@ fn edits_are_saved_opened_and_removed_where_no_lock_can_be_had() {
         let rec = record_with(PHOTO, 0.1, std::slice::from_ref(&mask));
         files.write(&key(PHOTO), &rec).unwrap();
         assert_eq!(reopened(&eng, &dir, PHOTO), Ok(Some(rec)));
-        until_only_this_mask_is_left(&dir, &mask);
+        the_masks_left_are(&dir, &mask);
     }
     files.remove(&key(PHOTO)).unwrap();
     assert_eq!(files_in(&edits_dir(&dir)), BTreeSet::new());
