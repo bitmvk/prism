@@ -735,11 +735,27 @@ impl WindowFilter {
             WindowFilter::Extreme {
                 extreme: Extreme::Lowest,
                 radius,
-            } => extreme_of_each_window::<Lowest>(samples, lanes, radius, scratch, filtered),
+            } => extreme_of_each_window(
+                samples,
+                lanes,
+                radius,
+                scratch,
+                filtered,
+                f32::INFINITY,
+                |a, b| if b < a { b } else { a },
+            ),
             WindowFilter::Extreme {
                 extreme: Extreme::Highest,
                 radius,
-            } => extreme_of_each_window::<Highest>(samples, lanes, radius, scratch, filtered),
+            } => extreme_of_each_window(
+                samples,
+                lanes,
+                radius,
+                scratch,
+                filtered,
+                f32::NEG_INFINITY,
+                |a, b| if b > a { b } else { a },
+            ),
         }
     }
 }
@@ -780,45 +796,18 @@ fn mean_of_each_window(
     }
 }
 
-trait KeepsOneOfTwo {
-    const YIELDS_TO_ANY_VALUE: f32;
-    fn of(a: f32, b: f32) -> f32;
-}
-
-struct Lowest;
-
-impl KeepsOneOfTwo for Lowest {
-    const YIELDS_TO_ANY_VALUE: f32 = f32::INFINITY;
-
-    fn of(a: f32, b: f32) -> f32 {
-        if b < a { b } else { a }
-    }
-}
-
-struct Highest;
-
-impl KeepsOneOfTwo for Highest {
-    const YIELDS_TO_ANY_VALUE: f32 = f32::NEG_INFINITY;
-
-    fn of(a: f32, b: f32) -> f32 {
-        if b > a { b } else { a }
-    }
-}
-
-fn extreme_of_each_window<E: KeepsOneOfTwo>(
+fn extreme_of_each_window(
     samples: &[f32],
     lanes: usize,
     radius: usize,
     scratch: &mut WindowScratch,
     extremes: &mut [f32],
+    yields_to_any_value: f32,
+    more_extreme: impl Fn(f32, f32) -> f32,
 ) {
     use std::cell::Cell;
     let nan_yielding = |v: &f32| {
-        if v.is_nan() {
-            E::YIELDS_TO_ANY_VALUE
-        } else {
-            *v
-        }
+        if v.is_nan() { yields_to_any_value } else { *v }
     };
     let sample_count = samples.len() / lanes;
     let radius_within_the_line = radius.min(sample_count.saturating_sub(1));
@@ -827,21 +816,21 @@ fn extreme_of_each_window<E: KeepsOneOfTwo>(
 
     let padded = &mut scratch.extreme_from_block_start;
     padded.clear();
-    padded.resize(outside_the_line, E::YIELDS_TO_ANY_VALUE);
+    padded.resize(outside_the_line, yields_to_any_value);
     padded.extend(samples.iter().map(nan_yielding));
-    padded.resize(padded.len() + outside_the_line, E::YIELDS_TO_ANY_VALUE);
+    padded.resize(padded.len() + outside_the_line, yields_to_any_value);
     scratch.extreme_to_block_end.clone_from(padded);
 
     for block in scratch.extreme_to_block_end.chunks_mut(block) {
         let values = Cell::from_mut(block).as_slice_of_cells();
         for (earlier, later) in values.iter().zip(&values[lanes.min(values.len())..]).rev() {
-            earlier.set(E::of(earlier.get(), later.get()));
+            earlier.set(more_extreme(earlier.get(), later.get()));
         }
     }
     for block in scratch.extreme_from_block_start.chunks_mut(block) {
         let values = Cell::from_mut(block).as_slice_of_cells();
         for (earlier, later) in values.iter().zip(&values[lanes.min(values.len())..]) {
-            later.set(E::of(later.get(), earlier.get()));
+            later.set(more_extreme(later.get(), earlier.get()));
         }
     }
     let to_block_end_from_window_start = scratch.extreme_to_block_end.iter();
@@ -850,7 +839,7 @@ fn extreme_of_each_window<E: KeepsOneOfTwo>(
         .zip(to_block_end_from_window_start)
         .zip(from_block_start_to_window_end)
     {
-        *extreme = E::of(*a, *b);
+        *extreme = more_extreme(*a, *b);
     }
 }
 
