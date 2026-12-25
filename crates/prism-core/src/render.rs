@@ -16,7 +16,7 @@ use crate::host::HostData;
 use crate::io::SourceImage;
 use crate::lock::{Leaf, TurnClass};
 use crate::resolve::{Resolved, RunView};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Purpose {
@@ -65,7 +65,6 @@ pub(crate) struct SourceInputs {
     src: Arc<SourceImage>,
     record_key: (u64, u64),
     pub(crate) working: WorkingInputs,
-    proxy_content: OnceLock<Key<ProxyContentKey>>,
 }
 
 impl SourceInputs {
@@ -74,9 +73,7 @@ impl SourceInputs {
         res: RunView,
         shared_content_raw_tools_may_read: Option<u64>,
     ) -> Key<ProxyContentKey> {
-        self.proxy_content
-            .get_or_init(|| proxy_content_key(&self.working, res))
-            .then(shared_content_raw_tools_may_read)
+        proxy_content_key(&self.working, res).then(shared_content_raw_tools_may_read)
     }
 }
 
@@ -122,7 +119,6 @@ impl<'a> RenderCtx<'a> {
             src: src.clone(),
             record_key,
             working: WorkingInputs::of(src, res.run_view(), self.host_data.generation()),
-            proxy_content: OnceLock::new(),
         });
         sources.push(inputs.clone());
         inputs

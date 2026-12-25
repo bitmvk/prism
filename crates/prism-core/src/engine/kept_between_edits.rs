@@ -1086,6 +1086,56 @@ fn only_an_edit_that_changes_the_plate_of_a_group_renders_again_what_its_entries
 }
 
 #[test]
+fn a_raw_probe_that_ran_out_of_memory_leaves_no_uncorrected_photo_behind() {
+    let memory_is_full = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut correcting = tool(
+        "test.correcting",
+        "input = \"mosaic\"",
+        "[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"",
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return 0.5 * px; }",
+    );
+    let full = memory_is_full.clone();
+    correcting.callbacks.set_frame_probe(FrameProbe {
+        needed: None,
+        compute: Arc::new(move |_, _| {
+            Recorded::reading_everything(match full.load(Ordering::SeqCst) {
+                true => Err(crate::tool::HookError {
+                    reason: "the script's memory is full".into(),
+                    fault: crate::tool::HookFault::OutOfMemory,
+                }),
+                false => Ok(ProbeValue {
+                    stat: [0.0; 4],
+                    data: vec![],
+                }),
+            })
+        }),
+    });
+    let raw = crate::testing::mosaic_source("raw", PHOTO, Cfa::bayer("RGGB"), |_, _| 0.8);
+    let (range, inside) = (range_mask(), halving());
+    let demosaic = demosaic_showing(LIGHT_OF_THE_PHOTOSITE);
+    let tools = [&demosaic, &correcting, &range, &inside].map(ToolDef::clone);
+    let mut edited = Edited::of(raw, &tools);
+    let [correcting, range] = [&correcting, &range].map(|def| edited.rec.instance(def));
+    edited.push_raw(correcting);
+    edited.under_a_mask(range, vec![], &inside);
+    let shown_and_proxies_built = || {
+        let shown = edited.shown_at(RenderScale::new(0.5));
+        (shown, edited.eng.proxy_builds.load(Ordering::Relaxed))
+    };
+    let (uncorrected, built) = shown_and_proxies_built();
+    assert_eq!(built, 1);
+    let (still_uncorrected, built) = shown_and_proxies_built();
+    assert_eq!(built, 1, "a tool that fails on every frame develops once");
+    assert!(still_uncorrected == uncorrected);
+
+    memory_is_full.store(false, Ordering::SeqCst);
+    let (corrected, _) = shown_and_proxies_built();
+    assert!(corrected != uncorrected, "the probe answers again");
+    edited.eng.clear_caches();
+    assert!(corrected == shown_and_proxies_built().0);
+}
+
+#[test]
 fn a_stopped_render_asks_no_raw_probe_after_its_stop() {
     let asked = Arc::new(AtomicU64::new(0));
     let mut probing = tool(
