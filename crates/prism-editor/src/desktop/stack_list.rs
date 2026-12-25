@@ -26,10 +26,7 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     }
     c = c.children(entry_rows(s, eng, rec, place, 0));
     if let Some(raw) = raw {
-        let demosaic = eng
-            .registry()
-            .tool(raw.demosaic.tool())
-            .map_or_else(|| raw.demosaic.tool().0.clone(), |d| d.name.clone());
+        let demosaic = demosaic_name(eng, raw);
         c = c.child(
             row()
                 .w_full()
@@ -84,16 +81,7 @@ fn entry_row(
 ) -> El {
     let t = tok::theme(true);
     let id = entry.id();
-    let flag = match entry {
-        StackEntry::Tool(inst) => crate::tool_sources_ui::row_flag(s, eng, inst),
-        StackEntry::Masked(_) => None,
-    };
-    let missing = flag
-        .as_ref()
-        .is_some_and(crate::tool_sources_ui::RowFlag::skipped);
-    let name = flag
-        .map(crate::tool_sources_ui::RowFlag::into_label)
-        .unwrap_or_else(|| entry_label(s, eng, rec, entry));
+    let (name, missing) = row_name(s, eng, rec, entry);
     let (icon_id, enabled) = match entry {
         StackEntry::Tool(inst) => (IconId::Tool(inst.tool()), inst.enabled()),
         StackEntry::Masked(m) => match m.preset() {
@@ -102,7 +90,7 @@ fn entry_row(
         },
     };
     let selected = s.open_committed_tool() == Some(id) || s.masks.open_mask() == Some(id);
-    let press = move |s: &mut State| open(s, id, missing);
+    let press = move |s: &mut State| open_row(s, id, missing);
     let toggle = row()
         .key(format!("desk-entry-toggle-{}", id.number()))
         .w(TOGGLE_W)
@@ -198,15 +186,6 @@ fn rename_in_place(s: &mut State, id: InstanceId, tx: &mut Tx) {
     }
 }
 
-fn open(s: &mut State, id: InstanceId, missing: bool) {
-    if missing {
-        s.session.drags.stack = None;
-        crate::tool_sources_ui::open_missing(s, id);
-    } else {
-        open_entry(s, id);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Move {
     Up,
@@ -261,7 +240,7 @@ fn open_entry_menu(
         menu,
         at,
         move |s: &mut State, picked: Option<&str>, tx: &mut Tx| match picked {
-            Some("open") => open(s, id, missing),
+            Some("open") => open_row(s, id, missing),
             Some("rename") => rename_in_place(s, id, tx),
             Some("toggle") => toggle_entry(s, id),
             Some("up") => {

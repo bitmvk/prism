@@ -46,22 +46,15 @@ pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
                 masks::create_empty_mask(s);
             }),
         );
-    let list = masks::top_masks(rec).fold(
-        col()
-            .key("desk-mask-list")
-            .w_full()
-            .px(SIDE_PAD)
-            .gap(6.0)
-            .growth(fold::stack()),
-        |c, m| c.child(mask_block(s, k, m, width, scale)),
-    );
-    let empty = masks::top_masks(rec).next().is_none();
+    let blocks: Vec<El> = masks::top_masks(rec)
+        .map(|m| mask_block(s, k, m, width, scale))
+        .collect();
     col()
         .key("desk-masks")
         .w_full()
         .pb(10.0)
         .child(head)
-        .children(empty.then(|| {
+        .children(blocks.is_empty().then(|| {
             text("Click + to make a mask, then add parts to choose what it selects.")
                 .font(ROW_FONT)
                 .color(t.text_secondary)
@@ -69,7 +62,15 @@ pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
                 .py(6.0)
                 .wrap()
         }))
-        .child(list)
+        .child(
+            col()
+                .key("desk-mask-list")
+                .w_full()
+                .px(SIDE_PAD)
+                .gap(6.0)
+                .growth(fold::stack())
+                .children(blocks),
+        )
         .children(
             s.masks
                 .open_mask()
@@ -232,7 +233,6 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
                 .w_full()
                 .pb(6.0)
                 .child(sub_head(
-                    s,
                     "Parts",
                     Some(
                         icon_button(
@@ -253,9 +253,8 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
     block
 }
 
-fn sub_head(s: &State, title: &str, action: Option<El>) -> El {
+fn sub_head(title: &str, action: Option<El>) -> El {
     let t = tok::theme(true);
-    let _ = s;
     row()
         .w_full()
         .h(SUB_H)
