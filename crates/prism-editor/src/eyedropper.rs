@@ -237,13 +237,12 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     let Some(eng) = s.engine.cloned() else {
         return;
     };
-    let Some(rec) = s.session.doc.rec_with(id, eng.registry()) else {
+    let Some(rec) = s.session.doc.snapshot_with(id, eng.registry()) else {
         return;
     };
     let Some(inst) = s.find_instance(id).filter(|_| !s.open_in_flight()) else {
         return;
     };
-    let rec = rec.clone();
     let (epochs, life) = (s.eyedropper.epoch.clone(), s.session.life());
     let job = Job {
         epoch: epochs.load(Ordering::SeqCst),
