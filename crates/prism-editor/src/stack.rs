@@ -196,16 +196,20 @@ pub(crate) fn reorder_entry(
     candidate.edit(eng.registry(), |candidate| {
         candidate.move_entry(id, place, to)
     });
-    let issues = eng.validate(&candidate);
-    if let Some(msg) = issues.iter().find_map(|i| match i {
+    apply_a_valid_move(s, &eng, candidate)
+}
+
+fn apply_a_valid_move(s: &mut State, eng: &Engine, moved: EditRecord) -> bool {
+    let refused = eng.validate(&moved).iter().find_map(|issue| match issue {
         Issue::Error { problem, .. } => Some(problem.to_string()),
         Issue::Advisory { .. } => None,
-    }) {
-        s.toast_what_happened(format!("Cannot move: {msg}"), ToastKind::Error);
+    });
+    if let Some(problem) = refused {
+        s.toast_what_happened(format!("Cannot move: {problem}"), ToastKind::Error);
         return false;
     }
     s.apply(Change::COMPLETED, |rec| {
-        rec.set_stack(candidate.stack().to_vec())
+        rec.set_stack(moved.stack().to_vec())
     });
     true
 }
@@ -429,15 +433,5 @@ pub(crate) fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) ->
     if !moved {
         return false;
     }
-    if let Some(msg) = eng.validate(&candidate).iter().find_map(|i| match i {
-        Issue::Error { problem, .. } => Some(problem.to_string()),
-        Issue::Advisory { .. } => None,
-    }) {
-        s.toast_what_happened(format!("Cannot move: {msg}"), ToastKind::Error);
-        return false;
-    }
-    s.apply(Change::COMPLETED, |rec| {
-        rec.set_stack(candidate.stack().to_vec())
-    });
-    true
+    apply_a_valid_move(s, &eng, candidate)
 }
