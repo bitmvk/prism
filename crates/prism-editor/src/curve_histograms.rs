@@ -1,12 +1,20 @@
-use crate::render::{render_curve_histogram, tool_is_set_over_a_histogram};
+use crate::fit_size::FitRoom;
+use crate::render::render_failure;
 use crate::session::{SessionId, SessionLife};
 use crate::state::ToolInputKey;
-use crate::widgets::CurveHistogram;
-use crate::{PanelView, State, guard, panel_view};
-use prism_core::edit::InstanceId;
+use crate::widgets::{CurveHistogram, compute_curve_histogram};
+use crate::{PanelView, State, guard, mask_path, panel_view, stack_at};
+use prism_core::edit::{EditRecord, Instance, InstanceId};
+use prism_core::engine::Engine;
+use prism_core::params::ParamKind;
+use prism_core::render::{Cancel, CoverageInItsFrame, InputInItsFrame, Render};
+use prism_core::tool::{Caller, ToolDef};
+use prism_core::{RenderRequest, RenderScale};
 
 use std::collections::HashMap;
 use std::sync::Arc;
+
+pub(crate) const HISTOGRAM_LONG_EDGE: f32 = 256.0;
 
 struct Cached {
     key: ToolInputKey,
@@ -222,6 +230,69 @@ fn request(s: &mut State, Wanted { key, is_pending }: Wanted) {
             |e| e,
         )
     });
+}
+
+pub(crate) fn render_curve_histogram(
+    eng: &Engine,
+    rec: &EditRecord,
+    inst: &Instance,
+    fit: FitRoom,
+    binned: bool,
+    stale: Cancel,
+    _: &crate::readback::OffTheUiThread,
+) -> Result<CurveHistogram, String> {
+    let input = InputInItsFrame(inst.id());
+    let frame = eng
+        .render_size_of(
+            Caller::Plan,
+            rec,
+            RenderRequest::full(RenderScale::SOURCE),
+            input,
+        )
+        .map_err(|e| e.to_string())?;
+    let hist_scale = RenderScale::fitting(HISTOGRAM_LONG_EDGE, frame);
+    let mut req = RenderRequest::full(hist_scale).develop_at(fit.develop_scale_of(frame));
+    if binned {
+        req = req.binned();
+    }
+    let (px, _) = eng
+        .render(rec, &Render::preview(req, stale).in_background(), input)
+        .map_err(render_failure)?;
+    let mut weights: Option<Vec<f32>> = None;
+    for m in (mask_path(rec, inst).into_iter().map(stack_at)).filter(|m| m.preset().is_none()) {
+        let ((size, mask), _) = eng
+            .render(
+                rec,
+                &Render::preview(req, stale).in_background(),
+                CoverageInItsFrame(m.id()),
+            )
+            .map_err(render_failure)?;
+        assert_eq!(
+            size, px.size,
+            "a record holding a frame-changing tool inside a mask is refused, so every mask covers the frame its tools read"
+        );
+        match &mut weights {
+            Some(w) => w.iter_mut().zip(&mask).for_each(|(w, m)| *w *= m),
+            None => weights = Some(mask),
+        }
+    }
+    Ok(compute_curve_histogram(&px, weights.as_deref()))
+}
+
+fn tool_is_set_over_a_histogram(def: &ToolDef) -> bool {
+    fn kind_is_set_over_a_histogram(kind: &ParamKind) -> bool {
+        match kind {
+            ParamKind::Curve { .. } | ParamKind::HueZones { .. } => true,
+            ParamKind::Struct { fields } => fields
+                .iter()
+                .any(|f| !f.hidden && kind_is_set_over_a_histogram(&f.kind)),
+            ParamKind::List { item, .. } => kind_is_set_over_a_histogram(item),
+            _ => false,
+        }
+    }
+    def.params
+        .iter()
+        .any(|p| !p.hidden && kind_is_set_over_a_histogram(&p.kind))
 }
 
 #[cfg(test)]

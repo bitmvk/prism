@@ -2,7 +2,9 @@ use crate::gpu_image::GpuImage;
 use crate::jobs::{AppWake, Background};
 use crate::render::PreviewOut;
 use crate::session::document::DrawnVersion;
-use prism_core::edit::{InstanceId, RawBlock};
+use prism_core::edit::*;
+use prism_core::engine::Engine;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -151,4 +153,48 @@ impl Original {
     pub(crate) fn generation(&self) -> u64 {
         self.wanted.load(Ordering::SeqCst)
     }
+}
+
+pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) -> EditRecord {
+    let Some(rendered_from_the_mask_on) = walk_entries(rec.stack(), |n, slot| match n {
+        Node::Mask(m) if m.id() == mask => ControlFlow::Break(
+            slot.levels()
+                .enumerate()
+                .flat_map(|(depth, l)| &l.entries()[l.index() + usize::from(depth > 0)..])
+                .map(StackEntry::id)
+                .collect::<Vec<_>>(),
+        ),
+        _ => ControlFlow::Continue(()),
+    }) else {
+        return rec;
+    };
+    rec.edit(eng.registry(), |rec| {
+        disable_all_but_geometry(eng, rec, &rendered_from_the_mask_on)
+    });
+    rec
+}
+
+fn disable_all_but_geometry(eng: &Engine, rec: &mut RecordEdit<'_>, entries: &[InstanceId]) {
+    for &id in entries {
+        if let Some(i) = rec.find_mut(id) {
+            if !eng
+                .registry()
+                .tool(i.tool())
+                .is_some_and(|d| d.is_geometry())
+            {
+                i.set_enabled(false);
+            }
+        } else if let Some(m) = rec.find_mask_stack_mut(id) {
+            m.enabled = false;
+        }
+    }
+}
+
+pub(crate) fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
+    let mut orig = rec.clone();
+    let top: Vec<InstanceId> = rec.stack().iter().map(StackEntry::id).collect();
+    orig.edit(eng.registry(), |orig| {
+        disable_all_but_geometry(eng, orig, &top)
+    });
+    orig
 }

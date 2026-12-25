@@ -337,7 +337,7 @@ fn fifty_megapixel_mosaic() -> SourceImage {
 #[test]
 #[ignore]
 fn perf_zoomed_tiles_develop_at_levels_one_and_two() {
-    let keyed = crate::render::make_engine(prism_core::testing::gpu()).expect("an engine");
+    let keyed = crate::engine_host::make_engine(prism_core::testing::gpu()).expect("an engine");
     let eng = Arc::new(keyed.engine);
     eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
     let (_source, mut rec) = eng

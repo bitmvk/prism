@@ -4,6 +4,7 @@ use crate::geometry::ImageSize;
 use crate::geometry::StagePt;
 use crate::geometry::StageSize;
 use crate::geometry::UvRect;
+use crate::session::original::{original_zoomed_record, without_mask};
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::tool::Caller;

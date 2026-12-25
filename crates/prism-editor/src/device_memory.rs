@@ -55,7 +55,7 @@ pub(crate) fn android_engine_cache_budget(total_ram: Option<u64>) -> u64 {
 pub(crate) fn android_preferred_tile_side_px(total_ram: Option<u64>) -> u32 {
     match total_ram {
         Some(b) if b <= MID_RAM_DEVICE_MAX_BYTES => LOW_AND_MID_RAM_MAX_TILE_SIDE_PX,
-        _ => crate::render::MAX_TILE_SIDE_PX,
+        _ => crate::engine_host::MAX_TILE_SIDE_PX,
     }
 }
 
@@ -238,11 +238,11 @@ mod tests {
         );
         assert_eq!(
             android_preferred_tile_side_px(Some(HIGH_RAM_8GB)),
-            crate::render::MAX_TILE_SIDE_PX
+            crate::engine_host::MAX_TILE_SIDE_PX
         );
         assert_eq!(
             android_preferred_tile_side_px(None),
-            crate::render::MAX_TILE_SIDE_PX
+            crate::engine_host::MAX_TILE_SIDE_PX
         );
         assert_eq!(
             android_preferred_tile_side_px(Some(MID_RAM_DEVICE_MAX_BYTES)),
@@ -250,7 +250,7 @@ mod tests {
         );
         assert_eq!(
             android_preferred_tile_side_px(Some(MID_RAM_DEVICE_MAX_BYTES + 1)),
-            crate::render::MAX_TILE_SIDE_PX
+            crate::engine_host::MAX_TILE_SIDE_PX
         );
     }
 

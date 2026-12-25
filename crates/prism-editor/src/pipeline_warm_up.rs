@@ -167,7 +167,7 @@ mod tests {
 
     fn an_engine() -> Arc<Engine> {
         Arc::new(
-            crate::render::make_engine(prism_core::testing::gpu())
+            crate::engine_host::make_engine(prism_core::testing::gpu())
                 .expect("an engine")
                 .engine,
         )

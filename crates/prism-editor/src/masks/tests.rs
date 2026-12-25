@@ -2198,7 +2198,7 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
             .unwrap()
             .long_edge() as f32;
         let req = RenderRequest::full(RenderScale::new(
-            (crate::HISTOGRAM_LONG_EDGE / long).min(1.0),
+            (crate::curve_histograms::HISTOGRAM_LONG_EDGE / long).min(1.0),
         ))
         .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
         let (px, _) = eng
@@ -2281,7 +2281,7 @@ fn masked_luma(
     curve: &Instance,
     masks: &[InstanceId],
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let hist = crate::render_curve_histogram(
+    let hist = crate::curve_histograms::render_curve_histogram(
         eng,
         rec,
         curve,
@@ -2302,7 +2302,7 @@ fn masked_luma(
         .unwrap()
         .long_edge() as f32;
     let req = RenderRequest::full(RenderScale::new(
-        (crate::HISTOGRAM_LONG_EDGE / long).min(1.0),
+        (crate::curve_histograms::HISTOGRAM_LONG_EDGE / long).min(1.0),
     ))
     .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
     let (px, _) = eng
@@ -2465,7 +2465,7 @@ fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_anothe
     });
     assert!(refused, "geometry inside a mask is an error in the record");
     assert!(
-        crate::render_curve_histogram(
+        crate::curve_histograms::render_curve_histogram(
             &eng,
             &rec,
             &curve,

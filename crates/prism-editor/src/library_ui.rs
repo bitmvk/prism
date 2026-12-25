@@ -878,8 +878,10 @@ impl Develop {
 #[cfg(test)]
 impl Develop {
     pub(crate) fn for_a_test() -> Self {
-        let keyed = crate::render::make_engine(crate::render::own_gpu().expect("tests have a GPU"))
-            .expect("an engine for the test");
+        let keyed = crate::engine_host::make_engine(
+            crate::engine_host::own_gpu().expect("tests have a GPU"),
+        )
+        .expect("an engine for the test");
         Self {
             ctx: library_batch::Ctx {
                 eng: Arc::new(keyed.engine),
@@ -1270,14 +1272,14 @@ pub(crate) fn keep_the_open_photos_preview_as_its_thumb(s: &State) {
     }
 }
 
-pub(crate) fn owes(s: &State) -> Option<crate::render::InFlight> {
+pub(crate) fn owes(s: &State) -> Option<crate::app_poll::InFlight> {
     if s.lib.in_flight() {
-        return Some(crate::render::InFlight::Library);
+        return Some(crate::app_poll::InFlight::Library);
     }
     s.lib
         .thumbs
         .a_retry_is_due(s.clock)
-        .then_some(crate::render::InFlight::ThumbnailRetry)
+        .then_some(crate::app_poll::InFlight::ThumbnailRetry)
 }
 
 pub(crate) fn develop_the_waiting_thumbnails(s: &mut State) {

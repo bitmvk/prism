@@ -285,7 +285,7 @@ mod tests {
         let mut state = State::with_media(None, crate::media::for_tests());
         state
             .engine
-            .put(crate::render::make_engine(prism_core::testing::gpu()).expect("GPU"));
+            .put(crate::engine_host::make_engine(prism_core::testing::gpu()).expect("GPU"));
         let engine = state.engine.cloned().expect("engine");
         let (w, h) = (800u32, 600u32);
         let (source, rec) = engine

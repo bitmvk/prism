@@ -1181,7 +1181,8 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     settle(&mut rt, "panel closed", idle);
 
     let eng = rt.state.engine.cloned().unwrap();
-    let zrec = original_zoomed_record(&eng, rt.state.session.doc.rec().unwrap());
+    let zrec =
+        crate::session::original::original_zoomed_record(&eng, rt.state.session.doc.rec().unwrap());
     for entry in zrec.stack() {
         if let StackEntry::Tool(i) = entry {
             let is_geom = eng

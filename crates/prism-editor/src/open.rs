@@ -433,6 +433,15 @@ impl State {
     }
 }
 
+pub(crate) fn poll_the_open(s: &mut State) -> Needs {
+    let embedded = s.poll_the_embedded_preview();
+    let Some(r) = s.opening.as_mut().and_then(|o| o.opened.take()) else {
+        return embedded;
+    };
+    s.open_result(r);
+    Needs::REBUILD
+}
+
 const LARGEST_PREVIEW_SHOWN_AS_IT_IS: u32 = 2 * PREVIEW_LONG_EDGE as u32;
 
 pub(crate) fn fit_embedded_rgba(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
@@ -443,9 +452,8 @@ pub(crate) fn fit_embedded_rgba(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec
     let scale = PREVIEW_LONG_EDGE / long as f32;
     let nw = ((w as f32 * scale).round() as u32).max(1);
     let nh = ((h as f32 * scale).round() as u32).max(1);
-    let Some(img) = image::RgbaImage::from_raw(w, h, rgba) else {
-        return (w, h, Vec::new());
-    };
+    let img = image::RgbaImage::from_raw(w, h, rgba)
+        .expect("a decoded preview holds four bytes for every pixel");
     let resized = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
     (nw, nh, resized.into_raw())
 }
@@ -1020,7 +1028,7 @@ mod tests {
             .install(&prism_tools::Builtins)
             .expect("the built-ins register");
         registry.add_tool(grade).expect("the test tool registers");
-        crate::render::make_engine_with(prism_core::testing::gpu(), registry)
+        crate::engine_host::make_engine_with(prism_core::testing::gpu(), registry)
             .expect("an engine")
             .engine
     }
@@ -1054,7 +1062,7 @@ mod tests {
 
     #[test]
     fn a_record_the_app_cannot_read_is_read_once_and_reported_as_admit_reports_it() {
-        let eng = crate::render::make_engine(prism_core::testing::gpu())
+        let eng = crate::engine_host::make_engine(prism_core::testing::gpu())
             .expect("an engine")
             .engine;
         let broken = serde_json::json!({ "format_version": u32::MAX });
@@ -1072,7 +1080,7 @@ mod tests {
 
     #[test]
     fn saved_edits_that_cannot_be_read_are_asked_for_once_and_the_photo_does_not_open() {
-        let eng = crate::render::make_engine(prism_core::testing::gpu())
+        let eng = crate::engine_host::make_engine(prism_core::testing::gpu())
             .expect("an engine")
             .engine;
         for (what, file) in a_raw_and_a_png() {
@@ -1090,7 +1098,7 @@ mod tests {
     #[test]
     fn only_a_raw_large_enough_to_bin_shows_a_binned_preview_first() {
         use prism_core::{Size, testing};
-        let eng = crate::render::make_engine(testing::gpu())
+        let eng = crate::engine_host::make_engine(testing::gpu())
             .expect("an engine")
             .engine;
         let bayer = prism_core::io::Cfa::bayer("RGGB");

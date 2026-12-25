@@ -1639,7 +1639,8 @@ pub(crate) mod tests {
 
     impl OpenedPhoto {
         fn of(img: prism_core::io::SourceImage) -> Self {
-            let eng = crate::render::make_engine(prism_core::testing::gpu()).expect("an engine");
+            let eng =
+                crate::engine_host::make_engine(prism_core::testing::gpu()).expect("an engine");
             let (source, mut rec) = eng.engine.add_source(img).expect("the photo opens");
             if rec.raw().is_some() {
                 rec.edit(eng.engine.registry(), |rec| {

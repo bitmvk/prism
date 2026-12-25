@@ -5,9 +5,10 @@ use crate::fit_size::{FitRoom, PreviewDetail};
 use crate::geometry::ImageSize;
 use crate::preview::{Ask, Asking, AtLanding, Busy, Landed, Landing, Route, Settle, Ticket};
 use crate::readback::ReadbacksWanted;
+use crate::session::original::{original_zoomed_record, without_mask};
 use crate::session::view::CropSettle;
 use prism_core::RenderScale;
-use prism_core::render::{Cancel, CoverageInItsFrame, Developed, Display, InputInItsFrame, Render};
+use prism_core::render::{Cancel, Developed, Display, Render};
 use prism_core::tool::Caller;
 
 pub(crate) const PREVIEW_LONG_EDGE: f32 = 1600.0;
@@ -23,12 +24,6 @@ pub(crate) const PROGRESSIVE_THRESHOLD_MS: u64 = 100;
 pub(crate) const SETTLE_MS: u64 = 250;
 
 pub(crate) const SLOW_RENDER_MS: u64 = 400;
-
-pub(crate) const HISTOGRAM_LONG_EDGE: f32 = 256.0;
-
-pub(crate) const MAX_TILE_SIDE_PX: u32 = 2048;
-
-const MIB_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Priority {
@@ -656,7 +651,7 @@ impl State {
         }
     }
 
-    fn hide_render_indicator_once_idle(&mut self) -> Needs {
+    pub(crate) fn hide_render_indicator_once_idle(&mut self) -> Needs {
         if self.any_render_in_flight() {
             return Needs::NOTHING;
         }
@@ -1208,95 +1203,6 @@ impl State {
         }
         Some(self.drawn_for_this_screen(rec))
     }
-
-    pub(crate) fn gpu_lost(&self) -> bool {
-        self.engine.get().is_some_and(|e| e.is_gpu_lost())
-    }
-
-    pub(crate) fn engine_lost(&mut self) {
-        let blamed = crate::gpu_loss::blame(self);
-        crate::diag::log(format!(
-            "engine_lost reason={}",
-            blamed.as_deref().unwrap_or("unknown")
-        ));
-        pending_guides::settle(self);
-        library_ui::save_now(self);
-        self.end_session();
-        self.exporting.abandon();
-        self.engine.lose();
-        crate::gpu_loss::notice(self, blamed);
-        if let Some(gpu) = own_gpu() {
-            self.start_engine(gpu);
-        }
-    }
-
-    pub(crate) fn gpu_arrived(&mut self, gpu: GpuContext, supported: bool) {
-        let adapter = gpu.device.adapter_info();
-        let limits = gpu.device.limits();
-        crate::diag::log(format!(
-            "gpu_arrived supported={supported} name={} backend={:?} device_type={:?} max_texture_dimension_2d={} max_compute_invocations_per_workgroup={}",
-            adapter.name,
-            adapter.backend,
-            adapter.device_type,
-            limits.max_texture_dimension_2d,
-            limits.max_compute_invocations_per_workgroup
-        ));
-        if let Some(old) = self.engine.get() {
-            old.gpu().mark_lost();
-            self.engine_lost();
-        }
-        self.startup.cancel();
-        if !supported {
-            self.engine_cannot_start("Vulkan required");
-            return;
-        }
-        self.start_engine(gpu);
-    }
-
-    fn engine_cannot_start(&mut self, why: impl std::fmt::Display) {
-        let why = why.to_string();
-        crate::diag::log(format!("engine_cannot_start why={why}"));
-        self.toast_what_happened(format!("GPU unavailable: {why}"), ToastKind::Error);
-        self.engine.cannot_start();
-        library_ui::batch::start_the_waiting_batch(self);
-    }
-
-    pub(crate) fn start_engine(&mut self, gpu: GpuContext) {
-        self.engine.starting();
-        let tools = self.sources.tool_set();
-        self.startup.request(move || {
-            guard(
-                move || {
-                    let limits = prism_core::DeviceLimits::of(&gpu);
-                    make_engine_with(gpu, tools.registry(limits))
-                },
-                |e| e,
-            )
-        });
-    }
-
-    pub(crate) fn set_engine(&mut self, keyed: prism_core::engine::KeyedEngine) {
-        let eng = &keyed.engine;
-        crate::gpu_loss::engine_ready(self, eng);
-        self.app_data.apply_lens_profiles(eng, &keyed.host_data);
-        crate::tool_sources::learn_tools(self, eng);
-        self.icons.learn_the_icons_of(eng.registry().tools());
-        if let Some(before) = self.engine.get() {
-            self.hook_failures
-                .borrow_mut()
-                .forget_tools_redefined(before.registry(), eng.registry());
-        }
-        self.engine.put(keyed);
-        self.warm_the_pipelines_of_the_new_engine();
-        crate::ai_masks::replace_the_installed_models(self);
-        crate::tool_sources::install_those_awaiting_the_device(self);
-        crate::gpu_loss::reopen(self);
-        library_ui::develop_the_waiting_thumbnails(self);
-        library_ui::batch::start_the_waiting_batch(self);
-        if let Some(scene) = self.scene_pending.take() {
-            scene(self);
-        }
-    }
 }
 
 pub(crate) fn guard<T, E>(
@@ -1317,60 +1223,6 @@ pub(crate) fn panic_text(p: Box<dyn Any + Send>) -> String {
     } else {
         "worker panicked".into()
     }
-}
-
-#[cfg(not(test))]
-pub(crate) fn own_gpu() -> Option<GpuContext> {
-    None
-}
-
-#[cfg(test)]
-pub(crate) fn own_gpu() -> Option<GpuContext> {
-    Some(prism_core::testing::gpu())
-}
-
-#[cfg(test)]
-pub(crate) fn make_engine(gpu: GpuContext) -> Result<prism_core::engine::KeyedEngine, String> {
-    let mut reg = Registry::new(DeviceLimits::MOBILE);
-    reg.install(&prism_tools::Builtins)
-        .map_err(|e| e.to_string())?;
-    make_engine_with(gpu, reg)
-}
-
-pub(crate) fn make_engine_with(
-    gpu: GpuContext,
-    reg: Registry,
-) -> Result<prism_core::engine::KeyedEngine, String> {
-    let keyed = prism_core::engine::KeyedEngine::new(gpu, reg);
-    let eng = &keyed.engine;
-    eng.set_max_tile(MAX_TILE_SIDE_PX.min(eng.max_tile()));
-    let cache_budget = {
-        #[cfg(target_os = "android")]
-        {
-            let ram = crate::device_memory::total_ram_bytes();
-            let preferred_tile = crate::device_memory::android_preferred_tile_side_px(ram);
-            eng.set_preferred_tile(preferred_tile.min(eng.max_tile()));
-            let budget = crate::device_memory::android_engine_cache_budget(ram);
-            eng.set_cache_budget(budget);
-            eng.set_max_megapixels(64);
-            budget
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            let budget = prism_core::engine::DESKTOP_CACHE_TOTAL;
-            eng.set_cache_budget(budget);
-            eng.set_max_megapixels(128);
-            budget
-        }
-    };
-    crate::diag::log(format!(
-        "engine_config max_tile={} preferred_tile={} cache_mb={} max_mp={}",
-        eng.max_tile(),
-        eng.preferred_tile(),
-        cache_budget / MIB_BYTES,
-        eng.max_megapixels()
-    ));
-    Ok(keyed)
 }
 
 pub(crate) enum FitOf {
@@ -1592,466 +1444,7 @@ pub(crate) fn render_failure(e: prism_core::EngineError) -> String {
     }
 }
 
-pub(crate) fn render_curve_histogram(
-    eng: &Engine,
-    rec: &EditRecord,
-    inst: &Instance,
-    fit: FitRoom,
-    binned: bool,
-    stale: Cancel,
-    _: &crate::readback::OffTheUiThread,
-) -> Result<widgets::CurveHistogram, String> {
-    let input = InputInItsFrame(inst.id());
-    let frame = eng
-        .render_size_of(
-            Caller::Plan,
-            rec,
-            RenderRequest::full(RenderScale::SOURCE),
-            input,
-        )
-        .map_err(|e| e.to_string())?;
-    let hist_scale = RenderScale::fitting(HISTOGRAM_LONG_EDGE, frame);
-    let mut req = RenderRequest::full(hist_scale).develop_at(fit.develop_scale_of(frame));
-    if binned {
-        req = req.binned();
-    }
-    let (px, _) = eng
-        .render(rec, &Render::preview(req, stale).in_background(), input)
-        .map_err(render_failure)?;
-    let mut weights: Option<Vec<f32>> = None;
-    for m in (mask_path(rec, inst).into_iter().map(stack_at)).filter(|m| m.preset().is_none()) {
-        let ((size, mask), _) = eng
-            .render(
-                rec,
-                &Render::preview(req, stale).in_background(),
-                CoverageInItsFrame(m.id()),
-            )
-            .map_err(render_failure)?;
-        assert_eq!(
-            size, px.size,
-            "a record holding a frame-changing tool inside a mask is refused, so every mask covers the frame its tools read"
-        );
-        match &mut weights {
-            Some(w) => w.iter_mut().zip(&mask).for_each(|(w, m)| *w *= m),
-            None => weights = Some(mask),
-        }
-    }
-    Ok(widgets::compute_curve_histogram(&px, weights.as_deref()))
-}
-
-pub(crate) fn tool_is_set_over_a_histogram(def: &ToolDef) -> bool {
-    fn kind_is_set_over_a_histogram(kind: &ParamKind) -> bool {
-        match kind {
-            ParamKind::Curve { .. } | ParamKind::HueZones { .. } => true,
-            ParamKind::Struct { fields } => fields
-                .iter()
-                .any(|f| !f.hidden && kind_is_set_over_a_histogram(&f.kind)),
-            ParamKind::List { item, .. } => kind_is_set_over_a_histogram(item),
-            _ => false,
-        }
-    }
-    def.params
-        .iter()
-        .any(|p| !p.hidden && kind_is_set_over_a_histogram(&p.kind))
-}
-
-pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) -> EditRecord {
-    let Some(rendered_from_the_mask_on) = walk_entries(rec.stack(), |n, slot| match n {
-        Node::Mask(m) if m.id() == mask => ControlFlow::Break(
-            slot.levels()
-                .enumerate()
-                .flat_map(|(depth, l)| &l.entries()[l.index() + usize::from(depth > 0)..])
-                .map(StackEntry::id)
-                .collect::<Vec<_>>(),
-        ),
-        _ => ControlFlow::Continue(()),
-    }) else {
-        return rec;
-    };
-    rec.edit(eng.registry(), |rec| {
-        disable_all_but_geometry(eng, rec, &rendered_from_the_mask_on)
-    });
-    rec
-}
-
-fn disable_all_but_geometry(eng: &Engine, rec: &mut RecordEdit<'_>, entries: &[InstanceId]) {
-    for &id in entries {
-        if let Some(i) = rec.find_mut(id) {
-            if !eng
-                .registry()
-                .tool(i.tool())
-                .is_some_and(|d| d.is_geometry())
-            {
-                i.set_enabled(false);
-            }
-        } else if let Some(m) = rec.find_mask_stack_mut(id) {
-            m.enabled = false;
-        }
-    }
-}
-
-pub(crate) fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
-    let mut orig = rec.clone();
-    let top: Vec<InstanceId> = rec.stack().iter().map(StackEntry::id).collect();
-    orig.edit(eng.registry(), |orig| {
-        disable_all_but_geometry(eng, orig, &top)
-    });
-    orig
-}
-
-pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
-    s.clock = clock;
-    let mut polling = Polling {
-        clock,
-        tx,
-        stale_zoom_tiles: ZoomTiles::Refreshing,
-    };
-    Needs::all(POLLED.iter().map(|owner| (owner.poll)(s, &mut polling))).answer(polling.tx)
-}
-
-struct Polling<'t> {
-    clock: f64,
-    tx: &'t mut Tx,
-    stale_zoom_tiles: ZoomTiles,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InFlight {
-    History,
-    PointerNudge,
-    PanelFling,
-    ThumbnailRetry,
-    Library,
-    BatchWaitsForTheEngine,
-    Bakes,
-    AiMasks,
-    AiBench,
-    ToolSources,
-    Luts,
-    Presets,
-    Variations,
-    SettingsWrite,
-    ValueEntryTap,
-    ChromeToggle,
-    ZoomAnimation,
-    StageMotion,
-    GuideFlash,
-    CropSettle,
-    Engine,
-    Open,
-    Tiles,
-    FitRefreshACommitAskedFor,
-    StaleZoomTiles,
-    FitResize,
-    Preview,
-    ProxyUpgrade,
-    LookWhileZoomed,
-    LookBuild,
-    Original,
-    CurveHistograms,
-    PreviewSettle,
-    Export,
-    Eyedropper,
-    AreaOfAPickedColor,
-    Masks,
-}
-
-struct Polled {
-    poll: fn(&mut State, &mut Polling) -> Needs,
-    owes: fn(&State) -> Option<InFlight>,
-}
-
-const ONLY_REACTS_WITHIN_THE_POLL: fn(&State) -> Option<InFlight> = |_| None;
-
-const WAITS_ONLY_FOR_THE_USER: fn(&State) -> Option<InFlight> = |_| None;
-
-const A_TOAST_LEAVING_ON_ITS_TIMER_IS_NOT_WORK: fn(&State) -> Option<InFlight> = |_| None;
-
-const WAITS_ON_RENDERS_OTHER_OWNERS_OWE: fn(&State) -> Option<InFlight> = |_| None;
-
-const POLLED: &[Polled] = &[
-    Polled {
-        poll: |s, p| history::poll(s, p.tx),
-        owes: |s| {
-            s.session
-                .doc
-                .history()
-                .waits_for_a_cancelled_gesture()
-                .then_some(InFlight::History)
-        },
-    },
-    Polled {
-        poll: |s, p| widgets::pointer_slider::settle_nudge(s, p.tx),
-        owes: |s| {
-            s.desk
-                .pointer_nudge
-                .is_some()
-                .then_some(InFlight::PointerNudge)
-        },
-    },
-    Polled {
-        poll: |s, p| poll_panel_fling(s, p.clock, p.tx),
-        owes: |s| s.panel_fling.running().then_some(InFlight::PanelFling),
-    },
-    Polled {
-        poll: |s, p| library_ui::poll(s, p.clock, p.tx),
-        owes: library_ui::owes,
-    },
-    Polled {
-        poll: |s, p| library_ui::poll_the_batch(s, p.tx),
-        owes: |s| {
-            library_ui::a_batch_waits_for_the_engine(s).then_some(InFlight::BatchWaitsForTheEngine)
-        },
-    },
-    Polled {
-        poll: |s, p| crate::bakes::poll(s, p.tx),
-        owes: |s| s.bakes.in_flight().then_some(InFlight::Bakes),
-    },
-    Polled {
-        poll: |s, p| ai_masks::poll(s, p.clock, p.tx),
-        owes: |s| s.ai.in_flight().then_some(InFlight::AiMasks),
-    },
-    Polled {
-        poll: |s, _| crate::ai_bench::poll(s),
-        owes: |s| s.ai_bench.in_flight().then_some(InFlight::AiBench),
-    },
-    Polled {
-        poll: |s, _| crate::tool_sources::poll(s),
-        owes: |s| s.sources.in_flight().then_some(InFlight::ToolSources),
-    },
-    Polled {
-        poll: |s, p| crate::settings_writer::poll(s, p.clock, p.tx),
-        owes: |s| {
-            s.app_data
-                .writer
-                .owes_a_write()
-                .then_some(InFlight::SettingsWrite)
-        },
-    },
-    Polled {
-        poll: |s, _| crate::desktop::tool_list::keep_a_tool_open_in_each_open_section(s),
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
-        poll: |s, _| pending_guides::poll(s),
-        owes: WAITS_ONLY_FOR_THE_USER,
-    },
-    Polled {
-        poll: |s, _| crate::lifecycle::trim_once_memory_ran_low(s),
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
-        poll: |s, p| value_entry::open_a_single_tap_whose_window_passed(s, p.clock),
-        owes: |s| {
-            s.matrix_taps
-                .waits_out_a_single_tap()
-                .then_some(InFlight::ValueEntryTap)
-        },
-    },
-    Polled {
-        poll: |s, p| poll_chrome_toggle(s, p.clock),
-        owes: |s| {
-            s.session
-                .taps
-                .chrome_toggle_asked()
-                .then_some(InFlight::ChromeToggle)
-        },
-    },
-    Polled {
-        poll: |s, p| poll_zoom_animation(s, p.clock, p.tx),
-        owes: |s| {
-            s.session
-                .view
-                .animation()
-                .is_some()
-                .then_some(InFlight::ZoomAnimation)
-        },
-    },
-    Polled {
-        poll: |s, p| poll_stage_motion(s, p.clock),
-        owes: |s| {
-            s.session
-                .stage
-                .anim
-                .is_some()
-                .then_some(InFlight::StageMotion)
-        },
-    },
-    Polled {
-        poll: |s, p| {
-            let visible = s.toasts_can_be_seen();
-            s.toasts.expire(p.clock, visible, p.tx)
-        },
-        owes: A_TOAST_LEAVING_ON_ITS_TIMER_IS_NOT_WORK,
-    },
-    Polled {
-        poll: |s, p| poll_guide_selection(s, p.clock),
-        owes: |s| s.session.guides.flashing().then_some(InFlight::GuideFlash),
-    },
-    Polled {
-        poll: |s, p| poll_crop(s, p.clock, p.tx),
-        owes: |s| {
-            s.session
-                .view
-                .crop
-                .settle
-                .is_some()
-                .then_some(InFlight::CropSettle)
-        },
-    },
-    Polled {
-        poll: |s, _| render_once_the_geometry_drag_ends(s),
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
-        poll: |s, p| {
-            p.stale_zoom_tiles = notice_stale_zoom_tiles(s);
-            Needs::NOTHING
-        },
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
-        poll: |s, _| poll_the_engine(s),
-        owes: |s| s.startup.in_flight().then_some(InFlight::Engine),
-    },
-    Polled {
-        poll: |s, _| poll_the_open(s),
-        owes: |s| s.open_in_flight().then_some(InFlight::Open),
-    },
-    Polled {
-        poll: |s, p| crate::photo_loader::poll(s, p.clock, p.tx),
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
-        poll: |s, _| land_tiles(s),
-        owes: |s| match (s.tile_worker.is_busy(), a_fit_refresh_is_due(s)) {
-            (true, _) => Some(InFlight::Tiles),
-            (false, true) => Some(InFlight::FitRefreshACommitAskedFor),
-            (false, false) => None,
-        },
-    },
-    Polled {
-        poll: |s, p| poll_the_preview(s, &mut p.stale_zoom_tiles),
-        owes: |s| (s.session.jobs.rendered.in_flight()).then_some(InFlight::Preview),
-    },
-    Polled {
-        poll: |s, _| land_the_proxy_upgrade(s),
-        owes: |s| {
-            (s.session.jobs.proxy_upgrade.in_flight() || s.session.shown.uses_binned_stage)
-                .then_some(InFlight::ProxyUpgrade)
-        },
-    },
-    Polled {
-        poll: |s, _| render_once_the_settled_preview_owes_more_readbacks(s),
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
-        poll: |s, _| follow_the_look_of_the_zoomed_photo(s),
-        owes: |s| {
-            s.session
-                .jobs
-                .look_while_zoomed
-                .job
-                .in_flight()
-                .then_some(InFlight::LookWhileZoomed)
-        },
-    },
-    Polled {
-        poll: |s, _| crate::desktop::scopes::build_what_the_look_shows(s),
-        owes: |s| {
-            s.session
-                .jobs
-                .look_builds
-                .in_flight()
-                .then_some(InFlight::LookBuild)
-        },
-    },
-    Polled {
-        poll: |s, _| land_the_original(s),
-        owes: |s| (s.session.original.in_flight()).then_some(InFlight::Original),
-    },
-    Polled {
-        poll: |s, _| crate::curve_histograms::poll(s),
-        owes: |s| {
-            s.session
-                .jobs
-                .curve_histograms
-                .in_flight()
-                .then_some(InFlight::CurveHistograms)
-        },
-    },
-    Polled {
-        poll: |s, p| show_the_render_indicator_once_slow(s, p.clock, p.tx),
-        owes: WAITS_ON_RENDERS_OTHER_OWNERS_OWE,
-    },
-    Polled {
-        poll: |s, p| settle_the_preview(s, p.clock, p.tx),
-        owes: |s| {
-            s.preview_asks
-                .settle_is_pending()
-                .then_some(InFlight::PreviewSettle)
-        },
-    },
-    Polled {
-        poll: |s, p| crate::fit_size::resize_the_fit_once_the_stage_settled(s, p.clock, p.tx),
-        owes: |s| s.a_fit_resize_is_owed().then_some(InFlight::FitResize),
-    },
-    Polled {
-        poll: |s, _| crate::export_ui::poll(s),
-        owes: |s| s.exporting.in_flight().then_some(InFlight::Export),
-    },
-    Polled {
-        poll: |s, p| refresh_stale_zoom_tiles(s, p.stale_zoom_tiles),
-        owes: |s| zoom_tiles_are_stale(s).then_some(InFlight::StaleZoomTiles),
-    },
-    Polled {
-        poll: |s, p| eyedropper::poll(s, p.tx),
-        owes: |s| s.eyedropper.in_flight().then_some(InFlight::Eyedropper),
-    },
-    Polled {
-        poll: |s, p| crate::color_pick::poll(s, p.tx),
-        owes: |s| (s.color_pick.in_flight()).then_some(InFlight::AreaOfAPickedColor),
-    },
-    Polled {
-        poll: |s, p| masks::poll(s, p.tx),
-        owes: |s| s.masks.in_flight().then_some(InFlight::Masks),
-    },
-    Polled {
-        poll: |s, _| crate::luts::poll(s),
-        owes: |s| s.luts.in_flight().then_some(InFlight::Luts),
-    },
-    Polled {
-        poll: |s, _| crate::presets::poll(s),
-        owes: |s| s.presets.in_flight().then_some(InFlight::Presets),
-    },
-    Polled {
-        poll: |s, _| crate::variations::poll(s),
-        owes: |s| s.variations.in_flight().then_some(InFlight::Variations),
-    },
-    Polled {
-        poll: |s, _| s.hide_render_indicator_once_idle(),
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-    Polled {
-        poll: |s, p| {
-            crate::haptics::poll(s, p.tx);
-            Needs::NOTHING
-        },
-        owes: ONLY_REACTS_WITHIN_THE_POLL,
-    },
-];
-
-impl State {
-    pub(crate) fn in_flight(&self) -> impl Iterator<Item = InFlight> + '_ {
-        POLLED.iter().filter_map(|owner| (owner.owes)(self))
-    }
-
-    pub(crate) fn anything_in_flight(&self) -> bool {
-        self.in_flight().next().is_some()
-    }
-}
-
-fn show_the_render_indicator_once_slow(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
+pub(crate) fn show_the_render_indicator_once_slow(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
     if s.session.jobs.slow_render.take_due(clock, tx).is_none()
         || !s.has_preview
         || !s.any_render_in_flight()
@@ -2062,7 +1455,7 @@ fn show_the_render_indicator_once_slow(s: &mut State, clock: f64, tx: &mut Tx) -
     Needs::REBUILD
 }
 
-fn settle_the_preview(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
+pub(crate) fn settle_the_preview(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
     let settle = s.preview_asks.take_settle(clock, tx);
     if settle == Settle::NotDue {
         return Needs::NOTHING;
@@ -2076,7 +1469,7 @@ fn settle_the_preview(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
     Needs::REBUILD
 }
 
-fn poll_the_preview(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
+pub(crate) fn poll_the_preview(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
     let landed = land_the_fit(s, stale_zoom_tiles);
     if s.preview_asks.deferred_is_due(
         s.session.jobs.rendered.is_pending(),
@@ -2197,7 +1590,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
     Needs::REBUILD
 }
 
-fn land_the_proxy_upgrade(s: &mut State) -> Needs {
+pub(crate) fn land_the_proxy_upgrade(s: &mut State) -> Needs {
     let Some(r) = s.session.jobs.proxy_upgrade.take() else {
         return Needs::NOTHING;
     };
@@ -2237,7 +1630,7 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
     Needs::REBUILD
 }
 
-fn follow_the_look_of_the_zoomed_photo(s: &mut State) -> Needs {
+pub(crate) fn follow_the_look_of_the_zoomed_photo(s: &mut State) -> Needs {
     let landed = land_the_look_of_the_zoomed_photo(s);
     s.ask_the_look_of_the_zoomed_photo();
     landed
@@ -2260,7 +1653,7 @@ fn land_the_look_of_the_zoomed_photo(s: &mut State) -> Needs {
     }
 }
 
-fn land_the_original(s: &mut State) -> Needs {
+pub(crate) fn land_the_original(s: &mut State) -> Needs {
     match s.session.original.land() {
         None => return Needs::NOTHING,
         Some(Ok(())) => {}
@@ -2276,7 +1669,7 @@ enum AskedAs {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ZoomTiles {
+pub(crate) enum ZoomTiles {
     Stale,
     Refreshing,
 }
@@ -2290,7 +1683,7 @@ fn the_zoomed_view_is_at_rest(s: &State) -> bool {
         && s.session.stage.anim.is_none()
 }
 
-fn zoom_tiles_are_stale(s: &State) -> bool {
+pub(crate) fn zoom_tiles_are_stale(s: &State) -> bool {
     the_zoomed_view_is_at_rest(s)
         && !s.session.original.holding()
         && !s.session.original.armed()
@@ -2320,7 +1713,7 @@ fn the_margin_rings_around(
     [above, below, left, right].into_iter().flatten()
 }
 
-fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
+pub(crate) fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
     if !the_zoomed_view_is_at_rest(s) {
         return ZoomTiles::Refreshing;
     }
@@ -2333,7 +1726,7 @@ fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
     }
 }
 
-fn refresh_stale_zoom_tiles(s: &mut State, seen: ZoomTiles) -> Needs {
+pub(crate) fn refresh_stale_zoom_tiles(s: &mut State, seen: ZoomTiles) -> Needs {
     if seen == ZoomTiles::Refreshing
         || s.session.jobs.rendered.is_pending()
         || s.tile_worker.is_busy()
@@ -2341,30 +1734,6 @@ fn refresh_stale_zoom_tiles(s: &mut State, seen: ZoomTiles) -> Needs {
         return Needs::NOTHING;
     }
     s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
-    Needs::REBUILD
-}
-
-fn poll_the_engine(s: &mut State) -> Needs {
-    let lost = s.gpu_lost();
-    if lost {
-        s.engine_lost();
-    }
-    let Some(r) = s.startup.take() else {
-        return Needs::rebuild_if(lost);
-    };
-    match r {
-        Ok(eng) => s.set_engine(eng),
-        Err(e) => s.engine_cannot_start(e),
-    }
-    Needs::REBUILD
-}
-
-fn poll_the_open(s: &mut State) -> Needs {
-    let embedded = s.poll_the_embedded_preview();
-    let Some(r) = s.opening.as_mut().and_then(|o| o.opened.take()) else {
-        return embedded;
-    };
-    s.open_result(r);
     Needs::REBUILD
 }
 
@@ -2383,7 +1752,7 @@ pub(crate) enum CommitBy {
     TilesStagedEarlier,
 }
 
-fn a_fit_refresh_is_due(s: &State) -> bool {
+pub(crate) fn a_fit_refresh_is_due(s: &State) -> bool {
     s.session.rendered.a_commit_wants_the_fit_refreshed && !s.session.original.holding()
 }
 
@@ -2514,7 +1883,7 @@ pub(crate) fn land_tiles(s: &mut State) -> Needs {
     Needs::REBUILD
 }
 
-fn poll_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
+pub(crate) fn poll_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
     Needs::all([
         follow_a_changed_crop_view(s, tx),
         Needs::rebuild_if(crop_frame::commit_orphaned_draft(s, clock, tx)),
@@ -2585,7 +1954,7 @@ fn settle_the_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
     Needs::REBUILD
 }
 
-fn render_once_the_geometry_drag_ends(s: &mut State) -> Needs {
+pub(crate) fn render_once_the_geometry_drag_ends(s: &mut State) -> Needs {
     if s.session.drags.geometry.is_none()
         || history::gesture_live(s)
         || s.session.guides.drag().is_some()
@@ -2596,7 +1965,7 @@ fn render_once_the_geometry_drag_ends(s: &mut State) -> Needs {
     Needs::REBUILD
 }
 
-fn render_once_the_settled_preview_owes_more_readbacks(s: &mut State) -> Needs {
+pub(crate) fn render_once_the_settled_preview_owes_more_readbacks(s: &mut State) -> Needs {
     let settled = !s.session.doc.gesture_running() && s.session.drags.geometry.is_none();
     if !settled || !s.has_preview || s.zoom().is_zoomed() {
         return Needs::NOTHING;
