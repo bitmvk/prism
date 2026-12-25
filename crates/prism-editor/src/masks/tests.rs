@@ -222,8 +222,11 @@ fn strokes(s: &State) -> Vec<prism_core::shared::Shared<Stroke>> {
 
 pub(crate) fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
     let s = &rt.state;
-    let handles =
-        mapping_of(s).handles(s.engine.get().unwrap(), StageRect::of_xywh(photo_rect(rt)));
+    let handles = mapping_of(s).handles(
+        s,
+        s.engine.get().unwrap(),
+        StageRect::of_xywh(photo_rect(rt)),
+    );
     let p = handles
         .into_iter()
         .find(|(h, _)| h == id)
@@ -237,7 +240,7 @@ fn centre_handle(rt: &Rt, id: InstanceId) -> (f32, f32) {
     let eng = s.engine.get().unwrap();
     let map = Mapping::new(eng, s.session.doc.snapshot().unwrap(), id).unwrap();
     let p = map
-        .handles(eng, StageRect::of_xywh(photo_rect(rt)))
+        .handles(s, eng, StageRect::of_xywh(photo_rect(rt)))
         .into_iter()
         .find(|(h, _)| h == "center")
         .expect("handle")
@@ -1158,6 +1161,31 @@ fn a_stroke_hook_that_fails_halfway_puts_the_layer_back_and_leaves_no_gesture_op
         rt.state.session.doc.history().len(Dir::Undo),
         steps_before,
         "a failed stroke leaves no undo step"
+    );
+}
+
+#[test]
+fn a_gradient_whose_handles_hook_fails_says_so() {
+    let mut gradient = crate::app_tests::builtin_variant("bitmvk.mask.linear");
+    gradient
+        .callbacks
+        .set_handles(std::sync::Arc::new(|_, _, _| {
+            Err("no idea where they are".to_string().into())
+        }));
+    let mut rt = opened();
+    replace_a_tool(&mut rt, gradient);
+    add(&mut rt, "bitmvk.mask.linear");
+    settled(&mut rt);
+    let reason = (rt.state.hook_failures.borrow())
+        .latest_reason(
+            &ToolId::new("bitmvk.mask.linear"),
+            Hook::Handles,
+            prism_core::tool::HookFault::Errored,
+        )
+        .map(str::to_string);
+    assert!(
+        reason.is_some_and(|r| r.contains("no idea where they are")),
+        "the failure is reported"
     );
 }
 
@@ -2547,7 +2575,7 @@ fn a_disabled_gradients_handles_are_not_draggable() {
     let before = center(&rt);
     let r = photo_rect(&rt);
     let eng = rt.state.engine.cloned().unwrap();
-    let handles = mapping_of(&rt.state).handles(&eng, StageRect::of_xywh(r));
+    let handles = mapping_of(&rt.state).handles(&rt.state, &eng, StageRect::of_xywh(r));
     let at = handles.iter().find(|(h, _)| h == "center").unwrap().1;
     drag(&mut rt, (at.x, at.y), (at.x + 40.0, at.y + 10.0));
     settled(&mut rt);

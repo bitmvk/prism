@@ -1661,11 +1661,19 @@ fn frame_in_points(eng: &Engine, rec: &EditRecord) -> Option<Rect> {
     Some(Rect::from_size(px.w as f32 / long, px.h as f32 / long))
 }
 
-fn handles_centre(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<UvPt> {
+fn handles_of(
+    s: &State,
+    eng: &Engine,
+    rec: &EditRecord,
+    id: InstanceId,
+) -> Vec<prism_core::engine::ScreenHandle> {
+    s.unless_a_hook_failed(eng.registry(), eng.handles(Caller::Gesture, rec, id))
+        .unwrap_or_default()
+}
+
+fn handles_centre(s: &State, eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<UvPt> {
     let frame_pt = frame_in_points(eng, rec)?;
-    let handles = eng
-        .handles(Caller::Gesture, rec, inst.id())
-        .unwrap_or_default();
+    let handles = handles_of(s, eng, rec, inst.id());
     let at = |id: &str| {
         handles
             .iter()
@@ -1842,7 +1850,7 @@ fn poll_pins(s: &mut State) -> bool {
             None => found.push(Pin { key, at: None }),
             Some(PinSource::Handles(inst)) => found.push(Pin {
                 key,
-                at: handles_centre(&eng, rec, inst),
+                at: handles_centre(s, &eng, rec, inst),
             }),
             Some(PinSource::Centroid) if render.is_none() => render = Some(key),
             Some(PinSource::Centroid) => {}
@@ -1923,21 +1931,15 @@ impl Mapping {
         (p.x.is_finite() && p.y.is_finite()).then_some(p)
     }
 
-    fn handles(&self, eng: &Engine, img: StageRect) -> Vec<(String, StagePt)> {
-        let handles = eng
-            .handles(Caller::Gesture, &self.rec, self.id)
-            .unwrap_or_default();
-        handles
+    fn handles(&self, s: &State, eng: &Engine, img: StageRect) -> Vec<(String, StagePt)> {
+        handles_of(s, eng, &self.rec, self.id)
             .into_iter()
             .map(|h| (h.id, widgets::image_to_local(h.at, self.frame_pt, img)))
             .collect()
     }
 
-    fn handles_uv(&self, eng: &Engine) -> Vec<(String, UvPt)> {
-        let handles = eng
-            .handles(Caller::Gesture, &self.rec, self.id)
-            .unwrap_or_default();
-        handles
+    fn handles_uv(&self, s: &State, eng: &Engine) -> Vec<(String, UvPt)> {
+        handles_of(s, eng, &self.rec, self.id)
             .into_iter()
             .map(|h| (h.id, uv_in_frame(h.at, self.frame_pt)))
             .collect()
@@ -2302,7 +2304,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
     let img = s
         .zoom()
         .image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
-    let handles = map.handles(&eng, img);
+    let handles = map.handles(s, &eng, img);
     let hit = hit_handle(&handles, StagePt::at_drag(d));
     let place = s
         .masks

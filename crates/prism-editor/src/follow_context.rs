@@ -5,7 +5,7 @@ use std::sync::Arc;
 use prism_core::edit::{
     EditRecord, Instance, InstanceId, Node, RecordEdit, Role, StackEntry, walk_entries,
 };
-use prism_core::error::{EngineError, ToolFailure};
+use prism_core::error::EngineError;
 use prism_core::tool::{Caller, Ctx, Hook, HookFailure, HookFault, HookOutcome, ToolId};
 use prism_core::{Engine, Params};
 
@@ -49,17 +49,8 @@ impl ContextsAt {
 }
 
 fn context_not_worked_out(error: EngineError) -> WhyNotFollowed {
-    let fault = match &error {
-        EngineError::Tool {
-            failure: ToolFailure::Hook(failure),
-            ..
-        }
-        | EngineError::InstanceFailed {
-            failure: ToolFailure::Hook(failure),
-            ..
-        } => failure.fault,
-        _ => HookFault::Errored,
-    };
+    let fault = crate::hook_failures::failed_hook(&error)
+        .map_or(HookFault::Errored, |(_, failure)| failure.fault);
     WhyNotFollowed::ContextNotWorkedOut {
         fault,
         error: error.to_string(),

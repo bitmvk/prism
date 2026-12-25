@@ -637,7 +637,7 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
 
 fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) -> El {
     let lines = s.line_layer(lay);
-    let unit = map.handles_uv(&eng);
+    let unit = map.handles_uv(s, &eng);
     let place = move |img: crate::geometry::StageRect| -> Vec<(String, crate::geometry::StagePt)> {
         unit.iter()
             .map(|(id, p)| (id.clone(), img.at_uv(*p)))
