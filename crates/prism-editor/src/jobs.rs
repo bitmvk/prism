@@ -27,10 +27,7 @@ impl AppWake {
     }
 
     pub(crate) fn background<T: Send + 'static>(&self) -> Background<T> {
-        Background {
-            latest: Latest::new(self.waker()),
-            answer_not_taken: AtomicBool::new(false),
-        }
+        Background(Latest::new(self.waker()))
     }
 
     pub(crate) fn pool<K: Clone + PartialEq + Send + 'static, T: Send + 'static>(
@@ -42,38 +39,28 @@ impl AppWake {
     }
 }
 
-pub(crate) struct Background<T: Send + 'static> {
-    latest: Latest<T>,
-    answer_not_taken: AtomicBool,
-}
+pub(crate) struct Background<T: Send + 'static>(Latest<T>);
 
 impl<T: Send + 'static> Background<T> {
     pub(crate) fn request(&self, work: impl FnOnce() -> T + Send + 'static) {
-        self.answer_not_taken.store(true, Ordering::SeqCst);
-        self.latest
+        self.0
             .request((), crate::test_seam::carried(move |()| work()));
     }
 
     pub(crate) fn take(&self) -> Option<T> {
-        let settled_before_taking = !self.latest.is_pending();
-        let answer = self.latest.take();
-        if answer.is_some() || settled_before_taking {
-            self.answer_not_taken.store(false, Ordering::SeqCst);
-        }
-        answer
+        self.0.take()
     }
 
     pub(crate) fn is_pending(&self) -> bool {
-        self.latest.is_pending()
+        self.0.is_pending()
     }
 
     pub(crate) fn in_flight(&self) -> bool {
-        self.latest.is_pending() || self.answer_not_taken.load(Ordering::SeqCst)
+        self.0.is_busy()
     }
 
     pub(crate) fn cancel(&self) {
-        self.answer_not_taken.store(false, Ordering::SeqCst);
-        self.latest.cancel();
+        self.0.cancel();
     }
 }
 
@@ -165,6 +152,10 @@ impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
 
     pub(crate) fn clear(&self) {
         lock(&self.shared.queue).clear();
+    }
+
+    pub(crate) fn queued(&self) -> usize {
+        lock(&self.shared.queue).len()
     }
 
     pub(crate) fn take_done(&self) -> Vec<(K, Result<T, String>)> {

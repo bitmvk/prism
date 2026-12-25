@@ -368,7 +368,7 @@ fn queue_meta_to_read(s: &mut State) {
     if !s.lib.library.has_meta_to_read() {
         return;
     }
-    let queued = s.lib.desk.meta_jobs.with_queue(|q| q.len());
+    let queued = s.lib.desk.meta_jobs.queued();
     if queued > META_QUEUED_REFILLED_BELOW {
         return;
     }
