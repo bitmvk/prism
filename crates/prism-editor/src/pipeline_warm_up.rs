@@ -104,6 +104,14 @@ fn warm_then_wake_the_app_to_put_the_pipelines_on_disk(
         || Ok(warm_while_the_engine_is_quiet(eng, stopped)),
         |panic| panic,
     );
+    wake_the_app_to_put_the_pipelines_on_disk(warmed, stopped, wake);
+}
+
+fn wake_the_app_to_put_the_pipelines_on_disk(
+    warmed: Result<PipelinesWarmed, String>,
+    stopped: &AtomicBool,
+    wake: &crate::jobs::AppWake,
+) {
     let compiled_pipelines = match warmed {
         Ok(warmed) => warmed.compiled > 0,
         Err(panic) => {
@@ -112,6 +120,7 @@ fn warm_then_wake_the_app_to_put_the_pipelines_on_disk(
         }
     };
     if compiled_pipelines
+        && !stopped.load(Ordering::Acquire)
         && let Err(panic) = crate::render::guard(
             || {
                 wake.wake();
@@ -269,6 +278,19 @@ mod tests {
                 &AtomicBool::new(true),
                 wake,
             )
+        });
+        assert_eq!(woken, 0);
+    }
+
+    #[test]
+    fn a_warm_up_let_go_after_it_compiled_some_pipelines_leaves_the_app_asleep() {
+        let warmed = PipelinesWarmed {
+            compiled: 3,
+            panicked: 0,
+            stopped_early: true,
+        };
+        let woken = times_the_app_is_woken_by(|wake| {
+            wake_the_app_to_put_the_pipelines_on_disk(Ok(warmed), &AtomicBool::new(true), wake)
         });
         assert_eq!(woken, 0);
     }
