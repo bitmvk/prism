@@ -2734,14 +2734,12 @@ fn the_host_type_declarations_compile_and_name_every_hook() {
 }
 
 fn pool_vm() -> Vm {
-    load_hooks(
-        &tool(
-            "t.pool",
-            "return { reach = function() return { render_px = 1 } end }",
-        )
-        .unwrap(),
+    let def = tool(
+        "t.pool",
+        "return { reach = function() return { render_px = 1 } end }",
     )
-    .unwrap()
+    .unwrap();
+    load_hooks(&def, &Compiled::of(def.luau.as_ref().unwrap())).unwrap()
 }
 
 fn leased_numbers(leases: &[VmLease<'_>]) -> Vec<usize> {
