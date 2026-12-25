@@ -634,3 +634,186 @@ fn run_passes_declare_what_they_use() {
     )
     .unwrap();
 }
+
+const FIELDS_OF_EVERY_KIND_A_LIST_HOLDS: &str = r#"[
+    { key = "amount", label = "Amount", kind = { float = { default = 0.0, min = -1.0, max = 1.0, unit = "plain" } } },
+    { key = "count", label = "Count", kind = { int = { default = 0, min = -9, max = 9 } } },
+    { key = "on", label = "On", kind = { bool = { default = false } } },
+    { key = "mode", label = "Mode", kind = { enum = { default = "a", options = [{ key = "a", label = "A" }, { key = "b", label = "B" }, { key = "c", label = "C" }] } } },
+    { key = "band", label = "Band", kind = { range = { default = { lo = 0.0, hi = 1.0, feather = 0.0 } } } },
+    { key = "wheel", label = "Wheel", kind = { wheel = {} } },
+    { key = "tint", label = "Tint", kind = { color = { default = [0.0, 0.0, 0.0] } } },
+    { key = "at", label = "At", kind = { point = { default = { x = 0.0, y = 0.0 }, unit = "long_edge_fraction" } } },
+    { key = "area", label = "Area", kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 1.0, y = 1.0 } }, unit = "long_edge_fraction" } } },
+    { key = "matrix", label = "Matrix", kind = { matrix3 = {} } },
+    { key = "inner", label = "Inner", kind = { struct = { fields = [
+        { key = "last", label = "Last", kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } } },
+    ] } } },
+]"#;
+
+const ONE_WHERE_A_LIST_ITEM_EQUALS_THE_PARAM: &str = "\
+fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
+    let item = group_items_item(p.group.items, 1u);
+    let one = p.one;
+    let turned = item.matrix - one.matrix;
+    let equal = item.amount == one.amount && item.count == one.count && item.on == one.on && item.mode == one.mode
+        && all(vec3f(item.band.lo, item.band.hi, item.band.feather) == vec3f(one.band.lo, one.band.hi, one.band.feather))
+        && all(vec3f(item.wheel.hue, item.wheel.sat, item.wheel.lum) == vec3f(one.wheel.hue, one.wheel.sat, one.wheel.lum))
+        && all(item.wheel.tint == one.wheel.tint) && all(item.tint == one.tint) && all(item.at == one.at)
+        && all(item.area == one.area) && item.inner.last == one.inner.last
+        && all(turned[0] == vec3f(0.0)) && all(turned[1] == vec3f(0.0)) && all(turned[2] == vec3f(0.0))
+        && p.group.items.count == 3u && one.count == -4 && one.mode == 2u;
+    return vec4f(vec3f(select(0.0, 1.0, equal)), 1.0);
+}
+";
+
+fn pixel_tool(params: &str, shader: &str) -> ToolDef {
+    let toml = prism_core::package::in_this_package_format(&format!(
+        "id = \"test.lists\"\nversion = 1\nname = \"Lists\"\nicon = \"icon.svg\"\n\
+         [kind]\ntype = \"pixel\"\nwgsl = \"shader.wgsl\"\n{params}"
+    ));
+    let files = [
+        ("tool.toml", toml.as_str()),
+        ("icon.svg", "<svg/>"),
+        ("shader.wgsl", shader),
+    ];
+    ToolDef::from_files(&|n| {
+        (files.iter())
+            .find(|(f, _)| *f == n)
+            .map(|(_, t)| t.as_bytes().to_vec())
+    })
+    .unwrap()
+}
+
+fn written_by_the_shader(eng: &Engine, rec: &EditRecord) -> Vec<[f32; 4]> {
+    let whole = RenderRequest::full(RenderScale::SOURCE);
+    let asked = Render::preview(whole, prism_core::render::NEVER_STALE);
+    (eng.render(rec, &asked, prism_core::render::Working)
+        .unwrap()
+        .0)
+        .data
+}
+
+#[test]
+fn a_list_item_reads_like_the_same_value_in_a_param() {
+    use prism_core::geom::{Mat3, Pt, Rect};
+    use prism_core::params::{ParamValue, RangeVal, WheelVal};
+    let params = format!(
+        "[[params]]\nkey = \"one\"\nlabel = \"One\"\nkind = {{ struct = {{ fields = {FIELDS_OF_EVERY_KIND_A_LIST_HOLDS} }} }}\n\
+         [[params]]\nkey = \"group\"\nlabel = \"Group\"\nkind = {{ struct = {{ fields = [\
+         {{ key = \"items\", label = \"Items\", kind = {{ list = {{ default_len = 0, item = {{ struct = {{ fields = {FIELDS_OF_EVERY_KIND_A_LIST_HOLDS} }} }} }} }} }}] }} }}\n"
+    );
+    let def = pixel_tool(&params, ONE_WHERE_A_LIST_ITEM_EQUALS_THE_PARAM);
+    let default = (def.params.iter().next().expect("`one`").kind).default_value();
+    let set: Vec<(&str, ParamValue)> = vec![
+        ("amount", (-0.37f32).into()),
+        ("count", ParamValue::Int(-4)),
+        ("on", true.into()),
+        ("mode", ParamValue::Enum("c".into())),
+        (
+            "band",
+            ParamValue::Range(RangeVal {
+                lo: 0.1,
+                hi: 0.7,
+                feather: 0.05,
+            }),
+        ),
+        (
+            "wheel",
+            ParamValue::Wheel(WheelVal {
+                hue: 213.0,
+                sat: 0.6,
+                lum: -0.2,
+            }),
+        ),
+        ("tint", ParamValue::Color([0.2, 0.4, 0.9])),
+        ("at", ParamValue::Point(Pt::new(0.3, 0.6))),
+        (
+            "area",
+            ParamValue::Rect(Rect {
+                min: Pt::new(0.1, 0.2),
+                max: Pt::new(0.8, 0.9),
+            }),
+        ),
+        (
+            "matrix",
+            ParamValue::Matrix3(Mat3([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 10.0]])),
+        ),
+    ];
+    let ParamValue::Struct(mut fields) = default.clone() else {
+        panic!("a struct's value is a struct");
+    };
+    for (key, value) in set {
+        fields.insert(key.into(), value);
+    }
+    fields.insert(
+        "inner".into(),
+        ParamValue::Struct([("last".to_string(), 0.8f32.into())].into_iter().collect()),
+    );
+    let value = ParamValue::Struct(fields);
+    let eng = engine_with(vec![def]);
+    let mut rec = pattern_record(&eng, "list-items");
+    push(&eng, &mut rec, "test.lists", |p| {
+        p.set("one", value.clone());
+        set_field(
+            p,
+            "group",
+            "items",
+            ParamValue::List(vec![default.clone(), value, default]),
+        );
+    });
+    for px in written_by_the_shader(&eng, &rec) {
+        assert_eq!(px[0], 1.0, "every field of the item equals the param's");
+    }
+}
+
+#[test]
+fn a_list_without_a_struct_reads_one_value_per_item() {
+    let params = "[[params]]\nkey = \"levels\"\nlabel = \"Levels\"\nkind = { list = { default_len = 0, item = { float = { default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" } } } }\n";
+    let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {\n\
+                  \x20   return vec4f(levels_item(p.levels, 0u), levels_item(p.levels, 1u), levels_item(p.levels, 2u), 1.0);\n}\n";
+    let eng = engine_with(vec![pixel_tool(params, shader)]);
+    let mut rec = pattern_record(&eng, "list-of-floats");
+    let levels = [0.25f32, 0.5, 0.125];
+    push(&eng, &mut rec, "test.lists", |p| {
+        p.set(
+            "levels",
+            prism_core::ParamValue::List(levels.map(Into::into).to_vec()),
+        );
+    });
+    for px in written_by_the_shader(&eng, &rec) {
+        assert_eq!(px[..3], levels);
+    }
+}
+
+#[test]
+fn a_shader_may_not_declare_the_names_that_read_a_list() {
+    let params = "[[params]]\nkey = \"spots\"\nlabel = \"Spots\"\nkind = { list = { default_len = 0, item = { struct = { fields = [\
+                  { key = \"at\", label = \"At\", kind = { point = { default = { x = 0.0, y = 0.0 }, unit = \"long_edge_fraction\" } } }] } } } }\n";
+    for (declaration, name) in [
+        ("fn spots_item(i: u32) -> f32 { return 0.0; }", "spots_item"),
+        (
+            "struct Params_spots_item { at: vec2f }",
+            "Params_spots_item",
+        ),
+    ] {
+        let def = pixel_tool(params, &format!("// one\n{declaration}\n{APPLY}"));
+        let refused = Registry::new(DeviceLimits::MOBILE)
+            .add_tool(def)
+            .expect_err("the name is taken")
+            .to_string();
+        assert!(
+            refused.contains(name) && refused.contains("shader.wgsl:2"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn a_shader_reads_no_loose_number_of_the_data_buffer() {
+    let refused = refusal(
+        "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return vec4f(core_data_at(0u)); }\n",
+        &[],
+    );
+    assert!(refused.contains("core_data_at"), "{refused}");
+}

@@ -642,10 +642,66 @@ fn blob_accessors(key: &str, uniform: &str) -> String {
     )
 }
 
+fn item_of_each_list(name: &str, kind: &ParamKind, out: &mut Vec<(String, WTy)>) {
+    match kind {
+        ParamKind::List { item, .. } => {
+            let reader = format!("{name}_item");
+            let ty = kind_ty(item, &format!("Params_{reader}"));
+            out.push((reader, ty));
+        }
+        ParamKind::Struct { fields } => {
+            for field in fields {
+                item_of_each_list(&format!("{name}_{}", field.key), &field.kind, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn read_from_the_data_buffer(ty: &WTy, next: &mut usize) -> String {
+    let parts: Vec<String> = match ty {
+        WTy::Struct(_, fields) => (fields.iter())
+            .map(|(_, field)| read_from_the_data_buffer(field, next))
+            .collect(),
+        WTy::Array(item, n) => (0..*n)
+            .map(|_| read_from_the_data_buffer(item, next))
+            .collect(),
+        WTy::Mat3 => (0..3)
+            .map(|_| read_from_the_data_buffer(&WTy::Vec3, next))
+            .collect(),
+        _ => (0..ty.size() / size_of::<f32>())
+            .map(|_| {
+                let at = *next;
+                *next += 1;
+                format!("{GENERATED_PREFIX}data_at(at + {at}u)")
+            })
+            .collect(),
+    };
+    format!("{}({})", ty.name(), parts.join(", "))
+}
+
+fn list_item_reader(name: &str, item: &WTy) -> String {
+    format!(
+        "fn {name}(list: CoreDataRef, i: u32) -> {} {{\n\
+         \x20   let at = list.offset + i * list.stride;\n\
+         \x20   return {};\n\
+         }}\n",
+        item.name(),
+        read_from_the_data_buffer(item, &mut 0)
+    )
+}
+
 pub fn tool_decls(specs: &[ParamSpec], binding: u32, uniform: &str) -> (String, u32) {
     let ty = params_ty(specs);
     let mut decls = Vec::new();
     struct_decls(&ty, &mut decls);
+    let mut items = Vec::new();
+    for spec in specs {
+        item_of_each_list(&spec.key, &spec.kind, &mut items);
+    }
+    for (_, item) in &items {
+        struct_decls(item, &mut decls);
+    }
     let mut src = decls.join("\n");
     src.push_str(&format!(
         "\n@group({PARAMS_GROUP}) @binding({binding}) var<uniform> {uniform}: Params;\n"
@@ -664,6 +720,9 @@ pub fn tool_decls(specs: &[ParamSpec], binding: u32, uniform: &str) -> (String, 
         if let ToolTexture::Blob(key) = t {
             src.push_str(&blob_accessors(key, uniform));
         }
+    }
+    for (reader, item) in &items {
+        src.push_str(&list_item_reader(reader, item));
     }
     (src, 1 + textures.len() as u32)
 }
@@ -842,11 +901,16 @@ fn flatten_value(kind: &ParamKind, v: &ParamValue, out: &mut Vec<f32>) {
             out.push(uniform_index(options, key) as f32)
         }
         (_, V::Range(r)) => out.extend([r.lo, r.hi, r.feather]),
-        (_, V::Wheel(w)) => out.extend([w.hue, w.sat, w.lum]),
+        (_, V::Wheel(w)) => {
+            let [a, b] = oklab_tint_of_wheel(w.hue, w.sat);
+            out.extend([w.hue, w.sat, w.lum, a, b]);
+        }
         (_, V::Color(c)) => out.extend(c),
         (_, V::Point(p)) => out.extend([p.x, p.y]),
         (_, V::Rect(r)) => out.extend([r.min.x, r.min.y, r.max.x, r.max.y]),
-        (_, V::Matrix3(m)) => out.extend(m.0.iter().flatten().map(|&x| x as f32)),
+        (_, V::Matrix3(m)) => {
+            out.extend((0..3).flat_map(|column| m.0.map(|row| row[column] as f32)));
+        }
         (ParamKind::Struct { fields }, V::Struct(m)) => {
             for f in fields {
                 flatten_value(&f.kind, field_of(m, f), out);
@@ -1181,16 +1245,13 @@ const CONTENT_SHARED_BY_ALL_TOOLS: [&str; 3] = ["core_atlas", "core_luts", "core
 
 type IsStoredForItsReader = fn(&ParamKind) -> bool;
 
-const READERS_OF_STORED_PARAMS: [(&str, IsStoredForItsReader); 5] = [
+const READERS_OF_STORED_PARAMS: [(&str, IsStoredForItsReader); 4] = [
     ("core_curve", |kind| matches!(kind, ParamKind::Curve { .. })),
     ("core_gradient", |kind| {
         matches!(kind, ParamKind::Gradient { .. })
     }),
     ("core_lut3d", |kind| matches!(kind, ParamKind::Lut3d)),
     ("core_dab", |kind| matches!(kind, ParamKind::Strokes)),
-    ("core_data_at", |kind| {
-        matches!(kind, ParamKind::List { .. } | ParamKind::Strokes)
-    }),
 ];
 
 fn is_or_contains(kind: &ParamKind, wanted: IsStoredForItsReader) -> bool {

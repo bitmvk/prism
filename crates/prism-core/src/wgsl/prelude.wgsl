@@ -295,7 +295,7 @@ fn core_lut3d(l: CoreLut3d, rgb: vec3f) -> vec3f {
     return l.output_to_working * core_internal_lut_decode(l.output, mapped) * past_the_domain;
 }
 
-fn core_data_at(i: u32) -> f32 { return core_data[i]; }
+fn core_internal_data_at(i: u32) -> f32 { return core_data[i]; }
 
 fn core_dab(r: CoreDataRef, i: u32) -> CoreDab {
     let b = r.offset + i * r.stride;
