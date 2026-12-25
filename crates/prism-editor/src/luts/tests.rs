@@ -161,6 +161,12 @@ fn a_picked_lut_changes_the_photo_and_none_takes_it_off(layout: Layout, name: &s
         "the photo keeps the LUT's colors itself"
     );
 
+    rt.update(|s, _| pick(s, tool, ParamPath::key("lut"), swap));
+    assert!(
+        !rt.state.luts.in_flight(),
+        "the LUT that is on is not read again"
+    );
+
     tap(&mut rt, &strip_keys::none(ShelfKind::Luts));
     app_at_rest(&mut rt);
     assert_eq!(its_lut(&rt, tool), None);

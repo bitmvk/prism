@@ -444,6 +444,20 @@ fn a_built_in_preset_goes_on_the_photo_and_shows_as_picked() {
     assert_eq!(rt.state.presets.on_the_shelf(&preset), Some(id));
 }
 
+#[test]
+fn picking_the_preset_that_is_on_calls_off_the_pick_that_is_still_read() {
+    let (mut rt, _) = app("called-off", Layout::Phone);
+    let on = ShelfId::BuiltIn("teal_and_orange");
+    pick_and_wait(&mut rt, on);
+    rt.update(|s, _| {
+        pick(s, ShelfId::BuiltIn("blue_mono"));
+        pick(s, on);
+    });
+    at_rest(&mut rt);
+    let preset = of_the_photo(&rt.state).and_then(MaskStack::preset).unwrap();
+    assert_eq!(rt.state.presets.on_the_shelf(preset), Some(on));
+}
+
 fn starts_again(rt: &mut Runtime<State>, dir: &Path) {
     let failed = rt.state.app_data.writer.flush(0.0);
     assert!(failed.is_empty(), "{failed:?}");

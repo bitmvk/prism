@@ -303,6 +303,7 @@ pub(crate) fn pick(s: &mut State, id: ShelfId) {
     let dir = s.presets.dir.clone();
     let (preset, name) = (item.content.id.clone(), item.name.to_string());
     if of_the_photo(s).and_then(MaskStack::preset) == Some(&preset) {
+        s.presets.picked.cancel();
         return;
     }
     let session = s.session.id();

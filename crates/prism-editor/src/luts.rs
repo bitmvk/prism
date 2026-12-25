@@ -334,6 +334,10 @@ pub(crate) fn pick(s: &mut State, instance: InstanceId, path: ParamPath, id: She
     };
     let dir = s.luts.dir.clone();
     let lut = lut.content.as_a_photo_holds_it();
+    if chosen(s, instance, &path).as_ref() == Some(&lut) {
+        s.luts.picked.cancel();
+        return;
+    }
     let session = s.session.id();
     s.luts.picked.request(move || Picked {
         samples: samples(dir.as_deref(), &lut.samples),
