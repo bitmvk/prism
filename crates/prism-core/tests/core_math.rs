@@ -118,6 +118,39 @@ fn icc_write_parse_roundtrip() {
     assert!(ColorSpace::from_icc(b"not a profile").is_err());
 }
 
+#[test]
+fn a_profile_whose_curve_only_shares_its_slopes_with_srgb_keeps_its_own_curve() {
+    let curve = |b: f64, d: f64| IccParametric {
+        function: 3,
+        g: 2.4,
+        a: 1.0 / 1.055,
+        b,
+        c: 1.0 / 12.92,
+        d,
+        e: 0.0,
+        f: 0.0,
+    };
+    let read_back = |curve| {
+        let space = ColorSpace::new("test", Primaries::REC709, TransferFn::Parametric(curve));
+        ColorSpace::from_icc(&prism_core::icc::write(&space))
+            .unwrap()
+            .transfer
+    };
+    let srgb = curve(0.055 / 1.055, 0.04045);
+    assert_eq!(read_back(srgb), TransferFn::Srgb);
+    let as_the_first_srgb_profiles_had_it = curve(0.055 / 1.055, 0.03928);
+    assert_eq!(
+        read_back(as_the_first_srgb_profiles_had_it),
+        TransferFn::Srgb
+    );
+    for other in [curve(0.0, 0.04045), curve(0.055 / 1.055, 0.4)] {
+        let back = read_back(other);
+        for v in [0.1, 0.3, 0.7] {
+            assert!(close(back.decode(v), other.decode(v), 1e-4), "{other:?}");
+        }
+    }
+}
+
 const ICC_TAG_TABLE_STARTS_AT: usize = 132;
 const ICC_TAG_TABLE_ENTRY_BYTES: usize = 12;
 const ICC_XYZ_TAG_VALUES_START_AT: usize = 8;
