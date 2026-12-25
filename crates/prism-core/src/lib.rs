@@ -41,6 +41,7 @@ mod shared_constants;
 pub mod source;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
+pub mod tiff_reader;
 pub mod tool;
 pub mod util;
 mod warp;
@@ -64,8 +65,8 @@ pub use error::{
 };
 pub use exec::Region;
 pub use export::{
-    Codec, ExportDepth, ExportEncoder, ExportError, ExportImage, ExportPixels, ExportSize,
-    ExportSpace, SharpenAmount, SharpenMedium, Sharpening,
+    Codec, ExportDepth, ExportError, ExportImage, ExportPixels, ExportSize, ExportSpace,
+    SharpenAmount, SharpenMedium, Sharpening,
 };
 pub use geom::{Pt, Rect, Size};
 pub use gpu::{GpuContext, GpuSuspect};

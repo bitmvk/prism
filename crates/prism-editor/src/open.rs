@@ -126,8 +126,6 @@ impl EmbeddedSender {
 }
 
 const PIXELS_PER_MEGAPIXEL: u64 = 1_000_000;
-const MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS: &[u8] = b"Konica Minolta Photo Imaging, Inc.";
-const LONGEST_LEADING_EXIF_SEGMENT: usize = (64 << 10) + 4;
 
 #[derive(Default)]
 pub(crate) struct OpenTurns {
@@ -481,7 +479,7 @@ pub(crate) fn open_photo_here(
 
 const EMBEDDED_PREVIEW_THREAD: &str = "embedded preview";
 
-fn send_the_embedded_preview_beside_the_decode(file: BytesHandedToTheDecoder, run: OpenRun) {
+fn send_the_embedded_preview_beside_the_decode(file: Arc<Vec<u8>>, run: OpenRun) {
     let spawned = crate::test_seam::spawn(EMBEDDED_PREVIEW_THREAD, move || {
         crate::test_seam::reached(crate::test_seam::At::EmbeddedPreviewStarted);
         send_the_embedded_preview(file, &run);
@@ -492,14 +490,14 @@ fn send_the_embedded_preview_beside_the_decode(file: BytesHandedToTheDecoder, ru
     }
 }
 
-fn send_the_embedded_preview(file: BytesHandedToTheDecoder, run: &OpenRun) {
+fn send_the_embedded_preview(file: Arc<Vec<u8>>, run: &OpenRun) {
     let awaited = || run.embedded.is_awaited();
     let Some(_one_at_a_time) = run.turns.previewing.take_while(awaited) else {
         return;
     };
     crate::test_seam::note(crate::test_seam::Seen::EmbeddedPreviewDecoded);
-    let Ok(Some((size, rgba))) = Engine::embedded_preview_at_least(&file, PREVIEW_LONG_EDGE as u32)
-    else {
+    let preview = prism_core::raw::embedded_preview_at_least(file, PREVIEW_LONG_EDGE as u32);
+    let Ok(Some((size, rgba))) = preview else {
         return;
     };
     if !awaited() {
@@ -605,10 +603,7 @@ fn open_photo_with_inner(
         false => None,
     };
     if (read_to_decide_on_the_preview.as_ref()).is_some_and(|saved| !saved.holds_a_tool()) {
-        send_the_embedded_preview_beside_the_decode(
-            BytesHandedToTheDecoder::new(key.clone(), bytes.clone()),
-            run.clone(),
-        );
+        send_the_embedded_preview_beside_the_decode(bytes.clone(), run.clone());
     }
     let released = earlier_releases
         .wait_while(|| !run.life.ended())
@@ -684,15 +679,7 @@ pub(crate) fn within_the_decode_limit(
     (width, height): (u32, u32),
     max_megapixels: u32,
 ) -> Result<(), String> {
-    if u64::from(width) * u64::from(height) <= most_pixels_decoded(max_megapixels) {
-        return Ok(());
-    }
-    Err(IoError::TooLarge {
-        width,
-        height,
-        max_megapixels,
-    }
-    .to_string())
+    prism_core::io::check_megapixels(width, height, max_megapixels).map_err(|e| e.to_string())
 }
 
 pub(crate) fn size_in_the_header_of_a_picture_that_is_never_a_raw(
@@ -700,13 +687,11 @@ pub(crate) fn size_in_the_header_of_a_picture_that_is_never_a_raw(
 ) -> Option<Result<(u32, u32), String>> {
     use image::ImageFormat;
     let format = image::guess_format(bytes).ok()?;
-    let never_a_raw = match format {
-        ImageFormat::Png | ImageFormat::WebP | ImageFormat::OpenExr => true,
-        ImageFormat::Jpeg => !bytes[..bytes.len().min(LONGEST_LEADING_EXIF_SEGMENT)]
-            .windows(MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS.len())
-            .any(|w| w == MAKE_WHOSE_EXIF_JPEGS_ARE_RAWS),
-        _ => false,
-    };
+    let has_a_header_we_read = matches!(
+        format,
+        ImageFormat::Png | ImageFormat::WebP | ImageFormat::OpenExr | ImageFormat::Jpeg
+    );
+    let never_a_raw = has_a_header_we_read && prism_core::raw::rules_out_raw(bytes);
     never_a_raw.then(|| {
         image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
             .into_dimensions()

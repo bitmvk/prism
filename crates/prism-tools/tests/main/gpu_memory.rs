@@ -5,9 +5,7 @@ use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::gpu::ENCODER_RETAINS_AT_MOST;
 use prism_core::params::{RangeVal, Stroke, StrokePoint};
 use prism_core::render::{Encoded, Render, Working};
-use prism_core::{
-    Combine, Engine, ExportEncoder, ExportFormat, ExportSize, Pt, RenderRequest, Size,
-};
+use prism_core::{Combine, Engine, ExportDepth, ExportSize, Pt, RenderRequest, Size};
 
 const MIB: u64 = 1 << 20;
 const CACHE_TOTAL: u64 = 16 * MIB;
@@ -84,8 +82,7 @@ fn a_many_tile_export_of_a_long_stack_releases_each_steps_textures() {
     let mut rec = gradient(&eng, "memory-export", Size::new(2048, 1536));
     long_sharpen_stack(&eng, &mut rec);
     let peak = peak_while(&eng, || {
-        let png = ExportEncoder::Format(ExportFormat::Png16);
-        eng.export_image(&rec, png, ExportSize::Original, None)
+        eng.export_image(&rec, ExportDepth::Sixteen, ExportSize::Original, None)
             .unwrap();
     });
     assert!(
@@ -150,9 +147,9 @@ fn released_textures_leave_the_card_before_many_more_are_released() {
     tone_in_a_luminance_range(&eng, &mut rec, 0.4, 0.9);
     let view = RenderRequest::full(RenderScale::SOURCE);
     let preview = Render::preview(view, prism_core::render::NEVER_STALE);
-    let png = ExportEncoder::Format(ExportFormat::Png8);
     let shown = || drop(eng.render(&rec, &preview, Working).unwrap());
-    let exported = || drop((eng.export_image(&rec, png, ExportSize::Original, None)).unwrap());
+    let exported =
+        || drop((eng.export_image(&rec, ExportDepth::Eight, ExportSize::Original, None)).unwrap());
     for (what, render) in [("a preview", &shown as &dyn Fn()), ("an export", &exported)] {
         eng.clear_caches();
         eng.gpu().wait().unwrap();

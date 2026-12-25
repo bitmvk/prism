@@ -87,11 +87,7 @@ fn trc(t: &[u8]) -> Result<TransferFn, IccError> {
             if function == 0 {
                 return Ok(TransferFn::Gamma(para.g));
             }
-            let is_srgb = function == 3
-                && (para.g - 2.4).abs() < 1e-3
-                && (para.a - 1.0 / 1.055).abs() < 1e-3
-                && (para.c - 1.0 / 12.92).abs() < 1e-3;
-            Ok(if is_srgb {
+            Ok(if decodes_like_srgb(&para) {
                 TransferFn::Srgb
             } else {
                 TransferFn::Parametric(para)
@@ -99,6 +95,13 @@ fn trc(t: &[u8]) -> Result<TransferFn, IccError> {
         }
         _ => Err(IccError::Malformed),
     }
+}
+
+fn decodes_like_srgb(curve: &IccParametric) -> bool {
+    (0..=u8::MAX).all(|code| {
+        let v = f64::from(code) / f64::from(u8::MAX);
+        (curve.decode(v) - TransferFn::Srgb.decode(v)).abs() < 2e-4
+    })
 }
 
 fn chroma(v: [f64; 3]) -> Chromaticity {

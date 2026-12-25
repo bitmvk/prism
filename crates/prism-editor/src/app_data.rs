@@ -325,10 +325,8 @@ impl crate::State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::{
-        BitDepthChoice, ColorSpaceChoice, ExportLocation, ExportQuality, FileFormat, SharpenChoice,
-        SizeChoice,
-    };
+    use crate::export::{BitDepthChoice, ExportLocation, ExportQuality, FileFormat, SharpenChoice};
+    use prism_core::{ExportSize, ExportSpace};
 
     const SAMPLE_XML: &str = r#"<lensdatabase><camera><maker>A</maker><model>B</model>
         <mount>X</mount><cropfactor>1</cropfactor></camera></lensdatabase>"#;
@@ -379,19 +377,22 @@ mod tests {
     }
 
     fn a_change_to_each_kept_field() -> Vec<fn(&mut KeptSettings)> {
-        use crate::export::{Amount, Medium};
         use crate::settings::{PhotoDrag, PresetTools, Refine, UnappliedGuides};
+        use prism_core::{SharpenAmount, SharpenMedium};
         vec![
             |k| k.settings.photo_drag = PhotoDrag::AdjustWhenNotZoomed,
             |k| k.settings.pinned_tools = Some(vec!["masks".into()]),
             |k| k.settings.export_format = FileFormat::Png,
             |k| k.settings.export_quality = ExportQuality::Maximum,
             |k| k.settings.export_bit_depth = BitDepthChoice::High,
-            |k| k.settings.export_size = SizeChoice::LongEdge(2048),
-            |k| k.settings.export_color_space = ColorSpaceChoice::DisplayP3,
+            |k| k.settings.export_size = ExportSize::LongEdge(2048),
+            |k| k.settings.export_color_space = ExportSpace::DisplayP3,
             |k| k.settings.export_hdr_format = FileFormat::Jxl,
-            |k| k.settings.export_hdr_space = ColorSpaceChoice::Rec2100Hlg,
-            |k| k.settings.export_sharpening = SharpenChoice::On(Medium::Screen, Amount::High),
+            |k| k.settings.export_hdr_space = ExportSpace::Rec2100Hlg,
+            |k| {
+                k.settings.export_sharpening =
+                    SharpenChoice::On(SharpenMedium::Screen, SharpenAmount::High)
+            },
             |k| {
                 k.settings.export_location = ExportLocation::Folder {
                     uri: "content://f".into(),

@@ -1812,7 +1812,6 @@ dependencies = [
  "chrono",
  "half",
  "image",
- "jpeg-decoder",
  "prism-core",
  "prism-lint",
  "prism-ml",

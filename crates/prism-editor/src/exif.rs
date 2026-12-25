@@ -1,51 +1,9 @@
 use prism_core::jpeg::{self, EXIF_APP1_HEADER};
+use prism_core::tiff_reader::{
+    ByteOrder, Entry, HEADER_BYTES, IFD_COUNT_BYTES, IFD_ENTRY_BYTES, INLINE_VALUE_MAX_BYTES,
+    NEXT_IFD_OFFSET_BYTES, STANDARD_MAGIC, TiffReader, field_type, tag,
+};
 
-mod tag {
-    pub const NEW_SUBFILE_TYPE: u16 = 0x00FE;
-    pub const IMAGE_WIDTH: u16 = 0x0100;
-    pub const IMAGE_LENGTH: u16 = 0x0101;
-    pub const ORIENTATION: u16 = 0x0112;
-    pub const SUB_IFDS: u16 = 0x014A;
-    pub const THUMB_OFFSET: u16 = 0x0201;
-    pub const THUMB_LENGTH: u16 = 0x0202;
-    pub const EXIF_IFD: u16 = 0x8769;
-    pub const GPS_IFD: u16 = 0x8825;
-    pub const INTEROP_IFD: u16 = 0xA005;
-    pub const MAKER_NOTE: u16 = 0x927C;
-    pub const PIXEL_X: u16 = 0xA002;
-    pub const PIXEL_Y: u16 = 0xA003;
-    pub const IMAGE_DESCRIPTION: u16 = 0x010E;
-    pub const MAKE: u16 = 0x010F;
-    pub const MODEL: u16 = 0x0110;
-    pub const X_RESOLUTION: u16 = 0x011A;
-    pub const Y_RESOLUTION: u16 = 0x011B;
-    pub const RESOLUTION_UNIT: u16 = 0x0128;
-    pub const SOFTWARE: u16 = 0x0131;
-    pub const DATE_TIME: u16 = 0x0132;
-    pub const ARTIST: u16 = 0x013B;
-    pub const COPYRIGHT: u16 = 0x8298;
-    pub const DEFAULT_CROP_SIZE: u16 = 0xC620;
-}
-
-mod field_type {
-    pub const SHORT: u16 = 3;
-    pub const LONG: u16 = 4;
-    pub const RATIONAL: u16 = 5;
-    pub const IFD: u16 = 13;
-}
-
-mod tiff_magic {
-    pub const STANDARD: u16 = 42;
-    pub const OLYMPUS_RO: u16 = 0x4F52;
-    pub const OLYMPUS_SR: u16 = 0x5352;
-    pub const PANASONIC_RW2: u16 = 0x55;
-}
-
-const TIFF_HEADER_BYTES: usize = 8;
-const IFD_COUNT_BYTES: usize = 2;
-const IFD_ENTRY_BYTES: usize = 12;
-const NEXT_IFD_OFFSET_BYTES: usize = 4;
-const INLINE_VALUE_MAX_BYTES: usize = 4;
 const EXIF_SEARCH_WINDOW_BYTES: usize = 1 << 20;
 const MAX_CR3_BOX_DEPTH: u8 = 3;
 const UUID_BOX_ID_BYTES: usize = 16;
@@ -62,105 +20,6 @@ const IFD0_DESCRIPTIVE_TAGS: &[u16] = &[
     tag::ARTIST,
     tag::COPYRIGHT,
 ];
-
-fn type_size(typ: u16) -> Option<u32> {
-    Some(match typ {
-        1 | 2 | 6 | 7 => 1,
-        3 | 8 => 2,
-        4 | 9 | 11 | 13 => 4,
-        5 | 10 | 12 => 8,
-        _ => return None,
-    })
-}
-
-#[derive(Clone, Copy)]
-struct Tiff<'a> {
-    b: &'a [u8],
-    le: bool,
-}
-
-#[derive(Clone, Debug)]
-struct Entry {
-    tag: u16,
-    typ: u16,
-    count: u32,
-    value: std::ops::Range<usize>,
-}
-
-impl<'a> Tiff<'a> {
-    fn new(b: &'a [u8]) -> Option<(Self, usize)> {
-        let le = match b.get(..2)? {
-            b"II" => true,
-            b"MM" => false,
-            _ => return None,
-        };
-        let t = Tiff { b, le };
-        if !matches!(
-            t.u16(2)?,
-            tiff_magic::STANDARD
-                | tiff_magic::OLYMPUS_RO
-                | tiff_magic::OLYMPUS_SR
-                | tiff_magic::PANASONIC_RW2
-        ) {
-            return None;
-        }
-        Some((t, t.u32(4)? as usize))
-    }
-
-    fn u16(&self, at: usize) -> Option<u16> {
-        let v: [u8; 2] = self.b.get(at..at.checked_add(2)?)?.try_into().ok()?;
-        Some(if self.le {
-            u16::from_le_bytes(v)
-        } else {
-            u16::from_be_bytes(v)
-        })
-    }
-
-    fn u32(&self, at: usize) -> Option<u32> {
-        let v: [u8; 4] = self.b.get(at..at.checked_add(4)?)?.try_into().ok()?;
-        Some(if self.le {
-            u32::from_le_bytes(v)
-        } else {
-            u32::from_be_bytes(v)
-        })
-    }
-
-    fn ifd(&self, ifd: usize) -> Option<(Vec<Entry>, usize)> {
-        let n = self.u16(ifd)? as usize;
-        let next = ifd.checked_add(IFD_COUNT_BYTES + n * IFD_ENTRY_BYTES)?;
-        self.b.get(ifd..next.checked_add(NEXT_IFD_OFFSET_BYTES)?)?;
-        let entries = (0..n)
-            .filter_map(|i| {
-                let at = ifd + IFD_COUNT_BYTES + i * IFD_ENTRY_BYTES;
-                let (tag, typ, count) = (self.u16(at)?, self.u16(at + 2)?, self.u32(at + 4)?);
-                let len = (type_size(typ)? as u64).checked_mul(count as u64)?;
-                let value = if len <= INLINE_VALUE_MAX_BYTES as u64 {
-                    at + 8
-                } else {
-                    self.u32(at + 8)? as usize
-                };
-                let len = usize::try_from(len).ok()?;
-                let end = value.checked_add(len)?;
-                self.b.get(value..end)?;
-                Some(Entry {
-                    tag,
-                    typ,
-                    count,
-                    value: value..end,
-                })
-            })
-            .collect();
-        Some((entries, next))
-    }
-
-    fn pointer(&self, entries: &[Entry], tag: u16) -> Option<usize> {
-        let e = entries.iter().find(|e| e.tag == tag && e.count == 1)?;
-        match e.typ {
-            field_type::LONG | field_type::IFD => self.u32(e.value.start).map(|v| v as usize),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Shot {
@@ -184,17 +43,8 @@ pub(crate) struct Shot {
     pub(crate) pixels: Option<(u32, u32)>,
 }
 
-mod shot_tag {
-    pub const DATE_TIME_ORIGINAL: u16 = 0x9003;
-    pub const LENS_MODEL: u16 = 0xA434;
-    pub const EXPOSURE_TIME: u16 = 0x829A;
-    pub const F_NUMBER: u16 = 0x829D;
-    pub const ISO: u16 = 0x8827;
-    pub const FOCAL_LENGTH: u16 = 0x920A;
-}
-
 pub(crate) fn shot(tiff: &[u8]) -> Option<Shot> {
-    let (t, first) = Tiff::new(tiff)?;
+    let (t, first) = TiffReader::new(tiff)?;
     let (ifd0, _) = t.ifd(first)?;
     let exif = t
         .pointer(&ifd0, tag::EXIF_IFD)
@@ -209,160 +59,31 @@ pub(crate) fn shot(tiff: &[u8]) -> Option<Shot> {
         (!s.is_empty()).then(|| s.to_string())
     };
     let rational = |es: &[Entry], tag: u16| {
-        let e = find(es, tag).filter(|e| matches!(e.typ, 5 | 10))?;
+        let e = find(es, tag)
+            .filter(|e| matches!(e.typ, field_type::RATIONAL | field_type::SIGNED_RATIONAL))?;
         Some((t.u32(e.value.start)?, t.u32(e.value.start + 4)?)).filter(|(_, d)| *d != 0)
-    };
-    let whole = |es: &[Entry], tag: u16| {
-        let e = find(es, tag)?;
-        match e.typ {
-            field_type::SHORT => t.u16(e.value.start).map(u32::from),
-            field_type::LONG => t.u32(e.value.start),
-            _ => None,
-        }
     };
     let ratio = |r: Option<(u32, u32)>| r.map(|(n, d)| n as f32 / d as f32);
     Some(Shot {
-        taken: ascii(&exif, shot_tag::DATE_TIME_ORIGINAL).or_else(|| ascii(&ifd0, tag::DATE_TIME)),
+        taken: ascii(&exif, tag::DATE_TIME_ORIGINAL).or_else(|| ascii(&ifd0, tag::DATE_TIME)),
         make: ascii(&ifd0, tag::MAKE),
         model: ascii(&ifd0, tag::MODEL),
-        lens: ascii(&exif, shot_tag::LENS_MODEL),
-        exposure: rational(&exif, shot_tag::EXPOSURE_TIME),
-        f_number: ratio(rational(&exif, shot_tag::F_NUMBER)),
-        iso: whole(&exif, shot_tag::ISO),
-        focal_mm: ratio(rational(&exif, shot_tag::FOCAL_LENGTH)),
-        pixels: whole(&exif, tag::PIXEL_X).zip(whole(&exif, tag::PIXEL_Y)),
+        lens: ascii(&exif, tag::LENS_MODEL),
+        exposure: rational(&exif, tag::EXPOSURE_TIME),
+        f_number: ratio(rational(&exif, tag::F_NUMBER)),
+        iso: t.whole_number(&exif, tag::ISO),
+        focal_mm: ratio(rational(&exif, tag::FOCAL_LENGTH)),
+        pixels: t
+            .whole_number(&exif, tag::PIXEL_X)
+            .zip(t.whole_number(&exif, tag::PIXEL_Y)),
     })
-}
-
-pub(crate) fn ifd0_orientation(tiff: &[u8]) -> Option<u16> {
-    let (t, first) = Tiff::new(tiff)?;
-    let (ifd0, _) = t.ifd(first)?;
-    orientation_of(&t, &ifd0)
-}
-
-const MAX_TIFF_IFDS_SCANNED: usize = 16;
-
-fn orientation_of(t: &Tiff<'_>, entries: &[Entry]) -> Option<u16> {
-    let e = entries
-        .iter()
-        .find(|e| e.tag == tag::ORIENTATION && e.typ == field_type::SHORT)?;
-    t.u16(e.value.start)
-}
-
-fn whole_of(t: &Tiff<'_>, entries: &[Entry], tag: u16) -> Option<u32> {
-    let e = entries.iter().find(|e| e.tag == tag)?;
-    match e.typ {
-        field_type::SHORT => t.u16(e.value.start).map(u32::from),
-        field_type::LONG => t.u32(e.value.start),
-        _ => None,
-    }
-}
-
-fn two_positive_f32s(t: &Tiff<'_>, entries: &[Entry], tag: u16) -> Option<(f32, f32)> {
-    let e = entries.iter().find(|e| e.tag == tag && e.count == 2)?;
-    let pair = match e.typ {
-        field_type::SHORT => (
-            t.u16(e.value.start)? as f32,
-            t.u16(e.value.start + 2)? as f32,
-        ),
-        field_type::LONG => (
-            t.u32(e.value.start)? as f32,
-            t.u32(e.value.start + 4)? as f32,
-        ),
-        field_type::RATIONAL => {
-            let n0 = t.u32(e.value.start)?;
-            let d0 = t.u32(e.value.start + 4)?;
-            let n1 = t.u32(e.value.start + 8)?;
-            let d1 = t.u32(e.value.start + 12)?;
-            if d0 == 0 || d1 == 0 {
-                return None;
-            }
-            (n0 as f32 / d0 as f32, n1 as f32 / d1 as f32)
-        }
-        _ => return None,
-    };
-    (pair.0 > 0.0 && pair.1 > 0.0).then_some(pair)
-}
-
-fn sub_ifd_offsets(t: &Tiff<'_>, entries: &[Entry]) -> Vec<usize> {
-    let Some(e) = entries
-        .iter()
-        .find(|e| e.tag == tag::SUB_IFDS && matches!(e.typ, field_type::LONG | field_type::IFD))
-    else {
-        return Vec::new();
-    };
-    let count = (e.count as usize).min(MAX_TIFF_IFDS_SCANNED);
-    (0..count)
-        .filter_map(|i| t.u32(e.value.start + i * 4).map(|v| v as usize))
-        .collect()
-}
-
-pub(crate) fn tiff_raw_aspect(tiff: &[u8]) -> Option<f32> {
-    let (t, first) = Tiff::new(tiff)?;
-    let mut visited = Vec::with_capacity(MAX_TIFF_IFDS_SCANNED);
-    let mut queue = std::collections::VecDeque::from([first]);
-    let mut root_orientation = None;
-    let mut best_full: Option<(f32, f32, Option<u16>)> = None;
-    let mut best_any: Option<(f32, f32, Option<u16>)> = None;
-    let mut had_out_of_bounds_sub_ifd = false;
-    while let Some(at) = queue.pop_front() {
-        if visited.len() >= MAX_TIFF_IFDS_SCANNED || visited.contains(&at) {
-            continue;
-        }
-        visited.push(at);
-        let Some((entries, next_ptr)) = t.ifd(at) else {
-            continue;
-        };
-        let ori = orientation_of(&t, &entries);
-        if at == first {
-            root_orientation = ori;
-        }
-        for sub in sub_ifd_offsets(&t, &entries) {
-            if sub >= tiff.len() {
-                had_out_of_bounds_sub_ifd = true;
-            } else {
-                queue.push_back(sub);
-            }
-        }
-        if let Some(next) = t.u32(next_ptr).filter(|&n| n != 0) {
-            queue.push_back(next as usize);
-        }
-        let dims = two_positive_f32s(&t, &entries, tag::DEFAULT_CROP_SIZE).or_else(|| {
-            let w = whole_of(&t, &entries, tag::IMAGE_WIDTH)?;
-            let h = whole_of(&t, &entries, tag::IMAGE_LENGTH)?;
-            (w > 0 && h > 0).then_some((w as f32, h as f32))
-        });
-        let Some((w, h)) = dims else {
-            continue;
-        };
-        let area = w * h;
-        if best_any.is_none_or(|(bw, bh, _)| area > bw * bh) {
-            best_any = Some((w, h, ori));
-        }
-        if whole_of(&t, &entries, tag::NEW_SUBFILE_TYPE) == Some(0)
-            && best_full.is_none_or(|(bw, bh, _)| area > bw * bh)
-        {
-            best_full = Some((w, h, ori));
-        }
-    }
-    let (w, h, ifd_ori) = match best_full {
-        Some(full) => full,
-        None if had_out_of_bounds_sub_ifd => return None,
-        None => best_any?,
-    };
-    let orientation = root_orientation.or(ifd_ori).unwrap_or(1);
-    let (w, h) = match orientation {
-        5..=8 => (h, w),
-        _ => (w, h),
-    };
-    Some(w / h)
 }
 
 pub(crate) fn extract(file: &[u8]) -> Option<Vec<u8>> {
     if file.starts_with(jpeg::START_OF_IMAGE) {
         return jpeg_exif(file).map(<[u8]>::to_vec);
     }
-    if Tiff::new(file).is_some() {
+    if TiffReader::new(file).is_some() {
         return rebuild(file, None, None);
     }
     if let Some(cr3) = cr3_blocks(file) {
@@ -370,7 +91,7 @@ pub(crate) fn extract(file: &[u8]) -> Option<Vec<u8>> {
     }
     if let Some(t) = png_exif(file).or_else(|| webp_exif(file)) {
         let t = t.strip_prefix(EXIF_APP1_HEADER).unwrap_or(t);
-        return Tiff::new(t).is_some().then(|| t.to_vec());
+        return TiffReader::new(t).is_some().then(|| t.to_vec());
     }
     rebuild(exif_block_near_start(file)?, None, None)
 }
@@ -424,7 +145,7 @@ pub(crate) fn jpeg_exif(file: &[u8]) -> Option<&[u8]> {
     jpeg::header_segments_before_sos(file)
         .find(|s| s.marker == jpeg::marker::APP1 && s.payload(file).starts_with(EXIF_APP1_HEADER))
         .map(|s| &s.payload(file)[EXIF_APP1_HEADER.len()..])
-        .filter(|t| Tiff::new(t).is_some())
+        .filter(|t| TiffReader::new(t).is_some())
 }
 
 struct Cr3Blocks<'a> {
@@ -479,25 +200,25 @@ type ValueBytesInSourceOrder = Vec<u8>;
 type Fields = Vec<(Tag, FieldType, Count, ValueBytesInSourceOrder)>;
 
 fn rebuild(ifd0: &[u8], exif: Option<&[u8]>, gps: Option<&[u8]>) -> Option<Vec<u8>> {
-    let (t, first) = Tiff::new(ifd0)?;
+    let (t, first) = TiffReader::new(ifd0)?;
     let (entries, _) = t.ifd(first)?;
-    let copy = |t: &Tiff, entries: &[Entry], keep: &dyn Fn(u16) -> bool| -> Fields {
+    let copy = |t: &TiffReader, entries: &[Entry], keep: &dyn Fn(u16) -> bool| -> Fields {
         entries
             .iter()
             .filter(|e| keep(e.tag))
-            .map(|e| (e.tag, e.typ, e.count, t.b[e.value.clone()].to_vec()))
+            .map(|e| (e.tag, e.typ, e.count, t.bytes[e.value.clone()].to_vec()))
             .collect()
     };
     fn pointed_or_own_block_ifd<'a>(
-        t: Tiff<'a>,
+        t: TiffReader<'a>,
         entries: &[Entry],
         own: Option<&'a [u8]>,
         tag: u16,
-    ) -> Option<(Tiff<'a>, Vec<Entry>)> {
+    ) -> Option<(TiffReader<'a>, Vec<Entry>)> {
         match own {
             Some(b) => {
-                let (st, first) = Tiff::new(b)?;
-                (st.le == t.le).then_some(())?;
+                let (st, first) = TiffReader::new(b)?;
+                (st.order == t.order).then_some(())?;
                 Some((st, st.ifd(first)?.0))
             }
             None => {
@@ -507,12 +228,8 @@ fn rebuild(ifd0: &[u8], exif: Option<&[u8]>, gps: Option<&[u8]>) -> Option<Vec<u
         }
     }
     let mut main = copy(&t, &entries, &|tag| IFD0_DESCRIPTIVE_TAGS.contains(&tag));
-    let one = if t.le {
-        1u16.to_le_bytes()
-    } else {
-        1u16.to_be_bytes()
-    };
-    main.push((tag::ORIENTATION, field_type::SHORT, 1, one.to_vec()));
+    let upright = t.order.u16_bytes(1).to_vec();
+    main.push((tag::ORIENTATION, field_type::SHORT, 1, upright));
     let exif = pointed_or_own_block_ifd(t, &entries, exif, tag::EXIF_IFD).map(|(st, e)| {
         copy(&st, &e, &|tag| {
             !matches!(
@@ -523,41 +240,44 @@ fn rebuild(ifd0: &[u8], exif: Option<&[u8]>, gps: Option<&[u8]>) -> Option<Vec<u
     });
     let gps = pointed_or_own_block_ifd(t, &entries, gps, tag::GPS_IFD)
         .map(|(st, e)| copy(&st, &e, &|_| true));
-    Some(write_tiff(t.le, main, exif, gps))
+    Some(write_tiff(t.order, main, exif, gps))
 }
 
-fn write_tiff(le: bool, main: Fields, exif: Option<Fields>, gps: Option<Fields>) -> Vec<u8> {
-    let u16b = |v: u16| if le { v.to_le_bytes() } else { v.to_be_bytes() };
-    let u32b = |v: u32| if le { v.to_le_bytes() } else { v.to_be_bytes() };
-    let placeholder_offset = u32b(0).to_vec();
+fn write_tiff(
+    order: ByteOrder,
+    main: Fields,
+    exif: Option<Fields>,
+    gps: Option<Fields>,
+) -> Vec<u8> {
+    let placeholder_offset = order.u32_bytes(0).to_vec();
     let mut ifds = vec![main];
     for (fields, ptr) in [(exif, tag::EXIF_IFD), (gps, tag::GPS_IFD)] {
         if let Some(mut f) = fields {
             if ptr == tag::EXIF_IFD {
-                add_zero_pixel_size_fields(&mut f, le);
+                add_zero_pixel_size_fields(&mut f, order);
             }
             ifds[0].push((ptr, field_type::LONG, 1, placeholder_offset.clone()));
             ifds.push(f);
         }
     }
     let mut out = Vec::new();
-    out.extend_from_slice(if le { b"II" } else { b"MM" });
-    out.extend_from_slice(&u16b(tiff_magic::STANDARD));
-    out.extend_from_slice(&u32b(TIFF_HEADER_BYTES as u32));
+    out.extend_from_slice(order.mark());
+    out.extend_from_slice(&order.u16_bytes(STANDARD_MAGIC));
+    out.extend_from_slice(&order.u32_bytes(HEADER_BYTES as u32));
     let mut ifd_offsets = Vec::new();
     let mut ifd0_pointer_value_offsets = Vec::new();
     for (i, fields) in ifds.iter_mut().enumerate() {
         fields.sort_by_key(|f| f.0);
         let start = out.len();
         ifd_offsets.push(start);
-        out.extend_from_slice(&u16b(fields.len() as u16));
+        out.extend_from_slice(&order.u16_bytes(fields.len() as u16));
         let mut data =
             start + IFD_COUNT_BYTES + fields.len() * IFD_ENTRY_BYTES + NEXT_IFD_OFFSET_BYTES;
         let mut tail = Vec::new();
         for (tag, typ, count, value) in fields.iter() {
-            out.extend_from_slice(&u16b(*tag));
-            out.extend_from_slice(&u16b(*typ));
-            out.extend_from_slice(&u32b(*count));
+            out.extend_from_slice(&order.u16_bytes(*tag));
+            out.extend_from_slice(&order.u16_bytes(*typ));
+            out.extend_from_slice(&order.u32_bytes(*count));
             if i == 0 && matches!(*tag, tag::EXIF_IFD | tag::GPS_IFD) {
                 ifd0_pointer_value_offsets.push((*tag, out.len()));
             }
@@ -566,7 +286,7 @@ fn write_tiff(le: bool, main: Fields, exif: Option<Fields>, gps: Option<Fields>)
                 v.resize(INLINE_VALUE_MAX_BYTES, 0);
                 out.extend_from_slice(&v);
             } else {
-                out.extend_from_slice(&u32b(data as u32));
+                out.extend_from_slice(&order.u32_bytes(data as u32));
                 tail.extend_from_slice(value);
                 if value.len() % 2 == 1 {
                     tail.push(0);
@@ -574,7 +294,7 @@ fn write_tiff(le: bool, main: Fields, exif: Option<Fields>, gps: Option<Fields>)
                 data += value.len().div_ceil(2) * 2;
             }
         }
-        out.extend_from_slice(&u32b(0));
+        out.extend_from_slice(&order.u32_bytes(0));
         out.extend_from_slice(&tail);
     }
     let mut exif_then_gps_ifd_offsets = ifd_offsets[1..].iter();
@@ -582,34 +302,28 @@ fn write_tiff(le: bool, main: Fields, exif: Option<Fields>, gps: Option<Fields>)
         if let Some(&(_, slot)) = ifd0_pointer_value_offsets.iter().find(|(t, _)| *t == ptr)
             && let Some(&off) = exif_then_gps_ifd_offsets.next()
         {
-            out[slot..slot + 4].copy_from_slice(&u32b(off as u32));
+            out[slot..slot + 4].copy_from_slice(&order.u32_bytes(off as u32));
         }
     }
     out
 }
 
-fn add_zero_pixel_size_fields(exif_ifd: &mut Fields, le: bool) {
-    let zero = if le {
-        0u32.to_le_bytes()
-    } else {
-        0u32.to_be_bytes()
-    };
+fn add_zero_pixel_size_fields(exif_ifd: &mut Fields, order: ByteOrder) {
     for t in [tag::PIXEL_X, tag::PIXEL_Y] {
         exif_ifd.retain(|x| x.0 != t);
-        exif_ifd.push((t, field_type::LONG, 1, zero.to_vec()));
+        exif_ifd.push((t, field_type::LONG, 1, order.u32_bytes(0).to_vec()));
     }
 }
 
 pub(crate) fn for_export(tiff: &[u8], width: u32, height: u32, keep_gps: bool) -> Option<Vec<u8>> {
-    let (t, first) = Tiff::new(tiff)?;
+    let (t, first) = TiffReader::new(tiff)?;
     let (ifd0, next) = t.ifd(first)?;
-    let le = t.le;
     let mut out = tiff.to_vec();
     let put16 = |out: &mut Vec<u8>, at: usize, v: u16| {
-        out[at..at + 2].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() })
+        out[at..at + 2].copy_from_slice(&t.order.u16_bytes(v))
     };
     let put32 = |out: &mut Vec<u8>, at: usize, v: u32| {
-        out[at..at + 4].copy_from_slice(&if le { v.to_le_bytes() } else { v.to_be_bytes() })
+        out[at..at + 4].copy_from_slice(&t.order.u32_bytes(v))
     };
     let set_if_it_fits = |out: &mut Vec<u8>, e: &Entry, v: u32| match (e.typ, e.count) {
         (field_type::SHORT, 1) if v <= u16::MAX as u32 => put16(out, e.value.start, v as u16),
@@ -638,7 +352,7 @@ pub(crate) fn for_export(tiff: &[u8], width: u32, height: u32, keep_gps: bool) -
                 );
                 if let Some(end) = o.checked_add(l).filter(|&end| end <= out.len()) {
                     out[o..end].fill(0);
-                    if end == out.len() && o >= TIFF_HEADER_BYTES {
+                    if end == out.len() && o >= HEADER_BYTES {
                         trailing_thumbnail_start = Some(o);
                     }
                 }
@@ -662,7 +376,8 @@ pub(crate) fn for_export(tiff: &[u8], width: u32, height: u32, keep_gps: bool) -
         for e in &gps {
             out[e.value.clone()].fill(0);
         }
-        out[at..gnext + NEXT_IFD_OFFSET_BYTES].fill(0);
+        let end = out.len().min(gnext + NEXT_IFD_OFFSET_BYTES);
+        out[at..end].fill(0);
     }
     if let Some(cut) = trailing_thumbnail_start {
         out.truncate(cut);
@@ -676,7 +391,7 @@ pub(crate) mod tests {
 
     fn has_gps(tiff: &[u8]) -> bool {
         (|| {
-            let (t, first) = Tiff::new(tiff)?;
+            let (t, first) = TiffReader::new(tiff)?;
             let (ifd0, _) = t.ifd(first)?;
             let (gps, _) = t.ifd(t.pointer(&ifd0, tag::GPS_IFD)?)?;
             Some(!gps.is_empty())
@@ -703,7 +418,7 @@ pub(crate) mod tests {
                 .flat_map(|v| v.to_le_bytes())
                 .collect(),
         )];
-        let mut t = write_tiff(true, main, Some(exif), Some(gps));
+        let mut t = write_tiff(ByteOrder::LittleEndian, main, Some(exif), Some(gps));
         let ifd1 = t.len();
         let thumb = ifd1 + 2 + 2 * 12 + 4;
         t.extend_from_slice(&2u16.to_le_bytes());
@@ -715,14 +430,14 @@ pub(crate) mod tests {
         }
         t.extend_from_slice(&0u32.to_le_bytes());
         t.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xD9]);
-        let (tt, first) = Tiff::new(&t).unwrap();
+        let (tt, first) = TiffReader::new(&t).unwrap();
         let (_, next) = tt.ifd(first).unwrap();
         t[next..next + 4].copy_from_slice(&(ifd1 as u32).to_le_bytes());
         t
     }
 
     pub(crate) fn field(tiff: &[u8], sub: Option<u16>, tag: u16) -> Option<Vec<u8>> {
-        let (t, first) = Tiff::new(tiff)?;
+        let (t, first) = TiffReader::new(tiff)?;
         let (mut e, _) = t.ifd(first)?;
         if let Some(sub) = sub {
             e = t.ifd(t.pointer(&e, sub)?)?.0;
@@ -774,7 +489,7 @@ pub(crate) mod tests {
             !out.windows(4).any(|w| w == [0xFF, 0xD8, 0xFF, 0xD9]),
             "thumbnail blanked"
         );
-        let (tt, first) = Tiff::new(&out).unwrap();
+        let (tt, first) = TiffReader::new(&out).unwrap();
         assert_eq!(tt.u32(tt.ifd(first).unwrap().1), Some(0), "no IFD1");
 
         let kept = for_export(&t, 10, 10, true).unwrap();
@@ -799,7 +514,7 @@ pub(crate) mod tests {
             (tag::MAKER_NOTE, 7, 6, b"NIKON\0".to_vec()),
         ];
         let gps: Fields = vec![(0x0001, 2, 2, b"N\0".to_vec())];
-        let raw = write_tiff(false, main, Some(exif), Some(gps));
+        let raw = write_tiff(ByteOrder::BigEndian, main, Some(exif), Some(gps));
         let t = extract(&raw).unwrap();
         assert!(t.starts_with(b"MM"));
         assert_eq!(field(&t, None, 0x010F).unwrap(), b"Nikon\0");
@@ -874,9 +589,14 @@ pub(crate) mod tests {
             b.extend_from_slice(body);
             b
         };
-        let cmt1 = write_tiff(true, vec![(0x0110, 2, 4, b"R5\0\0".to_vec())], None, None);
+        let cmt1 = write_tiff(
+            ByteOrder::LittleEndian,
+            vec![(0x0110, 2, 4, b"R5\0\0".to_vec())],
+            None,
+            None,
+        );
         let cmt2 = write_tiff(
-            true,
+            ByteOrder::LittleEndian,
             vec![(
                 0x829A,
                 5,
@@ -886,7 +606,12 @@ pub(crate) mod tests {
             None,
             None,
         );
-        let cmt4 = write_tiff(true, vec![(0x0001, 2, 2, b"S\0".to_vec())], None, None);
+        let cmt4 = write_tiff(
+            ByteOrder::LittleEndian,
+            vec![(0x0001, 2, 2, b"S\0".to_vec())],
+            None,
+            None,
+        );
         let mut uuid = vec![0x85; 16];
         uuid.extend(bx(b"CMT1", &cmt1));
         uuid.extend(bx(b"CMT2", &cmt2));
@@ -905,7 +630,7 @@ pub(crate) mod tests {
             (tag::IMAGE_WIDTH, 3, 1, 640u16.to_le_bytes().to_vec()),
             (tag::IMAGE_LENGTH, 4, 1, 480u32.to_le_bytes().to_vec()),
         ];
-        let t = write_tiff(true, main, None, None);
+        let t = write_tiff(ByteOrder::LittleEndian, main, None, None);
         let out = for_export(&t, 4000, 3000, false).unwrap();
         assert_eq!(
             field(&out, None, tag::IMAGE_WIDTH).unwrap(),
@@ -926,7 +651,7 @@ pub(crate) mod tests {
             1,
             640u16.to_le_bytes().to_vec(),
         )];
-        let t = write_tiff(true, main, None, None);
+        let t = write_tiff(ByteOrder::LittleEndian, main, None, None);
         let out = for_export(&t, 70000, 10, false).unwrap();
         assert_eq!(
             field(&out, None, tag::IMAGE_WIDTH).unwrap(),
@@ -946,79 +671,5 @@ pub(crate) mod tests {
             field(&out, Some(tag::EXIF_IFD), tag::MAKER_NOTE).unwrap(),
             b"MAKERNOT"
         );
-    }
-
-    #[test]
-    fn tiff_raw_aspect_reads_previewless_dng_and_applies_orientation_and_crop() {
-        for o in [1u16, 3, 6, 8] {
-            let main: Fields = vec![
-                (
-                    tag::NEW_SUBFILE_TYPE,
-                    field_type::LONG,
-                    1,
-                    0u32.to_le_bytes().to_vec(),
-                ),
-                (
-                    tag::IMAGE_WIDTH,
-                    field_type::LONG,
-                    1,
-                    4032u32.to_le_bytes().to_vec(),
-                ),
-                (
-                    tag::IMAGE_LENGTH,
-                    field_type::LONG,
-                    1,
-                    3024u32.to_le_bytes().to_vec(),
-                ),
-                (
-                    tag::ORIENTATION,
-                    field_type::SHORT,
-                    1,
-                    o.to_le_bytes().to_vec(),
-                ),
-            ];
-            let dng = write_tiff(true, main, None, None);
-            let want = if matches!(o, 6 | 8) {
-                3024.0 / 4032.0
-            } else {
-                4032.0 / 3024.0
-            };
-            let got = tiff_raw_aspect(&dng).unwrap();
-            assert!(
-                (got - want).abs() < 0.001,
-                "orientation {o}: got {got}, want {want}"
-            );
-        }
-        let crop_values = [4000u32.to_le_bytes(), 2000u32.to_le_bytes()].concat();
-        let cropped: Fields = vec![
-            (
-                tag::NEW_SUBFILE_TYPE,
-                field_type::LONG,
-                1,
-                0u32.to_le_bytes().to_vec(),
-            ),
-            (
-                tag::IMAGE_WIDTH,
-                field_type::LONG,
-                1,
-                4032u32.to_le_bytes().to_vec(),
-            ),
-            (
-                tag::IMAGE_LENGTH,
-                field_type::LONG,
-                1,
-                3024u32.to_le_bytes().to_vec(),
-            ),
-            (
-                tag::ORIENTATION,
-                field_type::SHORT,
-                1,
-                6u16.to_le_bytes().to_vec(),
-            ),
-            (tag::DEFAULT_CROP_SIZE, field_type::LONG, 2, crop_values),
-        ];
-        let dng = write_tiff(true, cropped, None, None);
-        let got = tiff_raw_aspect(&dng).unwrap();
-        assert!((got - 0.5).abs() < 0.001, "cropped portrait: got {got}");
     }
 }

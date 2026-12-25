@@ -15,11 +15,10 @@ impl Engine {
     pub fn export_image(
         &self,
         rec: &EditRecord,
-        encoder: ExportEncoder,
+        depth: ExportDepth,
         size: ExportSize,
         sharpening: Option<Sharpening>,
     ) -> Result<ExportImage> {
-        let depth = encoder.depth();
         let result = self
             .export_source(rec)
             .and_then(|src| self.export_image_from(rec, src, depth, size, sharpening));

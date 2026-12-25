@@ -1,21 +1,28 @@
+mod aspect;
 mod container;
 mod dng_tags;
 mod highlights;
 
 use crate::calibration::CameraCalibration;
 use crate::color::{Cct, Primaries};
-use crate::dng::{Layout, Stage};
+use crate::dng::{Layout, Opcodes, Stage, StageFrame};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
 use crate::io::{
-    Cfa, CodePixel, CodePixels, GainMap, GainRows, IoError, LensInfo, LensWarp, LightReference,
-    Mosaic, Rgb8Pixels, SourceImage, SourcePixels,
+    Cfa, CodePixel, CodePixels, GainGrid, GainMap, GainRows, IoError, LensInfo, LensWarp,
+    LightReference, Mosaic, Rgb8Pixels, SourceImage, SourcePixels, exceeds_megapixels,
 };
-use crate::jpeg::{START_OF_IMAGE_AND_NEXT_MARKER, colour_frame_size, length_to_end_of_image};
+use crate::jpeg::{
+    START_OF_IMAGE_AND_NEXT_MARKER, ScalableJpeg, colour_frame_size, length_to_end_of_image,
+};
 use crate::noise::{MeasuredPixels, NoiseModel};
 use crate::parallel::fill_rows_in_parallel;
+pub use aspect::{
+    SMALLEST_PREVIEW_WITH_THE_ASPECT_OF_ITS_RAW, aspect_in_head, aspect_in_tiff_directories,
+};
 pub use container::{
     HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, RAW_EXTENSIONS, has_raw_signature, is_raw_name,
+    rules_out_raw,
 };
 use dng_tags::DngTags;
 use highlights::{Highlights, SensorFrame, SiteLayout};
@@ -23,7 +30,7 @@ use rawler::RawImage;
 use rawler::decoders::{Orientation, RawDecodeParams, WellKnownIFD};
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
-use rawler::tags::{DngTag, ExifTag};
+use rawler::tags::ExifTag;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -136,83 +143,21 @@ pub(crate) fn parse_the_camera_catalog_in_the_background() {
     });
 }
 
-pub(crate) fn raw_aspect(bytes: Arc<Vec<u8>>) -> Result<Option<f32>, IoError> {
-    if container::rules_out_raw(&bytes) {
-        return Ok(None);
-    }
-    let inspected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let src = RawSource::new_from_shared_vec(bytes);
-        let Ok(decoder) = rawler::get_decoder(&src) else {
-            return Ok(None);
-        };
-        let ifd = decoder
-            .ifd(WellKnownIFD::Raw)
-            .ok()
-            .flatten()
-            .or_else(|| decoder.ifd(WellKnownIFD::Root).ok().flatten());
-        let Some(ifd) = ifd else {
-            return Ok(None);
-        };
-        let dims = ifd
-            .get_entry(DngTag::DefaultCropSize)
-            .and_then(|e| {
-                let (w, h) = (e.force_f32(0), e.force_f32(1));
-                (w > 0.0 && h > 0.0).then_some((w, h))
-            })
-            .or_else(|| {
-                let w = ifd
-                    .get_entry(rawler::tags::TiffCommonTag::ImageWidth)?
-                    .force_f32(0);
-                let h = ifd
-                    .get_entry(rawler::tags::TiffCommonTag::ImageLength)?
-                    .force_f32(0);
-                (w > 0.0 && h > 0.0).then_some((w, h))
-            });
-        let Some((w, h)) = dims else {
-            return Ok(None);
-        };
-        let ori = file_orientation(decoder.as_ref(), &src, None).unwrap_or(Orientation::Normal);
-        let (w, h) = if orient_from_rawler(ori).transposes() {
-            (h, w)
-        } else {
-            (w, h)
-        };
-        Ok(Some(w / h))
-    }));
-    match inspected {
-        Ok(res) => res,
-        Err(_) => Err(IoError::Decode(
-            "raw header aspect decoder panicked on this file".into(),
-        )),
-    }
-}
+pub type Preview = Option<(Size, Vec<u8>)>;
 
-type Preview = Option<(Size, Vec<u8>)>;
-
-pub(crate) fn embedded_preview_at_least(
-    file: impl Fn() -> Result<Arc<Vec<u8>>, IoError>,
-    min_px: u32,
-) -> Result<Preview, IoError> {
+pub fn embedded_preview_at_least(file: Arc<Vec<u8>>, min_px: u32) -> Result<Preview, IoError> {
     let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(raw) = RawWithPreviews::found_in(file()?) else {
-            return Ok(None);
-        };
-        let Some(cut_out) = raw.smallest_jpeg_at_least(min_px) else {
-            return Ok(raw.best_preview(min_px));
-        };
-        drop(raw);
-        let preview = cut_out.decoded(min_px);
-        if preview.is_some() {
-            return Ok(preview);
+        let raw = RawWithPreviews::found_in(file)?;
+        let enough_from = raw.jpegs.partition_point(|j| j.size.long_edge() < min_px);
+        if enough_from == raw.jpegs.len() {
+            return raw.rawlers_preview_or_a_larger_jpeg(min_px);
         }
-        Ok(RawWithPreviews::found_in(file()?).and_then(|raw| raw.best_preview(min_px)))
+        let cut_outs = raw.jpegs_best_first(enough_from);
+        drop(raw);
+        cut_outs.into_iter().find_map(|jpeg| jpeg.decoded(min_px))
     }));
-    match extracted {
-        Ok(res) => res,
-        Err(_) => Err(IoError::Decode(
-            "raw embedded preview decoder panicked on this file".into(),
-        )),
-    }
+    extracted
+        .map_err(|_| IoError::Decode("raw embedded preview decoder panicked on this file".into()))
 }
 
 struct JpegCutOut {
@@ -247,7 +192,7 @@ struct RawWithPreviews {
 
 impl RawWithPreviews {
     fn found_in(bytes: Arc<Vec<u8>>) -> Option<Self> {
-        if container::rules_out_raw(&bytes) {
+        if rules_out_raw(&bytes) {
             return None;
         }
         let src = RawSource::new_from_shared_vec(bytes.clone());
@@ -265,90 +210,81 @@ impl RawWithPreviews {
         file_orientation(self.decoder.as_ref(), &self.src, None)
     }
 
-    fn smallest_jpeg_at_least(&self, min_px: u32) -> Option<JpegCutOut> {
-        let jpeg = self.jpegs.iter().find(|j| j.long >= min_px)?;
-        let onwards = &self.bytes[jpeg.start..];
-        let length = length_to_end_of_image(onwards).unwrap_or(onwards.len());
-        Some(JpegCutOut {
-            jpeg: onwards[..length].to_vec(),
-            orientation: self.orientation(),
-        })
+    fn jpegs_best_first(&self, enough_from: usize) -> Vec<JpegCutOut> {
+        let (too_small, large_enough) = self.jpegs.split_at(enough_from);
+        let orientation = self.orientation();
+        let mut cut_outs: Vec<JpegCutOut> = Vec::new();
+        for jpeg in large_enough.iter().chain(too_small.iter().rev()) {
+            let onwards = &self.bytes[jpeg.start..];
+            let end = length_to_end_of_image(onwards);
+            if let Some(end) = end.or(cut_outs.is_empty().then_some(onwards.len())) {
+                cut_outs.push(JpegCutOut {
+                    jpeg: onwards[..end].to_vec(),
+                    orientation,
+                });
+            }
+        }
+        cut_outs
     }
 
-    fn best_preview(&self, min_px: u32) -> Preview {
+    fn rawlers_preview_or_a_larger_jpeg(&self, min_px: u32) -> Preview {
         let long = |img: &image::DynamicImage| img.width().max(img.height());
-        let mut best = self
-            .jpegs
-            .iter()
-            .filter(|j| j.long >= min_px)
-            .find_map(|j| decode_jpeg_at_least(&self.bytes[j.start..], min_px));
-        if best.is_none() {
-            let params = RawDecodeParams::default();
-            for kind in 0..3 {
-                let img = match kind {
-                    0 => self.decoder.thumbnail_image(&self.src, &params),
-                    1 => self.decoder.preview_image(&self.src, &params),
-                    _ => self.decoder.full_image(&self.src, &params),
-                };
-                let Ok(Some(img)) = img else {
-                    continue;
-                };
-                if img.width() == 0 || img.height() == 0 {
-                    continue;
-                }
-                if long(&img) >= min_px {
-                    if best
-                        .as_ref()
-                        .is_none_or(|b| long(b) < min_px || long(&img) < long(b))
-                    {
-                        best = Some(img);
-                    }
-                    break;
-                }
-                if best.as_ref().is_none_or(|b| long(&img) > long(b)) {
+        let mut best: Option<image::DynamicImage> = None;
+        let params = RawDecodeParams::default();
+        for kind in 0..3 {
+            let img = match kind {
+                0 => self.decoder.thumbnail_image(&self.src, &params),
+                1 => self.decoder.preview_image(&self.src, &params),
+                _ => self.decoder.full_image(&self.src, &params),
+            };
+            let Ok(Some(img)) = img else {
+                continue;
+            };
+            if img.width() == 0 || img.height() == 0 {
+                continue;
+            }
+            if long(&img) >= min_px {
+                if best
+                    .as_ref()
+                    .is_none_or(|b| long(b) < min_px || long(&img) < long(b))
+                {
                     best = Some(img);
                 }
+                break;
+            }
+            if best.as_ref().is_none_or(|b| long(&img) > long(b)) {
+                best = Some(img);
             }
         }
         let best_long = best.as_ref().map_or(0, long);
-        if best_long < min_px
-            && let Some(img) = self
-                .jpegs
-                .iter()
-                .rev()
-                .filter(|j| j.long > best_long)
-                .find_map(|j| decode_jpeg_at_least(&self.bytes[j.start..], min_px))
-        {
-            best = Some(img);
-        }
-        Some(upright_rgba(best?, self.orientation()))
+        let larger = (self.jpegs.iter().rev())
+            .take_while(|j| j.size.long_edge() > best_long)
+            .find_map(|j| decode_jpeg_at_least(&self.bytes[j.start..], min_px));
+        Some(upright_rgba(larger.or(best)?, self.orientation()))
     }
 }
 
 struct EmbeddedJpeg {
     start: usize,
-    long: u32,
+    size: Size,
 }
 
 fn embedded_jpegs(bytes: &[u8]) -> Vec<EmbeddedJpeg> {
-    let mut found: Vec<(usize, (u32, u32))> =
+    const A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE: usize = 3;
+    let mut found: Vec<EmbeddedJpeg> =
         memchr::memmem::find_iter(bytes, START_OF_IMAGE_AND_NEXT_MARKER)
-            .filter_map(|start| Some((start, colour_frame_size(&bytes[start..])?)))
+            .filter_map(|start| {
+                let size = colour_frame_size(&bytes[start..])?;
+                Some(EmbeddedJpeg { start, size })
+            })
             .collect();
-    let mut seen = std::collections::HashMap::<(u32, u32), usize>::new();
-    for (_, size) in &found {
-        *seen.entry(*size).or_default() += 1;
+    let mut seen = std::collections::HashMap::<Size, usize>::new();
+    for jpeg in &found {
+        *seen.entry(jpeg.size).or_default() += 1;
     }
-    found.retain(|(_, size)| seen[size] < 3);
-    let mut jpegs: Vec<EmbeddedJpeg> = found
-        .into_iter()
-        .map(|(start, (w, h))| EmbeddedJpeg {
-            start,
-            long: w.max(h),
-        })
-        .collect();
-    jpegs.sort_by_key(|j| j.long);
-    jpegs
+    found.retain(|jpeg| seen[&jpeg.size] < A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE);
+    found.sort_by_key(|jpeg| jpeg.size.long_edge());
+    found
 }
 
 #[cfg(test)]
@@ -372,29 +308,10 @@ fn decode_jpeg_at_least(b: &[u8], min_px: u32) -> Option<image::DynamicImage> {
             watched.held_while_decoding |= watched.file.strong_count() > 0;
         });
     }
-    let scaled = || {
-        let mut d = jpeg_decoder::Decoder::new(b);
-        const MAX_DECODING_BUFFER_BYTES: usize = 512 << 20;
-        d.set_max_decoding_buffer_size(MAX_DECODING_BUFFER_BYTES);
-        d.read_info().ok()?;
-        let info = d.info()?;
-        let (w, h) = (info.width as u32, info.height as u32);
-        let fit = |v: u32| (v as u64 * min_px as u64).div_ceil(w.max(h) as u64) as u32;
-        let (rw, rh) = (fit(w).clamp(1, w), fit(h).clamp(1, h));
-        let (w, h) = d.scale(rw as u16, rh as u16).ok()?;
-        let px = d.decode().ok()?;
-        let (w, h) = (w as u32, h as u32);
-        match info.pixel_format {
-            jpeg_decoder::PixelFormat::RGB24 => {
-                image::RgbImage::from_raw(w, h, px).map(image::DynamicImage::ImageRgb8)
-            }
-            jpeg_decoder::PixelFormat::L8 => {
-                image::GrayImage::from_raw(w, h, px).map(image::DynamicImage::ImageLuma8)
-            }
-            _ => None,
-        }
-    };
-    scaled().or_else(|| image::load_from_memory_with_format(b, image::ImageFormat::Jpeg).ok())
+    ScalableJpeg::read(b)
+        .and_then(|jpeg| jpeg.decode_at_least(min_px))
+        .map(|(img, _)| img)
+        .or_else(|| image::load_from_memory_with_format(b, image::ImageFormat::Jpeg).ok())
 }
 
 fn file_orientation(
@@ -596,25 +513,6 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
     img
 }
 
-pub fn decode(
-    id: SourceId,
-    content_hash: u64,
-    bytes: Arc<Vec<u8>>,
-) -> Result<Option<SourceImage>, IoError> {
-    decode_with_limit(id, content_hash, bytes, SourceImage::DEFAULT_MAX_MEGAPIXELS)
-}
-
-pub fn decode_with_limit(
-    id: SourceId,
-    content_hash: u64,
-    bytes: Arc<Vec<u8>>,
-    max_megapixels: u32,
-) -> Result<Option<SourceImage>, IoError> {
-    read(bytes, max_megapixels)?
-        .map(|raw| raw.develop(id, || content_hash))
-        .transpose()
-}
-
 pub(crate) struct ReadRaw {
     data: RawImageData,
     dev: Develop,
@@ -628,7 +526,7 @@ struct OverCap {
 }
 
 pub(crate) fn read(bytes: Arc<Vec<u8>>, max_megapixels: u32) -> Result<Option<ReadRaw>, IoError> {
-    if container::rules_out_raw(&bytes) {
+    if rules_out_raw(&bytes) {
         return Ok(None);
     }
     let src = RawSource::new_from_shared_vec(bytes.clone());
@@ -638,8 +536,8 @@ pub(crate) fn read(bytes: Arc<Vec<u8>>, max_megapixels: u32) -> Result<Option<Re
     let capture = opened.capture(&src);
     let dev = Develop::of_capture(&opened.raw, &capture, &bytes)?;
     let full_size = dev.size();
-    let over_cap = over_cap(full_size.w, full_size.h, max_megapixels).then(|| OverCap {
-        bin: bin_factor(full_size.w, full_size.h, dev.period(), max_megapixels),
+    let over_cap = exceeds_megapixels(full_size, max_megapixels).then(|| OverCap {
+        bin: bin_factor(full_size, dev.period(), max_megapixels),
         bytes: bytes.clone(),
     });
     let metadata = Metadata::of(capture, &dev, &bytes, over_cap.is_some());
@@ -703,6 +601,7 @@ pub(crate) fn decode_full(
 #[derive(Default)]
 struct Capture {
     dng: DngTags,
+    opcodes: Opcodes,
     lens: Option<LensInfo>,
     iso: Option<f32>,
 }
@@ -773,9 +672,11 @@ struct Metadata {
 
 impl Metadata {
     fn of(capture: Capture, dev: &Develop, bytes: &[u8], binned: bool) -> Self {
-        let opcodes = capture.dng.bytes(DngTag::OpcodeList3);
         let lens_warp = or_default_when_the_decoder_panics(|| {
-            dng_lens_warp(dev, opcodes.as_deref()).or_else(|| {
+            let of_the_dng = dev
+                .stage_frame()
+                .and_then(|frame| capture.opcodes.lens_warp(&frame));
+            of_the_dng.or_else(|| {
                 crate::warp::vendor::lens_warp(bytes, dev.vendor_frame(&capture.dng).as_ref()?)
             })
         });
@@ -798,14 +699,6 @@ impl Metadata {
     }
 }
 
-fn dng_lens_warp(dev: &Develop, list3: Option<&[u8]>) -> Option<LensWarp> {
-    let warps = crate::dng::parse_warps(list3?);
-    if warps.is_empty() {
-        return None;
-    }
-    crate::dng::to_lens_warp(&warps, &dev.stage_frame()?)
-}
-
 pub(crate) fn binnable(g: &GainMap, cfa: &Cfa) -> bool {
     let [pw, ph] = g.period();
     cfa.width.is_multiple_of(pw) && cfa.height.is_multiple_of(ph)
@@ -813,43 +706,39 @@ pub(crate) fn binnable(g: &GainMap, cfa: &Cfa) -> bool {
 
 struct DngShading<'a> {
     dev: &'a Develop,
-    lists: [Option<Vec<u8>>; 2],
+    opcodes: &'a Opcodes,
+    frame: StageFrame,
+    radial: Option<GainGrid>,
 }
 
-impl DngShading<'_> {
+impl<'a> DngShading<'a> {
+    fn of(dev: &'a Develop, opcodes: &'a Opcodes) -> Option<Self> {
+        let frame = dev.stage_frame()?;
+        Some(Self {
+            dev,
+            opcodes,
+            frame,
+            radial: opcodes.radial_vignetting(&frame),
+        })
+    }
+
     fn of_sensor_colour(
         &self,
         first_stage: Stage,
-        colour: &dyn Fn(u32, u32) -> u8,
+        color: &dyn Fn(u32, u32) -> u8,
         cfa_period: [u32; 2],
     ) -> Option<GainMap> {
-        let frame = self.dev.stage_frame()?;
-        let layouts: Vec<(Stage, Layout, Vec<crate::dng::OpcodeGainMap>)> = self
-            .lists
-            .iter()
-            .zip([first_stage, Stage::Rgb])
-            .filter_map(|(list, stage)| {
-                let maps = crate::dng::parse_gain_maps(list.as_deref()?);
-                let layout = Layout {
-                    stage: frame.stage,
-                    crop_origin: frame.crop_origin,
-                    crop: frame.crop,
-                    orientation: frame.orientation,
-                    color: colour,
-                    cfa_period,
-                };
-                (!maps.is_empty()).then_some((stage, layout, maps))
-            })
-            .collect();
-        let maps = crate::dng::to_gain_map(&layouts);
-        let vignettes: Vec<_> = self
-            .lists
-            .iter()
-            .flat_map(|l| crate::dng::parse_vignettes(l.as_deref().unwrap_or_default()))
-            .map(|v| (v, frame))
-            .collect();
-        match crate::dng::vignette_grid(&vignettes) {
-            Some(radial) => Some(crate::dng::with_radial(maps, radial)),
+        let layout = Layout {
+            stage: self.frame.stage,
+            crop_origin: self.frame.crop_origin,
+            crop: self.frame.crop,
+            orientation: self.frame.orientation,
+            color,
+            cfa_period,
+        };
+        let maps = self.opcodes.gain_map(first_stage, &layout);
+        match &self.radial {
+            Some(radial) => Some(crate::dng::with_radial(maps, radial.clone())),
             None => maps,
         }
         .map(crate::dng::within_the_gains_shading_tools_accept)
@@ -873,10 +762,6 @@ impl DngShading<'_> {
 
 type PlaneGains = [Option<Arc<GainMap>>; 3];
 
-fn over_cap(w: u32, h: u32, max_megapixels: u32) -> bool {
-    max_megapixels > 0 && w as u64 * h as u64 > max_megapixels as u64 * crate::io::PX_PER_MEGAPIXEL
-}
-
 struct OpenedRaw {
     decoder: Box<dyn rawler::decoders::Decoder>,
     raw: RawImage,
@@ -885,8 +770,10 @@ struct OpenedRaw {
 
 impl OpenedRaw {
     fn capture(&self, src: &RawSource) -> Capture {
+        let dng = or_default_when_the_decoder_panics(|| DngTags::of(self.decoder.as_ref()));
         Capture {
-            dng: or_default_when_the_decoder_panics(|| DngTags::of(self.decoder.as_ref())),
+            opcodes: or_default_when_the_decoder_panics(|| dng.opcodes()),
+            dng,
             lens: or_default_when_the_decoder_panics(|| lens_info(self, src)),
             iso: or_default_when_the_decoder_panics(|| exif_iso(&self.metadata(src)?.exif)),
         }
@@ -939,12 +826,13 @@ fn decode_real(src: &RawSource) -> Result<Option<OpenedRaw>, IoError> {
     }
 }
 
-fn bin_factor(w: u32, h: u32, period: u32, max_megapixels: u32) -> u32 {
+fn bin_factor(size: Size, period: u32, max_megapixels: u32) -> u32 {
     let period = period.max(1);
     let mut n = period;
-    while (w.div_ceil(n) as u64) * (h.div_ceil(n) as u64)
-        > max_megapixels as u64 * crate::io::PX_PER_MEGAPIXEL
-    {
+    while exceeds_megapixels(
+        Size::new(size.w.div_ceil(n), size.h.div_ceil(n)),
+        max_megapixels,
+    ) {
         n += period;
     }
     n
@@ -1062,18 +950,22 @@ struct Develop {
 impl Develop {
     fn of_capture(raw: &RawImage, capture: &Capture, bytes: &[u8]) -> Result<Self, IoError> {
         let mut dev = Self::new(raw, capture.dng.calibration(raw))?;
-        let lists = [DngTag::OpcodeList2, DngTag::OpcodeList3].map(|tag| capture.dng.bytes(tag));
-        let shading = DngShading { dev: &dev, lists };
+        let shading = || DngShading::of(&dev, &capture.opcodes);
         match dev.kind {
             DevKind::Cfa => {
                 let vendor =
                     || crate::makernote::shading(bytes, dev.vendor_frame(&capture.dng).as_ref()?);
-                let map =
-                    or_default_when_the_decoder_panics(|| shading.of_mosaic().or_else(vendor));
+                let map = or_default_when_the_decoder_panics(|| {
+                    shading()
+                        .and_then(|shading| shading.of_mosaic())
+                        .or_else(vendor)
+                });
                 dev.mosaic_shading = map.map(Arc::new);
             }
             DevKind::LinearRgb | DevKind::Mono => {
-                let gains = or_default_when_the_decoder_panics(|| shading.of_planes());
+                let gains = or_default_when_the_decoder_panics(|| {
+                    shading().map_or_else(PlaneGains::default, |shading| shading.of_planes())
+                });
                 dev.plane_gains = gains;
             }
         }
@@ -1959,31 +1851,32 @@ mod tests {
     const PHOTOMETRIC_CFA: u16 = 32803;
     const PATCHED_BELOW: u32 = 0;
     use super::*;
+    use rawler::tags::DngTag;
 
     #[test]
     fn bin_factor_keeps_the_binned_source_under_the_cap_at_a_valid_cfa_period() {
         assert_eq!(
-            bin_factor(16000, 12500, 2, 64),
+            bin_factor(Size::new(16000, 12500), 2, 64),
             2,
             "200 MP Bayer (2×2), 64 MP cap → n = 2 (200 / 4 = 50 ≤ 64)"
         );
         assert_eq!(
-            bin_factor(25000, 20000, 2, 64),
+            bin_factor(Size::new(25000, 20000), 2, 64),
             4,
             "500 MP, 64 MP cap → n = 4 (500 / 16 = 31.25)"
         );
         assert_eq!(
-            bin_factor(16000, 12500, 6, 64),
+            bin_factor(Size::new(16000, 12500), 6, 64),
             6,
             "x-Trans (6×6) at 200 MP: the smallest valid bin is a multiple of 6, so n = 6 (a 2×2 bin would misalign the pattern; see the module docs)"
         );
         assert_eq!(
-            bin_factor(4000, 3000, 2, 64),
+            bin_factor(Size::new(4000, 3000), 2, 64),
             2,
             "a multiple-of-2 bin that already fits stays at the period (no over-reduction)"
         );
         assert_eq!(
-            bin_factor(16000, 12500, 1, 64),
+            bin_factor(Size::new(16000, 12500), 1, 64),
             2,
             "non-mosaic period 1: any integer n is valid"
         );
@@ -2336,13 +2229,6 @@ mod tests {
     }
 
     #[test]
-    fn over_cap_is_a_strict_limit_that_zero_disables() {
-        assert!(!over_cap(8000, 8000, 64));
-        assert!(over_cap(8001, 8000, 64));
-        assert!(!over_cap(u32::MAX, u32::MAX, 0));
-    }
-
-    #[test]
     fn quick_bin_factor_picks_valid_cfa_multiples() {
         assert_eq!(
             quick_bin_factor(Size::new(8192, 6144), 2),
@@ -2584,10 +2470,6 @@ mod tests {
         out
     }
 
-    fn embedded_preview_at_least(bytes: Arc<Vec<u8>>, min_px: u32) -> Result<Preview, IoError> {
-        super::embedded_preview_at_least(|| Ok(bytes.clone()), min_px)
-    }
-
     fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Preview, IoError> {
         embedded_preview_at_least(bytes, u32::MAX)
     }
@@ -2784,32 +2666,34 @@ mod tests {
     #[test]
     fn the_file_is_let_go_once_its_preview_is_cut_out() {
         let dng = synthetic_dng(64, 32, 1, Some((64, 32, &quadrant_jpeg(64, 32))));
-        let file = std::cell::RefCell::new(Some(Arc::new(dng)));
+        let file = Arc::new(dng);
         WATCHED_FILE.set(WatchedFile {
-            file: Arc::downgrade(file.borrow().as_ref().unwrap()),
+            file: Arc::downgrade(&file),
             held_while_decoding: false,
         });
-        let handed_over_once = || {
-            let handed = file.borrow_mut().take();
-            handed.ok_or_else(|| IoError::Decode("asked for twice".into()))
-        };
-        let preview = super::embedded_preview_at_least(handed_over_once, 64).unwrap();
+        let preview = embedded_preview_at_least(file, 64).unwrap();
         assert_eq!(preview.expect("a preview").0, Size::new(64, 32));
         assert!(!WATCHED_FILE.with_borrow(|watched| watched.held_while_decoding));
     }
 
+    fn without_its_scan(mut jpeg: Vec<u8>) -> Vec<u8> {
+        let scan = memchr::memmem::find(&jpeg, b"\xFF\xDA").expect("a scan");
+        jpeg.truncate(scan);
+        jpeg.extend_from_slice(b"\xFF\xD9");
+        jpeg
+    }
+
     #[test]
-    fn a_large_jpeg_that_does_not_decode_leaves_the_smaller_preview() {
+    fn an_embedded_jpeg_that_does_not_decode_leaves_the_next_best_one() {
         let small = quadrant_jpeg(16, 8);
-        let mut damaged = quadrant_jpeg(80, 40);
-        let scan = memchr::memmem::find(&damaged, b"\xFF\xDA").expect("a scan");
-        damaged.truncate(scan);
-        damaged.extend_from_slice(b"\xFF\xD9");
-        let orf = Arc::new(test_files::orf(1, &[&small, &damaged]));
-        let (size, _) = embedded_preview_at_least(orf, 40)
-            .unwrap()
-            .expect("the smaller preview");
-        assert_eq!(size, Size::new(16, 8));
+        let damaged = without_its_scan(quadrant_jpeg(80, 40));
+        let large = quadrant_jpeg(160, 80);
+        let preview = |jpegs: &[&[u8]]| {
+            let preview = embedded_preview_at_least(Arc::new(test_files::orf(1, jpegs)), 40);
+            preview.unwrap().expect("a preview").0
+        };
+        assert_eq!(preview(&[&small, &damaged]), Size::new(16, 8));
+        assert_eq!(preview(&[&small, &damaged, &large]), Size::new(40, 20));
     }
 
     #[test]
@@ -2905,7 +2789,7 @@ mod tests {
                 assert!(decodes <= 1, "{name}: one decode at most");
                 assert!(mean > 40, "{name}: a picture, not sensor data or a mask");
                 let long = size.0.max(size.1);
-                let biggest = jpegs.last().map_or(0, |j| j.long);
+                let biggest = jpegs.last().map_or(0, |j| j.size.long_edge());
                 let rawler_long = before.map_or(0, |b| b.0.max(b.1));
                 assert!(
                     long >= min_px || long >= biggest.max(rawler_long),
@@ -3022,9 +2906,7 @@ mod tests {
                 (51009, 7, list.len() as u32, list),
             ],
         );
-        let img = decode(SourceId("dng".into()), 1, Arc::new(bytes))
-            .unwrap()
-            .unwrap();
+        let img = decoded(bytes);
         assert_eq!(img.size, Size::new(16, 24));
         let lens = img.lens.as_ref().expect("lens info");
         assert_eq!(lens.camera_make, "Google");
@@ -3185,17 +3067,11 @@ mod tests {
             (0, 0, 48, 32),
             Orient::Rotate90,
         );
-        let gains = DngShading {
-            dev: &dev,
-            lists: [
-                Some(crate::dng::tests::opcode_list(&[
-                    gain_map(0, 1.5),
-                    gain_map(2, 2.0),
-                ])),
-                Some(crate::dng::tests::opcode_list(&[radial])),
-            ],
-        }
-        .of_planes();
+        let opcodes = Opcodes::parsed(
+            &crate::dng::tests::opcode_list(&[gain_map(0, 1.5), gain_map(2, 2.0)]),
+            &crate::dng::tests::opcode_list(&[radial]),
+        );
+        let gains = DngShading::of(&dev, &opcodes).unwrap().of_planes();
         let shaded = Develop {
             plane_gains: gains,
             ..dev
@@ -3260,9 +3136,7 @@ mod tests {
     }
 
     fn decoded(bytes: Vec<u8>) -> SourceImage {
-        decode(SourceId("dng".into()), 1, Arc::new(bytes))
-            .unwrap()
-            .expect("a DNG")
+        decode_full(SourceId("dng".into()), 1, &Arc::new(bytes)).expect("a DNG")
     }
 
     #[test]
@@ -3351,9 +3225,7 @@ mod tests {
             crate::dng::tests::rectilinear_params(&[[1.0, 0.08, 0.0, 0.0, 0.0, 0.0]], [0.5, 0.5]);
         let list = crate::dng::tests::opcode_list(&[(crate::dng::WARP_RECTILINEAR_ID, warp)]);
         let bytes = synthetic_dng_with(24, 16, 6, None, vec![(51022, 7, list.len() as u32, list)]);
-        let img = decode(SourceId("dng-pincushion".into()), 2, Arc::new(bytes))
-            .unwrap()
-            .unwrap();
+        let img = decoded(bytes);
         let w = img.lens_warp.as_ref().expect("lens warp");
         let size = [img.size.w as f32, img.size.h as f32];
         assert!(w.ratio(1, 1.0) > w.ratio(1, 0.0), "pincushion correction");
@@ -3394,9 +3266,7 @@ mod tests {
             (crate::dng::FIX_VIGNETTE_RADIAL_ID, vignette),
         ]);
         let bytes = synthetic_dng_with(24, 16, 6, None, vec![(51022, 7, list.len() as u32, list)]);
-        let img = decode(SourceId("dng-warp".into()), 2, Arc::new(bytes))
-            .unwrap()
-            .unwrap();
+        let img = decoded(bytes);
         let w = img.lens_warp.as_ref().expect("lens warp");
         assert!((w.centre[0] - 0.5).abs() < 1e-6 && (w.centre[1] - 0.5).abs() < 1e-6);
         let r2 = (12f32.powi(2) + 8f32.powi(2)) / (11.5f32.powi(2) + 7.5f32.powi(2));

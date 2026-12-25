@@ -447,7 +447,13 @@ mod tests {
             std::thread::yield_now();
             poll(s);
         }
-        s.picture_of(Variation::TheEditItself)
+        let picture = s.picture_of(Variation::TheEditItself);
+        ask_for_no_picture_until_the_next_look(s);
+        picture
+    }
+
+    fn ask_for_no_picture_until_the_next_look(s: &mut State) {
+        s.variations.a_view_build_begins();
     }
 
     fn brightness(picture: &Pixels) -> Option<u64> {
