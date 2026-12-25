@@ -1,3 +1,8 @@
+use crate::geom::Size;
+use image::DynamicImage;
+use image::metadata::Orientation;
+use jpeg_decoder::PixelFormat;
+
 pub mod marker {
     pub const PREFIX: u8 = 0xFF;
     pub const BASELINE_FRAME: u8 = 0xC0;
@@ -98,7 +103,7 @@ fn no_colour_frame_can_follow(marker: u8) -> bool {
     lossless_or_arithmetic_frame || restart_or_second_start || lengthless_marker
 }
 
-pub fn colour_frame_size(jpeg: &[u8]) -> Option<(u32, u32)> {
+pub fn colour_frame_size(jpeg: &[u8]) -> Option<Size> {
     let frame = segments_declared_before_the_scan(jpeg)
         .take_while(|segment| !no_colour_frame_can_follow(segment.marker))
         .find(|segment| {
@@ -108,7 +113,7 @@ pub fn colour_frame_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     let width = be_u16(header, frame_header::WIDTH)?;
     let height = be_u16(header, frame_header::HEIGHT)?;
     let colour = *header.get(frame_header::COMPONENTS)? == frame_header::COLOUR_COMPONENTS;
-    (width > 0 && height > 0 && colour).then_some((width.into(), height.into()))
+    (width > 0 && height > 0 && colour).then_some(Size::new(width.into(), height.into()))
 }
 
 pub(crate) fn length_to_end_of_image(jpeg: &[u8]) -> Option<usize> {
@@ -123,6 +128,54 @@ pub(crate) fn length_to_end_of_image(jpeg: &[u8]) -> Option<usize> {
             | marker::FIRST_RESTART..=marker::START_OF_IMAGE => at += MARKER_BYTES,
             _ => at += MARKER_BYTES + be_u16(jpeg, at + MARKER_BYTES)? as usize,
         }
+    }
+}
+
+const MAX_DECODING_BUFFER_BYTES: usize = 512 << 20;
+
+pub struct ScalableJpeg<'a> {
+    decoder: jpeg_decoder::Decoder<&'a [u8]>,
+    size: Size,
+    format: PixelFormat,
+}
+
+impl<'a> ScalableJpeg<'a> {
+    pub fn read(jpeg: &'a [u8]) -> Option<Self> {
+        let mut decoder = jpeg_decoder::Decoder::new(jpeg);
+        decoder.set_max_decoding_buffer_size(MAX_DECODING_BUFFER_BYTES);
+        decoder.read_info().ok()?;
+        let info = decoder.info()?;
+        let scalable = matches!(info.pixel_format, PixelFormat::RGB24 | PixelFormat::L8);
+        scalable.then(|| Self {
+            decoder,
+            size: Size::new(info.width.into(), info.height.into()),
+            format: info.pixel_format,
+        })
+    }
+
+    pub fn long_edge(&self) -> u32 {
+        self.size.long_edge()
+    }
+
+    pub fn decode_at_least(mut self, long_edge: u32) -> Option<(DynamicImage, Orientation)> {
+        let whole = u64::from(self.long_edge());
+        let fit = |side: u32| {
+            let fitted = (u64::from(side) * u64::from(long_edge)).div_ceil(whole);
+            fitted.clamp(1, u64::from(side)) as u16
+        };
+        let (width, height) = (self.decoder)
+            .scale(fit(self.size.w), fit(self.size.h))
+            .ok()?;
+        let pixels = self.decoder.decode().ok()?;
+        let (width, height) = (u32::from(width), u32::from(height));
+        let image = match self.format {
+            PixelFormat::L8 => image::GrayImage::from_raw(width, height, pixels)?.into(),
+            _ => image::RgbImage::from_raw(width, height, pixels)?.into(),
+        };
+        let orientation = (self.decoder.exif_data())
+            .and_then(Orientation::from_exif_chunk)
+            .unwrap_or(Orientation::NoTransforms);
+        Some((image, orientation))
     }
 }
 
@@ -177,7 +230,7 @@ mod tests {
     #[test]
     fn colour_frame_size_reads_the_frame_header_and_rejects_the_rest() {
         let colour = colour_jpeg(40, 24);
-        assert_eq!(colour_frame_size(&colour), Some((40, 24)));
+        assert_eq!(colour_frame_size(&colour), Some(Size::new(40, 24)));
         assert_eq!(
             colour_frame_size(&colour[..20]),
             None,
@@ -211,7 +264,11 @@ mod tests {
             0xCC,
             0xE0,
         ] {
-            assert_eq!(after(passed_over), Some((8, 8)), "{passed_over:#x}");
+            assert_eq!(
+                after(passed_over),
+                Some(Size::new(8, 8)),
+                "{passed_over:#x}"
+            );
         }
     }
 

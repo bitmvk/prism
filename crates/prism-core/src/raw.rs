@@ -11,7 +11,9 @@ use crate::io::{
     Cfa, CodePixel, CodePixels, GainMap, GainRows, IoError, LensInfo, LensWarp, LightReference,
     Mosaic, Rgb8Pixels, SourceImage, SourcePixels,
 };
-use crate::jpeg::{START_OF_IMAGE_AND_NEXT_MARKER, colour_frame_size, length_to_end_of_image};
+use crate::jpeg::{
+    START_OF_IMAGE_AND_NEXT_MARKER, ScalableJpeg, colour_frame_size, length_to_end_of_image,
+};
 use crate::noise::{MeasuredPixels, NoiseModel};
 use crate::parallel::fill_rows_in_parallel;
 pub use container::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
@@ -185,32 +187,21 @@ pub(crate) fn raw_aspect(bytes: Arc<Vec<u8>>) -> Result<Option<f32>, IoError> {
     }
 }
 
-type Preview = Option<(Size, Vec<u8>)>;
+pub type Preview = Option<(Size, Vec<u8>)>;
 
-pub(crate) fn embedded_preview_at_least(
-    file: impl Fn() -> Result<Arc<Vec<u8>>, IoError>,
-    min_px: u32,
-) -> Result<Preview, IoError> {
+pub fn embedded_preview_at_least(file: Arc<Vec<u8>>, min_px: u32) -> Result<Preview, IoError> {
     let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(raw) = RawWithPreviews::found_in(file()?) else {
-            return Ok(None);
-        };
-        let Some(cut_out) = raw.smallest_jpeg_at_least(min_px) else {
-            return Ok(raw.best_preview(min_px));
-        };
-        drop(raw);
-        let preview = cut_out.decoded(min_px);
-        if preview.is_some() {
-            return Ok(preview);
+        let raw = RawWithPreviews::found_in(file)?;
+        let enough_from = raw.jpegs.partition_point(|j| j.size.long_edge() < min_px);
+        if enough_from == raw.jpegs.len() {
+            return raw.rawlers_preview_or_a_larger_jpeg(min_px);
         }
-        Ok(RawWithPreviews::found_in(file()?).and_then(|raw| raw.best_preview(min_px)))
+        let cut_outs = raw.jpegs_best_first(enough_from);
+        drop(raw);
+        cut_outs.into_iter().find_map(|jpeg| jpeg.decoded(min_px))
     }));
-    match extracted {
-        Ok(res) => res,
-        Err(_) => Err(IoError::Decode(
-            "raw embedded preview decoder panicked on this file".into(),
-        )),
-    }
+    extracted
+        .map_err(|_| IoError::Decode("raw embedded preview decoder panicked on this file".into()))
 }
 
 struct JpegCutOut {
@@ -263,90 +254,81 @@ impl RawWithPreviews {
         file_orientation(self.decoder.as_ref(), &self.src, None)
     }
 
-    fn smallest_jpeg_at_least(&self, min_px: u32) -> Option<JpegCutOut> {
-        let jpeg = self.jpegs.iter().find(|j| j.long >= min_px)?;
-        let onwards = &self.bytes[jpeg.start..];
-        let length = length_to_end_of_image(onwards).unwrap_or(onwards.len());
-        Some(JpegCutOut {
-            jpeg: onwards[..length].to_vec(),
-            orientation: self.orientation(),
-        })
+    fn jpegs_best_first(&self, enough_from: usize) -> Vec<JpegCutOut> {
+        let (too_small, large_enough) = self.jpegs.split_at(enough_from);
+        let orientation = self.orientation();
+        let mut cut_outs: Vec<JpegCutOut> = Vec::new();
+        for jpeg in large_enough.iter().chain(too_small.iter().rev()) {
+            let onwards = &self.bytes[jpeg.start..];
+            let end = length_to_end_of_image(onwards);
+            if let Some(end) = end.or(cut_outs.is_empty().then_some(onwards.len())) {
+                cut_outs.push(JpegCutOut {
+                    jpeg: onwards[..end].to_vec(),
+                    orientation,
+                });
+            }
+        }
+        cut_outs
     }
 
-    fn best_preview(&self, min_px: u32) -> Preview {
+    fn rawlers_preview_or_a_larger_jpeg(&self, min_px: u32) -> Preview {
         let long = |img: &image::DynamicImage| img.width().max(img.height());
-        let mut best = self
-            .jpegs
-            .iter()
-            .filter(|j| j.long >= min_px)
-            .find_map(|j| decode_jpeg_at_least(&self.bytes[j.start..], min_px));
-        if best.is_none() {
-            let params = RawDecodeParams::default();
-            for kind in 0..3 {
-                let img = match kind {
-                    0 => self.decoder.thumbnail_image(&self.src, &params),
-                    1 => self.decoder.preview_image(&self.src, &params),
-                    _ => self.decoder.full_image(&self.src, &params),
-                };
-                let Ok(Some(img)) = img else {
-                    continue;
-                };
-                if img.width() == 0 || img.height() == 0 {
-                    continue;
-                }
-                if long(&img) >= min_px {
-                    if best
-                        .as_ref()
-                        .is_none_or(|b| long(b) < min_px || long(&img) < long(b))
-                    {
-                        best = Some(img);
-                    }
-                    break;
-                }
-                if best.as_ref().is_none_or(|b| long(&img) > long(b)) {
+        let mut best: Option<image::DynamicImage> = None;
+        let params = RawDecodeParams::default();
+        for kind in 0..3 {
+            let img = match kind {
+                0 => self.decoder.thumbnail_image(&self.src, &params),
+                1 => self.decoder.preview_image(&self.src, &params),
+                _ => self.decoder.full_image(&self.src, &params),
+            };
+            let Ok(Some(img)) = img else {
+                continue;
+            };
+            if img.width() == 0 || img.height() == 0 {
+                continue;
+            }
+            if long(&img) >= min_px {
+                if best
+                    .as_ref()
+                    .is_none_or(|b| long(b) < min_px || long(&img) < long(b))
+                {
                     best = Some(img);
                 }
+                break;
+            }
+            if best.as_ref().is_none_or(|b| long(&img) > long(b)) {
+                best = Some(img);
             }
         }
         let best_long = best.as_ref().map_or(0, long);
-        if best_long < min_px
-            && let Some(img) = self
-                .jpegs
-                .iter()
-                .rev()
-                .filter(|j| j.long > best_long)
-                .find_map(|j| decode_jpeg_at_least(&self.bytes[j.start..], min_px))
-        {
-            best = Some(img);
-        }
-        Some(upright_rgba(best?, self.orientation()))
+        let larger = (self.jpegs.iter().rev())
+            .take_while(|j| j.size.long_edge() > best_long)
+            .find_map(|j| decode_jpeg_at_least(&self.bytes[j.start..], min_px));
+        Some(upright_rgba(larger.or(best)?, self.orientation()))
     }
 }
 
 struct EmbeddedJpeg {
     start: usize,
-    long: u32,
+    size: Size,
 }
 
 fn embedded_jpegs(bytes: &[u8]) -> Vec<EmbeddedJpeg> {
-    let mut found: Vec<(usize, (u32, u32))> =
+    const A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE: usize = 3;
+    let mut found: Vec<EmbeddedJpeg> =
         memchr::memmem::find_iter(bytes, START_OF_IMAGE_AND_NEXT_MARKER)
-            .filter_map(|start| Some((start, colour_frame_size(&bytes[start..])?)))
+            .filter_map(|start| {
+                let size = colour_frame_size(&bytes[start..])?;
+                Some(EmbeddedJpeg { start, size })
+            })
             .collect();
-    let mut seen = std::collections::HashMap::<(u32, u32), usize>::new();
-    for (_, size) in &found {
-        *seen.entry(*size).or_default() += 1;
+    let mut seen = std::collections::HashMap::<Size, usize>::new();
+    for jpeg in &found {
+        *seen.entry(jpeg.size).or_default() += 1;
     }
-    found.retain(|(_, size)| seen[size] < 3);
-    let mut jpegs: Vec<EmbeddedJpeg> = found
-        .into_iter()
-        .map(|(start, (w, h))| EmbeddedJpeg {
-            start,
-            long: w.max(h),
-        })
-        .collect();
-    jpegs.sort_by_key(|j| j.long);
-    jpegs
+    found.retain(|jpeg| seen[&jpeg.size] < A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE);
+    found.sort_by_key(|jpeg| jpeg.size.long_edge());
+    found
 }
 
 #[cfg(test)]
@@ -370,29 +352,10 @@ fn decode_jpeg_at_least(b: &[u8], min_px: u32) -> Option<image::DynamicImage> {
             watched.held_while_decoding |= watched.file.strong_count() > 0;
         });
     }
-    let scaled = || {
-        let mut d = jpeg_decoder::Decoder::new(b);
-        const MAX_DECODING_BUFFER_BYTES: usize = 512 << 20;
-        d.set_max_decoding_buffer_size(MAX_DECODING_BUFFER_BYTES);
-        d.read_info().ok()?;
-        let info = d.info()?;
-        let (w, h) = (info.width as u32, info.height as u32);
-        let fit = |v: u32| (v as u64 * min_px as u64).div_ceil(w.max(h) as u64) as u32;
-        let (rw, rh) = (fit(w).clamp(1, w), fit(h).clamp(1, h));
-        let (w, h) = d.scale(rw as u16, rh as u16).ok()?;
-        let px = d.decode().ok()?;
-        let (w, h) = (w as u32, h as u32);
-        match info.pixel_format {
-            jpeg_decoder::PixelFormat::RGB24 => {
-                image::RgbImage::from_raw(w, h, px).map(image::DynamicImage::ImageRgb8)
-            }
-            jpeg_decoder::PixelFormat::L8 => {
-                image::GrayImage::from_raw(w, h, px).map(image::DynamicImage::ImageLuma8)
-            }
-            _ => None,
-        }
-    };
-    scaled().or_else(|| image::load_from_memory_with_format(b, image::ImageFormat::Jpeg).ok())
+    ScalableJpeg::read(b)
+        .and_then(|jpeg| jpeg.decode_at_least(min_px))
+        .map(|(img, _)| img)
+        .or_else(|| image::load_from_memory_with_format(b, image::ImageFormat::Jpeg).ok())
 }
 
 fn file_orientation(
@@ -2582,10 +2545,6 @@ mod tests {
         out
     }
 
-    fn embedded_preview_at_least(bytes: Arc<Vec<u8>>, min_px: u32) -> Result<Preview, IoError> {
-        super::embedded_preview_at_least(|| Ok(bytes.clone()), min_px)
-    }
-
     fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Preview, IoError> {
         embedded_preview_at_least(bytes, u32::MAX)
     }
@@ -2782,32 +2741,34 @@ mod tests {
     #[test]
     fn the_file_is_let_go_once_its_preview_is_cut_out() {
         let dng = synthetic_dng(64, 32, 1, Some((64, 32, &quadrant_jpeg(64, 32))));
-        let file = std::cell::RefCell::new(Some(Arc::new(dng)));
+        let file = Arc::new(dng);
         WATCHED_FILE.set(WatchedFile {
-            file: Arc::downgrade(file.borrow().as_ref().unwrap()),
+            file: Arc::downgrade(&file),
             held_while_decoding: false,
         });
-        let handed_over_once = || {
-            let handed = file.borrow_mut().take();
-            handed.ok_or_else(|| IoError::Decode("asked for twice".into()))
-        };
-        let preview = super::embedded_preview_at_least(handed_over_once, 64).unwrap();
+        let preview = embedded_preview_at_least(file, 64).unwrap();
         assert_eq!(preview.expect("a preview").0, Size::new(64, 32));
         assert!(!WATCHED_FILE.with_borrow(|watched| watched.held_while_decoding));
     }
 
+    fn without_its_scan(mut jpeg: Vec<u8>) -> Vec<u8> {
+        let scan = memchr::memmem::find(&jpeg, b"\xFF\xDA").expect("a scan");
+        jpeg.truncate(scan);
+        jpeg.extend_from_slice(b"\xFF\xD9");
+        jpeg
+    }
+
     #[test]
-    fn a_large_jpeg_that_does_not_decode_leaves_the_smaller_preview() {
+    fn an_embedded_jpeg_that_does_not_decode_leaves_the_next_best_one() {
         let small = quadrant_jpeg(16, 8);
-        let mut damaged = quadrant_jpeg(80, 40);
-        let scan = memchr::memmem::find(&damaged, b"\xFF\xDA").expect("a scan");
-        damaged.truncate(scan);
-        damaged.extend_from_slice(b"\xFF\xD9");
-        let orf = Arc::new(test_files::orf(1, &[&small, &damaged]));
-        let (size, _) = embedded_preview_at_least(orf, 40)
-            .unwrap()
-            .expect("the smaller preview");
-        assert_eq!(size, Size::new(16, 8));
+        let damaged = without_its_scan(quadrant_jpeg(80, 40));
+        let large = quadrant_jpeg(160, 80);
+        let preview = |jpegs: &[&[u8]]| {
+            let preview = embedded_preview_at_least(Arc::new(test_files::orf(1, jpegs)), 40);
+            preview.unwrap().expect("a preview").0
+        };
+        assert_eq!(preview(&[&small, &damaged]), Size::new(16, 8));
+        assert_eq!(preview(&[&small, &damaged, &large]), Size::new(40, 20));
     }
 
     #[test]
@@ -2903,7 +2864,7 @@ mod tests {
                 assert!(decodes <= 1, "{name}: one decode at most");
                 assert!(mean > 40, "{name}: a picture, not sensor data or a mask");
                 let long = size.0.max(size.1);
-                let biggest = jpegs.last().map_or(0, |j| j.long);
+                let biggest = jpegs.last().map_or(0, |j| j.size.long_edge());
                 let rawler_long = before.map_or(0, |b| b.0.max(b.1));
                 assert!(
                     long >= min_px || long >= biggest.max(rawler_long),

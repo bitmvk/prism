@@ -1,20 +1,6 @@
 use super::*;
 
 impl Engine {
-    pub fn embedded_preview(src: &dyn SourceIo) -> Result<Option<(Size, Vec<u8>)>> {
-        Self::embedded_preview_at_least(src, u32::MAX)
-    }
-
-    pub fn embedded_preview_at_least(
-        src: &dyn SourceIo,
-        min_px: u32,
-    ) -> Result<Option<(Size, Vec<u8>)>> {
-        Ok(crate::raw::embedded_preview_at_least(
-            || Self::source_bytes(src),
-            min_px,
-        )?)
-    }
-
     pub fn raw_aspect(src: &dyn SourceIo) -> Result<Option<f32>> {
         Ok(crate::raw::raw_aspect(Self::source_bytes(src)?)?)
     }

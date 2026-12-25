@@ -135,7 +135,8 @@ fn open_a_photo_from_disk(eng: &Engine, path: &str) {
         bytes,
     };
     timed("photo: embedded preview", || {
-        Engine::embedded_preview_at_least(&src, FIT_LONG_EDGE as u32).expect("a preview or none")
+        prism_core::raw::embedded_preview_at_least(src.bytes.clone(), FIT_LONG_EDGE as u32)
+            .expect("a preview or none")
     });
     let decoded = timed("photo: full decode", || {
         SourceImage::decode(&src).expect("decode")
