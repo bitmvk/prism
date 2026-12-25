@@ -6,8 +6,8 @@ use crate::{
     Anim, Color, Drag, Easing, El, InstanceId, Kit, MotionCurve, Phase, Pixels, Place, ScrollSpec,
     Shadow, StageAnim, StageTarget, State, Transition, Tx, chrome_target, close_open_panel, col,
     crop_view, el, has_band_group, has_canvas_targets, has_curve_group, history, library_ui, masks,
-    panel_rows, pending_guides, place, raw_panel, row, save_menu, shown_kinds, stack_panel, tabbed,
-    tap_tool, text, tok, tool_panel, tool_row, type_, visible_specs, wheel_group,
+    panel_rows, pending_guides, place, raw_panel, row, save_menu, shown_kinds_of, stack_panel,
+    tabbed, tap_tool, text, tok, tool_panel, tool_row, type_, visible_specs, wheel_group,
 };
 use crate::{Button, ButtonStyle, IconId};
 use prism_core::tool::ToolDef;
@@ -636,8 +636,9 @@ pub(crate) fn panel_height(s: &State, view: PanelView) -> f32 {
 }
 
 fn most_of_the_window(s: &State, view: PanelView) -> f32 {
-    let has_a_color_field =
-        |def| wheel_group(&shown_kinds(def)) || crate::color_pick::picks_colors(def);
+    let has_a_color_field = |def: &ToolDef| {
+        wheel_group(&shown_kinds_of(&def.params)) || crate::color_pick::picks_colors(def)
+    };
     match tool_in(s, view).is_some_and(has_a_color_field) {
         true => MOST_OF_THE_WINDOW_WITH_A_COLOR_FIELD,
         false => MOST_OF_THE_WINDOW,
@@ -688,7 +689,7 @@ pub(crate) fn content_height(s: &State, view: PanelView) -> f32 {
         _ => {}
     }
     if let Some(def) = tool_in(s, view) {
-        let kinds = shown_kinds(def);
+        let kinds = shown_kinds_of(&def.params);
         if wheel_group(&kinds) {
             return WHEEL_PANEL_H;
         }
@@ -777,7 +778,7 @@ pub(crate) fn can_toggle_chrome(s: &State) -> bool {
     if s.masks.layer_selected() {
         return false;
     }
-    if crate::stage::a_tool_reads_the_touches_on_the_photo(s) {
+    if crate::eyedropper::any_armed(s) {
         return false;
     }
     if crop_view(s).is_some() {

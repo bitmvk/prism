@@ -31,7 +31,7 @@ pub(crate) enum PressHeldStill {
 pub(crate) struct Original {
     rendered: Background<Result<PreviewOut, String>>,
     wanted: Arc<AtomicU64>,
-    fit: Option<OriginalFit>,
+    pub(super) fit: Option<OriginalFit>,
     asked_raw: Option<RawBlock>,
     asked_without: MaskOff,
     awaiting: Option<PressHeldStill>,
@@ -88,10 +88,6 @@ impl Original {
 
     pub(crate) fn fit(&self) -> Option<&OriginalFit> {
         self.fit.as_ref()
-    }
-
-    pub(crate) fn into_fit(self) -> Option<OriginalFit> {
-        self.fit
     }
 
     pub(crate) fn in_flight(&self) -> bool {

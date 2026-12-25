@@ -8,7 +8,6 @@ use crate::photo_gesture::{DoubleTapDrag, PhotoGesture, PhotoGestureEnd, left_th
 use crate::session::original::PressHeldStill;
 use crate::session::view::{CropSettle, How, ViewTransform};
 use crate::{ButtonFeel, IntoButton};
-use prism_core::tool::Caller;
 
 const HOLD_ORIGINAL_MS: u64 = 300;
 pub(crate) const RENDER_ORIGINAL_AFTER_HOLDING_MS: u64 = 120;
@@ -139,14 +138,6 @@ impl ZoomView {
         self.pan = StagePt::ORIGIN;
     }
 
-    pub(crate) fn fit_rect(&self, stage: StageSize, aspect: Aspect) -> StageRect {
-        fit_in(stage, aspect)
-    }
-
-    pub(crate) fn inset_in(&self, stage: StageSize) -> f32 {
-        inset_in(stage)
-    }
-
     pub(crate) fn stage_size(&self) -> StageSize {
         self.geometry.stage
     }
@@ -174,7 +165,7 @@ impl ZoomView {
     }
 
     pub(crate) fn image_rect(&self, stage: StageSize, aspect: Aspect) -> StageRect {
-        let fit = self.fit_rect(stage, aspect);
+        let fit = fit_in(stage, aspect);
         let w = fit.size.width * self.zoom;
         let h = fit.size.height * self.zoom;
         let pan = self.clamp_pan(stage, StageSize::new(w, h), self.pan);
@@ -193,7 +184,7 @@ impl ZoomView {
         }
         let stage = self.stage_size();
         let aspect = Aspect::of_frame(frame_px);
-        let fit = self.fit_rect(stage, aspect);
+        let fit = fit_in(stage, aspect);
         let fit_px = fit.size.width * self.geometry.dpi_scale.max(0.5);
         (fit_px > 0.0).then(|| frame_px.width as f32 / fit_px)
     }
@@ -235,7 +226,7 @@ impl ZoomView {
         if ZoomAgainstFit::of(next) == ZoomAgainstFit::At {
             return (1.0, StagePt::ORIGIN);
         }
-        let fit = self.fit_rect(stage, aspect);
+        let fit = fit_in(stage, aspect);
         let cur_pan = self.clamp_pan(
             stage,
             StageSize::new(fit.size.width * self.zoom, fit.size.height * self.zoom),
@@ -274,7 +265,7 @@ impl ZoomView {
             return;
         }
         let stage = self.stage_size();
-        let fit = self.fit_rect(stage, aspect);
+        let fit = fit_in(stage, aspect);
         self.pan = self.clamp_pan(
             stage,
             StageSize::new(fit.size.width * self.zoom, fit.size.height * self.zoom),
@@ -284,7 +275,7 @@ impl ZoomView {
 
     pub(crate) fn clamped_pan(&self, aspect: Aspect) -> StagePt {
         let stage = self.stage_size();
-        let fit = self.fit_rect(stage, aspect);
+        let fit = fit_in(stage, aspect);
         self.clamp_pan(
             stage,
             StageSize::new(fit.size.width * self.zoom, fit.size.height * self.zoom),
@@ -300,7 +291,7 @@ impl ZoomView {
 
     pub(crate) fn center_on(&mut self, uv: crate::geometry::UvPt, aspect: Aspect) {
         let stage = self.stage_size();
-        let fit = self.fit_rect(stage, aspect);
+        let fit = fit_in(stage, aspect);
         let (w, h) = (fit.size.width * self.zoom, fit.size.height * self.zoom);
         self.set_pan(StagePt::new((0.5 - uv.u) * w, (0.5 - uv.v) * h), aspect);
     }
@@ -326,7 +317,7 @@ impl ZoomView {
 
     pub(crate) fn displayed_width_px(&self, aspect: Aspect) -> f32 {
         let stage = self.stage_size();
-        let fit = self.fit_rect(stage, aspect);
+        let fit = fit_in(stage, aspect);
         fit.size.width * self.zoom * self.geometry.dpi_scale.max(0.5)
     }
 
@@ -335,7 +326,7 @@ impl ZoomView {
         if stage.is_empty() {
             return 0.0;
         }
-        let fit = self.fit_rect(stage, aspect);
+        let fit = fit_in(stage, aspect);
         (fit.size.width.max(fit.size.height) * self.geometry.dpi_scale.max(0.5)).max(0.0)
     }
 
@@ -370,7 +361,7 @@ pub(crate) fn inset_in(stage: StageSize) -> f32 {
         .max(0.0)
 }
 
-fn fit_in(stage: StageSize, aspect: Aspect) -> StageRect {
+pub(crate) fn fit_in(stage: StageSize, aspect: Aspect) -> StageRect {
     let inset = inset_in(stage);
     let fit = aspect.fitted_in(StageRect::of_size(StageSize::new(
         stage.width - 2.0 * inset,
@@ -1111,28 +1102,14 @@ pub(crate) fn crop_view(s: &State) -> Option<CropView> {
     if !s.find_instance(id)?.enabled() {
         return None;
     }
-    (has_a_rect(visible_specs(s, id, def)) && s.crop_view_can_be_drawn(id))
-        .then_some(CropView::Crop(id))
+    (has_shown_kind(visible_specs(s, id, def), |k| {
+        matches!(k, ParamKind::Rect { .. })
+    }) && s.crop_view_can_be_drawn(id))
+    .then_some(CropView(id))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum CropView {
-    Crop(InstanceId),
-}
-
-impl CropView {
-    pub(crate) fn params(self, def: &ToolDef, p: &Params) -> HookOutcome<Params> {
-        match self {
-            CropView::Crop(_) => def.uncropped(Caller::Gesture, p),
-        }
-    }
-
-    pub(crate) fn id(self) -> InstanceId {
-        match self {
-            CropView::Crop(id) => id,
-        }
-    }
-}
+pub(crate) struct CropView(pub(crate) InstanceId);
 
 pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: Aspect, tx: &mut Tx) {
     if !s.has_preview {
@@ -1427,14 +1404,10 @@ fn answer_a_view_step(s: &mut State, tx: &mut Tx, step: impl FnOnce(&mut State, 
     }
 }
 
-pub(crate) fn a_tool_reads_the_touches_on_the_photo(s: &State) -> bool {
-    eyedropper::any_armed(s)
-}
-
 fn tap_closes_panel(s: &State) -> bool {
     s.phone()
         && !s.session.stage.chrome_hidden
-        && !a_tool_reads_the_touches_on_the_photo(s)
+        && !eyedropper::any_armed(s)
         && s.session.guides.open_instance().is_none()
         && panel_view(s) != PanelView::Hidden
 }
@@ -1466,7 +1439,7 @@ fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: Aspect, tx: &mut
     if !s.has_preview {
         return false;
     }
-    if let Some(CropView::Crop(id)) = crop_view(s) {
+    if let Some(CropView(id)) = crop_view(s) {
         s.session.drags.photo = match e.wheel || e.phase == GesturePhase::Ended {
             true => PhotoGesture::a_view_gesture_ends(
                 s.session.drags.photo.take(),
@@ -2114,7 +2087,7 @@ pub(crate) fn poll_zoom_animation(s: &mut State, clock: f64, tx: &mut Tx) -> Nee
     };
     let aspect = s.preview_aspect();
     let stage = s.zoom().stage_size();
-    let fit = s.zoom().fit_rect(stage, aspect);
+    let fit = fit_in(stage, aspect);
     let u = if anim.duration > 0.0 {
         ((clock - anim.start_clock) / anim.duration).clamp(0.0, 1.0)
     } else {

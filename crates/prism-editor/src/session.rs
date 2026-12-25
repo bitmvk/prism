@@ -267,7 +267,7 @@ impl Session {
         HeavyToDrop {
             _source: self.photo.source,
             _tiles: self.rendered.tiles,
-            _original: self.original.into_fit(),
+            _original: self.original.fit,
         }
     }
 

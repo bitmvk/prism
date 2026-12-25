@@ -110,7 +110,7 @@ fn collect(specs: &[ParamSpec], base: Option<&ParamPath>, out: &mut Vec<Slider>)
 fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
     if s.session.stage.chrome_hidden
         || s.masks.layer_selected()
-        || crate::stage::a_tool_reads_the_touches_on_the_photo(s)
+        || crate::eyedropper::any_armed(s)
         || crop_view(s).is_some()
         || (s.settings.photo_drag == PhotoDrag::AdjustWhenNotZoomed && s.zoom().is_zoomed())
     {

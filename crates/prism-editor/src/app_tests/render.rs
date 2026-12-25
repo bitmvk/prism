@@ -349,9 +349,9 @@ fn an_roi_is_never_requested_from_a_stale_fit_base() {
     s.session
         .shown
         .fit
-        .set_for_a_test(Some(CropView::Crop(InstanceId::for_test(1))), rec);
+        .set_for_a_test(Some(CropView(InstanceId::for_test(1))), rec);
     assert!(!s.base_is_current(None), "a different crop view is stale");
-    assert!(s.base_is_current(Some(CropView::Crop(InstanceId::for_test(1)))));
+    assert!(s.base_is_current(Some(CropView(InstanceId::for_test(1)))));
 }
 
 #[test]
@@ -4424,7 +4424,7 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
     let depends_on_frame = |def: &ToolDef| eng.registry().output_depends_on_frame(&def.id).unwrap();
     assert!(depends_on_frame(&vignette) && !depends_on_frame(&curve));
     let current = |s: &mut State| {
-        let rec = s.view_record(Some(CropView::Crop(id)));
+        let rec = s.view_record(Some(CropView(id)));
         let crop_view = s.session.shown.fit.crop_view();
         s.session.shown.fit.set_for_a_test(crop_view, rec);
     };
@@ -4508,7 +4508,7 @@ fn no_rough_crop_from_a_stale_base() {
     assert_eq!(crop_view(&rt.state), None);
     assert_eq!(
         rt.state.session.shown.fit.crop_view(),
-        Some(CropView::Crop(id)),
+        Some(CropView(id)),
         "the uncropped base stays until the real render lands"
     );
     settle(&mut rt, "cropped render", idle);

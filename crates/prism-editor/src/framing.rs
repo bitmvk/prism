@@ -166,7 +166,7 @@ pub(crate) fn overlay(s: &State, lay: &StageLayout) -> Option<El> {
         return None;
     }
     let (framed, aspect) = match view {
-        Some(CropView::Crop(id)) => crop_frame::framed_by_the_crop(s, id)?,
+        Some(CropView(id)) => crop_frame::framed_by_the_crop(s, id)?,
         None => (ConvexUvQuad::WHOLE, lay.aspect.or_square_unless_usable()),
     };
     let lines = s.settings.framing_lines.clone();

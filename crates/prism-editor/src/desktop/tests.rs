@@ -1351,7 +1351,7 @@ fn the_geometry_tab_and_the_phones_crop_view_name_the_same_open_crop_tool() {
     let (open, _) = crate::stage::the_open_crop_tool(&rt.state).expect("the crop tool is open");
     assert_eq!(
         crate::crop_view(&rt.state),
-        Some(crate::CropView::Crop(open)),
+        Some(crate::CropView(open)),
         "the stage crops with the tool the tab opened"
     );
     tap(&mut rt, "desk-tab-edit");
