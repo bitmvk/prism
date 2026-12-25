@@ -279,10 +279,12 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     for (_, r) in s.lib.desk.meta_jobs.take_done() {
-        if let Ok((id, m)) = r
-            && s.lib.library.meta(id) != Some(&m)
-        {
-            s.lib.desk.meta_found.push((id, m));
+        match r {
+            Ok((id, m)) if s.lib.library.meta(id) != Some(&m) => {
+                s.lib.desk.meta_found.push((id, m));
+            }
+            Ok(_) => {}
+            Err(why) => eprintln!("prism: no capture details read: {why}"),
         }
     }
     queue_meta_to_read(s);
@@ -372,11 +374,13 @@ fn queue_meta_to_read(s: &mut State) {
         .library
         .take_meta_to_read(META_QUEUED_AT_MOST - queued)
     {
-        let id = job.id;
-        s.lib
-            .desk
-            .meta_jobs
-            .push_back(id, Box::new(move || Ok((id, read_meta(&job)))));
+        s.lib.desk.meta_jobs.push_back(
+            job.id,
+            Box::new(move || match read_meta(&job) {
+                Ok(meta) => Ok((job.id, meta)),
+                Err(e) => Err(format!("{}: {e}", job.uri)),
+            }),
+        );
     }
 }
 

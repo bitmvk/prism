@@ -5466,6 +5466,36 @@ fn read_all_metadata_while_the_clock_stands_still(rt: &mut Rt) {
 }
 
 #[test]
+fn capture_details_that_could_not_be_read_are_read_again_later() {
+    let dir = temp_dir("meta-unreadable");
+    let path = dir.join("a.dng");
+    let camera_model: &[u8] =
+        b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x10\0\x02\0\0\0\x04Cam\0\0\0\0\0";
+    std::fs::write(&path, camera_model).unwrap();
+    set_mode(&path, 0o000);
+    let mut rt = desk_on(phone());
+    let paths = [path.clone(), dir.join("another.dng")];
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
+    read_all_metadata_while_the_clock_stands_still(&mut rt);
+    let id = photo_id(&rt.state, &path.to_string_lossy());
+
+    set_mode(&path, 0o644);
+    rt.update(|s, _| s.lib.library.read_all_meta_again());
+    read_all_metadata_while_the_clock_stands_still(&mut rt);
+    let camera = |rt: &Rt| rt.state.lib.library.get(id)?.meta.as_ref()?.camera();
+    assert_eq!(camera(&rt).as_deref(), Some("Cam"));
+
+    std::fs::remove_file(&path).unwrap();
+    rt.update(|s, _| s.lib.library.read_all_meta_again());
+    read_all_metadata_while_the_clock_stands_still(&mut rt);
+    assert_eq!(
+        camera(&rt).as_deref(),
+        Some("Cam"),
+        "a photo whose folder is away keeps what was read"
+    );
+}
+
+#[test]
 fn metadata_read_from_disk_is_applied_in_batches_and_unchanged_metadata_redraws_nothing() {
     use crate::test_seam::Seen::{DeskCountsComputed, ViewBuilt};
     let dir = temp_dir("meta-batches");

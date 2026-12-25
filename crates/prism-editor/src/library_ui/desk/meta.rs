@@ -4,43 +4,43 @@ use crate::library::{FileStamp, MetaToRead};
 pub(super) const HEAD_BYTES: u64 = 64 << 10;
 pub(super) const HEAD_BYTES_WHEN_EXIF_IS_FURTHER_IN: u64 = 512 << 10;
 
-fn stamp_of(md: Option<&std::fs::Metadata>) -> FileStamp {
+fn stamp_of(md: &std::fs::Metadata) -> FileStamp {
     let modified = md
-        .and_then(|m| m.modified().ok())
+        .modified()
+        .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs() as i64);
     FileStamp {
         modified,
-        bytes: md.map_or(0, |m| m.len()),
+        bytes: md.len(),
     }
 }
 
-fn read_shot(path: &Path) -> Option<crate::exif::Shot> {
+fn read_shot(path: &Path) -> std::io::Result<Option<crate::exif::Shot>> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = std::fs::File::open(path)?;
     let mut head = Vec::new();
-    let _ = (&mut f).take(HEAD_BYTES).read_to_end(&mut head);
+    (&mut f).take(HEAD_BYTES).read_to_end(&mut head)?;
     let shot_in = |head: &[u8]| crate::exif::extract(head).and_then(|t| crate::exif::shot(&t));
     if let Some(shot) = shot_in(&head) {
-        return Some(shot);
+        return Ok(Some(shot));
     }
     if (head.len() as u64) < HEAD_BYTES {
-        return None;
+        return Ok(None);
     }
-    let _ = f
-        .take(HEAD_BYTES_WHEN_EXIF_IS_FURTHER_IN - HEAD_BYTES)
-        .read_to_end(&mut head);
-    shot_in(&head)
+    f.take(HEAD_BYTES_WHEN_EXIF_IS_FURTHER_IN - HEAD_BYTES)
+        .read_to_end(&mut head)?;
+    Ok(shot_in(&head))
 }
 
-pub(super) fn read_meta(job: &MetaToRead) -> Meta {
+pub(super) fn read_meta(job: &MetaToRead) -> std::io::Result<Meta> {
     let path = Path::new(&job.uri);
-    let stamp = stamp_of(std::fs::metadata(path).ok().as_ref());
+    let stamp = stamp_of(&std::fs::metadata(path)?);
     if let Some(cached) = job.cached.as_ref().filter(|m| m.stamp() == stamp) {
-        return cached.clone();
+        return Ok(cached.clone());
     }
-    let shot = read_shot(path);
-    Meta {
+    let shot = read_shot(path)?;
+    Ok(Meta {
         taken: shot
             .as_ref()
             .and_then(|s| s.taken.as_deref())
@@ -48,7 +48,7 @@ pub(super) fn read_meta(job: &MetaToRead) -> Meta {
         modified: stamp.modified,
         bytes: stamp.bytes,
         shot,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -71,7 +71,8 @@ mod tests {
             id: PhotoId::for_test(1),
             uri: uri.clone(),
             cached: None,
-        });
+        })
+        .unwrap();
         let cached = Meta {
             taken: Some(99),
             ..on_disk.clone()
@@ -81,12 +82,12 @@ mod tests {
             uri: uri.clone(),
             cached: Some(cached),
         };
-        assert_eq!(read_meta(&job(cached.clone())), cached);
+        assert_eq!(read_meta(&job(cached.clone())).unwrap(), cached);
         let stale = Meta {
             bytes: on_disk.bytes + 1,
             ..cached
         };
-        assert_eq!(read_meta(&job(stale)), on_disk);
+        assert_eq!(read_meta(&job(stale)).unwrap(), on_disk);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -98,7 +99,7 @@ mod tests {
         file.splice(at..at, b"Exif\0\0".iter().chain(tiff).copied());
         let path = temp_file("late-exif.bin", &file);
         assert_eq!(
-            read_shot(&path).and_then(|s| s.model),
+            read_shot(&path).unwrap().and_then(|s| s.model),
             Some("Cam".to_string())
         );
         let _ = std::fs::remove_file(&path);
