@@ -1,3 +1,4 @@
+use crate::geom::Size;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageBuffer, Pixel};
 
@@ -55,7 +56,14 @@ impl SourceWalk {
     }
 }
 
-pub(crate) fn apply_orientation(image: &mut DynamicImage, orientation: Orientation) {
+pub fn size_once_upright(stored: Size, orientation: Orientation) -> Size {
+    match AxisSwap::of(orientation) {
+        Some(_) => Size::new(stored.h, stored.w),
+        None => stored,
+    }
+}
+
+pub fn apply_orientation(image: &mut DynamicImage, orientation: Orientation) {
     let Some(swap) = AxisSwap::of(orientation) else {
         image.apply_orientation(orientation);
         return;
@@ -176,6 +184,19 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_size_once_upright_is_the_size_the_turned_image_has() {
+        for orientation in EVERY_ORIENTATION {
+            let mut turned = DynamicImage::new_luma8(5, 3);
+            apply_orientation(&mut turned, orientation);
+            assert_eq!(
+                size_once_upright(Size::new(5, 3), orientation),
+                Size::new(turned.width(), turned.height()),
+                "{orientation:?}"
+            );
         }
     }
 

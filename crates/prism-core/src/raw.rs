@@ -230,7 +230,7 @@ fn upright_rgba(mut img: image::DynamicImage, orientation: Option<Orientation>) 
     if let Some(ori) = orientation
         && let Some(ori) = image::metadata::Orientation::from_exif(ori.to_u16() as u8)
     {
-        img.apply_orientation(ori);
+        crate::orientation::apply_orientation(&mut img, ori);
     }
     let rgba = img.into_rgba8();
     (Size::new(rgba.width(), rgba.height()), rgba.into_raw())

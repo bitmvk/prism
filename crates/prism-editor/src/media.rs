@@ -1,5 +1,9 @@
 use crate::export::ExportLocation;
+use crate::geometry::{Aspect, ImageSize};
+use image::metadata::Orientation;
+use prism_core::geom::Size;
 use prism_core::jpeg;
+use prism_core::orientation::{apply_orientation, size_once_upright};
 use prism_core::poison;
 use prism_core::raw::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
 use rune::FileHandle;
@@ -455,7 +459,7 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
                 (image::DynamicImage::from_decoder(dec)?, orientation)
             }
         };
-        img.apply_orientation(orientation);
+        apply_orientation(&mut img, orientation);
         Ok(img)
     };
     let img = decode().map_err(|e| format!("can't decode it: {e}"))?;
@@ -530,13 +534,9 @@ const HEADER_READ_BYTES: u64 = 512 * 1024;
 const MIN_ASPECT_PREVIEW_LONG_EDGE_PX: u32 = 320;
 const A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE: usize = 3;
 
-fn upright_aspect(width: u32, height: u32, exif_orientation: u8) -> f32 {
-    use image::metadata::Orientation as O;
-    let (w, h) = match O::from_exif(exif_orientation) {
-        Some(O::Rotate90 | O::Rotate270 | O::Rotate90FlipH | O::Rotate270FlipH) => (height, width),
-        _ => (width, height),
-    };
-    w as f32 / h.max(1) as f32
+fn upright_aspect(stored: Size, orientation: Orientation) -> f32 {
+    let upright = size_once_upright(stored, orientation);
+    Aspect::of_frame(ImageSize::new(upright.w, upright.h)).ratio()
 }
 
 fn raw_preview_aspect_in_its_head(head: &[u8]) -> Option<f32> {
@@ -554,21 +554,19 @@ fn raw_preview_aspect_in_its_head(head: &[u8]) -> Option<f32> {
         .filter(|&(w, h)| w.max(h) >= MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
         .filter(|&size| repeats(size) < A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE)
         .min_by_key(|&(w, h)| w.max(h))?;
-    Some(upright_aspect(w, h, orientation))
+    Some(upright_aspect(
+        Size::new(w, h),
+        Orientation::from_exif(orientation).unwrap_or(Orientation::NoTransforms),
+    ))
 }
 
 pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     use image::ImageDecoder as _;
-    use image::metadata::Orientation as O;
     use std::io::Read as _;
     let aspect = |bytes: &[u8]| -> image::ImageResult<f32> {
-        let (dec, o) = decoder(bytes)?;
+        let (dec, orientation) = decoder(bytes)?;
         let (w, h) = dec.dimensions();
-        let (w, h) = match o {
-            O::Rotate90 | O::Rotate270 | O::Rotate90FlipH | O::Rotate270FlipH => (h, w),
-            _ => (w, h),
-        };
-        Ok(w as f32 / h.max(1) as f32)
+        Ok(upright_aspect(Size::new(w, h), orientation))
     };
     let mut head = Vec::new();
     handle
@@ -610,7 +608,7 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
         if let Ok(Some((size, _))) =
             prism_core::Engine::embedded_preview_at_least(&src, MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
         {
-            return Ok(size.w as f32 / size.h.max(1) as f32);
+            return Ok(upright_aspect(size, Orientation::NoTransforms));
         }
     }
     aspect(&src.bytes).map_err(|e| format!("can't read its size: {e}"))

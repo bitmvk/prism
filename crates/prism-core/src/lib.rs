@@ -24,7 +24,7 @@ pub mod lut;
 mod makernote;
 mod noise;
 mod oklab;
-mod orientation;
+pub mod orientation;
 pub mod package;
 pub mod parallel;
 mod perceptual_ramp;
