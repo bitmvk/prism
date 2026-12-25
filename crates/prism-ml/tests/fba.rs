@@ -3,7 +3,7 @@ use prism_core::geom::Size;
 use prism_core::host::{MattingStage, Ml, MlQuality, MlRequest, ModelId};
 use prism_core::tool::CpuImage;
 use prism_ml::{Manifest, ModelStore};
-use prism_tools::ai_mask::{MaskModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality};
+use prism_tools::ai_mask::{MaskModels, MaskRunner, MattedTile, MattingModel, MlMask};
 use prism_tools::matting;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -109,14 +109,14 @@ struct Matting {
 }
 
 impl MaskRunner for Matting {
-    fn input_size(&self, _: &ModelId, _: Quality) -> Option<u32> {
+    fn input_size(&self, _: &ModelId, _: MlQuality) -> Option<u32> {
         None
     }
 
     fn run(
         &self,
         _: &ModelId,
-        _: Quality,
+        _: MlQuality,
         _: &CpuImage,
         _: &WorkingSpace,
     ) -> Result<MlMask, String> {

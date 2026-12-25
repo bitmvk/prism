@@ -8,12 +8,10 @@ use crate::{InstallError, MlError, Result};
 use prism_core::color::WorkingSpace;
 use prism_core::files::{Durability, write_whole_file_or_none};
 use prism_core::geom::Size;
-use prism_core::host::ModelId;
+use prism_core::host::{MlQuality, ModelId};
 use prism_core::poison;
 use prism_core::tool::CpuImage;
-use prism_tools::ai_mask::{
-    InstalledModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality,
-};
+use prism_tools::ai_mask::{InstalledModels, MaskRunner, MattedTile, MattingModel, MlMask};
 use prism_tools::sha256::RunningSha256;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -412,7 +410,7 @@ impl ModelStore {
     pub fn run_model(
         &self,
         id: &ModelId,
-        quality: Quality,
+        quality: MlQuality,
         targets: &[Accelerator],
         image: &CpuImage,
         working: &WorkingSpace,
@@ -846,14 +844,14 @@ pub fn mask_models_in(installed: &[Installed]) -> InstalledModels {
 }
 
 impl MaskRunner for ModelStore {
-    fn input_size(&self, model: &ModelId, quality: Quality) -> Option<u32> {
+    fn input_size(&self, model: &ModelId, quality: MlQuality) -> Option<u32> {
         Some(self.get(model)?.manifest.size_for(quality))
     }
 
     fn run(
         &self,
         model: &ModelId,
-        quality: Quality,
+        quality: MlQuality,
         image: &CpuImage,
         working: &WorkingSpace,
     ) -> std::result::Result<MlMask, String> {
@@ -1086,7 +1084,7 @@ mod tests {
         for _ in 0..TILES_OF_A_MATTING_BAKE {
             let _ = MaskRunner::matting_models(&store);
             let _ = MaskRunner::subject_models(&store);
-            let _ = MaskRunner::input_size(&store, &id, Quality::Balanced);
+            let _ = MaskRunner::input_size(&store, &id, MlQuality::Balanced);
             let _ = MaskRunner::run_matting(&store, &id, &tile, &WorkingSpace::default(), &dist);
         }
         assert_eq!(
@@ -1159,7 +1157,7 @@ mod tests {
                 store
                     .run_model(
                         id,
-                        Quality::Balanced,
+                        MlQuality::Balanced,
                         &[Cpu],
                         &image,
                         &WorkingSpace::default(),

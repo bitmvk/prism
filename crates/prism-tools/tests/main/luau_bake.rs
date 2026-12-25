@@ -1,9 +1,10 @@
 use crate::common;
 use common::*;
+use prism_core::host::MlQuality;
 use prism_core::param_path;
 use prism_core::tool::{BlobData, ToolDef};
 use prism_core::{Engine, ParamValue, Size};
-use prism_tools::ai_mask::{MaskModels, Quality};
+use prism_tools::ai_mask::MaskModels;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -72,7 +73,11 @@ fn the_example_bakes_the_subject_and_spares_it() {
     let log = runner.0.lock().unwrap().clone();
     assert_eq!(
         log,
-        vec![("test.threshold".to_string(), Quality::Best, Size::new(W, H))],
+        vec![(
+            "test.threshold".to_string(),
+            MlQuality::Best,
+            Size::new(W, H)
+        )],
         "the chosen model is not installed, so the first installed runs, at full size since bake_size asks 1024 px"
     );
     let Some(ParamValue::Blob(Some(r))) = rec
@@ -134,7 +139,7 @@ fn without_models_the_bake_fails_with_why() {
 struct KeepsInput(Mutex<Option<prism_core::tool::CpuImage>>);
 
 impl prism_tools::ai_mask::MaskRunner for KeepsInput {
-    fn input_size(&self, _: &prism_core::host::ModelId, _: Quality) -> Option<u32> {
+    fn input_size(&self, _: &prism_core::host::ModelId, _: MlQuality) -> Option<u32> {
         Some(MODEL_INPUT)
     }
 
@@ -145,7 +150,7 @@ impl prism_tools::ai_mask::MaskRunner for KeepsInput {
     fn run(
         &self,
         _: &prism_core::host::ModelId,
-        _: Quality,
+        _: MlQuality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
     ) -> Result<prism_tools::ai_mask::MlMask, String> {
@@ -256,7 +261,7 @@ struct Installable {
 }
 
 impl prism_tools::ai_mask::MaskRunner for Installable {
-    fn input_size(&self, model: &prism_core::host::ModelId, _: Quality) -> Option<u32> {
+    fn input_size(&self, model: &prism_core::host::ModelId, _: MlQuality) -> Option<u32> {
         self.subject
             .lock()
             .unwrap()
@@ -275,7 +280,7 @@ impl prism_tools::ai_mask::MaskRunner for Installable {
     fn run(
         &self,
         _: &prism_core::host::ModelId,
-        _: Quality,
+        _: MlQuality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
     ) -> Result<prism_tools::ai_mask::MlMask, String> {

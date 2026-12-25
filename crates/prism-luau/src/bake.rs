@@ -529,15 +529,13 @@ fn ml_request(lua: &Lua, opts: Option<Table>, what: &str) -> mlua::Result<MlRequ
         options(opts, &crate::host_types::ML_REQUEST.keys(), what)?
             .try_into()
             .unwrap();
-    let quality = match opt_string(quality, "quality")?.as_deref() {
-        None | Some("best") => MlQuality::Best,
-        Some("balanced") => MlQuality::Balanced,
-        Some("fast") => MlQuality::Fast,
-        Some(q) => {
-            return Err(mlua::Error::runtime(format!(
-                "{what}: quality must be \"fast\", \"balanced\" or \"best\", not {q:?}"
-            )));
-        }
+    let quality = match opt_string(quality, "quality")? {
+        None => MlQuality::Best,
+        Some(key) => MlQuality::from_key(&key).ok_or_else(|| {
+            mlua::Error::runtime(format!(
+                "{what}: quality must be \"fast\", \"balanced\" or \"best\", not {key:?}"
+            ))
+        })?,
     };
     let flag = |v: Value, name: &str| match v {
         Value::Nil => Ok(false),

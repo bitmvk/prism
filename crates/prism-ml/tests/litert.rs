@@ -72,7 +72,8 @@ fn a_wrong_size_input_is_refused() {
 
 #[test]
 fn the_store_runs_a_tflite_model() {
-    use prism_tools::ai_mask::{MaskRunner, Quality};
+    use prism_core::host::MlQuality;
+    use prism_tools::ai_mask::MaskRunner;
     if !have_litert() {
         return;
     }
@@ -118,7 +119,7 @@ fn the_store_runs_a_tflite_model() {
         let mask = s
             .run(
                 &ModelId::new("test.brightness"),
-                Quality::Best,
+                MlQuality::Best,
                 &image,
                 &WorkingSpace::default(),
             )
@@ -242,8 +243,8 @@ fn real_bench() {
 fn real_tflite_model() {
     use prism_core::color::{Primaries, WorkingSpace};
     use prism_core::geom::Size;
+    use prism_core::host::MlQuality;
     use prism_core::tool::CpuImage;
-    use prism_tools::ai_mask::Quality;
     assert!(have_litert());
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
     let m: prism_ml::Manifest =
@@ -286,7 +287,7 @@ fn real_tflite_model() {
         let t = std::time::Instant::now();
         let targets = [Accelerator::Gpu, Accelerator::Cpu];
         let mask = s
-            .run_model(&m.id, Quality::Best, &targets, &img, &ws)
+            .run_model(&m.id, MlQuality::Best, &targets, &img, &ws)
             .unwrap();
         let took = t.elapsed();
         assert_eq!(mask.values.len(), reference.len(), "{:?}", mask.size);

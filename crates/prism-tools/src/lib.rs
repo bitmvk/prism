@@ -4,8 +4,6 @@ use prism_core::registry::{Extension, RegisterError, Registry, ValidatedTool};
 use prism_core::tool::{Ctx, ToolDef};
 use std::sync::Arc;
 
-#[macro_use]
-mod option_enum;
 pub mod ai_mask;
 pub mod catalogue;
 pub mod installed;

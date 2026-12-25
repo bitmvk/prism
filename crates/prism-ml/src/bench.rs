@@ -401,7 +401,7 @@ fn run_case(
     srgb: &[[f32; 3]],
     size: Size,
 ) -> Result<(Timing, Vec<f32>)> {
-    let edge = m.size_for(prism_tools::ai_mask::Quality::Best);
+    let edge = m.size_for(prism_core::host::MlQuality::Best);
     let to = image::input_size(&m.input, size, edge);
     let data = image::srgb_tensor(srgb, size, &m.input, to);
     let t = Instant::now();

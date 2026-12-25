@@ -191,6 +191,22 @@ pub enum MlQuality {
     Best,
 }
 
+impl MlQuality {
+    pub const ALL: [Self; 3] = [Self::Fast, Self::Balanced, Self::Best];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Balanced => "balanced",
+            Self::Best => "best",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|quality| quality.key() == key)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LensProfile {
     pub lens: String,

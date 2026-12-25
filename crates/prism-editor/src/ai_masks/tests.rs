@@ -312,8 +312,8 @@ fn the_settings_dialog_changes_quality() {
     assert_eq!(rt.state.settings.ai_refine, Refine::TwoPass);
     tap(&mut rt, "ai-quality-2");
     assert_eq!(
-        ModelQuality::of(layer(&rt).params()),
-        ModelQuality::Best,
+        ai_mask::quality_of(layer(&rt).params()),
+        MlQuality::Best,
         "the quality is the layer's"
     );
     assert!(
@@ -1010,14 +1010,14 @@ struct ListsCounted {
 }
 
 impl ai_mask::MaskRunner for ListsCounted {
-    fn input_size(&self, model: &ModelId, quality: ModelQuality) -> Option<u32> {
+    fn input_size(&self, model: &ModelId, quality: MlQuality) -> Option<u32> {
         self.store.input_size(model, quality)
     }
 
     fn run(
         &self,
         model: &ModelId,
-        quality: ModelQuality,
+        quality: MlQuality,
         image: &prism_core::tool::CpuImage,
         working: &prism_core::color::WorkingSpace,
     ) -> Result<ai_mask::MlMask, String> {

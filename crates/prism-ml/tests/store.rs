@@ -1,7 +1,7 @@
 use prism_core::RenderScale;
 use prism_core::color::WorkingSpace;
 use prism_core::edit::{Mask, MaskLayer, SourceId, StackEntry};
-use prism_core::host::ModelId;
+use prism_core::host::{MlQuality, ModelId};
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::registry::Registry;
 use prism_core::render::{Coverage, Render};
@@ -11,7 +11,7 @@ use prism_ml::{
     Accelerator, Catalog, CatalogEntry, Device, Format, InstallError, Manifest, MlError,
     ModelStore, RunsOn, Target,
 };
-use prism_tools::ai_mask::{MaskModels, MaskRunner, Quality, SUBJECT};
+use prism_tools::ai_mask::{MaskModels, MaskRunner, SUBJECT};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -187,17 +187,17 @@ fn runs_the_model_at_the_quality_size() {
             .collect(),
     };
     assert_eq!(
-        s.input_size(&ModelId::new("test.brightness"), Quality::Fast),
+        s.input_size(&ModelId::new("test.brightness"), MlQuality::Fast),
         Some(32)
     );
     assert_eq!(
-        s.input_size(&ModelId::new("test.brightness"), Quality::Best),
+        s.input_size(&ModelId::new("test.brightness"), MlQuality::Best),
         Some(64)
     );
     let mask = s
         .run(
             &ModelId::new("test.brightness"),
-            Quality::Best,
+            MlQuality::Best,
             &image,
             &WorkingSpace::default(),
         )
@@ -222,7 +222,7 @@ fn runs_the_model_at_the_quality_size() {
     let mask = k
         .run_model(
             &ModelId::new("test.brightness"),
-            Quality::Balanced,
+            MlQuality::Balanced,
             CPU,
             &image,
             &WorkingSpace::default(),
@@ -236,7 +236,7 @@ fn runs_the_model_at_the_quality_size() {
     assert!(
         s.run(
             &ModelId::new("missing"),
-            Quality::Fast,
+            MlQuality::Fast,
             &image,
             &WorkingSpace::default()
         )
@@ -259,7 +259,7 @@ fn a_cancelled_run_answers_cancelled() {
     assert!(matches!(
         s.run_model(
             &ModelId::new("test.brightness"),
-            Quality::Fast,
+            MlQuality::Fast,
             CPU,
             &image,
             &ws
@@ -270,7 +270,7 @@ fn a_cancelled_run_answers_cancelled() {
     assert!(
         s.run_model(
             &ModelId::new("test.brightness"),
-            Quality::Fast,
+            MlQuality::Fast,
             CPU,
             &image,
             &ws
@@ -448,7 +448,7 @@ fn real_model() {
     for i in 0..2 {
         let t = std::time::Instant::now();
         let mask = s
-            .run_model(&m.id, Quality::Balanced, CPU, &img, &ws)
+            .run_model(&m.id, MlQuality::Balanced, CPU, &img, &ws)
             .unwrap();
         let mean = mask.values.iter().sum::<f32>() / mask.values.len() as f32;
         println!(
@@ -745,7 +745,7 @@ fn a_model_runs_on_the_targets_it_is_given() {
     let ws = WorkingSpace::default();
     let e = (s.run_model(
         &ModelId::new("test.brightness"),
-        Quality::Fast,
+        MlQuality::Fast,
         &[],
         &image,
         &ws,
@@ -753,13 +753,23 @@ fn a_model_runs_on_the_targets_it_is_given() {
     .unwrap_err();
     assert!(e.to_string().contains("can't run Brightness"), "{e}");
     assert!(
-        s.run(&ModelId::new("test.brightness"), Quality::Fast, &image, &ws)
-            .is_ok()
+        s.run(
+            &ModelId::new("test.brightness"),
+            MlQuality::Fast,
+            &image,
+            &ws
+        )
+        .is_ok()
     );
     s.set_targets(installed_file(&s, "test.brightness"), Vec::new());
     assert!(
-        s.run(&ModelId::new("test.brightness"), Quality::Fast, &image, &ws)
-            .is_err()
+        s.run(
+            &ModelId::new("test.brightness"),
+            MlQuality::Fast,
+            &image,
+            &ws
+        )
+        .is_err()
     );
 }
 

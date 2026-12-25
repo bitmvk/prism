@@ -1,6 +1,6 @@
 use crate::litert::{Accelerator, Target};
 use crate::{MlError, Result};
-use prism_core::host::ModelId;
+use prism_core::host::{MlQuality, ModelId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -251,14 +251,13 @@ impl Manifest {
         Ok(())
     }
 
-    pub fn size_for(&self, quality: prism_tools::ai_mask::Quality) -> u32 {
-        use prism_tools::ai_mask::Quality as Q;
+    pub fn size_for(&self, quality: MlQuality) -> u32 {
         let mut s = self.input.sizes.clone();
         s.sort_unstable();
         match quality {
-            Q::Fast => s[0],
-            Q::Balanced => s[(s.len() - 1) / 2],
-            Q::Best => s[s.len() - 1],
+            MlQuality::Fast => s[0],
+            MlQuality::Balanced => s[(s.len() - 1) / 2],
+            MlQuality::Best => s[s.len() - 1],
         }
     }
 
