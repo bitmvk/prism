@@ -600,12 +600,15 @@ fn open_photo_with_inner(
     let key = content_key(&bytes);
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     let shows_an_embedded_preview = media::raw_signature(&bytes);
-    let read_to_decide_on_the_preview = shows_an_embedded_preview
-        .then(|| SavedEdits::read(eng, store, &key).ok())
-        .flatten();
-    let holds_edits =
-        (read_to_decide_on_the_preview.as_ref()).is_some_and(SavedEdits::holds_a_tool);
-    if shows_an_embedded_preview && !holds_edits {
+    let read_saved_edits = || {
+        SavedEdits::read(eng, store, &key)
+            .map_err(|e| OpenErr::in_the_engine(e.to_string(), session_id))
+    };
+    let read_to_decide_on_the_preview = match shows_an_embedded_preview {
+        true => Some(read_saved_edits()?),
+        false => None,
+    };
+    if (read_to_decide_on_the_preview.as_ref()).is_some_and(|saved| !saved.holds_a_tool()) {
         send_the_embedded_preview_beside_the_decode(
             BytesHandedToTheDecoder::new(key.clone(), bytes.clone()),
             run.clone(),
@@ -618,8 +621,7 @@ fn open_photo_with_inner(
     crate::test_seam::reached(crate::test_seam::At::FullOpenDecodeStarting);
     let saved = match read_to_decide_on_the_preview {
         Some(saved) => saved,
-        None => SavedEdits::read(eng, store, &key)
-            .map_err(|e| OpenErr::in_the_engine(e.to_string(), session_id))?,
+        None => read_saved_edits()?,
     };
     let (size, source, rec, contexts_not_followed) =
         open_bytes(eng, bytes, saved, &key, raw_tools, platform, released)
@@ -962,7 +964,26 @@ mod tests {
         }
     }
 
-    fn open_from(eng: &Engine, store: &CountingStore, file: Vec<u8>) -> Result<Opened, OpenErr> {
+    struct UnreadableStore {
+        loads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl EditStore for UnreadableStore {
+        fn load(&self, _: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
+            self.loads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(IoError::Io(std::io::Error::other("the disk is gone")))
+        }
+        fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
+            Ok(())
+        }
+    }
+
+    fn open_from(
+        eng: &Engine,
+        store: &dyn SavedEditStore,
+        file: Vec<u8>,
+    ) -> Result<Opened, OpenErr> {
         let run = OpenRun::new(
             SessionLife::begin(),
             &Arc::default(),
@@ -1057,6 +1078,23 @@ mod tests {
             let opened = open_from(&eng, &store, file).map_err(|e| e.msg);
             assert_eq!(opened.map(|_| ()).expect_err("it does not open"), why);
             assert_eq!(store.loads(), 1, "{what}: one read");
+        }
+    }
+
+    #[test]
+    fn saved_edits_that_cannot_be_read_are_asked_for_once_and_the_photo_does_not_open() {
+        let eng = crate::render::make_engine(prism_core::testing::gpu())
+            .expect("an engine")
+            .engine;
+        for (what, file) in a_raw_and_a_png() {
+            let store = UnreadableStore {
+                loads: Default::default(),
+            };
+            let opened = open_from(&eng, &store, file).map_err(|e| e.msg);
+            let why = opened.map(|_| ()).expect_err("it does not open");
+            assert!(why.contains("the disk is gone"), "{what}: {why}");
+            let loads = store.loads.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(loads, 1, "{what}: one read");
         }
     }
 }
