@@ -4861,6 +4861,41 @@ fn a_crop_move_begun_where_a_second_finger_ended_the_last_one_keeps_its_draft_an
 }
 
 #[test]
+fn a_crop_tool_that_writes_several_params_on_leaving_adds_no_undo_steps_to_the_crop() {
+    let mut geometry = builtin_variant("bitmvk.geometry");
+    geometry.callbacks.set_cropped(Arc::new(|_, _, _| {
+        Ok(prism_core::params::ParamWrites::new()
+            .with(param_path!("geometry.constrain").clone(), false)
+            .with(param_path!("crop.flip_h").clone(), true))
+    }));
+    let mut rt = opened_with((390.0, 844.0), vec![geometry]);
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, origin, img) = open_crop(&mut rt, crop);
+    let done = |rt: &Runtime<State>| crate::editor::history(&rt.state).done.len();
+    let before = done(&rt);
+    let (x, y) = crop_centre_on_screen(origin, img, crop);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 20.0, y);
+    rt.pointer_move(x + 40.0, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + 40.0, y);
+    settle(&mut rt, "cropped", idle);
+    assert_eq!(done(&rt), before + 1, "the crop is one step");
+    tap(&mut rt, &crate::tool_panel::keys::tab(id, "geometry"));
+    settle(&mut rt, "the crop left", idle);
+    assert_eq!(crop_view(&rt.state), None);
+    let holds = |rt: &Runtime<State>, path: &ParamPath| {
+        (rt.state.find_instance(id).unwrap().params())
+            .at_as::<bool>(path)
+            .unwrap()
+    };
+    assert!(!holds(&rt, param_path!("geometry.constrain")));
+    assert!(holds(&rt, param_path!("crop.flip_h")));
+    assert_eq!(done(&rt), before + 1, "what leaving writes joins the crop");
+}
+
+#[test]
 fn a_constrained_corner_drag_refits_scale_only_on_release() {
     let mut rt = opened();
     let h = test_frame().height();

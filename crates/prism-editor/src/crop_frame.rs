@@ -3,7 +3,7 @@ use crate::geometry::{ConvexUvQuad, StagePt, UvPt, UvRect};
 use crate::session::view::{CropDraft, CroppingInputs, How, ViewTransform};
 use crate::{
     CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt, Rect, State, Tx,
-    ZOOM_ANIM_SECS, ZoomAnim, choose, crop_view, set_param_value,
+    ZOOM_ANIM_SECS, ZoomAnim, choose, crop_view, set_param_value, writes_that_change,
 };
 use prism_core::edit::Instance;
 use prism_core::params::ParamPath;
@@ -260,15 +260,14 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     let Some(writes) = s.hook_value(def, def.cropped(Caller::Gesture, inst.params(), &ctx)) else {
         return;
     };
-    if writes.is_empty() {
+    let changes = writes_that_change(s, id, writes);
+    if changes.is_empty() {
         return;
     }
     if !s.session.doc.history().in_gesture() {
         s.session.doc.history_mut().join_last();
     }
-    for (path, value) in writes.iter() {
-        set_param_value(s, id, path, value.clone(), Progress::Completed);
-    }
+    choose(s, id, changes, Progress::Completed);
 }
 
 pub(crate) const CROP_ORPHAN_SECS: f64 = 0.3;

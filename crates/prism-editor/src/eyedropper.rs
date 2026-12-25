@@ -591,12 +591,9 @@ fn apply_hook(
     if let Some(msg) = picked.message {
         s.toast_what_happened(msg, ToastKind::Info);
     }
-    let changed: Vec<_> = (picked.writes.iter())
-        .filter(|(path, want)| crate::current_value(s, id, path) != Some(*want))
-        .map(|(path, want)| (path.clone(), want.clone()))
-        .collect();
-    if !changed.is_empty() {
-        crate::params::choose(s, id, changed, Progress::Completed);
+    let changes = crate::writes_that_change(s, id, picked.writes);
+    if !changes.is_empty() {
+        crate::choose(s, id, changes, Progress::Completed);
     }
 }
 
