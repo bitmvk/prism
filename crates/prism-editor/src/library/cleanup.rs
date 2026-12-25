@@ -38,17 +38,6 @@ impl Plan {
     ) {
         self.then(move |plan| plan.then_for_each(entries(&dir).unwrap_or_default(), act));
     }
-
-    pub(super) fn then_remove_the_dir(&mut self, dir: PathBuf, what: &'static str) {
-        self.then_for_each_entry_of(dir.clone(), |e| super::remove_file(&e.path()));
-        self.then(move |_| {
-            if let Err(e) = std::fs::remove_dir_all(&dir)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("prism: can't empty {what}: {e}");
-            }
-        });
-    }
 }
 
 pub(super) fn entries(dir: &Path) -> Option<Vec<std::fs::DirEntry>> {
@@ -59,14 +48,12 @@ pub(super) fn entries(dir: &Path) -> Option<Vec<std::fs::DirEntry>> {
 
 pub(super) struct Cleanup {
     acts: VecDeque<Act>,
-    finished: Written,
 }
 
 impl Cleanup {
-    pub(super) fn new(plan: Plan, finished: Written) -> Self {
+    pub(super) fn new(plan: Plan) -> Self {
         Self {
             acts: plan.0.into(),
-            finished,
         }
     }
 
@@ -95,7 +82,7 @@ impl Cleanup {
         );
         Box::new(move || {
             if self.take_a_step() {
-                return Ok(self.finished);
+                return Ok(Written::Cleanup);
             }
             let rest = self.into_job(key.clone(), queue.clone());
             queue.push_ahead_of_unless_queued(key, rest, WriterJob::is_cleanup);

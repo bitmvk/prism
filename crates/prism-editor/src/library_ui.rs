@@ -1643,12 +1643,9 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     let originals = s.lib.library.originals_dir();
     develop_the_waiting_thumbnails(s);
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
-    let ready = lib.thumbs_ready();
-    s.lib.thumbs.queue_wanted(clock, tx, |key, now, wanted| {
-        if !ready {
-            return None;
-        }
-        match key {
+    s.lib
+        .thumbs
+        .queue_wanted(clock, tx, |key, now, wanted| match key {
             ThumbKey::Media(uri) => {
                 let item = picker
                     .by_uri
@@ -1674,8 +1671,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
                 now,
                 wanted,
             )),
-        }
-    });
+        });
     for (key, w, h) in landed {
         if let ThumbKey::Library(id) = key {
             s.lib.aspect_found.push((id, Some(aspect_of(w, h))));
@@ -1849,7 +1845,6 @@ pub(crate) fn land_writes(s: &mut State, clock: f64) -> bool {
             Ok(Written::Library) => {
                 s.lib.library.record_write_landed(LibraryWrite::TheLibrary);
             }
-            Ok(Written::Upright) => changed = true,
             Ok(_) => {}
             Err(why) if job == WriterJob::Library && s.lib.library.holds_removals() => {
                 let cause =

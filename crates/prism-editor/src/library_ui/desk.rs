@@ -658,7 +658,6 @@ mod tests {
             added: 0,
             source: None,
             edited: false,
-            opened_as: None,
             key: None,
             aspect: None,
             meta: None,
