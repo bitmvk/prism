@@ -43,7 +43,7 @@ impl ContextsAt {
     }
 
     #[cfg(test)]
-    pub(crate) fn is_unknown_for(&self, id: InstanceId) -> bool {
+    fn is_unknown_for(&self, id: InstanceId) -> bool {
         matches!(self.0.get(&id), Some((_, ContextWas::Unknown)))
     }
 }
@@ -187,7 +187,7 @@ impl ContextsSeen {
     }
 }
 
-pub(crate) fn context_inputs_may_differ(
+fn context_inputs_may_differ(
     eng: &Engine,
     before: &EditRecord,
     after: &EditRecord,

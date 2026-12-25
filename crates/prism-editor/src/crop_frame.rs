@@ -120,7 +120,7 @@ impl State {
         def.crop_controls().is_some().then_some(def)
     }
 
-    pub(crate) fn crop_view_params(&self, id: InstanceId) -> Option<Params> {
+    fn crop_view_params(&self, id: InstanceId) -> Option<Params> {
         self.cropping_outcome(id).flatten()
     }
 
@@ -271,7 +271,7 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     choose(s, id, changes, Progress::Completed);
 }
 
-pub(crate) const CROP_ORPHAN_SECS: f64 = 0.3;
+const CROP_ORPHAN_SECS: f64 = 0.3;
 
 pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let draft = s.session.view.crop.draft.as_ref();

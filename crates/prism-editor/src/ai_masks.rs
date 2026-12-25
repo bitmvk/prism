@@ -75,7 +75,7 @@ struct Back {
     popup: Popup,
 }
 
-pub(crate) type Download = Result<(), prism_ml::InstallError>;
+type Download = Result<(), prism_ml::InstallError>;
 
 const SECS_TO_WAKE_THE_APP_AND_SHOW_ITS_LAST_SMOOTH_FRAME: f32 = 0.03;
 
@@ -150,7 +150,7 @@ impl AiMasks {
         self.installed.iter().find(|m| m.manifest.id == *id)
     }
 
-    pub(crate) fn download_progress(&self, id: &ModelId) -> Option<Option<f32>> {
+    fn download_progress(&self, id: &ModelId) -> Option<Option<f32>> {
         if !self.cancels.contains_key(id) {
             return None;
         }
@@ -849,7 +849,7 @@ fn change_ml_settings(s: &mut State, change: impl FnOnce(&mut crate::settings::S
     give_the_engine_a_changed_choice_of_models(s);
 }
 
-pub(crate) fn matting_choice(s: &State) -> Option<ModelId> {
+fn matting_choice(s: &State) -> Option<ModelId> {
     let models: Vec<ai_mask::MattingModel> =
         (prism_ml::matting_files_gpu_ones_first(&s.ai.installed).into_iter())
             .map(|m| ai_mask::MattingModel {

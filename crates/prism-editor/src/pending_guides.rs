@@ -14,7 +14,7 @@ pub(crate) struct Pending {
     pub(crate) guides: Vec<Guide>,
 }
 
-pub(crate) struct LeaveDialog {
+struct LeaveDialog {
     after_answer: Rc<dyn Fn(&mut State)>,
     remember: bool,
 }
@@ -68,7 +68,7 @@ pub(crate) fn apply(s: &mut State, id: InstanceId, guides: &[Guide]) {
     }
 }
 
-pub(crate) fn apply_pending(s: &mut State) {
+fn apply_pending(s: &mut State) {
     if let Some(p) = s.session.guides.edits.pending.take() {
         apply(s, p.instance, &p.guides);
     }

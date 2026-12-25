@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use crate::widgets::HslTrackKind;
 
-pub(crate) const RAMPS_KEPT_AT_MOST: usize = 48;
-pub(crate) const SIZE_BUCKET_PX: u32 = 32;
+const RAMPS_KEPT_AT_MOST: usize = 48;
+const SIZE_BUCKET_PX: u32 = 32;
 const SIZE_BUCKET_GROWTH: f32 = 1.25;
 
 fn top_of_its_bucket(px: u32) -> u32 {

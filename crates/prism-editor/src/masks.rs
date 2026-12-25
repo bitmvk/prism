@@ -117,7 +117,7 @@ pub(crate) struct LayerType {
 const FEATHER_TOOL: &str = "bitmvk.mask.feather";
 pub(crate) const OVERLAY_ALPHA: f32 = 0.5;
 pub(crate) const OVERLAY_RGB: [u8; 3] = [235, 40, 40];
-pub(crate) const FLASH_SECS: f64 = 0.8;
+const FLASH_SECS: f64 = 0.8;
 const STROKE_POINT_GAP_PT: f32 = 1.0;
 const FULL_PRESSURE: f32 = 1.0;
 const STROKE_CANCEL_SECS: f64 = 0.3;
@@ -1009,7 +1009,7 @@ fn pick(s: &mut State, tool: &ToolId) {
     }
 }
 
-pub(crate) fn add_ai_layer(
+fn add_ai_layer(
     s: &mut State,
     ty: LayerType,
     join: Option<Combine>,

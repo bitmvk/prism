@@ -3,7 +3,7 @@ use std::time::Duration;
 
 pub(crate) const DOUBLE_TAP_WINDOW_SECS: f64 = 0.42;
 
-pub(crate) const DOUBLE_TAP_SLOP_PT: f32 = 64.0;
+const DOUBLE_TAP_SLOP_PT: f32 = 64.0;
 
 const A_DUE_TOGGLE_WAKES_AFTER_THE_WINDOW_BY_SECS: f64 = 0.02;
 

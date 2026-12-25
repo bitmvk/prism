@@ -151,7 +151,7 @@ fn new_button(s: &State, label: Option<&str>) -> El {
 }
 
 pub(crate) const THUMB: f32 = 48.0;
-pub(crate) const RING: f32 = 2.0;
+const RING: f32 = 2.0;
 pub(super) const BAR_PAD: f32 = 4.0;
 pub(crate) const RAIL_H: f32 = THUMB + 2.0 * BAR_PAD;
 const CURRENT_NAME_W: f32 = 96.0;

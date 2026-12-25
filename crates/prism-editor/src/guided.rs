@@ -5,11 +5,11 @@ use crate::widgets::LineLayer;
 use crate::{ButtonFeel, IntoButton};
 use prism_core::tool::Caller;
 
-pub(crate) const GUIDE_FLASH_SECS: f64 = 0.6;
+const GUIDE_FLASH_SECS: f64 = 0.6;
 
-pub(crate) const GUIDE_EXTENSION_DASH_PT: f32 = 6.0;
+const GUIDE_EXTENSION_DASH_PT: f32 = 6.0;
 
-pub(crate) const GUIDE_EXTENSION_GAP_PT: f32 = 5.0;
+const GUIDE_EXTENSION_GAP_PT: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Guide {
@@ -342,7 +342,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     PanelParts::new(header, list).with_footer(pending_guides::done_button(s, id))
 }
 
-pub(crate) fn add_guide(s: &mut State, id: InstanceId) {
+fn add_guide(s: &mut State, id: InstanceId) {
     let room = s
         .find_instance(id)
         .is_some_and(|i| pending_guides::shown(s, i).len() < guides_at_most(s, i));
@@ -366,7 +366,7 @@ pub(crate) fn line_guides<'a>(s: &'a State, inst: &Instance) -> Option<&'a LineG
     s.engine.get()?.registry().tool(inst.tool())?.line_guides()
 }
 
-pub(crate) fn guides_at_most(s: &State, inst: &Instance) -> usize {
+fn guides_at_most(s: &State, inst: &Instance) -> usize {
     line_guides(s, inst).map_or(0, |g| g.at_most)
 }
 
@@ -405,7 +405,7 @@ pub(crate) fn instance_guides(s: &State, inst: &Instance) -> Vec<Guide> {
         .collect()
 }
 
-pub(crate) fn guides_value(guides: &[Guide]) -> ParamValue {
+fn guides_value(guides: &[Guide]) -> ParamValue {
     ParamValue::List(
         guides
             .iter()
@@ -458,7 +458,7 @@ fn line_on_stage((start, end): (Pt, Pt), out_frame: Rect, img: StageRect) -> Gui
     )
 }
 
-pub(crate) fn line_range(a: StagePt, b: StagePt, r: StageRect) -> Option<(f32, f32)> {
+fn line_range(a: StagePt, b: StagePt, r: StageRect) -> Option<(f32, f32)> {
     let d = b - a;
     if d.length() < 1e-3 || r.size.is_empty() {
         return None;
@@ -483,11 +483,11 @@ pub(crate) fn line_range(a: StagePt, b: StagePt, r: StageRect) -> Option<(f32, f
     (t0 <= t1).then_some((t0, t1))
 }
 
-pub(crate) fn handle_on_stage(p: StagePt, stage: StageSize) -> bool {
+fn handle_on_stage(p: StagePt, stage: StageSize) -> bool {
     p.is_finite() && (0.0..=stage.width).contains(&p.x) && (0.0..=stage.height).contains(&p.y)
 }
 
-pub(crate) fn clip_rect(a: StageRect, b: StageRect) -> StageRect {
+fn clip_rect(a: StageRect, b: StageRect) -> StageRect {
     let x0 = a.origin.x.max(b.origin.x);
     let y0 = a.origin.y.max(b.origin.y);
     let x1 = a.right().min(b.right());
@@ -511,7 +511,7 @@ pub(crate) fn guide_extensions(a: StagePt, b: StagePt, img: StageRect) -> Vec<Gu
     out
 }
 
-pub(crate) const MAX_DASHES: f32 = 200.0;
+const MAX_DASHES: f32 = 200.0;
 
 pub(crate) fn dashes(from: StagePt, to: StagePt, dash: f32, gap: f32) -> Vec<GuideSegment> {
     let len = (to - from).length();
@@ -531,7 +531,7 @@ pub(crate) fn dashes(from: StagePt, to: StagePt, dash: f32, gap: f32) -> Vec<Gui
     out
 }
 
-pub(crate) fn segment_distance(p: StagePt, a: StagePt, b: StagePt) -> f32 {
+fn segment_distance(p: StagePt, a: StagePt, b: StagePt) -> f32 {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len2 = dx * dx + dy * dy;
     if len2 <= 1e-6 {
@@ -541,7 +541,7 @@ pub(crate) fn segment_distance(p: StagePt, a: StagePt, b: StagePt) -> f32 {
     ((p.x - (a.x + t * dx)).powi(2) + (p.y - (a.y + t * dy)).powi(2)).sqrt()
 }
 
-pub(crate) fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -> Option<usize> {
+fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -> Option<usize> {
     segments
         .iter()
         .enumerate()
@@ -554,7 +554,7 @@ pub(crate) fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -
         .map(|(i, _)| i)
 }
 
-pub(crate) fn nearest_guide_endpoint(
+fn nearest_guide_endpoint(
     segments: &[Option<GuideSegment>],
     stage: StageSize,
     x: f32,

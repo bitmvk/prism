@@ -601,7 +601,7 @@ const DIFFUSE_WHITE: f32 = 1.0;
 const INDEX_AT_DIFFUSE_WHITE: f32 = 1.0;
 const SRGB_SLOPE_PER_STOP_AT_WHITE: f32 = 0.304_696;
 
-pub(crate) fn luminance_index(working: &WorkingSpace, rgb: [f32; 3], top: f32) -> f32 {
+fn luminance_index(working: &WorkingSpace, rgb: [f32; 3], top: f32) -> f32 {
     let y = working.to_xyz().0[1];
     let light = (0..3).map(|c| y[c] as f32 * rgb[c]).sum::<f32>().max(0.0);
     if light <= DIFFUSE_WHITE {

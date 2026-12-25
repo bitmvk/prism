@@ -10,22 +10,22 @@ use crate::session::view::{How, ViewTransform};
 use crate::{ButtonFeel, IntoButton};
 use prism_core::tool::Caller;
 
-pub(crate) const HOLD_ORIGINAL_MS: u64 = 300;
+const HOLD_ORIGINAL_MS: u64 = 300;
 pub(crate) const RENDER_ORIGINAL_AFTER_HOLDING_MS: u64 = 120;
 
 pub(crate) const RUNE_TOUCH_SLOP_PT: f32 = 8.0;
 
 pub(crate) use crate::photo_taps::{DOUBLE_TAP_WINDOW_SECS, PhotoTap};
 
-pub(crate) const DOUBLE_TAP_FIT_TOLERANCE: f32 = 0.01;
+const DOUBLE_TAP_FIT_TOLERANCE: f32 = 0.01;
 
 pub(crate) const ZOOM_ANIM_SECS: f64 = 0.22;
 
 pub(crate) const CROP_SETTLE_SECS: f64 = 0.35;
 
-pub(crate) const DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING: f32 = 140.0;
+const DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING: f32 = 140.0;
 
-pub(crate) const MAX_ZOOM_PIXEL_SCALE: f32 = 32.0;
+const MAX_ZOOM_PIXEL_SCALE: f32 = 32.0;
 
 pub(crate) const ZOOMED_PAST_FIT: f32 = 1.001;
 
@@ -33,7 +33,7 @@ pub(crate) const MIN_ZOOM: f32 = 0.1;
 
 pub(crate) const FIT_MARGIN: f32 = widgets::HIT_R / 2.0;
 
-pub(crate) const STAGE_BEFORE_THE_FIRST_LAYOUT: StageSize = StageSize::new(370.0, 500.0);
+const STAGE_BEFORE_THE_FIRST_LAYOUT: StageSize = StageSize::new(370.0, 500.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StageGeometry {
@@ -70,7 +70,7 @@ impl StageGeometry {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ZoomAgainstFit {
+enum ZoomAgainstFit {
     Below,
     At,
     Past,
@@ -117,7 +117,7 @@ impl ZoomView {
         }
     }
 
-    pub(crate) fn against_fit(&self) -> ZoomAgainstFit {
+    fn against_fit(&self) -> ZoomAgainstFit {
         ZoomAgainstFit::of(self.zoom)
     }
 
@@ -129,7 +129,7 @@ impl ZoomView {
         self.against_fit() == ZoomAgainstFit::At
     }
 
-    pub(crate) fn double_tap_returns_to_fit(&self) -> bool {
+    fn double_tap_returns_to_fit(&self) -> bool {
         (self.zoom - 1.0).abs() > DOUBLE_TAP_FIT_TOLERANCE
     }
 
@@ -187,10 +187,7 @@ impl ZoomView {
         )
     }
 
-    pub(crate) fn natural_one_to_one_zoom(
-        &self,
-        frame_px: crate::geometry::ImageSize,
-    ) -> Option<f32> {
+    fn natural_one_to_one_zoom(&self, frame_px: crate::geometry::ImageSize) -> Option<f32> {
         if frame_px.is_empty() {
             return None;
         }
@@ -361,7 +358,7 @@ pub(crate) struct ZoomAnim {
 }
 
 impl ZoomAnim {
-    pub(crate) fn ends_on_tiles(&self) -> bool {
+    fn ends_on_tiles(&self) -> bool {
         ZoomAgainstFit::of(self.to_zoom) == ZoomAgainstFit::Past
     }
 }
@@ -373,7 +370,7 @@ pub(crate) fn inset_in(stage: StageSize) -> f32 {
         .max(0.0)
 }
 
-pub(crate) fn fit_in(stage: StageSize, aspect: Aspect) -> StageRect {
+fn fit_in(stage: StageSize, aspect: Aspect) -> StageRect {
     let inset = inset_in(stage);
     let fit = aspect.fitted_in(StageRect::of_size(StageSize::new(
         stage.width - 2.0 * inset,
@@ -493,7 +490,7 @@ impl StageAnim {
         }
     }
 
-    pub(crate) fn photo_slide_at(&self, now: f64) -> StagePt {
+    fn photo_slide_at(&self, now: f64) -> StagePt {
         self.photo_slide * (1.0 - self.progress(now))
     }
 
@@ -537,7 +534,7 @@ pub(crate) fn chrome_target(s: &State, safe_bottom: f32) -> StageChrome {
     )
 }
 
-pub(crate) fn same_target(a: &StageTarget, b: &StageTarget) -> bool {
+fn same_target(a: &StageTarget, b: &StageTarget) -> bool {
     let near = |x: &[f32], y: &[f32]| x.iter().zip(y).all(|(x, y)| (x - y).abs() < 0.5);
     near(&a.chrome.to_array(), &b.chrome.to_array())
         && near(&a.room.to_array(), &b.room.to_array())
@@ -642,7 +639,7 @@ impl State {
         self.set_view(self.session.view.transform(), How::ComesToRestAndRenders);
     }
 
-    pub(crate) fn render_what_the_view_shows(&mut self) {
+    fn render_what_the_view_shows(&mut self) {
         if self.session.view.animation().is_some() {
             return;
         }
@@ -659,7 +656,7 @@ impl State {
         self.set_view(z.transform(), how);
     }
 
-    pub(crate) fn settle_view(&mut self) {
+    fn settle_view(&mut self) {
         self.set_view(self.session.view.transform(), How::SettledWithoutRendering);
     }
 
@@ -668,7 +665,7 @@ impl State {
         self.publish_live_transform();
     }
 
-    pub(crate) fn end_view_animation(&mut self) {
+    fn end_view_animation(&mut self) {
         self.session.view.end_animation();
         self.publish_live_transform();
     }
@@ -715,7 +712,7 @@ impl State {
         StageChrome::of_array(self.stage_now(self.clock).0.to_array().map(|v| v.max(0.0)))
     }
 
-    pub(crate) fn retarget_stage(&mut self, target: StageTarget, now: f64) {
+    fn retarget_stage(&mut self, target: StageTarget, now: f64) {
         let was = &self.session.stage.target;
         let window = (0..2)
             .any(|i| (target.room.to_array()[i] - was.room.to_array()[i]).abs() >= 0.5)
@@ -850,7 +847,7 @@ impl State {
         self.publish_live_transform();
     }
 
-    pub(crate) fn stage_anim_transform(&self) -> (f32, StagePt) {
+    fn stage_anim_transform(&self) -> (f32, StagePt) {
         let Some(anim) = self.session.stage.anim else {
             return (1.0, StagePt::ORIGIN);
         };
@@ -906,7 +903,7 @@ impl State {
         }
     }
 
-    pub(crate) fn set_live_scale(&self, k: f32) {
+    fn set_live_scale(&self, k: f32) {
         let k = k.max(1e-4);
         self.zoom_live_scale.set(k);
         self.handle_live_scale.set(1.0 / k);
@@ -1443,7 +1440,7 @@ pub(crate) fn a_tool_reads_the_touches_on_the_photo(s: &State) -> bool {
     eyedropper::any_armed(s)
 }
 
-pub(crate) fn tap_closes_panel(s: &State) -> bool {
+fn tap_closes_panel(s: &State) -> bool {
     s.phone()
         && !s.session.stage.chrome_hidden
         && !a_tool_reads_the_touches_on_the_photo(s)
@@ -1459,7 +1456,7 @@ pub(crate) fn close_open_panel(s: &mut State) {
     s.close_panels();
 }
 
-pub(crate) fn overlay_rect(
+fn overlay_rect(
     StageSize {
         width: w,
         height: h,
@@ -1474,12 +1471,7 @@ pub(crate) fn on_photo(zoom: &ZoomView, stage: StageSize, aspect: Aspect, p: Sta
     never_smaller_than_fit.image_rect(stage, aspect).contains(p)
 }
 
-pub(crate) fn handle_photo_magnify(
-    s: &mut State,
-    e: MagnifyEvent,
-    aspect: Aspect,
-    tx: &mut Tx,
-) -> bool {
+fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: Aspect, tx: &mut Tx) -> bool {
     if !s.has_preview {
         return false;
     }
@@ -1554,12 +1546,7 @@ pub(crate) fn zoom_by_a_notch(s: &mut State, direction: f32, tx: &mut Tx) -> boo
     handle_photo_magnify(s, notch, aspect, tx)
 }
 
-pub(crate) fn handle_photo_wheel(
-    s: &mut State,
-    e: WheelEvent,
-    aspect: Aspect,
-    tx: &mut Tx,
-) -> bool {
+fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: Aspect, tx: &mut Tx) -> bool {
     if !s.has_preview {
         return false;
     }
