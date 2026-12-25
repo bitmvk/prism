@@ -1,4 +1,5 @@
 use crate::calibration::{CameraCalibration, MeasuredIlluminant};
+use crate::dng::Opcodes;
 use crate::geom::Mat3;
 use crate::noise::NoiseModel;
 use rawler::RawImage;
@@ -76,11 +77,12 @@ impl DngTags {
             .map(|entry| &entry.value)
     }
 
-    pub(super) fn bytes(&self, tag: DngTag) -> Option<Vec<u8>> {
-        match self.value(tag as u16)? {
-            Value::Undefined(bytes) | Value::Byte(bytes) => Some(bytes.clone()),
-            _ => None,
-        }
+    pub(super) fn opcodes(&self) -> Opcodes {
+        let list = |tag: DngTag| match self.value(tag as u16) {
+            Some(Value::Undefined(bytes) | Value::Byte(bytes)) => bytes.as_slice(),
+            _ => &[],
+        };
+        Opcodes::parsed(list(DngTag::OpcodeList2), list(DngTag::OpcodeList3))
     }
 
     fn numbers(&self, tag: DngTag) -> Option<Vec<f64>> {

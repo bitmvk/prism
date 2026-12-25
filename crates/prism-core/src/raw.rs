@@ -5,12 +5,12 @@ mod highlights;
 
 use crate::calibration::CameraCalibration;
 use crate::color::{Cct, Primaries};
-use crate::dng::{Layout, Stage};
+use crate::dng::{Layout, Opcodes, Stage, StageFrame};
 use crate::edit::SourceId;
 use crate::geom::{Mat3, Size};
 use crate::io::{
-    Cfa, CodePixel, CodePixels, GainMap, GainRows, IoError, LensInfo, LensWarp, LightReference,
-    Mosaic, Rgb8Pixels, SourceImage, SourcePixels,
+    Cfa, CodePixel, CodePixels, GainGrid, GainMap, GainRows, IoError, LensInfo, LensWarp,
+    LightReference, Mosaic, Rgb8Pixels, SourceImage, SourcePixels,
 };
 use crate::jpeg::{
     START_OF_IMAGE_AND_NEXT_MARKER, ScalableJpeg, colour_frame_size, length_to_end_of_image,
@@ -27,7 +27,7 @@ use rawler::RawImage;
 use rawler::decoders::{Orientation, RawDecodeParams, WellKnownIFD};
 use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
-use rawler::tags::{DngTag, ExifTag};
+use rawler::tags::ExifTag;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -617,6 +617,7 @@ pub(crate) fn decode_full(
 #[derive(Default)]
 struct Capture {
     dng: DngTags,
+    opcodes: Opcodes,
     lens: Option<LensInfo>,
     iso: Option<f32>,
 }
@@ -687,9 +688,11 @@ struct Metadata {
 
 impl Metadata {
     fn of(capture: Capture, dev: &Develop, bytes: &[u8], binned: bool) -> Self {
-        let opcodes = capture.dng.bytes(DngTag::OpcodeList3);
         let lens_warp = or_default_when_the_decoder_panics(|| {
-            dng_lens_warp(dev, opcodes.as_deref()).or_else(|| {
+            let of_the_dng = dev
+                .stage_frame()
+                .and_then(|frame| capture.opcodes.lens_warp(&frame));
+            of_the_dng.or_else(|| {
                 crate::warp::vendor::lens_warp(bytes, dev.vendor_frame(&capture.dng).as_ref()?)
             })
         });
@@ -712,14 +715,6 @@ impl Metadata {
     }
 }
 
-fn dng_lens_warp(dev: &Develop, list3: Option<&[u8]>) -> Option<LensWarp> {
-    let warps = crate::dng::parse_warps(list3?);
-    if warps.is_empty() {
-        return None;
-    }
-    crate::dng::to_lens_warp(&warps, &dev.stage_frame()?)
-}
-
 pub(crate) fn binnable(g: &GainMap, cfa: &Cfa) -> bool {
     let [pw, ph] = g.period();
     cfa.width.is_multiple_of(pw) && cfa.height.is_multiple_of(ph)
@@ -727,43 +722,39 @@ pub(crate) fn binnable(g: &GainMap, cfa: &Cfa) -> bool {
 
 struct DngShading<'a> {
     dev: &'a Develop,
-    lists: [Option<Vec<u8>>; 2],
+    opcodes: &'a Opcodes,
+    frame: StageFrame,
+    radial: Option<GainGrid>,
 }
 
-impl DngShading<'_> {
+impl<'a> DngShading<'a> {
+    fn of(dev: &'a Develop, opcodes: &'a Opcodes) -> Option<Self> {
+        let frame = dev.stage_frame()?;
+        Some(Self {
+            dev,
+            opcodes,
+            frame,
+            radial: opcodes.radial_vignetting(&frame),
+        })
+    }
+
     fn of_sensor_colour(
         &self,
         first_stage: Stage,
-        colour: &dyn Fn(u32, u32) -> u8,
+        color: &dyn Fn(u32, u32) -> u8,
         cfa_period: [u32; 2],
     ) -> Option<GainMap> {
-        let frame = self.dev.stage_frame()?;
-        let layouts: Vec<(Stage, Layout, Vec<crate::dng::OpcodeGainMap>)> = self
-            .lists
-            .iter()
-            .zip([first_stage, Stage::Rgb])
-            .filter_map(|(list, stage)| {
-                let maps = crate::dng::parse_gain_maps(list.as_deref()?);
-                let layout = Layout {
-                    stage: frame.stage,
-                    crop_origin: frame.crop_origin,
-                    crop: frame.crop,
-                    orientation: frame.orientation,
-                    color: colour,
-                    cfa_period,
-                };
-                (!maps.is_empty()).then_some((stage, layout, maps))
-            })
-            .collect();
-        let maps = crate::dng::to_gain_map(&layouts);
-        let vignettes: Vec<_> = self
-            .lists
-            .iter()
-            .flat_map(|l| crate::dng::parse_vignettes(l.as_deref().unwrap_or_default()))
-            .map(|v| (v, frame))
-            .collect();
-        match crate::dng::vignette_grid(&vignettes) {
-            Some(radial) => Some(crate::dng::with_radial(maps, radial)),
+        let layout = Layout {
+            stage: self.frame.stage,
+            crop_origin: self.frame.crop_origin,
+            crop: self.frame.crop,
+            orientation: self.frame.orientation,
+            color,
+            cfa_period,
+        };
+        let maps = self.opcodes.gain_map(first_stage, &layout);
+        match &self.radial {
+            Some(radial) => Some(crate::dng::with_radial(maps, radial.clone())),
             None => maps,
         }
         .map(crate::dng::within_the_gains_shading_tools_accept)
@@ -799,8 +790,10 @@ struct OpenedRaw {
 
 impl OpenedRaw {
     fn capture(&self, src: &RawSource) -> Capture {
+        let dng = or_default_when_the_decoder_panics(|| DngTags::of(self.decoder.as_ref()));
         Capture {
-            dng: or_default_when_the_decoder_panics(|| DngTags::of(self.decoder.as_ref())),
+            opcodes: or_default_when_the_decoder_panics(|| dng.opcodes()),
+            dng,
             lens: or_default_when_the_decoder_panics(|| lens_info(self, src)),
             iso: or_default_when_the_decoder_panics(|| exif_iso(&self.metadata(src)?.exif)),
         }
@@ -976,18 +969,22 @@ struct Develop {
 impl Develop {
     fn of_capture(raw: &RawImage, capture: &Capture, bytes: &[u8]) -> Result<Self, IoError> {
         let mut dev = Self::new(raw, capture.dng.calibration(raw))?;
-        let lists = [DngTag::OpcodeList2, DngTag::OpcodeList3].map(|tag| capture.dng.bytes(tag));
-        let shading = DngShading { dev: &dev, lists };
+        let shading = || DngShading::of(&dev, &capture.opcodes);
         match dev.kind {
             DevKind::Cfa => {
                 let vendor =
                     || crate::makernote::shading(bytes, dev.vendor_frame(&capture.dng).as_ref()?);
-                let map =
-                    or_default_when_the_decoder_panics(|| shading.of_mosaic().or_else(vendor));
+                let map = or_default_when_the_decoder_panics(|| {
+                    shading()
+                        .and_then(|shading| shading.of_mosaic())
+                        .or_else(vendor)
+                });
                 dev.mosaic_shading = map.map(Arc::new);
             }
             DevKind::LinearRgb | DevKind::Mono => {
-                let gains = or_default_when_the_decoder_panics(|| shading.of_planes());
+                let gains = or_default_when_the_decoder_panics(|| {
+                    shading().map_or_else(PlaneGains::default, |shading| shading.of_planes())
+                });
                 dev.plane_gains = gains;
             }
         }
@@ -1873,6 +1870,7 @@ mod tests {
     const PHOTOMETRIC_CFA: u16 = 32803;
     const PATCHED_BELOW: u32 = 0;
     use super::*;
+    use rawler::tags::DngTag;
 
     #[test]
     fn bin_factor_keeps_the_binned_source_under_the_cap_at_a_valid_cfa_period() {
@@ -3097,17 +3095,11 @@ mod tests {
             (0, 0, 48, 32),
             Orient::Rotate90,
         );
-        let gains = DngShading {
-            dev: &dev,
-            lists: [
-                Some(crate::dng::tests::opcode_list(&[
-                    gain_map(0, 1.5),
-                    gain_map(2, 2.0),
-                ])),
-                Some(crate::dng::tests::opcode_list(&[radial])),
-            ],
-        }
-        .of_planes();
+        let opcodes = Opcodes::parsed(
+            &crate::dng::tests::opcode_list(&[gain_map(0, 1.5), gain_map(2, 2.0)]),
+            &crate::dng::tests::opcode_list(&[radial]),
+        );
+        let gains = DngShading::of(&dev, &opcodes).unwrap().of_planes();
         let shaded = Develop {
             plane_gains: gains,
             ..dev
