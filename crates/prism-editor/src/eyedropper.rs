@@ -392,6 +392,7 @@ fn poll_preview(s: &mut State, tx: &mut Tx) -> bool {
                 s.engine_lost();
                 return true;
             }
+            Err(e) if current && e != crate::render::SUPERSEDED => {}
             _ => {
                 if let Some(sample) = s.eyedropper.armed.as_mut().and_then(|a| a.sample.as_mut()) {
                     sample.previewed = None;

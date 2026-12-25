@@ -537,6 +537,31 @@ fn a_jittery_finger_starts_few_previews() {
 }
 
 #[test]
+fn a_preview_that_fails_is_not_asked_for_again_while_the_finger_holds_still() {
+    let mut color = crate::app_tests::builtin_variant("bitmvk.mask.color");
+    color.callbacks.set_on_change(Arc::new(|_, _, _, _, _| {
+        Err("no color suits this mask".to_string().into())
+    }));
+    let mut rt = crate::bakes::tests::with_tools(vec![color]);
+    add_picking(&mut rt, "bitmvk.mask.color");
+    let started = || crate::test_seam::count(crate::test_seam::Seen::EyedropperPreviewStarted);
+    let before = started();
+    let at = on_photo(&rt, [0.7, 0.6]);
+    rt.pointer_down(at.0, at.1);
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt, "the preview failed", |s| {
+        started() > before && !s.eyedropper.in_flight()
+    });
+    for _ in 0..60 {
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+    }
+    assert_eq!(started() - before, 1);
+    rt.pointer_up(at.0, at.1);
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
+}
+
+#[test]
 fn a_pick_on_a_highlight_above_one_returns_it_above_one() {
     const TWO_STOPS_OVER: f32 = 2.0;
     let mut rt = opened();
