@@ -6,7 +6,7 @@ use crate::manifest::{
 };
 use crate::{InstallError, MlError, Result};
 use prism_core::color::WorkingSpace;
-use prism_core::files::{Durability, write_whole_file_or_none};
+use prism_core::files::{Durability, remove_dir_if_there, write_whole_file_or_none};
 use prism_core::geom::Size;
 use prism_core::host::{MlQuality, ModelId};
 use prism_core::poison;
@@ -235,6 +235,17 @@ impl ModelStore {
         self.close_outside_the_locks(forgotten);
     }
 
+    pub fn remove_everything(&self) -> Result<()> {
+        let mut installed = poison::write(&self.installed);
+        let removed = remove_dir_if_there(&self.dir);
+        *installed = read_what_is_installed(&self.dir);
+        let forgotten = self.forget_what_was_known_where(|_| true);
+        drop(installed);
+        self.close_outside_the_locks(forgotten);
+        poison::lock(&self.targets).clear();
+        Ok(removed?)
+    }
+
     fn close_outside_the_locks(&self, sessions: Vec<Session>) {
         #[cfg(test)]
         if !sessions.is_empty() {
@@ -261,17 +272,16 @@ impl ModelStore {
         installed.retain(|i| i.manifest.id != *id);
         installed.extend(read_the_model_folder(&folder, id));
         installed.sort_by(by_name);
-        let forgotten = self.forget_what_was_known_of(id);
+        let forgotten = self.forget_what_was_known_where(|model| model == id);
         drop(installed);
         self.close_outside_the_locks(forgotten);
         changed
     }
 
     #[must_use = "the forgotten sessions are closed outside the locks"]
-    fn forget_what_was_known_of(&self, id: &ModelId) -> Vec<Session> {
-        let forgotten = poison::lock(&self.sessions).forget_where(|kept| kept == id);
-        poison::lock(&self.unsupported).retain(|(model, _), _| model != id);
-        forgotten
+    fn forget_what_was_known_where(&self, changed: impl Fn(&ModelId) -> bool) -> Vec<Session> {
+        poison::lock(&self.unsupported).retain(|(model, _), _| !changed(model));
+        poison::lock(&self.sessions).forget_where(changed)
     }
 
     pub fn install(
@@ -355,13 +365,9 @@ impl ModelStore {
     }
 
     pub fn remove(&self, id: &ModelId) -> Result<()> {
-        let removed =
-            self.change_the_installed_model(id, |folder| match std::fs::remove_dir_all(folder) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-                _ => Ok(()),
-            });
+        let removed = self.change_the_installed_model(id, remove_dir_if_there);
         poison::lock(&self.targets).retain(|file, _| file.id != *id);
-        removed
+        Ok(removed?)
     }
 
     pub(crate) fn session(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {

@@ -115,6 +115,20 @@ fn install_checks_the_sha256_and_remove_deletes() {
 }
 
 #[test]
+fn removing_everything_empties_the_store_and_leaves_it_ready_to_install_into() {
+    let s = store("remove-everything");
+    let m = manifest(r#"{"type":"stretch"}"#);
+    install(&s, &m, SHA).unwrap();
+    std::fs::write(s.dir().join("photo"), b"a test photo").unwrap();
+    s.remove_everything().unwrap();
+    assert!(s.installed().is_empty() && s.get(&m.id).is_none());
+    assert!(!s.dir().exists());
+    s.remove_everything().unwrap();
+    install(&s, &m, SHA).unwrap();
+    assert_eq!(s.installed().len(), 1);
+}
+
+#[test]
 fn a_failed_reinstall_keeps_the_installed_model_and_a_good_one_leaves_only_its_folder() {
     let s = store("reinstall");
     let m = manifest(r#"{"type":"stretch"}"#);
