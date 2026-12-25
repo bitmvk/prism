@@ -52,7 +52,7 @@ use crate::gpu::{
     BufferRange, GpuContext, GpuSuspect, Img, InFlight, LutVolume, Recording, Res, storage, uniform,
 };
 use crate::internal::EncodeParams;
-use crate::io::{Cfa, EditStore, IoError, LightReference, SourceImage, SourceIo, SourcePixels};
+use crate::io::{Cfa, EditStore, LightReference, SourceImage, SourceIo, SourcePixels};
 use crate::lock::Leaf;
 use crate::oklab::OklabLms;
 use crate::params::{BlobRef, ParamValue, Params};

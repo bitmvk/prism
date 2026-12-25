@@ -103,7 +103,7 @@ fn no_colour_frame_can_follow(marker: u8) -> bool {
     lossless_or_arithmetic_frame || restart_or_second_start || lengthless_marker
 }
 
-pub fn colour_frame_size(jpeg: &[u8]) -> Option<Size> {
+pub(crate) fn colour_frame_size(jpeg: &[u8]) -> Option<Size> {
     let frame = segments_declared_before_the_scan(jpeg)
         .take_while(|segment| !no_colour_frame_can_follow(segment.marker))
         .find(|segment| {

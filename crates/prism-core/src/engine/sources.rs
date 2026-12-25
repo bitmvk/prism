@@ -1,21 +1,6 @@
 use super::*;
 
 impl Engine {
-    pub fn raw_aspect(src: &dyn SourceIo) -> Result<Option<f32>> {
-        Ok(crate::raw::raw_aspect(Self::source_bytes(src)?)?)
-    }
-
-    fn source_bytes(src: &dyn SourceIo) -> std::result::Result<Arc<Vec<u8>>, IoError> {
-        Ok(match src.bytes() {
-            Some(b) => b,
-            None => {
-                let mut v = Vec::new();
-                src.read()?.read_to_end(&mut v)?;
-                Arc::new(v)
-            }
-        })
-    }
-
     pub fn open(&self, src: &dyn SourceIo, store: &dyn EditStore) -> Result<(Source, EditRecord)> {
         let img = SourceImage::decode_with_limit(src, self.max_megapixels())?;
         let saved = match store.load(&img.id)? {

@@ -4,6 +4,7 @@ use crate::color::{
 };
 use crate::error::{EngineError, Result};
 use crate::geom::Size;
+use crate::tiff_reader::{ByteOrder, Entry, TiffReader, field_type, tag};
 use std::borrow::Cow;
 
 mod deflated_strips;
@@ -621,87 +622,50 @@ struct ExifEntry {
     data: Vec<u8>,
 }
 
-const POINTER_TAGS: &[u16] = &[0x8769, 0x8825, 0xA005, 0x0201, 0x0202, 0x927C];
+const TIFF_IFD0_KEEP: &[u16] = &[
+    tag::IMAGE_DESCRIPTION,
+    tag::MAKE,
+    tag::MODEL,
+    tag::SOFTWARE,
+    tag::DATE_TIME,
+    tag::ARTIST,
+    tag::COPYRIGHT,
+];
 
-const TIFF_IFD0_KEEP: &[u16] = &[0x010E, 0x010F, 0x0110, 0x0131, 0x0132, 0x013B, 0x8298];
+const POINTS_INTO_THE_ORIGINAL_FILE: &[u16] = &[
+    tag::EXIF_IFD,
+    tag::GPS_IFD,
+    tag::INTEROP_IFD,
+    tag::THUMB_OFFSET,
+    tag::THUMB_LENGTH,
+    tag::MAKER_NOTE,
+];
 
-fn exif_dirs(t: &[u8]) -> Option<[Vec<ExifEntry>; 3]> {
-    let le = match t.get(..4)? {
-        b"II*\0" => true,
-        b"MM\0*" => false,
-        _ => return None,
+fn exif_dirs(exif: &[u8], order: ByteOrder) -> Option<[Vec<ExifEntry>; 3]> {
+    let (tiff, first) = TiffReader::new(exif)?;
+    let (ifd0, _) = tiff.ifd(first)?;
+    let copied = |entry: &Entry| ExifEntry {
+        tag: entry.tag,
+        typ: entry.typ,
+        data: tiff.value_in_order(entry, order),
     };
-    let u16_at = |at: usize| -> Option<u16> {
-        let b: [u8; 2] = t.get(at..at + 2)?.try_into().ok()?;
-        Some(if le {
-            u16::from_le_bytes(b)
-        } else {
-            u16::from_be_bytes(b)
-        })
+    let sub_directory = |pointer: u16| -> Vec<ExifEntry> {
+        let directory = tiff.pointer(&ifd0, pointer).and_then(|at| tiff.ifd(at));
+        let (entries, _) = directory.unwrap_or_default();
+        entries
+            .iter()
+            .filter(|e| e.typ != field_type::IFD && !POINTS_INTO_THE_ORIGINAL_FILE.contains(&e.tag))
+            .map(copied)
+            .collect()
     };
-    let u32_at = |at: usize| -> Option<u32> {
-        let b: [u8; 4] = t.get(at..at + 4)?.try_into().ok()?;
-        Some(if le {
-            u32::from_le_bytes(b)
-        } else {
-            u32::from_be_bytes(b)
-        })
-    };
-    let read = |off: usize| -> Option<(Vec<ExifEntry>, Option<u32>, Option<u32>)> {
-        let n = u16_at(off)? as usize;
-        let (mut out, mut exif, mut gps) = (Vec::new(), None, None);
-        for i in 0..n {
-            let e = off + 2 + i * 12;
-            let (tag, typ, count) = (u16_at(e)?, u16_at(e + 2)?, u32_at(e + 4)?);
-            match tag {
-                0x8769 => exif = u32_at(e + 8),
-                0x8825 => gps = u32_at(e + 8),
-                _ => {}
-            }
-            if POINTER_TAGS.contains(&tag) {
-                continue;
-            }
-            let unit = match typ {
-                1 | 2 | 6 | 7 => 1,
-                3 | 8 => 2,
-                4 | 9 | 11 => 4,
-                5 | 10 | 12 => 8,
-                _ => continue,
-            };
-            let len = unit * count as usize;
-            let at = if len <= 4 {
-                e + 8
-            } else {
-                u32_at(e + 8)? as usize
-            };
-            let Some(raw) = t.get(at..at.checked_add(len)?) else {
-                continue;
-            };
-            let part = match typ {
-                5 | 10 => 4,
-                _ => unit,
-            };
-            let data = if le || part == 1 {
-                raw.to_vec()
-            } else {
-                raw.chunks(part)
-                    .flat_map(|c| c.iter().rev().copied())
-                    .collect()
-            };
-            out.push(ExifEntry { tag, typ, data });
-        }
-        Some((out, exif, gps))
-    };
-    let (ifd0, exif_at, gps_at) = read(u32_at(4)? as usize)?;
-    let sub = |at: Option<u32>| {
-        at.and_then(|a| read(a as usize))
-            .map_or(Vec::new(), |r| r.0)
-    };
-    let ifd0 = ifd0
-        .into_iter()
-        .filter(|e| TIFF_IFD0_KEEP.contains(&e.tag))
-        .collect();
-    Some([ifd0, sub(exif_at), sub(gps_at)])
+    Some([
+        ifd0.iter()
+            .filter(|e| TIFF_IFD0_KEEP.contains(&e.tag))
+            .map(copied)
+            .collect(),
+        sub_directory(tag::EXIF_IFD),
+        sub_directory(tag::GPS_IFD),
+    ])
 }
 
 struct TiffMetadata<'a> {
@@ -717,7 +681,9 @@ impl<'a> TiffMetadata<'a> {
         icc: Option<&'a [u8]>,
         exif: Option<&[u8]>,
     ) -> Result<Self> {
-        let [ifd0, exif_ifd, gps_ifd] = exif.and_then(exif_dirs).unwrap_or_default();
+        let [ifd0, exif_ifd, gps_ifd] = exif
+            .and_then(|exif| exif_dirs(exif, ByteOrder::OF_THIS_MACHINE))
+            .unwrap_or_default();
         Ok(Self {
             ifd0,
             icc,
@@ -1283,6 +1249,27 @@ mod tests {
             &[1, 0, 0, 0, 250, 0, 0, 0],
             "ExposureTime 1/250 in the Exif IFD"
         );
+    }
+
+    #[test]
+    fn copied_exif_is_in_the_byte_order_the_tiff_is_written_in() {
+        let copied = |exif: &[u8], order| exif_dirs(exif, order).unwrap();
+        let little = exif();
+        let mut big = b"MM\0*\0\0\0\x08".to_vec();
+        big.extend([0, 1, 0x87, 0x69, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0]);
+        assert_eq!(big.len(), 26);
+        big.extend([0, 1, 0x82, 0x9A, 0, 5, 0, 0, 0, 1, 0, 0, 0, 44, 0, 0, 0, 0]);
+        big.extend([0, 0, 0, 1, 0, 0, 0, 250]);
+        for original in [&little, &big] {
+            let exposure = |order| copied(original, order)[1][0].data.clone();
+            assert_eq!(
+                exposure(ByteOrder::LittleEndian),
+                [1, 0, 0, 0, 250, 0, 0, 0]
+            );
+            assert_eq!(exposure(ByteOrder::BigEndian), [0, 0, 0, 1, 0, 0, 0, 250]);
+        }
+        let make = |order| copied(&little, order)[0][0].data.clone();
+        assert_eq!(make(ByteOrder::BigEndian), b"Prism\0");
     }
 
     #[test]

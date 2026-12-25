@@ -41,6 +41,7 @@ mod shared_constants;
 pub mod source;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
+pub mod tiff_reader;
 pub mod tool;
 pub mod util;
 mod warp;

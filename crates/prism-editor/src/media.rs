@@ -5,7 +5,7 @@ use prism_core::geom::Size;
 use prism_core::jpeg;
 use prism_core::orientation::{apply_orientation, size_once_upright};
 use prism_core::poison;
-use prism_core::raw::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
+use prism_core::raw::{self, HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
 use rune::FileHandle;
 #[cfg(not(target_os = "android"))]
 use std::path::{Path, PathBuf};
@@ -443,9 +443,7 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
     let bytes = Arc::new(bytes);
     if has_raw_signature(&bytes) {
         let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
-        if let Ok(Some((size, rgba))) =
-            prism_core::raw::embedded_preview_at_least(bytes.clone(), long_edge)
-        {
+        if let Ok(Some((size, rgba))) = raw::embedded_preview_at_least(bytes.clone(), long_edge) {
             let img =
                 image::RgbaImage::from_raw(size.w, size.h, rgba).ok_or("bad embedded preview")?;
             return Ok(fit_thumb(image::DynamicImage::ImageRgba8(img), long_edge));
@@ -476,13 +474,6 @@ fn scaled_jpeg(bytes: &[u8], long_edge: u32) -> Option<(image::DynamicImage, Ori
     halves_at_least.then(|| jpeg.decode_at_least(long_edge))?
 }
 
-fn memory_source(bytes: Vec<u8>) -> prism_core::io::MemorySource {
-    prism_core::io::MemorySource {
-        id: prism_core::edit::SourceId(String::new()),
-        bytes: Arc::new(bytes),
-    }
-}
-
 fn decoder(
     bytes: &[u8],
 ) -> image::ImageResult<(impl image::ImageDecoder + '_, image::metadata::Orientation)> {
@@ -497,33 +488,10 @@ fn decoder(
 }
 
 const HEADER_READ_BYTES: u64 = 512 * 1024;
-const MIN_ASPECT_PREVIEW_LONG_EDGE_PX: u32 = 320;
-const A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE: usize = 3;
 
 fn upright_aspect(stored: Size, orientation: Orientation) -> f32 {
     let upright = size_once_upright(stored, orientation);
     Aspect::of_frame(ImageSize::new(upright.w, upright.h)).ratio()
-}
-
-fn raw_preview_aspect_in_its_head(head: &[u8]) -> Option<f32> {
-    let orientation = u8::try_from(crate::exif::ifd0_orientation(head)?).ok()?;
-    let sizes: Vec<Size> = head
-        .windows(jpeg::START_OF_IMAGE_AND_NEXT_MARKER.len())
-        .enumerate()
-        .filter(|(_, w)| *w == jpeg::START_OF_IMAGE_AND_NEXT_MARKER)
-        .filter_map(|(at, _)| jpeg::colour_frame_size(&head[at..]))
-        .collect();
-    let repeats = |size: Size| sizes.iter().filter(|s| **s == size).count();
-    let smallest = sizes
-        .iter()
-        .copied()
-        .filter(|size| size.long_edge() >= MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
-        .filter(|&size| repeats(size) < A_SIZE_REPEATED_THIS_OFTEN_IS_A_TILE)
-        .min_by_key(|size| size.long_edge())?;
-    Some(upright_aspect(
-        smallest,
-        Orientation::from_exif(orientation).unwrap_or(Orientation::NoTransforms),
-    ))
 }
 
 pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
@@ -539,11 +507,11 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
         .reader()
         .and_then(|r| r.take(HEADER_READ_BYTES).read_to_end(&mut head))
         .map_err(|e| e.to_string())?;
-    let raw = has_raw_signature(&head);
-    if !raw && let Ok(a) = aspect(&head) {
+    let is_raw = has_raw_signature(&head);
+    if !is_raw && let Ok(a) = aspect(&head) {
         return Ok(a);
     }
-    if !raw
+    if !is_raw
         && is_heif(&head)
         && let Some((w, h)) = heif_size(&head)
         && w > 0
@@ -551,10 +519,7 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     {
         return Ok(w as f32 / h as f32);
     }
-    if raw && let Some(a) = raw_preview_aspect_in_its_head(&head) {
-        return Ok(a);
-    }
-    if raw && let Some(a) = crate::exif::tiff_raw_aspect(&head) {
+    if is_raw && let Some(a) = raw::aspect_in_head(&head) {
         return Ok(a);
     }
     let bytes = if (head.len() as u64) < HEADER_READ_BYTES {
@@ -562,23 +527,18 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     } else {
         handle.read_bytes().map_err(|e| e.to_string())?
     };
-    let src = memory_source(bytes);
-    if raw {
-        if let Some(a) = crate::exif::tiff_raw_aspect(&src.bytes) {
+    let bytes = Arc::new(bytes);
+    if is_raw {
+        if let Some(a) = raw::aspect_in_tiff_directories(&bytes) {
             return Ok(a);
         }
         let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
-        if let Ok(Some(a)) = prism_core::Engine::raw_aspect(&src) {
-            return Ok(a);
-        }
-        if let Ok(Some((size, _))) = prism_core::raw::embedded_preview_at_least(
-            src.bytes.clone(),
-            MIN_ASPECT_PREVIEW_LONG_EDGE_PX,
-        ) {
+        let smallest = raw::SMALLEST_PREVIEW_WITH_THE_ASPECT_OF_ITS_RAW;
+        if let Ok(Some((size, _))) = raw::embedded_preview_at_least(bytes.clone(), smallest) {
             return Ok(upright_aspect(size, Orientation::NoTransforms));
         }
     }
-    aspect(&src.bytes).map_err(|e| format!("can't read its size: {e}"))
+    aspect(&bytes).map_err(|e| format!("can't read its size: {e}"))
 }
 
 const HEIF_BRANDS: [&[u8; 4]; 12] = [

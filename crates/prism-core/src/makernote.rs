@@ -1,5 +1,6 @@
 use crate::io::{GainGrid, GainMap};
 use crate::raw::Orient;
+use crate::tiff_reader::{self, ByteOrder, Entry, field_type};
 use rawler::formats::tiff::reader::TiffReader;
 use rawler::formats::tiff::{GenericTiffReader, IFD, Value};
 use rawler::tags::ExifTag;
@@ -203,15 +204,23 @@ fn is_neutral(gains: &[f32], largest_gain_below: f32) -> bool {
 }
 
 fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
-    let (note, ip) = OlympusNote::image_processing(bytes)?;
-    if note.entry(ip, OLYMPUS_IP_UNKNOWN_CURVES).is_some() {
-        let other = note.shorts(ip, OLYMPUS_IP_UNKNOWN_CURVES)?;
+    const LONGEST_CURVE: u32 = 256;
+    let (note, image_processing) = olympus_image_processing(bytes)?;
+    let entry = |tag: u16| image_processing.iter().find(|e| e.tag == tag);
+    let shorts = |e: &Entry| -> Option<Vec<u16>> {
+        if e.typ != field_type::SHORT || e.count > LONGEST_CURVE {
+            return None;
+        }
+        e.value.clone().step_by(2).map(|at| note.u16(at)).collect()
+    };
+    if let Some(other) = entry(OLYMPUS_IP_UNKNOWN_CURVES) {
+        let other = shorts(other)?;
         let trivial = |v: u16| other.iter().all(|x| *x == v);
         if !trivial(OLYMPUS_UNITY) && !trivial(0) {
             return None;
         }
     }
-    let curve = note.shorts(ip, OLYMPUS_IP_VIGNETTING_GAINS)?;
+    let curve = shorts(entry(OLYMPUS_IP_VIGNETTING_GAINS)?)?;
     if !(3..=33).contains(&curve.len()) {
         return None;
     }
@@ -228,105 +237,37 @@ fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
     Some(Radial::Equal(gains))
 }
 
-struct OlympusNote<'a> {
-    data: &'a [u8],
-    big_endian: bool,
-}
-
-struct NoteEntry {
-    typ: u16,
-    count: u32,
-    field: usize,
-}
-
-impl<'a> OlympusNote<'a> {
-    fn image_processing(bytes: &'a [u8]) -> Option<(Self, usize)> {
-        let tiff = GenericTiffReader::new(&mut Cursor::new(bytes), 0, 0, None, &[]).ok()?;
-        let exif = tiff.find_first_ifd_with_tag(ExifTag::MakerNotes)?;
-        let entry = exif.get_entry(ExifTag::MakerNotes)?;
-        let start = (exif.base as usize).checked_add(entry.offset()?)?;
-        let len = match &entry.value {
-            Value::Undefined(note) => note.len(),
-            _ => return None,
-        };
-        let data = bytes.get(start..start.checked_add(len)?)?;
-        let (ifd, order_at) = if data.starts_with(b"OLYMPUS\0") {
-            (12, 8)
-        } else if data.starts_with(b"OM SYSTEM\0\0\0") {
-            (16, 12)
-        } else {
-            return None;
-        };
-        let big_endian = match data.get(order_at..order_at + 2)? {
-            b"II" => false,
-            b"MM" => true,
-            _ => return None,
-        };
-        let note = OlympusNote { data, big_endian };
-        const IMAGE_PROCESSING: u16 = 0x2040;
-        const IFD: u16 = 13;
-        const LONG: u16 = 4;
-        const UNDEFINED: u16 = 7;
-        let e = note.entry(ifd, IMAGE_PROCESSING)?;
-        let field_is_sub_ifd_offset =
-            matches!((e.typ, e.count), (IFD | LONG, 1)) || (e.typ == UNDEFINED && e.count > 4);
-        if !field_is_sub_ifd_offset {
-            return None;
-        }
-        let ip = note.u32(e.field)? as usize;
-        note.entry_count(ip)?;
-        Some((note, ip))
-    }
-
-    fn u16(&self, at: usize) -> Option<u16> {
-        let b: [u8; 2] = self.data.get(at..at.checked_add(2)?)?.try_into().ok()?;
-        Some(if self.big_endian {
-            u16::from_be_bytes(b)
-        } else {
-            u16::from_le_bytes(b)
-        })
-    }
-
-    fn u32(&self, at: usize) -> Option<u32> {
-        let b: [u8; 4] = self.data.get(at..at.checked_add(4)?)?.try_into().ok()?;
-        Some(if self.big_endian {
-            u32::from_be_bytes(b)
-        } else {
-            u32::from_le_bytes(b)
-        })
-    }
-
-    fn entry_count(&self, ifd: usize) -> Option<usize> {
-        let n = self.u16(ifd)? as usize;
-        let end = ifd.checked_add(2 + n * 12 + 4)?;
-        (end <= self.data.len()).then_some(n)
-    }
-
-    fn entry(&self, ifd: usize, tag: u16) -> Option<NoteEntry> {
-        (0..self.entry_count(ifd)?).find_map(|i| {
-            let at = ifd + 2 + i * 12;
-            (self.u16(at)? == tag).then_some(())?;
-            Some(NoteEntry {
-                typ: self.u16(at + 2)?,
-                count: self.u32(at + 4)?,
-                field: at + 8,
-            })
-        })
-    }
-
-    fn shorts(&self, ifd: usize, tag: u16) -> Option<Vec<u16>> {
-        let e = self.entry(ifd, tag)?;
-        if e.typ != 3 || e.count > 256 {
-            return None;
-        }
-        let n = e.count as usize;
-        let at = if n * 2 <= 4 {
-            e.field
-        } else {
-            self.u32(e.field)? as usize
-        };
-        (0..n).map(|i| self.u16(at.checked_add(i * 2)?)).collect()
-    }
+fn olympus_image_processing(bytes: &[u8]) -> Option<(tiff_reader::TiffReader<'_>, Vec<Entry>)> {
+    let tiff = GenericTiffReader::new(&mut Cursor::new(bytes), 0, 0, None, &[]).ok()?;
+    let exif = tiff.find_first_ifd_with_tag(ExifTag::MakerNotes)?;
+    let entry = exif.get_entry(ExifTag::MakerNotes)?;
+    let start = (exif.base as usize).checked_add(entry.offset()?)?;
+    let len = match &entry.value {
+        Value::Undefined(note) => note.len(),
+        _ => return None,
+    };
+    let data = bytes.get(start..start.checked_add(len)?)?;
+    let (ifd, order_at) = if data.starts_with(b"OLYMPUS\0") {
+        (12, 8)
+    } else if data.starts_with(b"OM SYSTEM\0\0\0") {
+        (16, 12)
+    } else {
+        return None;
+    };
+    let note = tiff_reader::TiffReader {
+        bytes: data,
+        order: ByteOrder::of_mark(data.get(order_at..order_at + 2)?)?,
+    };
+    const IMAGE_PROCESSING: u16 = 0x2040;
+    let (directories, _) = note.ifd(ifd)?;
+    let e = directories.iter().find(|e| e.tag == IMAGE_PROCESSING)?;
+    let at = match (e.typ, e.count) {
+        (field_type::IFD | field_type::LONG, 1) => note.u32(e.value.start)? as usize,
+        (field_type::UNDEFINED, 5..) => e.value.start,
+        _ => return None,
+    };
+    let (image_processing, _) = note.ifd(at)?;
+    Some((note, image_processing))
 }
 
 fn interp(radii: &[f32], values: &[f32], r: f32) -> f32 {

@@ -1,3 +1,4 @@
+mod aspect;
 mod container;
 mod dng_tags;
 mod highlights;
@@ -16,6 +17,9 @@ use crate::jpeg::{
 };
 use crate::noise::{MeasuredPixels, NoiseModel};
 use crate::parallel::fill_rows_in_parallel;
+pub use aspect::{
+    SMALLEST_PREVIEW_WITH_THE_ASPECT_OF_ITS_RAW, aspect_in_head, aspect_in_tiff_directories,
+};
 pub use container::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
 use dng_tags::DngTags;
 use highlights::{Highlights, SensorFrame, SiteLayout};
@@ -134,57 +138,6 @@ pub(crate) fn parse_the_camera_catalog_in_the_background() {
             .spawn(rawler::force_initialization);
         drop(parsed_by_the_first_decode_without_a_thread);
     });
-}
-
-pub(crate) fn raw_aspect(bytes: Arc<Vec<u8>>) -> Result<Option<f32>, IoError> {
-    if container::rules_out_raw(&bytes) {
-        return Ok(None);
-    }
-    let inspected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let src = RawSource::new_from_shared_vec(bytes);
-        let Ok(decoder) = rawler::get_decoder(&src) else {
-            return Ok(None);
-        };
-        let ifd = decoder
-            .ifd(WellKnownIFD::Raw)
-            .ok()
-            .flatten()
-            .or_else(|| decoder.ifd(WellKnownIFD::Root).ok().flatten());
-        let Some(ifd) = ifd else {
-            return Ok(None);
-        };
-        let dims = ifd
-            .get_entry(DngTag::DefaultCropSize)
-            .and_then(|e| {
-                let (w, h) = (e.force_f32(0), e.force_f32(1));
-                (w > 0.0 && h > 0.0).then_some((w, h))
-            })
-            .or_else(|| {
-                let w = ifd
-                    .get_entry(rawler::tags::TiffCommonTag::ImageWidth)?
-                    .force_f32(0);
-                let h = ifd
-                    .get_entry(rawler::tags::TiffCommonTag::ImageLength)?
-                    .force_f32(0);
-                (w > 0.0 && h > 0.0).then_some((w, h))
-            });
-        let Some((w, h)) = dims else {
-            return Ok(None);
-        };
-        let ori = file_orientation(decoder.as_ref(), &src, None).unwrap_or(Orientation::Normal);
-        let (w, h) = if orient_from_rawler(ori).transposes() {
-            (h, w)
-        } else {
-            (w, h)
-        };
-        Ok(Some(w / h))
-    }));
-    match inspected {
-        Ok(res) => res,
-        Err(_) => Err(IoError::Decode(
-            "raw header aspect decoder panicked on this file".into(),
-        )),
-    }
 }
 
 pub type Preview = Option<(Size, Vec<u8>)>;
