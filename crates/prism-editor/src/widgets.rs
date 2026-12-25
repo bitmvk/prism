@@ -2853,19 +2853,18 @@ pub(crate) fn color(ctl: &Ctl, p: Param<[f32; 3]>, pick: Option<El>) -> El {
         a: 1.0,
     };
     let hsv = Hsv::from_color(linear);
-    let change_path = path.clone();
+    let sets_it = |progress| {
+        let path = path.clone();
+        move |s: &mut State, next: Hsv, _: &mut Tx| {
+            let c = next.to_color();
+            set_param_value(s, id, &path, ParamValue::Color([c.r, c.g, c.b]), progress);
+        }
+    };
     let picker = ColorPicker::new(hsv)
         .size(width, color_picker_height(width))
-        .on_change(move |s: &mut State, next: Hsv, _tx| {
-            let c = next.to_color();
-            set_param_value(
-                s,
-                id,
-                &change_path,
-                ParamValue::Color([c.r, c.g, c.b]),
-                Progress::GestureStep,
-            );
-        })
+        .on_change(sets_it(Progress::GestureStep))
+        .on_commit(sets_it(Progress::Completed))
+        .on_cancel(|s: &mut State, _: Hsv, _| s.take_back_the_gesture())
         .build(k);
     let reset_path = path.clone();
     col()

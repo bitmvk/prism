@@ -4382,6 +4382,40 @@ fn every_kind_open(id: InstanceId) -> Runtime<State> {
     rt
 }
 
+fn drag_in_the_color_square(rt: &mut Runtime<State>, to: [f32; 2]) {
+    let [x, y, w, h] = element_rect(rt, "square");
+    rt.pointer_down(x + w * 0.5, y + h * 0.5);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x + w * to[0], y + h * to[1]);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn each_drag_in_the_color_picker_is_one_undo_step_that_ends_with_the_drag() {
+    let id = InstanceId::for_test(1);
+    let mut rt = every_kind_open(id);
+    let color = |rt: &Runtime<State>| current_value(&rt.state, id, param_path!("color")).cloned();
+    let steps = |rt: &Runtime<State>| rt.state.session.doc.history().len(history::Dir::Undo);
+    let [x, y, w, h] = element_rect(&rt, "square");
+    for (drag, to) in [[0.2, 0.3], [0.7, 0.8]].into_iter().enumerate() {
+        drag_in_the_color_square(&mut rt, to);
+        rt.pointer_up(x + w * to[0], y + h * to[1]);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(steps(&rt), drag + 1);
+    }
+    let kept = color(&rt);
+    drag_in_the_color_square(&mut rt, [0.9, 0.1]);
+    assert_ne!(color(&rt), kept);
+    rt.cancel_pointer();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(color(&rt), kept, "a cancelled drag puts the color back");
+    assert_eq!(steps(&rt), 2, "and leaves no step");
+    drag_in_the_color_square(&mut rt, [0.3, 0.4]);
+    rt.pointer_up(x + w * 0.3, y + h * 0.4);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(steps(&rt), 3);
+}
+
 #[test]
 fn a_finger_that_moves_after_a_double_tap_scrolls_nothing() {
     let id = InstanceId::for_test(1);
