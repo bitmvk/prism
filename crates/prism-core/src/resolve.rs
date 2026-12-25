@@ -1,5 +1,6 @@
 use crate::edit::{
-    EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, StackEntry,
+    BlobContent, EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role,
+    StackEntry,
 };
 use crate::registry::Registry;
 use crate::render::IdentityTools;
@@ -86,7 +87,7 @@ pub(crate) struct PlanFailure {
     pub failure: crate::error::ToolFailure,
 }
 
-pub struct Resolved<'r> {
+pub(crate) struct Resolved<'r> {
     rec: &'r EditRecord,
     tools: HashMap<InstanceId, ResolvedTool>,
     failed_in_plan: crate::lock::Leaf<HashMap<InstanceId, PlanFailure>>,
@@ -154,7 +155,7 @@ impl<'r> Resolved<'r> {
         resolved
     }
 
-    pub fn record(&self) -> &'r EditRecord {
+    pub(crate) fn record(&self) -> &'r EditRecord {
         self.rec
     }
 
@@ -254,6 +255,37 @@ impl<'r> Resolved<'r> {
         entry_kind_key(e, own)
     }
 
+    pub(crate) fn layers_key(&self, mask: &Mask) -> u64 {
+        let layers: Vec<_> = (mask.layers.iter())
+            .map(|layer| {
+                let MaskLayer {
+                    source,
+                    combine,
+                    density,
+                    invert,
+                } = layer;
+                (self.instance_key(source), combine, density, invert)
+            })
+            .collect();
+        ("the combined layers", layers).content_hash()
+    }
+
+    pub(crate) fn mask_key(&self, mask: &Mask) -> u64 {
+        let Mask {
+            layers: _,
+            modifiers,
+            invert,
+        } = mask;
+        let modifiers: Vec<u64> = modifiers.iter().map(|m| self.instance_key(m)).collect();
+        (
+            "the finished mask",
+            self.layers_key(mask),
+            modifiers,
+            invert,
+        )
+            .content_hash()
+    }
+
     pub(crate) fn raw_key(&self) -> u64 {
         self.raw_key
     }
@@ -292,10 +324,34 @@ impl<'r> Resolved<'r> {
         for e in entries {
             self.rendered_before.insert(e.id(), prefix);
             if let StackEntry::Masked(ms) = e {
-                self.chain_prefixes(ms.entries(), prefix);
+                let under_the_mask = match self.entries_see_their_mask(ms) {
+                    true => mix(prefix, self.mask_key(&ms.mask)),
+                    false => prefix,
+                };
+                self.chain_prefixes(ms.entries(), under_the_mask);
             }
             prefix = then_rendered(prefix, self.entry_key(e));
         }
+    }
+
+    fn entries_see_their_mask(&self, ms: &MaskStack) -> bool {
+        let is_a_matte = |l: &MaskLayer| {
+            (self.resolved(l.source.id()).def.as_ref()).is_some_and(|def| def.matte)
+        };
+        ms.mask.layers.iter().any(is_a_matte) || self.entries_read_coverage(ms.entries())
+    }
+
+    pub(crate) fn entries_read_coverage(&self, entries: &[StackEntry]) -> bool {
+        entries.iter().any(|e| match e {
+            StackEntry::Tool(t) => {
+                let def = self.resolved(t.id()).def.as_ref();
+                self.runs(t)
+                    && def
+                        .and_then(|def| def.kind.graph())
+                        .is_some_and(|graph| graph.reads_coverage())
+            }
+            StackEntry::Masked(ms) => ms.enabled && self.entries_read_coverage(ms.entries()),
+        })
     }
 
     fn add_entries(&mut self, entries: &[StackEntry]) -> u64 {
@@ -332,24 +388,31 @@ impl<'r> Resolved<'r> {
     }
 
     fn add_instance(&mut self, i: &Instance) -> u64 {
+        let key = (i.id(), self.key_without_its_id(i)).content_hash();
+        self.insert(i.id(), key)
+    }
+
+    pub(crate) fn key_without_its_id(&self, i: &Instance) -> u64 {
         let (tool, tool_version, params, opacity, blend) = i.parts_that_render();
-        let mut blob_contents = Vec::new();
-        for v in params.values() {
-            v.for_each_blob_ref(&mut |r| blob_contents.push(self.rec.blobs().content_of(r)));
-        }
-        let runs = self.resolved(i.id()).runs;
-        let key = (
-            i.id(),
+        let blobs = self.contents_of_the_blobs_of(i);
+        (
             tool,
             tool_version,
-            runs,
+            self.runs(i),
             params,
             opacity,
             blend,
-            blob_contents,
+            blobs,
         )
-            .content_hash();
-        self.insert(i.id(), key)
+            .content_hash()
+    }
+
+    pub(crate) fn contents_of_the_blobs_of(&self, i: &Instance) -> Vec<Option<&'r BlobContent>> {
+        let mut contents = Vec::new();
+        for value in i.params().values() {
+            value.for_each_blob_ref(&mut |r| contents.push(self.rec.blobs().content_of(r)));
+        }
+        contents
     }
 
     fn insert(&mut self, id: InstanceId, key: u64) -> u64 {
@@ -371,32 +434,11 @@ impl<'r> Resolved<'r> {
             opacity,
             entries,
         } = ms;
-        let Mask {
-            layers,
-            modifiers,
-            invert,
-        } = mask;
-        let layers = layers.iter().fold(0, |h, l| {
-            let MaskLayer {
-                source,
-                combine,
-                density,
-                invert,
-            } = l;
-            mix(
-                h,
-                mix(
-                    self.add_instance(source),
-                    (combine, density, invert).content_hash(),
-                ),
-            )
-        });
-        let modifiers = modifiers
-            .iter()
-            .fold(1, |h, m| mix(h, self.add_instance(m)));
-        let mask = mix(mix(layers, modifiers), *invert as u64);
+        for inst in mask.layers.iter().map(|l| &l.source).chain(&mask.modifiers) {
+            self.add_instance(inst);
+        }
         let key = mix(
-            mix((ms.id(), enabled, opacity).content_hash(), mask),
+            (ms.id(), enabled, opacity, self.mask_key(mask)).content_hash(),
             self.add_entries(entries),
         );
         self.insert(ms.id(), key)
@@ -443,8 +485,28 @@ impl<'r> RunView<'r> {
         self.0.instance_key(i)
     }
 
+    pub(crate) fn key_without_its_id(self, i: &Instance) -> u64 {
+        self.0.key_without_its_id(i)
+    }
+
+    pub(crate) fn contents_of_the_blobs_of(self, i: &Instance) -> Vec<Option<&'r BlobContent>> {
+        self.0.contents_of_the_blobs_of(i)
+    }
+
     pub(crate) fn entry_key(self, e: &StackEntry) -> u64 {
         self.0.entry_key(e)
+    }
+
+    pub(crate) fn layers_key(self, mask: &Mask) -> u64 {
+        self.0.layers_key(mask)
+    }
+
+    pub(crate) fn mask_key(self, mask: &Mask) -> u64 {
+        self.0.mask_key(mask)
+    }
+
+    pub(crate) fn entries_read_coverage(self, entries: &[StackEntry]) -> bool {
+        self.0.entries_read_coverage(entries)
     }
 
     pub(crate) fn raw_key(self) -> u64 {

@@ -3,6 +3,7 @@ use crate::geom::Size;
 use crate::io::LensInfo;
 use crate::tool::CpuImage;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
@@ -245,6 +246,11 @@ pub struct HostData {
     generation: u64,
 }
 
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl HostData {
     pub fn ml(&self) -> Option<&Arc<dyn Ml>> {
         self.ml.as_ref()
@@ -265,7 +271,7 @@ impl HostData {
         Self {
             ml,
             lens_profiles: self.lens_profiles.clone(),
-            generation: self.generation + 1,
+            generation: next_generation(),
         }
     }
 
@@ -273,7 +279,7 @@ impl HostData {
         Self {
             ml: self.ml.clone(),
             lens_profiles,
-            generation: self.generation + 1,
+            generation: next_generation(),
         }
     }
 
@@ -347,5 +353,24 @@ mod tests {
             MattingChoice::Runs(ModelId::new("modnet-512"))
         );
         assert_eq!(serde_json::to_string(&run).unwrap(), old);
+    }
+
+    struct NoProfiles;
+
+    impl LensProfiles for NoProfiles {
+        fn profile(&self, _: &LensInfo) -> Option<LensProfile> {
+            None
+        }
+    }
+
+    #[test]
+    fn host_data_made_apart_is_equal_only_when_both_are_empty() {
+        let with_profiles =
+            || HostData::default().with_lens_profiles(Some(Arc::new(NoProfiles) as Arc<_>));
+        let one = with_profiles();
+        assert_eq!(one, one.clone());
+        assert_ne!(one, with_profiles());
+        assert_ne!(one.generation(), with_profiles().generation());
+        assert_eq!(HostData::default(), one.with_lens_profiles(None));
     }
 }

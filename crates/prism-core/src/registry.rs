@@ -376,16 +376,9 @@ fn assemble_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
             }
             Ok(units)
         }
-        ToolKind::Pixel { .. } | ToolKind::RangeMask { .. } => {
-            let (fmt, mask) = match (def.input, def.output) {
-                (InputKind::Mosaic, _) => (wgpu::TextureFormat::R32Float, false),
-                (_, ToolOutput::Mask) => (wgpu::TextureFormat::R32Float, true),
-                _ => (crate::wgsl::WORKING, false),
-            };
-            Ok(vec![
-                checked(pixel_unit(&[def], fmt, mask)).map_err(|e| shader(None, e))?,
-            ])
-        }
+        ToolKind::Pixel { .. } | ToolKind::RangeMask { .. } => Ok(vec![
+            checked(pixel_unit(&[def])).map_err(|e| shader(None, e))?,
+        ]),
         ToolKind::Geometry(_) => Ok(vec![
             checked(geometry_unit(&[def])).map_err(|e| shader(None, e))?,
         ]),
@@ -393,15 +386,7 @@ fn assemble_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
             let g = def.kind.graph().unwrap();
             let mut units = Vec::with_capacity(g.passes.len() + 1);
             if g.pixel.is_some() {
-                let fmt = if def.output == ToolOutput::Mask {
-                    wgpu::TextureFormat::R32Float
-                } else {
-                    crate::wgsl::WORKING
-                };
-                units.push(
-                    checked(pixel_unit(&[def], fmt, def.output == ToolOutput::Mask))
-                        .map_err(|e| shader(Some("pixel"), e))?,
-                );
+                units.push(checked(pixel_unit(&[def])).map_err(|e| shader(Some("pixel"), e))?);
             }
             for p in &g.passes {
                 units.push(checked(pass_unit(def, g, p)).map_err(|e| shader(Some(&p.name), e))?);

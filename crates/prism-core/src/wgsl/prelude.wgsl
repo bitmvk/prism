@@ -17,7 +17,6 @@ fn core_pos_to_px(pos: vec2f) -> vec2f { return pos * core_globals.scale * core_
 fn core_source_px(v: f32) -> f32 { return v * core_globals.source_scale; }
 fn core_frame_size() -> vec2f { return core_globals.frame; }
 fn core_px_per_pt() -> f32 { return core_globals.scale * core_globals.long_edge; }
-fn core_long_edge() -> f32 { return core_globals.long_edge; }
 fn core_origin() -> vec2i { return core_globals.origin; }
 fn core_cfa_size() -> vec2u { return core_globals.cfa_size; }
 fn core_focal_per_sensor_diagonal() -> f32 { return core_globals.focal_per_sensor_diagonal; }
@@ -51,16 +50,6 @@ fn core_internal_blob_texel(t: texture_2d<f32>, value_of_each_code: texture_2d<f
         textureLoad(value_of_each_code, vec2i(code.z, 0), 0).r,
         textureLoad(value_of_each_code, vec2i(code.w, 0), 0).r,
     );
-}
-
-fn core_sample_frame(t: texture_2d<f32>, pos: vec2f, frame: vec2f) -> vec4f {
-    let d = vec2f(textureDimensions(t));
-    let p = pos / frame * d - 0.5;
-    let i = vec2i(floor(p));
-    let f = p - floor(p);
-    let a = mix(core_load(t, i), core_load(t, i + vec2i(1, 0)), f.x);
-    let b = mix(core_load(t, i + vec2i(0, 1)), core_load(t, i + vec2i(1, 1)), f.x);
-    return mix(a, b, f.y);
 }
 
 fn core_internal_outside_frame() -> vec4f {
@@ -306,13 +295,6 @@ var<private> core_internal_dab_base_value: f32;
 fn core_dab_base() -> f32 { return core_internal_dab_base_value; }
 
 fn core_image_under_dab(i: u32) -> vec4f { return textureLoad(core_internal_image_under_dabs, vec2i(i32(i), 0), 0); }
-
-fn core_hash(pos: vec2f, seed: u32) -> f32 {
-    let q = vec2u(vec2i(floor(pos * core_globals.long_edge)) + vec2i(1 << 20));
-    var h = q.x * 1664525u + q.y * 22695477u + seed * 2654435761u;
-    h ^= h >> 16u; h *= 2246822519u; h ^= h >> 13u; h *= 3266489917u; h ^= h >> 16u;
-    return f32(h) / 4294967296.0;
-}
 
 fn core_smoothstep_range(x: f32, r: CoreRange) -> f32 {
     let f = max(r.feather, 1e-6);

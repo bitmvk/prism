@@ -33,7 +33,6 @@ gpu_block! {
         origin: [i32; 2],
         input_origin: [i32; 2],
         render_size: [u32; 2],
-        region_size: [u32; 2],
         cfa_size: [u32; 2],
         source_scale: f32,
         probe_len: u32,

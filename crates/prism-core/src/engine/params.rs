@@ -18,6 +18,7 @@ impl Engine {
         Err(EngineError::UnknownInstance(inst))
     }
 
+    #[cfg(feature = "test-util")]
     pub fn set_param(
         &self,
         caller: crate::tool::Caller,

@@ -1372,7 +1372,7 @@ pub(crate) fn marker(line: &str) -> Option<(&str, usize)> {
     Some((f.trim_matches('"'), n.parse().ok()?))
 }
 
-pub fn locate(src: &str, offset: usize) -> (String, usize, &str) {
+fn locate(src: &str, offset: usize) -> (String, usize, &str) {
     let offset = offset.min(src.len());
     let at = src[..offset].matches('\n').count();
     let mut file = "<shader>".to_string();
@@ -1537,6 +1537,7 @@ pub(crate) fn without_comments(src: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+#[cfg(feature = "test-util")]
 pub fn mangle(block: &str, prefix: &str) -> Result<String, ShaderError> {
     Ok(mangle_names(block, prefix)?.0)
 }

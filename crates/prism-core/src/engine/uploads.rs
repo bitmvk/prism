@@ -140,7 +140,7 @@ pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct EngineId(u64);
+pub(super) struct EngineId(u64);
 
 impl EngineId {
     pub(super) fn next() -> Self {
@@ -173,10 +173,6 @@ impl KeyedEngine {
 }
 
 impl Engine {
-    pub fn id(&self) -> EngineId {
-        self.id
-    }
-
     fn assert_its_key(&self, key: &HostDataKey) {
         assert_eq!(
             key.engine, self.id,
@@ -270,8 +266,7 @@ impl Engine {
             .filter_map(|id| self.registry().shaders_of(id))
             .collect();
         let u = Arc::new(EngineUnit::new(u));
-        self.units.lock().insert(key, u.clone());
-        Ok(u)
+        Ok(self.units.lock().entry(key).or_insert(u).clone())
     }
 
     pub(crate) fn blob_view(&self, rec: &EditRecord, r: Option<&BlobRef>, hold: &Hold) -> Img {

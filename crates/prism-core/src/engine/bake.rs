@@ -34,61 +34,58 @@ impl Engine {
             crate::tool::ParamReads::Paths(Vec::new()),
             Default::default(),
         );
-        let (stopped, ctx) = self.planned(rec, |res| {
-            let src = self.source(rec)?;
-            let whole_source_at_source_scale = RenderCtx::final_render(self)
-                .layout(Caller::Plan, res, &src, ReadScale::SOURCE)?
-                .ctx(def, source_frame(src.size), ReadScale::SOURCE);
-            let want = match def
-                .callbacks
-                .bake_size(target.params(), &whole_source_at_source_scale)
-            {
-                HookOutcome::NotDefined => None,
-                HookOutcome::Value(w) => {
-                    let want = w.value.max(1);
-                    size_read = w.map(drop);
-                    Some(want)
-                }
-                HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
-            };
-            let long = src.size.long_edge() as f32;
-            drop(src);
-            const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;
-            let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
-            let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
-            loop {
-                let src = self.source(rec)?;
-                let render =
-                    RenderCtx::new(self, crate::lock::TurnClass::Background, Some(&cancelled));
-                let view = ReadView::whole(RenderScale::new(scale).reading_opened());
-                let (stopped, ctx) = render.run(
-                    res,
-                    src,
-                    view,
-                    Some(stop),
-                    Switches::of(Purpose::Final),
-                    |ex| {
-                        let stopped = ex.read_whole()?;
-                        let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, view.scale);
-                        Ok((stopped, ctx))
-                    },
-                )?;
-                let got = stopped.size.long_edge() as f32;
-                match want {
-                    Some(w)
-                        if scale < 1.0
-                            && got < MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE * w as f32 =>
-                    {
-                        let next = (scale * w as f32 / got).min(1.0);
-                        if next <= scale {
-                            break Ok((stopped, ctx));
-                        }
-                        scale = next;
-                    }
-                    _ => break Ok((stopped, ctx)),
-                }
+        let src = self.source(rec)?;
+        let whole_source_at_source_scale = RenderCtx::final_render(self)
+            .layout(Caller::Plan, &res, &src, ReadScale::SOURCE)?
+            .ctx(def, source_frame(src.size), ReadScale::SOURCE);
+        let want = match def
+            .callbacks
+            .bake_size(target.params(), &whole_source_at_source_scale)
+        {
+            HookOutcome::NotDefined => None,
+            HookOutcome::Value(w) => {
+                let want = w.value.max(1);
+                size_read = w.map(drop);
+                Some(want)
             }
-        })?;
+            HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
+        };
+        let long = src.size.long_edge() as f32;
+        drop(src);
+        const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;
+        let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
+        let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
+        let (stopped, ctx) = loop {
+            let src = self.source(rec)?;
+            let render = RenderCtx::new(self, crate::lock::TurnClass::Background, Some(&cancelled));
+            let view = ReadView::whole(RenderScale::new(scale).reading_opened());
+            let (stopped, ctx) = render.run(
+                &res,
+                src,
+                view,
+                Some(stop),
+                Switches::of(Purpose::Final),
+                |ex| {
+                    let stopped = ex.read_whole()?;
+                    let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, view.scale);
+                    Ok((stopped, ctx))
+                },
+            )?;
+            let got = stopped.size.long_edge() as f32;
+            match want {
+                Some(w)
+                    if scale < 1.0
+                        && got < MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE * w as f32 =>
+                {
+                    let next = (scale * w as f32 / got).min(1.0);
+                    if next <= scale {
+                        break (stopped, ctx);
+                    }
+                    scale = next;
+                }
+                _ => break (stopped, ctx),
+            }
+        };
         let input = CpuImage {
             size: stopped.size,
             data: stopped.data,

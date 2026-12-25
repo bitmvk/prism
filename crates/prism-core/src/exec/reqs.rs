@@ -36,6 +36,13 @@ struct WalkBack {
     longest_side_read: i32,
 }
 
+impl WalkBack {
+    fn reads(&mut self, region: Region) -> Region {
+        self.longest_side_read = self.longest_side_read.max(region.w).max(region.h);
+        region
+    }
+}
+
 pub(super) fn mapped_bounds(
     inverse_each: impl Fn(&[Pt]) -> std::result::Result<Vec<Pt>, crate::tool::HookError>,
     r: Region,
@@ -122,16 +129,9 @@ impl<'a> Exec<'a> {
     }
 
     fn geometry_back(&self, inst: &Instance, r: Region) -> Result<Region> {
-        if self.res.noop(inst) {
-            return Ok(r);
-        }
-        let def = self.res.tool(inst)?;
         let fin = self.pass.plan.layout.frame_of(inst.id());
         let fout = self.pass.plan.layout.frames_out[&inst.id()];
         let bound = self.padded_px(fin, self.pass.scale);
-        if !def.is_geometry() {
-            return Ok(bound);
-        }
         let k = self.pass.scale.render_px_per_pt(self.pass.long_edge);
         let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
         let inverse_map = self.pass.plan.layout.planned().inverse(inst.id());
@@ -231,7 +231,7 @@ impl<'a> Exec<'a> {
                 }
                 StackEntry::Masked(ms) => {
                     let read = r.union(self.back_entries(ms.entries(), r, walk)?);
-                    let masked = match self.entries_read_coverage(ms.entries())? {
+                    let masked = match self.res.entries_read_coverage(ms.entries()) {
                         true => read,
                         false => r,
                     };
@@ -246,9 +246,7 @@ impl<'a> Exec<'a> {
                 }
             }
         };
-        let out = need.fit(bound);
-        walk.longest_side_read = walk.longest_side_read.max(out.w).max(out.h);
-        Ok(out)
+        Ok(walk.reads(need.fit(bound)))
     }
 
     fn back_entries(
@@ -279,11 +277,11 @@ impl<'a> Exec<'a> {
                 r = self.back_entries(&ms.entries()[..at], r, walk)?;
                 if let Some(plated) = self.plate_read_from(ms, r)? {
                     r = plated.union(self.mask_back(&ms.mask, plated, walk.live_reach));
-                } else if self.entries_read_coverage(ms.entries())? {
+                } else if self.res.entries_read_coverage(ms.entries()) {
                     r = r.union(self.mask_back(&ms.mask, r, walk.live_reach));
                 }
                 let bound = self.padded_px(self.pass.plan.layout.frame_of(ms.id), self.pass.scale);
-                Ok(r.fit(bound))
+                Ok(walk.reads(r.fit(bound)))
             }
         }
     }

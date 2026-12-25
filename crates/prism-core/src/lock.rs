@@ -1,12 +1,12 @@
 use crate::poison;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 thread_local! {
     static LEAVES_HELD: Cell<usize> = const { Cell::new(0) };
-    static TURNS_HELD: Cell<usize> = const { Cell::new(0) };
+    static TURNS_HELD: RefCell<Vec<*const RenderTurn>> = const { RefCell::new(Vec::new()) };
 }
 
 fn assert_no_leaf_held(taking: &str) {
@@ -109,11 +109,11 @@ impl TurnState {
         A_BACKGROUND_RENDER_WAITS_AT_MOST.saturating_sub(counted_from.elapsed())
     }
 
-    fn wake_to_check_again_after(&self, class: TurnClass, waiting_since: Instant) -> Duration {
-        match (class, self.until_starved(waiting_since)) {
-            (TurnClass::Background, until) if !until.is_zero() => until,
-            _ => A_BACKGROUND_RENDER_WAITS_AT_MOST,
-        }
+    fn wake_to_check_again_after(&self, waiter: Option<BackgroundWaiter>) -> Duration {
+        waiter
+            .map(|waiter| self.until_starved(waiter.since))
+            .filter(|until| !until.is_zero())
+            .unwrap_or(A_BACKGROUND_RENDER_WAITS_AT_MOST)
     }
 
     fn the_oldest_background_render_is_starved(&self) -> bool {
@@ -154,8 +154,7 @@ pub struct TurnGuard {
 impl RenderTurn {
     pub(crate) fn take(self: &Arc<Self>, class: TurnClass) -> TurnGuard {
         assert_no_leaf_held("the render turn");
-        let already_this_threads = TURNS_HELD.with(Cell::get) > 0;
-        TURNS_HELD.with(|n| n.set(n.get() + 1));
+        let already_this_threads = TURNS_HELD.with_borrow(|held| held.contains(&Arc::as_ptr(self)));
         let guard = |held| TurnGuard {
             held,
             class,
@@ -173,6 +172,7 @@ impl RenderTurn {
             state.interactive_waiting -= 1;
         }
         state.taken = true;
+        TURNS_HELD.with_borrow_mut(|held| held.push(Arc::as_ptr(self)));
         guard(Some(self.clone()))
     }
 
@@ -195,11 +195,9 @@ impl RenderTurn {
         mut state: MutexGuard<'a, TurnState>,
         class: TurnClass,
     ) -> MutexGuard<'a, TurnState> {
-        let since = Instant::now();
         let waiter = (class == TurnClass::Background).then(|| state.new_background_waiter());
         while !state.free_for(class, waiter) {
-            let wake_after =
-                state.wake_to_check_again_after(class, waiter.map_or(since, |w| w.since));
+            let wake_after = state.wake_to_check_again_after(waiter);
             state = poison::even_if_poisoned(self.given_back.wait_timeout(state, wake_after)).0;
         }
         if let Some(waiter) = waiter {
@@ -244,8 +242,8 @@ impl TurnGuard {
 
 impl Drop for TurnGuard {
     fn drop(&mut self) {
-        TURNS_HELD.with(|n| n.set(n.get() - 1));
         if let Some(turn) = &self.held {
+            TURNS_HELD.with_borrow_mut(|held| held.retain(|t| *t != Arc::as_ptr(turn)));
             turn.give_back(turn.lock_state());
         }
     }
@@ -398,5 +396,20 @@ mod tests {
         let turn = Arc::new(RenderTurn::default());
         let _outer = turn.take(TurnClass::Background);
         let _inner = turn.take(TurnClass::Interactive);
+    }
+
+    #[test]
+    fn a_thread_holding_one_engines_turn_still_takes_the_turn_of_another() {
+        let (one, another) = (
+            Arc::new(RenderTurn::default()),
+            Arc::new(RenderTurn::default()),
+        );
+        let _of_one = one.take(TurnClass::Background);
+        assert!(!another.is_taken_or_waited_for());
+        let of_another = another.take(TurnClass::Background);
+        assert!(another.is_taken_or_waited_for());
+        drop(of_another);
+        assert!(!another.is_taken_or_waited_for());
+        assert!(one.is_taken_or_waited_for());
     }
 }

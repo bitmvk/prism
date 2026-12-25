@@ -123,7 +123,7 @@ impl<'a> Exec<'a> {
                 img: ex.prefiltered(&frame_px, &input.prefilter, ANALYSIS_PX_PER_ANALYSIS_PX)?,
                 ..frame_px.clone()
             };
-            ex.run_pixel(&[inst], &smoothed, false, true, input.scale)
+            ex.run_pixel(&[inst], &smoothed, input.scale)
         })?;
         self.eng.range_masks.fetch_add(1, Ordering::Relaxed);
         if self.pass.switches.caching {
@@ -151,7 +151,7 @@ impl<'a> Exec<'a> {
             self.eng
                 .range_full_resolution_keys
                 .fetch_add(1, Ordering::Relaxed);
-            return self.run_pixel(&[inst], &smoothed, false, true, self.pass.scale);
+            return self.run_pixel(&[inst], &smoothed, self.pass.scale);
         }
         let analysis_key: Key<RangeMaskKey> = input_key.derive(self.res.instance_key(inst));
         let mask = if let Some(m) = self.range_masks.get(&inst.id()).cloned() {

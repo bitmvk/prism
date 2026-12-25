@@ -207,7 +207,6 @@ pub(super) fn globals_of_the_photo(src: &SourceImage, working: &WorkingSpace) ->
         origin: [0; 2],
         input_origin: [0; 2],
         render_size: [0; 2],
-        region_size: [0; 2],
         cfa_size,
         source_scale: 0.0,
         probe_len: 0,
@@ -247,7 +246,6 @@ impl<'a> Exec<'a> {
         grid: Size,
         raw_noise: RawNoise,
     ) -> CoreGlobals {
-        let rs = site.region.size();
         let probe = site.probe.and_then(|id| self.pass.plan.probes.get(&id));
         let (stat, len) = probe.map_or(([0.0; 4], 0), |p| (p.value.stat, p.value.data.len()));
         CoreGlobals {
@@ -256,7 +254,6 @@ impl<'a> Exec<'a> {
             origin: site.region.origin(),
             input_origin,
             render_size: [grid.w, grid.h],
-            region_size: [rs.w, rs.h],
             source_scale: site
                 .scale
                 .per_full_res_source_px(self.pass.src.bin_factor()),
@@ -379,36 +376,24 @@ impl<'a> Exec<'a> {
         &mut self,
         tools: &[&Instance],
         input: &FramePixels,
-        mosaic: bool,
-        mask_out: bool,
         scale: ReadScale,
     ) -> Result<Img> {
         let defs: Vec<(&Tool, &Instance)> = tools
             .iter()
             .map(|i| Ok((self.res.tool(i)?, *i)))
             .collect::<Result<Vec<_>>>()?;
-        let fmt = if mosaic || mask_out {
-            wgpu::TextureFormat::R32Float
-        } else {
-            crate::wgsl::WORKING
-        };
-        let key = ShaderUnitKey::Pixel {
-            format: fmt,
-            mask_out,
-            tools: ToolVersion::all(&defs),
-        };
-        let unit = self.eng.unit(key, || {
-            pixel_unit(
-                &defs.iter().map(|(d, _)| *d).collect::<Vec<_>>(),
-                fmt,
-                mask_out,
-            )
+        let result = PixelResult::of_a_run(defs.iter().map(|(def, _)| *def));
+        let key = ShaderUnitKey::Pixel(ToolVersion::all(&defs));
+        let unit = (self.eng).unit(key, || {
+            pixel_unit(&defs.iter().map(|(d, _)| *d).collect::<Vec<_>>())
         })?;
-        let out = self.texture(input.img.size, fmt, "pixel");
+        let out = self.texture(input.img.size, result.format(), "pixel");
         let (bufs, blobs) = self.tool_binds(&defs);
         let g1 = Self::g1(&defs, &bufs, &blobs);
         let mut site = self.site_of(input, scale);
-        if mosaic && let [only_tool] = tools {
+        if result == PixelResult::Mosaic
+            && let [only_tool] = tools
+        {
             site.probe = Some(only_tool.id());
         }
         self.dispatch(
@@ -424,7 +409,7 @@ impl<'a> Exec<'a> {
             },
             out.size,
         );
-        if !mask_out && !mosaic {
+        if result == PixelResult::Image {
             self.pass.stats.pixel_units += 1;
         }
         Ok(out)
@@ -795,13 +780,10 @@ impl<'a> Exec<'a> {
             .map(|pass| {
                 let size = pass_output_size(input.img.size, pass);
                 let format = crate::wgsl::assemble::tex_format(pass.writes.format);
-                let bpp = format
-                    .block_copy_size(None)
-                    .expect("a pass writes a format with one aspect and a fixed texel size");
                 let texels = size.w as u64 * size.h as u64;
                 PassToKeep {
                     texels,
-                    bytes: texels * bpp as u64,
+                    bytes: texels * crate::gpu::texel_bytes(format) as u64,
                 }
             })
             .collect();

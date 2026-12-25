@@ -1,10 +1,11 @@
 use super::*;
 use crate::exec::{MAX_FUSED, ToolVersion};
 use crate::internal::Internal;
-use crate::tool::{InputKind, Tool, ToolKind};
+use crate::tool::{Tool, ToolKind};
 use crate::wgsl::ShaderError;
 use crate::wgsl::assemble::{
-    pass_inside_the_resample_unit, pass_unit, pixel_unit, writes_what_a_resample_reads,
+    PixelResult, dab_unit, pass_inside_the_resample_unit, pass_unit, pixel_unit,
+    writes_what_a_resample_reads,
 };
 
 const EVERY_DEVELOP_RUNS: [Internal; 8] = [
@@ -105,13 +106,8 @@ impl Engine {
         let fuses = (FEWEST_TOOLS_FUSED..=MAX_FUSED).contains(&defs.len())
             && defs.iter().all(|def| joins_a_pixel_run_of_the_stack(def));
         fuses.then(|| {
-            let key = ShaderUnitKey::Pixel {
-                format: crate::wgsl::WORKING,
-                mask_out: false,
-                tools: defs.iter().map(|def| ToolVersion::of(def)).collect(),
-            };
-            let build: BuildUnit<'_> =
-                Box::new(move || pixel_unit(&defs, crate::wgsl::WORKING, false));
+            let key = ShaderUnitKey::Pixel(defs.iter().map(|def| ToolVersion::of(def)).collect());
+            let build: BuildUnit<'_> = Box::new(move || pixel_unit(&defs));
             (key, build)
         })
     }
@@ -121,28 +117,23 @@ fn compile_unless_it_panics(compile: impl FnOnce() -> Compile) -> Compile {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(compile)).unwrap_or(Compile::Panicked)
 }
 
-fn has_a_pixel_shader_of_its_own(def: &Tool) -> bool {
-    def.kind.pixel_wgsl().is_some() && !matches!(def.kind, ToolKind::RangeMask { .. })
-}
-
 fn joins_a_pixel_run_of_the_stack(def: &Tool) -> bool {
-    has_a_pixel_shader_of_its_own(def) && def.input == InputKind::Rgb
+    def.kind.pixel_wgsl().is_some()
+        && def.brush().is_none()
+        && PixelResult::of(def) == PixelResult::Image
 }
 
 fn units_a_lone_run_of(def: &Tool) -> Vec<KeyedUnit<'_>> {
     let mut units: Vec<KeyedUnit<'_>> = Vec::new();
-    if has_a_pixel_shader_of_its_own(def) {
-        let format = match def.input {
-            InputKind::Mosaic => wgpu::TextureFormat::R32Float,
-            InputKind::Rgb | InputKind::Mask => crate::wgsl::WORKING,
-        };
+    if def.brush().is_some() {
         units.push((
-            ShaderUnitKey::Pixel {
-                format,
-                mask_out: false,
-                tools: vec![ToolVersion::of(def)],
-            },
-            Box::new(move || pixel_unit(&[def], format, false)),
+            ShaderUnitKey::Dabs(ToolVersion::of(def)),
+            Box::new(move || dab_unit(def)),
+        ));
+    } else if def.kind.pixel_wgsl().is_some() {
+        units.push((
+            ShaderUnitKey::Pixel(vec![ToolVersion::of(def)]),
+            Box::new(move || pixel_unit(&[def])),
         ));
     }
     if let Some(graph) = def.kind.graph() {

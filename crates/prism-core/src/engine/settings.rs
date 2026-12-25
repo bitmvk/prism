@@ -36,6 +36,7 @@ impl Engine {
         self.gpu.staging().release();
     }
 
+    #[cfg(feature = "test-util")]
     pub fn cache_bytes(&self) -> u64 {
         self.caches.frame_stats().1
     }
