@@ -646,10 +646,11 @@ impl OutputTarget {
     }
 
     pub fn hdr_peak(&self) -> Option<TimesSdrWhite> {
-        let peak = self
+        let times = self
             .peak_nits
-            .filter(|_| self.dynamic_range() == DynamicRange::Hdr)?;
-        Some(TimesSdrWhite(peak / SDR_WHITE_NITS as f32))
+            .filter(|_| self.dynamic_range() == DynamicRange::Hdr)?
+            / SDR_WHITE_NITS as f32;
+        (times.is_finite() && times > 1.0).then(|| TimesSdrWhite::new(times))
     }
 
     pub fn dynamic_range(&self) -> DynamicRange {
@@ -689,6 +690,29 @@ impl OutputTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_target_brighter_than_sdr_white_has_an_hdr_peak() {
+        let peak_of = |space: &str, peak_nits| {
+            let target = OutputTarget {
+                space: ColorSpace::builtin(space).unwrap(),
+                peak_nits,
+                ..Default::default()
+            };
+            target.hdr_peak()
+        };
+        for space in ["rec2020-pq", "rec2020-hlg", "linear-srgb"] {
+            for no_brighter in [None, Some(100.0), Some(SDR_WHITE_NITS as f32)] {
+                assert_eq!(peak_of(space, no_brighter), None, "{space} {no_brighter:?}");
+            }
+            assert_eq!(
+                peak_of(space, Some(HDR_PEAK_NITS as f32)),
+                Some(TimesSdrWhite::IN_AN_HDR_FILE),
+                "{space}"
+            );
+        }
+        assert_eq!(peak_of("srgb", Some(HDR_PEAK_NITS as f32)), None);
+    }
 
     #[test]
     fn the_srgb_curve_is_the_same_in_single_and_double_precision() {
