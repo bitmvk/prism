@@ -7,7 +7,7 @@ use cleanup::{Cleanup, Plan};
 pub(crate) use edit_files::{EditFiles, RecordFileName};
 pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
-use prism_core::files::{Durability, StagedWrite, write_atomic};
+use prism_core::files::{Durability, StagedWrite, remove_file_if_there, write_atomic};
 use prism_core::io::IoError;
 use prism_core::poison;
 use serde::{Deserialize, Serialize};
@@ -2061,15 +2061,8 @@ impl Library {
     }
 }
 
-fn remove_unless_gone(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
-
 fn remove_file(path: &Path) {
-    if let Err(e) = remove_unless_gone(path) {
+    if let Err(e) = remove_file_if_there(path) {
         eprintln!("prism: can't delete {}: {e}", path.display());
     }
 }
@@ -2141,13 +2134,8 @@ fn encode_thumb(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String>
 }
 
 pub(crate) fn write_thumb(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
-    StagedWrite::beside(
-        path,
-        &encode_thumb(width, height, rgba)?,
-        Durability::LeftToTheSystem,
-    )
-    .and_then(StagedWrite::put_in_place)
-    .map_err(|e| e.to_string())
+    let jpeg = encode_thumb(width, height, rgba)?;
+    write_atomic(path, &jpeg, Durability::LeftToTheSystem).map_err(|e| e.to_string())
 }
 
 pub(crate) fn read_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {

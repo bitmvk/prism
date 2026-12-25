@@ -3,7 +3,7 @@ use crate::kept_file::KeptFile;
 use crate::settings::Settings;
 use crate::settings_writer::{SettingsFile, SettingsWriter};
 use prism_core::Engine;
-use prism_core::files::{Durability, write_atomic};
+use prism_core::files::{Durability, remove_file_if_there, write_atomic};
 use prism_core::poison;
 use prism_tools::lensfun::{self, IndexedDb};
 use rune::prefs::{Prefs, PrefsError};
@@ -259,12 +259,8 @@ impl AppData {
             return Err("invalid file name".into());
         }
         if let Some(dir) = &self.dir {
-            match std::fs::remove_file(dir.join(LENS_DIR).join(name)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("can't delete it: {e}"));
-                }
-                _ => {}
-            }
+            remove_file_if_there(&dir.join(LENS_DIR).join(name))
+                .map_err(|e| format!("can't delete it: {e}"))?;
         }
         self.lens_profiles.retain(|f| f.name != name);
         Ok(())

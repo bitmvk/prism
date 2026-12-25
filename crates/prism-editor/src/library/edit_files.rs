@@ -1,4 +1,3 @@
-use super::remove_unless_gone;
 use crate::blob_files::BlobFileKind;
 use crate::kept_file::{files_in, files_oldest_first};
 use crate::test_seam::{At, reached};
@@ -7,7 +6,7 @@ use prism_core::edit::{
     EditRecord, FIRST_FORMAT_VERSION, FORMAT_VERSION, RawBlock, SavedRecord, Snapshot, SourceId,
     SourceRef,
 };
-use prism_core::files::{Durability, sync_dir, write_atomic};
+use prism_core::files::{Durability, remove_file_if_there, sync_dir, write_atomic};
 use prism_core::io::{CatalogStore, EditStore, IoError};
 use prism_core::params::BlobRef;
 use prism_core::tool::Blob;
@@ -231,7 +230,7 @@ impl EditFiles {
 
     pub(super) fn remove(&self, name: impl Into<RecordFileName>) -> std::io::Result<()> {
         let record = self.path_of(name);
-        remove_unless_gone(&record)?;
+        remove_file_if_there(&record)?;
         reached(At::AnEditFileChanged);
         self.delete_masks_no_longer_needed(&record, &[])
     }
@@ -247,7 +246,7 @@ impl EditFiles {
     pub(crate) fn remove_all_but(&self, kept: &HashSet<RecordFileName>) -> std::io::Result<()> {
         for file in files_in(&self.dir)? {
             if RecordFileName::of_the_file(&file).is_some_and(|name| !kept.contains(&name)) {
-                remove_unless_gone(&file)?;
+                remove_file_if_there(&file)?;
                 self.delete_masks_no_longer_needed(&file, &[])?;
             }
         }
@@ -283,7 +282,7 @@ impl EditFiles {
         }
         sync_dir(&self.dir)?;
         for path in files_other_than(&needed_now, &masks_dir)?.unwrap_or_default() {
-            remove_unless_gone(&path)?;
+            remove_file_if_there(&path)?;
             reached(At::AnEditFileChanged);
         }
         if needed_now.is_empty() {

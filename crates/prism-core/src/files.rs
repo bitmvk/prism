@@ -85,6 +85,13 @@ pub fn remove_dir_if_there(dir: &Path) -> Result<()> {
     }
 }
 
+pub fn remove_file_if_there(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 pub fn sync_dir(dir: &Path) -> Result<()> {
     match File::open(dir)?.sync_all() {
         Err(e) if this_storage_syncs_no_folders(&e) => Ok(()),
