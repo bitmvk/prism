@@ -442,7 +442,7 @@ impl Store {
             Store::ProbeInputs => 2 * MIB,
             Store::ProbeStats => 2 * MIB,
             Store::Layouts => 2 * MIB,
-            Store::Uniforms => 1 * MIB,
+            Store::Uniforms => MIB,
             Store::Atlases => 2 * MIB,
             Store::Luts => 3 * MIB,
             Store::DataBuffers => 2 * MIB,
@@ -886,12 +886,11 @@ impl Caches {
 
     fn loan_to_the_drag(&self) -> Option<LoanToADrag> {
         let may_keep = self.bytes_the_drag_may_keep();
-        let kept_by_the_drag = match &mut *self.drag.lock() {
-            Some(drag) => {
-                drag.give_up_what_exceeds(may_keep);
-                drag.kept_bytes()
-            }
-            None => return None,
+        let kept_by_the_drag = {
+            let mut drag = self.drag.lock();
+            let drag = drag.as_mut()?;
+            drag.give_up_what_exceeds(may_keep);
+            drag.kept_bytes()
         };
         let total = self.total();
         let idle = self.idle_shares();

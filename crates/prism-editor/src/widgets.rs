@@ -2991,7 +2991,7 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                 .role("slider")
                 .label(name.clone())
                 .child(
-                    text(matrix_format().always_signed().label(v as f32))
+                    text(matrix_format().always_signed().label(v))
                         .font(type_::LABEL)
                         .color(if modified { accent } else { t.text })
                         .a11y_hidden(),

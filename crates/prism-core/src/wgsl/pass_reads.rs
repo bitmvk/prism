@@ -216,6 +216,7 @@ mod tests {
     use super::*;
 
     const AMOUNT: Range<usize> = 0..4;
+    const PAD: Range<usize> = 8..16;
     const RADIUS: Range<usize> = 4..8;
     const CURVE_ROW: Range<usize> = 16..20;
     const CURVE: Range<usize> = 16..32;
@@ -329,7 +330,7 @@ mod tests {
     #[test]
     fn a_component_reads_the_whole_vector_it_is_in() {
         let reads = reads_of_a_pass_whose_run_returns("return vec4f(p.pad.y);", "");
-        assert_eq!(reads, only_params(&[8..16]));
+        assert_eq!(reads, only_params(&[PAD]));
     }
 
     #[test]

@@ -67,11 +67,13 @@ pub(crate) struct Tile {
     pub(crate) pick: Rc<dyn Fn(&mut State)>,
 }
 
+type TileOfAnItem = Box<dyn Fn(ShelfId, &str) -> Tile>;
+
 pub(crate) struct Tiles {
     pub(crate) kind: ShelfKind,
     pub(crate) none: Tile,
     pub(crate) not_on_the_shelf: Option<Tile>,
-    pub(crate) of_an_item: Box<dyn Fn(ShelfId, &str) -> Tile>,
+    pub(crate) of_an_item: TileOfAnItem,
 }
 
 fn open_category(s: &State, kind: ShelfKind, categories: &[String]) -> Option<String> {

@@ -1113,7 +1113,7 @@ enum AppEnds {
 
 fn mean_brightness(s: &State, id: PhotoId) -> Option<f32> {
     let mean = |_, _, rgba: &[u8]| {
-        let colour = rgba.chunks_exact(4).flat_map(|p| &p[..3]);
+        let colour = rgba.as_chunks::<4>().0.iter().flat_map(|p| &p[..3]);
         colour.clone().map(|&c| f32::from(c)).sum::<f32>() / colour.count() as f32
     };
     s.lib_thumb(id)?.with_rgba(mean)

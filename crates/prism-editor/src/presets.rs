@@ -380,7 +380,7 @@ fn scene_preset(eng: &Engine, rec: &EditRecord, tools: &[(&str, &str, f32)]) -> 
     made.edit(eng.registry(), |made| {
         made.retain(|_| false);
         for (tool, path, value) in tools {
-            let def = eng.registry().tool(&ToolId::new(*tool)).expect("a tool");
+            let def = eng.registry().tool(&ToolId::new(tool)).expect("a tool");
             let inst = made.instance(def);
             let id = inst.id();
             made.push(Place::Stack, StackEntry::Tool(inst));

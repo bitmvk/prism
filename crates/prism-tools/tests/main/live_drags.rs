@@ -22,7 +22,11 @@ const LARGER_THAN_A_TILE: Size = Size::new(200, 160);
 
 fn scene(x: u32, y: u32) -> [f32; 3] {
     let (u, v) = (x as f32 / PHOTO.w as f32, y as f32 / PHOTO.h as f32);
-    let edge = if (x / 11 + y / 7) % 2 == 0 { 0.22 } else { 0.0 };
+    let edge = if (x / 11 + y / 7).is_multiple_of(2) {
+        0.22
+    } else {
+        0.0
+    };
     [
         0.1 + 0.6 * u + edge,
         0.05 + 0.5 * v + edge,

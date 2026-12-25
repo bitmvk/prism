@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(hue.label(359.1234), "359.1234°");
         let kelvin = ValueFormat::of(ParamUnit::Kelvin, (2000.0, 50000.0), 0.0);
         assert_eq!(kelvin.label(5012.5), "5012.5 K");
-        assert_eq!(kelvin.label(5012.345_7), "5012 K");
+        assert_eq!(kelvin.label(5012.3457), "5012 K");
         let percent = ValueFormat::WHOLE_PERCENT_OF_ONE;
         assert_eq!(percent.label(percent.stored(42.3512)), "42.3512%");
         assert_eq!(percent.short_label(percent.stored(42.3512)), "42%");

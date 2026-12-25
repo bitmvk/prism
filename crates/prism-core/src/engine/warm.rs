@@ -36,7 +36,7 @@ pub enum KeepWarming {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Compile {
     Compiled,
-    NothingToCompile,
+    UnitDoesNotBuild,
     Panicked,
 }
 
@@ -44,7 +44,7 @@ impl PipelinesWarmed {
     fn count(&mut self, compile: Compile) {
         match compile {
             Compile::Compiled => self.compiled += 1,
-            Compile::NothingToCompile => {}
+            Compile::UnitDoesNotBuild => {}
             Compile::Panicked => self.panicked += 1,
         }
     }
@@ -77,8 +77,8 @@ impl Engine {
                 return warmed;
             }
             warmed.count(compile_unless_it_panics(|| {
-                let Ok(unit) = self.unit(key, || build()) else {
-                    return Compile::NothingToCompile;
+                let Ok(unit) = self.unit(key, build) else {
+                    return Compile::UnitDoesNotBuild;
                 };
                 unit.pipeline(&self.pipelines, &self.gpu);
                 Compile::Compiled

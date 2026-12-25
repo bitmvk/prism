@@ -561,7 +561,7 @@ impl Warp {
         })
     }
 
-    pub(crate) fn from_a_frame_holding_the_whole_source(self, holds: bool) -> Self {
+    pub(crate) fn whose_frame_holds_the_whole_source(self, holds: bool) -> Self {
         Self {
             beyond_its_frame_is_beyond_the_source: holds,
             ..self
@@ -1359,9 +1359,7 @@ impl State {
                         if !holds && w.samples_beyond_its_frame() {
                             Placement::Unknown
                         } else {
-                            Placement::Warped(Arc::new(
-                                w.from_a_frame_holding_the_whole_source(holds),
-                            ))
+                            Placement::Warped(Arc::new(w.whose_frame_holds_the_whole_source(holds)))
                         }
                     }),
                     None => Placement::Unknown,

@@ -469,10 +469,7 @@ pub struct Rgb8Pixels {
 
 impl Rgb8Pixels {
     pub fn new(bytes: Vec<u8>, channels: u8, lut: [f32; 256]) -> Self {
-        assert!(
-            matches!(channels, 1 | 2 | 3 | 4),
-            "rgb8 source has 1 to 4 channels"
-        );
+        assert!(matches!(channels, 1..=4), "rgb8 source has 1 to 4 channels");
         assert_eq!(
             bytes.len() % channels as usize,
             0,
