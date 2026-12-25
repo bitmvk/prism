@@ -48,9 +48,22 @@ impl Unread {
     }
 }
 
-fn set_aside(path: &Path) -> Unread {
+fn name_set_aside(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let aside = format!("{name}.corrupt-{}", crate::test_seam::wall_clock_secs());
+    format!("{name}.corrupt-")
+}
+
+pub(crate) fn an_earlier_one_was_set_aside(path: &Path) -> bool {
+    let set_aside = name_set_aside(path);
+    let is_one = |file: &PathBuf| {
+        (file.file_name()).is_some_and(|n| n.to_string_lossy().starts_with(&set_aside))
+    };
+    let beside_it = path.parent().unwrap_or(Path::new(""));
+    files_oldest_first(beside_it).map_or(true, |files| files.iter().any(is_one))
+}
+
+fn set_aside(path: &Path) -> Unread {
+    let aside = name_set_aside(path) + &crate::test_seam::wall_clock_secs().to_string();
     match std::fs::rename(path, path.with_file_name(&aside)) {
         Ok(()) => Unread::SetAsideAs(aside),
         Err(e) => {

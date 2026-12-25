@@ -1,5 +1,6 @@
 use crate::document::ContentVersion;
 use crate::jobs::Jobs;
+use crate::kept_file::{KeptFile, an_earlier_one_was_set_aside};
 use crate::open::RawDefaults;
 use crate::state::EngineEpoch;
 use cleanup::{Cleanup, Plan};
@@ -1176,27 +1177,19 @@ impl Library {
         };
         let dir = app_dir.join(LIBRARY_DIR);
         let path = dir.join(LIBRARY_FILE);
-        let read = std::fs::read(&path).map_err(|e| (e.kind(), e.to_string()));
-        let parsed = match read {
-            Err((std::io::ErrorKind::NotFound, _)) => Ok(None),
-            Err((_, e)) => Err(e),
-            Ok(bytes) => serde_json::from_slice::<LibraryFile>(&bytes)
-                .map(Some)
-                .map_err(|e| e.to_string()),
-        };
-        match parsed {
-            Ok(None) => {
+        match KeptFile::<LibraryFile>::read(&path) {
+            KeptFile::Missing => {
                 let lib = Self::new(wake, Some(dir), LibraryFile::empty(), None);
                 lib.clean_old_thumbs();
                 lib
             }
-            Ok(Some(f)) if f.version <= LIBRARY_VERSION => {
+            KeptFile::Read(f) if f.version <= LIBRARY_VERSION => {
                 let lib = Self::new(wake, Some(dir), f, None);
                 lib.clean_old_thumbs();
                 lib.sweep();
                 lib
             }
-            Ok(Some(f)) => {
+            KeptFile::Read(f) => {
                 eprintln!(
                     "prism: library.json is version {}, newer than this app's {LIBRARY_VERSION}; not touching it",
                     f.version
@@ -1211,21 +1204,10 @@ impl Library {
                     ),
                 )
             }
-            Err(e) => {
-                let stamp = crate::test_seam::wall_clock_secs();
-                let aside = dir.join(format!("{LIBRARY_FILE}.corrupt-{stamp}"));
-                eprintln!(
-                    "prism: library.json can't be read ({e}); moving it to {}",
-                    aside.display()
-                );
-                let warning = match std::fs::rename(&path, &aside) {
-                    Ok(()) => format!(
-                        "Your library couldn't be read, so a new one was started (the old one is kept as {})",
-                        aside.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                    Err(_) => "Your library couldn't be read, so a new one was started".into(),
-                };
-                Self::new(wake, Some(dir), LibraryFile::empty(), Some(warning))
+            KeptFile::Unread(unread) => {
+                let warning = Some(unread.warning("library"));
+                let dir = unread.a_new_one_may_take_its_place().then_some(dir);
+                Self::new(wake, dir, LibraryFile::empty(), warning)
             }
         }
     }
@@ -2125,16 +2107,18 @@ impl Library {
             THUMB_DISK_TRIMMED_TO_BYTES,
             self.thumb_disk_use.clone(),
         );
-        plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let older_than_this_launch = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|t| t < started);
-            if older_than_this_launch && !copies.contains(&name) {
-                remove_file(&e.path());
-            }
-        });
+        if !an_earlier_one_was_set_aside(&dir.join(LIBRARY_FILE)) {
+            plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let older_than_this_launch = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t < started);
+                if older_than_this_launch && !copies.contains(&name) {
+                    remove_file(&e.path());
+                }
+            });
+        }
         let (bucketed, picks) = (
             dir.join(PICKS_BUCKETED_MARK),
             dir.join(PICKER_DECODED_THUMBS_DIR),
@@ -3809,6 +3793,22 @@ pub(crate) mod tests {
             uris(&Library::load(Some(&dir), &crate::jobs::AppWake::default())),
             ["a"]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_copied_originals_of_a_library_that_could_not_be_read_are_never_deleted() {
+        let dir = temp_dir("corrupt-copies");
+        let start = || Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let originals = dir.join(LIBRARY_DIR).join(COPIED_ORIGINALS_DIR);
+        std::fs::create_dir_all(&originals).unwrap();
+        std::fs::write(originals.join("a.jpg"), b"the only copy").unwrap();
+        std::fs::write(dir.join(LIBRARY_DIR).join(LIBRARY_FILE), b"{\"ver").unwrap();
+        let mut lib = start();
+        lib.import(&[pair("b")], 0, OncePlaced::Nothing);
+        lib.flush();
+        start().flush();
+        assert!(originals.join("a.jpg").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
