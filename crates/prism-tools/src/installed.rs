@@ -684,7 +684,8 @@ mod tests {
             .unwrap()
         };
         let mut plain = grain("bake = \"manual\"", None);
-        let e = crate::attach_hooks(&mut plain).unwrap_err();
+        crate::attach_hooks(&mut plain).unwrap();
+        let e = ValidatedTool::new(plain).map(drop).unwrap_err().to_string();
         assert!(e.contains("needs `bake` in tool.luau"), "{e}");
         let mut auto = grain("", Some("return { bake = function() return {} end }"));
         crate::attach_hooks(&mut auto).unwrap();

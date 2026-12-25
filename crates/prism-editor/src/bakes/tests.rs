@@ -68,7 +68,6 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
             prism_core::tool::Recorded::new(blobs, reads, Default::default())
         })
     }));
-    def.check_hooks().unwrap();
     (def, fx)
 }
 

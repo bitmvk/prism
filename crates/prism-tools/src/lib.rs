@@ -14,8 +14,7 @@ pub mod sources;
 pub use prism_luau as luau;
 
 pub fn attach_hooks(def: &mut ToolDef) -> Result<(), String> {
-    prism_luau::attach(def, &luau_host())?;
-    def.check_hooks()
+    prism_luau::attach(def, &luau_host())
 }
 
 pub fn luau_host() -> prism_luau::Host {

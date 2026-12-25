@@ -951,6 +951,7 @@ impl ToolDef {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::ValidatedTool;
 
     const MANIFEST_BODY: &str = r#"
 id = "test.includes"
@@ -970,6 +971,9 @@ name = "out"
 wgsl = "main.wgsl"
 writes = { name = "out", format = "rgba32f" }
 "#;
+
+    const A_PASS_THAT_DRAWS_BLACK: &str =
+        "fn run(ctx: PassCtx, p: Params) -> vec4f { return vec4f(0.0); }\n";
 
     fn manifest() -> &'static str {
         static STATED: std::sync::LazyLock<String> =
@@ -1139,7 +1143,7 @@ writes = { name = "out", format = "rgba32f" }
             build(&[
                 ("tool.toml", manifest.as_str()),
                 ("icon.svg", "<svg/>"),
-                ("main.wgsl", "fn main() {}\n"),
+                ("main.wgsl", A_PASS_THAT_DRAWS_BLACK),
             ])
         };
         assert_eq!(with("").unwrap().bake, None);
@@ -1156,10 +1160,10 @@ writes = { name = "out", format = "rgba32f" }
             "without a bake callback no mode applies"
         );
         assert!(
-            manual.check_hooks().is_err(),
+            ValidatedTool::new(manual).is_err(),
             "a declared mode needs a bake hook"
         );
-        assert!(with("").unwrap().check_hooks().is_ok());
+        ValidatedTool::new(with("").unwrap()).unwrap();
     }
 
     #[test]
@@ -1325,7 +1329,8 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             "{unbounded}"
         );
 
-        let needs = def.check_hooks().unwrap_err();
+        let refusal = |def: ToolDef| ValidatedTool::new(def).map(drop).unwrap_err().to_string();
+        let needs = refusal(def);
         assert!(
             needs.contains("needs `uncropped`, `cropping` and `framings`"),
             "{needs}"
@@ -1334,12 +1339,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
         undeclared
             .callbacks
             .set_cropped(std::sync::Arc::new(|_, _, _| Ok(Default::default())));
-        assert!(
-            undeclared
-                .check_hooks()
-                .unwrap_err()
-                .contains("need `[kind.crop]`")
-        );
+        assert!(refusal(undeclared).contains("need `[kind.crop]`"));
     }
 
     #[test]
@@ -1369,10 +1369,11 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             build(&[
                 ("tool.toml", manifest.as_str()),
                 ("icon.svg", "<svg/>"),
-                ("main.wgsl", "fn main() {}\n"),
+                ("main.wgsl", A_PASS_THAT_DRAWS_BLACK),
             ])
         };
         assert_eq!(with("").unwrap().pick, None);
+        let refusal = |def: ToolDef| ValidatedTool::new(def).map(drop).unwrap_err().to_string();
         let top = with("pick = \"amount\"").unwrap();
         assert_eq!(top.pick, Some(param_path!("amount").clone()));
         assert!(with("pick = \"band.hue\"").is_ok());
@@ -1385,21 +1386,13 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             let e = r.unwrap_err().to_string();
             assert!(e.contains(&format!("`pick` names `{bad}`")), "{e}");
         }
-        assert!(
-            top.check_hooks()
-                .unwrap_err()
-                .contains("`pick` in tool.toml")
-        );
+        assert!(refusal(top).contains("`pick` in tool.toml"));
         let mut hook = with("").unwrap();
         hook.callbacks
             .set_pick(std::sync::Arc::new(|_, _, _, _, _| Ok(Default::default())));
-        assert!(
-            hook.check_hooks()
-                .unwrap_err()
-                .contains("`pick` in tool.luau")
-        );
+        assert!(refusal(hook.clone()).contains("`pick` in tool.luau"));
         hook.pick = Some(param_path!("amount").clone());
-        assert!(hook.check_hooks().is_ok());
+        ValidatedTool::new(hook).unwrap();
     }
 
     #[test]

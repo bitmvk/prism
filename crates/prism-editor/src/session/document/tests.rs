@@ -97,7 +97,6 @@ fn follower_of_the_host() -> prism_core::tool::ToolDef {
                 ctx.host.generation() as f32,
             ))
         }));
-    def.check_hooks().unwrap();
     def
 }
 
