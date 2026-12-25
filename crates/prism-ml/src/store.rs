@@ -280,8 +280,9 @@ impl ModelStore {
 
     #[must_use = "the forgotten sessions are closed outside the locks"]
     fn forget_what_was_known_where(&self, changed: impl Fn(&ModelId) -> bool) -> Vec<Session> {
+        let forgotten = poison::lock(&self.sessions).forget_where(&changed);
         poison::lock(&self.unsupported).retain(|(model, _), _| !changed(model));
-        poison::lock(&self.sessions).forget_where(changed)
+        forgotten
     }
 
     pub fn install(

@@ -429,7 +429,9 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
     let bytes = Arc::new(bytes);
     if has_raw_signature(&bytes) {
         let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
-        if let Ok(Some((size, rgba))) = raw::embedded_preview_at_least(bytes.clone(), long_edge) {
+        if let Ok(Some((size, rgba))) =
+            raw::embedded_preview_at_least(bytes.clone(), || Some(bytes.clone()), long_edge)
+        {
             let img =
                 image::RgbaImage::from_raw(size.w, size.h, rgba).ok_or("bad embedded preview")?;
             return Ok(fit_thumb(image::DynamicImage::ImageRgba8(img), long_edge));
@@ -525,7 +527,9 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
         }
         let _one = poison::lock(&RAW_PREVIEW_DECODE_LOCK);
         let smallest = raw::SMALLEST_PREVIEW_WITH_THE_ASPECT_OF_ITS_RAW;
-        if let Ok(Some((size, _))) = raw::embedded_preview_at_least(bytes.clone(), smallest) {
+        if let Ok(Some((size, _))) =
+            raw::embedded_preview_at_least(bytes.clone(), || Some(bytes.clone()), smallest)
+        {
             return Ok(upright_aspect(size, Orientation::NoTransforms));
         }
     }

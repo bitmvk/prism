@@ -178,9 +178,13 @@ fn main() {
     };
 
     let t_open = Instant::now();
-    let emb = prism_core::raw::embedded_preview_at_least(src.bytes.clone(), u32::MAX)
-        .unwrap()
-        .expect("embedded preview");
+    let emb = prism_core::raw::embedded_preview_at_least(
+        src.bytes.clone(),
+        || Some(src.bytes.clone()),
+        u32::MAX,
+    )
+    .unwrap()
+    .expect("embedded preview");
     let stage1_ms = t_open.elapsed().as_secs_f64() * 1000.0;
 
     let t_dec = Instant::now();
