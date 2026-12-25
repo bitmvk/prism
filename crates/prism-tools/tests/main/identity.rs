@@ -1,12 +1,12 @@
 use crate::common;
 use common::*;
 use prism_core::RenderScale;
-use prism_core::edit::StackEntry;
+use prism_core::edit::{Instance, StackEntry};
 use prism_core::engine::RenderStats;
 use prism_core::geom::Mat3;
 use prism_core::params::{BlobRef, Curve, ParamKind, ParamValue, WheelVal};
 use prism_core::render::{Encoded, Render};
-use prism_core::tool::Caller;
+use prism_core::tool::ToolDef;
 use prism_core::{Combine, Engine, Params, RenderRequest, ToolId};
 
 const SHARE_OF_THE_RANGE_A_CHANGE_MOVES: f32 = 0.3;
@@ -66,7 +66,7 @@ fn changed(kind: &ParamKind) -> Option<ParamValue> {
     })
 }
 
-fn changed_params(def: &prism_core::tool::ToolDef) -> prism_core::Params {
+fn changed_params(def: &ToolDef) -> prism_core::Params {
     let mut p = def.default_params();
     for spec in def.params.iter() {
         if let Some(v) = changed(&spec.kind) {
@@ -660,13 +660,19 @@ fn probes_see_a_skipped_tool_as_a_noop() {
 #[test]
 fn a_record_saved_before_a_param_or_struct_field_existed_is_still_identity() {
     let reg = registry();
+    let is_identity_once_opened = |def: &ToolDef, saved: Params| {
+        let mut inst = Instance::for_test(prism_core::InstanceId::for_test(1), def.id.clone())
+            .as_saved_at_version(def.version, |params| *params = saved);
+        reg.upgrade_instance(&mut inst);
+        inst.is_identity(def).unwrap()
+    };
     for tool in &tools_that_declare_identity_at_defaults() {
         let def = reg.tool(&ToolId::new(tool)).unwrap();
         for spec in def.params.iter() {
             let mut without_param = def.default_params();
             without_param.remove(&prism_core::ParamPath::key(&spec.key));
             assert!(
-                def.reports_identity(Caller::Plan, &without_param).unwrap(),
+                is_identity_once_opened(def, without_param),
                 "{tool} saved before `{}`",
                 spec.key
             );
@@ -682,7 +688,7 @@ fn a_record_saved_before_a_param_or_struct_field_existed_is_still_identity() {
                     f.remove(field);
                 }
                 assert!(
-                    def.reports_identity(Caller::Plan, &without_field).unwrap(),
+                    is_identity_once_opened(def, without_field),
                     "{tool} saved before `{}.{field}`",
                     spec.key
                 );

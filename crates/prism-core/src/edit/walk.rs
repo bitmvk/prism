@@ -1,4 +1,4 @@
-use super::{EditRecord, Instance, InstanceId, MaskStack, StackEntry};
+use super::{EditRecord, Instance, InstanceId, MaskStack, RawBlock, StackEntry};
 use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +128,24 @@ fn walk_level<'a, 's, B>(
         }
     }
     ControlFlow::Continue(())
+}
+
+pub(super) fn walk_instances_mut<'a, B>(
+    raw: Option<&'a mut RawBlock>,
+    stack: &'a mut [StackEntry],
+    mut visit: impl FnMut(&'a mut Instance, Role) -> ControlFlow<B>,
+) -> Option<B> {
+    if let Some(raw) = raw {
+        if let ControlFlow::Break(b) = visit(&mut raw.demosaic, Role::Demosaic) {
+            return Some(b);
+        }
+        for t in &mut raw.tools {
+            if let ControlFlow::Break(b) = visit(t, Role::RawTool) {
+                return Some(b);
+            }
+        }
+    }
+    walk_level_mut(stack, &mut visit).break_value()
 }
 
 fn walk_level_mut<'a, B>(
@@ -268,19 +286,9 @@ impl EditRecord {
 
     pub(super) fn walk_mut<'a, B>(
         &'a mut self,
-        mut visit: impl FnMut(&'a mut Instance, Role) -> ControlFlow<B>,
+        visit: impl FnMut(&'a mut Instance, Role) -> ControlFlow<B>,
     ) -> Option<B> {
-        if let Some(raw) = &mut self.raw {
-            if let ControlFlow::Break(b) = visit(&mut raw.demosaic, Role::Demosaic) {
-                return Some(b);
-            }
-            for t in &mut raw.tools {
-                if let ControlFlow::Break(b) = visit(t, Role::RawTool) {
-                    return Some(b);
-                }
-            }
-        }
-        walk_level_mut(&mut self.stack, &mut visit).break_value()
+        walk_instances_mut(self.raw.as_mut(), &mut self.stack, visit)
     }
 
     pub fn instances(&self) -> Vec<&Instance> {

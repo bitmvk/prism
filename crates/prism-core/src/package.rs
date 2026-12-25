@@ -2,16 +2,20 @@ use crate::geom::Pt;
 use crate::params::{
     OptionKey, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamUnit, option_index,
 };
+use crate::shared_constants::{
+    DeclaredBy, SharedConstants, WgslConstant, index_of_each_enum_option, wgsl_declaring_each_once,
+};
 use crate::tool::{
     Advisory, Along, BakeMode, BrushDef, Callbacks, Category, CropControls, DemosaicDef,
     FilterGraph, FrameEffect, GeometryDef, Icon, Identity, InputKind, LineGuides, LuauScript,
     ParamReach, Pass, PassForm, PassWrites, PerspectiveCrop, PixelShortcut, Placement, Reach,
     ReachLength, ReachTerms, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    When,
 };
 use serde::Deserialize;
 use std::path::Path;
 
-pub const PACKAGE_FORMAT: u32 = 7;
+pub const PACKAGE_FORMAT: u32 = 8;
 
 const PACKAGE_FORMAT_KEY: &str = "package";
 
@@ -129,7 +133,7 @@ struct Manifest {
     #[serde(default)]
     pick: Option<ParamPath>,
     #[serde(default)]
-    constants: crate::shared_constants::SharedConstants,
+    constants: SharedConstants,
     kind: KindManifest,
 }
 
@@ -325,11 +329,29 @@ struct PassManifest {
     reads: Vec<String>,
     writes: WriteManifest,
     #[serde(default)]
-    when: Vec<ParamPath>,
+    when: Option<WhenManifest>,
     #[serde(default)]
     fallback: Option<String>,
     #[serde(default)]
     reach: Option<ReachManifest>,
+    #[serde(default)]
+    constants: SharedConstants,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "`when` is a list of param paths or `{ hook = true }`"
+)]
+enum WhenManifest {
+    AnyChanged(Vec<ParamPath>),
+    Hook(FromTheHook),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FromTheHook {
+    hook: bool,
 }
 
 #[derive(Deserialize)]
@@ -551,6 +573,29 @@ fn option_icons(
     Ok(out)
 }
 
+fn when(
+    schema: &ParamSchema,
+    pass: &str,
+    when: Option<WhenManifest>,
+) -> Result<When, PackageError> {
+    match when {
+        None => Ok(When::Always),
+        Some(WhenManifest::AnyChanged(paths)) if paths.is_empty() => Ok(When::Always),
+        Some(WhenManifest::AnyChanged(paths)) => {
+            for path in &paths {
+                named_kind(schema, "when", path)?;
+            }
+            Ok(When::AnyChanged(paths))
+        }
+        Some(WhenManifest::Hook(FromTheHook { hook: true })) => Ok(When::Hook),
+        Some(WhenManifest::Hook(FromTheHook { hook: false })) => {
+            Err(PackageError::Invalid(format!(
+                "pass `{pass}`: `when = {{ hook = false }}` says nothing; leave `when` out of a pass that always runs"
+            )))
+        }
+    }
+}
+
 fn reach(schema: &ParamSchema, pass: &str, m: ReachManifest) -> Result<Reach, PackageError> {
     let has_terms =
         m.render_px != 0.0 || m.source_px != 0.0 || m.param.is_some() || m.times.is_some();
@@ -705,9 +750,14 @@ impl ToolDef {
         let manifest = text("tool.toml")?;
         let mut m = parsed_manifest(&manifest)?;
         let constants = std::mem::take(&mut m.constants).checked()?;
-        let wgsl_constants = constants.wgsl_declarations();
-        let wgsl =
-            |name: &str| expand_wgsl(name, &text).map(|shader| format!("{wgsl_constants}{shader}"));
+        let mut constants_of_the_tool = constants.in_wgsl(DeclaredBy::TheToolsConstants);
+        constants_of_the_tool.extend(index_of_each_enum_option(&m.params));
+        let wgsl_with = |name: &str, of_the_pass: &[WgslConstant]| {
+            let declared =
+                wgsl_declaring_each_once(constants_of_the_tool.iter().chain(of_the_pass))?;
+            Ok::<_, PackageError>(format!("{declared}{}", expand_wgsl(name, &text)?))
+        };
+        let wgsl = |name: &str| wgsl_with(name, &[]);
         for spec in &m.params {
             units_fit_their_kinds(&spec.key, &spec.kind)?;
         }
@@ -732,15 +782,17 @@ impl ToolDef {
                      output: String,
                      pixel: Option<PixelManifest>|
          -> Result<FilterGraph, PackageError> {
-            for path in passes.iter().flat_map(|p| &p.when) {
-                named_kind(&schema, "when", path)?;
-            }
             let passes = passes
                 .into_iter()
                 .map(|p| {
+                    let constants =
+                        (p.constants.checked()?).in_wgsl(DeclaredBy::ThePassConstants {
+                            pass: p.name.clone(),
+                        });
+                    let when = when(&schema, &p.name, p.when)?;
                     Ok(Pass {
                         reach: p.reach.map(|r| reach(&schema, &p.name, r)).transpose()?,
-                        wgsl: wgsl(&p.wgsl)?,
+                        wgsl: wgsl_with(&p.wgsl, &constants)?,
                         form: p.raw.map_or(PassForm::Run, PassForm::Raw),
                         name: p.name,
                         reads: p.reads.iter().map(|r| tex_ref(r)).collect(),
@@ -749,7 +801,7 @@ impl ToolDef {
                             scale: p.writes.scale,
                             format: p.writes.format,
                         },
-                        when: p.when,
+                        when,
                         fallback: p.fallback.as_deref().map(tex_ref),
                     })
                 })

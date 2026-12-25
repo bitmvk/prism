@@ -9,7 +9,7 @@ use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};
 use crate::params::BlobRef;
 use crate::resolve::{PlanFailure, Resolved};
 use crate::scale::ReadScale;
-use crate::tool::{Blob, Caller, Ctx, HookOutcome, PointMap, ReachPx, ToolDef};
+use crate::tool::{Blob, Caller, Ctx, HookOutcome, PlannedPasses, PointMap, ToolDef};
 use crate::wgsl::{BlobLookup, BlobTexels, Resources, SerializeCtx, serialize_params};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -57,21 +57,21 @@ pub(crate) struct Layout {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ReachAt {
+pub(crate) enum PlannedAt {
     LayoutScale,
     SourceScale,
 }
 
 #[derive(Default)]
 pub(crate) struct PlannedHooks {
-    reach: HashMap<(InstanceId, ReachAt), ReachPx>,
+    passes: HashMap<(InstanceId, PlannedAt), PlannedPasses>,
     inverse: HashMap<InstanceId, PointMap>,
 }
 
 impl PlannedHooks {
-    pub(crate) fn reach(&self, id: InstanceId, at: ReachAt) -> ReachPx {
-        *self.reach.get(&(id, at)).unwrap_or_else(|| {
-            panic!("the plan evaluates the reach of every instance that runs, {id:?} at {at:?}")
+    pub(crate) fn passes(&self, id: InstanceId, at: PlannedAt) -> &PlannedPasses {
+        self.passes.get(&(id, at)).unwrap_or_else(|| {
+            panic!("the plan decides the passes of every instance that runs, {id:?} at {at:?}")
         })
     }
 
@@ -202,13 +202,13 @@ impl Layout {
         read_at_source_scale: bool,
     ) -> std::result::Result<(), crate::tool::HookFailure> {
         let id = inst.id();
-        let mut scales = vec![(ReachAt::LayoutScale, self.scale)];
+        let mut scales = vec![(PlannedAt::LayoutScale, self.scale)];
         if read_at_source_scale {
-            scales.push((ReachAt::SourceScale, ReadScale::SOURCE));
+            scales.push((PlannedAt::SourceScale, ReadScale::SOURCE));
         }
         for (at, scale) in scales {
-            let reach = def.reach(caller, inst.params(), &self.ctx_of(def, id, scale))?;
-            self.planned.reach.insert((id, at), reach);
+            let passes = def.plan_passes(caller, inst.params(), &self.ctx_of(def, id, scale))?;
+            self.planned.passes.insert((id, at), passes);
         }
         if def.is_geometry() {
             match def.callbacks.inverse_map(

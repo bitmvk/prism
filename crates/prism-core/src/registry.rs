@@ -3,7 +3,7 @@ use crate::package::PackageError;
 use crate::params::{ParamKind, ParamPath, ParamSpec, PathSeg};
 use crate::tool::{
     FrameEffect, Hook, HookOutcome, InputKind, Pass, PassForm, PassWrites, TexDecl, TexFormat,
-    TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    TexRef, ToolDef, ToolId, ToolKind, ToolOutput, When, WhenSkipped,
 };
 use crate::wgsl::assemble::{
     LOOKS_UNDER_A_DAB, ShaderUnit, WHAT_A_DAB_FOUND, dab_unit, geometry_unit,
@@ -243,7 +243,7 @@ impl Registry {
             inst.adopt_migration_to(def, params);
         }
         if inst.tool_version() == def.version {
-            inst.resolve_enum_indices(def);
+            inst.admit_params(def);
         }
     }
 
@@ -501,11 +501,18 @@ fn a_path_string_can_name_field(field: &str) -> bool {
 
 const PIXEL_EXACT_SCALES_ON_8PX_ALIGNED_TILES: [f32; 4] = [1.0, 0.5, 0.25, 0.125];
 
-fn reader_may_run_where_writer_skipped_without_fallback(writer: &Pass, reader: &Pass) -> bool {
-    let writer_always_produces_output = writer.when.is_empty() || writer.fallback.is_some();
-    let reader_gated_within_writer =
-        !reader.when.is_empty() && reader.when.iter().all(|path| writer.when.contains(path));
-    !writer_always_produces_output && !reader_gated_within_writer
+fn params_that_may_leave_the_reader_without_its_texture<'p>(
+    writer: &'p Pass,
+    reader: &Pass,
+) -> Option<&'p [ParamPath]> {
+    let (When::AnyChanged(writer_needs), WhenSkipped::MakesNothing) =
+        (&writer.when, writer.when_skipped())
+    else {
+        return None;
+    };
+    let reader_gated_within_writer = matches!(&reader.when, When::AnyChanged(reader_needs)
+        if reader_needs.iter().all(|path| writer_needs.contains(path)));
+    (!reader_gated_within_writer).then_some(writer_needs)
 }
 
 fn blob_named_directly(def: &ToolDef, e: &RegisterError) -> Option<String> {
@@ -671,13 +678,20 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
         }
         _ => {}
     }
-    if def.kind.graph().is_none() && cb.defines(crate::tool::Hook::Reach) {
-        return Err(
-            "`reach` in tool.luau is for filter and demosaic passes; this kind has none".into(),
-        );
+    for asked in PASS_HOOKS {
+        let defined = cb.defines(asked.hook);
+        match def.kind.graph() {
+            Some(g) => asked.check(g, defined)?,
+            None if defined => {
+                return Err(format!(
+                    "`{}` in tool.luau is for filter and demosaic passes; this kind has none",
+                    asked.hook
+                ));
+            }
+            None => {}
+        }
     }
     if let Some(g) = def.kind.graph() {
-        check_reach_hook(g, cb.defines(crate::tool::Hook::Reach))?;
         let mut last_writer_pass_of: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
         for (i, p) in g.passes.iter().enumerate() {
@@ -687,7 +701,11 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                     p.name
                 ));
             }
-            for path in &p.when {
+            let paths = match &p.when {
+                When::AnyChanged(paths) => paths.as_slice(),
+                When::Always | When::Hook => &[],
+            };
+            for path in paths {
                 if crate::params::kind_at(&def.params, path).is_none() {
                     return Err(format!(
                         "pass `{}`: `when` refers to unknown param `{path}`",
@@ -750,10 +768,12 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                         format!("pass `{}` reads `{n}` before any pass writes it", p.name)
                     })?;
                     let writer = &g.passes[w];
-                    if reader_may_run_where_writer_skipped_without_fallback(writer, p) {
+                    if let Some(when) =
+                        params_that_may_leave_the_reader_without_its_texture(writer, p)
+                    {
                         return Err(format!(
-                            "pass `{}` reads `{n}` from pass `{}`, which `when = {:?}` may skip without a fallback; add a fallback to `{}` or gate `{}` with a subset of that `when`",
-                            p.name, writer.name, writer.when, writer.name, p.name
+                            "pass `{}` reads `{n}` from pass `{}`, which `when = {when:?}` may skip without a fallback; add a fallback to `{}` or gate `{}` with a subset of that `when`",
+                            p.name, writer.name, writer.name, p.name
                         ));
                     }
                 }
@@ -806,21 +826,45 @@ fn edits_the_image(def: &ToolDef) -> bool {
         && (def.input, def.output) == (InputKind::Rgb, ToolOutput::Image)
 }
 
-fn check_reach_hook(g: &crate::tool::FilterGraph, hook_defined: bool) -> Result<(), String> {
-    let from_hook = |p: &&crate::tool::Pass| {
-        p.reach
-            .as_ref()
-            .is_some_and(|r| r.length == crate::tool::ReachLength::Hook)
-    };
-    match (g.passes.iter().find(from_hook), hook_defined) {
-        (Some(p), false) => Err(format!(
-            "pass `{}` takes its `reach` from the hook, so tool.luau needs `reach`",
-            p.name
-        )),
-        (None, true) => Err(
-            "`reach` in tool.luau needs a pass with `reach = { hook = true }` in tool.toml".into(),
-        ),
-        _ => Ok(()),
+struct PassHook {
+    hook: Hook,
+    manifest_key: &'static str,
+    is_asked_by: fn(&Pass) -> bool,
+}
+
+const PASS_HOOKS: [PassHook; 2] = [
+    PassHook {
+        hook: Hook::Reach,
+        manifest_key: "reach",
+        is_asked_by: |p| {
+            (p.reach.as_ref()).is_some_and(|r| r.length == crate::tool::ReachLength::Hook)
+        },
+    },
+    PassHook {
+        hook: Hook::Runs,
+        manifest_key: "when",
+        is_asked_by: |p| p.when == When::Hook,
+    },
+];
+
+impl PassHook {
+    fn check(&self, g: &crate::tool::FilterGraph, hook_defined: bool) -> Result<(), String> {
+        let Self {
+            hook, manifest_key, ..
+        } = self;
+        match (
+            g.passes.iter().find(|p| (self.is_asked_by)(p)),
+            hook_defined,
+        ) {
+            (Some(p), false) => Err(format!(
+                "pass `{}` takes its `{manifest_key}` from the hook, so tool.luau needs `{hook}`",
+                p.name
+            )),
+            (None, true) => Err(format!(
+                "`{hook}` in tool.luau needs a pass with `{manifest_key} = {{ hook = true }}` in tool.toml"
+            )),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -860,15 +904,20 @@ fn check_pixel_shortcut(
             available.insert(&p.writes.name);
             continue;
         }
-        if p.when.is_empty() {
+        if p.when == When::Always {
             return Err(format!(
                 "pass `{}` always runs and the pixel shader does not cover it, so the pixel shader would never be used",
                 p.name
             ));
         }
-        match &p.fallback {
-            Some(fb) if available.contains(tex_name(fb)) => available.insert(&p.writes.name),
-            _ => available.remove(p.writes.name.as_str()),
+        let made_when_skipped = match p.when_skipped() {
+            WhenSkipped::Reads(fallback) => available.contains(tex_name(fallback)),
+            WhenSkipped::LeavesZeros => true,
+            WhenSkipped::MakesNothing => false,
+        };
+        match made_when_skipped {
+            true => available.insert(&p.writes.name),
+            false => available.remove(p.writes.name.as_str()),
         };
     }
     if !available.contains(g.output.as_str()) {
@@ -950,7 +999,7 @@ mod tests {
                     scale: 1.0,
                     format,
                 },
-                when: vec![],
+                when: crate::tool::When::Always,
                 fallback: None,
                 reach: None,
             }],

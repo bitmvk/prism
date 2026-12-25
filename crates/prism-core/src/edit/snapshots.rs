@@ -1,5 +1,8 @@
+use super::walk::walk_instances_mut;
 use super::{EditRecord, IdError, RawBlock, RecordEdit, StackEntry};
+use crate::registry::Registry;
 use serde::{Deserialize, Serialize};
+use std::ops::ControlFlow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SnapshotId(u64);
@@ -41,6 +44,13 @@ impl Snapshot {
 
     pub fn stack(&self) -> &[StackEntry] {
         &self.stack
+    }
+
+    pub(super) fn upgrade_instances(&mut self, registry: &Registry) {
+        walk_instances_mut(self.raw.as_mut(), &mut self.stack, |inst, _| {
+            registry.upgrade_instance(inst);
+            ControlFlow::<()>::Continue(())
+        });
     }
 
     pub fn is_what_the_photo_shows(&self, rec: &EditRecord) -> bool {

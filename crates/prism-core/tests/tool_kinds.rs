@@ -356,13 +356,17 @@ fn the_pixel_shader_runs_exactly_when_no_pass_it_does_not_cover_would() {
         .add_tool(def.clone())
         .unwrap();
     let p = def.default_params();
-    assert!(def.uses_pixel_fast_path(&p));
+    let ctx = Ctx::new(1.0, Size::new(100, 100), Rect::default());
+    let takes_the_shortcut = |p: &prism_core::Params| {
+        def.uses_pixel_fast_path(&def.plan_passes(Caller::Plan, p, &ctx).unwrap())
+    };
+    assert!(takes_the_shortcut(&p));
     assert!(
-        def.uses_pixel_fast_path(&p.clone().with("amount", 0.5f32)),
+        takes_the_shortcut(&p.clone().with("amount", 0.5f32)),
         "the pixel shader covers `post`"
     );
     assert!(
-        !def.uses_pixel_fast_path(&p.with("radius", 1.0f32)),
+        !takes_the_shortcut(&p.with("radius", 1.0f32)),
         "`stage` runs, and the pixel shader does not cover it"
     );
 }

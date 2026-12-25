@@ -12,5 +12,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         ws += w;
     }
     let here = log2(max(core_luminance(textureLoad(core_input, px, 0).rgb), 0.0) + 1.0 / 1024.0);
-    textureStore(core_out, px, vec4f(here, sum / ws, 0.0, 1.0));
+    textureStore(core_out, px, vec4f(here, sum / ws, ws, 1.0));
 }

@@ -54,6 +54,7 @@ pub(super) struct InsideTheResample<'r> {
 }
 
 const PASS_OUTPUT: &str = "pass output";
+const PASS_ZEROS: &str = "zeros of a pass that does not run";
 
 fn pass_output_size(input: Size, pass: &crate::tool::Pass) -> Size {
     let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
@@ -145,7 +146,7 @@ impl KeptPassOutputs {
     fn passes_to_run(
         graph: &crate::tool::FilterGraph,
         kept: impl Fn(usize) -> bool,
-        enabled: impl Fn(&crate::tool::Pass) -> bool,
+        planned: &PlannedPasses,
     ) -> Vec<bool> {
         let needed = |kept: &dyn Fn(usize) -> bool, runs_anyway: &dyn Fn(usize) -> bool| {
             let mut wanted: std::collections::HashSet<&str> =
@@ -157,7 +158,7 @@ impl KeptPassOutputs {
                     continue;
                 }
                 needed[i] = true;
-                let reads = match enabled(pass) {
+                let reads = match planned.runs(i) {
                     true => pass.reads.iter().collect::<Vec<_>>(),
                     false => pass.fallback.iter().collect(),
                 };
@@ -496,20 +497,25 @@ impl<'a> Exec<'a> {
         inst: &Instance,
         input: &FramePixels,
         mask: Option<MaskInput>,
-        scale: ReadScale,
+        at: PlannedAt,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
-        self.run_graph_with_its_last_pass(inst, input, mask, scale, input_key, None)
+        self.run_graph_with_its_last_pass(inst, input, mask, at, input_key, None)
     }
 
-    pub(super) fn last_pass_can_run_inside_the_resample(&self, inst: &Instance) -> Result<bool> {
+    pub(super) fn demosaics_last_pass_can_run_inside_the_resample(
+        &self,
+        inst: &Instance,
+    ) -> Result<bool> {
         let def = self.res.tool(inst)?;
         let Some((graph, last)) = (def.kind.graph()).and_then(|g| Some((g, g.passes.last()?)))
         else {
             return Ok(false);
         };
         Ok(last.writes.name == graph.output
-            && def.pass_enabled(last, inst.params())
+            && self
+                .planned_passes(inst, PlannedAt::SourceScale)
+                .runs(graph.passes.len() - 1)
             && !self.keeps_pass_outputs_of(inst)
             && writes_what_a_resample_reads(last)
             && self.pass_unit_of(def, graph, last)?.run_can_repeat)
@@ -520,7 +526,7 @@ impl<'a> Exec<'a> {
         inst: &Instance,
         input: &FramePixels,
         mask: Option<MaskInput>,
-        scale: ReadScale,
+        at: PlannedAt,
         input_key: Option<&Key<FrameKey>>,
         last_pass: Option<InsideTheResample>,
     ) -> Result<Img> {
@@ -542,10 +548,11 @@ impl<'a> Exec<'a> {
             }
             None => self.eng.constants.full_coverage.clone(),
         };
-        let mut site = self.site_of(input, scale);
+        let planned = self.planned_passes(inst, at).clone();
+        let mut site = self.site_of(input, self.read_scale(at));
         site.probe = Some(inst.id());
         let kept = match input_key.filter(|_| self.keeps_pass_outputs_of(inst)) {
-            Some(key) => self.kept_pass_outputs(graph, inst, input, mask, site, key)?,
+            Some(key) => self.kept_pass_outputs(graph, inst, input, mask, at, key)?,
             None => KeptPassOutputs::none(graph),
         };
         for (i, pass) in graph.passes.iter().enumerate() {
@@ -557,24 +564,30 @@ impl<'a> Exec<'a> {
             if !kept.runs[i] {
                 continue;
             }
-            if !def.pass_enabled(pass, inst.params()) {
-                if let Some(fb) = &pass.fallback {
-                    let alias = match fb {
-                        TexRef::Input => input.img.clone(),
-                        TexRef::Mask => mask.expect(MASK_ONLY_INSIDE_A_MASK).img.clone(),
-                        TexRef::Coverage => unreachable!("validation refuses this fallback"),
-                        TexRef::Intermediate(n) => {
-                            inter.get(n).cloned().ok_or_else(|| EngineError::Tool {
-                                tool: def.id.clone(),
-                                failure: ToolFailure::FallbackSkipped {
-                                    pass: pass.name.clone(),
-                                    texture: n.clone(),
-                                },
-                            })?
-                        }
-                    };
-                    inter.insert(pass.writes.name.clone(), alias);
-                }
+            if !planned.runs(i) {
+                let stand_in = match pass.when_skipped() {
+                    WhenSkipped::MakesNothing => continue,
+                    WhenSkipped::LeavesZeros => {
+                        (self.eng.constants.zeros_of_a_pass_that_does_not_run).clone()
+                    }
+                    WhenSkipped::Reads(TexRef::Input) => input.img.clone(),
+                    WhenSkipped::Reads(TexRef::Mask) => {
+                        mask.expect(MASK_ONLY_INSIDE_A_MASK).img.clone()
+                    }
+                    WhenSkipped::Reads(TexRef::Coverage) => {
+                        unreachable!("validation refuses this fallback")
+                    }
+                    WhenSkipped::Reads(TexRef::Intermediate(n)) => {
+                        inter.get(n).cloned().ok_or_else(|| EngineError::Tool {
+                            tool: def.id.clone(),
+                            failure: ToolFailure::FallbackSkipped {
+                                pass: pass.name.clone(),
+                                texture: n.clone(),
+                            },
+                        })?
+                    }
+                };
+                inter.insert(pass.writes.name.clone(), stand_in);
                 continue;
             }
             let is_last = i + 1 == graph.passes.len();
@@ -720,10 +733,12 @@ impl<'a> Exec<'a> {
         inst: &Instance,
         input: &FramePixels,
         mask: Option<MaskInput>,
-        site: Site,
+        at: PlannedAt,
         input_key: &Key<FrameKey>,
     ) -> Result<KeptPassOutputs> {
         let def = self.res.tool(inst)?;
+        let planned = self.planned_passes(inst, at);
+        let site = self.site_of(input, self.read_scale(at));
         let probe = self.pass.plan.probes.get(&inst.id()).map(|p| p.hash);
         let uniform = self.pass.plan.uniforms.of(inst);
         let mut origin_of: HashMap<&str, (Option<Key<FrameKey>>, Option<usize>)> = HashMap::new();
@@ -739,10 +754,14 @@ impl<'a> Exec<'a> {
                 TexRef::Mask => (mask.and_then(|mask| mask.key.cloned()), None),
                 TexRef::Coverage => (Some(input_key.clone()), None),
             };
-            if !def.pass_enabled(pass, inst.params()) {
-                if let Some(fb) = &pass.fallback {
-                    let origin = origin(fb);
-                    origin_of.insert(&pass.writes.name, origin);
+            if !planned.runs(i) {
+                let stand_in = match pass.when_skipped() {
+                    WhenSkipped::MakesNothing => None,
+                    WhenSkipped::LeavesZeros => Some((Some(input_key.then(PASS_ZEROS)), None)),
+                    WhenSkipped::Reads(fallback) => Some(origin(fallback)),
+                };
+                if let Some(stand_in) = stand_in {
+                    origin_of.insert(&pass.writes.name, stand_in);
                 }
                 output_keys.push(None);
                 feeders.push(Vec::new());
@@ -805,11 +824,7 @@ impl<'a> Exec<'a> {
             .saturating_sub(self.frame_bytes_the_drag_reads_beside_pass_outputs(inst, input)?);
         let steady_ones: Vec<usize> = (0..steady.len()).filter(|&i| steady[i]).collect();
         let runs_with = |kept: &BTreeSet<usize>| {
-            KeptPassOutputs::passes_to_run(
-                graph,
-                |i| kept.contains(&i),
-                |pass| def.pass_enabled(pass, inst.params()),
-            )
+            KeptPassOutputs::passes_to_run(graph, |i| kept.contains(&i), planned)
         };
         let to_keep = outputs_worth_keeping(
             &passes,
@@ -828,11 +843,7 @@ impl<'a> Exec<'a> {
                 Some((i, hit.0.clone()))
             })
             .collect();
-        let runs = KeptPassOutputs::passes_to_run(
-            graph,
-            |i| hits.contains_key(&i),
-            |pass| def.pass_enabled(pass, inst.params()),
-        );
+        let runs = KeptPassOutputs::passes_to_run(graph, |i| hits.contains_key(&i), planned);
         Ok(KeptPassOutputs { keys, hits, runs })
     }
 
@@ -871,7 +882,7 @@ impl<'a> Exec<'a> {
         input: &FramePixels,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<FramePixels> {
-        let result = self.run_graph(inst, input, None, self.pass.scale, input_key)?;
+        let result = self.run_graph(inst, input, None, PlannedAt::LayoutScale, input_key)?;
         if inst.opacity() == 1.0
             && inst.blend() == crate::edit::Blend::Normal
             && result.format() == crate::wgsl::WORKING

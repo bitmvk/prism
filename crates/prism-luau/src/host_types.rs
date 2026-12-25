@@ -248,6 +248,7 @@ const ALIASES: [(&str, &str); 3] = [
 
 fn hook_type(hook: Hook) -> &'static str {
     match hook {
+        Hook::Runs => "(P, Ctx, string) -> boolean",
         Hook::Reach => "(P, Ctx, string) -> Length",
         Hook::Inverse | Hook::Forward => "(P, Ctx) -> (vector) -> vector",
         Hook::Bounds => "(P, Ctx, Rect) -> Rect",

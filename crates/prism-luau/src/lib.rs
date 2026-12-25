@@ -27,6 +27,16 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use values::{Conv, Migrations, StrokeAdd, ctx_to_lua, params_to_lua, pt_from_lua, pt_to_lua};
 
+const ROUND_TO_NEAREST_F32: &str = r#"
+local vector_holding_f32s = vector.create
+return function(x: number): number
+  if type(x) ~= "number" then
+    error(`prism.f32: expected a number, got {typeof(x)}`, 2)
+  end
+  return vector_holding_f32s(x, 0, 0).x
+end
+"#;
+
 const NO_DEADLINE: u64 = u64::MAX;
 const STEPS_PER_BACKSTOP_CHECK: u64 = 256;
 
@@ -305,10 +315,10 @@ fn load(compiled: &Compiled, schema: &ParamSchema, limits: Limits) -> Result<Vm,
     lua.enable_jit(true);
     let globals = lua.globals();
     let prism = lua.create_table().map_err(err)?;
-    let f32_fn = lua
-        .create_function(|_, x: f64| Ok(round_to_nearest_f32(x)))
+    let rounds_to_f32: Function = (lua.load(ROUND_TO_NEAREST_F32).set_name("=prism.f32"))
+        .eval()
         .map_err(err)?;
-    prism.raw_set("f32", f32_fn).map_err(err)?;
+    prism.raw_set("f32", rounds_to_f32).map_err(err)?;
     values::register_writes(&lua, &prism, schema).map_err(err)?;
     bake::register(&lua, &prism).map_err(err)?;
     maths::register(&lua, &prism).map_err(err)?;
@@ -441,6 +451,12 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
     for &hook in &has {
         let s = s.clone();
         match hook {
+            Hook::Runs => cb.set_runs(Arc::new(move |caller, p, ctx, pass| {
+                s.call(caller, hook, |a, f| {
+                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, pass))?;
+                    conv(values::boolean_from_lua(&r, hook))
+                })
+            })),
             Hook::Reach => cb.set_reach(Arc::new(move |caller, p, ctx, pass| {
                 s.call(caller, hook, |a, f| {
                     let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, pass))?;
@@ -583,13 +599,8 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             })),
             Hook::Identity => cb.set_identity(Arc::new(move |caller, p| {
                 s.call(caller, hook, |a, f| {
-                    match f.call::<Value>(a.read_only_params(p)?)? {
-                        Value::Boolean(b) => Ok(b),
-                        v => conv(Err(format!(
-                            "identity: expected a boolean, got {}",
-                            values::type_of(&v)
-                        ))),
-                    }
+                    let r = f.call::<Value>(a.read_only_params(p)?)?;
+                    conv(values::boolean_from_lua(&r, hook))
                 })
             })),
             Hook::Migrate => cb.set_migrate(prism_core::tool::Migrations {
@@ -608,13 +619,8 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                         let s = s.clone();
                         let needed: prism_core::tool::ProbeNeededFn = Arc::new(move |p, ctx| {
                             s.call(Caller::Plan, Hook::ProbeNeeded, |a, f| {
-                                match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))? {
-                                    Value::Boolean(b) => Ok(b),
-                                    v => conv(Err(format!(
-                                        "probe_needed: expected a boolean, got {}",
-                                        values::type_of(&v)
-                                    ))),
-                                }
+                                let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
+                                conv(values::boolean_from_lua(&r, Hook::ProbeNeeded))
                             })
                         });
                         needed
@@ -749,10 +755,6 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
         }
     }
     Ok(())
-}
-
-fn round_to_nearest_f32(x: f64) -> f64 {
-    x as f32 as f64
 }
 
 fn return_images_to_budget(lua: &Lua) {

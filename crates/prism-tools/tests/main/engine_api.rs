@@ -1145,7 +1145,7 @@ fn mobile_limits_reject_large_workgroups() {
             scale: 1.0,
             format: TexFormat::Rgba32f,
         },
-        when: vec![],
+        when: prism_core::tool::When::Always,
         fallback: None,
         reach: None,
     };

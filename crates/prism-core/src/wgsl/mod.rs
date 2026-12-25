@@ -11,7 +11,7 @@ use crate::shared::Shared;
 use crate::tool::Blob;
 use crate::util::ContentHash;
 use regex::Regex;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 pub mod assemble;
@@ -828,6 +828,10 @@ fn put_u32s(buf: &mut Vec<u8>, off: usize, v: &[u32]) {
     put(buf, off, bytemuck::cast_slice(v));
 }
 
+fn field_of<'v>(values: &'v BTreeMap<String, ParamValue>, field: &ParamSpec) -> &'v ParamValue {
+    (values.get(&field.key)).expect("a struct its kind accepts holds every field")
+}
+
 fn flatten_value(kind: &ParamKind, v: &ParamValue, out: &mut Vec<f32>) {
     use ParamValue as V;
     match (kind, v) {
@@ -845,11 +849,7 @@ fn flatten_value(kind: &ParamKind, v: &ParamValue, out: &mut Vec<f32>) {
         (_, V::Matrix3(m)) => out.extend(m.0.iter().flatten().map(|&x| x as f32)),
         (ParamKind::Struct { fields }, V::Struct(m)) => {
             for f in fields {
-                let fv = m
-                    .get(&f.key)
-                    .cloned()
-                    .unwrap_or_else(|| f.kind.default_value());
-                flatten_value(&f.kind, &fv, out);
+                flatten_value(&f.kind, field_of(m, f), out);
             }
         }
         _ => {}
@@ -1061,11 +1061,7 @@ fn write_value(
             let mut o = 0;
             for (f, (_, t)) in fields.iter().zip(tys.iter()) {
                 o = round_up(o, t.align());
-                let fv = m
-                    .get(&f.key)
-                    .cloned()
-                    .unwrap_or_else(|| f.kind.default_value());
-                write_value(&f.kind, &fv, off + o, buf, cx);
+                write_value(&f.kind, field_of(m, f), off + o, buf, cx);
                 o += t.size();
             }
         }
@@ -1106,9 +1102,8 @@ pub fn serialize_params(
         if let Some(spec) = specs.get(i) {
             let v = params
                 .at(&crate::params::ParamPath::key(&spec.key))
-                .cloned()
-                .unwrap_or_else(|| spec.kind.default_value());
-            write_value(&spec.kind, &v, off, &mut buf, cx);
+                .expect("a tool instance holds a value for every param its tool declares");
+            write_value(&spec.kind, v, off, &mut buf, cx);
         } else {
             match i - specs.len() {
                 0 => put_f32s(&mut buf, off, &[opacity]),
@@ -1873,8 +1868,8 @@ mod tests {
             res: &mut res,
             blobs: &NoBlobs,
         };
-        let specs = [spec("ramp", ramp)];
-        serialize_params(&specs, &Params::default(), 1.0, 0, [1.0; 2], &mut cx);
+        let schema = crate::params::ParamSchema::new(vec![spec("ramp", ramp)]);
+        serialize_params(&schema, schema.defaults(), 1.0, 0, [1.0; 2], &mut cx);
         res.atlas_content()
     }
 
