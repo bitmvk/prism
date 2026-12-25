@@ -710,10 +710,10 @@ impl State {
     }
 
     pub(crate) fn show_rough_crop(&mut self, id: InstanceId) -> bool {
-        if self.session.shown.fit.crop_view() != Some(CropView::Crop(id))
+        if self.session.shown.fit.crop_view() != Some(CropView(id))
             || !self.has_preview
             || self.session.shown.fit.rec().is_none()
-            || self.session.shown.fit.rec() != self.view_record(Some(CropView::Crop(id))).as_ref()
+            || self.session.shown.fit.rec() != self.view_record(Some(CropView(id))).as_ref()
         {
             return false;
         }
@@ -1187,17 +1187,15 @@ impl State {
 
     pub(crate) fn view_record(&self, view: Option<CropView>) -> Option<Arc<EditRecord>> {
         let mut rec = self.session.doc.snapshot()?;
-        if let Some(view) = view
+        if let Some(CropView(id)) = view
             && let Some(eng) = self.engine.get()
-            && let Some(inst) = rec.find(view.id())
+            && let Some(inst) = rec.find(id)
             && let Some(def) = eng.registry().tool(inst.tool())
-            && let Some(p) = self.hook_value(def, view.params(def, inst.params()))
+            && let Some(p) = self.hook_value(def, def.uncropped(Caller::Gesture, inst.params()))
         {
             Arc::make_mut(&mut rec)
                 .edit(eng.registry(), |rec| {
-                    rec.find_mut(view.id())
-                        .expect("found above")
-                        .set_params(def, p)
+                    rec.find_mut(id).expect("found above").set_params(def, p)
                 })
                 .ok()?;
         }
@@ -1900,17 +1898,16 @@ fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
     {
         return Needs::NOTHING;
     }
-    if let Some(CropView::Crop(id)) = s.session.shown.fit.asked_crop_view() {
+    if let Some(CropView(id)) = s.session.shown.fit.asked_crop_view() {
         crop_frame::leave(s, id);
     }
     s.session.doc.redraw();
-    let is_crop = |v: Option<CropView>| matches!(v, Some(CropView::Crop(_)));
-    if (is_crop(crop_view(s)) || is_crop(s.session.shown.fit.asked_crop_view()))
+    if (crop_view(s).is_some() || s.session.shown.fit.asked_crop_view().is_some())
         && (!s.zoom().is_at_fit() || s.session.view.animation().is_some())
     {
         s.clear_zoom();
     }
-    if matches!(crop_view(s), Some(CropView::Crop(_))) {
+    if crop_view(s).is_some() {
         s.session.view.crop.framed = None;
         crop_frame::keep_framed(s, tx);
     }
@@ -1918,7 +1915,7 @@ fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
         s.render_fit(Quality::Final);
     } else {
         let rough = match (crop_view(s), s.session.shown.fit.asked_crop_view()) {
-            (None, Some(CropView::Crop(id))) if panel_view(s) != PanelView::Tool(id) => {
+            (None, Some(CropView(id))) if panel_view(s) != PanelView::Tool(id) => {
                 s.show_rough_crop(id)
             }
             _ => false,
@@ -1932,7 +1929,7 @@ fn settle_the_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
     let Some(settle) = s.session.view.crop.settle else {
         return Needs::NOTHING;
     };
-    if !matches!(crop_view(s), Some(CropView::Crop(_))) {
+    if crop_view(s).is_none() {
         s.session.view.crop.settle = None;
         return Needs::NOTHING;
     }

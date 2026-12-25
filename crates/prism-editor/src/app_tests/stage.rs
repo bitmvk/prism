@@ -9,7 +9,7 @@ use prism_core::tool::Caller;
 
 fn max_pan(s: &State) -> [f32; 2] {
     let stage = s.zoom().stage_size();
-    let fit = s.zoom().fit_rect(stage, s.preview_aspect());
+    let fit = crate::stage::fit_in(stage, s.preview_aspect());
     [
         ((fit.size.width * s.zoom().zoom - stage.width) * 0.5).max(0.0),
         ((fit.size.height * s.zoom().zoom - stage.height) * 0.5).max(0.0),
@@ -324,8 +324,8 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     rt.update(|s, _| tap_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "uncropped base and tiles", |s| {
         idle(s)
-            && crop_view(s) == Some(CropView::Crop(id))
-            && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
+            && crop_view(s) == Some(CropView(id))
+            && s.session.shown.fit.crop_view() == Some(CropView(id))
             && s.zoom().is_zoomed()
             && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
@@ -490,8 +490,8 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
         "crop-view base lands despite the superseded fit",
         |s| {
             idle(s)
-                && crop_view(s) == Some(CropView::Crop(id))
-                && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
+                && crop_view(s) == Some(CropView(id))
+                && s.session.shown.fit.crop_view() == Some(CropView(id))
         },
     );
     rt.frame(0.0);
@@ -508,7 +508,7 @@ fn disabling_geometry_hides_its_crop_view_and_overlay() {
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.frame(0.0);
-    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
+    assert_eq!(crop_view(&rt.state), Some(CropView(id)));
     assert!(rt.find(&crate::widgets::keys::on_canvas(id)).is_some());
 
     rt.update(|s, _| toggle_entry(s, id));
@@ -1021,7 +1021,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
 
     assert_eq!(
         crop_view(&rt.state),
-        Some(CropView::Crop(id)),
+        Some(CropView(id)),
         "crop & Rotate open: the preview is the straightened photo without the crop"
     );
     assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
@@ -1745,7 +1745,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
     let z1600 = rt.state.zoom().one_to_one_zoom(frame_px) * 16.0;
-    let fit = rt.state.zoom().fit_rect(stage, aspect);
+    let fit = crate::stage::fit_in(stage, aspect);
     let inset = (stage.width - fit.size.width) * 0.5;
     let w = (stage.width - 2.0 * inset) / (fit.size.width * z1600) * frame.width();
     let h = w * 0.4;
@@ -2399,7 +2399,7 @@ fn assert_the_drawn_photo_is_centred_at(rt: &Runtime<State>, zoom: f32) {
     let drawn = element_rect(rt, crate::stage::keys::PREVIEW_FIT);
     let aspect = rt.state.preview_aspect();
     let size = crate::geometry::StageSize::new(stage[2], stage[3]);
-    let fit = rt.state.zoom().fit_rect(size, aspect).size;
+    let fit = crate::stage::fit_in(size, aspect).size;
     let near = |a: f32, b: f32| (a - b).abs() < 1.0;
     assert!(
         near(drawn[2], fit.width * zoom) && near(drawn[3], fit.height * zoom),
@@ -2553,10 +2553,7 @@ fn opening_the_crop_below_fit_frames_the_whole_photo() {
     settle(&mut rt, "pinched below fit", idle);
     rt.update(|s, _| add_tool(s, &ToolId::new("bitmvk.geometry")));
     settle(&mut rt, "the crop opened", idle);
-    assert!(matches!(
-        crate::stage::crop_view(&rt.state),
-        Some(CropView::Crop(_))
-    ));
+    assert!(crate::stage::crop_view(&rt.state).is_some());
     assert!(rt.state.zoom().zoom >= 1.0, "{}", rt.state.zoom().zoom);
 }
 
@@ -3272,7 +3269,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
         let id = rt.state.open_committed_tool().expect("geometry selected");
         rt.frame(0.0);
         settle(&mut rt, "crop view", |s| {
-            idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
+            idle(s) && s.session.shown.fit.crop_view() == Some(CropView(id))
         });
         rt.frame(0.0);
         assert!(rt.find(&crate::widgets::keys::on_canvas(id)).is_some());
@@ -3450,9 +3447,9 @@ fn a_geometry_holding_an_out_of_range_rotate_drags_its_other_sliders_and_draws_i
         Some(OUT_OF_RANGE_ROTATE),
         "the held rotate stays as loaded"
     );
-    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
+    assert_eq!(crop_view(&rt.state), Some(CropView(id)));
     assert!(
-        rt.state.view_record(Some(CropView::Crop(id))).is_some(),
+        rt.state.view_record(Some(CropView(id))).is_some(),
         "the crop view has a record to preview"
     );
     assert!(
@@ -3473,10 +3470,10 @@ fn re_entering_the_crop_view_frames_the_box_at_once() {
     assert!(!rt.state.zoom().is_zoomed());
     rt.update(|s, _| crate::editor::select_instance(s, id));
     rt.frame(0.0);
-    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
+    assert_eq!(crop_view(&rt.state), Some(CropView(id)));
     assert_ne!(
         rt.state.session.shown.fit.crop_view(),
-        Some(CropView::Crop(id)),
+        Some(CropView(id)),
         "the uncropped photo is still rendering"
     );
     assert_framed(&rt, id, "the first frame back");
@@ -3485,7 +3482,7 @@ fn re_entering_the_crop_view_frames_the_box_at_once() {
         "no white around the cropped photo mid-switch"
     );
     settle(&mut rt, "uncropped photo", |s| {
-        idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.fit.crop_view() == Some(CropView(id))
     });
     assert_framed(&rt, id, "once it lands");
 }
@@ -3561,7 +3558,7 @@ fn a_reloaded_engine_works_out_the_crop_view_and_its_record_again() {
         .preview_record()
         .expect("a record in the crop view");
     let runs_before = rt.state.session.view.cropping.hook_runs();
-    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
+    assert_eq!(crop_view(&rt.state), Some(CropView(id)));
     assert_eq!(
         rt.state.session.view.cropping.hook_runs(),
         runs_before,
@@ -3597,7 +3594,7 @@ fn a_second_tool_with_crop_controls_gets_the_crop_frame_and_its_drag_on_the_stag
     );
     assert_eq!(
         crop_view(&rt.state),
-        Some(CropView::Crop(id)),
+        Some(CropView(id)),
         "the stage shows its crop frame"
     );
     let (x, y) = crop_centre_on_screen(origin, img, crop);
@@ -3974,7 +3971,7 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     switch_tab(&mut rt, geometry_tab);
     assert!(constrain(&rt), "the box is covered: Constrain stays on");
     switch_tab(&mut rt, crop_tab);
-    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
+    assert_eq!(crop_view(&rt.state), Some(CropView(id)));
 
     rt.frame(1.0);
     rt.magnify_event(MagnifyEvent::new(-0.9).at(x, y).phase(GesturePhase::Began));
@@ -4463,7 +4460,7 @@ fn entering_the_crop_view_frames_a_small_crop() {
     });
     tap(&mut rt, &crate::tool_panel::keys::tab(id, "crop"));
     settle(&mut rt, "crop view again", |s| {
-        idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.fit.crop_view() == Some(CropView(id))
     });
     rt.frame(0.0);
     assert_framed(&rt, id, "a small crop on entry");
@@ -4557,7 +4554,7 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.frame(0.0);
     settle(&mut rt, "crop view", |s| {
-        idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.fit.crop_view() == Some(CropView(id))
     });
     rt.frame(0.0);
     let before = crop_rect_of(&rt, id);
@@ -4608,7 +4605,7 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
         .to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test())
         .unwrap();
     assert_eq!((w, h), (160, 128), "the crop box's share of the preview");
-    rt.update(|s, _| s.session.shown.fit.ask_for(Some(CropView::Crop(id))));
+    rt.update(|s, _| s.session.shown.fit.ask_for(Some(CropView(id))));
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "cropped render", idle);
     let (fw, fh, real) = rt
@@ -4708,7 +4705,7 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
         s.session.doc.drawn_version(),
         "the fit layer is current"
     );
-    assert_eq!(s.session.shown.fit.crop_view(), Some(CropView::Crop(id)));
+    assert_eq!(s.session.shown.fit.crop_view(), Some(CropView(id)));
     assert!(
         s.session.shown.fit.rec() == s.preview_record().as_ref(),
         "the fit base shows the refit crop view"
@@ -4975,7 +4972,7 @@ fn a_crop_view_with_a_lost_base_render_heals() {
     assert!(!rt.state.session.jobs.rendered.is_pending());
     let landed = crate::test_seam::fits_applied().len();
     settle(&mut rt, "healed", |s| {
-        idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.fit.crop_view() == Some(CropView(id))
     });
     assert!(
         crate::test_seam::fits_applied().len() > landed,
@@ -4983,10 +4980,7 @@ fn a_crop_view_with_a_lost_base_render_heals() {
     );
     assert_eq!(
         rt.state.session.shown.fit.healed_for(),
-        Some((
-            rt.state.session.doc.drawn_version(),
-            Some(CropView::Crop(id))
-        ))
+        Some((rt.state.session.doc.drawn_version(), Some(CropView(id))))
     );
 }
 

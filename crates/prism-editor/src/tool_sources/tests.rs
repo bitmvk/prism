@@ -899,47 +899,48 @@ fn an_install_waiting_for_an_engine_that_can_not_start_ends_and_says_so() {
     an_install_ends_without_an_engine_that_can_start(true);
 }
 
-fn the_sources_are_kept_when_their_file(name: &str, is_damaged_by: fn(&Path)) {
+#[test]
+fn a_damaged_sources_file_is_set_aside_before_a_new_one_is_written() {
     let mut rt = app();
-    let dir = with_sources(&mut rt, &format!("lost-{name}"), web());
+    let dir = with_sources(&mut rt, "lost-damaged", web());
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join(SOURCES_FILE);
-    is_damaged_by(&file);
+    std::fs::write(dir.join(SOURCES_FILE), b"the sources").unwrap();
+    start_again_and_turn_the_default_source_off(&mut rt, &dir);
+    let reads_the_new_one = ToolSources::new(Some(&dir), &rt.state.wake);
+    assert!(!reads_the_new_one.sources[0].on);
+    let aside = sources_set_aside_in(&dir);
+    let [aside] = &aside[..] else {
+        panic!("one file set aside: {aside:?}");
+    };
+    assert_eq!(std::fs::read(aside).unwrap(), b"the sources");
+}
+
+#[test]
+fn a_sources_file_that_can_not_be_read_is_left_alone() {
+    let mut rt = app();
+    let dir = with_sources(&mut rt, "lost-unreadable", web());
+    let sources = dir.join(SOURCES_FILE).join("sources");
+    std::fs::create_dir_all(dir.join(SOURCES_FILE)).unwrap();
+    std::fs::write(&sources, b"the sources").unwrap();
+    start_again_and_turn_the_default_source_off(&mut rt, &dir);
+    assert_eq!(std::fs::read(&sources).unwrap(), b"the sources");
+    assert!(sources_set_aside_in(&dir).is_empty());
+}
+
+fn start_again_and_turn_the_default_source_off(rt: &mut Rt, dir: &Path) {
     rt.update(|s, _| {
-        s.app_data = crate::app_data::AppData::load(Some(&dir), &s.wake);
-        s.sources = ToolSources::new(Some(&dir), &s.wake);
+        s.app_data = crate::app_data::AppData::load(Some(dir), &s.wake);
+        s.sources = ToolSources::new(Some(dir), &s.wake);
         set_on(s, DEFAULT_SOURCE, false);
     });
     let failed = rt.state.app_data.writer.flush(0.0);
     assert!(failed.is_empty(), "{failed:?}");
-    let reads_the_new_one = ToolSources::new(Some(&dir), &rt.state.wake);
-    assert!(!reads_the_new_one.sources[0].on);
-    let aside: Vec<_> = std::fs::read_dir(&dir)
+}
+
+fn sources_set_aside_in(dir: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
         .unwrap()
         .map(|f| f.unwrap().path())
         .filter(|f| f.to_string_lossy().contains("tool-sources.json.corrupt-"))
-        .collect();
-    let [aside] = &aside[..] else {
-        panic!("one file set aside: {aside:?}");
-    };
-    let holds = match aside.is_dir() {
-        true => aside.join("sources"),
-        false => aside.clone(),
-    };
-    assert_eq!(std::fs::read(holds).unwrap(), b"the sources");
-}
-
-#[test]
-fn a_damaged_sources_file_is_set_aside_before_a_new_one_is_written() {
-    the_sources_are_kept_when_their_file("damaged", |file| {
-        std::fs::write(file, b"the sources").unwrap();
-    });
-}
-
-#[test]
-fn a_sources_file_that_can_not_be_read_is_set_aside_before_a_new_one_is_written() {
-    the_sources_are_kept_when_their_file("unreadable", |file| {
-        std::fs::create_dir(file).unwrap();
-        std::fs::write(file.join("sources"), b"the sources").unwrap();
-    });
+        .collect()
 }

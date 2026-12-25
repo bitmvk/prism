@@ -1094,7 +1094,7 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
         let [x, y, w, h] = z.image_rect(lay.size, aspect).to_xywh();
         return Some(photo.absolute(x, y).size(w, h));
     }
-    let inset = z.inset_in(lay.size);
+    let inset = crate::stage::inset_in(lay.size);
     Some(
         el().key("stage-photo-room")
             .pin(Some(inset), Some(inset), Some(inset), Some(inset))

@@ -38,7 +38,7 @@ fn a_look_of_another_crop_view_than_the_one_shown_is_not_published() {
     let drawn = DrawnVersion::next();
     let mut published = Published::default();
     assert!(published.publish(look_of(drawn, None, FINE), None));
-    let cropping = Some(CropView::Crop(prism_core::edit::InstanceId::for_test(1)));
+    let cropping = Some(CropView(prism_core::edit::InstanceId::for_test(1)));
     assert!(
         !published.publish(look_of(drawn, None, FINE), cropping),
         "the crop view changed since it was asked"

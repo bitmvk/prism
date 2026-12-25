@@ -13,6 +13,7 @@ use prism_core::ParamPath;
 use prism_core::params::Params;
 use prism_core::tool::ToolDef;
 use rune::Runtime;
+use std::path::PathBuf;
 
 const TONE: &str = "bitmvk.tone";
 const GRAIN: &str = "bitmvk.grain";
@@ -493,11 +494,13 @@ fn presets_stay_usable_when_their_index(name: &str, is_lost_by: fn(&Path)) {
     assert_eq!(tools, ["Grain", "Tone", "Vignette"]);
 }
 
+fn cut_off(index: &Path) {
+    std::fs::write(index, b"{\"next_id\": 2, \"items\": [").unwrap();
+}
+
 #[test]
 fn no_preset_is_lost_with_a_damaged_index() {
-    presets_stay_usable_when_their_index("damaged", |index| {
-        std::fs::write(index, b"{\"next_id\": 2, \"items\": [").unwrap();
-    });
+    presets_stay_usable_when_their_index("damaged", cut_off);
 }
 
 #[test]
@@ -505,10 +508,157 @@ fn no_preset_is_lost_with_a_missing_index() {
     presets_stay_usable_when_their_index("missing", |index| std::fs::remove_file(index).unwrap());
 }
 
-#[test]
-fn no_preset_is_lost_with_an_index_that_can_not_be_read() {
-    presets_stay_usable_when_their_index("unreadable", |index| {
-        std::fs::remove_file(index).unwrap();
-        std::fs::create_dir(index).unwrap();
+fn two_presets(name: &str) -> (Runtime<State>, PathBuf) {
+    let (mut rt, dir) = app(name, Layout::Phone);
+    add(&mut rt, TONE);
+    save_as(&mut rt, "Bright");
+    clear_the_edit(&mut rt);
+    let lut = add(&mut rt, crate::luts::LUT_TOOL);
+    rt.update(|s, _| {
+        let its_lut = ParamPath::key("lut");
+        crate::luts::pick(s, lut, its_lut, ShelfId::BuiltIn("teal_orange"));
     });
+    save_as(&mut rt, "With a LUT");
+    rt.state.app_data.writer.flush(0.0);
+    (rt, dir)
+}
+
+fn contents_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => found.extend(contents_of(&path)),
+            false => drop(found.insert(path.clone(), std::fs::read(path).unwrap())),
+        }
+    }
+    found.retain(|path, _| !path.to_string_lossy().contains("index.json"));
+    found.retain(|path, _| path.extension().is_none_or(|e| e != "lock"));
+    found
+}
+
+fn every_preset_is_read(rt: &Runtime<State>, wanted: usize) {
+    let eng = rt.state.engine.cloned().unwrap();
+    let added = rt.state.presets.shelf.added();
+    assert_eq!(added.len(), wanted);
+    for item in added {
+        read(&eng, rt.state.presets.dir(), &item.content.id).expect("its file is there");
+    }
+}
+
+#[test]
+fn listing_presets_again_changes_none_of_their_files_and_the_old_index_brings_their_names_back() {
+    let (mut rt, dir) = two_presets("restored");
+    let presets = dir.join(PRESETS_DIR);
+    let index = presets.join("index.json");
+    let good_index = std::fs::read(&index).unwrap();
+    let before = contents_of(&presets);
+    assert!(before.len() > 2, "one keeps its LUT in a file: {before:?}");
+    cut_off(&index);
+    for _ in 0..3 {
+        starts_again(&mut rt, &dir);
+        every_preset_is_read(&rt, 2);
+        assert_eq!(contents_of(&presets), before);
+    }
+
+    std::fs::write(&index, good_index).unwrap();
+    starts_again(&mut rt, &dir);
+    every_preset_is_read(&rt, 2);
+    let names: Vec<&str> = (rt.state.presets.shelf.added().iter())
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(names, ["Bright", "With a LUT"]);
+    assert_eq!(contents_of(&presets), before);
+}
+
+#[test]
+fn a_deleted_preset_that_was_listed_again_goes_on_the_next_start_and_the_other_stays() {
+    let (mut rt, dir) = two_presets("listed-then-deleted");
+    cut_off(&dir.join(PRESETS_DIR).join("index.json"));
+    starts_again(&mut rt, &dir);
+    let gone = rt.state.presets.shelf.added()[0].id();
+    rt.update(|s, _| s.change_shelf(ShelfKind::Presets, |shelf| shelf.remove(gone)));
+    starts_again(&mut rt, &dir);
+    every_preset_is_read(&rt, 1);
+    let records = EditFiles::in_dir(dir.join(PRESETS_DIR))
+        .records_oldest_first()
+        .unwrap();
+    assert_eq!(records.len(), 1);
+}
+
+#[test]
+fn presets_an_earlier_version_listed_again_under_a_new_file_name_still_load() {
+    let (mut rt, dir) = two_presets("listed-by-an-earlier-version");
+    let presets = dir.join(PRESETS_DIR);
+    let index = presets.join("index.json");
+    let mut list: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    for item in list["items"].as_array_mut().unwrap() {
+        let id = |id: &serde_json::Value| SourceId(id.as_str().unwrap().to_string());
+        let files = prism_core::io::CatalogStore {
+            dir: presets.clone(),
+        };
+        let from = files.path_for(&id(&item["content"]["id"]));
+        item["content"]["id"] = from.file_stem().unwrap().to_str().unwrap().into();
+        let to = files.path_for(&id(&item["content"]["id"]));
+        for extension in ["json", "masks"] {
+            let _ = std::fs::rename(from.with_extension(extension), to.with_extension(extension));
+        }
+    }
+    std::fs::write(&index, serde_json::to_vec(&list).unwrap()).unwrap();
+    for _ in 0..2 {
+        starts_again(&mut rt, &dir);
+        every_preset_is_read(&rt, 2);
+    }
+}
+
+#[test]
+fn presets_are_shown_and_usable_while_their_index_can_not_be_read_and_it_is_left_alone() {
+    let (mut rt, dir) = two_presets("index-unreadable");
+    let index = dir.join(PRESETS_DIR).join("index.json");
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    starts_again(&mut rt, &dir);
+    every_preset_is_read(&rt, 2);
+    rt.update(|s, _| save_index(s));
+    let failed = rt.state.app_data.writer.flush(0.0);
+    assert!(failed.is_empty(), "nothing is written: {failed:?}");
+    assert!(index.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn presets_are_shown_and_usable_when_their_new_index_can_not_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut rt, dir) = two_presets("index-unwritable");
+    let presets = dir.join(PRESETS_DIR);
+    std::fs::remove_file(presets.join("index.json")).unwrap();
+    let allow = |mode| std::fs::set_permissions(&presets, PermissionsExt::from_mode(mode));
+    allow(0o500).unwrap();
+    starts_again(&mut rt, &dir);
+    allow(0o700).unwrap();
+    every_preset_is_read(&rt, 2);
+    rt.update(|s, _| save_index(s));
+    rt.state.app_data.writer.flush(0.0);
+    assert!(!presets.join("index.json").exists(), "nothing new is kept");
+    let warning = rt.state.presets.warning.as_deref().unwrap();
+    assert!(warning.contains("nothing new is kept: "), "{warning}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_preset_file_that_can_not_be_read_is_listed_again_and_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut rt, dir) = two_presets("one-unreadable");
+    cut_off(&dir.join(PRESETS_DIR).join("index.json"));
+    let files = EditFiles::in_dir(dir.join(PRESETS_DIR));
+    let unreadable = dir
+        .join(PRESETS_DIR)
+        .join(files.records_oldest_first().unwrap()[0].as_str());
+    let allow = |mode| std::fs::set_permissions(&unreadable, PermissionsExt::from_mode(mode));
+    allow(0o000).unwrap();
+    starts_again(&mut rt, &dir);
+    starts_again(&mut rt, &dir);
+    allow(0o600).unwrap();
+    every_preset_is_read(&rt, 2);
 }

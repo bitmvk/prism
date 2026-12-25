@@ -1,10 +1,10 @@
 use crate::jobs::{AppWake, Background};
-use crate::library::EditFiles;
+use crate::library::{EditFiles, RecordFileName};
 use crate::library_batch::{LeftOut, keep_only_photo_independent_entries};
 use crate::needs::Needs;
 use crate::session::SessionId;
 use crate::settings_writer::SettingsFile;
-use crate::shelf::{ContentFiles, Shelf, ShelfId, ShelfKind, write_index};
+use crate::shelf::{ContentDir, ContentFiles, FoundAgain, Shelf, ShelfId, ShelfKind, write_index};
 use crate::{Change, Progress, State, ToastKind, masks};
 use prism_core::edit::{
     EditRecord, InstanceId, MaskStack, Node, Place, PresetId, RecordEdit, Role, SourceId,
@@ -12,14 +12,16 @@ use prism_core::edit::{
 };
 use prism_core::{Engine, Registry, ToolId};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod built_in;
 
 const PRESETS_DIR: &str = "presets";
 const SOURCE_OF_A_PRESET: &str = "preset";
+const PREFIX_OF_ONE_FOUND_BY_ITS_FILE: &str = "file-";
 pub(crate) const FULL_AMOUNT: f32 = 1.0;
 const PRESET_FILES: ContentFiles<StoredPreset> = ContentFiles {
     kind: ShelfKind::Presets,
@@ -63,7 +65,7 @@ struct Picked {
 }
 
 pub(crate) struct Presets {
-    dir: Option<PathBuf>,
+    dir: ContentDir,
     pub(crate) shelf: Shelf<StoredPreset>,
     pub(crate) saving: Option<Saving>,
     saved: Background<Saved>,
@@ -85,7 +87,7 @@ impl Presets {
     }
 
     pub(crate) fn dir(&self) -> Option<&Path> {
-        self.dir.as_deref()
+        self.dir.to_read()
     }
 
     pub(crate) fn in_flight(&self) -> bool {
@@ -98,32 +100,36 @@ impl Presets {
     }
 }
 
-fn file_key(preset: &PresetId) -> SourceId {
-    SourceId(preset.0.clone())
+fn record_of(preset: &PresetId) -> RecordFileName {
+    (preset.0.strip_prefix(PREFIX_OF_ONE_FOUND_BY_ITS_FILE))
+        .and_then(RecordFileName::of_a_file_called)
+        .unwrap_or_else(|| RecordFileName::from(&SourceId(preset.0.clone())))
+}
+
+fn found_by_its_file(record: &RecordFileName) -> PresetId {
+    let name = record.as_str();
+    PresetId(format!("{PREFIX_OF_ONE_FOUND_BY_ITS_FILE}{name}"))
 }
 
 fn delete_the_presets_off_the_shelf(dir: &Path, shelf: &Shelf<StoredPreset>) {
-    let kept: Vec<SourceId> = (shelf.added().iter())
-        .map(|i| file_key(&i.content.id))
+    let kept: HashSet<RecordFileName> = (shelf.added().iter())
+        .map(|i| record_of(&i.content.id))
         .collect();
     if let Err(e) = EditFiles::in_dir(dir.to_path_buf()).remove_all_but(&kept) {
         eprintln!("prism: can't delete old presets: {e}");
     }
 }
 
-fn presets_of_the_records_in(dir: &Path) -> std::io::Result<Vec<StoredPreset>> {
-    let files = EditFiles::in_dir(dir.to_path_buf());
-    let mut found = Vec::new();
-    for record in files.records()? {
-        let hash = record.file_stem().unwrap_or_default().to_string_lossy();
-        let id = PresetId(hash.into_owned());
-        files.move_to(&record, &file_key(&id))?;
-        found.push(StoredPreset {
-            id,
-            tools: Vec::new(),
-        });
-    }
-    Ok(found)
+fn presets_of_the_records_in(dir: &Path) -> std::io::Result<FoundAgain<StoredPreset>> {
+    let records = EditFiles::in_dir(dir.to_path_buf()).records_oldest_first()?;
+    let presets = records.iter().map(|record| StoredPreset {
+        id: found_by_its_file(record),
+        tools: Vec::new(),
+    });
+    Ok(FoundAgain {
+        contents: presets.collect(),
+        not_read: None,
+    })
 }
 
 fn empty_record() -> EditRecord {
@@ -143,7 +149,7 @@ pub(crate) fn read(
     }
     let dir = dir.ok_or("there is no app storage to read it from")?;
     EditFiles::in_dir(dir.to_path_buf())
-        .read(&file_key(preset))
+        .read(record_of(preset))
         .map_err(|e| e.to_string())?
         .ok_or("its file is missing")?
         .admit(eng)
@@ -151,11 +157,11 @@ pub(crate) fn read(
 }
 
 pub(crate) fn save_index(s: &mut State) {
-    if let Some(dir) = s.presets.dir.clone() {
+    if let Some(dir) = s.presets.dir.to_write() {
         write_index(
             &mut s.app_data.writer,
             SettingsFile::Presets,
-            dir,
+            dir.to_path_buf(),
             &s.presets.shelf,
         );
     }
@@ -222,14 +228,14 @@ pub(crate) fn save(s: &mut State) {
     let Some(saving) = s.presets.saving.take() else {
         return;
     };
-    let Some(dir) = s.presets.dir.clone() else {
+    let Some(dir) = s.presets.dir.to_write().map(Path::to_path_buf) else {
         s.toast_what_happened("No app storage to keep presets in", ToastKind::Error);
         return;
     };
     s.presets.saved.request(move || {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let id = PresetId(format!("{:x}", now.unwrap_or_default().as_nanos()));
-        let written = EditFiles::in_dir(dir).write(&file_key(&id), &saving.kept);
+        let written = EditFiles::in_dir(dir).write(record_of(&id), &saving.kept);
         Saved {
             name: saving.name,
             category: saving.category,
@@ -300,7 +306,7 @@ pub(crate) fn pick(s: &mut State, id: ShelfId) {
     let (Some(eng), Some(item)) = (s.engine.cloned(), s.presets.shelf.get(id)) else {
         return;
     };
-    let dir = s.presets.dir.clone();
+    let dir = s.presets.dir().map(Path::to_path_buf);
     let (preset, name) = (item.content.id.clone(), item.name.to_string());
     if of_the_photo(s).and_then(MaskStack::preset) == Some(&preset) {
         s.presets.picked.cancel();
@@ -444,12 +450,14 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
         ("Silver", None, vec![gray, (TONE, "tone.contrast", 45.0)]),
         ("Bright", None, vec![(TONE, "tone.exposure", 1.0)]),
     ];
-    let dir = s.presets.dir.clone().expect("a scene with app storage");
+    let dir = (s.presets.dir.to_write())
+        .expect("a scene with app storage")
+        .to_path_buf();
     for (at, (name, category, tools)) in made.into_iter().enumerate() {
         let id = PresetId(format!("{at:x}"));
         let kept = scene_preset(&eng, &photo, &tools);
         let files = EditFiles::in_dir(dir.clone());
-        files.write(&file_key(&id), &kept).expect("it is written");
+        files.write(record_of(&id), &kept).expect("it is written");
         let tools = names_of_the_tools_in(eng.registry(), &kept);
         let category = category.map(str::to_string);
         let stored = StoredPreset { id, tools };

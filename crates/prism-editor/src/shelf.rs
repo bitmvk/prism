@@ -1,5 +1,5 @@
 use crate::State;
-use crate::kept_file::KeptFile;
+use crate::kept_file::{KeptFile, Unread};
 use crate::settings_writer::SettingsFile;
 use prism_core::files::{Durability, write_atomic};
 use serde::de::DeserializeOwned;
@@ -286,81 +286,128 @@ pub(crate) struct ContentFiles<T> {
     pub(crate) kind: ShelfKind,
     pub(crate) one_without_a_name: &'static str,
     pub(crate) lost_with_the_index: &'static str,
-    pub(crate) list_again: fn(&Path) -> std::io::Result<Vec<T>>,
+    pub(crate) list_again: fn(&Path) -> std::io::Result<FoundAgain<T>>,
     pub(crate) delete_those_off_the_shelf: fn(&Path, &Shelf<T>),
 }
 
+pub(crate) struct FoundAgain<T> {
+    pub(crate) contents: Vec<T>,
+    pub(crate) not_read: Option<String>,
+}
+
+impl<T> Default for FoundAgain<T> {
+    fn default() -> Self {
+        Self {
+            contents: Vec::new(),
+            not_read: None,
+        }
+    }
+}
+
+pub(crate) enum ContentDir {
+    Absent,
+    OnlyRead(PathBuf),
+    ReadAndWritten(PathBuf),
+}
+
+impl ContentDir {
+    pub(crate) fn to_read(&self) -> Option<&Path> {
+        match self {
+            Self::Absent => None,
+            Self::OnlyRead(dir) | Self::ReadAndWritten(dir) => Some(dir),
+        }
+    }
+
+    pub(crate) fn to_write(&self) -> Option<&Path> {
+        match self {
+            Self::Absent | Self::OnlyRead(_) => None,
+            Self::ReadAndWritten(dir) => Some(dir),
+        }
+    }
+}
+
 pub(crate) struct OpenedShelf<T> {
-    pub(crate) dir: Option<PathBuf>,
+    pub(crate) dir: ContentDir,
     pub(crate) shelf: Shelf<T>,
     pub(crate) warning: Option<String>,
 }
 
 impl<T: Serialize + DeserializeOwned> ContentFiles<T> {
     pub(crate) fn open_shelf(&self, dir: Option<PathBuf>) -> OpenedShelf<T> {
-        let empty = |dir, warning| OpenedShelf {
-            dir,
-            shelf: Shelf::default(),
-            warning,
-        };
         let Some(dir) = dir else {
-            return empty(None, None);
+            return OpenedShelf {
+                dir: ContentDir::Absent,
+                shelf: Shelf::default(),
+                warning: None,
+            };
         };
-        let list = format!("{} list", self.kind.one());
         let unread = match KeptFile::read(&dir.join(INDEX_FILE)) {
             KeptFile::Read(shelf) => {
                 (self.delete_those_off_the_shelf)(&dir, &shelf);
                 return OpenedShelf {
-                    dir: Some(dir),
+                    dir: ContentDir::ReadAndWritten(dir),
                     shelf,
                     warning: None,
                 };
             }
             KeptFile::Missing => None,
-            KeptFile::Unread(unread) if unread.a_new_one_may_take_its_place() => {
-                Some(unread.warning(&list))
-            }
-            KeptFile::Unread(unread) => return empty(None, Some(unread.warning(&list))),
+            KeptFile::Unread(unread) => Some(unread),
         };
-        match self.shelf_of_the_files_in(&dir) {
-            Ok(shelf) if shelf.added.is_empty() => empty(Some(dir), unread),
-            Ok(shelf) => {
-                let started = unread.unwrap_or_else(|| {
-                    format!("Your {list} was missing, so a new one was started")
-                });
-                OpenedShelf {
-                    dir: Some(dir),
-                    shelf,
-                    warning: Some(format!(
-                        "{started}. Your {} are in it, without their {}",
-                        self.kind.several(),
-                        self.lost_with_the_index
-                    )),
-                }
-            }
-            Err(why) => empty(
-                None,
-                Some(format!(
-                    "Your {} couldn't be listed again, so nothing new is kept: {why}",
-                    self.kind.several()
-                )),
-            ),
-        }
+        self.open_without_an_index(dir, unread)
     }
 
-    fn shelf_of_the_files_in(&self, dir: &Path) -> std::io::Result<Shelf<T>> {
+    fn open_without_an_index(&self, dir: PathBuf, unread: Option<Unread>) -> OpenedShelf<T> {
+        let list = format!("{} list", self.kind.one());
+        let several = self.kind.several();
+        let index_warning = unread.as_ref().map(|unread| unread.warning(&list));
+        let found = (self.list_again)(&dir).unwrap_or_else(|e| FoundAgain {
+            contents: Vec::new(),
+            not_read: Some(e.to_string()),
+        });
         let mut shelf = Shelf::default();
-        for (number, content) in (1..).zip((self.list_again)(dir)?) {
-            shelf.add(
-                format!("{} {number}", self.one_without_a_name),
-                None,
-                content,
-            );
+        for (number, content) in (1..).zip(found.contents) {
+            let name = format!("{} {number}", self.one_without_a_name);
+            shelf.add(name, None, content);
         }
-        if !shelf.added.is_empty() {
-            write_index_now(dir, &shelf)?;
+        if unread.is_some_and(|unread| !unread.a_new_one_may_take_its_place()) {
+            return OpenedShelf {
+                dir: ContentDir::OnlyRead(dir),
+                shelf,
+                warning: index_warning,
+            };
         }
-        Ok(shelf)
+        let written = match found.not_read {
+            Some(why) => Err(why),
+            None if shelf.added.is_empty() => Ok(()),
+            None => write_index_now(&dir, &shelf).map_err(|e| e.to_string()),
+        };
+        if let Err(why) = written {
+            let failure =
+                format!("Your {several} couldn't be listed again, so nothing new is kept: {why}");
+            let warnings: Vec<String> = index_warning.into_iter().chain([failure]).collect();
+            return OpenedShelf {
+                dir: ContentDir::OnlyRead(dir),
+                shelf,
+                warning: Some(warnings.join(". ")),
+            };
+        }
+        let warning = match shelf.added.is_empty() {
+            true => index_warning,
+            false => {
+                let started = index_warning.unwrap_or_else(|| {
+                    format!("Your {list} was missing, so a new one was started")
+                });
+                let lost = self.lost_with_the_index;
+                Some(format!(
+                    "{started}. Your {several} are in it, without their {lost}"
+                ))
+            }
+        };
+        OpenedShelf {
+            dir: ContentDir::ReadAndWritten(dir),
+            shelf,
+            warning,
+        }
     }
 }
 

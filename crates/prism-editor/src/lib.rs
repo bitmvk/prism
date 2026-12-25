@@ -16,7 +16,7 @@ use prism_core::params::{
     Curve, ParamKind, ParamPath, ParamSpec, ParamUnit, ParamValue, Params, PathSeg, WheelVal,
 };
 use prism_core::tool::{
-    Category, Ctx, Hook, HookOutcome, InputKind, LineGuides, ToolDef, ToolId, ToolKind, ToolOutput,
+    Category, Ctx, Hook, InputKind, LineGuides, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use prism_core::{Engine, GpuContext, Instance, Registry};
 use rune::tok::{self, TextStyle, type_};

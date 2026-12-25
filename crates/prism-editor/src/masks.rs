@@ -1966,13 +1966,8 @@ fn edit_layer_live(s: &mut State, layer: InstanceId, f: impl FnOnce(&mut RecordE
     s.apply_a_step_the_mask_overlay_draws_without_rendering_the_photo(layer, f);
 }
 
-fn brush_radius_pt(
-    params: &Params,
-    zoom: &crate::ZoomView,
-    stage: StageSize,
-    aspect: crate::geometry::Aspect,
-) -> f32 {
-    let fit = zoom.fit_rect(stage, aspect);
+fn brush_radius_pt(params: &Params, stage: StageSize, aspect: crate::geometry::Aspect) -> f32 {
+    let fit = crate::stage::fit_in(stage, aspect);
     params.at_as::<f32>(param_path!("size")).unwrap_or(0.0) * fit.size.width.max(fit.size.height)
 }
 
@@ -1993,7 +1988,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut 
     let stage = StageSize::of_dragged(d);
     let at = StagePt::at_drag(d);
     let radius = current_layer(s)
-        .map(|(_, l, _)| brush_radius_pt(l.source.params(), &s.zoom(), stage, aspect))
+        .map(|(_, l, _)| brush_radius_pt(l.source.params(), stage, aspect))
         .unwrap_or(0.0);
     s.masks.cursor.set([at.x - radius, at.y - radius]);
     match d.phase {
@@ -2067,7 +2062,7 @@ fn begin_stroke(
             .edit_strokes(&mut scratch, &key, cleared)
             .expect("the key holds this tool's strokes");
     }
-    let radius = brush_radius_pt(l.source.params(), &s.zoom(), stage, aspect);
+    let radius = brush_radius_pt(l.source.params(), stage, aspect);
     if let Some(ParamKind::Float { min, max, .. }) =
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)
         && let Some(r) = tool_length(&map, &eng, at, radius, img)

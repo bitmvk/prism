@@ -4,10 +4,10 @@ use crate::kept_file::{KeptFile, an_earlier_one_was_set_aside};
 use crate::open::RawDefaults;
 use crate::state::EngineEpoch;
 use cleanup::{Cleanup, Plan};
-pub(crate) use edit_files::EditFiles;
+pub(crate) use edit_files::{EditFiles, RecordFileName};
 pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
-use prism_core::files::{Durability, StagedWrite, write_atomic};
+use prism_core::files::{Durability, StagedWrite, remove_file_if_there, write_atomic};
 use prism_core::io::IoError;
 use prism_core::poison;
 use serde::{Deserialize, Serialize};
@@ -877,6 +877,7 @@ fn photo_and_bucket_of_the_thumb_file(name: &str) -> Option<(PhotoId, u32)> {
     Some((PhotoId(id.parse().ok()?), bucket))
 }
 
+const AN_IMPORT_ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 const A_THUMB_STAYS_RECENTLY_USED_FOR: std::time::Duration =
     std::time::Duration::from_secs(60 * 60);
 
@@ -2028,11 +2029,13 @@ impl Library {
         if !self.other_copies_may_be_of_a_lost_library {
             plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
                 let name = e.file_name().to_string_lossy().into_owned();
-                let older_than_this_launch = e
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|t| t < started);
-                if older_than_this_launch && !copies.contains(&name) {
+                let changed = e.metadata().and_then(|m| m.modified());
+                let no_import_is_adding_it = changed.is_ok_and(|at| {
+                    started
+                        .duration_since(at)
+                        .is_ok_and(|age| age > AN_IMPORT_ENDS_WITHIN)
+                });
+                if no_import_is_adding_it && !copies.contains(&name) {
                     remove_file(&e.path());
                 }
             });
@@ -2058,15 +2061,8 @@ impl Library {
     }
 }
 
-fn remove_unless_gone(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
-
 fn remove_file(path: &Path) {
-    if let Err(e) = remove_unless_gone(path) {
+    if let Err(e) = remove_file_if_there(path) {
         eprintln!("prism: can't delete {}: {e}", path.display());
     }
 }
@@ -2138,13 +2134,8 @@ fn encode_thumb(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String>
 }
 
 pub(crate) fn write_thumb(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
-    StagedWrite::beside(
-        path,
-        &encode_thumb(width, height, rgba)?,
-        Durability::LeftToTheSystem,
-    )
-    .and_then(StagedWrite::put_in_place)
-    .map_err(|e| e.to_string())
+    let jpeg = encode_thumb(width, height, rgba)?;
+    write_atomic(path, &jpeg, Durability::LeftToTheSystem).map_err(|e| e.to_string())
 }
 
 pub(crate) fn read_thumb(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
@@ -3594,10 +3585,20 @@ pub(crate) mod tests {
         lib.flush();
         let originals = dir.join(LIBRARY_DIR).join(COPIED_ORIGINALS_DIR);
         std::fs::create_dir_all(&originals).unwrap();
-        std::fs::write(originals.join("a.jpg"), b"copied, then the app was ended").unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        let now = std::time::SystemTime::now();
+        let hour = Duration::from_secs(60 * 60);
+        for (name, copied_at) in [
+            ("a.jpg", now - 25 * hour),
+            ("being-imported.jpg", now - 23 * hour),
+            ("from-the-future.jpg", now + 48 * hour),
+        ] {
+            let file = std::fs::File::create(originals.join(name)).unwrap();
+            file.set_modified(copied_at).unwrap();
+        }
         start().flush();
         assert!(!originals.join("a.jpg").exists());
+        assert!(originals.join("being-imported.jpg").exists());
+        assert!(originals.join("from-the-future.jpg").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

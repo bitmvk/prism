@@ -3,7 +3,7 @@ use crate::kept_file::KeptFile;
 use crate::settings::Settings;
 use crate::settings_writer::{SettingsFile, SettingsWriter};
 use prism_core::Engine;
-use prism_core::files::{Durability, write_atomic};
+use prism_core::files::{Durability, remove_file_if_there, write_atomic};
 use prism_core::poison;
 use prism_tools::lensfun::{self, IndexedDb};
 use rune::prefs::{Prefs, PrefsError};
@@ -151,16 +151,18 @@ impl AppData {
             .collect();
         lens_profiles.sort_by(|a, b| a.name.cmp(&b.name));
         let file = dir.join(SETTINGS_FILE);
-        let warning = match KeptFile::<SettingsByKey>::read(&file) {
-            KeptFile::Unread(unread) => Some(unread.warning("settings file")),
-            KeptFile::Missing | KeptFile::Read(_) => None,
+        let (may_be_written, warning) = match KeptFile::<SettingsByKey>::read(&file) {
+            KeptFile::Unread(unread) => (
+                unread.a_new_one_may_take_its_place(),
+                Some(unread.warning("settings file")),
+            ),
+            KeptFile::Missing | KeptFile::Read(_) => (true, None),
         };
-        let prefs = Prefs::at(file);
-        let kept = KeptSettings::load(&prefs);
+        let prefs = may_be_written.then(|| Prefs::at(file));
         Self {
             dir: Some(dir.to_path_buf()),
-            on_disk: Some(Arc::new(Mutex::new(SettingsOnDisk { prefs }))),
-            kept,
+            kept: prefs.as_ref().map(KeptSettings::load).unwrap_or_default(),
+            on_disk: prefs.map(|prefs| Arc::new(Mutex::new(SettingsOnDisk { prefs }))),
             writer: SettingsWriter::new(wake),
             lens_profiles,
             warning,
@@ -257,12 +259,8 @@ impl AppData {
             return Err("invalid file name".into());
         }
         if let Some(dir) = &self.dir {
-            match std::fs::remove_file(dir.join(LENS_DIR).join(name)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("can't delete it: {e}"));
-                }
-                _ => {}
-            }
+            remove_file_if_there(&dir.join(LENS_DIR).join(name))
+                .map_err(|e| format!("can't delete it: {e}"))?;
         }
         self.lens_profiles.retain(|f| f.name != name);
         Ok(())
@@ -373,6 +371,26 @@ mod tests {
         let load = || crate::State::with_media(Some(&dir), crate::media::for_tests());
         assert!(crate::app_tests::toast_text(&load()).starts_with("Your settings file"));
         assert!(load().toasts.shown().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_can_not_be_read_is_never_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::library::tests::temp_dir("settings-unreadable");
+        let file = dir.join(SETTINGS_FILE);
+        let saved = br#"{"linked_folders": ["content://linked"]}"#;
+        std::fs::write(&file, saved).unwrap();
+        let allow = |mode| std::fs::set_permissions(&file, PermissionsExt::from_mode(mode));
+        allow(0o000).unwrap();
+        let mut data = AppData::load(Some(&dir), &AppWake::default());
+        assert!(data.warning.is_some());
+        allow(0o600).unwrap();
+        a_change_to_each_kept_field()[0](&mut data.kept);
+        data.write_the_kept_settings();
+        assert!(data.writer.flush(0.0).is_empty());
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
