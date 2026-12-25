@@ -1778,7 +1778,7 @@ pub(crate) fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &Ma
     masks.into_iter()
 }
 
-fn pin_keys(s: &mut State) -> &[PinKey] {
+fn refresh_pin_keys(s: &mut State) {
     let session_id = s.session.id();
     let of = Some((
         s.session.doc.drawn_version(),
@@ -1794,7 +1794,6 @@ fn pin_keys(s: &mut State) -> &[PinKey] {
         };
         s.masks.pin_keys_of = of;
     }
-    &s.masks.pin_keys
 }
 
 fn pins_visible(s: &State) -> bool {
@@ -1813,11 +1812,22 @@ fn land_pin(s: &mut State, asked: Option<PinKey>, r: Result<Pin, String>) -> boo
             None => return false,
         },
     };
-    if !pin_keys(s).contains(&pin.key) {
+    refresh_pin_keys(s);
+    if !s.masks.pin_keys.contains(&pin.key) {
         return false;
     }
     s.masks.pins.insert(pin.key.mask, pin);
     true
+}
+
+fn keys_without_a_current_pin(s: &mut State) -> Vec<PinKey> {
+    refresh_pin_keys(s);
+    let (keys, pins) = (&s.masks.pin_keys, &mut s.masks.pins);
+    pins.retain(|mask, _| keys.iter().any(|k| k.mask == *mask));
+    keys.iter()
+        .filter(|k| pins.get(&k.mask).is_none_or(|pin| pin.key != **k))
+        .copied()
+        .collect()
 }
 
 fn poll_pins(s: &mut State) -> bool {
@@ -1829,20 +1839,18 @@ fn poll_pins(s: &mut State) -> bool {
     if !pins_visible(s) || s.session.doc.history().in_gesture() {
         return changed;
     }
-    let mut keys = pin_keys(s).to_vec();
+    let mut missing = keys_without_a_current_pin(s);
+    if missing.is_empty() {
+        return changed;
+    }
     let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.rec()) else {
         return changed;
     };
     let selected = s.masks.open_mask();
-    keys.sort_by_key(|k| Some(k.mask) != selected);
-    let live: Vec<InstanceId> = keys.iter().map(|k| k.mask).collect();
-    s.masks.pins.retain(|id, _| live.contains(id));
+    missing.sort_by_key(|k| Some(k.mask) != selected);
     let mut found = Vec::new();
     let mut render = None;
-    for key in keys {
-        if s.masks.pins.get(&key.mask).is_some_and(|p| p.key == key) {
-            continue;
-        }
+    for key in missing {
         let Some(m) = top_masks(rec).find(|m| m.id() == key.mask) else {
             continue;
         };
