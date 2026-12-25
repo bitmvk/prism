@@ -333,8 +333,7 @@ impl<'a> Exec<'a> {
                             };
                             img = self.run_geometry(&group, &img, out_frame, out_region)?;
                         } else {
-                            let out =
-                                self.run_pixel(&group, &img, false, false, self.pass.scale)?;
+                            let out = self.run_pixel(&group, &img, self.pass.scale)?;
                             img = FramePixels { img: out, ..img };
                         }
                     } else {

@@ -479,10 +479,14 @@ pub(crate) fn open_photo_here(
 
 const EMBEDDED_PREVIEW_THREAD: &str = "embedded preview";
 
-fn send_the_embedded_preview_beside_the_decode(file: Arc<Vec<u8>>, run: OpenRun) {
+fn send_the_embedded_preview_beside_the_decode(
+    file: Arc<Vec<u8>>,
+    handle: FileHandle,
+    run: OpenRun,
+) {
     let spawned = crate::test_seam::spawn(EMBEDDED_PREVIEW_THREAD, move || {
         crate::test_seam::reached(crate::test_seam::At::EmbeddedPreviewStarted);
-        send_the_embedded_preview(file, &run);
+        send_the_embedded_preview(file, &handle, &run);
         crate::test_seam::reached(crate::test_seam::At::EmbeddedPreviewFinished);
     });
     if let Err(e) = spawned {
@@ -490,13 +494,17 @@ fn send_the_embedded_preview_beside_the_decode(file: Arc<Vec<u8>>, run: OpenRun)
     }
 }
 
-fn send_the_embedded_preview(file: Arc<Vec<u8>>, run: &OpenRun) {
+fn send_the_embedded_preview(file: Arc<Vec<u8>>, handle: &FileHandle, run: &OpenRun) {
     let awaited = || run.embedded.is_awaited();
     let Some(_one_at_a_time) = run.turns.previewing.take_while(awaited) else {
         return;
     };
     crate::test_seam::note(crate::test_seam::Seen::EmbeddedPreviewDecoded);
-    let preview = prism_core::raw::embedded_preview_at_least(file, PREVIEW_LONG_EDGE as u32);
+    let preview = prism_core::raw::embedded_preview_at_least(
+        file,
+        || handle.read_bytes().ok().map(Arc::new),
+        PREVIEW_LONG_EDGE as u32,
+    );
     let Ok(Some((size, rgba))) = preview else {
         return;
     };
@@ -603,7 +611,7 @@ fn open_photo_with_inner(
         false => None,
     };
     if (read_to_decide_on_the_preview.as_ref()).is_some_and(|saved| !saved.holds_a_tool()) {
-        send_the_embedded_preview_beside_the_decode(bytes.clone(), run.clone());
+        send_the_embedded_preview_beside_the_decode(bytes.clone(), handle.clone(), run.clone());
     }
     let released = earlier_releases
         .wait_while(|| !run.life.ended())

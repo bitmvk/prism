@@ -1,4 +1,3 @@
-use crate::kept_file::files_oldest_first;
 use prism_core::files::{Durability, write_atomic};
 use prism_core::params::BlobRef;
 use prism_core::tool::{Blob, BlobData};
@@ -16,12 +15,10 @@ pub(crate) struct BlobFileKind {
 }
 
 impl BlobFileKind {
-    pub(crate) fn names_in(self, dir: &Path) -> std::io::Result<Vec<BlobRef>> {
-        Ok(files_oldest_first(dir)?
-            .into_iter()
-            .filter(|path| path.extension().is_some_and(|e| e == self.extension))
-            .filter_map(|path| Some(BlobRef(path.file_stem()?.to_str()?.to_string())))
-            .collect())
+    pub(crate) fn name_of(self, file: &Path) -> Option<BlobRef> {
+        let is_of_this_kind = file.extension().is_some_and(|e| e == self.extension);
+        let name = file.file_stem()?.to_str()?;
+        is_of_this_kind.then(|| BlobRef(name.to_string()))
     }
 
     pub(crate) fn width_of(self, dir: &Path, name: &BlobRef) -> std::io::Result<Option<u32>> {

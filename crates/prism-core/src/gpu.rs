@@ -164,36 +164,29 @@ struct PipelinesOnDisk {
 
 #[cfg(feature = "test-util")]
 fn headless_instance() -> wgpu::Instance {
-    #[allow(unused_mut)]
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    #[cfg(target_os = "android")]
-    {
-        desc.backends = wgpu::Backends::VULKAN;
-    }
-    wgpu::Instance::new(desc)
+    let from_env = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    let backends = match cfg!(target_os = "android") {
+        true => wgpu::Backends::VULKAN,
+        false => from_env.backends,
+    };
+    wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..from_env
+    })
 }
 
 impl GpuContext {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
-        let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        device.on_uncaptured_error(Arc::new(|e: wgpu::Error| {
+        let gpu = Self::shared(device, queue);
+        (gpu.device).on_uncaptured_error(Arc::new(|e: wgpu::Error| {
             eprintln!("prism: uncaptured GPU error: {e}")
         }));
-        let flag = lost.clone();
-        device.set_device_lost_callback(move |_reason, msg| {
+        let lost = gpu.device_lost.clone();
+        gpu.device.set_device_lost_callback(move |_reason, msg| {
             eprintln!("prism: GPU device lost: {msg}");
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            lost.store(true, std::sync::atomic::Ordering::SeqCst);
         });
-        Self {
-            device,
-            queue,
-            device_lost: lost,
-            counters: Arc::default(),
-            frames_in_flight: Arc::default(),
-            staging: Arc::default(),
-            shared_by_every_test_of_the_process: false,
-            pipelines_on_disk: PipelinesOnDisk::default(),
-        }
+        gpu
     }
 
     pub fn keeping_pipelines_in(self, cache: Option<wgpu::PipelineCache>) -> Self {
@@ -1549,11 +1542,6 @@ fn entry(binding: u32, b: &Bind) -> wgpu::BindGroupLayoutEntry {
             access: wgpu::StorageTextureAccess::ReadWrite,
             format: *f,
             view_dimension: wgpu::TextureViewDimension::D2,
-        },
-        Bind::StorageRead => wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
-            has_dynamic_offset: false,
-            min_binding_size: None,
         },
     };
     wgpu::BindGroupLayoutEntry {

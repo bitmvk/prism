@@ -76,20 +76,9 @@ pub(crate) fn proxy_content_key(
     working_inputs: &WorkingInputs,
     res: RunView,
 ) -> Key<ProxyContentKey> {
-    let hash_without_id = |i: &Instance| {
-        (
-            i.tool(),
-            i.tool_version(),
-            res.runs(i),
-            i.params(),
-            i.opacity(),
-            i.blend(),
-        )
-            .content_hash()
-    };
-    let raw_ignoring_ids = res.record().raw().map_or(0, |r| {
-        r.tools.iter().fold(hash_without_id(&r.demosaic), |h, t| {
-            mix(h, hash_without_id(t))
+    let raw_ignoring_ids = res.record().raw().map_or(0, |raw| {
+        (raw.tools.iter()).fold(res.key_without_its_id(&raw.demosaic), |h, t| {
+            mix(h, res.key_without_its_id(t))
         })
     });
     working_inputs.developed_by(raw_ignoring_ids).key(())
@@ -312,7 +301,7 @@ impl<'a> Exec<'a> {
                             let key = self.mosaic_key(sreg, MosaicStep::ReadBy(&raw_tools[..k]));
                             self.run_graph(t, &linear, None, PlannedAt::SourceScale, Some(&key))?
                         }
-                        None => self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?,
+                        None => self.run_pixel(&[t], &linear, ReadScale::SOURCE)?,
                     };
                     linear = FramePixels { img, ..linear };
                 }
@@ -456,22 +445,36 @@ impl<'a> Exec<'a> {
         )
     }
 
-    pub(super) fn develop(&mut self, full: Region, scale: ReadScale) -> Result<FramePixels> {
-        let tiles = self.develop_tiles(full, scale)?;
+    fn each_developed_tile(
+        &mut self,
+        tiles: Vec<(Region, Region)>,
+        scale: ReadScale,
+        mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>,
+    ) -> Result<()> {
         let kept = self.uploads_worth_keeping(&tiles, scale);
-        if let [(tile, sreg)] = tiles[..] {
-            return self.base(tile, sreg, scale, kept);
-        }
-        let whole = self.texture(full.size(), crate::wgsl::WORKING, "base");
         for (tile, sreg) in tiles {
-            let b = self.base(tile, sreg, scale, kept)?;
-            let at = [tile.x - full.x, tile.y - full.y];
-            self.work.copy(&b.img, &whole, at);
-            drop(b);
+            let developed = self.base(tile, sreg, scale, kept)?;
+            sink(self, &developed, tile)?;
+            drop(developed);
             self.submit();
             self.ctx.let_waiting_interactive_renders_go_first();
             self.stop_if_stale()?;
         }
+        Ok(())
+    }
+
+    pub(super) fn develop(&mut self, full: Region, scale: ReadScale) -> Result<FramePixels> {
+        let tiles = self.develop_tiles(full, scale)?;
+        if let [(tile, sreg)] = tiles[..] {
+            let kept = self.uploads_worth_keeping(&tiles, scale);
+            return self.base(tile, sreg, scale, kept);
+        }
+        let whole = self.texture(full.size(), crate::wgsl::WORKING, "base");
+        self.each_developed_tile(tiles, scale, |ex, developed, tile| {
+            let at = [tile.x - full.x, tile.y - full.y];
+            ex.work.copy(&developed.img, &whole, at);
+            Ok(())
+        })?;
         Ok(FramePixels {
             img: whole,
             frame: source_frame(self.pass.src.size),
@@ -481,16 +484,9 @@ impl<'a> Exec<'a> {
 
     pub(super) fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
         let tiles = self.develop_tiles(full, scale)?;
-        let kept = self.uploads_worth_keeping(&tiles, scale);
-        for (tile, sreg) in tiles {
-            let b = self.base(tile, sreg, scale, kept)?;
-            self.stamp_into(&b, dst, tile)?;
-            drop(b);
-            self.submit();
-            self.ctx.let_waiting_interactive_renders_go_first();
-            self.stop_if_stale()?;
-        }
-        Ok(())
+        self.each_developed_tile(tiles, scale, |ex, developed, tile| {
+            ex.stamp_into(developed, dst, tile)
+        })
     }
 
     pub(super) fn get_or_build_proxy(&mut self) -> Result<Img> {

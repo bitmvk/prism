@@ -98,9 +98,7 @@ impl<'a> Exec<'a> {
         }
         let img = match &def.kind {
             ToolKind::RangeMask { .. } => self.range_mask(ms, inst, input)?,
-            kind if kind.is_pixel_shader() => {
-                self.run_pixel(&[inst], input, false, true, self.pass.scale)?
-            }
+            kind if kind.is_pixel_shader() => self.run_pixel(&[inst], input, self.pass.scale)?,
             _ => self.run_graph(inst, input, None, PlannedAt::LayoutScale, input_key)?,
         };
         if let (Some(k), Some(input_key)) = (key, input_key) {
@@ -164,12 +162,6 @@ impl<'a> Exec<'a> {
                 *key != param && (is_a_blob || read_by_the_dabs(key))
             })
             .collect();
-        let mut blob_contents = Vec::new();
-        for value in inst.params().values() {
-            value.for_each_blob_ref(&mut |blob| {
-                blob_contents.push(self.rec().blobs().content_of(blob));
-            });
-        }
         let raster_inputs = (
             (
                 inst.id(),
@@ -179,7 +171,7 @@ impl<'a> Exec<'a> {
                 inst.blend(),
             ),
             others,
-            blob_contents,
+            self.res.contents_of_the_blobs_of(inst),
             (input.frame.pt, self.pass.scale.bits(), region),
             self.pass.shared_content_tools_may_read,
         );
@@ -313,26 +305,12 @@ impl<'a> Exec<'a> {
         Ok(bytes)
     }
 
-    pub(super) fn layers_key(&self, mask: &Mask) -> u64 {
-        let layers = (mask.layers.iter())
-            .map(|l| {
-                (
-                    self.res.instance_key(&l.source),
-                    l.combine,
-                    l.density,
-                    l.invert,
-                )
-            })
-            .collect::<Vec<_>>();
-        ("the combined layers", layers).content_hash()
-    }
-
     fn keys_before_each_modifier_and_after_all(
         &self,
         mask: &Mask,
         input_key: &Key<FrameKey>,
     ) -> Vec<Key<FrameKey>> {
-        let combined = input_key.then(self.layers_key(mask));
+        let combined = input_key.then(self.res.layers_key(mask));
         std::iter::once(combined.clone())
             .chain(mask.modifiers.iter().scan(combined, |before, m| {
                 *before = before.then(self.res.instance_key(m));
@@ -541,22 +519,6 @@ impl<'a> Exec<'a> {
         }
     }
 
-    pub(super) fn entries_read_coverage(&self, entries: &[StackEntry]) -> Result<bool> {
-        for e in entries {
-            let reads = match e {
-                StackEntry::Tool(t) => {
-                    self.res.runs(t)
-                        && (self.res.tool(t)?.kind.graph()).is_some_and(|g| g.reads_coverage())
-                }
-                StackEntry::Masked(ms) => ms.enabled && self.entries_read_coverage(ms.entries())?,
-            };
-            if reads {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     fn masked_entries(
         &mut self,
         ms: &MaskStack,
@@ -565,7 +527,9 @@ impl<'a> Exec<'a> {
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Flow> {
         let covering = match evaluated {
-            Some(evaluated) if self.entries_read_coverage(ms.entries())? => Some(&evaluated.mask),
+            Some(evaluated) if self.res.entries_read_coverage(ms.entries()) => {
+                Some(&evaluated.mask)
+            }
             _ => None,
         };
         let entries_run_on_a_plate = evaluated.is_some_and(|e| e.plate.is_some());
@@ -584,7 +548,7 @@ impl<'a> Exec<'a> {
         };
         let around = self.pass.coverage.clone();
         let covered = self.coverage_within(around.as_ref(), covering, ms.mask.invert, input)?;
-        let key_under_the_mask = input_key.map(|k| k.then(self.mask_key(&ms.mask)));
+        let key_under_the_mask = input_key.map(|k| k.then(self.res.mask_key(&ms.mask)));
         self.pass.coverage = Some(covered);
         let flow = self.stack(
             ms.entries(),
@@ -596,19 +560,6 @@ impl<'a> Exec<'a> {
         flow
     }
 
-    fn mask_key(&self, mask: &Mask) -> u64 {
-        let modifiers = (mask.modifiers.iter())
-            .map(|m| self.res.instance_key(m))
-            .collect::<Vec<_>>();
-        (
-            "the finished mask",
-            self.layers_key(mask),
-            modifiers,
-            mask.invert,
-        )
-            .content_hash()
-    }
-
     fn coverage_within(
         &mut self,
         around: Option<&Img>,
@@ -616,28 +567,17 @@ impl<'a> Exec<'a> {
         invert: bool,
         input: &FramePixels,
     ) -> Result<Img> {
-        let out = self.texture(mask.size, wgpu::TextureFormat::R32Float, "coverage");
         let combine = match around {
             Some(_) => Combine::Intersect,
             None => Combine::Add,
         };
-        self.internal(
-            MaskCombineParams {
-                mode: combine.code(),
-                density: 1.0,
-                has_layers_before: around.is_some() as u32,
-                invert: invert as u32,
-            },
-            input,
-            self.site_of(input, self.pass.scale),
-            &[
-                Res::Tex(around.unwrap_or(mask)),
-                Res::Tex(mask),
-                Res::Tex(&out),
-            ],
-            out.size,
-        )?;
-        Ok(out)
+        let params = MaskCombineParams {
+            mode: combine.code(),
+            density: 1.0,
+            has_layers_before: around.is_some() as u32,
+            invert: invert as u32,
+        };
+        self.combined(around, mask, params, input)
     }
 
     pub(super) fn run_mask_stack(
@@ -652,7 +592,7 @@ impl<'a> Exec<'a> {
         }
         if stops_inside(stop, ms) {
             let needs_the_mask =
-                self.entries_read_coverage(ms.entries())? || self.decontaminates(ms)?;
+                self.res.entries_read_coverage(ms.entries()) || self.decontaminates(ms)?;
             let evaluated = match needs_the_mask {
                 true => Some(self.eval_mask(ms, input, input_key)?),
                 false => None,

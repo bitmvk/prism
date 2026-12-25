@@ -34,11 +34,11 @@ pub struct Region {
     pub h: i32,
 }
 
-fn floor_to(v: i32, a: i32) -> i32 {
+pub(super) fn floor_to(v: i32, a: i32) -> i32 {
     v.div_euclid(a) * a
 }
 
-fn ceil_to(v: i32, a: i32) -> i32 {
+pub(super) fn ceil_to(v: i32, a: i32) -> i32 {
     -(-v).div_euclid(a) * a
 }
 

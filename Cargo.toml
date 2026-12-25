@@ -25,13 +25,27 @@ half = { version = "2", features = ["bytemuck"] }
 bytemuck = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-toml = "0.9"
+toml = "0.8"
 regex = "1"
 pollster = "0.4"
 thiserror = "2"
-base64 = "0.22"
-rune = { git = "https://github.com/anomalyco/rune", rev = "99b2fe6b00d53ced0b412416e6c896c7829e3fa8" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "99b2fe6b00d53ced0b412416e6c896c7829e3fa8" }
+base64 = "0.23"
+rune = { git = "https://github.com/anomalyco/rune", rev = "99b2fe6b00d53ced0b412416e6c896c7829e3fa8", default-features = false, features = [
+    "accessibility",
+    "cpu-boot",
+    "embedded-fonts",
+    "icons",
+    "json",
+    "layer-effects",
+    "partial-damage",
+    "png",
+    "retained-paint",
+    "text-edit",
+    "text-full",
+    "virtual-list",
+    "wgsl-compiler",
+] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "99b2fe6b00d53ced0b412416e6c896c7829e3fa8", default-features = false }
 
 [profile.dev]
 debug = 0
@@ -141,7 +155,6 @@ rune-codecs = { opt-level = 3 }
 rune-deflate = { opt-level = 3 }
 rune-gpu = { opt-level = 3 }
 rune-image = { opt-level = 3 }
-rune-jpeg = { opt-level = 3 }
 rune-layout = { opt-level = 3 }
 rune-paint = { opt-level = 3 }
 rune-render-core = { opt-level = 3 }
@@ -155,7 +168,6 @@ rune-text-raster = { opt-level = 3 }
 rune-text-types = { opt-level = 3 }
 rune-transfer = { opt-level = 3 }
 rune-vector = { opt-level = 3 }
-rune-webp = { opt-level = 3 }
 rune-wgsl = { opt-level = 3 }
 sha2 = { opt-level = 3 }
 simd-adler32 = { opt-level = 3 }
@@ -193,7 +205,6 @@ rune-present = { opt-level = "s" }
 rune-preview = { opt-level = "s" }
 rune-runtime-a11y = { opt-level = "s" }
 rune-shell = { opt-level = "s" }
-rune-spell = { opt-level = "s" }
 rune-svg = { opt-level = "s" }
 rune-text = { opt-level = "s" }
 serde = { opt-level = "s" }

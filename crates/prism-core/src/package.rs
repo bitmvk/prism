@@ -322,17 +322,12 @@ struct PassManifest {
 #[derive(Deserialize)]
 #[serde(
     untagged,
+    deny_unknown_fields,
     expecting = "`when` is a list of param paths or `{ hook = true }`"
 )]
 enum WhenManifest {
     AnyChanged(Vec<ParamPath>),
-    Hook(FromTheHook),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FromTheHook {
-    hook: bool,
+    Hook { hook: bool },
 }
 
 #[derive(Deserialize)]
@@ -568,12 +563,10 @@ fn when(
             }
             Ok(When::AnyChanged(paths))
         }
-        Some(WhenManifest::Hook(FromTheHook { hook: true })) => Ok(When::Hook),
-        Some(WhenManifest::Hook(FromTheHook { hook: false })) => {
-            Err(PackageError::Invalid(format!(
-                "pass `{pass}`: `when = {{ hook = false }}` says nothing; leave `when` out of a pass that always runs"
-            )))
-        }
+        Some(WhenManifest::Hook { hook: true }) => Ok(When::Hook),
+        Some(WhenManifest::Hook { hook: false }) => Err(PackageError::Invalid(format!(
+            "pass `{pass}`: `when = {{ hook = false }}` says nothing; leave `when` out of a pass that always runs"
+        ))),
     }
 }
 

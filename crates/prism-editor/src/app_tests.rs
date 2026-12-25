@@ -1082,7 +1082,7 @@ fn open_crop_of(
     settle(rt, "cropped", idle);
     rt.frame(0.0);
     settle(rt, "crop view render", |s| {
-        idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.fit.crop_view() == Some(CropView(id))
     });
     rt.frame(0.0);
     let stage = element_rect(rt, crate::stage::keys::PREVIEW);

@@ -17,13 +17,14 @@ mod warm;
 
 pub(crate) use display_mips::mip_zero_view;
 pub(crate) use encode::display_format_of;
-pub(crate) use encode::{EncodeTarget, Spaces};
+pub(crate) use encode::{DISPLAY_FORMAT, EncodeTarget, Spaces, TileToEncode};
 use encode::{Encoder, Encoding};
 pub use encode::{HDR_DISPLAY_FORMAT, display_texture, display_texture_in};
 pub(crate) use probes::{ProbeSite, probe_scale_for, probe_sites};
 pub(crate) use units::EngineUnit;
+use uploads::EngineId;
 use uploads::engine_constants;
-pub use uploads::{EngineId, HostDataKey, KeyedEngine};
+pub use uploads::{HostDataKey, KeyedEngine};
 pub use warm::{KeepWarming, PipelinesWarmed};
 
 use crate::cache::{
@@ -54,7 +55,7 @@ use crate::io::{Cfa, EditStore, LightReference, SourceImage, SourceIo, SourcePix
 use crate::lock::Leaf;
 use crate::oklab::OklabLms;
 use crate::params::{BlobRef, ParamValue, Params};
-use crate::plan::{Layout, LayoutAt, Uniforms};
+use crate::plan::Layout;
 use crate::raw::Original;
 use crate::registry::Registry;
 use crate::render::{MaskOverlay, Purpose, Render, RenderCtx, Rgb8, Rgb16};

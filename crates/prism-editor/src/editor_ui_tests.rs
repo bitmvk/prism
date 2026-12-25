@@ -1634,7 +1634,7 @@ fn a_photo_fits_inside_the_margin_and_pans_no_further_than_its_own_edges() {
     let zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
     let stage = StageSize::new(400.0, 400.0);
     let upright = crate::geometry::Aspect::of_ratio(0.5);
-    let fit = zoom.fit_rect(stage, upright);
+    let fit = crate::stage::fit_in(stage, upright);
     let h = 400.0 - 2.0 * FIT_MARGIN;
     assert_eq!(
         fit,

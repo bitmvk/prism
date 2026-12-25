@@ -624,7 +624,7 @@ impl State {
     }
 
     fn after_document_change(&mut self) {
-        if matches!(crop_view(self), Some(CropView::Crop(_)))
+        if crop_view(self).is_some()
             && self.effective_tile_zoom().is_zoomed()
             && self.session.view.crop.settle != Some(CropSettle::Held)
         {

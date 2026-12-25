@@ -1,5 +1,4 @@
 use super::*;
-use crate::lock::TurnClass;
 
 const PROBE_LONG_EDGE: f32 = 128.0;
 
@@ -25,12 +24,12 @@ struct ProbeWalk<'w, 'r> {
 }
 
 impl<'r> ProbeWalk<'_, 'r> {
-    fn collect_raw(&mut self) -> Result<()> {
+    fn collect_raw(&mut self, raw_tools: usize) -> Result<()> {
         let res = self.res;
         let Some(raw) = &res.record().raw() else {
             return Ok(());
         };
-        for (i, inst) in raw.tools.iter().enumerate() {
+        for (i, inst) in raw.tools.iter().take(raw_tools).enumerate() {
             if res.noop(inst) {
                 continue;
             }
@@ -156,71 +155,13 @@ pub(crate) fn probe_sites<'r>(
         probe_scale: probe_scale_for(src),
         found: Vec::new(),
     };
-    walk.collect_raw()?;
-    if !matches!(stop, Some(Stop::BeforeStack { .. })) {
+    if let Some(Stop::BeforeStack { raw_tools }) = stop {
+        walk.collect_raw(raw_tools)?;
+    } else {
+        walk.collect_raw(Stop::EVERY_RAW_TOOL)?;
         walk.collect(res.record().stack(), stop)?;
     }
-    if let Some(Stop::BeforeStack { raw_tools }) = stop {
-        walk.found.retain(|site| matches!(site.input, Stop::BeforeStack { raw_tools: before } if before < raw_tools));
-    }
     Ok(walk.found)
-}
-
-impl RenderCtx<'_> {
-    pub(crate) fn layout(
-        &self,
-        caller: Caller,
-        res: &Resolved,
-        src: &SourceImage,
-        scale: ReadScale,
-    ) -> Result<Arc<Layout>> {
-        self.layout_at(
-            caller,
-            res,
-            src,
-            LayoutAt {
-                scale,
-                raw_tools: res.raw_tool_count(),
-            },
-        )
-    }
-
-    pub(crate) fn layout_at(
-        &self,
-        caller: Caller,
-        res: &Resolved,
-        src: &SourceImage,
-        at: LayoutAt,
-    ) -> Result<Arc<Layout>> {
-        self.eng.check_valid_src(res, Some(src))?;
-        let key = Layout::key_for(res, src, at, &self.host_data);
-        if let Some(layout) = self.eng.caches.get(&key, &self.hold) {
-            layout.mark_failures(res);
-            return Ok(layout);
-        }
-        let layout = Layout::build(caller, res, src, at, self.host_data.clone())?;
-        match layout.failures_explained_by_their_inputs() {
-            true => {
-                let bytes = layout.bytes();
-                Ok(self.eng.caches.put(key, layout, bytes, &self.hold))
-            }
-            false => Ok(Arc::new(layout)),
-        }
-    }
-
-    pub(crate) fn uniforms(&self, res: &Resolved, layout: &Layout) -> Result<Arc<Uniforms>> {
-        self.eng
-            .caches
-            .get_or_build(layout.uniforms_key(res), &self.hold, || {
-                let earlier = self.eng.caches.newest_uniform_resources();
-                let uniforms = Uniforms::build(res, layout, earlier)?;
-                if self.class == TurnClass::Interactive {
-                    self.eng.caches.note_newest_uniforms(&uniforms);
-                }
-                let bytes = uniforms.bytes();
-                Ok((uniforms, bytes))
-            })
-    }
 }
 
 pub(crate) fn probe_scale_for(src: &SourceImage) -> ReadScale {

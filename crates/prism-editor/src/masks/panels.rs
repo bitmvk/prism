@@ -663,7 +663,7 @@ fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) 
 }
 
 fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
-    let r = brush_radius_pt(l.source.params(), &lay.baked, lay.size, lay.aspect);
+    let r = brush_radius_pt(l.source.params(), lay.size, lay.aspect);
     let id = l.source.id();
     let adjusting = [
         Field::from(param_path!("size")),

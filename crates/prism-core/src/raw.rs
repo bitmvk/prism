@@ -145,16 +145,25 @@ pub(crate) fn parse_the_camera_catalog_in_the_background() {
 
 pub type Preview = Option<(Size, Vec<u8>)>;
 
-pub fn embedded_preview_at_least(file: Arc<Vec<u8>>, min_px: u32) -> Result<Preview, IoError> {
+pub fn embedded_preview_at_least(
+    file: Arc<Vec<u8>>,
+    read_again_when_the_jpeg_is_damaged: impl FnOnce() -> Option<Arc<Vec<u8>>>,
+    min_px: u32,
+) -> Result<Preview, IoError> {
     let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let raw = RawWithPreviews::found_in(file)?;
-        let enough_from = raw.jpegs.partition_point(|j| j.size.long_edge() < min_px);
-        if enough_from == raw.jpegs.len() {
+        let Some(cut_out) = raw
+            .jpegs_of_at_least(min_px)
+            .first()
+            .map(|j| raw.cut_out(j))
+        else {
             return raw.rawlers_preview_or_a_larger_jpeg(min_px);
-        }
-        let cut_outs = raw.jpegs_best_first(enough_from);
+        };
         drop(raw);
-        cut_outs.into_iter().find_map(|jpeg| jpeg.decoded(min_px))
+        cut_out.decoded(min_px).or_else(|| {
+            RawWithPreviews::found_in(read_again_when_the_jpeg_is_damaged()?)?
+                .first_preview_that_decodes(min_px)
+        })
     }));
     extracted
         .map_err(|_| IoError::Decode("raw embedded preview decoder panicked on this file".into()))
@@ -210,21 +219,24 @@ impl RawWithPreviews {
         file_orientation(self.decoder.as_ref(), &self.src, None)
     }
 
-    fn jpegs_best_first(&self, enough_from: usize) -> Vec<JpegCutOut> {
-        let (too_small, large_enough) = self.jpegs.split_at(enough_from);
-        let orientation = self.orientation();
-        let mut cut_outs: Vec<JpegCutOut> = Vec::new();
-        for jpeg in large_enough.iter().chain(too_small.iter().rev()) {
-            let onwards = &self.bytes[jpeg.start..];
-            let end = length_to_end_of_image(onwards);
-            if let Some(end) = end.or(cut_outs.is_empty().then_some(onwards.len())) {
-                cut_outs.push(JpegCutOut {
-                    jpeg: onwards[..end].to_vec(),
-                    orientation,
-                });
-            }
+    fn jpegs_of_at_least(&self, min_px: u32) -> &[EmbeddedJpeg] {
+        let enough_from = (self.jpegs).partition_point(|j| j.size.long_edge() < min_px);
+        &self.jpegs[enough_from..]
+    }
+
+    fn cut_out(&self, jpeg: &EmbeddedJpeg) -> JpegCutOut {
+        let onwards = &self.bytes[jpeg.start..];
+        let end = length_to_end_of_image(onwards).unwrap_or(onwards.len());
+        JpegCutOut {
+            jpeg: onwards[..end].to_vec(),
+            orientation: self.orientation(),
         }
-        cut_outs
+    }
+
+    fn first_preview_that_decodes(&self, min_px: u32) -> Preview {
+        (self.jpegs_of_at_least(min_px).iter())
+            .find_map(|jpeg| self.cut_out(jpeg).decoded(min_px))
+            .or_else(|| self.rawlers_preview_or_a_larger_jpeg(min_px))
     }
 
     fn rawlers_preview_or_a_larger_jpeg(&self, min_px: u32) -> Preview {
@@ -2344,6 +2356,10 @@ mod tests {
         crate::testing::synthetic_dng(Size::new(w, h), orientation, preview, extra, |_, _| 30000)
     }
 
+    fn embedded_preview_at_least(bytes: Arc<Vec<u8>>, min_px: u32) -> Result<Preview, IoError> {
+        super::embedded_preview_at_least(bytes.clone(), || Some(bytes), min_px)
+    }
+
     fn embedded_preview(bytes: Arc<Vec<u8>>) -> Result<Preview, IoError> {
         embedded_preview_at_least(bytes, u32::MAX)
     }
@@ -2545,7 +2561,8 @@ mod tests {
             file: Arc::downgrade(&file),
             held_while_decoding: false,
         });
-        let preview = embedded_preview_at_least(file, 64).unwrap();
+        let not_needed = || unreachable!("the JPEG decodes");
+        let preview = super::embedded_preview_at_least(file, not_needed, 64).unwrap();
         assert_eq!(preview.expect("a preview").0, Size::new(64, 32));
         assert!(!WATCHED_FILE.with_borrow(|watched| watched.held_while_decoding));
     }
@@ -2568,6 +2585,19 @@ mod tests {
         };
         assert_eq!(preview(&[&small, &damaged]), Size::new(16, 8));
         assert_eq!(preview(&[&small, &damaged, &large]), Size::new(40, 20));
+    }
+
+    #[test]
+    fn rawlers_preview_is_taken_when_no_embedded_jpeg_that_is_large_enough_decodes() {
+        let green = [20, 200, 20];
+        let damaged = without_its_scan(quadrant_jpeg(80, 40));
+        let small = quadrant_jpeg(16, 8);
+        let dng = dng_with_thumbnail(40, 20, green, &[&small, &damaged]);
+        let (size, rgba) = embedded_preview_at_least(Arc::new(dng), 30)
+            .unwrap()
+            .expect("a preview");
+        assert_eq!(size, Size::new(40, 20));
+        assert_eq!(rgba[..3], green);
     }
 
     #[test]

@@ -259,8 +259,9 @@ impl Store {
             )?;
         }
         let target = dir.join(entry.rev.to_string());
-        put_in_place_of_the_same_rev(&tmp, &target)?;
+        let replaced = put_in_place_of_the_same_rev(&tmp, &target)?;
         loaded_by_rev_dir().insert(target, tool);
+        remove_dir_if_there(&replaced)?;
         let before = read_rev(&dir.join(CURRENT_REV_FILE));
         for r in revs(&dir) {
             if r != entry.rev && Some(r) != before {
@@ -304,18 +305,21 @@ impl Store {
     }
 }
 
-fn put_in_place_of_the_same_rev(new: &Path, target: &Path) -> std::io::Result<()> {
-    if !target.exists() {
-        return move_into_place(new, target, Durability::SyncedToDisk);
-    }
+#[must_use = "the folder of the replaced files is removed by the caller"]
+fn put_in_place_of_the_same_rev(new: &Path, target: &Path) -> std::io::Result<PathBuf> {
     let replaced = target.with_extension("replaced");
     remove_dir_if_there(&replaced)?;
-    std::fs::rename(target, &replaced)?;
+    let replaces = target.exists();
+    if replaces {
+        std::fs::rename(target, &replaced)?;
+    }
     if let Err(e) = move_into_place(new, target, Durability::SyncedToDisk) {
-        std::fs::rename(&replaced, target)?;
+        if replaces {
+            std::fs::rename(&replaced, target)?;
+        }
         return Err(e);
     }
-    remove_dir_if_there(&replaced)
+    Ok(replaced)
 }
 
 fn forget_loaded_under(dir: &Path) {
@@ -475,7 +479,9 @@ mod tests {
         std::fs::write(new.join("new"), b"").unwrap();
         put_in_place_of_the_same_rev(&dir.join("missing"), &target).unwrap_err();
         assert!(target.join("old").exists(), "nothing took its place");
-        put_in_place_of_the_same_rev(&new, &target).unwrap();
+        let replaced = put_in_place_of_the_same_rev(&new, &target).unwrap();
+        assert!(replaced.join("old").exists(), "removed only by the caller");
+        remove_dir_if_there(&replaced).unwrap();
         assert!(target.join("new").exists() && !target.join("old").exists());
         assert_eq!(
             std::fs::read_dir(&dir).unwrap().count(),

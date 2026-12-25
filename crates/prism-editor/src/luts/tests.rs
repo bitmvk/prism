@@ -375,9 +375,7 @@ fn luts_stay_usable_when_their_index(name: &str, is_lost_by: fn(&Path)) {
 
 #[test]
 fn no_lut_is_lost_with_a_damaged_index() {
-    luts_stay_usable_when_their_index("damaged", |index| {
-        std::fs::write(index, b"{\"next_id\": 2, \"items\": [").unwrap();
-    });
+    luts_stay_usable_when_their_index("damaged", cut_off);
 }
 
 #[test]
@@ -385,12 +383,83 @@ fn no_lut_is_lost_with_a_missing_index() {
     luts_stay_usable_when_their_index("missing", |index| std::fs::remove_file(index).unwrap());
 }
 
+fn two_luts_then_their_index(
+    name: &str,
+    index_is_changed_by: fn(&Path),
+) -> (Runtime<State>, PathBuf) {
+    let (mut rt, dir) = app(name, Layout::Phone);
+    drop_in(
+        &mut rt,
+        &[("a.cube", SWAPS_RED_AND_BLUE), ("b.cube", IDENTITY)],
+    );
+    tap(&mut rt, luts_ui::keys::ADD_OK);
+    rt.state.app_data.writer.flush(0.0);
+    index_is_changed_by(&dir.join(LUTS_DIR).join("index.json"));
+    (rt, dir)
+}
+
+fn cut_off(index: &Path) {
+    std::fs::write(index, b"{\"next_id\": 2, \"items\": [").unwrap();
+}
+
 #[test]
-fn no_lut_is_lost_with_an_index_that_can_not_be_read() {
-    luts_stay_usable_when_their_index("unreadable", |index| {
+fn luts_are_shown_and_usable_while_their_index_can_not_be_read_and_it_is_left_alone() {
+    let (mut rt, dir) = two_luts_then_their_index("index-unreadable", |index| {
         std::fs::remove_file(index).unwrap();
         std::fs::create_dir(index).unwrap();
     });
+    starts_again(&mut rt, &dir);
+    assert_eq!(rt.state.luts.shelf.added().len(), 2);
+    for lut in rt.state.luts.shelf.added() {
+        assert!(super::samples(rt.state.luts.dir(), &lut.content.samples).is_ok());
+    }
+    rt.update(|s, _| save_index(s));
+    let failed = rt.state.app_data.writer.flush(0.0);
+    assert!(failed.is_empty(), "nothing is written: {failed:?}");
+    assert!(dir.join(LUTS_DIR).join("index.json").is_dir());
+    let warning = rt.state.luts.warning.as_deref().unwrap();
+    assert!(warning.contains("left alone"), "{warning}");
+}
+
+#[test]
+fn a_folder_named_like_a_lut_is_ignored() {
+    let (mut rt, dir) = two_luts_then_their_index("folder", cut_off);
+    std::fs::create_dir(dir.join(LUTS_DIR).join("folder.lut")).unwrap();
+    starts_again(&mut rt, &dir);
+    assert_eq!(rt.state.luts.shelf.added().len(), 2);
+    starts_again(&mut rt, &dir);
+    assert_eq!(rt.state.luts.shelf.added().len(), 2);
+    assert_eq!(rt.state.luts.warning, None, "the new index was written");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lut_file_that_can_not_be_read_hides_no_other_and_is_not_deleted_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut rt, dir) = two_luts_then_their_index("one-unreadable", cut_off);
+    let dir_of_luts = dir.join(LUTS_DIR);
+    let unreadable = LUT_FILE.file(
+        &dir_of_luts,
+        &rt.state.luts.shelf.added()[0].content.samples,
+    );
+    let allow = |mode| std::fs::set_permissions(&unreadable, PermissionsExt::from_mode(mode));
+    allow(0o000).unwrap();
+
+    starts_again(&mut rt, &dir);
+    let [shown] = rt.state.luts.shelf.added() else {
+        panic!("the other one is shown");
+    };
+    assert!(super::samples(rt.state.luts.dir(), &shown.content.samples).is_ok());
+    let warning = rt.state.luts.warning.as_deref().unwrap();
+    assert!(warning.contains("index.json.corrupt-"), "{warning}");
+    assert!(warning.contains("nothing new is kept: "), "{warning}");
+    assert!(warning.contains("Permission denied"), "{warning}");
+    starts_again(&mut rt, &dir);
+    allow(0o600).unwrap();
+    starts_again(&mut rt, &dir);
+    assert_eq!(rt.state.luts.shelf.added().len(), 2);
+    starts_again(&mut rt, &dir);
+    assert_eq!(rt.state.luts.shelf.added().len(), 2);
 }
 
 #[test]

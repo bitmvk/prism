@@ -3,10 +3,12 @@ use prism_core::tiff_reader::{
     ByteOrder, Entry, HEADER_BYTES, IFD_COUNT_BYTES, IFD_ENTRY_BYTES, INLINE_VALUE_MAX_BYTES,
     NEXT_IFD_OFFSET_BYTES, STANDARD_MAGIC, TiffReader, field_type, tag,
 };
+use std::ops::Range;
 
 const EXIF_SEARCH_WINDOW_BYTES: usize = 1 << 20;
 const MAX_CR3_BOX_DEPTH: u8 = 3;
 const UUID_BOX_ID_BYTES: usize = 16;
+const NO_DIRECTORY: usize = 0;
 
 const IFD0_DESCRIPTIVE_TAGS: &[u16] = &[
     tag::IMAGE_DESCRIPTION,
@@ -369,20 +371,27 @@ pub(crate) fn for_export(tiff: &[u8], width: u32, height: u32, keep_gps: bool) -
             }
         }
     }
-    if !keep_gps
-        && let Some(at) = t.pointer(&ifd0, tag::GPS_IFD)
-        && let Some((gps, gnext)) = t.ifd(at)
-    {
-        for e in &gps {
-            out[e.value.clone()].fill(0);
+    if !keep_gps && t.declared_tags(first)?.contains(&tag::GPS_IFD) {
+        for location in all_bytes_of_the_gps_directory(&t, &ifd0)? {
+            out[location].fill(0);
         }
-        let end = out.len().min(gnext + NEXT_IFD_OFFSET_BYTES);
-        out[at..end].fill(0);
     }
     if let Some(cut) = trailing_thumbnail_start {
         out.truncate(cut);
     }
     Some(out)
+}
+
+fn all_bytes_of_the_gps_directory(t: &TiffReader, ifd0: &[Entry]) -> Option<Vec<Range<usize>>> {
+    let at = t.pointer(ifd0, tag::GPS_IFD)?;
+    if at == NO_DIRECTORY {
+        return Some(Vec::new());
+    }
+    let (gps, next) = t.ifd(at)?;
+    let every_entry_is_readable = gps.len() == t.declared_tags(at)?.len();
+    let directory = at..t.bytes.len().min(next + NEXT_IFD_OFFSET_BYTES);
+    let values = gps.into_iter().map(|e| e.value);
+    every_entry_is_readable.then(|| values.chain([directory]).collect())
 }
 
 #[cfg(test)]
@@ -535,6 +544,30 @@ pub(crate) mod tests {
             6000u32.to_be_bytes()
         );
         assert!(field(&out, Some(tag::GPS_IFD), 0x0001).is_none());
+    }
+
+    #[test]
+    fn a_location_that_cannot_be_read_in_full_is_never_exported_when_it_is_to_be_left_out() {
+        let whole = sample_tiff();
+        let (t, first) = TiffReader::new(&whole).unwrap();
+        let gps = t.pointer(&t.ifd(first).unwrap().0, tag::GPS_IFD).unwrap();
+        let gps_pointer = (whole.windows(2))
+            .position(|two| two == tag::GPS_IFD.to_le_bytes())
+            .unwrap();
+        let type_of_the_first_position = gps + IFD_COUNT_BYTES + 2;
+        for (what, at) in [
+            ("more entries than the file holds", gps + 1),
+            ("a position of an unknown type", type_of_the_first_position),
+            ("a pointer of an unknown type", gps_pointer + 2),
+        ] {
+            let mut damaged = whole.clone();
+            damaged[at] = 0xFF;
+            assert_eq!(for_export(&damaged, 10, 10, false), None, "{what}");
+            assert!(for_export(&damaged, 10, 10, true).is_some(), "{what}");
+        }
+        let mut without = whole.clone();
+        without[gps_pointer + 8..gps_pointer + 12].fill(0);
+        assert!(for_export(&without, 10, 10, false).is_some());
     }
 
     #[test]

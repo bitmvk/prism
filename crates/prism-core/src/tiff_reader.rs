@@ -156,16 +156,28 @@ impl<'a> TiffReader<'a> {
         })
     }
 
-    pub fn ifd(&self, ifd: usize) -> Option<(Vec<Entry>, usize)> {
+    fn entry_table(&self, ifd: usize) -> Option<Range<usize>> {
         let n = self.u16(ifd)? as usize;
         let entries_at = ifd + IFD_COUNT_BYTES;
-        let next = entries_at + n * IFD_ENTRY_BYTES;
-        self.bytes.get(entries_at..next)?;
-        let entries = (entries_at..next)
+        let table = entries_at..entries_at + n * IFD_ENTRY_BYTES;
+        self.bytes.get(table.clone())?;
+        Some(table)
+    }
+
+    pub fn ifd(&self, ifd: usize) -> Option<(Vec<Entry>, usize)> {
+        let table = self.entry_table(ifd)?;
+        let next = table.end;
+        let entries = table
             .step_by(IFD_ENTRY_BYTES)
             .filter_map(|at| self.entry(at))
             .collect();
         Some((entries, next))
+    }
+
+    pub fn declared_tags(&self, ifd: usize) -> Option<Vec<u16>> {
+        (self.entry_table(ifd)?.step_by(IFD_ENTRY_BYTES))
+            .map(|at| self.u16(at))
+            .collect()
     }
 
     fn entry(&self, at: usize) -> Option<Entry> {

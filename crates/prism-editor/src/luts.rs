@@ -1,11 +1,12 @@
 use crate::blob_files::BlobFileKind;
 use crate::jobs::{AppWake, Background};
+use crate::kept_file::{files_in, files_oldest_first};
 use crate::needs::Needs;
 use crate::params::choose_with_blobs;
 use crate::session::SessionId;
 use crate::settings_ui::SubPage;
 use crate::settings_writer::SettingsFile;
-use crate::shelf::{ContentFiles, Shelf, ShelfId, ShelfKind, write_index};
+use crate::shelf::{ContentDir, ContentFiles, FoundAgain, Shelf, ShelfId, ShelfKind, write_index};
 use crate::{State, ToastKind};
 use prism_core::edit::InstanceId;
 use prism_core::lut::{Lut3d, LutDomain, LutSpace, parse_cube};
@@ -127,7 +128,7 @@ struct Picked {
 }
 
 pub(crate) struct Luts {
-    dir: Option<PathBuf>,
+    dir: ContentDir,
     pub(crate) shelf: Shelf<StoredLut>,
     imports: Background<ReadCubes>,
     pub(crate) adding: Option<Adding>,
@@ -149,7 +150,7 @@ impl Luts {
     }
 
     pub(crate) fn dir(&self) -> Option<&Path> {
-        self.dir.as_deref()
+        self.dir.to_read()
     }
 
     pub(crate) fn in_flight(&self) -> bool {
@@ -179,35 +180,43 @@ pub(crate) fn samples(dir: Option<&Path>, samples: &BlobRef) -> Result<Blob, Str
 
 fn delete_the_samples_no_lut_uses(dir: &Path, shelf: &Shelf<StoredLut>) {
     let used: HashSet<&BlobRef> = (shelf.added().iter()).map(|i| &i.content.samples).collect();
-    for samples in LUT_FILE.names_in(dir).unwrap_or_default() {
-        if !used.contains(&samples) {
-            let _ = std::fs::remove_file(LUT_FILE.file(dir, &samples));
+    for file in files_in(dir).unwrap_or_default() {
+        if LUT_FILE
+            .name_of(&file)
+            .is_some_and(|samples| !used.contains(&samples))
+        {
+            let _ = std::fs::remove_file(file);
         }
     }
 }
 
-fn luts_of_the_samples_in(dir: &Path) -> std::io::Result<Vec<StoredLut>> {
-    let mut found = Vec::new();
-    for samples in LUT_FILE.names_in(dir)? {
-        if let Some(points) = LUT_FILE.width_of(dir, &samples)? {
-            found.push(StoredLut {
+fn luts_of_the_samples_in(dir: &Path) -> std::io::Result<FoundAgain<StoredLut>> {
+    let mut found = FoundAgain::default();
+    for samples in files_oldest_first(dir)?
+        .iter()
+        .filter_map(|f| LUT_FILE.name_of(f))
+    {
+        match LUT_FILE.width_of(dir, &samples) {
+            Ok(Some(points)) => found.contents.push(StoredLut {
                 samples,
                 domain: LutDomain::default(),
                 points,
                 input: LutSpace::Srgb,
                 output: OutputSpace::SameAsInput,
-            });
+            }),
+            Ok(None) => {}
+            Err(e) => found.not_read = Some(format!("{}.{}: {e}", samples.0, LUT_FILE.extension)),
         }
     }
     Ok(found)
 }
 
 pub(crate) fn save_index(s: &mut State) {
-    if let Some(dir) = s.luts.dir.clone() {
+    if let Some(dir) = s.luts.dir.to_write() {
         write_index(
             &mut s.app_data.writer,
             SettingsFile::Luts,
-            dir,
+            dir.to_path_buf(),
             &s.luts.shelf,
         );
     }
@@ -227,7 +236,7 @@ pub(crate) fn pick_files(_: &mut State, tx: &mut Tx) {
 }
 
 pub(crate) fn import(s: &mut State, files: Vec<FileHandle>) {
-    let Some(dir) = s.luts.dir.clone() else {
+    let Some(dir) = s.luts.dir.to_write().map(Path::to_path_buf) else {
         s.toast_what_happened("No app storage to keep LUTs in", ToastKind::Error);
         return;
     };
@@ -332,7 +341,7 @@ pub(crate) fn pick(s: &mut State, instance: InstanceId, path: ParamPath, id: She
     let Some(lut) = s.luts.shelf.get(id) else {
         return;
     };
-    let dir = s.luts.dir.clone();
+    let dir = s.luts.dir().map(Path::to_path_buf);
     let lut = lut.content.as_a_photo_holds_it();
     if chosen(s, instance, &path).as_ref() == Some(&lut) {
         s.luts.picked.cancel();
@@ -406,7 +415,7 @@ fn put_in_the_photo(s: &mut State, picked: Picked) {
 }
 
 fn cubes_in(s: &State, folder: &Path) -> Vec<ReadCube> {
-    let dir = s.luts.dir.as_deref().expect("a scene has app storage");
+    let dir = s.luts.dir.to_write().expect("a scene has app storage");
     let files = std::fs::read_dir(folder).expect("a folder of .cube files");
     let mut paths: Vec<PathBuf> = files.flatten().map(|f| f.path()).collect();
     paths.sort();

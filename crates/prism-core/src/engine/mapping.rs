@@ -34,11 +34,10 @@ impl Engine {
     ) -> Result<Size> {
         let stop = into.stop().0.map(|s| s.in_record(rec));
         let (src, view) = self.resolve_render_source(rec, req)?;
-        self.planned(rec, |res| {
-            let layout = RenderCtx::final_render(self).layout(caller, res, &src, view.scale)?;
-            let long = src.size.long_edge() as f32;
-            Ok(Self::out_region(crate::exec::frame_at(&layout, stop, src.size), long, view).size())
-        })
+        let res = self.resolve(rec);
+        let layout = RenderCtx::final_render(self).layout(caller, &res, &src, view.scale)?;
+        let long = src.size.long_edge() as f32;
+        Ok(Self::out_region(crate::exec::frame_at(&layout, stop, src.size), long, view).size())
     }
 
     fn geometry_steps<'r>(
@@ -84,23 +83,14 @@ impl Engine {
         rec: &EditRecord,
         inst: InstanceId,
     ) -> Result<Vec<ScreenHandle>> {
-        self.planned(rec, |res| self.handles_in(caller, res, inst))
-    }
-
-    fn handles_in(
-        &self,
-        caller: Caller,
-        res: &Resolved,
-        inst: InstanceId,
-    ) -> Result<Vec<ScreenHandle>> {
-        let rec = res.record();
+        let res = self.resolve(rec);
         let i = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = res.def(i)?;
         if !def.callbacks.defines(Hook::Handles) {
             return Ok(vec![]);
         }
-        let layout = self.source_layout(caller, res)?;
-        let after = Self::geometry_after(res, &layout, inst)?;
+        let layout = self.source_layout(caller, &res)?;
+        let after = Self::geometry_after(&res, &layout, inst)?;
         let handles = match def.callbacks.handles(
             caller,
             i.params(),
@@ -114,7 +104,7 @@ impl Engine {
         for h in handles {
             let mut at = h.at;
             for (g, ctx) in &after {
-                at = Self::forward(caller, res, g, ctx, at)?;
+                at = Self::forward(caller, &res, g, ctx, at)?;
             }
             out.push(ScreenHandle {
                 id: h.id,
@@ -132,18 +122,17 @@ impl Engine {
         inst: InstanceId,
         pos: Pt,
     ) -> Result<Pt> {
-        self.planned(rec, |res| {
-            let layout = self.source_layout(caller, res)?;
-            let after = Self::geometry_after(res, &layout, inst)?;
-            let mut p = pos;
-            for (g, ctx) in after.iter().rev() {
-                p = res
-                    .def(g)?
-                    .map_to_input(caller, g.params(), ctx, p)
-                    .map_err(|failure| instance_failed(g, failure))?;
-            }
-            Ok(p)
-        })
+        let res = self.resolve(rec);
+        let layout = self.source_layout(caller, &res)?;
+        let after = Self::geometry_after(&res, &layout, inst)?;
+        let mut p = pos;
+        for (g, ctx) in after.iter().rev() {
+            p = res
+                .def(g)?
+                .map_to_input(caller, g.params(), ctx, p)
+                .map_err(|failure| instance_failed(g, failure))?;
+        }
+        Ok(p)
     }
 
     pub fn output_map(
@@ -169,7 +158,7 @@ impl Engine {
             .iter()
             .zip(&to_chain)
             .take_while(|((a, ac), (b, bc))| {
-                a.id() == b.id() && a.params() == b.params() && ac.frame == bc.frame
+                from.instance_key(a) == to.instance_key(b) && ac.frame == bc.frame
             })
             .count();
         let steps_above_shared_prefix = |res: &Resolved, chain: Vec<(&Instance, Ctx)>| {
@@ -177,24 +166,16 @@ impl Engine {
                 .into_iter()
                 .skip(shared_prefix_len)
                 .map(|(i, ctx)| {
-                    let def = res.def(i)?;
-                    if !def.callbacks.defines(Hook::Inverse) {
-                        return Ok(None);
-                    }
-                    Ok(Some(MapStep {
-                        def: def.clone(),
+                    Ok(MapStep {
+                        def: res.def(i)?.clone(),
                         params: i.params().clone(),
                         ctx,
-                    }))
+                    })
                 })
-                .collect::<Result<Option<Vec<_>>>>()
+                .collect::<Result<Vec<_>>>()
         };
-        let (Some(undo), Some(redo)) = (
-            steps_above_shared_prefix(&to, to_chain)?,
-            steps_above_shared_prefix(&from, from_chain)?,
-        ) else {
-            return Ok(None);
-        };
+        let undo = steps_above_shared_prefix(&to, to_chain)?;
+        let redo = steps_above_shared_prefix(&from, from_chain)?;
         let (from_frame, to_frame) = (from_layout.final_frame, to_layout.final_frame);
         if undo.is_empty() && redo.is_empty() && from_frame.pt != to_frame.pt {
             return Ok(None);

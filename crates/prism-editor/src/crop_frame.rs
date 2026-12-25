@@ -374,8 +374,8 @@ pub(crate) fn framed_by_the_crop(s: &State, id: InstanceId) -> Option<(ConvexUvQ
 
 fn view_framing(s: &State, BoxOnFrame { uv, frame_aspect }: BoxOnFrame) -> ViewTransform {
     let stage = s.zoom().stage_size();
-    let fit = s.zoom().fit_rect(stage, frame_aspect);
-    let inset = s.zoom().inset_in(stage);
+    let fit = crate::stage::fit_in(stage, frame_aspect);
+    let inset = crate::stage::inset_in(stage);
     let (bw, bh) = (
         fit.size.width * (uv.u1 - uv.u0),
         fit.size.height * (uv.v1 - uv.v0),
@@ -432,13 +432,13 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
 }
 
 pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
-    let Some(CropView::Crop(id)) = crop_view(s) else {
+    let Some(CropView(id)) = crop_view(s) else {
         s.session.view.crop.framed = None;
         return false;
     };
     let entering = s.session.view.crop.framed != Some(id);
     if (!entering
-        && (s.session.shown.fit.crop_view() != Some(CropView::Crop(id))
+        && (s.session.shown.fit.crop_view() != Some(CropView(id))
             || s.session.stage.anim.is_some()))
         || s.canvas_drag.is_some()
         || s.session.view.gesture_running()
@@ -466,7 +466,7 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
     };
     let BoxOnFrame { uv, frame_aspect } = crop;
     let stage = s.zoom().stage_size();
-    let inset = s.zoom().inset_in(stage);
+    let inset = crate::stage::inset_in(stage);
     let img = s.zoom().image_rect(stage, frame_aspect);
     let x = |u: f32| img.origin.x + u * img.size.width;
     let y = |v: f32| img.origin.y + v * img.size.height;

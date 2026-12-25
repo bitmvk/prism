@@ -16,13 +16,14 @@ struct Look {
     key: &'static str,
     name: &'static str,
     category: &'static str,
-    samples: Blob,
-    samples_ref: BlobRef,
+    file: &'static [u8],
+    samples: BlobRef,
+    points: u32,
 }
 
 macro_rules! looks {
     ($($file:literal, $name:literal, $category:expr;)*) => {
-        fn unpacked() -> Vec<Look> {
+        fn looks() -> Vec<Look> {
             vec![$(look(
                 $file,
                 $name,
@@ -48,16 +49,26 @@ looks! {
     "late_sunset", "Late sunset", CREATIVE;
 }
 
-static LOOKS: LazyLock<Vec<Look>> = LazyLock::new(unpacked);
+static LOOKS: LazyLock<Vec<Look>> = LazyLock::new(looks);
 
-fn look(key: &'static str, name: &'static str, category: &'static str, file: &[u8]) -> Look {
-    let samples = blob_in(file).expect("a LUT that ships with the app is whole");
+fn unpacked(file: &[u8]) -> Blob {
+    blob_in(file).expect("a LUT that ships with the app is whole")
+}
+
+fn look(
+    key: &'static str,
+    name: &'static str,
+    category: &'static str,
+    file: &'static [u8],
+) -> Look {
+    let samples = unpacked(file);
     Look {
         key,
         name,
         category,
-        samples_ref: samples.content_ref(),
-        samples,
+        file,
+        samples: samples.content_ref(),
+        points: samples.width,
     }
 }
 
@@ -67,9 +78,9 @@ pub(super) fn on_the_shelf() -> Vec<BuiltIn<StoredLut>> {
         name: look.name,
         category: look.category,
         content: StoredLut {
-            samples: look.samples_ref.clone(),
+            samples: look.samples.clone(),
             domain: LutDomain::default(),
-            points: look.samples.width,
+            points: look.points,
             input: LutSpace::Srgb,
             output: OutputSpace::SameAsInput,
         },
@@ -78,6 +89,6 @@ pub(super) fn on_the_shelf() -> Vec<BuiltIn<StoredLut>> {
 }
 
 pub(super) fn samples_of(samples: &BlobRef) -> Option<Blob> {
-    let look = LOOKS.iter().find(|look| look.samples_ref == *samples)?;
-    Some(look.samples.clone())
+    let look = LOOKS.iter().find(|look| look.samples == *samples)?;
+    Some(unpacked(look.file))
 }
