@@ -455,6 +455,12 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
     for &hook in &has {
         let s = s.clone();
         match hook {
+            Hook::Runs => cb.set_runs(Arc::new(move |caller, p, ctx, pass| {
+                s.call(caller, hook, |a, f| {
+                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, pass))?;
+                    conv(values::boolean_from_lua(&r, hook))
+                })
+            })),
             Hook::Reach => cb.set_reach(Arc::new(move |caller, p, ctx, pass| {
                 s.call(caller, hook, |a, f| {
                     let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, pass))?;
@@ -597,13 +603,8 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             })),
             Hook::Identity => cb.set_identity(Arc::new(move |caller, p| {
                 s.call(caller, hook, |a, f| {
-                    match f.call::<Value>(a.read_only_params(p)?)? {
-                        Value::Boolean(b) => Ok(b),
-                        v => conv(Err(format!(
-                            "identity: expected a boolean, got {}",
-                            values::type_of(&v)
-                        ))),
-                    }
+                    let r = f.call::<Value>(a.read_only_params(p)?)?;
+                    conv(values::boolean_from_lua(&r, hook))
                 })
             })),
             Hook::Migrate => cb.set_migrate(prism_core::tool::Migrations {
@@ -622,13 +623,8 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                         let s = s.clone();
                         let needed: prism_core::tool::ProbeNeededFn = Arc::new(move |p, ctx| {
                             s.call(Caller::Plan, Hook::ProbeNeeded, |a, f| {
-                                match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))? {
-                                    Value::Boolean(b) => Ok(b),
-                                    v => conv(Err(format!(
-                                        "probe_needed: expected a boolean, got {}",
-                                        values::type_of(&v)
-                                    ))),
-                                }
+                                let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
+                                conv(values::boolean_from_lua(&r, Hook::ProbeNeeded))
                             })
                         });
                         needed

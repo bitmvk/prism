@@ -201,6 +201,47 @@ fn the_sandbox_has_only_the_safe_libraries() {
 }
 
 #[test]
+fn runs_answers_for_a_pass_from_the_params_and_the_scale() {
+    let def = tool(
+        "t.runs",
+        r#"
+        return { runs = function(p, ctx, pass)
+          return pass == "small" and p.on and ctx.render_px_per_source_px < 1
+        end }
+        "#,
+    )
+    .unwrap();
+    let off = def.default_params();
+    let on = off.clone().with("on", true);
+    let full_size = Ctx::new(1.0, Size::new(4000, 3000), Rect::from_size(1.0, 0.75));
+    let runs =
+        |p: &Params, ctx: &Ctx, pass: &str| value(def.callbacks.runs(Caller::Plan, p, ctx, pass));
+    assert!(runs(&on, &ctx(), "small"));
+    assert!(!runs(&on, &ctx(), "large"));
+    assert!(!runs(&on, &full_size, "small"));
+    assert!(!runs(&off, &ctx(), "small"));
+}
+
+#[test]
+fn runs_that_answers_with_anything_but_a_boolean_fails() {
+    for (answer, named) in [("nil", "nil"), ("1", "number"), ("'yes'", "string")] {
+        let def = tool(
+            "t.runs-wrong",
+            &format!("return {{ runs = function(p, ctx, pass) return {answer} end }}"),
+        )
+        .unwrap();
+        let reason = failure(
+            def.callbacks
+                .runs(Caller::Plan, &def.default_params(), &ctx(), "p"),
+        );
+        assert!(
+            reason.contains(&format!("runs: expected a boolean, got {named}")),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
 fn f32_rounds_every_kind_of_double_as_a_cast_does() {
     let (one, step) = (1.0f64, f32::EPSILON as f64);
     let largest = f32::MAX as f64;

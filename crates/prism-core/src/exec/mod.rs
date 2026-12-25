@@ -51,13 +51,14 @@ use crate::internal::{
 };
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, ParamPath};
-use crate::plan::{Layout, LayoutAt, ReachAt, Uniforms};
+use crate::plan::{Layout, LayoutAt, PlannedAt, Uniforms};
 use crate::raw::Original;
 use crate::render::{Purpose, RenderCtx, SourceInputs};
 use crate::resolve::{Resolved, RunView};
 use crate::scale::ReadScale;
 use crate::tool::{
-    Caller, CpuImage, HookFailure, ProbeCtx, ProbeValue, ReachPx, TexRef, Tool, ToolId, ToolKind,
+    Caller, CpuImage, HookFailure, PlannedPasses, ProbeCtx, ProbeValue, ReachPx, TexRef, Tool,
+    ToolId, ToolKind, WhenSkipped,
 };
 use crate::util::{ContentHash, mix};
 use crate::wgsl::assemble::{
@@ -102,6 +103,7 @@ pub(crate) struct EngineConstants {
     pub no_image_under_dabs: Img,
     pub value_of_each_code: Img,
     pub full_coverage: Img,
+    pub zeros_of_a_pass_that_does_not_run: Img,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -325,10 +327,6 @@ impl Drop for Exec<'_> {
         self.range_prefiltered.clear();
         self.work.submit();
     }
-}
-
-fn is_pixel_run(def: &Tool, inst: &Instance) -> bool {
-    def.kind.is_pixel_shader() || def.uses_pixel_fast_path(inst.params())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -609,6 +607,23 @@ impl<'a> Exec<'a> {
     ) -> Result<Pass> {
         self.res
             .plan_pass(self.ctx, src, ReadView::whole(scale), Some(stop), switches)
+    }
+
+    fn planned_passes(&self, inst: &Instance, at: PlannedAt) -> &PlannedPasses {
+        self.pass.plan.layout.planned().passes(inst.id(), at)
+    }
+
+    fn read_scale(&self, at: PlannedAt) -> ReadScale {
+        match at {
+            PlannedAt::LayoutScale => self.pass.scale,
+            PlannedAt::SourceScale => ReadScale::SOURCE,
+        }
+    }
+
+    fn is_pixel_run(&self, inst: &Instance) -> Result<bool> {
+        let def = self.res.tool(inst)?;
+        Ok(def.kind.is_pixel_shader()
+            || def.uses_pixel_fast_path(self.planned_passes(inst, PlannedAt::LayoutScale)))
     }
 
     fn texture(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {

@@ -129,6 +129,13 @@ pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
             &[FULL_COVERAGE],
             "full coverage",
         ),
+        zeros_of_a_pass_that_does_not_run: Img::upload_pod(
+            gpu,
+            ONE_TEXEL,
+            crate::wgsl::WORKING,
+            &[[NOTHING; 4]],
+            "zeros of a pass that does not run",
+        ),
     }
 }
 

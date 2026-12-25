@@ -142,9 +142,7 @@ impl<'a> Exec<'a> {
     fn runs_more_than_pixel_tools(&self, entries: &[StackEntry]) -> bool {
         let runs = |e: &&StackEntry| !self.res.entries_noop(std::slice::from_ref(*e));
         entries.iter().filter(runs).any(|e| match e {
-            StackEntry::Tool(inst) => {
-                !(self.res.tool(inst)).is_ok_and(|def| is_pixel_run(def, inst))
-            }
+            StackEntry::Tool(inst) => !self.is_pixel_run(inst).is_ok_and(|pixel| pixel),
             StackEntry::Masked(_) => true,
         })
     }
@@ -299,14 +297,12 @@ impl<'a> Exec<'a> {
                 StackEntry::Tool(inst) if self.res.noop(inst) => i += 1,
                 StackEntry::Tool(inst) => {
                     let def = self.res.tool(inst)?;
-                    let pixel = is_pixel_run(def, inst);
+                    let pixel = self.is_pixel_run(inst)?;
                     let joins = |t: &Instance| -> Result<bool> {
-                        let d = self.res.tool(t)?;
-                        Ok(if pixel {
-                            is_pixel_run(d, t)
-                        } else {
-                            d.is_geometry()
-                        })
+                        match pixel {
+                            true => self.is_pixel_run(t),
+                            false => Ok(self.res.tool(t)?.is_geometry()),
+                        }
                     };
                     let has_room = |group: &[&Instance]| !pixel || group.len() < MAX_FUSED;
                     if pixel || def.is_geometry() {

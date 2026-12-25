@@ -443,7 +443,7 @@ mod tests {
                             scale: 1.0,
                             format: TexFormat::Rgba32f,
                         },
-                        when: vec![],
+                        when: crate::tool::When::Always,
                         fallback: None,
                         reach: None,
                     }],

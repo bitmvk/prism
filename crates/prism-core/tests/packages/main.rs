@@ -1,9 +1,10 @@
+mod decided_passes;
 mod wgsl_constants;
 
 use prism_core::edit::StackEntry;
-use prism_core::engine::KeyedEngine;
+use prism_core::engine::{KeyedEngine, RenderStats};
 use prism_core::package::PackageError;
-use prism_core::params::ParamValue;
+use prism_core::params::{ParamValue, Params};
 use prism_core::registry::{DeviceLimits, Registry};
 use prism_core::render::{Render, Working};
 use prism_core::testing::{Photo, add_photo, in_the_working_space, rgb_source};
@@ -79,18 +80,31 @@ impl Editing {
         });
     }
 
-    fn rendered(&self, render: Render) -> (Vec<[f32; 4]>, u32) {
+    fn params(&self, tool: usize) -> Params {
+        (self.photo.rec.find(self.tools[tool]))
+            .expect("the tool is in the stack")
+            .params()
+            .clone()
+    }
+
+    fn disable(&mut self, tool: usize) {
+        self.photo.rec.edit(self.eng.registry(), |rec| {
+            rec.find_mut(self.tools[tool]).unwrap().set_enabled(false)
+        });
+    }
+
+    fn rendered(&self, render: Render) -> (Vec<[f32; 4]>, RenderStats) {
         let (pixels, stats) = (self.eng)
             .render(&self.photo.rec, &render, Working)
             .expect("the photo renders");
-        (pixels.data, stats.dispatches)
+        (pixels.data, stats)
     }
 
-    fn exported(&self) -> (Vec<[f32; 4]>, u32) {
+    fn exported(&self) -> (Vec<[f32; 4]>, RenderStats) {
         self.rendered(Render::export(RenderRequest::full(RenderScale::SOURCE)))
     }
 
-    fn dragging(&self, tool: usize) -> (Vec<[f32; 4]>, u32) {
+    fn dragging(&self, tool: usize) -> (Vec<[f32; 4]>, RenderStats) {
         let view = RenderRequest::full(RenderScale::SOURCE);
         self.rendered(Render::live_preview(view, self.tools[tool], &|| false))
     }

@@ -16,7 +16,7 @@ use prism_core::params::{
     StrokePoint, WheelVal,
 };
 use prism_core::tool::{
-    Ctx, Framing, Handle, HandleShape, Length, LensWarpParts, Phase, Picked, ProbeValue,
+    Ctx, Framing, Handle, HandleShape, Hook, Length, LensWarpParts, Phase, Picked, ProbeValue,
     StrokeEvent,
 };
 use std::collections::BTreeMap;
@@ -1361,6 +1361,16 @@ pub(crate) fn picked_from_lua(
         }
     };
     Ok(Picked { writes, message })
+}
+
+pub(crate) fn boolean_from_lua(v: &Value, returned_by: Hook) -> Conv<bool> {
+    match v {
+        Value::Boolean(b) => Ok(*b),
+        v => Err(format!(
+            "{returned_by}: expected a boolean, got {}",
+            type_of(v)
+        )),
+    }
 }
 
 pub(crate) fn type_of(v: &Value) -> &'static str {

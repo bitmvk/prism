@@ -101,7 +101,7 @@ impl<'a> Exec<'a> {
             kind if kind.is_pixel_shader() => {
                 self.run_pixel(&[inst], input, false, true, self.pass.scale)?
             }
-            _ => self.run_graph(inst, input, None, self.pass.scale, input_key)?,
+            _ => self.run_graph(inst, input, None, PlannedAt::LayoutScale, input_key)?,
         };
         if let (Some(k), Some(input_key)) = (key, input_key) {
             (self.eng.caches).forget_the_mask_replaced_by_the_drag(
@@ -419,7 +419,7 @@ impl<'a> Exec<'a> {
                     img: &acc,
                     key: step_keys.as_ref().map(|keys| &keys[step]),
                 };
-                acc = self.run_graph(m, input, Some(mask), self.pass.scale, input_key)?;
+                acc = self.run_graph(m, input, Some(mask), PlannedAt::LayoutScale, input_key)?;
             }
         }
         Ok(EvaluatedMask { mask: acc, plate })

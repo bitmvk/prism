@@ -223,11 +223,14 @@ fn two_tools_with_an_enum_of_one_name_still_run_in_one_dispatch_with_their_own_i
         brightening_when_film_like("test.last", &["neutral", "film_like"], 2.0),
         brightening_when_film_like("test.first", &["film_like", "neutral"], 4.0),
     ];
-    let (_, dispatches_of_one) = Editing::with_each("one-enum", &tools[..1]).exported();
+    let dispatches_of_one = (Editing::with_each("one-enum", &tools[..1]).exported().1).dispatches;
     let mut both = Editing::with_each("two-enums", &tools);
     let assert_brightened = |editing: &Editing, times: f32| {
-        let (pixels, dispatches) = editing.exported();
-        assert_eq!(dispatches, dispatches_of_one, "the two tools are fused");
+        let (pixels, stats) = editing.exported();
+        assert_eq!(
+            stats.dispatches, dispatches_of_one,
+            "the two tools are fused"
+        );
         let [r, g, b] = source_px(0, 0).map(|light| light * times);
         assert_same_pixels(&pixels[..1], &[[r, g, b, 1.0]], &format!("{times} times"));
     };

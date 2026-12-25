@@ -240,6 +240,25 @@ fn turning_a_pass_on_makes_a_new_layout_and_changing_its_strength_does_not() {
 }
 
 #[test]
+fn an_edit_a_runs_hook_may_read_makes_a_new_layout() {
+    let pass = "when = { hook = true }\nfallback = \"input\"";
+    let mut def = image_filter("test.runs", pass);
+    def.callbacks.set_runs(Arc::new(|_, params, _, _| {
+        Ok(float(params, "strength") > 0.5)
+    }));
+    let (mut edited, id) = one_tool(def);
+    let runs = |edited: &Edited| {
+        let at = crate::plan::PlannedAt::LayoutScale;
+        edited.layout().planned().passes(id, at).runs(0)
+    };
+    assert!(!runs(&edited));
+    assert!(!edited.keeps_its_layout_when(id, set_to("strength", 0.75)));
+    assert!(runs(&edited));
+    assert!(!edited.keeps_its_layout_when(id, set_to("strength", 0.25)));
+    assert!(!runs(&edited));
+}
+
+#[test]
 fn an_edit_of_what_a_filters_reach_reads_makes_a_new_layout() {
     let by_terms = "reach = { param = \"size\", times = 2.0, render_px = 1 }";
     let (mut edited, id) = one_tool(image_filter("test.terms", by_terms));

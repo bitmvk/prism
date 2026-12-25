@@ -190,9 +190,38 @@ pub struct Pass {
     pub form: PassForm,
     pub reads: Vec<TexRef>,
     pub writes: TexDecl,
-    pub when: Vec<ParamPath>,
+    pub when: When,
     pub fallback: Option<TexRef>,
     pub reach: Option<Reach>,
+}
+
+pub(crate) enum WhenSkipped<'p> {
+    Reads(&'p TexRef),
+    LeavesZeros,
+    MakesNothing,
+}
+
+impl Pass {
+    pub(crate) fn when_skipped(&self) -> WhenSkipped<'_> {
+        match (&self.fallback, &self.when) {
+            (Some(fallback), _) => WhenSkipped::Reads(fallback),
+            (None, When::Hook) => WhenSkipped::LeavesZeros,
+            (None, _) => WhenSkipped::MakesNothing,
+        }
+    }
+}
+
+enum RunsAsDeclared {
+    Yes,
+    No,
+    TheHookDecides,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum When {
+    Always,
+    AnyChanged(Vec<ParamPath>),
+    Hook,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -271,6 +300,44 @@ const FARTHEST_REACH_OF_A_PASS_PX: f32 = (1 << 20) as f32;
 pub struct ReachPx {
     pub x: u32,
     pub y: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedPasses {
+    runs: Vec<bool>,
+    reach: ReachPx,
+}
+
+#[derive(Clone, Copy)]
+enum PlannedTexture {
+    OneTexelOfZeros,
+    ReachingIntoTheInput(ReachPx),
+}
+
+impl PlannedTexture {
+    fn reach(self) -> ReachPx {
+        match self {
+            PlannedTexture::OneTexelOfZeros => ReachPx::NONE,
+            PlannedTexture::ReachingIntoTheInput(reach) => reach,
+        }
+    }
+}
+
+impl PlannedPasses {
+    fn of_a_kind_without_passes(reach: ReachPx) -> Self {
+        Self {
+            runs: Vec::new(),
+            reach,
+        }
+    }
+
+    pub fn runs(&self, pass: usize) -> bool {
+        self.runs[pass]
+    }
+
+    pub fn reach(&self) -> ReachPx {
+        self.reach
+    }
 }
 
 impl ReachPx {
@@ -854,6 +921,7 @@ pub enum Caller {
 pub type Baked = Recorded<Result<Vec<(String, Blob)>, String>>;
 pub type BakeFn = Arc<dyn Fn(BakeCtx) -> BoxFuture<Baked> + Send + Sync>;
 pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<Recorded<u32>> + Send + Sync>;
+pub type RunsFn = Arc<dyn Fn(Caller, &Params, &Ctx, &str) -> HookResult<bool> + Send + Sync>;
 pub type ReachFn = Arc<dyn Fn(Caller, &Params, &Ctx, &str) -> HookResult<Length> + Send + Sync>;
 pub type PointMap = Arc<dyn Fn(Caller, &[Pt]) -> HookResult<Vec<Pt>> + Send + Sync>;
 pub type MapFn = Arc<dyn Fn(Caller, &Params, &Ctx) -> HookResult<PointMap> + Send + Sync>;
@@ -897,6 +965,7 @@ pub struct Picked {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hook {
+    Runs,
     Reach,
     Inverse,
     Forward,
@@ -923,7 +992,8 @@ pub enum Hook {
 }
 
 impl Hook {
-    pub const ALL: [Hook; 23] = [
+    pub const ALL: [Hook; 24] = [
+        Hook::Runs,
         Hook::Reach,
         Hook::Inverse,
         Hook::Forward,
@@ -951,6 +1021,7 @@ impl Hook {
 
     pub fn name(self) -> &'static str {
         match self {
+            Hook::Runs => "runs",
             Hook::Reach => "reach",
             Hook::Inverse => "inverse",
             Hook::Forward => "forward",
@@ -1002,6 +1073,16 @@ impl HookFailure {
             hook,
             reason: error.reason,
             fault: error.fault,
+        }
+    }
+
+    fn left_the_output_without_a_pass(output: &str) -> Self {
+        Self {
+            hook: Hook::Runs,
+            reason: format!(
+                "skipped every pass that makes `{output}`, the kind's `output`: one has to run, or have a `fallback` that is made"
+            ),
+            fault: HookFault::Errored,
         }
     }
 
@@ -1095,6 +1176,7 @@ impl StalledHooks {
 #[derive(Clone, Default)]
 pub struct Callbacks {
     stalled: Arc<StalledHooks>,
+    runs: Option<RunsFn>,
     reach: Option<ReachFn>,
     inverse: Option<MapFn>,
     forward: Option<MapFn>,
@@ -1126,6 +1208,7 @@ impl Callbacks {
 
     pub fn defines(&self, hook: Hook) -> bool {
         match hook {
+            Hook::Runs => self.runs.is_some(),
             Hook::Reach => self.reach.is_some(),
             Hook::Inverse => self.inverse.is_some(),
             Hook::Forward => self.forward.is_some(),
@@ -1153,6 +1236,10 @@ impl Callbacks {
             Hook::FillBlocked => self.fill_blocked.is_some(),
             Hook::OnCtxChange => self.on_ctx_change.is_some(),
         }
+    }
+
+    pub fn set_runs(&mut self, f: RunsFn) {
+        self.runs = Some(f);
     }
 
     pub fn set_reach(&mut self, f: ReachFn) {
@@ -1270,6 +1357,10 @@ impl Callbacks {
         self.called(caller, Hook::Framings, &self.framings, |f| {
             f(caller, p, ctx)
         })
+    }
+
+    pub fn runs(&self, caller: Caller, p: &Params, ctx: &Ctx, pass: &str) -> HookOutcome<bool> {
+        self.called(caller, Hook::Runs, &self.runs, |f| f(caller, p, ctx, pass))
     }
 
     pub fn reach(&self, caller: Caller, p: &Params, ctx: &Ctx, pass: &str) -> HookOutcome<Length> {
@@ -1615,14 +1706,14 @@ impl Tool {
             .map(String::as_str)
     }
 
-    pub fn uses_pixel_fast_path(&self, params: &Params) -> bool {
+    pub fn uses_pixel_fast_path(&self, planned: &PlannedPasses) -> bool {
         let ToolKind::Filter(g) = &self.kind else {
             return false;
         };
         g.pixel.is_some()
-            && (g.passes.iter())
-                .filter(|p| !g.pixel_covers(p))
-                .all(|p| !self.pass_enabled(p, params))
+            && (g.passes.iter().enumerate())
+                .filter(|(_, p)| !g.pixel_covers(p))
+                .all(|(i, _)| !planned.runs(i))
     }
 
     pub(crate) fn brush(&self) -> Option<&BrushDef> {
@@ -1632,8 +1723,13 @@ impl Tool {
         }
     }
 
-    pub(crate) fn pass_enabled(&self, pass: &Pass, params: &Params) -> bool {
-        pass.when.is_empty() || self.any_changed(&pass.when, params)
+    fn runs_as_declared(&self, pass: &Pass, params: &Params) -> RunsAsDeclared {
+        match &pass.when {
+            When::Always => RunsAsDeclared::Yes,
+            When::AnyChanged(paths) if self.any_changed(paths, params) => RunsAsDeclared::Yes,
+            When::AnyChanged(_) => RunsAsDeclared::No,
+            When::Hook => RunsAsDeclared::TheHookDecides,
+        }
     }
 
     fn any_changed(&self, paths: &[ParamPath], params: &Params) -> bool {
@@ -1655,12 +1751,12 @@ impl Tool {
                 self.widest_stroke_radius_pt(params).content_hash()
             }
             (_, Some(graph)) => (graph.passes.iter())
-                .map(|pass| {
-                    self.pass_enabled(pass, params).then(|| {
-                        pass.reach
-                            .as_ref()
-                            .map(|reach| reach.key_of_its_reads(params))
-                    })
+                .map(|pass| match self.runs_as_declared(pass, params) {
+                    RunsAsDeclared::No => None,
+                    RunsAsDeclared::Yes => {
+                        Some((pass.reach.as_ref()).map(|reach| reach.key_of_its_reads(params)))
+                    }
+                    RunsAsDeclared::TheHookDecides => Some(Some(params.content_hash())),
                 })
                 .collect::<Vec<Option<Option<u64>>>>()
                 .content_hash(),
@@ -1816,31 +1912,52 @@ impl ToolDef {
         params: &Params,
         ctx: &Ctx,
     ) -> Result<ReachPx, HookFailure> {
+        self.plan_passes(caller, params, ctx)
+            .map(|planned| planned.reach)
+    }
+
+    pub fn plan_passes(
+        &self,
+        caller: Caller,
+        params: &Params,
+        ctx: &Ctx,
+    ) -> Result<PlannedPasses, HookFailure> {
         if self.brush_reads_image(params) {
             let radius_px = self.widest_stroke_radius_pt(params)
                 * ctx.source_size.long_edge() as f32
                 * ctx.scale;
             let px = crate::wgsl::dab_reach_px(radius_px).ceil() as u32;
-            return Ok(ReachPx { x: px, y: px });
+            return Ok(PlannedPasses::of_a_kind_without_passes(ReachPx {
+                x: px,
+                y: px,
+            }));
         }
         let Some(g) = self.kind.graph() else {
-            return Ok(ReachPx::NONE);
+            return Ok(PlannedPasses::of_a_kind_without_passes(ReachPx::NONE));
         };
-        let mut reach_into_the_input_of: HashMap<&str, ReachPx> = HashMap::new();
-        let reach_of_read = |reached: &HashMap<&str, ReachPx>, read: &TexRef| match read {
-            TexRef::Input | TexRef::Mask | TexRef::Coverage => ReachPx::NONE,
-            TexRef::Intermediate(name) => reached.get(name.as_str()).copied().unwrap_or_default(),
+        let mut runs = Vec::with_capacity(g.passes.len());
+        let mut planned: HashMap<&str, PlannedTexture> = HashMap::new();
+        let texture_of = |planned: &HashMap<&str, PlannedTexture>, read: &TexRef| {
+            match read {
+                TexRef::Input | TexRef::Mask | TexRef::Coverage => None,
+                TexRef::Intermediate(name) => planned.get(name.as_str()).copied(),
+            }
+            .unwrap_or(PlannedTexture::ReachingIntoTheInput(ReachPx::NONE))
         };
         for pass in &g.passes {
-            if !self.pass_enabled(pass, params) {
-                if let Some(fallback) = &pass.fallback {
-                    let aliased = reach_of_read(&reach_into_the_input_of, fallback);
-                    reach_into_the_input_of.insert(&pass.writes.name, aliased);
-                }
+            let pass_runs = self.pass_runs(caller, params, ctx, pass)?;
+            runs.push(pass_runs);
+            if !pass_runs {
+                let stands_in = match pass.when_skipped() {
+                    WhenSkipped::Reads(fallback) => texture_of(&planned, fallback),
+                    WhenSkipped::LeavesZeros => PlannedTexture::OneTexelOfZeros,
+                    WhenSkipped::MakesNothing => continue,
+                };
+                planned.insert(&pass.writes.name, stands_in);
                 continue;
             }
             let farthest_read = (pass.reads.iter())
-                .map(|read| reach_of_read(&reach_into_the_input_of, read))
+                .map(|read| texture_of(&planned, read).reach())
                 .fold(ReachPx::NONE, ReachPx::farthest_of);
             let reached = match &pass.reach {
                 Some(reach) => farthest_read.then_reaching(
@@ -1849,12 +1966,40 @@ impl ToolDef {
                 ),
                 None => farthest_read,
             };
-            reach_into_the_input_of.insert(&pass.writes.name, reached);
+            planned.insert(
+                &pass.writes.name,
+                PlannedTexture::ReachingIntoTheInput(reached),
+            );
         }
-        Ok(reach_of_read(
-            &reach_into_the_input_of,
-            &TexRef::Intermediate(g.output.clone()),
-        ))
+        let reach = match texture_of(&planned, &TexRef::Intermediate(g.output.clone())) {
+            PlannedTexture::ReachingIntoTheInput(reach) => reach,
+            PlannedTexture::OneTexelOfZeros => {
+                return Err(HookFailure::left_the_output_without_a_pass(&g.output));
+            }
+        };
+        Ok(PlannedPasses { runs, reach })
+    }
+
+    fn pass_runs(
+        &self,
+        caller: Caller,
+        params: &Params,
+        ctx: &Ctx,
+        pass: &Pass,
+    ) -> Result<bool, HookFailure> {
+        match self.runs_as_declared(pass, params) {
+            RunsAsDeclared::Yes => Ok(true),
+            RunsAsDeclared::No => Ok(false),
+            RunsAsDeclared::TheHookDecides => {
+                match self.callbacks.runs(caller, params, ctx, &pass.name) {
+                    HookOutcome::Value(runs) => Ok(runs),
+                    HookOutcome::Failed(failure) => Err(failure),
+                    HookOutcome::NotDefined => unreachable!(
+                        "registration refuses a pass that asks an undefined `runs` hook"
+                    ),
+                }
+            }
+        }
     }
 
     fn whole_px_one_pass_reaches(

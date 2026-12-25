@@ -103,15 +103,15 @@ impl<'a> Exec<'a> {
         padded(f.px(self.pass.long_edge, scale))
     }
 
-    fn reach(&self, inst: &Instance, at: ReachAt) -> ReachPx {
+    fn reach(&self, inst: &Instance, at: PlannedAt) -> ReachPx {
         if self.res.noop(inst) {
             return ReachPx::NONE;
         }
-        self.pass.plan.layout.planned().reach(inst.id(), at)
+        self.planned_passes(inst, at).reach()
     }
 
     fn reach_of_a_step(&self, inst: &Instance, live_reach: LiveReach) -> ReachPx {
-        let reach = self.reach(inst, ReachAt::LayoutScale);
+        let reach = self.reach(inst, PlannedAt::LayoutScale);
         let is_live = self.pass.switches.live == Some(inst.id());
         match live_reach {
             LiveReach::RoundedUpToStayTheSameWhileItIsDragged if is_live => {
@@ -336,7 +336,7 @@ impl<'a> Exec<'a> {
         let Some(dragged) = (self.pass.switches.live).and_then(|id| self.rec().find(id)) else {
             return false;
         };
-        let reach = self.reach(dragged, ReachAt::LayoutScale);
+        let reach = self.reach(dragged, PlannedAt::LayoutScale);
         (self.eng.caches).the_drag_changed_the_reach(dragged.id(), self.pass.scale.bits(), reach)
     }
 
@@ -411,14 +411,14 @@ impl<'a> Exec<'a> {
             halo.y += r.y;
         };
         if let Some(raw) = &self.rec().raw() {
-            pad(self.reach(&raw.demosaic, ReachAt::SourceScale));
+            pad(self.reach(&raw.demosaic, PlannedAt::SourceScale));
             for t in raw
                 .tools
                 .iter()
                 .take(self.pass.raw_tools)
                 .filter(|t| self.res.runs(t))
             {
-                pad(self.reach(t, ReachAt::SourceScale));
+                pad(self.reach(t, PlannedAt::SourceScale));
             }
         }
         let mut b = [

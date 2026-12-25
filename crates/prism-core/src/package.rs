@@ -10,6 +10,7 @@ use crate::tool::{
     FilterGraph, FrameEffect, GeometryDef, Icon, Identity, InputKind, LineGuides, LuauScript,
     ParamReach, Pass, PassForm, PassWrites, PerspectiveCrop, PixelShortcut, Placement, Reach,
     ReachLength, ReachTerms, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    When,
 };
 use serde::Deserialize;
 use std::path::Path;
@@ -328,13 +329,29 @@ struct PassManifest {
     reads: Vec<String>,
     writes: WriteManifest,
     #[serde(default)]
-    when: Vec<ParamPath>,
+    when: Option<WhenManifest>,
     #[serde(default)]
     fallback: Option<String>,
     #[serde(default)]
     reach: Option<ReachManifest>,
     #[serde(default)]
     constants: SharedConstants,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "`when` is a list of param paths or `{ hook = true }`"
+)]
+enum WhenManifest {
+    AnyChanged(Vec<ParamPath>),
+    Hook(FromTheHook),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FromTheHook {
+    hook: bool,
 }
 
 #[derive(Deserialize)]
@@ -556,6 +573,29 @@ fn option_icons(
     Ok(out)
 }
 
+fn when(
+    schema: &ParamSchema,
+    pass: &str,
+    when: Option<WhenManifest>,
+) -> Result<When, PackageError> {
+    match when {
+        None => Ok(When::Always),
+        Some(WhenManifest::AnyChanged(paths)) if paths.is_empty() => Ok(When::Always),
+        Some(WhenManifest::AnyChanged(paths)) => {
+            for path in &paths {
+                named_kind(schema, "when", path)?;
+            }
+            Ok(When::AnyChanged(paths))
+        }
+        Some(WhenManifest::Hook(FromTheHook { hook: true })) => Ok(When::Hook),
+        Some(WhenManifest::Hook(FromTheHook { hook: false })) => {
+            Err(PackageError::Invalid(format!(
+                "pass `{pass}`: `when = {{ hook = false }}` says nothing; leave `when` out of a pass that always runs"
+            )))
+        }
+    }
+}
+
 fn reach(schema: &ParamSchema, pass: &str, m: ReachManifest) -> Result<Reach, PackageError> {
     let has_terms =
         m.render_px != 0.0 || m.source_px != 0.0 || m.param.is_some() || m.times.is_some();
@@ -742,9 +782,6 @@ impl ToolDef {
                      output: String,
                      pixel: Option<PixelManifest>|
          -> Result<FilterGraph, PackageError> {
-            for path in passes.iter().flat_map(|p| &p.when) {
-                named_kind(&schema, "when", path)?;
-            }
             let passes = passes
                 .into_iter()
                 .map(|p| {
@@ -752,6 +789,7 @@ impl ToolDef {
                         (p.constants.checked()?).in_wgsl(DeclaredBy::ThePassConstants {
                             pass: p.name.clone(),
                         });
+                    let when = when(&schema, &p.name, p.when)?;
                     Ok(Pass {
                         reach: p.reach.map(|r| reach(&schema, &p.name, r)).transpose()?,
                         wgsl: wgsl_with(&p.wgsl, &constants)?,
@@ -763,7 +801,7 @@ impl ToolDef {
                             scale: p.writes.scale,
                             format: p.writes.format,
                         },
-                        when: p.when,
+                        when,
                         fallback: p.fallback.as_deref().map(tex_ref),
                     })
                 })

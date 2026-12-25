@@ -310,7 +310,7 @@ impl<'a> Exec<'a> {
                     let img = match self.res.tool(t)?.kind.graph() {
                         Some(_) => {
                             let key = self.mosaic_key(sreg, MosaicStep::ReadBy(&raw_tools[..k]));
-                            self.run_graph(t, &linear, None, ReadScale::SOURCE, Some(&key))?
+                            self.run_graph(t, &linear, None, PlannedAt::SourceScale, Some(&key))?
                         }
                         None => self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?,
                     };
@@ -332,7 +332,7 @@ impl<'a> Exec<'a> {
                 let resample_params = resample.bytes();
                 let last_pass = (self.fusing_pays_at(scale)
                     && resampling == Resampling::InChunks
-                    && self.last_pass_can_run_inside_the_resample(demosaic)?)
+                    && self.demosaics_last_pass_can_run_inside_the_resample(demosaic)?)
                 .then_some(InsideTheResample {
                     resample_params: &resample_params,
                     resampled: &out,
@@ -341,7 +341,7 @@ impl<'a> Exec<'a> {
                     demosaic,
                     &linear,
                     None,
-                    ReadScale::SOURCE,
+                    PlannedAt::SourceScale,
                     Some(&key),
                     last_pass,
                 )?;
