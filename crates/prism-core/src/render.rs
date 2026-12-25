@@ -625,9 +625,6 @@ impl Engine {
             Ok((output, ex.pass.stats))
         });
         let failed = res.plan_failures();
-        if !failed.iter().all(|f| f.failure.explained_by_its_inputs()) {
-            self.caches.forget_renders_of_source(&rec.source().id.0);
-        }
         if let (Some(plan), Ok(_)) = (&plan, &rendered) {
             self.settle_failures_of_plan(plan, &res);
         }

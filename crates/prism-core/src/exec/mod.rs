@@ -550,6 +550,11 @@ impl RenderCtx<'_> {
             })
         })();
         self.eng.gpu().staging().keep_one_upload_buffer();
+        let every_key_names_what_was_left_out =
+            (res.plan_failures().iter()).all(|failed| failed.failure.explained_by_its_inputs());
+        if !every_key_names_what_was_left_out {
+            (self.eng.caches).forget_renders_of_source(&res.record().source().id.0);
+        }
         Planned { plan, result }
     }
 }

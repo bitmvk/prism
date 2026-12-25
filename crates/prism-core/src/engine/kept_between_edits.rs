@@ -875,6 +875,80 @@ fn a_developed_photo_follows_what_the_blob_of_a_raw_tool_holds_now() {
     assert!(dark[0][0] < bright[0][0], "{:?} {:?}", dark[0], bright[0]);
 }
 
+#[test]
+fn a_render_after_a_hook_ran_out_of_memory_shows_what_a_cold_render_shows() {
+    let memory_is_full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failing_while_memory_is_full = |mut def: ToolDef| {
+        let memory_is_full = memory_is_full.clone();
+        def.callbacks.set_reach(Arc::new(move |_, _, _, _| {
+            match memory_is_full.load(Ordering::SeqCst) {
+                false => Ok(Length::RenderPx(1.0)),
+                true => Err(crate::tool::HookError {
+                    reason: "the script's memory is full".into(),
+                    fault: crate::tool::HookFault::OutOfMemory,
+                }),
+            }
+        }));
+        def
+    };
+    let halves = |head: &str, format: &str, texel: &str| {
+        let pass = format!(
+            "reach = {{ hook = true }}\nwrites = {{ name = \"out\", format = \"{format}\" }}"
+        );
+        let wgsl = format!(
+            "fn run(ctx: PassCtx, p: Params) -> {texel} {{ return 0.5 * textureLoad(core_input, ctx.px, 0){}; }}",
+            if texel == "f32" { ".r" } else { "" }
+        );
+        failing_while_memory_is_full(filter("test.halves", head, &pass, &wgsl))
+    };
+    let raw = || crate::testing::mosaic_source("raw", PHOTO, Cfa::bayer("RGGB"), |_, _| 0.8);
+    let shows_the_probed = filter(
+        "test.shows",
+        "",
+        "writes = { name = \"out\", format = \"rgba32f\" }",
+        "fn run(ctx: PassCtx, p: Params) -> vec4f { return vec4f(core_probe().x); }",
+    );
+    let shows_the_probed = storing_the_brightness_it_sees(shows_the_probed);
+    let kept_up_to_date = |scale: f32, in_the_raw: bool, read_by: &ToolDef| {
+        let failing = match in_the_raw {
+            true => halves("input = \"mosaic\"", "r32f", "f32"),
+            false => halves("", "rgba32f", "vec4f"),
+        };
+        let inside = halving();
+        let demosaic = demosaic_showing(LIGHT_OF_THE_PHOTOSITE);
+        let tools = [demosaic, failing.clone(), read_by.clone(), inside.clone()];
+        let mut edited = Edited::of(raw(), &tools);
+        let [failing, reader] = [&failing, read_by].map(|def| edited.rec.instance(def));
+        match in_the_raw {
+            true => edited.push_raw(failing),
+            false => edited.push(StackEntry::Tool(failing)),
+        }
+        match read_by.output {
+            crate::tool::ToolOutput::Mask => edited.under_a_mask(reader, vec![], &inside),
+            _ => edited.push(StackEntry::Tool(reader)),
+        }
+        memory_is_full.store(true, Ordering::SeqCst);
+        let while_it_fails = edited.shown_at(RenderScale::new(scale));
+        memory_is_full.store(false, Ordering::SeqCst);
+        let after_it_failed = edited.shown_at(RenderScale::new(scale));
+        edited.eng.clear_caches();
+        let cold = edited.shown_at(RenderScale::new(scale));
+        assert!(while_it_fails != cold, "the failing tool was left out");
+        after_it_failed == cold
+    };
+    let mut stale = Vec::new();
+    for in_the_raw in [false, true] {
+        for scale in [1.0, 0.5] {
+            for read_by in [range_mask(), shows_the_probed.clone()] {
+                if !kept_up_to_date(scale, in_the_raw, &read_by) {
+                    stale.push((in_the_raw, scale, read_by.id.clone()));
+                }
+            }
+        }
+    }
+    assert!(stale.is_empty(), "{stale:?}");
+}
+
 fn matte_moving_right_with_strength() -> ToolDef {
     filter(
         "test.matte",

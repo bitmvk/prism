@@ -1135,7 +1135,14 @@ impl Caches {
     }
 
     pub(crate) fn forget_renders_of_source(&self, id: &str) {
-        for s in [Store::Frames, Store::MaskLayers, Store::ProbeInputs] {
+        for s in [
+            Store::Frames,
+            Store::MaskLayers,
+            Store::RangeInputs,
+            Store::RangeMasks,
+            Store::ProbeInputs,
+            Store::ProbeStats,
+        ] {
             self.store(s).lock().forget_source(id);
         }
         self.forget_the_analysis_before_the_dragged_tool();
