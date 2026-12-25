@@ -420,8 +420,7 @@ fn a_raw_thumbnail_is_made_once_at_the_size_its_tile_wants() {
     let [first, wanted, _] = crate::library::THUMB_BUCKETS;
     let size = |bucket| ThumbSize { bucket, need: 1 };
     let job = library_thumb_job(
-        Arc::new(crate::media::FolderMedia { root: dir.clone() }),
-        library.originals_dir(),
+        &(Arc::new(crate::media::FolderMedia { root: dir.clone() }) as Arc<dyn Media>),
         library.get(id).unwrap(),
         &library,
         size(first),

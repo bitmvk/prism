@@ -443,12 +443,7 @@ impl LibraryUi {
             .into_iter()
             .filter_map(|id| {
                 let p = self.library.get(id)?;
-                let file = Original {
-                    media: self.media.clone(),
-                    originals: self.library.originals_dir(),
-                    uri: p.uri.clone(),
-                };
-                Some((id, FileHandle::from_provider(p.name.clone(), file)))
+                Some((id, original_file(&self.media, &self.library, p)))
             })
             .collect();
         if files.is_empty() {
@@ -621,6 +616,7 @@ impl LibraryUi {
     ) -> impl FnOnce() -> Vec<(PhotoId, Exists)> + Send + 'static {
         let media = self.media.clone();
         let originals = self.library.originals_dir();
+        let not_checked: Vec<_> = (photos.iter().map(|(id, _)| (*id, Exists::Unknown))).collect();
         move || {
             crate::guard(
                 move || {
@@ -632,7 +628,10 @@ impl LibraryUi {
                 },
                 |p| p,
             )
-            .unwrap_or_default()
+            .unwrap_or_else(|why| {
+                eprintln!("prism: can't check the photos' files: {why}");
+                not_checked
+            })
         }
     }
 
@@ -733,24 +732,39 @@ fn originals_exist(
     out
 }
 
+#[derive(Clone)]
 struct Original {
     media: Arc<dyn Media>,
     originals: Option<PathBuf>,
     uri: String,
 }
 
+impl Original {
+    fn of(media: &Arc<dyn Media>, lib: &Library, p: &Photo) -> Self {
+        Self {
+            media: media.clone(),
+            originals: lib.originals_dir(),
+            uri: p.uri.clone(),
+        }
+    }
+
+    fn file(&self) -> Result<FileHandle, String> {
+        match (Library::copy_name(&self.uri), &self.originals) {
+            (Some(name), Some(dir)) => Ok(FileHandle::from_path(dir.join(name))),
+            (Some(_), None) => Err("the photo is no longer there".into()),
+            (None, _) => self.media.open(&self.uri, ""),
+        }
+    }
+}
+
 impl FileHandleProvider for Original {
     fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
-        let handle = match (Library::copy_name(&self.uri), &self.originals) {
-            (Some(name), Some(dir)) => FileHandle::from_path(dir.join(name)),
-            (Some(_), None) => return Err(std::io::Error::other("the photo is no longer there")),
-            (None, _) => self
-                .media
-                .open(&self.uri, "")
-                .map_err(std::io::Error::other)?,
-        };
-        handle.reader()
+        self.file().map_err(std::io::Error::other)?.reader()
     }
+}
+
+fn original_file(media: &Arc<dyn Media>, lib: &Library, p: &Photo) -> FileHandle {
+    FileHandle::from_provider(p.name.clone(), Original::of(media, lib, p))
 }
 
 fn now_secs() -> i64 {
@@ -908,16 +922,17 @@ fn stand_in(
         .or_else(|| platform_decode(media, file, long_edge).ok().flatten())
 }
 
-fn system_thumb(
+fn system_or_decoded_thumb(
     media: &dyn Media,
     uri: &str,
+    file: impl FnOnce() -> Result<FileHandle, String>,
     long_edge: u32,
     need: u32,
-) -> Result<Result<Thumb, Option<Thumb>>, String> {
-    Ok(match media.thumbnail(uri, long_edge)? {
+) -> Result<Thumb, String> {
+    match media.thumbnail(uri, long_edge)? {
         Some(t) if t.width.max(t.height) >= need => Ok(t),
-        small => Err(small),
-    })
+        small => decode_non_raw_thumb(media, &file()?, long_edge, small),
+    }
 }
 
 const ORIENTATION_MATCH_MARGIN: f32 = 0.05;
@@ -934,32 +949,23 @@ fn stand_in_matches_aspect(thumb: &Thumb, known_aspect: Option<f32>) -> bool {
 }
 
 fn original_thumb(
-    media: Arc<dyn Media>,
-    originals: Option<PathBuf>,
+    original: Original,
     p: &Photo,
     long_edge: u32,
     need: u32,
 ) -> impl FnOnce() -> Result<Loaded, String> + Send + 'static {
-    let (uri, kind) = (p.uri.clone(), MediaKind::of("", &p.name));
+    let kind = MediaKind::of("", &p.name);
     let expected_aspect = (!p.edited).then_some(p.aspect).flatten();
     move || {
-        let copy = Library::copy_name(&uri);
-        let file = match (copy, &originals) {
-            (Some(name), Some(dir)) => FileHandle::from_path(dir.join(name)),
-            (Some(_), None) => return Err("no copy".into()),
-            (None, _) => media.open(&uri, "")?,
-        };
-        let raw = media::is_raw(kind, &file);
-        let mut small = None;
-        if !raw && copy.is_none() {
-            match system_thumb(media.as_ref(), &uri, long_edge, need)? {
-                Ok(t) => return Ok(Loaded::Done(t)),
-                Err(s) => small = s,
+        let file = original.file()?;
+        let (media, uri) = (original.media.as_ref(), original.uri.as_str());
+        let copy = Library::copy_name(uri).is_some();
+        if !media::is_raw(kind, &file) {
+            return match copy {
+                true => decode_non_raw_thumb(media, &file, long_edge, None),
+                false => system_or_decoded_thumb(media, uri, || Ok(file), long_edge, need),
             }
-        }
-        if !raw {
-            let t = decode_non_raw_thumb(media.as_ref(), &file, long_edge, small)?;
-            return Ok(Loaded::Done(t));
+            .map(Loaded::Done);
         }
         let decoded = media::decode_thumbnail(&file, long_edge);
         if decoded
@@ -968,15 +974,8 @@ fn original_thumb(
         {
             return decoded.map(Loaded::Done);
         }
-        let shown = stand_in(
-            media.as_ref(),
-            &uri,
-            copy.is_some(),
-            &file,
-            decoded,
-            long_edge,
-        )
-        .filter(|t| stand_in_matches_aspect(t, expected_aspect));
+        let shown = stand_in(media, uri, copy, &file, decoded, long_edge)
+            .filter(|t| stand_in_matches_aspect(t, expected_aspect));
         Ok(Loaded::Develop(
             shown,
             Box::new(move |d, bucket| d.develop(file, &AsShot, bucket)),
@@ -985,8 +984,7 @@ fn original_thumb(
 }
 
 fn library_thumb_job(
-    media: Arc<dyn Media>,
-    originals: Option<PathBuf>,
+    media: &Arc<dyn Media>,
     p: &Photo,
     lib: &Library,
     now: ThumbSize,
@@ -994,14 +992,7 @@ fn library_thumb_job(
 ) -> Job<Loaded> {
     let writer = lib.thumb_writer(p.id);
     let store = lib.store_for(p.id);
-    let handle = FileHandle::from_provider(
-        p.name.clone(),
-        Original {
-            media: media.clone(),
-            originals: originals.clone(),
-            uri: p.uri.clone(),
-        },
-    );
+    let handle = original_file(media, lib, p);
     let edited = p.edited;
     let every_decode_reads_the_whole_file = MediaKind::of("", &p.name) == MediaKind::Raw;
     let made_at = if every_decode_reads_the_whole_file {
@@ -1009,7 +1000,7 @@ fn library_thumb_job(
     } else {
         now
     };
-    let make = original_thumb(media, originals, p, made_at.bucket, made_at.need);
+    let make = original_thumb(Original::of(media, lib, p), p, made_at.bucket, made_at.need);
     Box::new(move || {
         if let Some(t) = writer.read_at_least(now.bucket) {
             return Ok(Loaded::Done(t));
@@ -1045,7 +1036,7 @@ fn library_thumb_job(
                 Box::new(move |d, b| {
                     let t = develop(d, b)?;
                     if let Some(t) = &t {
-                        writer.write(t, b)?;
+                        writer.replace(t, b, d.ctx.developed_with)?;
                         let small = THUMB_BUCKETS[0];
                         if b > small {
                             writer.write(&media::shrink_thumb(t, small), small)?;
@@ -1151,7 +1142,6 @@ pub(crate) fn show_library(s: &mut State) {
     s.lib.flight = None;
     s.lib.show(Screen::Library);
     s.lib.picker.sheet = None;
-    s.lib.picker.copied.clear();
 }
 
 fn leave_editor(s: &mut State) {
@@ -1358,14 +1348,7 @@ pub(crate) fn open_photo(s: &mut State, id: PhotoId) {
         s.toast_what_happened(format!("Opens once {what} is done"), ToastKind::Info);
         return;
     }
-    let handle = FileHandle::from_provider(
-        photo.name.clone(),
-        Original {
-            media: s.lib.media.clone(),
-            originals: s.lib.library.originals_dir(),
-            uri: photo.uri.clone(),
-        },
-    );
+    let handle = original_file(&s.lib.media, &s.lib.library, photo);
     let persistence = crate::Persistence::in_the_library(&s.lib.library, id);
     s.lib.flight = s.lib.thumbs.shown(&ThumbKey::Library(id)).map(|image| {
         let (w, h) = image.size();
@@ -1640,15 +1623,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     let (any, landed) = s.lib.thumbs.land(clock, tx);
     changed |= any;
     let media = s.lib.media.clone();
-    let originals = s.lib.library.originals_dir();
     develop_the_waiting_thumbnails(s);
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
-    let ready = lib.thumbs_ready();
-    s.lib.thumbs.queue_wanted(clock, tx, |key, now, wanted| {
-        if !ready {
-            return None;
-        }
-        match key {
+    s.lib
+        .thumbs
+        .queue_wanted(clock, tx, |key, now, wanted| match key {
             ThumbKey::Media(uri) => {
                 let item = picker
                     .by_uri
@@ -1666,16 +1645,10 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
                     now.need,
                 ))
             }
-            &ThumbKey::Library(id) => Some(library_thumb_job(
-                media.clone(),
-                originals.clone(),
-                lib.get(id)?,
-                lib,
-                now,
-                wanted,
-            )),
-        }
-    });
+            &ThumbKey::Library(id) => {
+                Some(library_thumb_job(&media, lib.get(id)?, lib, now, wanted))
+            }
+        });
     for (key, w, h) in landed {
         if let ThumbKey::Library(id) = key {
             s.lib.aspect_found.push((id, Some(aspect_of(w, h))));
@@ -1801,8 +1774,7 @@ fn land_the_import_copies(s: &mut State) -> bool {
     for (_, r) in copied {
         match r {
             Ok(picked) if s.lib.screen() == Screen::Picker => {
-                s.lib.picker.copied.extend(picked);
-                import_picked(s);
+                import_picked(s, picked);
             }
             Ok(picked) => import(s, &picked, false),
             Err(e) => s.toast_what_happened(format!("Import failed: {e}"), ToastKind::Error),
@@ -1849,7 +1821,6 @@ pub(crate) fn land_writes(s: &mut State, clock: f64) -> bool {
             Ok(Written::Library) => {
                 s.lib.library.record_write_landed(LibraryWrite::TheLibrary);
             }
-            Ok(Written::Upright) => changed = true,
             Ok(_) => {}
             Err(why) if job == WriterJob::Library && s.lib.library.holds_removals() => {
                 let cause =

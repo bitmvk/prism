@@ -8,7 +8,7 @@ const ISO_FILE_TYPE_BOX: &[u8] = b"ftyp";
 const BRAND_OF_A_RAW_ISO_FILE: &[u8] = b"crx ";
 const MAJOR_BRAND_AT: usize = 8;
 
-const RAW_EXTENSIONS: &[&str] = &[
+pub const RAW_EXTENSIONS: &[&str] = &[
     "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
     "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
 ];

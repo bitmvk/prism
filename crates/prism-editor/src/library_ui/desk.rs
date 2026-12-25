@@ -19,7 +19,7 @@ use leaving::*;
 use meta::*;
 use scan::*;
 use screen::*;
-use tagging::{TagFilter, TagPicker, TagRename};
+use tagging::{TagFilter, TagPicker, TagRename, TagsOn};
 use undo::UndoSteps;
 
 const RECENT_HOURS: i64 = 7 * 24;
@@ -160,6 +160,8 @@ type CountsKey = (
     TagFilter,
 );
 
+type TargetsKey = (LibraryRevision, (SelectionVersion, Option<PhotoId>));
+
 type RowsKey = (crate::kept::Version, u32, Group, TileSize);
 
 pub(crate) struct Desk {
@@ -176,6 +178,7 @@ pub(crate) struct Desk {
     pub(crate) tag_picker_text: TextEdit,
     pub(crate) tag_rename: Option<TagRename>,
     pub(crate) tag_rename_text: TextEdit,
+    tags_on_the_targets: Kept<TargetsKey, TagsOn>,
     last_added_tags: Vec<TagId>,
     pub(crate) undo_steps: UndoSteps,
     selection_checked_against: Option<Versioned<Shown>>,
@@ -220,6 +223,7 @@ impl Desk {
             tag_picker_text: TextEdit::default(),
             tag_rename: None,
             tag_rename_text: TextEdit::default(),
+            tags_on_the_targets: Kept::new(crate::test_seam::Seen::TagsOnTheTargetsCounted),
             last_added_tags: Vec::new(),
             undo_steps: UndoSteps::default(),
             selection_checked_against: None,
@@ -275,10 +279,12 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     for (_, r) in s.lib.desk.meta_jobs.take_done() {
-        if let Ok((id, m)) = r
-            && s.lib.library.meta(id) != Some(&m)
-        {
-            s.lib.desk.meta_found.push((id, m));
+        match r {
+            Ok((id, m)) if s.lib.library.meta(id) != Some(&m) => {
+                s.lib.desk.meta_found.push((id, m));
+            }
+            Ok(_) => {}
+            Err(why) => eprintln!("prism: no capture details read: {why}"),
         }
     }
     queue_meta_to_read(s);
@@ -368,20 +374,18 @@ fn queue_meta_to_read(s: &mut State) {
         .library
         .take_meta_to_read(META_QUEUED_AT_MOST - queued)
     {
-        let id = job.id;
-        s.lib
-            .desk
-            .meta_jobs
-            .push_back(id, Box::new(move || Ok((id, read_meta(&job)))));
+        s.lib.desk.meta_jobs.push_back(
+            job.id,
+            Box::new(move || match read_meta(&job) {
+                Ok(meta) => Ok((job.id, meta)),
+                Err(e) => Err(format!("{}: {e}", job.uri)),
+            }),
+        );
     }
 }
 
-fn meta_of<'a>(s: &'a State, p: &Photo) -> Option<&'a Meta> {
-    s.lib.library.meta(p.id)
-}
-
-fn when_of(lib: &Library, p: &Photo) -> i64 {
-    lib.meta(p.id).and_then(Meta::when).unwrap_or(p.added)
+fn when_of(p: &Photo) -> i64 {
+    p.meta.as_ref().and_then(Meta::when).unwrap_or(p.added)
 }
 
 fn recent(p: &Photo, this_hour: HourNumber) -> bool {
@@ -407,22 +411,16 @@ fn in_collection(
     }
 }
 
-fn matches_query(lib: &Library, p: &Photo, q: &str) -> bool {
-    let a_tag_matches = || {
-        (p.tags.iter().filter_map(|&t| lib.tags().get(t)))
-            .any(|t| t.name.ignoring_case().contains(q))
-    };
-    if q.is_empty() || p.name.to_lowercase().contains(q) || a_tag_matches() {
+fn matches_query(p: &Photo, q: &str, tags_that_match: &BTreeSet<TagId>) -> bool {
+    if q.is_empty() || p.name.to_lowercase().contains(q) || !p.tags.is_disjoint(tags_that_match) {
         return true;
     }
-    let Some(m) = lib.meta(p.id) else {
+    let Some(m) = &p.meta else {
         return false;
     };
-    let lens = m.shot.as_ref().and_then(|x| x.lens.clone());
-    [m.camera(), lens]
-        .into_iter()
-        .flatten()
-        .any(|v| v.to_lowercase().contains(q))
+    let lens = m.shot.as_ref().and_then(|x| x.lens.as_ref());
+    m.camera().is_some_and(|c| c.to_lowercase().contains(q))
+        || lens.is_some_and(|l| l.to_lowercase().contains(q))
 }
 
 fn query(s: &State) -> DeskQuery {
@@ -437,24 +435,27 @@ fn query(s: &State) -> DeskQuery {
     }
 }
 
-fn matches(lib: &Library, q: &DeskQuery, p: &Photo, this_hour: HourNumber) -> bool {
-    in_collection(&q.collection, p, &q.folders, this_hour)
-        && q.chip.keeps(p)
-        && q.tag_filter.keeps(p)
-        && matches_query(lib, p, &q.text)
+fn matching(lib: &Library, q: &DeskQuery, this_hour: HourNumber) -> impl Fn(&&Photo) -> bool {
+    let tags_that_match: BTreeSet<TagId> = (lib.tags().last_used_first().iter())
+        .filter(|t| t.name.ignoring_case().contains(&q.text))
+        .map(|t| t.id)
+        .collect();
+    move |p| {
+        in_collection(&q.collection, p, &q.folders, this_hour)
+            && q.chip.keeps(p)
+            && q.tag_filter.keeps(p)
+            && matches_query(p, &q.text, &tags_that_match)
+    }
 }
 
 pub(super) fn select(lib: &Library, q: &DeskQuery, this_hour: HourNumber) -> Shown {
-    let mut out: Vec<&Photo> = lib
-        .placed()
-        .filter(|p| matches(lib, q, p, this_hour))
-        .collect();
+    let mut out: Vec<&Photo> = lib.placed().filter(matching(lib, q, this_hour)).collect();
     match q.sort {
-        Sort::Taken => out.sort_by_cached_key(|p| std::cmp::Reverse((when_of(lib, p), p.id))),
+        Sort::Taken => out.sort_by_cached_key(|p| std::cmp::Reverse((when_of(p), p.id))),
         Sort::Added => out.sort_by_key(|p| std::cmp::Reverse((p.added, p.id))),
         Sort::Name => out.sort_by_cached_key(|p| p.name.to_lowercase()),
     }
-    let day_taken = |p: &Photo| (q.sort == Sort::Taken).then(|| DayNumber::of(when_of(lib, p)));
+    let day_taken = |p: &Photo| (q.sort == Sort::Taken).then(|| DayNumber::of(when_of(p)));
     Shown {
         photos: out
             .into_iter()
@@ -464,7 +465,7 @@ pub(super) fn select(lib: &Library, q: &DeskQuery, this_hour: HourNumber) -> Sho
 }
 
 pub(super) fn reading(lib: &Library, q: &DeskQuery, this_hour: HourNumber) -> usize {
-    lib.held().filter(|p| matches(lib, q, p, this_hour)).count()
+    lib.held().filter(matching(lib, q, this_hour)).count()
 }
 
 pub(crate) fn shown(s: &State) -> Versioned<Shown> {
@@ -658,7 +659,6 @@ mod tests {
             added: 0,
             source: None,
             edited: false,
-            opened_as: None,
             key: None,
             aspect: None,
             meta: None,
@@ -719,6 +719,7 @@ mod tests {
         assert_eq!(day_label(DayNumber::of(secs)), "12 March 2026");
         assert_eq!(when_label(secs), "12 Mar 2026, 07:42");
         assert_eq!(exif_secs("0000:00:00 00:00:00"), None);
+        assert_eq!(exif_secs("2026:03:12 25:61:00"), None);
     }
 
     #[test]

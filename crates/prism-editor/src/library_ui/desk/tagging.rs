@@ -67,16 +67,31 @@ pub(super) enum TagSpread {
     Complete,
 }
 
-impl TagSpread {
-    pub(super) fn over(lib: &Library, photos: &[PhotoId], tag: TagId) -> Self {
-        let tagged = photos
-            .iter()
-            .filter(|&&id| lib.get(id).is_some_and(|p| p.tags.contains(&tag)))
-            .count();
-        match tagged {
-            0 => Self::Absent,
-            n if n == photos.len() => Self::Complete,
-            n => Self::Partial(n),
+#[derive(PartialEq)]
+pub(super) struct TagsOn {
+    pub(super) photos: usize,
+    tagged: HashMap<TagId, usize>,
+}
+
+impl TagsOn {
+    pub(super) fn the(photos: &[PhotoId], lib: &Library) -> Self {
+        let mut tagged = HashMap::new();
+        for photo in photos.iter().filter_map(|&id| lib.get(id)) {
+            for &tag in &photo.tags {
+                *tagged.entry(tag).or_default() += 1;
+            }
+        }
+        Self {
+            photos: photos.len(),
+            tagged,
+        }
+    }
+
+    pub(super) fn spread(&self, tag: TagId) -> TagSpread {
+        match self.tagged.get(&tag) {
+            None => TagSpread::Absent,
+            Some(&n) if n == self.photos => TagSpread::Complete,
+            Some(&n) => TagSpread::Partial(n),
         }
     }
 }
@@ -86,6 +101,15 @@ pub(super) fn targets(s: &State) -> Vec<PhotoId> {
         true => s.lib.desk.focus.into_iter().collect(),
         false => s.lib.selection.ids().to_vec(),
     }
+}
+
+pub(super) fn tags_on_the_targets(s: &State) -> Versioned<TagsOn> {
+    let (lib, desk) = (&s.lib, &s.lib.desk);
+    let targets_now = (lib.selection.version(), desk.focus);
+    desk.tags_on_the_targets
+        .get((lib.library.revision(), targets_now), || {
+            TagsOn::the(&targets(s), &lib.library)
+        })
 }
 
 pub(super) fn photos_named(s: &State, photos: &[PhotoId]) -> String {
@@ -130,7 +154,7 @@ enum Toggled {
 }
 
 fn toggle(s: &mut State, photos: &[PhotoId], tag: TagId) -> Toggled {
-    let (toggled, before) = match TagSpread::over(&s.lib.library, photos, tag) {
+    let (toggled, before) = match TagsOn::the(photos, &s.lib.library).spread(tag) {
         TagSpread::Complete => (Toggled::Removed, s.lib.library.remove_tag(photos, tag)),
         TagSpread::Absent | TagSpread::Partial(_) => {
             (Toggled::Added, s.lib.library.add_tags(photos, &[tag]))

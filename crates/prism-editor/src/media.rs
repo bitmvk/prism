@@ -5,9 +5,10 @@ use prism_core::geom::Size;
 use prism_core::jpeg;
 use prism_core::orientation::{apply_orientation, size_once_upright};
 use prism_core::poison;
-use prism_core::raw::{HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, has_raw_signature, is_raw_name};
+use prism_core::raw::{
+    HEAD_WITH_ANY_RAW_SIGNATURE_BYTES, RAW_EXTENSIONS, has_raw_signature, is_raw_name,
+};
 use rune::FileHandle;
-#[cfg(not(target_os = "android"))]
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +40,24 @@ pub enum MediaKind {
     Other,
 }
 
+const PICTURE_EXTENSIONS_BESIDE_RAWS: [(&str, MediaKind); 10] = [
+    ("jpg", MediaKind::Jpeg),
+    ("jpeg", MediaKind::Jpeg),
+    ("png", MediaKind::Png),
+    ("heic", MediaKind::Heif),
+    ("heif", MediaKind::Heif),
+    ("avif", MediaKind::Heif),
+    ("tif", MediaKind::Other),
+    ("tiff", MediaKind::Other),
+    ("webp", MediaKind::Other),
+    ("bmp", MediaKind::Other),
+];
+
+pub(crate) fn picture_extensions() -> Vec<&'static str> {
+    let beside_raws = PICTURE_EXTENSIONS_BESIDE_RAWS.iter().map(|(ext, _)| ext);
+    beside_raws.chain(RAW_EXTENSIONS).copied().collect()
+}
+
 impl MediaKind {
     pub const ALL: [MediaKind; 5] = [Self::Jpeg, Self::Png, Self::Heif, Self::Raw, Self::Other];
 
@@ -53,23 +72,29 @@ impl MediaKind {
     }
 
     pub fn of(mime: &str, name: &str) -> MediaKind {
-        let ext = name
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
-            .unwrap_or_default();
+        let named = Self::of_a_picture_named(name);
         let mime = mime.to_ascii_lowercase();
-        if is_raw_name(name) || mime == "image/dng" || mime.contains("raw") {
+        if named == Some(Self::Raw) || mime == "image/dng" || mime.contains("raw") {
             return Self::Raw;
         }
-        match (mime.as_str(), ext.as_str()) {
-            ("image/jpeg", _) | (_, "jpg" | "jpeg") => Self::Jpeg,
-            ("image/png", _) | (_, "png") => Self::Png,
-            ("image/heic" | "image/heif" | "image/avif", _) | (_, "heic" | "heif" | "avif") => {
-                Self::Heif
-            }
+        match (mime.as_str(), named) {
+            ("image/jpeg", _) | (_, Some(Self::Jpeg)) => Self::Jpeg,
+            ("image/png", _) | (_, Some(Self::Png)) => Self::Png,
+            ("image/heic" | "image/heif" | "image/avif", _) | (_, Some(Self::Heif)) => Self::Heif,
             _ if mime.starts_with("image/x-") => Self::Raw,
             _ => Self::Other,
         }
+    }
+
+    fn of_a_picture_named(name: &str) -> Option<MediaKind> {
+        if is_raw_name(name) {
+            return Some(Self::Raw);
+        }
+        let (_, ext) = name.rsplit_once('.')?;
+        PICTURE_EXTENSIONS_BESIDE_RAWS
+            .iter()
+            .find(|(known, _)| ext.eq_ignore_ascii_case(known))
+            .map(|&(_, kind)| kind)
     }
 }
 
@@ -106,12 +131,7 @@ pub(crate) fn albums(items: &[MediaItem]) -> Vec<Album> {
             });
     }
     let mut out: Vec<Album> = by_id.into_values().collect();
-    out.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then(a.id.cmp(&b.id))
-    });
+    out.sort_by_cached_key(|a| (a.name.to_lowercase(), a.id.clone()));
     out
 }
 
@@ -451,7 +471,12 @@ pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, Stri
         }
     }
     let decode = || -> image::ImageResult<image::DynamicImage> {
-        let scaled = std::panic::catch_unwind(|| scaled_jpeg(&src.bytes, long_edge));
+        let scaled = crate::guard(
+            || Ok(scaled_jpeg(&src.bytes, long_edge)),
+            |why| {
+                eprintln!("prism: the scaled JPEG decoder panicked: {why}");
+            },
+        );
         let (mut img, orientation) = match scaled.ok().flatten() {
             Some(scaled) => scaled,
             None => {
@@ -694,13 +719,34 @@ pub(crate) fn fit_thumb(img: image::DynamicImage, long_edge: u32) -> Thumb {
     }
 }
 
+pub(crate) fn pictures_under(dir: &Path, folders_deep: usize) -> std::io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let (path, name) = (entry.path(), entry.file_name());
+        let name = name.to_string_lossy();
+        if kind.is_dir() && folders_deep > 0 && !name.starts_with('.') {
+            match pictures_under(&path, folders_deep - 1) {
+                Ok(in_it) => found.extend(in_it),
+                Err(e) => eprintln!("prism: can't read {}: {e}", path.display()),
+            }
+        } else if kind.is_file() && MediaKind::of_a_picture_named(&name).is_some() {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
 #[cfg(not(target_os = "android"))]
 pub(crate) struct FolderMedia {
     pub(crate) root: PathBuf,
 }
 
 #[cfg(not(target_os = "android"))]
-const MAX_DEPTH: usize = 4;
+const PICKER_FOLDERS_DEEP: usize = 4;
 
 #[cfg(not(target_os = "android"))]
 impl FolderMedia {
@@ -711,49 +757,23 @@ impl FolderMedia {
         })
     }
 
-    fn scan(&self, dir: &Path, depth: usize, out: &mut Vec<MediaItem>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let Ok(ty) = e.file_type() else { continue };
-            let path = e.path();
-            if ty.is_dir() {
-                if depth < MAX_DEPTH && !e.file_name().to_string_lossy().starts_with('.') {
-                    self.scan(&path, depth + 1, out);
-                }
-                continue;
-            }
-            if !ty.is_file() {
-                continue;
-            }
-            let name = e.file_name().to_string_lossy().into_owned();
-            let kind = MediaKind::of("", &name);
-            let is_image = kind != MediaKind::Other
-                || ["tif", "tiff", "webp", "bmp", "gif"]
-                    .iter()
-                    .any(|x| name.to_ascii_lowercase().ends_with(&format!(".{x}")));
-            if !is_image {
-                continue;
-            }
-            let date = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs() as i64);
-            let album = dir
-                .file_name()
-                .map_or_else(|| "Pictures".into(), |n| n.to_string_lossy().into_owned());
-            out.push(MediaItem {
-                uri: path.to_string_lossy().into_owned(),
-                name,
-                album_id: dir.to_string_lossy().into_owned(),
-                album,
-                kind,
-                date,
-                modified: date,
-            });
+    fn item(path: &Path) -> MediaItem {
+        let name_of = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        let name = name_of(path).unwrap_or_default();
+        let album = path.parent().unwrap_or(path);
+        let date = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs() as i64);
+        MediaItem {
+            uri: path.to_string_lossy().into_owned(),
+            kind: MediaKind::of("", &name),
+            name,
+            album_id: album.to_string_lossy().into_owned(),
+            album: name_of(album).unwrap_or_else(|| "Pictures".into()),
+            date,
+            modified: date,
         }
     }
 }
@@ -765,10 +785,13 @@ impl Media for FolderMedia {
     }
 
     fn items(&self) -> Result<Vec<MediaItem>, String> {
-        let mut out = Vec::new();
-        self.scan(&self.root, 0, &mut out);
-        sort_newest_first(&mut out);
-        Ok(out)
+        let paths = match pictures_under(&self.root, PICKER_FOLDERS_DEEP) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            found => found.map_err(|e| format!("can't read {}: {e}", self.root.display()))?,
+        };
+        let mut items: Vec<MediaItem> = paths.iter().map(|path| Self::item(path)).collect();
+        sort_newest_first(&mut items);
+        Ok(items)
     }
 
     fn open(&self, uri: &str, _name: &str) -> Result<FileHandle, String> {
@@ -1300,6 +1323,18 @@ mod tests {
         assert_eq!(MediaKind::of("", "a.NEF"), MediaKind::Raw);
         assert_eq!(MediaKind::of("image/dng", "a"), MediaKind::Raw);
         assert_eq!(MediaKind::of("image/webp", "a.webp"), MediaKind::Other);
+    }
+
+    #[test]
+    fn the_open_files_dialog_offers_every_picture_a_folder_shows() {
+        let offered = picture_extensions();
+        for ext in ["jpg", "avif", "bmp", "tiff", "nef", "3fr", "crw", "x3f"] {
+            assert!(offered.contains(&ext), "{ext}");
+        }
+        for ext in offered {
+            let named = MediaKind::of_a_picture_named(&format!("a.{ext}"));
+            assert!(named.is_some(), "{ext}");
+        }
     }
 
     #[test]

@@ -41,6 +41,7 @@ struct FakeMedia {
     exists_calls: AtomicU64,
     exists_answers_held: Mutex<Vec<u64>>,
     panics: Mutex<HashSet<String>>,
+    exists_panics: AtomicBool,
 }
 
 impl FakeMedia {
@@ -144,6 +145,10 @@ impl Media for FakeMedia {
         Ok(Some(crate::media::fit_thumb(img, long_edge)))
     }
     fn exists(&self, uris: &[String]) -> Vec<Exists> {
+        assert!(
+            !self.exists_panics.load(Ordering::SeqCst),
+            "the media source broke checking its photos"
+        );
         self.asked_whether_they_exist
             .fetch_add(uris.len() as u64, Ordering::SeqCst);
         let items = self.items.lock().unwrap();
@@ -1345,6 +1350,24 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
         rt.state.lib.missing.contains(&a)
     });
     assert!(!rt.state.lib.missing.contains(&c));
+}
+
+#[test]
+fn originals_whose_check_panicked_are_checked_again() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    media.exists_panics.store(true, Ordering::SeqCst);
+    import(&mut rt, &["fake:a"]);
+    let a = photo_id(&rt.state, "fake:a");
+    media.remove("fake:a");
+    settle(&mut rt, "checked", idle);
+    escape(&mut rt);
+    assert!(rt.state.lib.missing.is_empty());
+
+    media.exists_panics.store(false, Ordering::SeqCst);
+    wait_for(&mut rt, "found missing", |rt| {
+        rt.state.lib.missing.contains(&a)
+    });
 }
 
 #[test]
@@ -4844,6 +4867,40 @@ fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
     assert_eq!(desk_shown(&rt).len(), 2);
 }
 
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_says_so_and_a_locked_subfolder_keeps_the_rest_of_it() {
+    let root = temp_dir("desk-locked-folder").join("Trip");
+    let locked = root.join("Locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(root.join("a.png"), png(160, 100, 40)).unwrap();
+    std::fs::write(locked.join("b.png"), png(100, 160, 90)).unwrap();
+    let mut rt = desk_on(phone());
+    let link = |rt: &mut Rt| {
+        let folder = root.clone();
+        rt.update(move |s, _| crate::library_ui::desk::scan::link_folder(s, folder));
+        settle(rt, "folder read", |s| {
+            idle(s) && !s.lib.desk.in_flight() && !s.lib.library.holds_any()
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    set_mode(&locked, 0o000);
+    link(&mut rt);
+    assert_eq!(desk_shown(&rt), ["a.png"]);
+
+    set_mode(&root, 0o000);
+    link(&mut rt);
+    let said = toast_text(&rt.state).to_string();
+    set_mode(&root, 0o755);
+    set_mode(&locked, 0o755);
+    let could_not = format!("Can't read {}: ", root.display());
+    assert!(said.starts_with(&could_not), "{said}");
+}
+
 #[test]
 fn a_photo_added_on_the_desk_is_held_out_of_the_grid_until_its_aspect_is_read() {
     let media = phone();
@@ -5429,6 +5486,36 @@ fn read_all_metadata_while_the_clock_stands_still(rt: &mut Rt) {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     panic!("the metadata is still being read");
+}
+
+#[test]
+fn capture_details_that_could_not_be_read_are_read_again_later() {
+    let dir = temp_dir("meta-unreadable");
+    let path = dir.join("a.dng");
+    let camera_model: &[u8] =
+        b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x10\0\x02\0\0\0\x04Cam\0\0\0\0\0";
+    std::fs::write(&path, camera_model).unwrap();
+    set_mode(&path, 0o000);
+    let mut rt = desk_on(phone());
+    let paths = [path.clone(), dir.join("another.dng")];
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
+    read_all_metadata_while_the_clock_stands_still(&mut rt);
+    let id = photo_id(&rt.state, &path.to_string_lossy());
+
+    set_mode(&path, 0o644);
+    rt.update(|s, _| s.lib.library.read_all_meta_again());
+    read_all_metadata_while_the_clock_stands_still(&mut rt);
+    let camera = |rt: &Rt| rt.state.lib.library.get(id)?.meta.as_ref()?.camera();
+    assert_eq!(camera(&rt).as_deref(), Some("Cam"));
+
+    std::fs::remove_file(&path).unwrap();
+    rt.update(|s, _| s.lib.library.read_all_meta_again());
+    read_all_metadata_while_the_clock_stands_still(&mut rt);
+    assert_eq!(
+        camera(&rt).as_deref(),
+        Some("Cam"),
+        "a photo whose folder is away keeps what was read"
+    );
 }
 
 #[test]
@@ -6410,6 +6497,17 @@ fn a_paste_closed_before_its_thumbnails_were_refreshed_is_refreshed_by_the_next_
     });
     assert!(next_run.state.lib.library.get(paste.target).unwrap().edited);
     paste.assert_shows_the_pasted_edit(&next_run);
+    let with = next_run
+        .state
+        .what_a_photo_opened_now_would_be_developed_with();
+    assert!(
+        next_run
+            .state
+            .lib
+            .library
+            .has_thumb_of_the_develop(paste.target, with),
+        "closing the photo unchanged need not make it again"
+    );
     drop(release);
     let _ = std::fs::remove_dir_all(&paste.dir);
 }

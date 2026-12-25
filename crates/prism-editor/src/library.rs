@@ -13,7 +13,7 @@ use prism_core::poison;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -31,9 +31,6 @@ const THUMBS_DIR: &str = "thumbs";
 const EDITS_DIR: &str = "edits";
 const COPIED_ORIGINALS_DIR: &str = "originals";
 const PICKER_DECODED_THUMBS_DIR: &str = "picks";
-const THUMBS_UPRIGHT_MARK: &str = "thumbs-upright";
-const THUMBS_SHARP_MARK: &str = "thumbs-sharp";
-const PICKS_BUCKETED_MARK: &str = "picks-bucketed";
 const THUMB_DISK_CAP_BYTES: u64 = 500 << 20;
 const THUMB_DISK_TRIMMED_TO_BYTES: u64 = 468 << 20;
 const ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED: usize = 1;
@@ -50,10 +47,6 @@ pub(crate) fn thumb_bucket(px: f32) -> u32 {
         .into_iter()
         .find(|&b| b as f32 >= px * THUMB_MIN_FRACTION_OF_TILE_PX)
         .unwrap_or(THUMB_BUCKETS[THUMB_BUCKETS.len() - 1])
-}
-
-fn sharp_at(long: u32, px: u32) -> bool {
-    long as f32 >= px as f32 * THUMB_MIN_FRACTION_OF_TILE_PX
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -149,7 +142,6 @@ pub(crate) enum WriterJob {
     Record(SourceId),
     Thumb(PhotoId),
     OutdatedThumbs(PhotoId),
-    Upright,
     Sweep,
     RemovedCopies,
     #[cfg(test)]
@@ -159,7 +151,7 @@ pub(crate) enum WriterJob {
 impl WriterJob {
     fn is_cleanup(&self) -> bool {
         match self {
-            Self::RemovePhotoFiles(_) | Self::Upright | Self::Sweep | Self::RemovedCopies => true,
+            Self::RemovePhotoFiles(_) | Self::Sweep | Self::RemovedCopies => true,
             Self::Library | Self::Record(_) | Self::Thumb(_) | Self::OutdatedThumbs(_) => false,
             #[cfg(test)]
             Self::HeldByATest => false,
@@ -177,8 +169,6 @@ pub(crate) struct Photo {
     pub(crate) source: Option<String>,
     #[serde(default)]
     pub(crate) edited: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) opened_as: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -394,9 +384,25 @@ struct LibraryFile {
         skip_serializing_if = "no_photo_is_set_aside"
     )]
     set_aside: Arc<Vec<Photo>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    other_copies_may_be_of_a_lost_library: bool,
 }
 
 impl LibraryFile {
+    fn start_over_in(dir: &Path) -> Self {
+        let thumbs_of_a_lost_library = dir.join(THUMBS_DIR);
+        if let Err(e) = std::fs::remove_dir_all(&thumbs_of_a_lost_library)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("prism: can't delete the thumbnails of a lost library: {e}");
+        }
+        let copies = cleanup::entries(&dir.join(COPIED_ORIGINALS_DIR));
+        Self {
+            other_copies_may_be_of_a_lost_library: copies.is_none_or(|c| !c.is_empty()),
+            ..Self::empty()
+        }
+    }
+
     fn empty() -> Self {
         Self {
             version: LIBRARY_VERSION,
@@ -404,6 +410,7 @@ impl LibraryFile {
             photos: Arc::default(),
             tags: Tags::default(),
             set_aside: Arc::default(),
+            other_copies_may_be_of_a_lost_library: false,
         }
     }
 }
@@ -424,7 +431,6 @@ pub(crate) enum Written {
     Thumb,
     Cleanup,
     CleanupGoesOn,
-    Upright,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -729,11 +735,7 @@ pub(crate) struct ThumbWriter {
 
 impl ThumbWriter {
     fn path(&self, bucket: u32) -> Option<PathBuf> {
-        Some(thumb_file(
-            self.dir.as_ref()?,
-            self.id,
-            ThumbFile::Bucket(bucket),
-        ))
+        Some(thumb_file(self.dir.as_ref()?, self.id, bucket))
     }
 
     fn while_current(&self) -> Option<ThumbsOfAPhoto> {
@@ -799,8 +801,6 @@ impl ThumbWriter {
                 for p in thumb_files(dir, self.id) {
                     remove_file(&p);
                 }
-            } else {
-                remove_file(&thumb_file(dir, self.id, ThumbFile::LegacySingle));
             }
             staged.put_in_place().map_err(|e| e.to_string())?;
             self.live
@@ -855,12 +855,10 @@ impl ThumbWriter {
     }
 
     pub(crate) fn read_below(&self, bucket: u32) -> Option<crate::media::Thumb> {
-        let dir = self.dir.as_ref()?;
         let smaller = THUMB_BUCKETS.into_iter().rev().filter(|&b| b < bucket);
         let (width, height, rgba) = smaller
-            .map(ThumbFile::Bucket)
-            .chain([ThumbFile::LegacySingle])
-            .find_map(|b| read_thumb(&thumb_file(dir, self.id, b)))?;
+            .filter_map(|b| self.path(b))
+            .find_map(|p| read_thumb(&p))?;
         Some(crate::media::Thumb {
             width,
             height,
@@ -869,17 +867,14 @@ impl ThumbWriter {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ThumbFile {
-    Bucket(u32),
-    LegacySingle,
+fn thumb_file(dir: &Path, id: PhotoId, bucket: u32) -> PathBuf {
+    dir.join(format!("{id}-{bucket}.jpg"))
 }
 
-fn thumb_file(dir: &Path, id: PhotoId, size: ThumbFile) -> PathBuf {
-    match size {
-        ThumbFile::Bucket(b) => dir.join(format!("{id}-{b}.jpg")),
-        ThumbFile::LegacySingle => dir.join(format!("{id}.jpg")),
-    }
+fn photo_and_bucket_of_the_thumb_file(name: &str) -> Option<(PhotoId, u32)> {
+    let (id, bucket) = name.strip_suffix(".jpg")?.split_once('-')?;
+    let bucket = bucket.parse().ok().filter(|b| THUMB_BUCKETS.contains(b))?;
+    Some((PhotoId(id.parse().ok()?), bucket))
 }
 
 const A_THUMB_STAYS_RECENTLY_USED_FOR: std::time::Duration =
@@ -910,15 +905,12 @@ impl ThumbOnDisk {
     fn of(e: &std::fs::DirEntry) -> Option<Self> {
         let meta = e.metadata().ok()?;
         let name = e.file_name().to_string_lossy().into_owned();
-        let bucket = name
-            .strip_suffix(".jpg")
-            .and_then(|n| n.split_once('-'))
-            .and_then(|(_, b)| b.parse::<u32>().ok());
         Some(Self {
             used: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
             len: meta.len(),
             path: e.path(),
-            larger_than_the_smallest_bucket: bucket.is_some_and(|b| b > THUMB_BUCKETS[0]),
+            larger_than_the_smallest_bucket: photo_and_bucket_of_the_thumb_file(&name)
+                .is_some_and(|(_, bucket)| bucket > THUMB_BUCKETS[0]),
         })
     }
 }
@@ -1027,10 +1019,10 @@ fn thumbs_to_trim(thumbs: Vec<ThumbOnDisk>, cap: u64, trimmed_to: u64) -> Trim {
 fn trim_thumbs(dir: &Path, cap: u64, trimmed_to: u64, disk_use: &Mutex<ThumbDiskUse>) {
     let written_before = poison::lock(disk_use).written;
     crate::test_seam::note(crate::test_seam::Seen::ThumbFolderScanned);
-    let thumbs = cleanup::entries(dir)
-        .iter()
-        .filter_map(ThumbOnDisk::of)
-        .collect();
+    let Some(files) = cleanup::entries(dir) else {
+        return;
+    };
+    let thumbs = files.iter().filter_map(ThumbOnDisk::of).collect();
     let trim = thumbs_to_trim(thumbs, cap, trimmed_to);
     poison::lock(disk_use).scanned(trim.left, written_before);
     for path in trim.paths {
@@ -1048,9 +1040,12 @@ impl Plan {
     ) {
         self.then(move |plan| {
             let written_before = poison::lock(&disk_use).written;
+            let Some(files) = cleanup::entries(&dir) else {
+                return;
+            };
             let seen = Arc::new(Mutex::new(Vec::new()));
             let tally = seen.clone();
-            plan.then_for_each_entry_of(dir, move |e| {
+            plan.then_for_each(files, move |e| {
                 poison::lock(&tally).extend(ThumbOnDisk::of(&e))
             });
             plan.then(move |plan| {
@@ -1060,12 +1055,6 @@ impl Plan {
                 plan.then_remove_each(trim.paths);
             });
         });
-    }
-}
-
-fn mark(path: &Path, what: &str) {
-    if let Err(e) = write_atomic(path, b"", Durability::SyncedToDisk) {
-        eprintln!("prism: can't mark {what}: {e}");
     }
 }
 
@@ -1106,7 +1095,7 @@ impl PickThumb {
 }
 
 fn picks_beyond(dir: &Path, limit: usize) -> Vec<PathBuf> {
-    let picks = cleanup::entries(dir);
+    let picks = cleanup::entries(dir).unwrap_or_default();
     let surplus = picks.len().saturating_sub(limit);
     if surplus == 0 {
         return Vec::new();
@@ -1126,23 +1115,8 @@ fn picks_beyond(dir: &Path, limit: usize) -> Vec<PathBuf> {
         .collect()
 }
 
-fn thumb_files(dir: &Path, id: PhotoId) -> Vec<PathBuf> {
-    THUMB_BUCKETS
-        .into_iter()
-        .map(ThumbFile::Bucket)
-        .chain([ThumbFile::LegacySingle])
-        .map(|b| thumb_file(dir, id, b))
-        .collect()
-}
-
-fn thumb_file_id(name: &str) -> Option<PhotoId> {
-    let stem = name.strip_suffix(".jpg")?;
-    let id = match stem.split_once('-') {
-        Some((id, b)) if THUMB_BUCKETS.iter().any(|x| x.to_string() == b) => id,
-        Some(_) => return None,
-        None => stem,
-    };
-    id.parse().ok().map(PhotoId)
+fn thumb_files(dir: &Path, id: PhotoId) -> [PathBuf; THUMB_BUCKETS.len()] {
+    THUMB_BUCKETS.map(|b| thumb_file(dir, id, b))
 }
 
 pub(crate) struct Library {
@@ -1163,10 +1137,10 @@ pub(crate) struct Library {
     picks_written: Arc<AtomicUsize>,
     writer: Jobs<WriterJob, Written>,
     copies_to_delete: Arc<Mutex<HashSet<PathBuf>>>,
+    other_copies_may_be_of_a_lost_library: bool,
     saves_queued: AtomicU64,
     last_save_on_disk: Arc<AtomicU64>,
     failed_write: Option<FailedWrite>,
-    upright: Arc<AtomicBool>,
     warning: Option<String>,
 }
 
@@ -1179,13 +1153,12 @@ impl Library {
         let path = dir.join(LIBRARY_FILE);
         match KeptFile::<LibraryFile>::read(&path) {
             KeptFile::Missing => {
-                let lib = Self::new(wake, Some(dir), LibraryFile::empty(), None);
-                lib.clean_old_thumbs();
-                lib
+                let file = LibraryFile::start_over_in(&dir);
+                Self::new(wake, Some(dir), file, None)
             }
-            KeptFile::Read(f) if f.version <= LIBRARY_VERSION => {
+            KeptFile::Read(mut f) if f.version <= LIBRARY_VERSION => {
+                f.other_copies_may_be_of_a_lost_library |= an_earlier_one_was_set_aside(&path);
                 let lib = Self::new(wake, Some(dir), f, None);
-                lib.clean_old_thumbs();
                 lib.sweep();
                 lib
             }
@@ -1206,8 +1179,11 @@ impl Library {
             }
             KeptFile::Unread(unread) => {
                 let warning = Some(unread.warning("library"));
-                let dir = unread.a_new_one_may_take_its_place().then_some(dir);
-                Self::new(wake, dir, LibraryFile::empty(), warning)
+                if !unread.a_new_one_may_take_its_place() {
+                    return Self::new(wake, None, LibraryFile::empty(), warning);
+                }
+                let file = LibraryFile::start_over_in(&dir);
+                Self::new(wake, Some(dir), file, warning)
             }
         }
     }
@@ -1248,10 +1224,10 @@ impl Library {
                 ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED,
             ),
             copies_to_delete: Arc::default(),
+            other_copies_may_be_of_a_lost_library: file.other_copies_may_be_of_a_lost_library,
             saves_queued: AtomicU64::new(0),
             last_save_on_disk: Arc::default(),
             failed_write: None,
-            upright: Arc::new(AtomicBool::new(true)),
             warning,
         };
         lib.reindex();
@@ -1394,11 +1370,7 @@ impl Library {
 
     #[cfg(test)]
     pub(crate) fn thumb_path(&self, id: PhotoId, bucket: u32) -> Option<PathBuf> {
-        Some(thumb_file(
-            &self.dir.as_ref()?.join(THUMBS_DIR),
-            id,
-            ThumbFile::Bucket(bucket),
-        ))
+        Some(thumb_file(&self.dir.as_ref()?.join(THUMBS_DIR), id, bucket))
     }
 
     pub(crate) fn has_thumb(&self, id: PhotoId) -> bool {
@@ -1501,7 +1473,6 @@ impl Library {
                 added: now,
                 source: None,
                 edited: false,
-                opened_as: None,
                 key: None,
                 aspect: None,
                 meta: None,
@@ -1595,10 +1566,7 @@ impl Library {
             remove_file(&path);
             poison::lock(&still_held).remove(&path);
         });
-        self.queue_cleanup(
-            WriterJob::RemovedCopies,
-            Cleanup::new(plan, Written::Cleanup),
-        );
+        self.queue_cleanup(WriterJob::RemovedCopies, Cleanup::new(plan));
     }
 
     fn remove_the_thumbs_of(&self, first_removed: PhotoId, removed: &[Photo]) {
@@ -1617,7 +1585,7 @@ impl Library {
         });
         self.queue_cleanup(
             WriterJob::RemovePhotoFiles(first_removed),
-            Cleanup::new(plan, Written::Cleanup),
+            Cleanup::new(plan),
         );
     }
 
@@ -1742,12 +1710,10 @@ impl Library {
             let Some(a) = read.filter(|a| a.is_finite() && *a > 0.0) else {
                 continue;
             };
-            let held = self.held.photos.contains(&id);
-            let p = &mut self.photos_mut()[at];
-            if p.aspect.is_none_or(|old| (a / old - 1.0).abs() > 0.01) {
-                p.aspect = Some(a);
+            if (self.photos[at].aspect).is_none_or(|old| (a / old - 1.0).abs() > 0.01) {
+                self.photos_mut()[at].aspect = Some(a);
                 aspects_changed = true;
-                placed_aspects_changed |= !held;
+                placed_aspects_changed |= !self.held.photos.contains(&id);
             }
         }
         if placed_aspects_changed || released {
@@ -1770,19 +1736,19 @@ impl Library {
         let Some(&at) = self.by_id.get(&id) else {
             return false;
         };
-        let p = &mut self.photos_mut()[at];
-        let before = (p.source.clone(), p.opened_as.clone(), p.edited);
-        let source = p.source.get_or_insert_with(|| opened.0.clone()).clone();
-        let last = p.opened_as.clone().unwrap_or_else(|| source.clone());
-        p.opened_as = (opened.0 != source).then(|| opened.0.clone());
-        p.edited = edited;
-        let key_changed = p.key.as_deref() != Some(&opened.0);
-        p.key = Some(opened.0.clone());
-        if (p.source.clone(), p.opened_as.clone(), p.edited) != before || key_changed {
+        let p = &self.photos[at];
+        let same_key = p.key.as_ref() == Some(&opened.0);
+        let other_bytes_than_last_time = !same_key
+            && p.source.is_some()
+            && p.key.as_ref().or(p.source.as_ref()) != Some(&opened.0);
+        if !same_key || p.source.is_none() || p.edited != edited {
+            let p = &mut self.photos_mut()[at];
+            p.source.get_or_insert_with(|| opened.0.clone());
+            p.key = Some(opened.0.clone());
+            p.edited = edited;
             self.photos_changed();
             self.save();
         }
-        let other_bytes_than_last_time = last != opened.0;
         if other_bytes_than_last_time {
             self.live.forget_that_files_show_the_develop(id);
         }
@@ -1973,7 +1939,7 @@ impl Library {
             WriterJob::HeldByATest,
             Box::new(move || {
                 let _ = held.recv();
-                Ok(Written::Upright)
+                Ok(Written::Cleanup)
             }),
         );
         release
@@ -2003,6 +1969,7 @@ impl Library {
             photos: Arc::clone(&self.photos),
             tags: self.tags.clone(),
             set_aside: Arc::clone(&self.set_aside),
+            other_copies_may_be_of_a_lost_library: self.other_copies_may_be_of_a_lost_library,
         };
         let path = dir.join(LIBRARY_FILE);
         let this_save = self.saves_queued.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2023,56 +1990,6 @@ impl Library {
         self.delete_the_removed_copies_after_the_last_queued_save();
     }
 
-    fn clean_old_thumbs(&self) {
-        let Some(dir) = self.dir.clone() else {
-            return;
-        };
-        let unedited: Vec<PhotoId> = self
-            .photos
-            .iter()
-            .filter(|p| !p.edited)
-            .map(|p| p.id)
-            .collect();
-        let done = self.upright.clone();
-        done.store(false, Ordering::SeqCst);
-        let thumbs = dir.join(THUMBS_DIR);
-        let mut plan = Plan::default();
-        let upright = dir.join(THUMBS_UPRIGHT_MARK);
-        let (possibly_on_their_side, their_thumbs) = (unedited.clone(), thumbs.clone());
-        let picks = dir.join(PICKER_DECODED_THUMBS_DIR);
-        plan.then(move |plan| {
-            if !upright.exists() {
-                let unedited_files = possibly_on_their_side
-                    .into_iter()
-                    .flat_map(|id| thumb_files(&their_thumbs, id))
-                    .collect::<Vec<_>>();
-                plan.then_remove_each(unedited_files);
-                plan.then_remove_the_dir(picks, "the picker's thumbnails");
-                plan.then(move |_| mark(&upright, "the thumbnails upright"));
-            }
-        });
-        let sharp = dir.join(THUMBS_SHARP_MARK);
-        plan.then(move |plan| {
-            if !sharp.exists() {
-                let buckets = unedited.into_iter().flat_map(|id| {
-                    THUMB_BUCKETS.map(|b| (b, thumb_file(&thumbs, id, ThumbFile::Bucket(b))))
-                });
-                plan.then_for_each(buckets, |(b, path): (u32, PathBuf)| {
-                    if image::image_dimensions(&path).is_ok_and(|(w, h)| !sharp_at(w.max(h), b)) {
-                        remove_file(&path);
-                    }
-                });
-                plan.then(move |_| mark(&sharp, "the thumbnails sharp"));
-            }
-        });
-        plan.then(move |_| done.store(true, Ordering::SeqCst));
-        self.queue_cleanup(WriterJob::Upright, Cleanup::new(plan, Written::Upright));
-    }
-
-    pub(crate) fn thumbs_ready(&self) -> bool {
-        self.upright.load(Ordering::SeqCst)
-    }
-
     fn sweep(&self) {
         let Some(dir) = self.dir.clone() else {
             return;
@@ -2089,7 +2006,8 @@ impl Library {
         plan.then_for_each_entry_of(dir.join(THUMBS_DIR), move |e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let _turn = live.on_a_worker_changing_the_files();
-            if thumb_file_id(&name).is_none_or(|id| !live.holds(id)) {
+            let its_photo = photo_and_bucket_of_the_thumb_file(&name).map(|(id, _)| id);
+            if its_photo.is_none_or(|id| !live.holds(id)) {
                 remove_file(&e.path());
             }
         });
@@ -2107,7 +2025,7 @@ impl Library {
             THUMB_DISK_TRIMMED_TO_BYTES,
             self.thumb_disk_use.clone(),
         );
-        if !an_earlier_one_was_set_aside(&dir.join(LIBRARY_FILE)) {
+        if !self.other_copies_may_be_of_a_lost_library {
             plan.then_for_each_entry_of(dir.join(COPIED_ORIGINALS_DIR), move |e| {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let older_than_this_launch = e
@@ -2119,22 +2037,11 @@ impl Library {
                 }
             });
         }
-        let (bucketed, picks) = (
-            dir.join(PICKS_BUCKETED_MARK),
-            dir.join(PICKER_DECODED_THUMBS_DIR),
-        );
-        let picks_to_count = picks.clone();
+        let picks = dir.join(PICKER_DECODED_THUMBS_DIR);
         plan.then(move |plan| {
-            if !bucketed.exists() {
-                plan.then_remove_the_dir(picks, "the picker's thumbnails");
-                plan.then(move |_| mark(&bucketed, "the picker's thumbnails"));
-            }
+            plan.then_remove_each(picks_beyond(&picks, MAX_PICKER_THUMBS_CACHED));
         });
-        plan.then(move |plan| {
-            let surplus = picks_beyond(&picks_to_count, MAX_PICKER_THUMBS_CACHED);
-            plan.then_remove_each(surplus);
-        });
-        self.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan, Written::Cleanup));
+        self.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan));
     }
 
     #[cfg(test)]
@@ -2808,35 +2715,24 @@ pub(crate) mod tests {
         assert!(w.read_at_least(1024).is_none());
 
         let thumbs = dir.join(LIBRARY_DIR).join(THUMBS_DIR);
-        for path in thumb_files(&thumbs, PhotoId(1)) {
-            remove_file(&path);
-        }
-        const LEGACY_SINGLE_THUMB_LONG_EDGE_PX: u32 = 384;
-        let legacy = thumb_file(&thumbs, PhotoId(1), ThumbFile::LegacySingle);
-        let (width, height) = (LEGACY_SINGLE_THUMB_LONG_EDGE_PX, 192);
-        write_thumb(
-            &legacy,
-            width,
-            height,
-            &vec![9; (width * height * 4) as usize],
-        )
-        .unwrap();
-        assert_eq!(
-            w.read_below(512).map(|t| t.width),
-            Some(LEGACY_SINGLE_THUMB_LONG_EDGE_PX)
-        );
-        assert!(w.read_at_least(512).is_none());
-
+        write_thumb(&thumbs.join("1.jpg"), 1, 1, &[0; 4]).unwrap();
         write_thumb(&thumbs.join("7-1024.jpg"), 1, 1, &[0; 4]).unwrap();
         write_thumb(&thumbs.join("7.jpg"), 1, 1, &[0; 4]).unwrap();
         write_thumb(&thumbs.join("2-512.jpg"), 1, 1, &[0; 4]).unwrap();
         let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         again.flush();
         assert!(!thumbs.join("7-1024.jpg").exists() && !thumbs.join("7.jpg").exists());
-        assert!(thumbs.join("2-512.jpg").exists() && thumbs.join("1.jpg").exists());
-        assert_eq!(thumb_file_id("12-2048.jpg"), Some(PhotoId(12)));
-        assert_eq!(thumb_file_id("12.jpg"), Some(PhotoId(12)));
-        assert_eq!(thumb_file_id("12-300.jpg"), None);
+        assert!(
+            thumbs.join("2-512.jpg").exists() && thumbs.join("1-512.jpg").exists(),
+            "the thumbnails of the photos stay"
+        );
+        assert!(
+            !thumbs.join("1.jpg").exists(),
+            "a file no size reads is not kept"
+        );
+        let photo_and_bucket = photo_and_bucket_of_the_thumb_file;
+        assert_eq!(photo_and_bucket("12-2048.jpg"), Some((PhotoId(12), 2048)));
+        assert_eq!(photo_and_bucket("12-300.jpg"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3125,16 +3021,6 @@ pub(crate) mod tests {
         );
         assert!(!lib.thumb_path(PhotoId(2), 1024).unwrap().exists());
 
-        let picks = lib_dir.join(LIBRARY_DIR).join(PICKER_DECODED_THUMBS_DIR);
-        std::fs::create_dir_all(&picks).unwrap();
-        std::fs::write(picks.join("old.jpg"), b"x").unwrap();
-        let _ = std::fs::remove_file(lib_dir.join(LIBRARY_DIR).join(PICKS_BUCKETED_MARK));
-        Library::load(Some(&lib_dir), &crate::jobs::AppWake::default()).flush();
-        assert!(!picks.join("old.jpg").exists());
-        std::fs::create_dir_all(&picks).unwrap();
-        std::fs::write(picks.join("new.jpg"), b"x").unwrap();
-        Library::load(Some(&lib_dir), &crate::jobs::AppWake::default()).flush();
-        assert!(picks.join("new.jpg").exists(), "only once");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&lib_dir);
     }
@@ -3213,7 +3099,7 @@ pub(crate) mod tests {
                 let _ = poison::lock(&cleanup_may_end).recv();
             },
         );
-        lib.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan, Written::Cleanup));
+        lib.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan));
         cleanup_started.recv().unwrap();
         let rec = record("photo-a");
         lib.note_opened(PhotoId(1), &rec.source().id, true);
@@ -3240,38 +3126,6 @@ pub(crate) mod tests {
             .filter(|(job, _)| *job == WriterJob::Sweep)
             .count();
         assert!(sweep_steps > 1, "the cleanup ran in steps: {done:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_upright_cleanup_of_many_photos_runs_in_bounded_steps_and_lands_upright_once_at_the_end()
-    {
-        let dir = temp_dir("upright-in-steps");
-        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        let many: Vec<(String, String)> = (0..4 * cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST)
-            .map(|i| pair(&format!("p{i}")))
-            .collect();
-        lib.import(&many, 0, OncePlaced::Nothing);
-        lib.flush();
-        std::fs::remove_file(dir.join(LIBRARY_DIR).join(THUMBS_UPRIGHT_MARK)).unwrap();
-        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        let upright: Vec<Written> = again
-            .flush()
-            .into_iter()
-            .filter(|(job, _)| *job == WriterJob::Upright)
-            .map(|(_, written)| written.unwrap())
-            .collect();
-        let files = many.len() * thumb_files(&dir, PhotoId(1)).len();
-        assert!(
-            upright.len() > files / cleanup::ACTS_ONE_CLEANUP_STEP_RUNS_AT_MOST,
-            "one step per bounded piece: {upright:?}"
-        );
-        assert_eq!(upright.last(), Some(&Written::Upright));
-        assert_eq!(
-            upright.iter().filter(|w| **w == Written::Upright).count(),
-            1
-        );
-        assert!(again.thumbs_ready());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3563,104 +3417,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn thumbnails_from_before_they_were_upright_are_dropped_once() {
-        let dir = temp_dir("upright");
-        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
-        lib.note_opened(PhotoId(1), &SourceId("photo-a".into()), true);
-        let t = crate::media::Thumb {
-            width: 2,
-            height: 1,
-            rgba: vec![7; 8],
-        };
-        lib.flush();
-        assert!(lib.thumbs_ready());
-        lib.thumb_writer(PhotoId(1)).write(&t, 512).unwrap();
-        lib.thumb_writer(PhotoId(2)).write(&t, 512).unwrap();
-        let pick = lib.pick_thumb_path("m", 0, 512).unwrap();
-        write_thumb(&pick, 1, 1, &[0; 4]).unwrap();
-        lib.flush();
-        let mark = dir.join(LIBRARY_DIR).join(THUMBS_UPRIGHT_MARK);
-        std::fs::remove_file(&mark).unwrap();
-
-        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        again.flush();
-        assert!(again.thumbs_ready());
-        assert!(
-            again.thumb_path(PhotoId(1), 512).unwrap().exists(),
-            "an edited photo's stays"
-        );
-        assert!(
-            !again.thumb_path(PhotoId(2), 512).unwrap().exists(),
-            "made again from the original"
-        );
-        assert!(!pick.exists());
-        assert!(mark.exists());
-
-        again.thumb_writer(PhotoId(2)).write(&t, 512).unwrap();
-        std::fs::remove_file(&mark).unwrap();
-        let third = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        third.flush();
-        assert!(!third.thumb_path(PhotoId(2), 512).unwrap().exists());
-        assert!(mark.exists());
-
-        third.thumb_writer(PhotoId(2)).write(&t, 512).unwrap();
-        let fourth = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        fourth.flush();
-        assert!(fourth.thumb_path(PhotoId(2), 512).unwrap().exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn thumbnails_smaller_than_their_bucket_are_dropped_once() {
-        let dir = temp_dir("sharp");
-        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
-        lib.note_opened(PhotoId(1), &SourceId("photo-a".into()), true);
-        let thumb = |long: u32| crate::media::Thumb {
-            width: long,
-            height: long / 2,
-            rgba: vec![7; (long * (long / 2) * 4) as usize],
-        };
-        lib.flush();
-        for id in [1, 2] {
-            lib.thumb_writer(PhotoId(id))
-                .write(&thumb(512), 512)
-                .unwrap();
-            lib.thumb_writer(PhotoId(id))
-                .write(&thumb(540), 1024)
-                .unwrap();
-            lib.thumb_writer(PhotoId(id))
-                .write(&thumb(1800), 2048)
-                .unwrap();
-        }
-        lib.flush();
-        let mark = dir.join(LIBRARY_DIR).join(THUMBS_SHARP_MARK);
-        std::fs::remove_file(&mark).unwrap();
-
-        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        again.flush();
-        assert!(again.thumbs_ready());
-        let kept = |id, b| again.thumb_path(id, b).unwrap().exists();
-        assert!(kept(PhotoId(1), 1024), "an edited photo's stays");
-        assert!(!kept(PhotoId(2), 1024), "too small for its bucket");
-        assert!(
-            kept(PhotoId(2), 512) && kept(PhotoId(2), 2048),
-            "large enough"
-        );
-        assert!(mark.exists());
-
-        again
-            .thumb_writer(PhotoId(2))
-            .write(&thumb(540), 1024)
-            .unwrap();
-        let third = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        third.flush();
-        assert!(third.thumb_path(PhotoId(2), 1024).unwrap().exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn a_removed_photo_leaves_the_saved_library_before_its_edits_are_deleted() {
         let dir = temp_dir("remove-order");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
@@ -3813,6 +3569,86 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_copied_originals_of_a_library_whose_list_is_missing_are_never_deleted() {
+        let dir = temp_dir("missing-copies");
+        let start = || Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let originals = dir.join(LIBRARY_DIR).join(COPIED_ORIGINALS_DIR);
+        std::fs::create_dir_all(&originals).unwrap();
+        std::fs::write(originals.join("a.jpg"), b"the only copy").unwrap();
+        let mut lib = start();
+        lib.import(&[pair("b")], 0, OncePlaced::Nothing);
+        lib.flush();
+        start().save();
+        start().flush();
+        start().flush();
+        assert!(originals.join("a.jpg").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copied_original_the_list_never_got_is_deleted_when_every_list_was_read() {
+        let dir = temp_dir("stray-copies");
+        let start = || Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let mut lib = start();
+        lib.import(&[pair("b")], 0, OncePlaced::Nothing);
+        lib.flush();
+        let originals = dir.join(LIBRARY_DIR).join(COPIED_ORIGINALS_DIR);
+        std::fs::create_dir_all(&originals).unwrap();
+        std::fs::write(originals.join("a.jpg"), b"copied, then the app was ended").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        start().flush();
+        assert!(!originals.join("a.jpg").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_thumbnail_folder_that_could_not_be_listed_is_not_taken_for_an_empty_one() {
+        let dir = temp_dir("unlisted");
+        let no_folder = dir.join("thumbs");
+        std::fs::write(&no_folder, b"").unwrap();
+        let disk_use = Mutex::<ThumbDiskUse>::default();
+        trim_thumbs(&no_folder, 10, 10, &disk_use);
+        assert!(poison::lock(&disk_use).may_need_trimming(10));
+        let mut plan = Plan::default();
+        let disk_use = Arc::new(disk_use);
+        plan.then_trim_thumbs(no_folder, 10, 10, disk_use.clone());
+        let lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.queue_cleanup(WriterJob::Sweep, Cleanup::new(plan));
+        lib.flush();
+        assert!(poison::lock(&disk_use).may_need_trimming(10));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_library_never_shows_the_thumbnails_of_the_one_that_was_lost() {
+        let dir = temp_dir("lost-thumbs");
+        let file = dir.join(LIBRARY_DIR).join(LIBRARY_FILE);
+        let start = || Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let of_the_lost_library = crate::media::Thumb {
+            width: 512,
+            height: 256,
+            rgba: vec![9; 512 * 256 * 4],
+        };
+        for lose_the_list in [
+            (|file| std::fs::remove_file(file).unwrap()) as fn(&Path),
+            |file| std::fs::write(file, b"{\"ver").unwrap(),
+        ] {
+            let mut lib = start();
+            let first = lib.import(&[pair("a")], 0, OncePlaced::Nothing)[0];
+            let writer = lib.thumb_writer(first);
+            writer.write(&of_the_lost_library, 512).unwrap();
+            lib.flush();
+            lose_the_list(&file);
+            let mut again = start();
+            assert_eq!(again.import(&[pair("b")], 0, OncePlaced::Nothing), [first]);
+            assert!(!again.has_thumb(first));
+            again.flush();
+            lose_the_list(&file);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_newer_library_file_is_left_alone_and_nothing_is_written() {
         let dir = temp_dir("newer");
         let lib_dir = dir.join(LIBRARY_DIR);
@@ -3846,7 +3682,6 @@ pub(crate) mod tests {
                 added: 7,
                 source: Some("photo-00000000000000aa-1".into()),
                 edited: true,
-                opened_as: None,
                 key: None,
                 aspect: None,
                 meta: None,
@@ -3854,6 +3689,7 @@ pub(crate) mod tests {
             }]),
             tags: serde_json::from_value(serde_json::json!([{"id": 4, "name": "Goa"}])).unwrap(),
             set_aside: Arc::default(),
+            other_copies_may_be_of_a_lost_library: false,
         };
         assert_eq!(
             serde_json::to_value(&file).unwrap(),
