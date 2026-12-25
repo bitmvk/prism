@@ -6,7 +6,7 @@ use crate::geometry::{Aspect, StageChrome, StagePt, StageRect, StageSize, UvRect
 use crate::needs::Needs;
 use crate::photo_gesture::{DoubleTapDrag, PhotoGesture, PhotoGestureEnd, left_the_slop};
 use crate::session::original::PressHeldStill;
-use crate::session::view::{How, ViewTransform};
+use crate::session::view::{CropSettle, How, ViewTransform};
 use crate::{ButtonFeel, IntoButton};
 use prism_core::tool::Caller;
 
@@ -890,16 +890,16 @@ impl State {
 
     pub(crate) fn hold_crop_tiles(&mut self) {
         if crop_view(self).is_some() {
-            if self.session.view.crop.settle != Some(f64::INFINITY) {
+            if self.session.view.crop.settle != Some(CropSettle::Held) {
                 self.tile_worker.cancel();
             }
-            self.session.view.crop.settle = Some(f64::INFINITY);
+            self.session.view.crop.settle = Some(CropSettle::Held);
         }
     }
 
     pub(crate) fn release_crop_tiles(&mut self) {
         if crop_view(self).is_some() {
-            self.session.view.crop.settle = Some(self.clock + CROP_SETTLE_SECS);
+            self.session.view.crop.settle = Some(CropSettle::At(self.clock + CROP_SETTLE_SECS));
         }
     }
 

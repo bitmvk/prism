@@ -5,6 +5,7 @@ use crate::fit_size::{FitRoom, PreviewDetail};
 use crate::geometry::ImageSize;
 use crate::preview::{Ask, Asking, AtLanding, Busy, Landed, Landing, Route, Settle, Ticket};
 use crate::readback::ReadbacksWanted;
+use crate::session::view::CropSettle;
 use prism_core::RenderScale;
 use prism_core::render::{Cancel, CoverageInItsFrame, Developed, Display, InputInItsFrame, Render};
 use prism_core::tool::Caller;
@@ -2965,23 +2966,29 @@ fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
 }
 
 fn settle_the_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
-    let Some(at) = s.session.view.crop.settle else {
+    let Some(settle) = s.session.view.crop.settle else {
         return Needs::NOTHING;
     };
     if !matches!(crop_view(s), Some(CropView::Crop(_))) {
         s.session.view.crop.settle = None;
-    } else if at.is_finite()
-        && clock >= at
-        && !history::gesture_live(s)
-        && !s.session.view.gesture_running()
-        && s.session.view.animation().is_none()
-    {
-        s.session.view.crop.settle = None;
-        return Needs::REBUILD;
-    } else if at.is_finite() {
-        tx.wake_after(Duration::from_secs_f64((at - clock).max(0.0)));
+        return Needs::NOTHING;
     }
-    Needs::NOTHING
+    let CropSettle::At(at) = settle else {
+        return Needs::NOTHING;
+    };
+    let secs_left = at - clock;
+    if secs_left > 0.0 {
+        tx.wake_after(Duration::from_secs_f64(secs_left));
+        return Needs::NOTHING;
+    }
+    if history::gesture_live(s)
+        || s.session.view.gesture_running()
+        || s.session.view.animation().is_some()
+    {
+        return Needs::NOTHING;
+    }
+    s.session.view.crop.settle = None;
+    Needs::REBUILD
 }
 
 fn render_once_the_geometry_drag_ends(s: &mut State) -> Needs {

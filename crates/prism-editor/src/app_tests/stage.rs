@@ -2,6 +2,7 @@ use super::*;
 use crate::geometry::ImageSize;
 use crate::geometry::StagePt;
 use crate::geometry::StageRect;
+use crate::session::view::CropSettle;
 use prism_core::RenderScale;
 use prism_core::param_path;
 use prism_core::tool::Caller;
@@ -4107,7 +4108,7 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.session.view.crop.settle,
-        Some(f64::INFINITY),
+        Some(CropSettle::Held),
         "held while touching"
     );
     rt.pointer_up(cx + 30.0, cy + 10.0);
@@ -4118,7 +4119,7 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
             .view
             .crop
             .settle
-            .is_some_and(f64::is_finite),
+            .is_some_and(|settle| matches!(settle, CropSettle::At(_))),
         "settling after the release"
     );
     wait(&mut rt, CROP_SETTLE_SECS * 0.6);
@@ -4132,7 +4133,7 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.session.view.crop.settle,
-        Some(f64::INFINITY),
+        Some(CropSettle::Held),
         "a touch holds again"
     );
     wait(&mut rt, CROP_SETTLE_SECS * 3.0);
@@ -4208,6 +4209,11 @@ fn a_held_crop_panel_control_holds_the_sharp_tiles() {
     assert!(
         !rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited),
         "no sharp tiles while the control is held"
+    );
+    assert_ne!(
+        rt.next_wake(),
+        Some(std::time::Duration::ZERO),
+        "a control held still asks for no frame after frame"
     );
     rt.pointer_up(cx - 20.0, cy);
     settle(&mut rt, "released", idle);

@@ -1,6 +1,7 @@
 use super::*;
 use crate::document::DrawnVersion;
 use crate::library::DevelopedWith;
+use crate::session::view::CropSettle;
 use prism_core::engine::HostDataKey;
 
 pub(crate) struct ByAStateApplier(());
@@ -619,9 +620,9 @@ impl State {
     fn after_document_change(&mut self) {
         if matches!(crop_view(self), Some(CropView::Crop(_)))
             && self.effective_tile_zoom().is_zoomed()
-            && self.session.view.crop.settle != Some(f64::INFINITY)
+            && self.session.view.crop.settle != Some(CropSettle::Held)
         {
-            self.session.view.crop.settle = Some(self.clock + CROP_SETTLE_SECS);
+            self.session.view.crop.settle = Some(CropSettle::At(self.clock + CROP_SETTLE_SECS));
         }
         self.render_document();
     }

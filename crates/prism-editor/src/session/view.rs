@@ -32,10 +32,16 @@ pub(crate) enum GestureStepped {
     AsBefore,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CropSettle {
+    Held,
+    At(f64),
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CropFraming {
     pub(crate) framed: Option<InstanceId>,
-    pub(crate) settle: Option<f64>,
+    pub(crate) settle: Option<CropSettle>,
     pub(crate) draft: Option<CropDraft>,
 }
 
