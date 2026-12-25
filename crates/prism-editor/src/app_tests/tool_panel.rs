@@ -4361,3 +4361,67 @@ fn a_removed_tool_and_a_dropped_pending_one_leave_nothing_in_the_caches_of_the_s
     settle(&mut rt, "the pending curve is dropped", idle);
     assert!(!instances_held_by_the_caches_of_the_session(&rt.state).contains(&pending));
 }
+
+fn every_kind_open(id: InstanceId) -> Runtime<State> {
+    let spec = AppSpec {
+        init: State::new::<PhoneTest>,
+        view: every_kind_view,
+        setup: None,
+        poll: None,
+        ..phone_app()
+    };
+    let mut rt = crate::app_hooks(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
+    let rect = Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0));
+    rt.update(|s, _| {
+        s.engine.put(keyed_engine_with(vec![every_kind_tool()]));
+        s.session
+            .doc
+            .open(record_of_every_kind(id, Pt::new(25.0, 75.0), rect));
+    });
+    rt.frame(1.0);
+    rt
+}
+
+#[test]
+fn a_finger_that_moves_after_a_double_tap_scrolls_nothing() {
+    let id = InstanceId::for_test(1);
+    let mut rt = every_kind_open(id);
+    let slider = element_rect(&rt, &param_key(id, param_path!("float")));
+    let thumb_x =
+        slider[0] + 0.3 * (slider[2] - widgets::SLIDER_KNOB_D) + widgets::SLIDER_KNOB_D * 0.5;
+    let range = element_rect(
+        &rt,
+        &widgets::keys::bar(&param_key(id, param_path!("range"))),
+    );
+    let track = widgets::RangeTrack::of(range[2], prism_core::params::RANGE_TOP_AT_DIFFUSE_WHITE);
+    let cell = element_rect(&rt, &format!("{}-0", param_key(id, param_path!("matrix"))));
+    for (control, [x, y]) in [
+        ("slider", [thumb_x, slider[1] + slider[3] * 0.5]),
+        (
+            "range",
+            [range[0] + track.x_of(0.4), range[1] + range[3] * 0.5],
+        ),
+        ("matrix", [cell[0] + cell[2] * 0.5, cell[1] + cell[3] * 0.5]),
+    ] {
+        rt.frame(1.0);
+        rt.update(|s, _| {
+            s.panel_scroll.set(crate::chrome::PanelScroll {
+                offset: 50.0,
+                max: 100.0,
+            })
+        });
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        rt.touch(1, rune::TouchPhase::Ended, x, y, 0.02);
+        rt.frame(1.0 / 60.0);
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.1);
+        for step in 1..=6 {
+            let time = 0.1 + f64::from(step) / 60.0;
+            rt.touch(1, rune::TouchPhase::Moved, x, y - 8.0 * step as f32, time);
+            rt.frame(1.0 / 60.0);
+        }
+        let pans = |lock: &widgets::AxisLock| matches!(lock, widgets::AxisLock::Pan { .. });
+        assert!(!rt.state.axis_lock.values().any(pans), "{control}");
+        rt.touch(1, rune::TouchPhase::Ended, x, y - 48.0, 0.21);
+        rt.frame(1.0 / 60.0);
+    }
+}

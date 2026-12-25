@@ -74,6 +74,11 @@ pub(crate) fn axis_down(s: &mut State, key: &str) {
     s.panel_fling.stop();
 }
 
+fn leave_the_rest_of_the_press_alone(s: &mut State, key: &str, d: &mut Drag) {
+    s.axis_lock.insert(key.to_string(), AxisLock::Value);
+    d.data = f32::NAN;
+}
+
 pub(crate) fn axis_move(s: &mut State, key: &str, d: &Drag, tx: &mut rune::Tx) -> AxisMove {
     let was = s.axis_lock.get(key).copied().unwrap_or(AxisLock::Undecided);
     let sideways = d.dx.abs() >= d.dy.abs();
@@ -675,8 +680,7 @@ pub(crate) fn slider(sl: Slider) -> El {
                     let double_tap = s.slider_taps.press_is_a_double_tap(&key, now, d.x);
                     if on_thumb && double_tap {
                         set_param(s, id, &drag_path, default, Progress::Completed);
-                        d.data = f32::NAN;
-                        return;
+                        return leave_the_rest_of_the_press_alone(s, &key, d);
                     }
                     if !on_thumb && !in_track_zone(d.y, track_h) {
                         d.data = f32::NAN;
@@ -2573,8 +2577,7 @@ pub(crate) fn range(ctl: &Ctl, p: Param<RangeVal>, top: f32, pick: Option<El>) -
                             ParamValue::Range(default),
                             Progress::Completed,
                         );
-                        d.data = f32::NAN;
-                        return;
+                        return leave_the_rest_of_the_press_alone(s, &key, d);
                     }
                     if !on_handle && !in_track_zone(d.y, SLIDER_TRACK_H) {
                         d.data = f32::NAN;
@@ -3006,8 +3009,7 @@ pub(crate) fn matrix3(ctl: &Ctl, p: Param<Mat3>) -> El {
                                     ParamValue::Matrix3(m),
                                     Progress::Completed,
                                 );
-                                d.data = f32::NAN;
-                                return;
+                                return leave_the_rest_of_the_press_alone(s, &cell_key, d);
                             }
                             s.matrix_taps.forget();
                             d.data = m.0[row_i][col_i] as f32;
