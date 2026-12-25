@@ -11,6 +11,7 @@ use crate::{State, eyedropper};
 use prism_core::edit::InstanceId;
 use prism_core::params::{ParamKind, ParamValue};
 use rune::{Haptic, HapticOutcome, ImpactStrength, Tx};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Feel {
@@ -50,7 +51,7 @@ impl State {
 struct Choices {
     tool: Option<InstanceId>,
     panel: EditorPanel,
-    picks: ToolPicks,
+    picks: Rc<ToolPicks>,
     masks: masks::Choices,
     eyedropper_is_armed: bool,
     shows_the_original: bool,
@@ -71,7 +72,7 @@ impl Carried {
 #[derive(Clone, PartialEq)]
 struct Seen {
     session: SessionId,
-    settings: Settings,
+    settings: Rc<Settings>,
     selected_photos: SelectionVersion,
     choices: Choices,
     steps: StepsVersion,
@@ -80,17 +81,25 @@ struct Seen {
     carried: Carried,
 }
 
+fn shared_while_unchanged<T: Clone + PartialEq>(before: Option<&Rc<T>>, now: &T) -> Rc<T> {
+    match before {
+        Some(before) if **before == *now => before.clone(),
+        _ => Rc::new(now.clone()),
+    }
+}
+
 impl Seen {
     fn now(s: &State) -> Self {
+        let before = s.haptics.seen.as_ref();
         let history = s.session.doc.history();
         Self {
             session: s.session.id(),
-            settings: s.settings.clone(),
+            settings: shared_while_unchanged(before.map(|b| &b.settings), &s.settings),
             selected_photos: s.lib.selection.version(),
             choices: Choices {
                 tool: s.open_tool_id(),
                 panel: s.panel(),
-                picks: s.session.picks.clone(),
+                picks: shared_while_unchanged(before.map(|b| &b.choices.picks), &s.session.picks),
                 masks: masks::Choices::of(s),
                 eyedropper_is_armed: eyedropper::any_armed(s),
                 shows_the_original: s.session.original.holding(),
