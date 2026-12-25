@@ -281,6 +281,8 @@ impl State {
         let unread = [
             s.luts.warning.take(),
             s.presets.warning.take(),
+            s.sources.warning.take(),
+            s.app_data.warning.take(),
             s.lib.library.take_warning(),
         ];
         for warning in unread.into_iter().flatten() {

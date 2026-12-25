@@ -863,3 +863,48 @@ fn the_source_page_and_the_update_dot_read_the_installed_tools_from_memory() {
         "the files are not looked at again until something changes them"
     );
 }
+
+fn the_sources_are_kept_when_their_file(name: &str, is_damaged_by: fn(&Path)) {
+    let mut rt = app();
+    let dir = with_sources(&mut rt, &format!("lost-{name}"), web());
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(SOURCES_FILE);
+    is_damaged_by(&file);
+    rt.update(|s, _| {
+        s.app_data = crate::app_data::AppData::load(Some(&dir), &s.wake);
+        s.sources = ToolSources::new(Some(&dir), &s.wake);
+        set_on(s, DEFAULT_SOURCE, false);
+    });
+    let failed = rt.state.app_data.writer.flush(0.0);
+    assert!(failed.is_empty(), "{failed:?}");
+    let reads_the_new_one = ToolSources::new(Some(&dir), &rt.state.wake);
+    assert!(!reads_the_new_one.sources[0].on);
+    let aside: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|f| f.to_string_lossy().contains("tool-sources.json.corrupt-"))
+        .collect();
+    let [aside] = &aside[..] else {
+        panic!("one file set aside: {aside:?}");
+    };
+    let holds = match aside.is_dir() {
+        true => aside.join("sources"),
+        false => aside.clone(),
+    };
+    assert_eq!(std::fs::read(holds).unwrap(), b"the sources");
+}
+
+#[test]
+fn a_damaged_sources_file_is_set_aside_before_a_new_one_is_written() {
+    the_sources_are_kept_when_their_file("damaged", |file| {
+        std::fs::write(file, b"the sources").unwrap();
+    });
+}
+
+#[test]
+fn a_sources_file_that_can_not_be_read_is_set_aside_before_a_new_one_is_written() {
+    the_sources_are_kept_when_their_file("unreadable", |file| {
+        std::fs::create_dir(file).unwrap();
+        std::fs::write(file.join("sources"), b"the sources").unwrap();
+    });
+}

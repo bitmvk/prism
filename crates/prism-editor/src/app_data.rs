@@ -1,4 +1,5 @@
 use crate::jobs::AppWake;
+use crate::kept_file::KeptFile;
 use crate::settings::Settings;
 use crate::settings_writer::{SettingsFile, SettingsWriter};
 use prism_core::Engine;
@@ -74,6 +75,8 @@ impl KeptSettings {
     }
 }
 
+type SettingsByKey = serde_json::Map<String, serde_json::Value>;
+
 struct SettingsOnDisk {
     prefs: Prefs,
 }
@@ -106,9 +109,7 @@ impl SettingsOnDisk {
 
 fn the_file_reads_back_whole(path: &Path) -> bool {
     match std::fs::read(path) {
-        Ok(bytes) => {
-            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).is_ok()
-        }
+        Ok(bytes) => serde_json::from_slice::<SettingsByKey>(&bytes).is_ok(),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
@@ -119,6 +120,7 @@ pub(crate) struct AppData {
     on_disk: Option<Arc<Mutex<SettingsOnDisk>>>,
     pub(crate) writer: SettingsWriter,
     lens_profiles: Vec<LensProfileFile>,
+    pub(crate) warning: Option<String>,
 }
 
 impl AppData {
@@ -130,6 +132,7 @@ impl AppData {
                 on_disk: None,
                 writer: SettingsWriter::new(wake),
                 lens_profiles: Vec::new(),
+                warning: None,
             };
         };
         let mut lens_profiles: Vec<LensProfileFile> = std::fs::read_dir(dir.join(LENS_DIR))
@@ -147,7 +150,12 @@ impl AppData {
             })
             .collect();
         lens_profiles.sort_by(|a, b| a.name.cmp(&b.name));
-        let prefs = Prefs::at(dir.join(SETTINGS_FILE));
+        let file = dir.join(SETTINGS_FILE);
+        let warning = match KeptFile::<SettingsByKey>::read(&file) {
+            KeptFile::Unread(unread) => Some(unread.warning("settings file")),
+            KeptFile::Missing | KeptFile::Read(_) => None,
+        };
+        let prefs = Prefs::at(file);
         let kept = KeptSettings::load(&prefs);
         Self {
             dir: Some(dir.to_path_buf()),
@@ -155,6 +163,7 @@ impl AppData {
             kept,
             writer: SettingsWriter::new(wake),
             lens_profiles,
+            warning,
         }
     }
 
@@ -355,6 +364,19 @@ mod tests {
         let back = AppData::load(Some(&dir), &wake).settings();
         assert_eq!(back.photo_drag, PhotoDrag::default());
         assert_eq!(back.pinned_tools, set.pinned_tools);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_settings_file_is_set_aside_and_the_person_is_told() {
+        let dir =
+            std::env::temp_dir().join(format!("prism-appdata-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(SETTINGS_FILE), b"{\"photo_drag").unwrap();
+        let load = || crate::State::with_media(Some(&dir), crate::media::for_tests());
+        assert!(crate::app_tests::toast_text(&load()).starts_with("Your settings file"));
+        assert!(load().toasts.shown().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

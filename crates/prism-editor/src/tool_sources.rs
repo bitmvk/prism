@@ -1,6 +1,7 @@
 mod installed_tools;
 
 use crate::jobs::Jobs;
+use crate::kept_file::KeptFile;
 use crate::session::PendingDropped;
 use crate::{State, ToastKind};
 use installed_tools::InstalledTools;
@@ -104,6 +105,7 @@ pub(crate) struct ToolSources {
     pub(crate) adding: Option<Adding>,
     pub(crate) missing: Option<prism_core::InstanceId>,
     reload: crate::jobs::Background<Result<prism_core::engine::KeyedEngine, String>>,
+    pub(crate) warning: Option<String>,
 }
 
 impl ToolSources {
@@ -112,11 +114,15 @@ impl ToolSources {
     }
 
     pub(crate) fn new(app_dir: Option<&Path>, wake: &crate::jobs::AppWake) -> Self {
-        let file = app_dir.map(|d| d.join(SOURCES_FILE));
-        let kept: Kept = (file.as_ref())
-            .and_then(|f| std::fs::read(f).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut file = app_dir.map(|d| d.join(SOURCES_FILE));
+        let (kept, warning) = match file.as_deref().map(KeptFile::read) {
+            None | Some(KeptFile::Missing) => (Kept::default(), None),
+            Some(KeptFile::Read(kept)) => (kept, None),
+            Some(KeptFile::Unread(unread)) => {
+                file = file.filter(|_| unread.a_new_one_may_take_its_place());
+                (Kept::default(), Some(unread.warning("tool source list")))
+            }
+        };
         let mut store = app_dir.map(|d| InstalledTools::read_from(d.join(TOOLS_DIR)));
         if let Some(tools) = &mut store
             && let Err(e) = tools.change(|store| store.remove_namespace(RETIRED_BUILTIN_NAMESPACE))
@@ -141,6 +147,7 @@ impl ToolSources {
             adding: None,
             missing: None,
             reload: wake.background(),
+            warning,
         }
     }
 
