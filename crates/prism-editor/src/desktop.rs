@@ -90,6 +90,13 @@ impl Default for DesktopShell {
     }
 }
 
+impl DesktopShell {
+    pub(crate) fn fold_every_tool(&mut self) {
+        self.sections_open
+            .retain(|section, _| !section.is_in_the_tool_list());
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sides {
     left_w: f32,
@@ -456,15 +463,19 @@ impl SectionId {
         }
     }
 
-    fn open_by_default(&self) -> bool {
+    fn is_in_the_tool_list(&self) -> bool {
         match self {
             SectionId::Navigator | SectionId::Stack | SectionId::Snapshots | SectionId::History => {
-                true
-            }
-            SectionId::Raw | SectionId::LensProfiles | SectionId::Presets | SectionId::Tool(..) => {
                 false
             }
+            SectionId::Raw | SectionId::LensProfiles | SectionId::Presets | SectionId::Tool(..) => {
+                true
+            }
         }
+    }
+
+    fn open_by_default(&self) -> bool {
+        !self.is_in_the_tool_list()
     }
 
     fn is_open(&self, s: &State) -> bool {

@@ -5,6 +5,7 @@ use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, text_input};
 use std::path::MAIN_SEPARATOR;
 
 mod dates;
+pub(crate) mod leaving;
 mod meta;
 pub(crate) mod scan;
 pub(crate) mod screen;
@@ -13,6 +14,7 @@ mod tags_ui;
 pub(crate) mod undo;
 
 use dates::*;
+use leaving::*;
 use meta::*;
 use scan::*;
 use screen::*;
@@ -187,11 +189,21 @@ pub(crate) struct Desk {
     meta_commits: OncePer,
     counts: Kept<CountsKey, DeskCounts>,
     rows: Kept<RowsKey, Vec<Item>>,
+    grid_scroll_y: Rc<std::cell::Cell<f32>>,
+    centre_the_focus: bool,
+    leaving: LeavingTiles,
 }
 
 impl Desk {
     pub(crate) fn in_flight(&self) -> bool {
         self.scans.busy() || self.meta_jobs.busy()
+    }
+
+    pub(crate) fn editor_closed(&mut self, photo: Option<PhotoId>) {
+        if photo.is_some() {
+            self.focus = photo;
+            self.centre_the_focus = true;
+        }
     }
 
     pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
@@ -221,6 +233,9 @@ impl Desk {
             meta_commits: OncePer::new(META_COMMIT_INTERVAL),
             counts: Kept::new(crate::test_seam::Seen::DeskCountsComputed),
             rows: Kept::new(crate::test_seam::Seen::DeskRowsLaidOut),
+            grid_scroll_y: Rc::default(),
+            centre_the_focus: false,
+            leaving: LeavingTiles::default(),
         }
     }
 }
@@ -281,6 +296,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.lib.library.save_meta_read(reading_settled);
     changed |= tagging::close_the_picker_once_the_selection_moves_on(s);
     changed |= keep_only_photos_in_view_selected(s);
+    changed |= start_fading_the_leaving_tiles(s, tx);
+    screen::centre_the_photo_the_editor_closed(s, tx);
     changed
 }
 

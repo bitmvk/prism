@@ -1674,6 +1674,29 @@ fn desk_with_a_raw() -> Rt {
 
 const RAW_HEAD: &str = "desk-add-raw";
 
+#[test]
+fn a_photo_opens_with_every_tool_folded_and_the_side_sections_as_they_were() {
+    let mut rt = desk_with_a_raw();
+    tap(&mut rt, "desk-section-history-head");
+    press_head(&mut rt, TONE);
+    press_head(&mut rt, PRESENCE);
+    for head in [RAW_HEAD, "desk-add-presets"] {
+        tap(&mut rt, head);
+    }
+    assert!(unfolded(&rt, TONE) && unfolded(&rt, PRESENCE));
+    assert!(SectionId::Raw.is_open(&rt.state) && SectionId::Presets.is_open(&rt.state));
+    let first = rt.state.session.photo.key.clone();
+    crate::app_tests::open_via(&mut rt, "next.dng", crate::app_tests::synthetic_dng(64, 96));
+    settle(&mut rt, "the next photo is open", |s| {
+        s.session.photo.key != first && s.has_preview && crate::app_tests::idle(s)
+    });
+    rt.frame(1.0);
+    assert!(!unfolded(&rt, TONE) && !unfolded(&rt, PRESENCE));
+    assert!(!SectionId::Raw.is_open(&rt.state) && !SectionId::Presets.is_open(&rt.state));
+    assert_eq!(rt.state.open_tool_id(), None);
+    assert!(!SectionId::History.is_open(&rt.state));
+}
+
 fn raw_block(rt: &Rt) -> &prism_core::edit::RawBlock {
     rt.state.session.doc.rec().unwrap().raw().unwrap()
 }

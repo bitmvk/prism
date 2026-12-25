@@ -4,6 +4,7 @@ use crate::IconId;
 use crate::UiIcon;
 use crate::chrome::Unavailable;
 use crate::desktop::selected_fill;
+use crate::frame_metrics::Measured;
 use crate::{ButtonFeel, IntoButton};
 use rune::{PopupItem, PopupMenu};
 use tagging::TagSpread;
@@ -15,7 +16,10 @@ pub(super) const STATUS_H: f32 = 26.0;
 pub(super) const SIDE_ROW_H: f32 = 26.0;
 pub(super) const SIDE_PAD: f32 = 12.0;
 pub(super) const GRID_SCROLL: &str = "desk-lib-grid-scroll";
+const SEPARATOR_W: f32 = 1.0;
+const GRID_W_BEFORE_THE_FIRST_LAYOUT: f32 = 800.0;
 pub(super) const GAP: f32 = 4.0;
+pub(super) const TILE_RADIUS: f32 = 3.0;
 pub(super) const DAY_H: f32 = 36.0;
 pub(super) const GRID_PAD: f32 = 14.0;
 pub(super) const GRID_ASPECTS_SHOWN: std::ops::RangeInclusive<f32> = 0.3..=4.0;
@@ -46,6 +50,13 @@ pub(crate) enum Item {
 }
 
 impl Item {
+    pub(super) fn height(&self) -> f32 {
+        match self {
+            Item::Day { .. } => DAY_H,
+            Item::Row { h, .. } => h + GAP,
+        }
+    }
+
     fn photos(&self) -> impl Iterator<Item = PhotoId> + '_ {
         let tiles = match self {
             Item::Day { .. } => &[][..],
@@ -620,11 +631,11 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32, spo
     let selected = s.lib.selection.contains(id);
     let focused = s.lib.desk.focus == Some(id);
     let missing = s.lib.missing.contains(&id);
-    let mut c = el()
+    let mut c = glides_to_its_place(el(), id)
         .pin(Some(x), Some(0.0), None, None)
         .size(w, h)
-        .radius(3.0)
-        .clip_rounded(3.0)
+        .radius(TILE_RADIUS)
+        .clip_rounded(TILE_RADIUS)
         .into_button(
             ThumbKey::Library(id).cell_key(),
             image.label_for(&p.name),
@@ -831,6 +842,31 @@ fn laid_out(s: &State, shown: &Versioned<Shown>, width: f32) -> Versioned<Vec<It
     )
 }
 
+fn grid_width(s: &State) -> f32 {
+    let Measured::Measured([window_width, _]) = s.metrics.window else {
+        return GRID_W_BEFORE_THE_FIRST_LAYOUT;
+    };
+    let beside_the_photos = SIDEBAR_W + INFO_W + 2.0 * (SEPARATOR_W + GRID_PAD);
+    (window_width - beside_the_photos).max(1.0)
+}
+
+fn key_of_the_row_with(items: &[Item], photo: PhotoId) -> Option<String> {
+    let its_row = (items.iter()).position(|item| item.photos().any(|id| id == photo))?;
+    Some(row_key(items, its_row))
+}
+
+pub(super) fn centre_the_photo_the_editor_closed(s: &mut State, tx: &mut Tx) {
+    if s.lib.screen() != Screen::Library || !std::mem::take(&mut s.lib.desk.centre_the_focus) {
+        return;
+    }
+    let desk = &s.lib.desk;
+    let photo = (desk.focus).or_else(|| desk.where_the_focus_left.stepped_from(1));
+    let items = laid_out(s, &shown(s), grid_width(s));
+    if let Some(its_row) = photo.and_then(|photo| key_of_the_row_with(&items, photo)) {
+        tx.scroll_center_in_instant(GRID_SCROLL, its_row);
+    }
+}
+
 fn photo_to_hold_in_place(s: &State, items: &[Item]) -> Option<PhotoId> {
     let in_view = s.lib.thumbs.rows_in_view();
     let photos_in_view: Vec<PhotoId> = (items.get(in_view)?.iter())
@@ -848,14 +884,13 @@ pub(super) fn resize_tiles(s: &mut State, to: TileSize, tx: &mut Tx) {
     let laid_out_last = s.lib.desk.rows.last();
     let held = (laid_out_last.as_ref()).and_then(|(_, items)| photo_to_hold_in_place(s, items));
     s.settings.library_tile_size = to;
-    let (Some(((_, width, ..), _)), Some(held)) = (laid_out_last, held) else {
+    let Some(held) = held else {
         return;
     };
-    let items = laid_out(s, &shown(s), f32::from_bits(width));
-    let Some(its_row) = (items.iter()).position(|item| item.photos().any(|id| id == held)) else {
+    let items = laid_out(s, &shown(s), grid_width(s));
+    let Some(its_row_key) = key_of_the_row_with(&items, held) else {
         return;
     };
-    let its_row_key = row_key(&items, its_row);
     let viewport_top = std::rc::Rc::new(std::cell::Cell::new(0.0));
     let top_read = viewport_top.clone();
     tx.read_layout(GRID_SCROLL, move |_: &mut State, viewport, _| {
@@ -870,11 +905,8 @@ pub(super) fn resize_tiles(s: &mut State, to: TileSize, tx: &mut Tx) {
 }
 
 pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
-    let width = rune::memo::layout_size(GRID_SCROLL)
-        .map(|sz| sz[0] - 2.0 * GRID_PAD)
-        .filter(|w| *w > 1.0)
-        .unwrap_or(800.0);
-    let items = laid_out(s, shown, width);
+    let items = laid_out(s, shown, grid_width(s));
+    let scroll_y = s.lib.desk.grid_scroll_y.clone();
     let key_items = items.clone();
     let build_items = items.clone();
     col()
@@ -883,6 +915,7 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .on_scroll_offset(move |at| scroll_y.set(at.offset[1]))
         .child(rows_of_photos(
             col()
                 .key("desk-lib-grid")
@@ -1318,7 +1351,14 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::
                 .w_full()
                 .h_full()
                 .child(toolbar(s, photos.photos.len()))
-                .child(body),
+                .child(
+                    el().w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .clip_rounded(0.0)
+                        .child(body.h_full())
+                        .children(leaving_tiles(s)),
+                ),
         );
     if let Some(b) = &s.lib.batch {
         centre = centre.child(batch_bar(b));
@@ -1332,12 +1372,12 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32, avoid: crate::layers::
         .grow(1.0)
         .min_h(0.0)
         .child(sidebar(s))
-        .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
+        .child(el().w(SEPARATOR_W).h_full().fill(t.separator).a11y_hidden())
         .child(crate::chrome::measures_toast_area(
             centre,
             crate::chrome::ToastAreaPart::DeskLibraryCentre,
         ))
-        .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
+        .child(el().w(SEPARATOR_W).h_full().fill(t.separator).a11y_hidden())
         .child(info_panel(s, scale));
     let mut out = col()
         .key("desk-library")

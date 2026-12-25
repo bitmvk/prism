@@ -453,6 +453,7 @@ impl State {
         self.save_menu = false;
         self.open_options = None;
         self.snapshots = Default::default();
+        self.desk.fold_every_tool();
         self.close_the_tool();
         self.close_the_panels_beside_the_tool();
         self.end_drags();

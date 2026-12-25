@@ -30,6 +30,7 @@ pub(super) fn undo(s: &mut State) {
         Some(UndoStep::Tags(before)) => {
             s.lib.library.put_the_tags_back(before);
             s.lib.desk.tag_filter.forget_deleted_tags(&s.lib.library);
+            fade_out_the_tiles_that_left(s);
             "Undid the last tag change".to_string()
         }
         Some(UndoStep::Removal(ids)) => {

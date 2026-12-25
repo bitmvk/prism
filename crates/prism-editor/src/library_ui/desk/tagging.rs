@@ -105,6 +105,7 @@ fn name_of(s: &State, tag: TagId) -> String {
 
 fn keep_for_undo(s: &mut State, before: TagsBefore) {
     s.lib.desk.undo_steps.push(UndoStep::Tags(before));
+    fade_out_the_tiles_that_left(s);
 }
 
 pub(super) fn close_the_picker_once_the_selection_moves_on(s: &mut State) -> bool {

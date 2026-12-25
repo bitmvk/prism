@@ -1151,6 +1151,9 @@ pub(crate) fn show_library(s: &mut State) {
         return;
     }
     if s.lib.screen() == Screen::Editor {
+        if !s.phone() {
+            s.lib.desk.editor_closed(photo_on_stage(s));
+        }
         leave_editor(s);
         s.lib.restore_scroll = Some(s.lib.scroll_y.get());
     }
@@ -1477,6 +1480,7 @@ fn delete_selected(s: &mut State) {
         }
         s.lib.library.remove_many(&ids);
     }
+    desk::leaving::fade_out_the_tiles_that_left(s);
     for id in ids {
         s.lib.missing.remove(&id);
         s.lib.unknown.remove(&id);
