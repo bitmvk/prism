@@ -109,14 +109,15 @@ impl State {
     }
 
     pub(crate) fn drag_long_edge(&self) -> f32 {
-        let on_screen = self.fit_room().long_edge_on_screen(self.preview_aspect());
-        (on_screen * self.drag_detail().screen_share).max(1.0)
+        self.preview_detail().interactive_long_edge
     }
 
     pub(crate) fn preview_detail(&self) -> PreviewDetail {
+        let fit = self.fit_room();
+        let on_screen = fit.long_edge_on_screen(self.preview_aspect());
         PreviewDetail {
-            fit: self.fit_room(),
-            interactive_long_edge: self.drag_long_edge(),
+            fit,
+            interactive_long_edge: (on_screen * self.drag_detail().screen_share).max(1.0),
         }
     }
 
