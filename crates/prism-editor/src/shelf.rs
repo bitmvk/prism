@@ -1,5 +1,6 @@
 use crate::State;
 use crate::settings_writer::SettingsFile;
+use prism_core::files::{Durability, write_atomic};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -319,8 +320,8 @@ pub(crate) fn write_index<T: Clone + Serialize + Send + Sync + 'static>(
     let shelf = shelf.clone();
     writer.write(file, move || {
         let bytes = serde_json::to_vec_pretty(&shelf).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        crate::library::write_atomic(&dir.join(INDEX_FILE), &bytes).map_err(|e| e.to_string())
+        write_atomic(&dir.join(INDEX_FILE), &bytes, Durability::SyncedToDisk)
+            .map_err(|e| e.to_string())
     });
 }
 

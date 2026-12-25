@@ -3,6 +3,7 @@ use crate::image;
 use crate::litert::Accelerator;
 use crate::store::{ModelStore, mask_from_output};
 use crate::{MlError, Result};
+use prism_core::files::{Durability, move_into_place};
 use prism_core::geom::Size;
 use prism_tools::matting;
 use serde::{Deserialize, Serialize};
@@ -174,7 +175,7 @@ impl BenchSpec {
                 &|d| progress(base + d, total),
                 cancel,
             )?;
-            std::fs::rename(&part, &path)?;
+            move_into_place(&part, &path, Durability::SyncedToDisk)?;
             done += file.bytes;
             progress(done, total);
         }

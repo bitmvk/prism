@@ -1,4 +1,5 @@
 use crate::sources::{Entry, released_after_the_bundled_tools};
+use prism_core::files::{Durability, move_into_place, write_atomic};
 use prism_core::package::{PackageAge, PackageError};
 use prism_core::poison;
 use prism_core::registry::{DeviceLimits, Registry, ValidatedTool};
@@ -12,6 +13,7 @@ pub const MAX_UNPACKED_BYTES: u64 = 4 << 20;
 
 const CURRENT_REV_FILE: &str = "current";
 const RELEASED_FILE: &str = ".released";
+const REVERTED_WITHOUT_STALLING_THE_UI: Durability = Durability::LeftToTheSystem;
 
 pub fn is_builtin(id: &str) -> bool {
     static IDS: std::sync::OnceLock<std::collections::BTreeSet<String>> =
@@ -251,22 +253,22 @@ impl Store {
         let tmp = dir.join(format!(".{}.part", entry.rev));
         let _ = std::fs::remove_dir_all(&tmp);
         for (name, bytes) in &files {
-            let path = tmp.join(name);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(path, bytes)?;
+            write_atomic(&tmp.join(name), bytes, Durability::SyncedToDisk)?;
         }
         if let Some(released) = &entry.released {
-            std::fs::write(tmp.join(RELEASED_FILE), released)?;
+            write_atomic(
+                &tmp.join(RELEASED_FILE),
+                released.as_bytes(),
+                Durability::SyncedToDisk,
+            )?;
         }
         let target = dir.join(entry.rev.to_string());
         let _ = std::fs::remove_dir_all(&target);
         loaded_by_rev_dir().remove(&target);
-        std::fs::rename(&tmp, &target)?;
+        move_into_place(&tmp, &target, Durability::SyncedToDisk)?;
         loaded_by_rev_dir().insert(target, tool);
         let before = read_rev(&dir.join(CURRENT_REV_FILE));
-        write_rev_atomically(&dir, entry.rev)?;
+        make_current(&dir, entry.rev, Durability::SyncedToDisk)?;
         for r in revs(&dir) {
             if r != entry.rev && Some(r) != before {
                 let _ = std::fs::remove_dir_all(dir.join(r.to_string()));
@@ -278,7 +280,11 @@ impl Store {
     pub fn revert(&self, namespace: &str, id: &str) -> Result<u32, InstallError> {
         let previous = (self.get(namespace, id).and_then(|p| p.previous))
             .ok_or_else(|| InstallError::Io(format!("`{id}` has no earlier version kept")))?;
-        write_rev_atomically(&self.tool_dir(namespace, id), previous)?;
+        make_current(
+            &self.tool_dir(namespace, id),
+            previous,
+            REVERTED_WITHOUT_STALLING_THE_UI,
+        )?;
         Ok(previous)
     }
 
@@ -335,11 +341,9 @@ fn read_rev(path: &Path) -> Option<u32> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
-fn write_rev_atomically(dir: &Path, rev: u32) -> Result<(), InstallError> {
-    let tmp = dir.join(".current.tmp");
-    std::fs::write(&tmp, rev.to_string())?;
-    std::fs::rename(&tmp, dir.join(CURRENT_REV_FILE))?;
-    Ok(())
+fn make_current(dir: &Path, rev: u32, durability: Durability) -> std::io::Result<()> {
+    let current = dir.join(CURRENT_REV_FILE);
+    write_atomic(&current, rev.to_string().as_bytes(), durability)
 }
 
 pub fn registry(

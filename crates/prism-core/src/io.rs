@@ -3,6 +3,7 @@ use crate::color::{
     Chromaticity, ColorSpace, Primaries, TransferFn, WorkingSpace, bradford, rgb_matrix,
 };
 use crate::edit::{EditRecord, SavedRecord, SourceId};
+use crate::files::{Durability, write_atomic};
 use crate::geom::{Mat3, Size};
 use crate::noise::NoiseModel;
 use crate::parallel::fill_rows_in_parallel;
@@ -135,7 +136,6 @@ impl EditStore for CatalogStore {
         load_json(&self.path_for(id))
     }
     fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
-        std::fs::create_dir_all(&self.dir)?;
         save_json(&self.path_for(id), rec)
     }
 }
@@ -149,10 +149,8 @@ fn load_json(p: &Path) -> Result<Option<SavedRecord>, IoError> {
 }
 
 fn save_json(p: &Path, rec: &EditRecord) -> Result<(), IoError> {
-    let tmp = p.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(rec)?)?;
-    std::fs::rename(tmp, p)?;
-    Ok(())
+    let json = serde_json::to_vec_pretty(rec)?;
+    Ok(write_atomic(p, &json, Durability::SyncedToDisk)?)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -6,6 +6,7 @@ use crate::manifest::{
 };
 use crate::{InstallError, MlError, Result};
 use prism_core::color::WorkingSpace;
+use prism_core::files::{Durability, write_whole_file_or_none};
 use prism_core::geom::Size;
 use prism_core::host::ModelId;
 use prism_core::poison;
@@ -936,8 +937,7 @@ pub(crate) fn download_to_part(
     progress: &dyn Fn(u64),
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let written = (|| {
-        let mut file = std::fs::File::create(part)?;
+    write_whole_file_or_none(part, Durability::SyncedToDisk, |file| {
         let mut hash = Sha256::new();
         let mut buf = vec![0u8; 1 << 16];
         let mut done = 0u64;
@@ -956,17 +956,12 @@ pub(crate) fn download_to_part(
             done += n as u64;
             progress(done);
         }
-        file.sync_all()?;
         let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
         match got.eq_ignore_ascii_case(sha256) {
             true => Ok(()),
             false => Err(MlError::Checksum),
         }
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(part);
-    }
-    written
+    })
 }
 
 pub fn cancel_now(flag: &AtomicBool) {

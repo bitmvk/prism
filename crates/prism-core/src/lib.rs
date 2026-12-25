@@ -11,6 +11,7 @@ pub mod engine;
 pub mod error;
 mod exec;
 pub mod export;
+pub mod files;
 pub mod geom;
 pub mod gpu;
 pub mod host;

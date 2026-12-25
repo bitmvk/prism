@@ -6,11 +6,11 @@ use cleanup::{Cleanup, Plan};
 pub(crate) use edit_files::EditFiles;
 pub(crate) use edit_files::{SavedEdit, SavedEditStore};
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
+use prism_core::files::{Durability, StagedWrite, write_atomic};
 use prism_core::io::IoError;
 use prism_core::poison;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -786,7 +786,7 @@ impl ThumbWriter {
         }
         let jpeg = encode_thumb(t.width, t.height, &t.rgba)?;
         let len = jpeg.len() as u64;
-        let staged = StagedWrite::beside(&path, &jpeg, Durability::Regenerable)
+        let staged = StagedWrite::beside(&path, &jpeg, Durability::LeftToTheSystem)
             .map_err(|e| e.to_string())?;
         {
             let _turn = self.live.on_a_worker_changing_the_files();
@@ -1063,7 +1063,7 @@ impl Plan {
 }
 
 fn mark(path: &Path, what: &str) {
-    if let Err(e) = write_atomic(path, b"") {
+    if let Err(e) = write_atomic(path, b"", Durability::SyncedToDisk) {
         eprintln!("prism: can't mark {what}: {e}");
     }
 }
@@ -2031,7 +2031,8 @@ impl Library {
             WriterJob::Library,
             Box::new(move || {
                 let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
-                write_atomic(&path, &bytes).map_err(|e| format!("can't save the library: {e}"))?;
+                write_atomic(&path, &bytes, Durability::SyncedToDisk)
+                    .map_err(|e| format!("can't save the library: {e}"))?;
                 last_save_on_disk.store(this_save, Ordering::SeqCst);
                 Ok(Written::Library)
             }),
@@ -2181,84 +2182,6 @@ fn remove_file(path: &Path) {
     }
 }
 
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    StagedWrite::beside(path, bytes, Durability::SyncedToDisk)?.put_in_place()
-}
-
-fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    match std::fs::File::open(dir)?.sync_all() {
-        Err(e) if this_storage_syncs_no_folders(&e) => Ok(()),
-        synced => synced,
-    }
-}
-
-fn this_storage_syncs_no_folders(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
-    )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Durability {
-    SyncedToDisk,
-    Regenerable,
-}
-
-struct StagedWrite {
-    tmp: PathBuf,
-    path: PathBuf,
-    durability: Durability,
-}
-
-impl StagedWrite {
-    fn beside(path: &Path, bytes: &[u8], durability: Durability) -> std::io::Result<Self> {
-        static TMP: AtomicU64 = AtomicU64::new(0);
-        let dir = path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(
-            ".{}.{}-{}.tmp",
-            path.file_name().unwrap_or_default().to_string_lossy(),
-            std::process::id(),
-            TMP.fetch_add(1, Ordering::SeqCst)
-        ));
-        let written = (|| {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(bytes)?;
-            if durability == Durability::SyncedToDisk {
-                f.sync_all()?;
-            }
-            Ok(())
-        })();
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-        Ok(Self {
-            tmp,
-            path: path.to_path_buf(),
-            durability,
-        })
-    }
-
-    fn put_in_place(self) -> std::io::Result<()> {
-        if let Err(e) = std::fs::rename(&self.tmp, &self.path) {
-            self.discard();
-            return Err(e);
-        }
-        if self.durability == Durability::SyncedToDisk
-            && let Some(dir) = self.path.parent()
-        {
-            let _ = sync_dir(dir);
-        }
-        Ok(())
-    }
-
-    fn discard(self) {
-        let _ = std::fs::remove_file(&self.tmp);
-    }
-}
-
 pub(crate) fn copy_originals(
     dir: &Path,
     files: &[rune::FileHandle],
@@ -2329,7 +2252,7 @@ pub(crate) fn write_thumb(path: &Path, width: u32, height: u32, rgba: &[u8]) -> 
     StagedWrite::beside(
         path,
         &encode_thumb(width, height, rgba)?,
-        Durability::Regenerable,
+        Durability::LeftToTheSystem,
     )
     .and_then(StagedWrite::put_in_place)
     .map_err(|e| e.to_string())
