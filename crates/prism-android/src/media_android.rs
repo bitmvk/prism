@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 
+use crate::encoder_output::EncoderOutput;
 use crate::kotlin_bridge::{
     self, ACCESS_FULL, ACCESS_NONE, ACCESS_SELECTED_PHOTOS, ERROR_PREFIX, FD_FAILED, FD_PHOTO_GONE,
     KotlinMethod, PLATFORM_FIELD_END, SIZE_AND_ROW_BYTES_HEADER_BYTES, SIZE_HEADER_BYTES,
@@ -30,8 +31,6 @@ static IMAGE_CHANGES: AtomicU64 = AtomicU64::new(0);
 static MEMORY_WARNINGS: MemoryWarnings = MemoryWarnings::new();
 
 const ANDROID_UIDS_PER_USER: u32 = 100_000;
-
-const HEIC_ENCODER_OUTPUT_FILE: &str = "export.heic.tmp";
 
 const ACCESS_CACHE_TTL: Duration = Duration::from_millis(500);
 
@@ -519,10 +518,10 @@ impl Media for MediaStore {
         exif: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
         let dir = files_dir().ok_or("no app folder for the HEIC encoder")?;
-        let path = dir.join(HEIC_ENCODER_OUTPUT_FILE);
+        let output = EncoderOutput::of_its_own_in(&dir);
         let yuv = i420(img);
         let (w, h) = (img.size.w as i32, img.size.h as i32);
-        let path_s = path.to_string_lossy().into_owned();
+        let path_s = output.path().to_string_lossy().into_owned();
         let err = with_bridge(|env, c| {
             let jyuv = unsafe { env.new_direct_byte_buffer(yuv.as_ptr().cast_mut(), yuv.len()) }?;
             let jexif = match exif {
@@ -550,12 +549,10 @@ impl Media for MediaStore {
             Ok(Some(String::from(env.get_string(&JString::from(obj))?)))
         })?;
         drop(yuv);
-        let r = match err {
+        match err {
             Some(e) => Err(format!("HEIC: {e}")),
-            None => std::fs::read(&path).map_err(|e| format!("HEIC: {e}")),
-        };
-        let _ = std::fs::remove_file(&path);
-        r
+            None => std::fs::read(output.path()).map_err(|e| format!("HEIC: {e}")),
+        }
     }
 
     fn platform_diagnostics(&self) -> Option<String> {
