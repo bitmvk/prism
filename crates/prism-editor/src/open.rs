@@ -79,11 +79,9 @@ pub(crate) struct Opened {
     pub(crate) contexts_not_followed: Vec<crate::follow_context::ContextNotFollowed>,
 }
 
-const CONTENT_KEY_XXH64_SEED: u64 = 0;
-
 pub(crate) fn content_key(bytes: &[u8]) -> SourceId {
     key_of(
-        twox_hash::XxHash64::oneshot(CONTENT_KEY_XXH64_SEED, bytes),
+        prism_core::util::content_hash_of_bytes(bytes),
         bytes.len() as u64,
     )
 }

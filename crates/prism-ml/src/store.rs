@@ -14,7 +14,7 @@ use prism_core::tool::CpuImage;
 use prism_tools::ai_mask::{
     InstalledModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality,
 };
-use sha2::{Digest, Sha256};
+use prism_tools::sha256::RunningSha256;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -938,7 +938,7 @@ pub(crate) fn download_to_part(
     cancel: &AtomicBool,
 ) -> Result<()> {
     write_whole_file_or_none(part, Durability::SyncedToDisk, |file| {
-        let mut hash = Sha256::new();
+        let mut hash = RunningSha256::default();
         let mut buf = vec![0u8; 1 << 16];
         let mut done = 0u64;
         loop {
@@ -951,13 +951,12 @@ pub(crate) fn download_to_part(
             if n == 0 {
                 break;
             }
-            hash.update(&buf[..n]);
+            hash.add(&buf[..n]);
             file.write_all(&buf[..n])?;
             done += n as u64;
             progress(done);
         }
-        let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        match got.eq_ignore_ascii_case(sha256) {
+        match hash.in_lowercase_hex().eq_ignore_ascii_case(sha256) {
             true => Ok(()),
             false => Err(MlError::Checksum),
         }
@@ -1050,10 +1049,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite"),
         )
         .unwrap();
-        let sha: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = prism_tools::sha256::sha256_of(&bytes);
         let manifest: Manifest = serde_json::from_str(
             r#"{"id":"test.matting","name":"Matting","kind":"matting","format":"tflite",
                 "input":{"name":"image","sizes":[64]},"output":{"channel":0}}"#,
@@ -1136,10 +1132,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx"),
         )
         .unwrap();
-        let sha: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = prism_tools::sha256::sha256_of(&bytes);
         let ids = ["test.first", "test.second", "test.third"].map(|id| {
             let manifest: Manifest = serde_json::from_str(&format!(
                 r#"{{"id":"{id}","name":"{id}","kind":"subject","input":{{"name":"input","sizes":[32]}},"output":{{"activation":"sigmoid"}}}}"#
@@ -1270,10 +1263,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/matting.tflite"),
         )
         .unwrap();
-        let sha: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = prism_tools::sha256::sha256_of(&bytes);
         store
             .install_from(
                 &entry.manifest,

@@ -457,7 +457,6 @@ fn compare(a: &[f32], b: &[f32]) -> (Option<f32>, Option<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
 
     const PHOTO_BYTES: &[u8] = b"the bench photo";
@@ -544,10 +543,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/brightness.onnx"),
         )
         .unwrap();
-        let sha: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = prism_tools::sha256::sha256_of(&bytes);
         let case = |reference: bool| {
             format!(
                 r#"{{"model":"g","id":"test.bench","name":"Bench","kind":"subject","input":{{"name":"input","sizes":[32]}},
@@ -609,10 +605,7 @@ mod tests {
             "a photo that failed its checksum leaves nothing: {left:?}"
         );
 
-        let sha: String = Sha256::digest(PHOTO_BYTES)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sha = prism_tools::sha256::sha256_of(PHOTO_BYTES);
         let right = spec_with_the_photo_at(&serve_once(PHOTO_BYTES), &sha);
         right
             .download(&store, "none", &|_, _| {}, &AtomicBool::new(false))

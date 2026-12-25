@@ -1,10 +1,10 @@
+use crate::sha256::sha256_of;
 use crate::sources::{Entry, released_after_the_bundled_tools};
 use prism_core::files::{Durability, move_into_place, write_atomic};
 use prism_core::package::{PackageAge, PackageError};
 use prism_core::poison;
 use prism_core::registry::{DeviceLimits, Registry, ValidatedTool};
 use prism_core::tool::{ToolDef, ToolId};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -65,11 +65,7 @@ fn verified(entry: &Entry, zip: &[u8]) -> Result<(Files, ValidatedTool), Install
     if zip.len() as u64 != entry.bytes {
         return Err(InstallError::Checksum);
     }
-    let got: String = Sha256::digest(zip)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if !got.eq_ignore_ascii_case(&entry.sha256) {
+    if !sha256_of(zip).eq_ignore_ascii_case(&entry.sha256) {
         return Err(InstallError::Checksum);
     }
     let files = unzip(zip)?;
@@ -378,10 +374,7 @@ pub fn pack(files: &Files) -> (Vec<u8>, String) {
         w.write_all(bytes).expect("zip write");
     }
     let zip = w.finish().expect("zip").into_inner();
-    let sha = Sha256::digest(&zip)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha = sha256_of(&zip);
     (zip, sha)
 }
 
