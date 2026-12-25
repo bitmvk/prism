@@ -1,5 +1,6 @@
 use super::*;
 use crate::library::{Meta, TagId};
+use crate::settings::TileSize;
 use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, text_input};
 use std::path::MAIN_SEPARATOR;
 
@@ -15,7 +16,7 @@ use dates::*;
 use meta::*;
 use scan::*;
 use screen::*;
-use tagging::{TagFilter, TagPicker, TagRename, TaggedAndStillInView};
+use tagging::{TagFilter, TagPicker, TagRename};
 use undo::UndoSteps;
 
 const RECENT_HOURS: i64 = 7 * 24;
@@ -107,7 +108,6 @@ pub(crate) struct DeskQuery {
     sort: Sort,
     folders: Vec<String>,
     tag_filter: TagFilter,
-    shown_whatever_their_tags: Vec<PhotoId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -159,7 +159,7 @@ type CountsKey = (
     TagFilter,
 );
 
-type RowsKey = (crate::kept::Version, u32, Group);
+type RowsKey = (crate::kept::Version, u32, Group, TileSize);
 
 pub(crate) struct Desk {
     pub(crate) collection: Collection,
@@ -176,9 +176,9 @@ pub(crate) struct Desk {
     pub(crate) tag_rename: Option<TagRename>,
     pub(crate) tag_rename_text: TextEdit,
     last_added_tags: Vec<TagId>,
-    still_in_view: Option<TaggedAndStillInView>,
     pub(crate) undo_steps: UndoSteps,
-    selection_checked_against: Option<kept::Version>,
+    selection_checked_against: Option<Versioned<Shown>>,
+    where_the_focus_left: FocusGap,
     collapsed: HashSet<String>,
     scans: Jobs<String, Vec<(String, String)>>,
     scanned: bool,
@@ -210,9 +210,9 @@ impl Desk {
             tag_rename: None,
             tag_rename_text: TextEdit::default(),
             last_added_tags: Vec::new(),
-            still_in_view: None,
             undo_steps: UndoSteps::default(),
             selection_checked_against: None,
+            where_the_focus_left: FocusGap::default(),
             collapsed: HashSet::new(),
             scans: wake.pool("prism-scan", 1),
             scanned: false,
@@ -279,9 +279,36 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let reading_settled = !s.lib.library.has_meta_to_read() && !s.lib.desk.meta_jobs.busy();
     changed |= commit_meta_read(s, reading_settled, clock, tx);
     s.lib.library.save_meta_read(reading_settled);
-    changed |= tagging::let_tagged_photos_leave_the_view_once_the_selection_moves_on(s);
+    changed |= tagging::close_the_picker_once_the_selection_moves_on(s);
     changed |= keep_only_photos_in_view_selected(s);
     changed
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FocusGap {
+    before: Option<PhotoId>,
+    after: Option<PhotoId>,
+}
+
+impl FocusGap {
+    fn around(left: PhotoId, shown_before: &Shown, in_view: &HashSet<PhotoId>) -> Self {
+        let order = shown_before.ids();
+        let Some(at) = order.iter().position(|id| *id == left) else {
+            return Self::default();
+        };
+        let still_in_view = |id: &&PhotoId| in_view.contains(id);
+        Self {
+            before: order[..at].iter().rev().find(still_in_view).copied(),
+            after: order[at..].iter().find(still_in_view).copied(),
+        }
+    }
+
+    fn stepped_from(self, by: isize) -> Option<PhotoId> {
+        match by < 0 {
+            true => self.before.or(self.after),
+            false => self.after.or(self.before),
+        }
+    }
 }
 
 fn keep_only_photos_in_view_selected(s: &mut State) -> bool {
@@ -291,14 +318,19 @@ fn keep_only_photos_in_view_selected(s: &mut State) -> bool {
     }
     let shown = shown(s);
     let lib = &mut s.lib;
-    if lib.desk.selection_checked_against.replace(shown.version()) == Some(shown.version()) {
+    let shown_before = (lib.desk.selection_checked_against).replace(shown.clone());
+    if (shown_before.as_ref()).is_some_and(|before| before.version() == shown.version()) {
         return false;
     }
     let in_view: HashSet<PhotoId> = shown.photos.iter().map(|p| p.id).collect();
     let selected = lib.selection.len();
     lib.selection.keep_only(&in_view);
+    tagging::keep_the_picker_open_over_photos_that_left_the_view(lib);
     let focused = lib.desk.focus;
     lib.desk.focus = focused.filter(|id| in_view.contains(id));
+    if let (Some(left), None, Some(before)) = (focused, lib.desk.focus, shown_before) {
+        lib.desk.where_the_focus_left = FocusGap::around(left, &before, &in_view);
+    }
     lib.selection.len() != selected || lib.desk.focus != focused
 }
 
@@ -394,17 +426,13 @@ fn query(s: &State) -> DeskQuery {
         sort: desk.sort,
         folders: s.app_data.linked_folders().to_vec(),
         tag_filter: desk.tag_filter.clone(),
-        shown_whatever_their_tags: match (&desk.tag_filter, &desk.still_in_view) {
-            (TagFilter::Off, _) | (_, None) => Vec::new(),
-            (_, Some(tagged)) => tagged.photos.clone(),
-        },
     }
 }
 
 fn matches(lib: &Library, q: &DeskQuery, p: &Photo, this_hour: HourNumber) -> bool {
     in_collection(&q.collection, p, &q.folders, this_hour)
         && q.chip.keeps(p)
-        && (q.tag_filter.keeps(p) || q.shown_whatever_their_tags.binary_search(&p.id).is_ok())
+        && q.tag_filter.keeps(p)
         && matches_query(lib, p, &q.text)
 }
 
@@ -542,14 +570,12 @@ fn step_focus(s: &mut State, by: isize) {
     if order.is_empty() {
         return;
     }
-    let at = s
-        .lib
-        .desk
-        .focus
-        .and_then(|f| order.iter().position(|x| *x == f));
-    let next = match at {
+    let place_of = |id: PhotoId| order.iter().position(|x| *x == id);
+    let next = match s.lib.desk.focus.and_then(place_of) {
         Some(i) => (i as isize + by).clamp(0, order.len() as isize - 1) as usize,
-        None => 0,
+        None => (s.lib.desk.where_the_focus_left.stepped_from(by))
+            .and_then(place_of)
+            .unwrap_or(0),
     };
     let id = order[next];
     s.lib.selection.set_all([id]);
@@ -579,6 +605,12 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command(c) if c.eq_ignore_ascii_case(&'v') => ask_paste(s),
         Key::Command(c) if c.eq_ignore_ascii_case(&'e') && !s.export_running() => ask_export(s),
         Key::Command(c) if c.eq_ignore_ascii_case(&'z') && !m.shift => undo::undo(s),
+        Key::Command('=' | '+') => {
+            resize_tiles(s, s.settings.library_tile_size.larger(), tx);
+        }
+        Key::Command('-' | '_') => {
+            resize_tiles(s, s.settings.library_tile_size.smaller(), tx);
+        }
         Key::Text(t) if plain && m.shift && t.eq_ignore_ascii_case("t") => {
             tagging::repeat_the_last_tags(s);
         }

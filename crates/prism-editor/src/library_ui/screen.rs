@@ -77,7 +77,15 @@ pub(super) fn cell(s: &State, key: String, cols: usize, image: &TileImage) -> El
         )
 }
 
-pub(super) fn loads_its_rows_in_view_first(list: El) -> El {
+pub(super) fn rows_of_photos(list: El) -> El {
+    loads_its_rows_in_view_first(moves_its_rows_at_once(list))
+}
+
+fn moves_its_rows_at_once(list: El) -> El {
+    list.growth(GrowthSpec::default()).instant_changes()
+}
+
+fn loads_its_rows_in_view_first(list: El) -> El {
     list.on_visible_rows(|s: &mut State, rows| {
         s.lib.thumbs.show_rows(rows);
         false
@@ -102,12 +110,11 @@ pub(super) fn grid(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(loads_its_rows_in_view_first(
+        .child(rows_of_photos(
             col()
                 .key(key.to_string())
                 .w_full()
                 .pb(bottom)
-                .growth(GrowthSpec::default())
                 .virtual_rows(
                     rows,
                     est,
@@ -425,12 +432,11 @@ pub(super) fn bands_view(s: &State, area: [f32; 4], scale: f32) -> El {
             stick_bottom: false,
         })
         .on_scroll_offset(move |at| scroll_y.set(at.offset[1]))
-        .child(loads_its_rows_in_view_first(
+        .child(rows_of_photos(
             col()
                 .key("library-grid")
                 .w_full()
                 .pb(LIBRARY_GRID_ROOM_FOR_ADD_BUTTON)
-                .growth(GrowthSpec::default())
                 .virtual_rows(
                     bands.bands.len(),
                     width * 0.6,
@@ -590,6 +596,7 @@ pub(super) fn library_cell(
             )
             .matched(flight_id(id))
             .matched_motion(flight_curve())
+            .animated_changes()
             .a11y_hidden(),
         )
         .on_press(move |s: &mut State| {

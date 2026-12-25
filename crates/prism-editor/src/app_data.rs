@@ -390,6 +390,7 @@ mod tests {
             |k| k.settings.preset_tools = PresetTools::ANewOneOnTop,
             |k| k.settings.built_in_hidden = [crate::shelf::ShelfKind::Luts].into(),
             |k| k.settings.framing_lines_shown = true,
+            |k| k.settings.library_tile_size = crate::settings::TileSize::Large,
             |k| k.settings.framing_lines = [crate::framing::FramingLine::Grid].into(),
             |k| k.settings.default_model = Some("isnet".into()),
             |k| k.settings.ai_refine = Refine::TwoPass,
@@ -422,6 +423,7 @@ mod tests {
             settings:
                 Settings {
                     photo_drag,
+                    library_tile_size,
                     pinned_tools,
                     export_format,
                     export_quality,
@@ -450,6 +452,7 @@ mod tests {
         } = all;
         let s = &unchanged.settings;
         assert_ne!(photo_drag, s.photo_drag);
+        assert_ne!(library_tile_size, s.library_tile_size);
         assert_ne!(pinned_tools, s.pinned_tools);
         assert_ne!(export_format, s.export_format);
         assert_ne!(export_quality, s.export_quality);

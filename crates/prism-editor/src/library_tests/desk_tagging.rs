@@ -174,20 +174,35 @@ fn pressing_another_photo_closes_the_picker_and_selects_that_photo() {
 }
 
 #[test]
-fn a_photo_tagged_in_the_untagged_view_stays_until_the_selection_moves_on() {
+fn a_photo_tagged_in_the_untagged_view_leaves_at_once_and_the_picker_stays_for_more_tags() {
     let (mut rt, ids) = desk_with_photos(&["fake:a", "fake:b", "fake:c"]);
     tag_with_the_picker(&mut rt, ids[2], "Goa");
     tap(&mut rt, keys::UNTAGGED);
     assert_eq!(desk_shown_ids(&rt.state), &ids[..2]);
-    assert!(
-        rt.state.lib.selection.is_empty(),
-        "the photo now out of view is no longer selected"
-    );
-    tag_with_the_picker(&mut rt, ids[0], "Goa");
-    assert_eq!(desk_shown_ids(&rt.state), &ids[..2]);
-    press(&mut rt, Key::Right, Mods::default());
-    assert_eq!(rt.state.lib.selection.ids(), &ids[1..2]);
+    press_photo(&mut rt, ids[0]);
+    type_in(&mut rt, "t");
+    type_in(&mut rt, "Goa");
+    press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(desk_shown_ids(&rt.state), &ids[1..2]);
+    assert!(rt.state.lib.selection.is_empty(), "what left is unselected");
+    assert!(has(&rt, keys::TAG_PICKER));
+    type_in(&mut rt, "Family");
+    press(&mut rt, Key::Enter, Mods::default());
+    press(&mut rt, Key::Escape, Mods::default());
+    assert_eq!(tags_on(&rt, ids[0]), ["Family", "Goa"]);
+    assert!(tags_on(&rt, ids[1]).is_empty());
+}
+
+#[test]
+fn the_arrows_go_on_from_where_a_tagged_photo_left_the_view() {
+    for (arrow, reached) in [(Key::Left, 0), (Key::Right, 2)] {
+        let (mut rt, ids) = desk_with_photos(&["fake:a", "fake:b", "fake:c", "fake:d"]);
+        tag_with_the_picker(&mut rt, ids[3], "Goa");
+        tap(&mut rt, keys::UNTAGGED);
+        tag_with_the_picker(&mut rt, ids[1], "Goa");
+        press(&mut rt, arrow, Mods::default());
+        assert_eq!(rt.state.lib.selection.ids(), [ids[reached]]);
+    }
 }
 
 #[test]

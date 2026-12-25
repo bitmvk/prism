@@ -60,12 +60,6 @@ impl TagFilter {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct TaggedAndStillInView {
-    pub(super) photos: Vec<PhotoId>,
-    while_selected: SelectionVersion,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TagSpread {
     Absent,
@@ -109,34 +103,23 @@ fn name_of(s: &State, tag: TagId) -> String {
     (s.lib.library.tags().get(tag)).map_or_else(String::new, |t| t.name.to_string())
 }
 
-fn keep_for_undo(s: &mut State, photos: &[PhotoId], before: TagsBefore) {
+fn keep_for_undo(s: &mut State, before: TagsBefore) {
     s.lib.desk.undo_steps.push(UndoStep::Tags(before));
-    let mut in_view = match s.lib.desk.still_in_view.take() {
-        Some(v) if v.while_selected == s.lib.selection.version() => v.photos,
-        _ => Vec::new(),
-    };
-    in_view.extend(photos);
-    in_view.sort_unstable();
-    in_view.dedup();
-    s.lib.desk.still_in_view = Some(TaggedAndStillInView {
-        photos: in_view,
-        while_selected: s.lib.selection.version(),
-    });
 }
 
-pub(super) fn let_tagged_photos_leave_the_view_once_the_selection_moves_on(s: &mut State) -> bool {
+pub(super) fn close_the_picker_once_the_selection_moves_on(s: &mut State) -> bool {
     let selection = s.lib.selection.version();
-    let desk = &mut s.lib.desk;
-    let moved_on = |then: SelectionVersion| then != selection;
-    let closes = (desk.tag_picker.as_ref()).is_some_and(|p| moved_on(p.while_selected));
-    if closes {
-        desk.tag_picker = None;
+    let moved_on = (s.lib.desk.tag_picker.as_ref()).is_some_and(|p| p.while_selected != selection);
+    if moved_on {
+        close_picker(s);
     }
-    let leave = (desk.still_in_view.as_ref()).is_some_and(|v| moved_on(v.while_selected));
-    if leave {
-        desk.still_in_view = None;
+    moved_on
+}
+
+pub(super) fn keep_the_picker_open_over_photos_that_left_the_view(lib: &mut LibraryUi) {
+    if let Some(picker) = &mut lib.desk.tag_picker {
+        picker.while_selected = lib.selection.version();
     }
-    closes || leave
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +135,7 @@ fn toggle(s: &mut State, photos: &[PhotoId], tag: TagId) -> Toggled {
             (Toggled::Added, s.lib.library.add_tags(photos, &[tag]))
         }
     };
-    keep_for_undo(s, photos, before);
+    keep_for_undo(s, before);
     toggled
 }
 
@@ -175,7 +158,7 @@ pub(super) fn toggle_and_say_so(s: &mut State, photos: &[PhotoId], tag: TagId) {
 pub(super) fn remove_from_the_targets(s: &mut State, tag: TagId) {
     let photos = targets(s);
     let before = s.lib.library.remove_tag(&photos, tag);
-    keep_for_undo(s, &photos, before);
+    keep_for_undo(s, before);
 }
 
 pub(super) fn repeat_the_last_tags(s: &mut State) {
@@ -194,7 +177,7 @@ pub(super) fn repeat_the_last_tags(s: &mut State) {
         return;
     }
     let before = s.lib.library.add_tags(&photos, &tags);
-    keep_for_undo(s, &photos, before);
+    keep_for_undo(s, before);
     let names: Vec<String> = tags
         .iter()
         .map(|&t| format!("“{}”", name_of(s, t)))
@@ -221,7 +204,7 @@ pub(super) fn press_untagged_in_the_sidebar(s: &mut State) {
 
 fn show_tagged(s: &mut State, filter: TagFilter) {
     s.lib.desk.tag_filter = filter;
-    s.lib.desk.still_in_view = None;
+    close_picker(s);
 }
 
 pub(crate) fn delete_the_tag_asked_about(s: &mut State) {
@@ -380,7 +363,7 @@ pub(super) fn choose_in_the_picker(s: &mut State, row: &PickerRow) {
         PickerRow::Existing(tag) => (*tag, toggle(s, &photos, *tag)),
         PickerRow::Create(name) => {
             let (tag, before) = s.lib.library.add_tag_named(&photos, name);
-            keep_for_undo(s, &photos, before);
+            keep_for_undo(s, before);
             (tag, Toggled::Added)
         }
     };

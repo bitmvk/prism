@@ -57,6 +57,7 @@ pub(crate) fn stored<T: serde::de::DeserializeOwned>(prefs: &Prefs, key: &str) -
     serde_json::from_str(&value.to_string()).ok()
 }
 
+const LIBRARY_TILE_SIZE: &str = "settings.library_tile_size";
 pub(crate) const PHOTO_DRAG: &str = "settings.photo_drag";
 const PINNED_TOOLS: &str = "settings.pinned_tools";
 const EXPORT_QUALITY: &str = "settings.export_quality";
@@ -128,6 +129,7 @@ fn targets_by_prefs_key(targets: &BTreeMap<ModelFile, Targets>) -> BTreeMap<Stri
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
     pub(crate) photo_drag: PhotoDrag,
+    pub(crate) library_tile_size: TileSize,
     pub(crate) pinned_tools: Option<Vec<String>>,
     pub(crate) export_format: FileFormat,
     pub(crate) export_quality: ExportQuality,
@@ -155,6 +157,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             photo_drag: PhotoDrag::default(),
+            library_tile_size: TileSize::default(),
             pinned_tools: None,
             export_format: FileFormat::default(),
             export_quality: ExportQuality::default(),
@@ -185,6 +188,7 @@ impl Settings {
         let d = Self::default();
         Self {
             photo_drag: stored(p, PHOTO_DRAG).unwrap_or(d.photo_drag),
+            library_tile_size: stored(p, LIBRARY_TILE_SIZE).unwrap_or(d.library_tile_size),
             pinned_tools: stored(p, PINNED_TOOLS)
                 .map(|pins: Vec<String>| pins.iter().map(|id| ToolId::from_saved(id).0).collect()),
             export_format: stored(p, EXPORT_FORMAT).unwrap_or(d.export_format),
@@ -223,6 +227,9 @@ impl Settings {
         let mut w = EveryChangeTried::on(p);
         if self.photo_drag != stored.photo_drag {
             w.set(PHOTO_DRAG, &self.photo_drag);
+        }
+        if self.library_tile_size != stored.library_tile_size {
+            w.set(LIBRARY_TILE_SIZE, &self.library_tile_size);
         }
         if self.export_format != stored.export_format {
             w.set(EXPORT_FORMAT, &self.export_format);
@@ -355,6 +362,47 @@ impl PhotoDrag {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub(crate) enum TileSize {
+    Smallest,
+    Small,
+    #[default]
+    Medium,
+    Large,
+    Largest,
+}
+
+impl TileSize {
+    pub(crate) fn larger(self) -> Self {
+        match self {
+            Self::Smallest => Self::Small,
+            Self::Small => Self::Medium,
+            Self::Medium => Self::Large,
+            Self::Large | Self::Largest => Self::Largest,
+        }
+    }
+
+    pub(crate) fn smaller(self) -> Self {
+        match self {
+            Self::Largest => Self::Large,
+            Self::Large => Self::Medium,
+            Self::Medium => Self::Small,
+            Self::Small | Self::Smallest => Self::Smallest,
+        }
+    }
+
+    pub(crate) fn row_target_height(self) -> f32 {
+        match self {
+            Self::Smallest => 80.0,
+            Self::Small => 120.0,
+            Self::Medium => 170.0,
+            Self::Large => 240.0,
+            Self::Largest => 340.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum UnappliedGuides {
     #[default]
     Ask,
@@ -462,6 +510,7 @@ mod tests {
         changed.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
         changed.unapplied_guides = UnappliedGuides::Discard;
         changed.framing_lines_shown = true;
+        changed.library_tile_size = TileSize::Large;
         changed.framing_lines = BTreeSet::from([FramingLine::GoldenSpiral, FramingLine::Grid]);
         changed
             .store_changed_fields(&Settings::load(&p), &mut p)
@@ -505,6 +554,7 @@ mod tests {
                 PRESET_TOOLS,
                 BUILT_IN_HIDDEN,
                 FRAMING_LINES_SHOWN,
+                LIBRARY_TILE_SIZE,
                 FRAMING_LINES,
                 DEFAULT_MODEL,
                 AI_REFINE,
@@ -529,6 +579,7 @@ mod tests {
                 "settings.preset_tools",
                 "settings.built_in_hidden",
                 "settings.framing_lines_shown",
+                "settings.library_tile_size",
                 "settings.framing_lines",
                 "settings.subject_model",
                 "settings.ai_refine",

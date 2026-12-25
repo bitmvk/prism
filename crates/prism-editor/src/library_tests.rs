@@ -8,6 +8,7 @@ use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use rune::{Env, Runtime};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
+mod desk_grid;
 mod desk_tagging;
 
 type Rt = Runtime<State>;

@@ -485,6 +485,10 @@ impl Thumbs {
         self.recency.insert(used, key.clone());
     }
 
+    pub(crate) fn rows_in_view(&self) -> Range<usize> {
+        self.rows_in_view.clone()
+    }
+
     pub(crate) fn show_rows(&mut self, in_view: Range<usize>) {
         self.rows_in_view = in_view;
         self.order_the_queues_by_distance_from_the_view();

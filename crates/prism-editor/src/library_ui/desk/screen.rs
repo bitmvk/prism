@@ -14,7 +14,7 @@ pub(super) const TOOLBAR_H: f32 = 44.0;
 pub(super) const STATUS_H: f32 = 26.0;
 pub(super) const SIDE_ROW_H: f32 = 26.0;
 pub(super) const SIDE_PAD: f32 = 12.0;
-pub(super) const ROW_TARGET_H: f32 = 170.0;
+pub(super) const GRID_SCROLL: &str = "desk-lib-grid-scroll";
 pub(super) const GAP: f32 = 4.0;
 pub(super) const DAY_H: f32 = 36.0;
 pub(super) const GRID_PAD: f32 = 14.0;
@@ -43,6 +43,16 @@ pub(crate) enum Item {
         h: f32,
         tiles: Vec<(PhotoId, f32, f32)>,
     },
+}
+
+impl Item {
+    fn photos(&self) -> impl Iterator<Item = PhotoId> + '_ {
+        let tiles = match self {
+            Item::Day { .. } => &[][..],
+            Item::Row { tiles, .. } => tiles,
+        };
+        tiles.iter().map(|(id, ..)| *id)
+    }
 }
 
 pub(crate) fn justify(aspects: &[(PhotoId, f32)], width: f32, target: f32, gap: f32) -> Vec<Item> {
@@ -79,13 +89,14 @@ pub(crate) fn justify(aspects: &[(PhotoId, f32)], width: f32, target: f32, gap: 
 }
 
 pub(super) fn items(s: &State, photos: &[ShownPhoto], width: f32) -> Vec<Item> {
+    let target = s.settings.library_tile_size.row_target_height();
     let day_of = |p: &ShownPhoto| p.day_taken_when_sorted_by_it;
     if s.lib.desk.group == Group::None || s.lib.desk.sort != Sort::Taken {
         let a: Vec<(PhotoId, f32)> = photos
             .iter()
             .map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN)))
             .collect();
-        return justify(&a, width, ROW_TARGET_H, GAP);
+        return justify(&a, width, target, GAP);
     }
     let mut out = Vec::new();
     let mut i = 0;
@@ -103,7 +114,7 @@ pub(super) fn items(s: &State, photos: &[ShownPhoto], width: f32) -> Vec<Item> {
             .iter()
             .map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN)))
             .collect();
-        out.extend(justify(&a, width, ROW_TARGET_H, GAP));
+        out.extend(justify(&a, width, target, GAP));
         i = j;
     }
     out
@@ -802,63 +813,102 @@ pub(super) fn show_in_folder(s: &mut State, id: PhotoId, tx: &mut Tx) {
     }
 }
 
+fn row_key(items: &[Item], at: usize) -> String {
+    match items.get(at) {
+        Some(Item::Day { label, .. }) => format!("desk-lib-day-{label}"),
+        Some(Item::Row { h, tiles }) if !tiles.is_empty() => {
+            row_of_tiles_key("desk-lib-row", tiles[0].0, *h)
+        }
+        _ => crate::library_ui::keys::desk_lib_item(at),
+    }
+}
+
+fn laid_out(s: &State, shown: &Versioned<Shown>, width: f32) -> Versioned<Vec<Item>> {
+    let size = s.settings.library_tile_size;
+    s.lib.desk.rows.get(
+        (shown.version(), width.to_bits(), s.lib.desk.group, size),
+        || items(s, &shown.photos, width),
+    )
+}
+
+fn photo_to_hold_in_place(s: &State, items: &[Item]) -> Option<PhotoId> {
+    let in_view = s.lib.thumbs.rows_in_view();
+    let photos_in_view: Vec<PhotoId> = (items.get(in_view)?.iter())
+        .flat_map(Item::photos)
+        .collect();
+    (s.lib.desk.focus)
+        .filter(|focused| photos_in_view.contains(focused))
+        .or_else(|| photos_in_view.first().copied())
+}
+
+pub(super) fn resize_tiles(s: &mut State, to: TileSize, tx: &mut Tx) {
+    if to == s.settings.library_tile_size {
+        return;
+    }
+    let laid_out_last = s.lib.desk.rows.last();
+    let held = (laid_out_last.as_ref()).and_then(|(_, items)| photo_to_hold_in_place(s, items));
+    s.settings.library_tile_size = to;
+    let (Some(((_, width, ..), _)), Some(held)) = (laid_out_last, held) else {
+        return;
+    };
+    let items = laid_out(s, &shown(s), f32::from_bits(width));
+    let Some(its_row) = (items.iter()).position(|item| item.photos().any(|id| id == held)) else {
+        return;
+    };
+    let its_row_key = row_key(&items, its_row);
+    let viewport_top = std::rc::Rc::new(std::cell::Cell::new(0.0));
+    let top_read = viewport_top.clone();
+    tx.read_layout(GRID_SCROLL, move |_: &mut State, viewport, _| {
+        top_read.set(viewport.map_or(0.0, |[_, y, ..]| y));
+    });
+    let its_tile = ThumbKey::Library(held).cell_key();
+    tx.read_layout(its_tile, move |_: &mut State, tile, tx: &mut Tx| {
+        if let Some([_, y, ..]) = tile {
+            tx.scroll_key_to(its_row_key, y - viewport_top.get());
+        }
+    });
+}
+
 pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
-    let width = rune::memo::layout_size("desk-lib-grid-scroll")
+    let width = rune::memo::layout_size(GRID_SCROLL)
         .map(|sz| sz[0] - 2.0 * GRID_PAD)
         .filter(|w| *w > 1.0)
         .unwrap_or(800.0);
-    let items = s
-        .lib
-        .desk
-        .rows
-        .get((shown.version(), width.to_bits(), s.lib.desk.group), || {
-            items(s, &shown.photos, width)
-        });
+    let items = laid_out(s, shown, width);
     let key_items = items.clone();
     let build_items = items.clone();
     col()
-        .key("desk-lib-grid-scroll")
+        .key(GRID_SCROLL)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(loads_its_rows_in_view_first(
+        .child(rows_of_photos(
             col()
                 .key("desk-lib-grid")
                 .w_full()
-                .growth(GrowthSpec::default())
                 .px(GRID_PAD)
                 .pb(72.0)
                 .virtual_rows(
                     items.len(),
-                    ROW_TARGET_H,
-                    move |_: &State, i| match key_items.get(i) {
-                        Some(Item::Day { label, .. }) => format!("desk-lib-day-{label}").into(),
-                        Some(Item::Row { h, tiles }) => match tiles.first() {
-                            Some(first) => row_of_tiles_key("desk-lib-row", first.0, *h).into(),
-                            None => crate::library_ui::keys::desk_lib_item(i).into(),
-                        },
-                        None => crate::library_ui::keys::desk_lib_item(i).into(),
-                    },
+                    s.settings.library_tile_size.row_target_height(),
+                    move |_: &State, i| row_key(&key_items, i).into(),
                     move |s: &State, i| match build_items.get(i) {
                         Some(Item::Day { label, count }) => day_head(label, *count),
-                        Some(Item::Row { h, tiles }) => {
-                            let mut r = el().w_full().h(h + GAP);
-                            for &(id, x, w) in tiles {
-                                r = r.child(match s.lib.library.get(id) {
-                                    Some(p) => tile(s, p, x, w, *h, scale, TileSpot::ListRow(i)),
-                                    None => tile_of_a_photo_removed_since_the_grid_was_laid_out(
-                                        x, w, *h,
-                                    ),
-                                });
-                            }
-                            r
-                        }
+                        Some(Item::Row { h, tiles }) => row_of_tiles(s, tiles, *h, scale, i),
                         None => el(),
                     },
                 )
                 .virtual_rows_version(items.version()),
         ))
+}
+
+fn row_of_tiles(s: &State, tiles: &[(PhotoId, f32, f32)], h: f32, scale: f32, at: usize) -> El {
+    let tiles = tiles.iter().map(|&(id, x, w)| match s.lib.library.get(id) {
+        Some(p) => tile(s, p, x, w, h, scale, TileSpot::ListRow(at)),
+        None => tile_of_a_photo_removed_since_the_grid_was_laid_out(x, w, h),
+    });
+    el().w_full().h(h + GAP).children(tiles)
 }
 
 pub(super) fn day_head(label: &str, count: usize) -> El {
@@ -1119,7 +1169,7 @@ pub(super) fn status_bar(s: &State, shown: usize) -> El {
         .child(text(left).font(SMALL).color(t.text_secondary))
         .child(el().grow(1.0))
         .child(
-            text("Click selects · Shift/Ctrl+click adds · Double-click or Enter edits · Space previews · T tags")
+            text("Click selects · Shift/Ctrl+click adds · Double-click or Enter edits · Space previews · T tags · Ctrl +/− resizes")
                 .font(SMALL)
                 .color(t.text_secondary.alpha(0.8))
                 .truncate()

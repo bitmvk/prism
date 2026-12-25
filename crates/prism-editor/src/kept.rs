@@ -54,6 +54,12 @@ pub(crate) struct Kept<K, V> {
     slot: RefCell<Option<(K, Versioned<V>)>>,
 }
 
+impl<K: Clone, V> Kept<K, V> {
+    pub(crate) fn last(&self) -> Option<(K, Versioned<V>)> {
+        self.slot.borrow().clone()
+    }
+}
+
 impl<K: PartialEq, V: PartialEq> Kept<K, V> {
     pub(crate) fn new(computing: Seen) -> Self {
         Self {
