@@ -22,7 +22,7 @@ fn big_record(eng: &prism_core::Engine, name: &str) -> Photo {
 
 #[test]
 fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     eng.set_max_tile(20);
     let mut rec = big_record(&eng, "lru-tiles");
     push(&eng, &mut rec, "bitmvk.tone", |p| {
@@ -163,7 +163,7 @@ fn dropping_a_source_frees_only_its_caches() {
 
 #[test]
 fn opening_the_same_photo_twice_shares_it_and_dropping_one_handle_keeps_the_other() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let image = || rgb_source("opened-twice", prism_core::Size::new(W, H), pattern_linear);
     let first = add_photo(&eng, image());
     let before = render(&eng, &first);
@@ -194,7 +194,7 @@ fn opening_the_same_photo_twice_shares_it_and_dropping_one_handle_keeps_the_othe
 
 #[test]
 fn reopening_an_id_with_new_content_replaces_it_and_the_old_handle_leaves_it_open() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let old = add_photo(
         &eng,
         flat_source("changed-on-disk", prism_core::Size::new(W, H), [0.2; 3]),
@@ -207,7 +207,7 @@ fn reopening_an_id_with_new_content_replaces_it_and_the_old_handle_leaves_it_ope
     drop(old);
     assert_eq!(eng.source_count(), 1, "the new content stays open");
     let shown = render(&eng, &new);
-    let fresh = engine();
+    let fresh = engine_whose_renders_repeat_bit_for_bit();
     let expected = render(
         &fresh,
         &add_photo(
@@ -347,7 +347,10 @@ fn renders_on_many_threads_stay_exact_while_sources_tool_data_and_caches_churn()
     let prism_core::engine::KeyedEngine {
         engine: eng,
         host_data: key,
-    } = keyed_engine();
+    } = prism_core::engine::KeyedEngine::new(
+        gpu_whose_driver_never_swaps_a_running_shader(),
+        registry(),
+    );
     eng.set_max_tile(64);
     let mut rec = big_record(&eng, "churn-kept");
     push(&eng, &mut rec, "bitmvk.tone", |p| {

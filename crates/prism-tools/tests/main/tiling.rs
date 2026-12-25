@@ -477,7 +477,7 @@ fn check_against_reference(
 #[test]
 fn a_preview_that_drops_spent_halos_equals_a_final_render_that_carries_them() {
     const TILE: u32 = 320;
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     eng.set_max_tile(TILE);
     eng.set_proxy_enabled(false);
     let mut rec = textured(&eng, "spent-halos");
@@ -555,7 +555,7 @@ fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
 fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_still_matches() {
     use std::sync::atomic::{AtomicBool, Ordering};
     const SMALL_TILE: u32 = 24;
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     eng.set_max_tile(SMALL_TILE);
     let mut rec = pattern_record(&eng, "turn-classes");
     push(&eng, &mut rec, "bitmvk.vignette", |p| {

@@ -252,7 +252,7 @@ fn raw_block_instances_have_a_source_frame_context() {
 
 #[test]
 fn export_matches_screen_and_embeds_icc() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = pattern_record(&eng, "export");
     push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
@@ -422,7 +422,7 @@ fn cache_resumes_from_the_deepest_unchanged_entry() {
 
 #[test]
 fn a_render_of_a_region_or_a_smaller_scale_matches_the_whole() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let rec = pattern_record(&eng, "probe");
     let full = render(&eng, &rec);
     assert_eq!(full.data.len() as u32, W * H);
@@ -779,7 +779,10 @@ fn bake_tool() -> ToolDef {
 
 #[test]
 fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
-    let eng = engine_with([bake_tool()]);
+    let eng = engine_on(
+        gpu_whose_driver_never_swaps_a_running_shader(),
+        registry_with([bake_tool()]),
+    );
     let mut rec = pattern_record(&eng, "bake");
     let base = render(&eng, &rec);
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
@@ -840,7 +843,10 @@ fn bake_size_renders_the_input_at_the_asked_size() {
         *log.lock().unwrap() = Some(cx.input.size);
         inner(cx)
     }));
-    let eng = engine_with([def]);
+    let eng = engine_on(
+        gpu_whose_driver_never_swaps_a_running_shader(),
+        registry_with([def]),
+    );
     let mut rec = pattern_record(&eng, "bake-size");
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
     let src_id = src.id();
@@ -1456,7 +1462,7 @@ fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
 
 #[test]
 fn renaming_reuses_every_cached_result() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = pattern_record(&eng, "rename-cache");
     let tone = push(&eng, &mut rec, "bitmvk.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)

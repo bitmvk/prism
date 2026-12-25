@@ -61,7 +61,7 @@ fn nothing_jumps_where_the_blur_changes_its_working_size() {
 
 #[test]
 fn a_tiny_radius_is_almost_the_photo_and_no_radius_is_the_photo() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let scene = detailed_scene(SCENE);
     let plain = {
         let rec = wide_gamut_record(&eng, "blur-none", SCENE, &scene);
@@ -79,7 +79,7 @@ fn a_tiny_radius_is_almost_the_photo_and_no_radius_is_the_photo() {
 fn every_radius_costs_at_most_a_few_hundred_samples_per_pixel() {
     const ENOUGH_FOR_EVERY_RADIUS: u32 = 300;
     let frugal = engine_allowing_loop_iterations(BLUR, ENOUGH_FOR_EVERY_RADIUS);
-    let free = engine();
+    let free = engine_whose_renders_repeat_bit_for_bit();
     for radius in [5.3, 5.4, 10.6, 10.7, 21.3, 21.4, 64.0, 200.0] {
         let scene = detailed_scene(SCENE);
         assert!(

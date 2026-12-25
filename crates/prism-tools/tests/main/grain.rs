@@ -240,7 +240,7 @@ fn grain_softens_detail_finer_than_its_crystals_and_keeps_larger_detail() {
 
 #[test]
 fn no_amount_is_the_photo_whatever_the_other_sliders_say() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let scene = detailed_scene(FIELD);
     let plain = {
         let rec = wide_gamut_record(&eng, "grain-none", FIELD, |x, y| {

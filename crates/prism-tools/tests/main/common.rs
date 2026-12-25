@@ -42,15 +42,15 @@ pub fn registry() -> Registry {
 }
 
 pub fn engine() -> Engine {
-    engine_on(gpu())
+    engine_on(gpu(), registry())
 }
 
 pub fn engine_whose_renders_repeat_bit_for_bit() -> Engine {
-    engine_on(gpu_whose_driver_never_swaps_a_running_shader())
+    engine_on(gpu_whose_driver_never_swaps_a_running_shader(), registry())
 }
 
-fn engine_on(gpu: prism_core::GpuContext) -> Engine {
-    prism_core::engine::KeyedEngine::new(gpu, registry()).engine
+pub fn engine_on(gpu: prism_core::GpuContext, registry: Registry) -> Engine {
+    prism_core::engine::KeyedEngine::new(gpu, registry).engine
 }
 
 pub fn keyed_engine() -> prism_core::engine::KeyedEngine {
@@ -58,11 +58,15 @@ pub fn keyed_engine() -> prism_core::engine::KeyedEngine {
 }
 
 pub fn engine_with(tools: impl IntoIterator<Item = ToolDef>) -> Engine {
+    engine_on(gpu(), registry_with(tools))
+}
+
+pub fn registry_with(tools: impl IntoIterator<Item = ToolDef>) -> Registry {
     let mut reg = registry();
     for tool in tools {
         reg.add_tool(tool).unwrap_or_else(|e| panic!("{e}"));
     }
-    prism_core::engine::KeyedEngine::new(gpu(), reg).engine
+    reg
 }
 
 pub fn tool_of_files(
@@ -768,7 +772,7 @@ pub fn engine_allowing_loop_iterations(tool: &str, iterations: u32) -> Engine {
     for other in (prism_tools::builtins().iter()).filter(|t| t.def().id.0 != tool) {
         reg.add(other.clone()).unwrap();
     }
-    prism_core::engine::KeyedEngine::new(gpu(), reg).engine
+    engine_on(gpu_whose_driver_never_swaps_a_running_shader(), reg)
 }
 
 pub fn everything_right_of(eng: &Engine, rec: &mut EditRecord, long_edges: f32) -> MaskLayer {

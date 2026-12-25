@@ -350,7 +350,7 @@ fn black_and_white_points_that_change_nothing_or_cross_stay_finite() {
 
 #[test]
 fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = rich_scene(&eng, "dehaze-airlight", 512, 384);
     push(&eng, &mut rec, "bitmvk.white_balance", |p| {
         p.set("mode", ParamValue::Enum("custom".into()));

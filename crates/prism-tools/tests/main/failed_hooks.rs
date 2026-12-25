@@ -72,7 +72,10 @@ fn set_amount(eng: &Engine, rec: &mut prism_core::EditRecord, amount: f32) {
 #[test]
 fn a_filter_whose_halo_fails_is_left_out_of_the_render_and_reported() {
     let def = halo_fails_above_half();
-    let eng = engine_with([def.clone()]);
+    let eng = engine_on(
+        gpu_whose_driver_never_swaps_a_running_shader(),
+        registry_with([def.clone()]),
+    );
     let mut rec = pattern_record(&eng, "halo-fails");
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
@@ -133,7 +136,10 @@ fn a_canvas_hook_that_keeps_failing_does_not_stop_the_tool_rendering() {
 #[test]
 fn a_tool_whose_reach_failed_many_times_runs_again_as_soon_as_its_value_allows() {
     let def = halo_fails_above_half();
-    let eng = engine_with([def.clone()]);
+    let eng = engine_on(
+        gpu_whose_driver_never_swaps_a_running_shader(),
+        registry_with([def.clone()]),
+    );
     let mut rec = pattern_record(&eng, "halo-recovers");
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
@@ -340,7 +346,10 @@ fn a_tool_whose_identity_hook_fails_is_left_out_marked_on_its_row_and_refuses_ex
             "return {\n  identity = function() error(\"no identity for this tool\") end,",
         ),
     );
-    let eng = engine_with([def.clone()]);
+    let eng = engine_on(
+        gpu_whose_driver_never_swaps_a_running_shader(),
+        registry_with([def.clone()]),
+    );
     let mut rec = pattern_record(&eng, "identity-fails");
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
@@ -502,7 +511,10 @@ fn a_geometry_tool_whose_inverse_map_errors_is_skipped_and_marked_and_refuses_ex
     def.callbacks.set_inverse(std::sync::Arc::new(|_, _, _| {
         Err("no inverse map".to_string().into())
     }));
-    let eng = engine_with([def.clone()]);
+    let eng = engine_on(
+        gpu_whose_driver_never_swaps_a_running_shader(),
+        registry_with([def.clone()]),
+    );
     let mut rec = pattern_record(&eng, "geometry-without-a-map");
     let without = render(&eng, &rec);
     let mut inst = rec.instance(&def);
@@ -647,7 +659,10 @@ fn out_of_memory_once() -> impl Fn() -> Result<(), prism_core::tool::HookError> 
 }
 
 fn assert_left_out_once_then_runs(def: &ToolDef, source: &str) {
-    let eng = engine_with([def.clone()]);
+    let eng = engine_on(
+        gpu_whose_driver_never_swaps_a_running_shader(),
+        registry_with([def.clone()]),
+    );
     let mut rec = pattern_record(&eng, source);
     let without = render(&eng, &rec);
     let inst = rec.instance(def);

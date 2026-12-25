@@ -193,7 +193,7 @@ fn consecutive_geometry_resamples_once() {
 
 #[test]
 fn crop_and_flip_move_pixels_correctly() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let base = render(&eng, &pattern_record(&eng, "cf"));
     let mut rec = pattern_record(&eng, "cf");
     push(&eng, &mut rec, "bitmvk.geometry", |p| {
@@ -228,7 +228,7 @@ fn crop_and_flip_move_pixels_correctly() {
 
 #[test]
 fn radial_ministack_only_changes_inside_the_mask() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = flat_record(&eng, "radial", 0.18);
     let base = render(&eng, &rec);
     let src = inst(&eng, &mut rec, "bitmvk.mask.radial", |p| {
@@ -259,7 +259,7 @@ fn radial_ministack_only_changes_inside_the_mask() {
 
 #[test]
 fn nested_ministacks_intersect() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = flat_record(&eng, "nest", 0.18);
     let base = render(&eng, &rec);
     let outer_src = inst(&eng, &mut rec, "bitmvk.mask.linear", |p| {
@@ -309,7 +309,7 @@ fn nested_ministacks_intersect() {
 
 #[test]
 fn mask_combine_is_photoshop_style() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = flat_record(&eng, "sub", 0.18);
     let base = render(&eng, &rec);
     let disc = |eng: &prism_core::Engine, rec: &mut prism_core::EditRecord| {
@@ -422,7 +422,7 @@ fn luminance_range_mask_follows_the_image_below_it() {
 #[test]
 fn brush_strokes_from_the_stroke_callback() {
     use prism_core::tool::{Phase, StrokeEvent};
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = flat_record(&eng, "brush", 0.18);
     let base = render(&eng, &rec);
     let mut src = inst(&eng, &mut rec, "bitmvk.mask.brush", |p| {

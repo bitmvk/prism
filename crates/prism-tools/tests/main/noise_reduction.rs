@@ -184,7 +184,7 @@ fn bits_differing(a: &[[f32; 3]], b: &[[f32; 3]]) -> usize {
 
 fn renders_in_tiles_like_the_whole(render: impl Fn(&Engine) -> Vec<[f32; 3]>, what: &str) {
     let with_tiles = |largest: Option<u32>| {
-        let eng = engine();
+        let eng = engine_whose_renders_repeat_bit_for_bit();
         if let Some(side) = largest {
             eng.set_max_tile(side);
         }
@@ -343,7 +343,7 @@ fn raw_denoising_without_read_noise_stays_finite_and_keeps_the_light() {
 
 #[test]
 fn zero_raw_strength_develops_the_mosaic_untouched() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let size = Size::new(96, 80);
     let source = || noisy_raw("raw-nr-zero", size, HIGH_ISO);
     let without = raw_denoised(&eng, source(), RawStage::Untouched);
@@ -532,7 +532,7 @@ fn stack_denoising_after_exposure_cleans_as_well_as_before_it() {
 
 #[test]
 fn stack_denoising_inside_a_mask_cleans_only_the_masked_side() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let size = Size::new(256, 192);
     let source = || noisy_picture("nr-masked", size, HIGH_ISO);
     let untouched = denoised(&eng, source(), OFF);
@@ -632,7 +632,7 @@ fn half_size_previews_are_as_quiet_as_a_shrunk_full_size_render() {
 
 #[test]
 fn zero_strength_returns_every_pixel_untouched_whatever_the_detail() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let size = Size::new(96, 80);
     let source = noisy_picture("nr-identity", size, HIGH_ISO);
     let untouched = denoised(&eng, source.clone(), OFF);

@@ -242,7 +242,7 @@ fn fine_tune_controls_move_and_soften_the_edge() {
 fn tiled_mask_equals_untiled_with_every_edge_control_at_export_and_preview_scales() {
     let model = Size::new(MODEL_INPUT, 48);
     for (blob, scale, max_tile) in [(model, 1.0, 192), (Size::new(W, H), 0.5, 192)] {
-        let eng = ml_engine();
+        let eng = ml_engine(gpu_whose_driver_never_swaps_a_running_shader());
         let mut rec = colour_edge_photo(&eng, "ai-tiles");
         let (ms, src) = add_subject(&eng, &mut rec, false, |p| {
             p.set("feather", 6.0f32);
@@ -275,7 +275,7 @@ fn tiled_mask_equals_untiled_with_every_edge_control_at_export_and_preview_scale
 
 #[test]
 fn upsampling_follows_an_edge_in_colour_alone() {
-    let eng = ml_engine();
+    let eng = ml_engine(gpu());
     let mut rec = colour_edge_photo(&eng, "ai-hue");
     let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
     let (bw, bh) = (MODEL_INPUT, 48);
@@ -371,11 +371,11 @@ fn soft_disc(size: Size, soft_photo_px: f32) -> Vec<f32> {
         .collect()
 }
 
-fn ml_engine() -> Engine {
+fn ml_engine(gpu: prism_core::GpuContext) -> Engine {
     let prism_core::engine::KeyedEngine {
         engine: eng,
         host_data: key,
-    } = keyed_engine();
+    } = prism_core::engine::KeyedEngine::new(gpu, registry());
     let runner = Arc::new(Threshold(Mutex::default()));
     eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner))), &key);
     eng
@@ -386,7 +386,7 @@ fn a_preview_smaller_than_the_mask_is_refined_like_the_export_shrunk_to_it() {
     const PREVIEW_SHRINK: u32 = 4;
     const BLOB_SHRINK: u32 = 2;
     const SOFT_PHOTO_PX: f32 = 4.0;
-    let eng = ml_engine();
+    let eng = ml_engine(gpu());
     let mut rec = colour_edge_photo(&eng, "ai-preview");
     let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
     let blob = Size::new(W / BLOB_SHRINK, H / BLOB_SHRINK);
@@ -418,7 +418,7 @@ fn a_preview_smaller_than_the_mask_is_refined_like_the_export_shrunk_to_it() {
 
 #[test]
 fn the_refined_mask_does_not_change_with_exposure_below_it() {
-    let eng = ml_engine();
+    let eng = ml_engine(gpu());
     let mut rec = colour_edge_photo(&eng, "ai-exposure");
     let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
     let blob = Size::new(MODEL_INPUT, 48);
@@ -920,7 +920,7 @@ struct OffTheIdeal {
 }
 
 fn between_the_strands(ev: f32, the_sky_instead: bool) -> OffTheIdeal {
-    let eng = ml_engine();
+    let eng = ml_engine(gpu());
     let (rec, ms) = backlit_portrait_exposed_through_its_matte(&eng, ev, the_sky_instead);
     let (through_the_plate, _, _) = working_pixels(&eng, &rec, RenderScale::SOURCE);
     let mask = mask(&eng, &rec, ms);

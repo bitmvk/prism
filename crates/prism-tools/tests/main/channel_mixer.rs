@@ -160,7 +160,7 @@ fn a_limited_mix_never_goes_further_outside_the_gamut_than_its_input() {
 
 #[test]
 fn the_gamut_limit_acts_only_while_it_is_on() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let led = [0.061, 0.039, 0.809];
     let unlimited = Options {
         limit_to_gamut: false,

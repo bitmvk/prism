@@ -175,7 +175,11 @@ impl Edited {
         for def in defs {
             registry.add_tool(def.clone()).unwrap();
         }
-        let eng = KeyedEngine::new(crate::testing::gpu(), registry).engine;
+        let eng = KeyedEngine::new(
+            crate::testing::gpu_whose_driver_never_swaps_a_running_shader(),
+            registry,
+        )
+        .engine;
         let rec = crate::testing::add_photo(&eng, source);
         Self { eng, rec }
     }

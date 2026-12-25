@@ -561,7 +561,7 @@ fn a_layer_saved_before_invert_loads_unchanged() {
 
 #[test]
 fn a_mask_saved_before_the_tool_api_cleanup_loads_and_renders_the_same() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let mut rec = gray(&eng, "pre-cleanup", Size::new(256, 192), 0.25);
     let l = ellipse(&eng, &mut rec);
     let id = push_masked(&eng, &mut rec, vec![l]);
@@ -693,7 +693,7 @@ fn set_strokes(eng: &Engine, rec: &mut EditRecord, brush: InstanceId, s: &[Strok
 
 #[test]
 fn a_brush_saved_by_v1_opens_and_masks_the_same() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let (mut rec, id, brush) = brush_record(&eng);
     set_strokes(
         &eng,
@@ -874,7 +874,7 @@ fn brush_dabs_outside_the_request_are_skipped() {
 
 #[test]
 fn export_does_not_use_or_fill_the_layer_cache() {
-    let eng = engine();
+    let eng = engine_whose_renders_repeat_bit_for_bit();
     let (mut rec, id, brush) = brush_record(&eng);
     let mut strokes = vec![wave(0, false), wave(1, false)];
     set_strokes(&eng, &mut rec, brush, &strokes);
@@ -887,7 +887,8 @@ fn export_does_not_use_or_fill_the_layer_cache() {
     mask(&eng, &rec, id, FULL);
     let ((_, painted), _) = eng.render(&rec, &Render::final_render(FULL), Rgb8).unwrap();
     assert_ne!(fresh, painted);
-    let (other, _other_photo) = engine_with(&rec);
+    let other = engine_whose_renders_repeat_bit_for_bit();
+    let _other_photo = gray(&other, &rec.source().id.0, Size::new(256, 192), 0.25);
     assert_eq!(
         painted,
         other
@@ -1895,7 +1896,7 @@ fn an_auto_mask_brush_spends_one_loop_iteration_on_each_dab_over_a_pixel() {
     let dabs = dab_centres(&stroke_beside_the_edge()).len() as u32;
     let frugal = engine_allowing_loop_iterations("bitmvk.mask.brush", dabs);
     let (rec_frugal, id_frugal) = auto_masked_stroke(&frugal, true);
-    let free = engine();
+    let free = engine_whose_renders_repeat_bit_for_bit();
     let (rec, id) = auto_masked_stroke(&free, true);
     assert!(
         mask(&frugal, &rec_frugal, id_frugal, FULL) == mask(&free, &rec, id, FULL),
