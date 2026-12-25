@@ -342,11 +342,34 @@ fn validate_tool_unit(
     })
 }
 
-fn check_tool_text(wgsl: &str, label: &str, input: InputKind) -> Result<(), ShaderError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Probe {
+    Given,
+    NotGiven,
+}
+
+impl Probe {
+    fn to_a_pass_of(def: &Tool) -> Self {
+        match (&def.kind, def.output) {
+            (ToolKind::Filter(_), ToolOutput::Image) => Self::Given,
+            _ => Self::NotGiven,
+        }
+    }
+}
+
+fn check_tool_text(
+    wgsl: &str,
+    label: &str,
+    input: InputKind,
+    probe: Probe,
+) -> Result<(), ShaderError> {
     static INTERNAL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static READS_THE_PROBE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let internal = INTERNAL.get_or_init(|| {
         regex::Regex::new(&format!(r"\b(core_globals|{}\w*)", super::GENERATED_PREFIX)).unwrap()
     });
+    let reads_the_probe =
+        READS_THE_PROBE.get_or_init(|| regex::Regex::new(r"\bcore_probe\w*").unwrap());
     let (mut file, mut n) = (label.to_string(), 0);
     for (code, raw) in without_comments(wgsl).lines().zip(wgsl.lines()) {
         if let Some((f, l)) = super::marker(raw) {
@@ -375,6 +398,14 @@ fn check_tool_text(wgsl: &str, label: &str, input: InputKind) -> Result<(), Shad
                 m.as_str()
             )));
         }
+        if probe == Probe::NotGiven
+            && let Some(m) = reads_the_probe.find(code)
+        {
+            return Err(at(format!(
+                "`{}` has no probe to read here: only the passes of a filter that writes an image and the shader of an `input = \"mosaic\"` pixel tool are given it",
+                m.as_str()
+            )));
+        }
     }
     Ok(())
 }
@@ -393,8 +424,9 @@ fn tool_block(
     i: usize,
     base: u32,
     body: &str,
+    probe: Probe,
 ) -> Result<(String, Vec<Bind>), ShaderError> {
-    check_tool_text(body, &def.id.0, def.input)?;
+    check_tool_text(body, &def.id.0, def.input, probe)?;
     let (decls, n) = tool_decls(&def.params, base, "params");
     let src = format!(
         "{}\n{decls}\n{}\n{body}",
@@ -433,6 +465,13 @@ impl PixelResult {
             .expect("a pixel run has a tool")
     }
 
+    pub(crate) fn probe(self) -> Probe {
+        match self {
+            Self::Mosaic => Probe::Given,
+            Self::Mask | Self::Image => Probe::NotGiven,
+        }
+    }
+
     pub(crate) fn format(self) -> wgpu::TextureFormat {
         match self {
             Self::Mosaic | Self::Mask => wgpu::TextureFormat::R32Float,
@@ -449,7 +488,7 @@ pub(crate) fn pixel_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
     for (i, def) in tools.iter().enumerate() {
         let wgsl = (def.kind.pixel_wgsl())
             .ok_or_else(|| ShaderError::from(format!("{} has no pixel shader", def.id)))?;
-        let (block, binds) = tool_block(def, i, g1.len() as u32, wgsl)?;
+        let (block, binds) = tool_block(def, i, g1.len() as u32, wgsl, result.probe())?;
         src.push_str(&format!("\n{block}\n"));
         g1.extend(binds);
         let ctx = format!("core_internal_ctx(px, t{i}_params.core_frame)");
@@ -497,7 +536,7 @@ pub(crate) fn dab_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
     let Some(brush) = def.brush() else {
         return Err(ShaderError::from(format!("{} is not a brush", def.id)));
     };
-    let (block, mut g1) = tool_block(def, 0, 0, &brush.wgsl)?;
+    let (block, mut g1) = tool_block(def, 0, 0, &brush.wgsl, Probe::NotGiven)?;
     g1[0] = Bind::RingUniform;
     let outputs = [(
         "core_coverage",
@@ -540,7 +579,7 @@ pub(crate) fn image_under_dabs_unit(def: &Tool) -> Result<ShaderUnit, ShaderErro
     let Some(brush) = def.brush() else {
         return Err(ShaderError::from(format!("{} is not a brush", def.id)));
     };
-    let (block, mut g1) = tool_block(def, 0, 0, &brush.wgsl)?;
+    let (block, mut g1) = tool_block(def, 0, 0, &brush.wgsl, Probe::NotGiven)?;
     g1[0] = Bind::RingUniform;
     let outputs = [("core_out", Bind::StorageTex(WORKING))];
     let dabs = format!("{THE_TOOL_IN_ITS_UNIT}params.{}", brush.strokes);
@@ -576,7 +615,7 @@ pub fn geometry_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
                 def.id
             )));
         };
-        let (block, binds) = tool_block(def, i, g1.len() as u32, &g.inverse_wgsl)?;
+        let (block, binds) = tool_block(def, i, g1.len() as u32, &g.inverse_wgsl, Probe::NotGiven)?;
         src.push_str(&format!("\n{block}\n"));
         g1.extend(binds);
     }
@@ -681,7 +720,13 @@ pub(crate) fn pass_inside_the_resample_unit(
     const RESAMPLE_BINDINGS: u32 = 1;
     const ENTRY: &str = "main";
     let resample = crate::internal::resample_in_chunks_of_a_pass();
-    let (block, tool_binds) = tool_block(def, 0, RESAMPLE_BINDINGS, &pass.wgsl)?;
+    let (block, tool_binds) = tool_block(
+        def,
+        0,
+        RESAMPLE_BINDINGS,
+        &pass.wgsl,
+        Probe::to_a_pass_of(def),
+    )?;
     let g1: Vec<Bind> = std::iter::once(Bind::RingUniform)
         .chain(tool_binds)
         .collect();
@@ -795,6 +840,7 @@ pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderU
         &pass.wgsl,
         &format!("{} pass {}", def.id, pass.name),
         def.input,
+        Probe::to_a_pass_of(def),
     )?;
     let form = pass.form;
     let uniform = match form {

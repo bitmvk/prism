@@ -391,7 +391,7 @@ impl<'a> Exec<'a> {
         let (bufs, blobs) = self.tool_binds(&defs);
         let g1 = Self::g1(&defs, &bufs, &blobs);
         let mut site = self.site_of(input, scale);
-        if result == PixelResult::Mosaic
+        if result.probe() == Probe::Given
             && let [only_tool] = tools
         {
             site.probe = Some(only_tool.id());
