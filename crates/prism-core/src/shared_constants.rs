@@ -1,6 +1,90 @@
 use crate::package::PackageError;
+use crate::params::{ParamKind, ParamSpec};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+
+pub(crate) struct WgslConstant {
+    name: String,
+    declaration: String,
+    declared_by: DeclaredBy,
+}
+
+#[derive(Clone)]
+pub(crate) enum DeclaredBy {
+    TheToolsConstants,
+    ThePassConstants { pass: String },
+    AnEnumOption { param: String, option: String },
+}
+
+impl std::fmt::Display for DeclaredBy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TheToolsConstants => f.write_str("tool.toml's `[constants]`"),
+            Self::ThePassConstants { pass } => write!(f, "the `constants` of pass `{pass}`"),
+            Self::AnEnumOption { param, option } => {
+                write!(f, "option `{option}` of enum param `{param}`")
+            }
+        }
+    }
+}
+
+impl WgslConstant {
+    fn of_u32(name: String, value: u32, declared_by: DeclaredBy) -> Self {
+        Self {
+            declaration: format!("const {name}: u32 = {value}u;\n"),
+            name,
+            declared_by,
+        }
+    }
+}
+
+pub(crate) fn wgsl_declaring_each_once<'c>(
+    constants: impl IntoIterator<Item = &'c WgslConstant>,
+) -> Result<String, PackageError> {
+    let mut declared: BTreeMap<&str, &DeclaredBy> = BTreeMap::new();
+    let mut wgsl = String::new();
+    for constant in constants {
+        if let Some(earlier) = declared.insert(&constant.name, &constant.declared_by) {
+            return Err(PackageError::Invalid(format!(
+                "constant `{}` is declared twice in WGSL: by {earlier} and by {}",
+                constant.name, constant.declared_by
+            )));
+        }
+        wgsl.push_str(&constant.declaration);
+    }
+    Ok(wgsl)
+}
+
+pub(crate) fn index_of_each_enum_option(params: &[ParamSpec]) -> Vec<WgslConstant> {
+    fn walk(path: &str, kind: &ParamKind, out: &mut Vec<WgslConstant>) {
+        match kind {
+            ParamKind::Enum { options, .. } => {
+                out.extend(options.iter().zip(0..).map(|(option, index)| {
+                    let name = format!("{path}.{}", option.key);
+                    WgslConstant::of_u32(
+                        name.replace('.', "_").to_ascii_uppercase(),
+                        index,
+                        DeclaredBy::AnEnumOption {
+                            param: path.to_string(),
+                            option: option.key.to_string(),
+                        },
+                    )
+                }));
+            }
+            ParamKind::Struct { fields } => {
+                for field in fields {
+                    walk(&format!("{path}.{}", field.key), &field.kind, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for param in params {
+        walk(&param.key, &param.kind, &mut out);
+    }
+    out
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -45,20 +129,33 @@ impl SharedConstants {
         }
     }
 
-    pub(crate) fn wgsl_declarations(&self) -> String {
-        let declare = |(name, value): (&String, &SharedConstant)| match value {
-            SharedConstant::Count(n) => format!("const {name}: u32 = {n}u;\n"),
-            SharedConstant::Number(x) => format!("const {name}: f32 = {};\n", wgsl_f32(*x)),
-            SharedConstant::Numbers(xs) => {
-                let items: Vec<String> = xs.iter().map(|x| wgsl_f32(*x)).collect();
-                format!(
-                    "const {name}: array<f32, {n}> = array<f32, {n}>({});\nconst {name}_COUNT: u32 = {n}u;\n",
-                    items.join(", "),
-                    n = xs.len()
-                )
+    pub(crate) fn in_wgsl(&self, declared_by: DeclaredBy) -> Vec<WgslConstant> {
+        let mut out = Vec::new();
+        for (name, value) in &self.0 {
+            let of_u32 =
+                |name: String, value| WgslConstant::of_u32(name, value, declared_by.clone());
+            let with = |declaration| WgslConstant {
+                name: name.clone(),
+                declaration,
+                declared_by: declared_by.clone(),
+            };
+            match value {
+                SharedConstant::Count(n) => out.push(of_u32(name.clone(), *n)),
+                SharedConstant::Number(x) => {
+                    out.push(with(format!("const {name}: f32 = {};\n", wgsl_f32(*x))));
+                }
+                SharedConstant::Numbers(xs) => {
+                    let items: Vec<String> = xs.iter().map(|x| wgsl_f32(*x)).collect();
+                    let n = xs.len();
+                    out.push(with(format!(
+                        "const {name}: array<f32, {n}> = array<f32, {n}>({});\n",
+                        items.join(", ")
+                    )));
+                    out.push(of_u32(format!("{name}_COUNT"), n as u32));
+                }
             }
-        };
-        self.0.iter().map(declare).collect()
+        }
+        out
     }
 
     pub(crate) fn luau_declarations_on_one_line(&self) -> String {
@@ -139,7 +236,7 @@ mod tests {
     fn a_number_reaches_wgsl_and_luau_as_the_same_f32_and_wgsl_knows_a_lists_length() {
         let c = parsed("TENTH = 0.1\nSTEPS = 3\nRATIOS = [1.0, 0.8]\n");
         assert_eq!(
-            c.wgsl_declarations(),
+            wgsl_declaring_each_once(&c.in_wgsl(DeclaredBy::TheToolsConstants)).unwrap(),
             "const RATIOS: array<f32, 2> = array<f32, 2>(1.0, 0.8);\nconst RATIOS_COUNT: u32 = 2u;\nconst STEPS: u32 = 3u;\nconst TENTH: f32 = 0.1;\n"
         );
         assert_eq!(

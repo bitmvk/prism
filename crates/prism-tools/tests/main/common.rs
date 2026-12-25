@@ -8,8 +8,8 @@ use prism_core::lut::{Lut3d, LutDomain, LutSpace};
 use prism_core::render::{Encoded, Render};
 #[allow(unused_imports)]
 pub use prism_core::testing::{
-    Photo, add_photo, flat_source, gpu, mosaic_of_rgb, mosaic_source, mosaic_texels_source,
-    rgb_source, rgba_texels_source, temp_dir, with_camera_white_balance,
+    Photo, add_photo, flat_source, gpu, in_the_working_space, mosaic_of_rgb, mosaic_source,
+    mosaic_texels_source, rgb_source, rgba_texels_source, temp_dir, with_camera_white_balance,
 };
 use prism_core::tool::{Blob, Caller, PerspectiveCrop};
 use prism_core::{
@@ -451,9 +451,7 @@ pub fn wide_gamut_record(
     size: Size,
     px: impl Fn(u32, u32) -> [f32; 3],
 ) -> Photo {
-    let mut img = rgb_source(name, size, px);
-    img.primaries = WorkingSpace::default().primaries;
-    add_photo(eng, img)
+    add_photo(eng, in_the_working_space(rgb_source(name, size, px)))
 }
 
 pub fn wide_pixels_through(

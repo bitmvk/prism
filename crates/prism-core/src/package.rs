@@ -2,6 +2,9 @@ use crate::geom::Pt;
 use crate::params::{
     OptionKey, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamUnit, option_index,
 };
+use crate::shared_constants::{
+    DeclaredBy, SharedConstants, WgslConstant, index_of_each_enum_option, wgsl_declaring_each_once,
+};
 use crate::tool::{
     Advisory, Along, BakeMode, BrushDef, Callbacks, Category, CropControls, DemosaicDef,
     FilterGraph, FrameEffect, GeometryDef, Icon, Identity, InputKind, LineGuides, LuauScript,
@@ -129,7 +132,7 @@ struct Manifest {
     #[serde(default)]
     pick: Option<ParamPath>,
     #[serde(default)]
-    constants: crate::shared_constants::SharedConstants,
+    constants: SharedConstants,
     kind: KindManifest,
 }
 
@@ -330,6 +333,8 @@ struct PassManifest {
     fallback: Option<String>,
     #[serde(default)]
     reach: Option<ReachManifest>,
+    #[serde(default)]
+    constants: SharedConstants,
 }
 
 #[derive(Deserialize)]
@@ -705,9 +710,14 @@ impl ToolDef {
         let manifest = text("tool.toml")?;
         let mut m = parsed_manifest(&manifest)?;
         let constants = std::mem::take(&mut m.constants).checked()?;
-        let wgsl_constants = constants.wgsl_declarations();
-        let wgsl =
-            |name: &str| expand_wgsl(name, &text).map(|shader| format!("{wgsl_constants}{shader}"));
+        let mut constants_of_the_tool = constants.in_wgsl(DeclaredBy::TheToolsConstants);
+        constants_of_the_tool.extend(index_of_each_enum_option(&m.params));
+        let wgsl_with = |name: &str, of_the_pass: &[WgslConstant]| {
+            let declared =
+                wgsl_declaring_each_once(constants_of_the_tool.iter().chain(of_the_pass))?;
+            Ok::<_, PackageError>(format!("{declared}{}", expand_wgsl(name, &text)?))
+        };
+        let wgsl = |name: &str| wgsl_with(name, &[]);
         for spec in &m.params {
             units_fit_their_kinds(&spec.key, &spec.kind)?;
         }
@@ -738,9 +748,13 @@ impl ToolDef {
             let passes = passes
                 .into_iter()
                 .map(|p| {
+                    let constants =
+                        (p.constants.checked()?).in_wgsl(DeclaredBy::ThePassConstants {
+                            pass: p.name.clone(),
+                        });
                     Ok(Pass {
                         reach: p.reach.map(|r| reach(&schema, &p.name, r)).transpose()?,
-                        wgsl: wgsl(&p.wgsl)?,
+                        wgsl: wgsl_with(&p.wgsl, &constants)?,
                         form: p.raw.map_or(PassForm::Run, PassForm::Raw),
                         name: p.name,
                         reads: p.reads.iter().map(|r| tex_ref(r)).collect(),

@@ -1,4 +1,4 @@
-use crate::color::Primaries;
+use crate::color::{Primaries, WorkingSpace};
 use crate::edit::{EditRecord, SourceId};
 use crate::geom::Size;
 use crate::io::{Cfa, Mosaic, SourceImage, SourcePixels};
@@ -76,6 +76,11 @@ pub fn rgba_texels_source(name: &str, size: Size, texels: Vec<[f32; 4]>) -> Sour
         Primaries::REC709,
         SourcePixels::Rgb(texels),
     )
+}
+
+pub fn in_the_working_space(mut img: SourceImage) -> SourceImage {
+    img.primaries = WorkingSpace::default().primaries;
+    img
 }
 
 pub fn flat_source(name: &str, size: Size, rgb: [f32; 3]) -> SourceImage {
