@@ -35,7 +35,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_json.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-rune = { workspace = true, features = ["native-file-dialog"] }
+rune = { workspace = true, features = ["devtools", "macos-standard-menus", "metal-backend", "metal-wgsl-compiler", "native-file-dialog", "x11"] }
 
 [dev-dependencies]
 prism-core = { path = "../prism-core", features = ["test-util"] }
