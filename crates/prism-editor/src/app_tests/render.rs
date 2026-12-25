@@ -7,6 +7,7 @@ use crate::geometry::UvRect;
 use crate::session::original::{original_zoomed_record, without_mask};
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
+use prism_core::testing::{mosaic_texels_source, with_camera_white_balance};
 use prism_core::tool::Caller;
 
 #[test]
@@ -355,8 +356,8 @@ fn an_roi_is_never_requested_from_a_stale_fit_base() {
 }
 
 #[test]
-fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
-    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+fn sharp_tiles_leave_the_fit_proxy_alone_and_a_denser_region_builds_one_more() {
+    use prism_core::io::Cfa;
     use std::time::Instant;
 
     let eng = Arc::new(make_engine(prism_core::testing::gpu()).expect("GPU").engine);
@@ -365,18 +366,14 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         .map(|i| 0.15 + 0.5 * ((i % 257) as f32 / 256.0))
         .collect();
     let (_source, rec) = eng
-        .add_source(SourceImage::new(
-            SourceId("zoom-bench".into()),
-            42,
-            prism_core::Size::new(w, h),
-            prism_core::Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
+        .add_source(with_camera_white_balance(
+            mosaic_texels_source(
+                "zoom-bench",
+                prism_core::Size::new(w, h),
+                Cfa::bayer("RGGB"),
                 data,
-                wb: [1.9, 1.0, 1.4],
-                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-            }),
+            ),
+            [1.9, 1.0, 1.4],
         ))
         .unwrap();
 
@@ -605,11 +602,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
         assert_photo_visible_this_frame(rt, &format!("double-tap fit anim {step}"))
     });
     assert!(!rt.state.zoom().is_zoomed());
-    let fit_el = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(crate::stage::keys::PREVIEW_FIT) && !e.exiting)
-        .expect("fit base immediately present on unzoom");
+    let fit_el = element(&rt, crate::stage::keys::PREVIEW_FIT);
     assert!(fit_el.opacity >= 0.99);
 
     rt.frame(1.0);
@@ -796,7 +789,7 @@ fn a_slider_held_still_mid_drag_stays_interactive_until_it_is_let_go() {
 
 #[test]
 fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
-    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    use prism_core::io::Cfa;
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
@@ -807,33 +800,12 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         .map(|i| 0.15 + 0.1 * ((i % 7) as f32 / 7.0))
         .collect();
     let (initial_source, initial_rec) = eng
-        .add_source(SourceImage::new(
-            SourceId("raw-orig".into()),
-            42,
-            prism_core::Size::new(120, 80),
-            prism_core::Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa,
-                data,
-                wb: [2.0, 1.0, 1.5],
-                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-            }),
+        .add_source(with_camera_white_balance(
+            mosaic_texels_source("raw-orig", prism_core::Size::new(120, 80), cfa, data),
+            [2.0, 1.0, 1.5],
         ))
         .unwrap();
-    rt.update(|s, _| {
-        s.land_an_open(Opened {
-            source: initial_source,
-            rec: initial_rec,
-            name: "raw.dng".into(),
-            session_id: s.session.id(),
-            use_binned_stage: false,
-            key: SourceId("test-key".into()),
-            source_exif: None,
-            contexts_not_followed: Vec::new(),
-        });
-    });
-    settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
+    open_landed(&mut rt, initial_source, initial_rec, "raw.dng");
 
     let bilinear = ToolId::new("bitmvk.demosaic.bilinear");
     rt.update(|s, _| {
@@ -980,23 +952,14 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
 }
 
 fn big_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
-    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    use prism_core::io::Cfa;
     let (w, h) = (2400u32, 1600u32);
     let data = (0..(w * h) as usize)
         .map(|i| 0.15 + 0.5 * ((i % 257) as f32 / 256.0))
         .collect();
-    eng.add_source(SourceImage::new(
-        SourceId(id.into()),
-        77,
-        prism_core::Size::new(w, h),
-        prism_core::Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: Cfa::bayer("RGGB"),
-            data,
-            wb: [1.9, 1.0, 1.4],
-            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-        }),
+    eng.add_source(with_camera_white_balance(
+        mosaic_texels_source(id, prism_core::Size::new(w, h), Cfa::bayer("RGGB"), data),
+        [1.9, 1.0, 1.4],
     ))
     .unwrap()
 }
@@ -1024,19 +987,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     let eng = rt.state.engine.cloned().unwrap();
     let (source, rec) = big_raw(&eng, "raw-original-proxy");
-    rt.update(|s, _| {
-        s.land_an_open(Opened {
-            source,
-            rec,
-            name: "raw".into(),
-            session_id: s.session.id(),
-            use_binned_stage: false,
-            key: SourceId("test-key".into()),
-            source_exif: None,
-            contexts_not_followed: Vec::new(),
-        })
-    });
-    settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
+    open_landed(&mut rt, source, rec, "raw");
     rt.update(|s, _| {
         assert!(crate::raw_panel::set_demosaic(
             s,
@@ -1230,7 +1181,7 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
 
 #[test]
 fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
-    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+    use prism_core::io::Cfa;
 
     let eng = Arc::new(make_engine(prism_core::testing::gpu()).expect("GPU").engine);
     let (w, h) = (2400u32, 1600u32);
@@ -1247,18 +1198,14 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         }
     }
     let (_source, mut rec) = eng
-        .add_source(SourceImage::new(
-            SourceId("seam-test-raw".into()),
-            7,
-            prism_core::Size::new(w, h),
-            prism_core::Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
+        .add_source(with_camera_white_balance(
+            mosaic_texels_source(
+                "seam-test-raw",
+                prism_core::Size::new(w, h),
+                Cfa::bayer("RGGB"),
                 data,
-                wb: [1.85, 1.0, 1.45],
-                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-            }),
+            ),
+            [1.85, 1.0, 1.45],
         ))
         .unwrap();
 
@@ -1939,29 +1886,34 @@ fn a_tile_batch_copies_its_tiles_in_one_submit() {
 }
 
 #[test]
-fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
-    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+fn a_batch_of_1_to_1_raw_tiles_matches_tiles_rendered_one_by_one_and_keeps_the_fit_proxy() {
+    fill_the_screen_with_1_to_1_tiles_of_a_raw_photo(2400, 1600);
+}
+
+#[test]
+#[ignore = "a timing, run with --release --ignored --nocapture"]
+fn perf_1_to_1_tiles_of_a_50_mp_raw_photo() {
+    fill_the_screen_with_1_to_1_tiles_of_a_raw_photo(8704, 5800);
+}
+
+fn fill_the_screen_with_1_to_1_tiles_of_a_raw_photo(w: u32, h: u32) {
+    use prism_core::io::Cfa;
     use std::time::Instant;
 
     let eng = Arc::new(make_engine(prism_core::testing::gpu()).expect("GPU").engine);
-    let (w, h) = (8704u32, 5800u32);
     let mut data = vec![0.0f32; (w * h) as usize];
     for (i, px) in data.iter_mut().enumerate() {
         *px = 0.12 + 0.55 * (((i * 17) & 255) as f32 / 255.0);
     }
     let (_source, rec) = eng
-        .add_source(SourceImage::new(
-            SourceId("bench-50mp-raw".into()),
-            99,
-            prism_core::Size::new(w, h),
-            prism_core::Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
+        .add_source(with_camera_white_balance(
+            mosaic_texels_source(
+                "1-to-1-raw",
+                prism_core::Size::new(w, h),
+                Cfa::bayer("RGGB"),
                 data,
-                wb: [1.9, 1.0, 1.45],
-                cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-                noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-            }),
+            ),
+            [1.9, 1.0, 1.45],
         ))
         .unwrap();
 
@@ -2136,7 +2088,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
         "1:1 tiles must never rebuild the fit proxy"
     );
     eprintln!(
-        "PYRAMID_50MP_BENCH {}x{} ({:.2} MP): TILE_PX={} | fit={fit_ms:.1}ms | 1:1 initial ({} tiles, {:.2} MP): per_tile={per_tile_ms:.1}ms batched={batched_ms:.1}ms ({:.2}x) | after slider edit: per_tile={edit_per_tile_ms:.1}ms batched={edit_batched_ms:.1}ms ({:.2}x) | max_diff={max_diff}",
+        "1_TO_1_TILES {}x{} ({:.2} MP): TILE_PX={} | fit={fit_ms:.1}ms | 1:1 initial ({} tiles, {:.2} MP): per_tile={per_tile_ms:.1}ms batched={batched_ms:.1}ms ({:.2}x) | after slider edit: per_tile={edit_per_tile_ms:.1}ms batched={edit_batched_ms:.1}ms ({:.2}x) | max_diff={max_diff}",
         w,
         h,
         (w as f64 * h as f64) / 1e6,
@@ -2796,118 +2748,29 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     );
 }
 
+fn light_of_the_preview_scene(x: u32, y: u32, size: prism_core::Size) -> f32 {
+    let (across, down) = (x as f32 / size.w as f32, y as f32 / size.h as f32);
+    0.15 + 0.55 * across * (0.7 + 0.3 * down)
+}
+
 fn synthetic_dng_with_preview(w: u32, h: u32, orientation: u16, embed_preview: bool) -> Vec<u8> {
-    let short = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
-    let long = |v: u32| v.to_le_bytes().to_vec();
-    let mut raw_pixels = Vec::with_capacity((w * h) as usize);
-    for y in 0..h {
-        let fy = y as f32 / h.max(1) as f32;
-        for x in 0..w {
-            let fx = x as f32 / w.max(1) as f32;
-            let v = 0.15 + 0.55 * fx * (0.7 + 0.3 * fy);
-            raw_pixels.push(64 + (v * (65535.0 - 64.0)).round() as u16);
-        }
-    }
-    let preview: Option<(u32, u32, Vec<u8>)> = embed_preview.then(|| {
-        let pw = (w / 4).max(64);
-        let ph = (h / 4).max(64);
-        let img = image::RgbImage::from_fn(pw, ph, |x, y| {
-            let fx = x as f32 / pw as f32;
-            let fy = y as f32 / ph as f32;
-            let v = ((0.15 + 0.55 * fx * (0.7 + 0.3 * fy)).powf(1.0 / 2.2) * 255.0) as u8;
-            image::Rgb([v, v, v])
+    let size = prism_core::Size::new(w, h);
+    let preview_size = prism_core::Size::new((w / 4).max(64), (h / 4).max(64));
+    let jpeg = embed_preview.then(|| {
+        let picture = image::RgbImage::from_fn(preview_size.w, preview_size.h, |x, y| {
+            let light = light_of_the_preview_scene(x, y, preview_size);
+            image::Rgb([(light.powf(1.0 / 2.2) * 255.0) as u8; 3])
         });
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
-            .encode_image(&img)
+            .encode_image(&picture)
             .unwrap();
-        (pw, ph, jpeg)
+        jpeg
     });
-
-    let mut root_tags: Vec<(u16, u16, u32, Vec<u8>)> = vec![
-        (254, 4, 1, long(0)),
-        (256, 4, 1, long(w)),
-        (257, 4, 1, long(h)),
-        (258, 3, 1, short(&[16])),
-        (259, 3, 1, short(&[1])),
-        (262, 3, 1, short(&[32803])),
-        (273, 4, 1, long(0)),
-        (274, 3, 1, short(&[orientation])),
-        (277, 3, 1, short(&[1])),
-        (278, 4, 1, long(h)),
-        (279, 4, 1, long(w * h * 2)),
-        (284, 3, 1, short(&[1])),
-        (33421, 3, 2, short(&[2, 2])),
-        (33422, 1, 4, vec![0, 1, 1, 2]),
-        (50706, 1, 4, vec![1, 4, 0, 0]),
-        (50714, 3, 1, short(&[64])),
-        (50717, 4, 1, long(65535)),
-    ];
-    if preview.is_some() {
-        root_tags.push((330, 4, 1, long(0)));
-    }
-    root_tags.sort_by_key(|t| t.0);
-    let root_ifd_len = 2 + root_tags.len() * 12 + 4;
-    let root_extra_at = 8 + root_ifd_len;
-    let root_extra_len: usize = root_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
-    let raw_data_at = root_extra_at + root_extra_len;
-    let after_raw = raw_data_at + raw_pixels.len() * 2;
-    root_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(raw_data_at as u32);
-    if preview.is_some() {
-        root_tags.iter_mut().find(|t| t.0 == 330).unwrap().3 = long(after_raw as u32);
-    }
-
-    let write_ifd = |out: &mut Vec<u8>, tags: Vec<(u16, u16, u32, Vec<u8>)>, extra_base: usize| {
-        let mut extra = Vec::new();
-        out.extend_from_slice(&(tags.len() as u16).to_le_bytes());
-        for (tag, ty, count, mut val) in tags {
-            out.extend_from_slice(&tag.to_le_bytes());
-            out.extend_from_slice(&ty.to_le_bytes());
-            out.extend_from_slice(&count.to_le_bytes());
-            if val.len() > 4 {
-                out.extend_from_slice(&((extra_base + extra.len()) as u32).to_le_bytes());
-                extra.append(&mut val);
-            } else {
-                val.resize(4, 0);
-                out.extend_from_slice(&val);
-            }
-        }
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.append(&mut extra);
-    };
-
-    let mut out = Vec::with_capacity(after_raw + preview.as_ref().map_or(0, |p| p.2.len() + 256));
-    out.extend_from_slice(b"II");
-    out.extend_from_slice(&42u16.to_le_bytes());
-    out.extend_from_slice(&8u32.to_le_bytes());
-    write_ifd(&mut out, root_tags, root_extra_at);
-    for p in raw_pixels {
-        out.extend_from_slice(&p.to_le_bytes());
-    }
-    if let Some((pw, ph, jpeg)) = preview {
-        let mut sub_tags: Vec<(u16, u16, u32, Vec<u8>)> = vec![
-            (254, 4, 1, long(1)),
-            (256, 4, 1, long(pw)),
-            (257, 4, 1, long(ph)),
-            (258, 3, 3, short(&[8, 8, 8])),
-            (259, 3, 1, short(&[7])),
-            (262, 3, 1, short(&[6])),
-            (273, 4, 1, long(0)),
-            (277, 3, 1, short(&[3])),
-            (278, 4, 1, long(ph)),
-            (279, 4, 1, long(jpeg.len() as u32)),
-            (284, 3, 1, short(&[1])),
-        ];
-        sub_tags.sort_by_key(|t| t.0);
-        let sub_ifd_len = 2 + sub_tags.len() * 12 + 4;
-        let sub_extra_at = after_raw + sub_ifd_len;
-        let sub_extra_len: usize = sub_tags.iter().map(|t| t.3.len()).filter(|&n| n > 4).sum();
-        let jpeg_at = sub_extra_at + sub_extra_len;
-        sub_tags.iter_mut().find(|t| t.0 == 273).unwrap().3 = long(jpeg_at as u32);
-        write_ifd(&mut out, sub_tags, sub_extra_at);
-        out.extend_from_slice(&jpeg);
-    }
-    out
+    let preview = jpeg.as_deref().map(|jpeg| (preview_size, jpeg));
+    prism_core::testing::synthetic_dng(size, orientation, preview, vec![], |x, y| {
+        64 + (light_of_the_preview_scene(x, y, size) * (65535.0 - 64.0)).round() as u16
+    })
 }
 
 #[test]
@@ -3743,16 +3606,13 @@ fn the_early_picture_of_the_next_photo_waits_for_its_open_and_takes_over_without
 #[test]
 fn a_large_photo_without_a_mosaic_opens_in_one_full_render() {
     const SIZE: [u32; 2] = [3600, 2400];
-    let mut png = std::io::Cursor::new(Vec::new());
-    image::RgbImage::from_fn(SIZE[0], SIZE[1], |x, y| {
+    let png = png_of(&image::RgbImage::from_fn(SIZE[0], SIZE[1], |x, y| {
         image::Rgb([(x / 16) as u8, (y / 16) as u8, 90])
-    })
-    .write_to(&mut png, image::ImageFormat::Png)
-    .unwrap();
+    }));
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
-    open_via(&mut rt, "large.png", png.into_inner());
+    open_via(&mut rt, "large.png", png);
     settle(&mut rt, "the open", |s| {
         s.session.shown.open_stage == OpenStage::Full && idle(s)
     });
@@ -3977,8 +3837,18 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
 }
 
 #[test]
-fn measure_zoom_and_geometry_latency() {
-    use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+fn pinches_and_pans_start_no_render_until_they_end() {
+    pinch_pan_and_straighten_a_raw_photo(2048, 1536);
+}
+
+#[test]
+#[ignore = "a timing, run with --release --ignored --nocapture"]
+fn perf_pinches_pans_and_straightens_of_a_50_mp_raw_photo() {
+    pinch_pan_and_straighten_a_raw_photo(8192, 6144);
+}
+
+fn pinch_pan_and_straighten_a_raw_photo(w: u32, h: u32) {
+    use prism_core::io::Cfa;
     use rune::TouchPhase;
     use std::time::Instant;
 
@@ -3987,7 +3857,6 @@ fn measure_zoom_and_geometry_latency() {
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     let eng = rt.state.engine.cloned().unwrap();
 
-    let (w, h) = (8192u32, 6144u32);
     let data: Vec<f32> = (0..(w as usize * h as usize))
         .map(|i| {
             let x = i % w as usize;
@@ -3995,28 +3864,21 @@ fn measure_zoom_and_geometry_latency() {
             0.05 + 0.7 * ((x as f32 / w as f32) * 0.6 + (y as f32 / h as f32) * 0.4)
         })
         .collect();
-    let src = SourceImage::new(
-        SourceId("bench-50mp-zoom".into()),
-        prism_core::util::hash_bytes(b"bench-50mp-zoom-8192x6144"),
+    let src = mosaic_texels_source(
+        "zoomed-raw",
         prism_core::Size::new(w, h),
-        prism_core::Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: Cfa::bayer("RGGB"),
-            data,
-            wb: [1.0, 1.0, 1.0],
-            cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
-            noise: prism_core::NoiseModel::of_a_typical_sensor_at_base_iso(),
-        }),
+        Cfa::bayer("RGGB"),
+        data,
     );
     let (source, rec) = eng.add_source(src).unwrap();
     rt.update(|s, _| {
         s.session.photo.source = Some(source);
         s.session.doc.open(rec);
-        s.session.photo.name = "bench_50mp.dng".into();
+        s.session.photo.name = "zoomed.dng".into();
         s.session.doc.redraw();
         s.render(Quality::Final);
     });
-    settle(&mut rt, "50mp initial fit", |s| s.has_preview && idle(s));
+    settle(&mut rt, "the initial fit", |s| s.has_preview && idle(s));
     rt.frame(1.0 / 60.0);
     let (px, py) = rt.find(crate::stage::keys::PREVIEW).expect("preview");
 
@@ -4117,7 +3979,7 @@ fn measure_zoom_and_geometry_latency() {
     let (e2m, e2p, e2x) = stats_ms(pinch2_event);
     let (f2m, f2p, f2x) = stats_ms(pinch2_frame);
     eprintln!(
-        "ZOOM_BENCH_50MP:\n  pinch fit->{pct1}%: event mean={e1m:.2}ms p95={e1p:.2}ms max={e1x:.2}ms | frame mean={f1m:.2}ms p95={f1p:.2}ms max={f1x:.2}ms | gens_mid={gens_during_pinch1} | sharp={sharp1_ms:.1}ms\n  pan @{pct1}%: event mean={pe1m:.2}ms p95={pe1p:.2}ms max={pe1x:.2}ms | frame mean={pf1m:.2}ms p95={pf1p:.2}ms max={pf1x:.2}ms | gens_mid={gens_during_pan1} | sharp={sharp_pan1_ms:.1}ms\n  pinch {pct1}%->{pct2}%: event mean={e2m:.2}ms p95={e2p:.2}ms max={e2x:.2}ms | frame mean={f2m:.2}ms p95={f2p:.2}ms max={f2x:.2}ms | gens_mid={gens_during_pinch2} | sharp={sharp2_ms:.1}ms"
+        "ZOOM {w}x{h}:\n  pinch fit->{pct1}%: event mean={e1m:.2}ms p95={e1p:.2}ms max={e1x:.2}ms | frame mean={f1m:.2}ms p95={f1p:.2}ms max={f1x:.2}ms | gens_mid={gens_during_pinch1} | sharp={sharp1_ms:.1}ms\n  pan @{pct1}%: event mean={pe1m:.2}ms p95={pe1p:.2}ms max={pe1x:.2}ms | frame mean={pf1m:.2}ms p95={pf1p:.2}ms max={pf1x:.2}ms | gens_mid={gens_during_pan1} | sharp={sharp_pan1_ms:.1}ms\n  pinch {pct1}%->{pct2}%: event mean={e2m:.2}ms p95={e2p:.2}ms max={e2x:.2}ms | frame mean={f2m:.2}ms p95={f2p:.2}ms max={f2x:.2}ms | gens_mid={gens_during_pinch2} | sharp={sharp2_ms:.1}ms"
     );
 
     rt.update(|s, _| s.reset_zoom());
@@ -4176,7 +4038,7 @@ fn measure_zoom_and_geometry_latency() {
         rt.live_only_warnings()
     );
     eprintln!(
-        "GEOM_BENCH_50MP:\n  straighten drag: ui_tick mean={um:.2}ms p95={up:.2}ms max={ux:.2}ms | interactive_render mean={rm:.1}ms p95={rp:.1}ms max={rx:.1}ms | proxy_builds={}\n  live_only_events={} warnings={}",
+        "STRAIGHTEN {w}x{h}:\n  straighten drag: ui_tick mean={um:.2}ms p95={up:.2}ms max={ux:.2}ms | interactive_render mean={rm:.1}ms p95={rp:.1}ms max={rx:.1}ms | proxy_builds={}\n  live_only_events={} warnings={}",
         proxies_after_geom - proxies_before_geom,
         rt.live_only_events(),
         rt.live_only_warnings().len(),
@@ -5062,15 +4924,13 @@ fn perf_slider_drag_ui_time() {
 
 fn phone_sized_opened() -> Runtime<State> {
     let (w, h) = (6000u32, 4000u32);
-    let img = image::RgbImage::from_fn(w, h, |x, y| {
+    let png = png_of(&image::RgbImage::from_fn(w, h, |x, y| {
         image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x ^ y) % 256) as u8])
-    });
-    let mut png = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    }));
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
-    open_via(&mut rt, "phone.png", png.into_inner());
+    open_via(&mut rt, "phone.png", png);
     settle(&mut rt, "phone photo", |s| s.has_preview && idle(s));
     rt
 }
