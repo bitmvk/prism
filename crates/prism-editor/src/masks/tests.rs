@@ -798,6 +798,41 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     assert!((r * z - 0.03).abs() < 2e-3, "{r} at zoom {z}");
 }
 
+#[test]
+fn a_brush_too_small_for_the_zoom_paints_at_the_smallest_size_it_has() {
+    const SMALL_AT_FIT: f32 = 0.005;
+    const SMALLEST: f32 = 0.001;
+    let mut rt = opened();
+    let id = add(&mut rt, "bitmvk.mask.brush");
+    rt.update(|s, _| {
+        crate::set_param_value(
+            s,
+            id,
+            param_path!("size"),
+            prism_core::ParamValue::Float(SMALL_AT_FIT),
+            Progress::Completed,
+        );
+        let (aspect, frame) = (s.preview_aspect(), s.session.shown.frame_px);
+        let mut by_hand = s.zoom();
+        by_hand.zoom_at(8.0, by_hand.stage_size().centre(), aspect, frame);
+        s.set_view(
+            by_hand.transform(),
+            crate::session::view::How::ComesToRestAndRenders,
+        );
+    });
+    settled(&mut rt);
+    let zoom = rt.state.zoom().zoom;
+    assert!(
+        SMALL_AT_FIT / zoom < SMALLEST,
+        "zoom {zoom} asks for less than the smallest size"
+    );
+    let preview = element_rect(&rt, crate::stage::keys::PREVIEW);
+    let centre = (preview[0] + preview[2] * 0.5, preview[1] + preview[3] * 0.5);
+    tap_at(&mut rt, centre);
+    settled(&mut rt);
+    assert_eq!(strokes(&rt.state)[0].radius, SMALLEST);
+}
+
 pub(crate) fn tap_at(rt: &mut Rt, p: (f32, f32)) {
     rt.pointer_down(p.0, p.1);
     rt.frame(1.0 / 60.0);

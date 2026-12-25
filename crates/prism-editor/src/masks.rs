@@ -1981,7 +1981,7 @@ fn tool_length(
     let p = map.to_tool(eng, at, img)?;
     let x = map.to_tool(eng, StagePt::new(at.x + radius, at.y), img)?;
     let y = map.to_tool(eng, StagePt::new(at.x, at.y + radius), img)?;
-    Some((p.dist(x) * p.dist(y)).sqrt())
+    Some((p.dist(x) * p.dist(y)).sqrt()).filter(|length| length.is_finite())
 }
 
 fn paint(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
@@ -2063,15 +2063,17 @@ fn begin_stroke(
             .expect("the key holds this tool's strokes");
     }
     let radius = brush_radius_pt(l.source.params(), &s.zoom(), stage, aspect);
-    if let Some(ParamKind::Float { max, .. }) =
+    if let Some(ParamKind::Float { min, max, .. }) =
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)
         && let Some(r) = tool_length(&map, &eng, at, radius, img)
     {
-        let _ = def.params.write_computed_value(
-            &mut scratch,
-            param_path!("size"),
-            ParamValue::Float(r.min(*max)),
-        );
+        def.params
+            .write_computed_value(
+                &mut scratch,
+                param_path!("size"),
+                ParamValue::Float(r.clamp(*min, *max)),
+            )
+            .expect("a size within the brush's range is one it takes");
     }
     let layer = map.id;
     if let Some(v) = &mut s.masks.view {
